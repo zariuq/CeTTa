@@ -1,0 +1,4 @@
+[(likes ann tea)]
+[(likes ann tea), (likes bob (brewed coffee))]
+[(likes ann tea), (likes bob (brewed coffee))]
+[(enjoys ann)]

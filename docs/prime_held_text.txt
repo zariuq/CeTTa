@@ -1,0 +1,88 @@
+Held text on the Prime lane: an experimental switch
+====================================================
+
+A parameter typed Atom, Data or (Data T) receives its argument as written:
+the call holds it.  Whether that held text later runs by itself, where a
+value is wanted, or stays data until the program evaluates it explicitly,
+is not settled.  The Prime lane offers both readings as an experimental
+setting.  Neither is the selected semantics.
+
+    cetta --lang prime --prime-held-text runs|stays FILE
+    !(pragma! prime-held-text stays)      ; from here on, in a program
+
+Where the readings part
+-----------------------
+Held text is a value on this lane.  It is printed, stored, compared, taken
+apart and passed on as written; an ordinary parameter reads it as a
+completed value; a constructor field, a let binding, an operand of a
+grounded operation, the condition or a branch of the builtin if, and a held
+result all keep it.  Two positions run it:
+
+  - an equation whose right-hand side is exactly a variable bound at a
+    holding parameter, in a function whose applicable result types all run
+    (none of them Atom, Data or (Data T)):
+
+        (: pick (-> Atom %Undefined%))
+        (= (pick $x) $x)
+        !(pick (+ 1 2))
+
+  - held arithmetic on ready scalars, handed to an argument that every
+    equation of the callee takes apart, which is computed before the call:
+
+        (: pass (-> Atom %Undefined%))
+        (= (pass $x) (mirror $x))
+        (= (mirror ($op $a $b)) (swapped $op $b $a))
+        !(pass (- 10 3))
+
+runs    The default, and the lane's behaviour without the setting.  The
+        held text runs at those two positions: 3, and (mirror 7).
+stays   Held text is a completed value from then on.  No position runs it:
+        (+ 1 2), and (swapped - 3 10).  Only explicit evaluation (eval,
+        metta, evalc, a chain the program writes) runs it.
+
+A value that was computed before it reached a holding parameter is that
+value under both readings.  So is closed text read from a space, which is
+a completed value already.  Text with variables read from a space, an
+equation's body included, carries no such mark: under runs it runs at the
+first position above as text written at the call does.
+
+Annotations (working names)
+---------------------------
+Two experimental annotations fix a parameter's reading at the first
+position above, whatever the setting.  Both hold their argument as Data
+does, bare or applied to a type:
+
+    HeldData, (HeldData T)    the text is kept: data that never runs by itself
+    HeldCode, (HeldCode T)    the text runs where an equation returns it bare
+                              to a running result: held code
+
+A position whose applicable types disagree follows the setting.  The second
+position follows the setting for all held text, annotated or not: the text
+does not carry the reading of the parameter it came from.  So a program
+whose held positions are all annotated prints the same under both readings
+unless held arithmetic from them reaches a callee that takes it apart.
+
+Seeing the events
+-----------------
+With the environment variable CETTA_PRIME_HELD_TEXT_TRACE set, each event at
+which the two readings part is printed to standard error, with the
+function's head and the parameter, and what the selected reading did:
+
+    prime-held-text: pick parameter 1 $x (Atom): held text reached a value position (returned to a running result): ran
+    prime-held-text: mirror parameter 1 (- 10 3): held text reached a value position (an argument every equation takes apart): kept
+
+An equation's event is printed when the equation is used.  Positions fixed
+by an annotation print none.
+
+Tests and examples
+------------------
+make test-prime-held-text runs tests/prime/held_text/ and the paired
+programs in examples/prime/held_text/ under each reading on every route,
+each against its expected output for that reading (NAME.runs.expected and
+NAME.stays.expected).  The paired programs: kb_rows and foreign_space
+(stored rows and another space's messages through a held helper),
+user_control (a conditional, a short-circuit and, a delayed stream),
+embedded_language, expr_pipeline, held_twice (one held argument used twice
+over a choice), and one pipeline written three ways: with Atom parameters,
+with a quotation at every call site, and with every held position
+annotated.  The _annotated programs print the same under both readings.

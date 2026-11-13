@@ -19413,7 +19413,7 @@ static PrimeNeedArgumentMode demand_linear_oracle(SymbolId head,
         return PRIME_NEED_ARGUMENT_STRUCTURE;
     for(size_t i=0u;i<PRIME_NEED_DEMAND_RULE_COUNT;i++) {
         const PrimeNeedDemandRule *r=&g_prime_need_demand_rules[i];
-        if(head==*r->head && r->min_nargs<=nargs && nargs<=r->max_nargs &&
+        if(head==prime_need_rule_head(r) && r->min_nargs<=nargs && nargs<=r->max_nargs &&
             r->first_argument<=argument && argument<=r->last_argument)
             return r->mode;
     }
@@ -19447,7 +19447,7 @@ static void demand_index_controls(void) {
     for(size_t h=0u;h<PRIME_NEED_DEMAND_RULE_COUNT;h++)
         for(size_t n=0u;n<sizeof bounds/sizeof bounds[0];n++)
             for(size_t a=0u;a<sizeof bounds/sizeof bounds[0];a++) {
-                SymbolId head=*g_prime_need_demand_rules[h].head;
+                SymbolId head=prime_need_rule_head(&g_prime_need_demand_rules[h]);
                 CHECK(prime_need_argument_mode(head,bounds[n],bounds[a])==
                     demand_linear_oracle(head,bounds[n],bounds[a]));
             }
@@ -19491,17 +19491,20 @@ static void demand_index_controls(void) {
     CHECK(prime_need_argument_mode(g_builtin_syms.match,3u,1u)==PRIME_NEED_ARGUMENT_DATA);
     context.session.language_id=CETTA_LANGUAGE_PRIME;eval_swap_library_context(&context);
 
-    /* Overlapping nonadjacent rules must not be coalesced or reversed. */
+    /* Overlapping nonadjacent rules must not be coalesced or reversed.  A
+     * rule names its head by its BuiltinSyms field (prime_need_rule_head);
+     * any two distinct fields serve this local index. */
     const PrimeNeedDemandRule overlapping[]={
-        {&first,1u,4u,0u,2u,PRIME_NEED_ARGUMENT_PATTERN},
-        {&second,1u,4u,0u,2u,PRIME_NEED_ARGUMENT_PAYLOAD},
-        {&first,2u,3u,0u,1u,PRIME_NEED_ARGUMENT_VALUE},
-        {&first,1u,4u,0u,2u,PRIME_NEED_ARGUMENT_SHAPE}};
+        {offsetof(BuiltinSyms,match),1u,4u,0u,2u,PRIME_NEED_ARGUMENT_PATTERN},
+        {offsetof(BuiltinSyms,select),1u,4u,0u,2u,PRIME_NEED_ARGUMENT_PAYLOAD},
+        {offsetof(BuiltinSyms,match),2u,3u,0u,1u,PRIME_NEED_ARGUMENT_VALUE},
+        {offsetof(BuiltinSyms,match),1u,4u,0u,2u,PRIME_NEED_ARGUMENT_SHAPE}};
     PrimeNeedDemandIndex local={0};
     CHECK(prime_need_demand_index_prepare(&local,overlapping,4u));
-    CHECK(cetta_symbol_index_find(&local.heads,first)==0u &&
+    CHECK(cetta_symbol_index_find(&local.heads,g_builtin_syms.match)==0u &&
         local.next[0]==2u && local.next[2]==3u && local.next[3]==SIZE_MAX);
-    CHECK(cetta_symbol_index_find(&local.heads,second)==1u && local.next[1]==SIZE_MAX);
+    CHECK(cetta_symbol_index_find(&local.heads,g_builtin_syms.select)==1u &&
+        local.next[1]==SIZE_MAX);
     cetta_symbol_index_free(&local.heads);
 
     for(unsigned allocation=0u;allocation<2u;allocation++) {

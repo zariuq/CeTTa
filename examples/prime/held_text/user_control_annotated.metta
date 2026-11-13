@@ -1,0 +1,21 @@
+; The control operators of user_control with each held position annotated
+; with the experimental code annotation (working name HeldCode).
+(: my-if (-> Bool HeldCode HeldCode %Undefined%))
+(= (my-if True $then $else) $then)
+(= (my-if False $then $else) $else)
+(: my-and (-> Bool HeldCode %Undefined%))
+(= (my-and False $rest) False)
+(= (my-and True $rest) $rest)
+(= (shout $x) (let $u (println! (shouted $x)) $x))
+!(my-if True (shout yes) (shout no))
+!(my-and False (shout never))
+!(my-and True (== (+ 1 1) 2))
+
+(: delay (-> HeldCode %Undefined%))
+(= (delay $t) (Delayed $t))
+(: force (-> HeldCode %Undefined%))
+(= (force (Delayed $t)) $t)
+(= (nats $n) (SCons $n (delay (nats (+ $n 1)))))
+(= (take $k $s) (if (== $k 0) () (take-cons $k $s)))
+(= (take-cons $k (SCons $h $t)) (cons-atom $h (take (- $k 1) (force $t))))
+!(take 3 (nats 0))

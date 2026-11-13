@@ -1,0 +1,17 @@
+; The same pipeline with every held position annotated with the experimental
+; data annotation (working name HeldData): four marks, one reading.
+(= (add $a $b) (+ $a $b))
+(= (mul $a $b) (* $a $b))
+(: op-of (-> HeldData %Undefined%))
+(= (op-of $e) (car-atom $e))
+(: node-count (-> HeldData Number))
+(= (node-count $e) (size-atom $e))
+(: first-arg (-> HeldData %Undefined%))
+(= (first-arg ($op $a $b)) $a)
+(: rename (-> HeldData Atom))
+(= (rename (add $a $b)) (plus $a $b))
+!(op-of (add (mul 4 2) 3))
+!(node-count (add (mul 4 2) 3))
+!(first-arg (add (mul 4 2) 3))
+!(rename (add (mul 4 2) 3))
+!(add (mul 4 2) 3)

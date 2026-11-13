@@ -1,0 +1,17 @@
+; A pipeline over formulas with Atom parameters: the declarations carry the
+; marks (four), and the call sites write the formulas as they are.
+(= (add $a $b) (+ $a $b))
+(= (mul $a $b) (* $a $b))
+(: op-of (-> Atom %Undefined%))
+(= (op-of $e) (car-atom $e))
+(: node-count (-> Atom Number))
+(= (node-count $e) (size-atom $e))
+(: first-arg (-> Atom %Undefined%))
+(= (first-arg ($op $a $b)) $a)
+(: rename (-> Atom Atom))
+(= (rename (add $a $b)) (plus $a $b))
+!(op-of (add (mul 4 2) 3))
+!(node-count (add (mul 4 2) 3))
+!(first-arg (add (mul 4 2) 3))
+!(rename (add (mul 4 2) 3))
+!(add (mul 4 2) 3)

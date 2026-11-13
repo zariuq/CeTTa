@@ -1,0 +1,21 @@
+; Control operators written by the program with held parameters: a
+; conditional, a short-circuit and, and a stream whose tail is delayed.
+(: my-if (-> Bool Atom Atom %Undefined%))
+(= (my-if True $then $else) $then)
+(= (my-if False $then $else) $else)
+(: my-and (-> Bool Atom %Undefined%))
+(= (my-and False $rest) False)
+(= (my-and True $rest) $rest)
+(= (shout $x) (let $u (println! (shouted $x)) $x))
+!(my-if True (shout yes) (shout no))
+!(my-and False (shout never))
+!(my-and True (== (+ 1 1) 2))
+
+(: delay (-> Atom %Undefined%))
+(= (delay $t) (Delayed $t))
+(: force (-> Atom %Undefined%))
+(= (force (Delayed $t)) $t)
+(= (nats $n) (SCons $n (delay (nats (+ $n 1)))))
+(= (take $k $s) (if (== $k 0) () (take-cons $k $s)))
+(= (take-cons $k (SCons $h $t)) (cons-atom $h (take (- $k 1) (force $t))))
+!(take 3 (nats 0))

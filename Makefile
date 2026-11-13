@@ -25411,6 +25411,73 @@ test-prime-eval-residuals: $(BIN)
 	echo "Prime eval residual modes: $$pass passed, $$fail failed"; \
 	[ $$fail -eq 0 ]
 
+# Experimental: whether held text runs by itself (`--prime-held-text runs|
+# stays`, or the same pragma).  The fixture and the paired example programs
+# run under each reading on every route, each against its expected output
+# for that reading, with variable instances renumbered as the route gate
+# does; the pragma spelling switches mid-file; the trace prints one event
+# per parting under each reading; an HE profile refuses the flag.  `runs` is
+# the default.  Neither reading is the selected semantics.
+PRIME_HELD_TEXT_FIXTURES = tests/prime/held_text/held_text_readings.metta \
+	$(sort $(wildcard examples/prime/held_text/*.metta))
+.PHONY: test-prime-held-text
+test-prime: test-prime-held-text
+test-prime-held-text: $(BIN)
+	@pass=0; fail=0; \
+	for f in $(PRIME_HELD_TEXT_FIXTURES); do \
+		for reading in runs stays; do \
+			exp="$${f%.metta}.$$reading.expected"; \
+			for route in default reference fuel; do \
+				flags=""; envs=""; \
+				if [ $$route = fuel ]; then flags="--fuel 1000000"; fi; \
+				if [ $$route = reference ]; then envs="CETTA_PRIME_RELATIONAL_PLAN_REFERENCE=1"; fi; \
+				result=$$(env $$envs timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime \
+					--prime-held-text $$reading $$flags "$$f" 2>&1); \
+				status=$$?; \
+				result=$$(printf '%s\n' "$$result" | $(PRIME_INSTANCE_RENUMBER)); \
+				if [ $$status -eq 0 ] && [ "$$result" = "$$(cat "$$exp")" ]; then \
+					pass=$$((pass + 1)); \
+				else \
+					echo "FAIL: $$f under $$reading on the $$route route (exit $$status)"; \
+					diff <(cat "$$exp") <(echo "$$result") | head -20; \
+					fail=$$((fail + 1)); \
+				fi; \
+			done; \
+		done; \
+	done; \
+	f=tests/prime/held_text/held_text_pragma.metta; \
+	result=$$(timeout $(PRIME_COMPLETION_TIMEOUT) $(CETTA_BIN_INVOKE) --lang prime "$$f" 2>&1); \
+	if [ $$? -eq 0 ] && [ "$$result" = "$$(cat "$${f%.metta}.expected")" ]; then \
+		pass=$$((pass + 1)); \
+	else \
+		echo "FAIL: $$f"; \
+		diff <(cat "$${f%.metta}.expected") <(echo "$$result") | head -20; \
+		fail=$$((fail + 1)); \
+	fi; \
+	f=tests/prime/held_text/held_text_readings.metta; \
+	for reading in runs stays; do \
+		case $$reading in runs) word=ran ;; stays) word=kept ;; esac; \
+		events=$$(CETTA_PRIME_HELD_TEXT_TRACE=1 timeout $(PRIME_COMPLETION_TIMEOUT) \
+			$(CETTA_BIN_INVOKE) --lang prime --prime-held-text $$reading "$$f" 2>&1 >/dev/null | \
+			grep -c "^prime-held-text: .*: $$word$$"); \
+		if [ "$$events" = 8 ]; then \
+			pass=$$((pass + 1)); \
+		else \
+			echo "FAIL: $$f under $$reading traced $$events events, not 8"; \
+			fail=$$((fail + 1)); \
+		fi; \
+	done; \
+	if $(CETTA_BIN_INVOKE) --lang he --profile extended \
+		--prime-held-text runs tests/prime/held_text/held_text_readings.metta \
+		>/dev/null 2>&1; then \
+		echo "FAIL: the Prime held-text switch changed an HE profile"; \
+		fail=$$((fail + 1)); \
+	else \
+		pass=$$((pass + 1)); \
+	fi; \
+	echo "Prime held text readings: $$pass passed, $$fail failed"; \
+	[ $$fail -eq 0 ]
+
 # A connective's absorbed operand is never evaluated without the explicit
 # Prime stack either: the connective fixtures agree on every route of the
 # build with ENABLE_PRIME_EVAL_STACK=0.

@@ -4012,6 +4012,64 @@ static CettaCallResultForm prime_residual_result_form(void) {
         ? CETTA_CALL_RESULT_COMPLETED_VALUE : CETTA_CALL_RESULT_EXPRESSION;
 }
 
+/* Experimental, Prime only: whether held text runs by itself.  A parameter
+ * of a holding type (Atom, Data or (Data T)) receives its argument as
+ * written, held (prime_held_apply_positions).  Held text is a value: it is
+ * printed, stored, compared, taken apart and passed on as written, and an
+ * ordinary parameter reads it as a completed value.  Two positions run it:
+ * an equation whose right-hand side is exactly a variable bound at a
+ * holding parameter, in a function whose applicable result types all run
+ * (prime_held_equation_for_call), and held arithmetic on ready scalars at
+ * an argument that every candidate equation takes apart, which is computed
+ * before the call (prime_need_ready_scalar_result).
+ * `(pragma! prime-held-text <reading>)`, or `--prime-held-text <reading>`:
+ *   runs   the default: the held text runs at those two positions;
+ *   stays  held text is a completed value from then on: no position runs
+ *          it, and only explicit evaluation (eval, metta, evalc, a chain
+ *          the program writes) does.
+ * Two experimental annotations, working names, fix a parameter's reading
+ * whatever the setting, and hold their argument as Data does: HeldData (or
+ * (HeldData T)) keeps its text, HeldCode (or (HeldCode T)) runs it where an
+ * equation returns it bare to a running result.  With the environment
+ * variable CETTA_PRIME_HELD_TEXT_TRACE set, each event at which the two
+ * readings part is printed to stderr with the function's head and the
+ * parameter.  Neither alternative is the selected semantics. */
+typedef enum {
+    PRIME_HELD_TEXT_RUNS = 0,
+    PRIME_HELD_TEXT_STAYS,
+} PrimeHeldText;
+
+static PrimeHeldText prime_held_text(void) {
+    const CettaEvalOptionEntry *option = active_eval_option("prime-held-text");
+    if (option && strcmp(option->repr, "stays") == 0)
+        return PRIME_HELD_TEXT_STAYS;
+    return PRIME_HELD_TEXT_RUNS;
+}
+
+static int prime_held_text_trace_enabled(void) {
+    static _Thread_local int cached = -1;
+    if (cached < 0)
+        cached = getenv("CETTA_PRIME_HELD_TEXT_TRACE") != NULL;
+    return cached;
+}
+
+/* One event of the trace: the function's head, the parameter (its position
+ * and its pattern or argument), its declared holding type when known, the
+ * place, and what the selected reading did there. */
+static void prime_held_text_trace(Atom *head, CettaExprIndex parameter,
+                                  Atom *shown, const char *type_label,
+                                  const char *place, bool ran) {
+    if (!prime_held_text_trace_enabled())
+        return;
+    fputs("prime-held-text: ", stderr);
+    if (head) atom_print(head, stderr);
+    fprintf(stderr, " parameter %u ", (unsigned)parameter);
+    if (shown) atom_print(shown, stderr);
+    if (type_label) fprintf(stderr, " (%s)", type_label);
+    fprintf(stderr, ": held text reached a value position (%s): %s\n",
+            place, ran ? "ran" : "kept");
+}
+
 /* Without dependent telescopes, an HE typing judgment depends on the term,
  * the declarations and the grounded types only, not on other data.
  * `(pragma! type-judgments per-revision)` keys judgments by the declaration
@@ -6696,17 +6754,45 @@ petta_eval_extension_named_arity_including_resolved(
         g_library_context->lib_prolog, head, supplied);
 }
 
+/* The experimental annotations of prime_held_text, working names: HeldData
+ * and HeldCode, bare or applied to a type, on the Prime lane only.  The
+ * name is read without interning it. */
+typedef enum {
+    PRIME_HELD_ANNOTATION_NONE = 0,
+    PRIME_HELD_ANNOTATION_DATA,
+    PRIME_HELD_ANNOTATION_CODE,
+} PrimeHeldAnnotation;
+
+static PrimeHeldAnnotation prime_held_annotation(const Atom *type) {
+    if (!type) return PRIME_HELD_ANNOTATION_NONE;
+    if (type->kind == ATOM_EXPR && type->expr.len >= 1u)
+        type = type->expr.elems[0];
+    if (!type || type->kind != ATOM_SYMBOL ||
+        atom_symbol_length(type) != 8u ||
+        eval_current_language_id() != CETTA_LANGUAGE_PRIME)
+        return PRIME_HELD_ANNOTATION_NONE;
+    const char *name = atom_symbol_bytes(type);
+    if (name && memcmp(name, "HeldData", 8u) == 0)
+        return PRIME_HELD_ANNOTATION_DATA;
+    if (name && memcmp(name, "HeldCode", 8u) == 0)
+        return PRIME_HELD_ANNOTATION_CODE;
+    return PRIME_HELD_ANNOTATION_NONE;
+}
+
 /* Atom arguments are syntax. The Data modifier also holds a value with a
  * more specific result type. Function bodies compute before their declared
- * data result is held; input demand and result checking are separate. */
+ * data result is held; input demand and result checking are separate.  The
+ * experimental annotations HeldData and HeldCode hold as Data does. */
 static bool prime_type_is_data(Atom *type) {
     if (!type) return false;
     if (type->kind == ATOM_SYMBOL)
         return atom_is_symbol_id(type, g_builtin_syms.prime_data) ||
             (eval_current_language_id()==CETTA_LANGUAGE_PRIME &&
-                atom_is_symbol_id(type,g_builtin_syms.atom));
+                (atom_is_symbol_id(type,g_builtin_syms.atom) ||
+                 prime_held_annotation(type) != PRIME_HELD_ANNOTATION_NONE));
     return type->kind == ATOM_EXPR && type->expr.len >= 1u &&
-           atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.prime_data);
+           (atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.prime_data) ||
+            prime_held_annotation(type) != PRIME_HELD_ANNOTATION_NONE);
 }
 
 /* The standard library's declaration provenance remains available for
@@ -29307,8 +29393,14 @@ static uint32_t filter_well_formed_profiled_types(Space *s, Arena *a,
 static bool profile_declared_type_visible_for_atom(Atom *atom, Atom *ty) {
     /* HE's library is prepared for its profile before user code is loaded.
        Builtin availability does not restrict user declarations, nor the
-       Undefined type of ordinary data using an extension's spelling. */
+       Undefined type of ordinary data using an extension's spelling.  Prime
+       reads a declaration as the contract of the program's own equations (it
+       decides which arguments are held), and every builtin Prime lacks is
+       another dialect's extension (transform and its tf: names, @< and its
+       kin): such a name is an ordinary name in Prime, so its declarations
+       stay visible. */
     if (active_language_id() != CETTA_LANGUAGE_HE &&
+        active_language_id() != CETTA_LANGUAGE_PRIME &&
         atom && atom->kind == ATOM_SYMBOL) {
         const char *syntax = atom_name_cstr(atom);
         if (syntax && !active_builtin_allowed(syntax)) {
@@ -46791,10 +46883,25 @@ typedef struct {
     Atom *equation;
     uint64_t rule_occurrence_id;
     uint32_t match_source_ref;
+    /* The held parameter whose text this equation returns bare where the
+     * readings of prime_held_text part (prime_held_event_encode), or 0. */
+    uint32_t held_event;
     bool *demand;
     OutcomeSet results;
     PrimeNeedEquationMetadata result_metadata;
 } PrimeNeedEquationPlan;
+
+/* A held-text event in 32 bits: the parameter from 1 (saturated at the
+ * largest the bits hold, which the trace shows as such) and whether its
+ * holding type is Atom itself.  The reading taken shows in the equation:
+ * its right-hand side is held again only when the text was kept. */
+#define PRIME_HELD_EVENT_ATOM 0x80000000u
+#define PRIME_HELD_EVENT_PARAMETER 0x7fffffffu
+static uint32_t prime_held_event_encode(CettaExprIndex parameter, bool atom) {
+    uint32_t index = parameter < PRIME_HELD_EVENT_PARAMETER
+        ? (uint32_t)parameter : PRIME_HELD_EVENT_PARAMETER;
+    return index | (atom ? PRIME_HELD_EVENT_ATOM : 0u);
+}
 
 typedef struct {
     Atom *equation;
@@ -46873,6 +46980,8 @@ typedef struct {
     bool matched;
     bool incomplete;
     bool coverage_only;
+    /* The plan's held-text event (PrimeNeedEquationPlan.held_event). */
+    uint32_t held_event;
 } PrimeNeedRawEquationResult;
 
 typedef struct {
@@ -47363,6 +47472,19 @@ static inline __attribute__((always_inline)) bool prime_need_collect_raw_equatio
                 .kind = PRIME_NEED_PACKET_BODY, .world_order = raw->world_order});
         raw->matched = true;
         if (count_equations) cetta_native_cost_equations_admitted(1u);
+        if (raw->held_event && prime_held_text_trace_enabled() &&
+            raw->equation && raw->equation->kind == ATOM_EXPR &&
+            raw->equation->expr.len == 3u &&
+            raw->equation->expr.elems[1]->kind == ATOM_EXPR) {
+            Atom *lhs = raw->equation->expr.elems[1];
+            CettaExprIndex parameter =
+                raw->held_event & PRIME_HELD_EVENT_PARAMETER;
+            prime_held_text_trace(lhs->expr.elems[0], parameter,
+                parameter < lhs->expr.len ? lhs->expr.elems[parameter] : NULL,
+                (raw->held_event & PRIME_HELD_EVENT_ATOM) ? "Atom" : "Data",
+                "returned to a running result",
+                !atom_prime_held_is(raw->equation->expr.elems[2]));
+        }
     } else goto refused;
     bindings_free(&merged);
     return true;
@@ -48544,6 +48666,7 @@ static void prime_need_search_equations_monolithic(
             .source_occurrence_id = search->source_occurrence_id,
             .rule_occurrence_id = plan->rule_occurrence_id,
             .matched = false,
+            .held_event = plan->held_event,
         };
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_MATCH_DECISION_EXACT_ATTEMPT);
@@ -49078,6 +49201,50 @@ CETTA_PREPARED_ENTRY(PrimeNeedRegionProperty, prime_need_equation_region_propert
     (Space *space, Atom *call, int fuel),
     (space, call, fuel))
 
+/* A position's entry in data_positions: nonzero when an applicable type
+ * holds it, with the readings its holding types ask for (prime_held_text):
+ * the setting's (Atom, Data, (Data T)), HeldData's or HeldCode's.  ATOM
+ * notes that a holding type there is Atom itself. */
+enum {
+    PRIME_HELD_POSITION_HOLDS = 1u,
+    PRIME_HELD_POSITION_SETTING = 2u,
+    PRIME_HELD_POSITION_KEEPS = 4u,
+    PRIME_HELD_POSITION_RUNS = 8u,
+    PRIME_HELD_POSITION_ATOM = 16u,
+};
+
+static uint8_t prime_held_position_bits(Atom *domain) {
+    switch (prime_held_annotation(domain)) {
+    case PRIME_HELD_ANNOTATION_DATA:
+        return PRIME_HELD_POSITION_HOLDS | PRIME_HELD_POSITION_KEEPS;
+    case PRIME_HELD_ANNOTATION_CODE:
+        return PRIME_HELD_POSITION_HOLDS | PRIME_HELD_POSITION_RUNS;
+    default:
+        return PRIME_HELD_POSITION_HOLDS | PRIME_HELD_POSITION_SETTING |
+            (atom_is_symbol_id(domain, g_builtin_syms.atom)
+                ? PRIME_HELD_POSITION_ATOM : 0u);
+    }
+}
+
+/* Whether the reading of a held position is the setting's: its holding types
+ * are plain, or its annotations disagree. */
+static bool prime_held_position_follows_setting(uint8_t bits) {
+    uint8_t asked = bits & (PRIME_HELD_POSITION_SETTING |
+        PRIME_HELD_POSITION_KEEPS | PRIME_HELD_POSITION_RUNS);
+    return asked != PRIME_HELD_POSITION_KEEPS &&
+           asked != PRIME_HELD_POSITION_RUNS;
+}
+
+/* Whether held text at a position runs where its equation returns it bare
+ * to a running result. */
+static bool prime_held_position_runs(uint8_t bits, PrimeHeldText reading) {
+    uint8_t asked = bits & (PRIME_HELD_POSITION_SETTING |
+        PRIME_HELD_POSITION_KEEPS | PRIME_HELD_POSITION_RUNS);
+    if (asked == PRIME_HELD_POSITION_RUNS) return true;
+    if (asked == PRIME_HELD_POSITION_KEEPS) return false;
+    return reading == PRIME_HELD_TEXT_RUNS;
+}
+
 /* Record which argument positions of a call have a Data parameter type in
  * an applicable function type of exact arity, and which have another type. */
 static void prime_held_note_positions(const Bindings *env, Arena *a,
@@ -49091,7 +49258,8 @@ static void prime_held_note_positions(const Bindings *env, Arena *a,
     for (CettaExprIndex i = 0u; i < nargs; i++) {
         Atom *domain = function_domain_type(
             (Bindings *)env, a, function_type->expr.elems[i + 1u], NULL);
-        if (prime_type_is_data(domain)) data_positions[i] = 1u;
+        if (prime_type_is_data(domain))
+            data_positions[i] |= prime_held_position_bits(domain);
         else plain_positions[i] = 1u;
     }
 }
@@ -49209,15 +49377,22 @@ static Atom *prime_held_apply_positions(Space *s, Arena *a, Atom *call,
  * deconstructs held syntax as the syntax it holds, and every variable it binds
  * at a held position stands for held syntax, so its occurrences in the
  * right-hand side are held (as `unify` does for a held target).  The
- * right-hand side itself is the function's result position: when every
- * applicable range runs (none is Atom or (Data T)), a held parameter returned
- * there is evaluated like any value in a running position, so that occurrence
- * is not held again.  NULL when allocation fails; the equation itself when
- * nothing changes. */
+ * right-hand side itself is the function's result position: when it is
+ * exactly a variable bound at held positions whose held text runs there
+ * (every applicable range runs, none is Atom or (Data T), and the reading of
+ * each position, prime_held_position_runs, says so), it is evaluated like
+ * any value in a running position, so that occurrence is not held again.
+ * `bare` receives the first held parameter (from 1) that binds a right-hand
+ * side that is exactly a variable, or 0.  NULL when allocation fails; the
+ * equation itself when nothing changes. */
 static Atom *prime_held_equation_for_call(Arena *a, Atom *equation,
                                           const bool *held,
+                                          const uint8_t *data_positions,
+                                          bool result_runs,
+                                          PrimeHeldText reading,
                                           CettaExprIndex nargs,
-                                          bool result_runs) {
+                                          CettaExprIndex *bare) {
+    *bare = 0u;
     if (!equation || equation->kind != ATOM_EXPR || equation->expr.len != 3u)
         return equation;
     Atom *lhs = equation->expr.elems[1];
@@ -49231,10 +49406,25 @@ static Atom *prime_held_equation_for_call(Arena *a, Atom *equation,
             collected = collect_bound_pattern_vars(lhs->expr.elems[i + 1u], &vars);
     Atom *body = equation->expr.elems[2];
     Atom *rhs = NULL;
+    bool runs = false;
+    if (collected && result_runs && body && body->kind == ATOM_VAR &&
+        bound_var_stack_contains(&vars, body->var_id)) {
+        runs = true;
+        for (CettaExprIndex i = 0u; collected && i < nargs; i++) {
+            if (!held[i]) continue;
+            BoundVarStack here;
+            bound_var_stack_init(&here);
+            collected = collect_bound_pattern_vars(lhs->expr.elems[i + 1u], &here);
+            if (collected && bound_var_stack_contains(&here, body->var_id)) {
+                if (*bare == 0u) *bare = i + 1u;
+                runs = runs && prime_held_position_runs(
+                    data_positions ? data_positions[i] : 0u, reading);
+            }
+            bound_var_stack_free(&here);
+        }
+    }
     if (collected)
-        rhs = result_runs && body && body->kind == ATOM_VAR &&
-                bound_var_stack_contains(&vars, body->var_id)
-            ? body : prime_held_wrap_vars(a, body, &vars);
+        rhs = runs ? body : prime_held_wrap_vars(a, body, &vars);
     bound_var_stack_free(&vars);
     if (!rhs) return NULL;
     return rhs == equation->expr.elems[2]
@@ -49365,6 +49555,9 @@ static bool prime_need_try_equation_call_core(
         applicability_errors_free(&type_errors);
         return true;
     }
+    /* The call as written, whose held arguments the held-text reading may
+     * ask about (prime_held_text). */
+    Atom *written_call = atom;
     {
         Atom *held_call = prime_held_apply_positions(
             s, a, atom, equation_env, call_nargs,
@@ -49657,6 +49850,24 @@ static bool prime_need_try_equation_call_core(
          * licenses replacing a fixed-size scalar computation by its value. */
         if (!registry_bound && demanded_by_all) {
             Atom *ready_scalar = prime_need_ready_scalar_result(s, a, closed);
+            /* Held text read as a value here is computed only under the
+             * `runs` reading (prime_held_text).  Under the default with no
+             * trace nothing else is asked. */
+            bool held_text_stays = ready_scalar &&
+                prime_held_text() == PRIME_HELD_TEXT_STAYS;
+            if (ready_scalar && (held_text_stays ||
+                                 prime_held_text_trace_enabled())) {
+                Atom *written = written_call->expr.elems[ai + 1u];
+                if (equation_env && atom_has_vars(written))
+                    written = bindings_apply_if_vars(equation_env, a, written);
+                if (written && atom_prime_held_is(written)) {
+                    prime_held_text_trace(head, ai + 1u, closed, NULL,
+                        "an argument every equation takes apart",
+                        !held_text_stays);
+                    if (held_text_stays)
+                        ready_scalar = NULL;
+                }
+            }
             if (ready_scalar)
                 closed = ready_scalar;
         }
@@ -49711,15 +49922,26 @@ static bool prime_need_try_equation_call_core(
     for (uint32_t ri = 0u; result_runs && ri < result_contracts.len; ri++)
         if (prime_type_is_data(result_contracts.items[ri]))
             result_runs = false;
+    /* Held text returned bare runs where the result runs and the position's
+     * reading says so (prime_held_text). */
+    PrimeHeldText held_reading = any_held ? prime_held_text()
+                                          : PRIME_HELD_TEXT_RUNS;
     for (size_t pi = 0u; any_held && pi < plan_count; pi++) {
+        CettaExprIndex bare = 0u;
         Atom *equation = prime_held_equation_for_call(
-            a, plans[pi].equation, held_args, nargs, result_runs);
+            a, plans[pi].equation, held_args, data_positions, result_runs,
+            held_reading, nargs, &bare);
         if (!equation) {
             bindings_free(&shared_env);
             prime_need_equation_plans_free(plans, plan_count);
             return false;
         }
         plans[pi].equation = equation;
+        /* The readings part here only where the setting decides. */
+        if (bare && result_runs && data_positions &&
+            prime_held_position_follows_setting(data_positions[bare - 1u]))
+            plans[pi].held_event = prime_held_event_encode(bare,
+                (data_positions[bare - 1u] & PRIME_HELD_POSITION_ATOM) != 0u);
     }
 
     if (plan_count>1u) {
@@ -58686,6 +58908,7 @@ static void prime_eval_stack_resume_equation_search_ready(
             .rule_occurrence_id = plan->rule_occurrence_id,
             .matched = false,
             .coverage_only = continuation->current_coverage_only,
+            .held_event = plan->held_event,
         };
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_MATCH_DECISION_EXACT_ATTEMPT);
@@ -90291,9 +90514,13 @@ static PrimeNeedEpisodeCopyPlan *prime_need_episode_copy_plan_new(
                 PrimeNeedCallSourceSlot *ds=calloc(1u,sizeof(*ds));
                 if(!ds)goto fail;
                 *slot_tail=ds;slot_tail=&ds->next;
+                /* The failure path reads errno to tell capacity from refusal,
+                 * so nothing may run between a failed shell and it: the next
+                 * shell initializes arenas, and arena naming resets errno. */
                 ds->inputs=prime_need_episode_copy_inputs_shell(plan,ss->inputs);
+                if(!ds->inputs)goto fail;
                 ds->source=prime_need_episode_copy_production_shell(plan,ss->source);
-                if(!ds->inputs||!ds->source)goto fail;
+                if(!ds->source)goto fail;
                 PrimeNeedCallSlotImage slot={.source=ss,.image=ds};
                 if(!prime_need_episode_copy_append((void **)&plan->slots,
                         &plan->slot_count,sizeof(slot),&slot))goto fail;
