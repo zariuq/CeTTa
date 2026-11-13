@@ -358,9 +358,9 @@
     {
       "source": "llm/command.metta",
       "output": "llm/command.metta",
-      "source_sha256": "095b412a6f8f0d3039c089fdcabec58652f8c3af07ee7e0ac917ac3ca75e3377",
-      "output_sha256": "36a1595da7f3392d7f2fbb3f8f08f04ee879cbda4c88fa113869ba7393ea9686",
-      "edits": 10,
+      "source_sha256": "5250e3b5d95e2caadd8c9df9526d80c32aded10651ccd4b5a05cc7d52e987b32",
+      "output_sha256": "771e2f271e49569f854055b83799ad693cffc099ba5dba7d56fc602c3a465fa2",
+      "edits": 12,
       "code_diagnostics": 0
     },
     {
@@ -382,9 +382,9 @@
     {
       "source": "llm.metta",
       "output": "llm.metta",
-      "source_sha256": "1c951315e57abfaf9fdfb8e5ea47a88fb38d73dc2e84554c8fc6bbe3392281ec",
-      "output_sha256": "7c1af1178c6d628e2b9c0c3c2b15a3c1eb580ded11ba91f77996cae1c336aefd",
-      "edits": 128,
+      "source_sha256": "3e535f17f3b9719d03df82ca8e83b71f7d5bac5b8af923b7aaf6ed1f27917117",
+      "output_sha256": "d4180351adbf6e7250b6d0a553aae7a3a3af13eb1b950b18ef273cb0265e56c8",
+      "edits": 149,
       "code_diagnostics": 0
     },
     {
@@ -474,6 +474,14 @@
       "source_sha256": "5d6db9302e62acfd05ed0f2ac879925d2f6a96b3e909030b590adb007faceb45",
       "output_sha256": "25b45140603a61ccaf191b3a08b16bf36d359f5477489f0dd04e0d9ee3889d2d",
       "edits": 61,
+      "code_diagnostics": 0
+    },
+    {
+      "source": "outcome.metta",
+      "output": "outcome.metta",
+      "source_sha256": "a947b0ca5d4c64d8a69db89f1b94716dc621b71e2a7325795f41610e1cacda38",
+      "output_sha256": "75d9c9ba4d0e35f17dc19503fbadd4e3ee11a459d2249e99473ea7a12035200e",
+      "edits": 19,
       "code_diagnostics": 0
     },
     {
@@ -589,8 +597,8 @@
     {
       "source": "str.metta",
       "output": "str.metta",
-      "source_sha256": "75d9f6dded08f124cfc80ff88d5168f42b1a4a1458e03e1c1b304bf7873c8964",
-      "output_sha256": "4061315f7516c14dc1151e21b948f3593025ab7700e633d3d3a0d7da417a0b65",
+      "source_sha256": "c7ceb6265c539f003b58c6727ae19a218534952caa17db29ee1b5b655752cc1d",
+      "output_sha256": "30792aafafe9ecffe684c2d4edc3dff5caf0369d09426f6df7371a9448dde1b3",
       "edits": 52,
       "code_diagnostics": 0,
       "dialect_replacements": 4

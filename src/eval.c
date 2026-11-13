@@ -23216,9 +23216,12 @@ static bool petta_prepared_pure_equation_source(
         void *context, Space *space, SymbolId head,
         size_t occurrence_ordinal,
         SpaceEquationOccurrenceId occurrence,
-        const Atom *equation, const void **rhs_view_out) {
+        const Atom *equation, const void **rhs_view_out,
+        Atom **execution_out) {
     if (rhs_view_out)
         *rhs_view_out = NULL;
+    if (execution_out)
+        *execution_out = (Atom *)equation;
     PettaProgram *program = context;
     if (!program || !space || head == SYMBOL_ID_NONE ||
         !equation || !rhs_view_out)
@@ -23240,28 +23243,30 @@ static bool petta_prepared_pure_equation_source(
                    program, space, head, &lease, NULL)) {
         return false;
     }
+    /* The candidate of this occurrence carries its plan.  A candidate whose
+     * translator-rule calls were expanded executes its expansion, which is
+     * then compiled in place of the occurrence's own right side. */
     const PettaPlanNode *rhs_plan = NULL;
-    if (occurrence_ordinal < lease.len) {
-        const PettaEquationCandidate *candidate =
-            &lease.items[occurrence_ordinal];
-        if (candidate->equation == equation &&
-            candidate->occurrence.logical_index ==
-                occurrence.logical_index)
-            rhs_plan = candidate->rhs_plan;
-    }
-    if (!rhs_plan) {
-        for (size_t index = 0u; index < lease.len; index++) {
-            const PettaEquationCandidate *candidate =
-                &lease.items[index];
-            if (candidate->equation == equation &&
+    Atom *execution = (Atom *)equation;
+    for (size_t pass = 0u; !rhs_plan && pass < 2u; pass++) {
+        for (size_t index = pass ? 0u : occurrence_ordinal;
+             index < lease.len; index++) {
+            const PettaEquationCandidate *candidate = &lease.items[index];
+            if ((candidate->equation == equation ||
+                 candidate->expanded_execution) &&
                 candidate->occurrence.logical_index ==
                     occurrence.logical_index) {
                 rhs_plan = candidate->rhs_plan;
+                execution = candidate->equation;
                 break;
             }
+            if (!pass)
+                break;
         }
     }
     petta_program_candidate_snapshot_lease_release(&lease);
+    if (execution_out)
+        *execution_out = execution;
     /* Higher-order specialization creates a new equation and compiles its
      * plan at that creation event, but deliberately keeps the derived
      * artifact in the specialization catalog rather than the authored
@@ -87182,7 +87187,11 @@ static bool prepared_pure_program_cache_insert_mode(
         total_structural_equality, program, false, count_store);
 }
 
-/* A source-qualified refusal has no operand payload to retain. */
+/* A source-qualified refusal has no operand payload to retain.  A refusal
+ * already recorded under the same key and revision is the same fact: a
+ * request for a different kind can compile and fail again with the same
+ * report, and storing each repetition would lengthen every later scan of
+ * the entries without bound. */
 static bool prepared_pure_program_cache_insert_decline_head(
     PreparedPureProgramCache *cache, Space *space, SymbolId head, CettaExprLen arity,
     const void *source_identity, CettaLanguageId language_id,
@@ -87192,11 +87201,18 @@ static bool prepared_pure_program_cache_insert_decline_head(
     uint64_t capability_revision =
         language_id == CETTA_LANGUAGE_PETTA && g_library_context
             ? petta_libpl_capability_revision(g_library_context->lib_prolog) : 0u;
-    return head != SYMBOL_ID_NONE &&
-        prepared_pure_program_cache_prepare_revision(cache, space, capability_revision) &&
-        prepared_pure_program_cache_store_entry(cache, space, head, arity,
-            source_identity, language_id, call_mode, kind,
-            entry_arguments_are_values, total_structural_equality, NULL, admission_refused, true);
+    if (head == SYMBOL_ID_NONE ||
+        !prepared_pure_program_cache_prepare_revision(cache, space, capability_revision))
+        return false;
+    for (const PreparedPureCacheEntry *entry = cache->entries; entry; entry = entry->next)
+        if (!entry->program && entry->admission_refused == admission_refused &&
+            prepared_pure_program_cache_entry_matches(entry, space, head, arity,
+                source_identity, language_id, call_mode, kind,
+                entry_arguments_are_values, total_structural_equality))
+            return true;
+    return prepared_pure_program_cache_store_entry(cache, space, head, arity,
+        source_identity, language_id, call_mode, kind,
+        entry_arguments_are_values, total_structural_equality, NULL, admission_refused, true);
 }
 
 static bool prepared_pure_program_cache_insert(
@@ -96233,8 +96249,18 @@ static bool prepared_pure_closed_invocation_try(
                 source_view.root, language_id, call_mode, kind,
                 cache_entry_arguments_are_values,
                 total_structural_equality, &compilation, generation);
-        if (cacheable_program &&
-            compilation.status == CETTA_PREPARED_PURE_COMPILE_UNCERTIFIED &&
+        /* An optional value is refused only when both demands are. An
+         * eager (PeTTa or HE) failure that certified one of them leaves this
+         * request without a certificate, so it pauses the key as an
+         * uncertified failure does; otherwise every later call would compile
+         * and fail again. Prime's call-by-need requests keep their rule. */
+        bool request_uncertified =
+            compilation.status == CETTA_PREPARED_PURE_COMPILE_UNCERTIFIED ||
+            (kind == PREPARED_PURE_PROGRAM_OPTIONAL_VALUE &&
+             call_mode == CETTA_GSLT_PURE_CALL_EAGER &&
+             !(cetta_prepared_pure_compile_refused(&compilation, space, false) &&
+               cetta_prepared_pure_compile_refused(&compilation, space, true)));
+        if (cacheable_program && request_uncertified &&
             space_program_token_matches_live_space(compilation.source, space) &&
             prepared_pure_program_cache_refusal_current(program_cache, space,
                 language_id, generation))
@@ -111160,6 +111186,17 @@ void eval_top_with_registry_petta_plan_outcome(
     const PettaPlanNode *plan, EvalOutcome *outcome) {
     if (!outcome)
         return;
+    /* A directive runs the translator rules it calls once, where it is
+     * translated, as SWI-PeTTa translates a directive before running it. */
+    if (plan && g_library_context && g_library_context->petta_program) {
+        const PettaPlanNode *expanded_plan = NULL;
+        Atom *expanded = petta_program_expand_translator_directive(
+            g_library_context->petta_program, s, expr, plan, &expanded_plan);
+        if (expanded && expanded_plan) {
+            expr = expanded;
+            plan = expanded_plan;
+        }
+    }
     eval_top_with_registry_core(
         s, a, persistent, r, expr, plan,
         &outcome->results, outcome, NULL, NULL, NULL,NULL);

@@ -128,6 +128,27 @@
          ($right (if (== $first ()) $second
            (let* (($head (car-atom $first)) ($tail (cdr-atom $first))
                   ($rest (llm:v1:append $tail $second))) (cons-atom $head $rest)){$head $tail $rest})))){$code $right}))){$code})
+; A list whose rest failed is that failure: cons-atom onto it would splice the
+; failure into the list as two plain atoms that no check finds. A failure
+; inside the head is earlier, so it comes first.
+(= (llm:v1:cons $head $rest)
+   (case $rest
+     (((llm:v1:failure $code)
+       (let $earlier (llm:v1:failure-in $head)
+         (case $earlier (((llm:v1:failure $first) (llm:v1:failure $first)) ($none (llm:v1:failure $code)))){$first $none}){$earlier})
+      ($list (cons-atom $head $list)))))
+; Newest-first accumulation: items in order go onto a newest-first list, and
+; a failure on either side stays the first failure, as llm:v1:append keeps it.
+(= (llm:v1:prepend-reversed $items $out)
+   (case $out
+     (((llm:v1:failure $code) (llm:v1:failure $code))
+      ($ready (case $items
+        (((llm:v1:failure $code) (llm:v1:failure $code))
+         ($list (llm:v1:reverse-onto $list $ready)))){$code $list}))){$code})
+(= (llm:v1:in-order $newest-first)
+   (case $newest-first
+     (((llm:v1:failure $code) (llm:v1:failure $code))
+      ($list (llm:v1:reverse-onto $list ())))))
 (= (llm:v1:count $value)
    (if
      (== $value JsonNull)
@@ -237,7 +258,7 @@
    (if (== $blocks ()) ()
      (let* (($head (car-atom $blocks)) ($tail (cdr-atom $blocks))
             ($part (llm:v1:block $protocol $head $status))
-            ($rest (llm:v1:blocks $protocol $tail $status))) (cons-atom $part $rest)){$head $tail $part $rest}))
+            ($rest (llm:v1:blocks $protocol $tail $status))) (llm:v1:cons $part $rest)){$head $tail $part $rest}))
 (= (llm:v1:block $protocol $block $status)
    (let* (($type (llm:v1:required $block "type"))
            ($kind (llm:v1:text $type)))
@@ -303,7 +324,7 @@
      (let* (($head (car-atom $items)) ($tail (cdr-atom $items))
             ($item (llm:v1:response-item $head $default-status))
             ($rest (llm:v1:responses-items $tail $default-status)))
-       (cons-atom $item $rest)){$head $tail $item $rest}))
+       (llm:v1:cons $item $rest)){$head $tail $item $rest}))
 (= (llm:v1:response-item $item $default-status)
    (let* (($type (llm:v1:required $item "type")) ($kind (llm:v1:text $type)))
      (case $kind
@@ -335,7 +356,7 @@
              ($rest (llm:v1:chat-calls $tail $status)))
        (let
          $validated-output-11
-         (cons-atom $part $rest)
+         (llm:v1:cons $part $rest)
          (llm:v1:validated ($ignored9) $validated-output-11)){$validated-output-11}){$call $tail $type $ignored9 $function $id $name $args $part $rest}))
 (= (llm:v1:optional-array $value)
    (if (== $value JsonNull) () (llm:v1:array $value)))
@@ -381,7 +402,7 @@
    (if (== $choices ()) ()
      (let* (($head (car-atom $choices)) ($tail (cdr-atom $choices))
             ($item (llm:v1:chat-choice $head)) ($rest (llm:v1:chat-choices $tail)))
-       (cons-atom $item $rest)){$head $tail $item $rest}))
+       (llm:v1:cons $item $rest)){$head $tail $item $rest}))
 (= (llm:v1:decoded $protocol $wire)
    (let* (($version (llm:v1:version $protocol))
            ($ignored11 (if (llm:v1:object? $wire) True (llm:v1:failure expected-object)))
@@ -474,7 +495,7 @@
              ($rest (llm:v1:checked-text-blocks $tail)))
        (let
          $validated-output-16
-         (if (== $kind (JsonString "text")) (cons-atom $head $rest) (llm:v1:failure unsupported-content))
+         (if (== $kind (JsonString "text")) (llm:v1:cons $head $rest) (llm:v1:failure unsupported-content))
          (llm:v1:validated ($ignored) $validated-output-16)){$validated-output-16}){$head $tail $kind $text $ignored $rest}))
 (= (llm:v1:attachment $protocol $value)
    (let* (($source (llm:v1:required $value "protocol"))
@@ -517,7 +538,7 @@
              ($rest (llm:v1:request-calls $protocol $tail)))
        (let
          $validated-output-18
-         (cons-atom $item $rest)
+         (llm:v1:cons $item $rest)
          (llm:v1:validated ($checked) $validated-output-18)){$validated-output-18}){$head $tail $function $id $name $args $checked $bytes $input $item $rest}))
 (= (llm:v1:reasoning $protocol $blocks)
    (if
@@ -532,7 +553,7 @@
                  (or (== $type (JsonString "thinking")) (== $type (JsonString "redacted_thinking")))
                  (== $type (JsonString "reasoning"))))
              ($rest (llm:v1:reasoning $protocol $tail)))
-       (if $accepted (cons-atom $head $rest) (llm:v1:failure incompatible-reasoning))){$head $tail $type $accepted $rest}))
+       (if $accepted (llm:v1:cons $head $rest) (llm:v1:failure incompatible-reasoning))){$head $tail $type $accepted $rest}))
 (= (llm:v1:anthropic-message $message)
    (let* (($raw-role (llm:v1:required $message "role"))
            ($role (llm:v1:text $raw-role))
@@ -578,75 +599,144 @@
                    (JsonObject ((JsonPair "role" $raw-role) (JsonPair "content" (JsonArray $blocks)))))
                  (llm:v1:validated ($ignored) $validated-output-21)){$validated-output-21}){$text $reasoning-json $reasoning-list $reasoning $calls-json $calls $ignored $tools $first $blocks}
              (llm:v1:failure unsupported-message-role)))))))
+; The conversation is built newest first and put in order once, so a message
+; costs its own size, however long the conversation. $turns holds finished
+; turns newest first. $open is the turn adjacent messages of its role still
+; join: (llm:v1:turn FIRST BLOCKS JOINED RESULTS-ONLY), BLOCKS newest first
+; (or the turn's first failure), JOINED once a second message has joined it,
+; and RESULTS-ONLY while every block is a tool result. A failed message is a
+; finished turn of its own, so the first failure in message order is the one
+; the wire check finds.
 (= (llm:v1:anthropic-conversation $messages $role-policy $system $conversation)
+   (llm:v1:anthropic-turns $messages $role-policy $system $conversation ()))
+(= (llm:v1:anthropic-turns $messages $role-policy $system $turns $open)
    (if
      (== $messages ())
-     (llm:v1:conversation $system $conversation)
+     (let* (($closed (llm:v1:close-turn $open $turns))
+             ($instructions (llm:v1:in-order $system))
+             ($conversation (llm:v1:reverse-onto $closed ())))
+       (llm:v1:conversation $instructions $conversation)){$closed $instructions $conversation}
      (let* (($head (car-atom $messages))
              ($tail (cdr-atom $messages))
              ($raw-role (llm:v1:required $head "role"))
              ($role (llm:v1:text $raw-role)))
        (if
          (or (== $role "system") (== $role "developer"))
-         (if
-           (not (== $conversation ()))
-           (llm:v1:failure late-system-instructions)
-           (if
-             (and (== $role "developer") (not (== $role-policy (JsonString "merge-system-developer"))))
-             (llm:v1:failure unsupported-developer-role)
-             (let* (($content (llm:v1:get $head "content"))
-                     ($blocks (llm:v1:text-blocks $content))
-                     ($next (llm:v1:append $system $blocks)))
-               (llm:v1:anthropic-conversation $tail $role-policy $next $conversation)){$content $blocks $next}))
+         (let
+           $refusal
+           (llm:v1:instruction-refusal $role $role-policy $turns $open)
+           (case
+             $refusal
+             (((llm:v1:failure $code) (llm:v1:refused-conversation $code $system $turns $open))
+               ($admitted
+                 (let* (($content (llm:v1:get $head "content"))
+                         ($blocks (llm:v1:text-blocks $content))
+                         ($next (llm:v1:prepend-reversed $blocks $system)))
+                   (llm:v1:anthropic-turns $tail $role-policy $next $turns $open)){$content $blocks $next}))){$code $admitted}){$refusal}
          (let* (($message (llm:v1:anthropic-message $head))
-                 ($next-22 (llm:v1:merge-anthropic $conversation $message)))
-           (llm:v1:anthropic-conversation $tail $role-policy $system $next-22)){$message $next-22})){$head $tail $raw-role $role}))
+                 ($joined (llm:v1:join-turn $open $message)))
+           (case
+             $joined
+             (((llm:v1:joined $next-open)
+                (llm:v1:anthropic-turns $tail $role-policy $system $turns $next-open))
+               ($separate
+                 (let* (($next-turns (llm:v1:close-turn $open $turns))
+                         ($opened (llm:v1:open-turn $message)))
+                   (llm:v1:anthropic-turns $tail $role-policy $system $next-turns $opened)){$next-turns $opened}))){$next-open $separate}){$message $joined})){$head $tail $raw-role $role}))
+(= (llm:v1:instruction-refusal $role $role-policy $turns $open)
+   (if
+     (not (and (== $turns ()) (== $open ())))
+     (llm:v1:failure late-system-instructions)
+     (if
+       (and (== $role "developer") (not (== $role-policy (JsonString "merge-system-developer"))))
+       (llm:v1:failure unsupported-developer-role)
+       True)))
+; A refused instruction is the outcome unless an earlier message failed: the
+; conversation so far then carries that earlier failure to the wire check.
+(= (llm:v1:refused-conversation $code $system $turns $open)
+   (let* (($closed (llm:v1:close-turn $open $turns))
+           ($earlier (llm:v1:failure-in ($system $closed))))
+     (case
+       $earlier
+       (((llm:v1:failure $first)
+          (let* (($instructions (llm:v1:in-order $system))
+                  ($conversation (llm:v1:reverse-onto $closed ())))
+            (llm:v1:conversation $instructions $conversation)){$instructions $conversation})
+         ($none (llm:v1:failure $code))))))
+(= (llm:v1:open-turn $message)
+   (case
+     $message
+     (((llm:v1:failure $code) (llm:v1:failure $code))
+       ($object
+         (let* (($content (llm:v1:get $message "content"))
+                 ($blocks (llm:v1:array $content))
+                 ($results-only (llm:v1:tool-results? $blocks))
+                 ($newest-first (llm:v1:prepend-reversed $blocks ())))
+           (llm:v1:turn $message $newest-first False $results-only)){$content $blocks $results-only $newest-first}))))
 ; Merge only adjacent equal roles; a new tool result cannot follow user text.
-(= (llm:v1:merge-anthropic $messages $message)
+; Once the turn holds a failure, that earlier failure is kept.
+(= (llm:v1:join-turn $open $message)
+   (case
+     $open
+     (((llm:v1:turn $first $blocks $joined $results-only)
+        (let* (($old-role (llm:v1:get $first "role"))
+                ($new-role (llm:v1:get $message "role")))
+          (if
+            (== $old-role $new-role)
+            (let* (($content (llm:v1:get $message "content"))
+                    ($new (llm:v1:array $content))
+                    ($late (llm:v1:late-tool-result? $new-role $new $blocks $results-only))
+                    ($next (llm:v1:prepend-reversed $new $blocks))
+                    ($next-results-only (if $results-only (llm:v1:tool-results? $new) False)))
+              (if
+                $late
+                (llm:v1:joined (llm:v1:failure late-tool-result))
+                (llm:v1:joined (llm:v1:turn $first $next True $next-results-only)))){$content $new $late $next $next-results-only}
+            separate)){$old-role $new-role})
+       ($none separate))))
+(= (llm:v1:late-tool-result? $role $new $blocks $results-only)
    (if
-     (== $messages ())
-     (cons-atom $message ())
-     (let* (($head (car-atom $messages))
-             ($tail (cdr-atom $messages)))
-       (if
-         (not (== $tail ()))
-         (let $rest (llm:v1:merge-anthropic $tail $message) (cons-atom $head $rest)){$rest}
-         (let* (($old-role (llm:v1:get $head "role"))
-                 ($new-role (llm:v1:get $message "role")))
+     (== $role (JsonString "user"))
+     (case
+       $new
+       (((llm:v1:failure $code) False)
+         ($list
            (if
-             (not (== $old-role $new-role))
-             (let $pair (cons-atom $message ()) (cons-atom $head $pair)){$pair}
-             (let* (($old-content (llm:v1:get $head "content"))
-                     ($old (llm:v1:array $old-content))
-                     ($new-content (llm:v1:get $message "content"))
-                     ($new (llm:v1:array $new-content))
-                     ($ignored
-                       (if
-                         (and (== $new-role (JsonString "user")) (not (== $new ())))
-                         (let* (($first (car-atom $new))
-                                 ($type (llm:v1:get $first "type")))
-                           (if
-                             (== $type (JsonString "tool_result"))
-                             (llm:v1:only-tool-results $old)
-                             True)){$first $type}
-                         True))
-                     ($both (llm:v1:append $old $new))
-                     ($merged (llm:v1:with $head "content" (JsonArray $both))))
-               (let
-                 $validated-output-23
-                 (cons-atom $merged ())
-                 (llm:v1:validated ($ignored) $validated-output-23)){$validated-output-23}){$old-content $old $new-content $new $ignored $both $merged})){$old-role $new-role})){$head $tail}))
-(= (llm:v1:only-tool-results $blocks)
+             (== $list ())
+             False
+             (let* (($first (car-atom $list))
+                     ($kind (llm:v1:get $first "type")))
+               (if
+                 (== $kind (JsonString "tool_result"))
+                 (case $blocks (((llm:v1:failure $earlier) False) ($ready (not $results-only)))){$earlier $ready}
+                 False)){$first $kind})))){$code $list}
+     False))
+(= (llm:v1:tool-results? $blocks)
+   (case
+     $blocks
+     (((llm:v1:failure $code) False)
+       ($list
+         (if
+           (== $list ())
+           True
+           (let* (($head (car-atom $list))
+                   ($tail (cdr-atom $list))
+                   ($kind (llm:v1:get $head "type")))
+             (if (== $kind (JsonString "tool_result")) (llm:v1:tool-results? $tail) False)){$head $tail $kind})))))
+(= (llm:v1:close-turn $open $turns)
    (if
-     (== $blocks ())
-     True
-     (let* (($head (car-atom $blocks))
-             ($tail (cdr-atom $blocks))
-             ($kind (llm:v1:get $head "type")))
-       (if
-         (== $kind (JsonString "tool_result"))
-         (llm:v1:only-tool-results $tail)
-         (llm:v1:failure late-tool-result))){$head $tail $kind}))
+     (== $open ())
+     $turns
+     (let $turn (llm:v1:finished-turn $open) (cons-atom $turn $turns)){$turn}))
+(= (llm:v1:finished-turn $open)
+   (case
+     $open
+     (((llm:v1:turn $first $blocks $joined $results-only)
+        (if
+          $joined
+          (let $in-order (llm:v1:in-order $blocks) (llm:v1:with $first "content" (JsonArray $in-order))){$in-order}
+          $first))
+       ($failure $failure))))
 (= (llm:v1:response-message $message $role-policy)
    (let* (($role (llm:v1:required $message "role"))
            ($content (llm:v1:get $message "content"))
@@ -709,10 +799,13 @@
              $validated-output-27
              (llm:v1:append $first $tools)
              (llm:v1:validated ($ignored $ignored-role) $validated-output-27)){$validated-output-27}){$ignored $text $reasoning-json $reasoning-list $reasoning $calls-json $calls $ignored-role $tools $first}))))
+; Built newest first and put in order once, as the Anthropic conversation is.
 (= (llm:v1:response-conversation $messages $role-policy $system $items)
    (if
      (== $messages ())
-     (llm:v1:conversation $system $items)
+     (let* (($instructions (llm:v1:reverse-onto $system ()))
+             ($input (llm:v1:in-order $items)))
+       (llm:v1:conversation $instructions $input)){$instructions $input}
      (let* (($head (car-atom $messages))
              ($tail (cdr-atom $messages))
              ($role (llm:v1:required $head "role")))
@@ -722,18 +815,30 @@
            (or (== $role (JsonString "system")) (== $role (JsonString "developer"))))
          (if
            (not (== $items ()))
-           (llm:v1:failure late-system-instructions)
+           (llm:v1:refused-items late-system-instructions $system $items)
+           ; This instruction's failure is the outcome, whatever follows.
            (let* (($text (llm:v1:required $head "content"))
-                   ($checked (llm:v1:text $text))
-                   ($single (cons-atom $text ()))
-                   ($next (llm:v1:append $system $single)))
-             (let
-               $validated-output-29
-               (llm:v1:response-conversation $tail $role-policy $next $items)
-               (llm:v1:validated ($checked) $validated-output-29)){$validated-output-29}){$text $checked $single $next})
+                   ($checked (llm:v1:text $text)))
+             (case
+               $checked
+               (((llm:v1:failure $code) (llm:v1:failure $code))
+                 ($valid
+                   (let $next (cons-atom $text $system)
+                     (llm:v1:response-conversation $tail $role-policy $next $items)){$next}))){$code $valid}){$text $checked})
          (let* (($new (llm:v1:response-message $head $role-policy))
-                 ($next-30 (llm:v1:append $items $new)))
+                 ($next-30 (llm:v1:prepend-reversed $new $items)))
            (llm:v1:response-conversation $tail $role-policy $system $next-30)){$new $next-30})){$head $tail $role}))
+(= (llm:v1:refused-items $code $system $items)
+   (let
+     $earlier
+     (llm:v1:failure-in $items)
+     (case
+       $earlier
+       (((llm:v1:failure $first)
+          (let* (($instructions (llm:v1:reverse-onto $system ()))
+                  ($input (llm:v1:in-order $items)))
+            (llm:v1:conversation $instructions $input)){$instructions $input})
+         ($none (llm:v1:failure $code))))))
 (= (llm:v1:tools $protocol $tools)
    (if
      (== $tools ())
@@ -761,7 +866,7 @@
              ($rest (llm:v1:tools $protocol $tail)))
        (let
          $validated-output-31
-         (cons-atom $item $rest)
+         (llm:v1:cons $item $rest)
          (llm:v1:validated ($ignored-type $checked $ignored-schema) $validated-output-31)){$validated-output-31}){$head $tail $type $ignored-type $fn $name $checked $schema $ignored-schema $description $description-value $item $rest}))
 (= (llm:v1:tool-choice $protocol $choice $policy $thinking)
    (let
@@ -801,13 +906,18 @@
      (JsonObject ((JsonPair "type" (JsonString "ephemeral")) (JsonPair "ttl" $ttl)))))
 (= (llm:v1:cache-last $blocks)
    (let $marker (llm:v1:cache-marker JsonNull) (llm:v1:cache-last-with $marker $blocks)))
+; Failed blocks stay that failure; marking would rewrite its code.
 (= (llm:v1:cache-last-with $marker $blocks)
+   (case $blocks
+     (((llm:v1:failure $code) (llm:v1:failure $code))
+      ($list (llm:v1:cache-last-list $marker $list)))))
+(= (llm:v1:cache-last-list $marker $blocks)
    (if (== $blocks ()) ()
      (let* (($head (car-atom $blocks)) ($tail (cdr-atom $blocks)))
        (if (== $tail ())
          (let $cached (llm:v1:with $head "cache_control" $marker)
            (cons-atom $cached ())){$cached}
-         (let $rest (llm:v1:cache-last-with $marker $tail) (cons-atom $head $rest)){$rest})){$head $tail}))
+         (let $rest (llm:v1:cache-last-list $marker $tail) (cons-atom $head $rest)){$rest})){$head $tail}))
 ; A growing conversation caches at its newest user message and at the user
 ; message that ended the previous request, so each call reads the prefix the
 ; previous call wrote and writes only the new turn.
@@ -874,7 +984,7 @@
      (case
        (car-atom $pairs)
        (((JsonPair $key $value) (let* (($present (llm:v1:get $body $key)) ($reserved (llm:v1:member? $key ("model" "messages" "input" "max_tokens" "max_completion_tokens" "max_output_tokens" "stream"))) ($tail (cdr-atom $pairs))) (if (or $reserved (not (== $present JsonNull))) (llm:v1:failure conflicting-extension) (let $next (llm:v1:with $body $key $value) (llm:v1:extensions $tail $next)){$next})){$present $reserved $tail}))){$key $value}))
-(= (llm:v1:encode-value $protocol $request)
+(= (llm:v1:wire-value $protocol $request)
    (let* (($version (llm:v1:version $protocol))
            ($model (llm:v1:required $request "model"))
            ($checked-request (llm:v1:request-fields $request))
@@ -948,7 +1058,6 @@
                  (((JsonObject $pairs) $pairs) ($bad (llm:v1:failure expected-object)))){$pairs $bad}))
            ($wire (llm:v1:extensions $extensions $with-reasoning))
            ($checked-wire (llm:v1:checked $wire))
-           ($body-text (llm:v1:render $checked-wire))
            ($path
              (case
                $protocol
@@ -957,16 +1066,18 @@
                  ("chat-completions" "/chat/completions")))))
      (let
        $validated-output-33
-       (llm:v1:encoded $path $body-text)
+       (llm:v1:wire $path $checked-wire)
        (llm:v1:validated
          ($version $checked-request $model-name $ignored-count $ignored-stream $valid-messages $valid-options $choice-tools-ready)
          $validated-output-33))))
 (= (llm:v1:join-text $separator $items)
    (if (== $items ()) ""
-     (let* (($head (car-atom $items)) ($text (llm:v1:text $head)) ($tail (cdr-atom $items)))
-       (if (== $tail ()) $text
-         (let* (($rest (llm:v1:join-text $separator $tail)) ($suffix (str:concat $separator $rest)))
-           (str:concat $text $suffix)){$rest $suffix})){$head $text $tail}))
+     (let $texts (llm:v1:texts $items) (str:join $separator $texts)){$texts}))
+(= (llm:v1:texts $items)
+   (if (== $items ()) ()
+     (let* (($head (car-atom $items)) ($text (llm:v1:text $head)) ($tail (cdr-atom $items))
+            ($rest (llm:v1:texts $tail)))
+       (llm:v1:cons $text $rest)){$head $text $tail $rest}))
 (= (llm:v1:encode $protocol $text)
    (function
      (case
@@ -981,11 +1092,65 @@
 (= (llm:v1:decode-parsed $protocol $value)
    (case $value (((llm:v1:failure $code) (llm:v1:failure $code))
      ($wire (llm:v1:decoded $protocol $wire)))))
-(= (llm:v1:encode-parsed $protocol $value)
+(= (llm:v1:wire-parsed $protocol $value)
    (case $value (((llm:v1:failure $code) (llm:v1:failure $code))
      ($request (let $validation (llm:v1:validate-request $request)
        (case $validation (((llm:v1:failure $code) (llm:v1:failure $code))
-         ($ok (llm:v1:encode-value $protocol $request)))){$code $ok}){$validation}))){$code})
+         ($ok (llm:v1:wire-value $protocol $request)))){$code $ok}){$validation}))){$code})
+(= (llm:v1:encode-parsed $protocol $value)
+   (let $wire (llm:v1:wire-parsed $protocol $value) (llm:v1:rendered $wire)))
+; A request's wire is its path and its checked body, still a JSON value. The
+; text entries render it here; the value entries hand it to the caller.
+(= (llm:v1:encode-value $protocol $request)
+   (let $wire (llm:v1:wire-value $protocol $request) (llm:v1:rendered $wire)))
+(= (llm:v1:rendered $wire)
+   (case $wire
+     (((llm:v1:wire $path $body)
+       (let $text (llm:v1:render $body) (llm:v1:encoded $path $text)){$text})
+      ($failure $failure))))
+; A failed body is the wire's failure.
+(= (llm:v1:wire-checked $wire)
+   (case $wire
+     (((llm:v1:wire $path (llm:v1:failure $code)) (llm:v1:failure $code))
+      ($other $other))))
+; A value entry holds its value to the parser's contract: no object repeats
+; a key. Text with a repeated key never parses, so both entries refuse it.
+(= (llm:v1:held $value)
+   (if (llm:v1:distinct? $value) $value (llm:v1:failure invalid-or-ambiguous-json)))
+(= (llm:v1:distinct? $value)
+   (case $value
+     (((JsonObject $pairs) (llm:v1:distinct-pairs? $pairs ()))
+      ((JsonArray $items) (llm:v1:distinct-items? $items))
+      ($scalar True))))
+(= (llm:v1:distinct-pairs? $pairs $seen)
+   (if (== $pairs ()) True
+     (case (car-atom $pairs)
+       (((JsonPair $key $value)
+         (if (llm:v1:member? $key $seen) False
+           (if (llm:v1:distinct? $value)
+             (let* (($tail (cdr-atom $pairs)) ($next (cons-atom $key $seen)))
+               (llm:v1:distinct-pairs? $tail $next)){$tail $next}
+             False)))
+        ($other True))){$key $value $other}))
+(= (llm:v1:distinct-items? $items)
+   (if (== $items ()) True
+     (let $head (car-atom $items)
+       (if (llm:v1:distinct? $head)
+         (let $tail (cdr-atom $items) (llm:v1:distinct-items? $tail)){$tail}
+         False)){$head}))
+; The wire of a request that is already a JSON value, as llm:v1:parse builds
+; it: the body is checked and left unrendered, so a caller that adjusts it
+; renders once.
+(= (llm:v1:encode-wire $protocol $value)
+   (function
+     (case
+       (let* (($name (llm:v1:protocol $protocol))
+               ($request (llm:v1:held $value))
+               ($result (llm:v1:wire-parsed $name $request)))
+         (llm:v1:wire-checked $result)){$name $request $result}
+       (((llm:v1:failure $code) (return (llm:v1:error $code)))
+         ((Error $source $reason) (return (llm:v1:error invalid-protocol-data)))
+         ($wire (return (llm:v1:ok $wire))))){$code $source $reason $wire}))
 (= (llm:v1:replay-parsed $value $choice)
    (case $value (((llm:v1:failure $code) (llm:v1:failure $code))
      ($result (llm:v1:replay-value $result $choice)))))
@@ -1223,6 +1388,9 @@
 (: llm:v1:with (-> Atom Atom Atom %Undefined%))
 (: llm:v1:without (-> Atom Atom %Undefined%))
 (: llm:v1:append (-> Atom Atom %Undefined%))
+(: llm:v1:prepend-reversed (-> Atom Atom %Undefined%))
+(: llm:v1:in-order (-> Atom %Undefined%))
+(: llm:v1:cons (-> Atom Atom %Undefined%))
 (: llm:v1:count (-> Atom %Undefined%))
 (: llm:v1:counter (-> Atom Atom %Undefined%))
 (: llm:v1:usage (-> Atom Atom %Undefined%))
@@ -1252,15 +1420,24 @@
 (: llm:v1:reasoning (-> Atom Atom %Undefined%))
 (: llm:v1:anthropic-message (-> Atom %Undefined%))
 (: llm:v1:anthropic-conversation (-> Atom Atom Atom Atom %Undefined%))
-(: llm:v1:merge-anthropic (-> Atom Atom %Undefined%))
-(: llm:v1:only-tool-results (-> Atom %Undefined%))
+(: llm:v1:anthropic-turns (-> Atom Atom Atom Atom Atom %Undefined%))
+(: llm:v1:instruction-refusal (-> Atom Atom Atom Atom %Undefined%))
+(: llm:v1:refused-conversation (-> Atom Atom Atom Atom %Undefined%))
+(: llm:v1:open-turn (-> Atom %Undefined%))
+(: llm:v1:join-turn (-> Atom Atom %Undefined%))
+(: llm:v1:late-tool-result? (-> Atom Atom Atom Atom %Undefined%))
+(: llm:v1:tool-results? (-> Atom %Undefined%))
+(: llm:v1:close-turn (-> Atom Atom %Undefined%))
+(: llm:v1:finished-turn (-> Atom %Undefined%))
 (: llm:v1:response-message (-> Atom Atom %Undefined%))
 (: llm:v1:response-conversation (-> Atom Atom Atom Atom %Undefined%))
+(: llm:v1:refused-items (-> Atom Atom Atom %Undefined%))
 (: llm:v1:tools (-> Atom Atom %Undefined%))
 (: llm:v1:tool-choice (-> Atom Atom Atom Atom %Undefined%))
 (: llm:v1:cache-last (-> Atom %Undefined%))
 (: llm:v1:cache-marker (-> Atom %Undefined%))
 (: llm:v1:cache-last-with (-> Atom Atom %Undefined%))
+(: llm:v1:cache-last-list (-> Atom Atom %Undefined%))
 (: llm:v1:cache-message (-> Atom Atom %Undefined%))
 (: llm:v1:reverse-onto (-> Atom Atom %Undefined%))
 (: llm:v1:cache-newest (-> Atom Atom Atom %Undefined%))
@@ -1268,7 +1445,17 @@
 (: llm:v1:reasoning-options (-> Atom Atom Atom %Undefined%))
 (: llm:v1:extensions (-> Atom Atom %Undefined%))
 (: llm:v1:encode-value (-> Atom Atom %Undefined%))
+(: llm:v1:wire-value (-> Atom Atom %Undefined%))
+(: llm:v1:wire-parsed (-> Atom Atom %Undefined%))
+(: llm:v1:rendered (-> Atom %Undefined%))
+(: llm:v1:wire-checked (-> Atom %Undefined%))
+(: llm:v1:held (-> Atom %Undefined%))
+(: llm:v1:distinct? (-> Atom %Undefined%))
+(: llm:v1:distinct-pairs? (-> Atom Atom %Undefined%))
+(: llm:v1:distinct-items? (-> Atom %Undefined%))
+(: llm:v1:encode-wire (-> %Undefined% %Undefined% %Undefined%))
 (: llm:v1:join-text (-> Atom Atom %Undefined%))
+(: llm:v1:texts (-> Atom %Undefined%))
 (: llm:v1:encode (-> %Undefined% %Undefined% %Undefined%))
 (: llm:v1:protocol (-> Atom %Undefined%))
 (: llm:v1:request-fields (-> Atom %Undefined%))

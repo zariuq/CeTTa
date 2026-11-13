@@ -929,7 +929,7 @@ endif
 ifeq ($(ENABLE_PETTA_TYPECHECK_CENSUS),1)
 PETTA_TYPECHECK_CENSUS_SRC = src/petta_typecheck_census.c
 endif
-SRC = src/ready_queue.c src/symbol.c src/scalar_trie.c src/atom.c src/term_graph.c src/delay_service.c src/string_ops.c src/str_natives.c src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/abt.c src/parser.c $(COMPILED_READER_RUNTIME_SRC) src/mm2_lower.c src/subst_tree.c src/space.c src/registered_symbols.c src/registry_resolver.c src/space_match_backend.c src/match.c src/binding/rule.c src/binding/closure.c src/binding/frame_schema.c src/binding/slot_store.c src/binding/activation_view.c src/match_decision.c src/select/code_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/answer_bank.c src/table_store.c src/search_machine.c src/search_control_advice.c src/petta_program.c src/petta_type_fact_provider_v1.c src/petta_builtin_registry.c src/petta_typecheck_v3_decision_v1.c src/petta_typecheck_v3.c src/generated/petta_typecheck_v3_core_v1.generated.c src/generated/petta_typecheck_v3_core_provider_catalog_v1.generated.c src/petta_search_machine.c $(PETTA_TYPECHECK_V2_SRC) src/petta_specializer.c src/fixpoint.c src/rule_machine.c $(LIB_PROLOG_SRC) src/term_universe.c src/stats.c src/parallel_executor.c src/prime_need.c src/petta_semantics.c src/petta_numeric.c src/petta_runtime.c src/prepared_pure_machine.c src/owned_execution.c src/answer_storage.c src/fold_algebra.c src/native_fold.c src/exec_saturation.c src/transform_core.c src/open_equation_machine.c src/eval.c src/grounded.c src/he_macro_expansion.c src/he_typing.c src/he_typing_authority.c src/generated/he_typing_consistency_core_source_binding_v1.generated.c src/generated/he_profiled_type_inference_core_source_binding_v1.generated.c src/inference_checker.c src/nik_direct_authority.c src/nik_hosted_calculus.c src/nik_licensed_implementation_selection.c src/nik_runtime.c src/prime_semantics.c src/generated/prime_typing_closed_formation_source_binding_v1.generated.c src/text_source.c src/native_handle.c src/native_sha256.c src/native_journal.c src/mork_space_bridge_runtime.c src/library.c src/library_pattern.c src/library_hol.c src/langdef_pack.c src/gslt_provider_runtime.c src/gslt_space_fact_provider_v1.c src/gslt_finite_fact_provider_v1.c src/gslt_revisioned_space_provider_v1.c src/gslt_abt_provider_v1.c src/gslt_horn_runtime.c src/gslt_dense_bitset_v1.c src/gslt_compiled_runtime.c src/gslt_indexed_instruction_decoder_v1.c src/gslt_indexed_value_table_v1.c src/gslt_split_indexed_table_v1.c src/gslt_literal_hole_program_v1.c src/gslt_u32_index_v1.c src/gslt_u32_slice_arena_v1.c src/gslt_epoch_slots_v1.c src/gslt_ground_dense_term_v1.c src/gslt_language_runtime.c src/gslt_pure_provider_v1.c src/gslt_support_transform_runtime.c src/generated/prime_nik_authorities_v1.generated.c src/generated/gslt_il_language_v1.generated.c src/generated/metta_interact_language_v1.generated.c src/generated/mm2_gslt_profile_v1.generated.c src/generated/subzero_language_v1.generated.c src/generated/zero_language_v1.generated.c src/generated/zero_exp_language_v1.generated.c src/generated/zero_emit_language_v1.generated.c src/generated/zero_interact_language_v1.generated.c src/generated/zero_interact_provider_catalog_v1.generated.c src/generated/zerouv_language_v1.generated.c src/he_small_step_pack.c src/lib_parse_native_grammar.c src/lib_parse_inference_native.c experiments/gslt2parse_foundation/native/finite_horn_gslt_v1.c experiments/gslt2parse_foundation/native/finite_horn_ground_term_v1.c experiments/gslt2parse_foundation/native/parser_term_projection_v1.c experiments/gslt2parse_foundation/native/parser_pack_abi_v1.c experiments/gslt2parse_foundation/native/parser_action_bytecode_v1.c experiments/gslt2parse_foundation/native/parser_pack_native_v1.c experiments/gslt2parse_foundation/native/parser_pack_lexical_v1.c experiments/gslt2parse_foundation/native/parser_pack_gll_v1.c experiments/gslt2parse_foundation/native/regular_span_dfa_v1.c experiments/gslt2parse_foundation/native/regular_span_nfa_v1.c $(PYTHON_SRC) src/session.c src/lang.c src/rhocalc_core.c src/rhocalc_syntax.c src/compile.c src/runtime.c src/cetta_stdlib.c native/native_modules.c src/main.c src/foreign_provider.c src/runtime_prelude.c src/runtime_session.c src/state_cell.c src/raw_source_region.c src/term_domain.c src/weight_ledger.c src/ordinal_priority.c src/native_cost.c src/native_cost_graph.c src/resource_wave.c src/native_space_agenda.c src/library_presentation.c src/support_view.c
+SRC = src/ready_queue.c src/symbol.c src/scalar_trie.c src/atom.c src/term_graph.c src/delay_service.c src/string_ops.c src/str_natives.c src/binding/frame_identity.c src/name_key.c src/atom_blob.c src/abt.c src/parser.c $(COMPILED_READER_RUNTIME_SRC) src/mm2_lower.c src/subst_tree.c src/space.c src/registered_symbols.c src/registry_resolver.c src/space_match_backend.c src/match.c src/binding/rule.c src/binding/closure.c src/binding/frame_schema.c src/binding/slot_store.c src/binding/activation_view.c src/match_decision.c src/select/code_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/answer_bank.c src/table_store.c src/search_machine.c src/search_control_advice.c src/petta_program.c src/petta_translator_expansion.c src/petta_type_fact_provider_v1.c src/petta_builtin_registry.c src/petta_typecheck_v3_decision_v1.c src/petta_typecheck_v3.c src/generated/petta_typecheck_v3_core_v1.generated.c src/generated/petta_typecheck_v3_core_provider_catalog_v1.generated.c src/petta_search_machine.c $(PETTA_TYPECHECK_V2_SRC) src/petta_specializer.c src/fixpoint.c src/rule_machine.c $(LIB_PROLOG_SRC) src/term_universe.c src/stats.c src/parallel_executor.c src/prime_need.c src/petta_semantics.c src/petta_numeric.c src/petta_runtime.c src/prepared_pure_machine.c src/owned_execution.c src/answer_storage.c src/fold_algebra.c src/native_fold.c src/exec_saturation.c src/transform_core.c src/open_equation_machine.c src/eval.c src/grounded.c src/he_macro_expansion.c src/he_typing.c src/he_typing_authority.c src/generated/he_typing_consistency_core_source_binding_v1.generated.c src/generated/he_profiled_type_inference_core_source_binding_v1.generated.c src/inference_checker.c src/nik_direct_authority.c src/nik_hosted_calculus.c src/nik_licensed_implementation_selection.c src/nik_runtime.c src/prime_semantics.c src/generated/prime_typing_closed_formation_source_binding_v1.generated.c src/text_source.c src/native_handle.c src/native_sha256.c src/native_journal.c src/mork_space_bridge_runtime.c src/library.c src/library_pattern.c src/library_hol.c src/langdef_pack.c src/gslt_provider_runtime.c src/gslt_space_fact_provider_v1.c src/gslt_finite_fact_provider_v1.c src/gslt_revisioned_space_provider_v1.c src/gslt_abt_provider_v1.c src/gslt_horn_runtime.c src/gslt_dense_bitset_v1.c src/gslt_compiled_runtime.c src/gslt_indexed_instruction_decoder_v1.c src/gslt_indexed_value_table_v1.c src/gslt_split_indexed_table_v1.c src/gslt_literal_hole_program_v1.c src/gslt_u32_index_v1.c src/gslt_u32_slice_arena_v1.c src/gslt_epoch_slots_v1.c src/gslt_ground_dense_term_v1.c src/gslt_language_runtime.c src/gslt_pure_provider_v1.c src/gslt_support_transform_runtime.c src/generated/prime_nik_authorities_v1.generated.c src/generated/gslt_il_language_v1.generated.c src/generated/metta_interact_language_v1.generated.c src/generated/mm2_gslt_profile_v1.generated.c src/generated/subzero_language_v1.generated.c src/generated/zero_language_v1.generated.c src/generated/zero_exp_language_v1.generated.c src/generated/zero_emit_language_v1.generated.c src/generated/zero_interact_language_v1.generated.c src/generated/zero_interact_provider_catalog_v1.generated.c src/generated/zerouv_language_v1.generated.c src/he_small_step_pack.c src/lib_parse_native_grammar.c src/lib_parse_inference_native.c experiments/gslt2parse_foundation/native/finite_horn_gslt_v1.c experiments/gslt2parse_foundation/native/finite_horn_ground_term_v1.c experiments/gslt2parse_foundation/native/parser_term_projection_v1.c experiments/gslt2parse_foundation/native/parser_pack_abi_v1.c experiments/gslt2parse_foundation/native/parser_action_bytecode_v1.c experiments/gslt2parse_foundation/native/parser_pack_native_v1.c experiments/gslt2parse_foundation/native/parser_pack_lexical_v1.c experiments/gslt2parse_foundation/native/parser_pack_gll_v1.c experiments/gslt2parse_foundation/native/regular_span_dfa_v1.c experiments/gslt2parse_foundation/native/regular_span_nfa_v1.c $(PYTHON_SRC) src/session.c src/lang.c src/rhocalc_core.c src/rhocalc_syntax.c src/compile.c src/runtime.c src/cetta_stdlib.c native/native_modules.c src/main.c src/foreign_provider.c src/runtime_prelude.c src/runtime_session.c src/state_cell.c src/raw_source_region.c src/term_domain.c src/weight_ledger.c src/ordinal_priority.c src/native_cost.c src/native_cost_graph.c src/resource_wave.c src/native_space_agenda.c src/library_presentation.c src/support_view.c
 SRC += src/shared_transition.c src/run_report.c src/run_cli.c src/error_presentation.c src/run_guard.c
 SRC += src/library_proc.c
 SRC += src/expand_user.c
@@ -19988,7 +19988,12 @@ NORMAL_TEST_TARGETS := \
 	test-numerical-substrate-smoke \
 	test-application-panel \
 	test-lang-chr \
-	test-provenance
+	test-provenance \
+	test-petta-hyperpose-named-state \
+	test-prepared-pure-refusal-growth \
+	test-python-exit-finalization \
+	test-petta-translator-expansion \
+	test-outcome-library
 
 .PHONY: test test-all test-test-target-scope
 test: $(NORMAL_TEST_TARGETS)
@@ -48482,6 +48487,21 @@ test-llm-library-v1:
 	@exit 1
 endif
 
+# Conversation encoding is linear in the conversation: PeTTa encodes 100, 400
+# and 1,600 messages in three shapes, and a per-message append is the
+# negative control the check must reject.
+.PHONY: test-llm-conversation-growth-v1
+ifeq ($(ENABLE_JSON_GSLT),1)
+test-llm-conversation-growth-v1: $(BIN) test-library-spellings-v1 lib/llm.metta \
+		tests/support/check_llm_conversation_growth.py
+	@python3 tests/support/check_llm_conversation_growth.py "$(abspath $(BIN))"
+test-all: test-llm-conversation-growth-v1
+else
+test-llm-conversation-growth-v1:
+	@echo 'test-llm-conversation-growth-v1 requires ENABLE_JSON_GSLT=1' >&2
+	@exit 1
+endif
+
 ifeq ($(HTTP_ENABLED)$(ENABLE_JSON_GSLT),11)
 test-llm-io-v1: $(BIN) test-library-spellings-v1 lib/llm/io.metta \
 		tests/support/test_llm_io_v1.py
@@ -50443,7 +50463,7 @@ endif
 ifeq ($(HTTP_PROVIDER_CURL),1)
 HTTP_WORKER_TEST_BIN = runtime/test-http-worker-$(BUILD_OBJ_TAG)
 HTTP_WORKER_TEST_LINK_OBJ = $(filter-out src/http_worker.% src/durable_store.%,$(FALLBACK_EVAL_TEST_LINK_OBJ))
-$(HTTP_WORKER_TEST_BIN): tests/test_http_worker.c src/http_worker.c src/http_worker.h src/durable_store.c src/durable_store.h $(HTTP_WORKER_TEST_LINK_OBJ) $(BRIDGE_DEPS)
+$(HTTP_WORKER_TEST_BIN): tests/test_http_worker.c src/http_worker.c src/http_worker.h src/byte_fragment.h src/durable_store.c src/durable_store.h $(HTTP_WORKER_TEST_LINK_OBJ) $(BRIDGE_DEPS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc tests/test_http_worker.c src/http_worker.c src/durable_store.c $(HTTP_WORKER_TEST_LINK_OBJ) $(LDFLAGS) -o $@
 
 test-http-worker: $(HTTP_WORKER_TEST_BIN) $(IO_HTTP_FIXTURE_BIN)
@@ -50493,7 +50513,7 @@ test-speculative-eval: $(SPECULATIVE_EVAL_TEST_BIN) $(IO_HTTP_FIXTURE_BIN)
 .PHONY: test-telegram-transport
 ifeq ($(HTTP_PROVIDER_CURL),1)
 TELEGRAM_TRANSPORT_TEST_BIN = runtime/test-telegram-transport-$(BUILD_OBJ_TAG)
-$(TELEGRAM_TRANSPORT_TEST_BIN): tests/test_telegram_transport.c src/telegram_transport.c src/telegram_transport.h src/http_worker.c src/http_worker.h
+$(TELEGRAM_TRANSPORT_TEST_BIN): tests/test_telegram_transport.c src/telegram_transport.c src/telegram_transport.h src/http_worker.c src/http_worker.h src/byte_fragment.h
 	$(CC) -O2 -Wall -Wextra -Werror -std=c11 -pthread -Isrc $(HTTP_CFLAGS) -DCETTA_BUILD_HTTP_PROVIDER_CURL=$(HTTP_PROVIDER_CURL) tests/test_telegram_transport.c src/telegram_transport.c src/http_worker.c $(HTTP_LDFLAGS) -o $@
 test-telegram-transport: $(TELEGRAM_TRANSPORT_TEST_BIN)
 	python3 tests/test_telegram_transport.py $(TELEGRAM_TRANSPORT_TEST_BIN)
@@ -52964,6 +52984,33 @@ else
 	@echo "SKIP: Python callback completion (Python support disabled)"
 endif
 
+# A run that ends normally finalizes its Python interpreter in every dialect:
+# Python's buffered output is written and its atexit handlers run, after the
+# last answer. An exit path that skipped finalization lost both silently.
+.PHONY: test-python-exit-finalization
+test-python-exit-finalization: $(BIN)
+ifeq ($(ENABLE_PYTHON),1)
+	@for lang in petta he; do \
+		expected=tests/python_exit_finalization.$$lang.expected; \
+		status=0; \
+		actual=$$($(CETTA_BIN_INVOKE) --lang $$lang tests/python_exit_finalization.metta 2>&1) || status=$$?; \
+		if [ $$status -ne 0 ] || [ "$$actual" != "$$(cat $$expected)" ]; then \
+			echo "FAIL: Python exit finalization ($$lang, status $$status)"; \
+			diff -u "$$expected" <(printf '%s\n' "$$actual") | head -20; \
+			exit 1; \
+		fi; \
+	done; \
+	echo "PASS: Python exit finalization (petta, he)"
+else
+	@echo "SKIP: Python exit finalization (Python support disabled)"
+endif
+
+# A prepared-call refusal is recorded once and a request it does not settle
+# pauses its key: repeating the calls costs linear time, not quadratic.
+.PHONY: test-prepared-pure-refusal-growth
+test-prepared-pure-refusal-growth: $(BIN) tests/support/check_prepared_pure_refusal_growth.py
+	@python3 tests/support/check_prepared_pure_refusal_growth.py "$(abspath $(BIN))"
+
 .PHONY: test-python-objects test-python-package bench-python-interop-light
 test-all: test-python-objects
 test-python-objects: $(BIN) test-python-retention
@@ -54004,3 +54051,78 @@ test-all: test-asymptotic test-examples test-comprehensive
 
 # Gates that need material outside CeTTa; make test never runs them.
 include mk/external.mk
+
+# Translator rules run once, where the code calling them is translated.  The
+# same programs answer the same on every execution route whether a rule runs
+# there or at each call; the one difference, a value a variable holds being
+# evaluated again by the per-call translation, has its own expectation.
+.PHONY: test-petta-translator-expansion
+test-petta-translator-expansion: $(BIN)
+	@for route in ordinary search-machine-off reference; do \
+		case $$route in \
+			ordinary) settings= ;; \
+			search-machine-off) settings=CETTA_PETTA_SEARCH_MACHINE=0 ;; \
+			reference) settings="CETTA_OPEN_EQUATIONS_REFERENCE=1 CETTA_PREPARED_PURE_REFERENCE=1" ;; \
+		esac; \
+		for mode in 1 0; do \
+			for profile in default extended; do \
+				flags="--lang petta"; [ $$profile = extended ] && flags="$$flags --profile extended"; \
+				actual=$$(env $$settings CETTA_PETTA_TRANSLATOR_EXPANSION=$$mode \
+					$(CETTA_BIN_INVOKE) $$flags tests/petta/translator_expansion.metta 2>&1); \
+				if [ "$$actual" != "$$(cat tests/petta/translator_expansion.expected)" ]; then \
+					echo "FAIL: translator expansion ($$route, expansion=$$mode, $$profile)"; \
+					diff -u tests/petta/translator_expansion.expected <(printf '%s\n' "$$actual") | head -20; \
+					exit 1; \
+				fi; \
+				expected=tests/petta/translator_expansion_values.expected; \
+				[ $$mode = 0 ] && expected=tests/petta/translator_expansion_values.per-call.expected; \
+				actual=$$(env $$settings CETTA_PETTA_TRANSLATOR_EXPANSION=$$mode \
+					$(CETTA_BIN_INVOKE) $$flags tests/petta/translator_expansion_values.metta 2>&1); \
+				if [ "$$actual" != "$$(cat $$expected)" ]; then \
+					echo "FAIL: translator expansion values ($$route, expansion=$$mode, $$profile)"; \
+					diff -u $$expected <(printf '%s\n' "$$actual") | head -20; \
+					exit 1; \
+				fi; \
+			done; \
+		done; \
+	done; \
+	trace=$$(CETTA_PETTA_TRANSLATOR_TRACE=1 $(CETTA_BIN_INVOKE) --lang petta \
+		tests/petta/translator_expansion.metta 2>&1 >/dev/null | sort -u); \
+	if [ "$$trace" != "$$(cat tests/petta/translator_expansion.trace.expected)" ]; then \
+		echo "FAIL: translator expansion sites"; \
+		diff -u tests/petta/translator_expansion.trace.expected <(printf '%s\n' "$$trace"); \
+		exit 1; \
+	fi; \
+	echo "PASS: translator rules expand once and answer as at each call (3 routes x 2 profiles)"
+
+# lib/outcome in PeTTa (its held forms are translator rules, expanded once or
+# run at each call) and in HE.
+.PHONY: test-outcome-library
+test-outcome-library: $(BIN)
+	@for profile in default extended ai; do \
+		flags="--lang petta"; [ $$profile = default ] || flags="$$flags --profile $$profile"; \
+		for mode in 1 0; do \
+			actual=$$(CETTA_PETTA_TRANSLATOR_EXPANSION=$$mode \
+				$(CETTA_BIN_INVOKE) $$flags tests/outcome_library.metta 2>&1); \
+			if [ "$$actual" != "$$(cat tests/outcome_library.petta.expected)" ]; then \
+				echo "FAIL: lib/outcome (petta $$profile, expansion=$$mode)"; \
+				diff -u tests/outcome_library.petta.expected <(printf '%s\n' "$$actual") | head -20; \
+				exit 1; \
+			fi; \
+		done; \
+	done; \
+	declined=$$(CETTA_PETTA_TRANSLATOR_TRACE=1 $(CETTA_BIN_INVOKE) --lang petta \
+		tests/outcome_library.metta 2>&1 >/dev/null | grep -c declined); \
+	if [ "$$declined" != 0 ]; then \
+		echo "FAIL: lib/outcome held forms left to the per-call translation ($$declined)"; \
+		exit 1; \
+	fi; \
+	for profile in he extended; do \
+		actual=$$($(CETTA_BIN_INVOKE) --lang he --profile $$profile tests/outcome_library_he.metta 2>&1); \
+		if [ "$$actual" != "$$(cat tests/outcome_library_he.he.expected)" ]; then \
+			echo "FAIL: lib/outcome (he $$profile)"; \
+			diff -u tests/outcome_library_he.he.expected <(printf '%s\n' "$$actual") | head -20; \
+			exit 1; \
+		fi; \
+	done; \
+	echo "PASS: lib/outcome (petta default, extended and ai, expanded and per call; he, extended)"

@@ -32,6 +32,8 @@ class CodecFixtures(unittest.TestCase):
 (= (fixture:show $outcome)
    (case $outcome
      (((llm:v1:ok (llm:v1:encoded $path $body)) $body)
+      ((llm:v1:ok (llm:v1:wire $path $body))
+       (llm:v1:render (JsonObject ((JsonPair "path" (JsonString $path)) (JsonPair "body" $body)))))
       ((llm:v1:ok $value) (llm:v1:render $value))
       ((llm:v1:error $code) (str:concat "ERROR:" (str:symbol->string $code)))
       ($other "INVALID-OUTCOME"))))
@@ -225,6 +227,86 @@ class CodecFixtures(unittest.TestCase):
             self.assertTrue(result.startswith("ERROR:"), result)
             self.assertNotIn("private-fixture", result)
 
+    def test_a_failure_after_the_first_list_item_is_the_outcome(self):
+        # A list whose rest failed was once spliced into the list as two plain
+        # atoms that no check found: PeTTa answered ok with an unrenderable
+        # body or a garbled result, and HE did not finish.
+        def call(identity, arguments, kind="function"):
+            return {"id": identity, "type": kind, "function": {"name": "nop", "arguments": arguments}}
+        user = {"role": "user", "content": "q"}
+        def assistant(**fields):
+            return {"role": "assistant", "content": "a", **fields}
+        def request(*messages, **fields):
+            return {"model": "fixture-model", "max_tokens": 42, "messages": list(messages), **fields}
+        tool = {"type": "function", "function": {"name": "nop", "parameters": {"type": "object"}}}
+        thinking = {"type": "thinking", "thinking": "t", "signature": "s"}
+        tool_result = {"role": "tool", "tool_call_id": "c1", "content": "r"}
+        cases = [
+            (self.encode("anthropic", request(user, assistant(tool_calls=[call("c1", "{}"), call("c2", "{bad")]))),
+             "ERROR:invalid-tool-arguments"),
+            (self.encode("responses", request(user, assistant(tool_calls=[call("c1", "{}"), call("", "{}")]))),
+             "ERROR:invalid-call-identity"),
+            (self.encode("anthropic", request(user, assistant(reasoning_details=[thinking, {"type": "reasoning"}]))),
+             "ERROR:incompatible-reasoning"),
+            (self.encode("anthropic", request({"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "image"}]})),
+             "ERROR:missing-field"),
+            (self.encode("responses", request(user, tools=[tool, {"type": "function", "function": {"name": "bad"}}])),
+             "ERROR:invalid-tool-schema"),
+            # A tool result after user text is refused wherever the turn is.
+            (self.encode("anthropic", request(user, assistant(), user, tool_result)), "ERROR:late-tool-result"),
+            (self.encode("anthropic", request(user, tool_result, assistant())), "ERROR:late-tool-result"),
+            (self.decode("chat-completions", {"choices": [{"index": 0, "finish_reason": "tool_calls",
+                "message": {"role": "assistant", "content": None,
+                            "tool_calls": [call("c1", "{}"), call("c2", "{}", "weird")]}}]}),
+             "ERROR:unsupported-tool-kind")]
+        self.assertEqual(self.each_dialect([expression for expression, _ in cases]),
+                         [expected for _, expected in cases])
+
+    def test_conversations_join_turns_in_order_and_keep_the_first_failure(self):
+        calls = [{"id": f"c{k}", "type": "function", "function": {"name": "nop", "arguments": "{}"}}
+                 for k in range(40)]
+        results = [{"role": "tool", "tool_call_id": f"c{k}", "content": f"r{k}"} for k in range(40)]
+        messages = ([{"role": "system", "content": f"rule {k}"} for k in range(3)]
+                    + [{"role": "user", "content": "go"}, {"role": "assistant", "content": "", "tool_calls": calls}]
+                    + results + [{"role": "user", "content": "next"}, {"role": "assistant", "content": "done"}])
+        request = {"model": "fixture-model", "max_tokens": 42, "messages": messages,
+                   "role_policy": "merge-system-developer"}
+        bad_block = {"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": 4}]}
+        def failing(*middle, **fields):
+            return {"model": "fixture-model", "max_tokens": 42, "role_policy": "merge-system-developer",
+                    "messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"},
+                                 *middle], **fields}
+        anthropic, responses, earlier, cached, cached_system, instruction = self.each_dialect([
+            self.encode("anthropic", request), self.encode("responses", request),
+            # A tool result after a failed user turn reports that earlier failure.
+            self.encode("anthropic", failing(bad_block, results[0], {"role": "system", "content": "late"})),
+            # Cache marking keeps a failed turn's or instruction's own code.
+            self.encode("anthropic", failing(bad_block, cache_messages=True)),
+            self.encode("anthropic", {"model": "fixture-model", "max_tokens": 42, "messages": [
+                {"role": "system", "content": [{"type": "text", "text": 4}]}, {"role": "user", "content": "q"}]}),
+            # The first failing instruction wins over everything after it.
+            self.encode("responses", {**failing(), "messages": [
+                {"role": "system", "content": "ok"}, {"role": "system", "content": 4},
+                {"role": "user", "content": 5}, {"role": "system", "content": "late"}]})])
+        turns = anthropic["messages"]
+        self.assertEqual([t["role"] for t in turns], ["user", "assistant", "user", "assistant"])
+        joined = turns[2]
+        # A joined turn names its content first, as it always has on the wire.
+        self.assertEqual(list(joined), ["content", "role"])
+        self.assertEqual(list(turns[0]), ["role", "content"])
+        self.assertEqual([b.get("tool_use_id") for b in joined["content"][:-1]], [f"c{k}" for k in range(40)])
+        self.assertEqual(joined["content"][-1]["text"], "next")
+        self.assertEqual([b["text"] for b in anthropic["system"]], ["rule 0", "rule 1", "rule 2"])
+        self.assertEqual([t["id"] for t in turns[1]["content"] if t["type"] == "tool_use"],
+                         [f"c{k}" for k in range(40)])
+        self.assertEqual(responses["instructions"], "rule 0\n\nrule 1\n\nrule 2")
+        self.assertEqual([i.get("call_id") for i in responses["input"][1:]],
+                         [f"c{k}" for k in range(40)] * 2 + [None, None])
+        self.assertEqual(responses["input"][-2], {"role": "user", "content": "next"})
+        self.assertEqual((earlier, cached, cached_system, instruction),
+                         ("ERROR:expected-string", "ERROR:expected-string", "ERROR:expected-string",
+                          "ERROR:expected-string"))
+
     def test_nested_and_escaped_duplicate_keys_remain_rejected(self):
         wire = ('{"content":[{"type":"tool_use","id":"call","name":"nop",'
                 '"input":{"key":1,"\\u006bey":2}}],"stop_reason":"tool_use"}')
@@ -305,7 +387,7 @@ class CodecFixtures(unittest.TestCase):
 
     def test_three_semantic_mutants_are_detected(self):
         source = (ROOT / "lib/llm.metta").read_text()
-        mutants = [("order", "(cons-atom $part $rest)", "(cons-atom $part ())"),
+        mutants = [("order", "(llm:v1:cons $part $rest)", "(llm:v1:cons $part ())"),
                    ("identity", '(JsonPair "call_id" $id)', '(JsonPair "call_id" (JsonString "wrong"))'),
                    ("usage", r'\(if\s+\(== \$value JsonNull\)\s+JsonNull',
                     '(if (== $value JsonNull) (JsonNumber "0")')]
@@ -346,6 +428,67 @@ class CodecFixtures(unittest.TestCase):
         for lang in ("he", "petta"):
             library = ROOT / "lib" / ("petta" if lang == "petta" else "") / "llm/command.metta"
             self.assertEqual(self.run_forms(lang, expressions, library), expected)
+
+    def test_value_entries_answer_the_text_entries_wire_unrendered(self):
+        call = {"id": "call-a", "type": "function", "function": {"name": "nop", "arguments": "{}"}}
+        tools = [{"type": "function", "function": {"name": "nop", "parameters": {"type": "object"}}}]
+        conversation = {"model": "fixture-model", "max_tokens": 42, "messages": [
+            {"role": "system", "content": "system \u03bb \"quoted\"\n"},
+            {"role": "user", "content": "task"},
+            {"role": "assistant", "content": "first", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "call-a", "content": "one"},
+            {"role": "user", "content": "next"}]}
+        requests = [self.request(), conversation, {**conversation, "cache_messages": True, "cache_ttl": "1h"},
+            {**self.request(), "role_policy": "merge-system-developer", "tools": tools,
+             "tool_choice": "required", "reasoning": {"effort": "low"}},
+            {**self.request(), "role_policy": "merge-system-developer",
+             "extensions": {"metadata": {"k": [1, 2.5, None, True]}}},
+            {**self.request(), "max_tokens": 0}, {**self.request(), "stream": True},
+            {"model": "fixture-model", "max_tokens": 42}, {**self.request(), "unknown_field": 1}]
+        protocols = ("anthropic", "responses", "chat-completions")
+        paths = {"anthropic": "/messages", "responses": "/responses", "chat-completions": "/chat/completions"}
+
+        def by_value(entry, protocol, request):
+            text = json.dumps(request, ensure_ascii=False)
+            return f'(let $v (llm:v1:parse {quoted(text)}) ({entry} {quoted(protocol)} $v))'
+
+        cases = [(p, r) for p in protocols for r in requests]
+        texts = self.each_dialect([self.encode(p, r) for p, r in cases])
+        values = self.each_dialect([by_value("llm:v1:encode-wire", p, r) for p, r in cases])
+        accepted = 0
+        for (protocol, request), text, value in zip(cases, texts, values):
+            if isinstance(text, str):
+                self.assertEqual(value, text, (protocol, request))
+            else:
+                accepted += 1
+                self.assertEqual(value, {"path": paths[protocol], "body": text}, (protocol, request))
+        self.assertEqual(accepted, 12)
+
+        command = {"model": "fixture", "max_tokens": 42, "stable": ["one", "two \u03bb"],
+                   "user": "input", "reasoning": {"effort": "low"}, "cache_key": "caller-cache-identity"}
+        commands = [command, {**command, "stable": []}, {**command, "max_tokens": 0},
+                    {**command, "extra": 1}, {**command, "user": 3}]
+        command_cases = [(p, r) for p in protocols for r in commands]
+        for lang in ("he", "petta"):
+            library = ROOT / "lib" / ("petta" if lang == "petta" else "") / "llm/command.metta"
+            texts = self.run_forms(lang, [f'(llm:v1:encode-command {quoted(p)} {quoted(json.dumps(r))})'
+                                          for p, r in command_cases], library)
+            values = self.run_forms(lang, [by_value("llm:v1:encode-command-wire", p, r)
+                                           for p, r in command_cases], library)
+            for (protocol, request), text, value in zip(command_cases, texts, values):
+                expected = text if isinstance(text, str) else {"path": paths[protocol], "body": text}
+                self.assertEqual(value, expected, (lang, protocol, request))
+
+        # A value is held to the parser's contract: a repeated key, at any
+        # depth, is refused as the same text would be.
+        repeated = ('(JsonObject ((JsonPair "model" (JsonString "m")) (JsonPair "max_tokens" (JsonNumber "4"))'
+                    ' (JsonPair "messages" (JsonArray ((JsonObject ((JsonPair "role" (JsonString "user"))'
+                    ' (JsonPair "content" (JsonString "a")) (JsonPair "role" (JsonString "user")))))))))')
+        text = ('{"model": "m", "max_tokens": 4, "messages": '
+                '[{"role": "user", "content": "a", "role": "user"}]}')
+        self.assertEqual(self.each_dialect([f'(llm:v1:encode-wire "anthropic" {repeated})',
+                                            f'(llm:v1:encode "anthropic" {quoted(text)})']),
+                         ["ERROR:invalid-or-ambiguous-json"] * 2)
 
     def test_explicit_legacy_projection_retains_calls_but_rejects_unknown_items(self):
         responses = {"status": "completed", "output": [
