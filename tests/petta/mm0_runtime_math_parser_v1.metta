@@ -1,15 +1,26 @@
 !(import! &self langdef)
 
-(= (mm0:math:name:x) (cons (cp 120) nil))
-(= (mm0:math:name:y) (cons (cp 121) nil))
+; Repeated-variable matching preserves the literal constructor representation.
+(= (mm0:test:math_parser:matched-data $data $data)
+   MM0RuntimeMatchedDataV1)
+
+(= (mm0:test:math_parser:same-data $actual $expected)
+   (==
+     (collapse
+       (mm0:test:math_parser:matched-data
+         (quote $actual) (quote $expected)))
+     (MM0RuntimeMatchedDataV1)))
+
+(= (mm0:math:name:x) (quote (cons (cp 120) nil)))
+(= (mm0:math:name:y) (quote (cons (cp 121) nil)))
 (= (mm0:math:name:neg)
-   (cons (cp 110) (cons (cp 101) (cons (cp 103) nil))))
+   (quote (cons (cp 110) (cons (cp 101) (cons (cp 103) nil)))))
 (= (mm0:math:name:imp)
-   (cons (cp 105) (cons (cp 109) (cons (cp 112) nil))))
+   (quote (cons (cp 105) (cons (cp 109) (cons (cp 112) nil)))))
 (= (mm0:math:name:app)
-   (cons (cp 97) (cons (cp 112) (cons (cp 112) nil))))
+   (quote (cons (cp 97) (cons (cp 112) (cons (cp 112) nil)))))
 (= (mm0:math:name:and)
-   (cons (cp 97) (cons (cp 110) (cons (cp 100) nil))))
+   (quote (cons (cp 97) (cons (cp 110) (cons (cp 100) nil)))))
 
 (= (mm0:math:scalars:right-associative)
    (MM0MathScalarsConsV1 (cp 126)
@@ -88,9 +99,7 @@
        (LangDef:ParseAccepted MM0TextualV1 $digest ($ast))
        (langdef:parse-file $mm0-langdef
          "tests/langdef/mm0/notation_environment_positive.mm0")
-       (eval
-         (quote
-           (gslt:fn:MM0SourceEnvironmentFromAstV1:1000 $ast)))))
+       (gslt:fn:MM0SourceEnvironmentFromAstV1:1000 $ast)))
    (let*
      (($x (mm0:math:name:x))
       ($y (mm0:math:name:y))
@@ -98,15 +107,16 @@
       ($imp (mm0:math:name:imp))
       ($app (mm0:math:name:app))
       ($scope
-        (MM0MathScopeConsV1 $x
-          (MM0MathScopeConsV1 $y MM0MathScopeNilV1))))
+        (quote
+          (MM0MathScopeConsV1 $x
+            (MM0MathScopeConsV1 $y MM0MathScopeNilV1)))))
      (if
-       (==
+       (mm0:test:math_parser:same-data
          (collapse
            (gslt:mode:MM0RuntimeMathParseV1:1110
-             (MM0SourceStateV1 $textual $notation) $scope
+             (quote (MM0SourceStateV1 $textual $notation)) $scope
              (mm0:math:scalars:right-associative)))
-         ((gslt:result:MM0RuntimeMathParseV1:1110
+         (quote ((gslt:result:MM0RuntimeMathParseV1:1110
             (GSLTPrattApplicationV1 $imp
               (GSLTPrattArgumentsConsV1
                 (GSLTPrattApplicationV1 $neg
@@ -123,26 +133,26 @@
                         (GSLTPrattIdentifierApplicationV1
                           $x GSLTPrattArgumentsNilV1)
                         GSLTPrattArgumentsNilV1)))
-                  GSLTPrattArgumentsNilV1))))))
+                  GSLTPrattArgumentsNilV1)))))))
        (if
-         (==
+         (mm0:test:math_parser:same-data
            (collapse
              (gslt:mode:MM0RuntimeMathParseV1:1110
-               (MM0SourceStateV1 $textual $notation) $scope
+               (quote (MM0SourceStateV1 $textual $notation)) $scope
                (mm0:math:scalars:maximum-prefix)))
-           ((gslt:result:MM0RuntimeMathParseV1:1110
+           (quote ((gslt:result:MM0RuntimeMathParseV1:1110
               (GSLTPrattApplicationV1 $app
                 (GSLTPrattArgumentsConsV1
                   (GSLTPrattIdentifierApplicationV1
                     $x GSLTPrattArgumentsNilV1)
-                  GSLTPrattArgumentsNilV1)))))
+                  GSLTPrattArgumentsNilV1))))))
          (if
-           (==
+           (mm0:test:math_parser:same-data
              (collapse
                (gslt:mode:MM0RuntimeMathParseV1:1110
-                 (MM0SourceStateV1 $textual $notation) $scope
+                 (quote (MM0SourceStateV1 $textual $notation)) $scope
                  (mm0:math:scalars:grouped)))
-             ((gslt:result:MM0RuntimeMathParseV1:1110
+             (quote ((gslt:result:MM0RuntimeMathParseV1:1110
                 (GSLTPrattApplicationV1 $neg
                   (GSLTPrattArgumentsConsV1
                     (GSLTPrattApplicationV1 $imp
@@ -153,21 +163,21 @@
                           (GSLTPrattIdentifierApplicationV1
                             $y GSLTPrattArgumentsNilV1)
                           GSLTPrattArgumentsNilV1)))
-                    GSLTPrattArgumentsNilV1)))))
+                    GSLTPrattArgumentsNilV1))))))
            (if
-             (==
+             (mm0:test:math_parser:same-data
                (collapse
                  (gslt:mode:MM0RuntimeMathParseV1:1110
-                   (MM0SourceStateV1 $textual $notation) $scope
+                   (quote (MM0SourceStateV1 $textual $notation)) $scope
                    (mm0:math:scalars:incomplete)))
-               ())
+               (quote ()))
              (if
-               (==
+               (mm0:test:math_parser:same-data
                  (collapse
                    (gslt:mode:MM0RuntimeMathParseV1:1110
-                     (MM0SourceStateV1 $textual $notation) $scope
+                     (quote (MM0SourceStateV1 $textual $notation)) $scope
                      (mm0:math:scalars:plain-application)))
-                 ((gslt:result:MM0RuntimeMathParseV1:1110
+                 (quote ((gslt:result:MM0RuntimeMathParseV1:1110
                     (GSLTPrattIdentifierApplicationV1 $imp
                       (GSLTPrattArgumentsConsV1
                         (GSLTPrattIdentifierApplicationV1
@@ -175,14 +185,14 @@
                         (GSLTPrattArgumentsConsV1
                           (GSLTPrattIdentifierApplicationV1
                             $y GSLTPrattArgumentsNilV1)
-                          GSLTPrattArgumentsNilV1))))))
+                          GSLTPrattArgumentsNilV1)))))))
                (if
-                 (==
+                 (mm0:test:math_parser:same-data
                    (collapse
                      (gslt:mode:MM0RuntimeMathParseV1:1110
-                       (MM0SourceStateV1 $textual $notation) $scope
+                       (quote (MM0SourceStateV1 $textual $notation)) $scope
                        (mm0:math:scalars:unknown-identifier)))
-                   ())
+                   (quote ()))
                  MM0RuntimeMathParserAcceptedV1
                  MM0RuntimeMathParserUnexpectedUnknownIdentifierParseV1)
                MM0RuntimeMathParserUnexpectedPlainApplicationParseV1)
@@ -203,23 +213,22 @@
        (LangDef:ParseAccepted MM0TextualV1 $digest ($ast))
        (langdef:parse-file $mm0-langdef
          "tests/langdef/mm0/math_parser_left_associative.mm0")
-       (eval
-         (quote
-           (gslt:fn:MM0SourceEnvironmentFromAstV1:1000 $ast)))))
+       (gslt:fn:MM0SourceEnvironmentFromAstV1:1000 $ast)))
    (let*
      (($x (mm0:math:name:x))
       ($y (mm0:math:name:y))
       ($and (mm0:math:name:and))
       ($scope
-        (MM0MathScopeConsV1 $x
-          (MM0MathScopeConsV1 $y MM0MathScopeNilV1))))
+        (quote
+          (MM0MathScopeConsV1 $x
+            (MM0MathScopeConsV1 $y MM0MathScopeNilV1)))))
      (if
-       (==
+       (mm0:test:math_parser:same-data
          (collapse
            (gslt:mode:MM0RuntimeMathParseV1:1110
-             (MM0SourceStateV1 $textual $notation) $scope
+             (quote (MM0SourceStateV1 $textual $notation)) $scope
              (mm0:math:scalars:left-associative)))
-         ((gslt:result:MM0RuntimeMathParseV1:1110
+         (quote ((gslt:result:MM0RuntimeMathParseV1:1110
             (GSLTPrattApplicationV1 $and
               (GSLTPrattArgumentsConsV1
                 (GSLTPrattApplicationV1 $and
@@ -233,6 +242,6 @@
                 (GSLTPrattArgumentsConsV1
                   (GSLTPrattIdentifierApplicationV1
                     $x GSLTPrattArgumentsNilV1)
-                  GSLTPrattArgumentsNilV1))))))
+                  GSLTPrattArgumentsNilV1)))))))
        MM0RuntimeMathParserLeftAssociativeAcceptedV1
        MM0RuntimeMathParserUnexpectedLeftAssociativeParseV1)))

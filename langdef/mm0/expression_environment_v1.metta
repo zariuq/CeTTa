@@ -44,11 +44,11 @@
     (operator MM0ExpressionArgumentV1 7)
     (operator MM0ExpressionBoundArgumentV1 5)
     (operator MM0ExpressionBoundAfterLookupV1 6)
-    (operator MM0ExpressionRegularAfterInferV1 4)
+    (operator MM0ExpressionRegularAfterInferV1 5)
 
     (operator MM0ExpressionProvableV1 6)
-    (operator MM0ExpressionProvableAfterInferV1 4)
-    (operator MM0ExpressionProvableAfterSortV1 4)
+    (operator MM0ExpressionProvableAfterInferV1 5)
+    (operator MM0ExpressionProvableAfterSortV1 6)
     (operator MM0ExpressionResultSortV1 2)
     (operator MM0RuntimeExpressionElaborateV1 5)
     (operator MM0RuntimeProvableExpressionElaborateV1 5)
@@ -66,7 +66,26 @@
     (operator MM0RefusedBoundArgumentShapeV1 2)
     (operator MM0RefusedBoundArgumentKindV1 3)
     (operator MM0RefusedExpressionSortV1 4)
-    (operator MM0RefusedNonProvableSortV1 2))
+    (operator MM0RefusedNonProvableSortV1 2)
+    (operator MM0NotationEnvironmentV1 4)
+    (operator MM0NotationWithCoercionsV1 2)
+    (operator MM0ExpressionEnvironmentV1 2)
+    (operator MM0ExpressionDeclarationsV1 3)
+    (operator MM0ExpressionCoercionsV1 2)
+    (operator MM0CoercionsConsV1 2)
+    (operator MM0CoercionPathV1 4)
+    (operator MM0CoercionViewV1 3)
+    (operator MM0CoercionPathFoundV1 1)
+    (operator MM0CoercionHopV1 2)
+    (operator MM0CoercionProvableTargetV1 4)
+    (operator MM0CoercionProvableFoundV1 1)
+    (operator MM0CoercionAmbiguousV1 3)
+    (operator MM0RefusedCoercionProvableV1 4)
+    (operator MM0ExpressionCoerceV1 5)
+    (operator MM0ExpressionCoerceAfterPathV1 6)
+    (operator MM0ExpressionCoerceApplyV1 4)
+    (operator MM0ExpressionProvableAfterTargetV1 5)
+    (operator MM0RuntimeExpectedExpressionElaborateV1 6))
   (equations)
   (rewrites
     ; Context lookup is total over the normalized binder list.  Anonymous
@@ -415,7 +434,8 @@
       (body
         (different ?expectedSort ?actualSort)))
 
-    ; ExprBiReg delegates to Expr and then checks the authored binder sort.
+    ; ExprBiReg delegates to Expr, then inserts the unique declared coercion
+    ; path when its result sort differs from the expected regular binder.
     (rule mm0-expression-argument-regular-v1
       (head
         (MM0ExpressionArgumentV1
@@ -426,32 +446,33 @@
       (body
         (MM0ExpressionInferV1
           ?position ?sorts ?declarations ?context ?argument ?inferred)
+        (MM0ExpressionCoercionsV1 ?declarations ?edges)
         (MM0ExpressionRegularAfterInferV1
-          ?position ?expectedSort ?inferred ?result)))
+          ?position ?expectedSort ?edges ?inferred ?result)))
     (rule mm0-expression-regular-refused-v1
       (head
         (MM0ExpressionRegularAfterInferV1
-          ?position ?expectedSort
+          ?position ?expectedSort ?edges
           (MM0ExpressionRefusedV1 ?reason)
           (MM0ExpressionRefusedV1 ?reason)))
       (body))
     (rule mm0-expression-regular-sort-accepted-v1
       (head
         (MM0ExpressionRegularAfterInferV1
-          ?position ?sort
+          ?position ?sort ?edges
           (MM0ExpressionAcceptedV1 ?expression ?sort)
           (MM0ExpressionAcceptedV1 ?expression ?sort)))
       (body))
     (rule mm0-expression-regular-sort-refused-v1
       (head
         (MM0ExpressionRegularAfterInferV1
-          ?position ?expectedSort
+          ?position ?expectedSort ?edges
           (MM0ExpressionAcceptedV1 ?expression ?actualSort)
-          (MM0ExpressionRefusedV1
-            (MM0RefusedExpressionSortV1
-              ?position ?expression ?expectedSort ?actualSort))))
+          ?result))
       (body
-        (different ?expectedSort ?actualSort)))
+        (different ?expectedSort ?actualSort)
+        (MM0ExpressionCoerceV1 ?position ?expectedSort ?edges
+          (MM0ExpressionAcceptedV1 ?expression ?actualSort) ?result)))
 
     ; ExprProv is Expr followed by a lookup of the result sort's provable
     ; modifier.  Non-provable is a semantic refusal, not parser failure.
@@ -462,27 +483,28 @@
       (body
         (MM0ExpressionInferV1
           ?position ?sorts ?declarations ?context ?tree ?inferred)
+        (MM0ExpressionCoercionsV1 ?declarations ?edges)
         (MM0ExpressionProvableAfterInferV1
-          ?position ?sorts ?inferred ?result)))
+          ?position ?sorts ?edges ?inferred ?result)))
     (rule mm0-expression-provable-infer-refused-v1
       (head
         (MM0ExpressionProvableAfterInferV1
-          ?position ?sorts (MM0ExpressionRefusedV1 ?reason)
+          ?position ?sorts ?edges (MM0ExpressionRefusedV1 ?reason)
           (MM0ExpressionRefusedV1 ?reason)))
       (body))
     (rule mm0-expression-provable-inferred-v1
       (head
         (MM0ExpressionProvableAfterInferV1
-          ?position ?sorts
+          ?position ?sorts ?edges
           (MM0ExpressionAcceptedV1 ?expression ?sort) ?result))
       (body
         (MM0SortLookupV1 ?sort ?sorts ?lookup)
         (MM0ExpressionProvableAfterSortV1
-          ?position ?expression ?lookup ?result)))
+          ?position ?expression ?sorts ?edges ?lookup ?result)))
     (rule mm0-expression-provable-sort-v1
       (head
         (MM0ExpressionProvableAfterSortV1
-          ?position ?expression
+          ?position ?expression ?sorts ?edges
           (MM0SortFoundV1
             (MM0SortModifiersV1
               ?pure ?strict MM0ModifierPresentV1 ?free)
@@ -493,19 +515,20 @@
     (rule mm0-expression-non-provable-sort-v1
       (head
         (MM0ExpressionProvableAfterSortV1
-          ?position ?expression
+          ?position ?expression ?sorts ?edges
           (MM0SortFoundV1
             (MM0SortModifiersV1
               ?pure ?strict MM0ModifierAbsentV1 ?free)
             ?firstPosition)
-          (MM0ExpressionRefusedV1
-            (MM0RefusedNonProvableSortV1 ?position ?sort))))
+          ?result))
       (body
-        (MM0ExpressionResultSortV1 ?expression ?sort)))
+        (MM0ExpressionResultSortV1 ?expression ?sort)
+        (MM0CoercionProvableTargetV1 ?edges ?sort ?sorts ?target)
+        (MM0ExpressionProvableAfterTargetV1 ?position ?expression ?edges ?target ?result)))
     (rule mm0-expression-provable-sort-missing-v1
       (head
         (MM0ExpressionProvableAfterSortV1
-          ?position ?expression MM0SortMissingV1
+          ?position ?expression ?sorts ?edges MM0SortMissingV1
           (MM0ExpressionRefusedV1
             (MM0RefusedUnknownExpressionNameV1
               ?position MM0ExpressionResultSortV1))))
@@ -520,6 +543,81 @@
         (MM0ExpressionResultSortV1
           (MM0ExpressionTermApplicationV1 ?name ?arguments ?sort) ?sort))
       (body))
+
+    ; The same expression rules receive declaration lookup and the admitted
+    ; coercion graph together. The source declaration carrier is unchanged.
+    (rule mm0-expression-declarations-plain-v1
+      (head (MM0ExpressionDeclarationsV1
+        (MM0NotationEnvironmentV1 ?d ?c ?p ?i) ?decls ?decls)) (body))
+    (rule mm0-expression-declarations-coercing-v1
+      (head (MM0ExpressionDeclarationsV1
+        (MM0NotationWithCoercionsV1 ?base ?edges) ?decls
+        (MM0ExpressionEnvironmentV1 ?decls ?edges))) (body))
+    (rule mm0-expression-coercions-empty-v1
+      (head (MM0ExpressionCoercionsV1 MM0DeclarationEntriesNilV1 MM0CoercionsNilV1)) (body))
+    (rule mm0-expression-coercions-declarations-v1
+      (head (MM0ExpressionCoercionsV1 (MM0DeclarationEntriesConsV1 ?entry ?rest) MM0CoercionsNilV1)) (body))
+    (rule mm0-expression-coercions-present-v1
+      (head (MM0ExpressionCoercionsV1 (MM0ExpressionEnvironmentV1 ?decls ?edges) ?edges)) (body))
+    (rule mm0-expression-signature-lookup-v1
+      (head (MM0TermSignatureLookupV1 ?name
+        (MM0ExpressionEnvironmentV1 ?decls ?edges) ?result))
+      (body (MM0TermSignatureLookupV1 ?name ?decls ?result)))
+
+    (rule mm0-expression-coerce-inferred-refused-v1
+      (head (MM0ExpressionCoerceV1 ?position ?expected ?edges
+        (MM0ExpressionRefusedV1 ?reason) (MM0ExpressionRefusedV1 ?reason))) (body))
+    (rule mm0-expression-coerce-identity-v1
+      (head (MM0ExpressionCoerceV1 ?position ?sort ?edges
+        (MM0ExpressionAcceptedV1 ?expression ?sort)
+        (MM0ExpressionAcceptedV1 ?expression ?sort))) (body))
+    (rule mm0-expression-coerce-path-v1
+      (head (MM0ExpressionCoerceV1 ?position ?expected ?edges
+        (MM0ExpressionAcceptedV1 ?expression ?actual) ?result))
+      (body (different ?expected ?actual)
+        (MM0CoercionPathV1 ?edges ?actual ?expected ?path)
+        (MM0ExpressionCoerceAfterPathV1 ?position ?expected ?expression ?actual ?path ?result)))
+    (rule mm0-expression-coerce-path-missing-v1
+      (head (MM0ExpressionCoerceAfterPathV1 ?position ?expected ?expression ?actual
+        MM0CoercionPathMissingV1
+        (MM0ExpressionRefusedV1 (MM0RefusedExpressionSortV1 ?position ?expression ?expected ?actual)))) (body))
+    (rule mm0-expression-coerce-path-found-v1
+      (head (MM0ExpressionCoerceAfterPathV1 ?position ?expected ?expression ?actual
+        (MM0CoercionPathFoundV1 ?path) ?result))
+      (body (MM0ExpressionCoerceApplyV1 ?path ?expression ?actual ?result)))
+    (rule mm0-expression-coerce-apply-empty-v1
+      (head (MM0ExpressionCoerceApplyV1 nil ?expression ?sort
+        (MM0ExpressionAcceptedV1 ?expression ?sort))) (body))
+    (rule mm0-expression-coerce-apply-cons-v1
+      (head (MM0ExpressionCoerceApplyV1
+        (cons (MM0CoercionHopV1 ?term ?to) ?rest) ?expression ?from ?result))
+      (body (MM0ExpressionCoerceApplyV1 ?rest
+        (MM0ExpressionTermApplicationV1 ?term
+          (MM0ExpressionArgumentsConsV1 ?expression MM0ExpressionArgumentsNilV1) ?to)
+        ?to ?result)))
+    (rule mm0-expression-provable-target-missing-v1
+      (head (MM0ExpressionProvableAfterTargetV1 ?position ?expression ?edges
+        MM0CoercionProvableMissingV1
+        (MM0ExpressionRefusedV1 (MM0RefusedNonProvableSortV1 ?position ?sort))))
+      (body (MM0ExpressionResultSortV1 ?expression ?sort)))
+    (rule mm0-expression-provable-target-found-v1
+      (head (MM0ExpressionProvableAfterTargetV1 ?position ?expression ?edges
+        (MM0CoercionProvableFoundV1 ?target) ?result))
+      (body (MM0ExpressionResultSortV1 ?expression ?sort)
+        (MM0ExpressionCoerceV1 ?position ?target ?edges
+          (MM0ExpressionAcceptedV1 ?expression ?sort) ?result)))
+    (rule mm0-expression-provable-target-ambiguous-v1
+      (head (MM0ExpressionProvableAfterTargetV1 ?position ?expression ?edges
+        (MM0CoercionAmbiguousV1 ?source ?first ?second)
+        (MM0ExpressionRefusedV1 (MM0RefusedCoercionProvableV1 ?position ?source ?first ?second)))) (body))
+
+    (rule mm0-runtime-expected-expression-elaborate-v1
+      (head (MM0RuntimeExpectedExpressionElaborateV1 ?position
+        (MM0SourceStateV1 ?textual ?notation) ?context ?scalars ?expected ?result))
+      (body (MM0RuntimeExpressionElaborateV1 ?position
+          (MM0SourceStateV1 ?textual ?notation) ?context ?scalars ?inferred)
+        (MM0CoercionViewV1 ?notation ?base ?edges)
+        (MM0ExpressionCoerceV1 ?position ?expected ?edges ?inferred ?result)))
 
     ; Runtime composition: fixed compiled rules consume a live environment,
     ; binder scope, and source math scalars.  No source file is compiler input.
@@ -536,8 +634,9 @@
           (MM0SourceStateV1
             (MM0TextualEnvironmentV1 ?sorts ?declarations) ?notation)
           ?scope ?scalars ?tree)
+        (MM0ExpressionDeclarationsV1 ?notation ?declarations ?environment)
         (MM0ExpressionInferV1
-          ?position ?sorts ?declarations ?context ?tree ?result)))
+          ?position ?sorts ?environment ?context ?tree ?result)))
     (rule mm0-runtime-provable-expression-elaborate-v1
       (head
         (MM0RuntimeProvableExpressionElaborateV1
@@ -551,5 +650,6 @@
           (MM0SourceStateV1
             (MM0TextualEnvironmentV1 ?sorts ?declarations) ?notation)
           ?scope ?scalars ?tree)
+        (MM0ExpressionDeclarationsV1 ?notation ?declarations ?environment)
         (MM0ExpressionProvableV1
-          ?position ?sorts ?declarations ?context ?tree ?result)))))
+          ?position ?sorts ?environment ?context ?tree ?result)))))

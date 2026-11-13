@@ -20,6 +20,7 @@
     (operator MM0TextualEnvironmentV1 2)
     (operator MM0MathEnvironmentV1 2)
     (operator MM0NotationEnvironmentV1 4)
+    (operator MM0NotationWithCoercionsV1 2)
     (operator MM0TermEntryV1 4)
     (operator MM0TermSignatureV1 2)
     (operator MM0DeclarationEntriesConsV1 2)
@@ -30,6 +31,7 @@
     (operator MM0InfixNotationEntryV1 5)
     (operator MM0InfixEntriesConsV1 2)
     (operator MM0InfixLookupV1 3)
+    (operator MM0ConstantLookupV1 3)
     (operator MM0FinitePrecedenceV1 1)
 
     (operator MM0MathScopeConsV1 2)
@@ -63,7 +65,19 @@
     (operator GSLTPrattPrefixV1 5)
     (operator GSLTPrattInfixV1 5)
     (operator GSLTPrattNotInfixV1 2)
-    (operator GSLTPrattGroupV1 3))
+    (operator GSLTPrattGroupV1 3)
+    (operator GSLTPrattParseV1 6)
+    (operator GSLTPrattParseTailV1 7)
+    (operator GSLTPrattApplicationV1 2)
+    (operator GSLTPrattArgumentsConsV1 2)
+    (operator MM0GeneralNotationEntryV1 6)
+    (operator MM0GeneralLiteralV1 3)
+    (operator MM0GeneralVariableV1 2)
+    (operator MM0GeneralPrefixV1 3)
+    (operator MM0GeneralParsePatternV1 7)
+    (operator MM0GeneralAssignmentsConsV1 3)
+    (operator MM0GeneralAssignmentLookupV1 3)
+    (operator MM0GeneralOrderArgumentsV1 3))
   (equations)
   (rewrites
     ; Structural codec from the authored secondary lexer to the generic
@@ -344,6 +358,69 @@
           (GSLTPrattStrictMinimumV1 MM0MaximumPrecedenceV1)))
       (body))
 
+    ; General productions consume their declared literal sequence. Captures
+    ; are restored to binder order before the existing expression judgment.
+    (rule mm0-pratt-general-prefix-v1
+      (head (GSLTPrattParseV1
+        (MM0MathEnvironmentV1 ?declarations (MM0NotationEnvironmentV1 ?d ?c ?p ?i))
+        ?scope ?minimum (GSLTPrattTokensConsV1 (MM0MathTokenV1 ?token) ?tail) ?tree ?rest))
+      (body (MM0GeneralPrefixV1 ?token ?p
+          (MM0GeneralNotationEntryV1 ?token ?term ?names ?precedence ?pattern ?position))
+        (GSLTPrattAtLeastV1 ?precedence ?minimum)
+        (MM0GeneralParsePatternV1
+          (MM0MathEnvironmentV1 ?declarations (MM0NotationEnvironmentV1 ?d ?c ?p ?i))
+          ?scope ?pattern ?tail MM0GeneralAssignmentsNilV1 ?assignments ?afterPattern)
+        (MM0GeneralOrderArgumentsV1 ?names ?assignments ?arguments)
+        (GSLTPrattParseTailV1
+          (MM0MathEnvironmentV1 ?declarations (MM0NotationEnvironmentV1 ?d ?c ?p ?i))
+          ?scope ?minimum (GSLTPrattApplicationV1 ?term ?arguments) ?afterPattern ?tree ?rest)))
+    (rule mm0-general-prefix-found-v1
+      (head (MM0GeneralPrefixV1 ?token
+        (MM0PrefixEntriesConsV1 (MM0GeneralNotationEntryV1 ?token ?term ?names ?prec ?pattern ?pos) ?rest)
+        (MM0GeneralNotationEntryV1 ?token ?term ?names ?prec ?pattern ?pos))) (body))
+    (rule mm0-general-prefix-tail-v1
+      (head (MM0GeneralPrefixV1 ?token
+        (MM0PrefixEntriesConsV1 (MM0GeneralNotationEntryV1 ?other ?term ?names ?prec ?pattern ?pos) ?rest) ?entry))
+      (body (different ?token ?other) (MM0GeneralPrefixV1 ?token ?rest ?entry)))
+    (rule mm0-general-prefix-skip-simple-v1
+      (head (MM0GeneralPrefixV1 ?token
+        (MM0PrefixEntriesConsV1 (MM0PrefixNotationEntryV1 ?other ?term ?arity ?prec ?pos) ?rest) ?entry))
+      (body (MM0GeneralPrefixV1 ?token ?rest ?entry)))
+    (rule mm0-general-parse-pattern-empty-v1
+      (head (MM0GeneralParsePatternV1 ?env ?scope nil ?tokens ?assignments ?assignments ?tokens)) (body))
+    (rule mm0-general-parse-pattern-constant-v1
+      (head (MM0GeneralParsePatternV1 ?env ?scope
+        (cons (MM0GeneralLiteralV1 ?token ?prec ?role) ?pattern)
+        (GSLTPrattTokensConsV1 (MM0MathTokenV1 ?token) ?tokens) ?assignments ?after ?rest))
+      (body (MM0GeneralParsePatternV1 ?env ?scope ?pattern ?tokens ?assignments ?after ?rest)))
+    (rule mm0-general-parse-pattern-variable-v1
+      (head (MM0GeneralParsePatternV1 ?env ?scope
+        (cons (MM0GeneralVariableV1 ?name ?minimum) ?pattern) ?tokens ?assignments ?after ?rest))
+      (body (GSLTPrattParseV1 ?env ?scope ?minimum ?tokens ?argument ?afterArgument)
+        (MM0GeneralParsePatternV1 ?env ?scope ?pattern ?afterArgument
+          (MM0GeneralAssignmentsConsV1 ?name ?argument ?assignments) ?after ?rest)))
+    (rule mm0-general-assignment-head-v1
+      (head (MM0GeneralAssignmentLookupV1 ?name (MM0GeneralAssignmentsConsV1 ?name ?argument ?rest) ?argument)) (body))
+    (rule mm0-general-assignment-tail-v1
+      (head (MM0GeneralAssignmentLookupV1 ?name (MM0GeneralAssignmentsConsV1 ?other ?argument ?rest) ?result))
+      (body (different ?name ?other) (MM0GeneralAssignmentLookupV1 ?name ?rest ?result)))
+    (rule mm0-general-order-empty-v1
+      (head (MM0GeneralOrderArgumentsV1 nil ?assignments GSLTPrattArgumentsNilV1)) (body))
+    (rule mm0-general-order-cons-v1
+      (head (MM0GeneralOrderArgumentsV1 (cons ?name ?names) ?assignments
+        (GSLTPrattArgumentsConsV1 ?argument ?arguments)))
+      (body (MM0GeneralAssignmentLookupV1 ?name ?assignments ?argument)
+        (MM0GeneralOrderArgumentsV1 ?names ?assignments ?arguments)))
+    (rule mm0-pratt-prefix-skip-general-v1
+      (head (GSLTPrattPrefixV1
+        (MM0MathEnvironmentV1 ?declarations
+          (MM0NotationEnvironmentV1 ?d ?c
+            (MM0PrefixEntriesConsV1 (MM0GeneralNotationEntryV1 ?other ?t ?n ?p ?pattern ?pos) ?rest) ?i))
+        ?token ?term ?arity ?precedence))
+      (body (GSLTPrattPrefixV1
+        (MM0MathEnvironmentV1 ?declarations (MM0NotationEnvironmentV1 ?d ?c ?rest ?i))
+        ?token ?term ?arity ?precedence)))
+
     ; Prefix and infix tables are ordered runtime values.  These adapters
     ; preserve the first declaration and expose its term constructor.
     (rule mm0-pratt-prefix-head-v1
@@ -531,9 +608,10 @@
     (rule mm0-pratt-identifier-v1
       (head
         (GSLTPrattIdentifierV1
-          (MM0MathEnvironmentV1 ?declarations ?notation)
+          (MM0MathEnvironmentV1 ?declarations (MM0NotationEnvironmentV1 ?d ?c ?p ?i))
           ?scope (MM0MathTokenV1 ?scalars) ?name ?arity))
       (body
+        (MM0ConstantLookupV1 ?scalars ?c MM0ConstantMissingV1)
         (MM0MathScopeTokenLookupV1 ?scalars ?scope ?scopeResult)
         (MM0MathIdentifierAfterScopeV1
           ?scopeResult ?declarations ?scalars ?name ?arity)))
@@ -566,6 +644,11 @@
 
     ; Public runtime composition: live delimiter state -> tokens -> generic
     ; Pratt relation.  Both environment and math string are ordinary inputs.
+    (rule mm0-runtime-math-parse-coercion-view-v1
+      (head (MM0RuntimeMathParseV1
+        (MM0SourceStateV1 ?textual (MM0NotationWithCoercionsV1 ?base ?edges))
+        ?scope ?scalars ?tree))
+      (body (MM0RuntimeMathParseV1 (MM0SourceStateV1 ?textual ?base) ?scope ?scalars ?tree)))
     (rule mm0-runtime-math-parse-v1
       (head
         (MM0RuntimeMathParseV1

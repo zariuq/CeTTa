@@ -1,9 +1,20 @@
 !(import! &self langdef)
 
+; Repeated-variable matching preserves the literal constructor representation.
+(= (mm0:test:sort_environment:matched-data $data $data)
+   MM0RuntimeMatchedDataV1)
+
+(= (mm0:test:sort_environment:same-data $actual $expected)
+   (==
+     (collapse
+       (mm0:test:sort_environment:matched-data
+         (quote $actual) (quote $expected)))
+     (MM0RuntimeMatchedDataV1)))
+
 (= (mm0:test:runtime-wff-name)
-   (cons (cp 119) (cons (cp 102) (cons (cp 102) nil))))
+   (quote (cons (cp 119) (cons (cp 102) (cons (cp 102) nil)))))
 (= (mm0:test:runtime-set-name)
-   (cons (cp 115) (cons (cp 101) (cons (cp 116) nil))))
+   (quote (cons (cp 115) (cons (cp 101) (cons (cp 116) nil)))))
 (= (mm0:test:runtime-provable-modifiers)
    (MM0SortModifiersV1
      MM0ModifierAbsentV1 MM0ModifierAbsentV1
@@ -25,12 +36,10 @@
      (langdef:parse-file $mm0-langdef
        "tests/langdef/mm0/sort_repeated_identical.mm0")
      (let $actual
-       (eval
-         (quote
-           (gslt:fn:MM0SortEnvironmentFromAstV1:1000 $ast)))
+       (gslt:fn:MM0SortEnvironmentFromAstV1:1000 $ast)
        (if
-         (== $actual
-           (gslt:result:MM0SortEnvironmentFromAstV1:1000
+         (mm0:test:sort_environment:same-data $actual
+           (quote (gslt:result:MM0SortEnvironmentFromAstV1:1000
              MM0AcceptedV1
              (MM0SortEntriesConsV1
                (MM0SortEntryV1 $wff $provable NatZeroV1)
@@ -46,7 +55,7 @@
                  (MM0SortHistoryConsV1
                    (MM0DeclaredSortV1
                      (NatSuccV1 (NatSuccV1 NatZeroV1)) $set $strict)
-                   MM0SortHistoryNilV1)))))
+                   MM0SortHistoryNilV1))))))
          MM0RuntimeSortEnvironmentAcceptedV1
          MM0RuntimeSortEnvironmentMismatchV1))))
 
@@ -59,12 +68,10 @@
      (langdef:parse-file $mm0-langdef
        "tests/langdef/mm0/sort_redeclared_conflict.mm0")
      (let $actual
-       (eval
-         (quote
-           (gslt:fn:MM0SortEnvironmentFromAstV1:1000 $ast)))
+       (gslt:fn:MM0SortEnvironmentFromAstV1:1000 $ast)
        (if
-         (== $actual
-           (gslt:result:MM0SortEnvironmentFromAstV1:1000
+         (mm0:test:sort_environment:same-data $actual
+           (quote (gslt:result:MM0SortEnvironmentFromAstV1:1000
              (MM0RefusedSortRedeclarationV1
                (NatSuccV1 NatZeroV1) $wff $provable $strict)
              (MM0SortEntriesConsV1
@@ -75,6 +82,6 @@
                (MM0SortHistoryConsV1
                  (MM0RefusedSortRedeclarationV1
                    (NatSuccV1 NatZeroV1) $wff $provable $strict)
-                 MM0SortHistoryNilV1))))
+                 MM0SortHistoryNilV1)))))
          MM0RuntimeSortRedeclarationRefusedV1
          MM0RuntimeSortRedeclarationMismatchV1))))

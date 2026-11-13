@@ -147,6 +147,14 @@ def export(source: Path, helper: Path, output: Path, theorems: list[str],
              str(source / "fusion.ml"), str(source / "ProofTrace/fusion.ml.diff")],
             cwd=source, stdout=log, stderr=subprocess.STDOUT, check=True)
     original_init = (source / "hol.ml").read_text()
+    if selected_library:
+        # The full-library search index names theorems beyond this prefix.
+        # It is optional metadata, not a logical dependency of the prefix.
+        database_load = 'loads "database.ml";;'
+        if original_init.count(database_load) != 1:
+            raise ValueError("source theorem-database loader anchor is not unique")
+        original_init = original_init.replace(database_load,
+            '(* Full-library theorem search index omitted for the selected prefix. *)')
     anchor = "file_loader := fun s -> Toploop.use_file Format.std_formatter s;;"
     if original_init.count(anchor) != 1:
         raise ValueError("source loader anchor is not unique")

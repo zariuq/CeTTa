@@ -1,41 +1,41 @@
 !(import! &self langdef)
 
 (= (mm0:term:name:set)
-   (cons (cp 115) (cons (cp 101) (cons (cp 116) nil))))
+   (quote (cons (cp 115) (cons (cp 101) (cons (cp 116) nil)))))
 (= (mm0:term:name:wff)
-   (cons (cp 119) (cons (cp 102) (cons (cp 102) nil))))
+   (quote (cons (cp 119) (cons (cp 102) (cons (cp 102) nil)))))
 (= (mm0:term:name:all)
-   (cons (cp 97) (cons (cp 108) (cons (cp 108) nil))))
+   (quote (cons (cp 97) (cons (cp 108) (cons (cp 108) nil)))))
 (= (mm0:term:name:imp)
-   (cons (cp 105) (cons (cp 109) (cons (cp 112) nil))))
-(= (mm0:term:name:x) (cons (cp 120) nil))
-(= (mm0:term:name:ph) (cons (cp 112) (cons (cp 104) nil)))
+   (quote (cons (cp 105) (cons (cp 109) (cons (cp 112) nil)))))
+(= (mm0:term:name:x) (quote (cons (cp 120) nil)))
+(= (mm0:term:name:ph) (quote (cons (cp 112) (cons (cp 104) nil))))
 (= (mm0:term:name:constant)
-   (cons (cp 99)
+   (quote (cons (cp 99)
      (cons (cp 111)
        (cons (cp 110)
          (cons (cp 115)
            (cons (cp 116)
              (cons (cp 97)
-               (cons (cp 110) (cons (cp 116) nil)))))))))
+               (cons (cp 110) (cons (cp 116) nil))))))))))
 (= (mm0:term:name:atom)
-   (cons (cp 97) (cons (cp 116) (cons (cp 111) (cons (cp 109) nil)))))
+   (quote (cons (cp 97) (cons (cp 116) (cons (cp 111) (cons (cp 109) nil))))))
 (= (mm0:term:name:bind)
-   (cons (cp 98) (cons (cp 105) (cons (cp 110) (cons (cp 100) nil)))))
+   (quote (cons (cp 98) (cons (cp 105) (cons (cp 110) (cons (cp 100) nil))))))
 (= (mm0:term:name:missing)
-   (cons (cp 109)
+   (quote (cons (cp 109)
      (cons (cp 105)
        (cons (cp 115)
          (cons (cp 115)
            (cons (cp 105)
-             (cons (cp 110) (cons (cp 103) nil))))))))
+             (cons (cp 110) (cons (cp 103) nil)))))))))
 (= (mm0:term:name:bad)
-   (cons (cp 98) (cons (cp 97) (cons (cp 100) nil))))
+   (quote (cons (cp 98) (cons (cp 97) (cons (cp 100) nil)))))
 (= (mm0:term:name:value)
-   (cons (cp 118)
+   (quote (cons (cp 118)
      (cons (cp 97)
        (cons (cp 108)
-         (cons (cp 117) (cons (cp 101) nil))))))
+         (cons (cp 117) (cons (cp 101) nil)))))))
 
 ; Positive: explicit bound/dependent binders and anonymous arrow arguments
 ; normalize into one ordered term-signature representation.
@@ -46,7 +46,7 @@
          ($x (mm0:term:name:x))
          ($ph (mm0:term:name:ph)))
    (let
-     (gslt:result:MM0TextualEnvironmentFromAstV1:1000
+     (quote (gslt:result:MM0TextualEnvironmentFromAstV1:1000
        MM0AcceptedV1
        (MM0TextualEnvironmentV1
          $sorts
@@ -84,15 +84,13 @@
                  (NatSuccV1 (NatSuccV1 NatZeroV1)))
                MM0RuntimeTextualSourceV1)
              MM0DeclarationEntriesNilV1)))
-       $history)
+       $history))
      (let $mm0-langdef (langdef:load "langdef/mm0/langdef.metta")
        (let
          (LangDef:ParseAccepted MM0TextualV1 $digest ($ast))
          (langdef:parse-file $mm0-langdef
            "tests/langdef/mm0/term_environment_positive.mm0")
-         (eval
-           (quote
-             (gslt:fn:MM0TextualEnvironmentFromAstV1:1000 $ast)))))
+         (gslt:fn:MM0TextualEnvironmentFromAstV1:1000 $ast)))
      MM0RuntimeTermEnvironmentAcceptedV1))
 
 !(let* (($set (mm0:term:name:set))
@@ -107,9 +105,7 @@
          (LangDef:ParseAccepted MM0TextualV1 $digest ($ast))
          (langdef:parse-file $mm0-langdef
            "tests/langdef/mm0/term_environment_pure_target.mm0")
-         (eval
-           (quote
-             (gslt:fn:MM0TextualEnvironmentFromAstV1:1000 $ast)))))
+         (gslt:fn:MM0TextualEnvironmentFromAstV1:1000 $ast)))
      MM0RuntimePureTermTargetRefusedV1))
 
 !(let* (($atom (mm0:term:name:atom))
@@ -124,9 +120,7 @@
          (LangDef:ParseAccepted MM0TextualV1 $digest ($ast))
          (langdef:parse-file $mm0-langdef
            "tests/langdef/mm0/term_environment_strict_binder.mm0")
-         (eval
-           (quote
-             (gslt:fn:MM0TextualEnvironmentFromAstV1:1000 $ast)))))
+         (gslt:fn:MM0TextualEnvironmentFromAstV1:1000 $ast)))
      MM0RuntimeStrictBoundSortRefusedV1))
 
 !(let* (($missing (mm0:term:name:missing))
@@ -140,9 +134,7 @@
          (LangDef:ParseAccepted MM0TextualV1 $digest ($ast))
          (langdef:parse-file $mm0-langdef
            "tests/langdef/mm0/term_environment_unknown_sort.mm0")
-         (eval
-           (quote
-             (gslt:fn:MM0TextualEnvironmentFromAstV1:1000 $ast)))))
+         (gslt:fn:MM0TextualEnvironmentFromAstV1:1000 $ast)))
      MM0RuntimeUnknownSortRefusedV1))
 
 !(let* (($x (mm0:term:name:x))
@@ -157,9 +149,7 @@
          (LangDef:ParseAccepted MM0TextualV1 $digest ($ast))
          (langdef:parse-file $mm0-langdef
            "tests/langdef/mm0/term_environment_unknown_dependency.mm0")
-         (eval
-           (quote
-             (gslt:fn:MM0TextualEnvironmentFromAstV1:1000 $ast)))))
+         (gslt:fn:MM0TextualEnvironmentFromAstV1:1000 $ast)))
      MM0RuntimeUnknownDependencyRefusedV1))
 
 !(let* (($constant (mm0:term:name:constant)))
@@ -174,7 +164,5 @@
          (LangDef:ParseAccepted MM0TextualV1 $digest ($ast))
          (langdef:parse-file $mm0-langdef
            "tests/langdef/mm0/term_environment_redeclaration.mm0")
-         (eval
-           (quote
-             (gslt:fn:MM0TextualEnvironmentFromAstV1:1000 $ast)))))
+         (gslt:fn:MM0TextualEnvironmentFromAstV1:1000 $ast)))
      MM0RuntimeTermRedeclarationRefusedV1))

@@ -55,27 +55,23 @@
      (LangDef:ParseAccepted MM0TextualV1 $digest ($ast))
      (langdef:parse-file $mm0-langdef
        "tests/langdef/mm0/live_syntax_delimiters.mm0")
-     (let
-       (gslt:result:MM0DelimiterEnvironmentFromAstV1:10
-         (mm0:test:runtime-live-syntax-environment))
-       (eval
-         (quote
-           (gslt:fn:MM0DelimiterEnvironmentFromAstV1:10 $ast)))
-       MM0RuntimeLiveSyntaxEnvironmentAcceptedV1)))
+     (let $expected (mm0:test:runtime-live-syntax-environment)
+       (let
+         (gslt:result:MM0DelimiterEnvironmentFromAstV1:10 $expected)
+         (gslt:fn:MM0DelimiterEnvironmentFromAstV1:10 $ast)
+         MM0RuntimeLiveSyntaxEnvironmentAcceptedV1))))
 
 !(let $mm0-langdef (langdef:load "langdef/mm0/langdef.metta")
    (let
      (LangDef:ParseAccepted MM0TextualV1 $digest ($ast))
      (langdef:parse-file $mm0-langdef
        "tests/langdef/mm0/live_syntax_delimiters.mm0")
-     (let
-       (gslt:result:MM0LiveDelimiterLexV1:110
-         (mm0:test:runtime-live-syntax-tokens))
-       (eval
-         (quote
-           (gslt:fn:MM0LiveDelimiterLexV1:110
-             $ast (mm0:test:runtime-live-syntax-input))))
-       MM0RuntimeLiveSyntaxLexAcceptedV1)))
+     (let $expected (mm0:test:runtime-live-syntax-tokens)
+       (let
+         (gslt:result:MM0LiveDelimiterLexV1:110 $expected)
+         (gslt:fn:MM0LiveDelimiterLexV1:110
+           $ast (mm0:test:runtime-live-syntax-input))
+         MM0RuntimeLiveSyntaxLexAcceptedV1))))
 
 ; Primary syntax accepts the math string as opaque data; the live syntax fold
 ; then rejects its unsupported adjacent-scalar delimiter.
@@ -85,6 +81,4 @@
      (langdef:parse-file $mm0-langdef
        "tests/langdef/mm0/invalid_multi_scalar_delimiter.mm0")
      (collapse
-       (eval
-         (quote
-           (gslt:fn:MM0DelimiterEnvironmentFromAstV1:10 $ast))))))
+       (gslt:fn:MM0DelimiterEnvironmentFromAstV1:10 $ast))))

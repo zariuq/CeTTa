@@ -488,6 +488,8 @@
       (body))
 
     ; Definitions add dot-prefixed dummy variables and an optional definiens.
+    ; Their declared type is an arrow type, as for term declarations: the
+    ; reference elaborator and verifier accept `def all: type > term;`.
     (rule def-mm0-dummy-identifier-dot
       (head
         (definition mm0-dummy-identifier-dot
@@ -546,7 +548,7 @@
                   (star (ref mm0-dummy-binder))
                   (right (ref mm0-colon)
                     (seq
-                      (ref mm0-type)
+                      (ref mm0-arrow-type)
                       (left
                         (opt (ref mm0-definition-value))
                         (ref mm0-semicolon))))))))))

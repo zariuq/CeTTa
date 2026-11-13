@@ -2658,6 +2658,13 @@ MM0_ASSERTION_ENVIRONMENT_BINDER_ORDER_V1 = \
 	tests/langdef/mm0/assertion_environment_binder_order.mm0
 MM0_ASSERTION_ENVIRONMENT_TYPED_CONCLUSION_V1 = \
 	tests/langdef/mm0/assertion_environment_typed_conclusion.mm0
+MM0_DEFINITION_ENVIRONMENT_PETTA_QUERY_V1 = \
+	tests/petta/mm0_runtime_definition_environment_v1.metta
+MM0_DEFINITION_ENVIRONMENT_RHOMETTA_QUERY_V1 = \
+	tests/rhometta/mm0_definition_environment_v1.metta
+MM0_DEFINITION_ENVIRONMENT_CASES_V1 = \
+	$(wildcard tests/langdef/mm0/definition_environment_*.mm0)
+MM0_DEFINITION_ENVIRONMENT_GATE_V1 = tools/test_mm0_definition_environment.sh
 MM0_COGSLT_CORE_BIN_V1 = runtime/cetta-mm0-core-v1
 MM0_LANGDEF_MANIFEST_V1 = langdef/mm0/langdef.metta
 MM0_LANGDEF_PARSER_PACK_V1 = langdef/mm0/generated/parser_pack_v1.abi
@@ -3855,7 +3862,12 @@ PRIME_EXAMPLE_TESTS = \
 	examples/prime/metaprogramming/show_04_self_revising_learner.metta \
 	examples/prime/metaprogramming/show_05_self_reproducing_agent.metta \
 	examples/prime/metaprogramming/show_06_inspecting_rewriter.metta \
-	examples/prime/metaprogramming/show_07_typed_code_intake.metta
+	examples/prime/metaprogramming/show_07_typed_code_intake.metta \
+	examples/prime/quantum/01_disjunction_effect.metta \
+	examples/prime/quantum/02_mermin_histories.metta \
+	examples/prime/quantum/03_attention_with_phase.metta \
+	examples/prime/quantum/04_pln_deduction_and_revision.metta \
+	examples/prime/quantum/05_fringe_with_records.metta
 PRIME_PRACTICAL_TESTS = \
 	tests/prime/authored_frontier_chaining.metta \
 	tests/prime/practical/typed_pln_chainer.metta \
@@ -43843,12 +43855,12 @@ test-mm0-cogslt-notation-environment-core-v1: \
 		$(MM0_NOTATION_ENVIRONMENT_RHOMETTA_PROGRAM_V1); \
 	test "$$(rg -c \
 		'^; gslt-source-rewrite-v1 .*presentation=MM0NotationEnvironmentV1 ' \
-		$(MM0_NOTATION_ENVIRONMENT_PETTA_PROGRAM_V1))" -eq 76; \
+		$(MM0_NOTATION_ENVIRONMENT_PETTA_PROGRAM_V1))" -eq 272; \
 	test "$$(rg -c \
 		'^; gslt-lowered-equation-v1 .*source-presentation=MM0NotationEnvironmentV1 ' \
-		$(MM0_NOTATION_ENVIRONMENT_PETTA_PROGRAM_V1))" -eq 78; \
+		$(MM0_NOTATION_ENVIRONMENT_PETTA_PROGRAM_V1))" -eq 265; \
 	test "$$(rg -c '^     ; rule service MM0NotationEnvironmentV1 /' \
-		$(MM0_NOTATION_ENVIRONMENT_RHOMETTA_PROGRAM_V1))" -eq 76; \
+		$(MM0_NOTATION_ENVIRONMENT_RHOMETTA_PROGRAM_V1))" -eq 262; \
 	! rg -q '\.mm0(["[:space:]]|$$)' \
 		$(MM0_NOTATION_ENVIRONMENT_PETTA_PROGRAM_V1) \
 		$(MM0_NOTATION_ENVIRONMENT_RHOMETTA_PROGRAM_V1); \
@@ -43938,7 +43950,7 @@ test-mm0-cogslt-notation-environment-core-v1: \
 	! printf '%s\n' "$$severed_rho" | rg -F -q \
 		'QueryMM0NotationEnvironmentPrefixV1'; \
 	printf '%s\n' \
-		'(MM0NotationEnvironmentDirectTargetsV1Summary 76 1 5 10 1 0)'
+		'(MM0NotationEnvironmentDirectTargetsV1Summary 272 1 5 10 1 0)'
 
 $(MM0_MATH_PARSER_PETTA_PROGRAM_V1): \
 		$(GSLT_GROUND_RELATIONS_V1) \
@@ -44152,7 +44164,7 @@ test-mm0-cogslt-math-parser-core-v1: \
 		--closed-entry-mode MM0RuntimeMathParseV1:1110 \
 		--out "$$work/petta.metta"); \
 	printf '%s\n' "$$petta_summary" | rg -q \
-		'^[(]GSLTDirectPeTTaV1Summary 327 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
+		'^[(]GSLTDirectPeTTaV1Summary 536 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
 	cmp -s "$$work/petta.metta" $(MM0_MATH_PARSER_PETTA_PROGRAM_V1); \
 	rho_summary=$$($(RHOMETTA_DIRECT_COMPILER_V1) \
 		--source $(GSLT_GROUND_RELATIONS_V1) \
@@ -44168,10 +44180,10 @@ test-mm0-cogslt-math-parser-core-v1: \
 		--entry-rule mm0-runtime-math-parse-v1 \
 		--out "$$work/rho.metta"); \
 	printf '%s\n' "$$rho_summary" | rg -q \
-		'^[(]GSLTDirectRhoMettaV1Summary 306 131 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
+		'^[(]GSLTDirectRhoMettaV1Summary 504 210 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
 	cmp -s "$$work/rho.metta" $(MM0_MATH_PARSER_RHOMETTA_PROGRAM_V1); \
 	test "$$(rg -c '^    [(]rule ' $(GSLT_DYNAMIC_PRATT_V1))" -eq 16; \
-	test "$$(rg -c '^    [(]rule ' $(MM0_MATH_PARSER_V1))" -eq 66; \
+	test "$$(rg -c '^    [(]rule ' $(MM0_MATH_PARSER_V1))" -eq 79; \
 	! rg -q '\.mm0(["[:space:]]|$$)' \
 		$(MM0_MATH_PARSER_PETTA_PROGRAM_V1) \
 		$(MM0_MATH_PARSER_RHOMETTA_PROGRAM_V1); \
@@ -44271,7 +44283,7 @@ test-mm0-cogslt-math-parser-core-v1: \
 		'(gslt-rho:answer-occurrence-v1 QueryMM0MathParserIdentifierApplicationV1 ' \
 		<<< "$$severed_rho"; \
 	printf '%s\n' \
-		'(MM0RuntimeMathParserDirectTargetsV1Summary 16 66 2 7 1 0)'
+		'(MM0RuntimeMathParserDirectTargetsV1Summary 16 79 2 7 1 0)'
 
 test-mm0-cogslt-expression-environment-v1:
 	@$(MAKE) --no-print-directory BUILD=core ENABLE_LIB_PROLOG=0 \
@@ -44314,7 +44326,7 @@ test-mm0-cogslt-expression-environment-core-v1: \
 		--closed-entry-mode MM0RuntimeProvableExpressionElaborateV1:11110 \
 		--out "$$work/petta.metta"); \
 	printf '%s\n' "$$petta_summary" | rg -q \
-		'^[(]GSLTDirectPeTTaV1Summary 374 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
+		'^[(]GSLTDirectPeTTaV1Summary 600 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
 	cmp -s "$$work/petta.metta" \
 		$(MM0_EXPRESSION_ENVIRONMENT_PETTA_PROGRAM_V1); \
 	rho_summary=$$($(RHOMETTA_DIRECT_COMPILER_V1) \
@@ -44333,10 +44345,10 @@ test-mm0-cogslt-expression-environment-core-v1: \
 		--entry-rule mm0-runtime-provable-expression-elaborate-v1 \
 		--out "$$work/rho.metta"); \
 	printf '%s\n' "$$rho_summary" | rg -q \
-		'^[(]GSLTDirectRhoMettaV1Summary 353 151 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
+		'^[(]GSLTDirectRhoMettaV1Summary 578 241 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
 	cmp -s "$$work/rho.metta" \
 		$(MM0_EXPRESSION_ENVIRONMENT_RHOMETTA_PROGRAM_V1); \
-	test "$$(rg -c '^    [(]rule ' $(MM0_EXPRESSION_ENVIRONMENT_V1))" -eq 47; \
+	test "$$(rg -c '^    [(]rule ' $(MM0_EXPRESSION_ENVIRONMENT_V1))" -eq 64; \
 	! rg -q '\.mm0(["[:space:]]|$$)' \
 		$(MM0_EXPRESSION_ENVIRONMENT_PETTA_PROGRAM_V1) \
 		$(MM0_EXPRESSION_ENVIRONMENT_RHOMETTA_PROGRAM_V1); \
@@ -44442,7 +44454,7 @@ test-mm0-cogslt-expression-environment-core-v1: \
 		'(gslt-rho:answer-occurrence-v1 QueryMM0ExpressionEnvironmentNonProvableV1 ' \
 		<<< "$$severed_rho"; \
 	printf '%s\n' \
-		'(MM0RuntimeExpressionEnvironmentDirectTargetsV1Summary 47 6 2 2 1 0)'
+		'(MM0RuntimeExpressionEnvironmentDirectTargetsV1Summary 64 6 2 2 1 0)'
 
 test-mm0-cogslt-assertion-environment-v1:
 	@$(MAKE) --no-print-directory BUILD=core ENABLE_LIB_PROLOG=0 \
@@ -44450,6 +44462,20 @@ test-mm0-cogslt-assertion-environment-v1:
 		test-mm0-cogslt-assertion-environment-core-v1
 
 test-mm0-cogslt-assertion-environment-core-v1: \
+		tools/test_mm0_source_after_assertion_environment.sh \
+		tests/petta/mm0_runtime_source_after_assertion_environment_v1.metta \
+		tests/rhometta/mm0_source_after_assertion_environment_v1.metta \
+		tests/langdef/mm0/source_after_assertion_environment_positive.mm0 \
+		tests/langdef/mm0/source_after_assertion_environment_future.mm0 \
+		tests/langdef/mm0/source_after_assertion_environment_unknown.mm0 \
+		tests/langdef/mm0/source_after_assertion_environment_redeclaration.mm0 \
+		tests/langdef/mm0/source_after_assertion_environment_bound_kind.mm0 \
+		tools/test_mm0_coercion_general_environment.sh \
+		tests/petta/mm0_runtime_coercion_general_environment_v1.metta \
+		tests/rhometta/mm0_coercion_general_environment_v1.metta \
+		tests/langdef/mm0/coercion_environment_positive.mm0 \
+		tests/langdef/mm0/coercion_environment_undirected_cycle.mm0 \
+		tests/langdef/mm0/general_notation_environment_positive.mm0 \
 		$(MM0_ASSERTION_ENVIRONMENT_PETTA_PROGRAM_V1) \
 		$(MM0_ASSERTION_ENVIRONMENT_RHOMETTA_PROGRAM_V1) \
 		$(MM0_ASSERTION_ENVIRONMENT_PETTA_QUERY_V1) \
@@ -44459,6 +44485,10 @@ test-mm0-cogslt-assertion-environment-core-v1: \
 		$(MM0_ASSERTION_ENVIRONMENT_REDECLARATION_V1) \
 		$(MM0_ASSERTION_ENVIRONMENT_BINDER_ORDER_V1) \
 		$(MM0_ASSERTION_ENVIRONMENT_TYPED_CONCLUSION_V1) \
+		$(MM0_DEFINITION_ENVIRONMENT_PETTA_QUERY_V1) \
+		$(MM0_DEFINITION_ENVIRONMENT_RHOMETTA_QUERY_V1) \
+		$(MM0_DEFINITION_ENVIRONMENT_CASES_V1) \
+		$(MM0_DEFINITION_ENVIRONMENT_GATE_V1) \
 		$(MM0_LANGDEF_MANIFEST_V1) \
 		$(MM0_LANGDEF_PARSER_PACK_V1) \
 		$(MM0_LANGDEF_LOCK_V1) \
@@ -44490,7 +44520,7 @@ test-mm0-cogslt-assertion-environment-core-v1: \
 		--closed-entry-mode MM0RuntimeProvableExpressionElaborateV1:11110 \
 		--out "$$work/petta.metta"); \
 	printf '%s\n' "$$petta_summary" | rg -q \
-		'^[(]GSLTDirectPeTTaV1Summary 436 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
+		'^[(]GSLTDirectPeTTaV1Summary 731 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
 	cmp -s "$$work/petta.metta" \
 		$(MM0_ASSERTION_ENVIRONMENT_PETTA_PROGRAM_V1); \
 	rho_summary=$$($(RHOMETTA_DIRECT_COMPILER_V1) \
@@ -44510,10 +44540,10 @@ test-mm0-cogslt-assertion-environment-core-v1: \
 		--entry-rule mm0-runtime-provable-expression-elaborate-v1 \
 		--out "$$work/rho.metta"); \
 	printf '%s\n' "$$rho_summary" | rg -q \
-		'^[(]GSLTDirectRhoMettaV1Summary 415 176 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
+		'^[(]GSLTDirectRhoMettaV1Summary 709 299 [0-9a-f]{64} [0-9a-f]{64}[)]$$'; \
 	cmp -s "$$work/rho.metta" \
 		$(MM0_ASSERTION_ENVIRONMENT_RHOMETTA_PROGRAM_V1); \
-	test "$$(rg -c '^    [(]rule ' $(MM0_ASSERTION_ENVIRONMENT_V1))" -eq 62; \
+	test "$$(rg -c '^    [(]rule ' $(MM0_ASSERTION_ENVIRONMENT_V1))" -eq 131; \
 	! rg -q '\.mm0(["[:space:]]|$$)' \
 		$(MM0_ASSERTION_ENVIRONMENT_PETTA_PROGRAM_V1) \
 		$(MM0_ASSERTION_ENVIRONMENT_RHOMETTA_PROGRAM_V1); \
@@ -44535,6 +44565,7 @@ test-mm0-cogslt-assertion-environment-core-v1: \
 		rg -c '^MM0RuntimeAssertionEnvironment.*V1$$')" -eq 5; \
 	awk '1' $(MM0_ASSERTION_ENVIRONMENT_RHOMETTA_PROGRAM_V1) \
 		$(MM0_ASSERTION_ENVIRONMENT_RHOMETTA_QUERY_V1) \
+		$(MM0_DEFINITION_ENVIRONMENT_RHOMETTA_QUERY_V1) \
 		> "$$work/rho-run.metta"; \
 	rho_output=$$(timeout 180 $(CETTA_BIN_INVOKE) \
 		--rho-reduction-limit 1000000 \
@@ -44542,12 +44573,14 @@ test-mm0-cogslt-assertion-environment-core-v1: \
 		"$$work/rho-run.metta" 2>&1); \
 	for expected in \
 		QueryMM0AssertionEnvironmentAcceptedV1 \
-		QueryMM0AssertionEnvironmentTypedConclusionRefusedV1; do \
+		QueryMM0AssertionEnvironmentTypedConclusionRefusedV1 \
+		QueryMM0DefinitionEnvironmentBodyAcceptedV1 \
+		QueryMM0DefinitionEnvironmentUnboundDummyRefusedV1; do \
 		test "$$(printf '%s\n' "$$rho_output" | \
 			rg -o -F "(gslt-rho:answer-occurrence-v1 $$expected " | wc -l)" -eq 1; \
 	done; \
 	test "$$(printf '%s\n' "$$rho_output" | \
-		rg -o -F '(gslt-rho:observed-v1' | wc -l)" -eq 2; \
+		rg -o -F '(gslt-rho:observed-v1' | wc -l)" -eq 4; \
 	$(GSLT_RULE_MUTATOR_V1_BIN) mutate \
 		--source $(MM0_ASSERTION_ENVIRONMENT_V1) \
 		--out "$$work/severed-assertion.metta" \
@@ -44579,8 +44612,63 @@ test-mm0-cogslt-assertion-environment-core-v1: \
 		MM0RuntimeAssertionEnvironmentBinderOrderRefusedV1; \
 	printf '%s\n' "$$severed_petta" | rg -F -x -q \
 		MM0RuntimeAssertionEnvironmentTypedConclusionRefusedV1; \
+	bash $(MM0_DEFINITION_ENVIRONMENT_GATE_V1) \
+		--binary $(BIN) --compiler $(LANGDEF_COMPILER_V1_BIN) \
+		--mutator $(GSLT_RULE_MUTATOR_V1_BIN) \
+		--program $(MM0_ASSERTION_ENVIRONMENT_PETTA_PROGRAM_V1) \
+		--output "$$work/definitions"; \
+	bash tools/test_mm0_coercion_general_environment.sh \
+		--binary $(BIN) --compiler $(LANGDEF_COMPILER_V1_BIN) \
+		--mutator $(GSLT_RULE_MUTATOR_V1_BIN) \
+		--program $(MM0_ASSERTION_ENVIRONMENT_PETTA_PROGRAM_V1) \
+		--rho-program $(MM0_ASSERTION_ENVIRONMENT_RHOMETTA_PROGRAM_V1) \
+		--output "$$work/coercion-general"; \
+	bash tools/test_mm0_source_after_assertion_environment.sh \
+		--binary $(BIN) --compiler $(LANGDEF_COMPILER_V1_BIN) \
+		--mutator $(GSLT_RULE_MUTATOR_V1_BIN) \
+		--program $(MM0_ASSERTION_ENVIRONMENT_PETTA_PROGRAM_V1) \
+		--rho-program $(MM0_ASSERTION_ENVIRONMENT_RHOMETTA_PROGRAM_V1) \
+		--output "$$work/source-after-assertion"; \
 	printf '%s\n' \
-		'(MM0RuntimeAssertionEnvironmentDirectTargetsV1Summary 62 5 2 1 0)'
+		'(MM0RuntimeAssertionEnvironmentDirectTargetsV1Summary 131 5 4 1 0)'
+
+# The MM0 checking service written in MeTTa (lib/mm0) checks supplied MMU and
+# MMB proofs against an independently supplied MM0 specification, in PeTTa
+# mode.  Each gate compares exact observations, refusals and selective
+# mutations on checked-in fixtures.  The core gates give the specification as
+# constructor data; the textual gates read .mm0 text through the generated MM0
+# environment program, so they also depend on that program running on the
+# PeTTa lane (see test-mm0-cogslt-assertion-environment-v1).
+MM0_SERVICE_FRONTEND_PROGRAM_V1 = $(MM0_ASSERTION_ENVIRONMENT_PETTA_PROGRAM_V1)
+MM0_SERVICE_CORE_GATES_V1 = mmb_bytes mmb_decoder mmb_features mmb_session \
+	mmu_resolution
+MM0_SERVICE_TEXTUAL_GATES_V1 = textual_session includes native_frontend \
+	native_binary
+.PHONY: test-mm0-service test-mm0-service-core test-mm0-service-textual
+test-mm0-service: test-mm0-service-core test-mm0-service-textual
+
+test-mm0-service-core: $(BIN)
+	@set -euo pipefail; \
+	work=$$(mktemp -d runtime/mm0-service-core.XXXXXX); \
+	trap 'status=$$?; if [ $$status -eq 0 ]; then rm -rf "$$work"; else echo "kept for inspection: $$work" >&2; fi' EXIT; \
+	for gate in $(MM0_SERVICE_CORE_GATES_V1); do \
+		bash tools/test_mm0_$$gate.sh --binary $(BIN) \
+			--output "$$work/$$gate"; \
+	done
+
+test-mm0-service-textual: $(BIN) $(MM0_SERVICE_FRONTEND_PROGRAM_V1)
+	@set -euo pipefail; \
+	work=$$(mktemp -d runtime/mm0-service-textual.XXXXXX); \
+	trap 'status=$$?; if [ $$status -eq 0 ]; then rm -rf "$$work"; else echo "kept for inspection: $$work" >&2; fi' EXIT; \
+	for gate in $(MM0_SERVICE_TEXTUAL_GATES_V1); do \
+		bash tools/test_mm0_$$gate.sh --binary $(BIN) \
+			--output "$$work/$$gate"; \
+	done; \
+	bash tools/test_mm0_string_io.sh --binary $(BIN) \
+		--program $(MM0_SERVICE_FRONTEND_PROGRAM_V1) \
+		--output "$$work/string-io"; \
+	bash tests/mm0-service/implication-calculus/check.sh $(BIN) \
+		"$$work/implication-calculus"
 
 # Bounded integration gate for the direct didactic compiler set.  Concrete
 # Metamath and MM0 documents remain runtime inputs; large-corpus qualification

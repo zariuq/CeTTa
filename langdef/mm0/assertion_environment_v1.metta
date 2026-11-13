@@ -1,8 +1,9 @@
-; Ordered MM0 axiom-and-theorem declaration semantics.
+; Ordered MM0 definition, axiom, and theorem declaration semantics.
 ;
-; The textual stage elaborates both declarations to the same well-formed
-; assertion signature.  A theorem's proof is checked later by the distinct
-; .mmb transition system.  Concrete .mm0 files remain runtime inputs.
+; Definitions use the term namespace and signature, with their optional body
+; and local dummy binders retained in source metadata. Axioms and theorems
+; elaborate to assertion signatures; proofs are checked by the distinct .mmb
+; transition system. Concrete .mm0 files remain runtime inputs.
 
 (gslt-presentation-v1 MM0AssertionEnvironmentV1
   (signature
@@ -20,6 +21,7 @@
     (operator MM0DeclarationEntriesConsV1 2)
     (operator MM0DeclarationLookupV1 3)
     (operator MM0TermSignatureLookupV1 3)
+    (operator MM0MathTermTokenArityLookupV1 4)
     (operator MM0CheckAcceptedV1 1)
     (operator MM0CheckRefusedV1 1)
     (operator MM0ValidateExplicitBindersV1 7)
@@ -74,7 +76,78 @@
 
     (operator MM0RefusedAssertionRedeclarationV1 3)
     (operator MM0RefusedAssertionBinderOrderV1 2)
-    (operator MM0RefusedAssertionConclusionTypeV1 2))
+    (operator MM0RefusedAssertionConclusionTypeV1 2)
+
+    (operator MM0DeclarationEntriesAppendV1 3)
+    (operator MM0DeclarationFoundV1 2)
+    (operator MM0ValidateArrowTypeV1 6)
+    (operator MM0TermTailV1 2)
+    (operator MM0SortLookupV1 3)
+    (operator MM0SortFoundV1 2)
+    (operator MM0SortModifiersV1 4)
+    (operator MM0BinderV1 3)
+    (operator MM0NamedBinderV1 1)
+    (operator MM0TypeV1 2)
+    (operator MM0TermSignatureV1 2)
+    (operator MM0BinderLookupV1 3)
+    (operator MM0BinderFoundV1 1)
+    (operator MM0NameLookupV1 3)
+    (operator MM0TermSignatureFoundV1 2)
+    (operator MM0MathScalarsFromListV1 2)
+    (operator MM0RuntimeExpressionElaborateV1 5)
+    (operator MM0ExpressionVariableV1 2)
+    (operator MM0ExpressionTermApplicationV1 3)
+    (operator MM0ExpressionArgumentsConsV1 2)
+
+    (operator MM0DefinitionStatementV1 5)
+    (operator MM0DefinitionGroupsV1 2)
+    (operator MM0DefinitionSplitGroupsV1 2)
+    (operator MM0DefinitionSplitGroupV1 2)
+    (operator MM0DefinitionSplitNamesV1 4)
+    (operator MM0DefinitionOrdinaryGroupV1 4)
+    (operator MM0DefinitionPrependPublicV1 3)
+    (operator MM0DefinitionPrependDummyV1 3)
+    (operator MM0DefinitionJoinGroupsV1 3)
+    (operator MM0DefinitionRequestV1 5)
+    (operator MM0DefinitionValidateV1 7)
+    (operator MM0DefinitionAfterPublicV1 4)
+    (operator MM0DefinitionAfterReturnV1 7)
+    (operator MM0DefinitionAfterDummiesV1 4)
+    (operator MM0DefinitionDummySortsV1 5)
+    (operator MM0DefinitionAfterDummySortV1 7)
+    (operator MM0DefinitionAfterDummySortsV1 5)
+    (operator MM0DefinitionAfterBodyV1 4)
+    (operator MM0DefinitionValidatedV1 3)
+    (operator MM0DefinitionValueV1 8)
+    (operator MM0DefinitionAfterExpressionV1 7)
+    (operator MM0DefinitionAfterSupportV1 3)
+
+    (operator MM0DefinitionFreeV1 4)
+    (operator MM0DefinitionVariableFreeV1 3)
+    (operator MM0DefinitionImageV1 2)
+    (operator MM0DefinitionArgumentImagesV1 3)
+    (operator MM0DefinitionImageLookupV1 3)
+    (operator MM0DefinitionImageNamesV1 3)
+    (operator MM0DefinitionArgumentsFreeV1 6)
+    (operator MM0DefinitionSubtractNamesV1 3)
+    (operator MM0DefinitionSubtractAfterLookupV1 5)
+    (operator MM0DefinitionSubsetNamesV1 5)
+    (operator MM0DefinitionSubsetAfterLookupV1 7)
+
+    (operator MM0DefinitionStepV1 4)
+    (operator MM0DefinitionStepAfterLookupV1 8)
+    (operator MM0DefinitionStepAfterValidationV1 5)
+    (operator MM0DefinitionSourceV1 3)
+    (operator MM0DeclaredDefinitionV1 5)
+    (operator MM0RefusedDefinitionRedeclarationV1 3)
+    (operator MM0RefusedFreeDummySortV1 3)
+    (operator MM0RefusedDefinitionDummiesWithoutBodyV1 2)
+    (operator MM0RefusedDefinitionResultSortV1 4)
+    (operator MM0RefusedDefinitionFreeVariableV1 3)
+    (operator MM0CoercionViewV1 3)
+    (operator MM0ExpressionCoerceV1 5)
+    (operator MM0DefinitionAfterCoercionV1 8)
+    (operator MM0RefusedExpressionSortV1 4))
   (equations)
   (rewrites
     ; Assertions share the declaration sequence with terms so source order is
@@ -101,6 +174,19 @@
           ?result))
       (body
         (MM0TermSignatureLookupV1 ?name ?rest ?result)))
+
+    (rule mm0-math-term-token-arity-skip-assertion-v1
+      (head
+        (MM0MathTermTokenArityLookupV1
+          ?scalars
+          (MM0DeclarationEntriesConsV1
+            (MM0AssertionEntryV1
+              ?kind ?assertionName ?signature ?position ?source)
+            ?rest)
+          ?name ?arity))
+      (body
+        (MM0MathTermTokenArityLookupV1
+          ?scalars ?rest ?name ?arity)))
 
     (rule mm0-assertion-lookup-missing-v1
       (head
@@ -677,6 +763,608 @@
           (MM0AssertionEntryV1
             ?kind ?name ?signature ?position MM0RuntimeTextualSourceV1)
           ?afterDeclarations)))
+
+    ; splitDummies preserves public and dummy order independently. A dot name
+    ; is a local bound variable in either bracket style; an anonymous name is
+    ; a regular argument, including inside braces, as in the MM0 parser.
+    (rule mm0-definition-statement-v1
+      (head
+        (MM0DefinitionStatementV1
+          (node mm0-definition-statement
+            (pair ?identifier (pair ?groups (pair ?type ?value))))
+          ?name ?groups ?type ?value))
+      (body
+        (MM0IdentifierScalarsV1 ?identifier ?name)))
+    (rule mm0-definition-split-groups-nil-v1
+      (head
+        (MM0DefinitionSplitGroupsV1 nil (MM0DefinitionGroupsV1 nil nil)))
+      (body))
+    (rule mm0-definition-split-groups-cons-v1
+      (head
+        (MM0DefinitionSplitGroupsV1 (cons ?group ?rest) ?result))
+      (body
+        (MM0DefinitionSplitGroupV1 ?group ?first)
+        (MM0DefinitionSplitGroupsV1 ?rest ?tail)
+        (MM0DefinitionJoinGroupsV1 ?first ?tail ?result)))
+    (rule mm0-definition-split-bound-group-v1
+      (head
+        (MM0DefinitionSplitGroupV1
+          (node mm0-dummy-binder-bound (pair ?names ?type)) ?result))
+      (body
+        (MM0DefinitionSplitNamesV1
+          MM0BoundBinderKindV1 ?names ?type ?result)))
+    (rule mm0-definition-split-regular-group-v1
+      (head
+        (MM0DefinitionSplitGroupV1
+          (node mm0-dummy-binder-regular (pair ?names ?type)) ?result))
+      (body
+        (MM0DefinitionSplitNamesV1
+          MM0RegularBinderKindV1 ?names ?type ?result)))
+    (rule mm0-definition-split-names-nil-v1
+      (head
+        (MM0DefinitionSplitNamesV1
+          ?kind nil ?type (MM0DefinitionGroupsV1 nil nil)))
+      (body))
+    (rule mm0-definition-split-names-dummy-v1
+      (head
+        (MM0DefinitionSplitNamesV1
+          ?kind
+          (cons (node mm0-dummy-identifier-dot ?identifier) ?rest)
+          ?type ?result))
+      (body
+        (MM0DefinitionSplitNamesV1 ?kind ?rest ?type ?tail)
+        (MM0DefinitionPrependDummyV1
+          (node mm0-type-binder-bound
+            (pair (cons ?identifier nil) ?type))
+          ?tail ?result)))
+    (rule mm0-definition-split-names-public-v1
+      (head
+        (MM0DefinitionSplitNamesV1
+          ?kind (cons (node mm0-identifier ?payload) ?rest) ?type ?result))
+      (body
+        (MM0DefinitionOrdinaryGroupV1
+          ?kind (node mm0-identifier ?payload) ?type ?group)
+        (MM0DefinitionSplitNamesV1 ?kind ?rest ?type ?tail)
+        (MM0DefinitionPrependPublicV1 ?group ?tail ?result)))
+    (rule mm0-definition-split-names-anonymous-v1
+      (head
+        (MM0DefinitionSplitNamesV1
+          ?kind (cons (node mm0-anonymous ?payload) ?rest) ?type ?result))
+      (body
+        (MM0DefinitionSplitNamesV1 ?kind ?rest ?type ?tail)
+        (MM0DefinitionPrependPublicV1
+          (node mm0-type-binder-regular
+            (pair (cons (node mm0-anonymous ?payload) nil) ?type))
+          ?tail ?result)))
+    (rule mm0-definition-ordinary-bound-group-v1
+      (head
+        (MM0DefinitionOrdinaryGroupV1
+          MM0BoundBinderKindV1 ?identifier ?type
+          (node mm0-type-binder-bound
+            (pair (cons ?identifier nil) ?type))))
+      (body))
+    (rule mm0-definition-ordinary-regular-group-v1
+      (head
+        (MM0DefinitionOrdinaryGroupV1
+          MM0RegularBinderKindV1 ?identifier ?type
+          (node mm0-type-binder-regular
+            (pair (cons ?identifier nil) ?type))))
+      (body))
+    (rule mm0-definition-prepend-public-v1
+      (head
+        (MM0DefinitionPrependPublicV1
+          ?group (MM0DefinitionGroupsV1 ?public ?dummies)
+          (MM0DefinitionGroupsV1 (cons ?group ?public) ?dummies)))
+      (body))
+    (rule mm0-definition-prepend-dummy-v1
+      (head
+        (MM0DefinitionPrependDummyV1
+          ?group (MM0DefinitionGroupsV1 ?public ?dummies)
+          (MM0DefinitionGroupsV1 ?public (cons ?group ?dummies))))
+      (body))
+    (rule mm0-definition-join-groups-v1
+      (head
+        (MM0DefinitionJoinGroupsV1
+          (MM0DefinitionGroupsV1 ?leftPublic ?leftDummies)
+          (MM0DefinitionGroupsV1 ?rightPublic ?rightDummies)
+          (MM0DefinitionGroupsV1 ?public ?dummies)))
+      (body
+        (MM0ListAppendV1 ?leftPublic ?rightPublic ?public)
+        (MM0ListAppendV1 ?leftDummies ?rightDummies ?dummies)))
+
+    ; Validate the exposed context and return dependencies before introducing
+    ; local dummies. This prevents public types from depending on a dummy.
+    ; As for a term declaration, every non-final unit of the declared arrow
+    ; type is an anonymous regular argument after the explicit ones.
+    (rule mm0-definition-validate-v1
+      (head
+        (MM0DefinitionValidateV1
+          ?position ?name
+          (MM0SourceStateV1
+            (MM0TextualEnvironmentV1 ?sorts ?declarations) ?notation)
+          ?groups ?type ?value ?result))
+      (body
+        (MM0DefinitionSplitGroupsV1
+          ?groups (MM0DefinitionGroupsV1 ?public ?dummies))
+        (MM0ValidateExplicitBindersV1
+          ?position ?name ?sorts ?public nil nil ?publicResult)
+        (MM0DefinitionAfterPublicV1
+          (MM0DefinitionRequestV1
+            ?position ?name
+            (MM0SourceStateV1
+              (MM0TextualEnvironmentV1 ?sorts ?declarations) ?notation)
+            ?type ?value)
+          ?dummies ?publicResult ?result)))
+    (rule mm0-definition-public-refused-v1
+      (head
+        (MM0DefinitionAfterPublicV1
+          ?request ?dummies (MM0CheckRefusedV1 ?reason)
+          (MM0CheckRefusedV1 ?reason)))
+      (body))
+    (rule mm0-definition-public-accepted-v1
+      (head
+        (MM0DefinitionAfterPublicV1
+          (MM0DefinitionRequestV1
+            ?position ?name
+            (MM0SourceStateV1
+              (MM0TextualEnvironmentV1 ?sorts ?declarations) ?notation)
+            ?type ?value)
+          ?dummies
+          (MM0CheckAcceptedV1
+            (MM0BinderSequenceV1 ?public ?boundNames ?allNames))
+          ?result))
+      (body
+        (MM0ValidateArrowTypeV1
+          ?position ?name ?sorts ?boundNames ?type ?returnResult)
+        (MM0DefinitionAfterReturnV1
+          (MM0DefinitionRequestV1
+            ?position ?name
+            (MM0SourceStateV1
+              (MM0TextualEnvironmentV1 ?sorts ?declarations) ?notation)
+            ?type ?value)
+          ?dummies ?public ?boundNames ?allNames ?returnResult ?result)))
+    (rule mm0-definition-return-refused-v1
+      (head
+        (MM0DefinitionAfterReturnV1
+          ?request ?dummies ?public ?boundNames ?allNames
+          (MM0CheckRefusedV1 ?reason) (MM0CheckRefusedV1 ?reason)))
+      (body))
+    (rule mm0-definition-return-accepted-v1
+      (head
+        (MM0DefinitionAfterReturnV1
+          (MM0DefinitionRequestV1
+            ?position ?name
+            (MM0SourceStateV1
+              (MM0TextualEnvironmentV1 ?sorts ?declarations) ?notation)
+            ?type ?value)
+          ?dummies ?public ?boundNames ?allNames
+          (MM0CheckAcceptedV1 (MM0TermTailV1 ?arrowBinders ?returnType))
+          ?result))
+      (body
+        (MM0ValidateExplicitBindersV1
+          ?position ?name ?sorts ?dummies ?boundNames ?allNames ?dummyResult)
+        (MM0ListAppendV1 ?public ?arrowBinders ?signatureBinders)
+        (MM0DefinitionAfterDummiesV1
+          (MM0DefinitionRequestV1
+            ?position ?name
+            (MM0SourceStateV1
+              (MM0TextualEnvironmentV1 ?sorts ?declarations) ?notation)
+            ?type ?value)
+          (MM0TermSignatureV1 ?signatureBinders ?returnType)
+          ?dummyResult ?result)))
+    (rule mm0-definition-dummies-refused-v1
+      (head
+        (MM0DefinitionAfterDummiesV1
+          ?request ?signature (MM0CheckRefusedV1 ?reason)
+          (MM0CheckRefusedV1 ?reason)))
+      (body))
+    (rule mm0-definition-dummies-accepted-v1
+      (head
+        (MM0DefinitionAfterDummiesV1
+          (MM0DefinitionRequestV1
+            ?position ?name
+            (MM0SourceStateV1
+              (MM0TextualEnvironmentV1 ?sorts ?declarations) ?notation)
+            ?type ?value)
+          ?signature
+          (MM0CheckAcceptedV1
+            (MM0BinderSequenceV1 ?dummies ?boundNames ?allNames)) ?result))
+      (body
+        (MM0DefinitionDummySortsV1
+          ?position ?name ?sorts ?dummies ?dummySortResult)
+        (MM0DefinitionAfterDummySortsV1
+          (MM0DefinitionRequestV1
+            ?position ?name
+            (MM0SourceStateV1
+              (MM0TextualEnvironmentV1 ?sorts ?declarations) ?notation)
+            ?type ?value)
+          ?signature ?dummies ?dummySortResult ?result)))
+    (rule mm0-definition-dummy-sorts-nil-v1
+      (head
+        (MM0DefinitionDummySortsV1
+          ?position ?name ?sorts nil
+          (MM0CheckAcceptedV1 MM0DefinitionDummySortsAcceptedV1)))
+      (body))
+    (rule mm0-definition-dummy-sorts-cons-v1
+      (head
+        (MM0DefinitionDummySortsV1
+          ?position ?name ?sorts
+          (cons
+            (MM0BinderV1 MM0BoundBinderKindV1 ?binder
+              (MM0TypeV1 ?sort nil)) ?rest)
+          ?result))
+      (body
+        (MM0SortLookupV1 ?sort ?sorts ?lookup)
+        (MM0DefinitionAfterDummySortV1
+          ?position ?name ?sorts ?sort ?rest ?lookup ?result)))
+    (rule mm0-definition-dummy-sort-free-v1
+      (head
+        (MM0DefinitionAfterDummySortV1
+          ?position ?name ?sorts ?sort ?rest
+          (MM0SortFoundV1
+            (MM0SortModifiersV1
+              ?pure ?strict ?provable MM0ModifierPresentV1) ?first)
+          (MM0CheckRefusedV1
+            (MM0RefusedFreeDummySortV1 ?position ?name ?sort))))
+      (body))
+    (rule mm0-definition-dummy-sort-accepted-v1
+      (head
+        (MM0DefinitionAfterDummySortV1
+          ?position ?name ?sorts ?sort ?rest
+          (MM0SortFoundV1
+            (MM0SortModifiersV1
+              ?pure MM0ModifierAbsentV1 ?provable MM0ModifierAbsentV1) ?first)
+          ?result))
+      (body
+        (MM0DefinitionDummySortsV1 ?position ?name ?sorts ?rest ?result)))
+    (rule mm0-definition-dummy-sorts-refused-v1
+      (head
+        (MM0DefinitionAfterDummySortsV1
+          ?request ?signature ?dummies (MM0CheckRefusedV1 ?reason)
+          (MM0CheckRefusedV1 ?reason)))
+      (body))
+    (rule mm0-definition-dummy-sorts-accepted-v1
+      (head
+        (MM0DefinitionAfterDummySortsV1
+          (MM0DefinitionRequestV1 ?position ?name ?state ?type ?value)
+          (MM0TermSignatureV1 ?public ?returnType) ?dummies
+          (MM0CheckAcceptedV1 MM0DefinitionDummySortsAcceptedV1) ?result))
+      (body
+        (MM0ListAppendV1 ?public ?dummies ?context)
+        (MM0DefinitionValueV1
+          ?position ?name ?state ?context ?returnType ?dummies ?value ?bodyResult)
+        (MM0DefinitionAfterBodyV1
+          (MM0TermSignatureV1 ?public ?returnType) ?dummies ?bodyResult ?result)))
+    (rule mm0-definition-body-refused-v1
+      (head
+        (MM0DefinitionAfterBodyV1
+          ?signature ?dummies (MM0CheckRefusedV1 ?reason)
+          (MM0CheckRefusedV1 ?reason)))
+      (body))
+    (rule mm0-definition-body-accepted-v1
+      (head
+        (MM0DefinitionAfterBodyV1
+          ?signature ?dummies (MM0CheckAcceptedV1 ?body)
+          (MM0CheckAcceptedV1
+            (MM0DefinitionValidatedV1 ?signature ?dummies ?body))))
+      (body))
+
+    ; A missing definiens remains None, rather than an invented body. Dummies
+    ; have no meaning without a body (elabDefO0 in the MM0 self-specification).
+    (rule mm0-definition-value-none-v1
+      (head
+        (MM0DefinitionValueV1
+          ?position ?name ?state ?context ?returnType nil none
+          (MM0CheckAcceptedV1 none)))
+      (body))
+    (rule mm0-definition-value-none-dummies-v1
+      (head
+        (MM0DefinitionValueV1
+          ?position ?name ?state ?context ?returnType
+          (cons ?dummy ?rest) none
+          (MM0CheckRefusedV1
+            (MM0RefusedDefinitionDummiesWithoutBodyV1 ?position ?name))))
+      (body))
+    (rule mm0-definition-value-some-v1
+      (head
+        (MM0DefinitionValueV1
+          ?position ?name ?state ?context ?returnType ?dummies
+          (some (node mm0-math-string ?scalars)) ?result))
+      (body
+        (MM0MathScalarsFromListV1 ?scalars ?mathScalars)
+        (MM0RuntimeExpressionElaborateV1
+          ?position ?state ?context ?mathScalars ?expressionResult)
+        (MM0DefinitionAfterExpressionV1
+          ?position ?name ?state ?context ?returnType ?expressionResult ?result)))
+    (rule mm0-definition-value-expression-refused-v1
+      (head
+        (MM0DefinitionAfterExpressionV1
+          ?position ?name ?state ?context ?returnType
+          (MM0ExpressionRefusedV1 ?reason) (MM0CheckRefusedV1 ?reason)))
+      (body))
+    (rule mm0-definition-value-sort-refused-v1
+      (head
+        (MM0DefinitionAfterExpressionV1
+          ?position ?name (MM0SourceStateV1 ?textual ?notation) ?context (MM0TypeV1 ?expected ?deps)
+          (MM0ExpressionAcceptedV1 ?expression ?actual)
+          ?result))
+      (body
+        (different ?expected ?actual)
+        (MM0CoercionViewV1 ?notation ?base ?edges)
+        (MM0ExpressionCoerceV1 ?position ?expected ?edges
+          (MM0ExpressionAcceptedV1 ?expression ?actual) ?coerced)
+        (MM0DefinitionAfterCoercionV1 ?position ?name
+          (MM0SourceStateV1 ?textual ?notation) ?context
+          (MM0TypeV1 ?expected ?deps) ?actual ?coerced ?result)))
+    (rule mm0-definition-value-coercion-missing-v1
+      (head (MM0DefinitionAfterCoercionV1 ?position ?name ?state ?context
+        (MM0TypeV1 ?expected ?deps) ?actual
+        (MM0ExpressionRefusedV1 (MM0RefusedExpressionSortV1 ?position ?expression ?expected ?actual))
+        (MM0CheckRefusedV1 (MM0RefusedDefinitionResultSortV1 ?position ?name ?expected ?actual)))) (body))
+    (rule mm0-definition-value-coercion-accepted-v1
+      (head (MM0DefinitionAfterCoercionV1 ?position ?name ?state ?context
+        (MM0TypeV1 ?expected ?deps) ?actual
+        (MM0ExpressionAcceptedV1 ?expression ?expected) ?result))
+      (body (MM0DefinitionAfterExpressionV1 ?position ?name ?state ?context
+        (MM0TypeV1 ?expected ?deps) (MM0ExpressionAcceptedV1 ?expression ?expected) ?result)))
+    (rule mm0-definition-value-sort-accepted-v1
+      (head
+        (MM0DefinitionAfterExpressionV1
+          ?position ?name
+          (MM0SourceStateV1
+            (MM0TextualEnvironmentV1 ?sorts ?declarations) ?notation)
+          ?context (MM0TypeV1 ?sort ?deps)
+          (MM0ExpressionAcceptedV1 ?expression ?sort) ?result))
+      (body
+        (MM0DefinitionFreeV1 ?declarations ?context ?expression ?free)
+        (MM0DefinitionSubsetNamesV1 ?position ?name ?free ?deps ?supportResult)
+        (MM0DefinitionAfterSupportV1 ?expression ?supportResult ?result)))
+    (rule mm0-definition-value-support-refused-v1
+      (head
+        (MM0DefinitionAfterSupportV1
+          ?expression (MM0CheckRefusedV1 ?reason) (MM0CheckRefusedV1 ?reason)))
+      (body))
+    (rule mm0-definition-value-support-accepted-v1
+      (head
+        (MM0DefinitionAfterSupportV1
+          ?expression (MM0CheckAcceptedV1 MM0DefinitionSupportAcceptedV1)
+          (MM0CheckAcceptedV1 (some ?expression))))
+      (body))
+
+    ; Free variables follow the signature's binding information. A bound
+    ; actual argument supplies an image for a formal bound name. Each regular
+    ; argument removes images of its formal dependencies; return dependencies
+    ; add their images back. Raw names are sets represented by membership lists.
+    (rule mm0-definition-free-variable-v1
+      (head
+        (MM0DefinitionFreeV1
+          ?declarations ?context (MM0ExpressionVariableV1 ?name ?sort) ?free))
+      (body
+        (MM0BinderLookupV1 ?name ?context ?lookup)
+        (MM0DefinitionVariableFreeV1 ?name ?lookup ?free)))
+    (rule mm0-definition-variable-free-bound-v1
+      (head
+        (MM0DefinitionVariableFreeV1
+          ?name
+          (MM0BinderFoundV1
+            (MM0BinderV1 MM0BoundBinderKindV1 ?binder ?type))
+          (cons ?name nil)))
+      (body))
+    (rule mm0-definition-variable-free-regular-v1
+      (head
+        (MM0DefinitionVariableFreeV1
+          ?name
+          (MM0BinderFoundV1
+            (MM0BinderV1 MM0RegularBinderKindV1 ?binder
+              (MM0TypeV1 ?sort ?deps))) ?deps))
+      (body))
+    (rule mm0-definition-free-application-v1
+      (head
+        (MM0DefinitionFreeV1
+          ?declarations ?context
+          (MM0ExpressionTermApplicationV1 ?name ?arguments ?sort) ?free))
+      (body
+        (MM0TermSignatureLookupV1
+          ?name ?declarations
+          (MM0TermSignatureFoundV1
+            (MM0TermSignatureV1 ?binders (MM0TypeV1 ?sort ?returnDeps)) ?position))
+        (MM0DefinitionArgumentImagesV1 ?binders ?arguments ?images)
+        (MM0DefinitionArgumentsFreeV1
+          ?declarations ?context ?images ?binders ?arguments ?argumentFree)
+        (MM0DefinitionImageNamesV1 ?returnDeps ?images ?returnFree)
+        (MM0ListAppendV1 ?argumentFree ?returnFree ?free)))
+    (rule mm0-definition-argument-images-nil-v1
+      (head
+        (MM0DefinitionArgumentImagesV1 nil MM0ExpressionArgumentsNilV1 nil))
+      (body))
+    (rule mm0-definition-argument-images-bound-v1
+      (head
+        (MM0DefinitionArgumentImagesV1
+          (cons
+            (MM0BinderV1 MM0BoundBinderKindV1 (MM0NamedBinderV1 ?formal) ?type)
+            ?binders)
+          (MM0ExpressionArgumentsConsV1
+            (MM0ExpressionVariableV1 ?actual ?sort) ?arguments)
+          (cons (MM0DefinitionImageV1 ?formal ?actual) ?images)))
+      (body
+        (MM0DefinitionArgumentImagesV1 ?binders ?arguments ?images)))
+    (rule mm0-definition-argument-images-regular-v1
+      (head
+        (MM0DefinitionArgumentImagesV1
+          (cons (MM0BinderV1 MM0RegularBinderKindV1 ?binder ?type) ?binders)
+          (MM0ExpressionArgumentsConsV1 ?argument ?arguments) ?images))
+      (body
+        (MM0DefinitionArgumentImagesV1 ?binders ?arguments ?images)))
+    (rule mm0-definition-image-lookup-found-v1
+      (head
+        (MM0DefinitionImageLookupV1
+          ?formal (cons (MM0DefinitionImageV1 ?formal ?actual) ?rest) ?actual))
+      (body))
+    (rule mm0-definition-image-lookup-tail-v1
+      (head
+        (MM0DefinitionImageLookupV1
+          ?formal (cons (MM0DefinitionImageV1 ?other ?actual) ?rest) ?result))
+      (body
+        (different ?formal ?other)
+        (MM0DefinitionImageLookupV1 ?formal ?rest ?result)))
+    (rule mm0-definition-image-names-nil-v1
+      (head (MM0DefinitionImageNamesV1 nil ?images nil))
+      (body))
+    (rule mm0-definition-image-names-cons-v1
+      (head
+        (MM0DefinitionImageNamesV1
+          (cons ?formal ?rest) ?images (cons ?actual ?tail)))
+      (body
+        (MM0DefinitionImageLookupV1 ?formal ?images ?actual)
+        (MM0DefinitionImageNamesV1 ?rest ?images ?tail)))
+    (rule mm0-definition-arguments-free-nil-v1
+      (head
+        (MM0DefinitionArgumentsFreeV1
+          ?declarations ?context ?images nil MM0ExpressionArgumentsNilV1 nil))
+      (body))
+    (rule mm0-definition-arguments-free-bound-v1
+      (head
+        (MM0DefinitionArgumentsFreeV1
+          ?declarations ?context ?images
+          (cons (MM0BinderV1 MM0BoundBinderKindV1 ?binder ?type) ?binders)
+          (MM0ExpressionArgumentsConsV1 ?argument ?arguments) ?free))
+      (body
+        (MM0DefinitionArgumentsFreeV1
+          ?declarations ?context ?images ?binders ?arguments ?free)))
+    (rule mm0-definition-arguments-free-regular-v1
+      (head
+        (MM0DefinitionArgumentsFreeV1
+          ?declarations ?context ?images
+          (cons
+            (MM0BinderV1 MM0RegularBinderKindV1 ?binder (MM0TypeV1 ?sort ?deps))
+            ?binders)
+          (MM0ExpressionArgumentsConsV1 ?argument ?arguments) ?free))
+      (body
+        (MM0DefinitionFreeV1 ?declarations ?context ?argument ?argumentFree)
+        (MM0DefinitionImageNamesV1 ?deps ?images ?boundImages)
+        (MM0DefinitionSubtractNamesV1 ?argumentFree ?boundImages ?unbound)
+        (MM0DefinitionArgumentsFreeV1
+          ?declarations ?context ?images ?binders ?arguments ?restFree)
+        (MM0ListAppendV1 ?unbound ?restFree ?free)))
+    (rule mm0-definition-subtract-names-nil-v1
+      (head (MM0DefinitionSubtractNamesV1 nil ?mask nil))
+      (body))
+    (rule mm0-definition-subtract-names-cons-v1
+      (head
+        (MM0DefinitionSubtractNamesV1 (cons ?name ?rest) ?mask ?result))
+      (body
+        (MM0NameLookupV1 ?name ?mask ?lookup)
+        (MM0DefinitionSubtractAfterLookupV1 ?name ?rest ?mask ?lookup ?result)))
+    (rule mm0-definition-subtract-names-found-v1
+      (head
+        (MM0DefinitionSubtractAfterLookupV1
+          ?name ?rest ?mask MM0NameFoundV1 ?result))
+      (body
+        (MM0DefinitionSubtractNamesV1 ?rest ?mask ?result)))
+    (rule mm0-definition-subtract-names-missing-v1
+      (head
+        (MM0DefinitionSubtractAfterLookupV1
+          ?name ?rest ?mask MM0NameMissingV1 (cons ?name ?tail)))
+      (body
+        (MM0DefinitionSubtractNamesV1 ?rest ?mask ?tail)))
+    (rule mm0-definition-subset-names-nil-v1
+      (head
+        (MM0DefinitionSubsetNamesV1
+          ?position ?name nil ?deps
+          (MM0CheckAcceptedV1 MM0DefinitionSupportAcceptedV1)))
+      (body))
+    (rule mm0-definition-subset-names-cons-v1
+      (head
+        (MM0DefinitionSubsetNamesV1
+          ?position ?name (cons ?variable ?rest) ?deps ?result))
+      (body
+        (MM0NameLookupV1 ?variable ?deps ?lookup)
+        (MM0DefinitionSubsetAfterLookupV1
+          ?position ?name ?variable ?rest ?deps ?lookup ?result)))
+    (rule mm0-definition-subset-names-found-v1
+      (head
+        (MM0DefinitionSubsetAfterLookupV1
+          ?position ?name ?variable ?rest ?deps MM0NameFoundV1 ?result))
+      (body
+        (MM0DefinitionSubsetNamesV1 ?position ?name ?rest ?deps ?result)))
+    (rule mm0-definition-subset-names-missing-v1
+      (head
+        (MM0DefinitionSubsetAfterLookupV1
+          ?position ?name ?variable ?rest ?deps MM0NameMissingV1
+          (MM0CheckRefusedV1
+            (MM0RefusedDefinitionFreeVariableV1 ?position ?name ?variable))))
+      (body))
+
+    ; A body elaborates against the preceding environment. Definitions then
+    ; extend exactly the same term lookup used by term declarations and syntax.
+    (rule mm0-definition-step-v1
+      (head
+        (MM0DefinitionStepV1
+          ?position ?statement
+          (MM0SourceStateV1
+            (MM0TextualEnvironmentV1 ?sorts ?declarations) ?notation) ?result))
+      (body
+        (MM0DefinitionStatementV1 ?statement ?name ?groups ?type ?value)
+        (MM0DeclarationLookupV1 ?name ?declarations ?lookup)
+        (MM0DefinitionStepAfterLookupV1
+          ?position ?name ?groups ?type ?value
+          (MM0SourceStateV1
+            (MM0TextualEnvironmentV1 ?sorts ?declarations) ?notation)
+          ?lookup ?result)))
+    (rule mm0-definition-step-redeclared-v1
+      (head
+        (MM0DefinitionStepAfterLookupV1
+          ?position ?name ?groups ?type ?value ?before
+          (MM0DeclarationFoundV1 ?kind ?first)
+          (MM0SourceStepRefusedV1
+            (MM0RefusedDefinitionRedeclarationV1 ?position ?name ?first) ?before
+            (MM0RefusedDefinitionRedeclarationV1 ?position ?name ?first))))
+      (body))
+    (rule mm0-definition-step-fresh-v1
+      (head
+        (MM0DefinitionStepAfterLookupV1
+          ?position ?name ?groups ?type ?value ?before MM0DeclarationMissingV1
+          ?result))
+      (body
+        (MM0DefinitionValidateV1
+          ?position ?name ?before ?groups ?type ?value ?validation)
+        (MM0DefinitionStepAfterValidationV1
+          ?position ?name ?before ?validation ?result)))
+    (rule mm0-definition-step-validation-refused-v1
+      (head
+        (MM0DefinitionStepAfterValidationV1
+          ?position ?name ?before (MM0CheckRefusedV1 ?reason)
+          (MM0SourceStepRefusedV1 ?reason ?before ?reason)))
+      (body))
+    (rule mm0-definition-step-validation-accepted-v1
+      (head
+        (MM0DefinitionStepAfterValidationV1
+          ?position ?name
+          (MM0SourceStateV1
+            (MM0TextualEnvironmentV1 ?sorts ?declarations) ?notation)
+          (MM0CheckAcceptedV1
+            (MM0DefinitionValidatedV1 ?signature ?dummies ?body))
+          (MM0SourceStepAcceptedV1
+            (MM0SourceStateV1
+              (MM0TextualEnvironmentV1 ?sorts ?afterDeclarations) ?notation)
+            (MM0DeclaredDefinitionV1 ?position ?name ?signature ?dummies ?body))))
+      (body
+        (MM0DeclarationEntriesAppendV1
+          ?declarations
+          (MM0TermEntryV1 ?name ?signature ?position
+            (MM0DefinitionSourceV1 ?dummies ?body MM0RuntimeTextualSourceV1))
+          ?afterDeclarations)))
+    (rule mm0-source-statement-class-definition-v1
+      (head
+        (MM0StatementClassV1
+          (node mm0-definition-statement ?payload) MM0DefinitionStatementClassV1))
+      (body))
+    (rule mm0-source-step-definition-v1
+      (head
+        (MM0SourceStepByClassV1
+          ?position ?statement ?before MM0DefinitionStatementClassV1 ?result))
+      (body
+        (MM0DefinitionStepV1 ?position ?statement ?before ?result)))
 
     (rule mm0-source-statement-class-assertion-v1
       (head

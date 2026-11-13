@@ -11,14 +11,16 @@
        (langdef:parse-file $mm0-langdef $path)
        (mm0:assertion:run-ast $ast))))
 
+; Parsed scalar names use raw GSLT cons constructors. Preserve that data
+; representation instead of evaluating cons into PeTTa's native list view.
 (= (mm0:assertion:name:th-arrow)
-   (cons (cp 116)
+   (quote (cons (cp 116)
      (cons (cp 104)
        (cons (cp 95)
          (cons (cp 97)
            (cons (cp 114)
              (cons (cp 114)
-               (cons (cp 111) (cons (cp 119) nil)))))))))
+               (cons (cp 111) (cons (cp 119) nil))))))))))
 
 !(let
    ((gslt:result:MM0SourceEnvironmentFromAstV1:1000
@@ -32,10 +34,8 @@
      (let
        (gslt:result:MM0AssertionLookupV1:110
          (MM0AssertionFoundV1 MM0TheoremDeclarationV1 $position))
-       (eval
-         (quote
-           (gslt:fn:MM0AssertionLookupV1:110
-             (mm0:assertion:name:th-arrow) $declarations)))
+       (gslt:fn:MM0AssertionLookupV1:110
+         (mm0:assertion:name:th-arrow) $declarations)
        MM0RuntimeAssertionEnvironmentPositiveAcceptedV1)))
 
 !(let
