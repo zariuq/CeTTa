@@ -1904,6 +1904,8 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang petta --profile ai <file.metta> # sealed sorts: declarations type answers, not held calls\n", out);
     fputs("       cetta [--lang rhocalc --profile <strict-core|cost|rhometta>] [--syntax <metta|mrho|rho>] <file>\n", out);
     fputs("       cetta [--lang <name>] [--import-mode <upstream|relative|ancestor-walk>] <file.metta>\n", out);
+    fputs("       cetta --lang petta [--petta-linked-import|--no-petta-linked-import] <file.metta>"
+          " # import! loads each module once in its own linked space, or copies its atoms into the importer\n", out);
 #if CETTA_BUILD_WITH_LANGDEF_DIAGNOSTIC_BACKENDS
     fputs("       cetta --lang <langdef> --langdef-proof-backend <authority|generated-relational-audit-v1|frame-cache-diagnostic-v1> <file>\n", out);
 #else

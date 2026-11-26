@@ -343,14 +343,14 @@ For changes to conditional answers and delayed goals, run
 These checks cover whole-packet validation, wakeup multiplicity and shared
 binding-history rollback.
 
-The broad and exhaustive tiers need `METTAPEDIA_ROOT` pointing to the Lean project, and the frozen
-consolidation baseline's `CETTA_CONSOLIDATION_BASELINE_RECEIPT` and
-`CETTA_CONSOLIDATION_BASELINE_SHA256` (the receipt's digest). First run
-`make test-execution-theory` to build the maintained execution-model audit and
-record its selected source/object closure. Readiness checks that receipt before
-freezing, records the theory and live execution gates inside the campaign, and
-rejects reuse after a relevant model or object changes. The exhaustive
-tier also needs `PETTA_ORACLE_ROOT`, a pinned checkout or source snapshot;
+The broad and exhaustive tiers need the frozen consolidation baseline's
+`CETTA_CONSOLIDATION_BASELINE_RECEIPT` and `CETTA_CONSOLIDATION_BASELINE_SHA256`
+(the receipt's digest). Readiness records the live execution gates inside the
+campaign and rejects reuse after a relevant input changes; no tier needs a
+Mettapedia checkout or a Lean toolchain. The Lean alignment tools
+(`make lean-alignment` and the other `lean-alignment-*` targets in
+`mk/lean_alignment.mk`) compare CeTTa with Mettapedia separately; they are not
+tests and no tier runs them. The exhaustive tier also needs `PETTA_ORACLE_ROOT`, a pinned checkout or source snapshot;
 its source files and hashes are checked before testing. Historical performance
 gates retain `9050a2d`. Set `CETTA_PERF_BASELINE_ROOT` to a clean checkout or a
 frozen artifact directory containing `baseline.json` and `baseline-stats.json`.
@@ -559,21 +559,22 @@ back, is an ordinary symbol that never reaches the space. Names come from
 supplies in the style of interval tree clocks, which never run out: no depth
 or width of parallel tasks and no number of names is refused. A supply holds
 a share of the unit interval and a clock; its next name is its share with
-its clock, and drawing advances the clock. A task or thread that queues
-parallel tasks counts them: at the first it keeps the left half of its
-share to draw from, and the task it queues n-th, counting from 0, draws
-from the part of the right half reached by j = floor(log2(n+1)) right
-halvings, a left halving, and the j halvings that spell n+1-2^j in binary,
-so the tasks one supply queues never overlap and a million of them lie
-within 40 halvings. In a threaded rho run, a component of a parallel
-composition of k draws from its balanced piece of the share of the process
-it came from (the first ceil(k/2) components share the left half and the
-others the right half, each parted again in the same way), at most
-ceil(log2 k) halvings below it, and a COMM's continuation from the union of
-the shares of the send and the receive, at the later clock (a persistent
-receive keeps its share, and the continuation takes the send's); when a
-parallel run ends, the supply that started it has its whole share back and
-goes on past the latest clock any of its tasks reached. So the names depend
+its clock, and drawing advances the clock. The k branches of a threaded
+`hyperpose`, and the k components of a parallel composition in a threaded
+rho run, draw from balanced pieces of the share of the supply they come
+from (the first ceil(k/2) share the left half and the others the right
+half, each parted again in the same way), at most ceil(log2 k) halvings
+below it. A task or thread that queues tasks one at a time, not knowing how
+many, counts them: at the first it keeps the left half of its share to draw
+from, and the task it queues n-th, counting from 0, draws from the part of
+the right half reached by j = floor(log2(n+1)) right halvings, a left
+halving, and the j halvings that spell n+1-2^j in binary, so the tasks one
+supply queues never overlap and a million of them lie within 40 halvings.
+A rho COMM's continuation draws from the union of the shares of the send
+and the receive, at the later clock (a persistent receive keeps its share,
+and the continuation takes the send's); when a parallel run ends, the
+supply that started it has its whole share back and goes on past the
+latest clock any of its tasks reached. So the names depend
 on the program, the seed and, in rho, on which send met which receive,
 never on the timing of threads, the number of workers, or which party of a
 COMM found the other.
@@ -581,8 +582,9 @@ With `--name-supply=counter` (the default) a name spells its place: the main
 thread gives 1, 2, ..., and any other name spells its share's prefix code
 (0 an empty half, 1 a full one, 2 a node followed by its two halves), a dot
 and its clock: `201.2` is the right half's name at clock 2, `22010.3` the
-second quarter's at clock 3, and `20210.2` a name at clock 2 of the first
-task the main thread queues. A share that no longer fits one machine word
+second quarter's at clock 3, and `22100.2` a name at clock 2 of the first
+of the three branches of a `hyperpose` the main thread runs. A share that
+no longer fits one machine word
 moves on to a block of its own, keyed by a 128-bit hash of the share it
 stands for and its clocks, and its names spell the 32 hexadecimal digits of
 that key in front, as in `7031db4c9febedb92ab6bf3cd288ae56.201.2`. With

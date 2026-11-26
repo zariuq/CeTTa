@@ -404,6 +404,9 @@ typedef enum {
 } OemAlgebraicFold;
 
 enum { OEM_PURE_RELATION_INLINE_ARGS = 16u };
+/* Forms nested in a written head's result position that the tier reads
+ * through before handing the call to the host (as the host's own bound). */
+enum { OEM_EVIDENCE_HEAD_DEPTH = 1024u };
 
 typedef struct OemScalarProgram OemScalarProgram;
 static void oem_scalar_free(OemScalarProgram *);
@@ -4067,14 +4070,22 @@ static bool oem_build_value_native(OemCompile *compile, Atom *expr,
     }
     /* A written head of a declared function may be a partial application
      * whose call continues under the function's declarations, a decision
-     * the host makes when the call runs (petta_machine_try_staged_typed_call). */
+     * the host makes when the call runs (petta_machine_try_staged_typed_call).
+     * So may a head written as a form whose result position holds one
+     * (petta_semantics_head_result_child). */
     if (!undefined && oem_apply_call(expr, plan) &&
         expr->expr.elems[0]->kind == ATOM_EXPR &&
         compile->host && compile->host->declared_builtin_protocol) {
         Atom *innermost = expr->expr.elems[0];
-        while (innermost->kind == ATOM_EXPR && innermost->expr.len > 0u &&
-               innermost->expr.elems[0]->kind == ATOM_EXPR)
-            innermost = innermost->expr.elems[0];
+        for (uint32_t step = 0u; step < OEM_EVIDENCE_HEAD_DEPTH; step++) {
+            while (innermost->kind == ATOM_EXPR && innermost->expr.len > 0u &&
+                   innermost->expr.elems[0]->kind == ATOM_EXPR)
+                innermost = innermost->expr.elems[0];
+            CettaExprIndex result = petta_semantics_head_result_child(innermost);
+            if (result == 0u)
+                break;
+            innermost = innermost->expr.elems[result];
+        }
         SpaceTheoryView view = space_theory_view_borrow(compile->program->space);
         if (innermost->kind == ATOM_EXPR && innermost->expr.len > 0u &&
             innermost->expr.elems[0]->kind == ATOM_SYMBOL &&
@@ -13654,8 +13665,9 @@ static OemRun oem_sealed_step(CettaOpenEquationCursor *cursor,
  * does, and its result meets the step's destination; an error it returns
  * is raised, as the machine raises it.  The host admits a payload with an
  * unbound cell where the set keeps the row as its alpha key, which no
- * naming of the cells changes.  A space the reference does not name, or a
- * call the host declines, is the host's ordinary path.  The call is built in the scratch arena, since the space
+ * naming of the cells changes.  A space the reference does not name, a
+ * view of the read algebra (which no write reaches), or a call the host
+ * declines, is the host's ordinary path.  The call is built in the scratch arena, since the space
  * keeps its own copy; the region, which its region parts come from, is
  * the source the host may memoize them by. */
 static OemRun oem_admit_step(CettaOpenEquationCursor *cursor,
@@ -13674,7 +13686,8 @@ static OemRun oem_admit_step(CettaOpenEquationCursor *cursor,
     Atom *result = NULL;
     if (!call) {
         run = OEM_RUN_HANDOFF;
-    } else if (call->kind == ATOM_EXPR && call->expr.len == 3u) {
+    } else if (call->kind == ATOM_EXPR && call->expr.len == 3u &&
+               !petta_space_expression_is_algebra(call->expr.elems[1])) {
         Atom *reference = call->expr.elems[1];
         Space *target = cursor->runtime.resolve_space
             ? cursor->runtime.resolve_space(cursor->runtime.context,
