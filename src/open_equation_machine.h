@@ -48,7 +48,6 @@
 #include "space.h"
 #include "native_query.h"
 
-struct CettaPreparedPureAnswerCursor;
 
 typedef struct CettaOpenEquationProgram CettaOpenEquationProgram;
 
@@ -476,28 +475,14 @@ typedef struct {
     CettaOpenEquationProgram *(*current_ready)(void *context, Space *space,
                                                SymbolId head, uint32_t arity);
     /* A privately tagged lexical callable over ready value parameters,
-     * lowered to a scalar/tail worker or a continuation-bearing body plan.
-     * The cursor owns plan and source syntax.
-     * Pure prefixes may end in a native tail whose complete tagged packet
-     * transfers to the cursor's caller continuation. False refuses before
-     * native entry; true can never select canonical replay. */
+     * lowered to register code with one answer.  The cursor owns the plan
+     * and the source syntax.  NULL refuses: the callable's body then runs
+     * as the cursor's own program. */
     void *(*prepare_pure_callable)(void *context, Space *space, Arena *owner,
                                    Atom *callable, uint32_t arity);
     bool (*execute_pure_callable)(void *context, void *prepared, Arena *arena,
                                   Atom *const *arguments, uint32_t arity,
                                   CettaCallOutcome *outcome);
-    /* Immutable worker availability of this prepared artifact, not an
-     * input refusal or execution authority. NULL/false keeps scalar probing. */
-    bool (*callable_answers_only)(void *context, const void *prepared);
-    /* A continuation-bearing worker of the same opaque callable plan. NULL
-     * refuses before entry. Values borrow the caller through the first pull;
-     * the cursor owns any residual before the caller resumes. */
-    struct CettaPreparedPureAnswerCursor *(*open_callable_answers)(
-        void *context, void *prepared, Arena *arena,
-        Atom *const *arguments, uint32_t arity);
-    CettaOwnedExecutionStep (*next_callable_answer)(void *context, Space *space,
-        struct CettaPreparedPureAnswerCursor *cursor, CettaOwnedReturn *returned,
-        CettaEvalCompletion *completion);
     void (*release_pure_callable)(void *context, void *prepared);
     /* A named pure relation over closed arguments. False leaves it to the
      * region's equations; true transfers a completed value, logical failure
@@ -524,12 +509,6 @@ typedef struct {
         void *context, Space *space, Arena *arena, Atom *query,
         const struct PettaPlanNode *plan, bool count_only,
         bool wrap_collection, Atom **value);
-    /* Optional direct entry of an answer body. A final return has no cursor;
-     * suspension transfers the already-entered cursor; refusal enters none. */
-    CettaOwnedExecutionStep (*enter_callable_answers)(void *context, void *prepared,
-        Arena *arena, Atom *const *arguments, uint32_t arity,
-        struct CettaPreparedPureAnswerCursor **remaining, CettaOwnedReturn *returned,
-        CettaEvalCompletion *completion);
     /* The space whose guards `type_guard` answers by the value's class
      * alone, read when a guard runs; NULL when that service has other
      * authorities (an analysis's type obligations).  A guard compiled with

@@ -2036,8 +2036,8 @@ SHARED_TRANSITION_STANDALONE_SRC = src/shared_transition.c
 # that store reads and the fallible allocator.
 SPACE_PROOF_STANDALONE_SRC = src/proof_language_region.c src/proof_producer.c src/proof_row.c src/proof_batches.c src/u64_index.c src/gslt_u32_index_v1.c src/fallible_alloc.c
 # A space gives back its generated name's block when it is freed, so the
-# name supply comes with it.
-SPACE_STANDALONE_SRC = src/space.c src/space_dense.c src/space_theory.c src/space_alias.c src/space_tuples.c src/space_skeleton.c src/space_path_index.c src/binding/rule.c src/fixpoint.c src/name_supply.c $(SPACE_PROOF_STANDALONE_SRC)
+# name supply comes with it; its readers read its rows through its scan.
+SPACE_STANDALONE_SRC = src/space.c src/space_dense.c src/space_theory.c src/space_alias.c src/space_tuples.c src/space_skeleton.c src/space_path_index.c src/space_match_scan.c src/binding/rule.c src/fixpoint.c src/name_supply.c $(SPACE_PROOF_STANDALONE_SRC)
 SPACE_STANDALONE_DEPS = $(SPACE_STANDALONE_SRC) $(wildcard src/*.h src/binding/*.h) Makefile
 # Standalone native queries share transform's option reader, not the evaluator.
 RELATIONAL_STANDALONE_SRC = src/relational_plan.c src/relational_cursor.c src/native_query.c src/transform_options.c src/dense_relation.c src/native_open_query.c src/term_molecule.c
@@ -29195,38 +29195,18 @@ test-petta-prepared-head-matching: $(BIN)
 	echo "PASS: prepared head matching declines where PeTTa matching differs"
 
 .PHONY: test-petta-answer-producer-handoff
-# A finite-answer producer consumed while its continuation changes the program
-# yields exactly what equation search yields: each call reads the equations
-# present when it is made.  The expected output is also SWI-PeTTa's.
+# Calls with several answers consumed while their continuation changes the
+# program yield exactly what equation search yields: each call reads the
+# equations present when it is made.  The expected output is also SWI-PeTTa's.
 test-petta-answer-producer-handoff: $(BIN)
 	@set -e; \
 	fixture=tests/petta/answer_producer_handoff.metta; \
-	expected=$$(cat tests/petta/answer_producer_handoff.expected); \
-	if [ "$(ENABLE_RUNTIME_STATS)" != "1" ]; then \
-		actual=$$(./$(BIN) --lang petta "$$fixture"); \
-		if ! printf '%s\n' "$$actual" | tests/support/answers_agree.sh petta "$$fixture" tests/petta/answer_producer_handoff.expected ./$(BIN) --lang petta; then \
-			echo "FAIL: an answer producer changed the answers of $$fixture"; \
-			printf '%s\n' "$$actual"; exit 1; \
-		fi; \
-		echo "INFO: answer producer handoff counters require compile-time runtime stats; re-running with ENABLE_RUNTIME_STATS=1"; \
-		$(MAKE) --no-print-directory BUILD=$(BUILD_CANON) ENABLE_RUNTIME_STATS=1 $@; \
-	else \
-		output=$$(./$(BIN) --lang petta --emit-runtime-stats "$$fixture" 2>&1); \
-		actual=$$(printf '%s\n' "$$output" | grep -v '^runtime-counter '); \
-		if ! printf '%s\n' "$$actual" | tests/support/answers_agree.sh petta "$$fixture" tests/petta/answer_producer_handoff.expected ./$(BIN) --lang petta; then \
-			echo "FAIL: an answer producer changed the answers of $$fixture"; \
-			printf '%s\n' "$$actual"; exit 1; \
-		fi; \
-		counter() { \
-			printf '%s\n' "$$1" | awk -v name="$$2" \
-				'$$1 == "runtime-counter" && $$2 == name { value = $$3 } END { print value + 0 }'; \
-		}; \
-		choices=$$(counter "$$output" petta-answer-producer-choice); \
-		handoffs=$$(counter "$$output" petta-answer-producer-handoff); \
-		test "$$choices" -gt 0; \
-		test "$$handoffs" -ge 6; \
-		echo "PASS: answer producers hand their frontier to equation search ($$choices producers, $$handoffs handoffs)"; \
-	fi
+	actual=$$(./$(BIN) --lang petta "$$fixture"); \
+	if ! printf '%s\n' "$$actual" | tests/support/answers_agree.sh petta "$$fixture" tests/petta/answer_producer_handoff.expected ./$(BIN) --lang petta; then \
+		echo "FAIL: a program change during a call changed the answers of $$fixture"; \
+		printf '%s\n' "$$actual"; exit 1; \
+	fi; \
+	echo "PASS: each call reads the equations present when it is made"
 test-petta-relational-head-phases: $(BIN)
 	@set -eu; \
 	for stem in search_machine_relational_head_phases search_machine_relational_output_phases \
@@ -32856,12 +32836,13 @@ test-prepared-pure-native: $(BIN)
 test-all: test-prepared-pure-native
 
 # A closed pure call runs as register code lowered from its equations, and
-# so do an answer producer's steps that cannot choose: every instruction
-# kind, each way a call enters its equation, and the calls that leave to the
-# evaluator answer as SWI-PeTTa's, on register code, on the node executor,
-# and on register code collecting in a one-megabyte nursery.
-# Eighteen queries contribute one lowering each; distinct additionally
-# prepares its argument worker. Failed let/case calls never reopen entry.
+# so does each call that cannot choose inside a search with several
+# answers: every instruction kind, each way a call enters its equation, and
+# the calls that leave to the evaluator answer as SWI-PeTTa's, on register
+# code, on the node executor, and on register code collecting in a
+# one-megabyte nursery.  Eighteen queries contribute one lowering each;
+# distinct's choices are the machine's.  Failed let/case calls never reopen
+# entry.
 test-petta-prepared-code: $(BIN)
 	@set -eu; \
 	for run in code node collecting; do \
@@ -32882,9 +32863,9 @@ test-petta-prepared-code: $(BIN)
 		--lang petta tests/petta/prepared_code.metta 2>&1 >/dev/null); \
 	lowered=$$(printf '%s\n' "$$trace" | \
 		grep -c 'prepared-pure code: bodies lowered to register code' || true); \
-	if [ "$$lowered" -ne 19 ] || \
+	if [ "$$lowered" -ne 18 ] || \
 	   printf '%s\n' "$$trace" | grep -q 'left to the node executor'; then \
-		echo "FAIL: prepared register code: $$lowered of 19 programs lowered"; \
+		echo "FAIL: prepared register code: $$lowered of 18 programs lowered"; \
 		exit 1; \
 	fi; \
 	echo "PASS: closed pure calls answer as SWI-PeTTa on register code"
@@ -36145,18 +36126,10 @@ test-answer-producer-continuation-transfer: $(BIN)
 	fi; \
 	if ! printf '%s\n' "$$actual" | tests/support/answers_agree.sh petta "$$fixture" \
 			tests/answer_producer_continuation_transfer.petta.expected ./$(BIN) --lang petta; then \
-		echo "FAIL: pending callers lost or replayed across the producer handoff"; \
+		echo "FAIL: pending callers lost or replayed"; \
 		printf '%s\n' "$$actual"; exit 1; \
 	fi; \
-	if [ "$(ENABLE_RUNTIME_STATS)" = "1" ]; then \
-		counter() { \
-			printf '%s\n' "$$1" | awk -v name="$$2" \
-				'$$1 == "runtime-counter" && $$2 == name { value = $$3 } END { print value + 0 }'; \
-		}; \
-		test "$$(counter "$$output" petta-answer-producer-handoff)" -gt 0; \
-		test "$$(counter "$$output" prepared-pure-answer-producer-continuation-call)" -gt 0; \
-	fi; \
-	echo "PASS: pending callers transfer exactly after the producer hands off"
+	echo "PASS: pending callers resume exactly once with each answer"
 
 .PHONY: test-answer-producer-continuations
 test-answer-producer-continuations: $(BIN)
@@ -36174,7 +36147,7 @@ test-answer-producer-continuations: $(BIN)
 			echo "FAIL: resuming bodies changed the $$dialect answers of $$fixture"; \
 			printf '%s\n' "$$actual"; exit 1; \
 		fi; \
-		if [ "$(ENABLE_RUNTIME_STATS)" = "1" ]; then \
+		if [ "$(ENABLE_RUNTIME_STATS)" = "1" ] && [ "$$dialect" = he ]; then \
 			counter() { \
 				printf '%s\n' "$$1" | awk -v name="$$2" \
 					'$$1 == "runtime-counter" && $$2 == name { value = $$3 } END { print value + 0 }'; \

@@ -698,12 +698,12 @@ struct CettaPreparedPureProgram {
     uint32_t references;
     /* One empty, bounded worker for synchronous body entries. It holds no
      * program reference, value, authority callback or caller arena. */
-    CettaPreparedPureAnswerCursor *body_cursor_spare;
-    Atom **answer_shapes;
-    uint64_t host_stamp;
     PreparedPureOwnedSource *owned_sources;
     size_t owned_source_len;
     size_t owned_source_cap;
+    /* The stamp every owned source was last read owned under. */
+    CettaPreparedPureOwnershipStamp owned_stamp;
+    bool owned_stamp_valid;
     Space *space;
     /* Unified theory-token + atomic program-clock guard
      * (space_theory_atomic_clock_guard_is_current). */
@@ -731,7 +731,6 @@ struct CettaPreparedPureProgram {
     bool closed_program;
     bool accepts_open_values;
     bool answer_producer;
-    bool body_entry;
     bool compile_result_demand_observed;
     bool compile_shared_view_refused;
     bool compile_answer_gate_refused;
@@ -1013,13 +1012,9 @@ enum {
 
 #define PREPARED_PURE_NO_SCALAR_GUARD UINT32_MAX
 #define PREPARED_PURE_NO_DECONS_GUARD UINT32_MAX
-#define PREPARED_PURE_ROOT_BODY UINT32_MAX
-#define PREPARED_PURE_ROOT_FRAME (UINT32_MAX - 1u)
 
 static const PreparedPureBody *prepared_pure_body(
         const CettaPreparedPureProgram *program, uint32_t index) {
-    if (program->body_entry && index == PREPARED_PURE_ROOT_BODY)
-        return &program->body;
     return index < program->equation_len
         ? &program->equations[index].body : NULL;
 }
@@ -1417,24 +1412,6 @@ static bool prepared_pure_reserve(
     *items = grown;
     *capacity = next;
     return true;
-}
-
-/* Give back a vector's capacity beyond twice its length when that frees at
- * least PREPARED_PURE_SHRINK_MIN_BYTES: a later push grows it geometrically
- * again, so a shrink is paid for by the pushes that make the next one
- * possible.  A failed reallocation keeps the vector as it is. */
-enum { PREPARED_PURE_SHRINK_MIN_BYTES = 1024u };
-static void prepared_pure_shrink(
-    void **items, size_t item_size, size_t *capacity, size_t length) {
-    size_t keep = length ? length : 1u;
-    if (!*items || *capacity / 2u <= keep ||
-        (*capacity - keep) * item_size < PREPARED_PURE_SHRINK_MIN_BYTES)
-        return;
-    void *shrunk = realloc(*items, item_size * keep);
-    if (!shrunk)
-        return;
-    *items = shrunk;
-    *capacity = keep;
 }
 
 static size_t prepared_pure_symbol_hash(SymbolId symbol) {
@@ -12882,51 +12859,6 @@ static bool prepared_pure_lower_node_in_source(
     }
 }
 
-/* A value tree, or a last call over value trees, answers directly. */
-/* A program-owned possible output of a pure value plan. Source head
- * variables retain their identities and stand for unknown ready operands. */
-static Atom *prepared_pure_answer_shape(CettaPreparedPureProgram *program,
-        const PreparedPureEquation *equation, uint32_t index, uint32_t depth) {
-    if (index >= program->node_len || depth > PREPARED_PURE_MAX_COMPILE_DEPTH)
-        return NULL;
-    const PreparedPureNode *node = &program->nodes[index];
-    if (node->kind == PREPARED_PURE_LITERAL) {
-        Atom *literal = node->atom;
-        return literal && !atom_has_vars(literal) && !atom_has_identity_grounded(literal) &&
-            !atom_has_thread_local_resource(literal) &&
-            !atom_structural_may_have_list_carrier(literal) &&
-            (!program->opaque_value || !program->opaque_value(literal)) ? literal : NULL;
-    }
-    Arena *arena = prepared_pure_syntax_arena(program);
-    if (!arena)
-        return NULL;
-    if (node->kind == PREPARED_PURE_SLOT) {
-        for (uint32_t variable = 0u; variable < equation->pattern_var_count; variable++) {
-            const PreparedPureVarSlot *binding =
-                &program->pattern_vars[equation->first_pattern_var + variable];
-            if (binding->slot == node->auxiliary)
-                return atom_var_with_id(arena, "$__result", binding->var);
-        }
-        return NULL;
-    }
-    if (node->kind != PREPARED_PURE_BUILD || !node->child_count || node->child_count > 16u ||
-        node->first_child > program->child_len ||
-        node->child_count > program->child_len - node->first_child)
-        return NULL;
-    const PreparedPureNode *head = &program->nodes[program->children[node->first_child]];
-    if (head->kind != PREPARED_PURE_LITERAL || !program->constructs_expression ||
-        !program->constructs_expression(head->atom, node->child_count))
-        return NULL;
-    Atom *parts[16];
-    for (uint32_t child = 0u; child < node->child_count; child++) {
-        parts[child] = prepared_pure_answer_shape(program, equation,
-            program->children[node->first_child + child], depth + 1u);
-        if (!parts[child])
-            return NULL;
-    }
-    return atom_expr(arena, parts, node->child_count);
-}
-
 static bool prepared_pure_equation_tail_only(
     const CettaPreparedPureProgram *program,
     const PreparedPureEquation *equation) {
@@ -13089,10 +13021,10 @@ static bool prepared_pure_lower_answer_producer(
         program->entry_argument_count > 64u)
         return false;
     const PreparedPureNode *entry = &program->nodes[program->body.root];
-    if (!program->body_entry && (entry->kind != PREPARED_PURE_CALL ||
+    if (entry->kind != PREPARED_PURE_CALL ||
         entry->head != program->entry_head ||
         entry->auxiliary >= program->head_len ||
-        entry->child_count != program->entry_argument_count))
+        entry->child_count != program->entry_argument_count)
         return prepared_pure_reject(
             program, "answer producer entry is not a closed call", NULL);
     for (uint32_t head_index = 0u;
@@ -13107,8 +13039,6 @@ static bool prepared_pure_lower_answer_producer(
                 NULL);
     }
     prepared_pure_classify_deterministic_heads(program);
-    if (program->body_entry && program->equation_len)
-        program->answer_shapes = calloc(program->equation_len, sizeof(*program->answer_shapes));
     for (size_t index = 0u; index < program->equation_len; index++) {
         PreparedPureEquation *equation = &program->equations[index];
         if (equation->arity > 64u ||
@@ -13116,17 +13046,12 @@ static bool prepared_pure_lower_answer_producer(
             return false;
         equation->body.tail_only = !program->has_native_calls &&
             prepared_pure_equation_tail_only(program, equation);
-        if (program->answer_shapes && program->nodes[equation->body.root].kind == PREPARED_PURE_BUILD &&
-            prepared_pure_value_tree(program, equation->body.root, 0u))
-            program->answer_shapes[index] = prepared_pure_answer_shape(
-                program, equation, equation->body.root, 0u);
         if (equation->body.tail_only)
             continue;
         if (!prepared_pure_lower_body(program, &equation->body))
             return false;
     }
-    return (!program->body_entry || prepared_pure_lower_body(program, &program->body)) &&
-        prepared_pure_project_sources(program);
+    return prepared_pure_project_sources(program);
 }
 
 bool cetta_prepared_pure_constructs_expression_always(
@@ -15257,9 +15182,8 @@ static __attribute__((noinline, cold)) bool prepared_pure_lower_native_code(Cett
     /* The cursor already selected this equation. Other equations remain
      * cursor alternatives; calls from code still require a unique match,
      * or transfer their ready call and return frames to that cursor. */
-    for (size_t e = 0u; e < program->equation_len + program->body_entry; e++) {
-        PreparedPureBody *body = e == program->equation_len
-            ? &program->body : &program->equations[e].body;
+    for (size_t e = 0u; e < program->equation_len; e++) {
+        PreparedPureBody *body = &program->equations[e].body;
         body->register_entry = true;
         for (uint32_t index = 0u; index < body->step_count; index++) {
             const PreparedPureStep *step = &program->steps[body->first_step + index];
@@ -16005,9 +15929,8 @@ static bool prepared_pure_lower_code(CettaPreparedPureProgram *program) {
                 NULL, UINT32_MAX))
             return false;
     } else {
-        for (size_t e = 0u; e < program->equation_len + program->body_entry; e++) {
-            const PreparedPureBody *body = e == program->equation_len
-                ? &program->body : &program->equations[e].body;
+        for (size_t e = 0u; e < program->equation_len; e++) {
+            const PreparedPureBody *body = &program->equations[e].body;
             if (body->tail_only)
                 continue;
             if (body->first_step > program->step_len ||
@@ -16366,66 +16289,6 @@ CettaPreparedPureProgram *cetta_prepared_pure_program_compile_closed_answers(
         total_structural_equality, match_decision_semantics, true, report);
 }
 
-CettaPreparedPureProgram *cetta_prepared_pure_program_compile_body_answers(
-    Space *space, Atom *expression, const VarId *parameters, uint32_t arity,
-    CettaPreparedPureBooleanValue boolean_value,
-    CettaPreparedPureConstructValue construct_value,
-    CettaPreparedPureConstructsExpression constructs_expression,
-    CettaPreparedPureOpaqueValue opaque_value,
-    CettaPreparedPureRegisterViewFn register_view,
-    CettaPreparedPureExpressionViewFn expression_view,
-    CettaPreparedPurePatternViewFn pattern_view,
-    const CettaPreparedPureSourceView *source_view,
-    bool total_structural_equality,
-    CettaMatchDecisionSemanticIdentity match_decision_semantics) {
-    if (!expression || arity > 64u || (arity && !parameters))
-        return NULL;
-    CettaPreparedPureProgram *program = prepared_pure_program_new(
-        space, CETTA_GSLT_PURE_CALL_EAGER, boolean_value, construct_value,
-        constructs_expression, opaque_value, register_view, expression_view,
-        pattern_view, source_view, total_structural_equality,
-        match_decision_semantics, NULL);
-    if (!program)
-        return NULL;
-    program->closed_program = true;
-    program->answer_producer = true;
-    program->body_entry = true;
-    program->exports_boolean_results = true;
-    program->allow_callable_templates = true;
-    program->entry_argument_count = arity;
-    PreparedPureCompileContext context = {0};
-    bool compiled = true;
-    for (uint32_t index = 0u; compiled && index < arity; index++) {
-        for (uint32_t prior = 0u; prior < index; prior++)
-            if (var_id_eq(parameters[prior], parameters[index]))
-                compiled = false;
-        uint32_t slot = UINT32_MAX;
-        compiled = compiled && !var_id_is_none(parameters[index]) &&
-            prepared_pure_context_bind(&context, parameters[index], false, &slot) &&
-            slot == index;
-    }
-    if (compiled)
-        compiled = prepared_pure_compile_eval(program, &context, expression,
-            program->source_view.root, 0u, &program->body.root);
-    program->body.local_count = context.next_slot;
-    prepared_pure_context_release(&context);
-    if (!compiled || !prepared_pure_compile_pending_heads(program) ||
-        !prepared_pure_native_calls_supported(program) ||
-        !prepared_pure_lower_answer_producer(program)) {
-        cetta_prepared_pure_program_free(program);
-        return NULL;
-    }
-    if (prepared_pure_code_enabled())
-        program->code_ready = prepared_pure_lower_code(program);
-    if ((program->return_checks || program->structural_checks) &&
-        !program->code_ready) {
-        cetta_prepared_pure_program_free(program);
-        return NULL;
-    }
-    prepared_pure_read_heads_finish(program);
-    return program;
-}
-
 bool cetta_prepared_pure_program_accepts_open_values(
     const CettaPreparedPureProgram *program) {
     return program && program->accepts_open_values;
@@ -16466,12 +16329,26 @@ bool cetta_prepared_pure_program_is_current(
     CettaPreparedPureProgram *program) {
     if (!program || !prepared_pure_source_current(program))
         return false;
+    if (!program->owned_source_len)
+        return true;
+    /* Ownership is read again only where the host's stamp has moved. */
+    CettaPreparedPureOwnershipStamp stamp;
+    bool stamped = program->source_view.source_ownership_stamp &&
+        program->source_view.source_ownership_stamp(program->space, &stamp);
+    if (stamped && program->owned_stamp_valid &&
+        memcmp(&stamp, &program->owned_stamp, sizeof(stamp)) == 0)
+        return true;
+    program->owned_stamp_valid = false;
     for (size_t i = 0u; i < program->owned_source_len; i++)
         if (!program->source_view.source_call_owned ||
             !program->source_view.source_call_owned(
                 program->space, program->owned_sources[i].head,
                 program->owned_sources[i].arity))
             return false;
+    if (stamped) {
+        program->owned_stamp = stamp;
+        program->owned_stamp_valid = true;
+    }
     return true;
 }
 
@@ -16801,7 +16678,6 @@ struct CettaPreparedPureAnswerCursor {
     Arena *arena;
     Arena owned_arena;
     bool owns_arena;
-    bool borrowed_until_escape;
     /* The frontier's values all live in the owned arena. */
     bool detached;
     CettaPreparedPureUnmatchedCall unmatched_call;
@@ -16827,23 +16703,12 @@ struct CettaPreparedPureAnswerCursor {
     /* Owned arena: the storage of the last answer, dead once consumed. */
     bool answer_pending;
     ArenaMark answer_mark;
-    /* The step that produced the last answer, for unyield. */
-    bool undo_valid;
-    size_t undo_frame;
-    uint32_t undo_next_equation;
-    bool undo_matched_equation;
-    uint8_t *head_seen;
-    SymbolId *seen_heads;
-    uint32_t seen_head_len;
-    CettaPreparedPureHeadAdmissionFn head_admission;
-    void *head_admission_context;
     uint64_t answers;
     uint64_t tail_calls;
     CettaPreparedPureHandoffReason handoff;
     CettaCallOutcome last_return;
     bool native_started;
     bool native_frontier_owned;
-    bool native_transfer_requested;
     bool raised_return;
     bool transition_boundary;
     size_t native_metadata_bytes;
@@ -16851,9 +16716,6 @@ struct CettaPreparedPureAnswerCursor {
     PreparedPureNativeFrame *native_spare;
     bool (*continuation_current)(const void *context);
     const void *continuation_context;
-    CettaPreparedPureAnswerAdmissionFn answer_admission;
-    void *answer_admission_context;
-    bool body_root_pending;
 };
 
 /* A cursor's authority: its program still answers for its space and the
@@ -16871,19 +16733,6 @@ static bool prepared_pure_answer_cursor_authority_current(
 static void prepared_pure_space_hold_release(void **hold) {
     if (space_lifetime_unpin)
         space_lifetime_unpin(*hold);
-}
-
-static void prepared_pure_answer_cursor_body_root(CettaPreparedPureAnswerCursor *cursor) {
-    if (!cursor->body_root_pending)
-        return;
-    ArenaMark mark = cursor->frames[0].mark;
-    cursor->frames[0] = (PreparedPureAnswerFrame){
-        .head_index = PREPARED_PURE_ROOT_FRAME,
-        .arity = cursor->program->entry_argument_count,
-        .argument_base = 0u, .mark = mark, .alternative_mark = mark,
-        .next_equation = 1u, .matched_equation = true};
-    cursor->frame_len = 1u;
-    cursor->body_root_pending = false;
 }
 
 static __attribute__((noinline, cold)) size_t prepared_pure_gc_input_arenas(
@@ -16909,18 +16758,10 @@ static __attribute__((noinline, cold)) size_t prepared_pure_gc_input_arenas(
 static bool prepared_pure_answer_cursor_detach_with_session(
     CettaPreparedPureAnswerCursor *cursor, AtomDeepCopySession *session);
 
-/* Record a relation's first entry and ask whether it is admitted. */
+/* Whether a relation the cursor enters is one of its program's. */
 static bool prepared_pure_answer_cursor_see_head(
     CettaPreparedPureAnswerCursor *cursor, uint32_t head_index) {
-    if (head_index >= cursor->program->head_len)
-        return false;
-    if (cursor->head_seen[head_index])
-        return true;
-    cursor->head_seen[head_index] = 1u;
-    SymbolId head = cursor->program->heads[head_index].head;
-    cursor->seen_heads[cursor->seen_head_len++] = head;
-    return !cursor->head_admission ||
-        cursor->head_admission(cursor->head_admission_context, head);
+    return head_index < cursor->program->head_len;
 }
 
 /* Reserve room for one more call before anything is written, so a failed
@@ -16968,10 +16809,8 @@ static ArenaMark prepared_pure_answer_cursor_retire_call(
         return mark;
     const PreparedPureAnswerFrame *frame = &cursor->frames[index];
     if (frame->head_index == PREPARED_PURE_NATIVE_FRAME ||
-        (frame->head_index == PREPARED_PURE_ROOT_FRAME
-            ? frame->next_equation == 0u
-            : frame->head_index >= cursor->program->head_len ||
-              frame->next_equation < cursor->program->heads[frame->head_index].equation_count))
+        frame->head_index >= cursor->program->head_len ||
+        frame->next_equation < cursor->program->heads[frame->head_index].equation_count)
         return mark;
     mark = frame->mark;
     cursor->argument_len = frame->argument_base;
@@ -17156,8 +16995,7 @@ static bool prepared_pure_answer_cursor_relocate(
         return false;
     for (size_t index = 0u; index < cursor->frame_len; index++) {
         const PreparedPureAnswerFrame *frame = &cursor->frames[index];
-        if ((frame->head_index != PREPARED_PURE_ROOT_FRAME &&
-             frame->head_index >= cursor->program->head_len) ||
+        if (frame->head_index >= cursor->program->head_len ||
             frame->argument_base > cursor->argument_len ||
             frame->arity > cursor->argument_len - frame->argument_base)
             return false;
@@ -17229,7 +17067,6 @@ static bool prepared_pure_answer_cursor_relocate(
     if (extra)
         *extra = saved_extra;
     cursor->answer_pending = false;
-    cursor->undo_valid = false;
     cursor->detached = true;
     cursor->base_live = 0u;
     cursor->next_collection_bytes = after > SIZE_MAX / 2u
@@ -17251,7 +17088,7 @@ static void prepared_pure_answer_cursor_collect(
     CettaPreparedPureAnswerCursor *cursor) {
     enum { MIN_COLLECTION_BYTES = 64u * 1024u };
     if (!cursor->owns_arena || cursor->frame_len == 0u ||
-        cursor->answer_pending || cursor->undo_valid)
+        cursor->answer_pending)
         return;
     size_t before = arena_accounted_live_bytes(cursor->arena);
     size_t threshold = cursor->next_collection_bytes;
@@ -17291,17 +17128,6 @@ static void prepared_pure_answer_cursor_restore_step(
         arena_reset(cursor->arena, step_mark);
 }
 
-bool cetta_prepared_pure_answer_cursor_set_admission(
-        CettaPreparedPureAnswerCursor *cursor, CettaPreparedPureAnswerAdmissionFn admit,
-        void *context) {
-    if (!cursor || cursor->answers || cursor->native_started || cursor->frame_len != 1u ||
-        cursor->frames[0].next_equation || cursor->handoff != CETTA_PREPARED_PURE_HANDOFF_NONE)
-        return false;
-    cursor->answer_admission = admit;
-    cursor->answer_admission_context = context;
-    return true;
-}
-
 static bool prepared_pure_he_entry_arguments_without_space(
     const CettaPreparedPureProgram *program) {
     for (size_t i = 0u; program->entry_arguments &&
@@ -17315,37 +17141,23 @@ static bool prepared_pure_he_entry_arguments_without_space(
 static PREPARED_PURE_ALWAYS_INLINE CettaPreparedPureAnswerCursor *
 prepared_pure_answer_cursor_open_entry(
     CettaPreparedPureProgram *program, Atom *const *arguments,
-    uint32_t arity, uint32_t head_index, bool deferred_root,
+    uint32_t arity, uint32_t head_index,
     const CettaPreparedPureAnswerCursorOptions *options) {
     if (!program || !options || !program->answer_producer ||
         (program->continuation_steps && !options->allow_continuations) ||
         !prepared_pure_program_current_observed(program) ||
-        program->body.root >= program->node_len ||
-        (options->arena && options->arena->hashcons))
+        program->body.root >= program->node_len)
         return NULL;
-    CettaPreparedPureAnswerCursor *cursor = NULL;
-    if (program->body_entry && options->arena && options->borrowed_until_escape) {
-        cursor = program->body_cursor_spare;
-        program->body_cursor_spare = NULL;
-    }
-    if (!cursor)
-        cursor = calloc(1u, sizeof(*cursor));
+    CettaPreparedPureAnswerCursor *cursor = calloc(1u, sizeof(*cursor));
     if (!cursor)
         return NULL;
-    if (!cursor->head_seen)
-        cursor->head_seen = calloc(program->head_len, sizeof(*cursor->head_seen));
-    else
-        memset(cursor->head_seen, 0, program->head_len * sizeof(*cursor->head_seen));
-    if (!cursor->seen_heads)
-        cursor->seen_heads = malloc(program->head_len * sizeof(*cursor->seen_heads));
     cursor->program = cetta_prepared_pure_program_retain(program);
     cursor->lifetime_hold = space_lifetime_pin
         ? space_lifetime_pin(program->space) : NULL;
-    if ((program->head_len && (!cursor->head_seen || !cursor->seen_heads)) || !cursor->program) {
+    if (!cursor->program) {
         cetta_prepared_pure_answer_cursor_close(cursor);
         return NULL;
     }
-    cursor->borrowed_until_escape = options->borrowed_until_escape;
     cursor->unmatched_call = options->unmatched_call;
     cursor->limits = options->limits;
     cursor->remaining_transitions = options->limits.max_transitions;
@@ -17355,13 +17167,9 @@ prepared_pure_answer_cursor_open_entry(
     cursor->poll_interval = options->interrupt_poll_interval
         ? options->interrupt_poll_interval : 1u;
     cursor->poll_countdown = cursor->poll_interval;
-    cursor->head_admission = options->head_admission;
-    cursor->head_admission_context = options->head_admission_context;
     cursor->continuation_current = options->continuation_current;
     cursor->continuation_context = options->continuation_context;
-    if (options->arena) {
-        cursor->arena = options->arena;
-    } else {
+    {
         arena_init(&cursor->owned_arena);
         arena_set_runtime_kind(
             &cursor->owned_arena, CETTA_ARENA_RUNTIME_KIND_SCRATCH);
@@ -17380,26 +17188,18 @@ prepared_pure_answer_cursor_open_entry(
     /* Sized for the entry call: most cursors stay one frame deep, and a
      * deeper one doubles from here. */
     if (ok && !cursor->frames) {
-        size_t frames = deferred_root ? 2u : 1u;
-        cursor->frames = malloc(frames * sizeof(*cursor->frames));
-        cursor->frame_cap = cursor->frames ? frames : 0u;
+        cursor->frames = malloc(sizeof(*cursor->frames));
+        cursor->frame_cap = cursor->frames ? 1u : 0u;
     }
     if (ok && arity && !cursor->arguments) {
         cursor->arguments = malloc(sizeof(*cursor->arguments) * arity);
         cursor->argument_cap = cursor->arguments ? arity : 0u;
     }
     ok = ok && prepared_pure_answer_cursor_reserve(cursor, arity);
-    if (ok && deferred_root) {
-        if (arity)
-            memcpy(cursor->arguments, arguments, arity * sizeof(*arguments));
-        cursor->argument_len = arity;
-        cursor->frames[0].mark = arena_mark(cursor->arena);
-        cursor->body_root_pending = true;
-    } else if (ok) {
+    if (ok) {
         prepared_pure_answer_cursor_push_reserved(
             cursor, head_index, arguments, arity, NULL, NULL);
-        ok = head_index == PREPARED_PURE_ROOT_FRAME ||
-            prepared_pure_answer_cursor_see_head(cursor, head_index);
+        ok = prepared_pure_answer_cursor_see_head(cursor, head_index);
     }
     if (!ok) {
         cetta_prepared_pure_answer_cursor_close(cursor);
@@ -17411,7 +17211,7 @@ prepared_pure_answer_cursor_open_entry(
 CettaPreparedPureAnswerCursor *cetta_prepared_pure_answer_cursor_open(
     CettaPreparedPureProgram *program,
     const CettaPreparedPureAnswerCursorOptions *options) {
-    if (!program || program->body_entry ||
+    if (!program ||
         !prepared_pure_he_entry_arguments_without_space(program) ||
         program->body.root >= program->node_len)
         return NULL;
@@ -17422,23 +17222,7 @@ CettaPreparedPureAnswerCursor *cetta_prepared_pure_answer_cursor_open(
         (entry->child_count && !program->entry_arguments))
         return NULL;
     return prepared_pure_answer_cursor_open_entry(program, program->entry_arguments,
-        entry->child_count, entry->auxiliary, false, options);
-}
-
-CettaPreparedPureAnswerCursor *cetta_prepared_pure_answer_cursor_open_body(
-    CettaPreparedPureProgram *program, Atom *const *arguments, uint32_t arity,
-    const CettaPreparedPureAnswerCursorOptions *options) {
-    if (!program || !program->body_entry || arity != program->entry_argument_count ||
-        (arity && !arguments))
-        return NULL;
-    for (uint32_t index = 0u; index < arity; index++)
-        if (!arguments[index] || atom_has_vars(arguments[index]) ||
-            atom_has_identity_grounded(arguments[index]) ||
-            atom_has_thread_local_resource(arguments[index]) ||
-            prepared_pure_he_value_holds_space(arguments[index], NULL))
-            return NULL;
-    return prepared_pure_answer_cursor_open_entry(program, arguments, arity,
-        PREPARED_PURE_ROOT_FRAME, false, options);
+        entry->child_count, entry->auxiliary, options);
 }
 
 static bool PREPARED_PURE_HOT prepared_pure_program_execute_internal(
@@ -17628,10 +17412,7 @@ static PreparedPureRunResult prepared_pure_native_retain(
     CettaCallOutcome saved = outcome;
     const PreparedPureContinuation *saved_continuation = continuation;
     PreparedPureContinuationCopies records = {0};
-    bool promoted = !cursor->borrowed_until_escape || cursor->owns_arena ||
-        prepared_pure_answer_cursor_relocate(cursor, false, &saved_continuation);
-    AtomDeepCopySession *copy = promoted
-        ? atom_deep_copy_session_new(cursor->arena) : NULL;
+    AtomDeepCopySession *copy = atom_deep_copy_session_new(cursor->arena);
     bool ok = arity <= 64u && copy &&
         prepared_pure_answer_cursor_detach_with_session(cursor, copy);
     for (uint32_t i = 0u; ok && i < arity; i++) {
@@ -18048,11 +17829,9 @@ static PreparedPureRunResult prepared_pure_answer_cursor_run(
         if (program->has_native_calls && program->code_ready && body->register_entry &&
             prepared_pure_code_enabled() && cursor->remaining_transitions >= 64u) {
             PreparedPureAnswerFrame *entered = &cursor->frames[frame_index];
-            if (entered->head_index != PREPARED_PURE_ROOT_FRAME) {
-                const PreparedPureHead *head = &program->heads[entered->head_index];
-                if (head->unique_match)
-                    entered->next_equation = head->equation_count;
-            }
+            const PreparedPureHead *head = &program->heads[entered->head_index];
+            if (head->unique_match)
+                entered->next_equation = head->equation_count;
             Atom *result = NULL;
             size_t nursery = cursor->limits.max_scratch_bytes / 2u;
             if (nursery > 1024u * 1024u)
@@ -18075,7 +17854,6 @@ static PreparedPureRunResult prepared_pure_answer_cursor_run(
         if (value) {
             if (!continuation) {
                 cursor->answers++;
-                cursor->undo_valid = false;
                 if (cursor->owns_arena) {
                     cursor->answer_pending = true;
                     cursor->answer_mark = value_mark;
@@ -18280,18 +18058,12 @@ static bool prepared_pure_native_frontier(
     size_t unfinished = 0u;
     for (size_t index = 0u; index + 1u < cursor->frame_len; index++) {
         const PreparedPureAnswerFrame *frame = &cursor->frames[index];
-        if (frame->head_index == PREPARED_PURE_ROOT_FRAME) {
-            if (!cursor->program->body_entry || !frame->matched_equation ||
-                frame->next_equation != 1u)
+        if (frame->head_index >= cursor->program->head_len || !frame->matched_equation)
+            return false;
+        if (frame->next_equation < cursor->program->heads[frame->head_index].equation_count) {
+            if (exhausted)
                 return false;
-        } else {
-            if (frame->head_index >= cursor->program->head_len || !frame->matched_equation)
-                return false;
-            if (frame->next_equation < cursor->program->heads[frame->head_index].equation_count) {
-                if (exhausted)
-                    return false;
-                unfinished++;
-            }
+            unfinished++;
         }
     }
     if (unfinished_out)
@@ -18319,7 +18091,7 @@ bool cetta_prepared_pure_answer_cursor_refill_transitions(
         CettaEvalCompletion *completion) {
     if (!completion || *completion != CETTA_EVAL_COMPLETE || !allowance)
         return false;
-    if (!cursor || (!cursor->native_started && !cursor->program->body_entry) ||
+    if (!cursor || !cursor->native_started ||
         !cursor->transition_boundary ||
         cursor->handoff != CETTA_PREPARED_PURE_HANDOFF_LIMIT ||
         allowance > UINT64_MAX - cursor->limits.max_transitions)
@@ -18334,19 +18106,6 @@ bool cetta_prepared_pure_answer_cursor_refill_transitions(
     cursor->remaining_transitions = allowance;
     cursor->transition_boundary = false;
     cursor->handoff = CETTA_PREPARED_PURE_HANDOFF_NONE;
-    return true;
-}
-
-bool cetta_prepared_pure_answer_cursor_resume_transitions(
-        CettaOwnedExecution *execution, uint64_t allowance) {
-    if (!execution || !execution->terminal ||
-        execution->stop != CETTA_OWNED_EXECUTION_HANDOFF ||
-        execution->next != cetta_prepared_pure_answer_cursor_return ||
-        !cetta_prepared_pure_answer_cursor_refill_transitions(
-            execution->computation, allowance, &execution->completion))
-        return false;
-    execution->terminal = false;
-    execution->stop = CETTA_OWNED_EXECUTION_PAUSED;
     return true;
 }
 
@@ -18435,99 +18194,6 @@ bool cetta_prepared_pure_answer_cursor_complete_native(
     if (completes_callers && cetta_prepared_pure_answer_cursor_native_frontier_complete(cursor))
         cursor->native_frontier_owned = true;
     cursor->handoff = CETTA_PREPARED_PURE_HANDOFF_NONE;
-    return true;
-}
-
-void cetta_prepared_pure_answer_cursor_defer_native_completion(
-        CettaPreparedPureAnswerCursor *cursor) {
-    if (cursor && !cursor->native_started && !cursor->answers)
-        cursor->native_transfer_requested = true;
-}
-
-bool cetta_prepared_pure_answer_cursor_native_transfer_ready(
-        CettaPreparedPureAnswerCursor *cursor) {
-    CettaInvocation invocation;
-    CettaOwnedReturn returned;
-    bool entered = false;
-    if (!cursor || !cursor->native_transfer_requested || !cursor->owns_arena ||
-        !cetta_prepared_pure_answer_cursor_native_boundary(
-            cursor, &invocation, &entered, &returned) || !entered)
-        return false;
-    const PreparedPureNativeFrame *native = cursor->frames[cursor->frame_len - 1u].native;
-    bool stale = cursor->handoff == CETTA_PREPARED_PURE_HANDOFF_STALE;
-    /* A stale cursor may lend its entered packet only when it has no saved
-     * caller and no ordinary equation left. No compiled source work then
-     * depends on the expired authority. */
-    if (!stale && cursor->handoff != CETTA_PREPARED_PURE_HANDOFF_NATIVE_RETURN)
-        return false;
-    size_t unfinished = 0u;
-    if (!prepared_pure_native_frontier(cursor, false, &unfinished) ||
-        (stale && (unfinished || native->continuation) &&
-            (!cursor->program->caller_plans_complete ||
-             (cursor->continuation_current &&
-              !cursor->continuation_current(cursor->continuation_context)))))
-        return false;
-    return !native->bindings && !native->body_active &&
-        native->producer.computation == &native->returns &&
-        native->producer.next == cetta_call_return_next &&
-        cetta_call_outcome_shape_valid(returned.outcome) &&
-        !atom_has_thread_local_resource(native->returns.outcome.term) &&
-        !atom_has_thread_local_resource(native->returns.outcome.delayed);
-}
-
-bool cetta_prepared_pure_answer_cursor_take_native(
-        CettaPreparedPureAnswerCursor *cursor, CettaOwnedExecution *destination) {
-    if (!destination || destination->computation || destination->has_pending ||
-        !cetta_prepared_pure_answer_cursor_native_transfer_ready(cursor))
-        return false;
-    PreparedPureNativeFrame *native = cursor->frames[cursor->frame_len - 1u].native;
-    *destination = native->producer;
-    native->transferred = true;
-    native->producer = (CettaOwnedExecution){
-        .terminal = true, .stop = CETTA_OWNED_EXECUTION_HANDOFF};
-    cursor->native_frontier_owned = cetta_prepared_pure_answer_cursor_native_frontier_complete(cursor);
-    return true;
-}
-
-bool cetta_prepared_pure_answer_cursor_resume_native_frontier(
-        CettaPreparedPureAnswerCursor *cursor, CettaOwnedExecution *completed) {
-    if (!cursor || !cursor->frame_len || !completed ||
-        !completed->terminal || completed->has_pending ||
-        completed->stop != CETTA_OWNED_EXECUTION_COMPLETE ||
-        completed->completion != CETTA_EVAL_COMPLETE)
-        return false;
-    PreparedPureAnswerFrame *frame = &cursor->frames[cursor->frame_len - 1u];
-    PreparedPureNativeFrame *native = frame->head_index == PREPARED_PURE_NATIVE_FRAME
-        ? frame->native : NULL;
-    if (!native || !native->transferred ||
-        completed->computation != &native->returns ||
-        completed->next != cetta_call_return_next)
-        return false;
-    if (!cetta_prepared_pure_answer_cursor_native_frontier_complete(cursor) &&
-        !prepared_pure_answer_cursor_authority_current(cursor)) {
-        cursor->handoff = CETTA_PREPARED_PURE_HANDOFF_STALE;
-        return false;
-    }
-    /* The parent consumed this producer and all of its caller bodies.
-     * Untried frames are still the cursor's actual compiled alternatives.
-     * Retire backing storage only after the moved execution is disarmed. */
-    cetta_owned_execution_cancel(completed);
-    prepared_pure_answer_cursor_pop_native(cursor);
-    cursor->handoff = CETTA_PREPARED_PURE_HANDOFF_NONE;
-    return true;
-}
-
-bool cetta_prepared_pure_answer_cursor_resume_native(
-        CettaOwnedExecution *execution, CettaOwnedExecution *replacement) {
-    if (!execution || execution == replacement || !execution->terminal ||
-        execution->stop != CETTA_OWNED_EXECUTION_HANDOFF ||
-        execution->completion != CETTA_EVAL_COMPLETE ||
-        execution->next != cetta_prepared_pure_answer_cursor_return ||
-        !cetta_prepared_pure_answer_cursor_complete_native(
-            execution->computation, replacement, false))
-        return false;
-    execution->terminal = false;
-    execution->stop = CETTA_OWNED_EXECUTION_PAUSED;
     return true;
 }
 
@@ -18630,7 +18296,6 @@ CettaPreparedPureCursorStep cetta_prepared_pure_answer_cursor_next(
         return CETTA_PREPARED_PURE_CURSOR_HANDOFF;
     if (cursor->handoff != CETTA_PREPARED_PURE_HANDOFF_NONE)
         return CETTA_PREPARED_PURE_CURSOR_HANDOFF;
-    cursor->undo_valid = false;
     cursor->last_return = (CettaCallOutcome){0};
     if (cursor->raised_return) {
         for (size_t index = 0u; index < cursor->frame_len; index++)
@@ -18672,39 +18337,6 @@ CettaPreparedPureCursorStep cetta_prepared_pure_answer_cursor_next(
         cursor->remaining_transitions--;
         size_t frame_index = cursor->frame_len - 1u;
         PreparedPureAnswerFrame *frame = &cursor->frames[frame_index];
-        if (frame->head_index == PREPARED_PURE_ROOT_FRAME) {
-            if (frame->next_equation) {
-                ArenaMark mark = frame->mark;
-                cursor->argument_len = frame->argument_base;
-                cursor->frame_len--;
-                if (cursor->owns_arena)
-                    arena_reset(cursor->arena, mark);
-                continue;
-            }
-            const PreparedPureBody *body = &program->body;
-            if (!program->body_entry || frame->arity != program->entry_argument_count ||
-                body->local_count < frame->arity ||
-                !prepared_pure_reserve((void **)&program->match_values,
-                    sizeof(*program->match_values), &program->match_cap,
-                    body->local_count))
-                return prepared_pure_answer_cursor_handoff(cursor,
-                    CETTA_PREPARED_PURE_HANDOFF_UNSUPPORTED);
-            if (body->local_count)
-                memset(program->match_values, 0,
-                    sizeof(*program->match_values) * body->local_count);
-            if (frame->arity)
-                memcpy(program->match_values, &cursor->arguments[frame->argument_base],
-                    sizeof(*program->match_values) * frame->arity);
-            frame->next_equation = 1u;
-            frame->matched_equation = true;
-            PreparedPureRunResult run = prepared_pure_answer_cursor_run(cursor,
-                frame_index, 0u, false, arena_mark(cursor->arena),
-                PREPARED_PURE_ROOT_BODY, frame->continuation, NULL, answer_out);
-            if (run == PREPARED_PURE_RUN_CONTINUE)
-                continue;
-            return run == PREPARED_PURE_RUN_ANSWER
-                ? CETTA_PREPARED_PURE_CURSOR_ANSWER : CETTA_PREPARED_PURE_CURSOR_HANDOFF;
-        }
         if (frame->head_index == PREPARED_PURE_NATIVE_FRAME) {
             PreparedPureNativeFrame *native = frame->native;
             if (!native || !native->entered)
@@ -18844,7 +18476,6 @@ CettaPreparedPureCursorStep cetta_prepared_pure_answer_cursor_next(
                 }
                 if (!frame->continuation) {
                     cursor->answers++;
-                    cursor->undo_valid = false;
                     if (cursor->owns_arena) {
                         cursor->answer_pending = true;
                         cursor->answer_mark = self_mark;
@@ -18879,17 +18510,6 @@ CettaPreparedPureCursorStep cetta_prepared_pure_answer_cursor_next(
                                    &cursor->arguments[frame->argument_base]);
         if (equation->arity != frame->arity)
             continue;
-        uint32_t body_index = head->first_equation + ordinal;
-        bool shape_admission = !frame->continuation && cursor->answer_admission &&
-            program->answer_shapes && program->answer_shapes[body_index];
-        bool total_head = equation->variable_arguments && !equation->repeated_variables &&
-            equation->scalar_guard == PREPARED_PURE_NO_SCALAR_GUARD;
-        if (shape_admission && total_head &&
-            !cursor->answer_admission(cursor->answer_admission_context,
-                program->answer_shapes[body_index])) {
-            frame->matched_equation = true;
-            continue;
-        }
         uint64_t ready_arguments = frame->arity == 64u
             ? UINT64_MAX
             : (UINT64_C(1) << frame->arity) - UINT64_C(1);
@@ -18921,10 +18541,6 @@ CettaPreparedPureCursorStep cetta_prepared_pure_answer_cursor_next(
                 cursor, CETTA_PREPARED_PURE_HANDOFF_UNSUPPORTED);
         }
 
-        if (shape_admission && !total_head &&
-            !cursor->answer_admission(cursor->answer_admission_context,
-                program->answer_shapes[body_index]))
-            continue;
         if (!equation->body.tail_only) {
             PreparedPureRunResult run = prepared_pure_answer_cursor_run(
                 cursor, frame_index, ordinal, matched_before, step_mark,
@@ -18969,10 +18585,6 @@ CettaPreparedPureCursorStep cetta_prepared_pure_answer_cursor_next(
                     : CETTA_PREPARED_PURE_CURSOR_HANDOFF;
             }
             cursor->answers++;
-            cursor->undo_valid = true;
-            cursor->undo_frame = frame_index;
-            cursor->undo_next_equation = ordinal;
-            cursor->undo_matched_equation = matched_before;
             if (cursor->owns_arena) {
                 cursor->answer_pending = true;
                 cursor->answer_mark = step_mark;
@@ -19041,7 +18653,7 @@ CettaPreparedPureCursorStep cetta_prepared_pure_answer_cursor_next(
 
 bool cetta_prepared_pure_answer_cursor_frontier_is_complete(
     const CettaPreparedPureAnswerCursor *cursor) {
-    if (!cursor || !cursor->program || cursor->body_root_pending ||
+    if (!cursor || !cursor->program ||
         cursor->handoff != CETTA_PREPARED_PURE_HANDOFF_NONE)
         return false;
     const CettaPreparedPureProgram *program = cursor->program;
@@ -19049,12 +18661,6 @@ bool cetta_prepared_pure_answer_cursor_frontier_is_complete(
         const PreparedPureAnswerFrame *frame = &cursor->frames[index];
         if (frame->head_index == PREPARED_PURE_NATIVE_FRAME)
             return false;
-        if (frame->head_index == PREPARED_PURE_ROOT_FRAME) {
-            if (!program->body_entry || frame->next_equation != 1u ||
-                !frame->matched_equation)
-                return false;
-            continue;
-        }
         if (frame->head_index >= program->head_len ||
             frame->argument_base > cursor->argument_len ||
             frame->arity > cursor->argument_len - frame->argument_base ||
@@ -19113,8 +18719,7 @@ CettaOwnedExecutionStep cetta_prepared_pure_answer_cursor_return(
         *completion = CETTA_EVAL_INCOMPLETE_INVALIDATED;
         break;
     case CETTA_PREPARED_PURE_HANDOFF_LIMIT:
-        if (cursor && (cursor->native_started || cursor->program->body_entry) &&
-            cursor->transition_boundary)
+        if (cursor && cursor->native_started && cursor->transition_boundary)
             return CETTA_OWNED_EXECUTION_HANDOFF;
         *completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
         break;
@@ -19204,7 +18809,6 @@ static bool prepared_pure_answer_cursor_detach_with_session(
         /* Copies sit above every call's position.  Neither a consumed
          * answer nor a completed alternative may reclaim below them. */
         cursor->answer_pending = false;
-        cursor->undo_valid = false;
         ArenaMark mark = arena_mark(cursor->arena);
         for (size_t index = 0u; index < cursor->frame_len; index++) {
             cursor->frames[index].mark = mark;
@@ -19227,8 +18831,6 @@ bool cetta_prepared_pure_answer_cursor_detach(
     CettaPreparedPureAnswerCursor *cursor) {
     if (!cursor)
         return false;
-    if (!cursor->owns_arena && cursor->borrowed_until_escape)
-        return prepared_pure_answer_cursor_relocate(cursor, false, NULL);
     if (!cursor->owns_arena || cursor->detached)
         return true;
     AtomDeepCopySession *copy = atom_deep_copy_session_new(cursor->arena);
@@ -19237,73 +18839,9 @@ bool cetta_prepared_pure_answer_cursor_detach(
     return ok;
 }
 
-bool cetta_prepared_pure_answer_cursor_uses_arena(
-    const CettaPreparedPureAnswerCursor *cursor, const Arena *arena) {
-    return cursor && arena && cursor->arena == arena;
-}
-
-Atom *cetta_prepared_pure_answer_cursor_copy_value(
-    const CettaPreparedPureAnswerCursor *cursor, Arena *destination, Atom *value) {
-    if (!cursor || !destination || !value)
-        return NULL;
-    return cursor->arena == destination ? value : atom_deep_copy(destination, value);
-}
-
-void cetta_prepared_pure_answer_cursor_suspend(
-    CettaPreparedPureAnswerCursor *cursor) {
-    if (!cursor)
-        return;
-    cursor->undo_valid = false;
-    if (cursor->answer_pending) {
-        arena_reset(cursor->arena, cursor->answer_mark);
-        cursor->answer_pending = false;
-    }
-    if (cursor->owns_arena)
-        arena_release_spare(cursor->arena, 0u);
-    prepared_pure_shrink((void **)&cursor->frames, sizeof(*cursor->frames),
-                         &cursor->frame_cap, cursor->frame_len);
-    prepared_pure_shrink((void **)&cursor->arguments,
-                         sizeof(*cursor->arguments), &cursor->argument_cap,
-                         cursor->argument_len);
-}
-
-bool cetta_prepared_pure_answer_cursor_unyield(
-    CettaPreparedPureAnswerCursor *cursor) {
-    if (!cursor || !cursor->undo_valid ||
-        cursor->undo_frame >= cursor->frame_len)
-        return false;
-    PreparedPureAnswerFrame *frame = &cursor->frames[cursor->undo_frame];
-    frame->next_equation = cursor->undo_next_equation;
-    frame->matched_equation = cursor->undo_matched_equation;
-    cursor->undo_valid = false;
-    if (cursor->answer_pending) {
-        arena_reset(cursor->arena, cursor->answer_mark);
-        cursor->answer_pending = false;
-    }
-    cursor->answers--;
-    return true;
-}
-
 CettaPreparedPureHandoffReason cetta_prepared_pure_answer_cursor_handoff_reason(
     const CettaPreparedPureAnswerCursor *cursor) {
     return cursor ? cursor->handoff : CETTA_PREPARED_PURE_HANDOFF_NONE;
-}
-
-SpaceTheoryToken cetta_prepared_pure_answer_cursor_program_token(
-    const CettaPreparedPureAnswerCursor *cursor) {
-    return cursor ? cursor->program->source_theory.token
-                  : (SpaceTheoryToken){0};
-}
-
-size_t cetta_prepared_pure_answer_cursor_head_count(
-    const CettaPreparedPureAnswerCursor *cursor) {
-    return cursor ? cursor->seen_head_len : 0u;
-}
-
-SymbolId cetta_prepared_pure_answer_cursor_head(
-    const CettaPreparedPureAnswerCursor *cursor, size_t index) {
-    return cursor && index < cursor->seen_head_len
-        ? cursor->seen_heads[index] : SYMBOL_ID_NONE;
 }
 
 size_t cetta_prepared_pure_answer_cursor_frame_count(
@@ -19710,9 +19248,7 @@ CettaPreparedPureCursorStorage cetta_prepared_pure_answer_cursor_storage(
             ? cursor->arena->reserved_bytes : 0u,
         .metadata_bytes = sizeof(*cursor) + cursor->native_metadata_bytes +
             cursor->frame_cap * sizeof(*cursor->frames) +
-            cursor->argument_cap * sizeof(*cursor->arguments) +
-            cursor->program->head_len *
-                (sizeof(*cursor->head_seen) + sizeof(*cursor->seen_heads)),
+            cursor->argument_cap * sizeof(*cursor->arguments),
         .collections = cursor->collections,
         .copied_bytes = cursor->copied_bytes,
     };
@@ -19728,29 +19264,9 @@ void cetta_prepared_pure_answer_cursor_close(
     for (size_t index = 0u; index < cursor->frame_len; index++)
         if (cursor->frames[index].head_index == PREPARED_PURE_NATIVE_FRAME)
             prepared_pure_native_release(cursor->frames[index].native);
-    CettaPreparedPureProgram *program = cursor->program;
-    if (program && program->body_entry && cursor->borrowed_until_escape &&
-        !cursor->owns_arena && !program->body_cursor_spare &&
-        cetta_prepared_pure_answer_cursor_storage(cursor).metadata_bytes <= 4096u) {
-        CettaPreparedPureAnswerCursor empty = {
-            .frames = cursor->frames, .frame_cap = cursor->frame_cap,
-            .arguments = cursor->arguments, .argument_cap = cursor->argument_cap,
-            .head_seen = cursor->head_seen, .seen_heads = cursor->seen_heads,
-            .native_spare = cursor->native_spare,
-            .native_metadata_bytes = cursor->native_spare ? sizeof(*cursor->native_spare) : 0u,
-        };
-        /* Only the lengths define live frames and roots. The next entry
-         * overwrites each slot before publishing it as live. */
-        *cursor = empty;
-        program->body_cursor_spare = cursor;
-        cetta_prepared_pure_program_free(program);
-        return;
-    }
     free(cursor->native_spare);
     free(cursor->frames);
     free(cursor->arguments);
-    free(cursor->head_seen);
-    free(cursor->seen_heads);
     if (cursor->owns_arena)
         arena_free(&cursor->owned_arena);
     cetta_prepared_pure_program_free(cursor->program);
@@ -19759,7 +19275,7 @@ void cetta_prepared_pure_answer_cursor_close(
 
 CettaPreparedPureAnswersResult
 cetta_prepared_pure_program_visit_closed_answers(
-    CettaPreparedPureProgram *program, Arena *arena,
+    CettaPreparedPureProgram *program,
     const CettaPreparedPureAnswerLimits *limits,
     CettaPreparedPureUnmatchedCall unmatched_call,
     CettaPreparedPureAnswerVisitorFn visitor, void *visitor_context,
@@ -19775,7 +19291,6 @@ cetta_prepared_pure_program_visit_closed_answers(
     /* Every answer is visited before the next step, and nothing escapes a
      * run that stops short of completion. */
     CettaPreparedPureAnswerCursorOptions options = {
-        .arena = arena,
         .limits = *limits,
         .unmatched_call = unmatched_call,
         .interrupt_poll = interrupt_poll,
@@ -19985,13 +19500,8 @@ static bool prepared_pure_code_readback(CettaPreparedPureAnswerCursor *cursor,
             if (pc >= body->first_step && pc - body->first_step < body->step_count)
                 break;
         }
-        if (equation == program->equation_len) {
-            const PreparedPureBody *root = &program->body;
-            if (!program->body_entry || pc < root->first_step ||
-                pc - root->first_step >= root->step_count)
-                return false;
-            equation = PREPARED_PURE_ROOT_BODY;
-        }
+        if (equation == program->equation_len)
+            return false;
         const PreparedPureStep *step = &program->steps[pc];
         const PreparedPureCode *code = &program->code[index];
         bool tail = step->kind == PREPARED_PURE_STEP_TAIL ||
@@ -20035,7 +19545,6 @@ static bool prepared_pure_code_readback(CettaPreparedPureAnswerCursor *cursor,
 static void prepared_pure_code_retain(CettaPreparedPureAnswerCursor *cursor,
         const PreparedPureContinuation *outer, Atom *head, Atom *const *arguments,
         uint32_t arity, CettaCallOutcome outcome, bool entered) {
-    prepared_pure_answer_cursor_body_root(cursor);
     const PreparedPureContinuation *continuation = outer;
     bool ok = prepared_pure_code_readback(cursor, NULL, outer, &continuation);
     (void)prepared_pure_native_retain(cursor, head, arguments, arity,
@@ -20050,7 +19559,6 @@ static void prepared_pure_code_retain(CettaPreparedPureAnswerCursor *cursor,
 static bool prepared_pure_code_enter_frontier(CettaPreparedPureAnswerCursor *cursor,
         const PreparedPureContinuation *outer, const PreparedPureCode *code,
         Atom *const *arguments, uint32_t arity, bool paused) {
-    prepared_pure_answer_cursor_body_root(cursor);
     AtomDeepCopySession *copy = atom_deep_copy_session_new(cursor->arena);
     const PreparedPureContinuation *saved = outer;
     Atom *owned[64];
@@ -20984,83 +20492,6 @@ residual:
 /* Compile the same worker for the two admitted ownership contracts. The
  * ordinary realization carries no native cursor checks in its hot loop. */
 
-CettaOwnedExecutionStep cetta_prepared_pure_body_enter(
-    CettaPreparedPureProgram *program, Atom *const *arguments, uint32_t arity,
-    const CettaPreparedPureAnswerCursorOptions *options,
-    CettaPreparedPureAnswerCursor **remaining, CettaOwnedReturn *returned,
-    CettaEvalCompletion *completion) {
-    *remaining = NULL;
-    *returned = (CettaOwnedReturn){0};
-    *completion = CETTA_EVAL_COMPLETE;
-    if (!program || !options || !options->arena || !options->borrowed_until_escape ||
-        !program->body_entry || !program->answer_producer || !program->code_ready ||
-        !program->body.register_entry || !prepared_pure_code_enabled() ||
-        (program->continuation_steps && !options->allow_continuations) ||
-        options->limits.max_transitions < 65u || options->arena->hashcons ||
-        arity != program->entry_argument_count || (arity && !arguments) ||
-        (options->continuation_current &&
-         !options->continuation_current(options->continuation_context)))
-        return CETTA_OWNED_EXECUTION_HANDOFF;
-    for (uint32_t i = 0u; i < arity; i++)
-        if (!arguments[i] || atom_has_vars(arguments[i]) ||
-            atom_has_identity_grounded(arguments[i]) || atom_has_thread_local_resource(arguments[i]) ||
-            prepared_pure_he_value_holds_space(arguments[i], NULL))
-            return CETTA_OWNED_EXECUTION_HANDOFF;
-    CettaPreparedPureAnswerCursor *cursor = prepared_pure_answer_cursor_open_entry(
-        program, arguments, arity, PREPARED_PURE_ROOT_FRAME, true, options);
-    if (!cursor)
-        return CETTA_OWNED_EXECUTION_HANDOFF;
-    if ((!cursor->native_spare &&
-            !(cursor->native_spare = calloc(1u, sizeof(*cursor->native_spare)))) ||
-        !prepared_pure_reserve((void **)&program->slots, sizeof(*program->slots),
-            &program->slot_cap, program->body.register_count)) {
-        cetta_prepared_pure_answer_cursor_close(cursor);
-        return CETTA_OWNED_EXECUTION_HANDOFF;
-    }
-    cursor->native_metadata_bytes = sizeof(*cursor->native_spare);
-    cursor->remaining_transitions--;
-    uint32_t locals = program->body.frame_slot_count;
-    if (locals) memset(program->slots, 0, locals * sizeof(*program->slots));
-    if (arity) memcpy(program->slots, arguments, arity * sizeof(*arguments));
-    program->slot_len = locals;
-    Atom *value = NULL;
-    CettaCallOutcome outcome = {0};
-    size_t nursery = options->limits.max_scratch_bytes / 2u;
-    if (nursery > 1024u * 1024u) nursery = 1024u * 1024u;
-    bool done = prepared_pure_run_code_worker(program, cursor->arena,
-        program->body.first_code, program->body.register_count, true, nursery,
-        options->interrupt_poll, options->interrupt_context, &value, cursor, NULL, &outcome);
-    if (cursor->completion != CETTA_EVAL_COMPLETE) {
-        *completion = cursor->completion;
-        cetta_prepared_pure_answer_cursor_close(cursor);
-        return CETTA_OWNED_EXECUTION_INTERRUPTED;
-    }
-    if (done || (cursor->body_root_pending && cursor->handoff == CETTA_PREPARED_PURE_HANDOFF_NONE &&
-                 outcome.kind == CETTA_CALL_FAILURE)) {
-        bool has_value = done;
-        if (has_value) *returned = (CettaOwnedReturn){.outcome = cetta_call_completed_value(value), .final = true};
-        assert(!cursor->owns_arena && cursor->frame_len == 0u);
-        bool cache = !program->body_cursor_spare &&
-            cetta_prepared_pure_answer_cursor_storage(cursor).metadata_bytes <= 4096u;
-        __attribute__((cleanup(prepared_pure_space_hold_release))) void *space_hold =
-            cursor->lifetime_hold;
-        cursor->lifetime_hold = NULL;
-        cursor->program = NULL;
-        cursor->arena = NULL;
-        cursor->argument_len = cursor->frame_len = 0u;
-        cursor->body_root_pending = cursor->native_started = false;
-        cursor->seen_head_len = 0u;
-        cursor->tail_calls = 0u;
-        if (cache) program->body_cursor_spare = cursor;
-        else cetta_prepared_pure_answer_cursor_close(cursor);
-        cetta_prepared_pure_program_free(program);
-        return has_value ? CETTA_OWNED_EXECUTION_RETURN : CETTA_OWNED_EXECUTION_COMPLETE;
-    }
-    prepared_pure_answer_cursor_body_root(cursor);
-    *remaining = cursor;
-    return CETTA_OWNED_EXECUTION_PAUSED;
-}
-
 static bool PREPARED_PURE_HOT prepared_pure_run_code_from(
     CettaPreparedPureProgram *program, Arena *arena, uint32_t first_code,
     uint32_t register_count, bool step, size_t nursery_budget_bytes,
@@ -21486,7 +20917,7 @@ static const char *prepared_pure_native_code_reason(uint8_t kind) {
 static bool prepared_pure_native_view(CettaPreparedPureProgram *program,
                                       PpnView *view, const char **why) {
 #define PPN_REFUSE(reason) do { *why = (reason); return false; } while (0)
-    if (!program->code_ready || program->answer_producer || program->body_entry ||
+    if (!program->code_ready || program->answer_producer ||
         program->head_len == 0u || program->code_len > UINT32_MAX / 2u ||
         program->entry_argument_count > 16u)
         PPN_REFUSE("not a single-answer program of register code");
@@ -21946,7 +21377,7 @@ static bool PREPARED_PURE_HOT prepared_pure_program_execute_internal_run(
         *outcome = (CettaCallOutcome){0};
     bool step = step_node != PREPARED_PURE_RUNTIME_NODE;
     if (!program || !arena || !result_out ||
-        program->closed_program != closed || (program->body_entry && !step) ||
+        program->closed_program != closed ||
         (!closed && (!accumulator || !item)) ||
         (!closed && runtime_expression) ||
         (runtime_expression && atom_has_vars(runtime_expression)) ||
@@ -22936,11 +22367,6 @@ void cetta_prepared_pure_program_release_closed_execution(
     program->slot_len = 0u;
 }
 
-size_t cetta_prepared_pure_program_equation_count(
-    const CettaPreparedPureProgram *program) {
-    return program ? program->equation_len : 0u;
-}
-
 size_t cetta_prepared_pure_program_scalar_tree_count(
     const CettaPreparedPureProgram *program) {
     size_t count = 0u;
@@ -22948,33 +22374,6 @@ size_t cetta_prepared_pure_program_scalar_tree_count(
         for (size_t i = 0u; i < program->code_len; i++)
             count += program->code[i].kind == PREPARED_PURE_CODE_SCALAR_TREE;
     return count;
-}
-
-bool cetta_prepared_pure_program_equation_signature(
-    const CettaPreparedPureProgram *program, size_t index,
-    SymbolId *head_out, uint32_t *arity_out) {
-    if (!program || !head_out || !arity_out ||
-        index >= program->equation_len)
-        return false;
-    const PreparedPureEquation *equation = &program->equations[index];
-    if (!equation->lhs || equation->lhs->kind != ATOM_EXPR ||
-        equation->lhs->expr.len == 0u ||
-        equation->lhs->expr.elems[0]->kind != ATOM_SYMBOL)
-        return false;
-    *head_out = equation->lhs->expr.elems[0]->sym_id;
-    *arity_out = equation->arity;
-    return true;
-}
-
-uint64_t cetta_prepared_pure_program_host_stamp(
-    const CettaPreparedPureProgram *program) {
-    return program ? program->host_stamp : 0u;
-}
-
-void cetta_prepared_pure_program_set_host_stamp(
-    CettaPreparedPureProgram *program, uint64_t stamp) {
-    if (program)
-        program->host_stamp = stamp;
 }
 
 CettaPreparedPureProgram *cetta_prepared_pure_program_retain(
@@ -22994,13 +22393,11 @@ void cetta_prepared_pure_program_free(
         program->references--;
         return;
     }
-    cetta_prepared_pure_answer_cursor_close(program->body_cursor_spare);
     ppn_free(program->native);
     free(program->native_guard_heads);
     free(program->owned_sources);
     if (program->read_heads != program->read_heads_inline)
         free(program->read_heads);
-    free(program->answer_shapes);
     free(program->nodes);
     free(program->node_sources);
     free(program->entry_arguments);

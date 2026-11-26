@@ -390,7 +390,6 @@ typedef enum {
      * the answer choice `open_host.holder` with the values of `first`'s
      * variables. */
     PETTA_GOAL_OPEN_RESUME,
-    PETTA_GOAL_PREPARED_RESUME,
     /* Goals delayed on variables a binding woke (delay_service.h): `first`
      * is the woken client goal, run before the next goal. */
     PETTA_GOAL_DELAY_WAKE,
@@ -402,8 +401,6 @@ typedef enum {
     /* Install the saved data ports, then execute one shared caller node. */
     PETTA_GOAL_PREPARED_CALLER_CAPTURE,
     PETTA_GOAL_PREPARED_CALLER_RESUME,
-    /* Resume untouched compiled alternatives after a parent-owned segment. */
-    PETTA_GOAL_PREPARED_CONTINUE,
     /* One solution's turn in a filtered match
      * (petta_machine_try_filtered_match): `first`, the taken branch, under
      * `plan`, while the space's equation and declaration revisions are
@@ -748,10 +745,8 @@ static void petta_machine_record_goal_class(
     case PETTA_GOAL_TRANSLATE_PREDICATE_READY:
     case PETTA_GOAL_NAMED_STATE_READY:
     case PETTA_GOAL_OPEN_RESUME:
-    case PETTA_GOAL_PREPARED_RESUME:
     case PETTA_GOAL_PREPARED_CALLER_CAPTURE:
     case PETTA_GOAL_PREPARED_CALLER_RESUME:
-    case PETTA_GOAL_PREPARED_CONTINUE:
     case PETTA_GOAL_DELAY_WAKE:
         stats->host_goal_transitions++;
         return;
@@ -804,13 +799,6 @@ static PettaEquationCandidate petta_equation_selection_get(
 
 typedef struct PettaSpaceQueryView PettaSpaceQueryView;
 
-/* The candidate snapshot of one relation an answer producer entered, taken
- * under the producer's revision. */
-typedef struct {
-    SymbolId head;
-    PettaCandidateSnapshotLease lease;
-} PettaAnswerLease;
-
 typedef struct PettaMachineImpl PettaMachineImpl;
 
 /* A conjunctive match reads its space as the space stood when the match
@@ -832,34 +820,6 @@ typedef struct {
     Atom *payload;
     const PettaPreparedCallerPlan *plan;
 } PettaPreparedResumption;
-
-typedef struct PettaPreparedFrontier PettaPreparedFrontier;
-
-typedef struct {
-    CettaOwnedExecution producer;
-    PettaPreparedResumption caller;
-    bool pending;
-    Atom *moved_payload;
-    Atom *moved_frontier;
-    PettaPreparedFrontier *frontier;
-    ArenaMark discard_mark;
-    size_t discard_spare_bytes;
-    bool discard_mark_valid;
-} PettaPreparedNative;
-
-static Atom *petta_prepared_frontier_payload(const PettaPreparedFrontier *frontier);
-static void petta_prepared_frontier_set_payload(PettaPreparedFrontier *frontier, Atom *payload);
-
-/* The machine's side of an answer producer: it admits each relation the
- * producer enters and keeps that relation's snapshot, in first-entry order. */
-typedef struct {
-    PettaMachineImpl *machine;
-    PettaAnswerLease *leases;
-    size_t lease_len;
-    size_t lease_cap;
-    PettaMachineAuthorityToken authority;
-    PettaPreparedNative *native;
-} PettaAnswerAdmission;
 
 /* An answer choice over the compiled open equation tier: the cursor, and
  * the call's own variables, whose values each answer binds. */
@@ -962,17 +922,14 @@ typedef struct {
             bool stream_successes;
         } outcomes;
         struct {
-            CettaPreparedPureAnswerCursor *cursor;
-            /* Owned; the cursor refers to it while admitting relations. */
-            PettaAnswerAdmission *admission;
             Atom *expected;
-            /* Host authorities at the producer's start; with the Space
+            /* Host authorities at the cursor's start; with the Space
              * program they make its remaining answers exact. */
             PettaMachineAuthorityToken authority;
-            /* Set instead of `cursor` for the open tier; owned unless
-             * `open_borrowed`.  A choice made after one answer of a host
-             * goal borrows its owner's cursor and runs only the frames at
-             * depth `open_base` and above, which that answer made. */
+            /* The open tier's cursor; owned unless `open_borrowed`.  A
+             * choice made after one answer of a host goal borrows its
+             * owner's cursor and runs only the frames at depth `open_base`
+             * and above, which that answer made. */
             PettaOpenAnswers *open;
             uint32_t open_base;
             bool open_borrowed;
@@ -5475,25 +5432,8 @@ static void petta_machine_release_child(
     }
 }
 
-static void petta_prepared_frontier_release(PettaMachineImpl *machine,
-    PettaPreparedFrontier *frontier, size_t transferred);
-
-static void petta_prepared_native_release(PettaMachineImpl *machine, PettaPreparedNative *native) {
-    if (native->frontier) {
-        petta_prepared_frontier_release(machine, native->frontier, 0u);
-        free(native->frontier);
-    }
-    cetta_owned_execution_cancel(&native->producer);
-    free(native);
-}
-
 static void __attribute__((noinline))
 petta_answer_choice_release(PettaChoice *choice) {
-    PettaAnswerAdmission *admission = choice->as.answers.admission;
-    if (admission && admission->native)
-        petta_prepared_native_release(admission->machine, admission->native);
-    cetta_prepared_pure_answer_cursor_close(choice->as.answers.cursor);
-    choice->as.answers.cursor = NULL;
     PettaOpenAnswers *open = choice->as.answers.open;
     if (open && !choice->as.answers.open_borrowed) {
         cetta_open_equation_cursor_close(open->cursor);
@@ -5501,15 +5441,6 @@ petta_answer_choice_release(PettaChoice *choice) {
         free(open);
     }
     choice->as.answers.open = NULL;
-    if (admission) {
-        for (size_t index = 0u; index < admission->lease_len; index++) {
-            petta_program_candidate_snapshot_lease_release(
-                &admission->leases[index].lease);
-        }
-        free(admission->leases);
-        free(admission);
-    }
-    choice->as.answers.admission = NULL;
 }
 
 static inline const PettaPlanNode *petta_match_choice_template_plan(
@@ -5929,13 +5860,11 @@ static bool petta_choice_exhausted_after_success(
                choice->as.outcomes.next >=
                    choice->as.outcomes.outcomes->len);
     case PETTA_CHOICE_ANSWERS:
-        if (choice->as.answers.open)
-            return !choice->as.answers.open->cold_active &&
-                !cetta_open_equation_cursor_pending_above(
-                choice->as.answers.open->cursor,
-                choice->as.answers.open_base);
-        return cetta_prepared_pure_answer_cursor_frame_count(
-                   choice->as.answers.cursor) == 0u;
+        return !choice->as.answers.open ||
+            (!choice->as.answers.open->cold_active &&
+             !cetta_open_equation_cursor_pending_above(
+                 choice->as.answers.open->cursor,
+                 choice->as.answers.open_base));
     case PETTA_CHOICE_SUPERPOSE:
         return !choice->as.superpose.items ||
                choice->as.superpose.next >=
@@ -7994,20 +7923,14 @@ static bool petta_binding_roots_add_choice(
         }
         return true;
     case PETTA_CHOICE_ANSWERS:
-        /* The producer's own values are ground; an open cursor owns copies
-         * of its call, and the variables its answers bind are roots. */
+        /* An open cursor owns copies of its call, and the variables its
+         * answers bind are roots. */
         if (choice->as.answers.open) {
             const PettaOpenAnswers *open = choice->as.answers.open;
             for (uint32_t index = 0u; index < open->var_count; index++) {
                 if (!petta_binding_roots_add(roots, open->vars[index]))
                     return false;
             }
-        }
-        if (choice->as.answers.admission && choice->as.answers.admission->native) {
-            const PettaPreparedNative *native = choice->as.answers.admission->native;
-            if (!petta_binding_roots_add(roots, native->caller.payload) ||
-                !petta_binding_roots_add(roots, petta_prepared_frontier_payload(native->frontier)))
-                return false;
         }
         return petta_binding_roots_add(
             roots, choice->as.answers.expected);
@@ -8564,9 +8487,8 @@ static bool petta_copy_supported_choice_atoms(
         }
         return ok;
     case PETTA_CHOICE_ANSWERS:
-        /* The producer borrows the call's arguments from this heap; it
-         * takes its own copies before the heap is released.  So does an
-         * open cursor, which borrows its call's ground structure; the
+        /* An open cursor borrows its call's ground structure from this
+         * heap; it takes its own copies before the heap is released.  The
          * call's variables move with the other roots, and the moved vector
          * replaces the old one at commit. */
         if (choice->as.answers.open && choice->as.answers.open_borrowed) {
@@ -8587,15 +8509,6 @@ static bool petta_copy_supported_choice_atoms(
             for (uint32_t index = 0u; ok && index < open->var_count; index++)
                 moved[index] = petta_copy_optional_atom(
                     session, open->vars[index], &ok);
-        } else if (!cetta_prepared_pure_answer_cursor_detach(
-                       choice->as.answers.cursor)) {
-            return false;
-        }
-        if (choice->as.answers.admission && choice->as.answers.admission->native) {
-            PettaPreparedNative *native = choice->as.answers.admission->native;
-            native->moved_payload = petta_copy_optional_atom(session, native->caller.payload, &ok);
-            native->moved_frontier = petta_copy_optional_atom(session,
-                petta_prepared_frontier_payload(native->frontier), &ok);
         }
         choice->as.answers.expected = petta_copy_optional_atom(
             session, choice->as.answers.expected, &ok);
@@ -8654,11 +8567,6 @@ static void petta_choice_open_moved_vars_free(
             continue;
         free(choices[index].as.answers.open_moved_vars);
         choices[index].as.answers.open_moved_vars = NULL;
-        if (choices[index].as.answers.admission && choices[index].as.answers.admission->native) {
-            PettaPreparedNative *native = choices[index].as.answers.admission->native;
-            native->moved_payload = NULL;
-            native->moved_frontier = NULL;
-        }
     }
 }
 
@@ -8921,16 +8829,6 @@ static bool petta_machine_collect_choice_heap(
                     choice->as.transaction.relocated);
                 choice->as.transaction.relocated = NULL;
                 continue;
-            }
-            if (choice->kind == PETTA_CHOICE_ANSWERS &&
-                choice->as.answers.admission && choice->as.answers.admission->native) {
-                PettaPreparedNative *native = choice->as.answers.admission->native;
-                native->caller.payload = native->moved_payload;
-                petta_prepared_frontier_set_payload(native->frontier, native->moved_frontier);
-                native->moved_payload = NULL;
-                native->moved_frontier = NULL;
-                /* The old nursery incarnation no longer owns this mark. */
-                native->discard_mark_valid = false;
             }
             if (choice->kind != PETTA_CHOICE_ANSWERS ||
                 !choice->as.answers.open_moved_vars)
@@ -22797,6 +22695,74 @@ static bool petta_machine_equation_guard_selects_empty(
     return prune;
 }
 
+/* The head argument a PeTTa equation's body destructures first, as
+ * `(let PATTERN (decons-atom $x) BODY)` with a pattern of variables, so that
+ * nothing runs before the value, and $x one of the head's arguments, which
+ * are distinct variables; UINT32_MAX otherwise. */
+static uint32_t petta_equation_decons_guard_argument(const Atom *equation) {
+    if (!equation || equation->kind != ATOM_EXPR || equation->expr.len != 3u)
+        return UINT32_MAX;
+    const Atom *lhs = equation->expr.elems[1];
+    const Atom *rhs = equation->expr.elems[2];
+    if (!lhs || !rhs || lhs->kind != ATOM_EXPR || lhs->expr.len < 2u ||
+        rhs->kind != ATOM_EXPR || rhs->expr.len != 4u ||
+        !atom_is_symbol_id(rhs->expr.elems[0], g_builtin_syms.let))
+        return UINT32_MAX;
+    const Atom *pattern = rhs->expr.elems[1];
+    if (pattern->kind == ATOM_EXPR) {
+        for (CettaExprIndex index = 0u; index < pattern->expr.len; index++)
+            if (pattern->expr.elems[index]->kind != ATOM_VAR)
+                return UINT32_MAX;
+    } else if (pattern->kind != ATOM_VAR) {
+        return UINT32_MAX;
+    }
+    const Atom *value = rhs->expr.elems[2];
+    if (value->kind != ATOM_EXPR || value->expr.len != 2u ||
+        !atom_is_symbol_id(value->expr.elems[0], g_builtin_syms.decons_atom) ||
+        value->expr.elems[1]->kind != ATOM_VAR)
+        return UINT32_MAX;
+    uint32_t guarded = UINT32_MAX;
+    for (CettaExprIndex index = 1u; index < lhs->expr.len; index++) {
+        const Atom *parameter = lhs->expr.elems[index];
+        if (parameter->kind != ATOM_VAR)
+            return UINT32_MAX;
+        for (CettaExprIndex prior = 1u; prior < index; prior++)
+            if (var_id_eq(lhs->expr.elems[prior]->var_id, parameter->var_id))
+                return UINT32_MAX;
+        if (var_id_eq(parameter->var_id, value->expr.elems[1]->var_id))
+            guarded = (uint32_t)(index - 1u);
+    }
+    return guarded;
+}
+
+/* Whether such an equation has no answer for this closed call: PeTTa's
+ * decons-atom has none for its argument, the empty expression, a symbol or
+ * a plain grounded value, and the equation runs nothing before it.  Its one
+ * caller prunes PeTTa's calls only (HE's unmatched calls are values, and
+ * Prime's relation calls are recorded). */
+static bool petta_machine_equation_decons_refuted(
+        PettaMachineImpl *machine, const PettaEquationCandidate *candidate,
+        Atom *closed_query) {
+    uint32_t argument = petta_equation_decons_guard_argument(candidate->equation);
+    if (argument == UINT32_MAX || !closed_query ||
+        closed_query->kind != ATOM_EXPR ||
+        closed_query->expr.len != candidate->equation->expr.elems[1]->expr.len)
+        return false;
+    Atom *rhs = candidate->equation->expr.elems[2];
+    if (petta_machine_builtin_equations(machine, rhs, candidate->rhs_plan) ||
+        petta_machine_builtin_equations(machine, rhs->expr.elems[2],
+            petta_plan_child(candidate->rhs_plan, 2u)))
+        return false;
+    const Atom *operand = closed_query->expr.elems[argument + 1u];
+    if (operand->kind == ATOM_EXPR)
+        return operand->expr.len == 0u;
+    return operand->kind == ATOM_SYMBOL ||
+        (operand->kind == ATOM_GROUNDED &&
+         operand->ground.gkind != GV_INTERNAL_TAG &&
+         operand->ground.gkind != GV_CAPTURE &&
+         operand->ground.gkind != GV_FOREIGN);
+}
+
 static size_t petta_machine_prune_empty_guard_candidates(
         PettaMachineImpl *machine, const PettaCandidateSnapshotLease *catalog,
         PettaEquationSelectionEntry **selection, size_t first,
@@ -22837,7 +22803,9 @@ static size_t petta_machine_prune_empty_guard_candidates(
             CETTA_RUNTIME_COUNTER_PETTA_EQUATION_GUARD_PRUNE_ATTEMPT);
         PettaEquationCandidate candidate = petta_equation_selection_get(
             catalog, candidates, first, read);
-        if (petta_machine_equation_guard_selects_empty(
+        if (petta_machine_equation_decons_refuted(
+                machine, &candidate, closed_query) ||
+            petta_machine_equation_guard_selects_empty(
                 machine, &candidate, closed_query)) {
             machine->stats.equation_guard_pruned++;
             cetta_runtime_stats_inc(
@@ -22890,10 +22858,6 @@ static bool petta_machine_value_root_is_error(
 static bool petta_machine_collect_closed_answers(
         PettaMachineImpl *machine, const PettaSpaceQueryView *query, Atom *expected,
         uint32_t barrier, bool *taken_out);
-static bool petta_machine_start_answer_producer(
-    PettaMachineImpl *machine, const PettaSpaceQueryView *query,
-    Atom *expected, const PettaCandidateSnapshotLease *entry_lease,
-    bool *taken_out);
 static bool petta_machine_start_open_answers(
     PettaMachineImpl *machine, const PettaSpaceQueryView *query,
     Atom *expected, bool evaluate_result, bool *taken_out);
@@ -23169,7 +23133,10 @@ static bool petta_machine_start_space_query(
         if (taken)
             return answered;
     }
-    bool producer_candidate = false;
+    /* A closed call of a definition graded exactly-one runs as its
+     * register code: one instruction, whose value enters this machine's
+     * heap and trail by unification.  A call with several answers is
+     * searched below, on this machine's choices or the open tier's. */
     if (evaluate_result && !count_collection_result && !translate_result &&
         expected && value_result_admitted) {
         bool determinate_declined =
@@ -23192,15 +23159,12 @@ static bool petta_machine_start_space_query(
                 }
                 return answered;
             }
-            determinate_declined = true;
             bool taken = false;
             bool answered = petta_machine_collect_closed_answers(
                 machine, query, expected, barrier, &taken);
             if (taken)
                 return answered;
         }
-        producer_candidate = determinate_declined &&
-            machine->host.open_answer_cursor != NULL;
     }
     bool source_view = query->source && query->source_template &&
         !cetta_frame_identity_is_none(query->source_epoch);
@@ -23566,7 +23530,9 @@ static bool petta_machine_start_space_query(
                         machine->space, candidate.equation);
             }
             if (petta_equation_guard_candidate_statically_eligible(
-                    &candidate)) {
+                    &candidate) ||
+                petta_equation_decons_guard_argument(candidate.equation) !=
+                    UINT32_MAX) {
                 has_statically_eligible_guard = true;
             }
             if (candidate.equation_template_c0)
@@ -23618,28 +23584,8 @@ static bool petta_machine_start_space_query(
             return answered;
         }
     }
-    /* The callee's answer contract also covers a single equation whose
-     * body produces several native returns. Equation count does not select
-     * its worker or certify answer multiplicity. */
-    if (producer_candidate && equation_len >= 1u &&
-        !(machine->host.answer_cursor_declined &&
-          machine->host.answer_cursor_declined(
-              machine->host.context, machine->space, head,
-              query->operands.count)) &&
-        petta_machine_space_query_closed(machine, query)) {
-        bool taken = false;
-        bool answered = petta_machine_start_answer_producer(
-            machine, query, expected, &candidate_lease, &taken);
-        if (taken) {
-            petta_machine_count_selection_head_failures(
-                selection_head_failures);
-            free(equations);
-            petta_program_candidate_snapshot_lease_release(&candidate_lease);
-            return answered;
-        }
-    }
-    /* A call the finite-answer producer did not take, closed or open, may
-     * run on the compiled open equation tier. */
+    /* A call with several answers, closed or open, may run on the compiled
+     * open equation tier. */
     if (open_candidate && !first_witness && equation_len >= 1u &&
         !(machine->host.open_relation_declined &&
           machine->host.open_relation_declined(
@@ -32203,8 +32149,8 @@ static bool petta_machine_collect_closed_answers(
         !petta_machine_value_result_admitted(machine, expected) ||
         petta_machine_prepared_head_blocked(
             machine, query->head->sym_id, query->operands.count) ||
-        (machine->host.answer_cursor_declined &&
-         machine->host.answer_cursor_declined(machine->host.context,
+        (machine->host.closed_answers_declined &&
+         machine->host.closed_answers_declined(machine->host.context,
              machine->space, query->head->sym_id, query->operands.count)))
         return false;
     ArenaMark mark = arena_mark(&machine->heap);
@@ -32235,555 +32181,6 @@ static bool petta_machine_collect_closed_answers(
         machine, answers, expected, barrier);
 }
 
-/*
- * Answer producers.  A closed call of a relation in the finite-answer
- * fragment enumerates its answers in one revision-pinned producer, suspended
- * in a single choice, instead of one equation choice per call.  The producer
- * selects exactly the equations equation search would select while the Space
- * program and the host authorities it read are unchanged, so the choice
- * checks both before each further answer.  When either has changed, or the
- * producer meets a step outside its fragment, the choice hands its frontier
- * to equation search: one equation choice per unfinished call, over the
- * candidate snapshot that call read, resuming at its next untried occurrence.
- * Equation search then continues exactly as if it had run from the start.
- */
-/* A relation is admitted when its snapshot is leased, taken under the
- * producer's revision for a later handoff.  Relational heads never reach a
- * producer: the prepared compiler refuses them for every prepared program. */
-static bool petta_answer_continuation_current(const void *context) {
-    const PettaAnswerAdmission *admission = context;
-    PettaMachineAuthorityToken current = {0};
-    return admission->machine->host.answer_authority_token(
-            admission->machine->host.context, &current) &&
-        petta_machine_authority_token_eq(&admission->authority, &current);
-}
-
-static bool petta_answer_head_admitted(void *context, SymbolId head) {
-    PettaAnswerAdmission *admission = context;
-    PettaMachineImpl *machine = admission->machine;
-    const PettaCandidateSnapshotLease *held = NULL;
-    for (size_t index = 0u; index < admission->lease_len; index++) {
-        if (admission->leases[index].head == head)
-            held = &admission->leases[index].lease;
-    }
-    if (!held) {
-        if (!machine->host.candidate_snapshot_lease ||
-            !petta_machine_reserve(
-                (void **)&admission->leases, &admission->lease_cap,
-                admission->lease_len + 1u, sizeof(*admission->leases)))
-            return false;
-        PettaCandidateSnapshotLease lease = {0};
-        PettaCandidateSnapshotStats stats = {0};
-        if (!machine->host.candidate_snapshot_lease(
-                machine->host.context, machine->space, head, &lease,
-                &stats))
-            return false;
-        if (!petta_program_candidate_snapshot_lease_pin(&lease)) {
-            petta_program_candidate_snapshot_lease_release(&lease);
-            return false;
-        }
-        admission->leases[admission->lease_len] =
-            (PettaAnswerLease){.head = head, .lease = lease};
-        held = &admission->leases[admission->lease_len++].lease;
-    }
-    return held != NULL;
-}
-
-static const PettaAnswerLease *petta_answer_choice_lease(
-    const PettaChoice *choice, SymbolId head) {
-    const PettaAnswerAdmission *admission = choice->as.answers.admission;
-    for (size_t index = 0u; admission && index < admission->lease_len;
-         index++) {
-        if (admission->leases[index].head == head)
-            return &admission->leases[index];
-    }
-    return NULL;
-}
-
-/* The snapshot position of a frame's next occurrence.  Both enumerate the
- * relation's occurrences in Space cursor order, so the ordinal is the index;
- * the identity check guards that correspondence. */
-static bool petta_answer_frame_catalog_index(
-    const PettaCandidateSnapshotLease *lease,
-    const CettaPreparedPureAnswerFrame *frame, size_t *index_out) {
-    size_t ordinal = frame->next_ordinal;
-    if (ordinal < lease->len &&
-        lease->items[ordinal].equation == frame->next_equation &&
-        lease->items[ordinal].occurrence.logical_index ==
-            frame->next_logical_index) {
-        *index_out = ordinal;
-        return true;
-    }
-    for (size_t index = 0u; index < lease->len; index++) {
-        if (lease->items[index].equation == frame->next_equation &&
-            lease->items[index].occurrence.logical_index ==
-                frame->next_logical_index) {
-            *index_out = index;
-            return true;
-        }
-    }
-    return false;
-}
-
-/* A frontier without a decoded source continuation cannot become an
- * equation choice. Restarting it would replay delivered work or publish a
- * callee where its caller should resume.  The stop stays distinct from
- * logical completion.  Already delivered answers are left where they are;
- * this is not a transaction that discards its prefix and retries. */
-static PettaMachineStep petta_answer_continuation_handoff_failure(
-    CettaPreparedPureHandoffReason reason) {
-    switch (reason) {
-    case CETTA_PREPARED_PURE_HANDOFF_INTERRUPT:
-        return PETTA_MACHINE_STEP_SUSPENDED;
-    case CETTA_PREPARED_PURE_HANDOFF_STALE:
-        return PETTA_MACHINE_STEP_INVALIDATED;
-    case CETTA_PREPARED_PURE_HANDOFF_LIMIT:
-    case CETTA_PREPARED_PURE_HANDOFF_UNSUPPORTED:
-    case CETTA_PREPARED_PURE_HANDOFF_NO_MATCH:
-    case CETTA_PREPARED_PURE_HANDOFF_NATIVE_RETURN:
-    case CETTA_PREPARED_PURE_HANDOFF_NONE:
-        return PETTA_MACHINE_STEP_CAPACITY;
-    }
-    return PETTA_MACHINE_STEP_CAPACITY;
-}
-
-static Atom *petta_machine_import_prepared_value(void *context, Atom *value) {
-    PettaMachineImpl *machine = context;
-    return petta_semantics_materialize_value(&machine->heap, value);
-}
-
-
-/* Only immutable operation metadata is interned. Private ports and their
- * values belong to the branch's normal Atom graph and binding trail. */
-static uint64_t petta_prepared_caller_plan_key(const PettaPlanNode *step,
-        const PettaPreparedCallerPlan *parent) {
-    uint64_t key = (uint64_t)(uintptr_t)step * UINT64_C(0x9e3779b97f4a7c15) ^
-                   (uint64_t)(uintptr_t)parent;
-    return key ^ (key >> 31);
-}
-
-static const PettaPreparedCallerPlan *petta_prepared_caller_plan(
-        PettaMachineImpl *machine, const PettaPlanNode *step,
-        const PettaPreparedCallerPlan *parent) {
-    uint64_t key = petta_prepared_caller_plan_key(step, parent);
-    if (machine->caller_plan_cap) {
-        size_t mask = machine->caller_plan_cap - 1u;
-        for (size_t slot = (size_t)key & mask; machine->caller_plans[slot];
-             slot = (slot + 1u) & mask) {
-            const PettaPreparedCallerPlan *plan = machine->caller_plans[slot];
-            if (plan->step == step && plan->parent == parent)
-                return plan;
-        }
-    }
-    if (machine->caller_plan_len >= machine->caller_plan_cap / 2u) {
-        size_t capacity = machine->caller_plan_cap ? machine->caller_plan_cap * 2u : 16u;
-        if (capacity <= machine->caller_plan_cap ||
-            capacity > SIZE_MAX / sizeof(*machine->caller_plans))
-            return NULL;
-        const PettaPreparedCallerPlan **table = calloc(capacity, sizeof(*table));
-        if (!table)
-            return NULL;
-        for (size_t index = 0u; index < machine->caller_plan_cap; index++) {
-            const PettaPreparedCallerPlan *plan = machine->caller_plans[index];
-            if (!plan)
-                continue;
-            size_t slot = (size_t)petta_prepared_caller_plan_key(plan->step, plan->parent) & (capacity - 1u);
-            while (table[slot])
-                slot = (slot + 1u) & (capacity - 1u);
-            table[slot] = plan;
-        }
-        free(machine->caller_plans);
-        machine->caller_plans = table;
-        machine->caller_plan_cap = capacity;
-    }
-    PettaPreparedCallerPlan *plan = arena_alloc(&machine->plan_arena, sizeof(*plan));
-    if (!plan)
-        return NULL;
-    *plan = (PettaPreparedCallerPlan){.step = step, .parent = parent};
-    size_t slot = (size_t)key & (machine->caller_plan_cap - 1u);
-    while (machine->caller_plans[slot])
-        slot = (slot + 1u) & (machine->caller_plan_cap - 1u);
-    machine->caller_plans[slot] = plan;
-    machine->caller_plan_len++;
-    return plan;
-}
-
-enum {
-    PETTA_CALLER_TERM,
-    PETTA_CALLER_INPUT,
-    PETTA_CALLER_CAPTURES,
-    PETTA_CALLER_PARENT,
-    PETTA_CALLER_FIELDS,
-};
-
-/* Parents precede children in the readout. Every alternative selects a root
- * in this one payload DAG; none copies its ancestors' syntax or data ports. */
-static bool petta_machine_prepare_callers(PettaMachineImpl *machine,
-        const CettaPreparedPureCallerGraph *graph, PettaPreparedResumption *roots) {
-    if (!graph->length) {
-        for (size_t index = 0u; index < graph->root_count; index++) {
-            if (graph->roots[index])
-                return false;
-            roots[index] = (PettaPreparedResumption){0};
-        }
-        return true;
-    }
-    if (graph->length == SIZE_MAX ||
-        graph->length + 1u > SIZE_MAX / sizeof(PettaPreparedResumption))
-        return false;
-    PettaPreparedResumption *nodes = calloc(graph->length + 1u, sizeof(*nodes));
-    if (!nodes)
-        return false;
-    Atom *empty = atom_expr(&machine->heap, NULL, 0u);
-    bool ok = empty != NULL;
-    for (size_t index = 0u; ok && index < graph->length; index++) {
-        const CettaPreparedPureCaller *node = &graph->nodes[index];
-        size_t count = 0u;
-        if (node->parent > index ||
-            !bindings_current_binding_count(&node->captures, &count) ||
-            count > UINT32_MAX) {
-            ok = false;
-            break;
-        }
-        Atom *captures = count
-            ? atom_expr_builder_begin(&machine->heap, (CettaExprLen)count) : empty;
-        if (!captures) { ok = false; break; }
-        BindingsIterator iterator = {.bindings = &node->captures};
-        Binding binding;
-        size_t next = 0u;
-        while (bindings_iterator_next(&iterator, &binding)) {
-            if (next >= count) { ok = false; break; }
-            Atom *port = atom_var_with_id(&machine->heap, "__captured", binding.var_id);
-            Atom *pair[] = {port, binding.value.skeleton};
-            Atom *value = port ? atom_expr(&machine->heap, pair, 2u) : NULL;
-            if (!value) { ok = false; break; }
-            captures->expr.elems[next++] = value;
-        }
-        if (!ok || next != count) { ok = false; break; }
-        if (count)
-            captures = atom_expr_builder_finish(&machine->heap, captures);
-        const PettaPlanNode *step = node->plan ? node->plan
-            : machine->host.translate_source ? petta_machine_translate_source(machine, node->term) : NULL;
-        const PettaPreparedCallerPlan *plan = captures &&
-            (!machine->host.translate_source || step)
-            ? petta_prepared_caller_plan(machine, step, nodes[node->parent].plan) : NULL;
-        Atom *fields[] = {node->term, node->input, captures,
-            node->parent ? nodes[node->parent].payload : empty};
-        Atom *payload = plan ? atom_expr(&machine->heap, fields, PETTA_CALLER_FIELDS) : NULL;
-        ok = payload != NULL;
-        nodes[index + 1u] = (PettaPreparedResumption){payload, plan};
-    }
-    for (size_t index = 0u; ok && index < graph->root_count; index++) {
-        if (graph->roots[index] > graph->length) { ok = false; break; }
-        roots[index] = nodes[graph->roots[index]];
-    }
-    free(nodes);
-    return ok;
-}
-
-static bool petta_prepared_caller_shape(Atom *payload) {
-    return payload && payload->kind == ATOM_EXPR &&
-        payload->expr.len == PETTA_CALLER_FIELDS &&
-        payload->expr.elems[PETTA_CALLER_INPUT]->kind == ATOM_VAR &&
-        payload->expr.elems[PETTA_CALLER_CAPTURES]->kind == ATOM_EXPR;
-}
-
-/* Install the immutable captures in this branch's authoritative bindings.
- * The whole chain is installed before a native packet can wake a constraint. */
-static bool petta_machine_push_caller_captures(PettaMachineImpl *machine,
-        Atom *payload, const PettaPreparedCallerPlan *plan, uint32_t barrier) {
-    for (; plan; plan = plan->parent) {
-        if (!petta_prepared_caller_shape(payload))
-            return false;
-        Atom *captures = payload->expr.elems[PETTA_CALLER_CAPTURES];
-        for (CettaExprIndex index = 0u; index < captures->expr.len; index++) {
-            Atom *pair = captures->expr.elems[index];
-            if (!pair || pair->kind != ATOM_EXPR || pair->expr.len != 2u ||
-                !petta_push_unify(machine, pair->expr.elems[0], pair->expr.elems[1], barrier))
-                return false;
-        }
-        payload = payload->expr.elems[PETTA_CALLER_PARENT];
-    }
-    return true;
-}
-
-/* One pending goal selects a shared root. Its lazy expansion follows the
- * existing goal trail, so alternatives restore their own caller and world. */
-static bool petta_machine_push_prepared_resumption(PettaMachineImpl *machine,
-        const PettaPreparedResumption *resumption, Atom *expected,
-        uint32_t barrier) {
-    return !resumption->plan || petta_goal_push(machine, &(PettaGoal){
-        .kind = PETTA_GOAL_PREPARED_CALLER_CAPTURE, .barrier = barrier,
-        .first = resumption->payload, .second = expected,
-        .caller = resumption->plan});
-}
-
-
-/* A prepared frontier owns untried equation snapshots and the data each
- * saved caller already computed. The same image serves ordinary handoff and
- * an entered native caller whose alternatives must move into the parent. */
-typedef struct {
-    PettaCandidateSnapshotLease catalog;
-    size_t next_equation;
-} PettaPreparedAlternative;
-
-struct PettaPreparedFrontier {
-    PettaPreparedAlternative *records;
-    PettaPreparedResumption *resumptions;
-    size_t length;
-    Atom *payload;
-    uint64_t source_root;
-};
-
-static Atom *petta_prepared_frontier_payload(const PettaPreparedFrontier *frontier) {
-    return frontier ? frontier->payload : NULL;
-}
-
-/* Mutable records contain derived views only. The normal Atom graph is the
- * single traced owner while compiled alternatives remain suspended. */
-static void petta_prepared_frontier_set_payload(PettaPreparedFrontier *frontier, Atom *payload) {
-    if (!frontier)
-        return;
-    frontier->payload = payload;
-    for (size_t index = 0u; index < frontier->length; index++)
-        frontier->resumptions[index].payload = frontier->resumptions[index].plan
-            ? payload->expr.elems[3u * index + 2u] : NULL;
-}
-
-static void petta_prepared_frontier_release(PettaMachineImpl *machine,
-        PettaPreparedFrontier *frontier, size_t transferred) {
-    for (size_t index = transferred; index < frontier->length; index++)
-        petta_program_candidate_snapshot_lease_release(&frontier->records[index].catalog);
-    free(frontier->records);
-    free(frontier->resumptions);
-    *frontier = (PettaPreparedFrontier){0};
-}
-
-static __attribute__((cold, noinline)) bool petta_machine_prepare_frontier(
-        PettaMachineImpl *machine, const PettaChoice *source, size_t frame_count,
-        size_t native_frame, PettaPreparedResumption *native_caller,
-        PettaPreparedFrontier *frontier, PettaMachineStep *failure) {
-    CettaPreparedPureAnswerCursor *cursor = source->as.answers.cursor;
-    size_t root_capacity = frame_count + (native_caller ? 1u : 0u);
-    if (root_capacity < frame_count ||
-        frame_count > SIZE_MAX / sizeof(PettaPreparedAlternative) ||
-        frame_count > SIZE_MAX / sizeof(CettaPreparedPureAnswerFrame) ||
-        root_capacity > SIZE_MAX / sizeof(PettaPreparedResumption) ||
-        root_capacity > SIZE_MAX / sizeof(size_t)) {
-        *failure = PETTA_MACHINE_STEP_CAPACITY;
-        return false;
-    }
-    PettaPreparedAlternative *records = frame_count ? calloc(frame_count, sizeof(*records)) : NULL;
-    Atom *payload = NULL;
-    CettaPreparedPureAnswerFrame *frames = frame_count ? calloc(frame_count, sizeof(*frames)) : NULL;
-    PettaPreparedResumption *resumptions = root_capacity ? calloc(root_capacity, sizeof(*resumptions)) : NULL;
-    size_t *selected = root_capacity ? calloc(root_capacity, sizeof(*selected)) : NULL;
-    CettaPreparedPureCallerGraph graph = {0};
-    size_t selected_len = 0u, record_len = 0u;
-    PettaMachineStep error = PETTA_MACHINE_STEP_CAPACITY;
-    if ((frame_count && (!records || !frames)) ||
-        (root_capacity && (!resumptions || !selected)))
-        goto refused;
-    for (size_t index = 0u; index < frame_count; index++) {
-        CettaPreparedPureAnswerFrame frame;
-        if (!cetta_prepared_pure_answer_cursor_frame(cursor, index, &frame))
-            goto refused;
-        if (frame.next_ordinal < frame.equation_count) {
-            frames[selected_len] = frame;
-            selected[selected_len++] = index;
-        }
-    }
-    size_t ordinary_roots = selected_len;
-    if (native_caller)
-        selected[selected_len++] = native_frame;
-    if (!cetta_prepared_pure_answer_cursor_read_callers(cursor, selected, selected_len,
-            &machine->heap, petta_machine_import_prepared_value, machine, &graph) ||
-        !petta_machine_prepare_callers(machine, &graph, resumptions))
-        goto refused;
-    Atom *final_expected = source->as.answers.expected;
-    size_t position = source->barrier;
-    size_t consumer_height = source->goal_height;
-    payload = ordinary_roots ? atom_expr_builder_begin(&machine->heap, 3u * ordinary_roots) : NULL;
-    if (ordinary_roots && !payload)
-        goto refused;
-    for (size_t index = 0u; index < ordinary_roots; index++) {
-        CettaPreparedPureAnswerFrame frame = frames[index];
-        PettaPreparedResumption caller = resumptions[index];
-        Atom *expected = caller.plan
-            ? caller.payload->expr.elems[PETTA_CALLER_INPUT] : final_expected;
-        const PettaAnswerLease *lease = petta_answer_choice_lease(source, frame.head);
-        size_t catalog_index = 0u;
-        if (!lease || !petta_answer_frame_catalog_index(&lease->lease, &frame, &catalog_index)) {
-            error = PETTA_MACHINE_STEP_INVALIDATED;
-            goto refused;
-        }
-        CettaExprLen length = frame.arity + 1u;
-        Atom *query = atom_expr_builder_begin(&machine->heap, length);
-        if (query) {
-            query->expr.elems[0] = atom_symbol_id(&machine->heap, frame.head);
-            for (uint32_t argument = 0u; query->expr.elems[0] && argument < frame.arity; argument++) {
-                query->expr.elems[argument + 1u] = petta_semantics_materialize_value(
-                    &machine->heap, frame.arguments[argument]);
-                if (!query->expr.elems[argument + 1u]) { query = NULL; break; }
-            }
-            if (query && !query->expr.elems[0]) query = NULL;
-            if (query) query = atom_expr_builder_finish(&machine->heap, query);
-        }
-        if (!query || (caller.plan && consumer_height == SIZE_MAX) ||
-            position > UINT32_MAX || record_len > UINT32_MAX - position)
-            goto refused;
-        PettaCandidateSnapshotLease catalog = {0};
-        if (!petta_program_candidate_snapshot_lease_clone(&lease->lease, &catalog))
-            goto refused;
-        /* The pending equation owes only its selected root, expanded when
-         * that branch runs. All roots share already decoded ancestors. */
-        payload->expr.elems[3u * record_len] = query;
-        payload->expr.elems[3u * record_len + 1u] = expected;
-        payload->expr.elems[3u * record_len + 2u] = caller.payload ? caller.payload : final_expected;
-        records[record_len++] = (PettaPreparedAlternative){catalog, catalog_index};
-    }
-    if (payload)
-        payload = atom_expr_builder_finish(&machine->heap, payload);
-    if (record_len && !payload)
-        goto refused;
-    if (native_caller)
-        *native_caller = resumptions[ordinary_roots];
-    cetta_prepared_pure_caller_graph_free(&graph);
-    free(frames);
-    free(selected);
-    *frontier = (PettaPreparedFrontier){records, resumptions, record_len, payload,
-        source->source_root ? source->source_root : machine->current_source_root};
-    return true;
-refused:
-    cetta_prepared_pure_caller_graph_free(&graph);
-    for (size_t index = 0u; index < record_len; index++)
-        petta_program_candidate_snapshot_lease_release(&records[index].catalog);
-    free(records);
-    free(frames);
-    free(resumptions);
-    free(selected);
-    *failure = error;
-    return false;
-}
-
-static PettaChoice petta_prepared_frontier_choice(const PettaPreparedFrontier *frontier,
-        size_t index, const PettaChoice *source) {
-    PettaPreparedAlternative alternative = frontier->records[index];
-    Atom **fields = &frontier->payload->expr.elems[3u * index];
-    return (PettaChoice){
-        .kind = PETTA_CHOICE_EQUATION,
-        .source_root = frontier->source_root,
-        .manufacture_epoch = source->manufacture_epoch,
-        .binding_mark = source->binding_mark,
-        .goal_height = source->goal_height + (frontier->resumptions[index].plan ? 1u : 0u),
-        .barrier = (uint32_t)(source->barrier + index),
-        .as.equation = {
-            .catalog = alternative.catalog, .equation_len = alternative.catalog.len,
-            .next_equation = alternative.next_equation,
-            .query = fields[0], .expected = fields[1],
-            .evaluate_result = true, .query_closed = true,
-            .equation_template_c0_closed_query = true,
-        },
-    };
-}
-
-/* Replace the spent compiled owner with its frozen equation alternatives.
- * Source roles and values were captured before the entered caller ran. */
-static __attribute__((cold, noinline)) bool petta_machine_install_frontier(
-        PettaMachineImpl *machine, size_t position, PettaPreparedFrontier *frontier,
-        PettaMachineStep *failure) {
-    size_t length = frontier->length, transferred = 0u;
-    PettaChoice saved = machine->choices[position];
-    if (!length) {
-        petta_prepared_frontier_release(machine, frontier, 0u);
-        return true;
-    }
-    if (length > SIZE_MAX - machine->choice_len ||
-        !petta_machine_reserve((void **)&machine->choices, &machine->choice_cap,
-            machine->choice_len + length, sizeof(*machine->choices))) {
-        *failure = PETTA_MACHINE_STEP_CAPACITY;
-        petta_prepared_frontier_release(machine, frontier, 0u);
-        return false;
-    }
-    PettaChoice *source = &machine->choices[position];
-    petta_answer_choice_release(source);
-    ArenaMark mark = arena_mark(&machine->heap);
-    size_t height = saved.goal_height;
-    PettaChoice outer = petta_prepared_frontier_choice(frontier, 0u, &saved);
-    outer.heap_mark = mark;
-    outer.heap_mark_captured = true;
-    outer.previous_protected_goal_height = saved.previous_protected_goal_height;
-    machine->goal_len = height;
-    if (frontier->resumptions[0].plan &&
-        !petta_machine_push_prepared_resumption(machine, &frontier->resumptions[0],
-            saved.as.answers.expected, saved.barrier))
-        goto capacity;
-    /* This choice owns the installed caller. An older choice may have
-     * trailed the overwritten slot; rolling back that write here would
-     * restore the entrance call and replay its already-entered effects. */
-    outer.goal_trail_mark = machine->goal_trail_len;
-    *source = outer;
-    transferred = 1u;
-    if (outer.goal_height > machine->protected_goal_height)
-        machine->protected_goal_height = outer.goal_height;
-    for (size_t index = 1u; index < length; index++) {
-        PettaChoice next = petta_prepared_frontier_choice(frontier, index, &saved);
-        next.heap_mark = mark;
-        next.heap_mark_captured = true;
-        machine->goal_len = height;
-        if (frontier->resumptions[index].plan &&
-            !petta_machine_push_prepared_resumption(machine, &frontier->resumptions[index],
-                saved.as.answers.expected, saved.barrier))
-            goto capacity;
-        /* Push consumes this record on success and releases it on refusal. */
-        transferred = index + 1u;
-        if (!petta_choice_push_at_goal_trail_mark(machine, next, machine->goal_trail_len))
-            goto capacity;
-    }
-    petta_prepared_frontier_release(machine, frontier, transferred);
-    return true;
-capacity:
-    petta_prepared_frontier_release(machine, frontier, transferred);
-    *failure = PETTA_MACHINE_STEP_CAPACITY;
-    return false;
-}
-
-/* Install and advance one frozen frontier for either handoff owner. */
-static bool petta_machine_resume_prepared_frontier(PettaMachineImpl *machine,
-        size_t position, PettaPreparedFrontier *frontier, PettaMachineStep *failure) {
-    if (!frontier->length) {
-        petta_prepared_frontier_release(machine, frontier, 0u);
-        petta_answer_choice_release(&machine->choices[position]);
-        return false;
-    }
-    if (!petta_machine_install_frontier(machine, position, frontier, failure))
-        return false;
-    while (machine->choice_len - 1u > position) {
-        PettaChoice *inner = &machine->choices[machine->choice_len - 1u];
-        if (petta_machine_advance_choice(machine, inner, failure, true, NULL))
-            return true;
-        if (*failure != PETTA_MACHINE_STEP_EXHAUSTED)
-            return false;
-        petta_choice_pop(machine);
-    }
-    return petta_machine_advance_choice(machine,
-        &machine->choices[position], failure, true, NULL);
-}
-
-/* Resume the innermost untried source equation, retaining each caller's
- * captured values through the existing goal trail and binding checkpoint. */
-static __attribute__((cold, noinline)) bool petta_machine_answer_handoff(
-        PettaMachineImpl *machine, PettaMachineStep *failure) {
-    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PETTA_ANSWER_PRODUCER_HANDOFF);
-    size_t position = machine->choice_len - 1u;
-    PettaChoice *source = &machine->choices[position];
-    PettaPreparedFrontier frontier = {0};
-    if (!petta_machine_prepare_frontier(machine, source,
-            cetta_prepared_pure_answer_cursor_frame_count(source->as.answers.cursor),
-            0u, NULL, &frontier, failure))
-        return false;
-    return petta_machine_resume_prepared_frontier(machine, position, &frontier, failure);
-}
 
 /* Open calls.  A call whose relations compile to the open equation tier
  * enumerates its answers in one region cursor, suspended in a single
@@ -34628,38 +34025,6 @@ static __attribute__((noinline)) bool petta_machine_open_resume(
     return true;
 }
 
-/* Both first entry and resumed alternatives consume the same typed callee
- * worker. A completed value is data even when its head names executable code. */
-static CettaPreparedPureCursorStep petta_machine_pull_prepared_answer(
-        PettaMachineImpl *machine, CettaPreparedPureAnswerCursor *cursor,
-        CettaOwnedReturn *returned, CettaEvalCompletion *completion) {
-    CettaOwnedExecutionStep step = machine->host.next_answer_cursor
-        ? machine->host.next_answer_cursor(machine->host.context,
-            machine->space, cursor, returned, completion)
-        : cetta_prepared_pure_answer_cursor_return(cursor, returned, completion);
-    return step == CETTA_OWNED_EXECUTION_RETURN ? CETTA_PREPARED_PURE_CURSOR_ANSWER
-        : step == CETTA_OWNED_EXECUTION_COMPLETE ? CETTA_PREPARED_PURE_CURSOR_EXHAUSTED
-        : CETTA_PREPARED_PURE_CURSOR_HANDOFF;
-}
-
-static PettaMachineStep petta_machine_entered_answer_failure(
-        CettaPreparedPureAnswerCursor *cursor, CettaEvalCompletion completion) {
-    PettaMachineStep failure;
-    return petta_machine_completion_failure(completion, &failure) ? failure
-        : petta_answer_continuation_handoff_failure(
-            cetta_prepared_pure_answer_cursor_handoff_reason(cursor));
-}
-
-/* COMPLETE with LIMIT is a physical pause of retained work. An entered
- * cursor resumes only after another parent transition is admitted; body or
- * allocation failure records an incomplete cause instead. */
-static bool petta_machine_prepared_quantum_pending(
-        CettaPreparedPureAnswerCursor *cursor, CettaEvalCompletion completion) {
-    return completion == CETTA_EVAL_COMPLETE &&
-        cetta_prepared_pure_answer_cursor_handoff_reason(cursor) ==
-            CETTA_PREPARED_PURE_HANDOFF_LIMIT;
-}
-
 /* Import a loan's data and reachable logical world before its owner can
  * advance. Return, input and conditional roots share one copy episode. */
 static bool petta_machine_copy_return(PettaMachineImpl *machine,
@@ -34727,6 +34092,162 @@ static bool petta_machine_stage_return_with_call(PettaMachineImpl *machine,
     return true;
 }
 
+/* A native packet delivered to retained callers: the caller DAG of a
+ * register-code answer that entered a native call, run on this machine. */
+enum {
+    PETTA_CALLER_TERM,
+    PETTA_CALLER_INPUT,
+    PETTA_CALLER_CAPTURES,
+    PETTA_CALLER_PARENT,
+    PETTA_CALLER_FIELDS,
+};
+
+/* Only immutable operation metadata is interned. Private ports and their
+ * values belong to the branch's normal Atom graph and binding trail. */
+static uint64_t petta_prepared_caller_plan_key(const PettaPlanNode *step,
+        const PettaPreparedCallerPlan *parent) {
+    uint64_t key = (uint64_t)(uintptr_t)step * UINT64_C(0x9e3779b97f4a7c15) ^
+                   (uint64_t)(uintptr_t)parent;
+    return key ^ (key >> 31);
+}
+
+static const PettaPreparedCallerPlan *petta_prepared_caller_plan(
+        PettaMachineImpl *machine, const PettaPlanNode *step,
+        const PettaPreparedCallerPlan *parent) {
+    uint64_t key = petta_prepared_caller_plan_key(step, parent);
+    if (machine->caller_plan_cap) {
+        size_t mask = machine->caller_plan_cap - 1u;
+        for (size_t slot = (size_t)key & mask; machine->caller_plans[slot];
+             slot = (slot + 1u) & mask) {
+            const PettaPreparedCallerPlan *plan = machine->caller_plans[slot];
+            if (plan->step == step && plan->parent == parent)
+                return plan;
+        }
+    }
+    if (machine->caller_plan_len >= machine->caller_plan_cap / 2u) {
+        size_t capacity = machine->caller_plan_cap ? machine->caller_plan_cap * 2u : 16u;
+        if (capacity <= machine->caller_plan_cap ||
+            capacity > SIZE_MAX / sizeof(*machine->caller_plans))
+            return NULL;
+        const PettaPreparedCallerPlan **table = calloc(capacity, sizeof(*table));
+        if (!table)
+            return NULL;
+        for (size_t index = 0u; index < machine->caller_plan_cap; index++) {
+            const PettaPreparedCallerPlan *plan = machine->caller_plans[index];
+            if (!plan)
+                continue;
+            size_t slot = (size_t)petta_prepared_caller_plan_key(plan->step, plan->parent) & (capacity - 1u);
+            while (table[slot])
+                slot = (slot + 1u) & (capacity - 1u);
+            table[slot] = plan;
+        }
+        free(machine->caller_plans);
+        machine->caller_plans = table;
+        machine->caller_plan_cap = capacity;
+    }
+    PettaPreparedCallerPlan *plan = arena_alloc(&machine->plan_arena, sizeof(*plan));
+    if (!plan)
+        return NULL;
+    *plan = (PettaPreparedCallerPlan){.step = step, .parent = parent};
+    size_t slot = (size_t)key & (machine->caller_plan_cap - 1u);
+    while (machine->caller_plans[slot])
+        slot = (slot + 1u) & (machine->caller_plan_cap - 1u);
+    machine->caller_plans[slot] = plan;
+    machine->caller_plan_len++;
+    return plan;
+}
+
+/* Parents precede children in the readout. Every alternative selects a root
+ * in this one payload DAG; none copies its ancestors' syntax or data ports. */
+static bool petta_machine_prepare_callers(PettaMachineImpl *machine,
+        const CettaPreparedPureCallerGraph *graph, PettaPreparedResumption *roots) {
+    if (!graph->length) {
+        for (size_t index = 0u; index < graph->root_count; index++) {
+            if (graph->roots[index])
+                return false;
+            roots[index] = (PettaPreparedResumption){0};
+        }
+        return true;
+    }
+    if (graph->length == SIZE_MAX ||
+        graph->length + 1u > SIZE_MAX / sizeof(PettaPreparedResumption))
+        return false;
+    PettaPreparedResumption *nodes = calloc(graph->length + 1u, sizeof(*nodes));
+    if (!nodes)
+        return false;
+    Atom *empty = atom_expr(&machine->heap, NULL, 0u);
+    bool ok = empty != NULL;
+    for (size_t index = 0u; ok && index < graph->length; index++) {
+        const CettaPreparedPureCaller *node = &graph->nodes[index];
+        size_t count = 0u;
+        if (node->parent > index ||
+            !bindings_current_binding_count(&node->captures, &count) ||
+            count > UINT32_MAX) {
+            ok = false;
+            break;
+        }
+        Atom *captures = count
+            ? atom_expr_builder_begin(&machine->heap, (CettaExprLen)count) : empty;
+        if (!captures) { ok = false; break; }
+        BindingsIterator iterator = {.bindings = &node->captures};
+        Binding binding;
+        size_t next = 0u;
+        while (bindings_iterator_next(&iterator, &binding)) {
+            if (next >= count) { ok = false; break; }
+            Atom *port = atom_var_with_id(&machine->heap, "__captured", binding.var_id);
+            Atom *pair[] = {port, binding.value.skeleton};
+            Atom *value = port ? atom_expr(&machine->heap, pair, 2u) : NULL;
+            if (!value) { ok = false; break; }
+            captures->expr.elems[next++] = value;
+        }
+        if (!ok || next != count) { ok = false; break; }
+        if (count)
+            captures = atom_expr_builder_finish(&machine->heap, captures);
+        const PettaPlanNode *step = node->plan ? node->plan
+            : machine->host.translate_source ? petta_machine_translate_source(machine, node->term) : NULL;
+        const PettaPreparedCallerPlan *plan = captures &&
+            (!machine->host.translate_source || step)
+            ? petta_prepared_caller_plan(machine, step, nodes[node->parent].plan) : NULL;
+        Atom *fields[] = {node->term, node->input, captures,
+            node->parent ? nodes[node->parent].payload : empty};
+        Atom *payload = plan ? atom_expr(&machine->heap, fields, PETTA_CALLER_FIELDS) : NULL;
+        ok = payload != NULL;
+        nodes[index + 1u] = (PettaPreparedResumption){payload, plan};
+    }
+    for (size_t index = 0u; ok && index < graph->root_count; index++) {
+        if (graph->roots[index] > graph->length) { ok = false; break; }
+        roots[index] = nodes[graph->roots[index]];
+    }
+    free(nodes);
+    return ok;
+}
+
+static bool petta_prepared_caller_shape(Atom *payload) {
+    return payload && payload->kind == ATOM_EXPR &&
+        payload->expr.len == PETTA_CALLER_FIELDS &&
+        payload->expr.elems[PETTA_CALLER_INPUT]->kind == ATOM_VAR &&
+        payload->expr.elems[PETTA_CALLER_CAPTURES]->kind == ATOM_EXPR;
+}
+
+/* Install the immutable captures in this branch's authoritative bindings.
+ * The whole chain is installed before a native packet can wake a constraint. */
+static bool petta_machine_push_caller_captures(PettaMachineImpl *machine,
+        Atom *payload, const PettaPreparedCallerPlan *plan, uint32_t barrier) {
+    for (; plan; plan = plan->parent) {
+        if (!petta_prepared_caller_shape(payload))
+            return false;
+        Atom *captures = payload->expr.elems[PETTA_CALLER_CAPTURES];
+        for (CettaExprIndex index = 0u; index < captures->expr.len; index++) {
+            Atom *pair = captures->expr.elems[index];
+            if (!pair || pair->kind != ATOM_EXPR || pair->expr.len != 2u ||
+                !petta_push_unify(machine, pair->expr.elems[0], pair->expr.elems[1], barrier))
+                return false;
+        }
+        payload = payload->expr.elems[PETTA_CALLER_PARENT];
+    }
+    return true;
+}
+
 static bool petta_machine_stage_return(PettaMachineImpl *machine,
         const CettaOwnedReturn *returned, Atom *destination, uint32_t barrier,
         PettaMachineStep *failure) {
@@ -34751,155 +34272,9 @@ static bool petta_machine_stage_caller_return(PettaMachineImpl *machine,
             caller->plan, barrier);
 }
 
-static __attribute__((cold, noinline)) bool petta_machine_import_prepared_return(
-        PettaMachineImpl *machine, const CettaOwnedReturn *returned,
-        Atom *expected, uint32_t barrier, PettaMachineStep *failure) {
-    CettaCallOutcome packet;
-    if (!petta_machine_copy_return(machine, returned, NULL, &packet, failure))
-        return false;
-    if (packet.delayed && !petta_machine_delay_install(machine, packet.delayed, failure))
-        return false;
-    if (!petta_push_unify(machine, packet.term, expected, barrier)) {
-        *failure = PETTA_MACHINE_STEP_CAPACITY;
-        return false;
-    }
-    return true;
-}
-
-/* Freeze the actual caller chain before moving its entered producer. These
- * roots precede the choice's heap mark and survive every branch restore. */
-static __attribute__((cold, noinline)) bool petta_machine_take_prepared_native(
-        PettaMachineImpl *machine, PettaChoice *choice, PettaMachineStep *failure) {
-    CettaPreparedPureAnswerCursor *cursor = choice->as.answers.cursor;
-    size_t frames = cetta_prepared_pure_answer_cursor_frame_count(cursor);
-    PettaPreparedNative *native = calloc(1u, sizeof(*native));
-    if (!native) {
-        *failure = PETTA_MACHINE_STEP_CAPACITY;
-        return false;
-    }
-    native->discard_mark = arena_mark(&machine->heap);
-    native->discard_spare_bytes = machine->heap.spare_bytes;
-    native->discard_mark_valid = true;
-    bool complete = cetta_prepared_pure_answer_cursor_native_frontier_complete(cursor);
-    PettaPreparedFrontier frontier = {0};
-    bool ok = frames && petta_machine_prepare_frontier(machine, choice,
-        complete ? 0u : frames - 1u, frames - 1u, &native->caller, &frontier, failure);
-    if (ok) {
-        if (frontier.length) {
-            native->frontier = calloc(1u, sizeof(*native->frontier));
-            if (native->frontier)
-                *native->frontier = frontier;
-            else
-                ok = false;
-        } else {
-            petta_prepared_frontier_release(machine, &frontier, 0u);
-        }
-    }
-    if (!ok || !cetta_prepared_pure_answer_cursor_take_native(cursor, &native->producer)) {
-        if (!native->frontier)
-            petta_prepared_frontier_release(machine, &frontier, 0u);
-        petta_prepared_native_release(machine, native);
-        if (*failure == PETTA_MACHINE_STEP_EXHAUSTED)
-            *failure = cetta_prepared_pure_answer_cursor_handoff_reason(cursor) ==
-                CETTA_PREPARED_PURE_HANDOFF_STALE ? PETTA_MACHINE_STEP_INVALIDATED
-                                               : PETTA_MACHINE_STEP_CAPACITY;
-        return false;
-    }
-    choice->as.answers.admission->native = native;
-    choice->heap_mark = arena_mark(&machine->heap);
-    choice->heap_mark_captured = true;
-    return true;
-}
 
 #ifndef NDEBUG
-/* A reset mark must describe actual live storage, rather than merely
- * restoring a plausible counter after its nursery incarnation has gone. */
-static bool petta_prepared_arena_accounting_valid(const Arena *arena) {
-    size_t used = 0u;
-    for (const ArenaBlock *block = arena->head; block; block = block->next) {
-        if (block->used > block->capacity || block->used > SIZE_MAX - used)
-            return false;
-        used += block->used;
-    }
-    return used == arena->live_bytes;
-}
 #endif
-
-static void petta_machine_retire_prepared_native(PettaMachineImpl *machine,
-        PettaChoice *choice) {
-    PettaPreparedNative *native = choice->as.answers.admission->native;
-    ArenaMark discard = native->discard_mark;
-    size_t spare_bytes = native->discard_spare_bytes;
-    bool reclaim = native->discard_mark_valid;
-    choice->as.answers.admission->native = NULL;
-    petta_prepared_native_release(machine, native);
-    if (reclaim) {
-        /* The restored branch no longer references its frozen graph. A
-         * collection invalidates this nursery mark before moving the roots. */
-        arena_reset(&machine->heap, discard);
-        /* These blocks served a retired graph, rather than the continuing
-         * compiled worker. Preserve only the spare capacity it began with. */
-        bool recycle = machine->heap.recycle_blocks;
-        arena_set_block_recycling(&machine->heap, false);
-        arena_release_spare(&machine->heap, spare_bytes);
-        arena_set_block_recycling(&machine->heap, recycle);
-        choice->heap_mark = discard;
-        assert(petta_prepared_arena_accounting_valid(&machine->heap));
-    }
-}
-
-static bool petta_machine_resume_prepared_native(PettaMachineImpl *machine,
-        PettaChoice *choice, PettaMachineStep *failure) {
-    PettaPreparedNative *native = choice->as.answers.admission->native;
-    if (native->pending) {
-        if (!cetta_owned_execution_accept(&native->producer)) {
-            *failure = PETTA_MACHINE_STEP_HOST_ERROR;
-            return false;
-        }
-        native->pending = false;
-    }
-    const CettaOwnedReturn *returned = NULL;
-    CettaOwnedExecutionStep step = cetta_owned_execution_loan(&native->producer, &returned);
-    if (step != CETTA_OWNED_EXECUTION_RETURN) {
-        if (step == CETTA_OWNED_EXECUTION_COMPLETE &&
-            native->producer.completion == CETTA_EVAL_COMPLETE) {
-            if (cetta_prepared_pure_answer_cursor_resume_native_frontier(
-                    choice->as.answers.cursor, &native->producer)) {
-                petta_machine_retire_prepared_native(machine, choice);
-                if (petta_goal_push(machine, &(PettaGoal){
-                        .kind = PETTA_GOAL_PREPARED_CONTINUE, .barrier = choice->barrier,
-                        .choice_index = machine->choice_len - 1u}))
-                    return true;
-                *failure = PETTA_MACHINE_STEP_CAPACITY;
-                return false;
-            }
-            if (!native->frontier) {
-                *failure = PETTA_MACHINE_STEP_HOST_ERROR;
-                return false;
-            }
-            /* This parent already consumed the entered segment. If its
-             * effects changed authority, continue the frozen alternatives
-             * rather than asking the compiled cursor to enter them. */
-            PettaPreparedFrontier *frontier = native->frontier;
-            native->frontier = NULL;
-            size_t position = machine->choice_len - 1u;
-            bool resumed = petta_machine_resume_prepared_frontier(machine, position, frontier, failure);
-            free(frontier);
-            return resumed;
-        }
-        if (!petta_machine_completion_failure(native->producer.completion, failure))
-            *failure = PETTA_MACHINE_STEP_HOST_ERROR;
-        return false;
-    }
-    native->pending = true;
-    if (!petta_machine_stage_caller_return(machine, &native->caller, returned,
-            choice->as.answers.expected, choice->barrier, failure)) {
-        if (*failure == PETTA_MACHINE_STEP_EXHAUSTED)
-            *failure = PETTA_MACHINE_STEP_CAPACITY;
-        return false;
-    }
-    return true;
-}
 
 static __attribute__((noinline)) bool petta_machine_resume_answer_choice(
     PettaMachineImpl *machine, PettaChoice *choice,
@@ -34926,262 +34301,11 @@ static __attribute__((noinline)) bool petta_machine_resume_answer_choice(
             term_universe_decode_restore(mark);
         }
     }
-    if (choice->as.answers.open)
-        return petta_machine_resume_open_answer_choice(
-            machine, choice, failure);
-    if (choice->as.answers.admission && choice->as.answers.admission->native)
-        return petta_machine_resume_prepared_native(machine, choice, failure);
-    CettaPreparedPureAnswerCursor *cursor = choice->as.answers.cursor;
-    PettaMachineAuthorityToken authority = {0};
-    CettaOwnedReturn returned = {0};
-    CettaEvalCompletion completion = CETTA_EVAL_INCOMPLETE_INVALIDATED;
-    CettaPreparedPureCursorStep step = CETTA_PREPARED_PURE_CURSOR_HANDOFF;
-    if (cetta_prepared_pure_answer_cursor_owns_native_frontier(cursor) ||
-        (machine->host.answer_authority_token(
-             machine->host.context, &authority) &&
-         petta_machine_authority_token_eq(
-             &authority, &choice->as.answers.authority))) {
-        completion = CETTA_EVAL_COMPLETE;
-        step = petta_machine_pull_prepared_answer(machine, cursor, &returned, &completion);
-    }
-    Atom *answer = returned.outcome.term;
-    if (step == CETTA_PREPARED_PURE_CURSOR_EXHAUSTED)
-        return false;
-    if (step == CETTA_PREPARED_PURE_CURSOR_ANSWER &&
-        returned.outcome.kind == CETTA_CALL_RAISED) {
-        Atom *raised = petta_semantics_materialize_value(&machine->heap, answer);
-        return raised && petta_machine_raise_error(machine, raised);
-    }
-    if (step == CETTA_PREPARED_PURE_CURSOR_ANSWER &&
-        !cetta_prepared_pure_answer_cursor_native_started(cursor) &&
-        petta_machine_extension_callable(machine, answer)) {
-        if (!cetta_prepared_pure_answer_cursor_unyield(cursor)) {
-            /* A continuation already committed this answer.  Evaluating it
-             * leaves the cursor on the next answer, so the call is not
-             * restarted and the rest of the enumeration is not dropped. */
-            Atom *value = petta_semantics_materialize_value(
-                &machine->heap, answer);
-            if (value)
-                cetta_prepared_pure_answer_cursor_suspend(cursor);
-            if (!value || !petta_push_solve(
-                    machine, value, choice->as.answers.expected,
-                    choice->barrier)) {
-                *failure = PETTA_MACHINE_STEP_CAPACITY;
-                return false;
-            }
-            return true;
-        }
-        step = CETTA_PREPARED_PURE_CURSOR_HANDOFF;
-    }
-    if (step == CETTA_PREPARED_PURE_CURSOR_HANDOFF) {
-        if (cetta_prepared_pure_answer_cursor_native_transfer_ready(cursor)) {
-            if (!petta_machine_take_prepared_native(machine, choice, failure))
-                return false;
-            return petta_machine_resume_prepared_native(machine, choice, failure);
-        }
-        if (cetta_prepared_pure_answer_cursor_native_started(cursor)) {
-            if (petta_machine_prepared_quantum_pending(cursor, completion)) {
-                if (petta_goal_push(machine, &(PettaGoal){
-                        .kind = PETTA_GOAL_PREPARED_RESUME,
-                        .barrier = choice->barrier,
-                        .choice_index = machine->choice_len - 1u}))
-                    return true;
-                *failure = PETTA_MACHINE_STEP_CAPACITY;
-                return false;
-            }
-            *failure = petta_machine_entered_answer_failure(cursor, completion);
-            return false;
-        }
-        return petta_machine_answer_handoff(machine, failure);
-    }
-    cetta_runtime_stats_inc(
-        CETTA_RUNTIME_COUNTER_PETTA_ANSWER_PRODUCER_ANSWER);
-    if (returned.environment || returned.outcome.kind == CETTA_CALL_SUSPENDED) {
-        bool imported = petta_machine_import_prepared_return(machine, &returned,
-            choice->as.answers.expected, choice->barrier, failure);
-        if (imported)
-            cetta_prepared_pure_answer_cursor_suspend(cursor);
-        return imported;
-    }
-    /* The machine keeps its own copy of the answer; the cursor stays only
-     * for its alternatives. */
-    Atom *value = petta_semantics_materialize_value(&machine->heap, answer);
-    if (value)
-        cetta_prepared_pure_answer_cursor_suspend(cursor);
-    if (!value || !petta_push_unify(
-            machine, value, choice->as.answers.expected, choice->barrier)) {
+    if (!choice->as.answers.open) {
         *failure = PETTA_MACHINE_STEP_CAPACITY;
         return false;
     }
-    return true;
-}
-
-/* Admission: *taken_out is false when the producer declined before its first
- * answer.  Nothing has been observed then, so equation search starts afresh
- * on the whole call. */
-static __attribute__((noinline)) bool petta_machine_start_answer_producer(
-    PettaMachineImpl *machine, const PettaSpaceQueryView *query,
-    Atom *expected, const PettaCandidateSnapshotLease *entry_lease,
-    bool *taken_out) {
-    *taken_out = false;
-    /* A completed producer returns values before observing its consumer.
-     * Purity alone does not make earlier output bindings irrelevant.
-     * Branch capture retains canonical equation choices. */
-    if (!petta_machine_value_result_admitted(machine, expected) ||
-        !machine->host.open_answer_cursor ||
-        !machine->host.answer_authority_token ||
-        !machine->host.candidate_snapshot_lease ||
-        machine->host.admit_branch_capture)
-        return false;
-    Atom *call = petta_machine_materialize_space_query(machine, query);
-    if (!call || atom_has_vars(call) ||
-        petta_machine_prepared_call_blocked(machine, call))
-        return false;
-    /* The barrier is the entry depth, as on the equation choice this call
-     * would otherwise push. */
-    PettaChoice choice = {
-        .kind = PETTA_CHOICE_ANSWERS,
-        .manufacture_epoch = machine->manufacture_epoch,
-        .binding_mark = bindings_builder_save(
-            search_context_builder(&machine->search)),
-        .goal_height = machine->goal_len,
-        .barrier = (uint32_t)machine->choice_len,
-        .as.answers = {.expected = expected},
-    };
-    if (!machine->host.answer_authority_token(
-            machine->host.context, &choice.as.answers.authority))
-        return false;
-    choice.as.answers.admission = calloc(1u, sizeof(PettaAnswerAdmission));
-    if (!choice.as.answers.admission)
-        return false;
-    choice.as.answers.admission->machine = machine;
-    /* The call's own snapshot is the one its relation's admission reads. */
-    PettaAnswerAdmission *admission = choice.as.answers.admission;
-    admission->authority = choice.as.answers.authority;
-    if (entry_lease &&
-        petta_machine_reserve(
-            (void **)&admission->leases, &admission->lease_cap, 1u,
-            sizeof(*admission->leases)) &&
-        petta_program_candidate_snapshot_lease_clone(
-            entry_lease, &admission->leases[0].lease)) {
-        admission->leases[0].head = query->head->sym_id;
-        admission->lease_len = 1u;
-    }
-    choice.as.answers.cursor = machine->host.open_answer_cursor(
-        machine->host.context, machine->space, &machine->heap, call,
-        petta_answer_head_admitted, choice.as.answers.admission,
-        petta_answer_continuation_current);
-    if (!choice.as.answers.cursor) {
-        petta_answer_choice_release(&choice);
-        return false;
-    }
-    cetta_prepared_pure_answer_cursor_defer_native_completion(choice.as.answers.cursor);
-    CettaOwnedReturn returned = {0};
-    CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-    CettaPreparedPureCursorStep step = petta_machine_pull_prepared_answer(
-        machine, choice.as.answers.cursor, &returned, &completion);
-    Atom *answer = returned.outcome.term;
-    if (step == CETTA_PREPARED_PURE_CURSOR_ANSWER &&
-        !cetta_prepared_pure_answer_cursor_native_started(choice.as.answers.cursor) &&
-        petta_machine_extension_callable(machine, answer))
-        step = CETTA_PREPARED_PURE_CURSOR_HANDOFF;
-    if (step == CETTA_PREPARED_PURE_CURSOR_HANDOFF) {
-        if (cetta_prepared_pure_answer_cursor_native_transfer_ready(choice.as.answers.cursor)) {
-            *taken_out = true;
-            PettaMachineStep failure = PETTA_MACHINE_STEP_EXHAUSTED;
-            if (!petta_machine_take_prepared_native(machine, &choice, &failure)) {
-                petta_answer_choice_release(&choice);
-                machine->terminal = true;
-                machine->terminal_step = failure;
-                return false;
-            }
-            if (!petta_choice_push(machine, choice)) {
-                machine->terminal = true;
-                machine->terminal_step = PETTA_MACHINE_STEP_CAPACITY;
-                return false;
-            }
-            bool resumed = petta_machine_resume_prepared_native(machine,
-                &machine->choices[machine->choice_len - 1u], &failure);
-            if (failure != PETTA_MACHINE_STEP_EXHAUSTED) {
-                machine->terminal = true;
-                machine->terminal_step = failure;
-            }
-            return resumed;
-        }
-        if (cetta_prepared_pure_answer_cursor_native_started(choice.as.answers.cursor) &&
-            petta_machine_prepared_quantum_pending(choice.as.answers.cursor, completion)) {
-            *taken_out = true;
-            if (!petta_choice_push(machine, choice) ||
-                !petta_goal_push(machine, &(PettaGoal){
-                    .kind = PETTA_GOAL_PREPARED_RESUME, .barrier = choice.barrier,
-                    .choice_index = machine->choice_len - 1u})) {
-                machine->terminal = true;
-                machine->terminal_step = PETTA_MACHINE_STEP_CAPACITY;
-                return false;
-            }
-            cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PETTA_ANSWER_PRODUCER_CHOICE);
-            return true;
-        }
-        if (cetta_prepared_pure_answer_cursor_native_started(choice.as.answers.cursor)) {
-            *taken_out = true;
-            machine->terminal = true;
-            machine->terminal_step = petta_machine_entered_answer_failure(
-                choice.as.answers.cursor, completion);
-        }
-        petta_answer_choice_release(&choice);
-        return false;
-    }
-    *taken_out = true;
-    if (step == CETTA_PREPARED_PURE_CURSOR_ANSWER &&
-        returned.outcome.kind == CETTA_CALL_RAISED) {
-        Atom *raised = petta_semantics_materialize_value(&machine->heap, answer);
-        petta_answer_choice_release(&choice);
-        return raised && petta_machine_raise_error(machine, raised);
-    }
-    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PETTA_ANSWER_PRODUCER_CHOICE);
-    if (step == CETTA_PREPARED_PURE_CURSOR_EXHAUSTED) {
-        petta_answer_choice_release(&choice);
-        return false;
-    }
-    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PETTA_ANSWER_PRODUCER_ANSWER);
-    if (returned.final) {
-        /* The only answer: no alternative remains to suspend. */
-        Atom *value = petta_semantics_materialize_value(
-            &machine->heap, answer);
-        petta_answer_choice_release(&choice);
-        if (!value) {
-            machine->terminal = true;
-            machine->terminal_step = PETTA_MACHINE_STEP_CAPACITY;
-            return false;
-        }
-        return petta_machine_unify(machine, value, expected);
-    }
-    /* The answer is branch-local: publish it above the choice's heap mark. */
-    if (!petta_choice_push(machine, choice)) {
-        machine->terminal = true;
-        machine->terminal_step = PETTA_MACHINE_STEP_CAPACITY;
-        return false;
-    }
-    if (returned.environment || returned.outcome.kind == CETTA_CALL_SUSPENDED) {
-        PettaMachineStep failure = PETTA_MACHINE_STEP_EXHAUSTED;
-        bool imported = petta_machine_import_prepared_return(machine, &returned,
-            expected, choice.barrier, &failure);
-        if (failure != PETTA_MACHINE_STEP_EXHAUSTED) {
-            machine->terminal = true;
-            machine->terminal_step = failure;
-        }
-        if (imported)
-            cetta_prepared_pure_answer_cursor_suspend(choice.as.answers.cursor);
-        return imported;
-    }
-    Atom *value = petta_semantics_materialize_value(&machine->heap, answer);
-    if (!value) {
-        machine->terminal = true;
-        machine->terminal_step = PETTA_MACHINE_STEP_CAPACITY;
-        return false;
-    }
-    cetta_prepared_pure_answer_cursor_suspend(choice.as.answers.cursor);
-    return petta_machine_unify(machine, value, expected);
+    return petta_machine_resume_open_answer_choice(machine, choice, failure);
 }
 
 /* A call whose argument occurrences carry no call, with every argument
@@ -37160,6 +36284,49 @@ static __attribute__((noinline, cold)) bool petta_machine_try_tcalc_unique(
         machine, tcalc_out, expected, barrier, false, false, failure);
 }
 
+/* The register region of the root's closed call whose arguments are calls:
+ * true in *handled_out when the instruction ran, its value or failure
+ * delivered to the goal's destination.  Only the root is authored source
+ * throughout; a goal inside a body may hold values in its argument places,
+ * which are never evaluated again. */
+static bool petta_machine_try_prepared_region(
+        PettaMachineImpl *machine, const PettaGoal *goal,
+        const PettaPlanNode *plan, bool *handled_out,
+        PettaMachineStep *failure) {
+    *handled_out = false;
+    Atom *call = goal->first;
+    if (!machine->host.execute_prepared_pure_region || !goal->second ||
+        !call || call != machine->query ||
+        call->kind != ATOM_EXPR || call->expr.len < 2u ||
+        call->expr.elems[0]->kind != ATOM_SYMBOL || atom_has_vars(call) ||
+        !petta_machine_value_result_admitted(machine, goal->second) ||
+        petta_machine_prepared_call_blocked(machine, call))
+        return false;
+    bool call_argument = false;
+    for (CettaExprIndex index = 1u; !call_argument && index < call->expr.len; index++) {
+        const PettaPlanNode *argument = petta_plan_child(plan, index);
+        call_argument = argument && argument->contains_call;
+    }
+    if (!call_argument ||
+        (machine->host.prepared_pure_call_declined &&
+         machine->host.prepared_pure_call_declined(
+             machine->host.context, machine->space,
+             call->expr.elems[0]->sym_id, call->expr.len - 1u)))
+        return false;
+    CettaCallOutcome outcome;
+    if (!machine->host.execute_prepared_pure_region(
+            machine->host.context, machine->space, &machine->heap, call,
+            &outcome))
+        return false;
+    *handled_out = true;
+    PettaMachineStep delivered = PETTA_MACHINE_STEP_EXHAUSTED;
+    bool answered = petta_machine_deliver_prepared_return(
+        machine, outcome, goal->second, goal->barrier, false, &delivered);
+    if (!answered && delivered != PETTA_MACHINE_STEP_EXHAUSTED)
+        *failure = delivered;
+    return answered;
+}
+
 static bool petta_machine_dispatch_solve(
     PettaMachineImpl *machine, const PettaGoal *goal,
     PettaMachineStep *failure) {
@@ -37357,6 +36524,19 @@ static bool petta_machine_dispatch_solve(
             return false;
         }
         return true;
+    }
+
+    /* The root's closed call of a definition graded exactly-one, whose
+     * arguments are calls, is one register region: one instruction
+     * evaluates the arguments and the call.  A decline leaves ordinary
+     * search. */
+    if (goal->kind == PETTA_GOAL_SOLVE && plan &&
+        plan->role == PETTA_PLAN_STATIC_CALL && plan->contains_call) {
+        bool handled = false;
+        bool answered = petta_machine_try_prepared_region(
+            machine, goal, plan, &handled, failure);
+        if (handled)
+            return answered;
     }
 
     /* A closed nested type-pure tree reduces without a contextual frame.
@@ -40347,29 +39527,6 @@ static bool petta_machine_dispatch_goal(
             return false;
         }
         return true;
-    }
-
-    if (goal.kind == PETTA_GOAL_PREPARED_RESUME ||
-        goal.kind == PETTA_GOAL_PREPARED_CONTINUE) {
-        size_t owner = goal.choice_index;
-        if (owner >= machine->choice_len || owner + 1u != machine->choice_len ||
-            machine->choices[owner].kind != PETTA_CHOICE_ANSWERS ||
-            machine->choices[owner].as.answers.open ||
-            !machine->choices[owner].as.answers.cursor) {
-            *failure = PETTA_MACHINE_STEP_CAPACITY;
-            return false;
-        }
-        CettaPreparedPureAnswerCursor *cursor = machine->choices[owner].as.answers.cursor;
-        CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        /* This dispatch owns one admitted parent transition. Grant one
-         * cursor transition only now, retaining opaque native packets. */
-        if (goal.kind == PETTA_GOAL_PREPARED_RESUME &&
-            !cetta_prepared_pure_answer_cursor_refill_transitions(cursor, 1u, &completion)) {
-            *failure = petta_machine_entered_answer_failure(cursor, completion);
-            return false;
-        }
-        return petta_machine_resume_answer_choice(
-            machine, &machine->choices[owner], failure, false);
     }
 
     if (goal.kind == PETTA_GOAL_NATIVE_RETURN) {

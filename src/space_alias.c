@@ -1,6 +1,7 @@
 #include "space_alias.h"
 #include "petta_semantics.h"
 #include "rule_binding.h"
+#include "space_match_scan.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -1582,7 +1583,7 @@ bool space_alias_collect_head_rules(Space *s, SymbolId head,
  * by each member of its class.  Up to ALIAS_EXPANSION_LIMIT expansions are
  * asked of the space's index and merged by position, where positions are the
  * space's own row indices (alias_positions_global).  Otherwise one
- * generalized pattern is asked, whose single cursor keeps the space's order:
+ * generalized pattern is asked, whose single scan keeps the space's order:
  * every subterm the classes can reach replaced by a fresh variable.  No index
  * of this module's own is kept, so a write costs nothing here. */
 #define ALIAS_EXPANSION_LIMIT 64u
@@ -1606,29 +1607,28 @@ static void alias_candidates_push(AliasCandidates *c, CettaIndex position,
     c->items[c->len++] = (AliasCandidate){position, row};
 }
 
-/* The rows the space's index selects for PATTERN, copied into ARENA.  False
- * when the index declines or the view moves while it is read. */
+/* The rows a scan of the space selects for PATTERN, copied into ARENA.
+ * False when the scan declines or the view moves while it is read. */
 static bool alias_collect_selected(Space *s, Arena *arena, Atom *pattern,
                                    AliasCandidates *out) {
     if (!s->match_backend.ops)
         return false; /* no cursor execution: the caller reads every row */
-    SpaceOccurrenceCursor cursor;
-    space_occurrence_cursor_init_empty(&cursor);
-    if (space_match_cursor_open(s, arena, pattern, &cursor, NULL) !=
+    SpaceMatchScan scan;
+    if (space_match_scan_open(&scan, s, arena, pattern,
+                              SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
         SPACE_MATCH_CURSOR_READY)
         return false;
     bool ok = true;
     for (;;) {
-        CettaIndex position = 0u;
-        Atom *row = NULL;
-        SpaceOccurrenceCursorStep step =
-            space_occurrence_cursor_next(&cursor, &position, &row);
-        if (step == SPACE_OCCURRENCE_CURSOR_END)
+        SpaceMatchScanRow read;
+        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &read);
+        if (step == SPACE_MATCH_SCAN_END)
             break;
-        if (step == SPACE_OCCURRENCE_CURSOR_INVALIDATED) {
+        if (step != SPACE_MATCH_SCAN_ROW) {
             ok = false;
             break;
         }
+        Atom *row = space_match_scan_row_stored(&scan, read);
         if (!row)
             continue;
         Atom *copy = atom_deep_copy(arena, row);
@@ -1636,9 +1636,9 @@ static bool alias_collect_selected(Space *s, Arena *arena, Atom *pattern,
             ok = false;
             break;
         }
-        alias_candidates_push(out, position, copy);
+        alias_candidates_push(out, read.index, copy);
     }
-    space_occurrence_cursor_release(&cursor);
+    space_match_scan_release(&scan);
     return ok;
 }
 
@@ -1741,10 +1741,10 @@ static Atom *alias_generalize(const Space *s, const SpaceAliasTable *t,
     return changed ? atom_expr(arena, elems, len) : pattern;
 }
 
-/* Whether cursor positions name the space's own rows, comparable across
- * cursors and in the space's order: no facts kept in relations (whose
- * positions count each cursor's own kept facts), no composed members, and no
- * kind that orders its reads. */
+/* Whether scan positions name the space's own rows, comparable across scans
+ * and in the space's order: no facts kept in relations (whose positions
+ * count each scan's own kept facts), no composed members, and no kind that
+ * orders its reads. */
 static bool alias_positions_global(const Space *s) {
     return !space_is_ordered(s) && space_dense_facts(s) == 0u &&
            !s->overlay_base && space_dependency_count(s) == 0u;

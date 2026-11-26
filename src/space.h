@@ -1265,19 +1265,15 @@ bool space_occurrence_cursor_init_in_row_order(Space *s, Atom *pattern,
  * itself.  UINT64_MAX for a space without dependencies. */
 CettaIndex space_occurrence_cursor_dependency_base(
     const SpaceOccurrenceCursor *cursor);
+/* How a scan of a space's rows for a pattern opened (space_match_scan_open):
+ * ready, declined (the space cannot be read by a scan), or failed (no
+ * room for the pattern as the index reads it). */
 typedef enum {
     SPACE_MATCH_CURSOR_READY,
     SPACE_MATCH_CURSOR_DECLINED,
     SPACE_MATCH_CURSOR_FAILED,
 } SpaceMatchCursorStatus;
 
-/* Open an initialized empty cursor for a resolved match pattern. Only the
- * index sees the projected selector. The caller matches the original in its
- * binding frame. A decline releases partial cursor state and leaves the
- * selector available for a fallback that cannot borrow rows. */
-SpaceMatchCursorStatus space_match_cursor_open(
-    Space *s, Arena *arena, Atom *pattern, SpaceOccurrenceCursor *cursor,
-    Atom **selector_out);
 /* New attempt over the same pin and discrimination frontier: copy the
  * borrowed trie nodes, reset the leaf cursor, and take one pin. */
 bool space_occurrence_cursor_clone_unstarted(
@@ -1303,7 +1299,8 @@ SpaceOccurrenceCursorStep space_occurrence_cursor_next_id(
  * cursor's kept facts in *KEPT_OUT (SIZE_MAX for any other row, which comes
  * as its id in *ID_OUT). */
 SpaceOccurrenceCursorStep space_occurrence_cursor_next_kept(
-    SpaceOccurrenceCursor *cursor, AtomId *id_out, size_t *kept_out);
+    SpaceOccurrenceCursor *cursor, CettaIndex *logical_index_out,
+    AtomId *id_out, size_t *kept_out);
 /* The spine and holes of the kept fact KEPT a cursor yielded: the holes
  * stay valid while the cursor lives, the spine while its space does. */
 void space_occurrence_cursor_kept_fact(const SpaceOccurrenceCursor *cursor,

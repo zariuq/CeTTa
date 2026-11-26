@@ -636,30 +636,23 @@ typedef struct {
         void *context, Space *space, Arena *result_arena,
         const CettaInvocation *invocation, Atom *source_call,
         CettaCallOutcome *outcome);
+    /* A closed call whose arguments are calls, run as one register region:
+     * the register code evaluates the arguments and the call, and no
+     * intermediate value leaves it.  Returns a completed value, logical
+     * failure or interruption; false declines, having done nothing. */
+    bool (*execute_prepared_pure_region)(
+        void *context, Space *space, Arena *result_arena, Atom *expression,
+        CettaCallOutcome *outcome);
     /* A revision-keyed program fact: the relation has already declined
      * prepared compilation, so no closed call of it executes there.  Read
      * before a call is proved closed or materialized; false means only
      * that no decline is known. */
     bool (*prepared_pure_call_declined)(
         void *context, Space *space, SymbolId head, CettaExprLen arity);
-    /* Open a revision-pinned enumeration of the finite-answer fragment of a
-     * closed pure call, in equation-occurrence order.  NULL declines to
-     * canonical equation search.  `scratch` may hold admission temporaries;
-     * the machine admits each relation the enumeration enters. */
-    CettaPreparedPureAnswerCursor *(*open_answer_cursor)(
-        void *context, Space *space, Arena *scratch, Atom *prepared_call,
-        CettaPreparedPureHeadAdmissionFn head_admission,
-        void *head_admission_context,
-        bool (*continuation_current)(const void *));
-    /* Typed callee delivery may complete an entered native packet while its
-     * cursor retains the exact caller continuation. NULL uses the equation-
-     * only reader; no consumer may replay an entered native on handoff. */
-    CettaOwnedExecutionStep (*next_answer_cursor)(
-        void *context, Space *space, CettaPreparedPureAnswerCursor *cursor,
-        CettaOwnedReturn *returned, CettaEvalCompletion *completion);
-    /* A revision-keyed program fact: the relation has declined answer
-     * compilation.  False means only that no decline is known. */
-    bool (*answer_cursor_declined)(
+    /* A revision-keyed program fact: the relation has declined compilation
+     * of its ordered answers (collect_closed_answers).  False means only
+     * that no decline is known. */
+    bool (*closed_answers_declined)(
         void *context, Space *space, SymbolId head, CettaExprLen arity);
     /* For a language whose producers complete before their callers consume
      * them: the closed call's finite answers from the same producer its
@@ -676,10 +669,10 @@ typedef struct {
      * with no error field. */
     bool (*normal_data_value)(
         void *context, Space *space, Arena *scratch, Atom *atom);
-    /* Every host authority an answer producer's enumeration depends on
-     * besides the Space program: callability, transaction state, and the
+    /* Every host authority an open cursor's enumeration depends on besides
+     * the Space program: callability, transaction state, and the
      * relation-dispatch registrations.  Equal tokens at two times mean the
-     * producer's remaining answers are the ones equation search would find. */
+     * cursor's remaining answers are the ones equation search would find. */
     bool (*answer_authority_token)(
         void *context, PettaMachineAuthorityToken *token);
     /* Open a revision-pinned enumeration of a call whose arguments may hold

@@ -601,7 +601,7 @@ static bool cetta_test_worker_storage_owner_case(Space *root, Arena *persistent,
         AtomId id = CETTA_ATOM_ID_NONE;
         size_t kept = SIZE_MAX;
         SpaceOccurrenceCursorStep step = space_occurrence_cursor_next_kept(
-            &cursor, &id, &kept);
+            &cursor, NULL, &id, &kept);
         if (step == SPACE_OCCURRENCE_CURSOR_END)
             break;
         assert(step == SPACE_OCCURRENCE_CURSOR_ITEM);
@@ -1367,7 +1367,7 @@ bool cetta_test_foreign_snapshot_universe(Space *root, bool in_worker,
             AtomId id = CETTA_ATOM_ID_NONE;
             size_t kept = SIZE_MAX;
             SpaceOccurrenceCursorStep step = space_occurrence_cursor_next_kept(
-                &cursor, &id, &kept);
+                &cursor, NULL, &id, &kept);
             if (step == SPACE_OCCURRENCE_CURSOR_END)
                 break;
             assert(step == SPACE_OCCURRENCE_CURSOR_ITEM && rows < 2u);

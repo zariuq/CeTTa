@@ -103,9 +103,9 @@ bool cetta_transform_tcalc_checking(void);
 bool cetta_transform_tcalc_terms(void);
 
 /* A finite selected interface to a Space, not a materialized store.
- * POSITION names the row among the cursor's; KEPT: that cursor lends facts a
- * relation kept, whose positions are that cursor's own
- * (space_occurrence_cursor_lends_kept). */
+ * POSITION names the row among the scan's; KEPT: that scan lends facts a
+ * relation kept, whose positions are that scan's own
+ * (space_match_scan_lends_kept). */
 typedef struct {
     Space *space;
     SpaceReadToken view;

@@ -5,6 +5,7 @@
 #include "library.h"
 #include "parser.h"
 #include "prepared_pure_machine.h"
+#include "space_theory.h"
 #include "petta_program.h"
 #include "stats.h"
 #include "binding/frame_identity.h"
@@ -148,6 +149,35 @@ typedef struct {
     Account *account;
     unsigned shares;
 } Captured;
+
+/* Install a completion producer for a handed-off native boundary and
+ * resume the owned execution over it. */
+static bool resume_native(CettaOwnedExecution *execution,
+                          CettaOwnedExecution *replacement) {
+    if (!execution || !execution->terminal ||
+        execution->stop != CETTA_OWNED_EXECUTION_HANDOFF ||
+        execution->completion != CETTA_EVAL_COMPLETE ||
+        execution->next != cetta_prepared_pure_answer_cursor_return ||
+        !cetta_prepared_pure_answer_cursor_complete_native(
+            execution->computation, replacement, false))
+        return false;
+    execution->terminal = false;
+    execution->stop = CETTA_OWNED_EXECUTION_PAUSED;
+    return true;
+}
+
+/* Grant a handed-off owned execution more transitions and resume it. */
+static bool resume_transitions(CettaOwnedExecution *execution, uint64_t allowance) {
+    if (!execution || !execution->terminal ||
+        execution->stop != CETTA_OWNED_EXECUTION_HANDOFF ||
+        execution->next != cetta_prepared_pure_answer_cursor_return ||
+        !cetta_prepared_pure_answer_cursor_refill_transitions(
+            execution->computation, allowance, &execution->completion))
+        return false;
+    execution->terminal = false;
+    execution->stop = CETTA_OWNED_EXECUTION_PAUSED;
+    return true;
+}
 
 static Atom *parse(Arena *arena, const char *text) {
     size_t position = 0u;
@@ -604,7 +634,7 @@ static void test_real_prepared_producer(void) {
         cetta_prepared_pure_answer_cursor_open(program, &options);
     assert(cursor);
     Account account = {.compatible = true, .space = &space,
-                      .token = cetta_prepared_pure_answer_cursor_program_token(cursor)};
+                      .token = space_theory_token(&space)};
     CettaOwnedExecution execution;
     cetta_prepared_pure_answer_cursor_own_execution(&execution, cursor);
     CettaSharedReturnProducer *producer = cetta_shared_return_producer_new(
@@ -1852,7 +1882,7 @@ static void test_prepared_native_continuation(void) {
             completion = (CettaCallReturnCursor){.outcome = cetta_call_completed_value(atom_int(&source, 9))};
             CettaOwnedExecution replacement;
             cetta_owned_execution_init(&replacement, &completion, cetta_call_return_next, NULL);
-            assert(cetta_prepared_pure_answer_cursor_resume_native(&execution, &replacement));
+            assert(resume_native(&execution, &replacement));
             assert(!replacement.computation);
             stop = cetta_owned_execution_sequence(&execution, UINT64_MAX,
                 prepared_native_publish, &recipient);
@@ -1899,8 +1929,8 @@ static void test_prepared_native_continuation(void) {
             assert(stop == CETTA_OWNED_EXECUTION_HANDOFF &&
                 execution.completion == CETTA_EVAL_COMPLETE);
             assert(cetta_prepared_pure_answer_cursor_frame_count(bounded) == 1u);
-            assert(!cetta_prepared_pure_answer_cursor_resume_transitions(&execution, 0u));
-            assert(cetta_prepared_pure_answer_cursor_resume_transitions(&execution,
+            assert(!resume_transitions(&execution, 0u));
+            assert(resume_transitions(&execution,
                 options.limits.max_transitions));
             refills++;
         }

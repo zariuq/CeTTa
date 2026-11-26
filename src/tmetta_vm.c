@@ -5,6 +5,7 @@
 #include "call_outcome.h"
 #include "delay_service.h"
 #include "shared_transition.h"
+#include "space_match_scan.h"
 #include "term_canon.h"
 #include <stdlib.h>
 
@@ -2088,36 +2089,42 @@ static int flat_read_refutes(const TmMachine *machine, const Atom *pattern, cons
 }
 
 /* Prepare the complete read before any selected template can run. The
- * occurrence cursor shares the transform reader on ordinary native bags.
+ * scan of the space shares the transform reader on ordinary native bags.
  * Other space kinds keep their public view and existing encounter order.
  * An authored selector can miss a contextual row whose head changes upon
- * opening, so lend every occurrence and use the scoped matcher on each. */
+ * opening, so the scan reads every row and the scoped matcher tries each. */
 static bool prepare_match(TmMachine *machine, TmBranch *branch,
                           TmContinuation *frame, Space *space, Atom *pattern) {
-    SpaceOccurrenceCursor cursor;
-    space_occurrence_cursor_init_empty(&cursor);
+    SpaceMatchScan scan;
+    space_match_scan_init_empty(&scan);
     TmCaptureSet captures = {0};
     bool borrowed = false;
     if (space->kind == SPACE_KIND_ATOM && !space_dense_facts(space) && !space->overlay_base &&
         (space->match_backend.kind == SPACE_ENGINE_NATIVE ||
          space->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT)) {
         Atom *any = atom_var_with_id(&machine->arena, "row", fresh_var_id());
-        borrowed = any && space_occurrence_cursor_init(space, any, &cursor);
+        borrowed = any &&
+            space_match_scan_open(&scan, space, &machine->arena, any,
+                                  SPACE_MATCH_SCAN_INDEX_ORDER, NULL) ==
+                SPACE_MATCH_CURSOR_READY;
     }
-    SpaceReadToken version = borrowed ? cursor.read : space_read_token(space);
+    SpaceReadToken version =
+        borrowed ? space_match_scan_read(&scan) : space_read_token(space);
     bool ok = !tm_capacity_failed();
     bool flat_key = flat_read_selective(machine, pattern);
     CettaCount length = borrowed ? 0 : space_view_length64(space);
     for (CettaIndex index = 0; ok; ++index) {
         Atom *row = NULL;
         if (borrowed) {
-            SpaceOccurrenceCursorStep next = space_occurrence_cursor_next(&cursor, NULL, &row);
-            if (next == SPACE_OCCURRENCE_CURSOR_INVALIDATED) {
+            SpaceMatchScanRow read;
+            SpaceMatchScanStep next = space_match_scan_next_row(&scan, &read);
+            if (next == SPACE_MATCH_SCAN_END) break;
+            if (next != SPACE_MATCH_SCAN_ROW) {
                 machine->episode.completion = CETTA_EVAL_INCOMPLETE_INVALIDATED;
                 ok = false;
                 break;
             }
-            if (next == SPACE_OCCURRENCE_CURSOR_END) break;
+            row = space_match_scan_row_stored(&scan, read);
         } else {
             if (index == length) break;
             row = space_view_get_at64(space, index);
@@ -2130,7 +2137,7 @@ static bool prepare_match(TmMachine *machine, TmBranch *branch,
         ok = (!branch->collector->parent || capture_dependency(machine, &captures, row, true)) &&
             prepare_match_row(machine, branch, frame, pattern, row, borrowed);
     }
-    space_occurrence_cursor_release(&cursor);
+    space_match_scan_release(&scan);
     if (ok && !space_read_token_matches_live_space(version, space)) {
         machine->episode.completion = CETTA_EVAL_INCOMPLETE_INVALIDATED;
         ok = false;

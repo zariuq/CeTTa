@@ -1,6 +1,7 @@
 #include "transform_tcalc.h"
 #include "native/kernel/kernel.h"
 #include "../native/tcalc/tcalc_core.h"
+#include "space_match_scan.h"
 #include "stats.h"
 #include "term_canon.h"
 #include "u64_index.h"
@@ -81,7 +82,7 @@ static TfTcCache *tftc_cache_take(void) {
 }
 typedef struct {
     TfTc *owner;
-    SpaceOccurrenceCursor rows;
+    SpaceMatchScan rows;
     Space *space;
     uint32_t location;
     bool closed;
@@ -495,7 +496,7 @@ fail:
 static void tftc_close(void *raw) {
     TfTcCursor *cursor = raw;
     if (cursor && !cursor->closed) {
-        space_occurrence_cursor_release(&cursor->rows);
+        space_match_scan_release(&cursor->rows);
         cursor->closed = true;
     }
 }
@@ -510,13 +511,13 @@ static TcStoreStatus tftc_cursor(TfTc *ctx, uint32_t location, Atom *pattern, vo
                               ctx->cursor_length + 1u, sizeof(*ctx->cursors)))
         return TC_STORE_NO_MEMORY;
     *cursor = (TfTcCursor){.owner = ctx, .space = ctx->locations[location].space, .location = location};
-    space_occurrence_cursor_init_empty(&cursor->rows);
-    if (space_match_cursor_open(cursor->space, ctx->arena, pattern, &cursor->rows, NULL) !=
+    if (space_match_scan_open(&cursor->rows, cursor->space, ctx->arena, pattern,
+                              SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
         SPACE_MATCH_CURSOR_READY) {
-        space_occurrence_cursor_release(&cursor->rows);
+        space_match_scan_release(&cursor->rows);
         return TC_STORE_NO_MEMORY;
     }
-    if (space_occurrence_cursor_lends_kept(&cursor->rows))
+    if (space_match_scan_lends_kept(&cursor->rows))
         ctx->kept = true;
     ctx->cursors[ctx->cursor_length++] = cursor;
     *out = cursor;
@@ -531,25 +532,27 @@ static TcStoreStatus tftc_next(void *raw, TcOccurrence *out) {
         return TC_STORE_END;
     if (ctx->firing->spend && !ctx->firing->spend(ctx->firing->context, 1u))
         return TC_STORE_INTERRUPTED;
-    CettaIndex position = 0u;
-    Atom *atom = NULL;
-    SpaceOccurrenceCursorStep step = space_occurrence_cursor_next(&cursor->rows, &position, &atom);
-    if (step == SPACE_OCCURRENCE_CURSOR_END) return TC_STORE_END;
-    if (step == SPACE_OCCURRENCE_CURSOR_INVALIDATED) return TC_STORE_INVALIDATED;
+    SpaceMatchScanRow read;
+    SpaceMatchScanStep step = space_match_scan_next_row(&cursor->rows, &read);
+    if (step == SPACE_MATCH_SCAN_END) return TC_STORE_END;
+    if (step != SPACE_MATCH_SCAN_ROW) return TC_STORE_INVALIDATED;
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_SCAN_ROW);
+    CettaIndex position = read.index;
+    SpaceReadToken token = space_match_scan_read(&cursor->rows);
     for (size_t i = 0u; i < ctx->row_length; i++) {
         TfTcRow *row = &ctx->rows[i];
         if (row->space == cursor->space && row->position == position &&
-            row->token.instance_id == cursor->rows.read.instance_id &&
-            row->token.prefix_epoch == cursor->rows.read.prefix_epoch) {
+            row->token.instance_id == token.instance_id &&
+            row->token.prefix_epoch == token.prefix_epoch) {
             *out = (TcOccurrence)i + 1u;
             return TC_STORE_ROW;
         }
     }
+    Atom *atom = space_match_scan_row_stored(&cursor->rows, read);
     if (!atom || !tftc_grow((void **)&ctx->rows, &ctx->row_capacity,
                              ctx->row_length + 1u, sizeof(*ctx->rows)))
         return TC_STORE_NO_MEMORY;
-    ctx->rows[ctx->row_length] = (TfTcRow){cursor->space, cursor->rows.read, position, atom, cursor->location};
+    ctx->rows[ctx->row_length] = (TfTcRow){cursor->space, token, position, atom, cursor->location};
     *out = (TcOccurrence)++ctx->row_length;
     return TC_STORE_ROW;
 }

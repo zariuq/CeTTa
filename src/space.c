@@ -4125,20 +4125,6 @@ CettaIndex space_occurrence_cursor_dependency_base(
         ? cursor->composition->first_base : UINT64_MAX;
 }
 
-SpaceMatchCursorStatus space_match_cursor_open(
-    Space *s, Arena *arena, Atom *pattern, SpaceOccurrenceCursor *cursor,
-    Atom **selector_out) {
-    Atom *selector = match_index_selector(arena, pattern, NULL);
-    if (selector_out)
-        *selector_out = selector;
-    if (!selector)
-        return SPACE_MATCH_CURSOR_FAILED;
-    if (space_occurrence_cursor_init(s, selector, cursor))
-        return SPACE_MATCH_CURSOR_READY;
-    space_occurrence_cursor_release(cursor);
-    return SPACE_MATCH_CURSOR_DECLINED;
-}
-
 /* A priority space's rows the pattern may match, in its order, which is
  * the index a priority space reads by.  A ground pattern: the rows equal to
  * it, found by a search.  A pattern with a ground front at any depth: the
@@ -4961,12 +4947,13 @@ SpaceOccurrenceCursorStep space_occurrence_cursor_next_id(
 }
 
 SpaceOccurrenceCursorStep space_occurrence_cursor_next_kept(
-        SpaceOccurrenceCursor *cursor, AtomId *id_out, size_t *kept_out) {
+        SpaceOccurrenceCursor *cursor, CettaIndex *logical_index_out,
+        AtomId *id_out, size_t *kept_out) {
     CETTA_SCOPED_SPACE_OBSERVE(transition, cursor ? cursor->space : NULL);
     *id_out = CETTA_ATOM_ID_NONE;
     *kept_out = SIZE_MAX;
     SpaceOccurrenceCursorStep step =
-        space_occurrence_cursor_next_locked(cursor, NULL);
+        space_occurrence_cursor_next_locked(cursor, logical_index_out);
     if (step != SPACE_OCCURRENCE_CURSOR_ITEM)
         return step;
     const SpaceOccurrenceCursor *lender =

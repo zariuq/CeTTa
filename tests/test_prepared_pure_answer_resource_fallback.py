@@ -99,7 +99,8 @@ def main():
             counters = runtime_counters(result.stderr, args.stats)
             if args.stats:
                 prefix = "prepared-pure-answer-producer-"
-                admitted = language != "prime" and semantic_fuel is None
+                # Ordered answers are HE's; PeTTa's run on the machine.
+                admitted = language == "he" and semantic_fuel is None
                 expected_counters = {
                     "resource-decline": 1 if admitted else 0,
                     "admission": 3 if admitted else 0,

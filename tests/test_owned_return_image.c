@@ -2,6 +2,7 @@
 #include "shared_return_producer.h"
 #include "parser.h"
 #include "prepared_pure_machine.h"
+#include "space_theory.h"
 #include "term_canon.h"
 
 #ifdef NDEBUG
@@ -591,7 +592,7 @@ static void test_prepared_search_returns(bool change_during_publication) {
     CettaPreparedPureAnswerCursor *cursor = cetta_prepared_pure_answer_cursor_open(program, &options);
     assert(cursor);
     ProgramContext context = {
-        .space = &space, .token = cetta_prepared_pure_answer_cursor_program_token(cursor),
+        .space = &space, .token = space_theory_token(&space),
     };
     ProgramChange change = {.space = &space, .source = &source};
     CettaOwnedExecution execution;
