@@ -6,14 +6,14 @@
 # With CESTA_BUILD=1 the export is made again whenever the core changes, which
 # runs Cesta's ownership check: a core the check refuses does not build.
 TCALC_CORE = native/tcalc/tcalc_core.export.c
-TCALC_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_surface.c tcalc_cli.c tcalc_x86.c)
+TCALC_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_surface.c tcalc_cli.c tcalc_x86.c tcalc_compiled.c tcalc_binder.c tcalc_pool.c)
 TCALC_OWNERSHIP = cd native/tcalc && $(CESTA) export-c --std=c11 tcalc_core.cesta
 TCALC_OWNERSHIP_FLAGS = -- -I. -D_POSIX_C_SOURCE=200809L
 # The MeTTa module (lib/tcalc.metta) is CeTTa's; the standalone runners do without it.
 SRC += $(TCALC_SRC) native/tcalc/tcalc_cetta_module.c
 
 TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_surface.h \
-	tcalc_cli.h tcalc_x86.h x86/ordinary_flat_cesta.h \
+	tcalc_cli.h tcalc_x86.h tcalc_compiled.h tcalc_binder.h tcalc_pool.h x86/ordinary_flat_cesta.h \
 	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
 	tcalc_fire.generated.h) \
 	src/runner.h src/generated/runner_axes.generated.h src/generated/runner_lists.generated.h \
@@ -79,6 +79,10 @@ $(TCALC_TEST_DIR)/tcalc_successors_test: tests/tcalc/tcalc_successors_test.c $(T
 $(TCALC_TEST_DIR)/tcalc_decide_test: tests/tcalc/tcalc_decide_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_SANITIZE_CFLAGS) -Inative/tcalc $< $(TCALC_CORE) native/tcalc/tcalc_syntax.c -o $@
 
+$(TCALC_TEST_DIR)/tcalc_compiled_test: tests/tcalc/tcalc_compiled_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_SANITIZE_CFLAGS) -Inative/tcalc $< $(TCALC_CORE) \
+		native/tcalc/tcalc_compiled.c native/tcalc/tcalc_binder.c native/tcalc/tcalc_pool.c -o $@
+
 $(TCALC_TEST_DIR)/tcalc_allocation_faults: tests/tcalc/tcalc_allocation_faults.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_SANITIZE_CFLAGS) -Inative/tcalc $< $(TCALC_CORE) native/tcalc/tcalc_syntax.c \
 		-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o $@
@@ -98,11 +102,12 @@ define tcalc_plans_check
 endef
 
 test-tcalc-core: $(TCALC_TEST_DIR)/tcalc_main_sanitized $(TCALC_TEST_DIR)/tcalc_successors_test $(TCALC_TEST_DIR)/tcalc_decide_test $(TCALC_TEST_DIR)/tcalc_allocation_faults \
-		$(TCALC_TEST_DIR)/tcalc_growth_test
+		$(TCALC_TEST_DIR)/tcalc_compiled_test $(TCALC_TEST_DIR)/tcalc_growth_test
 	$(call tcalc_check,$(TCALC_TEST_DIR)/tcalc_main_sanitized,standalone core with sanitizers)
 	$(call tcalc_plans_check,$(TCALC_TEST_DIR)/tcalc_main_sanitized)
 	@$(TCALC_TEST_DIR)/tcalc_successors_test
 	@$(TCALC_TEST_DIR)/tcalc_decide_test
+	@$(TCALC_TEST_DIR)/tcalc_compiled_test
 	@$(TCALC_TEST_DIR)/tcalc_allocation_faults
 	@$(TCALC_TEST_DIR)/tcalc_growth_test
 	@$(TCALC_TEST_DIR)/tcalc_growth_test step-one

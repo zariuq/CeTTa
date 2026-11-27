@@ -240,6 +240,9 @@ void emit_proc(FILE *o, int c);
 void c_ident(char *out, size_t cap, const char *name);
 void emit_views(FILE *o);
 void emit_c(const char *path, const char *hpath, const char *wire_path);
+void emit_tcalc_step(const char *judgment, const char *path);
+void emit_tcalc_catalogue(const char *path);
+void emit_tcalc_native(const char *entry, const char *path);
 const char *sort_kind_of_judgment(const Ctor *k);
 const char *sx_atom(const Sx *x, const char *what);
 /* bindings.c */

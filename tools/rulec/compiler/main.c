@@ -7,7 +7,22 @@ int rulec_main(int argc, char **argv) {
     jmp_buf refused;
     rulec_die_jump = &refused;
     if (setjmp(refused)) { rulec_die_jump = NULL; return 2; }
+    if (argc == 4 && !strcmp(argv[2], "--emit-tcalc-catalogue")) {
+        load_wire(argv[1]);
+        if (nerrors) { rulec_die_jump = NULL; return 1; }
+        emit_tcalc_catalogue(argv[3]);
+        rulec_die_jump = NULL;
+        return 0;
+    }
+    if (argc == 5 && !strcmp(argv[2], "--emit-tcalc-native")) {
+        load_wire(argv[1]);
+        if (nerrors) { rulec_die_jump = NULL; return 1; }
+        emit_tcalc_native(argv[3], argv[4]);
+        rulec_die_jump = NULL;
+        return 0;
+    }
     const char *wire = NULL, *census = NULL, *census_tsv = NULL, *dag = NULL, *emit = NULL, *emit_h = NULL;
+    const char *tcalc_step = NULL, *emit_tcalc = NULL;
     const char *native_sorts[16]; int nns = 0;
     const char *native_op_specs[64]; int nos = 0;
     const char *law_specs[64]; int nls = 0;
@@ -17,6 +32,10 @@ int rulec_main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--dag") && i + 1 < argc) dag = argv[++i];
         else if (!strcmp(argv[i], "--emit") && i + 1 < argc) emit = argv[++i];
         else if (!strcmp(argv[i], "--emit-h") && i + 1 < argc) emit_h = argv[++i];
+        else if (!strcmp(argv[i], "--emit-tcalc-step") && i + 2 < argc) {
+            tcalc_step = argv[++i];
+            emit_tcalc = argv[++i];
+        }
         else if (!strcmp(argv[i], "--safepoint") && i + 1 < argc) safepoint_name = argv[++i];
         else if (!strcmp(argv[i], "--no-musttail")) no_musttail = true;
         else if (!strcmp(argv[i], "--census-only")) census_only = true;
@@ -38,7 +57,7 @@ int rulec_main(int argc, char **argv) {
                 layer_name[nlayers] = t; layer_first[nlayers++] = eq + 1;
             }
         } else if (argv[i][0] != '-' && !wire) wire = argv[i];
-        else die("usage: rulec WIRE [--census F] [--census-tsv F] [--dag F] [--emit F.c] [--emit-h F.h] [--layers L=label,...] [--safepoint J] [--functional] [--native-sort S=kind(...)] [--native-op J=fn[:why]]");
+        else die("usage: rulec WIRE [--emit-tcalc-catalogue FILE | --emit-tcalc-native ENTRY FILE] or rulec WIRE [--census F] [--census-tsv F] [--dag F] [--emit F.c] [--emit-h F.h] [--emit-tcalc-step JUDGMENT FILE] [--layers L=label,...] [--safepoint J] [--functional] [--native-sort S=kind(...)] [--native-op J=fn[:why]]");
     }
     if (!wire) die("no wire file");
     load_wire(wire);
@@ -101,7 +120,8 @@ int rulec_main(int argc, char **argv) {
     number_trmc();
     if (census) { write_census(census, census_tsv); write_census_blocks(census); }
     if (dag) { write_dag(dag); write_block_table(dag, "a"); }
-    if (emit && census_only) die("--census-only: nothing is emitted");
+    if ((emit || emit_tcalc) && census_only) die("--census-only: nothing is emitted");
+    if (emit_tcalc) emit_tcalc_step(tcalc_step, emit_tcalc);
     if (emit) emit_c(emit, emit_h, wire);
     rulec_die_jump = NULL;
     return 0;

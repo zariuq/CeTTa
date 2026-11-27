@@ -3,8 +3,7 @@
 #ifndef CETTA_TCALC_RECORDS_H
 #define CETTA_TCALC_RECORDS_H
 
-#include <stdbool.h>
-#include <stdint.h>
+#include "tcalc_core.h"
 
 /* One term of the table.  The kind is a TcKind (tcalc_core.h). */
 typedef struct {
@@ -17,10 +16,38 @@ typedef struct {
     uint32_t hash;
 } TcNode;
 
+enum { TC_RECYCLED_NODE = UINT8_MAX };
+
+struct TcTerms {
+    TcNode *node;
+    size_t nodes, node_cap, live;
+    TcTerm recycled;
+    uint32_t *item;
+    size_t items, item_cap;
+    char *byte;
+    size_t bytes, byte_cap;
+    uint32_t *slot;
+    size_t slots;
+    uint32_t *seen;
+    TcTerm *seen_value;
+    size_t seen_cap;
+    uint32_t walk;
+    TcTerm *decided;
+    size_t decided_len, decided_cap;
+    bool failed;
+};
+
+/* A closed instance of an expression template, with every item already
+ * validated. The known head can be carried from the template. */
+TcTerm tc_ground_expression(TcTerms *terms, TcTerm head, const TcTerm *items, uint32_t count);
+
+/* The compiled dispatcher selects rules by authored ID. */
+bool tc_program_add_ordered_rule(TcProgram *program, const TcRule *rule);
+
 /* A rule as the program keeps it: its terms are consecutive in the program's
  * term list, in the order take, read, tell (two per equation), make, and its
- * checks are consecutive in the program's check list.  Its locals are numbered
- * by first appearance, so two rules equal up to renaming have equal terms. */
+ * checks are consecutive in the program's check list. Exploration programs
+ * number locals by first appearance for comparison up to renaming. */
 typedef struct {
     uint32_t name;    /* offset of the name in the program's name bytes */
     uint32_t terms;   /* first term */
