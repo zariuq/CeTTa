@@ -945,6 +945,35 @@ Atom *space_get_at(const Space *s, uint32_t idx);
  * copy carries none. */
 Atom *space_decorated_copy(const Space *s, CettaIndex index, AtomId id,
                            Arena *dst);
+/* Whether a read of S may meet a copy given with type evidence: S, its
+ * overlay bases or its dependencies keep some (space.c, "Type evidence
+ * beside stored terms"). */
+bool space_reads_type_evidence(const Space *s);
+/* The decoration of a copy of the term ID that S's own storage holds: when
+ * its copies carry one evidence, that one (*UNIFORM true); otherwise the
+ * copy of RANK among the copies, in the order they were added.  NULL when
+ * the copy carries none. */
+Atom *space_decoration_of_term(const Space *s, AtomId id, CettaIndex rank,
+                               bool *uniform);
+/* Add a copy of the term ATOM_ID as space_add_atom_id does; the copy keeps
+ * the type evidence of GIVEN, the atom it stands for as it was given (NULL:
+ * none), as an add of GIVEN would. */
+void space_add_atom_id_with_evidence(Space *s, AtomId atom_id, Atom *given);
+/* Add to DST a copy of the copy of ATOM_ID that SRC holds at its logical
+ * position INDEX, keeping that copy's evidence. */
+void space_add_atom_id_copy(Space *dst, AtomId atom_id, const Space *src,
+                            CettaIndex index);
+/* DST, which held nothing, now holds a copy of each copy of SRC's logical
+ * view, in its order: each keeps the evidence of the copy it copies.  SRC
+ * and DST are no overlays; an overlay's copies are added one at a time with
+ * space_add_atom_id_copy. */
+void space_decorations_copy_view(Space *dst, const Space *src);
+/* The type evidence S keeps beside its copies, taken from it while its
+ * copies are let go and held again in another order; restored with
+ * space_decorations_restore, which keeps a term's decorations for the
+ * copies of it the space holds then. */
+struct SpaceDecorations *space_decorations_take(Space *s);
+void space_decorations_restore(Space *s, struct SpaceDecorations *taken);
 /* The logical positions that may hold a rule or a declaration: the rows,
  * which come before the facts kept in relations.  An append-only
  * publication keeps them in place and adds after them, so a reader of the
@@ -1268,6 +1297,13 @@ typedef struct {
      * its pattern.  NULL without dependencies. */
     struct SpaceOccurrenceComposition *composition;
 } SpaceOccurrenceCursor;
+
+/* The copy CURSOR lent at INDEX, of the term ID, copied into DST with the
+ * evidence it was given, read where it is held (a dependency's copy in that
+ * dependency); NULL when it carries none. */
+Atom *space_occurrence_cursor_decorated_copy(
+    const SpaceOccurrenceCursor *cursor, CettaIndex index, AtomId id,
+    Arena *dst);
 
 typedef enum {
     SPACE_OCCURRENCE_CURSOR_END = 0,

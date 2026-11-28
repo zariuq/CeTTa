@@ -27557,14 +27557,20 @@ test-petta-semantics: test-petta-type-policy
 # step) with a completion the evidence licenses and one it refuses; every
 # observation (printing, ==, matching, get-type, sorting, unique, storage in
 # a space) sees two partials that differ only in their evidence as one atom.
-# Exact output, on the tier, in the machine and in the generic evaluator,
-# under both profiles.
+# A space keeps each copy's evidence however the copy came there: one batch,
+# a copy of the whole space, a module's atoms copied or read through an
+# import.  Exact output, on the tier, in the machine and in the generic
+# evaluator, under both profiles.
 PETTA_PARTIAL_EVIDENCE_FIXTURES = type_partial_dispatch_routes \
-	type_partial_evidence_invisible type_partial_head_forms
+	type_partial_evidence_invisible type_partial_head_forms \
+	type_partial_evidence_spaces
+PETTA_PARTIAL_EVIDENCE_MODULES = type_partial_evidence_module \
+	type_partial_evidence_module_as
 .PHONY: test-petta-partial-evidence
 test-petta-type-policy: test-petta-partial-evidence
 test-petta-partial-evidence: $(BIN) \
-		$(foreach f,$(PETTA_PARTIAL_EVIDENCE_FIXTURES),tests/petta/$(f).metta tests/petta/$(f).expected)
+		$(foreach f,$(PETTA_PARTIAL_EVIDENCE_FIXTURES),tests/petta/$(f).metta tests/petta/$(f).expected) \
+		$(foreach f,$(PETTA_PARTIAL_EVIDENCE_MODULES),tests/petta/$(f).metta)
 	@set -eu; mkdir -p runtime; \
 	for fixture in $(PETTA_PARTIAL_EVIDENCE_FIXTURES); do \
 		for route in tier machine generic; do \
@@ -27589,6 +27595,39 @@ test-petta-partial-evidence: $(BIN) \
 		done; \
 	done
 	@echo "PASS: a partial value's type evidence licenses its completion on every run-time route and no observation sees it, on the tier, in the machine and in the generic evaluator, under both profiles"
+
+# The same in a space whose atoms live in the pathmap backend, which a build
+# with the bridge offers: under the extended profile, on the three routes.
+.PHONY: test-petta-partial-evidence-pathmap
+ifeq ($(ENABLE_PATHMAP_SPACE),1)
+test-petta-partial-evidence-pathmap: $(BIN) \
+		tests/petta/type_partial_evidence_pathmap.metta \
+		tests/petta/type_partial_evidence_pathmap.expected
+	@set -eu; mkdir -p runtime; \
+	fixture=type_partial_evidence_pathmap; \
+	for route in tier machine generic; do \
+		case $$route in \
+			tier) machine=1; reference=;; \
+			machine) machine=1; reference=1;; \
+			generic) machine=0; reference=;; \
+		esac; \
+		CETTA_PETTA_SEARCH_MACHINE=$$machine \
+		CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+			--lang petta --profile extended tests/petta/$$fixture.metta \
+			> runtime/petta-partial-evidence-pathmap.out 2>&1 || { \
+			echo "FAIL: $$fixture exited ($$route)"; \
+			cat runtime/petta-partial-evidence-pathmap.out; exit 1; }; \
+		if ! cmp -s tests/petta/$$fixture.expected runtime/petta-partial-evidence-pathmap.out; then \
+			echo "FAIL: partial evidence in a pathmap space ($$route)"; \
+			diff -u tests/petta/$$fixture.expected runtime/petta-partial-evidence-pathmap.out | head -40; \
+			exit 1; \
+		fi; \
+	done
+	@echo "PASS: a pathmap space keeps each copy's type evidence, on the tier, in the machine and in the generic evaluator"
+else
+test-petta-partial-evidence-pathmap:
+	$(call reexec_pathmap_bridge_or_skip,partial evidence in a pathmap space,$@)
+endif
 
 .PHONY: test-petta-named-arity-source-cache
 test-petta-named-arity-source-cache: $(BIN)
@@ -29877,12 +29916,13 @@ test-petta-library-guards: $(BIN) tests/petta/library_guards.metta \
 
 # Fixtures that need the extended profile say so on their first line (plain
 # PeTTa reads the names offered only there as data, P-APP-1), and run under it
-# on the three routes: library descriptors rooted by register-module!, and
-# module-inventory! under hyperpose.
+# on the three routes: library descriptors rooted by register-module!,
+# module-inventory! under hyperpose, and the type evidence a space keeps
+# across space-set-match-backend!, with-space-snapshot and a transfer.
 PETTA_EXTENDED_PROFILE_FIXTURES = library_import_empty_space \
 	library_rooted_descriptor_parent_path library_rooted_descriptor_arbitrary_path \
 	library_rooted_descriptor_nested unsupported/library_descriptor \
-	hyperpose_shared_operation_barrier
+	hyperpose_shared_operation_barrier type_partial_evidence_extended
 .PHONY: test-petta-extended-profile-fixtures
 test-petta-semantics: test-petta-extended-profile-fixtures
 test-petta-extended-profile-fixtures: $(BIN) \

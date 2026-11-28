@@ -12491,8 +12491,17 @@ static Atom *import_as_rename_atom(Arena *a, const ImportAsRenames *renames,
         SymbolId renamed = import_as_renamed(renames, atom->sym_id);
         return renamed == atom->sym_id ? atom : atom_symbol_id(a, renamed);
     }
-    if (atom->kind != ATOM_EXPR)
-        return atom;
+    if (atom->kind != ATOM_EXPR) {
+        /* A partial value's tag carries the type evidence of the arguments
+         * it has taken, instances of the module's declarations: renamed as
+         * the declarations are. */
+        Atom *evidence = atom_petta_partial_tag_evidence(atom);
+        if (!evidence)
+            return atom;
+        Atom *renamed = import_as_rename_atom(a, renames, evidence, depth + 1u);
+        return !renamed ? NULL : renamed == evidence
+            ? atom : atom_petta_partial_tag_with_evidence(a, renamed);
+    }
     CettaExprLen arity = atom->expr.len;
     Atom *local[16];
     Atom **children = arity <= 16u ? local : malloc(sizeof(*children) * arity);
@@ -12554,9 +12563,14 @@ static Space *library_get_or_build_import_as_view(
     uint32_t view_len = 0u;
     bool ok = true;
     Arena *store_arena = persistent_arena ? persistent_arena : eval_arena;
+    /* A copy given with type evidence keeps it, renamed with the copy. */
+    bool evidence = space_reads_type_evidence(entry->space);
     for (CettaCount i = 0u; ok && i < own_count; i++) {
         AtomId orig = own_ids[i];
         AtomId renamed = orig;
+        Atom *given = evidence
+            ? space_decorated_copy(entry->space, start + i, orig, eval_arena)
+            : NULL;
         if (renames.len) {
             if (tu_hdr(u, orig)) {
                 renamed = import_as_rename_id(u, &renames, orig, 0u);
@@ -12585,6 +12599,8 @@ static Space *library_get_or_build_import_as_view(
             ok = false;
             break;
         }
+        if (given && renamed != orig)
+            given = import_as_rename_atom(eval_arena, &renames, given, 0u);
         if (renamed == orig && library_atom_id_is_pure_data(u, orig)) {
             if (build_shared_data) {
                 if (!entry->shared_data_space) {
@@ -12596,10 +12612,11 @@ static Space *library_get_or_build_import_as_view(
                     }
                     space_init_with_universe(entry->shared_data_space, u);
                 }
-                space_add_atom_id(entry->shared_data_space, orig);
+                space_add_atom_id_with_evidence(
+                    entry->shared_data_space, orig, given);
             }
         } else {
-            space_add_atom_id(view, renamed);
+            space_add_atom_id_with_evidence(view, renamed, given);
             view_ids[view_len++] = renamed;
         }
     }
@@ -12700,7 +12717,8 @@ static bool library_copy_loaded_module_own_atoms(
         AtomId id = space_get_atom_id_at64(entry->space, start + i);
         if (has_shared_data && library_atom_id_is_pure_data(u, id))
             continue;
-        space_add_atom_id(target, id);
+        /* The copy keeps its type evidence. */
+        space_add_atom_id_copy(target, id, entry->space, start + i);
         copied[copied_len++] = id;
     }
     bool ok = library_register_petta_ids(ctx, target, copied, copied_len,

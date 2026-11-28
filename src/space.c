@@ -5012,6 +5012,33 @@ TermUniverse *space_occurrence_cursor_universe(
         ? space_pinned_occurrences_universe(cursor->occurrences) : NULL;
 }
 
+Atom *space_occurrence_cursor_decorated_copy(
+        const SpaceOccurrenceCursor *cursor, CettaIndex index, AtomId id,
+        Arena *dst) {
+    if (!cursor || !dst || id == CETTA_ATOM_ID_NONE)
+        return NULL;
+    const SpaceOccurrenceComposition *c = cursor->composition;
+    if (c && index >= c->first_base) {
+        /* A dependency's copy: the dependency holds it. */
+        for (uint32_t d = c->len; d-- > 0u;) {
+            const SpaceOccurrenceMember *m = &c->members[d];
+            if (index < m->base)
+                continue;
+            CettaIndex own = index - m->base + m->begin;
+            return own < m->rows.ceiling
+                ? space_occurrence_cursor_decorated_copy(&m->rows, own, id, dst)
+                : NULL;
+        }
+        return NULL;
+    }
+    /* A fact a relation keeps holds no partial value. */
+    if (cursor->kept && index >= cursor->ceiling)
+        return NULL;
+    const Space *space = cursor->space;
+    return space && space->native.decorations
+        ? space_decorated_copy(space, index, id, dst) : NULL;
+}
+
 Atom *space_occurrence_cursor_atom(const SpaceOccurrenceCursor *cursor,
                                    CettaIndex index) {
     CETTA_SCOPED_SPACE_OBSERVE(transition, cursor ? cursor->space : NULL);
@@ -7798,6 +7825,22 @@ static _Thread_local Atom *g_space_incoming_atom;
  * neither does the space. */
 static _Thread_local bool g_space_incoming_fresh;
 
+/* A batch add in progress on this thread, one of whose atoms holds evidence:
+ * the atoms as given, their terms' ids and whether the universe held each
+ * term before the batch, in the batch's order, which is the order its copies
+ * are held in; NEXT is the first atom no hold has taken.  A set holds no
+ * copy of an atom it holds already, so a hold takes the first atom of its
+ * term from NEXT on. */
+typedef struct {
+    const Space *space;
+    Atom *const *atoms;
+    const AtomId *ids;
+    const bool *fresh;
+    CettaCount count;
+    CettaCount next;
+} SpaceIncomingBatch;
+static _Thread_local SpaceIncomingBatch g_space_incoming_batch;
+
 /* Whether two decorations of one term carry the same evidence: equal atoms
  * whose partial values carry equal evidence, position by position. */
 static bool space_decorations_same_evidence(const Atom *a, const Atom *b) {
@@ -7901,6 +7944,46 @@ static void space_decorations_free(Space *s) {
     s->native.decorations = NULL;
 }
 
+/* The space's decorations, made empty when it has none; NULL when no
+ * memory is left. */
+static struct SpaceDecorations *space_decorations_ensure(Space *s) {
+    if (!s->native.decorations) {
+        struct SpaceDecorations *made = calloc(1u, sizeof(*made));
+        if (!made)
+            return NULL;
+        arena_init(&made->arena);
+        arena_set_hashcons(&made->arena, NULL);
+        s->native.decorations = made;
+    }
+    return s->native.decorations;
+}
+
+/* A new term of ID with no copy, in decorations the space has: NULL when no
+ * memory is left. */
+static SpaceDecoratedTerm *space_decorations_add_term(Space *s, AtomId id) {
+    struct SpaceDecorations *d = s->native.decorations;
+    if (d->len == d->cap) {
+        size_t cap = d->cap ? d->cap * 2u : 4u;
+        SpaceDecoratedTerm *grown = cap > d->cap &&
+                cap <= SIZE_MAX / sizeof(*grown)
+            ? realloc(d->terms, cap * sizeof(*grown)) : NULL;
+        if (!grown)
+            return NULL;
+        d->terms = grown;
+        d->cap = cap;
+    }
+    /* At most half the slots are taken. */
+    size_t slot_count = d->slots ? d->slot_mask + 1u : 0u;
+    if ((d->len + 1u) * 2u > slot_count &&
+        (slot_count > SIZE_MAX / 4u ||
+         !space_decorations_reindex(d, slot_count ? slot_count * 2u : 16u)))
+        return NULL;
+    SpaceDecoratedTerm *term = &d->terms[d->len++];
+    *term = (SpaceDecoratedTerm){.id = id, .uniform = true};
+    *space_decorations_slot(d, id) = d->len;
+    return term;
+}
+
 /* A copy of ID is now held: its decoration, the atom being added when it
  * holds evidence, else none.  A term gets its decorations with the first
  * copy given with evidence; the copies held before have none.  Capacity
@@ -7908,6 +7991,7 @@ static void space_decorations_free(Space *s) {
 static __attribute__((noinline)) void space_decorations_note_hold(
     Space *s, AtomId id) {
     Atom *incoming = g_space_incoming_space == s ? g_space_incoming_atom : NULL;
+    bool fresh = g_space_incoming_fresh;
     if (incoming) {
         /* The add's own copy, at most once. */
         AtomId incoming_id = term_universe_lookup_atom_id(
@@ -7916,20 +8000,26 @@ static __attribute__((noinline)) void space_decorations_note_hold(
             incoming = NULL;
         else
             g_space_incoming_atom = NULL;
+    } else if (g_space_incoming_batch.space == s) {
+        SpaceIncomingBatch *batch = &g_space_incoming_batch;
+        for (CettaCount k = batch->next; k < batch->count; k++) {
+            if (batch->ids[k] != id)
+                continue;
+            batch->next = k + 1u;
+            if (atom_holds_petta_partial_evidence(batch->atoms[k])) {
+                incoming = batch->atoms[k];
+                fresh = batch->fresh[k];
+            }
+            break;
+        }
     }
     SpaceDecoratedTerm *term = space_decorations_find(s, id);
     if (!term && !incoming)
         return;
     Atom *copy = NULL;
     if (incoming) {
-        if (!s->native.decorations) {
-            struct SpaceDecorations *made = calloc(1u, sizeof(*made));
-            if (!made)
-                return;
-            arena_init(&made->arena);
-            arena_set_hashcons(&made->arena, NULL);
-            s->native.decorations = made;
-        }
+        if (!space_decorations_ensure(s))
+            return;
         copy = atom_deep_copy(&s->native.decorations->arena, incoming);
         if (!copy) {
             space_decorations_drop(s, id);
@@ -7937,27 +8027,10 @@ static __attribute__((noinline)) void space_decorations_note_hold(
         }
     }
     if (!term) {
-        struct SpaceDecorations *d = s->native.decorations;
-        if (d->len == d->cap) {
-            size_t cap = d->cap ? d->cap * 2u : 4u;
-            SpaceDecoratedTerm *grown = cap > d->cap &&
-                    cap <= SIZE_MAX / sizeof(*grown)
-                ? realloc(d->terms, cap * sizeof(*grown)) : NULL;
-            if (!grown)
-                return;
-            d->terms = grown;
-            d->cap = cap;
-        }
-        /* At most half the slots are taken. */
-        size_t slot_count = d->slots ? d->slot_mask + 1u : 0u;
-        if ((d->len + 1u) * 2u > slot_count &&
-            (slot_count > SIZE_MAX / 4u ||
-             !space_decorations_reindex(d, slot_count ? slot_count * 2u : 16u)))
+        term = space_decorations_add_term(s, id);
+        if (!term)
             return;
-        term = &d->terms[d->len++];
-        *term = (SpaceDecoratedTerm){.id = id, .uniform = true};
-        *space_decorations_slot(d, id) = d->len;
-        CettaIndex before = incoming && g_space_incoming_fresh
+        CettaIndex before = incoming && fresh
             ? 1u : space_decorations_copies_held(s, id);
         for (CettaIndex i = 1u; i < before; i++) {
             if (!space_decorated_term_push(term, NULL)) {
@@ -7970,29 +8043,71 @@ static __attribute__((noinline)) void space_decorations_note_hold(
         space_decorations_drop(s, id);
 }
 
-/* The decoration of the copy of ID the space's own logical position INDEX
- * holds, or NULL: the term's decoration when its copies carry the same
- * evidence, else the one of that copy's rank among the copies. */
-static Atom *space_decoration_at(const Space *s, CettaIndex index, AtomId id) {
+/* The decoration of the copy of ID the space's own storage holds at its
+ * position LOCAL, or NULL: the term's decoration when its copies carry the
+ * same evidence, else the one of that copy's rank among the copies. */
+static Atom *space_decoration_local(const Space *s, CettaIndex local,
+                                    AtomId id) {
+    if (!s->native.decorations || id == CETTA_ATOM_ID_NONE ||
+        space_local_get_atom_id_at64(s, local) != id)
+        return NULL;
     SpaceDecoratedTerm *term = space_decorations_find(s, id);
     if (!term || term->len == 0u)
         return NULL;
     if (term->uniform)
         return term->copies[0];
     CettaIndex rank = 0u;
-    for (CettaIndex at = 0u; at < index; at++)
-        if (space_get_atom_id_at64(s, at) == id)
+    for (CettaIndex at = 0u; at < local; at++)
+        if (space_local_get_atom_id_at64(s, at) == id)
             rank++;
     return rank < term->len ? term->copies[rank] : NULL;
 }
 
-/* The decoration of the copy at the space's own logical position INDEX,
- * owned by the space (it lasts as long as the space), or NULL. */
+/* The decoration of the copy at the space's logical position INDEX, owned by
+ * the space that holds the copy (it lasts as long as that space), or NULL.
+ * An overlay's positions below its base's visible length are its base's
+ * copies, read where the base holds them. */
 static Atom *space_decoration_view(const Space *s, CettaIndex index, AtomId id) {
-    if (!s || !s->native.decorations || id == CETTA_ATOM_ID_NONE ||
-        space_has_overlay_base(s) || space_get_atom_id_at64(s, index) != id)
+    while (s && space_has_overlay_base(s)) {
+        CettaCount base_visible = space_overlay_visible_base_count(s);
+        if (index >= base_visible) {
+            index -= base_visible;
+            break;
+        }
+        CettaIndex raw = 0u;
+        if (!space_overlay_visible_base_raw_index(s, index, &raw))
+            return NULL;
+        s = s->overlay_base;
+        index = raw;
+    }
+    return s ? space_decoration_local(s, index, id) : NULL;
+}
+
+Atom *space_decoration_of_term(const Space *s, AtomId id, CettaIndex rank,
+                               bool *uniform) {
+    if (uniform)
+        *uniform = true;
+    SpaceDecoratedTerm *term = s && s->native.decorations &&
+            id != CETTA_ATOM_ID_NONE
+        ? space_decorations_find(s, id) : NULL;
+    if (!term || term->len == 0u)
         return NULL;
-    return space_decoration_at(s, index, id);
+    if (term->uniform)
+        return term->copies[0];
+    if (uniform)
+        *uniform = false;
+    return rank < term->len ? term->copies[rank] : NULL;
+}
+
+bool space_reads_type_evidence(const Space *s) {
+    for (const Space *at = s; at; at = at->overlay_base)
+        if (at->native.decorations)
+            return true;
+    for (uint32_t d = 0u; s && d < s->dep_count; d++)
+        for (const Space *at = s->deps[d]; at; at = at->overlay_base)
+            if (at->native.decorations)
+                return true;
+    return false;
 }
 
 Atom *space_decorated_copy(const Space *s, CettaIndex index, AtomId id,
@@ -8026,6 +8141,121 @@ static inline void space_incoming_end(SpaceIncoming saved) {
     g_space_incoming_space = saved.space;
     g_space_incoming_atom = saved.atom;
     g_space_incoming_fresh = saved.fresh;
+}
+
+void space_add_atom_id_with_evidence(Space *s, AtomId atom_id, Atom *given) {
+    if (__builtin_expect(given == NULL, 1)) {
+        space_add_atom_id(s, atom_id);
+        return;
+    }
+    SpaceIncoming incoming = space_incoming_begin(s, given);
+    space_add_atom_id(s, atom_id);
+    space_incoming_end(incoming);
+}
+
+void space_add_atom_id_copy(Space *dst, AtomId atom_id, const Space *src,
+                            CettaIndex index) {
+    Atom *given = src && space_reads_type_evidence(src)
+        ? space_decoration_view(src, index, atom_id) : NULL;
+    space_add_atom_id_with_evidence(dst, atom_id, given);
+}
+
+void space_decorations_copy_view(Space *dst, const Space *src) {
+    const struct SpaceDecorations *from = src ? src->native.decorations : NULL;
+    if (!dst || dst == src || !from || from->len == 0u ||
+        space_has_overlay_base(src) || space_has_overlay_base(dst) ||
+        !space_decorations_ensure(dst))
+        return;
+    Arena *arena = &dst->native.decorations->arena;
+    for (size_t i = 0u; i < from->len; i++) {
+        const SpaceDecoratedTerm *source = &from->terms[i];
+        if (source->len == 0u || space_decorations_find(dst, source->id))
+            continue;
+        SpaceDecoratedTerm *term = space_decorations_add_term(dst, source->id);
+        if (!term)
+            return;
+        for (CettaIndex c = 0u; c < source->len; c++) {
+            Atom *copy = source->copies[c]
+                ? atom_deep_copy(arena, source->copies[c]) : NULL;
+            if ((source->copies[c] && !copy) ||
+                !space_decorated_term_push(term, copy)) {
+                space_decorations_drop(dst, source->id);
+                break;
+            }
+        }
+    }
+}
+
+struct SpaceDecorations *space_decorations_take(Space *s) {
+    struct SpaceDecorations *taken = s ? s->native.decorations : NULL;
+    if (s)
+        s->native.decorations = NULL;
+    return taken;
+}
+
+void space_decorations_restore(Space *s, struct SpaceDecorations *taken) {
+    if (!s || !taken)
+        return;
+    space_decorations_free(s);
+    s->native.decorations = taken;
+    /* The copies each term has now: a term held less often keeps the
+     * decorations of its first copies, one held more often has none for
+     * the copies after them. */
+    CettaCount *held = taken->len
+        ? calloc(taken->len, sizeof(*held)) : NULL;
+    if (taken->len && !held) {
+        space_decorations_free(s);
+        return;
+    }
+    for (CettaIndex at = 0u; s->native.atom_ids && at < s->native.len; at++) {
+        if (s->native.marked != 0u && space_marks_row_marked(&s->native, at))
+            continue;
+        AtomId id = space_atom_id_storage_load_at(s->native.atom_ids,
+            s->native.atom_id_width_bits, s->native.start + at);
+        size_t index = taken->slots ? *space_decorations_slot(taken, id) : 0u;
+        if (index)
+            held[index - 1u]++;
+    }
+    for (size_t i = taken->len; i-- > 0u;) {
+        SpaceDecoratedTerm *term = &taken->terms[i];
+        CettaCount count = held[i];
+        if (count == 0u) {
+            space_decorations_drop(s, term->id);
+            continue;
+        }
+        bool ok = true;
+        while (ok && term->len < count)
+            ok = space_decorated_term_push(term, NULL);
+        if (!ok) {
+            space_decorations_drop(s, term->id);
+            continue;
+        }
+        if (term->len > count) {
+            term->len = count;
+            term->uniform = true;
+            for (CettaIndex c = 1u; c < term->len; c++)
+                term->uniform = term->uniform &&
+                    space_decorations_same_evidence(term->copies[0],
+                                                    term->copies[c]);
+        }
+    }
+    free(held);
+}
+
+/* A batch add of ATOMS, whose terms are IDS, to S: each copy the batch holds
+ * keeps its atom's evidence, as a single add of it does.  Returns the add in
+ * progress before, to restore (space_incoming_batch_end). */
+typedef struct {
+    SpaceIncoming single;
+    SpaceIncomingBatch batch;
+    bool *fresh;
+} SpaceIncomingBatchSaved;
+
+static void space_incoming_batch_end(SpaceIncomingBatchSaved *saved) {
+    g_space_incoming_batch = saved->batch;
+    space_incoming_end(saved->single);
+    free(saved->fresh);
+    saved->fresh = NULL;
 }
 
 static inline void space_hold_row(Space *s, AtomId atom_id) {
@@ -14628,7 +14858,7 @@ bool space_rule_occurrence_resolve(SpaceEquationOccurrenceId id,
                : NULL);
     /* An equation given with type evidence in its body keeps it. */
     if (equation && __builtin_expect(
-            id.read.space->native.decorations != NULL, 0)) {
+            space_reads_type_evidence(id.read.space), 0)) {
         Atom *decorated = space_decoration_view(
             id.read.space, id.logical_index,
             id.has_equation_id ? id.equation_id
@@ -17089,12 +17319,32 @@ bool space_admit_atoms_batch_from_source_arena(
     AtomId *ids = cetta_malloc(sizeof(*ids) * (size_t)atom_count);
     if (!ids)
         return false;
+    /* Atoms carrying type evidence keep it beside their copies: the batch's
+     * holds take it, an atom at a time, as single adds do. */
+    SpaceIncomingBatchSaved saved = {
+        .single = {g_space_incoming_space, g_space_incoming_atom,
+                   g_space_incoming_fresh},
+        .batch = g_space_incoming_batch,
+    };
+    for (CettaCount i = 0u; i < atom_count; i++) {
+        if (atoms[i] && atom_holds_petta_partial_evidence(atoms[i])) {
+            saved.fresh = cetta_malloc(sizeof(*saved.fresh) * (size_t)atom_count);
+            if (!saved.fresh) {
+                free(ids);
+                return false;
+            }
+            break;
+        }
+    }
     bool ready = true;
     for (CettaCount i = 0u; i < atom_count; i++) {
         if (!atoms[i]) {
             ready = false;
             break;
         }
+        if (saved.fresh)
+            saved.fresh[i] = term_universe_lookup_atom_id(
+                s->native.universe, atoms[i]) == CETTA_ATOM_ID_NONE;
         ids[i] = source_arena
             ? term_universe_store_atom_id_from_source_arena(
                   s->native.universe, fallback, source_arena, atoms[i])
@@ -17105,7 +17355,16 @@ bool space_admit_atoms_batch_from_source_arena(
             break;
         }
     }
+    if (ready && saved.fresh) {
+        g_space_incoming_space = s;
+        g_space_incoming_atom = NULL;
+        g_space_incoming_batch = (SpaceIncomingBatch){
+            .space = s, .atoms = atoms, .ids = ids, .fresh = saved.fresh,
+            .count = atom_count, .next = 0u,
+        };
+    }
     bool stored = ready && space_add_atom_ids_batch(s, ids, atom_count);
+    space_incoming_batch_end(&saved);
     free(ids);
     return stored;
 }
@@ -17305,11 +17564,17 @@ Space *space_heap_clone_shallow(Space *src) {
     clone->kind = src->kind;
     space_set_strict(clone, src->strict);
     (void)space_match_backend_try_set(clone, src->match_backend.kind);
+    /* Each copy keeps its type evidence: an overlay's copy by copy, any
+     * other space's together once its copies are held. */
+    bool by_copy = space_has_overlay_base(src);
     for (CettaIndex i = 0; i < logical_len; i++) {
         AtomId atom_id = space_get_atom_id_at64(src, i);
         Atom *source_atom = NULL;
         if (atom_id != CETTA_ATOM_ID_NONE) {
-            space_add_atom_id(clone, atom_id);
+            if (by_copy)
+                space_add_atom_id_copy(clone, atom_id, src, i);
+            else
+                space_add_atom_id(clone, atom_id);
             continue;
         }
         source_atom = space_get_at64(src, i);
@@ -17323,6 +17588,8 @@ Space *space_heap_clone_shallow(Space *src) {
         if (!space_admit_atom(clone, NULL, source_atom))
             space_add(clone, source_atom);
     }
+    if (!by_copy)
+        space_decorations_copy_view(clone, src);
     /* A copy reads through the same modules as its source. */
     if (!space_copy_module_view(clone, src)) {
         space_free(clone);
@@ -19112,7 +19379,8 @@ static bool space_contract_occurrence_mask(
         CettaCount before = space_length64(replacement);
         AtomId atom_id = space_get_atom_id_at64(s, index);
         if (atom_id != CETTA_ATOM_ID_NONE) {
-            space_add_atom_id(replacement, atom_id);
+            /* A kept copy keeps its type evidence. */
+            space_add_atom_id_copy(replacement, atom_id, s, index);
         } else {
             Atom *atom = space_get_at64(s, index);
             ok = atom && space_admit_atom(replacement, NULL, atom);
@@ -19661,6 +19929,13 @@ Atom *space_get_at64(const Space *s, CettaIndex idx) {
         if (!space_overlay_visible_base_raw_index(s, idx, &raw))
             return NULL;
         return space_get_at64(s->overlay_base, raw);
+    }
+    if (__builtin_expect(s->native.decorations != NULL, 0)) {
+        CettaIndex local = idx - base_visible;
+        Atom *decoration = space_decoration_local(
+            s, local, space_local_get_atom_id_at64(s, local));
+        if (decoration)
+            return decoration;
     }
     return space_local_get_at64(s, idx - base_visible);
 }

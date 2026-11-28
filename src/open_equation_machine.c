@@ -11867,7 +11867,7 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
                                     local_count, cont, depth, step, reference);
     /* A space keeping type evidence beside its stored terms is read by the
      * host's scan, which reads each copy with its evidence. */
-    if (space->overlay_base || space->native.decorations ||
+    if (space->overlay_base || space_reads_type_evidence(space) ||
         (space->match_backend.kind != SPACE_ENGINE_NATIVE &&
          space->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT)) {
         return oem_match_host_step(cursor, program, pc, locals,

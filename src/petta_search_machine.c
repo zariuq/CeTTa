@@ -36888,6 +36888,45 @@ static const PettaPlanNode *petta_machine_completion_plan(
  * forms stay data and the run-time dispatch keeps its handler.  False with
  * nothing changed when the callee is any other value, for which applying it
  * to the evaluated elements is the same call. */
+/* The plan of a written partial head's call written flat, (f a... b...):
+ * the base's own place and each argument's from the level that wrote it
+ * (PLANS, LENGTH places, the first the base's), under the occurrence's
+ * dispatch.  NULL when the occurrence has no plan or no memory is left. */
+static const PettaPlanNode *petta_machine_flat_call_plan(
+    PettaMachineImpl *machine, const PettaPlanNode *occurrence,
+    const PettaPlanNode *base_level, const PettaPlanNode *const *plans,
+    CettaExprLen length) {
+    if (!occurrence || !base_level || base_level->child_count == 0u ||
+        !cetta_expr_len_mul_fits_size(length, sizeof(PettaPlanNode)))
+        return NULL;
+    PettaPlanNode *root = arena_alloc(&machine->plan_arena, sizeof(*root));
+    PettaPlanNode *children = arena_alloc(
+        &machine->plan_arena, sizeof(*children) * (size_t)length);
+    if (!root || !children)
+        return NULL;
+    memset(children, 0, sizeof(*children) * (size_t)length);
+    children[0] = base_level->children[0];
+    for (CettaExprIndex index = 1u; index < length; index++) {
+        if (plans[index])
+            children[index] = *plans[index];
+        else
+            children[index].computation.control =
+                CETTA_CONTROL_RETURN_VALUE_PLAN;
+    }
+    *root = (PettaPlanNode){
+        .role = PETTA_PLAN_STATIC_CALL,
+        .computation.control = CETTA_CONTROL_INVOKE_PLAN,
+        .contains_call = true,
+        .dispatch_handler = occurrence->dispatch_handler,
+        .relation_head_admitted = base_level->relation_head_admitted,
+        .extension_offered = base_level->extension_offered,
+        .source_position = base_level->source_position,
+        .child_count = length,
+        .children = children,
+    };
+    return root;
+}
+
 /* A written partial head (stable-fixed's literal partial): in
  * ((f a...) b...), when (f a...) is a partial application by P-APP-1 of a
  * function its declarations type, the application continues that partial
@@ -37137,6 +37176,25 @@ static bool petta_machine_try_staged_typed_call(
         *handled = true;
         *failure = PETTA_MACHINE_STEP_INVALIDATED;
         return false;
+    }
+    /* An intrinsic operation the program also defines by equations answers
+     * from both, each with its own demand (P-APP-1, P-APP-4): the written
+     * partial head completed is its call written flat, which runs them
+     * together as (f a... b...) does. */
+    if (last == PETTA_PARTIAL_NO &&
+        petta_machine_builtin_equations_mode(
+            machine, elements[0]->sym_id, total) ==
+            PETTA_MACHINE_BUILTIN_EQUATIONS_APPEND) {
+        const PettaPlanNode *flat = petta_machine_flat_call_plan(
+            machine, plan, level_plans[depth - 1u], plans, total + 1u);
+        *handled = true;
+        if ((plan && !flat) ||
+            !petta_push_solve_planned(machine, call, expected, barrier,
+                                      flat)) {
+            *failure = PETTA_MACHINE_STEP_CAPACITY;
+            return false;
+        }
+        return true;
     }
     PettaTypeCall *calls = NULL;
     uint32_t count = 0u;

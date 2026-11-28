@@ -8229,8 +8229,10 @@ static bool imported_shadow_refresh_from_projection(Space *s) {
         }
     }
     /* Projection can enumerate the same remaining occurrences in a new
-     * order. Index positions belong to the replaced native view. */
+     * order. Index positions belong to the replaced native view; the type
+     * evidence beside the copies stays with their terms. */
     native_note_remove(s);
+    struct SpaceDecorations *evidence = space_decorations_take(s);
     space_rows_release(s);
     free(s->native.atom_ids);
     s->native.atom_ids = next_ids;
@@ -8239,6 +8241,7 @@ static bool imported_shadow_refresh_from_projection(Space *s) {
     s->native.len = st->projected_len;
     s->native.cap = st->projected_len;
     space_rows_hold(s);
+    space_decorations_restore(s, evidence);
     space_mark_derived_state_dirty(s);
     st->native_shadow_synced = true;
     if (s->match_backend.kind == SPACE_ENGINE_PATHMAP) {
@@ -9459,7 +9462,8 @@ static bool transfer_atom_ids_direct(Space *dst, Space *src,
         AtomId atom_id = space_get_atom_id_at64(src, i);
         if (atom_id != CETTA_ATOM_ID_NONE &&
             dst->native.universe == src->native.universe) {
-            space_add_atom_id(dst, atom_id);
+            /* The copy keeps its type evidence. */
+            space_add_atom_id_copy(dst, atom_id, src, i);
             added++;
             continue;
         }
@@ -11943,6 +11947,23 @@ uint32_t space_match_candidates(Space *s, Atom *pattern, uint32_t **out) {
 }
 
 Atom *space_match_candidate_at64(const Space *s, CettaIndex idx) {
+    /* A candidate read as a value is the copy with the type evidence it was
+     * given; copies of one term with different evidence are told apart by
+     * their rank among the term's candidates. */
+    if (s && __builtin_expect(s->native.decorations != NULL, 0)) {
+        AtomId id = space_match_backend_candidate_atom_id_at64(s, idx);
+        bool uniform = true;
+        Atom *decoration = space_decoration_of_term(s, id, 0u, &uniform);
+        if (!uniform) {
+            CettaIndex rank = 0u;
+            for (CettaIndex at = 0u; at < idx; at++)
+                if (space_match_backend_candidate_atom_id_at64(s, at) == id)
+                    rank++;
+            decoration = space_decoration_of_term(s, id, rank, NULL);
+        }
+        if (decoration)
+            return decoration;
+    }
     return space_match_backend_candidate_at64(s, idx);
 }
 

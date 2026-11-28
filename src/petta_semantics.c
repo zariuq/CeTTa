@@ -1090,6 +1090,23 @@ Atom *petta_semantics_state_existence_error(Arena *arena, Atom *name) {
         petta_error_predicate_context(arena, "system", "nb_getval", 2));
 }
 
+bool petta_semantics_state_name(const Atom *name) {
+    return name && name->kind == ATOM_SYMBOL;
+}
+
+Atom *petta_semantics_state_name_error(Arena *arena, Atom *name, bool write) {
+    if (!arena || !name)
+        return NULL;
+    const char *predicate = write ? "nb_setval" : "nb_getval";
+    Atom *formal = name->kind == ATOM_VAR
+        ? atom_symbol(arena, "instantiation_error")
+        : atom_expr3(arena, atom_symbol(arena, "type_error"),
+                     atom_symbol(arena, "atom"), name);
+    return petta_error_term(
+        arena, formal,
+        petta_error_predicate_context(arena, "system", predicate, 2));
+}
+
 Atom *petta_semantics_instantiation_error(
     Arena *arena, const char *module, const char *name, int64_t arity) {
     if (!arena || !name)

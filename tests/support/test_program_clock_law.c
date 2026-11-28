@@ -216,8 +216,10 @@ static void petta_routes(const char *profile, bool foreign) {
     stays(engine, "data rows removed by a match",
           "!(match &self (lc-fact $x) (remove-atom &self (lc-fact $x)))");
     stays(engine, "a space made", "!(new-space)");
+    /* PeTTa keeps a state under a name (bind! of new-state); new-state
+     * alone is data, and changing it raises nb_setval's type error. */
     stays(engine, "a state cell made and changed",
-          "!(let $s (new-state 1) (change-state! $s 2))");
+          "!(let $u (bind! lc-cell (new-state 1)) (change-state! lc-cell 2))");
     stays(engine, "a token bound", "!(bind! lc-word 5)");
     stays(engine, "a line printed", "!(println! lc-hello)");
     stays(engine, "an equation called", "!(lc-doc 5)");

@@ -465,6 +465,14 @@ Atom *petta_semantics_static_procedure_error(
 /* A read of a state name that was never set: the reference's nb_getval/2
  * raises existence_error(variable, Name). */
 Atom *petta_semantics_state_existence_error(Arena *arena, Atom *name);
+/* Whether NAME names a state: the reference keeps states in SWI's global
+ * variables, whose keys are atoms. */
+bool petta_semantics_state_name(const Atom *name);
+/* The reference's term for a state operation whose name is no atom, raised
+ * once its arguments are values: nb_getval/2's for get-state, nb_setval/2's
+ * for change-state! and bind! of (new-state V); an instantiation error for
+ * an unbound name, a type error otherwise (P-ERR-5). */
+Atom *petta_semantics_state_name_error(Arena *arena, Atom *name, bool write);
 Atom *petta_semantics_instantiation_error(
     Arena *arena, const char *module, const char *name, int64_t arity);
 /* Public removal needs a bound atom and, for an equation, a bound function

@@ -2679,6 +2679,14 @@ CettaNativeQueryStatus cetta_native_query_run(
             return CETTA_NATIVE_QUERY_DECLINED;
     if (query->guard_space && space_has_dependencies(query->guard_space))
         return CETTA_NATIVE_QUERY_DECLINED;
+    /* The engine reads a space's atoms as ids, which hold no type evidence:
+     * a space keeping some beside its copies is read by match's scan,
+     * which reads each copy with its own. */
+    if (space_reads_type_evidence(query->source))
+        return CETTA_NATIVE_QUERY_DECLINED;
+    for (size_t i = 0u; query->sources && i < query->pattern_count; i++)
+        if (query->sources[i] && space_reads_type_evidence(query->sources[i]))
+            return CETTA_NATIVE_QUERY_DECLINED;
     /* The engine reads each pattern as the rows it matches; a conjunction
      * or a union among them is a query over parts, which it does not read. */
     for (size_t i = 0u; i < query->pattern_count; i++)

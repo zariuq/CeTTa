@@ -21675,10 +21675,16 @@ static Space *space_persistent_clone(Space *src, Arena *dst) {
     clone->kind = src->kind;
     space_set_strict(clone, src->strict);
     (void)space_match_backend_try_set(clone, src->match_backend.kind);
+    /* Each copy keeps its type evidence: an overlay's copy by copy, any
+     * other space's together once its copies are held. */
+    bool by_copy = src->overlay_base != NULL;
     for (uint32_t i = 0; i < len; i++) {
         AtomId atom_id = space_get_atom_id_at(src, i);
         if (atom_id != CETTA_ATOM_ID_NONE) {
-            space_add_atom_id(clone, atom_id);
+            if (by_copy)
+                space_add_atom_id_copy(clone, atom_id, src, i);
+            else
+                space_add_atom_id(clone, atom_id);
             continue;
         }
         if (!space_admit_atom(clone, dst, space_get_at(src, i))) {
@@ -21686,6 +21692,8 @@ static Space *space_persistent_clone(Space *src, Arena *dst) {
             space_add(clone, stored);
         }
     }
+    if (!by_copy)
+        space_decorations_copy_view(clone, src);
     if (!space_copy_module_view(clone, src)) {
         space_free(clone);
         free(clone);
@@ -23224,15 +23232,29 @@ static bool space_snapshot_copy_logical_view(Space *dst, const Space *src) {
     dst->equation_revision = space_equation_revision(src);
     if (n == 0)
         return true;
+    /* Each copy keeps its type evidence: an overlay's copy by copy, any
+     * other space's together once its copies are held. */
+    bool by_copy = src->overlay_base != NULL;
     for (uint32_t i = 0; i < n; i++) {
         AtomId atom_id = space_get_atom_id_at(src, i);
+        Atom *given = NULL;
         if (atom_id == CETTA_ATOM_ID_NONE) {
-            Atom *atom = space_get_at(src, i);
-            atom_id = term_universe_store_atom_id(dst->native.universe, NULL, atom);
+            given = space_get_at(src, i);
+            atom_id = term_universe_store_atom_id(dst->native.universe, NULL, given);
         }
-        if (atom_id != CETTA_ATOM_ID_NONE)
+        if (atom_id == CETTA_ATOM_ID_NONE)
+            continue;
+        if (given)
+            space_add_atom_id_with_evidence(
+                dst, atom_id,
+                atom_holds_petta_partial_evidence(given) ? given : NULL);
+        else if (by_copy)
+            space_add_atom_id_copy(dst, atom_id, src, i);
+        else
             space_add_atom_id(dst, atom_id);
     }
+    if (!by_copy)
+        space_decorations_copy_view(dst, src);
 
     /* The clone starts with no rebuilt indexes; they must be derived from the
        frozen logical view on first use. */
@@ -33456,9 +33478,10 @@ static void interpret_tuple(Space *s, Arena *a,
         free(rooted_orig_elems);
 }
 
-static bool petta_try_named_partial(
-    Space *s, Arena *a, Atom *call, int fuel,
-    const Bindings *current_env, OutcomeSet *outcomes) {
+/* Whether CALL is a partial application by P-APP-1: its name has no
+ * recorded arity equal to its number of arguments (equations, an intrinsic
+ * operation's arity, declarations), and one larger. */
+static bool petta_eval_named_partial_root(Space *s, Arena *a, Atom *call) {
     if (eval_current_language_id() != CETTA_LANGUAGE_PETTA ||
         !s || !a || !call || call->kind != ATOM_EXPR ||
         call->expr.len == 0u ||
@@ -33483,6 +33506,13 @@ static bool petta_try_named_partial(
         else if (intrinsic_arity > nargs)
             has_larger_arity = true;
     }
+    if (has_exact)
+        return false;
+    /* The declarations are read only for a head that has some. */
+    SpaceTheoryView view = space_theory_view_borrow(s);
+    if (!space_theory_view_head_declares_type(
+            &view, call->expr.elems[0]->sym_id))
+        return has_larger_arity;
 
     Atom **types = NULL;
     uint32_t ntypes = eval_get_atom_types_profiled(
@@ -33497,52 +33527,8 @@ static bool petta_try_named_partial(
             has_larger_arity = true;
     }
     free(types);
-    if (has_exact || !has_larger_arity) {
-        return false;
-    }
     (void)minimum;
-    (void)maximum;
-
-    if ((uint64_t)nargs >
-        (uint64_t)(SIZE_MAX / sizeof(Atom *)))
-        return true;
-    Atom **evaluated = nargs
-        ? arena_alloc(
-              a, sizeof(*evaluated) * (size_t)nargs)
-        : NULL;
-    Bindings base;
-    bindings_init(&base);
-    if (current_env && !bindings_copy(&base, current_env))
-        return true;
-    ResultBindSet tuples;
-    rb_set_init(&tuples);
-    interpret_tuple(
-        s, a, call->expr.elems + 1u, (uint32_t)nargs,
-        0u, evaluated, &base, NULL, fuel, &tuples, NULL, 0u, NULL, NULL);
-    bindings_free(&base);
-
-    for (CettaCount index = 0u; index < tuples.len; index++) {
-        Atom *tuple = outcome_atom_materialize(
-            a, &tuples.items[index]);
-        if (!tuple || atom_is_legacy_empty_sentinel(tuple))
-            continue;
-        if (atom_is_error(tuple)) {
-            outcome_set_add_existing_move(
-                outcomes, &tuples.items[index]);
-            continue;
-        }
-        if (tuple->kind != ATOM_EXPR ||
-            tuple->expr.len != nargs)
-            continue;
-        Atom *partial = petta_semantics_partial_value(
-            a, call->expr.elems[0],
-            tuple->expr.elems, tuple->expr.len);
-        if (partial)
-            outcome_set_add(
-                outcomes, partial, &tuples.items[index].env);
-    }
-    outcome_set_free(&tuples);
-    return true;
+    return !has_exact && has_larger_arity;
 }
 
 static bool petta_try_boolean_relation(
@@ -34064,10 +34050,22 @@ static bool petta_named_state_apply(
         outcome_set_free(&names);
         return true;
     }
-    if (!name || name->kind != ATOM_SYMBOL)
+    if (!name)
+        return true;
+    /* The reference keeps a state under an atom: a state operation on any
+     * other name raises its predicate's term once the arguments are values
+     * (P-ERR-5). */
+    Atom *name_error = petta_semantics_state_name(name) ? NULL
+        : petta_semantics_state_name_error(
+              a, name, form != PETTA_FORM_GET_STATE);
+    if (!petta_semantics_state_name(name) && !name_error)
         return true;
 
     if (form == PETTA_FORM_GET_STATE) {
+        if (name_error) {
+            petta_eval_raise(name_error);
+            return true;
+        }
         Atom *value = petta_named_state_read(g_registry, a, name->sym_id);
         if (value) {
             outcome_set_add(outcomes, value, base);
@@ -34103,6 +34101,10 @@ static bool petta_named_state_apply(
             outcome_set_add_existing(
                 outcomes, &values.items[index]);
             continue;
+        }
+        if (name_error) {
+            petta_eval_raise(name_error);
+            break;
         }
         if (!petta_named_state_write(g_registry, a, name->sym_id, value))
             continue;
@@ -39231,10 +39233,6 @@ handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
             }
         }
     }
-
-    if (petta_try_named_partial(
-            s, a, atom, fuel, current_env, os))
-        return true;
 
     if (eval_current_language_id() == CETTA_LANGUAGE_PRIME &&
         prime_need_try_equation_call(
@@ -54749,9 +54747,12 @@ static bool eval_private_ingress_item(void *context, Atom *item) {
     arena_reset(&ingress->scratch, ingress->origin);
     if (petta_semantics_value_contains_observable_open_cons(item))
         item = petta_semantics_flatten_closed_open_cons(&ingress->scratch, item);
+    /* The ingress keeps ids, which hold no type evidence: an item carrying
+     * some takes the authored route, whose adds keep it beside its copy. */
     if (!item || (item->kind == ATOM_GROUNDED && item->ground.gkind == GV_INTERNAL_TAG) ||
         atom_has_vars(item) || !term_universe_atom_is_stable(item) ||
-        petta_program_atom_affects_metadata(item))
+        petta_program_atom_affects_metadata(item) ||
+        atom_holds_petta_partial_evidence(item))
         return false;
     if (ingress->length == ingress->capacity) {
         size_t capacity = ingress->capacity ? ingress->capacity * 2u : 256u;
@@ -54967,10 +54968,22 @@ static bool petta_eval_machine_named_state(
         ? petta_named_state_transaction_transport(
               transaction, arena, value, false)
         : value;
-    if (!ready_name || ready_name->kind != ATOM_SYMBOL ||
+    if (!ready_name ||
         ((form == PETTA_FORM_BIND_STATE ||
           form == PETTA_FORM_CHANGE_STATE) &&
          !ready_value)) {
+        return true;
+    }
+    /* The reference keeps a state under an atom: a state operation on any
+     * other name raises its predicate's term, the arguments being values
+     * here (P-ERR-5). */
+    if (!petta_semantics_state_name(ready_name) &&
+        !(ready_value && atom_is_error(ready_value))) {
+        Atom *error = petta_semantics_state_name_error(
+            arena, ready_name, form != PETTA_FORM_GET_STATE);
+        if (!error)
+            return false;
+        *end = cetta_call_raised(error);
         return true;
     }
 
@@ -55250,14 +55263,20 @@ static bool petta_eval_machine_admits_root(
     if (space && eval_current_language_id() == CETTA_LANGUAGE_PETTA &&
         eval_root_invocation_has_values(expression))
         return true;
-    if (!petta_eval_relational_machine_available() ||
-        !petta_eval_machine_switch_enabled() ||
+    /* A partial application by P-APP-1 is the machine's wherever it is
+     * evaluated, inside a host evaluation too: the machine makes the value
+     * with the type evidence its typed call leaves standing (PARTIAL_READY),
+     * and no other evaluator makes one. */
+    bool machine_ready = petta_eval_relational_machine_available() &&
+        petta_eval_machine_switch_enabled();
+    if (!machine_ready ||
         g_petta_machine_host_depth != 0u ||
         !space || !expression ||
         expression->kind != ATOM_EXPR ||
         expression->expr.len == 0u ||
         !atom_is_symbol_id(etype, g_builtin_syms.undefined_type)) {
-        return false;
+        return machine_ready &&
+            petta_eval_named_partial_root(space, arena, expression);
     }
 
     /* The root's admission reads the head's equations, effects and safety:
@@ -55524,7 +55543,8 @@ static bool petta_eval_machine_admits_root(
            form == PETTA_FORM_CATCH ||
            form == PETTA_FORM_EVAL ||
            form == PETTA_FORM_REDUCE ||
-           form == PETTA_FORM_CUT;
+           form == PETTA_FORM_CUT ||
+           petta_eval_named_partial_root(space, arena, expression);
 }
 
 static const char *petta_eval_machine_failure_name(
