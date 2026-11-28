@@ -11865,7 +11865,9 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
          * the ordinary match's observable call refusal. */
         return oem_match_host_step(cursor, program, pc, locals,
                                     local_count, cont, depth, step, reference);
-    if (space->overlay_base ||
+    /* A space keeping type evidence beside its stored terms is read by the
+     * host's scan, which reads each copy with its evidence. */
+    if (space->overlay_base || space->native.decorations ||
         (space->match_backend.kind != SPACE_ENGINE_NATIVE &&
          space->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT)) {
         return oem_match_host_step(cursor, program, pc, locals,
@@ -13659,6 +13661,11 @@ static OemRun oem_apply_step(CettaOpenEquationCursor *cursor,
     bool expanded_partial = false;
     if (petta_semantics_partial_view(
             head, &partial_base, &partial_bound)) {
+        /* A partial value carrying the type evidence of its arguments is
+         * completed by the host's machine, which continues its typed call
+         * from that evidence. */
+        if (petta_semantics_partial_evidence(head))
+            return OEM_RUN_DECLINED;
         partial_base = oem_deref(cursor, partial_base);
         PettaCallableIdentity identity;
         if (partial_base->kind != ATOM_SYMBOL &&

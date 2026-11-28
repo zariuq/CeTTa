@@ -1,3 +1,5 @@
+; Needs --profile extended: module-inventory! is offered there only, and plain
+; PeTTa reads it as data.
 !(case
    (collapse
      (hyperpose

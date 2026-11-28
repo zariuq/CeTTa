@@ -17034,6 +17034,44 @@ static bool petta_machine_schedule_joint_stages(
     bool overapplied_typed = completion == PETTA_JOINT_OVERAPPLIED &&
         typed_stages == stage_count;
     ready[0] = expression->expr.elems[0];
+    /* Under call contracts a stage that one declaration governs checks its
+     * positions as that declaration's contract.  Evidence holds its
+     * instances as its own stage left them: the later stages convert their
+     * positions there, as a call made afresh converts them above. */
+    if (evidence_in && machine->host.call_contracts && stage_count > 1u &&
+        evidence_in->kind == ATOM_EXPR && evidence_in->expr.len > 0u) {
+        CettaExprLen kept = evidence_in->expr.len;
+        if (!cetta_expr_len_mul_fits_size(kept, sizeof(Atom *)))
+            return false;
+        Atom **converted = arena_alloc(heap, sizeof(*converted) * (size_t)kept);
+        if (!converted)
+            return false;
+        memcpy(converted, evidence_in->expr.elems,
+               sizeof(*converted) * (size_t)kept);
+        for (uint32_t stage = 1u; stage < typed_stages; stage++) {
+            bool exact = stage + 1u == stage_count &&
+                completion == PETTA_JOINT_CALL;
+            uint32_t eligible = 0u;
+            CettaExprIndex only = 0u;
+            for (CettaExprIndex k = 0u; k < kept; k++) {
+                if (petta_joint_instance_eligible(
+                        converted[k], stage_ends[stage], exact)) {
+                    eligible++;
+                    only = k;
+                }
+            }
+            if (eligible != 1u)
+                continue;
+            converted[only] = petta_joint_instance_as_contract(
+                heap, converted[only], stage_ends[stage - 1u] + 1u,
+                exact ? nargs + 1u : stage_ends[stage]);
+            if (!converted[only])
+                return false;
+        }
+        evidence_in = atom_expr(heap, converted, kept);
+        if (!evidence_in)
+            return false;
+    }
     Atom *standing = evidence_in ? evidence_in
                                  : atom_expr(heap, instances, count);
     if (!standing)
@@ -17098,10 +17136,13 @@ static bool petta_machine_schedule_joint_stages(
             head == g_builtin_syms.pat_case_forward ? 1u : 2u;
         call.third = subject < length ? ready_call->expr.elems[subject] : NULL;
     }
-    if (completion == PETTA_JOINT_PARTIAL && evidence_out) {
+    /* A partial application's value carries the instances it leaves
+     * standing, the type evidence of the arguments it has taken; EVIDENCE_OUT
+     * receives them too. */
+    if (completion == PETTA_JOINT_PARTIAL) {
         call.third = atom_expr3(heap,
             atom_internal_tag(heap, CETTA_INTERNAL_TAG_PETTA_TYPE_EVIDENCE),
-            evidence_out, standing);
+            evidence_out ? evidence_out : atom_unit(heap), standing);
         if (!call.third)
             return false;
     }
@@ -37350,11 +37391,125 @@ static bool petta_machine_evidence_completion(
     return true;
 }
 
+/* A partial value that carries the type evidence of the arguments it has
+ * taken, completed by a dispatch decided at run time: through a variable, a
+ * function's result, if, case, superpose, eval, a space or a lambda.  CALL is
+ * the base applied to the partial's HELD arguments and the new ones, PLAN
+ * its plan (the held places are values).  The call continues the partial's
+ * typed call: the held arguments are neither run nor checked again, and the
+ * new ones take the current declarations' demand and are checked against
+ * the evidence, as a written partial head is (stable-fixed's
+ * evidence_chains_for_call).  So the completion does not depend on the
+ * declarations of the held arguments after the partial was made.  Each
+ * completion renames the evidence's own variables apart: completing a value
+ * twice is two calls.  *HANDLED false, with nothing scheduled, when no
+ * current declaration types the call: it then runs as an untyped call. */
+static bool petta_machine_complete_partial_value(
+    PettaMachineImpl *machine, Atom *evidence, Atom *call,
+    CettaExprLen held, const PettaPlanNode *plan, Atom *expected,
+    uint32_t barrier, bool *handled, PettaMachineStep *failure) {
+    *handled = false;
+    if (!evidence || evidence->kind != ATOM_EXPR || evidence->expr.len == 0u ||
+        !call || call->kind != ATOM_EXPR || call->expr.len < held + 2u ||
+        call->expr.elems[0]->kind != ATOM_SYMBOL ||
+        !petta_machine_joint_typed_calls(machine))
+        return false;
+    Atom *base = call->expr.elems[0];
+    CettaExprLen total = call->expr.len - 1u;
+    /* An intrinsic operation the program also defines by equations answers
+     * from both: its completion keeps the call that runs them together. */
+    if ((is_grounded_op(base->sym_id) ||
+         petta_program_head_is_intrinsic(base->sym_id)) &&
+        petta_machine_has_equations(machine, base->sym_id))
+        return false;
+    PettaPartialDecision last =
+        petta_machine_named_partial_decision(machine, call);
+    if (last == PETTA_PARTIAL_INVALIDATED) {
+        *handled = true;
+        *failure = PETTA_MACHINE_STEP_INVALIDATED;
+        return false;
+    }
+    PettaTypeCall *calls = NULL;
+    uint32_t count = 0u;
+    bool hold_body = false;
+    if (!petta_machine_type_calls(machine, base, held, &calls, &count,
+                                  &hold_body)) {
+        *handled = true;
+        *failure = PETTA_MACHINE_STEP_CAPACITY;
+        return false;
+    }
+    if (count == 0u) {
+        free(calls);
+        return false;
+    }
+    /* A complete call's body is held by the declarations of its own number
+     * of arguments (P-TYPE-6). */
+    bool hold_complete = false;
+    if (last == PETTA_PARTIAL_NO) {
+        PettaTypeCall *own = NULL;
+        uint32_t own_count = 0u;
+        if (!petta_machine_type_calls(machine, base, total, &own,
+                                      &own_count, &hold_complete)) {
+            free(calls);
+            *handled = true;
+            *failure = PETTA_MACHINE_STEP_CAPACITY;
+            return false;
+        }
+        free(own);
+    }
+    *handled = true;
+    /* The evidence's own variables, renamed apart; those it shares with the
+     * held values stay theirs. */
+    Atom *standing = evidence;
+    if (atom_has_vars(evidence)) {
+        Arena *heap = &machine->heap;
+        evidence = petta_machine_apply_bindings(
+            machine, search_context_bindings(&machine->search), heap,
+            evidence);
+        if (!evidence) {
+            free(calls);
+            *failure = PETTA_MACHINE_STEP_CAPACITY;
+            return false;
+        }
+        Atom *values = atom_expr(heap, call->expr.elems + 1u, held);
+        Atom *pair = values ? atom_expr2(heap, values, evidence) : NULL;
+        CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
+        Atom *fresh = pair
+            ? petta_machine_freshen_in_scope(machine, pair,
+                                             &frame_identity_scope)
+            : NULL;
+        if (!fresh) {
+            free(calls);
+            *failure = PETTA_MACHINE_STEP_CAPACITY;
+            return false;
+        }
+        if (!petta_machine_unify(machine, fresh->expr.elems[0], values)) {
+            free(calls);
+            return false;
+        }
+        standing = fresh->expr.elems[1];
+    }
+    CettaExprLen ends[2] = {held, total};
+    bool scheduled = petta_machine_schedule_joint_stages(
+        machine, call, expected, calls, count, hold_complete, barrier,
+        last == PETTA_PARTIAL_YES ? PETTA_JOINT_PARTIAL
+        : last == PETTA_PARTIAL_OVERAPPLIED ? PETTA_JOINT_OVERAPPLIED
+        : PETTA_JOINT_CALL,
+        plan, NULL, ends, 2u, standing, NULL);
+    free(calls);
+    if (!scheduled)
+        *failure = PETTA_MACHINE_STEP_CAPACITY;
+    return scheduled;
+}
+
 static bool petta_machine_source_dynamic_call(
     PettaMachineImpl *machine, const Bindings *environment,
-    Atom **expression, const PettaPlanNode **plan, bool *capacity) {
+    Atom **expression, const PettaPlanNode **plan, bool *capacity,
+    Atom **evidence, CettaExprLen *held_out) {
     Atom *occurrence = *expression;
     *capacity = false;
+    *evidence = NULL;
+    *held_out = 0u;
     if (occurrence->kind != ATOM_EXPR || occurrence->expr.len < 2u ||
         (*plan && (*plan)->role != PETTA_PLAN_DYNAMIC_CALL))
         return false;
@@ -37405,6 +37560,8 @@ static bool petta_machine_source_dynamic_call(
     }
     *expression = call;
     *plan = call_plan;
+    *evidence = petta_semantics_partial_evidence(callee);
+    *held_out = held_count;
     return true;
 }
 
@@ -37900,11 +38057,24 @@ static bool petta_machine_dispatch_solve(
     if (goal->kind == PETTA_GOAL_SOLVE && goal->first &&
         goal->first->kind != ATOM_VAR) {
         bool capacity = false;
+        Atom *evidence = NULL;
+        CettaExprLen held = 0u;
         if (!petta_machine_source_dynamic_call(
-                machine, environment, &expression, &plan, &capacity) &&
+                machine, environment, &expression, &plan, &capacity,
+                &evidence, &held) &&
             capacity) {
             *failure = PETTA_MACHINE_STEP_CAPACITY;
             return false;
+        }
+        /* A partial value completed here continues its typed call from the
+         * evidence it carries. */
+        if (evidence) {
+            bool handled = false;
+            bool scheduled = petta_machine_complete_partial_value(
+                machine, evidence, expression, held, plan, expected,
+                goal->barrier, &handled, failure);
+            if (handled)
+                return scheduled;
         }
     }
 
@@ -41548,8 +41718,23 @@ static bool petta_machine_dispatch_goal(
             const PettaPlanNode *values = expanded_partial
                 ? petta_machine_value_application(
                       machine, expanded_partial->expr.len) : NULL;
-            if (!values ||
-                !petta_push_solve_planned(
+            if (!values) {
+                *failure = PETTA_MACHINE_STEP_CAPACITY;
+                return false;
+            }
+            /* A partial value that carries evidence continues its typed
+             * call from it (petta_machine_complete_partial_value). */
+            Atom *held = NULL;
+            Atom *evidence = petta_semantics_partial_evidence(head);
+            if (evidence && petta_semantics_partial_view(head, NULL, &held)) {
+                bool handled = false;
+                bool scheduled = petta_machine_complete_partial_value(
+                    machine, evidence, expanded_partial, held->expr.len,
+                    values, second, goal.barrier, &handled, failure);
+                if (handled)
+                    return scheduled;
+            }
+            if (!petta_push_solve_planned(
                     machine, expanded_partial, second, goal.barrier,
                     values)) {
                 *failure = PETTA_MACHINE_STEP_CAPACITY;
@@ -41716,21 +41901,29 @@ static bool petta_machine_dispatch_goal(
             first->expr.len == 0u) {
             return false;
         }
-        Atom *partial = petta_semantics_partial_value(
-            &machine->heap, first->expr.elems[0],
-            first->expr.elems + 1u, first->expr.len - 1u);
-        if (!partial || !petta_machine_unify(machine, partial, second))
-            return false;
-        /* A partial application in a written head's result position hands
-         * on the instances it leaves standing. */
+        /* A typed partial application's value carries the instances it
+         * leaves standing (petta_machine_schedule_joint_stages), and one in
+         * a written head's result position also hands them on. */
         Atom *evidence = NULL;
         Atom *standing = NULL;
         if (petta_machine_evidence_view(goal.third, &evidence, &standing)) {
             standing = petta_machine_apply_bindings(
                 machine, environment, &machine->heap, standing);
-            return standing &&
-                   petta_machine_unify(machine, evidence, standing);
+            if (!standing) {
+                *failure = PETTA_MACHINE_STEP_CAPACITY;
+                return false;
+            }
         }
+        Atom *partial = petta_semantics_partial_value_with_evidence(
+            &machine->heap, first->expr.elems[0],
+            first->expr.elems + 1u, first->expr.len - 1u,
+            standing && standing->kind == ATOM_EXPR &&
+                standing->expr.len > 0u ? standing : NULL);
+        if (!partial || !petta_machine_unify(machine, partial, second))
+            return false;
+        if (standing && !(evidence->kind == ATOM_EXPR &&
+                          evidence->expr.len == 0u))
+            return petta_machine_unify(machine, evidence, standing);
         return true;
     }
 

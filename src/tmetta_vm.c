@@ -954,9 +954,13 @@ static bool argument_is_value(TmMachine *machine, TmCode *code, Atom *head,
     return primitive(head) != SYMBOL_ID_NONE || machine->eager;
 }
 
+/* While a module is imported, its target is read and written through the
+ * import's work space, which the library publishes when the import completes;
+ * a write to the target itself would be replaced by that publication. */
 static Space *knowledge_space(TmMachine *machine, Atom *ref) {
     Space *space = ref && ref->kind == ATOM_GROUNDED && ref->ground.gkind == GV_SPACE
         ? ref->ground.ptr : ref ? resolve_space(machine->registry, ref) : NULL;
+    space = cetta_library_import_execution_space(machine->context, space);
     return machine->transaction && space ? transaction_space(machine->transaction, space) : space;
 }
 

@@ -293,6 +293,12 @@ Atom *space_match_scan_row_view(const SpaceMatchScan *scan, Arena *arena,
      * nothing for a row it lends, another space keeps a row's decode from
      * its fourth read. */
     const Space *space = space_match_scan_space(scan);
+    /* A copy given with type evidence is read with it. */
+    if (space && __builtin_expect(space->native.decorations != NULL, 0)) {
+        Atom *decorated = space_decorated_copy(space, row.index, row.id, arena);
+        if (decorated)
+            return decorated;
+    }
     return space && space->strict
         ? term_universe_view_atom_rented(space_match_scan_universe(scan),
                                          arena, row.id)
@@ -304,6 +310,12 @@ Atom *space_match_scan_row_atom(const SpaceMatchScan *scan, Arena *arena,
                                 SpaceMatchScanRow row) {
     if (!scan || row.id == CETTA_ATOM_ID_NONE)
         return NULL;
+    const Space *space = space_match_scan_space(scan);
+    if (space && __builtin_expect(space->native.decorations != NULL, 0)) {
+        Atom *decorated = space_decorated_copy(space, row.index, row.id, arena);
+        if (decorated)
+            return decorated;
+    }
     return term_universe_scoped_atom(space_match_scan_universe(scan), arena,
                                      row.id);
 }

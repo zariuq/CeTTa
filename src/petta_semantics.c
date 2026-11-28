@@ -5860,11 +5860,11 @@ bool petta_semantics_nullary_lambda_body(
     return true;
 }
 
-Atom *petta_semantics_partial_value(
-    Arena *arena, Atom *base, Atom *const *arguments,
+static Atom *petta_semantics_partial_value_tagged(
+    Arena *arena, Atom *tag, Atom *base, Atom *const *arguments,
     CettaExprLen nargs) {
     const PeTTaSymbolIds *ids = petta_symbol_ids();
-    if (!arena || !base || !ids->table ||
+    if (!arena || !tag || !base || !ids->table ||
         (nargs > 0u && !arguments) ||
         (uint64_t)nargs > (uint64_t)(SIZE_MAX / sizeof(Atom *))) {
         return NULL;
@@ -5872,12 +5872,56 @@ Atom *petta_semantics_partial_value(
     Atom **items = nargs
         ? arena_alloc(arena, sizeof(*items) * (size_t)nargs)
         : NULL;
+    if (nargs && !items)
+        return NULL;
     for (CettaExprIndex index = 0u; index < nargs; index++)
         items[index] = arguments[index];
     Atom *bound = atom_expr(arena, items, nargs);
-    return atom_expr3(
-        arena, atom_internal_tag(arena, CETTA_INTERNAL_TAG_PETTA_PARTIAL),
-        base, bound);
+    return bound ? atom_expr3(arena, tag, base, bound) : NULL;
+}
+
+Atom *petta_semantics_partial_value(
+    Arena *arena, Atom *base, Atom *const *arguments,
+    CettaExprLen nargs) {
+    return petta_semantics_partial_value_tagged(
+        arena, arena ? atom_internal_tag(arena, CETTA_INTERNAL_TAG_PETTA_PARTIAL)
+                     : NULL,
+        base, arguments, nargs);
+}
+
+Atom *petta_semantics_partial_value_with_evidence(
+    Arena *arena, Atom *base, Atom *const *arguments, CettaExprLen nargs,
+    Atom *evidence) {
+    if (!evidence)
+        return petta_semantics_partial_value(arena, base, arguments, nargs);
+    return petta_semantics_partial_value_tagged(
+        arena, arena ? atom_petta_partial_tag_with_evidence(arena, evidence)
+                     : NULL,
+        base, arguments, nargs);
+}
+
+Atom *petta_semantics_partial_evidence(const Atom *partial) {
+    return atom_petta_partial_evidence(partial);
+}
+
+static bool petta_semantics_carries_partial_evidence_at(
+    const Atom *value, uint32_t depth) {
+    Atom *arguments = NULL;
+    if (!petta_semantics_partial_view(value, NULL, &arguments))
+        return false;
+    /* Deeper than any authored closure: read as carrying evidence. */
+    if (depth >= 64u || atom_petta_partial_evidence(value))
+        return true;
+    for (CettaExprIndex index = 0u; index < arguments->expr.len; index++) {
+        if (petta_semantics_carries_partial_evidence_at(
+                arguments->expr.elems[index], depth + 1u))
+            return true;
+    }
+    return false;
+}
+
+bool petta_semantics_value_carries_partial_evidence(const Atom *value) {
+    return petta_semantics_carries_partial_evidence_at(value, 0u);
 }
 
 bool petta_semantics_partial_head(const Atom *head) {

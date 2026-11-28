@@ -768,6 +768,20 @@ bool petta_semantics_nullary_lambda_body(const Atom *atom, Atom **body);
  */
 Atom *petta_semantics_partial_value(
     Arena *arena, Atom *base, Atom *const *arguments, CettaExprLen nargs);
+/* The partial value of a typed call, carrying the type evidence of the
+ * arguments it has taken: EVIDENCE, the declaration instances the call left
+ * standing for them, which must live in ARENA or outlive it.  No observation
+ * of the value sees the evidence (ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE);
+ * the call that completes the value checks its later arguments against it
+ * and never checks the taken ones again. */
+Atom *petta_semantics_partial_value_with_evidence(
+    Arena *arena, Atom *base, Atom *const *arguments, CettaExprLen nargs,
+    Atom *evidence);
+/* The type evidence a partial value carries, or NULL. */
+Atom *petta_semantics_partial_evidence(const Atom *partial);
+/* Whether VALUE is a partial value carrying type evidence, or holds one
+ * among the arguments of the partial values it is made of. */
+bool petta_semantics_value_carries_partial_evidence(const Atom *value);
 bool petta_semantics_partial_view(
     const Atom *atom, Atom **base, Atom **arguments);
 bool petta_semantics_partial_head(const Atom *head);

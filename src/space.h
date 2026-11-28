@@ -260,6 +260,10 @@ typedef struct {
     CettaIndex marked;
     CettaIndex mark_rows;
     CettaIndex mark_cap;
+    /* Beside each stored term holding partial values that carry type
+     * evidence, the evidence of each copy held (space.c, "Type evidence
+     * beside stored terms"); NULL while there is none. */
+    struct SpaceDecorations *decorations;
 } SpaceNativeStorage;
 
 typedef struct Space {
@@ -300,6 +304,7 @@ typedef struct Space {
             CettaIndex marked;
             CettaIndex mark_rows;
             CettaIndex mark_cap;
+            struct SpaceDecorations *decorations;
         };
     };
     SpaceKind kind;
@@ -934,6 +939,12 @@ Atom *space_get_at64(const Space *s, CettaIndex idx);
  * space_get_at64 reads it. */
 Atom *space_view_at64(const Space *s, CettaIndex idx, Arena *dst);
 Atom *space_get_at(const Space *s, uint32_t idx);
+/* The copy at the space's own logical position INDEX, of the term ID,
+ * copied into DST with the type evidence its partial values carried when it
+ * was added (space.c, "Type evidence beside stored terms"); NULL when the
+ * copy carries none. */
+Atom *space_decorated_copy(const Space *s, CettaIndex index, AtomId id,
+                           Arena *dst);
 /* The logical positions that may hold a rule or a declaration: the rows,
  * which come before the facts kept in relations.  An append-only
  * publication keeps them in place and adds after them, so a reader of the

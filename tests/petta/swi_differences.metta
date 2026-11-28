@@ -4,7 +4,7 @@
 ; so an entry that drifts is noticed; a difference missing from this file is
 ; found only by running both engines.  SWI-PeTTa's answers are those of the
 ; in-house snapshot 9b016a39, re-verified 2026-09-29; entry 7's, the
-; stable-fixed lines of entry 14, and entries 25 to 27's are those of
+; stable-fixed lines of entry 14, and entries 25 to 28's are those of
 ; stable-fixed e4e345f (re-verified 2026-11-26), which answers as CeTTa on
 ; entries 2, 4, 8, 10 and 20; entry 22 gives stable-fixed e4e345f's and
 ; upstream stable 76ae601's.  An entry leaves this file only when the two
@@ -364,3 +364,35 @@
 ; (import-ran queries-only) printed, then true
 !(catch (import! 42 lib/import_queries_first))
 !(catch (import! (, &a &b) lib/import_queries_only))
+; 28. A partial value keeps the type evidence of the arguments it has taken,
+;     and a completion reached by a dispatch decided at run time continues
+;     the partial's typed call from that evidence: the taken arguments are
+;     not checked again, and the later ones are checked against it.  So a
+;     completion does not change when a taken argument's declaration changes
+;     after the partial was made, and every dispatch answers as the written
+;     partial head it stands for (P-TYPE-8).  SWI-PeTTa's run-time dispatch
+;     reads no declaration (entry 14), so it completes both partials below;
+;     its eval translates the call it is given as written, checking the taken
+;     argument again against the declarations of the moment, so there it
+;     refuses the first and completes the second.
+;     Decided: P-TYPE-8 (Zar, 2026-10-01); the evidence's lifetime is the
+;     spec's classification of typed_partial_arguments (2026-11-26).
+(: ev-mark A)
+(: ev-witness A)
+(: ev-three (-> $t $t Number Number))
+(= (ev-three $x $y $n) 9)
+; SWI-PeTTa stable-fixed e4e345f: (9)
+!(collapse (let $p (ev-three ev-mark)
+  (let $_ (remove-atom &self (: ev-mark A)) ($p ev-witness 0))))
+!(add-atom &self (: ev-mark A))
+; SWI-PeTTa stable-fixed e4e345f: (9)
+!(collapse (let $p (ev-three ev-late)
+  (let $_ (add-atom &self (: ev-late A)) ($p ev-witness 0))))
+!(remove-atom &self (: ev-late A))
+; SWI-PeTTa stable-fixed e4e345f: ()
+!(collapse (let $p (ev-three ev-mark)
+  (let $_ (remove-atom &self (: ev-mark A)) (eval ($p ev-witness 0)))))
+!(add-atom &self (: ev-mark A))
+; SWI-PeTTa stable-fixed e4e345f: (9)
+!(collapse (let $p (ev-three ev-late)
+  (let $_ (add-atom &self (: ev-late A)) (eval ($p ev-witness 0)))))

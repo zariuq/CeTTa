@@ -1963,7 +1963,12 @@ static bool petta_value_specializable(
     Atom *arguments = NULL;
     if (petta_semantics_partial_view(
             atom, &base, &arguments)) {
-        return base && arguments;
+        /* A partial value carrying the type evidence of its arguments is
+         * completed by its own typed call, which checks the later arguments
+         * against that evidence; a specialization would call the base on
+         * the carried arguments as written and check them again. */
+        return base && arguments &&
+               !petta_semantics_value_carries_partial_evidence(atom);
     }
     return atom->kind == ATOM_SYMBOL &&
            petta_symbol_is_callable(context, atom->sym_id);

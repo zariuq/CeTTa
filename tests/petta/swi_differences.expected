@@ -62,3 +62,10 @@ true
 (Error (type_error atom ()) (context (: system (/ =.. 2)) $V0))
 (Error (type_error atom 42) (context (: system (/ =.. 2)) $V0))
 (Error (type_error atom (, &a &b)) (context (: system (/ =.. 2)) $V0))
+(9)
+true
+()
+true
+(9)
+true
+()

@@ -3499,6 +3499,7 @@ PRIME_PRACTICAL_TESTS = \
 	tests/prime/typed_call_routes.metta \
 	tests/prime/let_result_survives_collection.metta \
 	tests/prime/practical/typed_pln_chainer.metta \
+	tests/prime/practical/nil_pln_consistency_guards.metta \
 	tests/prime/practical/atp_guided_inhabitation.metta \
 	tests/prime/practical/atp_direct_example.metta \
 	tests/prime/practical/atp_indexed_example.metta \
@@ -24299,6 +24300,7 @@ example-prime-william-biluk: $(BIN)
 	echo "PASS: WILLIAM-guided example proof is independently admitted by Prime"
 
 .PHONY: example-petta-recursive-chain-division
+test-petta-semantics: example-petta-recursive-chain-division
 example-petta-recursive-chain-division: $(BIN)
 	@actual=$$(timeout 20 $(CETTA_BIN_INVOKE) --quiet --lang petta \
 		examples/petta/recursive_chain_division.metta 2>&1); \
@@ -27548,6 +27550,46 @@ test-petta-type-policy: $(BIN)
 test-petta-search-machine: test-petta-type-policy
 test-petta-semantics: test-petta-type-policy
 
+# A partial value carries, invisibly, the type evidence of the arguments it
+# has taken, and a completion reached by a dispatch decided at run time
+# continues its typed call from that evidence: each route (a variable, a
+# function's result, if, case, superpose, eval, a space, a lambda, a fold's
+# step) with a completion the evidence licenses and one it refuses; every
+# observation (printing, ==, matching, get-type, sorting, unique, storage in
+# a space) sees two partials that differ only in their evidence as one atom.
+# Exact output, on the tier, in the machine and in the generic evaluator,
+# under both profiles.
+PETTA_PARTIAL_EVIDENCE_FIXTURES = type_partial_dispatch_routes \
+	type_partial_evidence_invisible type_partial_head_forms
+.PHONY: test-petta-partial-evidence
+test-petta-type-policy: test-petta-partial-evidence
+test-petta-partial-evidence: $(BIN) \
+		$(foreach f,$(PETTA_PARTIAL_EVIDENCE_FIXTURES),tests/petta/$(f).metta tests/petta/$(f).expected)
+	@set -eu; mkdir -p runtime; \
+	for fixture in $(PETTA_PARTIAL_EVIDENCE_FIXTURES); do \
+		for route in tier machine generic; do \
+			case $$route in \
+				tier) machine=1; reference=;; \
+				machine) machine=1; reference=1;; \
+				generic) machine=0; reference=;; \
+			esac; \
+			for profile in "" "--profile extended"; do \
+				CETTA_PETTA_SEARCH_MACHINE=$$machine \
+				CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+					--lang petta $$profile tests/petta/$$fixture.metta \
+					> runtime/petta-partial-evidence.out 2>&1 || { \
+					echo "FAIL: $$fixture exited ($$route $$profile)"; \
+					cat runtime/petta-partial-evidence.out; exit 1; }; \
+				if ! cmp -s tests/petta/$$fixture.expected runtime/petta-partial-evidence.out; then \
+					echo "FAIL: partial evidence, $$fixture ($$route $$profile)"; \
+					diff -u tests/petta/$$fixture.expected runtime/petta-partial-evidence.out | head -40; \
+					exit 1; \
+				fi; \
+			done; \
+		done; \
+	done
+	@echo "PASS: a partial value's type evidence licenses its completion on every run-time route and no observation sees it, on the tier, in the machine and in the generic evaluator, under both profiles"
+
 .PHONY: test-petta-named-arity-source-cache
 test-petta-named-arity-source-cache: $(BIN)
 	@set -eu; \
@@ -28591,8 +28633,7 @@ test-petta-search-machine: $(PETTA_SEARCH_MACHINE_TEST_BIN) $(BIN) test-search-c
 		printf '%s\n' "$$effect_table_stats"; \
 		exit 1; \
 	fi; \
-	for stem in library_descriptor translator_rule tabled_call \
-			intensional_provenance; do \
+	for stem in translator_rule tabled_call intensional_provenance; do \
 		result=$$(CETTA_PETTA_SEARCH_MACHINE=1 ./$(BIN) --lang petta \
 			tests/petta/unsupported/$$stem.metta 2>&1); \
 		expected=$$(cat tests/petta/unsupported/$$stem.expected); \
@@ -29044,7 +29085,10 @@ IMAGE_PATH_COLLISION_OBJ = runtime/image-path-collisions-$(BUILD_OBJ_TAG).o
 IMAGE_PATH_COLLISION_BIN = runtime/test-image-path-collisions-$(BUILD_OBJ_TAG)
 $(IMAGE_PATH_COLLISION_OBJ): src/space_path_index.c src/space_path_index.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_TEST_PATH_TERM_KEY_COLLISIONS=1 -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -DCETTA_TEST_PATH_TERM_KEY_COLLISIONS=1 -c $< -o $@
+# The object reads the headers the space code reads: a changed layout there
+# rebuilds it.
+-include $(IMAGE_PATH_COLLISION_OBJ:.o=.d)
 $(IMAGE_PATH_COLLISION_BIN): $(IMAGE_PATH_COLLISION_OBJ) $(OBJ) $(BRIDGE_DEPS)
 	$(CC) $(CFLAGS) -Wl,--export-dynamic -o $@ $(filter-out src/space_path_index.%,$(OBJ)) $(IMAGE_PATH_COLLISION_OBJ) $(filter-out FORCE,$(BRIDGE_DEPS)) $(LDFLAGS)
 .PHONY: test-petta-image-index-collisions
@@ -29830,6 +29874,45 @@ test-petta-library-guards: $(BIN) tests/petta/library_guards.metta \
 		done; \
 	done
 	@echo "PASS: the libraries' checks answer for a value their guard rejects instead of raising, on the tier, in the machine and in the generic evaluator, under both profiles"
+
+# Fixtures that need the extended profile say so on their first line (plain
+# PeTTa reads the names offered only there as data, P-APP-1), and run under it
+# on the three routes: library descriptors rooted by register-module!, and
+# module-inventory! under hyperpose.
+PETTA_EXTENDED_PROFILE_FIXTURES = library_import_empty_space \
+	library_rooted_descriptor_parent_path library_rooted_descriptor_arbitrary_path \
+	library_rooted_descriptor_nested unsupported/library_descriptor \
+	hyperpose_shared_operation_barrier
+.PHONY: test-petta-extended-profile-fixtures
+test-petta-semantics: test-petta-extended-profile-fixtures
+test-petta-extended-profile-fixtures: $(BIN) \
+		$(foreach f,$(PETTA_EXTENDED_PROFILE_FIXTURES),tests/petta/$(f).metta tests/petta/$(f).expected)
+	@set -eu; mkdir -p runtime; \
+	for fixture in $(PETTA_EXTENDED_PROFILE_FIXTURES); do \
+		if ! head -n 1 tests/petta/$$fixture.metta | grep -q '^; Needs --profile extended:'; then \
+			echo "FAIL: tests/petta/$$fixture.metta does not state the profile it needs"; \
+			exit 1; \
+		fi; \
+		for route in tier machine generic; do \
+			case $$route in \
+				tier) machine=1; reference=;; \
+				machine) machine=1; reference=1;; \
+				generic) machine=0; reference=;; \
+			esac; \
+			CETTA_PETTA_SEARCH_MACHINE=$$machine \
+			CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+				--lang petta --profile extended tests/petta/$$fixture.metta \
+				> runtime/petta-extended-profile-fixture.out 2>&1 || { \
+				echo "FAIL: $$fixture exited ($$route)"; \
+				cat runtime/petta-extended-profile-fixture.out; exit 1; }; \
+			if ! cmp -s tests/petta/$$fixture.expected runtime/petta-extended-profile-fixture.out; then \
+				echo "FAIL: $$fixture under the extended profile ($$route)"; \
+				diff -u tests/petta/$$fixture.expected runtime/petta-extended-profile-fixture.out | head -40; \
+				exit 1; \
+			fi; \
+		done; \
+	done
+	@echo "PASS: the fixtures that need the extended profile state it and answer under it, on the tier, in the machine and in the generic evaluator"
 
 test-petta-semantics-differential: $(BIN)
 	@if [[ -z "$(strip $(PETTA_ORACLE_ROOT))" ]]; then \
@@ -35961,6 +36044,24 @@ test-he-contract-suite: $(BIN) test-he-type-policy test-he-compat-catalog-guards
 # Every lane that loads these libraries reads them: HE under its four
 # profiles, and Prime.
 .PHONY: test-he-pln-consistency-guards
+# showcase/nil_pln_core.metta guards its consistency check with if, as lib_pln
+# does; its formulas run under the he-prime typer and Prime, one expected output.
+.PHONY: test-he-prime-nil-pln-consistency-guards
+test-he-contract-suite: test-he-prime-nil-pln-consistency-guards
+test-he-prime-nil-pln-consistency-guards: $(BIN) showcase/nil_pln_core.metta \
+		tests/prime/practical/nil_pln_consistency_guards.metta \
+		tests/prime/practical/nil_pln_consistency_guards.expected
+	@set -eu; mkdir -p runtime; stem=tests/prime/practical/nil_pln_consistency_guards; \
+	for args in "--lang he --profile he-prime" "--lang prime"; do \
+		$(CETTA_BIN_INVOKE) $$args $$stem.metta > runtime/nil_pln_consistency_guards.out 2>&1 || { \
+			echo "FAIL: nil_pln_consistency_guards exited ($$args)"; \
+			cat runtime/nil_pln_consistency_guards.out; exit 1; }; \
+		if ! cmp -s $$stem.expected runtime/nil_pln_consistency_guards.out; then \
+			echo "FAIL: nil_pln_consistency_guards ($$args)"; \
+			diff $$stem.expected runtime/nil_pln_consistency_guards.out | head -20; exit 1; \
+		fi; \
+	done
+	@echo 'PASS: nil_pln_core consistency guards (he-prime, Prime): zero probabilities answer False'
 test-he-contract-suite: test-he-pln-consistency-guards
 test-he-pln-consistency-guards: $(BIN) lib/lib_pln.metta lib/lib_wmpln.metta \
 		tests/test_pln_consistency_guards.metta \
@@ -38150,6 +38251,23 @@ test-intensional-weighted-example: $(BIN) examples/intensional_weighted_max_demo
 			> "runtime/intensional-weighted.$(BUILD_OBJ_TAG).$$profile.log"; \
 	done
 	@echo 'PASS: weighted evidence example computes strengths, coverage and missing observations'
+
+# The query audit's budgeted candidates, top-confidence ties and same-strength
+# pruning over lib_pln_query_audit (lib_wmpln's deduction, induction, abduction,
+# inversion and revision), asserted by the example under each HE profile.
+.PHONY: test-roman-query-audit-example
+test-examples: test-roman-query-audit-example
+test-he-contract-suite: test-roman-query-audit-example
+test-roman-query-audit-example: $(BIN) examples/roman_query_audit.metta \
+		lib/lib_pln_query_audit.metta lib/lib_wmpln.metta lib/lib_wmpln_evidence.metta
+	@set -eu; mkdir -p runtime; for profile in he he-compat extended he-prime; do \
+		$(CETTA_BIN_INVOKE) --lang he --profile "$$profile" --run-contract \
+			examples/roman_query_audit.metta \
+			> "runtime/roman-query-audit.$(BUILD_OBJ_TAG).$$profile.log" 2>&1 || { \
+			echo "FAIL: roman_query_audit (--profile $$profile)"; \
+			tail -5 "runtime/roman-query-audit.$(BUILD_OBJ_TAG).$$profile.log"; exit 1; }; \
+	done
+	@echo 'PASS: roman query audit: budgeted candidates, top ties and same-strength pruning on four HE profiles'
 
 test-help-flags: $(BIN) test-cli-diagnostics
 	@help_long=$$($(CETTA_BIN_INVOKE) --help 2>&1); \

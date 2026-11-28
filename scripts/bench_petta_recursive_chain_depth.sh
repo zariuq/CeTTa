@@ -51,7 +51,8 @@ for depth in $DEPTHS; do
         IFS=$'\t' read -r wall rss < <(tail -n 1 "$timing") || true
     fi
 
-    actual="$(tr -d '\r\n' <"$stdout")"
+    # The answer follows the import of lib_he, whose own answer is true.
+    actual="$(tail -n 1 "$stdout" | tr -d '\r\n')"
     if [[ "$rc" -eq 0 && "$actual" == "$depth" ]]; then
         status=exact
         have_exact=1
