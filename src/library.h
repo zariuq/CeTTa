@@ -233,6 +233,9 @@ typedef struct CettaLibraryContext {
     /* The prefix of a pending import-as!.  The next module document read
        takes it, so imports that document performs are not renamed. */
     char import_as_prefix[CETTA_IMPORT_PREFIX_MAX];
+    /* The destination of that import-as! as the program wrote it, which its
+     * refusal names. */
+    Atom *import_as_destination;
     /* Further `top:` names under which loaded HE modules were imported. */
     char **he_module_aliases;
     uint32_t he_module_alias_len, he_module_alias_cap;
@@ -473,6 +476,15 @@ Space *cetta_library_import_as_write_target(Space *view, Arena *arena,
 bool cetta_library_import_as_private_name(Space *view, Atom *atom,
                                           SymbolId *name_out,
                                           CettaExprLen *arity_out);
+/* Whether ATOM, written to IMPORTER, spells a name that a view import-as!
+ * linked into IMPORTER gives a module's definition: the importer's own
+ * symbol would then be read as the module's, and the prefix would rename
+ * two names alike, which no renaming does (Mettapedia SpaceKindAtoms,
+ * `Controls.prefix_collision`).  *NAME_OUT is that spelling and *ARITY_OUT
+ * the arity of the expression it heads, else 0. */
+bool cetta_library_import_as_collision(const Space *importer, Atom *atom,
+                                       SymbolId *name_out,
+                                       CettaExprLen *arity_out);
 /* Whether `spec` names a module cetta_library_import_module would read,
  * found as that import finds it, without running it; `*metta_document_out`
  * says whether it is a MeTTa document, whose atoms the import adds to its

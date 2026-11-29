@@ -32,6 +32,7 @@
 #endif
 #include "he_type_policy.h"
 #include "library.h"
+#include "petta_semantics.h"
 #include "text_source.h"
 #include "term_domain.h"
 #include "native_handle.h"
@@ -2540,9 +2541,48 @@ static MainPettaBlockLoadResult main_petta_load_declaration_block(
               : MAIN_PETTA_BLOCK_LOAD_FAILED;
 }
 
+/* A declaration that would spell, in a space import-as! linked a view
+ * into, a name the view gives a module's definition is refused as such a
+ * write is (cetta_library_import_as_collision): the block is not loaded. */
+static bool main_check_declaration_block_import_as(
+        const Space *space, TermUniverse *universe,
+        const AtomId *atom_ids, int atom_count) {
+    if (!space || !space->links_import_as_views)
+        return true;
+    bool petta = eval_current_language_id &&
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+    Arena diag;
+    arena_init(&diag);
+    for (int i = 0; i < atom_count; i++) {
+        Atom *source = term_universe_get_atom(universe, atom_ids[i]);
+        SymbolId name = SYMBOL_ID_NONE;
+        CettaExprLen arity = 0u;
+        if (!source ||
+            !cetta_library_import_as_collision(space, source, &name, &arity))
+            continue;
+        Atom *err = petta
+            ? petta_semantics_static_procedure_error(
+                  &diag, name, (int64_t)arity, "assertz")
+            : atom_error(&diag, source,
+                         petta_semantics_static_procedure_formal(
+                             &diag, name, (int64_t)arity));
+        fprintf(stderr, "error: ");
+        if (err)
+            atom_print(err, stderr);
+        fputc('\n', stderr);
+        arena_free(&diag);
+        return false;
+    }
+    arena_free(&diag);
+    return true;
+}
+
 static bool main_check_declaration_block_head_seals(
         const Space *space, TermUniverse *universe,
         const AtomId *atom_ids, int atom_count) {
+    if (!main_check_declaration_block_import_as(space, universe, atom_ids,
+                                                atom_count))
+        return false;
     if (!space_theory_any_head_authority_seals_active())
         return true;
     Arena diag;

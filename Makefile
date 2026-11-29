@@ -3411,6 +3411,7 @@ PRIME_CONFORMANCE_TESTS = \
 	tests/prime/need_explicit_control.metta \
 	tests/prime/need_explicit_control_negative.metta \
 	tests/prime/function_faults.metta \
+	tests/prime/authored_map_depth.metta \
 	tests/prime/need_demand_modes.metta \
 	tests/prime/first_class_contexts.metta \
 	tests/prime/if_atom_data_boundary.metta \
@@ -3651,6 +3652,7 @@ BACKEND_DEDICATED_TESTS = \
 	tests/test_mork_long_string_syntax.metta \
 	tests/test_mork_native_handle_fresh_id_regression.metta \
 	tests/test_mork_add_atoms_runtime_stats.metta \
+	tests/test_mork_atoms_added_to_relations.metta \
 	tests/test_mm2_match_order_is_unordered.metta \
 	tests/test_mork_mm2_metta_showcase.metta \
 	tests/test_mork_open_act_syntax.metta \
@@ -3892,9 +3894,11 @@ bench-space-transfer-matrix:
 	@./scripts/bench_space_transfer_matrix.sh
 
 # Standalone frontier entry point; exhaustive readiness runs the witnessed target once.
+# The ladder checks each case's route by its runtime counters, which only a
+# runtime-stats build counts: it runs the bridge build's, as readiness does.
 bench-space-scale-ladder:
-	@$(MAKE) -s BUILD=main ENABLE_RUNTIME_STATS=0 $(BIN)
-	@./scripts/bench_space_scale_ladder.sh
+	@$(MAKE) -s BUILD=main ENABLE_RUNTIME_STATS=1 runtime/cetta-main-runtime-stats
+	@CETTA_BIN="$(abspath runtime/cetta-main-runtime-stats)" ./scripts/bench_space_scale_ladder.sh
 
 bench-ffi-friction-light:
 	@$(MAKE) -s BUILD=main ENABLE_RUNTIME_STATS=0 $(BIN)
@@ -6862,7 +6866,7 @@ SPACE_DENSE_PROGRAMS = dense_relations dense_relations_derived term_keyed_column
 	dense_relations_deep_promoted dense_relations_deep_heads \
 	dense_relations_flat_deep dense_relations_read_while_removed \
 	dense_relations_runtime_rules relation_take_over remove_atom_variables dense_relations_far \
-	remove_atom_answer
+	remove_atom_answer dense_relations_hash
 
 .PHONY: test-space-dense
 test-space-dense: $(SPACE_DENSE_TEST_BIN) $(SPACE_DENSE_LEAVES_TEST_BIN) \
@@ -31161,6 +31165,16 @@ test-priority-order-scaling: $(BIN) tests/support/check_priority_order_scaling.p
 
 test-asymptotic: test-priority-order-scaling
 
+.PHONY: test-space-kind-scaling
+# Keyed counts and removals of a priority space (strict and full) and of a
+# full stack, queue and atom space, and removals between pops of a full
+# stack and queue, cost linear work: at most 2.3x the instructions at twice
+# the atoms.
+test-space-kind-scaling: $(BIN) tests/support/check_space_kind_scaling.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_space_kind_scaling.py ./$(BIN)
+
+test-asymptotic: test-space-kind-scaling
+
 .PHONY: test-number-removal-kinds
 # Removal, takes and matches of numbers, in every kind of space, against the
 # plain atom space of the same dialect: HE finds a number by its value, PeTTa
@@ -33673,14 +33687,15 @@ test-petta-open-row-retention: $(BIN) tests/support/check_open_row_retention.py
 	@python3 tests/support/check_open_row_retention.py $(CETTA_BIN_INVOKE)
 
 test-ordered-kind-operations: $(BIN) tests/petta/ordered_kind_operations.metta tests/petta/ordered_kind_operations.expected \
-		tests/petta/space_kind_plans.metta tests/petta/space_kind_plans.expected
+		tests/petta/space_kind_plans.metta tests/petta/space_kind_plans.expected \
+		tests/petta/log_marks_order.metta tests/petta/log_marks_order.expected
 	@set -eu; \
-	for reference in '' 1; do for case in ordered_kind_operations space_kind_plans; do \
+	for reference in '' 1; do for case in ordered_kind_operations space_kind_plans log_marks_order; do \
 		CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) --lang petta --profile extended \
 			tests/petta/$$case.metta > runtime/ordered-kind-operations.out; \
 		cmp tests/petta/$$case.expected runtime/ordered-kind-operations.out; \
 	done; done
-	@echo "PASS: ordered operations select their declared kind, and every kind answers by its plan, on the tier and in the machine"
+	@echo "PASS: ordered operations select their declared kind, every kind answers by its plan, and a log keeps its order between removals by marks, on the tier and in the machine"
 
 test-petta-semantics: test-petta-open-row-retention test-ordered-kind-operations
 
@@ -34770,7 +34785,10 @@ bench-he-compiled-reader-v1: $(HE_COMPILED_READER_BENCH_BIN)
 		"$(HE_COMPILED_READER_BENCH_ITERATIONS)"
 
 .PHONY: test-import-as
-test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expected tests/petta/import_as.he.expected tests/petta/import_as_lib.metta tests/petta/import_as_ns_lib.metta tests/petta/import_as_state_lib.metta tests/petta/import_as_view_writes.metta tests/petta/import_as_view_writes.expected
+test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expected tests/petta/import_as.he.expected tests/petta/import_as_lib.metta tests/petta/import_as_ns_lib.metta tests/petta/import_as_state_lib.metta tests/petta/import_as_view_writes.metta tests/petta/import_as_view_writes.expected \
+		tests/petta/import_as_collisions.metta tests/petta/import_as_collisions.expected \
+		tests/petta/import_as_collisions_he.metta tests/petta/import_as_collisions_he.expected \
+		tests/petta/import_as_collision_load.metta
 	@set -eu; \
 	for route in tier machine generic; do \
 		case $$route in \
@@ -34779,7 +34797,7 @@ test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expecte
 			generic) machine=0; reference=;; \
 		esac; \
 		for profile in "" "--profile extended"; do \
-			for fixture in import_as import_as_view_writes; do \
+			for fixture in import_as import_as_view_writes import_as_collisions; do \
 				actual=$$(CETTA_PETTA_SEARCH_MACHINE=$$machine \
 					CETTA_OPEN_EQUATIONS_REFERENCE=$$reference \
 					$(CETTA_BIN_INVOKE) --lang petta $$profile tests/petta/$$fixture.metta 2>&1); \
@@ -34797,12 +34815,28 @@ test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expecte
 		diff <(cat tests/petta/import_as.he.expected) <(printf '%s\n' "$$actual") | head -20; \
 		exit 1; \
 	fi; \
+	actual=$$($(CETTA_BIN_INVOKE) --profile extended --lang he tests/petta/import_as_collisions_he.metta 2>&1); \
+	if [ "$$actual" != "$$(cat tests/petta/import_as_collisions_he.expected)" ]; then \
+		echo "FAIL: import-as! collisions in extended HE"; \
+		diff <(cat tests/petta/import_as_collisions_he.expected) <(printf '%s\n' "$$actual") | head -20; \
+		exit 1; \
+	fi; \
+	for lang in "petta" "he --profile extended"; do \
+		status=0; \
+		actual=$$($(CETTA_BIN_INVOKE) --lang $$lang tests/petta/import_as_collision_load.metta 2>&1) || status=$$?; \
+		if [ "$$status" = 0 ] || \
+		   ! printf '%s\n' "$$actual" | grep -Fq '(permission_error modify static_procedure (/ t:twice 1))'; then \
+			echo "FAIL: a later definition spelling a name import-as! gives is refused at load ($$lang)"; \
+			printf '%s\n' "$$actual"; \
+			exit 1; \
+		fi; \
+	done; \
 	first=$$($(CETTA_BIN_INVOKE) --lang he tests/petta/import_as.metta 2>&1 | head -1); \
 	case "$$first" in \
 		"[(import-as! "*) ;; \
 		*) echo "FAIL: compatible HE leaves import-as! uninterpreted"; printf '%s\n' "$$first"; exit 1;; \
 	esac; \
-	echo "PASS: import-as! reads a module's definitions under the importer's prefix, each prefix a name of the module's one instance, a write through a prefix that spells a definition by the module's own name refused, and an import! copy after it taking the instance's atoms as of the copy, on the tier, in the machine and in the generic evaluator, under both profiles"
+	echo "PASS: import-as! reads a module's definitions under the importer's prefix, each prefix a name of the module's one instance, a write through a prefix that spells a definition by the module's own name refused, an import whose prefix would spell a symbol the importer holds refused and a later write spelling a name a prefix gives refused, and an import! copy after it taking the instance's atoms as of the copy, on the tier, in the machine and in the generic evaluator, under both profiles"
 
 test-import-modes: $(BIN)
 	@default_result=$$($(CETTA_BIN_INVOKE) --profile extended --lang he tests/support/import_mode/nested/use_parent_helper.metta 2>&1); \
@@ -36352,21 +36386,27 @@ test-mork-lane-core-body: $(BIN)
 # PeTTa's &mork is the MORK space, as in SWI-PeTTa's mork_ffi: lib_mm2's
 # operations reach it and mm2-exec steps its exec rules; mm2-exec has no
 # answer on any other space.  The expected output is SWI-PeTTa's; both
-# routes must reproduce it.  Runs on a MORK bridge build.
-test-petta-mork-space: $(BIN)
+# routes must reproduce it.  petta_mork_space_relations reads &mork past
+# the 4096th fact of a head, which the native space a read takes its atoms
+# into keeps in a relation: every fact is read.  Runs on a MORK bridge
+# build.
+test-petta-mork-space: $(BIN) tests/petta/petta_mork_space_relations.metta \
+		tests/petta/petta_mork_space_relations.expected
 	@set -e; \
 	for route in tier machine; do \
 		if [ $$route = machine ]; then reference=1; else reference=; fi; \
-		actual=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$reference ./$(BIN) \
-			--lang petta tests/petta/petta_mork_space.metta 2>&1); \
-		if [ "$$actual" != "$$(cat tests/petta/petta_mork_space.expected)" ]; then \
-			echo "FAIL: PeTTa &mork and mm2-exec on the $$route route"; \
-			diff <(cat tests/petta/petta_mork_space.expected) \
-				<(printf '%s\n' "$$actual") | head -20; \
-			exit 1; \
-		fi; \
+		for case in petta_mork_space petta_mork_space_relations; do \
+			actual=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$reference ./$(BIN) \
+				--lang petta tests/petta/$$case.metta 2>&1); \
+			if [ "$$actual" != "$$(cat tests/petta/$$case.expected)" ]; then \
+				echo "FAIL: PeTTa &mork ($$case) on the $$route route"; \
+				diff <(cat tests/petta/$$case.expected) \
+					<(printf '%s\n' "$$actual") | head -20; \
+				exit 1; \
+			fi; \
+		done; \
 	done; \
-	echo "PASS: PeTTa's &mork is the MORK space and mm2-exec steps it, on the tier and in the machine"
+	echo "PASS: PeTTa's &mork is the MORK space and mm2-exec steps it, and every fact a read takes is read, on the tier and in the machine"
 
 test-mork-runtime-stats-lane:
 	@if [ "$(MORK_BUILD_HAS_BRIDGE)" = "1" ] || [ -n "$(CETTA_MORK_SPACE_BRIDGE_LIB)" ]; then \
@@ -37977,6 +38017,7 @@ ifeq ($(MORK_BRIDGE_ACTIVE),1)
 	for stem in \
 		test_mork_counterexample_loom_syntax \
 		test_mork_algebra_syntax \
+		test_mork_atoms_added_to_relations \
 		test_mork_attached_exact_match_regression \
 		test_mork_encoding_boundary_syntax \
 		test_mork_full_pipeline_syntax \

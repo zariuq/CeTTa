@@ -1781,8 +1781,14 @@ static bool native_count_flat_linear(
     bool warm = rigid &&
         state->cold_flat_scans >= NATIVE_COLD_FLAT_SCAN_LIMIT &&
         !space_match_reads_rows(s, s->native.len);
-    bool selected = native_count_suffix_candidates(
-        s, pattern, &candidates, &candidate_len);
+    /* A priority space's order finds the atoms a pattern with a ground
+     * front may match, in either profile, as its reads find them; a count
+     * reads no order, so the atoms it hands over are counted as they come. */
+    bool selected = space_is_priority(s) &&
+        space_priority_candidates(s, pattern, &candidates, &candidate_len);
+    if (!selected)
+        selected = native_count_suffix_candidates(
+            s, pattern, &candidates, &candidate_len);
     if (!selected && warm && !state->match_trie)
         selected = space_path_index_prefix_candidates(
             s, pattern, true, &candidates, &candidate_len);
@@ -2091,8 +2097,13 @@ static bool native_count_flat_linear_view(
     AtomExprBorrowedView probe_view;
     Atom *probe = rigid && complete && atom_expr_borrowed_view_init(
         &probe_view, columns, column_count) ? &probe_view.root : NULL;
-    bool keyed = probe && native_count_suffix_candidates(
-        s, probe, &keyed_rows, &keyed_len);
+    /* A priority space's order finds the atoms a pattern with a ground
+     * front may match, as its reads find them (native_count_flat_linear). */
+    bool keyed = probe && space_is_priority(s) &&
+        space_priority_candidates(s, probe, &keyed_rows, &keyed_len);
+    if (!keyed)
+        keyed = probe && native_count_suffix_candidates(
+            s, probe, &keyed_rows, &keyed_len);
     bool by_head = false;
     bool scan_head = false;
     CettaSpaceHeadCursor head_cursor;
@@ -2889,19 +2900,21 @@ static bool imported_projected_pack_space_atom_ids(const Space *space,
         *out_bits = 0;
     if (!space || !space->native.universe || !out_storage || !out_bits)
         return false;
-    if (space->native.len == 0) {
+    /* Every atom the space holds: the facts its relations keep follow its
+     * stored occurrences, at the logical positions after them. */
+    CettaCount len = space_length64(space);
+    if (len == 0) {
         *out_bits = (uint8_t)term_universe_store_format_atom_id_width_bits(
             term_universe_store_format(space->native.universe));
         return true;
     }
-    scratch_ids = cetta_malloc(sizeof(*scratch_ids) * (size_t)space->native.len);
+    scratch_ids = cetta_malloc(sizeof(*scratch_ids) * (size_t)len);
     if (!scratch_ids)
         return false;
-    for (CettaIndex i = 0; i < space->native.len; i++)
+    for (CettaIndex i = 0; i < len; i++)
         scratch_ids[i] = space_get_atom_id_at64(space, i);
     ok = imported_projected_pack_atom_ids(space->native.universe, scratch_ids,
-                                          space->native.len, out_storage,
-                                          out_bits);
+                                          len, out_storage, out_bits);
     free(scratch_ids);
     return ok;
 }
@@ -5098,8 +5111,14 @@ SpaceBridgeImportResult space_match_backend_import_bridge_space(
     Arena scratch;
     ImportedBridgeExprMemo memo;
     CettaMorkCursorHandle *cursor = NULL;
-    Space staged;
-    uint64_t loaded = 0;
+    /* The atoms decoded, in the bridge's order, which DST takes once every
+     * one is decoded.  They wait as their ids: a space holding them would
+     * keep their facts in relations, apart from the occurrences its storage
+     * lists.  Collection waits with them, since no space holds them. */
+    AtomId *items = NULL;
+    CettaCount items_len = 0;
+    CettaCount items_cap = 0;
+    TermUniverse *universe = NULL;
     SpaceBridgeImportResult outcome = SPACE_BRIDGE_IMPORT_ERROR;
 
     if (out_loaded)
@@ -5108,25 +5127,18 @@ SpaceBridgeImportResult space_match_backend_import_bridge_space(
         return SPACE_BRIDGE_IMPORT_ERROR;
     if (!dst->native.universe)
         return SPACE_BRIDGE_IMPORT_NEEDS_TEXT_FALLBACK;
+    universe = dst->native.universe;
 
     arena_init(&scratch);
     imported_bridge_expr_memo_init(&memo);
-    space_init_with_universe(&staged, dst->native.universe);
+    term_universe_collection_inhibit_enter(universe);
     cursor = cetta_mork_bridge_cursor_new(bridge);
     if (!cursor) {
-        AtomId *items = NULL;
-        CettaCount len = 0;
         if (!imported_bridge_decode_expr_rows_from_dump(
-                dst->native.universe, &scratch, &memo, bridge,
-                &items, &len)) {
+                universe, &scratch, &memo, bridge, &items, &items_len)) {
             goto done;
         }
-        for (CettaIndex i = 0; i < len; i++) {
-            space_add_atom_id(&staged, items[i]);
-            loaded++;
-        }
-        free(items);
-        goto commit_staged;
+        goto commit;
     }
 
     for (;;) {
@@ -5146,7 +5158,7 @@ SpaceBridgeImportResult space_match_backend_import_bridge_space(
         }
 
         ImportedBridgeExprDecodeResult result =
-            imported_bridge_expr_to_atom_id_cached(dst->native.universe, &scratch, &memo,
+            imported_bridge_expr_to_atom_id_cached(universe, &scratch, &memo,
                                                    bytes, len, &atom_id);
         cetta_mork_bridge_bytes_free(bytes, len);
         if (result == IMPORTED_BRIDGE_EXPR_DECODE_NEEDS_TEXT_FALLBACK) {
@@ -5155,28 +5167,29 @@ SpaceBridgeImportResult space_match_backend_import_bridge_space(
             goto done;
         }
         if (result != IMPORTED_BRIDGE_EXPR_DECODE_OK ||
-            atom_id == CETTA_ATOM_ID_NONE) {
+            atom_id == CETTA_ATOM_ID_NONE ||
+            !imported_bridge_contextual_exact_rows_append_atom(
+                &items, &items_len, &items_cap, atom_id, 1)) {
             arena_reset(&scratch, scratch_mark);
             goto done;
         }
-        space_add_atom_id(&staged, atom_id);
-        loaded++;
         arena_reset(&scratch, scratch_mark);
     }
 
-commit_staged:
-    for (CettaIndex i = 0; i < staged.native.len; i++)
-        space_add_atom_id(dst, space_get_atom_id_at64(&staged, i));
+commit:
+    for (CettaCount i = 0; i < items_len; i++)
+        space_add_atom_id(dst, items[i]);
     outcome = SPACE_BRIDGE_IMPORT_OK;
 
 done:
+    term_universe_collection_inhibit_leave(universe);
     if (cursor)
         cetta_mork_bridge_cursor_free(cursor);
-    space_free(&staged);
+    free(items);
     imported_bridge_expr_memo_free(&memo);
     arena_free(&scratch);
     if (outcome == SPACE_BRIDGE_IMPORT_OK && out_loaded)
-        *out_loaded = loaded;
+        *out_loaded = items_len;
     return outcome;
 }
 
@@ -8146,7 +8159,7 @@ static bool imported_projection_capture_from_bridge(Space *s,
         if (ok)
             ok = imported_projected_pack_space_atom_ids(
                 &staged, &snapshot, &snapshot_bits);
-        rows = staged.native.len;
+        rows = space_length64(&staged);
         space_free(&staged);
     }
     imported_bridge_expr_memo_free(&memo);

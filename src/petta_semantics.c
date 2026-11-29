@@ -1104,6 +1104,38 @@ Atom *petta_semantics_static_procedure_error(
         arena, NULL, name, arity, predicate, 1);
 }
 
+Atom *petta_semantics_static_procedure_formal(
+    Arena *arena, SymbolId name, int64_t arity) {
+    return petta_modify_permission_formal(
+        arena, "static_procedure", NULL, name, arity);
+}
+
+Atom *petta_semantics_import_into_formal(
+    Arena *arena, Atom *destination, SymbolId name, int64_t arity) {
+    if (!arena || !destination || name == SYMBOL_ID_NONE)
+        return NULL;
+    Atom *indicator = atom_expr3(arena, atom_symbol(arena, "/"),
+                                 atom_symbol_id(arena, name),
+                                 atom_int(arena, arity));
+    Atom *action = atom_expr2(arena, atom_symbol(arena, "import_into"),
+                              destination);
+    return indicator && action
+        ? atom_expr(arena, (Atom *[]){
+              atom_symbol(arena, "permission_error"), action,
+              atom_symbol(arena, "procedure"), indicator}, 4u)
+        : NULL;
+}
+
+Atom *petta_semantics_import_into_error(
+    Arena *arena, Atom *destination, SymbolId name, int64_t arity) {
+    if (!arena)
+        return NULL;
+    return petta_error_term(
+        arena,
+        petta_semantics_import_into_formal(arena, destination, name, arity),
+        petta_error_predicate_context(arena, "system", "import", 1));
+}
+
 Atom *petta_semantics_state_existence_error(Arena *arena, Atom *name) {
     if (!arena || !name)
         return NULL;

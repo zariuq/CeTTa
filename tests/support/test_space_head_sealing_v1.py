@@ -247,25 +247,35 @@ def test_import_into_sealed_importer(cetta: Path, work: Path, label: str,
 def test_sealed_module_under_prefix(cetta: Path, work: Path, label: str,
                                     flags: list, is_he: bool):
     """A prefix names the module's one instance, so the instance's seal on a
-    head seals the name the prefix gives it: the importer's extension is
-    refused, the facet's holder extends it."""
+    head seals the name the prefix gives it.  The importer may not spell that
+    name, so its extension is refused, whatever its authority; the facet's
+    holder extends the head through the name, in the instance."""
     sealed_mod = (
         "!(import! &self seal)\n"
         "(= (secret 1) initial)\n"
+        "(= (home) &self)\n"
         "!(let $w (seal:seal-head &self secret secret-brand)\n"
         "   (bind! &secret-writer (new-state $w)))\n"
         "(= (secret-writer) (get-state &secret-writer))\n"
     )
-    attempt = ("(add-atom &self (= (t:secret 2) hijacked))" if is_he
-               else "(catch (add-atom &self (= (t:secret 2) hijacked)))")
+    def attempt(call):
+        return call if is_he else f"(catch {call})"
+    refusals = (
+        "(((Error (permission_error modify static_procedure $pi) $ctx)"
+        " (add-refused $pi))"
+        " ((Error $c (SealFault $why)) (add-fault $why)) ($r (add-ok $r)))"
+    )
     main = (
         "!(import-as! &self sealed_api t)\n"
         "!(import! &self seal)\n"
         "!(seal:head-sealed? &self t:secret)\n"
-        f"!(case {attempt}\n"
-        "   (((Error $c (SealFault $why)) (add-fault $why)) ($r (add-ok $r))))\n"
+        f"!(case {attempt('(add-atom &self (= (t:secret 2) hijacked))')}\n"
+        f"   {refusals})\n"
         "!(let $w (t:secret-writer)\n"
-        "   (let $_ (seal:head-add $w &self (= (t:secret 2) authorized))\n"
+        f"   (case {attempt('(seal:head-add $w &self (= (t:secret 3) mine))')}\n"
+        f"     {refusals}))\n"
+        "!(let $w (t:secret-writer)\n"
+        "   (let $_ (seal:head-add $w (t:home) (= (t:secret 2) authorized))\n"
         "     (t:secret 2)))\n"
         "!(t:secret 1)\n"
     )
@@ -273,13 +283,14 @@ def test_sealed_module_under_prefix(cetta: Path, work: Path, label: str,
         cetta, work, {"sealed_api.metta": sealed_mod, "main.metta": main}, flags
     )
     check_eq(f"{label} sealed prefix rc", (rc, err), (0, ""))
-    tail = [strip_brackets(ln, is_he) for ln in lines[-4:]]
+    tail = [strip_brackets(ln, is_he) for ln in lines[-5:]]
     check_eq(
         f"{label} sealed prefix results",
         tail,
         [
             "True" if is_he else "true",
-            "(add-fault head-sealed)",
+            "(add-refused (/ t:secret 1))",
+            "(add-refused (/ t:secret 1))",
             "authorized",
             "initial",
         ],

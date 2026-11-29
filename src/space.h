@@ -200,7 +200,11 @@ typedef struct {
  *                               needs a bag's laws only, the last occurrence
  *                               moves into the gap instead, the cheaper
  *                               erasure `swapEngine` names, which keeps a
- *                               bag's laws and not a log's (space_rows_erase)
+ *                               bag's laws and not a log's (space_rows_erase).
+ *                               An erasure may also mark the occurrence and
+ *                               close up later, all marked at once: a stable
+ *                               erasure, so it keeps either laws
+ *                               (space_marks_admit)
  *   kept relations (space.c,    bag: a fact is counted in its head's relation
  *     space_dense.c)            and listed after the native ones
  *   PathMap, MORK bridges       bag: the bridge's trie lists what it holds in
@@ -494,6 +498,10 @@ typedef struct Space {
     void (*change_observer)(struct Space *s, void *context);
     void *change_observer_context;
     void *renamed_view;
+    /* A view import-as! made is among its dependencies: a write here that
+     * spells a name the view gives is refused
+     * (cetta_library_import_as_collision). */
+    bool links_import_as_views;
 } Space;
 
 /* ── Space sections ─────────────────────────────────────────────────────
@@ -1019,20 +1027,22 @@ static inline bool space_is_set(const Space *s) {
     return space_plan(s)->once;
 }
 /* Whether the plan reads its engine's occurrences as a bag and keeps no
- * sequence and no index of its own: the atom and set kinds, which the
- * accelerations written for plain occurrences admit (kept relations, the
- * head index, the alias scan).  A hash space keeps its atoms among its
- * native occurrences: kept relations would change the order its reads list
- * them in. */
+ * sequence of its own: the atom, hash and set kinds, which the accelerations
+ * written for plain occurrences admit (kept relations, the head index, the
+ * alias scan).  A bag's reads promise no order, so a relation may list its
+ * head's facts after the occurrences, and its reads agree with any other
+ * listing as bags; the hash kind's exact index is its lookup, beside them. */
 static inline bool space_plan_plain_bag(const Space *s) {
     const SpaceKindPlan *plan = space_plan(s);
     return plan->laws == SPACE_LAWS_BAG &&
-           plan->sequence == SPACE_SEQUENCE_NONE && !plan->exact_index;
+           plan->sequence == SPACE_SEQUENCE_NONE;
 }
 /* Whether the plan is the bag's over plain occurrences (`bagPlan`):
- * append, erase, the rows as they come.  The atom kind. */
+ * append, erase, the occurrences as they come, and no lookup of its own.
+ * The atom kind. */
 static inline bool space_plan_is_bag(const Space *s) {
-    return space_plan_plain_bag(s) && !space_plan(s)->once;
+    return space_plan_plain_bag(s) && !space_plan(s)->once &&
+           !space_plan(s)->exact_index;
 }
 /* Whether the set `s` keeps the row `atom`, which has variables, as its
  * alpha key when it admits it: a record no naming of the variables

@@ -12817,6 +12817,85 @@ bool cetta_library_import_as_private_name(Space *view, Atom *atom,
     return false;
 }
 
+/* The first symbol of ATOM that is a name GIVEN gives (a prefixed name of a
+ * module's definition), SYMBOL_ID_NONE when it holds none; *ARITY_OUT is the
+ * arity of the expression it heads, else 0. */
+static SymbolId import_as_given_symbol(const ImportAsRenames *given,
+                                       Atom *atom, uint32_t depth,
+                                       CettaExprLen *arity_out) {
+    if (!atom || depth > 100000u)
+        return SYMBOL_ID_NONE;
+    if (atom->kind == ATOM_SYMBOL) {
+        if (import_as_renamed(given, atom->sym_id) == atom->sym_id)
+            return SYMBOL_ID_NONE;
+        *arity_out = 0u;
+        return atom->sym_id;
+    }
+    if (atom->kind != ATOM_EXPR)
+        return SYMBOL_ID_NONE;
+    for (CettaExprIndex i = 0u; i < atom->expr.len; i++) {
+        SymbolId name = import_as_given_symbol(given, atom->expr.elems[i],
+                                               depth + 1u, arity_out);
+        if (name == SYMBOL_ID_NONE)
+            continue;
+        if (i == 0u && atom->expr.elems[0]->kind == ATOM_SYMBOL)
+            *arity_out = atom->expr.len - 1u;
+        return name;
+    }
+    return SYMBOL_ID_NONE;
+}
+
+/* The record of the import-as! view SPACE, NULL when SPACE is none. */
+static const CettaImportAsView *import_as_view_record(const Space *space) {
+    const CettaLoadedModule *entry = space ? space->renamed_view : NULL;
+    for (uint32_t v = 0u; entry && v < entry->import_as_view_len; v++)
+        if (entry->import_as_views[v].space == space)
+            return &entry->import_as_views[v];
+    return NULL;
+}
+
+bool cetta_library_import_as_collision(const Space *importer, Atom *atom,
+                                       SymbolId *name_out,
+                                       CettaExprLen *arity_out) {
+    if (!importer || !atom || !name_out || !arity_out)
+        return false;
+    uint32_t linked = space_dependency_count(importer);
+    for (uint32_t d = 0u; d < linked; d++) {
+        const CettaImportAsView *record =
+            import_as_view_record(space_dependency_at(importer, d));
+        if (!record)
+            continue;
+        ImportAsRenames given = import_as_view_given_names(record);
+        SymbolId name = import_as_given_symbol(&given, atom, 0u, arity_out);
+        if (name != SYMBOL_ID_NONE) {
+            *name_out = name;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Whether an own atom of IMPORTER spells a name VIEW gives: a link of VIEW
+ * into IMPORTER would read that atom's symbol as the module's. */
+static bool import_as_importer_holds_given(const Space *importer,
+                                           const CettaImportAsView *view,
+                                           SymbolId *name_out,
+                                           CettaExprLen *arity_out) {
+    ImportAsRenames given = import_as_view_given_names(view);
+    if (given.len == 0u)
+        return false;
+    CettaCount len = space_length64(importer);
+    for (CettaIndex i = space_imported_length(importer); i < len; i++) {
+        SymbolId name = import_as_given_symbol(
+            &given, space_get_at64(importer, i), 0u, arity_out);
+        if (name != SYMBOL_ID_NONE) {
+            *name_out = name;
+            return true;
+        }
+    }
+    return false;
+}
+
 /* space_theory's hook: the instance VIEW shows and, for GIVEN, the
  * module's own name of it, by which the instance's seals hold. */
 static const Space *import_as_view_instance(const Space *view, SymbolId given,
@@ -13016,7 +13095,26 @@ static bool library_import_as_shared_module(
         *module_space_out = view;
         return true;
     }
-    return library_link_he_module(space, view, eval_arena, error_out);
+    /* The importer's own symbol spelled as a name the prefix gives would be
+     * read as the module's: the import is refused, nothing linked. */
+    SymbolId clash = SYMBOL_ID_NONE;
+    CettaExprLen clash_arity = 0u;
+    const CettaImportAsView *record = import_as_view_record(view);
+    if (record && import_as_importer_holds_given(space, record, &clash,
+                                                 &clash_arity)) {
+        Atom *destination = ctx->import_as_destination
+            ? ctx->import_as_destination : atom_space(eval_arena, space);
+        *error_out = ctx->session.language_id == CETTA_LANGUAGE_PETTA
+            ? petta_semantics_import_into_error(
+                  eval_arena, destination, clash, (int64_t)clash_arity)
+            : petta_semantics_import_into_formal(
+                  eval_arena, destination, clash, (int64_t)clash_arity);
+        return false;
+    }
+    if (!library_link_he_module(space, view, eval_arena, error_out))
+        return false;
+    space->links_import_as_views = true;
+    return true;
 }
 
 static bool library_copy_loaded_module_own_atoms(

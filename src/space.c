@@ -8320,6 +8320,34 @@ static AtomId space_rows_erase(Space *s, CettaIndex raw,
     return moved;
 }
 
+/* A queue's erasure of its K oldest occurrences: its front moves on K
+ * places and no occurrence moves, as space_rows_erase moves it for one.  The
+ * head clocks hear of each, and their references go; the caller has
+ * journalled them.  The indexes are rebuilt, as for any erasure from a
+ * log. */
+static void space_rows_erase_front(Space *s, CettaIndex k,
+                                   SpaceMutationEquationProjection projection) {
+    if (k > s->native.len)
+        k = s->native.len;
+    if (space_theory_any_head_clocks_active()) {
+        for (CettaIndex row = 0u; row < k; row++)
+            space_head_clocks_note_atom_and_importers_slow(
+                s, s, space_atom_id_storage_load_at(
+                          s->native.atom_ids, s->native.atom_id_width_bits,
+                          s->native.start + row),
+                NULL, CETTA_ATOM_ID_NONE, projection);
+    }
+    space_release_rows(s, 0u, k);
+    s->native.start += k;
+    s->native.len -= k;
+    if (s->native.len == 0u)
+        s->native.start = 0u;
+    space_mark_indexes_dirty(s);
+    space_match_backend_note_remove(s);
+    space_publish_mutation_noted(
+        s, projection, SPACE_MUTATION_PREFIX_REWRITTEN, true);
+}
+
 /* Drop the references of rows [from, to), those not marked: a marked row
  * dropped its own when it was marked. */
 static void space_release_rows(Space *s, CettaIndex from, CettaIndex to) {
@@ -10850,15 +10878,30 @@ void space_settle_marks_slow(Space *s) {
  * whose removed rows are data, outside the equation and declaration
  * projections. */
 /* Whether the space removes rows by marking them: a plain native space of
- * its own rows under a plan that needs a bag's laws. */
+ * its own atoms.  A removal by marks is a stable erasure, so it keeps a log's
+ * laws as well as a bag's: a stack or a queue keeps its order while erased
+ * occurrences are marked, and closes up once, when the marks settle.  Marks
+ * count occurrences from the space's first, so a space with marks keeps its
+ * front where it is: a queue's front, moved on by its pops, is brought back
+ * to the start of its storage before its first mark
+ * (space_logical_positions_prepare), and its pops mark while it has marks
+ * (space_pop). */
 static bool space_marks_admit(const Space *s) {
     return !space_has_overlay_base(s) && !s->module_own_view &&
-           space_plan(s)->laws == SPACE_LAWS_BAG &&
            s->imported_len == 0u && !space_has_dependencies(s) &&
            stable_occurrence_transport_enabled() &&
            (s->match_backend.kind == SPACE_ENGINE_NATIVE ||
             s->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) &&
            s->native.atom_ids && s->native.start == 0u;
+}
+
+/* Whether the log S erases by marks, its front brought back to the start
+ * of its storage first when its pops moved it and it holds no marks. */
+static bool space_log_admits_marks(Space *s) {
+    if (s && s->native.start != 0u && !space_has_marks(s) &&
+        !space_has_overlay_base(s) && !s->module_own_view)
+        space_linearize(s);
+    return space_marks_admit(s);
 }
 
 /* Validate logical positions and retain their physical rows before any write.
@@ -10874,6 +10917,10 @@ static bool space_logical_positions_prepare(
         return false;
     if (count == 0u)
         return true;
+    /* A queue whose pops moved its front holds no marks: its occurrences
+     * move back to the start first, where marks count from. */
+    if (s->native.start != 0u && !space_has_marks(s))
+        space_linearize(s);
     if (!space_marks_admit(s))
         return false;
     /* A position past the rows names a fact kept in a relation: the
@@ -13825,6 +13872,7 @@ bool space_try_init_with_universe(Space *s, TermUniverse *universe) {
     s->change_observer = NULL;
     s->change_observer_context = NULL;
     s->renamed_view = NULL;
+    s->links_import_as_views = false;
     atomic_init(&s->has_user_theory, 0u);
     s->imported_equation_revision = 0u;
     s->declares_subtypes = false;
@@ -18690,9 +18738,9 @@ static bool space_priority_remove_open(Space *s, Atom *atom,
  * along: a swap's two occurrences are followed where an index can follow
  * them, the rest rebuilt by their next reader; RETAINED says which dispatch
  * projections the removal kept. */
-static void space_rows_erase_noted(Space *s, CettaIndex raw,
-                                   SpaceMutationEquationProjection projection,
-                                   SpaceDispatchRetention retained) {
+static __attribute__((nonnull(1))) void space_rows_erase_noted(
+    Space *s, CettaIndex raw, SpaceMutationEquationProjection projection,
+    SpaceDispatchRetention retained) {
     AtomId removed = CETTA_ATOM_ID_NONE;
     CettaIndex moved_from = 0u;
     bool exact_current = !s->native.exact_idx_dirty;
@@ -18728,7 +18776,13 @@ bool space_remove(Space *s, Atom *atom) {
         return removed;
     if (space_priority_remove_open(space_mutation_target(s), atom, &removed))
         return removed;
-    space_settle_marks(s);
+    /* A log keeps its marks: its removal below is one more (its occurrences
+     * are read by logical position until then).  A queue's front its pops
+     * moved goes back to the start first, where marks count from. */
+    bool log_marks = space_plan(s)->laws == SPACE_LAWS_LOG &&
+        space_log_admits_marks(s);
+    if (!log_marks)
+        space_settle_marks(s);
     s = space_mutation_target(s);
     if (!s)
         return false;
@@ -18846,7 +18900,9 @@ bool space_remove(Space *s, Atom *atom) {
     bool found = false;
     CettaIndex remove_idx = 0;
     CettaIndex own_begin = s->imported_len;
-    for (CettaIndex i = own_begin; i < s->native.len; i++) {
+    /* Logical positions: the occurrences a log has marked are passed. */
+    CettaIndex own_end = s->native.len - s->native.marked;
+    for (CettaIndex i = own_begin; i < own_end; i++) {
         Atom *candidate = space_scoped_read_at(&reads, s, i);
         if (!candidate)
             continue;
@@ -18861,7 +18917,7 @@ bool space_remove(Space *s, Atom *atom) {
     if (!found && atom_has_vars(atom)) {
         CettaIndex alpha_idx = 0;
         CettaCount alpha_count = 0;
-        for (CettaIndex i = own_begin; i < s->native.len; i++) {
+        for (CettaIndex i = own_begin; i < own_end; i++) {
             Atom *candidate = space_scoped_read_at(&reads, s, i);
             if (!candidate)
                 continue;
@@ -18878,6 +18934,13 @@ bool space_remove(Space *s, Atom *atom) {
     }
     if (!found)
         return false;
+    /* A log erases by a mark: its order is kept, and its close-up waits for
+     * the marks' settle.  An occurrence marks do not take (an equation, a
+     * declaration) is erased at once, the marks settled first. */
+    if (log_marks && space_remove_logical_positions(s, &remove_idx, 1u))
+        return true;
+    if (s->native.marked != 0u)
+        space_settle_marks_slow(s);
 
     SpaceMutationEquationProjection equation_projection =
         space_local_removal_equation_projection(s, remove_idx);
@@ -18943,6 +19006,40 @@ bool space_remove_atom_id(Space *s, AtomId atom_id) {
     return space_remove_atom_id_rows(s, atom_id);
 }
 
+/* The logical position of a log's oldest live copy of ATOM_ID, among its
+ * own occurrences (a log admitting marks imports nothing): through its exact
+ * index while that is current, else its occurrences read in turn, the
+ * marked passed. */
+static bool space_log_oldest_copy(Space *s, AtomId atom_id,
+                                  CettaIndex *position_out) {
+    SpaceNativeStorage *n = &s->native;
+    if (n->exact_idx_dirty && n->marked == 0u)
+        ensure_exact_index(s);
+    if (!n->exact_idx_dirty && space_keeps_exact_index(s) &&
+        atom_id_is_exact_indexable(s, atom_id)) {
+        CettaIndex *rows = NULL;
+        CettaIndex count = exact_index_rows(&n->exact_idx, atom_id, &rows);
+        CettaIndex row = count ? rows[0] : 0u;
+        free(rows);
+        if (count == 0u)
+            return false;
+        *position_out = n->marked ? space_row_logical(s, row) : row;
+        return true;
+    }
+    size_t width = space_atom_id_width_bytes_bits(n->atom_id_width_bits);
+    for (CettaIndex row = 0u; row < n->len; row++) {
+        if (n->marked != 0u && space_marks_row_marked(n, row))
+            continue;
+        if (space_atom_id_storage_load_at(
+                n->atom_ids + (size_t)n->start * width, n->atom_id_width_bits,
+                row) != atom_id)
+            continue;
+        *position_out = n->marked ? space_row_logical(s, row) : row;
+        return true;
+    }
+    return false;
+}
+
 static bool space_remove_atom_id_rows(Space *s, AtomId atom_id) {
     Space *target = space_mutation_target(s);
     if (target && space_is_priority(target) && !space_has_overlay_base(target) &&
@@ -18953,7 +19050,13 @@ static bool space_remove_atom_id_rows(Space *s, AtomId atom_id) {
         if (space_priority_remove_ground(target, atom, false, &removed))
             return removed;
     }
-    space_settle_marks(s);
+    /* A log keeps its marks: its removal below is one more (its occurrences
+     * are read by logical position until then).  A queue's front its pops
+     * moved goes back to the start first, where marks count from. */
+    bool log_marks = space_plan(s)->laws == SPACE_LAWS_LOG &&
+        space_log_admits_marks(s);
+    if (!log_marks)
+        space_settle_marks(s);
     s = space_mutation_target(s);
     if (!s || atom_id == CETTA_ATOM_ID_NONE)
         return false;
@@ -19006,6 +19109,21 @@ static bool space_remove_atom_id_rows(Space *s, AtomId atom_id) {
         if (!found)
             return false;
         start = first;
+    }
+    /* A log takes its oldest copy and erases it by a mark: the copy is
+     * found by its exact index where the log keeps one current, which marked
+     * occurrences leave when marked, else by its live occurrences in turn;
+     * an occurrence marks do not take is erased at once, the marks settled
+     * first. */
+    if (log_marks) {
+        CettaIndex position = 0u;
+        if (!space_log_oldest_copy(s, atom_id, &position))
+            return false;
+        if (space_remove_logical_positions(s, &position, 1u))
+            return true;
+        if (s->native.marked != 0u)
+            space_settle_marks_slow(s);
+        start = position;
     }
     for (CettaIndex i = start; i < s->native.len; i++) {
         if (space_get_atom_id_at64(s, i) != atom_id)
@@ -19182,6 +19300,22 @@ static bool space_contract_occurrence_mask(
         for (CettaIndex i = 0u; i < logical_len && i < mask_len; i++)
             if (remove_mask[i] != 0u)
                 space_journal_note(s, space_get_atom_id_at64(s, i), -1);
+    }
+    /* A queue's oldest atoms leave as its pops take them: the queue plan's
+     * erasure moves its front on, and no occurrence moves. */
+    if (!settling && space_pops_oldest(s) && !space_has_overlay_base(s) &&
+        space_dense_facts(s) == 0u &&
+        space_match_backend_materialize_native_storage(s, NULL) &&
+        s->native.len == logical_len) {
+        CettaIndex prefix = 0u;
+        while (prefix < removed && remove_mask[prefix] != 0u)
+            prefix++;
+        if (prefix == removed) {
+            space_rows_erase_front(s, removed, equation_projection);
+            if (out_removed)
+                *out_removed = removed;
+            return true;
+        }
     }
 
     if (stable_occurrence_transport_enabled() && !space_has_overlay_base(s) &&
@@ -20003,10 +20137,30 @@ static bool space_priority_truncate(Space *s, CettaCount new_len) {
     return removed;
 }
 
+/* A log's pop while it holds marks: its end's atom is erased by one more
+ * mark, so pops between removals leave the close-up to the marks' one
+ * settle.  False, with nothing removed, where the occurrence is not marks'
+ * to take (an equation, a declaration): the caller then settles and erases. */
+static bool space_pop_by_mark(Space *s, Atom **out) {
+    CettaCount logical_len = space_length64(s);
+    if (logical_len == 0u || space_dense_facts(s) != 0u)
+        return false;
+    CettaIndex at = space_pops_oldest(s) ? 0u : logical_len - 1u;
+    Atom *top = space_get_at64(s, at);
+    if (!top || !space_remove_logical_positions(s, &at, 1u))
+        return false;
+    if (out)
+        *out = top;
+    return true;
+}
+
 bool space_pop(Space *s, Atom **out) {
     if (!space_proof_prepare_mutation(s)) return false;
     if (space_is_priority(s))
         return space_priority_pop(s, out);
+    if (space_has_marks(s) && !space_has_overlay_base(s) &&
+        space_pop_by_mark(s, out))
+        return true;
     space_dense_settle(s, SYMBOL_ID_NONE);
     space_prepare_prefix_rewrite(s);
     CettaCount logical_len;
@@ -21053,7 +21207,7 @@ Atom *get_grounded_type(Arena *a, Atom *atom) {
         const Space *space = (const Space *)atom->ground.ptr;
         const char *space_type =
             space_is_set(space) ? "atom" : space_plan(space)->name;
-        if (space && space_plan_plain_bag(space) &&
+        if (space && space_plan_is_bag(space) &&
             space_engine_uses_pathmap(space->match_backend.kind))
             space_type = "pathmap";
         return atom_expr2(a, atom_symbol_literal(a, "Space"),

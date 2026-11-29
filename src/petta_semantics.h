@@ -461,6 +461,20 @@ Atom *petta_semantics_cyclic_term_error(
  * static predicate that static-import! made of a space's rows. */
 Atom *petta_semantics_static_procedure_error(
     Arena *arena, SymbolId name, int64_t arity, const char *predicate);
+/* permission_error(modify, static_procedure, Name/Arity) alone: a write to a
+ * space that import-as! gave a module's names would spell one of them
+ * (cetta_library_import_as_collision), the module's procedure, which the
+ * write may not modify. */
+Atom *petta_semantics_static_procedure_formal(
+    Arena *arena, SymbolId name, int64_t arity);
+/* permission_error(import_into(Destination), procedure, Name/Arity), and
+ * that term in context(system:import/1, _): import-as! would give a
+ * module's name the spelling Name, which the destination holds already as
+ * its own (cetta_library_import_as_collision). */
+Atom *petta_semantics_import_into_formal(
+    Arena *arena, Atom *destination, SymbolId name, int64_t arity);
+Atom *petta_semantics_import_into_error(
+    Arena *arena, Atom *destination, SymbolId name, int64_t arity);
 /* permission_error(modify, private_procedure, Name/Arity), and that term in
  * context(system:Predicate/1, _): a write addressed to a name import-as!
  * gave a module instance spells a definition of the module by the module's
