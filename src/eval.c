@@ -1624,6 +1624,13 @@ static StateCell *payload_resolve_state_write(Arena *a, StateCell *cell);
 static Space *resolve_registry_space_payload(Registry *r, Atom *ref);
 static Space *resolve_single_space_arg_write(Space *s, Arena *a, Atom *space_expr,
                                              int fuel);
+static Space *resolve_single_space_arg_write_spelled(Space *s, Arena *a,
+                                                     Atom *space_expr,
+                                                     int fuel,
+                                                     Atom **payload);
+static Space *resolve_single_space_arg_write_unrenamed(Space *s, Arena *a,
+                                                       Atom *space_expr,
+                                                       int fuel);
 
 static uint64_t eval_monotonic_ns(void) {
     struct timespec ts;
@@ -1816,6 +1823,10 @@ static StateCell *payload_resolve_state_read(StateCell *cell) {
 
 static Space *payload_resolve_space_write(Space *sp) {
     Space *redirect;
+    /* A name import-as! gave a module instance is written through to the
+     * instance (eval_write_target_spelled spells the written atom). */
+    if (sp && sp->renamed_view)
+        sp = cetta_library_import_as_write_target(sp, NULL, NULL);
     sp = space_mutation_target(sp);
     if (g_library_context && g_library_context->import_space_alias_len)
         sp = cetta_library_import_execution_space(g_library_context, sp);
@@ -1841,6 +1852,49 @@ static Space *payload_resolve_space_write(Space *sp) {
         return NULL;
     }
     return redirect;
+}
+
+/* A write of *PAYLOAD addressed to TARGET.  A name import-as! gave a module
+ * instance writes to the instance, *PAYLOAD spelled in the instance's names,
+ * and the instance is the write's space as any space is. */
+static inline Space *eval_write_target_spelled(Space *target, Arena *arena,
+                                               Atom **payload) {
+    if (__builtin_expect(!target || !target->renamed_view, 1))
+        return target;
+    return payload_resolve_space_write(
+        cetta_library_import_as_write_target(target, arena, payload));
+}
+
+/* The refusal of a write of PAYLOAD addressed to TARGET, a name import-as!
+ * gave a module instance, when PAYLOAD spells a definition of the module by
+ * the module's own name: through that name the definition is the one the
+ * prefix gives, and the module's own spelling is the writer's symbol, which
+ * the instance cannot hold apart from the definition.  A refused write has
+ * no effects (P-ERR-5); PeTTa raises the reference's permission error, in
+ * the context of the predicate the write uses, HE answers the call with
+ * it.  NULL when the write is admitted. */
+static __attribute__((noinline, cold)) Atom *eval_import_as_write_refusal(
+        Space *target, Arena *arena, Atom *call, Atom *payload,
+        bool removal) {
+    SymbolId name = SYMBOL_ID_NONE;
+    CettaExprLen arity = 0u;
+    if (!target || !target->renamed_view || !arena || !payload ||
+        !cetta_library_import_as_private_name(target, payload, &name,
+                                              &arity))
+        return NULL;
+    bool petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+    Atom *err = petta
+        ? petta_semantics_private_procedure_error(
+              arena, name, (int64_t)arity, removal ? "retract" : "assertz")
+        : NULL;
+    if (!petta) {
+        Atom *formal = petta_semantics_private_procedure_formal(
+            arena, name, (int64_t)arity);
+        err = formal && call ? atom_error(arena, call, formal) : formal;
+    }
+    if (petta && err)
+        petta_eval_raise(err);
+    return err;
 }
 
 static StateCell *payload_resolve_state_write(Arena *a, StateCell *cell) {
@@ -2699,9 +2753,13 @@ static Atom *rewrite_error_call(Arena *a, Atom *syntax_atom, Atom *result) {
  * callers establish public-name policy and synchronous argument lifetime. */
 static inline bool dispatch_native_implementation(Space *space, Arena *arena,
     Atom *head, Atom **arguments, uint32_t count, CettaCallOutcome *outcome) {
-    return grounded_call(arena, head, arguments, count, outcome) ||
-        (g_library_context && cetta_library_call_native(g_library_context,
-            space, arena, head, arguments, count, outcome));
+    /* A library's native goes to the libraries, which alone serve it. */
+    if (!(head && head->kind == ATOM_SYMBOL &&
+          grounded_dispatch_declines_head(head->sym_id)) &&
+        grounded_call(arena, head, arguments, count, outcome))
+        return true;
+    return g_library_context && cetta_library_call_native(g_library_context,
+            space, arena, head, arguments, count, outcome);
 }
 
 /* Alias presentation may name the public scalar call, but never changes
@@ -3792,7 +3850,7 @@ static bool petta_space_remove_pattern_impl(
      * on and no row moves, where a removal elsewhere closes the gap it
      * leaves. */
     if (take && !prepared && receipt_len == take_copies &&
-        space_is_queue(space) && !space->overlay_base) {
+        space_pops_oldest(space) && !space->overlay_base) {
         bool front = true;
         for (CettaCount i = 0u; front && i < receipt_len; i++)
             front = removed_positions[i] == i;
@@ -8319,6 +8377,13 @@ EvalSpaceMutationEffect eval_apply_space_addition_unchecked_static_from_source(
         .error = NULL,
         .emit_result = true,
     };
+    if (__builtin_expect(target && target->renamed_view, 0)) {
+        effect.error = eval_import_as_write_refusal(
+            target, arena, call, payload, false);
+        if (effect.error)
+            return effect;
+    }
+    target = eval_write_target_spelled(target, arena, &payload);
     if (!target || !arena || !call || !payload) {
         effect.emit_result = false;
         return effect;
@@ -8432,6 +8497,16 @@ static inline __attribute__((always_inline))
 EvalSpaceMutationEffect eval_apply_space_addition(
         Space *target, Arena *arena, Atom *call, Atom *payload,
         bool suppress_duplicate) {
+    if (__builtin_expect(target && target->renamed_view, 0)) {
+        Atom *refusal = eval_import_as_write_refusal(
+            target, arena, call, payload, false);
+        if (refusal)
+            return (EvalSpaceMutationEffect){
+                .error = refusal,
+                .emit_result = true,
+            };
+    }
+    target = eval_write_target_spelled(target, arena, &payload);
     if (__builtin_expect(space_theory_any_head_authority_seals_active(), 0)) {
         Atom *seal_err = eval_check_head_seal_slow(target, arena, call, payload);
         if (seal_err)
@@ -8461,6 +8536,13 @@ static EvalSpaceMutationEffect eval_apply_space_removal(
         .error = NULL,
         .emit_result = true,
     };
+    if (__builtin_expect(target && target->renamed_view, 0)) {
+        effect.error = eval_import_as_write_refusal(
+            target, arena, call, payload, true);
+        if (effect.error)
+            return effect;
+    }
+    target = eval_write_target_spelled(target, arena, &payload);
     if (__builtin_expect(space_theory_any_head_authority_seals_active(), 0)) {
         Atom *seal_err = eval_check_head_seal_slow(target, arena, call, payload);
         if (seal_err) {
@@ -8478,7 +8560,7 @@ static EvalSpaceMutationEffect eval_apply_space_removal(
     }
     /* A row static-import! loaded is static data. */
     Atom *static_refusal = petta_static_rows_refusal(
-        arena, target, payload, "retractall");
+        arena, target, payload, "retract");
     if (static_refusal) {
         effect.error = static_refusal;
         return effect;
@@ -8584,7 +8666,8 @@ static bool dispatch_native_space_mutation(Space *s, Arena *a, Atom *head,
         return true;
     }
 
-    Space *target = resolve_single_space_arg_write(s, a, space_ref, fuel);
+    Space *target = resolve_single_space_arg_write_spelled(
+        s, a, space_ref, fuel, &payload);
     if (!target)
         target = petta_ensure_named_space(s, a, space_ref);
     if (!target) {
@@ -21099,8 +21182,33 @@ static bool emit_add_atoms_from_evaluated_tuple(
             }
         }
     }
-    Space *target = resolve_single_space_arg_write(
-        s, a, ready_space, fuel);
+    Space *named = petta_space_expression_is_algebra(ready_space)
+        ? NULL : resolve_single_space_arg(s, a, ready_space, fuel);
+    if (named && named->renamed_view && item_count) {
+        /* An atom the name refuses refuses the batch before any element is
+         * stored, as a refused add-atom refuses its atom. */
+        for (CettaExprIndex i = 0u; i < item_count; i++) {
+            Atom *refusal = eval_import_as_write_refusal(
+                named, a, call_atom, logical_items[i], false);
+            if (refusal) {
+                outcome_set_add(os, refusal, &empty);
+                return true;
+            }
+        }
+        /* Each atom is spelled for the module instance the name writes to. */
+        Atom **spelled = arena_alloc(a, sizeof(*spelled) * item_count);
+        if (!spelled)
+            return false;
+        Space *instance = named;
+        for (CettaExprIndex i = 0u; i < item_count; i++) {
+            spelled[i] = logical_items[i];
+            instance = cetta_library_import_as_write_target(named, a,
+                                                            &spelled[i]);
+        }
+        logical_items = spelled;
+        named = instance;
+    }
+    Space *target = payload_resolve_space_write(named);
     if (!target && eval_current_language_id() == CETTA_LANGUAGE_PETTA)
         target = petta_ensure_named_space(s, a, ready_space);
     if (!target && eval_current_language_id() == CETTA_LANGUAGE_PETTA) {
@@ -21947,61 +22055,30 @@ typedef enum {
     ORDERED_SPACE_GET, ORDERED_SPACE_TRUNCATE,
 } OrderedSpaceOperation;
 
-static OrderedSpaceOperation ordered_space_operation(SymbolId head, SpaceKind *kind) {
-    if (head == g_builtin_syms.space_stack_peek) {
-        *kind = SPACE_KIND_STACK;
-        return ORDERED_SPACE_PEEK;
-    }
-    if (head == g_builtin_syms.space_stack_pop) {
-        *kind = SPACE_KIND_STACK;
-        return ORDERED_SPACE_POP;
-    }
-    if (head == g_builtin_syms.space_stack_get) {
-        *kind = SPACE_KIND_STACK;
-        return ORDERED_SPACE_GET;
-    }
-    if (head == g_builtin_syms.space_stack_truncate) {
-        *kind = SPACE_KIND_STACK;
-        return ORDERED_SPACE_TRUNCATE;
-    }
-    if (head == g_builtin_syms.space_queue_peek) {
-        *kind = SPACE_KIND_QUEUE;
-        return ORDERED_SPACE_PEEK;
-    }
-    if (head == g_builtin_syms.space_queue_pop) {
-        *kind = SPACE_KIND_QUEUE;
-        return ORDERED_SPACE_POP;
-    }
-    if (head == g_builtin_syms.space_queue_get) {
-        *kind = SPACE_KIND_QUEUE;
-        return ORDERED_SPACE_GET;
-    }
-    if (head == g_builtin_syms.space_queue_truncate) {
-        *kind = SPACE_KIND_QUEUE;
-        return ORDERED_SPACE_TRUNCATE;
-    }
-    if (head == g_builtin_syms.space_priority_peek) {
-        *kind = SPACE_KIND_PRIORITY;
-        return ORDERED_SPACE_PEEK;
-    }
-    if (head == g_builtin_syms.space_priority_pop) {
-        *kind = SPACE_KIND_PRIORITY;
-        return ORDERED_SPACE_POP;
-    }
-    if (head == g_builtin_syms.space_priority_get) {
-        *kind = SPACE_KIND_PRIORITY;
-        return ORDERED_SPACE_GET;
-    }
-    if (head == g_builtin_syms.space_priority_truncate) {
-        *kind = SPACE_KIND_PRIORITY;
-        return ORDERED_SPACE_TRUNCATE;
-    }
-    return ORDERED_SPACE_NONE;
-}
+/* A sequence's own operations, by kind: space:KIND:OP. */
+#define ORDERED_SPACE_OPERATIONS(X)                                        \
+    X(space_stack_peek, SPACE_KIND_STACK, ORDERED_SPACE_PEEK)              \
+    X(space_stack_pop, SPACE_KIND_STACK, ORDERED_SPACE_POP)                \
+    X(space_stack_get, SPACE_KIND_STACK, ORDERED_SPACE_GET)                \
+    X(space_stack_truncate, SPACE_KIND_STACK, ORDERED_SPACE_TRUNCATE)      \
+    X(space_queue_peek, SPACE_KIND_QUEUE, ORDERED_SPACE_PEEK)              \
+    X(space_queue_pop, SPACE_KIND_QUEUE, ORDERED_SPACE_POP)                \
+    X(space_queue_get, SPACE_KIND_QUEUE, ORDERED_SPACE_GET)                \
+    X(space_queue_truncate, SPACE_KIND_QUEUE, ORDERED_SPACE_TRUNCATE)      \
+    X(space_priority_peek, SPACE_KIND_PRIORITY, ORDERED_SPACE_PEEK)        \
+    X(space_priority_pop, SPACE_KIND_PRIORITY, ORDERED_SPACE_POP)          \
+    X(space_priority_get, SPACE_KIND_PRIORITY, ORDERED_SPACE_GET)          \
+    X(space_priority_truncate, SPACE_KIND_PRIORITY, ORDERED_SPACE_TRUNCATE)
 
-static const char *ordered_space_empty_error_symbol(const Space *space) {
-    return space_is_priority(space) ? "EmptyPrioritySpace"
-        : space_is_queue(space) ? "EmptyQueueSpace" : "EmptyStackSpace";
+static OrderedSpaceOperation ordered_space_operation(SymbolId head, SpaceKind *kind) {
+#define ORDERED_SPACE_OPERATION(field, k, op)                              \
+    if (head == g_builtin_syms.field) {                                    \
+        *kind = k;                                                         \
+        return op;                                                         \
+    }
+    ORDERED_SPACE_OPERATIONS(ORDERED_SPACE_OPERATION)
+#undef ORDERED_SPACE_OPERATION
+    return ORDERED_SPACE_NONE;
 }
 
 static Atom *space_backend_error_if_set(Arena *a, Atom *call) {
@@ -22443,6 +22520,43 @@ static Space *resolve_single_space_arg_write(Space *s, Arena *a, Atom *space_exp
         resolve_single_space_arg(s, a, space_expr, fuel));
 }
 
+/* The space a write of *PAYLOAD goes to, as resolve_single_space_arg_write
+ * finds it, with *PAYLOAD spelled for it: a name import-as! gave a module
+ * instance writes to the instance, in the instance's names. */
+static Space *resolve_single_space_arg_write_spelled(Space *s, Arena *a,
+                                                     Atom *space_expr,
+                                                     int fuel,
+                                                     Atom **payload) {
+    if (petta_space_expression_is_algebra(space_expr))
+        return NULL;
+    Space *named = resolve_single_space_arg(s, a, space_expr, fuel);
+    /* A write the name refuses (eval_import_as_write_refusal) stays
+     * addressed to the name, unspelled, where the mutation refuses it. */
+    SymbolId private_name = SYMBOL_ID_NONE;
+    CettaExprLen private_arity = 0u;
+    if (named && named->renamed_view && payload && *payload &&
+        cetta_library_import_as_private_name(named, *payload, &private_name,
+                                             &private_arity))
+        return named;
+    if (named && named->renamed_view)
+        named = cetta_library_import_as_write_target(named, a, payload);
+    return payload_resolve_space_write(named);
+}
+
+/* A space that a write must spell its atoms for (a name import-as! gave a
+ * module instance) is not written by the batched paths, which store the
+ * atoms as they are given. */
+static Space *resolve_single_space_arg_write_unrenamed(Space *s, Arena *a,
+                                                       Atom *space_expr,
+                                                       int fuel) {
+    if (petta_space_expression_is_algebra(space_expr))
+        return NULL;
+    Space *named = resolve_single_space_arg(s, a, space_expr, fuel);
+    if (named && named->renamed_view)
+        return NULL;
+    return payload_resolve_space_write(named);
+}
+
 static Space *space_algebra_private_result(void) {
     Space *ns = cetta_malloc(sizeof(Space));
     if (!ns)
@@ -22848,7 +22962,8 @@ static bool try_effect_batch_append_let_units(Space *s, Arena *a,
         result_set_free(&ctx.errors);
         return false;
     }
-    Space *target = resolve_single_space_arg_write(s, a, space_ref, fuel);
+    Space *target = resolve_single_space_arg_write_unrenamed(
+        s, a, space_ref, fuel);
     if (!target) {
         result_set_free(&ctx.errors);
         return false;
@@ -23302,6 +23417,27 @@ Space *eval_space_snapshot_clone(Space *src, Arena *a) {
 const char *space_module_display_name(const void *space) {
     return g_library_context
         ? cetta_library_module_space_name(g_library_context, space) : NULL;
+}
+
+/* The first token, in binding order, that the registry in force, or else the
+ * program's own, binds to SPACE; read by the space's identity only. */
+const char *space_token_display_name(const void *space) {
+    Registry *registries[2] = {
+        g_registry,
+        g_library_context ? g_library_context->top_module_registry : NULL,
+    };
+    for (uint32_t r = 0u; space && r < 2u; r++) {
+        Registry *registry = registries[r];
+        if (!registry || (r == 1u && registry == registries[0]))
+            continue;
+        for (uint32_t i = 0u; i < registry->len; i++) {
+            const Atom *value = registry->entries[i].value;
+            if (value && value->kind == ATOM_GROUNDED &&
+                value->ground.gkind == GV_SPACE && value->ground.ptr == space)
+                return symbol_bytes(g_symbols, registry->entries[i].key);
+        }
+    }
+    return NULL;
 }
 
 /* Put the words a registry binds into `atom`, as HE's tokenizer reads a
@@ -27378,8 +27514,8 @@ bool eval_space_mutation_contract_kind(
         outcome_set_add(outcomes, mork_handle_error, &empty);
         return true;
     }
-    Space *target = resolve_single_space_arg_write(
-        root, arena, space_ref, fuel);
+    Space *target = resolve_single_space_arg_write_spelled(
+        root, arena, space_ref, fuel, &payload);
     if (!target)
         target = petta_ensure_named_space(root, arena, space_ref);
     if (!target) {
@@ -45979,11 +46115,12 @@ static bool petta_eval_machine_tabled_relation_admissible(
         !eval_context->transaction &&
         eval_context->library_context &&
         eval_context->library_context->petta_program;
-    /* Ordinary PeTTa tabling has SWI's static-world contract: tabled
-     * predicates may be impure, and completed answers persist until explicit
-     * table control clears them.  The extended profile opts into CeTTa's
-     * stronger revision-indexed discipline and therefore requires a proof
-     * that table generation cannot replay or suppress effects. */
+    /* Ordinary PeTTa tabling admits impure tabled predicates, as SWI's
+     * does: completed answers persist across data writes and are computed
+     * afresh after a program change (PETTA_TABLE_MUTATION_PROGRAM_GUARDED).
+     * The extended profile opts into CeTTa's stronger revision-indexed
+     * discipline and therefore requires a proof that table generation cannot
+     * replay or suppress effects. */
     bool relation_admitted = context_admitted &&
         (!active_profile_is_petta_extended() ||
          petta_program_relation_table_safe(
@@ -46002,14 +46139,182 @@ static bool petta_eval_machine_tabled_relation_admissible(
     return relation_admitted;
 }
 
+/* The extended profile keeps a declared table over heads decided at run
+ * time exactly where the evidence shows it cannot replay or suppress an
+ * effect: the relation is free of every statically known effect, and each
+ * call its generation resolves is checked by
+ * petta_eval_machine_guard_resolved_call before it runs. */
+static bool petta_eval_machine_tabled_relation_guarded(
+    void *context, Space *space,
+    SymbolId head, CettaExprLen arity) {
+    PettaEvalMachineContext *eval_context = context;
+    bool guarded = eval_context && !eval_context->transaction &&
+        eval_context->library_context &&
+        eval_context->library_context->petta_program &&
+        active_profile_is_petta_extended() &&
+        petta_program_relation_safety(
+            eval_context->library_context->petta_program,
+            space, head, arity) == PETTA_RELATION_SAFETY_GUARDED_DYNAMIC;
+    if (g_active_petta_table_safety_trace) {
+        fprintf(stderr,
+                "[petta-table-admission] head=%s arity=%u guarded=%u\n",
+                symbol_bytes(g_symbols, head), (unsigned)arity,
+                guarded ? 1u : 0u);
+    }
+    return guarded;
+}
+
+/* Whether the guard admits CALL, an application whose head is an
+ * expression, by what applying the head runs.  A lambda runs its body with
+ * its parameters bound to the arguments' values, and the machine reaches
+ * the body's occurrences with no plan, so no guard reads them: the call is
+ * admitted when the table-safety scan proves the body free of effects
+ * (petta_program_unplanned_term_effect_free).  Given fewer arguments than
+ * its parameters, it runs nothing: the application is a partial value.
+ * Given more, what the body returns takes the rest in an application of its
+ * own, which the guard reads where it runs.  A partial value applies its
+ * base to the arguments it holds and the new ones, and that call is
+ * classified now, as a written one is: a completion carrying type evidence
+ * continues its typed call without another dispatch.  Any other expression
+ * head is a computation whose callable no scan reads before it runs, and
+ * the typed routes apply its value with no dispatch the guard reads: the
+ * call is refused. */
+static bool petta_eval_machine_guard_admits_callable_head(
+    PettaProgram *program, Space *space, Atom *call, uint32_t depth) {
+    if (!program || !call || call->kind != ATOM_EXPR || call->expr.len == 0u ||
+        depth > 16u)
+        return false;
+    Atom *head = call->expr.elems[0];
+    CettaExprLen arguments = call->expr.len - 1u;
+    Atom *base = NULL;
+    Atom *held = NULL;
+    if (petta_semantics_partial_view(head, &base, &held)) {
+        if (!base || !held || held->kind != ATOM_EXPR ||
+            held->expr.len > UINT32_MAX || call->expr.len > UINT32_MAX ||
+            !cetta_expr_len_mul_fits_size(held->expr.len + call->expr.len,
+                                          sizeof(Atom *)))
+            return false;
+        Arena scratch;
+        arena_init(&scratch);
+        arena_set_runtime_kind(&scratch, CETTA_ARENA_RUNTIME_KIND_SCRATCH);
+        arena_set_hashcons(&scratch, NULL);
+        CettaExprLen length = held->expr.len + call->expr.len;
+        Atom **elements = arena_alloc(&scratch,
+                                      sizeof(*elements) * (size_t)length);
+        bool admitted = false;
+        if (elements) {
+            elements[0] = base;
+            memcpy(elements + 1u, held->expr.elems,
+                   sizeof(*elements) * (size_t)held->expr.len);
+            memcpy(elements + 1u + held->expr.len, call->expr.elems + 1u,
+                   sizeof(*elements) * (size_t)arguments);
+            Atom *expansion = atom_expr(&scratch, elements, length);
+            admitted = expansion &&
+                (base->kind == ATOM_EXPR
+                     ? petta_eval_machine_guard_admits_callable_head(
+                           program, space, expansion, depth + 1u)
+                     : petta_program_classify_resolved_call(
+                           program, space, expansion) !=
+                           PETTA_RESOLVED_CALL_UNSAFE);
+        }
+        arena_free(&scratch);
+        return admitted;
+    }
+    Atom *body = NULL;
+    if (petta_semantics_nullary_lambda_body(head, &body))
+        return body &&
+            petta_program_unplanned_term_effect_free(program, space, body);
+    CettaExprLen arity = 0u;
+    if (!petta_semantics_lambda_body(head, NULL) ||
+        !petta_semantics_lambda_arity(head, &arity))
+        return false;
+    if (arguments < arity)
+        return true;
+    /* The parameters LAMBDA_READY opens: one per argument while the body
+     * is a lambda. */
+    CettaExprLen taken = 0u;
+    body = head;
+    while (taken < arguments && petta_semantics_lambda_body(body, &body))
+        taken++;
+    if (taken == 0u ||
+        !cetta_expr_len_mul_fits_size(taken, sizeof(Atom *)))
+        return false;
+    Arena scratch;
+    arena_init(&scratch);
+    arena_set_runtime_kind(&scratch, CETTA_ARENA_RUNTIME_KIND_SCRATCH);
+    arena_set_hashcons(&scratch, NULL);
+    Atom **parameters = arena_alloc(&scratch,
+                                    sizeof(*parameters) * (size_t)taken);
+    bool admitted = false;
+    if (parameters) {
+        bool made = true;
+        for (CettaExprIndex index = 0u; made && index < taken; index++) {
+            parameters[index] =
+                atom_var_with_id(&scratch, "_", fresh_var_id());
+            made = parameters[index] != NULL;
+        }
+        Atom *opened = made
+            ? cetta_petta_open_callable_parameters(
+                  &scratch, head, parameters, taken)
+            : NULL;
+        admitted = opened &&
+            petta_program_unplanned_term_effect_free(program, space, opened);
+    }
+    arena_free(&scratch);
+    return admitted;
+}
+
+/* The guard of a guarded generation: the call a dynamically headed
+ * application resolved to, or any other call it runs, is admitted when the
+ * same classification that admits the Prime relational plan's calls finds
+ * it effect-free (petta_program_classify_resolved_call), or, for a head
+ * that is an expression, when what applying it runs is free of effects
+ * (petta_eval_machine_guard_admits_callable_head); refused, the generation
+ * is abandoned before the call runs. */
+static bool petta_eval_machine_guard_resolved_call(
+    void *opaque, Space *space, Arena *arena,
+    Atom *resolved_call, Atom **prepared_call) {
+    (void)arena;
+    if (prepared_call)
+        *prepared_call = NULL;
+    if (!resolved_call || !prepared_call)
+        return false;
+    PettaEvalMachineContext *context = opaque;
+    PettaProgram *program = context && context->library_context
+        ? context->library_context->petta_program : NULL;
+    /* An application whose head is a variable no value is bound to applies
+     * nothing: PeTTa keeps it data, as a let's pattern is. */
+    bool expression_head =
+        resolved_call->kind == ATOM_EXPR && resolved_call->expr.len > 0u &&
+        resolved_call->expr.elems[0]->kind == ATOM_EXPR &&
+        resolved_call->expr.elems[0]->expr.len > 0u;
+    bool admitted =
+        (resolved_call->kind == ATOM_EXPR && resolved_call->expr.len > 0u &&
+         resolved_call->expr.elems[0]->kind == ATOM_VAR) ||
+        (expression_head
+             ? petta_eval_machine_guard_admits_callable_head(
+                   program, space, resolved_call, 0u)
+             : petta_program_classify_resolved_call(
+                   program, space, resolved_call) !=
+                   PETTA_RESOLVED_CALL_UNSAFE);
+    if (!admitted && g_active_petta_table_safety_trace) {
+        fprintf(stderr, "[petta-table-guard] refused call=");
+        atom_print(resolved_call, stderr);
+        fputc('\n', stderr);
+    }
+    if (admitted)
+        *prepared_call = resolved_call;
+    return admitted;
+}
+
 static bool petta_eval_machine_equation_activation_relation_admissible(
     void *context, Space *space,
     SymbolId head, CettaExprLen arity) {
     PettaEvalMachineContext *eval_context = context;
     /* Persistent table answers and delayed equation bodies have different
-     * effect laws.  Base PeTTa follows SWI's static-world table contract, but
-     * equation activation may bypass the ordinary materialization boundary and
-     * therefore remains restricted to relations proved effect-safe. */
+     * effect laws.  Base PeTTa admits impure tabled relations, as SWI does,
+     * but equation activation may bypass the ordinary materialization boundary
+     * and therefore remains restricted to relations proved effect-safe. */
     return eval_context && !eval_context->transaction &&
            eval_context->library_context &&
            eval_context->library_context->petta_program &&
@@ -47502,7 +47807,7 @@ static const PettaPlanNode *petta_eval_translation_plan_current(
         .features = library_context->active_mask,
     };
     return petta_program_plan_transient(
-        library_context->petta_program, expression, &environment);
+        library_context->petta_program, space, expression, &environment);
 }
 
 static const PettaPlanNode *petta_eval_machine_translate_source(
@@ -47622,10 +47927,53 @@ static bool petta_eval_machine_answer_authority_token(
 /* The region's native instruction uses the same invocation boundary as
  * ordinary calls. Its generated strict/pure description is a candidate,
  * not type or dispatch authority: these checks observe the current space.
- * HE retains its completion/type protocol until that adapter is migrated. */
+ * A library's native operation outside that table, pure or stateful, is
+ * applied here as the machine applies it to its arguments' values as a
+ * ready call (petta_eval_machine_apply_ready_values): the program gives its
+ * head no equation, no rule, table or memo, and no declaration but those
+ * that leave the call as an undeclared one (%Undefined% throughout); its
+ * value is the call's one answer, as the ready delivery takes it.  HE
+ * retains its completion/type protocol until that adapter is migrated. */
+static bool petta_eval_open_native_call_admitted(
+    CettaLibraryContext *library, Space *space, Atom *head,
+    CettaExprLen arity) {
+    CettaGsltPreparedPureIntrinsicInstruction instruction;
+    if (cetta_prepared_pure_intrinsic_program(head->sym_id, arity,
+                                              &instruction)
+            ? instruction != CETTA_GSLT_PREPARED_PURE_INTRINSIC_LIBRARY_VALUE_DISPATCH ||
+              !space_head_call_untyped(space, head->sym_id, arity)
+            : !grounded_op_is_library_native(head->sym_id) ||
+              !petta_program_call_types_unconstrained(
+                  library->petta_program, space, head, arity))
+        return false;
+    return !space_equations_may_match_known_head(space, head->sym_id) &&
+        !cetta_library_petta_translator_rule_contains(library, head->sym_id) &&
+        !cetta_library_petta_tabled_relation_contains(library, head->sym_id, arity) &&
+        !cetta_library_petta_memo_contains(library, head->sym_id, arity) &&
+        eval_native_callee_admitted(space, head, arity,
+                                    EVAL_NATIVE_CLOSED_READY_ARGUMENTS);
+}
+
+/* The compiler's reading of a native step's admission, kept with the
+ * program's other host reads (CettaOpenEquationHost.native_admitted). */
+static bool petta_eval_open_native_admitted(void *context, Space *space,
+                                            SymbolId head, uint32_t arity) {
+    PettaEvalMachineContext *eval_context = context;
+    Atom *name = atom_symbol_canonical(head);
+    if (!eval_context || !eval_context->library_context || !name ||
+        eval_current_language_id() != CETTA_LANGUAGE_PETTA)
+        return false;
+    CETTA_SCOPED_SPACE_OBSERVE(open_native_admission, space);
+    return petta_eval_open_native_call_admitted(
+        eval_context->library_context, space, name, arity);
+}
+
+/* A call the step's current program admitted (`admitted`) takes that
+ * reading; any other is admitted as it is reached. */
 static bool petta_eval_open_invoke_native(
     void *context, Space *space, Arena *arena,
-    const CettaInvocation *invocation, CettaCallOutcome *outcome) {
+    const CettaInvocation *invocation, bool admitted,
+    CettaCallOutcome *outcome) {
     PettaEvalMachineContext *eval_context = context;
     CettaExprLen arity = 0u;
     if (!eval_context || eval_context->transaction ||
@@ -47636,19 +47984,9 @@ static bool petta_eval_open_invoke_native(
         !cetta_invocation_arity(invocation, &arity) || arity > UINT32_MAX)
         return false;
     Atom *head = invocation->head.skeleton;
-    CettaGsltPreparedPureIntrinsicInstruction instruction;
-    CettaLibraryContext *library = eval_context->library_context;
     if (head->kind != ATOM_SYMBOL ||
-        !cetta_prepared_pure_intrinsic_program(head->sym_id, arity,
-                                               &instruction) ||
-        instruction != CETTA_GSLT_PREPARED_PURE_INTRINSIC_LIBRARY_VALUE_DISPATCH ||
-        !space_head_call_untyped(space, head->sym_id, arity) ||
-        space_equations_may_match_known_head(space, head->sym_id) ||
-        cetta_library_petta_translator_rule_contains(library, head->sym_id) ||
-        cetta_library_petta_tabled_relation_contains(library, head->sym_id, arity) ||
-        cetta_library_petta_memo_contains(library, head->sym_id, arity) ||
-        !eval_native_callee_admitted(space, head, arity,
-                                     EVAL_NATIVE_CLOSED_READY_ARGUMENTS))
+        (!admitted && !petta_eval_open_native_call_admitted(
+            eval_context->library_context, space, head, arity)))
         return false;
     EvalNativeCallPlan plan = {
         head, (uint32_t)arity, EVAL_NATIVE_CLOSED_READY_ARGUMENTS};
@@ -47658,6 +47996,11 @@ static bool petta_eval_open_invoke_native(
     Atom *raised = petta_eval_take_raise();
     if (raised)
         *outcome = cetta_call_raised(raised);
+    else if (outcome->kind == CETTA_CALL_VALUE &&
+             (outcome->result_form == CETTA_CALL_RESULT_EXPRESSION ||
+              outcome->result_form == CETTA_CALL_RESULT_COMPLETED_VALUE))
+        *outcome = atom_is_petta_no_result(outcome->term)
+            ? cetta_call_failure() : cetta_call_completed_value(outcome->term);
     return true;
 }
 
@@ -49377,6 +49720,7 @@ static bool petta_eval_machine_admit_ground_instances(
         petta_static_rows_met(space, row) ||
         space_theory_any_head_authority_seals_active() ||
         space->overlay_base || space_mutation_target(space) != space ||
+        space->renamed_view ||
         space_match_backend_is_attached_compiled(space) ||
         (space->match_backend.kind != SPACE_ENGINE_NATIVE &&
          space->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT))
@@ -54874,7 +55218,7 @@ static bool petta_eval_machine_append_private_collection(
      * before the source. Views and non-native publication keep their route. */
     if (!target || target->overlay_base || space_has_dependencies(target) ||
         target->match_backend.kind != SPACE_ENGINE_NATIVE ||
-        target->kind != SPACE_KIND_ATOM || !target->native.universe ||
+        !space_plan_is_bag(target) || !target->native.universe ||
         !target->native.universe->persistent_arena ||
         target->native.universe->persistent_arena == arena)
         return false;
@@ -56121,6 +56465,12 @@ static PettaMachineHost petta_eval_machine_host(
             petta_eval_machine_tabled_relation_contains,
         .tabled_relation_admissible =
             petta_eval_machine_tabled_relation_admissible,
+        .tabled_relation_guarded =
+            eval_current_language_id() == CETTA_LANGUAGE_PETTA
+                ? petta_eval_machine_tabled_relation_guarded : NULL,
+        .guard_resolved_call =
+            eval_current_language_id() == CETTA_LANGUAGE_PETTA
+                ? petta_eval_machine_guard_resolved_call : NULL,
         .tabled_relation_round_reusable =
             eval_current_language_id() == CETTA_LANGUAGE_PETTA
                 ? petta_eval_machine_equation_activation_relation_admissible
@@ -61005,6 +61355,8 @@ static CettaOpenEquationHost petta_eval_open_compile_host(
             ? petta_eval_open_retains_variable_identity : NULL,
         .library_function_current = language == CETTA_LANGUAGE_PETTA
             ? petta_eval_open_library_function_current : NULL,
+        .native_admitted = language == CETTA_LANGUAGE_PETTA
+            ? petta_eval_open_native_admitted : NULL,
         .count_fusion = count_fusion,
         .preserve_collection_observer = language == CETTA_LANGUAGE_PETTA
             ? petta_eval_preserve_collection_observer : NULL,
@@ -66308,15 +66660,14 @@ petta_lowered_to_shared_form:
             } else {
                 kind_named = true;
             }
-            if (kind == SPACE_KIND_STACK || kind == SPACE_KIND_QUEUE ||
-                kind == SPACE_KIND_PRIORITY || kind == SPACE_KIND_SET)
+            /* A kind no bridge carries runs over the native engine. */
+            if (kind_named && !space_engine_carries(SPACE_ENGINE_PATHMAP, kind))
                 backend_kind = SPACE_ENGINE_NATIVE;
         }
         /* A stack, a queue or a priority space keeps only its order unless
          * made full; the other kinds keep the general indexes unless made
          * strict. */
-        bool strict = kind == SPACE_KIND_STACK || kind == SPACE_KIND_QUEUE ||
-            kind == SPACE_KIND_PRIORITY;
+        bool strict = space_kind_plans[kind].strict;
         if (nargs == 2) {
             const char *profile = string_like_atom(expr_arg(atom, 1));
             if (profile && kind_named && strcmp(profile, "strict") == 0) {
@@ -66771,6 +67122,16 @@ petta_lowered_to_shared_form:
                                       g_builtin_syms.error);
                 petta_eval_raise(raised ? error : atom_error(a, atom, error));
             } else {
+                /* A link a seal refuses is refused as a write is: the
+                 * import's call with the seal's fault. */
+                if (error->kind == ATOM_EXPR && error->expr.len == 3u &&
+                    atom_is_symbol_id(error->expr.elems[0],
+                                      g_builtin_syms.error) &&
+                    error->expr.elems[2]->kind == ATOM_EXPR &&
+                    error->expr.elems[2]->expr.len == 2u &&
+                    atom_is_symbol_id(error->expr.elems[2]->expr.elems[0],
+                                      atom_symbol_literal_id("SealFault")))
+                    error = error->expr.elems[2];
                 outcome_set_add(os, atom_error(a, atom, error), &_empty);
             }
         } else if (missing_library) {
@@ -67210,102 +67571,13 @@ petta_lowered_to_shared_form:
 
     SpaceKind ordered_kind = SPACE_KIND_ATOM;
     OrderedSpaceOperation ordered_op = ordered_space_operation(head_id, &ordered_kind);
-
-    if (ordered_op == ORDERED_SPACE_PEEK) {
+    if (ordered_op != ORDERED_SPACE_NONE) {
         if (!active_builtin_allowed(symbol_bytes(g_symbols, head_id))) {
             goto generic_dispatch;
         }
-        if (nargs != 1 || !g_registry) {
-            outcome_set_add(os,
-                atom_error(a, atom, atom_symbol(a, "IncorrectNumberOfArguments")),
-                &_empty);
-            return;
-        }
-        Space *target = resolve_single_space_arg_write(s, a, expr_arg(atom, 0), fuel);
-        if (!target) {
-            outcome_set_add(os, space_arg_error(a, atom,
-                "Operation expects its declared kind of space"), &_empty);
-            return;
-        }
-        if (target->kind != ordered_kind) {
-            if (language_id == CETTA_LANGUAGE_PETTA)
-                goto generic_dispatch;
-            Atom *expected = atom_expr2(a, atom_symbol(a, "Space"),
-                atom_symbol(a, space_kind_name(ordered_kind)));
-            Atom *actual = atom_expr2(a, atom_symbol(a, "Space"),
-                atom_symbol(a, space_kind_name(target->kind)));
-            Atom *reason = atom_expr3(a, atom_symbol(a, "BadType"), expected, actual);
-            outcome_set_add(os, atom_error(a, atom, reason), &_empty);
-            return;
-        }
-        Atom *top = space_peek(target);
-        if (!top) {
-            Atom *space_error = space_backend_error_if_set(a, atom);
-            if (space_error) {
-                outcome_set_add(os, space_error, &_empty);
-                return;
-            }
-            outcome_set_add(os,
-                atom_error(a, atom, atom_symbol(a, ordered_space_empty_error_symbol(target))),
-                &_empty);
-            return;
-        }
-        outcome_set_add(os, payload_rebind_resources(a, top), &_empty);
-        return;
-    }
-
-    if (ordered_op == ORDERED_SPACE_POP) {
-        if (!active_builtin_allowed(symbol_bytes(g_symbols, head_id))) {
-            goto generic_dispatch;
-        }
-        if (nargs != 1 || !g_registry) {
-            outcome_set_add(os,
-                atom_error(a, atom, atom_symbol(a, "IncorrectNumberOfArguments")),
-                &_empty);
-            return;
-        }
-        Space *target = resolve_single_space_arg_write(s, a, expr_arg(atom, 0), fuel);
-        if (!target) {
-            outcome_set_add(os, space_arg_error(a, atom,
-                "Operation expects its declared kind of space"), &_empty);
-            return;
-        }
-        if (target->kind != ordered_kind) {
-            if (language_id == CETTA_LANGUAGE_PETTA)
-                goto generic_dispatch;
-            Atom *expected = atom_expr2(a, atom_symbol(a, "Space"),
-                atom_symbol(a, space_kind_name(ordered_kind)));
-            Atom *actual = atom_expr2(a, atom_symbol(a, "Space"),
-                atom_symbol(a, space_kind_name(target->kind)));
-            Atom *reason = atom_expr3(a, atom_symbol(a, "BadType"), expected, actual);
-            outcome_set_add(os, atom_error(a, atom, reason), &_empty);
-            return;
-        }
-        Atom *popped = NULL;
-        if (!space_pop(target, &popped)) {
-            Atom *space_error = space_backend_error_if_set(a, atom);
-            if (space_error) {
-                outcome_set_add(os, space_error, &_empty);
-                return;
-            }
-            outcome_set_add(os,
-                atom_error(a, atom, atom_symbol(a, ordered_space_empty_error_symbol(target))),
-                &_empty);
-            return;
-        }
-        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_POP);
-        outcome_set_add(os, payload_rebind_resources(a, popped), &_empty);
-        return;
-    }
-
-    if (ordered_op == ORDERED_SPACE_GET ||
-        ordered_op == ORDERED_SPACE_TRUNCATE) {
         const bool is_get = ordered_op == ORDERED_SPACE_GET;
-        const char *syntax = symbol_bytes(g_symbols, head_id);
-        if (!active_builtin_allowed(syntax)) {
-            goto generic_dispatch;
-        }
-        if (nargs != 2 || !g_registry) {
+        const bool indexed = is_get || ordered_op == ORDERED_SPACE_TRUNCATE;
+        if (nargs != (indexed ? 2u : 1u) || !g_registry) {
             outcome_set_add(os,
                 atom_error(a, atom, atom_symbol(a, "IncorrectNumberOfArguments")),
                 &_empty);
@@ -67316,8 +67588,7 @@ petta_lowered_to_shared_form:
             : resolve_single_space_arg_write(s, a, expr_arg(atom, 0), fuel);
         if (!target) {
             outcome_set_add(os, space_arg_error(a, atom,
-                "Operation expects its declared kind of space"),
-                &_empty);
+                "Operation expects its declared kind of space"), &_empty);
             return;
         }
         if (target->kind != ordered_kind) {
@@ -67329,6 +67600,27 @@ petta_lowered_to_shared_form:
                 atom_symbol(a, space_kind_name(target->kind)));
             Atom *reason = atom_expr3(a, atom_symbol(a, "BadType"), expected, actual);
             outcome_set_add(os, atom_error(a, atom, reason), &_empty);
+            return;
+        }
+        if (!indexed) {
+            Atom *taken = NULL;
+            bool found = ordered_op == ORDERED_SPACE_PEEK
+                ? (taken = space_peek(target)) != NULL
+                : space_pop(target, &taken);
+            if (!found) {
+                Atom *space_error = space_backend_error_if_set(a, atom);
+                if (space_error) {
+                    outcome_set_add(os, space_error, &_empty);
+                    return;
+                }
+                outcome_set_add(os,
+                    atom_error(a, atom, atom_symbol(a, space_plan(target)->empty)),
+                    &_empty);
+                return;
+            }
+            if (ordered_op == ORDERED_SPACE_POP)
+                cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_POP);
+            outcome_set_add(os, payload_rebind_resources(a, taken), &_empty);
             return;
         }
         ResultSet idx_rs;
@@ -67448,7 +67740,8 @@ petta_lowered_to_shared_form:
                     s, a, atom, space_ref, items, CURRENT_ENV, fuel, os)) {
                 return;
             }
-            Space *target = resolve_single_space_arg_write(s, a, space_ref, fuel);
+            Space *target = resolve_single_space_arg_write_unrenamed(
+                s, a, space_ref, fuel);
             if (target &&
                 !guard_mork_space_syntax(a, atom, target, "add-atoms",
                                           "mork:add-atoms") &&

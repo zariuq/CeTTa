@@ -354,11 +354,15 @@ static CettaIndex sort_unique_cetta_index(CettaIndex *items, CettaIndex len) {
     return w;
 }
 
-/* The candidate rows of a space whose kind keeps its rows in sequence (a
- * stack, a queue), each once, in the order its reads answer them: the
- * oldest first, or the newest first for a stack. */
-static CettaIndex native_rows_in_kind_order(const Space *s, CettaIndex *rows,
+/* The candidate positions of a space of an ordered kind, each once, in the
+ * order its plan reads them: a priority space's by rank, a log's by
+ * insertion, the oldest first or, for a stack, the newest first. */
+static CettaIndex native_rows_in_kind_order(Space *s, CettaIndex *rows,
                                             CettaIndex len) {
+    if (space_is_priority(s)) {
+        space_priority_order_positions(s, rows, len);
+        return len;
+    }
     len = sort_unique_cetta_index(rows, len);
     if (rows && space_reads_newest_first(s)) {
         for (CettaIndex i = 0u, j = len ? len - 1u : 0u; i < j; i++, j--) {
@@ -1420,7 +1424,7 @@ static __attribute__((noinline)) CettaIndex native_candidates_marked(
  * has them. */
 static CettaIndex native_candidates(Space *s, Atom *pattern, CettaIndex **out) {
     CettaIndex count = 0u;
-    if (s->kind == SPACE_KIND_PRIORITY && out &&
+    if (space_is_priority(s) && out &&
         space_priority_candidates(s, pattern, out, &count))
         return count;
     return native_candidates_rows(s, pattern, out);
@@ -2422,10 +2426,7 @@ static bool native_query_in_kind_order(Space *s, Atom *query,
                                        SubstMatchSet *out) {
     CettaIndex *positions = NULL;
     CettaIndex count = native_candidates(s, query, &positions);
-    if (s->kind == SPACE_KIND_PRIORITY)
-        space_priority_order_positions(s, positions, count);
-    else
-        count = native_rows_in_kind_order(s, positions, count);
+    count = native_rows_in_kind_order(s, positions, count);
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_NATIVE_PROBE);
     smset_init(out);
     for (CettaIndex next = 0u; next < count; next++)
@@ -11335,6 +11336,7 @@ static void imported_query_conjunction(Space *s, Arena *a, Atom **patterns,
 
 static const SpaceMatchBackendOps NATIVE_BACKEND_OPS = {
     .name = "native-subst-tree",
+    .laws = SPACE_LAWS_LOG,
     .store_atom_direct = NULL,
     .store_atom_id_direct = NULL,
     .store_atom_ids_batch_direct = NULL,
@@ -11362,6 +11364,7 @@ static const SpaceMatchBackendOps NATIVE_BACKEND_OPS = {
 
 static const SpaceMatchBackendOps NATIVE_CANDIDATE_EXACT_BACKEND_OPS = {
     .name = "native-candidate-exact",
+    .laws = SPACE_LAWS_LOG,
     .store_atom_direct = NULL,
     .store_atom_id_direct = NULL,
     .store_atom_ids_batch_direct = NULL,
@@ -11390,6 +11393,7 @@ static const SpaceMatchBackendOps NATIVE_CANDIDATE_EXACT_BACKEND_OPS = {
 /* Generic SPACE_ENGINE_PATHMAP stays local to CeTTa-owned atoms. */
 static const SpaceMatchBackendOps PATHMAP_BACKEND_OPS = {
     .name = "pathmap",
+    .laws = SPACE_LAWS_BAG,
     .store_atom_direct = pathmap_local_store_atom_direct,
     .store_atom_id_direct = pathmap_local_store_atom_id_direct,
     .store_atom_ids_batch_direct = pathmap_local_store_atom_ids_batch_direct,
@@ -11416,6 +11420,7 @@ static const SpaceMatchBackendOps PATHMAP_BACKEND_OPS = {
 /* Explicit MORK spaces keep the bridge-backed imported lane. */
 static const SpaceMatchBackendOps MORK_BRIDGE_BACKEND_OPS = {
     .name = "mork",
+    .laws = SPACE_LAWS_BAG,
     .store_atom_direct = NULL,
     .store_atom_id_direct = NULL,
     .store_atom_ids_batch_direct = NULL,
@@ -11436,6 +11441,20 @@ static const SpaceMatchBackendOps MORK_BRIDGE_BACKEND_OPS = {
     .query_conjunction = imported_query_conjunction,
 };
 
+static const SpaceMatchBackendOps *space_engine_ops(SpaceEngine engine) {
+    switch (engine) {
+    case SPACE_ENGINE_NATIVE:
+        return &NATIVE_BACKEND_OPS;
+    case SPACE_ENGINE_NATIVE_CANDIDATE_EXACT:
+        return &NATIVE_CANDIDATE_EXACT_BACKEND_OPS;
+    case SPACE_ENGINE_PATHMAP:
+        return &PATHMAP_BACKEND_OPS;
+    case SPACE_ENGINE_MORK:
+        return &MORK_BRIDGE_BACKEND_OPS;
+    }
+    return NULL;
+}
+
 void space_match_backend_init(Space *s) {
     s->match_backend.kind = SPACE_ENGINE_NATIVE;
     s->match_backend.ops = &NATIVE_BACKEND_OPS;
@@ -11449,24 +11468,17 @@ void space_match_backend_free(Space *s) {
         s->match_backend.ops->free(s);
 }
 
+bool space_engine_carries(SpaceEngine engine, SpaceKind kind) {
+    const SpaceMatchBackendOps *ops = space_engine_ops(engine);
+    const SpaceKindPlan *plan = (unsigned)kind < SPACE_KIND_COUNT
+        ? &space_kind_plans[kind] : NULL;
+    return ops && plan && (plan->laws != SPACE_LAWS_LOG ||
+                           ops->laws == SPACE_LAWS_LOG) &&
+           (!plan->native_only || !space_engine_uses_pathmap(engine));
+}
+
 bool space_match_backend_accepts_space(const Space *s, SpaceEngine kind) {
-    if (!s)
-        return false;
-    switch (s->kind) {
-    case SPACE_KIND_STACK:
-    case SPACE_KIND_QUEUE:
-    case SPACE_KIND_PRIORITY:
-    case SPACE_KIND_SET:
-        return kind == SPACE_ENGINE_NATIVE ||
-               kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT;
-    case SPACE_KIND_ATOM:
-    case SPACE_KIND_HASH:
-        return kind == SPACE_ENGINE_NATIVE ||
-               kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT ||
-               kind == SPACE_ENGINE_PATHMAP || kind == SPACE_ENGINE_MORK;
-    default:
-        return false;
-    }
+    return s && space_engine_carries(kind, s->kind);
 }
 
 bool space_match_backend_try_set(Space *s, SpaceEngine kind) {
@@ -11474,23 +11486,9 @@ bool space_match_backend_try_set(Space *s, SpaceEngine kind) {
     if (!space_match_backend_accepts_space(s, kind) ||
         space_match_backend_unavailable_reason(kind))
         return false;
-    const SpaceMatchBackendOps *ops = NULL;
-    switch (kind) {
-    case SPACE_ENGINE_NATIVE:
-        ops = &NATIVE_BACKEND_OPS;
-        break;
-    case SPACE_ENGINE_NATIVE_CANDIDATE_EXACT:
-        ops = &NATIVE_CANDIDATE_EXACT_BACKEND_OPS;
-        break;
-    case SPACE_ENGINE_PATHMAP:
-        ops = &PATHMAP_BACKEND_OPS;
-        break;
-    case SPACE_ENGINE_MORK:
-        ops = &MORK_BRIDGE_BACKEND_OPS;
-        break;
-    default:
+    const SpaceMatchBackendOps *ops = space_engine_ops(kind);
+    if (!ops)
         return false;
-    }
     if (s && s->match_backend.kind != kind &&
         s->match_backend.ops &&
         s->match_backend.ops->materialize_native_storage &&
@@ -11630,12 +11628,8 @@ CettaIndex space_match_backend_candidates64(Space *s, Atom *pattern,
     /* A space of an ordered kind offers its candidates in its order, as its
      * reads answer them, whichever index found them: a priority space's by
      * rank, a stack's from the newest, a queue's from the oldest. */
-    if (count > 1u && out && *out && space_is_ordered(s)) {
-        if (space_is_priority(s))
-            space_priority_order_positions(s, *out, count);
-        else
-            count = native_rows_in_kind_order(s, *out, count);
-    }
+    if (count > 1u && out && *out && space_is_ordered(s))
+        count = native_rows_in_kind_order(s, *out, count);
     return count;
 }
 
@@ -11734,7 +11728,7 @@ void space_match_backend_query(Space *s, Arena *a, Atom *query, SubstMatchSet *o
         smset_init(out);
         return;
     }
-    if (s->kind == SPACE_KIND_PRIORITY &&
+    if (space_is_priority(s) &&
         s->match_backend.kind == SPACE_ENGINE_NATIVE &&
         native_query_in_kind_order(s, query, out))
         return;

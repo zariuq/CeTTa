@@ -241,7 +241,7 @@ static void test_choice_collection_retry_threshold(void) {
 
 static bool transient_plan_is_value(PettaProgram *program, Atom *atom,
                                     PettaTranslationEnvironment *environment) {
-    const PettaPlanNode *plan = petta_program_plan_transient(program, atom, environment);
+    const PettaPlanNode *plan = petta_program_plan_transient(program, NULL, atom, environment);
     assert(plan);
     return plan->role == PETTA_PLAN_VALUE;
 }
@@ -306,19 +306,19 @@ static void test_transient_value_plan_lifetime(void) {
     Atom *runtime_head = atom_symbol(&young, "runtime-call");
     Atom *runtime_value = atom_expr2(&young, runtime_head, deep);
     const PettaPlanNode *runtime_plan =
-        petta_program_plan_transient(program, runtime_value, &env);
+        petta_program_plan_transient(program, NULL, runtime_value, &env);
     assert(runtime_plan && runtime_plan->role == PETTA_PLAN_STATIC_CALL);
     assert(runtime_plan->child_count == 2u);
     assert(runtime_plan->children[1u].role == PETTA_PLAN_VALUE);
     assert(runtime_plan->children[1u].child_count == 0u);
     Atom *active_value = parse_one(&old, "(opaque-box (+ 1 2))");
     const PettaPlanNode *active_plan = petta_program_plan_transient(
-        program, atom_expr2(&young, runtime_head, active_value), &env);
+        program, NULL, atom_expr2(&young, runtime_head, active_value), &env);
     assert(active_plan && active_plan->child_count == 2u);
     assert(active_plan->children[1u].role != PETTA_PLAN_VALUE);
     assert(active_plan->children[1u].contains_call);
     const PettaPlanNode *without_environment =
-        petta_program_plan_transient(program, runtime_value, NULL);
+        petta_program_plan_transient(program, NULL, runtime_value, NULL);
     assert(without_environment &&
            without_environment->role == PETTA_PLAN_STATIC_CALL);
     petta_program_free(program);
@@ -9453,11 +9453,19 @@ static void test_ground_slg_tables(
                &machine, &answer, &environment) ==
            PETTA_MACHINE_STEP_ANSWER);
     bindings_free(&environment);
+    /* A call already entered keeps the answers it selected (P-DEF-4): a
+     * program change between two answers stops nothing, and the table
+     * answers its remaining answer. */
     add_equation(
         space, persistent, "(= (unrelated) mutation)");
     assert(petta_machine_next(
                &machine, &answer, &environment) ==
-           PETTA_MACHINE_STEP_INVALIDATED);
+           PETTA_MACHINE_STEP_ANSWER);
+    assert(atom_alpha_eq(answer, parse_one(answers, "uno")));
+    bindings_free(&environment);
+    assert(petta_machine_next(
+               &machine, &answer, &environment) ==
+           PETTA_MACHINE_STEP_EXHAUSTED);
     bindings_free(&environment);
     petta_machine_destroy(&machine);
 }
@@ -13607,8 +13615,9 @@ typedef struct {
 } NativeReturnFixture;
 
 static bool test_compiled_native_invoke(void *opaque, Space *space, Arena *arena,
-    const CettaInvocation *invocation, CettaCallOutcome *outcome) {
+    const CettaInvocation *invocation, bool admitted, CettaCallOutcome *outcome) {
     (void)space;
+    (void)admitted;
     NativeReturnFixture *fixture = opaque;
     fixture->attempts++;
     if (fixture->mode == 11u)
@@ -14101,7 +14110,7 @@ static void test_source_accounting(TermUniverse *universe, Arena *persistent,
     Atom *pruning_query = parse_one(answers,
         "(progn (Tuple alpha (Nested beta gamma)) (quote same) (quote same))");
     const PettaPlanNode *before = petta_program_plan_current(program, pruning_query);
-    const PettaPlanNode *after = petta_program_plan_transient(program, pruning_query, NULL);
+    const PettaPlanNode *after = petta_program_plan_transient(program, NULL, pruning_query, NULL);
     assert(before && after && before->child_count == 4u && after->child_count == 4u);
     assert(before->children[1].child_count && !after->children[1].child_count);
     assert(source_accounting_retained_positions(before, after) > 0u);

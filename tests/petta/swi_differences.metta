@@ -6,21 +6,17 @@
 ; in-house snapshot 9b016a39, re-verified 2026-09-29; entry 7's, the
 ; stable-fixed lines of entry 14, and entries 25 to 28's are those of
 ; stable-fixed e4e345f (re-verified 2026-11-26), which answers as CeTTa on
-; entries 2, 4, 8, 10 and 20; entry 22 gives stable-fixed e4e345f's and
-; upstream stable 76ae601's.  An entry leaves this file only when the two
-; engines agree.
+; entries 8, 10 and 20; entry 22 gives stable-fixed e4e345f's and upstream
+; stable 76ae601's.  An entry leaves this file only when the two engines
+; agree, and keeps its number.
 
 (= (twice $x) (* 2 $x))
-(= (boom) (/ 1 0))
 (= (alt-a) (/ 1 0))
 (= (alt-a) 1)
 (= (alt-a) 2)
 (= (alt-b) 1)
 (= (alt-b) (/ 1 0))
 (= (alt-b) 2)
-(= (invoke $f) ($f))
-(= (app1 $f $a) ($f $a))
-(= (safe $x) $x)
 ; 1. An error inside a run-time dispatch fails that path alone, whatever the
 ;    exploration order.  SWI-PeTTa's catch discards the alternatives after the
 ;    raising one, so its answer depends on the order: () here.
@@ -28,12 +24,11 @@
 !(let $f alt-a (msort (collapse ($f))))
 ; SWI-PeTTa: (1)
 !(let $f alt-b (msort (collapse ($f))))
-; 2. A dispatch keeps its handler when its caller is specialized.  SWI-PeTTa's
-;    specializer drops it, and the error reaches the catch:
-;    (Error (evaluation_error zero_divisor) ...).
-;    Decided: Zar, 2026-09-26 (goal.md §1.8, preservation).
-; stable-fixed e4e345f: as CeTTa
-!(catch (collapse (invoke boom)))
+; 2. Withdrawn 2026-11-29: a dispatch keeps its handler when its caller is
+;    specialized in both engines.  The in-house snapshot 9b016a39's
+;    specializer dropped it; stable-fixed e4e345f and upstream stable 76ae601
+;    answer () as CeTTa does.  The handler's scope is pinned in
+;    dispatch_error_scope.metta.
 ; 3. `let` and `let*` reached at run time are data, as `if`, `case` and `quote`
 ;    are in both engines, and running the data later runs the binding.
 ;    SWI-PeTTa registers them as functions without defining one, so it
@@ -48,15 +43,12 @@
 !(let $f let* ($f (($y 1)) 2))
 !(let $f let (let $p ($f $y 1 2) (eval $p)))
 !(let $f let (let $p ($f a b c) (progn (add-atom &self (= (let $a $b $c $d) (user $a $b $c $d))) ($p d))))
-; 4. An import invalidates the specializations of its space, so a specialized
-;    function sees equations imported after it.  SWI-PeTTa keeps the stale
-;    specialization: (1) after the import.
-;    Decided: Oruži, 2026-09-26, as the unspecialized meaning; confirmed by
-;    Zar committing it (ad1e6a94).
-; stable-fixed e4e345f: as CeTTa
-!(msort (collapse (app1 safe 1)))
-!(import! &self swi_differences_import)
-!(msort (collapse (app1 safe 1)))
+; 4. Withdrawn 2026-11-29: an import invalidates the specializations of its
+;    space in both engines, so a specialized function sees equations
+;    imported after it.  The in-house snapshot 9b016a39 kept the stale
+;    specialization; stable-fixed e4e345f and upstream stable 76ae601 answer
+;    (1 (extra 1)) after the import, as CeTTa does.  Pinned in
+;    specialization_after_import.metta.
 ; 5. Retired 2026-11-04: data spelled `(cons h t)` is data in both engines.
 ;    `cons` is a constructor: code builds and splits list cells, a stored
 ;    `(cons a (cons b nil))` is a three-element expression whose head is
@@ -299,6 +291,16 @@
 ; SWI-PeTTa stable-fixed e4e345f: (reading-called 5); upstream: (reading-wrapped 5)
 !(let $u (add-atom &self (= (reading-wrapped $x) (reading-called $x)))
    ((|-> () (reading-wrapped 5))))
+;     A tabled relation's call reads the program too: a table computed before
+;     a clause was added answers no later call.  Both SWI-PeTTa lines keep a
+;     completed table until table control clears it (SWI-Prolog's tables are
+;     not incremental), so the call reached after the addition replays it.
+(= (reading-tabled $x) (reading-direct $x))
+!(tabled (reading-tabled $x))
+!(collapse (reading-tabled 6))
+; SWI-PeTTa stable-fixed e4e345f and upstream: ((reading-direct 6))
+!(let $u (add-atom &self (= (reading-tabled $x) (reading-called $x)))
+   (sort-atom (collapse (reading-tabled 6))))
 ; 23. pow-math keeps floating-point arithmetic in floats whenever either
 ;     operand is a float, while exact integer/rational powers stay exact
 ;     (so (pow-math 2 0) is 1, while (pow-math 2.718281828459045 0.0),
@@ -396,3 +398,23 @@
 ; SWI-PeTTa stable-fixed e4e345f: (9)
 !(collapse (let $p (ev-three ev-late)
   (let $_ (add-atom &self (: ev-late A)) (eval ($p ev-witness 0)))))
+; 29. An equation defines its function in the space that holds it: a call
+;     evaluated in &self runs &self's equations, and an equation added to
+;     any other space is that space's, read by match there and run where
+;     that space is the evaluation's context (eval_in_space.metta).  A
+;     write changes the space it names and no other, so writing equations
+;     into a named or a new space never changes what the program's own calls
+;     do, and a module instance or a sealed head keeps its functions as they
+;     stand.  SWI-PeTTa keeps every function as one global Prolog predicate:
+;     an equation added to any space defines its function for every call,
+;     and adds alternatives to a function &self defines.
+;     Decided 2026-11-29 by the definition entries (P-DEF-1, P-DEF-4: a
+;     definition is an equation of the program, &self) and the spaces' law:
+;     a write changes the space it names (P-SPACE-4, P-SPACE-5).
+; SWI-PeTTa: true, (3), (3), true, (7 8)
+!(add-atom &diff29 (= (diff29-f $x) 3))
+!(collapse (diff29-f 5))
+!(collapse (match &diff29 (= (diff29-f $x) $y) $y))
+(= (diff29-h $x) 7)
+!(add-atom &diff29-more (= (diff29-h $x) 8))
+!(sort-atom (collapse (diff29-h 1)))

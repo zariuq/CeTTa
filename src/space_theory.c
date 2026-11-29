@@ -261,7 +261,7 @@ void space_theory_equation_cache_free(SpaceTheoryEquationCache *cache) {
 
 static bool space_theory_supports_native_alias_scan(const Space *s) {
     if (!s || s->overlay_base || s->native.start != 0u || !s->native.universe ||
-        (s->kind != SPACE_KIND_ATOM && s->kind != SPACE_KIND_SET) ||
+        !space_plan_plain_bag(s) ||
         (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
          s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT))
         return false;
@@ -1325,6 +1325,13 @@ static struct CettaSealObject *head_authority_find_local(
     return NULL;
 }
 
+static SpaceTheoryRenamedViewInstance g_renamed_view_instance = NULL;
+
+void space_theory_set_renamed_view_instance(
+        SpaceTheoryRenamedViewInstance hook) {
+    g_renamed_view_instance = hook;
+}
+
 static struct CettaSealObject *head_authority_find_recursive(
         const Space *s, SymbolId head, uint32_t depth) {
     if (!s || head == SYMBOL_ID_NONE || depth > 16u)
@@ -1338,6 +1345,15 @@ static struct CettaSealObject *head_authority_find_recursive(
             head_authority_find_recursive(s->overlay_base, head, depth + 1u);
         if (base_found)
             return base_found;
+    }
+    /* A view's head is its instance's head under the name the view gives. */
+    if (s->renamed_view && g_renamed_view_instance) {
+        SymbolId own = SYMBOL_ID_NONE;
+        const Space *instance = g_renamed_view_instance(s, head, &own);
+        struct CettaSealObject *found = instance && own != SYMBOL_ID_NONE
+            ? head_authority_find_recursive(instance, own, depth + 1u) : NULL;
+        if (found)
+            return found;
     }
     uint32_t dep_count = space_dependency_count(s);
     for (uint32_t d = 0u; d < dep_count; d++) {
@@ -1487,6 +1503,15 @@ static bool head_authority_check_all_in_space(
         !head_authority_check_all_in_space(
             s->overlay_base, offered_facet, reason_out, depth + 1u))
         return false;
+    if (s->renamed_view && g_renamed_view_instance) {
+        SymbolId own = SYMBOL_ID_NONE;
+        const Space *instance =
+            g_renamed_view_instance(s, SYMBOL_ID_NONE, &own);
+        if (instance &&
+            !head_authority_check_all_in_space(
+                instance, offered_facet, reason_out, depth + 1u))
+            return false;
+    }
     uint32_t dep_count = space_dependency_count(s);
     for (uint32_t d = 0u; d < dep_count; d++) {
         if (!head_authority_check_all_in_space(

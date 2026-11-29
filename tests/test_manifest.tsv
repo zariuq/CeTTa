@@ -206,6 +206,7 @@ tests/test_collect_arity.metta	he	metta	extended	main	native	test	golden	-
 tests/test_comparison.metta	he	metta	extended	main	native	test	golden	-
 tests/test_compile_arity.metta	he	metta	extended	main	native	test	golden	-
 tests/test_compile_hybrid_interop.metta	he	metta	extended	main	native	test	golden	-
+tests/test_compiled_typed_constructor_he.metta	he	metta	extended	main	native	test	golden	-
 tests/test_cons_atom_tail_type_error.metta	he	metta	extended	main	native	test	golden	-
 tests/test_cons_decons.metta	he	metta	extended	main	native	test	golden	-
 tests/test_context_space.metta	he	metta	extended	main	native	test	golden	-
@@ -429,6 +430,7 @@ tests/test_lib_parse_metamath_theorem_normal_v0.metta	he	metta	extended	main	nat
 tests/test_lib_parse_regression.metta	he	metta	extended	main	native	test	golden	-
 tests/test_lib_parse_shared_cert_regression.metta	he	metta	extended	main	native	test	golden	-
 tests/test_list_syntax.metta	he	metta	extended	main	native	test	golden	-
+tests/test_live_reading_compiled_he.metta	he	metta	extended	main	native	test	golden	-
 tests/test_log_math_bad_type.metta	he	metta	extended	main	native	test	golden	-
 tests/test_lts_he_argument_effects.metta	he	metta	extended	main	native	test	golden	-
 tests/test_lts_he_syntax.metta	he	metta	extended	main	native	test	golden	-
@@ -643,8 +645,10 @@ tests/test_space_batch_copy_syntax.metta	he	metta	extended	pathmap	pathmap	test-
 tests/test_space_engine_backend.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
 tests/test_space_head_chains.metta	he	metta	extended	main	native	test	golden	-
 tests/test_space_join_meet.metta	he	metta	extended	main	native	test	golden	-
+tests/test_space_kind_plans.metta	he	metta	extended	main	native	test	golden	-
 tests/test_space_ops.metta	he	metta	extended	main	native	test	golden	-
 tests/test_space_presence_shared_key.metta	he	metta	extended	main	native	test	golden	-
+tests/test_space_print_ordinal.metta	he	metta	extended	main	native	test	golden	-
 tests/test_space_profiles.metta	he	metta	extended	main	native	test	golden	-
 tests/test_space_rematch_epoch_hygiene_regression.metta	he	metta	extended	main	native	test	golden	-
 tests/test_space_type.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression

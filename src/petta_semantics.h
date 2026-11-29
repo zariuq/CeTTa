@@ -456,9 +456,19 @@ bool petta_semantics_error_message(Arena *arena, Atom *error, char *out,
 Atom *petta_semantics_cyclic_term_error(
     Arena *arena, const char *module, const char *name, int64_t arity);
 /* permission_error(modify, static_procedure, Name/Arity) in
- * context(system:Predicate/1, _): Predicate (assertz, retractall) met the
+ * context(system:Predicate/1, _): Predicate (assertz for an addition,
+ * retract, which the reference's removal calls first, for a removal) met the
  * static predicate that static-import! made of a space's rows. */
 Atom *petta_semantics_static_procedure_error(
+    Arena *arena, SymbolId name, int64_t arity, const char *predicate);
+/* permission_error(modify, private_procedure, Name/Arity), and that term in
+ * context(system:Predicate/1, _): a write addressed to a name import-as!
+ * gave a module instance spells a definition of the module by the module's
+ * own name, which that name keeps private under the name the prefix gives
+ * it (cetta_library_import_as_private_name). */
+Atom *petta_semantics_private_procedure_formal(
+    Arena *arena, SymbolId name, int64_t arity);
+Atom *petta_semantics_private_procedure_error(
     Arena *arena, SymbolId name, int64_t arity, const char *predicate);
 /* instantiation_error in context(Module:Name/Arity, _): the predicate needed
  * a bound argument. */
@@ -482,6 +492,11 @@ Atom *petta_semantics_remove_pattern_error(Arena *arena, Atom *pattern);
  * unbound atom to add or remove, before it reads the space (add_sexp/2,
  * remove_sexp/3). */
 Atom *petta_semantics_unbound_atom_error(Arena *arena);
+/* must_be(integer, VALUE)'s refusal, with no context: instantiation_error
+ * for an unbound VALUE, (type_error integer VALUE) otherwise.  The
+ * reference's random-int raises it for a bound that is no integer
+ * (random_between/3). */
+Atom *petta_semantics_must_be_integer_error(Arena *arena, Atom *value);
 /* What a space operation raises when its operand LOCATION is no space, for
  * the atom ATOM it stores, removes or matches: (type_error atom LOCATION),
  * or instantiation_error when LOCATION is unbound, in =../2's context when

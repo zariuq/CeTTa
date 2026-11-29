@@ -392,6 +392,9 @@ typedef struct {
     SymbolId *rule_dep_heads;
     uint32_t rule_dep_len;
     SpaceHeadSetStamp rule_stamp;
+    /* The program clock when no dependency head was known to name a function
+     * the engine serves (tcalc_entry_extensions_unchanged). */
+    uint64_t extension_clock;
     SymbolId *data_dep_heads;
     uint32_t data_dep_len;
     TcalcDataRelIndex *data_rels;
@@ -587,7 +590,8 @@ static bool tcalc_space_head_is_reserved_op(SymbolId sym,
         strncmp(name, "__cetta_", 8u) == 0)
         return true;
     if (language_id == CETTA_LANGUAGE_PETTA) {
-        if (petta_semantics_registered_builtin(sym))
+        if (petta_semantics_registered_builtin(sym) ||
+            cetta_petta_head_names_extension(sym))
             return true;
         bool native_lib = false;
         if (petta_semantics_form_and_native_library(sym, &native_lib) !=
@@ -595,6 +599,51 @@ static bool tcalc_space_head_is_reserved_op(SymbolId sym,
             return true;
     }
     return false;
+}
+
+/* The discovery walk's pending subterms.  A failed growth is remembered and
+ * stops the compile. */
+typedef struct {
+    const Atom **items;
+    size_t len;
+    size_t cap;
+    bool failed;
+} TcalcDiscoveryStack;
+
+static bool tcalc_discovery_push(TcalcDiscoveryStack *walk, const Atom *atom) {
+    if (walk->failed)
+        return false;
+    if (walk->len == walk->cap) {
+        size_t next = walk->cap ? walk->cap * 2u : 256u;
+        const Atom **grown = next <= SIZE_MAX / sizeof(*grown)
+            ? realloc(walk->items, next * sizeof(*grown)) : NULL;
+        if (!grown) {
+            walk->failed = true;
+            return false;
+        }
+        walk->items = grown;
+        walk->cap = next;
+    }
+    walk->items[walk->len++] = atom;
+    return true;
+}
+
+/* Whether no dependency head of a compiled PeTTa definition has come to
+ * name a function the engine serves, such as a foreign function imported
+ * after the compile.  Such a name moves no head clock, only the program
+ * clock, so the heads are read again once that clock has moved. */
+static bool tcalc_entry_extensions_unchanged(TcalcSpaceCacheEntry *e) {
+    if (e->language_id != CETTA_LANGUAGE_PETTA)
+        return true;
+    uint64_t clock = space_global_program_epoch();
+    if (e->extension_clock == clock)
+        return true;
+    for (uint32_t i = 0u; i < e->rule_dep_len; i++) {
+        if (cetta_petta_head_names_extension(e->rule_dep_heads[i]))
+            return false;
+    }
+    e->extension_clock = clock;
+    return true;
 }
 
 static TcTerm tcalc_intern_symbol(TcTerms *terms, SymbolId sym) {
@@ -2057,6 +2106,18 @@ static bool tcalc_lower_rhs(TcalcEqLower *L, const Atom *atom,
         }
         if (!is_defined && !tcalc_he_structural_arguments_ok(L, sym, atom, depth))
             return false;
+        /* An HE constructor with a type assignment checks its arguments when
+         * it is built, as the interpreter does.  The head is a dependency, so
+         * an assignment made later recompiles and refuses here. */
+        if (!is_defined && L->language_id == CETTA_LANGUAGE_HE) {
+            SpaceTheoryView view = space_theory_view_borrow(L->space);
+            if (space_theory_view_head_declares_type(&view, sym)) {
+                snprintf(L->err, L->err_cap,
+                         "constructor '%s' has a type assignment handled by the evaluator",
+                         symbol_bytes(g_symbols, sym));
+                return false;
+            }
+        }
         uint32_t n = (uint32_t)atom->expr.len;
         TcTerm stack_items[16] = {0};
         TcTerm *items = n <= 16u ? stack_items : malloc((size_t)n * sizeof(*items));
@@ -2194,11 +2255,24 @@ static bool tcalc_collect_reachable_heads(
                          symbol_bytes(g_symbols, h));
                 return false;
             }
-            const Atom *stack[256];
-            size_t sp = 0u;
-            stack[sp++] = eq->expr.elems[2];
-            while (sp > 0u) {
-                const Atom *cur = stack[--sp];
+            /* Every subterm is walked: a defined head left unvisited would be
+             * compiled as data. */
+            TcalcDiscoveryStack walk = {0};
+            if (!tcalc_discovery_push(&walk, eq->expr.elems[2])) {
+                free(eqs);
+                free(queue);
+                snprintf(err, err_cap, "out of memory");
+                return false;
+            }
+            while (walk.len > 0u) {
+                if (walk.failed) {
+                    free(walk.items);
+                    free(eqs);
+                    free(queue);
+                    snprintf(err, err_cap, "out of memory");
+                    return false;
+                }
+                const Atom *cur = walk.items[--walk.len];
                 if (!cur || cur->kind != ATOM_EXPR || cur->expr.len == 0u)
                     continue;
                 const Atom *ch = cur->expr.elems[0];
@@ -2207,23 +2281,21 @@ static bool tcalc_collect_reachable_heads(
                     if (cs == g_builtin_syms.empty_form && cur->expr.len == 1u)
                         continue;
                     if (cs == g_builtin_syms.if_text && cur->expr.len == 4u) {
-                        if (sp + 3u <= 256u) {
-                            stack[sp++] = cur->expr.elems[1];
-                            stack[sp++] = cur->expr.elems[2];
-                            stack[sp++] = cur->expr.elems[3];
-                        }
+                        tcalc_discovery_push(&walk, cur->expr.elems[1]);
+                        tcalc_discovery_push(&walk, cur->expr.elems[2]);
+                        tcalc_discovery_push(&walk, cur->expr.elems[3]);
                         continue;
                     }
                     if (cs == g_builtin_syms.case_text && cur->expr.len == 3u &&
                         !space_equations_may_match_known_head(space, cs)) {
-                        if (sp < 256u) stack[sp++] = cur->expr.elems[1];
+                        tcalc_discovery_push(&walk, cur->expr.elems[1]);
                         const Atom *bl = cur->expr.elems[2];
                         if (bl && bl->kind == ATOM_EXPR) {
                             for (CettaExprLen bi = 0u; bi < bl->expr.len; bi++) {
                                 const Atom *br = bl->expr.elems[bi];
                                 if (br && br->kind == ATOM_EXPR &&
-                                    br->expr.len == 2u && sp < 256u)
-                                    stack[sp++] = br->expr.elems[1];
+                                    br->expr.len == 2u)
+                                    tcalc_discovery_push(&walk, br->expr.elems[1]);
                             }
                         }
                         continue;
@@ -2232,40 +2304,34 @@ static bool tcalc_collect_reachable_heads(
                         !space_equations_may_match_known_head(space, cs)) {
                         const Atom *sa = cur->expr.elems[1];
                         if (sa && sa->kind == ATOM_EXPR) {
-                            for (CettaExprLen si = 0u; si < sa->expr.len && sp < 256u; si++)
-                                stack[sp++] = sa->expr.elems[si];
-                        } else if (sp < 256u) {
-                            stack[sp++] = sa;
+                            for (CettaExprLen si = 0u; si < sa->expr.len; si++)
+                                tcalc_discovery_push(&walk, sa->expr.elems[si]);
+                        } else {
+                            tcalc_discovery_push(&walk, sa);
                         }
                         continue;
                     }
                     if ((cs == g_builtin_syms.map_atom ||
                          cs == g_builtin_syms.filter_atom) && cur->expr.len == 4u &&
                         !space_equations_may_match_known_head(space, cs)) {
-                        if (sp + 2u <= 256u) {
-                            stack[sp++] = cur->expr.elems[1];
-                            stack[sp++] = cur->expr.elems[3];
-                        }
+                        tcalc_discovery_push(&walk, cur->expr.elems[1]);
+                        tcalc_discovery_push(&walk, cur->expr.elems[3]);
                         continue;
                     }
                     if (cs == g_builtin_syms.foldl_atom && cur->expr.len == 6u &&
                         !space_equations_may_match_known_head(space, cs)) {
-                        if (sp + 3u <= 256u) {
-                            stack[sp++] = cur->expr.elems[1];
-                            stack[sp++] = cur->expr.elems[2];
-                            stack[sp++] = cur->expr.elems[5];
-                        }
+                        tcalc_discovery_push(&walk, cur->expr.elems[1]);
+                        tcalc_discovery_push(&walk, cur->expr.elems[2]);
+                        tcalc_discovery_push(&walk, cur->expr.elems[5]);
                         continue;
                     }
                     if (cs == g_builtin_syms.match && cur->expr.len == 4u) {
-                        if (sp < 256u) stack[sp++] = cur->expr.elems[3];
+                        tcalc_discovery_push(&walk, cur->expr.elems[3]);
                         continue;
                     }
                     if (cs == g_builtin_syms.let && cur->expr.len == 4u) {
-                        if (sp + 2u <= 256u) {
-                            stack[sp++] = cur->expr.elems[2];
-                            stack[sp++] = cur->expr.elems[3];
-                        }
+                        tcalc_discovery_push(&walk, cur->expr.elems[2]);
+                        tcalc_discovery_push(&walk, cur->expr.elems[3]);
                         continue;
                     }
                     if (cs == g_builtin_syms.let_star && cur->expr.len == 3u) {
@@ -2274,21 +2340,22 @@ static bool tcalc_collect_reachable_heads(
                             for (CettaExprLen bi = 0u; bi < bl->expr.len; bi++) {
                                 const Atom *pair = bl->expr.elems[bi];
                                 if (pair && pair->kind == ATOM_EXPR &&
-                                    pair->expr.len == 2u && sp < 256u)
-                                    stack[sp++] = pair->expr.elems[1];
+                                    pair->expr.len == 2u)
+                                    tcalc_discovery_push(&walk, pair->expr.elems[1]);
                             }
                         }
-                        if (sp < 256u) stack[sp++] = cur->expr.elems[2];
+                        tcalc_discovery_push(&walk, cur->expr.elems[2]);
                         continue;
                     }
                     if (tcalc_prim_op_of(cs, (uint32_t)(cur->expr.len - 1u),
                                          language_id) != TCPRIM_NONE &&
                         !space_equations_may_match_known_head(space, cs)) {
-                        for (CettaExprLen i = 1u; i < cur->expr.len && sp < 256u; i++)
-                            stack[sp++] = cur->expr.elems[i];
+                        for (CettaExprLen i = 1u; i < cur->expr.len; i++)
+                            tcalc_discovery_push(&walk, cur->expr.elems[i]);
                         continue;
                     }
                     if (tcalc_space_head_is_reserved_op(cs, language_id)) {
+                        free(walk.items);
                         free(eqs);
                         free(queue);
                         snprintf(err, err_cap,
@@ -2298,6 +2365,7 @@ static bool tcalc_collect_reachable_heads(
                     }
                     if (space_equations_may_match_known_head(space, cs)) {
                         if (!tcalc_sym_set_add(&queue, &qlen, &qcap, cs)) {
+                            free(walk.items);
                             free(eqs);
                             free(queue);
                             snprintf(err, err_cap, "too many reachable function heads");
@@ -2305,7 +2373,7 @@ static bool tcalc_collect_reachable_heads(
                         }
                     }
                 }
-                for (CettaExprLen i = 1u; i < cur->expr.len && sp < 256u; i++) {
+                for (CettaExprLen i = 1u; i < cur->expr.len; i++) {
                     const Atom *arg = cur->expr.elems[i];
                     if (arg && arg->kind == ATOM_SYMBOL &&
                         !tcalc_space_head_is_reserved_op(arg->sym_id, language_id) &&
@@ -2314,11 +2382,12 @@ static bool tcalc_collect_reachable_heads(
                         /* Enqueue function heads passed as higher-order values. */
                         (void)tcalc_sym_set_add(&queue, &qlen, &qcap, arg->sym_id);
                     }
-                    stack[sp++] = arg;
+                    tcalc_discovery_push(&walk, arg);
                 }
-                if (ch && ch->kind == ATOM_EXPR && sp < 256u)
-                    stack[sp++] = ch;
+                if (ch && ch->kind == ATOM_EXPR)
+                    tcalc_discovery_push(&walk, ch);
             }
+            free(walk.items);
         }
         free(eqs);
     }
@@ -3151,6 +3220,7 @@ static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
             entry->rule_dep_heads = rule_deps;
             entry->rule_dep_len = rule_dep_len;
             entry->rule_stamp = rstamp;
+            entry->extension_clock = space_global_program_epoch();
             rule_deps = NULL;
         }
     }
@@ -3290,7 +3360,8 @@ static TcalcSpaceCacheEntry *tcalc_space_acquire_locked(
     if (slot) {
         if (slot->terms && !slot->terms_need_reset && slot->rule_stamp.active &&
             space_theory_head_set_clock_current(
-                space, slot->rule_dep_heads, slot->rule_dep_len, &slot->rule_stamp)) {
+                space, slot->rule_dep_heads, slot->rule_dep_len, &slot->rule_stamp) &&
+            tcalc_entry_extensions_unchanged(slot)) {
             if (count_hit) slot->hit_count++;
             return slot;
         }
@@ -4124,7 +4195,8 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
                 e->presence_only == presence_only && e->terms &&
                 !e->terms_need_reset && e->rule_stamp.active &&
                 space_theory_head_set_clock_current(
-                    space, e->rule_dep_heads, e->rule_dep_len, &e->rule_stamp)) {
+                    space, e->rule_dep_heads, e->rule_dep_len, &e->rule_stamp) &&
+                tcalc_entry_extensions_unchanged(e)) {
                 was_already_compiled = true;
                 break;
             }
@@ -4155,7 +4227,8 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
                 e->presence_only == presence_only && e->terms &&
                 !e->terms_need_reset && e->rule_stamp.active &&
                 space_theory_head_set_clock_current(
-                    space, e->rule_dep_heads, e->rule_dep_len, &e->rule_stamp)) {
+                    space, e->rule_dep_heads, e->rule_dep_len, &e->rule_stamp) &&
+                tcalc_entry_extensions_unchanged(e)) {
                 was_already_compiled = true;
                 break;
             }

@@ -48,7 +48,7 @@ static void compare_query_reference(Space *space, Arena *arena, Atom *pattern) {
     CettaIndex next = 0u;
     CettaCount length = space_length64(space);
     for (CettaIndex ordinal = 0u; ordinal < length; ordinal++) {
-        CettaIndex position = space_is_stack(space)
+        CettaIndex position = space_reads_newest_first(space)
             ? length - 1u - ordinal : ordinal;
         Bindings reference;
         bindings_init(&reference);
@@ -89,7 +89,7 @@ static void compare_reference(Space *space, Arena *arena, Atom *pattern) {
     CettaIndex *candidates = NULL;
     CettaIndex count = space_match_backend_candidates64(space, pattern, &candidates);
     CettaIndex next = 0u;
-    bool reverse = space_is_stack(space);
+    bool reverse = space_reads_newest_first(space);
     CettaCount length = space_length64(space);
     for (CettaIndex ordinal = 0u; ordinal < length; ordinal++) {
         CettaIndex position = reverse ? length - 1u - ordinal : ordinal;

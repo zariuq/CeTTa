@@ -1930,6 +1930,20 @@ char *atom_to_string(Arena *a, Atom *atom);
    without one prints every space by address. */
 const char *space_module_display_name(const void *space)
     __attribute__((weak));
+/* The token the program bound to a space (`&self`, a `bind!` or `import-as!`
+   name, a named space's symbol), found by the space's identity among the
+   bindings in force, or NULL.  A space with no module name and no generated
+   name prints by it, as the program names the space, so a term that holds
+   it, an error's call included, prints the same in every run; a space no
+   token reaches prints by space_print_ordinal.  Weak: the evaluator
+   supplies it. */
+const char *space_token_display_name(const void *space)
+    __attribute__((weak));
+/* The number a space no other name reaches prints by, <space N>: given when
+   it is first printed, from one counter of the run (space.c), so the text of
+   a term that holds the space is deterministic.  Weak: a binary without
+   spaces prints <space>. */
+uint64_t space_print_ordinal(const void *space) __attribute__((weak));
 /* A space's generated name, &space(N), into NAME; false when it has none
    (space.c).  A space with a generated name is presented as a name: it
    prints as &space(N), and its metatype is Symbol. */

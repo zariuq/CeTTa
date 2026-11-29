@@ -3953,7 +3953,7 @@ static unsigned source_computation_plans(void) {
         held_dispatch->children[1].role == PETTA_PLAN_VALUE);
     PettaTranslationEnvironment translation = {.host_identity = program,
         .admission_revision = 1u};
-    const PettaPlanNode *quoted_dispatch = petta_program_plan_transient(program,
+    const PettaPlanNode *quoted_dispatch = petta_program_plan_transient(program, NULL,
         fixture_atom(&source, "(quote (reduce (source-probe 7)))"), &translation);
     assert(quoted_dispatch && quoted_dispatch->output == PETTA_PLAN_OUTPUT_QUOTED_CHILD &&
         quoted_dispatch->children[1].role == PETTA_PLAN_VALUE &&
@@ -3962,18 +3962,18 @@ static unsigned source_computation_plans(void) {
         "(reduce (source-probe 7) extra)"))->computation.control.operation != CETTA_CONTROL_DISPATCH);
     Atom *inert = fixture_atom(&source, "(source-packet 7)");
     const PettaPlanNode *translated = petta_program_plan_transient(
-        program, inert, &translation);
+        program, NULL, inert, &translation);
     assert(translated && translated->role == PETTA_PLAN_VALUE &&
         translated->computation.control.operation == CETTA_CONTROL_RETURN_VALUE);
     const PettaPlanNode *cached = petta_program_plan_transient(
-        program, inert, &translation);
+        program, NULL, inert, &translation);
     assert(cached && cached->role == PETTA_PLAN_VALUE &&
         cached->computation.control.operation == CETTA_CONTROL_RETURN_VALUE);
     const PettaPlanNode *variable = petta_program_plan_transient(
-        program, fixture_atom(&source, "$v"), &translation);
+        program, NULL, fixture_atom(&source, "$v"), &translation);
     assert(variable && variable->role == PETTA_PLAN_VALUE &&
         variable->computation.control.operation == CETTA_CONTROL_RETURN_VALUE);
-    const PettaPlanNode *mixed = petta_program_plan_transient(program,
+    const PettaPlanNode *mixed = petta_program_plan_transient(program, NULL,
         fixture_atom(&source, "(source-packet (source-probe 7) (plain 9))"),
         &translation);
     assert(mixed && mixed->computation.control.operation == CETTA_CONTROL_CONSTRUCT &&
@@ -4055,7 +4055,7 @@ static unsigned source_role_elaboration_controls(void) {
     Atom *future = fixture_atom(&arena, "(source-role-future 7)");
     PettaTranslationEnvironment environment = {
         .host_identity = program, .admission_revision = 1u};
-    const PettaPlanNode *captured = petta_program_plan_transient(program, future, &environment);
+    const PettaPlanNode *captured = petta_program_plan_transient(program, NULL, future, &environment);
     assert(captured && captured->role == PETTA_PLAN_VALUE);
     const char *equations[] = {
         "(= (source-role-future $x) $x)",
@@ -4071,7 +4071,7 @@ static unsigned source_role_elaboration_controls(void) {
         assert(petta_program_note_add(program, &space, space_get_at64(&space, at), plan));
     }
     environment.admission_revision++;
-    const PettaPlanNode *fresh = petta_program_plan_transient(program, future, &environment);
+    const PettaPlanNode *fresh = petta_program_plan_transient(program, NULL, future, &environment);
     assert(fresh && fresh->role == PETTA_PLAN_STATIC_CALL &&
         fresh->computation.control.operation == CETTA_CONTROL_INVOKE);
     assert(captured->role == PETTA_PLAN_VALUE &&
@@ -4095,7 +4095,7 @@ static unsigned source_role_elaboration_controls(void) {
     assert(list && list->role == PETTA_PLAN_VALUE && list->child_count == 2u &&
         list->children[1].role == PETTA_PLAN_VALUE &&
         list->children[1].computation.control.operation == CETTA_CONTROL_RETURN_VALUE);
-    const PettaPlanNode *quoted = petta_program_plan_transient(program,
+    const PettaPlanNode *quoted = petta_program_plan_transient(program, NULL,
         fixture_atom(&arena, "(quote (source-role-future 7))"), &environment);
     assert(quoted && quoted->child_count == 2u &&
         quoted->children[1].role == PETTA_PLAN_VALUE && !quoted->children[1].child_count);

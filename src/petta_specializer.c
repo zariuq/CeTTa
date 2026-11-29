@@ -8,6 +8,7 @@
 #include "grounded.h"
 #include "match.h"
 #include "petta_semantics.h"
+#include "petta_type_policy.h"
 #include "stats.h"
 #include "symbol.h"
 
@@ -4585,6 +4586,24 @@ static bool petta_specializer_first_sight(
     return first;
 }
 
+/* Whether a declaration of SOURCE with ARITY arguments holds its equations'
+ * bodies as data (an Atom result, P-TYPE): such a body has no call to
+ * specialize, and its value is the body as written.  Read when the call is
+ * analyzed, so a declaration added after a specialization was made declines
+ * the specialized route from then on. */
+static bool petta_specializer_body_is_data(
+    PettaSpecializerContext *context, SymbolId source, CettaExprLen arity) {
+    if (!space_head_has_arrow_signature(context->space, source, arity))
+        return false;
+    Atom **types = NULL;
+    uint32_t count = space_get_declared_types(
+        context->space, &context->scratch,
+        atom_symbol_id(&context->scratch, source), &types);
+    bool held = petta_type_body_is_data(types, count, arity);
+    free(types);
+    return held;
+}
+
 static bool petta_specializer_analyze_call(
     PettaSpecializerContext *context, Atom *call,
     bool materialize, PettaSpecializationAnalysis *analysis) {
@@ -4598,7 +4617,9 @@ static bool petta_specializer_analyze_call(
     SymbolId source = call->expr.elems[0]->sym_id;
     petta_specializer_trace_atom("analyze call: ", call);
     if (!space_equations_may_match_known_head(
-            context->space, source)) {
+            context->space, source) ||
+        petta_specializer_body_is_data(
+            context, source, call->expr.len - 1u)) {
         return true;
     }
     PettaSpecializationRecord *routed =

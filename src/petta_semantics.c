@@ -1049,10 +1049,11 @@ Atom *petta_semantics_list_error(Arena *arena, SymbolId operation,
     return petta_error_term(arena, formal, context);
 }
 
-static Atom *petta_static_procedure_error_with_context(
-    Arena *arena, const char *module, SymbolId name, int64_t arity,
-    const char *predicate, int64_t predicate_arity) {
-    if (!arena || name == SYMBOL_ID_NONE || !predicate)
+/* permission_error(modify, TYPE, [MODULE:]NAME/ARITY). */
+static Atom *petta_modify_permission_formal(
+    Arena *arena, const char *type, const char *module, SymbolId name,
+    int64_t arity) {
+    if (!arena || !type || name == SYMBOL_ID_NONE)
         return NULL;
     Atom *slash = atom_symbol(arena, "/");
     Atom *indicator = slash
@@ -1062,15 +1063,39 @@ static Atom *petta_static_procedure_error_with_context(
     if (indicator && module)
         indicator = atom_expr3(arena, atom_symbol(arena, ":"),
                               atom_symbol(arena, module), indicator);
-    Atom *formal = indicator
+    return indicator
         ? atom_expr(arena, (Atom *[]){
               atom_symbol(arena, "permission_error"),
               atom_symbol(arena, "modify"),
-              atom_symbol(arena, "static_procedure"), indicator}, 4u)
+              atom_symbol(arena, type), indicator}, 4u)
         : NULL;
+}
+
+static Atom *petta_static_procedure_error_with_context(
+    Arena *arena, const char *module, SymbolId name, int64_t arity,
+    const char *predicate, int64_t predicate_arity) {
+    if (!arena || name == SYMBOL_ID_NONE || !predicate)
+        return NULL;
+    Atom *formal = petta_modify_permission_formal(
+        arena, "static_procedure", module, name, arity);
     Atom *context = petta_error_predicate_context(
         arena, "system", predicate, predicate_arity);
     return petta_error_term(arena, formal, context);
+}
+
+Atom *petta_semantics_private_procedure_formal(
+    Arena *arena, SymbolId name, int64_t arity) {
+    return petta_modify_permission_formal(
+        arena, "private_procedure", NULL, name, arity);
+}
+
+Atom *petta_semantics_private_procedure_error(
+    Arena *arena, SymbolId name, int64_t arity, const char *predicate) {
+    if (!arena || !predicate)
+        return NULL;
+    return petta_error_term(
+        arena, petta_semantics_private_procedure_formal(arena, name, arity),
+        petta_error_predicate_context(arena, "system", predicate, 1));
 }
 
 Atom *petta_semantics_static_procedure_error(
@@ -1141,6 +1166,18 @@ Atom *petta_semantics_unbound_atom_error(Arena *arena) {
         ? petta_error_term(arena, atom_symbol(arena, "instantiation_error"),
                            petta_error_unbound_context(arena))
         : NULL;
+}
+
+Atom *petta_semantics_must_be_integer_error(Arena *arena, Atom *value) {
+    if (!arena || !value)
+        return NULL;
+    Atom *formal = value->kind == ATOM_VAR
+        ? atom_symbol(arena, "instantiation_error")
+        : atom_expr3(arena, atom_symbol(arena, "type_error"),
+                     atom_symbol(arena, "integer"), value);
+    return formal ? petta_error_term(arena, formal,
+                                     petta_error_unbound_context(arena))
+                  : NULL;
 }
 
 /* The reference keeps the atoms of a space under predicates named after the

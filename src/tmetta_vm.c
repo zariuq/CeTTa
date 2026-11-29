@@ -1224,7 +1224,7 @@ static Atom *tm_stored_form(TmMachine *machine, Bindings *bindings, Atom *row, b
 }
 
 static bool tm_admit_stored(Space *space, Arena *arena, Atom *row, bool keeps_captures) {
-    return (keeps_captures || (space->kind == SPACE_KIND_SET && atom_has_vars(row)))
+    return (keeps_captures || (space_is_set(space) && atom_has_vars(row)))
         ? space_admit_scoped_atom(space, arena, row)
         : space_admit_atom_from_source_arena(space, NULL, arena, row);
 }
@@ -2102,7 +2102,7 @@ static bool prepare_match(TmMachine *machine, TmBranch *branch,
     space_occurrence_cursor_init_empty(&cursor);
     TmCaptureSet captures = {0};
     bool borrowed = false;
-    if (space->kind == SPACE_KIND_ATOM && !space_dense_facts(space) && !space->overlay_base &&
+    if (space_plan_is_bag(space) && !space_dense_facts(space) && !space->overlay_base &&
         (space->match_backend.kind == SPACE_ENGINE_NATIVE ||
          space->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT)) {
         Atom *any = atom_var_with_id(&machine->arena, "row", fresh_var_id());

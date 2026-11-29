@@ -538,8 +538,10 @@ ifeq ($(ENABLE_GMP),1)
 GMP_CFLAGS ?= $(shell pkg-config --cflags gmp 2>/dev/null)
 GMP_LDFLAGS ?= $(shell pkg-config --libs gmp 2>/dev/null || printf '%s' -lgmp)
 # Missing GMP headers stop the build here, with the remedy, not deep inside it.
+# The native compiler reads the headers: the Cesta frontend that CC names
+# passes them to it, and a fresh checkout has not built that frontend yet.
 ifeq ($(filter clean doctor-gmp,$(MAKECMDGOALS)),)
-ifneq ($(shell printf '\043include <gmp.h>\n' | $(CC) $(GMP_CFLAGS) -x c -fsyntax-only - >/dev/null 2>&1 && echo ok),ok)
+ifneq ($(shell printf '\043include <gmp.h>\n' | $(CESTA_NATIVE_CC) $(GMP_CFLAGS) -x c -fsyntax-only - >/dev/null 2>&1 && echo ok),ok)
 $(error gmp.h was not found: install the GMP development headers, set GMP_CFLAGS and GMP_LDFLAGS for a non-default prefix, or build with ENABLE_GMP=0)
 endif
 endif
@@ -27276,11 +27278,22 @@ test-petta-tabled-shared-and-runtime: $(BIN)
 # tabled-lattice: the results for each instance of a tabled call joined (min
 # or max) inside the fixpoint, against SWI's mode-directed tabling through the
 # embedded Prolog on 40 seeded graphs, and min and max against the functions'
-# own selection over the same answers.
+# own selection over the same answers.  The extended profile gives the same
+# answers, its tables over heads decided at run time kept while every call
+# they resolve is effect-free, a lambda's call by its body, a lattice join's
+# calls included (tabled_dynamic_heads).  Every run is bounded.
 .PHONY: test-petta-tabled-lattice
-test-petta-tabled-lattice: $(BIN)
+test-petta-tabled-lattice: $(BIN) tests/petta/tabled_inert_heads.metta tests/petta/tabled_inert_heads.expected \
+		tests/petta/tabled_dynamic_heads.metta tests/petta/tabled_dynamic_heads.expected \
+		tests/petta/tabled_dynamic_heads.extended.expected
 	@actual=runtime/test-petta-tabled-lattice.out; \
-	./$(BIN) --lang petta tests/petta/tabled_lattice.metta >"$$actual" 2>&1; \
+	timeout 60 ./$(BIN) --lang petta tests/petta/tabled_lattice.metta >"$$actual" 2>&1 || { \
+		echo "FAIL: tabled_lattice did not end"; exit 1; }; \
+	diff -u tests/petta/tabled_lattice.expected "$$actual"
+	@actual=runtime/test-petta-tabled-lattice-extended.out; \
+	timeout 60 ./$(BIN) --lang petta --profile extended tests/petta/tabled_lattice.metta \
+		>"$$actual" 2>&1 || { \
+		echo "FAIL: tabled_lattice did not end in the extended profile"; exit 1; }; \
 	diff -u tests/petta/tabled_lattice.expected "$$actual"
 	@actual=runtime/test-petta-tabled-lattice-join-error.out; \
 	if ./$(BIN) --lang petta tests/petta/tabled_lattice_join_error.metta >"$$actual" 2>&1; then \
@@ -27292,7 +27305,44 @@ test-petta-tabled-lattice: $(BIN)
 			tests/petta/tabled_lattice_selection.metta >"$$actual" 2>&1; \
 		diff -u tests/petta/tabled_lattice_selection.expected "$$actual"; \
 	done
-	@echo "PASS: tabled-lattice joins each call instance's results by min, max or a function of two arguments inside the fixpoint: shortest paths and reachable sets on cyclic graphs terminate, and on 40 seeded graphs every pair's shortest and longest path and every node's reachable set equal SWI's mode-directed tabling (min, max, lattice(J/3)); min and max join as the functions select, constants and ties included; a plain table keeps every cost; a join giving two values is reported"
+	@set -eu; actual=runtime/test-petta-tabled-inert-heads.out; \
+	for route in tier machine generic; do \
+		case $$route in \
+			tier) machine=1; reference=;; \
+			machine) machine=1; reference=1;; \
+			generic) machine=0; reference=;; \
+		esac; \
+		for profile in "" "--profile extended"; do \
+			CETTA_PETTA_SEARCH_MACHINE=$$machine \
+			CETTA_OPEN_EQUATIONS_REFERENCE=$$reference timeout 60 ./$(BIN) \
+				--lang petta $$profile tests/petta/tabled_inert_heads.metta \
+				>"$$actual" 2>&1 || { \
+				echo "FAIL: tabled_inert_heads did not end ($$route $$profile)"; exit 1; }; \
+			diff -u tests/petta/tabled_inert_heads.expected "$$actual"; \
+		done; \
+	done
+	@set -eu; actual=runtime/test-petta-tabled-dynamic-heads.out; \
+	for route in tier machine generic; do \
+		case $$route in \
+			tier) machine=1; reference=;; \
+			machine) machine=1; reference=1;; \
+			generic) machine=0; reference=;; \
+		esac; \
+		for profile in default extended; do \
+			flags=; expected=tests/petta/tabled_dynamic_heads.expected; \
+			if [ $$profile = extended ]; then \
+				flags="--profile extended"; \
+				expected=tests/petta/tabled_dynamic_heads.extended.expected; \
+			fi; \
+			CETTA_PETTA_SEARCH_MACHINE=$$machine \
+			CETTA_OPEN_EQUATIONS_REFERENCE=$$reference timeout 60 ./$(BIN) \
+				--lang petta $$flags tests/petta/tabled_dynamic_heads.metta \
+				>"$$actual" 2>&1 || { \
+				echo "FAIL: tabled_dynamic_heads did not end ($$route $$profile)"; exit 1; }; \
+			diff -u $$expected "$$actual"; \
+		done; \
+	done
+	@echo "PASS: tabled-lattice joins each call instance's results by min, max or a function of two arguments inside the fixpoint: shortest paths and reachable sets on cyclic graphs terminate, and on 40 seeded graphs every pair's shortest and longest path and every node's reachable set equal SWI's mode-directed tabling (min, max, lattice(J/3)); min and max join as the functions select, constants and ties included; a plain table keeps every cost; a join giving two values is reported; answers headed by a number, a string or () are data, and their relations are tabled in both profiles on the three routes; in the extended profile the same file ends with the same answers, and a declared table over heads decided at run time is kept while every call it resolves is effect-free, a lambda's call by its body, and abandoned at the first that can reach an effect, a lattice join's call included, whose calls then run untabled, each effect as written, on the three routes"
 
 # A let pattern headed by a variable: PeTTa dispatches it at run time.  A
 # head first bound by the pattern keeps it data, so the compiled tier and the
@@ -27545,7 +27595,22 @@ test-petta-type-policy: $(BIN)
 			exit 1; \
 		fi; \
 	done; \
-	echo "PASS: PeTTa type policy qualifies pinned base semantics and explicit extended observations on both routes"
+	fixture=type_policy_builtin_demands; \
+	for route in generic compiled; do \
+		if [ $$route = generic ]; then \
+			actual=$$(CETTA_PETTA_SEARCH_MACHINE=0 $(CETTA_BIN_INVOKE) \
+				--lang petta --profile extended tests/petta/$$fixture.metta); \
+		else \
+			actual=$$(CETTA_TCALC_EVAL=always $(CETTA_BIN_INVOKE) \
+				--lang petta --profile extended tests/petta/$$fixture.metta); \
+		fi; \
+		if [ "$$actual" != "$$(cat tests/petta/$$fixture.expected)" ]; then \
+			echo "FAIL: PeTTa type policy $$fixture ($$route extended)"; \
+			diff -u tests/petta/$$fixture.expected <(printf '%s\n' "$$actual"); \
+			exit 1; \
+		fi; \
+	done; \
+	echo "PASS: PeTTa type policy qualifies pinned base semantics and explicit extended observations on both routes, the builtin demands also in the generic evaluator and compiled"
 
 test-petta-search-machine: test-petta-type-policy
 test-petta-semantics: test-petta-type-policy
@@ -28645,7 +28710,7 @@ test-petta-search-machine: $(PETTA_SEARCH_MACHINE_TEST_BIN) $(BIN) test-search-c
 	expected=$$(cat \
 		tests/petta/search_machine_tabled_effect_boundary.base.expected); \
 	if [ "$$result" != "$$expected" ]; then \
-		echo "FAIL: PeTTa static-world table lifecycle"; \
+		echo "FAIL: a program change computes the PeTTa table afresh"; \
 		diff <(printf '%s\n' "$$expected") \
 			<(printf '%s\n' "$$result") | head -40; \
 		exit 1; \
@@ -29644,6 +29709,81 @@ test-petta-live-reading: $(BIN) tests/petta/live_reading.metta tests/petta/live_
 		fi; \
 	done; done; done; \
 	echo "PASS: an occurrence is decided when it is reached, on every tier, both routes and both profiles"
+
+# The live reading (P-DEF-4) against every fast path that reuses a reading of
+# the program: plans and compiled bodies, argument modes, inlining, keyed
+# clauses, prepared regions, specialization, tables, memo entries, run-time
+# translations, typing fields, demanded destinations, guards read at entry,
+# names a foreign import serves, a module's equations, the compiled route
+# (its own fixture of bare calls, which it compiles), and a library's
+# operations applied in place, with their effects and errors, whose wrappers
+# and declarations then change.  Each fixture changes the program after its code has run once and reaches it
+# again.  On the tier, in the machine, on the generic route and on the
+# compiled route, in both profiles; a module both copied and linked.
+PETTA_LIVE_FAST_PATH_PROLOG_STEMS = $(if $(filter 1,$(LIB_PROLOG_ENABLED)),live_reading_fast_paths_prolog)
+.PHONY: test-petta-live-reading-fast-paths
+test-petta-search-machine: test-petta-live-reading-fast-paths
+test-petta-live-reading-fast-paths: $(BIN) tests/petta/live_reading_fast_paths.metta \
+		tests/petta/live_reading_fast_paths.expected \
+		tests/petta/library_operations.metta \
+		tests/petta/library_operations.expected \
+		tests/petta/live_reading_fast_paths_compiled.metta \
+		tests/petta/live_reading_fast_paths_compiled.expected \
+		tests/petta/live_reading_fast_paths_extended.metta \
+		tests/petta/live_reading_fast_paths_extended.expected \
+		tests/petta/live_reading_fast_paths_import.metta \
+		tests/petta/live_reading_fast_paths_import.expected \
+		tests/petta/live_reading_fast_paths_module.metta \
+		tests/petta/live_reading_fast_paths_prolog.metta \
+		tests/petta/live_reading_fast_paths_prolog.expected \
+		tests/test_live_reading_compiled_he.metta \
+		tests/test_live_reading_compiled_he.expected \
+		tests/test_compiled_typed_constructor_he.metta \
+		tests/test_compiled_typed_constructor_he.expected
+	@set -eu; \
+	check() { \
+		label=$$1; expected=$$2; shift 2; \
+		actual=$$("$$@" 2>&1); \
+		if [[ "$$actual" != "$$(cat $$expected)" ]]; then \
+			echo "FAIL: $$label"; \
+			diff <(cat $$expected) <(printf '%s\n' "$$actual") | head -40; \
+			exit 1; \
+		fi; \
+	}; \
+	for route in tier machine generic compiled; do \
+		case $$route in \
+			tier) route_env=;; \
+			machine) route_env=CETTA_OPEN_EQUATIONS_REFERENCE=1;; \
+			generic) route_env=CETTA_PETTA_SEARCH_MACHINE=0;; \
+			compiled) route_env=CETTA_TCALC_EVAL=always;; \
+		esac; \
+		for profile in default extended; do \
+			flags=; if [ $$profile = extended ]; then flags="--profile extended"; fi; \
+			for fixture in live_reading_fast_paths live_reading_fast_paths_compiled \
+					library_operations $(PETTA_LIVE_FAST_PATH_PROLOG_STEMS); do \
+				check "$$fixture ($$route, $$profile)" tests/petta/$$fixture.expected \
+					env $$route_env timeout 120 ./$(BIN) --lang petta $$flags tests/petta/$$fixture.metta; \
+			done; \
+			for linked in 0 1; do \
+				check "live_reading_fast_paths_import ($$route, $$profile, linked $$linked)" \
+					tests/petta/live_reading_fast_paths_import.expected \
+					env $$route_env CETTA_PETTA_LINKED_IMPORT=$$linked timeout 120 ./$(BIN) --lang petta $$flags \
+					tests/petta/live_reading_fast_paths_import.metta; \
+			done; \
+		done; \
+		check "live_reading_fast_paths_extended ($$route)" \
+			tests/petta/live_reading_fast_paths_extended.expected \
+			env $$route_env timeout 120 ./$(BIN) --lang petta --profile extended \
+			tests/petta/live_reading_fast_paths_extended.metta; \
+	done; \
+	for tcalc in 0 always; do for profile in he extended; do \
+		for fixture in test_live_reading_compiled_he test_compiled_typed_constructor_he; do \
+			check "$$fixture (CETTA_TCALC_EVAL=$$tcalc, $$profile)" tests/$$fixture.expected \
+				env CETTA_TCALC_EVAL=$$tcalc timeout 120 ./$(BIN) --lang he --profile $$profile \
+				tests/$$fixture.metta; \
+		done; \
+	done; done; \
+	echo "PASS: every fast path decides an occurrence when it is reached, on every route and both profiles"
 
 # A demanded output meets a builtin's occurrence as it will be reached: the
 # builtin's own output while the program holds no authored alternative of it
@@ -33532,14 +33672,15 @@ test-petta-transform-held-values: $(BIN) tests/petta/transform_held_values.metta
 test-petta-open-row-retention: $(BIN) tests/support/check_open_row_retention.py
 	@python3 tests/support/check_open_row_retention.py $(CETTA_BIN_INVOKE)
 
-test-ordered-kind-operations: $(BIN) tests/petta/ordered_kind_operations.metta tests/petta/ordered_kind_operations.expected
+test-ordered-kind-operations: $(BIN) tests/petta/ordered_kind_operations.metta tests/petta/ordered_kind_operations.expected \
+		tests/petta/space_kind_plans.metta tests/petta/space_kind_plans.expected
 	@set -eu; \
-	for reference in '' 1; do \
+	for reference in '' 1; do for case in ordered_kind_operations space_kind_plans; do \
 		CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) --lang petta --profile extended \
-			tests/petta/ordered_kind_operations.metta > runtime/ordered-kind-operations.out; \
-		cmp tests/petta/ordered_kind_operations.expected runtime/ordered-kind-operations.out; \
-	done
-	@echo "PASS: ordered operations select their declared kind on the tier and in the machine"
+			tests/petta/$$case.metta > runtime/ordered-kind-operations.out; \
+		cmp tests/petta/$$case.expected runtime/ordered-kind-operations.out; \
+	done; done
+	@echo "PASS: ordered operations select their declared kind, and every kind answers by its plan, on the tier and in the machine"
 
 test-petta-semantics: test-petta-open-row-retention test-ordered-kind-operations
 
@@ -33734,7 +33875,7 @@ test-transform-profiles: test-builtin-policy-lookup $(BIN) lib/lib_transform.met
 		grep -q '^\[transform\] fired' runtime/transform-profile-$$lang.extended.trace; \
 		CETTA_TRANSFORM_TRACE=1 $(CETTA_BIN_INVOKE) --lang $$lang tests/$$lang/transform_profile.metta \
 			> runtime/transform-profile-$$lang.plain.raw 2> runtime/transform-profile-$$lang.plain.trace; \
-		sed -E 's/<space 0x[0-9a-f]+>/<space>/g' runtime/transform-profile-$$lang.plain.raw \
+		sed -E 's/<space [0-9]+>/<space>/g' runtime/transform-profile-$$lang.plain.raw \
 			> runtime/transform-profile-$$lang.plain.out; \
 		diff -u tests/$$lang/transform_profile.plain.expected runtime/transform-profile-$$lang.plain.out; \
 		! grep -q '^\[transform\] fired' runtime/transform-profile-$$lang.plain.trace; \
@@ -34629,14 +34770,27 @@ bench-he-compiled-reader-v1: $(HE_COMPILED_READER_BENCH_BIN)
 		"$(HE_COMPILED_READER_BENCH_ITERATIONS)"
 
 .PHONY: test-import-as
-test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expected tests/petta/import_as.he.expected tests/petta/import_as_lib.metta tests/petta/import_as_ns_lib.metta
+test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expected tests/petta/import_as.he.expected tests/petta/import_as_lib.metta tests/petta/import_as_ns_lib.metta tests/petta/import_as_state_lib.metta tests/petta/import_as_view_writes.metta tests/petta/import_as_view_writes.expected
 	@set -eu; \
-	actual=$$($(CETTA_BIN_INVOKE) --lang petta tests/petta/import_as.metta 2>&1); \
-	if [ "$$actual" != "$$(cat tests/petta/import_as.expected)" ]; then \
-		echo "FAIL: import-as! in PeTTa"; \
-		diff <(cat tests/petta/import_as.expected) <(printf '%s\n' "$$actual") | head -20; \
-		exit 1; \
-	fi; \
+	for route in tier machine generic; do \
+		case $$route in \
+			tier) machine=1; reference=;; \
+			machine) machine=1; reference=1;; \
+			generic) machine=0; reference=;; \
+		esac; \
+		for profile in "" "--profile extended"; do \
+			for fixture in import_as import_as_view_writes; do \
+				actual=$$(CETTA_PETTA_SEARCH_MACHINE=$$machine \
+					CETTA_OPEN_EQUATIONS_REFERENCE=$$reference \
+					$(CETTA_BIN_INVOKE) --lang petta $$profile tests/petta/$$fixture.metta 2>&1); \
+				if [ "$$actual" != "$$(cat tests/petta/$$fixture.expected)" ]; then \
+					echo "FAIL: import-as! in PeTTa ($$fixture $$route $$profile)"; \
+					diff <(cat tests/petta/$$fixture.expected) <(printf '%s\n' "$$actual") | head -20; \
+					exit 1; \
+				fi; \
+			done; \
+		done; \
+	done; \
 	actual=$$($(CETTA_BIN_INVOKE) --profile extended --lang he tests/petta/import_as.metta 2>&1); \
 	if [ "$$actual" != "$$(cat tests/petta/import_as.he.expected)" ]; then \
 		echo "FAIL: import-as! in extended HE"; \
@@ -34648,7 +34802,7 @@ test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expecte
 		"[(import-as! "*) ;; \
 		*) echo "FAIL: compatible HE leaves import-as! uninterpreted"; printf '%s\n' "$$first"; exit 1;; \
 	esac; \
-	echo "PASS: import-as! reads a module's definitions under the importer's prefix"
+	echo "PASS: import-as! reads a module's definitions under the importer's prefix, each prefix a name of the module's one instance, a write through a prefix that spells a definition by the module's own name refused, and an import! copy after it taking the instance's atoms as of the copy, on the tier, in the machine and in the generic evaluator, under both profiles"
 
 test-import-modes: $(BIN)
 	@default_result=$$($(CETTA_BIN_INVOKE) --profile extended --lang he tests/support/import_mode/nested/use_parent_helper.metta 2>&1); \

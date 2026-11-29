@@ -19,17 +19,17 @@ sat
 (unsat (certificate (lra 4 (-2 -3) (1 1)) (rup 5 (-2) (2 4)) (lra 6 (-1 -4) (1 1)) (rup 7 () (2 3 5 1 6))))
 (model ((le (mul 3 x) 1) (ge (mul 3 x) 1) (le x (div 1 3))) ((x (div 1 3))))
 (unsat (certificate (lra 6 (-2 -4) (1 1)) (rup 7 () (1 4 5 2 6))))
-(Error (__cetta_lib_smt_solve ((clause ((le (mul x y) 1)) ()))) "a nonlinear product")
-(Error (__cetta_lib_smt_solve ((clause ((le x 1.5)) ()))) "a float is no exact real: write integers and (div N D)")
-(Error (__cetta_lib_smt_solve ((clause ((eq x a)) ()) (clause ((le x 1)) ()))) "a real is also an uninterpreted term: the theories share no symbol")
+(Error (smt:solve ((clause ((le (mul x y) 1)) ()))) "a nonlinear product")
+(Error (smt:solve ((clause ((le x 1.5)) ()))) "a float is no exact real: write integers and (div N D)")
+(Error (smt:solve ((clause ((eq x a)) ()) (clause ((le x 1)) ()))) "a real is also an uninterpreted term: the theories share no symbol")
 sat
 (unsat (certificate (lra 5 (-2 -4 -3) (1 2 1)) (rup 6 () (1 2 3 4 5))))
 sat
 sat
 sat
 (unsat (certificate (lra 6 (-3 -2) (1 1)) (rup 7 () (1 5 2 3 6))))
-(Error (__cetta_lib_smt_solve_text "(set-logic QF_LRA)(declare-const x Real)(declare-const y Real)(assert (< (* x y) 1))(check-sat)") "a nonlinear product: QF_LRA multiplies by constants")
-(Error (__cetta_lib_smt_solve_text "(set-logic QF_LRA)(declare-const x Real)(assert (< (+ x) 1))(check-sat)") "SMT-LIB's + * and / take two or more arguments")
+(Error (smt:solve-text "(set-logic QF_LRA)(declare-const x Real)(declare-const y Real)(assert (< (* x y) 1))(check-sat)") "a nonlinear product: QF_LRA multiplies by constants")
+(Error (smt:solve-text "(set-logic QF_LRA)(declare-const x Real)(assert (< (+ x) 1))(check-sat)") "SMT-LIB's + * and / take two or more arguments")
 sat
 unsat
 (optimum 3 (((ge x 1) (ge y 2) (le (add x (mul 2 y)) 10)) ((x 1) (y 2))) (certificate (lra 5 (-4 -1 -2) (1 1 1)) (rup 6 () (1 2 3 4 5))))

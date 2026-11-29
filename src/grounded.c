@@ -1482,14 +1482,51 @@ static const char *grounded_petta_function(SymbolId head_id) {
     return NULL;
 }
 
+/* The clause PeTTa's arithmetic runs in (petta_arithmetic.h): SWI-PeTTa
+ * compiles each operation's is/2 inline, so an error is/2 raises there names
+ * the operation dispatching, Op/(N+1), which each evaluation is given, or
+ * the operation that dispatched it to compute its own result, set here
+ * (grounded_petta_clause_enter). */
+static __thread SymbolId g_grounded_petta_enclosing_head = SYMBOL_ID_NONE;
+static __thread uint32_t g_grounded_petta_enclosing_nargs = 0u;
+
+uint64_t grounded_petta_clause_enter(SymbolId head, uint32_t nargs) {
+    uint64_t previous = ((uint64_t)g_grounded_petta_enclosing_head << 32) |
+        g_grounded_petta_enclosing_nargs;
+    g_grounded_petta_enclosing_head = head;
+    g_grounded_petta_enclosing_nargs = nargs;
+    return previous;
+}
+
+void grounded_petta_clause_leave(uint64_t previous) {
+    g_grounded_petta_enclosing_head = (SymbolId)(previous >> 32);
+    g_grounded_petta_enclosing_nargs = (uint32_t)previous;
+}
+
 /* PeTTa arithmetic off the native fast path is SWI's is/2, evaluated by
  * petta_arithmetic.c: with a function the whole operation, without one a
  * single operand, so its value, the float flags in force and any error are
- * SWI-PeTTa's.  An error is/2 raises is raised here too. */
-static Atom *grounded_petta_is(Arena *a, const char *function,
+ * SWI-PeTTa's.  An error is/2 raises is raised here too, in the clause of
+ * the operation dispatching. */
+static PettaArithmeticClause grounded_petta_clause(SymbolId op,
+                                                   uint32_t op_args) {
+    if (g_grounded_petta_enclosing_head != SYMBOL_ID_NONE) {
+        op = g_grounded_petta_enclosing_head;
+        op_args = g_grounded_petta_enclosing_nargs;
+    }
+    return (PettaArithmeticClause){
+        .op = op,
+        .arity = (int64_t)op_args + 1,
+    };
+}
+
+/* OP of OP_ARGS arguments is the operation whose clause evaluates. */
+static Atom *grounded_petta_is(Arena *a, SymbolId op, uint32_t op_args,
+                               const char *function,
                                Atom **args, uint32_t nargs) {
     CettaCallOutcome out = cetta_call_failure();
-    if (!petta_arithmetic_evaluate(a, function, args, nargs, &out))
+    PettaArithmeticClause clause = grounded_petta_clause(op, op_args);
+    if (!petta_arithmetic_evaluate(a, &clause, function, args, nargs, &out))
         return NULL;
     if (out.kind == CETTA_CALL_RAISED)
         g_grounded_raised = true;
@@ -1501,7 +1538,7 @@ static Atom *grounded_petta_operation(Arena *a, SymbolId head_id,
                                       Atom **args, uint32_t nargs) {
     const char *function = grounded_petta_function(head_id);
     return function && grounded_current_language_is_petta()
-        ? grounded_petta_is(a, function, args, nargs) : NULL;
+        ? grounded_petta_is(a, head_id, nargs, function, args, nargs) : NULL;
 }
 
 /* SWI checks each float result against its float flags: an infinite,
@@ -3083,7 +3120,10 @@ static Atom *grounded_math_div_by_zero(Arena *a, Atom *head,
                                        Atom **args, uint32_t nargs) {
     if (grounded_current_language_is_petta()) {
         Atom *pair[2] = {atom_int(a, 1), atom_int(a, 0)};
-        Atom *err = grounded_petta_is(a, "mod", pair, 2u);
+        Atom *err = grounded_petta_is(
+            a, head && head->kind == ATOM_SYMBOL ? head->sym_id
+                                                 : SYMBOL_ID_NONE,
+            nargs, "mod", pair, 2u);
         if (err)
             return err;
     }
@@ -3157,7 +3197,8 @@ static Atom *grounded_math_division(Arena *a, Atom *head, SymbolId head_id,
     for (int i = 0; i < 2; i++) {
         if (!get_numeric_arg_for_math(resolved[i], parsed[i])) {
             if (petta) {
-                Atom *val = grounded_petta_is(a, NULL, &resolved[i], 1u);
+                Atom *val = grounded_petta_is(a, head_id, nargs, NULL,
+                                              &resolved[i], 1u);
                 if (!val || atom_is_error(val))
                     return val ? val : grounded_bad_arg_type(
                         a, head, args, nargs, i + 1,
@@ -3299,7 +3340,7 @@ static Atom *grounded_math_division(Arena *a, Atom *head, SymbolId head_id,
     double out = want_quot ? q : r;
     if (petta && grounded_float_result_is_exceptional(out)) {
         Atom *pair[2] = {atom_float(a, out), atom_float(a, 0.0)};
-        Atom *checked = grounded_petta_is(a, "+", pair, 2u);
+        Atom *checked = grounded_petta_is(a, head_id, nargs, "+", pair, 2u);
         if (checked)
             return checked;
     }
@@ -3341,10 +3382,10 @@ static Atom *grounded_math_extras(Arena *a, Atom *head, SymbolId head_id,
             if (!grounded_current_language_is_petta() ||
                 !grounded_float_result_is_exceptional(out))
                 return atom_float(a, out);
-            return grounded_petta_is(a, "exp", args, 1u);
+            return grounded_petta_is(a, head_id, nargs, "exp", args, 1u);
         }
         if (grounded_current_language_is_petta())
-            return grounded_petta_is(a, "exp", args, 1u);
+            return grounded_petta_is(a, head_id, nargs, "exp", args, 1u);
         NumArg input = {0};
         if (!get_numeric_arg_for_math(args[0], &input))
             return grounded_bad_arg_type(a, head, args, nargs, 1,
@@ -3366,7 +3407,7 @@ static Atom *grounded_math_extras(Arena *a, Atom *head, SymbolId head_id,
                     if (!grounded_float_result_is_exceptional(out))
                         return atom_float(a, out);
                 }
-                return grounded_petta_is(a, "log", args, 1u);
+                return grounded_petta_is(a, head_id, nargs, "log", args, 1u);
             }
             bool rust_compat = eval_current_uses_rust_he_compat_semantics();
             if (!rust_compat && !(x > 0.0))
@@ -3375,7 +3416,7 @@ static Atom *grounded_math_extras(Arena *a, Atom *head, SymbolId head_id,
             return atom_float(a, log(x));
         }
         if (grounded_current_language_is_petta())
-            return grounded_petta_is(a, "log", args, 1u);
+            return grounded_petta_is(a, head_id, nargs, "log", args, 1u);
         NumArg input = {0};
         if (!get_numeric_arg_for_math(args[0], &input))
             return grounded_bad_arg_type(a, head, args, nargs, 1,
@@ -3409,7 +3450,8 @@ static Atom *grounded_math_extras(Arena *a, Atom *head, SymbolId head_id,
         if (petta_numeric_min_max(a, want_min, args[0], args[1], &out))
             return out;
         if (grounded_current_language_is_petta())
-            return grounded_petta_is(a, want_min ? "min" : "max", args, 2u);
+            return grounded_petta_is(a, head_id, nargs,
+                                     want_min ? "min" : "max", args, 2u);
         NumArg check = {0};
         if (!get_numeric_arg(args[0], &check))
             return grounded_bad_arg_type(a, head, args, nargs, 1,
@@ -3454,7 +3496,8 @@ static Atom *grounded_math_extras(Arena *a, Atom *head, SymbolId head_id,
             if (!get_numeric_arg(args[i], &check)) {
                 if (grounded_current_language_is_petta()) {
                     Atom *pair[2] = {args[i], atom_int(a, 0)};
-                    Atom *err = grounded_petta_is(a, "min", pair, 2u);
+                    Atom *err = grounded_petta_is(a, head_id, nargs, "min",
+                                                  pair, 2u);
                     if (err)
                         return err;
                 }
@@ -3470,8 +3513,124 @@ static Atom *grounded_math_extras(Arena *a, Atom *head, SymbolId head_id,
     return NULL;
 }
 
+/* metta.pl's arith_arg/1 refuses a string or an expression (a Prolog
+ * list) before is/2 evaluates anything. */
+static bool grounded_petta_arith_arg_refuses(const Atom *atom) {
+    return atom->kind == ATOM_EXPR ||
+        (atom->kind == ATOM_GROUNDED && atom->ground.gkind == GV_STRING);
+}
+
+/* The number ELEMENT stands for in min-atom's or max-atom's fold, read as
+ * is/2 reads an operand in CLAUSE: a number or a constant as
+ * get_numeric_arg reads it, any other constant SWI evaluates by its value;
+ * false with *RAISED the error is/2 raises for anything else. */
+static bool grounded_petta_fold_operand(Arena *a,
+                                        const PettaArithmeticClause *clause,
+                                        Atom *element, NumArg *out,
+                                        Atom **raised) {
+    *raised = NULL;
+    if (get_numeric_arg(element, out))
+        return true;
+    CettaCallOutcome outcome = cetta_call_failure();
+    if (!petta_arithmetic_evaluate(a, clause, NULL, &element, 1u, &outcome))
+        return false;
+    if (outcome.kind == CETTA_CALL_RAISED) {
+        g_grounded_raised = true;
+        *raised = outcome.term;
+        return false;
+    }
+    return outcome.kind == CETTA_CALL_VALUE && outcome.term &&
+           get_numeric_arg(outcome.term, out);
+}
+
+/* SWI-PeTTa's min-atom and max-atom of a nonempty expression (metta.pl):
+ * arith_num/1 reads the first element, then num_min/3 (num_max/3) folds
+ * the rest, Min1 is min(H, Min0): arith_arg/1 reads H, then is/2
+ * evaluates Min0, then H, in num_min/3's clause, so the error raised is the
+ * reference's, (Error (type_error evaluable (/ a 0)) (context (/ num_min 3)
+ * _)) for (min-atom (1 a)).  One element is answered as it is.  The
+ * answer is an element, a constant answered as itself, as min and max
+ * answer an operand; a tie of an integer and a float is the float, as
+ * the reference's; a NaN propagates. */
+static Atom *grounded_petta_min_max_atom(Arena *a, bool want_max,
+                                         Atom *list) {
+    Atom *best_atom = list->expr.elems[0];
+    if (grounded_petta_arith_arg_refuses(best_atom)) {
+        g_grounded_raised = true;
+        return petta_semantics_arithmetic_operand_error(a, best_atom);
+    }
+    if (list->expr.len == 1u)
+        return best_atom;
+    PettaArithmeticClause clause = {
+        .op = symbol_intern_cstr(g_symbols, want_max ? "num_max" : "num_min"),
+        .arity = 3,
+    };
+    NumArg best;
+    bool best_read = false;
+    for (CettaExprIndex i = 1u; i < list->expr.len; i++) {
+        Atom *candidate = list->expr.elems[i];
+        if (grounded_petta_arith_arg_refuses(candidate)) {
+            g_grounded_raised = true;
+            return petta_semantics_arithmetic_operand_error(a, candidate);
+        }
+        Atom *raised = NULL;
+        if (!best_read) {
+            if (!grounded_petta_fold_operand(a, &clause, best_atom, &best,
+                                             &raised))
+                return raised;
+            best_read = true;
+        }
+        NumArg current;
+        if (!grounded_petta_fold_operand(a, &clause, candidate, &current,
+                                         &raised))
+            return raised;
+        if (best.is_float && isnan(best.val))
+            continue;
+        if (current.is_float && isnan(current.val)) {
+            best_atom = candidate;
+            best = current;
+            continue;
+        }
+        int comparison = 0;
+#if CETTA_BUILD_WITH_GMP
+        if (!num_arg_compare_value(&current, &best, &comparison))
+            return NULL;
+#else
+        comparison = current.val < best.val
+            ? -1
+            : current.val > best.val ? 1 : 0;
+#endif
+        bool better = want_max ? comparison > 0 : comparison < 0;
+        bool equal_float_promotion =
+            comparison == 0 && current.is_float != best.is_float &&
+            current.is_float;
+        if (better || equal_float_promotion) {
+            best_atom = candidate;
+            best = current;
+        }
+    }
+    return best_atom;
+}
+
 /* The -math functions; NULL for any other head.  Dispatch is its only
  * caller, and its heads are tested in dispatch's own code. */
+/* SWI-PeTTa's isnan-math and isinf-math compare their operand with =:=,
+ * which evaluates it: a constant stands for its value, and an operand that
+ * does not evaluate raises is/2's error in the operation's clause (*RAISED).
+ * True with *INPUT read; false otherwise, or outside PeTTa. */
+static __attribute__((noinline, cold)) bool grounded_petta_float_test_operand(
+    Arena *a, SymbolId head_id, Atom *operand, NumArg *input, Atom **raised) {
+    *raised = NULL;
+    if (!grounded_current_language_is_petta())
+        return false;
+    Atom *value = grounded_petta_is(a, head_id, 1u, NULL, &operand, 1u);
+    if (!value || atom_is_error(value)) {
+        *raised = value;
+        return false;
+    }
+    return get_numeric_arg_for_math(value, input);
+}
+
 static inline __attribute__((always_inline)) Atom *grounded_math_function(
     Arena *a, Atom *head, SymbolId head_id, Atom **args, uint32_t nargs) {
     {
@@ -3573,7 +3732,16 @@ static inline __attribute__((always_inline)) Atom *grounded_math_function(
         if (nargs != 1)
             return grounded_incorrect_arity(a, head, args, nargs);
         NumArg input;
-        if (!get_numeric_arg_for_math(args[0], &input)) {
+        bool read = get_numeric_arg_for_math(args[0], &input);
+        if (!read && (head_id == g_builtin_syms.isnan_math ||
+                      head_id == g_builtin_syms.isinf_math)) {
+            Atom *raised = NULL;
+            read = grounded_petta_float_test_operand(a, head_id, args[0],
+                                                     &input, &raised);
+            if (raised)
+                return raised;
+        }
+        if (!read) {
             const char *msg = NULL;
             if (head_id == g_builtin_syms.sqrt_math)
                 msg = "sqrt-math expects one argument: number";
@@ -3755,17 +3923,22 @@ static inline __attribute__((always_inline)) Atom *grounded_math_function(
     return NULL;
 }
 
-/* PeTTa's log-math is log(X) / log(Base), which is/2 evaluates left to
- * right. */
-static Atom *grounded_petta_log(Arena *a, Atom **args) {
+/* PeTTa's log-math (Base X) is log(X) / log(Base) behind arith_arg/1,
+ * which reads Base, then X; is/2 evaluates the quotient's arguments last
+ * to first, log(Base), then log(X). */
+static Atom *grounded_petta_log(Arena *a, SymbolId head_id, Atom **args) {
+    for (uint32_t i = 0u; i < 2u; i++) {
+        if (grounded_petta_arith_arg_refuses(args[i]))
+            return grounded_petta_is(a, head_id, 2u, NULL, &args[i], 1u);
+    }
     Atom *parts[2];
-    parts[0] = grounded_petta_is(a, "log", &args[1], 1u);
-    if (!parts[0] || atom_is_error(parts[0]))
-        return parts[0];
-    parts[1] = grounded_petta_is(a, "log", &args[0], 1u);
+    parts[1] = grounded_petta_is(a, head_id, 2u, "log", &args[0], 1u);
     if (!parts[1] || atom_is_error(parts[1]))
         return parts[1];
-    return grounded_petta_is(a, "/", parts, 2u);
+    parts[0] = grounded_petta_is(a, head_id, 2u, "log", &args[1], 1u);
+    if (!parts[0] || atom_is_error(parts[0]))
+        return parts[0];
+    return grounded_petta_is(a, head_id, 2u, "/", parts, 2u);
 }
 
 /* PeTTa's math functions and exp are metta.pl's `Out is F(A)` behind
@@ -3774,7 +3947,7 @@ static Atom *grounded_petta_log(Arena *a, Atom **args) {
 static Atom *grounded_petta_math(Arena *a, SymbolId head_id, Atom **args,
                                  uint32_t nargs) {
     if (head_id == g_builtin_syms.log_math)
-        return nargs == 2u ? grounded_petta_log(a, args) : NULL;
+        return nargs == 2u ? grounded_petta_log(a, head_id, args) : NULL;
     if (head_id == g_builtin_syms.op_plus ||
         head_id == g_builtin_syms.op_minus ||
         head_id == g_builtin_syms.op_mul ||
@@ -3784,7 +3957,7 @@ static Atom *grounded_petta_math(Arena *a, SymbolId head_id, Atom **args,
     const char *function = grounded_petta_function(head_id);
     uint32_t arity = head_id == g_builtin_syms.pow_math ? 2u : 1u;
     return function && nargs == arity
-        ? grounded_petta_is(a, function, args, nargs) : NULL;
+        ? grounded_petta_is(a, head_id, nargs, function, args, nargs) : NULL;
 }
 
 bool grounded_op_is_sequence_constructor(SymbolId id) {
@@ -3878,10 +4051,14 @@ static Atom *grounded_dispatch_rational(Arena *a, Atom *head, Atom **args,
     return grounded_dispatch_open(a, head, opened, nargs);
 }
 
+bool grounded_dispatch_declines_head(SymbolId head) {
+    return !(symbol_flags(g_symbols, head) & CETTA_SYMBOL_FLAG_CORE_GROUNDED_OP) &&
+        grounded_op_is_library_native(head);
+}
+
 Atom *grounded_dispatch(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
     if (head->kind != ATOM_SYMBOL) return NULL;
-    if (!(symbol_flags(g_symbols, head->sym_id) & CETTA_SYMBOL_FLAG_CORE_GROUNDED_OP) &&
-        grounded_op_is_library_native(head->sym_id))
+    if (grounded_dispatch_declines_head(head->sym_id))
         return NULL;
     for (uint32_t i = 0u; i < nargs; i++) {
         if (atom_structural_has_rational(args[i]))
@@ -4341,6 +4518,10 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
             return grounded_string_error(a, head, args, nargs, "Empty expression");
         }
 
+        if (eval_current_language_id &&
+            eval_current_language_id() == CETTA_LANGUAGE_PETTA)
+            return grounded_petta_min_max_atom(a, want_max, args[0]);
+
         bool has_float = false;
         bool has_exact_extended = false;
         for (CettaExprIndex i = 0; i < args[0]->expr.len; i++) {
@@ -4353,46 +4534,6 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
                     args[0]);
             has_float = has_float || n.is_float;
             has_exact_extended = has_exact_extended || n.is_bigint || n.is_rational;
-        }
-
-        if (eval_current_language_id &&
-            eval_current_language_id() == CETTA_LANGUAGE_PETTA) {
-            Atom *best_atom = args[0]->expr.elems[0];
-            NumArg best;
-            (void)get_numeric_arg(best_atom, &best);
-            for (CettaExprIndex i = 1u; i < args[0]->expr.len; i++) {
-                Atom *candidate = args[0]->expr.elems[i];
-                NumArg current;
-                (void)get_numeric_arg(candidate, &current);
-                int comparison = 0;
-#if CETTA_BUILD_WITH_GMP
-                bool compared =
-                    num_arg_compare_value(&current, &best, &comparison);
-#else
-                bool compared =
-                    !isnan(current.val) && !isnan(best.val);
-                comparison = current.val < best.val
-                    ? -1
-                    : current.val > best.val ? 1 : 0;
-#endif
-                if (!compared)
-                    return grounded_expr_message_error(
-                        a, head, args, nargs,
-                        "Only ordered numbers are allowed in expression: ",
-                        args[0]);
-                bool better = want_max
-                    ? comparison > 0
-                    : comparison < 0;
-                bool equal_float_promotion =
-                    comparison == 0 &&
-                    current.is_float != best.is_float &&
-                    current.is_float;
-                if (better || equal_float_promotion) {
-                    best_atom = candidate;
-                    best = current;
-                }
-            }
-            return best_atom;
         }
 
 #if CETTA_BUILD_WITH_GMP
@@ -4726,10 +4867,17 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
         Atom *value = grounded_petta_operation(a, head_id, args, nargs);
         if (value)
             return value;
+        /* A comparison: arith_arg/1 reads both operands, then the
+         * comparison evaluates them first to last. */
+        for (uint32_t i = 0u; i < 2u; i++) {
+            if (grounded_petta_arith_arg_refuses(args[i]))
+                return grounded_petta_is(a, head_id, nargs, NULL, &args[i],
+                                         1u);
+        }
         for (uint32_t i = 0u; i < 2u; i++) {
             if (i == 0u ? na_ok : nb_ok)
                 continue;
-            value = grounded_petta_is(a, NULL, &args[i], 1u);
+            value = grounded_petta_is(a, head_id, nargs, NULL, &args[i], 1u);
             if (!value || atom_is_error(value))
                 return value;
             if (i == 0u)
@@ -4896,7 +5044,9 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
                 : head_id == g_builtin_syms.op_gt ? ">"
                 : head_id == g_builtin_syms.op_le ? "=<" : ">=";
             CettaCallOutcome out = cetta_call_failure();
-            if (!petta_arithmetic_compare(a, relation, args, &out))
+            PettaArithmeticClause clause =
+                grounded_petta_clause(head_id, nargs);
+            if (!petta_arithmetic_compare(a, &clause, relation, args, &out))
                 return NULL;
             if (out.kind == CETTA_CALL_RAISED)
                 g_grounded_raised = true;

@@ -1176,16 +1176,23 @@ static inline bool prepared_pure_source_current(
     return space_theory_atomic_clock_guard_is_current(&program->source_theory);
 }
 
+/* The heads a program read, kept sorted and distinct as they are noted, at
+ * compile time and at run time alike: prepared_pure_reads_head searches
+ * them, and a refresh admits a change only to a head not among them. */
 static void prepared_pure_note_read_head(CettaPreparedPureProgram *program,
                                          SymbolId head) {
     if (!program || !program->read_heads_complete || head == SYMBOL_ID_NONE)
         return;
-    if (program->read_head_len <= 16u) {
-        for (uint32_t i = 0u; i < program->read_head_len; i++) {
-            if (program->read_heads[i] == head)
-                return;
-        }
+    uint32_t lo = 0u, hi = program->read_head_len;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (program->read_heads[mid] < head)
+            lo = mid + 1u;
+        else
+            hi = mid;
     }
+    if (lo < program->read_head_len && program->read_heads[lo] == head)
+        return;
     if (program->read_head_len >= program->read_head_cap) {
         uint32_t next_cap = program->read_head_cap
             ? (program->read_head_cap * 2u) : 16u;
@@ -1211,7 +1218,52 @@ static void prepared_pure_note_read_head(CettaPreparedPureProgram *program,
         program->read_heads = grown;
         program->read_head_cap = next_cap;
     }
-    program->read_heads[program->read_head_len++] = head;
+    memmove(program->read_heads + lo + 1u, program->read_heads + lo,
+            (size_t)(program->read_head_len - lo) *
+                sizeof(*program->read_heads));
+    program->read_heads[lo] = head;
+    program->read_head_len++;
+}
+
+/* The heads of a source occurrence a translation decided is no call (a
+ * value or data): a head without equations is part of what the program
+ * read, so its first definition retires the program (the live reading,
+ * P-DEF-4). */
+static void prepared_pure_note_source_heads(CettaPreparedPureProgram *program,
+                                            const Atom *source) {
+    const Atom *inline_stack[32];
+    const Atom **stack = inline_stack;
+    size_t len = 0u, cap = 32u;
+    if (source)
+        stack[len++] = source;
+    while (len > 0u) {
+        const Atom *atom = stack[--len];
+        if (!atom || atom->kind != ATOM_EXPR || atom->expr.len == 0u)
+            continue;
+        if (atom->expr.elems[0]->kind == ATOM_SYMBOL)
+            prepared_pure_note_read_head(program, atom->expr.elems[0]->sym_id);
+        if (len + atom->expr.len > cap) {
+            size_t next = cap;
+            while (next < len + atom->expr.len)
+                next *= 2u;
+            const Atom **grown = stack == inline_stack
+                ? malloc(next * sizeof(*grown))
+                : realloc((void *)stack, next * sizeof(*grown));
+            if (!grown) {
+                if (program)
+                    program->read_heads_complete = false;
+                break;
+            }
+            if (stack == inline_stack)
+                memcpy(grown, stack, len * sizeof(*grown));
+            stack = grown;
+            cap = next;
+        }
+        for (CettaExprIndex i = 0u; i < atom->expr.len; i++)
+            stack[len++] = atom->expr.elems[i];
+    }
+    if (stack != inline_stack)
+        free((void *)stack);
 }
 
 static int prepared_pure_read_head_compare(const void *left,
@@ -3981,6 +4033,15 @@ static bool prepared_pure_compile_scalar_guard(
         program->scalar_guard_len >= UINT32_MAX ||
         program->scalar_guard_argument_len >= UINT32_MAX)
         return false;
+    /* The test is an application of its head, as any is (P-APP-4): where a
+     * PeTTa space authors equations for the comparison, they answer beside
+     * it, which the canonical evaluator runs; the guard reads the head, so
+     * an equation authored later is read too. */
+    prepared_pure_note_read_head(program, head->sym_id);
+    if (eval_current_language_id &&
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA &&
+        space_equations_may_match_known_head(program->space, head->sym_id))
+        return false;
 
     size_t argument_mark = program->scalar_guard_argument_len;
     CettaExprLen argument_count = condition->expr.len - 1u;
@@ -4367,6 +4428,12 @@ static bool prepared_pure_compile_template_in_source(
             }
         }
     }
+    if (source_role == CETTA_PREPARED_PURE_SOURCE_VALUE)
+        prepared_pure_note_source_heads(program, source);
+    else if (source_role == CETTA_PREPARED_PURE_SOURCE_DATA &&
+             source->expr.len > 0u &&
+             source->expr.elems[0]->kind == ATOM_SYMBOL)
+        prepared_pure_note_read_head(program, source->expr.elems[0]->sym_id);
     bool source_head_is_inert =
         source_role == CETTA_PREPARED_PURE_SOURCE_VALUE ||
         source_role == CETTA_PREPARED_PURE_SOURCE_DATA ||
@@ -6608,6 +6675,7 @@ static bool prepared_pure_compile_eval_with_role_in_source(
         if (source->kind == ATOM_EXPR && atom_has_vars(source))
             return prepared_pure_reject(
                 program, "open expression replaced a source value", source);
+        prepared_pure_note_source_heads(program, source);
         return prepared_pure_add_node(
             program,
             (PreparedPureNode){
@@ -6635,6 +6703,9 @@ static bool prepared_pure_compile_eval_with_role_in_source(
         if (source->kind != ATOM_EXPR)
             return prepared_pure_reject(
                 program, "source data is not an expression", source);
+        if (source->expr.len > 0u &&
+            source->expr.elems[0]->kind == ATOM_SYMBOL)
+            prepared_pure_note_read_head(program, source->expr.elems[0]->sym_id);
         for (CettaExprIndex index = 0u;
              index < source->expr.len; index++) {
             if (!prepared_pure_source_child(

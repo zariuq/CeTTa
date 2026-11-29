@@ -66,7 +66,7 @@ for numeric_stem in he_numbers he_number_boundaries; do
         echo "ok $numeric_stem"
     fi
 done
-norm() { sed -E 's/<space 0x[0-9a-fA-F]+>/<space>/g'; }
+norm() { sed -E 's/<space [0-9]+>/<space>/g'; }
 for stem in fold_arith fold_arith_boundary fold_arith_explode fold_arith_amb fold_arith_mod_column fold_arith_literal_alt fold_arith_repeated_alt; do
     fast=$( "$cetta" --lang petta "$ladder/$stem.metta" | norm )
     ref=$( CETTA_FOLD_ARITH_REFERENCE=1 "$cetta" --lang petta "$ladder/$stem.metta" | norm )

@@ -40,3 +40,19 @@
 ; Primitive operands can themselves have builtin and authored answers.
 (= (+ $a $b) 7)
 !(sort-atom (collapse (max (+ 1 2) 4)))
+
+; An if test is an application as any is: a comparison the program also
+; defines answers both ways, in an equation's body as at the top level, and
+; the authored answer selects the branch.  A comparison it does not define
+; keeps its one answer, until the program defines it.
+(= (< $a $b) True)
+(= (policy-test $x) (if (< $x 0) negative (empty)))
+!(collapse (policy-test 5))
+(= (policy-tests $x) first)
+(= (policy-tests $x) (if (< $x 0) negative (empty)))
+!(collapse (policy-tests 5))
+!(collapse (if (< 5 0) negative (empty)))
+(= (policy-plain $x) (if (> $x 0) positive (empty)))
+!(collapse (policy-plain -5))
+(= (> $a $b) True)
+!(collapse (policy-plain -5))

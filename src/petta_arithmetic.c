@@ -35,6 +35,8 @@ typedef struct {
 typedef struct {
     Arena *arena;
     PettaArithmeticFlags flags;
+    /* The operation's clause the evaluation runs in, or NULL for is/2. */
+    const PettaArithmeticClause *clause;
     /* The error the evaluation raised, when it returned false. */
     Atom *error;
 } PaEval;
@@ -101,8 +103,14 @@ static bool pa_raise(PaEval *ev, Atom *formal, Atom *context) {
     return false;
 }
 
-/* An error is/2 itself raises: context(system:(is)/2, _). */
+/* An error is/2 itself raises: context(system:(is)/2, _), or, compiled
+ * inline in an operation's clause, context(Op/Arity, _). */
 static bool pa_raise_in_is(PaEval *ev, Atom *formal) {
+    if (ev->clause && ev->clause->op != SYMBOL_ID_NONE)
+        return pa_raise(ev, formal, pa_context(ev->arena, false,
+                                               symbol_bytes(g_symbols,
+                                                            ev->clause->op),
+                                               ev->clause->arity));
     return pa_raise(ev, formal, pa_context(ev->arena, true, "is", 2));
 }
 
@@ -1117,7 +1125,9 @@ static bool pa_known_function(const char *name, uint32_t nargs) {
     return false;
 }
 
-bool petta_arithmetic_evaluate(Arena *arena, const char *function,
+bool petta_arithmetic_evaluate(Arena *arena,
+                               const PettaArithmeticClause *clause,
+                               const char *function,
                                Atom **args, uint32_t nargs,
                                CettaCallOutcome *out) {
     if (!arena || !out || !args || nargs == 0u || nargs > 2u ||
@@ -1127,18 +1137,21 @@ bool petta_arithmetic_evaluate(Arena *arena, const char *function,
     for (uint32_t k = 0u; k < nargs; k++)
         if (!args[k])
             return false;
-    PaEval ev = {.arena = arena, .flags = petta_arithmetic_flags()};
+    PaEval ev = {.arena = arena, .flags = petta_arithmetic_flags(),
+                 .clause = clause};
     PaNumber operands[2];
     PaNumber result;
     pa_set_int(&operands[0], 0);
     pa_set_int(&operands[1], 0);
     pa_set_int(&result, 0);
-    /* arith_arg/1 reads every operand before is/2 evaluates any. */
+    /* arith_arg/1 reads every operand, first to last, before is/2
+     * evaluates any; is/2 then evaluates a function's arguments last to
+     * first, so (+ b a) raises a's error, as SWI does. */
     bool ok = true;
     for (uint32_t k = 0u; ok && k < nargs; k++)
         ok = pa_arith_arg_ok(&ev, args[k]);
-    for (uint32_t k = 0u; ok && k < nargs; k++)
-        ok = pa_operand(&ev, args[k], &operands[k]);
+    for (uint32_t k = nargs; ok && k > 0u; k--)
+        ok = pa_operand(&ev, args[k - 1u], &operands[k - 1u]);
     if (ok) {
         if (function) {
             ok = pa_apply(&ev, function, operands, nargs, &result);
@@ -1162,7 +1175,9 @@ bool petta_arithmetic_evaluate(Arena *arena, const char *function,
     return true;
 }
 
-bool petta_arithmetic_compare(Arena *arena, const char *relation,
+bool petta_arithmetic_compare(Arena *arena,
+                              const PettaArithmeticClause *clause,
+                              const char *relation,
                               Atom **args, CettaCallOutcome *out) {
     if (!arena || !relation || !args || !args[0] || !args[1] || !out)
         return false;
@@ -1174,7 +1189,8 @@ bool petta_arithmetic_compare(Arena *arena, const char *relation,
     else if (strcmp(relation, "=:=") == 0) want = 5;
     else if (strcmp(relation, "=\\=") == 0) want = 6;
     else return false;
-    PaEval ev = {.arena = arena, .flags = petta_arithmetic_flags()};
+    PaEval ev = {.arena = arena, .flags = petta_arithmetic_flags(),
+                 .clause = clause};
     PaNumber a, b;
     pa_set_int(&a, 0);
     pa_set_int(&b, 0);

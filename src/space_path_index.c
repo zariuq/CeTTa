@@ -2654,7 +2654,7 @@ fail:
 CettaSpaceHeadIndex *space_head_index_prepare(Space *space) {
     SPACE_MAINTAIN(maintenance, space);
     if (!space || !space->native.universe || space->overlay_base ||
-        (space->kind != SPACE_KIND_ATOM && space->kind != SPACE_KIND_SET) ||
+        !space_plan_plain_bag(space) ||
         space->native.start != 0u ||
         (space->match_backend.kind != SPACE_ENGINE_NATIVE &&
          space->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT))
@@ -2790,7 +2790,7 @@ static bool head_index_rows(Space *space, SymbolId head, CettaExprLen length,
     *out = NULL;
     *count = 0u;
     if (!space->native.universe || space->overlay_base ||
-        (space->kind != SPACE_KIND_ATOM && space->kind != SPACE_KIND_SET) ||
+        !space_plan_plain_bag(space) ||
         space->native.start != 0u || space->native.marked != 0u ||
         head == SYMBOL_ID_NONE || length == 0u)
         return false;

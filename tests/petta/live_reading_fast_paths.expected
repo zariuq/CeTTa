@@ -1,0 +1,56 @@
+true
+true
+(Plan (Box (late1 0)))
+(PlanInstalled (Box (Got 0)))
+(Body (Pair (late2 0) (keep2 0)))
+(BodyInstalled (Pair (Got 0) (keep2 0)))
+(Modes (Held 3))
+(ModesDeclared (Held (+ 1 2)))
+(ModesRemoved (Held 3))
+(ModesUndefined (hold4 3))
+(ModesDefined (Held (+ 1 2)))
+(Inlined old)
+(InlinedReplaced new)
+(Arithmetic 2870)
+(ArithmeticReplaced 210)
+(ArithmeticRemoved (Error (type_error evaluable (sq6 2)) $V0))
+(Keyed ())
+(KeyedAdded (three))
+(KeyedGeneral (any three))
+(KeyedRemoved (any))
+(Swap (Pair a (hb8)))
+(Swapped (Pair (ha8) b))
+(Region 510)
+(RegionMap ((K 1) (J 2) (J 3)))
+(SpecializedHeld (inc11 (+ 1 2)))
+(Specialized 4)
+(SpecializedDeclared (inc11 (+ 1 2)))
+(SpecializedTwice 3)
+(SpecializedReplaced 100)
+true
+(Tabled ((Direct 1)))
+(TabledAdded ((Added 1) (Direct 1)))
+(TabledDefined ((Added 1) (Direct 1) (Later 1)))
+true
+(TabledCallee ((Old 1)))
+(TabledCalleeAdded ((New 1) (Old 1)))
+(TabledCalleeRemoved ((leaf15 1)))
+(TabledDataWrite ((leaf15 1)))
+true
+(Memo (Got 6))
+(MemoDeclared (Got (+ 5 1)))
+(MemoReplaced (New (+ 5 1)))
+true
+(MemoUndefined (leaf17 5))
+(MemoDefined (Defined 5))
+true
+(TabledEntered ((A 1) (B 1)))
+true
+true
+(TabledEffect (1))
+(Translated (late23))
+true
+(TranslatedAgain 42)
+(TranslatedInstalled 7)
+(TypingFields (: 20 T))
+(Destination 5)

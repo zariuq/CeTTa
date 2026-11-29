@@ -1,0 +1,5 @@
+[(<space 1> <space 1>)]
+[(<space 2> <space 3> <space 2>)]
+[()]
+[(named &named)]
+[(Error (car-atom <space 4>) "car-atom expects a non-empty expression as an argument")]

@@ -543,6 +543,16 @@ bool space_theory_head_attach_write_seal(
 
 bool space_theory_head_is_authority_sealed(const Space *s, SymbolId head);
 
+/* import-as! (library.c): a view is its module instance under other names,
+ * so a seal on one of the instance's heads seals the name the view gives
+ * it.  The hook answers the instance VIEW shows and, for GIVEN, the
+ * instance's own name of it (SYMBOL_ID_NONE when VIEW gives no such name);
+ * NULL for a space that is no such view. */
+typedef const Space *(*SpaceTheoryRenamedViewInstance)(
+    const Space *view, SymbolId given, SymbolId *own_out);
+void space_theory_set_renamed_view_instance(
+    SpaceTheoryRenamedViewInstance hook);
+
 bool space_theory_atom_check_head_seal(
     const Space *target, const Atom *atom,
     const struct CettaSealObject *offered_facet,

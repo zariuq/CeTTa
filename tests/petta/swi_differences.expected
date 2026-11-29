@@ -1,13 +1,9 @@
 (1 2)
 (1 2)
-()
 (let $V0 1 2)
 (let* (($V0 1)) 2)
 2
 ((let a b c) d)
-(1)
-true
-(1 (extra 1))
 ()
 (20)
 (installed-later 5)
@@ -47,6 +43,9 @@ true
 (reading-called 3)
 (reading-called 4)
 (reading-called 5)
+true
+((reading-direct 6))
+((reading-called 6) (reading-direct 6))
 1.0
 1.0
 1.0
@@ -69,3 +68,8 @@ true
 (9)
 true
 ()
+true
+((diff29-f 5))
+(3)
+true
+(7)

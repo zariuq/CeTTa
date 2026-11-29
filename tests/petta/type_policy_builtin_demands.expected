@@ -12,3 +12,8 @@ operand
 (matched)
 (builtin-value extension-value)
 (4 7 (RawMax (+ 1 2) 4))
+(negative)
+(first negative)
+(negative)
+()
+(positive)

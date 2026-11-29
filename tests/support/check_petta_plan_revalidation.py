@@ -20,10 +20,10 @@ def main():
         expected = {
             # Every version calls a definition once it is present.
             'late_definition': '(later 41)\ntrue\n42\n42\n',
-            # A foreign import makes direct calls of succ available, while
-            # the MeTTa caller translated before it still answers its data
-            # in either version.
-            'late_foreign': ('(succ 41)\ntrue\n42\n(succ 41)\n' if args.lib_prolog else
+            # A foreign import makes succ a call wherever it is reached,
+            # also in a caller translated before it (P-DEF-4), in either
+            # version, as stable-fixed answers.
+            'late_foreign': ('(succ 41)\ntrue\n42\n42\n' if args.lib_prolog else
                              '(succ 41)\n(import_prolog_function succ)\n(succ 41)\n(succ 41)\n'),
         }
         for machine in ('0', '1'):
@@ -38,7 +38,7 @@ def main():
                     raise AssertionError((options, machine, case, actual, stdout))
                 observations += 1
     print(f'PASS: {observations} translation observations preserve the default '
-          'and distinguish late MeTTa definitions from foreign imports')
+          'and call late MeTTa definitions and foreign imports once present')
 
 
 if __name__ == '__main__':

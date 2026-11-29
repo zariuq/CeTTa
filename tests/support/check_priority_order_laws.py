@@ -95,8 +95,10 @@ def run(binary, lang, lines):
         if line.startswith("[") and line.endswith("]"):
             line = line[1:-1]
         if line.startswith("(r "):
-            # HE prints a space by its address; PeTTa by its name.
-            answers[int(line.split()[1])] = re.sub(r"<space 0x[0-9a-f]+>",
+            # HE prints a space no name reaches by the number it was
+            # first printed with, which the order of printing gives;
+            # PeTTa by its name.
+            answers[int(line.split()[1])] = re.sub(r"<space [0-9]+>",
                                                    "<space>", line)
     return p.returncode, answers, p.stderr
 

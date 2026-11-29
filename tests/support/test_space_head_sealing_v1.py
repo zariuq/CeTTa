@@ -13,6 +13,14 @@ Verifies that:
   4. Attenuating the write facet (`seal:attenuate $w none`) drops write
      authority (`(SealFault missing-right)`), and a facet of another brand
      faults (`(SealFault wrong-facet)`).
+  5. An import into a sealed importer that would show it atoms on a sealed
+     head is refused as their write would be, linked or copied, under the
+     module's names or a prefix's; unsealed heads import.
+  6. Under a prefix, the module instance's seal holds on the name the prefix
+     gives its head: the importer's extension faults, the facet's holder
+     extends it.
+  7. A refusal's error term names the space as the program does, by the
+     token bound to it, never by an address.
 """
 
 import shutil
@@ -176,6 +184,147 @@ def test_importer_refused_and_holder_allowed(cetta: Path, work: Path,
     )
 
 
+def test_import_into_sealed_importer(cetta: Path, work: Path, label: str,
+                                     flags: list, is_he: bool):
+    """An import that would show a sealed importer atoms on its sealed heads
+    is refused as a write of them would be, however the import shows them:
+    linked (HE, PeTTa with linked imports, import-as!) or copied (PeTTa,
+    also from an instance import-as! loaded).  Unsealed heads import."""
+    files = {
+        "opener.metta": (
+            "(= (secret 2) from-module)\n"
+            "(= (open-fn 1) open-from-module)\n"
+        ),
+        "harmless.metta": "(= (open-fn 2) harmless)\n",
+    }
+    catch = (lambda call: call) if is_he else (lambda call: f"(catch {call})")
+
+    def guarded(call: str, tag: str) -> str:
+        return (f"!(case {catch(call)}\n"
+                f"   (((Error $c (SealFault $why)) ({tag}-fault $why)) ($r ({tag}-ok))))\n")
+
+    main = (
+        "!(import! &self seal)\n"
+        "(= (secret 1) initial)\n"
+        "!(let $w (seal:seal-head &self secret secret-brand)\n"
+        "   (bind! &secret-writer (new-state $w)))\n"
+        "!(let $w (seal:seal-head &self q:secret q-brand)\n"
+        "   (bind! &q-writer (new-state $w)))\n"
+        + guarded("(import! &self opener)", "import")
+        + "!(collapse (secret 2))\n"
+        + "!(collapse (open-fn 1))\n"
+        + guarded("(import! &self harmless)", "harmless")
+        + "!(open-fn 2)\n"
+        + guarded("(import-as! &self opener o)", "renamed")
+        + "!(o:secret 2)\n"
+        + guarded("(import-as! &self opener q)", "sealed-name")
+        + "!(collapse (q:secret 2))\n"
+        + guarded("(import! &self opener)", "again")
+        + "!(collapse (secret 2))\n"
+    )
+    rc, lines, err = run_case(cetta, work, {**files, "main.metta": main}, flags)
+    check_eq(f"{label} sealed import rc", (rc, err), (0, ""))
+    tail = [strip_brackets(ln, is_he) for ln in lines[-11:]]
+    check_eq(
+        f"{label} sealed import results",
+        tail,
+        [
+            "(import-fault head-sealed)",
+            "((secret 2))" if is_he else "()",
+            "((open-fn 1))",
+            "(harmless-ok)",
+            "harmless",
+            "(renamed-ok)",
+            "from-module",
+            "(sealed-name-fault head-sealed)",
+            "((q:secret 2))",
+            "(again-fault head-sealed)",
+            "((secret 2))" if is_he else "()",
+        ],
+    )
+
+
+def test_sealed_module_under_prefix(cetta: Path, work: Path, label: str,
+                                    flags: list, is_he: bool):
+    """A prefix names the module's one instance, so the instance's seal on a
+    head seals the name the prefix gives it: the importer's extension is
+    refused, the facet's holder extends it."""
+    sealed_mod = (
+        "!(import! &self seal)\n"
+        "(= (secret 1) initial)\n"
+        "!(let $w (seal:seal-head &self secret secret-brand)\n"
+        "   (bind! &secret-writer (new-state $w)))\n"
+        "(= (secret-writer) (get-state &secret-writer))\n"
+    )
+    attempt = ("(add-atom &self (= (t:secret 2) hijacked))" if is_he
+               else "(catch (add-atom &self (= (t:secret 2) hijacked)))")
+    main = (
+        "!(import-as! &self sealed_api t)\n"
+        "!(import! &self seal)\n"
+        "!(seal:head-sealed? &self t:secret)\n"
+        f"!(case {attempt}\n"
+        "   (((Error $c (SealFault $why)) (add-fault $why)) ($r (add-ok $r))))\n"
+        "!(let $w (t:secret-writer)\n"
+        "   (let $_ (seal:head-add $w &self (= (t:secret 2) authorized))\n"
+        "     (t:secret 2)))\n"
+        "!(t:secret 1)\n"
+    )
+    rc, lines, err = run_case(
+        cetta, work, {"sealed_api.metta": sealed_mod, "main.metta": main}, flags
+    )
+    check_eq(f"{label} sealed prefix rc", (rc, err), (0, ""))
+    tail = [strip_brackets(ln, is_he) for ln in lines[-4:]]
+    check_eq(
+        f"{label} sealed prefix results",
+        tail,
+        [
+            "True" if is_he else "true",
+            "(add-fault head-sealed)",
+            "authorized",
+            "initial",
+        ],
+    )
+
+
+def test_refusal_terms_name_spaces(cetta: Path, work: Path, label: str,
+                                   flags: list, is_he: bool):
+    def attempt(call):
+        return call if is_he else f"(catch {call})"
+    # HE runs an expression it returns, so its branch keeps the call quoted.
+    call = "(quote $c)" if is_he else "$c"
+    main = (
+        "!(import! &self seal)\n"
+        "!(bind! &sealed (new-space))\n"
+        "!(add-atom &sealed (= (secret 1) initial))\n"
+        "!(let $w (seal:seal-head &sealed secret secret-brand)\n"
+        "   (bind! &w (new-state $w)))\n"
+        f"!(case {attempt('(add-atom &sealed (= (secret 2) hijacked))')}\n"
+        f"   (((Error $c $why) (refused {call} $why)) ($r (ok $r))))\n"
+        f"!(case {attempt('(remove-atom &sealed (= (secret 1) initial))')}\n"
+        f"   (((Error $c $why) (refused {call} $why)) ($r (ok $r))))\n"
+        "!(let $ro (seal:attenuate (get-state &w) none)\n"
+        "   (case (seal:try-head-add $ro &sealed (= (secret 2) atten))\n"
+        "     (((Error ($f $facet $s $atom) $why) (refused $f $s $why)) ($r (ok $r)))))\n"
+    )
+    rc, lines, err = run_case(cetta, work, {"main.metta": main}, flags)
+    check_eq(f"{label} refusal terms rc", (rc, err), (0, ""))
+    tail = [strip_brackets(ln, is_he) for ln in lines[-3:]]
+    check_eq(
+        f"{label} refusal terms",
+        tail,
+        [
+            "(refused (quote (add-atom &sealed (= (secret 2) hijacked))) (SealFault head-sealed))"
+            if is_he else
+            "(refused (add-atom &sealed (= (secret 2) hijacked)) (SealFault head-sealed))",
+            "(refused (quote (remove-atom &sealed (= (secret 1) initial))) (SealFault head-sealed))"
+            if is_he else
+            "(refused (remove-atom &sealed (= (secret 1) initial)) (SealFault head-sealed))",
+            # The library function's call, by the name the program wrote.
+            "(refused seal:try-head-add &sealed (SealFault missing-right))",
+        ],
+    )
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         sys.exit("usage: test_space_head_sealing_v1.py <path-to-cetta>")
@@ -191,9 +340,30 @@ def main() -> int:
         test_importer_refused_and_holder_allowed(
             cetta, work, "PeTTa-linked", ["--lang", "petta", "--petta-linked-import"], is_he=False
         )
+        test_import_into_sealed_importer(
+            cetta, work, "HE", ["--lang", "he", "--profile", "extended"], is_he=True
+        )
+        test_import_into_sealed_importer(
+            cetta, work, "PeTTa-default", ["--lang", "petta"], is_he=False
+        )
+        test_import_into_sealed_importer(
+            cetta, work, "PeTTa-linked", ["--lang", "petta", "--petta-linked-import"], is_he=False
+        )
+        test_sealed_module_under_prefix(
+            cetta, work, "PeTTa-default", ["--lang", "petta"], is_he=False
+        )
+        test_sealed_module_under_prefix(
+            cetta, work, "PeTTa-linked", ["--lang", "petta", "--petta-linked-import"], is_he=False
+        )
+        test_refusal_terms_name_spaces(
+            cetta, work, "HE", ["--lang", "he"], is_he=True
+        )
+        test_refusal_terms_name_spaces(
+            cetta, work, "PeTTa-default", ["--lang", "petta"], is_he=False
+        )
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    print("PASS: test_space_head_sealing_v1 (HE + PeTTa default & linked: importer SealFault, holder write/remove, attenuation, brand isolation)")
+    print("PASS: test_space_head_sealing_v1 (HE + PeTTa default & linked: importer SealFault, holder write/remove, attenuation, brand isolation, imports into a sealed importer, a sealed head under a prefix, refusal terms that name their space)")
     return 0
 
 

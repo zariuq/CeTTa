@@ -9529,8 +9529,11 @@ static void atom_print_mode(
             break;
         }
         case GV_SPACE: {
-            /* An HE module space prints by its name, as upstream's does, and
-             * a space new-space made in PeTTa by its generated name. */
+            /* An HE module space prints by its name, as upstream's does, a
+             * space new-space made in PeTTa by its generated name, and any
+             * other by the token the program bound to it.  A space no name
+             * reaches prints by the number it was first printed with,
+             * <space N>, never by its address. */
             const char *module_name = space_module_display_name
                 ? space_module_display_name(a->ground.ptr) : NULL;
             CettaGeneratedName name = {0};
@@ -9540,12 +9543,20 @@ static void atom_print_mode(
                 ? cetta_generated_name_spell(CETTA_NAME_KIND_SPACE, name,
                                              spelling, sizeof(spelling))
                 : 0u;
+            const char *token = !module_name && !spelled &&
+                    space_token_display_name
+                ? space_token_display_name(a->ground.ptr) : NULL;
             if (module_name)
                 fprintf(out, "ModuleSpace(GroundingSpace-%s)", module_name);
             else if (spelled)
                 fwrite(spelling, 1u, spelled, out);
+            else if (token)
+                fputs(token, out);
+            else if (space_print_ordinal)
+                fprintf(out, "<space %" PRIu64 ">",
+                        space_print_ordinal(a->ground.ptr));
             else
-                fprintf(out, "<space %p>", a->ground.ptr);
+                fputs("<space>", out);
             break;
         }
         case GV_STATE: {

@@ -438,6 +438,13 @@ bool petta_program_type_calls(PettaProgram *program, Space *space, Atom *head,
                               CettaExprLen supplied, Arena *arena,
                               PettaTypeCall **calls, uint32_t *count,
                               bool *hold_body);
+/* Whether the declarations petta_program_type_calls selects for this call
+ * leave it as an undeclared call: none, or, for a full call, each translates
+ * every argument unchecked and neither checks nor holds the result (every
+ * domain and the range %Undefined%).  The typed protocol then applies HEAD
+ * to its arguments' values once.  Read from the same declaration facts. */
+bool petta_program_call_types_unconstrained(PettaProgram *program, Space *space,
+                                            Atom *head, CettaExprLen supplied);
 bool petta_program_is_equation(Atom *atom);
 /* True exactly when adding atom can change the program-owned equation or
  * declaration catalog.  Ordinary data remains solely a Space occurrence. */
@@ -543,8 +550,11 @@ typedef struct {
     uint64_t features;
 } PettaTranslationEnvironment;
 
+/* SPACE, when given, is the program space the translated term runs over:
+ * a term whose goals may change its program keeps its call-free subterms as
+ * data occurrences, decided when they are reached. */
 const PettaPlanNode *petta_program_plan_transient(
-    PettaProgram *program, Atom *atom,
+    PettaProgram *program, Space *space, Atom *atom,
     const PettaTranslationEnvironment *environment);
 
 /*
@@ -734,6 +744,14 @@ bool petta_program_occurrence_may_change_program(
     const PettaPlanNode *plan, CettaExprIndex before_child);
 PettaResolvedCallClass petta_program_classify_resolved_call(
     PettaProgram *program, Space *space, Atom *call);
+/* Whether running TERM, which the machine reaches with no plan (the body of
+ * an applied lambda), can reach no effect: planned against the live program,
+ * as such an occurrence is decided when it is reached, the table-safety scan
+ * finds no effect in it and no application whose head is decided at run
+ * time, and every relation it calls is free of effects but those of the
+ * calls its heads resolve to, which a guard reads where they stand. */
+bool petta_program_unplanned_term_effect_free(
+    PettaProgram *program, Space *space, Atom *term);
 
 static inline const PettaPlanNode *petta_plan_child(
     const PettaPlanNode *plan, CettaExprIndex index) {

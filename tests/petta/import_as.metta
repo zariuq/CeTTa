@@ -1,6 +1,9 @@
 ; import-as! reads a module's own definitions under the importer's prefix:
 ; references inside the module follow, the module's own spellings stay
-; undefined, each prefix is its own import, and a repeat changes nothing.
+; undefined, and a repeat changes nothing.  Each prefix names the one
+; instance of the module: its loading runs once, a change its own code makes
+; is read through every prefix, and a write addressed to a prefix's space is
+; made to the instance, in the module's own names.
 !(import-as! &self import_as_lib t)
 !(t:twice 21)
 !(t:quad 3)
@@ -24,3 +27,21 @@
 !(q:mod -7 3)
 !(q:floor-div 7 -3)
 !(q:floor-mod 7 -3)
+!(import-as! &self import_as_state_lib s)
+!(import-as! &self import_as_state_lib r)
+!(collapse (match &self (loaded $n) $n))
+!(s:known)
+!(s:learn 5)
+!(collapse (r:known))
+!(r:learn 6)
+!(collapse (s:known))
+!(add-atom (r:home) (= (r:known) 7))
+!(collapse (s:known))
+!(collapse (match (s:home) (= (s:known) $x) $x))
+!(s:forget 0)
+!(collapse (r:known))
+!(collapse (s:later))
+!(r:teach-later)
+!(collapse (s:later))
+!(collapse (known))
+!(collapse (later))
