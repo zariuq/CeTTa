@@ -7,11 +7,30 @@ bool pat_has_var(const Pat *p) {
     return false;
 }
 
+/* ---- generic unboxed symbolic return & consumer-arg deforestation ---- */
+static int *sort_max_arity;
+static bool *sort_unboxable;
+static bool *unbox_ret_elig;
+static uint16_t *unbox_arg_elig;
+static bool *need_u;
+static uint16_t *need_ua, *need_uau;
+static bool any_unbox;
+static bool cur_ret_unbox;
+static bool cur_no_unbox;
+static int cur_ua_pos = -1;
+static bool cur_prem_unbox[512];
+
 void occ_expr(char *out, size_t cap, int occ) {
     Occ *x = &occs[occ];
     char tmp[8192];
-    snprintf(out, cap, "a%d", x->p[0]);
-    for (int l = 1; l < x->len; l++) {
+    int start = 1;
+    if (cur_ua_pos >= 0 && x->p[0] == cur_ua_pos && x->len >= 2) {
+        snprintf(out, cap, "a%d_k%d", cur_ua_pos, x->p[1]);
+        start = 2;
+    } else {
+        snprintf(out, cap, "a%d", x->p[0]);
+    }
+    for (int l = start; l < x->len; l++) {
         snprintf(tmp, sizeof tmp, "RC_KID_%s(%s, %d)", sort_rep(x->s[l - 1]), out, x->p[l]);
         snprintf(out, cap, "%s", tmp);
     }
@@ -77,12 +96,23 @@ static bool occ_reusable(const Pat *p) {
 static bool occ_find(const Rule *r, int upto, const Pat *p, char *out, size_t cap) {
     if (!r || !occ_reusable(p)) return false;
     for (int a = 0; a < r->lhs->n; a++) {
+        if (a == cur_ua_pos) {
+            const Pat *lp = r->lhs->k[a];
+            if (lp->var == -1) {
+                for (int i = 0; i < lp->n; i++) {
+                    char e[32];
+                    snprintf(e, sizeof e, "a%d_k%d", a, i);
+                    if (occ_in(lp->k[i], p, e, out, cap)) return true;
+                }
+            }
+            continue;
+        }
         char e[16];
         snprintf(e, sizeof e, "a%d", a);
         if (occ_in(r->lhs->k[a], p, e, out, cap)) return true;
     }
     for (int j = 0; j < upto && j < r->np; j++) {
-        if (r->p[j].relation) continue;
+        if (r->p[j].relation || (j < 512 && cur_prem_unbox[j])) continue;
         char e[16];
         snprintf(e, sizeof e, "t%d", j);
         if (occ_in(r->p[j].tgt, p, e, out, cap)) return true;
@@ -160,6 +190,10 @@ static void set_fail_actions(int judgment, const char *next, const char *trial_e
         snprintf(fail_target_act, sizeof fail_target_act, "goto %s;", next);
         snprintf(fail_call_act, sizeof fail_call_act, "goto %s;", next);
         snprintf(fail_row_act, sizeof fail_row_act, "goto %s;", next);
+    } else if (cur_ret_unbox) {
+        snprintf(fail_target_act, sizeof fail_target_act, "return (rc_fail_target(%d), rc_unbox_fail());", judgment);
+        snprintf(fail_call_act, sizeof fail_call_act, "return rc_unbox_fail();");
+        snprintf(fail_row_act, sizeof fail_row_act, "return (rc_no_row(%d), rc_unbox_fail());", judgment);
     } else if (trial_end) {
         snprintf(fail_target_act, sizeof fail_target_act, "{ %s return rc_fail_target(%d); }", trial_end, judgment);
         snprintf(fail_call_act, sizeof fail_call_act, "{ %s return (T *)0; }", trial_end);
@@ -168,6 +202,18 @@ static void set_fail_actions(int judgment, const char *next, const char *trial_e
         snprintf(fail_target_act, sizeof fail_target_act, "return rc_fail_target(%d);", judgment);
         snprintf(fail_call_act, sizeof fail_call_act, "return (T *)0;");
         snprintf(fail_row_act, sizeof fail_row_act, "return rc_no_row(%d);", judgment);
+    }
+}
+static void emit_tgt_match_unbox(FILE *o, const Pat *p, int j, int judgment) {
+    if (!irrefutable(p))
+        fprintf(o, "        if (u%d.tag != %d) %s\n", j, p->ctor, fail_target_act);
+    for (int i = 0; i < p->n; i++) {
+        if (!pat_has_used_var(p->k[i]) && irrefutable(p->k[i]) && !pat_tests_bound(p->k[i], cur_eqv)) continue;
+        int t = tmpno++;
+        fprintf(o, "        T *m%d = u%d.k[%d];\n", t, j, i);
+        char sub[64];
+        snprintf(sub, sizeof sub, "m%d", t);
+        emit_tgt_match(o, p->k[i], sub, judgment);
     }
 }
 void emit_tgt_match(FILE *o, const Pat *p, const char *e, int judgment) {
@@ -324,18 +370,214 @@ static const char *closed(int callee) { return may_pend && may_pend[callee] ? "R
 static void emit_call_open(FILE *o, int callee) { fprintf(o, "%s(", closed(callee)); }
 static void emit_call_close(FILE *o) { fputc(')', o); }
 
+static int rule_find_handoff(const Rule *r, int j, bool tail, bool trial, bool shared) {
+    if (!unbox_ret_elig || trial || (shared && j == 0) || j + 1 >= r->np || j >= 511) return -1;
+    if (trmc_w && trmc_w[r->id] >= 0 && j >= r->np - 2) return -1;
+    const Prem *pj = &r->p[j], *pn = &r->p[j + 1];
+    if (pj->relation || pn->relation) return -1;
+    if (!unbox_ret_elig[pj->src->ctor]) return -1;
+    int v = pj->tgt->var;
+    if (v < 0 || (pj->eqv && pj->eqv[v])) return -1;
+    int C = pn->src->ctor;
+    if (!unbox_arg_elig[C]) return -1;
+    int pos = -1;
+    for (int a = 0; a < pn->src->n; a++)
+        if (pn->src->k[a]->var == v) { pos = a; break; }
+    if (pos < 0 || pos >= 16 || !(unbox_arg_elig[C] & (1u << pos))) return -1;
+    if (pat_count_var(pn->src, v) != 1) return -1;
+    if (pn->eqv && pn->eqv[v]) return -1;
+    for (int m = j + 2; m < r->np; m++) {
+        if (r->p[m].relation) {
+            for (int a = 0; a < r->p[m].nrel; a++) if (pat_count_var(r->p[m].rel[a], v)) return -1;
+        } else {
+            if (pat_count_var(r->p[m].src, v)) return -1;
+            if (r->p[m].eqv && r->p[m].eqv[v]) return -1;
+        }
+    }
+    if (!(tail && j + 1 == r->np - 1) && pat_count_var(r->rhs, v)) return -1;
+    return pos;
+}
+
+static void rule_prem_plan(const Rule *r, bool tail, bool trial, bool shared, int *handoff_pos, bool *prem_unbox) {
+    for (int j = 0; j < r->np && j < 512; j++) { handoff_pos[j] = -1; prem_unbox[j] = false; }
+    if (!unbox_ret_elig || trial || cur_no_unbox) return;
+    for (int j = 0; j < r->np && j < 512; j++) {
+        if (r->p[j].relation || (shared && j == 0)) continue;
+        if (j == r->np - 1 && tail) continue;
+        if (trmc_w && trmc_w[r->id] >= 0 && j == r->np - 2) continue;
+        int callee = r->p[j].src->ctor;
+        if (!unbox_ret_elig[callee]) continue;
+        int hp = rule_find_handoff(r, j, tail, trial, shared);
+        if (hp >= 0) { handoff_pos[j] = hp; prem_unbox[j] = true; }
+        else if (r->p[j].tgt->var == -1) { prem_unbox[j] = true; }
+    }
+}
+
+static void analyze_unbox(void) {
+    sort_max_arity = xmalloc((size_t)(nsorts ? nsorts : 1) * sizeof(int));
+    sort_unboxable = xcalloc((size_t)(nsorts ? nsorts : 1), sizeof(bool));
+    for (int s = 0; s < nsorts; s++) sort_max_arity[s] = -1;
+    for (int c = 0; c < nctors; c++) {
+        if (ctors[c].defined) continue;
+        int s = ctors[c].sort;
+        if (ctors[c].arity > sort_max_arity[s]) sort_max_arity[s] = ctors[c].arity;
+    }
+    for (int s = 0; s < nsorts; s++)
+        sort_unboxable[s] = sorts[s].native == RC_REP_SYMBOLIC && sort_max_arity[s] >= 1 && sort_max_arity[s] <= 3;
+
+    bool *reaches_sp = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
+    if (safepoint_ctor >= 0) reaches_sp[safepoint_ctor] = true;
+    for (bool ch = safepoint_ctor >= 0; ch;) {
+        ch = false;
+        for (int i = 0; i < nrules; i++) {
+            const Rule *r = &rules[i];
+            if (reaches_sp[r->head]) continue;
+            for (int j = 0; j < r->np; j++)
+                if (!r->p[j].relation && reaches_sp[r->p[j].src->ctor]) { reaches_sp[r->head] = true; ch = true; break; }
+        }
+    }
+
+    bool *has_trial = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
+    bool *has_self_tail = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
+    bool *seen = xcalloc((size_t)(nnodes ? nnodes : 1), 1);
+    int *order = xmalloc((size_t)(nnodes ? nnodes : 1) * sizeof(int));
+    for (int c = 0; c < nctors; c++) {
+        if (!ctors[c].defined || ctors[c].nondet) continue;
+        int no = 0;
+        memset(seen, 0, (size_t)nnodes);
+        dag_reach(ctors[c].dag_root, seen, order, &no);
+        for (int i = 0; i < no; i++)
+            if (nodes[order[i]].kind == N_LEAF && nodes[order[i]].ncand > 1) { has_trial[c] = true; break; }
+        for (int i = 0; i < ctors[c].nrules; i++) {
+            const Rule *r = &rules[ctors[c].rules[i]];
+            if (r->tail && r->np > 0 && !r->p[r->np - 1].relation && r->p[r->np - 1].src->ctor == c)
+                has_self_tail[c] = true;
+        }
+    }
+
+    unbox_ret_elig = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
+    unbox_arg_elig = xcalloc((size_t)(nctors ? nctors : 1), sizeof(uint16_t));
+    for (int c = 0; c < nctors; c++) {
+        const Ctor *k = &ctors[c];
+        if (!k->defined || k->nondet || k->memo || native_op_of(c) >= 0 || law_of(c) >= 0) continue;
+        if (reaches_sp[c] || (may_pend && may_pend[c]) || has_trial[c] || has_self_tail[c]) continue;
+        if (k->arity > 0 && sort_unboxable[k->sort]) unbox_ret_elig[c] = true;
+        if (k->arity <= 8) {
+            int no = 0;
+            memset(seen, 0, (size_t)nnodes);
+            dag_reach(k->dag_root, seen, order, &no);
+            for (int pos = 0; pos < k->arity; pos++) {
+                if (!sort_unboxable[k->asort[pos]]) continue;
+                bool switches = false;
+                for (int i = 0; i < no; i++) {
+                    const Node *x = &nodes[order[i]];
+                    if (x->kind == N_SWITCH && occs[x->occ].len == 1 && occs[x->occ].p[0] == pos) { switches = true; break; }
+                }
+                if (!switches) continue;
+                bool ok = true;
+                for (int i = 0; i < no && ok; i++) {
+                    const Node *x = &nodes[order[i]];
+                    if (x->kind != N_LEAF || x->ncand != 1) continue;
+                    const Rule *r = &rules[x->rule];
+                    int v = r->lhs->k[pos]->var;
+                    if (v < 0) continue;
+                    for (int j = 0; j < r->np && ok; j++) {
+                        if (r->p[j].relation) {
+                            for (int a = 0; a < r->p[j].nrel; a++) if (pat_count_var(r->p[j].rel[a], v)) ok = false;
+                        } else {
+                            if (pat_count_var(r->p[j].src, v)) ok = false;
+                            if (r->p[j].eqv && r->p[j].eqv[v]) ok = false;
+                        }
+                    }
+                    if (!r->tail && pat_count_var(r->rhs, v)) ok = false;
+                }
+                if (ok) unbox_arg_elig[c] |= (uint16_t)(1u << pos);
+            }
+        }
+    }
+
+    need_u = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
+    need_ua = xcalloc((size_t)(nctors ? nctors : 1), sizeof(uint16_t));
+    need_uau = xcalloc((size_t)(nctors ? nctors : 1), sizeof(uint16_t));
+    bool changed = true;
+    int hp[512]; bool pu[512];
+    while (changed) {
+        changed = false;
+        for (int c = 0; c < nctors; c++) {
+            const Ctor *k = &ctors[c];
+            if (!k->defined || k->nondet || native_op_of(c) >= 0) continue;
+            int no = 0;
+            memset(seen, 0, (size_t)nnodes);
+            dag_reach(k->dag_root, seen, order, &no);
+            bool scan_u = need_u[c] || need_uau[c] != 0u;
+            for (int mode = 0; mode < (scan_u ? 2 : 1); mode++) {
+                bool ret_u = mode == 1;
+                for (int i = 0; i < no; i++) {
+                    const Node *x = &nodes[order[i]];
+                    if (x->kind != N_LEAF || x->ncand != 1) continue;
+                    const Rule *r = &rules[x->rule];
+                    rule_prem_plan(r, r->tail, false, false, hp, pu);
+                    for (int j = 0; j < r->np && j < 512; j++) {
+                        if (r->p[j].relation) continue;
+                        int callee = r->p[j].src->ctor;
+                        bool last_tail = (j == r->np - 1 && r->tail);
+                        bool want_u = last_tail ? (ret_u && unbox_ret_elig[callee]) : pu[j];
+                        int in_pos = j > 0 ? hp[j - 1] : -1;
+                        if (in_pos >= 0 && want_u) {
+                            if (!(need_uau[callee] & (1u << in_pos))) { need_uau[callee] |= (uint16_t)(1u << in_pos); changed = true; }
+                        } else if (in_pos >= 0) {
+                            if (!(need_ua[callee] & (1u << in_pos))) { need_ua[callee] |= (uint16_t)(1u << in_pos); changed = true; }
+                        } else if (want_u) {
+                            if (!need_u[callee]) { need_u[callee] = true; changed = true; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    any_unbox = false;
+    for (int c = 0; c < nctors; c++) if (need_u[c] || need_ua[c] || need_uau[c]) { any_unbox = true; break; }
+    free(reaches_sp); free(has_trial); free(has_self_tail); free(seen); free(order);
+}
+
 static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool trial, bool may_tail) {
     Ctor *k = &ctors[c];
     var_used = xcalloc((size_t)(r->nv ? r->nv : 1), 1);
     bool tail = r->tail && may_tail;
+    int handoff_pos[512];
+    rule_prem_plan(r, tail, trial, shared, handoff_pos, cur_prem_unbox);
     for (int j = 0; j < r->np; j++) {
         if (r->p[j].relation) { for (int a = 0; a < r->p[j].nrel; a++) mark_used_build(r, j, r->p[j].rel[a]); continue; }
-        if (!(shared && j == 0)) mark_used_build(r, j, r->p[j].src);
+        int in_pos = (j > 0 && j < 512) ? handoff_pos[j - 1] : -1;
+        if (!(shared && j == 0)) {
+            if (in_pos >= 0) {
+                for (int a = 0; a < r->p[j].src->n; a++) if (a != in_pos) mark_used_build(r, j, r->p[j].src->k[a]);
+            } else {
+                mark_used_build(r, j, r->p[j].src);
+            }
+        }
         for (int v = 0; r->p[j].eqv && v < r->nv; v++) if (r->p[j].eqv[v]) var_used[v] = true;   /* compared */
     }
-    if (!tail) mark_used_build(r, r->np, r->rhs);
+    if (!tail) {
+        if (cur_ret_unbox && r->rhs->var == -1 && r->rhs->n <= 3) {
+            for (int i = 0; i < r->rhs->n; i++) mark_used_build(r, r->np, r->rhs->k[i]);
+        } else {
+            mark_used_build(r, r->np, r->rhs);
+        }
+    }
     occ_rule = r;
     for (int a = 0; a < k->arity; a++) {
+        if (a == cur_ua_pos) {
+            const Pat *lp = r->lhs->k[a];
+            if (lp->var == -1) {
+                for (int i = 0; i < lp->n; i++) {
+                    char sub[32];
+                    snprintf(sub, sizeof sub, "a%d_k%d", a, i);
+                    emit_lhs_bind(o, lp->k[i], sub);
+                }
+            }
+            continue;
+        }
         char arg[16];
         snprintf(arg, sizeof arg, "a%d", a);
         emit_lhs_bind(o, r->lhs->k[a], arg);
@@ -361,13 +603,15 @@ static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool tria
         }
         int callee = p->src->ctor;
         bool last_tail = j == r->np - 1 && tail && !(shared && j == 0);
+        int in_pos = (j > 0 && j < 512) ? handoff_pos[j - 1] : -1;
+        bool want_u = last_tail ? (cur_ret_unbox && unbox_ret_elig && unbox_ret_elig[callee]) : (j < 512 && cur_prem_unbox[j]);
         /* a guaranteed tail call needs no more stack argument slots than the caller has (x86-64:
          * six arguments in registers); it is needed only where the call may recur (the callee in the
          * caller's component of the call graph) or enters or leaves the safepoint, and elsewhere the C
          * compiler may inline the callee */
         int caller_slots = k->arity > 6 ? k->arity - 6 : 0, callee_slots = ctors[callee].arity > 6 ? ctors[callee].arity - 6 : 0;
         bool recurs = ctors[callee].scc == k->scc || c == safepoint_ctor || callee == safepoint_ctor;
-        bool must = !no_musttail && callee_slots <= caller_slots && recurs;
+        bool must = !no_musttail && !cur_ret_unbox && cur_ua_pos < 0 && in_pos < 0 && callee_slots <= caller_slots && recurs;
         if (last_tail && !must && (c == safepoint_ctor || callee == safepoint_ctor))
             die("rule %s: the tail call into the safepoint cycle cannot be guaranteed", r->label);
         if (last_tail && trial) fprintf(o, "        if (rc_trace_on) rc_trial_end(tm_, %d);\n        RC_COUNT_RULE(%d);\n", r->id, r->id);
@@ -388,29 +632,75 @@ static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool tria
             fputs(");\n", o);
             break;
         } else {
-            if (last_tail) fprintf(o, "        %sreturn p%d(", must ? "RC_TAIL " : "", callee);
-            else { fprintf(o, "        T *t%d = ", j); emit_call_open(o, callee); fprintf(o, "p%d(", callee); }
-            for (int a = 0; a < p->src->n; a++) { if (a) fputs(", ", o); emit_build(o, p->src->k[a]); }
+            bool wrap_unbox = last_tail && cur_ret_unbox && !want_u;
+            if (last_tail) {
+                if (wrap_unbox) fputs("        return rc_unbox(", o);
+                else fprintf(o, "        %sreturn ", must ? "RC_TAIL " : "");
+            } else if (want_u) {
+                fprintf(o, "        RcBox u%d = ", j);
+            } else {
+                fprintf(o, "        T *t%d = ", j);
+                emit_call_open(o, callee);
+            }
+            if (in_pos >= 0 && want_u) fprintf(o, "uap%d_%d_u(", callee, in_pos);
+            else if (in_pos >= 0) fprintf(o, "uap%d_%d(", callee, in_pos);
+            else if (want_u) fprintf(o, "up%d(", callee);
+            else fprintf(o, "p%d(", callee);
+            for (int a = 0; a < p->src->n; a++) {
+                if (a) fputs(", ", o);
+                if (a == in_pos) {
+                    int ma = sort_max_arity[ctors[callee].asort[in_pos]];
+                    fprintf(o, "u%d.tag", j - 1);
+                    for (int qi = 0; qi < ma; qi++) fprintf(o, ", u%d.k[%d]", j - 1, qi);
+                } else {
+                    emit_build(o, p->src->k[a]);
+                }
+            }
             fputs(")", o);
-            if (!last_tail) emit_call_close(o);
+            if (wrap_unbox) fputs(")", o);
+            else if (!last_tail && !want_u) emit_call_close(o);
             fputs(";\n", o);
             if (last_tail) break;
-            fprintf(o, "        if (!t%d) %s\n", j, fail_call_act);
+            if (want_u) fprintf(o, "        if (u%d.tag == 0xFFFFu) %s\n", j, fail_call_act);
+            else fprintf(o, "        if (!t%d) %s\n", j, fail_call_act);
         }
-        char tv[16];
-        snprintf(tv, sizeof tv, "t%d", j);
+        if (j < 512 && handoff_pos[j] >= 0) continue;
         cur_eqv = p->eqv;
-        emit_tgt_match(o, p->tgt, tv, c);
+        if (j < 512 && cur_prem_unbox[j]) {
+            emit_tgt_match_unbox(o, p->tgt, j, c);
+        } else {
+            char tv[16];
+            snprintf(tv, sizeof tv, "t%d", j);
+            emit_tgt_match(o, p->tgt, tv, c);
+        }
         cur_eqv = NULL;
     }
     if (!tail || (shared && r->np == 1)) {
         if (trial) fprintf(o, "        if (rc_trace_on) rc_trial_end(tm_, %d);\n        RC_COUNT_RULE(%d);\n", r->id, r->id);
-        fputs("        return ", o);
         occ_upto = r->np;
-        if (tail) fputs("t0", o); else emit_build(o, r->rhs);
-        fputs(";\n", o);
+        if (cur_ret_unbox) {
+            if (tail) fputs("        return rc_unbox(t0);\n", o);
+            else if (r->rhs->var == -1 && r->rhs->n <= 3) {
+                fprintf(o, "        return (RcBox){%d, %d, {", r->rhs->ctor, r->rhs->n);
+                for (int i = 0; i < 3; i++) {
+                    if (i) fputs(", ", o);
+                    if (i < r->rhs->n) emit_build(o, r->rhs->k[i]);
+                    else fputs("(T *)0", o);
+                }
+                fputs("}};\n", o);
+            } else {
+                fputs("        return rc_unbox(", o);
+                emit_build(o, r->rhs);
+                fputs(");\n", o);
+            }
+        } else {
+            fputs("        return ", o);
+            if (tail) fputs("t0", o); else emit_build(o, r->rhs);
+            fputs(";\n", o);
+        }
     }
     occ_rule = NULL;
+    for (int j = 0; j < r->np && j < 512; j++) cur_prem_unbox[j] = false;
     free(var_used);
     var_used = NULL;
 }
@@ -485,9 +775,13 @@ static void emit_rules_body_to(FILE *o, int c) {
     for (int i = 0; i < no; i++) {
         Node *x = &nodes[order[i]];
         if (x->kind != N_SWITCH) continue;
-        occ_expr(e, sizeof e, x->occ);
         Occ *oc = &occs[x->occ];
-        fprintf(o, "n%d: switch (RC_TAG_%s(%s)) {", order[i], sort_rep(oc->s[oc->len - 1]), e);
+        if (cur_ua_pos >= 0 && oc->p[0] == cur_ua_pos && oc->len == 1) {
+            fprintf(o, "n%d: switch (a%d_tag) {", order[i], cur_ua_pos);
+        } else {
+            occ_expr(e, sizeof e, x->occ);
+            fprintf(o, "n%d: switch (RC_TAG_%s(%s)) {", order[i], sort_rep(oc->s[oc->len - 1]), e);
+        }
         for (int j = 0; j < x->ncase; j++) {
             fprintf(o, " case %d: goto %s;", x->cctor[j], target_label(x->cchild[j], lab, sizeof lab));
             if (nodes[x->cchild[j]].kind == N_FAIL) fail_used = true;
@@ -507,7 +801,10 @@ static void emit_rules_body_to(FILE *o, int c) {
         fputs("    }\n", o);
     }
     for (int i = 0; i < no; i++) if (nodes[order[i]].kind == N_LEAF && nodes[order[i]].ncand > 1) emit_trial_leaf(o, c, order[i]);
-    if (fail_used) fprintf(o, "f:  return rc_no_rule(%d);\n", c);
+    if (fail_used) {
+        if (cur_ret_unbox) fprintf(o, "f:  return (rc_no_rule(%d), rc_unbox_fail());\n", c);
+        else fprintf(o, "f:  return rc_no_rule(%d);\n", c);
+    }
     free(alone); free(seen); free(order);
 }
 
@@ -526,20 +823,60 @@ void emit_relation_table(FILE *o) {
     fprintf(o, "%s};\n", nrelation_names ? "" : "0");
 }
 
-/* a law of judgment c: equal arguments give the law's constant; others go to p<c><next> (its rules,
- * or its memo); check mode runs the rules on equal arguments too and compares */
+/* a law of judgment c: equal arguments (and diagonal env for LAW_DIAG_REFL) give the law's
+ * constant; cached interned forms verify on first visit so failure on partial domains is preserved;
+ * check mode runs the rules on fast-path hits too and compares */
 static void emit_law_wrapper(FILE *o, int c, int law, const char *next) {
     int res = laws[law].result;
-    fprintf(o, "static T *p%d(T *a0, T *a1) {\n"
-               "    if (a0 == a1) {\n"
-               "        if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
+    const char *rr = sort_rep(ctors[res].sort);
+    const char *cl = closed(c);
+    const char *tail = no_musttail ? "" : "RC_TAIL ";
+    if (laws[law].kind == LAW_REFL) {
+        fprintf(o, "static T *p%d(T *a0, T *a1) {\n"
+                   "    if (a0 == a1) {\n"
+                   "        if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
+                   "#ifdef RC_CHECK_NATIVE\n"
+                   "        if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(%d, RC_NUL_%s(%d), s_); }\n"
+                   "#endif\n"
+                   "        return RC_NUL_%s(%d);\n"
+                   "    }\n"
+                   "    %sreturn p%d%s(a0, a1);\n}\n", c, law, cl, c, law, rr, res, rr, res, tail, c, next);
+        return;
+    }
+    if (laws[law].kind == LAW_REFL_INTERN) {
+        fprintf(o, "static T *p%d(T *a0, T *a1) {\n"
+                   "    if (a0 == a1) {\n"
+                   "        if (rc_intern_law_has(a0, %du)) {\n"
+                   "            if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
+                   "#ifdef RC_CHECK_NATIVE\n"
+                   "            if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(%d, RC_NUL_%s(%d), s_); }\n"
+                   "#endif\n"
+                   "            return RC_NUL_%s(%d);\n"
+                   "        }\n"
+                   "        T *r_ = %s(p%d_rules(a0, a1));\n"
+                   "        if (r_ == RC_NUL_%s(%d)) rc_intern_law_set(a0, %du);\n"
+                   "        return r_;\n"
+                   "    }\n"
+                   "    %sreturn p%d%s(a0, a1);\n}\n",
+                c, (unsigned)laws[law].bit, law, cl, c, law, rr, res, rr, res, cl, c, rr, res, (unsigned)laws[law].bit, tail, c, next);
+        return;
+    }
+    /* LAW_DIAG_REFL: 3 arguments (env, a, b), fast path when a == b && env is diagonal */
+    fprintf(o, "static T *p%d(T *a0, T *a1, T *a2) {\n"
+               "    if (a1 == a2 && rc_intern_is_diag(a0)) {\n"
+               "        if (rc_intern_law_has(a1, %du)) {\n"
+               "            if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
                "#ifdef RC_CHECK_NATIVE\n"
-               "        if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(%d, RC_NUL_%s(%d), s_); }\n"
+               "            if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1, a2)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(%d, RC_NUL_%s(%d), s_); }\n"
                "#endif\n"
-               "        return RC_NUL_%s(%d);\n"
+               "            return RC_NUL_%s(%d);\n"
+               "        }\n"
+               "        T *r_ = %s(p%d_rules(a0, a1, a2));\n"
+               "        if (r_ == RC_NUL_%s(%d)) rc_intern_law_set(a1, %du);\n"
+               "        return r_;\n"
                "    }\n"
-               "    %sreturn p%d%s(a0, a1);\n}\n", c, law, closed(c), c, law, sort_rep(ctors[res].sort), res, sort_rep(ctors[res].sort), res,
-            no_musttail ? "" : "RC_TAIL ", c, next);
+               "    %sreturn p%d%s(a0, a1, a2);\n}\n",
+            c, (unsigned)laws[law].bit, law, cl, c, law, rr, res, rr, res, cl, c, rr, res, (unsigned)laws[law].bit, tail, c, next);
 }
 
 /* ---- procedures that may give several results (nondet) ----
@@ -773,6 +1110,40 @@ static void emit_nondet_proc(FILE *o, int c) {
     free(code); free(side); free(alone); free(seen); free(order);
 }
 
+/* For a branching-recursive multi-arg memoised judgment (at least one rule has a non-tail call
+ * into the same SCC), return the bitmask of interned arguments that every such rule deconstructs
+ * structurally (P_APP on the left side) when at least two arguments qualify.  On binary/multi-term
+ * structural traversals, skipping memo lookup/insertion when either deconstructed argument is an
+ * unshared or shallow node avoids polluting the cache with millions of trivial sub-comparisons while
+ * keeping O(DAG) memoisation on shared deep DAGs.  Sound because memo is a cache. */
+static unsigned memo_branch_gate_mask(int c) {
+    const Ctor *k = &ctors[c];
+    if (!k->recursive || k->arity < 2 || k->arity > 16) return 0u;
+    unsigned mask = ~0u;
+    int nbranch = 0;
+    for (int i = 0; i < k->nrules; i++) {
+        const Rule *r = &rules[k->rules[i]];
+        bool branch = false;
+        for (int j = 0; j < r->np; j++) {
+            if (r->p[j].relation) continue;
+            if (ctors[r->p[j].src->ctor].scc == k->scc && !(j == r->np - 1 && r->tail)) {
+                branch = true;
+                break;
+            }
+        }
+        if (!branch) continue;
+        nbranch++;
+        unsigned rm = 0u;
+        for (int a = 0; a < k->arity; a++)
+            if (sorts[k->asort[a]].native == RC_REP_INTERN && r->lhs->k[a]->var == -1) rm |= 1u << a;
+        mask &= rm;
+    }
+    if (!nbranch) return 0u;
+    int bits = 0;
+    for (int a = 0; a < k->arity; a++) if (mask & (1u << a)) bits++;
+    return bits >= (k->memo_dag ? 1 : 2) ? mask : 0u;
+}
+
 void emit_proc(FILE *o, int c) {
     Ctor *k = &ctors[c];
     if (k->nondet) { emit_nondet_proc(o, c); return; }
@@ -782,7 +1153,9 @@ void emit_proc(FILE *o, int c) {
     if (nop >= 0) {
         /* the rules stay compiled: check mode runs them and compares */
         fprintf(o, "#ifdef RC_CHECK_NATIVE\nstatic T *p%d_rules", c); emit_params(o, k->arity); fputs(" {\n", o);
+        cur_no_unbox = true;
         emit_rules_body(o, c);
+        cur_no_unbox = false;
         fputs("}\n#endif\n", o);
         fprintf(o, "static RC_BLOCK_INLINE T *p%d", c); emit_params(o, k->arity); fputs(" {\n", o);
         fprintf(o, "    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + %d));\n", nop);
@@ -843,16 +1216,64 @@ void emit_proc(FILE *o, int c) {
         emit_rules_body(o, c);
         fputs("}\n", o);
         /* a direct-mapped front cache of the tables (rc_memo.h): entries of the current generation */
+        unsigned gate_mask = memo_branch_gate_mask(c);
         fprintf(o, "static struct { T *k[%d]; T *r; uint64_t gen; } p%d_front[RC_MEMO_FRONT];\n", k->arity, c);
-        fprintf(o, "static T *p%d%s", c, law >= 0 ? "_memo" : ""); emit_params(o, k->arity); fputs(" {\n    T *k_[] = {", o);
+        fprintf(o, "static T *p%d%s", c, law >= 0 ? "_memo" : ""); emit_params(o, k->arity); fputs(" {\n", o);
+        /* Fast-skip memo when the root DAG switch matches a 0-premise constant/projection rule:
+         * running that single leaf rule directly is O(1) and avoids polluting the memo tables. */
+        {
+            const Node *rn = &nodes[k->dag_root];
+            if (!gate_mask && rn->kind == N_SWITCH && occs[rn->occ].len == 1) {
+                int arg = occs[rn->occ].p[0];
+                int nzero = 0;
+                for (int j = 0; j < rn->ncase; j++) {
+                    const Node *ch = &nodes[rn->cchild[j]];
+                    if (ch->kind == N_LEAF && ch->ncand == 1 && rules[ch->rule].np == 0) nzero++;
+                }
+                if (nzero > 0) {
+                    fprintf(o, "    { uint16_t zt_ = RC_TAG_%s(a%d); if (", sort_rep(k->asort[arg]), arg);
+                    bool first = true;
+                    for (int j = 0; j < rn->ncase; j++) {
+                        const Node *ch = &nodes[rn->cchild[j]];
+                        if (ch->kind == N_LEAF && ch->ncand == 1 && rules[ch->rule].np == 0) {
+                            fprintf(o, "%szt_ == %d", first ? "" : " || ", rn->cctor[j]);
+                            first = false;
+                        }
+                    }
+                    fprintf(o, ") return %s(p%d_rules(", closed(c), c);
+                    for (int a = 0; a < k->arity; a++) fprintf(o, "%sa%d", a ? ", " : "", a);
+                    fputs(")); }\n", o);
+                }
+            }
+        }
+        if (gate_mask) {
+            fputs("    uint32_t rd_ = rc_memo_rec_depth;\n"
+                  "    if (rd_ == 0u) rc_memo_rec_work = 0u;\n"
+                  "    uint32_t rw_ = ++rc_memo_rec_work;\n"
+                  "    if (rw_ < 256u || !(", o);
+            bool first = true;
+            for (int a = 0; a < k->arity; a++) {
+                if (!(gate_mask & (1u << a))) continue;
+                fprintf(o, "%src_intern_memo_worthy(a%d, 4u)", first ? "" : " && ", a);
+                first = false;
+            }
+            fprintf(o, ")) {\n        rc_memo_rec_depth = rd_ + 1u;\n        T *r_ = %s(p%d_rules(", closed(c), c);
+            for (int a = 0; a < k->arity; a++) fprintf(o, "%sa%d", a ? ", " : "", a);
+            fputs("));\n        rc_memo_rec_depth = rd_;\n        return r_;\n    }\n", o);
+        }
+        fputs("    T *k_[] = {", o);
         for (int a = 0; a < k->arity; a++) fprintf(o, "%sa%d", a ? ", " : "", a);
-        fprintf(o, "}, *r_;\n    size_t f_ = rc_memo_front_slot(%d, k_);\n    if (p%d_front[f_].gen == rc_memo_gen", k->arity, c);
+        fprintf(o, "}, *r_;\n    uint32_t h_ = rc_memo_hash(%d, %d, k_);\n    size_t f_ = (size_t)(h_ >> (32 - RC_MEMO_FRONT_BITS));\n    if (p%d_front[f_].gen == rc_memo_gen", c, k->arity, c);
         for (int a = 0; a < k->arity; a++) fprintf(o, " && p%d_front[f_].k[%d] == a%d", c, a, a);
-        fprintf(o, ") r_ = p%d_front[f_].r;\n    else if (rc_memo_get(%d, %d, k_, &r_)) {\n        p%d_front[f_].gen = rc_memo_gen;", c, c, k->arity, c);
+        fprintf(o, ") r_ = p%d_front[f_].r;\n    else if (rc_memo_get_h(h_, %d, %d, k_, &r_)) {\n        p%d_front[f_].gen = rc_memo_gen;", c, c, k->arity, c);
         for (int a = 0; a < k->arity; a++) fprintf(o, " p%d_front[f_].k[%d] = a%d;", c, a, a);
-        fprintf(o, " p%d_front[f_].r = r_;\n    } else {\n        r_ = %s(p%d_rules(", c, closed(c), c);
+        fprintf(o, " p%d_front[f_].r = r_;\n    } else {\n", c);
+        if (gate_mask) fputs("        rc_memo_rec_depth = rd_ + 1u;\n", o);
+        fprintf(o, "        r_ = %s(p%d_rules(", closed(c), c);
         for (int a = 0; a < k->arity; a++) fprintf(o, "%sa%d", a ? ", " : "", a);
-        fprintf(o, "));\n        rc_memo_put(%d, %d, k_, r_);\n        p%d_front[f_].gen = rc_memo_gen;", c, k->arity, c);
+        fputs("));\n", o);
+        if (gate_mask) fputs("        rc_memo_rec_depth = rd_;\n", o);
+        fprintf(o, "        rc_memo_put_h(h_, %d, %d, k_, r_);\n        p%d_front[f_].gen = rc_memo_gen;", c, k->arity, c);
         for (int a = 0; a < k->arity; a++) fprintf(o, " p%d_front[f_].k[%d] = a%d;", c, a, a);
         fprintf(o, " p%d_front[f_].r = r_;\n        return r_;\n    }\n", c);
         fprintf(o, "    if (rc_trace_on) { rc_trace_push((uint16_t)(RC_EV_MEMO + %d)); if (!r_) rc_trace_push(RC_EV_NO_RULE); }\n", c);
@@ -889,15 +1310,70 @@ void emit_proc(FILE *o, int c) {
 }
 
 /* `(void)aN;` for each argument the body never names (a procedure whose rules ignore an argument) */
+static bool ident_in(const char *body, const char *id) {
+    size_t n = strlen(id);
+    for (const char *p = strstr(body, id); p; p = strstr(p + 1, id))
+        if ((p == body || !(isalnum((unsigned char)p[-1]) || p[-1] == '_')) && !(isalnum((unsigned char)p[n]) || p[n] == '_'))
+            return true;
+    return false;
+}
 static void void_unread_args(FILE *o, const char *body, int arity) {
     for (int a = 0; a < arity; a++) {
         char id[16];
-        int n = snprintf(id, sizeof id, "a%d", a);
-        bool named = false;
-        for (const char *p = strstr(body, id); p && !named; p = strstr(p + 1, id))
-            named = (p == body || !(isalnum((unsigned char)p[-1]) || p[-1] == '_')) && !(isalnum((unsigned char)p[n]) || p[n] == '_');
-        if (!named) fprintf(o, "    (void)a%d;\n", a);
+        snprintf(id, sizeof id, "a%d", a);
+        if (!ident_in(body, id)) fprintf(o, "    (void)%s;\n", id);
     }
+}
+static void emit_params_ua(FILE *o, int c, int ua_pos) {
+    const Ctor *k = &ctors[c];
+    fputc('(', o);
+    if (!k->arity) fputs("void", o);
+    for (int a = 0; a < k->arity; a++) {
+        if (a) fputs(", ", o);
+        if (a == ua_pos) {
+            int ma = sort_max_arity[k->asort[a]];
+            fprintf(o, "uint16_t a%d_tag", a);
+            for (int i = 0; i < ma; i++) fprintf(o, ", T *a%d_k%d", a, i);
+        } else {
+            fprintf(o, "T *a%d", a);
+        }
+    }
+    fputc(')', o);
+}
+static void emit_unbox_proc(FILE *o, int c, bool ret_u, int ua_pos) {
+    cur_ret_unbox = ret_u;
+    cur_ua_pos = ua_pos;
+    char *body = NULL; size_t blen = 0;
+    FILE *b = open_memstream(&body, &blen);
+    if (!b) die("out of memory");
+    emit_rules_body_to(b, c);
+    fclose(b);
+    if (ua_pos >= 0 && ret_u) fprintf(o, "\nstatic RcBox uap%d_%d_u", c, ua_pos);
+    else if (ua_pos >= 0) fprintf(o, "\nstatic T *uap%d_%d", c, ua_pos);
+    else fprintf(o, "\nstatic RcBox up%d", c);
+    emit_params_ua(o, c, ua_pos);
+    fputs(" {\n", o);
+    const Ctor *k = &ctors[c];
+    for (int a = 0; a < k->arity; a++) {
+        char id[24];
+        if (a == ua_pos) {
+            snprintf(id, sizeof id, "a%d_tag", a);
+            if (!ident_in(body, id)) fprintf(o, "    (void)%s;\n", id);
+            int ma = sort_max_arity[k->asort[a]];
+            for (int i = 0; i < ma; i++) {
+                snprintf(id, sizeof id, "a%d_k%d", a, i);
+                if (!ident_in(body, id)) fprintf(o, "    (void)%s;\n", id);
+            }
+        } else {
+            snprintf(id, sizeof id, "a%d", a);
+            if (!ident_in(body, id)) fprintf(o, "    (void)%s;\n", id);
+        }
+    }
+    fputs(body, o);
+    fputs("}\n", o);
+    free(body);
+    cur_ret_unbox = false;
+    cur_ua_pos = -1;
 }
 
 void c_ident(char *out, size_t cap, const char *name) {
@@ -1130,10 +1606,22 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
     number_ground();
     if (nground) fprintf(o, "/* ground terms of the rules, kept per native store */\nstatic T *rc_ground[%d];\n", nground);
     number_trmc();
+    analyze_unbox();
     if (n_trmc)
         fprintf(o, "/* %d rules push pending wrappers: a call that is not a tail call applies what its callee left */\n"
                    "#define RC_CLOSED(e) ({ size_t rc_m__ = rc_pend_depth; T *rc_v__ = (e); rc_pend_unwind(rc_m__, rc_v__); })\n", n_trmc);
     else fputs("#define RC_CLOSED(e) (e)\n", o);
+    if (any_unbox) {
+        fputs("typedef struct { uint16_t tag; uint16_t n; T *k[3]; } RcBox;\n"
+              "static inline RcBox rc_unbox_fail(void) { RcBox b = {0xFFFFu, 0, {(T *)0, (T *)0, (T *)0}}; return b; }\n"
+              "static inline RcBox rc_unbox(T *t) {\n"
+              "    if (!t) return rc_unbox_fail();\n"
+              "    RcBox b = {t->tag, (uint16_t)t->n, {(T *)0, (T *)0, (T *)0}};\n"
+              "    if (b.n > 0) b.k[0] = t->k[0];\n"
+              "    if (b.n > 1) b.k[1] = t->k[1];\n"
+              "    if (b.n > 2) b.k[2] = t->k[2];\n"
+              "    return b;\n}\n", o);
+    }
     /* a judgment answered by a block is a call of the component's glue: inlined where it is called
      * (in check mode it also runs the rules, and stays a call) */
     if (nnative_ops)
@@ -1143,9 +1631,27 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
         if (ctors[c].nondet) { fprintf(o, "static int p%d", c); emit_params_k(o, ctors[c].arity); fputs(";\n", o); continue; }
         fprintf(o, "static %sT *p%d", native_op_of(c) >= 0 ? "RC_BLOCK_INLINE " : "", c); emit_params(o, ctors[c].arity); fputs(";\n", o);
     }
+    if (any_unbox) {
+        for (int c = 0; c < nctors; c++) {
+            if (need_u[c]) { fprintf(o, "static RcBox up%d", c); emit_params(o, ctors[c].arity); fputs(";\n", o); }
+            for (int pos = 0; pos < ctors[c].arity && pos < 16; pos++) {
+                if (need_ua[c] & (1u << pos)) { fprintf(o, "static T *uap%d_%d", c, pos); emit_params_ua(o, c, pos); fputs(";\n", o); }
+                if (need_uau[c] & (1u << pos)) { fprintf(o, "static RcBox uap%d_%d_u", c, pos); emit_params_ua(o, c, pos); fputs(";\n", o); }
+            }
+        }
+    }
     emit_component_glue(o);
     emit_test_glue(o);
     for (int c = 0; c < nctors; c++) if (ctors[c].defined) emit_proc(o, c);
+    if (any_unbox) {
+        for (int c = 0; c < nctors; c++) {
+            if (need_u[c]) emit_unbox_proc(o, c, true, -1);
+            for (int pos = 0; pos < ctors[c].arity && pos < 16; pos++) {
+                if (need_ua[c] & (1u << pos)) emit_unbox_proc(o, c, false, pos);
+                if (need_uau[c] & (1u << pos)) emit_unbox_proc(o, c, true, pos);
+            }
+        }
+    }
     /* tables */
     emit_relation_table(o);
     fputs("const uint8_t rc_sort_order[] = {", o);
@@ -1449,6 +1955,9 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
         if (!h) die("cannot write %s", hpath);
         fprintf(h, "/* Generated by rulec: constructor ids of module %s, theory %s; do not edit. */\n", module_name, theory_name);
         fputs("#ifndef RC_MODULE_IDS_H\n#define RC_MODULE_IDS_H\n", h);
+        bool has_dag_memo = false;
+        for (int c = 0; c < nctors; c++) if (ctors[c].memo_dag) { has_dag_memo = true; break; }
+        fprintf(h, "#ifndef RC_INTERN_TRACK_DAG\n#define RC_INTERN_TRACK_DAG %d\n#endif\n", has_dag_memo ? 1 : 0);
         Map seen = {0};
         for (int c = 0; c < nctors; c++) {
             char id[256];
@@ -1513,6 +2022,8 @@ void emit_component_glue(FILE *o) {
             fputs(sorts[k->sort].native == RC_REP_BINARY ? "    return rc_bn_succ(a0);\n" : "    return rc_nat_succ(a0);\n", o);
         } else if (!strcmp(kind, "nat-add")) {
             fputs(sorts[k->sort].native == RC_REP_BINARY ? "    return rc_bn_add(a0, a1);\n" : "    return rc_nat_add(a0, a1);\n", o);
+        } else if (!strcmp(kind, "nat-max")) {
+            fputs(sorts[k->sort].native == RC_REP_BINARY ? "    return rc_bn_cmp(a0, a1) < 0 ? a1 : a0;\n" : "    return rc_nat_max(a0, a1);\n", o);
         } else if (!strcmp(kind, "nat-pred")) {
             fputs("    return rc_bn_pred(a0);\n", o);
         } else if (!strcmp(kind, "nat-xor")) {

@@ -1,0 +1,8 @@
+-- FullLambda: a redex under a binder, (\y. (\x. y) ok), reduces in the body; the substitution lowers
+-- the reference to the outer binder, #1 under the inner binder, to #0.
+module FullLambda.module
+sort Term
+depth 1
+start "Lam"(^."App"("Lam"(^.#1), "Ok"))
+target "Lam"(^.#0)
+target "Lam"(^."Ok")

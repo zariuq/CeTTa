@@ -1,0 +1,37 @@
+-- CCS with a second restriction, each with its own extrusion and no exchange between the two: two such
+-- restrictions in one bag are pulled out in either order, and the order is not decided.
+Module TwoRestrictions {
+  Theory CCS() {
+    Types {
+      Proc;
+      Name;
+      Guard;
+    }
+    Terms {
+      "CNil" .  |- "0" : Proc;
+      "CPar" . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc ![bare, flatten, unit "CNil"];
+      "CSum" . gs:HashBag(Guard) |- "[" gs sep("+") "]" : Proc ![wrapped];
+      "CNu" . ^body:[Name -> Proc] |- "ν" body : Proc;
+      "CNu2" . ^body:[Name -> Proc] |- "ν2" body : Proc;
+      "CAct" . a:Name, p:Proc |- a "." p : Guard;
+      "CCoAct" . a:Name, p:Proc |- "~" a "." p : Guard;
+      "CTau" . p:Proc |- "τ" "." p : Guard;
+    }
+    Equations {
+      "RestrictionNil" .  |- "CNu"(^."CNil") = "CNil";
+      "RestrictionExchange" . P:Proc |- "CNu"(^x0."CNu"(^x1.P)) = "CNu"(^x1."CNu"(^x0.P));
+      "ScopeExtrusion" . P:Proc, rest:HashBag(Proc) |- {"CNu"(^x0.P), ...rest} = "CNu"(^x0. {P, ...rest});
+      "RestrictionNil2" .  |- "CNu2"(^."CNil") = "CNil";
+      "ScopeExtrusion2" . P:Proc, rest:HashBag(Proc) |- {"CNu2"(^x0.P), ...rest} = "CNu2"(^x0. {P, ...rest});
+      "EmptyUnit" .  |- "CSum"({}) = "CNu"(^y0."CNil");
+    }
+    Rewrites {
+      "React" . a:Name, p:Proc, q:Proc |- {"CSum"({"CAct"(a, p), ...m}), "CSum"({"CCoAct"(a, q), ...n}), ...rest} ~> {p, q, ...rest};
+      "Tau" . p:Proc |- "CSum"({"CTau"(p), ...m}) ~> p;
+      ParCong : if S ~> T then {S, ...rest} ~> {T, ...rest};
+      ResCong : if S ~> T then "CNu"(^.S) ~> "CNu"(^.T);
+      ResCong2 : if S ~> T then "CNu2"(^.S) ~> "CNu2"(^.T);
+    }
+  }
+  theory CCS()
+}

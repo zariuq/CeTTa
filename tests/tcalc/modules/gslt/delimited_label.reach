@@ -1,0 +1,6 @@
+-- A quoted label is one constructor label: («a:b» Zero) steps to Zero by its rule.
+module DelimitedLabels.module
+sort E
+depth 1
+start («a:b» (Zero))
+target (Zero)

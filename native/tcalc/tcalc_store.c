@@ -933,6 +933,7 @@ struct TcProgram {
     uint64_t *check;    size_t checks_len, check_cap; /* 4 words a check: kind, left, right, count */
     char *name;         size_t name_len, name_cap;    /* rule names, NUL-terminated    */
     uint32_t *row;      size_t rows, row_cap;         /* the initial state            */
+    uint32_t *halt;     size_t halts, halt_cap;       /* rows a state ends at         */
     FlatPlan *prepared; size_t prepared_count;      /* immutable rule-prefix plans  */
     uint32_t *plan;     size_t plan_len, plan_cap;    /* its rules' join plans (tcalc_plan.c),
                                                          made when first explored     */
@@ -947,7 +948,8 @@ TcProgram *tc_program_new(TcTerms *terms) {
 
 /* Releases the program and its pools; its term table is the caller's. */
 static void program_release(TcProgram *p) {
-    free(p->rule); free(p->term); free(p->check); free(p->name); free(p->row); free(p->prepared); free(p->plan);
+    free(p->rule); free(p->term); free(p->check); free(p->name); free(p->row); free(p->halt); free(p->prepared);
+    free(p->plan);
     free(p);
 }
 
@@ -1043,6 +1045,8 @@ const char *tc_rule_refusal(const TcTerms *t, const TcRule *r, uint32_t *check, 
         *check = i;
         if (!operand_ok(t, c.kind, c.left) || !operand_ok(t, c.kind, c.right))
             why = "a summand of a sum (+ A B) is no sum";
+        else if (r->quantified_guards && c.kind == TC_CHECK_DIFFERENT)
+            continue; /* trial unification undoes these locals */
         else if (!locals_bound(t, c.left, bound, r->locals, false, local) ||
                  !locals_bound(t, c.right, bound, r->locals, false, local))
             why = "a guard reads a variable that no take or read pattern of its rule binds";
@@ -1066,7 +1070,7 @@ static bool same_rule(const TcProgram *p, const TcStoredRule *a, const TcStoredR
     return true;
 }
 
-bool tc_program_add_rule(TcProgram *p, const TcRule *r) {
+static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
     TcTerms *t = p->terms;
     if ((r->takes && !r->take) || (r->reads && !r->read) || (r->tells && !r->tell) ||
         (r->checks && !r->check) || (r->makes && !r->make)) return false;
@@ -1099,43 +1103,54 @@ bool tc_program_add_rule(TcProgram *p, const TcRule *r) {
     if (!map) return false;
     bool ok = true;
     const char *name = r->name ? r->name : "";
-    for (size_t i = 0; ok && i <= strlen(name); i++)
+    size_t name_length = strlen(name);
+    for (size_t i = 0; ok && i <= name_length; i++)
         ok = tc_push_char(realloc, &p->name, &p->name_len, &p->name_cap, name[i]);
     for (uint32_t i = 0; ok && i < r->takes; i++) {
-        TcTerm u = renumber(t, take[i], TC_LOCAL, map, &next);
+        TcTerm u = symmetric ? renumber(t, take[i], TC_LOCAL, map, &next) : take[i];
         ok = u && push_term(p, u);
     }
     for (uint32_t i = 0; ok && i < r->reads; i++) {
-        TcTerm u = renumber(t, read[i], TC_LOCAL, map, &next);
+        TcTerm u = symmetric ? renumber(t, read[i], TC_LOCAL, map, &next) : read[i];
         ok = u && push_term(p, u);
     }
     for (uint32_t i = 0; ok && i < 2 * r->tells; i++) {
-        TcTerm u = renumber(t, tell[i], TC_LOCAL, map, &next);
+        TcTerm u = symmetric ? renumber(t, tell[i], TC_LOCAL, map, &next) : tell[i];
         ok = u && push_term(p, u);
     }
     for (uint32_t i = 0; ok && i < r->checks; i++) {
         const TcCheck *c = &check[i];
-        TcTerm left = renumber(t, c->left, TC_LOCAL, map, &next);
-        TcTerm right = check_binary(c->kind) ? renumber(t, c->right, TC_LOCAL, map, &next) : 0;
+        TcTerm left = symmetric ? renumber(t, c->left, TC_LOCAL, map, &next) : c->left;
+        TcTerm right = 0;
+        if (check_binary(c->kind))
+            right = symmetric ? renumber(t, c->right, TC_LOCAL, map, &next) : c->right;
         uint64_t words[4] = {(uint64_t)c->kind, left, right, c->count};
         ok = left && (right || !check_binary(c->kind));
         for (int k = 0; ok && k < 4; k++)
             ok = tc_push_u64(realloc, &p->check, &p->checks_len, &p->check_cap, words[k]);
     }
     for (uint32_t i = 0; ok && i < r->makes; i++) {
-        TcTerm u = renumber(t, make[i], TC_LOCAL, map, &next);
+        TcTerm u = symmetric ? renumber(t, make[i], TC_LOCAL, map, &next) : make[i];
         ok = u && push_term(p, u);
     }
     free(map);
-    s.locals = next;
+    s.locals = symmetric ? next : r->locals;
     s.same = (uint32_t)p->rules;
-    for (size_t k = 0; ok && k < p->rules; k++)
+    for (size_t k = 0; symmetric && ok && k < p->rules; k++)
         if (same_rule(p, &p->rule[k], &s)) { s.same = p->rule[k].same; break; }
     if (ok && tc_push_rule(realloc, &p->rule, &p->rules, &p->rule_cap, s)) return true;
     p->name_len = s.name;   /* nothing of the refused rule stays */
     p->terms_len = s.terms;
     p->checks_len = 4 * (size_t)s.checks;
     return false;
+}
+
+bool tc_program_add_rule(TcProgram *p, const TcRule *r) {
+    return store_rule(p, r, true);
+}
+
+bool tc_program_add_ordered_rule(TcProgram *p, const TcRule *r) {
+    return store_rule(p, r, false);
 }
 
 /* Whether t mentions no local (a row may mention unknowns of the state). */
@@ -1154,6 +1169,12 @@ bool tc_program_add_row(TcProgram *p, TcTerm row) {
     return tc_push_u32(realloc, &p->row, &p->rows, &p->row_cap, row);
 }
 
+/* A row whose presence ends a run: a state that holds it is an outcome. */
+bool tc_program_add_halt(TcProgram *p, TcTerm row) {
+    if (!row_term_ok(p->terms, row) || !term_node(p->terms, row).ground) return false;
+    return tc_push_u32(realloc, &p->halt, &p->halts, &p->halt_cap, row);
+}
+
 /* A program as one exploration reads it: its pools, borrowed.  A rule's terms
  * are consecutive: its take patterns, its read patterns, its tells (two terms
  * an equation), its made rows. */
@@ -1164,11 +1185,12 @@ typedef struct {
     const char *name;
     const FlatPlan *prepared; size_t prepared_count;
     const uint32_t *plan; size_t plan_len;
+    const TcTerm *halt; size_t halts;
 } ProgramView;
 
 static ProgramView program_view(const TcProgram *p) {
     return (ProgramView){p->rule, p->rules, p->term, p->terms_len, p->check, p->checks_len, p->name, p->prepared,
-                         p->prepared_count, p->plan, p->plan_len};
+                         p->prepared_count, p->plan, p->plan_len, p->halt, p->halts};
 }
 
 static inline TcStoredRule rule_at(const ProgramView *v, uint32_t rule) { return v->rule[rule]; }

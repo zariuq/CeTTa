@@ -16,11 +16,8 @@
 (= (wire:rows LNil $n) $n)
 (= (wire:rows (LCons $x $rest) $n) (let $_ (println! $x) (wire:rows $rest (+ $n 1))))
 
-(= (wire:dump $path $theory)
-   (let* (($reader (langdef:load-baked-parser "module-core-reader"))
-          ($module (module:read-file $reader "module" $path))
-          ($closed (langdef:close-parser $reader))
-          ($assembled (module:assemble $module $theory LNil LNil OriginViewV1 "rule-compiler:front"))
+(= (wire:dump-module $module $theory $catalog)
+   (let* (($assembled (module:assemble $module $theory LNil $catalog OriginViewV1 "rule-compiler:front"))
           ($core (module:core $assembled $theory)))
      (case $core
        (((LanguageDefV2 $name $types $terms $eqs $rws)
@@ -31,3 +28,16 @@
                 ($nr (wire:rows $rws 0)))
            (println! (wire-end $nt $nc $ne $nr))))
         ($other (println! (wire-refused $other)))))))
+
+(= (wire:dump $path $theory)
+   (let* (($reader (langdef:load-baked-parser "module-core-reader"))
+          ($module (module:read-file $reader "module" $path))
+          ($closed (langdef:close-parser $reader)))
+     (wire:dump-module $module $theory LNil)))
+
+(= (wire:dump $path $theory $import-name $import-path)
+   (let* (($reader (langdef:load-baked-parser "module-core-reader"))
+          ($module (module:read-file $reader "module" $path))
+          ($source (module:read-file $reader "import" $import-path))
+          ($closed (langdef:close-parser $reader)))
+     (wire:dump-module $module $theory (LCons (ModuleCatalogEntryV1 $import-name $source) LNil))))

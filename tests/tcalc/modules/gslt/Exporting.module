@@ -1,0 +1,16 @@
+-- Exports rename a sort everywhere: the toggle's Elem is the machine's Proc.
+Module Exporting {
+  Theory Toggle() {
+    Types { Elem; }
+    Terms {
+      "On" .  |- "on" : Elem;
+      "Off" .  |- "off" : Elem;
+    }
+    Exports { Elem => Proc; }
+  }
+  Theory Machine(t: Toggle) {
+    t Terms { "Box" . p:Proc |- "[" p "]" : Proc; }
+      Rewrites { "Open" . x:Proc |- "Box"(x) ~> x; }
+  }
+  theory Machine(Toggle())
+}

@@ -1,0 +1,15 @@
+-- A metavariable under two binders of one name: the inner shadows the outer, so its dependency names
+-- no one binder; read under that declaration the equation is typed at no sort.
+Module Shadowed {
+  Theory Shadowed() {
+    Types { Proc; Name; }
+    Terms {
+      "Nil" .  |- "0" : Proc;
+      "Nu" . ^body:[Name -> Proc] |- "nu" body : Proc;
+    }
+    Equations {
+      "Shadowed" . P:Proc |- "Nu"(^x."Nu"(^x.P)) = "Nu"(^x."Nu"(^y.P));
+    }
+  }
+  theory Shadowed()
+}

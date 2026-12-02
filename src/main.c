@@ -37,6 +37,7 @@
 #include "term_domain.h"
 #include "native_handle.h"
 #include "native/hol_light/hol_cli.h"
+#include "native/lean/lean_cli.h"
 #include "native/tcalc/tcalc_cli.h"
 #include "native/kernel/kernel.h"
 #include "lang.h"
@@ -1471,7 +1472,7 @@ static bool endpoint_resolve_version(CettaCliEndpoint *endpoint,
 /* The languages whose profiles include this name. */
 static void endpoint_note_profile_languages(const char *profile_name) {
     static const char *const names[] = {
-        "petta", "he", "prime", "hol-light", "rhocalc", "mm2"};
+        "petta", "he", "prime", "hol-light", "lean", "rhocalc", "mm2"};
     for (size_t i = 0u; i < sizeof names / sizeof names[0]; i++) {
         const CettaLanguageSpec *lang = cetta_language_lookup(names[i]);
         if (lang && cetta_language_has_named_profiles(lang->id) &&
@@ -1544,6 +1545,8 @@ static bool endpoint_resolve(CettaCliEndpoint *endpoint, const char *role,
         endpoint->profile = cetta_profile_prime_default();
     if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_HOL_LIGHT)
         endpoint->profile = cetta_profile_from_name_for_language(CETTA_LANGUAGE_HOL_LIGHT, "standard");
+    if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_LEAN)
+        endpoint->profile = cetta_profile_from_name_for_language(CETTA_LANGUAGE_LEAN, "standard");
     return true;
 }
 
@@ -1877,7 +1880,7 @@ done:
 }
 
 static void print_usage(FILE *out) {
-    fputs("usage: cetta [--lang <name>] [--syntax <metta|mrho|rho|holr|tcalc|chr>] <file>\n", out);
+    fputs("usage: cetta [--lang <name>] [--syntax <metta|mrho|rho|holr|tcalc|chr|ndjson>] <file>\n", out);
     fputs("       note: without --lang, cetta runs corrected stable petta\n", out);
     fputs("       cetta [options] -- <file>           # filenames beginning with a dash\n", out);
     fputs("       cetta -e|--expr '<expr>' [-e '<expr>' ...]  # inline expressions (multiple -e concatenate)\n", out);
@@ -1895,6 +1898,9 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang prime@0.0.1 <file.metta> # frozen Prime draft\n", out);
     fputs("       cetta --lang hol-light [--profile <standard|open|sealed>] <proof.holr>\n", out);
     fputs("       note: hol aliases hol-light; HOLR is a checked proof stream, not OCaml source\n", out);
+    fputs("       cetta --lang lean [--profile <standard|open|sealed|vericore|vericore-open|vericore-sealed|checked|c11>] [--verified-tcalc] [--explain] [--root <name>] [--steps N] [--allow-unsafe] [--allow-partial] <export.ndjson>\n", out);
+    fputs("       note: lean4 aliases lean; checks lean4export NDJSON v3.1.0 through tcalc rules\n", out);
+    fputs("       --verified-tcalc selects checked mode with C11 and x86 comparisons\n", out);
     fputs("       cetta --lang tcalc[@0.1] [--profile 'step=one;ask=after-tells;store=multiset;matches=symmetric;budget=N'] <file.tcalc>\n", out);
     fputs("       cetta --lang tcalc [--syntax <tcalc|rho|chr>] <file.tcalc|file.rho|file.chr> # tcalc's own, f1r3lang or CHR notation\n", out);
     fputs("       cetta --translate --lang tcalc [--syntax S] --lang tcalc --syntax <tcalc|rho|chr> <file> # the program in another notation\n", out);
@@ -3008,6 +3014,12 @@ static int cetta_main(int argc, char **argv) {
     bool gslt_realization_requested = false;
     const char *name_supply_mode = NULL;
     const char *name_supply_seed = NULL;
+    const char *lean_root_name = NULL;
+    bool lean_explain = false;
+    bool lean_verified_tcalc = false;
+    bool lean_allow_unsafe = false;
+    bool lean_allow_partial = false;
+    bool mm2_steps_requested = false;
 
     /* PeTTa is the most widely used dialect: a program names another. */
     endpoint_init(&source_endpoint, "petta");
@@ -3346,6 +3358,31 @@ static int cetta_main(int argc, char **argv) {
                 return 2;
             }
             mm2_step_limit = (uint64_t)parsed;
+            mm2_steps_requested = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--explain") == 0) {
+            lean_explain = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--verified-tcalc") == 0) {
+            lean_verified_tcalc = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--allow-unsafe") == 0) {
+            lean_allow_unsafe = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--allow-partial") == 0) {
+            lean_allow_partial = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--root") == 0) {
+            if (i + 1 >= argc) {
+                print_usage(stderr);
+                return 1;
+            }
+            lean_root_name = argv[++i];
             continue;
         }
         if (strcmp(argv[i], "--space-engine") == 0 ||
@@ -3758,6 +3795,55 @@ static int cetta_main(int argc, char **argv) {
         int hol_rc = cetta_hol_run_file(filename, policy, fuel, count_only, g_no_results, emit_runtime_stats);
         free(inline_buf);
         return hol_rc;
+    }
+
+    if (lang->id == CETTA_LANGUAGE_LEAN) {
+        if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
+            rho_reduction_limit_requested || rho_scheduler_requested ||
+            import_mode_overridden || eval_hashcons || prefer_rationals_cli || space_engine_requested ||
+            gslt_realization_requested || langdef_proof_execution_requested) {
+            fputs("error: lean reads a lean4export NDJSON proof stream; evaluator-specific options do not apply\n", stderr);
+            free(inline_buf);
+            return 2;
+        }
+        CettaLeanProfile lprof = CETTA_LEAN_PROFILE_STANDARD;
+        if (profile) {
+            switch (profile->id) {
+            case CETTA_PROFILE_LEAN_OPEN:            lprof = CETTA_LEAN_PROFILE_OPEN; break;
+            case CETTA_PROFILE_LEAN_SEALED:          lprof = CETTA_LEAN_PROFILE_SEALED; break;
+            case CETTA_PROFILE_LEAN_VERICORE:        lprof = CETTA_LEAN_PROFILE_VERICORE; break;
+            case CETTA_PROFILE_LEAN_VERICORE_OPEN:   lprof = CETTA_LEAN_PROFILE_VERICORE_OPEN; break;
+            case CETTA_PROFILE_LEAN_VERICORE_SEALED: lprof = CETTA_LEAN_PROFILE_VERICORE_SEALED; break;
+            case CETTA_PROFILE_LEAN_CHECKED:         lprof = CETTA_LEAN_PROFILE_CHECKED; break;
+            case CETTA_PROFILE_LEAN_C11:             lprof = CETTA_LEAN_PROFILE_C11; break;
+            default:                                 lprof = CETTA_LEAN_PROFILE_STANDARD; break;
+            }
+        }
+        uint64_t max_steps = 0;
+        if (mm2_steps_requested && mm2_step_limit > 0) max_steps = mm2_step_limit;
+        else if (fuel_override_requested && fuel_override > 0) max_steps = (uint64_t)fuel_override;
+        CettaLeanCliOpts lopts = {
+            .profile = lprof,
+            .root_name = lean_root_name,
+            .argv0 = argv[0],
+            .max_steps = max_steps,
+            .verified_tcalc = lean_verified_tcalc,
+            .allow_unsafe = lean_allow_unsafe,
+            .allow_partial = lean_allow_partial,
+            .explain = lean_explain,
+            .count_only = count_only,
+            .no_results = g_no_results,
+            .statistics = emit_runtime_stats,
+        };
+        int lean_rc = cetta_lean_run_file(filename, &lopts);
+        free(inline_buf);
+        return lean_rc;
+    }
+
+    if (lean_explain || lean_verified_tcalc || lean_allow_unsafe || lean_allow_partial || lean_root_name) {
+        fputs("error: --explain, --verified-tcalc, --root, --allow-unsafe, and --allow-partial require --lang lean\n", stderr);
+        free(inline_buf);
+        return 2;
     }
 
     if (lang->id == CETTA_LANGUAGE_RHOCALC) {

@@ -1,0 +1,25 @@
+-- Quantified premises: check({...L}) steps to ok when every element of the bag L steps to ok; all(^.{...L})
+-- likewise, each element captured where L is, under the binder, so the bound #0 steps to ok in place.
+Module AllOk {
+  Theory AllOk() {
+    Types {
+      Term;
+      Items;
+    }
+    Terms {
+      "Zero" .  |- "zero" : Term;
+      "Succ" . v:Term |- "succ" v : Term;
+      "Ok" .  |- "ok" : Term;
+      "Items" . items:HashBag(Term) |- "{" items sep(",") "}" : Items;
+      "Check" . i:Items |- "check" i : Term;
+      "All" . ^b:[Term -> Items] |- "all" b : Term;
+    }
+    Rewrites {
+      "ZeroOk" .  |- "Zero" ~> "Ok";
+      "BoundOk" .  |- #0 ~> "Ok";
+      AllOk : if forAll(L, x, x ~> "Ok") then "Check"({...L}) ~> "Ok";
+      AllUnder : if forAll(L, x, x ~> "Ok") then "All"(^.{...L}) ~> "Ok";
+    }
+  }
+  theory AllOk()
+}

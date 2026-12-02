@@ -1,0 +1,21 @@
+Module RefusedLogicEq {
+  Theory Bad() {
+    Types {
+      Node;
+      Prop;
+    }
+    Terms {
+      "A" . |- "a" : Node;
+      "B" . |- "b" : Node;
+      "Yes" . |- "yes" : Prop;
+      "P" . x:Node |- "p" x : Prop;
+    }
+    Equations {
+      "A" == "B";
+    }
+    Rewrites {
+      PA : "P"("A") ~> "Yes";
+    }
+  }
+  theory Bad()
+}

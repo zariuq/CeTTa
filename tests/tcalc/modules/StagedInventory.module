@@ -1,0 +1,79 @@
+import "TcalcCatalogue.module" as tcalc
+
+Module StagedInventory {
+  Theory Inventory() {
+    tcalc.Catalogue()
+    Terms {
+      "n_0". |- "n_0" : TcNumber;
+      "n_1". |- "n_1" : TcNumber;
+      "n_2". |- "n_2" : TcNumber;
+      "n_3". |- "n_3" : TcNumber;
+      "local_0". |- "local_0" : TcTemplate;
+      "local_1". |- "local_1" : TcTemplate;
+      "fresh_0". |- "fresh_0" : TcTemplate;
+      "a0_checked". |- "a0_checked" : TcTemplate;
+      "a1_request". x:TcTemplate |- "a1_request" x : TcTemplate;
+      "a1_retry". x:TcTemplate |- "a1_retry" x : TcTemplate;
+      "a1_review". x:TcTemplate |- "a1_review" x : TcTemplate;
+      "a0_review". |- "a0_review" : TcTemplate;
+      "a1_line". x:TcTemplate |- "a1_line" x : TcTemplate;
+      "a2_line". x:TcTemplate, y:TcTemplate |- "a2_line" x y : TcTemplate;
+      "a1_token". x:TcTemplate |- "a1_token" x : TcTemplate;
+      "a1_stock". x:TcTemplate |- "a1_stock" x : TcTemplate;
+      "a1_hold". x:TcTemplate |- "a1_hold" x : TcTemplate;
+      "a1_invalid". x:TcTemplate |- "a1_invalid" x : TcTemplate;
+      "a0_unlabelled". |- "a0_unlabelled" : TcTemplate;
+      "a1_deferred". x:TcTemplate |- "a1_deferred" x : TcTemplate;
+      "a1_shipped". x:TcTemplate |- "a1_shipped" x : TcTemplate;
+      "a2_audit". expected:TcTemplate, actual:TcTemplate |- "a2_audit" expected actual : TcTemplate;
+      "a1_audited". x:TcTemplate |- "a1_audited" x : TcTemplate;
+      "a2_receipt". x:TcTemplate, id:TcTemplate |- "a2_receipt" x id : TcTemplate;
+    }
+    Rewrites {
+      "request". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_1"(), "a1_request"("local_0"()), "a1_review"("a1_line"("local_0"())));
+      "retry". |- "TcRuleEntry"() ~>
+        "TcLinearRuleV1"("n_1"(), "a1_retry"("local_0"()), "a1_review"("a1_line"("local_0"())));
+      "invalid_check". |- "TcRuleEntry"() ~>
+        "TcCatalogueRuleV1"("n_1"(), "n_0"(),
+          "TcPlacementEntry"("TcAt"("n_0"(), "a1_review"("a2_line"("a0_checked"(), "local_0"()))),
+            "TcPlacementsEnd"()),
+          "TcPlacementsEnd"(),
+          "TcProductEntry"("TcProductAt"("n_3"(), "a1_invalid"("local_0"()), "n_0"()), "TcProductsEnd"()),
+          "TcPairsEnd"(), "TcPairsEnd"(), "TcGuardsEnd"(), "TcAfterTells"());
+      "ship". |- "TcRuleEntry"() ~>
+        "TcCatalogueRuleV1"("n_1"(), "n_1"(),
+          "TcPlacementEntry"("TcAt"("n_0"(), "a1_review"("a1_line"("local_0"()))),
+            "TcPlacementEntry"("TcAt"("n_2"(), "a1_token"("local_0"())),
+              "TcPlacementEntry"("TcAt"("n_2"(), "a1_token"("local_0"())), "TcPlacementsEnd"()))),
+          "TcPlacementEntry"("TcAt"("n_1"(), "a1_stock"("local_0"())), "TcPlacementsEnd"()),
+          "TcProductEntry"("TcProductAt"("n_3"(), "a1_shipped"("local_0"()), "n_0"()),
+            "TcProductEntry"("TcProductAt"("n_1"(), "a2_receipt"("local_0"(), "fresh_0"()), "n_0"()),
+              "TcProductsEnd"())),
+          "TcPairsEnd"(), "TcPairsEnd"(),
+          "TcGuardEntry"("TcGuardNone"("TcAt"("n_1"(), "a1_hold"("local_0"()))), "TcGuardsEnd"()),
+          "TcBeforeTells"());
+      "unlabelled". |- "TcRuleEntry"() ~>
+        "TcCatalogueRuleV1"("n_0"(), "n_0"(),
+          "TcPlacementEntry"("TcAt"("n_0"(), "a0_review"()), "TcPlacementsEnd"()),
+          "TcPlacementsEnd"(),
+          "TcProductEntry"("TcProductAt"("n_3"(), "a0_unlabelled"(), "n_0"()), "TcProductsEnd"()),
+          "TcPairsEnd"(), "TcPairsEnd"(), "TcGuardsEnd"(), "TcAfterTells"());
+      "defer". |- "TcRuleEntry"() ~>
+        "TcCatalogueRuleV1"("n_1"(), "n_0"(),
+          "TcPlacementEntry"("TcAt"("n_0"(), "a1_review"("local_0"())), "TcPlacementsEnd"()),
+          "TcPlacementsEnd"(),
+          "TcProductEntry"("TcProductAt"("n_3"(), "a1_deferred"("local_0"()), "n_0"()), "TcProductsEnd"()),
+          "TcPairsEnd"(), "TcPairsEnd"(), "TcGuardsEnd"(), "TcAfterTells"());
+      "audit". |- "TcRuleEntry"() ~>
+        "TcCatalogueRuleV1"("n_2"(), "n_0"(),
+          "TcPlacementEntry"("TcAt"("n_0"(), "a2_audit"("local_0"(), "local_1"())), "TcPlacementsEnd"()),
+          "TcPlacementEntry"("TcAt"("n_1"(), "a1_stock"("local_1"())), "TcPlacementsEnd"()),
+          "TcProductEntry"("TcProductAt"("n_3"(), "a1_audited"("local_1"()), "n_0"()), "TcProductsEnd"()),
+          "TcPairsEnd"(), "TcPairsEnd"(),
+          "TcGuardEntry"("TcGuardEq"("TcOperands"("local_0"(), "local_1"())), "TcGuardsEnd"()),
+          "TcBeforeTells"());
+    }
+  }
+  theory Inventory()
+}

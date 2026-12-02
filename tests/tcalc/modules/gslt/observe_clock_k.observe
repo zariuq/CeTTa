@@ -1,0 +1,5 @@
+-- two witnesses of any term: one and two, met before four.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (pattern "$t")) (cardinality (k 2)) (returned witness))

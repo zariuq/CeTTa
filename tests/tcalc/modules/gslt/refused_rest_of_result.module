@@ -1,0 +1,15 @@
+-- A rule whose right side splices a rest nothing binds.
+Module Lose {
+  Theory Lose() {
+    Types { T; Items; }
+    Terms {
+      "Zero" .  |- "0" : T;
+      "Items" . items:HashBag(T) |- "{" items sep(",") "}" : Items;
+      "Wrap" . i:Items |- "wrap" i : T;
+    }
+    Rewrites {
+      "Lose" . xs:HashBag(T), ys:HashBag(T) |- "Wrap"({...xs}) ~> "Wrap"({...ys});
+    }
+  }
+  theory Lose()
+}

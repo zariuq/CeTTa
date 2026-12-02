@@ -1,0 +1,3 @@
+-- CCS with scope extrusion: the representative is the standard form, restrictions in front of a bag of guarded
+-- components, so a COMM any spelling can take after extrusion the representative takes at once.
+case ccs_extrusion

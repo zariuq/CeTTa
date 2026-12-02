@@ -1,0 +1,7 @@
+-- The re-spelled composition: three processes in a bag, the reacting pair among them in any order.
+module BinaryBag.module
+sort Proc
+depth 1
+start {(In (A) (Zero)), (Zero), (Out (A))}
+target {(Zero), (Zero)}
+target {(In (A) (Zero)), (Out (A))}

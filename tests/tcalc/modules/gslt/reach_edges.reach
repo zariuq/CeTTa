@@ -1,0 +1,14 @@
+-- The reachability module read by steps: reach(x) steps to y over an edge, or to what reach(y) steps
+-- to; the chain a -> b -> c -> d with the cycle d -> b.
+module ../reach.module
+sort Node
+depth 1
+start "n:reach"("n:a")
+relation edge "n:a" ; "n:b"
+relation edge "n:b" ; "n:c"
+relation edge "n:c" ; "n:d"
+relation edge "n:d" ; "n:b"
+target "n:b"
+target "n:c"
+target "n:d"
+target "n:a"

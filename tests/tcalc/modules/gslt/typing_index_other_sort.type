@@ -1,0 +1,6 @@
+-- #0 with a binder of another sort supplied: no policy types it at Name.
+module Rho.module
+context Proc
+term #0
+sort Name
+typing check-when-scoped

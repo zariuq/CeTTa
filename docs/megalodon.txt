@@ -2,11 +2,12 @@ Megalodon in CeTTa
 ==================
 
 CeTTa reads, evaluates and checks Megalodon documents natively, and checks
-every proof in a kernel of its own. The reading, the evaluation (notations,
-sections, definitions, tactics, megaauto) and every identity are Megalodon's.
-On all 1,661 documents of Megalodon's example collections, the rows the
-native tools print are the rows `megalodon -sexprinfo` prints, failures and
-exit statuses included. Checking runs no OCaml, Python or outside prover.
+every proof in the rulec-compiled MegalodonKernel.module kernel. The reading,
+the evaluation (notations, sections, definitions, tactics, megaauto) and every
+identity are Megalodon's. On all 1,661 documents of Megalodon's example
+collections, the rows the native tools print are the rows `megalodon -sexprinfo`
+prints, failures and exit statuses included. Checking runs no OCaml, Python or
+outside prover.
 
 Checking a document
 -------------------
@@ -167,6 +168,34 @@ hypotheses is kept closed over them (every hypothesis discharged, every
 variable generalized) and is opened in that context again when it is taken
 back.
 
+Kernel
+------
+
+Megalodon's kernel is `MegalodonKernel.module`, compiled to C by rulec
+(`native/megalodon_module/` and `native/megalodon/mg_kernel_instance.c`) over
+interned sorts and unary immediates (`native/megalodon_module/mgk.bindings`).
+`mg-check`, `mg-sexprinfo -kernel` and the MeTTa `mg:` operations all check
+declarations, conversions, proof terms and theorems through this compiled
+kernel by default.
+
+The module carries both:
+
+- the reference normal-form judgments (`CONV-NORMAL-FORMS`, `pf.ref`,
+  `thm.check`, `thy`), kept as the specification;
+- lazy conversion (`conv.lazy`, weak-head reduction with later-defined heads
+  unfolded first and eta on either side) and lazy proof inference (`pf.lazy`,
+  `thm.check.lazy`) over radix-trie indexed theories (`thy.idx`), which the
+  checker runs by default and which carry a Lean soundness proof against the
+  reference judgments (`Mettapedia/Languages/Megalodon/RuleModuleLazyConv.lean`).
+
+Work budgets and cooperative interruption are enforced generically by the rule
+runtime (`native/rule_runtime/rc_rt.{h,c}`).
+
+The earlier hand-written C kernel (`mg_conv.c`, `mg_ops.c`, `mg_rules.c`,
+`mg_theory.c`) is retained only as a test-only differential oracle, selected in
+`mg-check` by `--kernel=diff` or `--kernel=native-oracle` (or
+`MG_KERNEL=diff|native-oracle`).
+
 Reading
 -------
 
@@ -285,9 +314,13 @@ Map
 
   native/megalodon/mg_core.h           the kernel interface: types, terms,
                                        proofs, contexts, rules, theories
+  native/megalodon_module/             the rulec-compiled MegalodonKernel.module
+                                       and its binding table (mgk.bindings)
+  mg_compiled_kernel.c,                C host and prefixed instance for the
+  mg_kernel_instance.c                 compiled MegalodonKernel.module kernel
   mg_store.c                           hash-consed store
-  mg_ops.c, mg_rules.c, mg_conv.c      the Mathdata operations, the proof
-                                       rules, lazy conversion
+  mg_ops.c, mg_rules.c, mg_conv.c      AST/store operations, session steppers,
+                                       and the test-only hand-written C oracle
   mg_theory.c, mg_session.c            theories, admission, sessions
   mg_library.c                         admission of document items, the
                                        verdict ledger, libraries

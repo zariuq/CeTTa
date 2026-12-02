@@ -1,0 +1,5 @@
+-- #0 in an empty supplied context: inference extends the context with a binder of the sort asked.
+module Rho.module
+term #0
+sort Name
+typing unify

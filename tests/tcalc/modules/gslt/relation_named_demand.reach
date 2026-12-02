@@ -1,0 +1,7 @@
+-- A relation named demand: its rows are (relation "demand" ROW), apart from the run's own rows.
+module ../refused_relation_demand.module
+sort Node
+depth 1
+start "n:g"("n:a")
+relation demand "n:a"
+target "n:a"

@@ -10,6 +10,21 @@
 
 RC_HEAP_LOCAL char *rc_hp, *rc_hlim;
 RC_HEAP_LOCAL RcStats rc_stats;
+RC_HEAP_LOCAL RcBudget rc_budget;
+RC_HEAP_LOCAL uint32_t rc_memo_rec_depth, rc_memo_rec_work;
+
+_Noreturn void rc_budget_fail_exhausted(void) {
+    *rc_budget.used = rc_budget.limit;
+    rc_refinement_fail("budget exhausted");
+}
+void rc_budget_poll_slow(uint64_t raw) {
+    if (rc_budget.raw_limit && raw > rc_budget.raw_limit)
+        rc_refinement_fail("budget exhausted");
+    if ((raw & 1023u) == 0u && rc_budget.interrupt_hook != NULL) {
+        if (rc_budget.interrupt_hook())
+            rc_refinement_fail("budget interrupted");
+    }
+}
 RC_HEAP_LOCAL T *rc_roots[8];
 TH rc_empty_bytes = {0, RC_SPACE_STATIC, RC_FLAG_BYTES, 0};
 #ifdef RC_PROFILE
@@ -283,18 +298,22 @@ void (*rc_foreign_hook)(int nroots);
 
 RC_HEAP_LOCAL bool (*rc_stop_hook)(void);
 RC_HEAP_LOCAL size_t rc_stop_mark;
+static __attribute__((noinline)) void safepoint_gc(int nroots, uint64_t used) {
+    uint64_t t0 = now_ns();
+    rc_stats.young_bytes += used;
+    if (used > rc_stats.young_peak) rc_stats.young_peak = used;
+    minor(nroots);
+    if (old_bytes_in_use > rc_stats.old_live_peak) rc_stats.old_live_peak = old_bytes_in_use;
+    if (old_bytes_in_use > major_threshold) major(nroots);
+    rc_stats.gc_ns += now_ns() - t0;
+}
+
 bool rc_safepoint(int nroots) {
-    if (rc_trace_on) rc_trace_push(RC_EV_RECORD);
-    uint64_t used = rc_young_in_use();
-    if (used >= young_gc_threshold) {
-        uint64_t t0 = now_ns();
-        rc_stats.young_bytes += used;
-        if (used > rc_stats.young_peak) rc_stats.young_peak = used;
-        minor(nroots);
-        if (old_bytes_in_use > rc_stats.old_live_peak) rc_stats.old_live_peak = old_bytes_in_use;
-        if (old_bytes_in_use > major_threshold) major(nroots);
-        rc_stats.gc_ns += now_ns() - t0;
-    }
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push(RC_EV_RECORD);
+    uint64_t used = __builtin_expect(young_first != NULL && young_cur == young_first, 1)
+        ? (uint64_t)(rc_hp - young_first->start)
+        : rc_young_in_use();
+    if (__builtin_expect(used >= young_gc_threshold, 0)) safepoint_gc(nroots, used);
     if (rc_foreign_hook) rc_foreign_hook(nroots);
     return rc_stop_hook && rc_stop_hook();
 }
@@ -365,6 +384,17 @@ void rc_walk_live(int nroots, void (*fn)(T *child, void *ctx), void *ctx) {
 }
 
 void rc_runtime_reset(void) {
+    rc_memo_rec_depth = 0;
+    rc_memo_rec_work = 0;
+    if (__builtin_expect(!rc_pend_depth && !old_first && young_first && young_cur == young_first && !young_first->next, 1)) {
+        uint64_t used = (uint64_t)(rc_hp - young_first->start);
+        rc_stats.young_bytes += used;
+        if (used > rc_stats.young_peak) rc_stats.young_peak = used;
+        rc_hp = young_first->start;
+        return;
+    }
+    if (!rc_pend_depth && !old_first && !young_first)
+        return;
     rc_pend_depth = 0;   /* a stopped run may leave frames */
     uint64_t used = rc_young_in_use();
     rc_stats.young_bytes += used;

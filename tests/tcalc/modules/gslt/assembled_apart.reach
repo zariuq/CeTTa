@@ -1,0 +1,6 @@
+-- The assembled calculus: an output and an input on different channels never react.
+module Assembled.module
+sort Proc
+depth 2
+start {"Out"("A"), "In"("B", "Zero")}
+target {"Zero"}

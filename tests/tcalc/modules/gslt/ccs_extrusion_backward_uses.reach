@@ -1,0 +1,7 @@
+-- A rest that uses the restricted name does not move out: its lowering fails.
+module CCS.module
+sort Proc
+depth 1
+start "CNu"(^.{"CSum"({"CAct"(#0, "CNil")}), "CSum"({"CCoAct"(#0, "CNil")})})
+target {"CNu"(^."CSum"({"CAct"(#0, "CNil")})), "CSum"({"CCoAct"(#0, "CNil")})}
+target {"CNu"(^."CSum"({"CCoAct"(#0, "CNil")})), "CSum"({"CAct"(#0, "CNil")})}

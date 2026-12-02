@@ -1,0 +1,13 @@
+-- An equation each typed orientation of which leaves a declared variable unbound: y is on neither side.
+Module Unbound {
+  Theory Unbound() {
+    Types { T; }
+    Terms {
+      "F" . a:T |- "f" a : T;
+    }
+    Equations {
+      "Junk" . x:T, y:T |- "F"(x) = "F"(x);
+    }
+  }
+  theory Unbound()
+}

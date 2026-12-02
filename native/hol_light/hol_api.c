@@ -5,6 +5,7 @@
  * fresh reference owned by the current owner.  A theorem reference carries
  * the serial of the rule application that produced it. */
 #include "hol_internal.h"
+#include "hol_compiled_kernel.h"
 #include "hol_replay.h"
 
 #include <stdatomic.h>
@@ -75,6 +76,11 @@ const char *hol_reason_name(HolReason r) {
 HolKernel *hol_kernel_new(const HolConfig *cfg) {
     HolKernel *k = (HolKernel *)calloc(1, sizeof *k);
     if (!k) return NULL;
+    k->kernel_mode = RC_KERNEL_COMPILED;
+    if (!rc_kernel_mode_parse_env("HOL_KERNEL", "hol-kernel", &k->kernel_mode)) {
+        free(k);
+        return NULL;
+    }
     k->tag = tag_acquire();
     if (!k->tag) { free(k); return NULL; }
     k->hash_mask = (cfg && cfg->use_hash_mask) ? cfg->hash_mask : 0xffffffffu;
@@ -119,6 +125,8 @@ static void free_table(HolKernel *k, HolTable *t, int kind) {
 
 void hol_kernel_free(HolKernel *k) {
     if (!k) return;
+    hol_ck_free(k->ck);
+    k->ck = NULL;
     free_table(k, &k->thms, 2);
     free_table(k, &k->terms, 1);
     free_table(k, &k->types, 0);
@@ -633,7 +641,8 @@ HolStatus hol_type_of(HolKernel *k, HolRef tm, HolRef *out) {
     BEGIN(k);
     HolTerm *t = get_tm(k, tm);
     if (!t) return k->status;
-    return give(k, HOL_KIND_TYPE, t->type, 0, out);
+    HolType *ty = hk_type_of(k, t);
+    return give(k, HOL_KIND_TYPE, ty, 0, out);
 }
 
 HolStatus hol_term_part(HolKernel *k, HolRef tm, int which, HolRef *out) {

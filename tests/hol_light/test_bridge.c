@@ -1,3 +1,6 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "hol_cetta_module.h"
 #include "library.h"
 #include "runtime_names.h"
@@ -253,6 +256,25 @@ int main(int argc, char **argv) {
         CHECK(handle(result->expr.elems[1], "hol-thm"));
         Atom *admitted = call("admits", (Atom *[]){k, result->expr.elems[0]}, 2);
         CHECK(admitted && admitted->kind == ATOM_GROUNDED && admitted->ground.bval);
+    }
+
+    SECTION("compiled HOLLightKernel.module is active by default");
+    const char *hol_env = getenv("HOL_KERNEL");
+    if (!hol_env || strcmp(hol_env, "native-oracle") != 0)
+        CHECK(cetta_hol_test_compiled_calls(k) > 0);
+
+    SECTION("HOL_KERNEL=native is rejected as a non-peer mode");
+    {
+        char *saved = hol_env ? strdup(hol_env) : NULL;
+        CHECK(setenv("HOL_KERNEL", "native", 1) == 0);
+        Atom *rejected = call("kernel", NULL, 0);
+        CHECK(tag(rejected, "hol:error"));
+        if (saved) {
+            CHECK(setenv("HOL_KERNEL", saved, 1) == 0);
+            free(saved);
+        } else {
+            CHECK(unsetenv("HOL_KERNEL") == 0);
+        }
     }
 
     arena_free(&arena);

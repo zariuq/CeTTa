@@ -1,0 +1,9 @@
+-- CCS under the capture convention, by representatives: two restrictions no component shares, in one order,
+-- in the other, and each around its own components, are one class with one representative.
+module CCSCapture.module
+sort Proc
+depth 0
+start "CNu"(^."CNu"(^.{"CSum"({"CAct"(#1, "CNil")}), "CSum"({"CCoAct"(#1, "CNil")}), "CSum"({"CAct"(#0, "CNil")})}))
+target "CNu"(^."CNu"(^.{"CSum"({"CAct"(#0, "CNil")}), "CSum"({"CCoAct"(#0, "CNil")}), "CSum"({"CAct"(#1, "CNil")})}))
+target {"CNu"(^.{"CSum"({"CAct"(#0, "CNil")}), "CSum"({"CCoAct"(#0, "CNil")})}), "CNu"(^."CSum"({"CAct"(#0, "CNil")}))}
+search canonical

@@ -1,0 +1,1 @@
+(checks (pairs 8 joined (schemas 6)) (overlaps 39 (uncovered (overlap "Forget" "RestrictionNil" (coll bag (LCons (apply "CNu" (LCons (lambda none (apply "CNil" LNil)) LNil)) (LCons (fvar "ra:rest") LNil)) none) (step (coll bag (cell (ap "CNil" nil) (cell (fv "ra:rest") nil)) none)))) (schemas 17)))

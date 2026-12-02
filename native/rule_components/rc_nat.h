@@ -31,5 +31,8 @@ static inline T *rc_nat_add(T *a, T *b) {
     if (x > lim || y > lim - x) rc_refinement_fail("a natural beyond the immediate range");
     return RC_IMM(x + y);
 }
+static inline T *rc_nat_max(T *a, T *b) {
+    return RC_IMM_VAL(a) < RC_IMM_VAL(b) ? b : a;
+}
 
 #endif

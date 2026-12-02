@@ -1,0 +1,5 @@
+-- =>+, by classes: 0 is reached by a step.
+module CCS.module
+sort Proc
+start "CNu"(^.{"CNu"(^."CSum"({"CAct"(#1, "CNil")})), "CSum"({"CCoAct"(#0, "CNil")})})
+observe (observe (target (term "\"CNil\"")) (search canonical) (arrow =>+))

@@ -1,0 +1,6 @@
+-- A quantified premise over a bag: every element of {zero, zero} steps to ok, so check steps to ok.
+module AllOk.module
+sort Term
+depth 1
+start "Check"({"Zero", "Zero"})
+target "Ok"

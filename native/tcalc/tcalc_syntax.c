@@ -519,6 +519,13 @@ TcProgram *tc_read_program(TcTerms *t, const char *text, size_t length,
         } else if (head && is_word(&r, head, "region")) {
             ok = once(&r, f, &d->has_region);
             region = f;
+        } else if (head && is_word(&r, head, "halt")) {
+            ok = f->count == 2 || fail(&r, f->line, f->column, "a halt is written (halt T)");
+            if (ok) {
+                TcTerm row = term_of(&r, t, item_of(&r, f, 1), &rows, false);
+                ok = row && (tc_program_add_halt(p, row) ||
+                             fail(&r, f->line, f->column, "a halt row is a fixed term"));
+            }
         } else if (head && is_word(&r, head, "put")) {
             ok = f->count == 2 || fail(&r, f->line, f->column, "a row is put as (put T)");
             if (ok) {

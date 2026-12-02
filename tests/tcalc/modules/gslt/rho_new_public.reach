@@ -1,0 +1,9 @@
+-- The control: the same observer receives a message sent on @0 beside an unused new name.
+module RhoWithNew.module
+sort Configuration
+depth 3
+start "Config"("World0", {"PNew"(^."POutput"("NQuote"("PZero"), "PZero")), "PInput"("NQuote"("PZero"), ^."POutput"("NQuote"("PZero"), "PZero"))})
+allocate FreshAtom
+search canonical
+marker allocated (reach $m (at $c $t (ap "Config" (cell (ap "WorldExtend" (cell (ap "World0" nil) (cell (nw z) nil))) (cell $p nil)))))
+marker leaked (reach $m (at $c $t (ap "Config" (cell $w (cell (ap "POutput" (cell (ap "NQuote" (cell (ap "PZero" nil) nil)) (cell (ap "PZero" nil) nil))) nil)))))

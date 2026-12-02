@@ -29,11 +29,20 @@
 #endif
 #define RC_MEMO_FRONT ((size_t)1 << RC_MEMO_FRONT_BITS)
 extern uint64_t rc_memo_gen;
+static inline uint32_t rc_memo_hash(uint16_t j, int n, T *const *a) {
+    uint64_t h = 0x9e3779b97f4a7c15ull ^ ((uint64_t)j << 8) ^ (uint64_t)n;
+    for (int i = 0; i < n; i++) { h ^= (uint64_t)(uintptr_t)a[i]; h *= 0xff51afd7ed558ccdull; h ^= h >> 29; }
+    h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ull; h ^= h >> 33;
+    uint32_t r = (uint32_t)h;
+    return r ? r : 1u;
+}
 static inline size_t rc_memo_front_slot(int n, T *const *a) {
     uint64_t h = 0x9e3779b97f4a7c15ull;
     for (int i = 0; i < n; i++) { h ^= (uint64_t)(uintptr_t)a[i]; h *= 0xff51afd7ed558ccdull; }
     return (size_t)(h >> (64 - RC_MEMO_FRONT_BITS));
 }
+bool rc_memo_get_h(uint32_t h, uint16_t j, int n, T *const *args, T **out);
+void rc_memo_put_h(uint32_t h, uint16_t j, int n, T *const *args, T *result);
 bool rc_memo_get(uint16_t j, int n, T *const *args, T **out);
 void rc_memo_put(uint16_t j, int n, T *const *args, T *result);
 void rc_memo_clear(void);

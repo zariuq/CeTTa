@@ -1,0 +1,6 @@
+-- A lookup between two uses of a free name keeps the name's sort: x is the channel (a Name), then #0 is looked
+-- up, then x is the message, a Proc: not typed (unify).
+module Rho.module
+term "PInput"(x, ^."POutput"(#0, x))
+sort Proc
+typing unify

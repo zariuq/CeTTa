@@ -1,4 +1,5 @@
-; Native HOL Light kernel. Import with (import! &self holkernel).
+; HOL Light kernel (compiled HOLLightKernel.module by default; test-only oracle via HOL_KERNEL=diff|native-oracle).
+; Import with (import! &self holkernel).
 ; Sessions default to standard axioms; (hol:kernel open) explicitly allows user axioms.
 ; Checking does not record derivations; (hol:kernel standard record) retains them for export.
 ; Canonical type/term data is held as written. Use let to supply a prepared value.

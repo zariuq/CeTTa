@@ -456,3 +456,66 @@ reader (native/megalodon/mg_reader_instance.c) is an instance of the runtime wit
 reading, its state kept between steps by its own safepoint, the file read through the source's
 cursors.  Gates: test-gslt-c-direct-v1 (the plain-BNF admission program against PeTTa's recorded
 answers; tests/langdef/gslt_c fixtures against the PeTTa target), test-megalodon-gslt-native.
+
+
+9. Compiling a Transform catalogue
+----------------------------------
+
+For an operational module, rulec reads the ordered Transform rules in the wire
+file. The following commands produce the textual catalogue and a C registration
+function for the shared Transform executor.
+
+    rulec kernel.wire --emit-tcalc-catalogue kernel.tcalc
+    rulec kernel.wire --emit-tcalc-native cetta_lean_rules kernel.c
+
+The generated plan selects candidates and describes each rule's takes, reads,
+guards and outputs. At run time the executor matches actual occurrences, checks
+the guards and commits a firing. The Lean module uses an ordered work queue.
+The inventory example in tests/tcalc/modules/StagedInventory.module uses the
+same compiler and executor.
+
+Both cetta --lang lean and lib_lean use the compiled Transform plan by default.
+rulec generates the registration in native/lean/generated/lean_kernel_program.c.
+LEAN_COMPILED=0 selects the comparison interpreter at build time. A load
+publishes a declaration when the verdict names it. A firing limit on the next
+declaration leaves the accepted prefix available to the session.
+
+    make regen-lean-module
+    make test-native-lean-host
+    make bench-lean-repros
+    make bench-lean-compile
+
+Regeneration compares the module's textual projection with the packaged
+catalogue before replacing the plan. The host test exercises CLI and MeTTa
+entry points. The benchmarks report term interning, collection and declaration
+costs. benchmarks/lean/run.py includes the comparison build command.
+For Arena inputs, tests/lean/compare_checkers.py --arena-expectations checks
+the file digest and the expected verdict from the adjacent .stats.json file.
+benchmarks/lean/magma_scale.py generates the same equation and flat-table
+construction at different carrier sizes for scaling measurements.
+
+The rule catalogue defines the source transitions. For a completed check,
+the judgment, named declaration, dependencies and published environment are
+observable. Hashes identify the particular input statement and proof. A
+translation can supply a different proof of the translated statement, which
+its target kernel checks. A firing budget also exposes the point at which a
+load stops. A trace request exposes the ordered firings themselves. Comparing
+the full traces with the earlier executor tests this ordered implementation.
+Use tests/lean/compare_checkers.py --declaration-only to compare the verdict,
+accepted declaration count, input and root hashes, root name and axiom
+dependencies across implementations. It reports each backend's firing count.
+The default comparison also checks firing counts and diagnostic text.
+
+To isolate arithmetic cost, run benchmarks/lean/square.py with --cetta ./cetta
+and --exporter lean4export. It checks the square of a sparse and a dense operand
+of each chosen width, then submits a false result for the same multiplication.
+Use --baseline and --official to compare the checkers on those same inputs.
+
+For a result query, the shared executor can evaluate a closed binary product
+on packed words. It recognizes the shift, add, carry and return rules by their
+patterns and products, including the uses of each local. Every work head that
+the calculation visits must have unambiguous, effect-free rules there. The
+executor rebuilds the resulting digit term and charges the original number of
+firings. An intervening budget cut, a competing rule or a request for individual
+firing records uses ordinary rule execution. TCalcSpec.LeanRules.BinaryProduct
+relates the packed calculation to the authored constructor rules.

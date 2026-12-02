@@ -1,0 +1,6 @@
+-- #0 with its binder supplied: checking settles it.
+module Rho.module
+context Name
+term #0
+sort Name
+typing check

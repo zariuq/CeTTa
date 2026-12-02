@@ -1,0 +1,5 @@
+-- Nested binders: inside two inputs, #1 is the outer received name and #0 the inner one (check-open).
+module Rho.module
+term "PInput"("NQuote"("PZero"), ^."PInput"(#0, ^."POutput"(#1, "PDrop"(#0))))
+sort Proc
+typing check-open

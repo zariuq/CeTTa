@@ -1,0 +1,40 @@
+true
+true
+true
+true
+(sale (b))
+(stock ((eligible b) (item a)))
+(ledger ((sold b)))
+(choice winner)
+(stock ((eligible b) (item a)))
+(ledger ((kept) (sold b)))
+(no-sale ())
+(stock ((eligible b) (item a)))
+(ledger ((kept) (sold b)))
+(absent ())
+(held (+ 1 2))
+(ledger ((+ 1 2) (kept) (sold b)))
+(invalid ((Error ((choose ((make &ledger (leak))) ((misspelled)))) InvalidTransformPlan)))
+(stock ((eligible b) (item a)))
+(ledger ((+ 1 2) (kept) (sold b)))
+true
+(alias (a))
+(ledger ((+ 1 2) (kept) (sold b)))
+(exception caught)
+(stock ((eligible b) (item a)))
+(outer-fail ())
+(outer-left ())
+(discard-answer ())
+(public-left (public))
+true
+(winners (accepted))
+(ticket-left ())
+(receipt-count 1)
+true
+true
+true
+(derived (p b) (q b))
+(derived (p a) (q a))
+()
+((q a) (q b))
+((implies (p $V0) (q $V0)))

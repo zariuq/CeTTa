@@ -369,8 +369,9 @@ struct MgDecl {
     /* Names this declaration's admission consulted directly; withdrawal
      * of any of them withdraws this declaration too. */
     MgFootprint deps;
-    /* Theorem evidence: the checked proof tree (store-interned), or rows
-     * owned by the declaration (published from an LCF or session value). */
+    /* Theorem evidence: the proof tree (store-interned: checked, or the
+     * tree an LCF derivation is), or rows owned by the declaration
+     * (published from a value with a finished session's root inside). */
     MgPf *proof;
     MgEvidence *evidence;
     /* Provenance (display/source metadata, no authority). */
@@ -419,6 +420,15 @@ typedef struct {
     bool admitted;
 } MgAssociation;
 
+#include "../rule_module/rc_kernel_mode.h"
+
+typedef RcKernelMode MgKernelMode;
+#define MG_KERNEL_COMPILED RC_KERNEL_COMPILED
+#define MG_KERNEL_NATIVE_ORACLE RC_KERNEL_NATIVE_ORACLE
+#define MG_KERNEL_DIFF RC_KERNEL_DIFF
+
+typedef struct MgCkState MgCkState;
+
 typedef struct MgTheory MgTheory;
 struct MgTheory {
     atomic_size_t holders;
@@ -450,6 +460,10 @@ struct MgTheory {
     /* Decide theorem items by full normal forms (the reference algorithm)
      * instead of lazy conversion; both give the same verdicts. */
     bool reference_conversion;
+    /* Active checking backend: compiled MegalodonKernel.module, native oracle,
+     * or differential (both, refusing on any disagreement). */
+    MgKernelMode kernel_mode;
+    MgCkState *ck;
     /* Teardown: no operation may use the theory once closed. */
     bool closed;
 };

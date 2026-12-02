@@ -1,0 +1,19 @@
+Module RefusedEvalReducibleValue {
+  Theory ReducibleValue() {
+    Types {
+      Exp;
+    }
+    Terms {
+      "V" .  |- "v" : Exp;
+      "W" .  |- "w" : Exp;
+      "F" . a:Exp, b:Exp |- "f" a b : Exp;
+    }
+    Equations {
+    }
+    Rewrites {
+      StepV : "V" ~> "W";
+      StepF : "F"(x, y) ~> y;
+    }
+  }
+  theory ReducibleValue()
+}

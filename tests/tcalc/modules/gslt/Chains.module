@@ -1,0 +1,21 @@
+-- Applications of abstractions: (subst (subst f a) b) applies the two binders of f in turn, the
+-- outer to a and the inner to b; an application of a term that is no abstraction is an application
+-- of $eval.
+Module Chains {
+  Theory Chains() {
+    Types { Term; }
+    Terms {
+      "A" .  |- "a" : Term;
+      "B" .  |- "b" : Term;
+      "Pair" . x:Term, y:Term |- "(" x "," y ")" : Term;
+      "Lam2" . ^f:[Term -> Term -> Term] |- "\\" f : Term;
+      "App2" . g:Term, x:Term, y:Term |- g x y : Term;
+      "App" . g:Term, x:Term |- g x : Term;
+    }
+    Rewrites {
+      "Beta2" . a:Term, b:Term |- "App2"("Lam2"(f), a, b) ~> (subst (subst f a) b);
+      "Opaque" . g:Term, a:Term |- "App"(g, a) ~> (subst g a);
+    }
+  }
+  theory Chains()
+}

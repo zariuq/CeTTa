@@ -1,0 +1,44 @@
+Module TcalcCatalogue {
+  -- A rule catalogue is presentation data. Rule lookup does not fire it.
+  Theory Catalogue() {
+    Empty
+    Types {
+      TcNumber; TcTemplate; TcPlacement; TcPlacements;
+      TcProduct; TcProducts; TcPair; TcPairs; TcGuard; TcGuards; TcCut; TcNumbers;
+      TcCatalogueRule;
+    }
+    Terms {
+      "TcLambda". body:TcTemplate |- "lambda" body : TcTemplate;
+      "TcAt". space:TcNumber, t:TcTemplate |- "at" space t : TcPlacement;
+      "TcPlacementsEnd". |- "placements-end" : TcPlacements;
+      "TcPlacementEntry". place:TcPlacement, rest:TcPlacements |- "placement-entry" place rest : TcPlacements;
+      "TcProductAt". space:TcNumber, t:TcTemplate, locals:TcNumber |- "product-at" space t locals : TcProduct;
+      "TcProductsEnd". |- "products-end" : TcProducts;
+      "TcProductEntry". value:TcProduct, rest:TcProducts |- "product-entry" value rest : TcProducts;
+      "TcOperands". l:TcTemplate, r:TcTemplate |- "operands" l r : TcPair;
+      "TcPairsEnd". |- "pairs-end" : TcPairs;
+      "TcPairEntry". pair:TcPair, rest:TcPairs |- "pair-entry" pair rest : TcPairs;
+      "TcGuardEq". pair:TcPair |- "equal" pair : TcGuard;
+      "TcGuardDiff". pair:TcPair |- "different" pair : TcGuard;
+      "TcGuardLt". pair:TcPair |- "less" pair : TcGuard;
+      "TcGuardLe". pair:TcPair |- "less-equal" pair : TcGuard;
+      "TcGuardAny". place:TcPlacement |- "any" place : TcGuard;
+      "TcGuardNone". place:TcPlacement |- "none" place : TcGuard;
+      "TcGuardCount". place:TcPlacement, n:TcNumber |- "count" place n : TcGuard;
+      "TcGuardCollect". place:TcPlacement, ids:TcNumbers |- "collect" place ids : TcGuard;
+      "TcGuardsEnd". |- "guards-end" : TcGuards;
+      "TcGuardEntry". guard:TcGuard, rest:TcGuards |- "guard-entry" guard rest : TcGuards;
+      "TcNumbersEnd". |- "numbers-end" : TcNumbers;
+      "TcNumberEntry". value:TcNumber, rest:TcNumbers |- "number-entry" value rest : TcNumbers;
+      "TcAfterTells". |- "after-tells" : TcCut;
+      "TcBeforeTells". |- "before-tells" : TcCut;
+      "TcCatalogueRuleV1". locals:TcNumber, fresh:TcNumber, takes:TcPlacements, reads:TcPlacements,
+        makes:TcProducts, tells:TcPairs, apart:TcPairs, checks:TcGuards, cut:TcCut |-
+        "rule-v1" locals fresh takes reads makes tells apart checks cut : TcCatalogueRule;
+      "TcLinearRuleV1". locals:TcNumber, take:TcTemplate, make:TcTemplate |-
+        "linear-rule-v1" locals take make : TcCatalogueRule;
+      "TcRuleEntry". |- "rule-entry" : TcCatalogueRule;
+    }
+  }
+  theory Catalogue()
+}

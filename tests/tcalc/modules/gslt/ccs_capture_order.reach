@@ -1,0 +1,8 @@
+-- CCS under the capture convention: a reaction on the outer name beside a component of the inner one, and the
+-- block in the other order, which extrusion reaches only through more moves than one.
+module CCSCapture.module
+sort Proc
+depth 1
+start "CNu"(^."CNu"(^.{"CSum"({"CAct"(#1, "CNil")}), "CSum"({"CCoAct"(#1, "CNil")}), "CSum"({"CAct"(#0, "CNil")})}))
+target "CNu"(^."CNu"(^.{"CNil", "CNil", "CSum"({"CAct"(#0, "CNil")})}))
+target "CNu"(^."CNu"(^.{"CSum"({"CAct"(#0, "CNil")}), "CSum"({"CCoAct"(#0, "CNil")}), "CSum"({"CAct"(#1, "CNil")})}))

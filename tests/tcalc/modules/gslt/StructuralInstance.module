@@ -1,0 +1,20 @@
+-- An argument built from another theory is an instance of a parameter's theory when it holds the
+-- theory's declarations: Others holds the sort Name that Names declares, and more.
+Module StructuralInstance {
+  Theory Names() {
+    Types { Name; }
+  }
+  Theory Others() {
+    Types { Name; Label; }
+    Terms { "A" .  |- "a" : Name; }
+  }
+  Theory Processes(n: Names) {
+    n Types { Proc; }
+    Terms {
+      "Zero" .  |- "0" : Proc;
+      "Out" . c:Name |- c "!" : Proc;
+    }
+    Rewrites { "Emit" . c:Name |- "Out"(c) ~> "Zero"; }
+  }
+  theory Processes(Others())
+}

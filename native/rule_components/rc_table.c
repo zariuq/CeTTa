@@ -42,9 +42,9 @@ typedef struct {
     uint64_t version;
     uint64_t *dirty;         /* slots written since the last collection */
     size_t ndirty, dirty_cap;
-} HolTable;
+} RcTable;
 
-static HolTable *tabs;
+static RcTable *tabs;
 static size_t ntabs, tabs_cap;
 
 #define TAB_ID_BITS 20
@@ -67,7 +67,7 @@ static uint64_t tab_new(void) {
     if (ntabs + 1 > TAB_ID_MASK) rc_refinement_fail("a table id");
     if (ntabs == tabs_cap) {
         size_t cap = tabs_cap ? 2 * tabs_cap : 8;
-        HolTable *n = realloc(tabs, cap * sizeof *n);
+        RcTable *n = realloc(tabs, cap * sizeof *n);
         if (!n) rc_refinement_fail("memory");
         tabs = n;
         tabs_cap = cap;
@@ -76,33 +76,37 @@ static uint64_t tab_new(void) {
     return ++ntabs;
 }
 
-static void tab_store(uint64_t id, uint64_t i, T *c) {
-    HolTable *t = &tabs[id - 1];
-    if (i >= t->cap) {
-        if (i >= NAT_MAX) rc_refinement_fail("a table id beyond the immediate range");
-        uint64_t cap = t->cap ? 2 * t->cap : 64;
-        if (cap <= i) cap = i + 1;
-        T **n = realloc(t->cell, cap * sizeof *n);
-        if (!n) rc_refinement_fail("memory");
-        memset(n + t->cap, 0, (cap - t->cap) * sizeof *n);
-        t->cell = n;
-        t->cap = cap;
-    }
+static void tab_grow_cell(RcTable *t, uint64_t i) {
+    if (i >= NAT_MAX) rc_refinement_fail("a table id beyond the immediate range");
+    uint64_t cap = t->cap ? 2 * t->cap : 64;
+    if (cap <= i) cap = i + 1;
+    T **n = realloc(t->cell, cap * sizeof *n);
+    if (!n) rc_refinement_fail("memory");
+    memset(n + t->cap, 0, (cap - t->cap) * sizeof *n);
+    t->cell = n;
+    t->cap = cap;
+}
+static void tab_grow_dirty(RcTable *t) {
+    size_t cap = t->dirty_cap ? 2 * t->dirty_cap : 64;
+    uint64_t *n = realloc(t->dirty, cap * sizeof *n);
+    if (!n) rc_refinement_fail("memory");
+    t->dirty = n;
+    t->dirty_cap = cap;
+}
+static inline void tab_store(uint64_t id, uint64_t i, T *c) {
+    RcTable *t = &tabs[id - 1];
+    if (__builtin_expect(i >= t->cap, 0)) tab_grow_cell(t, i);
     if (i >= t->len) t->len = i + 1;
     t->cell[i] = c;
-    if (t->ndirty == t->dirty_cap) {
-        size_t cap = t->dirty_cap ? 2 * t->dirty_cap : 64;
-        uint64_t *n = realloc(t->dirty, cap * sizeof *n);
-        if (!n) rc_refinement_fail("memory");
-        t->dirty = n;
-        t->dirty_cap = cap;
+    if (RC_IS_HEAP(c) && c->space == RC_SPACE_YOUNG) {
+        if (__builtin_expect(t->ndirty == t->dirty_cap, 0)) tab_grow_dirty(t);
+        t->dirty[t->ndirty++] = i;
     }
-    t->dirty[t->ndirty++] = i;
 }
 
-static T *tab_bump(uint64_t id) {
-    HolTable *t = &tabs[id - 1];
-    if (++t->version >= TAB_MAX_VERSION) rc_refinement_fail("a table version");
+static inline T *tab_bump(uint64_t id) {
+    RcTable *t = &tabs[id - 1];
+    if (__builtin_expect(++t->version >= TAB_MAX_VERSION, 0)) rc_refinement_fail("a table version");
     return tab_value(id, t->version);
 }
 
@@ -127,38 +131,38 @@ static uint64_t tab_from_module(T *x) {
     if (x->tag != C_table) rc_refinement_fail("a table");
     uint64_t id = tab_new();
     tab_fill(id, x->k[1], 0, 0);
-    HolTable *t = &tabs[id - 1];
+    RcTable *t = &tabs[id - 1];
     t->next = RC_IMM_VAL(x->k[0]);
     t->version = 1;
     return id;
 }
 
 /* the array of a table value (NULL for the empty table); *id_out gets its id */
-static HolTable *tab_of(T *x, uint64_t *id_out) {
-    if (RC_IS_HEAP(x)) {
+static inline RcTable *tab_of(T *x, uint64_t *id_out) {
+    if (__builtin_expect(RC_IS_HEAP(x), 0)) {
         uint64_t id = tab_from_module(x);
         *id_out = id;
         return &tabs[id - 1];
     }
     uint64_t v = RC_IMM_VAL(x), id = v & TAB_ID_MASK, ver = v >> TAB_ID_BITS;
     *id_out = id;
-    if (id == 0) return NULL;
-    if (id > ntabs) rc_refinement_fail("a table of another run");
-    HolTable *t = &tabs[id - 1];
-    if (t->version != ver) rc_refinement_fail("a table used after its update");
+    if (__builtin_expect(id == 0, 0)) return NULL;
+    if (__builtin_expect(id > ntabs, 0)) rc_refinement_fail("a table of another run");
+    RcTable *t = &tabs[id - 1];
+    if (__builtin_expect(t->version != ver, 0)) rc_refinement_fail("a table used after its update");
     return t;
 }
 
 /* ---- array to module form ---- */
 /* is a cell stored at some id n with n = p (mod 2^d) whose digit path has at least d digits? */
-static bool tab_any(const HolTable *t, uint64_t p, unsigned d) {
+static bool tab_any(const RcTable *t, uint64_t p, unsigned d) {
     uint64_t step = UINT64_C(1) << d, n = p;
     if (bitlen(n) < d) n += step;   /* p itself ends above depth d; the next candidates go deeper */
     for (; n < t->len; n += step)
         if (t->cell[n]) return true;
     return false;
 }
-static T *tab_trie(const HolTable *t, uint64_t p, unsigned d) {
+static T *tab_trie(const RcTable *t, uint64_t p, unsigned d) {
     if (d > 62 || !tab_any(t, p, d)) return NUL(C_leaf);
     T *cell = bitlen(p) == d && p < t->len && t->cell[p] ? t->cell[p] : NUL(C_none);
     T *t0 = tab_trie(t, p, d + 1);
@@ -169,7 +173,7 @@ static T *tab_trie(const HolTable *t, uint64_t p, unsigned d) {
 /* the view of a native table: next, and the trie of its cells */
 T *rc_table_kid(T *x, int i) {
     uint64_t id;
-    HolTable *t = tab_of(x, &id);
+    RcTable *t = tab_of(x, &id);
     if (i == 0) return RC_IMM(t ? t->next : 0);
     return t ? tab_trie(t, 0, 0) : NUL(C_leaf);
 }
@@ -184,13 +188,13 @@ T *rc_table_empty(void) { return tab_value(0, 0); }
 
 T *rc_table_next(T *tb) {
     uint64_t id;
-    HolTable *t = tab_of(tb, &id);
+    RcTable *t = tab_of(tb, &id);
     return RC_IMM(t ? t->next : 0);
 }
 
 T *rc_table_get(T *tb, T *n) {
     uint64_t id;
-    HolTable *t = tab_of(tb, &id);
+    RcTable *t = tab_of(tb, &id);
     uint64_t i = RC_IMM_VAL(n);
 #ifdef RC_FAULT_TABLE_GET
     /* planted fault: the lookup of id 5 reads id 6 */
@@ -202,7 +206,7 @@ T *rc_table_get(T *tb, T *n) {
 
 T *rc_table_put(T *tb, T *c) {
     uint64_t id;
-    HolTable *t = tab_of(tb, &id);
+    RcTable *t = tab_of(tb, &id);
     if (!t) id = tab_new();
     uint64_t at = tabs[id - 1].next;
     if (at >= NAT_MAX) rc_refinement_fail("nat-inc beyond the immediate range");
@@ -213,7 +217,7 @@ T *rc_table_put(T *tb, T *c) {
 
 T *rc_table_set(T *tb, T *n, T *c) {
     uint64_t id;
-    HolTable *t = tab_of(tb, &id);
+    RcTable *t = tab_of(tb, &id);
     if (!t) id = tab_new();
     tab_store(id, RC_IMM_VAL(n), c);
     return tab_bump(id);
@@ -222,7 +226,7 @@ T *rc_table_set(T *tb, T *n, T *c) {
 /* ---- the collector ---- */
 void rc_table_roots(int major, T *(*evac)(T *x)) {
     for (size_t k = 0; k < ntabs; k++) {
-        HolTable *t = &tabs[k];
+        RcTable *t = &tabs[k];
         if (major) {
             for (uint64_t i = 0; i < t->len; i++)
                 if (t->cell[i]) t->cell[i] = evac(t->cell[i]);

@@ -50,6 +50,7 @@ typedef struct {
     int dag_root;
     int native_op;    /* index into native_ops or -1 */
     bool memo;        /* results kept per arguments (rc_memo) */
+    bool memo_dag;    /* work-triggered DAG-sharing memo (skips short unshared traversals) */
     int memo_slot;    /* a memo of one interned argument: its slot in the argument's node, else -1 */
     int scc;          /* call-graph component */
     bool overlap_open;  /* two of its left sides overlap and their premises are not shown exclusive */
@@ -85,10 +86,11 @@ typedef struct { int judgment, a, b, cls; } OverlapPair;
 /* a block: judgment ctor answered by fn (a C function the back end binds) or by a generic component
  * (comp: the component's expression in the binding table; fn is then the generated glue) */
 typedef struct { int ctor; char *fn; char *why; char *name; char *label; Sx *comp; } NativeOp;
-typedef struct { int ctor; int result; char *why; char *name; char *label; } Law;
+enum { LAW_REFL = 0, LAW_REFL_INTERN = 1, LAW_DIAG_REFL = 2 };
+typedef struct { int ctor; int result; char *why; char *name; char *label; int kind; int bit; } Law;
 typedef struct { bool law; char *name, *judgment, *fn, *label, *why; Sx *comp; } BlockRow;
 /* a memo row: judgment ctor keeps its results per arguments */
-typedef struct { int ctor; char *name; char *label; char *why; } MemoRow;
+typedef struct { int ctor; char *name; char *label; char *why; bool dag; } MemoRow;
 /* a test row: the relation's queries with every argument bound are answered by a test component */
 enum { TEST_EQUAL, TEST_DIFFERENT, TEST_INT_LESS, TEST_INT_NOT_LESS, TEST_INT_GAP, TEST_INT_NO_GAP, TEST_SCALAR, TEST_NON_SCALAR,
        TEST_KINDS };
@@ -240,6 +242,9 @@ void emit_proc(FILE *o, int c);
 void c_ident(char *out, size_t cap, const char *name);
 void emit_views(FILE *o);
 void emit_c(const char *path, const char *hpath, const char *wire_path);
+void emit_tcalc_step(const char *judgment, const char *path);
+void emit_tcalc_catalogue(const char *path);
+void emit_tcalc_native(const char *entry, const char *path);
 const char *sort_kind_of_judgment(const Ctor *k);
 const char *sx_atom(const Sx *x, const char *what);
 /* bindings.c */

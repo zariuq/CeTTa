@@ -1,0 +1,5 @@
+-- may within an explored depth of two: terms are left to explore, so unknown.
+module FullLambda.module
+sort Term
+start "App"("Lam"(^."App"("App"(#0, #0), #0)), "Lam"(^."App"("App"(#0, #0), #0)))
+observe (observe (target (term "\"Ok\"")) (depth 2))

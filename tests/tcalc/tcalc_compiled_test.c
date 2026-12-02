@@ -1,0 +1,358 @@
+#include "tcalc_compiled.h"
+#include "tcalc_pool.h"
+#include "tcalc_records.h"
+
+#include <assert.h>
+#include <string.h>
+
+static TcTerm symbol(TcTerms *terms, const char *name) {
+    return tc_symbol(terms, name, strlen(name));
+}
+
+static TcTerm unary(TcTerms *terms, const char *name, TcTerm arg) {
+    TcTerm items[] = {symbol(terms, name), arg};
+    return tc_expression(terms, items, 2);
+}
+
+static void guarded_bag(void) {
+    enum { WORK, ENV, PINS, OUT, SPACES };
+    TcCompiled *s = tc_compiled_new(SPACES, WORK, ENV);
+    assert(s);
+    TcTerms *t = tc_compiled_terms(s);
+    TcTerm var = tc_local(t, 0), trial = tc_local(t, 1);
+    TcTerm pin = tc_compiled_placement(s, PINS, unary(t, "pin", var));
+    TcTerm takes[] = {tc_compiled_placement(s, WORK, unary(t, "check", var)), pin, pin};
+    TcTerm reads[] = {tc_compiled_placement(s, ENV, unary(t, "declared", var))};
+    TcTerm makes[] = {tc_compiled_placement(s, ENV, unary(t, "learned", var)),
+                     tc_compiled_placement(s, OUT, unary(t, "verdict", var))};
+    TcTerm blocked[] = {symbol(t, "block"), var, trial};
+    TcTerm pair = symbol(t, "pair");
+    TcTerm value[] = {pair, symbol(t, "trial"), symbol(t, "fixed")};
+    TcTerm probe[] = {pair, trial, var};
+    TcCheck checks[] = {
+        {.kind = TC_CHECK_DIFFERENT, .left = tc_expression(t, value, 3),
+         .right = tc_expression(t, probe, 3)},
+        {.kind = TC_CHECK_ABSENT, .left = tc_compiled_placement(s, ENV, tc_expression(t, blocked, 3))},
+    };
+    TcRule rule = {.name = "check", .take = takes, .takes = 3, .read = reads, .reads = 1,
+                   .make = makes, .makes = 2, .check = checks, .checks = 2, .locals = 2,
+                   .quantified_guards = true};
+    assert(tc_compiled_rule(s, &rule, TC_ASK_BEFORE_TELLS, 0));
+    assert(tc_compiled_seal(s));
+
+    TcTerm a = symbol(t, "a");
+    TcTerm declared = unary(t, "declared", a);
+    assert(tc_compiled_put(s, ENV, declared));
+    assert(tc_compiled_begin(s));
+    assert(tc_compiled_put(s, WORK, unary(t, "check", a)));
+    assert(tc_compiled_put(s, PINS, unary(t, "pin", a)));
+    assert(tc_compiled_step(s) == TC_DECIDED_DECLINED);
+    assert(tc_compiled_put(s, PINS, unary(t, "pin", a)));
+    assert(tc_compiled_step(s) == TC_DECIDED_ADMITTED);
+    assert(tc_compiled_count(s, PINS) == 0);
+    assert(tc_compiled_at(s, OUT, 0) == unary(t, "verdict", a));
+    assert(tc_compiled_count(s, ENV) == 2);
+    tc_compiled_end(s, false);
+    assert(tc_compiled_count(s, OUT) == 0);
+    assert(tc_compiled_count(s, ENV) == 1 && tc_compiled_at(s, ENV, 0) == declared);
+
+    TcTerm constraint[] = {symbol(t, "block"), a, tc_integer(t, 12)};
+    assert(tc_compiled_put(s, ENV, tc_expression(t, constraint, 3)));
+    assert(tc_compiled_begin(s));
+    assert(tc_compiled_put(s, WORK, unary(t, "check", a)));
+    assert(tc_compiled_put(s, PINS, unary(t, "pin", a)));
+    assert(tc_compiled_put(s, PINS, unary(t, "pin", a)));
+    assert(tc_compiled_step(s) == TC_DECIDED_DECLINED);
+    assert(tc_compiled_count(s, PINS) == 2);
+    tc_compiled_end(s, false);
+    tc_compiled_free(s);
+}
+
+static void dispatch_priority(bool prepared) {
+    TcCompiled *s = tc_compiled_new(2, 0, 1);
+    assert(s);
+    TcTerms *t = tc_compiled_terms(s);
+    TcTerm x = tc_local(t, 0);
+    TcTerm take[] = {tc_compiled_placement(s, 0, unary(t, "go", x))};
+    TcTerm make[] = {tc_compiled_placement(s, 0, unary(t, "generic", x)),
+                     tc_compiled_placement(s, 1, unary(t, "written", x))};
+    TcRule rule = {.name = "wild", .take = take, .takes = 1, .make = make, .makes = 2, .locals = 1};
+    assert(tc_compiled_rule(s, &rule, TC_ASK_AFTER_TELLS, 0));
+    TcTerm long_key[] = {symbol(t, "key"), symbol(t, "sentinel"), x};
+    take[0] = tc_compiled_placement(s, 0, unary(t, "go", tc_expression(t, long_key, 3)));
+    rule.name = "long_key";
+    assert(tc_compiled_rule(s, &rule, TC_ASK_AFTER_TELLS, 0));
+    take[0] = tc_compiled_placement(s, 0, unary(t, "go", unary(t, "key", x)));
+    make[0] = tc_compiled_placement(s, 0, unary(t, "specific", x));
+    rule.name = "keyed";
+    TcCheck absent = {.kind = TC_CHECK_ABSENT,
+                      .left = tc_compiled_placement(s, 1, unary(t, "blocked", x))};
+    rule.check = &absent;
+    rule.checks = 1;
+    assert(tc_compiled_rule(s, &rule, TC_ASK_AFTER_TELLS, 0));
+
+    rule = (TcRule){.name = "produce", .take = take, .takes = 1,
+                    .make = make, .makes = 1, .locals = 1};
+    take[0] = tc_compiled_placement(s, 0, unary(t, "produce", x));
+    make[0] = tc_compiled_placement(s, 0, unary(t, "go", unary(t, "key", x)));
+    assert(tc_compiled_rule(s, &rule, TC_ASK_AFTER_TELLS, 0));
+    rule.name = "produce_again";
+    take[0] = tc_compiled_placement(s, 0, unary(t, "produce_again", x));
+    assert(tc_compiled_rule(s, &rule, TC_ASK_AFTER_TELLS, 0));
+    rule.name = "relay";
+    take[0] = tc_compiled_placement(s, 0, unary(t, "relay", x));
+    make[0] = tc_compiled_placement(s, 0, unary(t, "go", x));
+    assert(tc_compiled_rule(s, &rule, TC_ASK_AFTER_TELLS, 0));
+    rule.name = "catch_all";
+    take[0] = tc_compiled_placement(s, 0, x);
+    make[0] = tc_compiled_placement(s, 1, unary(t, "finished", x));
+    assert(tc_compiled_rule(s, &rule, TC_ASK_AFTER_TELLS, 0));
+    assert(tc_compiled_seal(s));
+    assert(tc_compiled_residual_nodes(s) == 0);
+    if (prepared) {
+        assert(tc_compiled_prepare(s));
+        /* Both producers share the keyed, ordinary and wildcard suffixes. */
+        assert(tc_compiled_residual_nodes(s) == 3);
+        assert(tc_compiled_prepare(s) && tc_compiled_residual_nodes(s) == 3);
+    }
+
+    TcTerm a = symbol(t, "a");
+    TcTerm key = unary(t, "key", a);
+    TcTerm go = unary(t, "go", key);
+    assert(tc_compiled_begin(s));
+    assert(tc_compiled_put(s, 0, go));
+    assert(tc_compiled_step(s) == TC_DECIDED_ADMITTED);
+    assert(strcmp(tc_compiled_last_rule(s), "keyed") == 0);
+    assert(tc_compiled_at(s, 0, 0) == unary(t, "specific", a));
+    assert(tc_compiled_at(s, 1, 0) == unary(t, "written", a));
+    assert(tc_compiled_step(s) == TC_DECIDED_ADMITTED);
+    assert(strcmp(tc_compiled_last_rule(s), "catch_all") == 0);
+    assert(tc_compiled_count(s, 0) == 0);
+    assert(tc_compiled_at(s, 1, 1) == unary(t, "finished", unary(t, "specific", a)));
+    tc_compiled_end(s, false);
+    assert(tc_compiled_count(s, 1) == 0);
+
+    assert(tc_compiled_begin(s));
+    assert(tc_compiled_put(s, 0, unary(t, "produce", a)));
+    size_t interrupted;
+    assert(tc_compiled_run(s, 1, &interrupted) && interrupted == 1);
+    assert(!tc_compiled_prepare(s));
+    tc_compiled_end(s, false);
+    assert(tc_compiled_count(s, 0) == 0);
+
+    TcTerm bare_key = symbol(t, "key");
+    const struct { TcTerm work, argument; bool blocked, keyed; } inputs[] = {
+        {unary(t, "produce", a), key, false, true},
+        {unary(t, "produce_again", a), key, false, true},
+        {unary(t, "relay", key), key, false, true},
+        {unary(t, "produce", a), key, true, false},
+        {unary(t, "relay", bare_key), bare_key, false, false},
+    };
+    for (size_t i = 0; i < sizeof inputs / sizeof *inputs; ++i) {
+        assert(tc_compiled_begin(s));
+        assert(tc_compiled_put(s, 0, inputs[i].work));
+        size_t committed;
+        assert(tc_compiled_run(s, 1, &committed) && committed == 1);
+        assert(tc_compiled_at(s, 0, 0) == unary(t, "go", inputs[i].argument));
+        bool blocked = inputs[i].blocked;
+        if (blocked) assert(tc_compiled_put(s, 1, unary(t, "blocked", a)));
+        assert(tc_compiled_step(s) == TC_DECIDED_ADMITTED);
+        bool keyed = inputs[i].keyed;
+        assert(strcmp(tc_compiled_last_rule(s), keyed ? "keyed" : "wild") == 0);
+        TcTerm payload = keyed ? a : inputs[i].argument;
+        TcTerm next = unary(t, keyed ? "specific" : "generic", payload);
+        assert(tc_compiled_at(s, 0, 0) == next);
+        assert(tc_compiled_at(s, 1, blocked) == unary(t, "written", payload));
+        tc_compiled_end(s, false);
+        assert(tc_compiled_count(s, 1) == 0);
+    }
+    tc_compiled_free(s);
+}
+
+static TcTerm index_term(TcTerms *t, uint32_t index) {
+    TcTerm value = tc_integer(t, index);
+    return tc_binder_term(t, TC_BINDER_INDEX, &value, 1);
+}
+
+static void failed_product_keeps_work(bool prepared) {
+    TcCompiled *s = tc_compiled_new(2, 0, 1);
+    assert(s);
+    TcTerms *t = tc_compiled_terms(s);
+    TcTerm x = tc_local(t, 0);
+    TcTerm review = unary(t, "review", unary(t, "line", x));
+    TcTerm take[] = {tc_compiled_placement(s, 0, unary(t, "start", x))};
+    TcTerm make[] = {tc_compiled_placement(s, 0, review), 0};
+    TcRule rule = {.name = "start", .take = take, .takes = 1, .make = make, .makes = 1, .locals = 1};
+    assert(tc_compiled_rule(s, &rule, TC_ASK_AFTER_TELLS, 0));
+
+    TcTerm long_line[] = {symbol(t, "line"), symbol(t, "confirmed"), x};
+    take[0] = tc_compiled_placement(s, 0, unary(t, "review", tc_expression(t, long_line, 3)));
+    rule.name = "confirmed";
+    rule.makes = 0;
+    assert(tc_compiled_rule(s, &rule, TC_ASK_AFTER_TELLS, 0));
+
+    TcTerm slot = tc_integer(t, 0);
+    TcTerm unallocated = tc_binder_term(t, TC_BINDER_BUILD_FRESH, &slot, 1);
+    take[0] = tc_compiled_placement(s, 0, review);
+    make[0] = tc_compiled_placement(s, 0, unary(t, "next", x));
+    make[1] = tc_compiled_placement(s, 1, unary(t, "receipt", unallocated));
+    rule.name = "missing_fresh";
+    rule.makes = 2;
+    assert(tc_compiled_rule(s, &rule, TC_ASK_AFTER_TELLS, 0));
+    assert(tc_compiled_seal(s));
+    if (prepared) assert(tc_compiled_prepare(s) && tc_compiled_residual_nodes(s) == 1);
+
+    TcTerm item = symbol(t, "book");
+    TcTerm original = unary(t, "review", unary(t, "line", item));
+    assert(tc_compiled_begin(s));
+    assert(tc_compiled_put(s, 0, unary(t, "start", item)));
+    assert(tc_compiled_step(s) == TC_DECIDED_ADMITTED);
+    assert(tc_compiled_step(s) == TC_DECIDED_NO_MEMORY);
+    assert(tc_compiled_at(s, 0, 0) == original && tc_compiled_count(s, 1) == 0);
+    assert(strcmp(tc_compiled_last_rule(s), "start") == 0);
+    assert(tc_compiled_step(s) == TC_DECIDED_NO_MEMORY);
+    assert(tc_compiled_at(s, 0, 0) == original && tc_compiled_count(s, 1) == 0);
+    tc_compiled_end(s, false);
+    tc_compiled_free(s);
+}
+
+static void inspect_binder_syntax(void) {
+    TcCompiled *s = tc_compiled_new(2, 0, 1);
+    assert(s);
+    TcTerms *t = tc_compiled_terms(s);
+    TcTerm x = tc_local(t, 0);
+    TcTerm lambda = tc_binder_term(t, TC_BINDER_LAMBDA, &x, 1);
+    TcTerm take[] = {tc_compiled_placement(s, 0, unary(t, "tag", lambda))};
+    TcTerm make[] = {tc_compiled_placement(s, 1, unary(t, "seen", x))};
+    TcRule rule = {.name = "inspect", .take = take, .takes = 1, .make = make, .makes = 1, .locals = 1};
+    assert(tc_compiled_rule(s, &rule, TC_ASK_AFTER_TELLS, 0));
+    assert(tc_compiled_seal(s));
+
+    TcTerm zero = index_term(t, 0);
+    assert(tc_compiled_begin(s));
+    assert(tc_compiled_put(s, 0, unary(t, "tag", zero)));
+    assert(tc_compiled_step(s) == TC_DECIDED_DECLINED);
+    tc_compiled_end(s, false);
+
+    lambda = tc_binder_term(t, TC_BINDER_LAMBDA, &zero, 1);
+    assert(tc_compiled_begin(s));
+    assert(tc_compiled_put(s, 0, unary(t, "tag", lambda)));
+    assert(tc_compiled_step(s) == TC_DECIDED_ADMITTED);
+    assert(tc_compiled_at(s, 1, 0) == unary(t, "seen", zero));
+    tc_compiled_end(s, true);
+    tc_compiled_free(s);
+}
+
+static void binders(void) {
+    TcTerms *t = tc_terms_new();
+    assert(t);
+    TcBinder *b = tc_binder_new(t);
+    assert(b);
+    TcTerm zero = index_term(t, 0), one = index_term(t, 1);
+    TcTerm closed = tc_binder_term(t, TC_BINDER_LAMBDA, &zero, 1);
+    TcTerm open = tc_binder_term(t, TC_BINDER_LAMBDA, &one, 1);
+    assert(tc_binder_substitute(b, closed, zero) == closed);
+    assert(tc_binder_substitute(b, open, zero) == open);
+
+    TcTerm constant = symbol(t, "constant");
+    TcTerm apply_args[] = {constant, zero};
+    TcTerm application = tc_binder_term(t, TC_BINDER_BUILD_APPLY, apply_args, 2);
+    assert(tc_binder_make(b, application, 0, 0) ==
+           tc_binder_term(t, TC_BINDER_APPLY, apply_args, 2));
+
+    TcTerm deep = index_term(t, 2999), expected = constant;
+    for (int i = 0; i < 2999; ++i) {
+        deep = tc_binder_term(t, TC_BINDER_LAMBDA, &deep, 1);
+        expected = tc_binder_term(t, TC_BINDER_LAMBDA, &expected, 1);
+    }
+    assert(tc_binder_substitute(b, deep, constant) == expected);
+    /* A pending application at the bottom exercises metadata, substitution
+     * and normalization. Native call-stack depth must not bound any of them. */
+    TcTerm identity = tc_binder_term(t, TC_BINDER_LAMBDA, &zero, 1);
+    TcTerm suspended[] = {identity, zero};
+    TcTerm nested = tc_binder_term(t, TC_BINDER_APPLY, suspended, 2);
+    expected = constant;
+    for (uint32_t level = 0; level < 65536; ++level) {
+        nested = unary(t, "wrap", nested);
+        expected = unary(t, "wrap", expected);
+    }
+    TcTerm function = tc_binder_term(t, TC_BINDER_LAMBDA, &nested, 1);
+    assert(tc_binder_apply(b, function, &constant, 1) == expected);
+    tc_binder_free(b);
+    tc_terms_free(t);
+}
+
+static void recycled_binder_info(void) {
+    TcTerms *t = tc_terms_new();
+    assert(t);
+    TcBinder *b = tc_binder_new(t);
+    assert(b);
+    TcTerm a = symbol(t, "a");
+    assert(symbol(t, "b"));
+    assert(symbol(t, "c"));
+    TcTerm old = symbol(t, "closed");
+    assert(tc_binder_substitute(b, old, a) == old);
+    assert(tc_terms_collect(t, 1, &a, 1));
+    tc_binder_forget_recycled(b);
+    TcTerm zero = index_term(t, 0);
+    assert(zero == old);
+    assert(tc_binder_substitute(b, zero, a) == a);
+    tc_binder_free(b);
+    tc_terms_free(t);
+}
+
+static void term_index_survivors(void) {
+    TcTerms *t = tc_terms_new();
+    assert(t);
+    TcTerm left = tc_integer(t, 39176), right = tc_integer(t, 70428);
+    assert(left != right && t->node[left].hash == t->node[right].hash);
+    assert(tc_integer(t, 39176) == left && tc_integer(t, 70428) == right);
+    TcTerm f = symbol(t, "f"), g = symbol(t, "g"), h = symbol(t, "h");
+    size_t pinned = tc_terms_extent(t);
+    TcTerm child = tc_expression(t, (TcTerm[]){h, left, right}, 3);
+    TcTerm a[] = {f, child}, b[] = {g, child}, c[] = {h, child};
+    TcTerm first = tc_expression(t, a, 2), second = tc_expression(t, b, 2);
+    assert(first && second && first != second);
+    assert(tc_expression(t, a, 2) == first && tc_expression(t, b, 2) == second);
+    assert(tc_terms_collect(t, pinned, &second, 1));
+    assert(tc_expression(t, b, 2) == second);
+    TcTerm third = tc_expression(t, c, 2);
+    assert(third && third != second && tc_expression(t, c, 2) == third);
+    assert(tc_terms_collect(t, pinned, &child, 1));
+    first = tc_expression(t, a, 2);
+    assert(first && tc_expression(t, a, 2) == first);
+    assert(tc_expression(t, b, 2) != first && tc_value(t, child) == 0 && tc_index(t, child) == 0);
+    tc_terms_free(t);
+}
+
+static void pinned_recycled_parent(void) {
+    TcTerms *t = tc_terms_new();
+    assert(t);
+    TcTerm head = symbol(t, "head");
+    size_t prefix = tc_terms_extent(t);
+    TcTerm hole = symbol(t, "temporary");
+    TcTerm child = symbol(t, "child");
+    assert(tc_terms_collect(t, prefix, &child, 1));
+    TcTerm fields[] = {head, child};
+    TcTerm parent = tc_expression(t, fields, 2);
+    assert(parent == hole && parent < child);
+    assert(tc_terms_collect(t, (size_t)parent + 1, NULL, 0));
+    assert(symbol(t, "other") != child);
+    assert(tc_expression(t, fields, 2) == parent && symbol(t, "child") == child);
+    tc_terms_free(t);
+}
+
+int main(void) {
+    term_index_survivors();
+    pinned_recycled_parent();
+    guarded_bag();
+    dispatch_priority(false);
+    dispatch_priority(true);
+    failed_product_keeps_work(false);
+    failed_product_keeps_work(true);
+    inspect_binder_syntax();
+    binders();
+    recycled_binder_info();
+    puts("PASS: compiled Transform firing, rollback, priority, and binder substitution");
+    return 0;
+}
