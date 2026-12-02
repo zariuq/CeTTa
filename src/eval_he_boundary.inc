@@ -67,16 +67,25 @@ static Atom *he_instruction_refusal_readback(Atom *syntax, Atom *carrier,
 typedef enum {
     HE_INSTRUCTION_OMIT,
     HE_INSTRUCTION_REFUSAL,
+    HE_INSTRUCTION_HELD,
     HE_INSTRUCTION_INTERPRET,
     HE_INSTRUCTION_TAIL,
 } HeInstructionCompletion;
 
 static HeInstructionCompletion he_instruction_completion(Arena *arena,
-    Atom *value, Atom *expected, bool public_instruction, bool allow_tail) {
+    Atom *value, Atom *expected, CettaControlOperation operation,
+    bool public_instruction, bool allow_tail) {
     if (!value || (public_instruction && atom_is_legacy_empty_sentinel(value)))
         return HE_INSTRUCTION_OMIT;
     if (he_not_reducible(value))
         return HE_INSTRUCTION_REFUSAL;
+    /* A function has already removed its return delimiter. A nested return
+     * in that payload is data at this boundary. */
+    if (operation == CETTA_CONTROL_RETURN_SCOPE &&
+        value->kind == ATOM_EXPR && value->expr.len == 2u &&
+        atom_head_symbol_id(value) == g_builtin_syms.return_text &&
+        eval_uses_fork_he_laws())
+        return HE_INSTRUCTION_HELD;
     if (allow_tail && atom_head_symbol_id(value) != g_builtin_syms.function &&
         eval_atom_type_demand(arena, value, expected) == HE_TYPE_INTERPRET)
         return HE_INSTRUCTION_TAIL;
@@ -284,7 +293,7 @@ static void he_raw_collect(Space *s, Arena *a, Atom *atom, int fuel,
             invoked = dispatch_native_invocation(s, a,
                 &(CettaInvocation){.head = binding_value_from_atom(op),
                     .supplied = {.atoms = atom->expr.elems + 1u, .count = nargs}},
-                &outcome);
+                false, &outcome);
             if (invoked) {
                 Atom *result = NULL;
                 if (sequence_native_call(s, a, outcome, false,
@@ -767,7 +776,8 @@ static bool he_eval_typed_instruction(Space *s, Arena *a, Atom *atom, Atom *codo
      * off the C stack without giving them a separate execution path. */
     if (allow_tail && minimal.len == 1u && !eval_unwinding()) {
         Atom *result = outcome_atom_materialize(a, &minimal.items[0]);
-        if (he_instruction_completion(a, result, live[1], true, true) ==
+        if (he_instruction_completion(a, result, live[1], control.operation,
+                                       true, true) ==
                 HE_INSTRUCTION_TAIL) {
             bool copied = bindings_copy(tail_env, &minimal.items[0].env);
             if (copied) {
@@ -783,11 +793,14 @@ static bool he_eval_typed_instruction(Space *s, Arena *a, Atom *atom, Atom *codo
     for (CettaCount i = 0u; i < minimal.len && !eval_unwinding(); i++) {
         Atom *result = outcome_atom_materialize(a, &minimal.items[i]);
         HeInstructionCompletion completion = he_instruction_completion(
-            a, result, live[1], true, false);
+            a, result, live[1], control.operation, true, false);
         if (completion == HE_INSTRUCTION_OMIT) continue;
         if (completion == HE_INSTRUCTION_REFUSAL) {
             result = he_instruction_refusal_readback(live[0], live[0], control);
             outcome_set_add(os, result, &minimal.items[i].env);
+        } else if (completion == HE_INSTRUCTION_HELD) {
+            outcome_set_add_prefixed_outcome(
+                a, os, &minimal.items[i], NULL, preserve_bindings);
         } else {
             eval_for_caller(s, a, live[1],
                             result, fuel, &minimal.items[i].env,
@@ -820,13 +833,17 @@ static void he_eval_invocation_delimiter(Space *s, Arena *a, Atom *atom,
     Atom *live[] = {atom, type};
     eval_gc_outcome_suspension_begin_with_atoms(
         &suspension, &lexical, os, &returned, live, 2u);
+    CettaControlOperation operation = he_instruction_control_plan(atom).operation;
     he_minimal_run(s, a, atom, fuel, &env, &returned);
     for (CettaCount i = 0u; i < returned.len && !eval_unwinding(); i++) {
         Atom *result = outcome_atom_materialize(a, &returned.items[i]);
         HeInstructionCompletion completion = he_instruction_completion(
-            a, result, live[1], false, false);
+            a, result, live[1], operation, false, false);
         if (completion == HE_INSTRUCTION_REFUSAL)
             outcome_set_add(os, result, &returned.items[i].env);
+        else if (completion == HE_INSTRUCTION_HELD)
+            outcome_set_add_prefixed_outcome(
+                a, os, &returned.items[i], NULL, preserve_bindings);
         else if (completion != HE_INSTRUCTION_OMIT)
             eval_for_caller(s, a, live[1], result, fuel,
                             &returned.items[i].env, preserve_bindings, os);

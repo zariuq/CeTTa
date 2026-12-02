@@ -1128,8 +1128,7 @@ static void cetta_test_private_collection_pull(Space *root, Arena *answers,
                                                TermUniverse *universe) {
     PettaEvalMachineContext context = {.fuel = -1};
     PettaMachineHost host = petta_eval_machine_host(&context, -1, false,
-        false, false, false, false,
-        petta_eval_machine_match_semantics(NULL, false));
+        false, false, false, petta_eval_machine_match_semantics(NULL, false));
     assert(host.allocation_universe == universe &&
            host.collect_allocation_universe == petta_eval_collect_allocation_universe);
     Bindings empty, environment;
@@ -1479,8 +1478,7 @@ bool cetta_test_worker_machine_scope_lifetime(Space *root) {
     arena_init_detached(&answers);
     PettaEvalMachineContext context = {.fuel = -1};
     PettaMachineHost host = petta_eval_machine_host(&context, -1, false,
-        false, false, false, false,
-        petta_eval_machine_match_semantics(NULL, false));
+        false, false, false, petta_eval_machine_match_semantics(NULL, false));
     Bindings empty, environment;
     bindings_init(&empty);
     PettaMachine machine = {0};

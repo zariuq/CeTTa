@@ -1,0 +1,29 @@
+1
+1
+0
+2
+Grounded
+done
+(foo 1)
+(foo 2)
+Symbol
+0
+done
+2
+3
+done
+(+ 1 2)
+Symbol
+done
+3
+a
+done
+(car-atom (a b))
+Grounded
+done
+Symbol
+((Predicate IsFat))
+0
+done
+2
+Symbol

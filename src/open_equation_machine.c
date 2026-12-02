@@ -203,6 +203,17 @@ enum {
     OEM_EXISTS_NEGATED = 8u,
 };
 
+/* A native step's call site as compiled.  CLASSIFIED: its operation's
+ * class, which no program changes, is the step's (PURE: one of the generated
+ * table's).  ADMITTED: the host admitted the call when the program was
+ * compiled (CettaOpenEquationHost.native_admitted); while the program is
+ * current, invoke_native takes that admission as read. */
+enum {
+    OEM_NATIVE_CLASSIFIED = 1u,
+    OEM_NATIVE_PURE = 2u,
+    OEM_NATIVE_ADMITTED = 4u,
+};
+
 typedef struct {
     uint8_t kind;
     bool match_row; /* an already-decomposed conjunction leg */
@@ -242,6 +253,8 @@ typedef struct {
      * and nothing has read it, so no term holds it and the step binds it
      * without the occurs check (oem_unify_fresh_template). */
     uint8_t fresh_pattern;
+    /* A native step (OEM_HOST_NATIVE) as compiled: OEM_NATIVE_* bits. */
+    uint8_t native_site;
     union {
         SymbolId op;
         /* A control the region runs (OEM_HOST_COLLECT,
@@ -488,7 +501,7 @@ typedef struct {
 typedef enum {
     OEM_READ_RELATION, OEM_READ_PROTOCOL, OEM_READ_BODY, OEM_READ_HEAD,
     OEM_READ_BUILTIN, OEM_READ_BUILTIN_EQUATIONS, OEM_READ_DELAY,
-    OEM_READ_IDENTITY, OEM_READ_LIBRARY_FUNCTION,
+    OEM_READ_IDENTITY, OEM_READ_LIBRARY_FUNCTION, OEM_READ_NATIVE,
 } OemHostReadKind;
 
 typedef struct {
@@ -538,6 +551,7 @@ struct CettaOpenEquationProgram {
     SymbolId *read_heads;
     uint32_t read_head_len, read_head_cap;
     bool read_heads_complete;
+    bool source_read_withdrawn_head;
     /* The space's petta_contract_callee_source_arity, once asked.  When a
      * call through a variable was compiled to apply its callee to evaluated
      * arguments, `assumes_value_callees` keeps any later declaration from
@@ -758,6 +772,9 @@ static int oem_read_head_compare(const void *left, const void *right) {
 }
 
 static void oem_read_heads_finish(CettaOpenEquationProgram *program) {
+    if (program)
+        program->source_read_withdrawn_head = petta_semantics_withdraws_read_head(
+            program->read_heads, program->read_head_len, program->read_heads_complete);
     if (!program || !program->read_heads_complete || !program->read_head_len)
         return;
     qsort(program->read_heads, program->read_head_len,
@@ -887,7 +904,8 @@ static uint32_t oem_host_read_mask(const CettaOpenEquationHost *host) {
         (!!host->builtin_equations << OEM_READ_BUILTIN_EQUATIONS) |
         (!!host->may_delay << OEM_READ_DELAY) |
         (!!host->retains_variable_identity << OEM_READ_IDENTITY) |
-        (!!host->library_function_current << OEM_READ_LIBRARY_FUNCTION);
+        (!!host->library_function_current << OEM_READ_LIBRARY_FUNCTION) |
+        (!!host->native_admitted << OEM_READ_NATIVE);
 }
 
 static bool oem_host_query(const CettaOpenEquationHost *host, Space *space,
@@ -912,6 +930,9 @@ static bool oem_host_query(const CettaOpenEquationHost *host, Space *space,
     case OEM_READ_LIBRARY_FUNCTION:
         return host->library_function_current(host->context, read->head,
                                               read->arity);
+    case OEM_READ_NATIVE:
+        return host->native_admitted(host->context, space, read->head,
+                                     read->arity);
     }
     return false;
 }
@@ -978,6 +999,7 @@ OEM_RECORD_NAMED(oem_record_relation, OEM_READ_RELATION)
 OEM_RECORD_NAMED(oem_record_protocol, OEM_READ_PROTOCOL)
 OEM_RECORD_NAMED(oem_record_body, OEM_READ_BODY)
 OEM_RECORD_NAMED(oem_record_builtin_equations, OEM_READ_BUILTIN_EQUATIONS)
+OEM_RECORD_NAMED(oem_record_native, OEM_READ_NATIVE)
 #undef OEM_RECORD_NAMED
 static bool oem_record_head(void *context, Space *space, Atom *expression) {
     return oem_host_record(context, space, (OemHostRead){
@@ -1065,6 +1087,8 @@ static CettaOpenEquationHost oem_recording_host(OemHostRecorder *recorder) {
         host.retains_variable_identity = oem_record_identity;
     if (host.library_function_current)
         host.library_function_current = oem_record_library_function;
+    if (host.native_admitted)
+        host.native_admitted = oem_record_native;
     return host;
 }
 
@@ -1157,6 +1181,8 @@ typedef struct {
     bool checked_body;
     bool check_entry;
     bool identity_typed;
+    /* A native step as compiled (OemStep.native_site). */
+    uint8_t native_site;
     /* A trusted version's call to itself: no protocol ran, so a changed
      * program sends the call to the host's complete protocol. */
     bool protocol_skipped;
@@ -2082,9 +2108,9 @@ static bool oem_fold_relation(OemCompile *compile, SymbolId foldl,
     if (!empty_lhs || !cons_lhs || !recursion)
         return oem_reject(compile, "out of memory");
     const PettaPlanNode *acc_plan =
-        petta_program_plan_transient(compile->petta, acc, NULL);
+        petta_program_plan_transient(compile->petta, NULL, acc, NULL);
     const PettaPlanNode *recursion_plan = oem_fold_recursion_plan(
-        program, petta_program_plan_transient(compile->petta, recursion, NULL));
+        program, petta_program_plan_transient(compile->petta, NULL, recursion, NULL));
     if (!acc_plan || !recursion_plan)
         return true;
     OemRelation relation = {
@@ -2454,14 +2480,49 @@ static bool oem_state_call(const Atom *expr) {
  * cannot be applied, as the search machine decides for any dynamic call's
  * evaluated elements.  PeTTa's `sort-atom` and `msort`, whose
  * standard-order sort the region computes with the dialect's own
- * definition. */
-static bool oem_native_operation(SymbolId head, CettaExprLen arity) {
+ * definition.  A library's native operation (grounded_op_is_library_native),
+ * pure or stateful, over values: the host applies it to them in place
+ * (invoke_native), where it would apply it as a ready call; the generated
+ * table's operations keep their own instruction. */
+static bool oem_native_operation_kind(SymbolId head, CettaExprLen arity,
+                                      bool *pure_out) {
     CettaGsltPreparedPureIntrinsicInstruction instruction;
     CettaGsltPreparedPureIntrinsicOperandDiscipline discipline;
-    return cetta_gslt_prepared_intrinsic_program(head, arity, &discipline,
-                                                &instruction, &g_builtin_syms) &&
-        discipline == CETTA_GSLT_PREPARED_PURE_INTRINSIC_OPERANDS_STRICT_ALL &&
-        instruction == CETTA_GSLT_PREPARED_PURE_INTRINSIC_LIBRARY_VALUE_DISPATCH;
+    bool pure = cetta_gslt_prepared_intrinsic_program(
+        head, arity, &discipline, &instruction, &g_builtin_syms);
+    if (pure_out)
+        *pure_out = pure;
+    if (pure)
+        return discipline == CETTA_GSLT_PREPARED_PURE_INTRINSIC_OPERANDS_STRICT_ALL &&
+            instruction == CETTA_GSLT_PREPARED_PURE_INTRINSIC_LIBRARY_VALUE_DISPATCH;
+    return grounded_op_is_library_native(head);
+}
+
+/* The compiler's class of a native step: a library's operation outside the
+ * generated table is the region's only where its host applies such calls in
+ * place (CettaOpenEquationHost.native_admitted). */
+static bool oem_native_operation(const OemCompile *compile, SymbolId head,
+                                 CettaExprLen arity) {
+    bool pure = false;
+    return oem_native_operation_kind(head, arity, &pure) &&
+        (pure || (compile->host && compile->host->native_admitted));
+}
+
+/* A native step's call site: its operation's class, and the host's
+ * admission of the call, read once when the program is compiled and
+ * recorded with its other host reads. */
+static uint8_t oem_native_site(const OemCompile *compile, SymbolId head,
+                               CettaExprLen arity) {
+    bool pure = false;
+    if (!oem_native_operation_kind(head, arity, &pure))
+        return 0u;
+    bool admitted = compile->host && compile->host->native_admitted &&
+        arity <= UINT32_MAX &&
+        compile->host->native_admitted(compile->host->context,
+                                       compile->program->space, head,
+                                       (uint32_t)arity);
+    return (uint8_t)(OEM_NATIVE_CLASSIFIED | (pure ? OEM_NATIVE_PURE : 0u) |
+                     (admitted ? OEM_NATIVE_ADMITTED : 0u));
 }
 
 static uint32_t oem_host_fast_path(const OemCompile *compile, Atom *expr,
@@ -2472,7 +2533,8 @@ static uint32_t oem_host_fast_path(const OemCompile *compile, Atom *expr,
         return OEM_HOST_PLAIN;
     if (plan->role == PETTA_PLAN_STATIC_CALL &&
         expr->expr.elems[0]->kind == ATOM_SYMBOL &&
-        oem_native_operation(expr->expr.elems[0]->sym_id, expr->expr.len - 1u) &&
+        oem_native_operation(compile, expr->expr.elems[0]->sym_id,
+                             expr->expr.len - 1u) &&
         oem_fields_are_values(expr, plan, 1u)) {
         *op_out = expr->expr.elems[0]->sym_id;
         return OEM_HOST_NATIVE;
@@ -2587,6 +2649,9 @@ static bool oem_build_host_goal(OemCompile *compile, Atom *expr,
     node.host_fast = counted
         ? (uint8_t)OEM_HOST_COUNTED
         : (uint8_t)oem_host_fast_path(compile, expr, plan, &node.op);
+    if (node.host_fast == OEM_HOST_NATIVE)
+        node.native_site = oem_native_site(compile, node.op,
+                                           expr->expr.len - 1u);
     PeTTaExistenceView existence;
     if (node.host_fast == OEM_HOST_EXISTS &&
         petta_semantics_existence_view(
@@ -2840,10 +2905,12 @@ static bool oem_build_apply(OemCompile *compile, Atom *expr,
         node.host_fast = (uint8_t)OEM_HOST_OBSERVE;
         node.op = expr->expr.elems[0]->sym_id;
     } else if (expr->expr.elems[0]->kind == ATOM_SYMBOL &&
-               oem_native_operation(expr->expr.elems[0]->sym_id,
+               oem_native_operation(compile, expr->expr.elems[0]->sym_id,
                                       expr->expr.len - 1u)) {
         node.host_fast = (uint8_t)OEM_HOST_NATIVE;
         node.op = expr->expr.elems[0]->sym_id;
+        node.native_site = oem_native_site(compile, node.op,
+                                           expr->expr.len - 1u);
     } else if (expr->expr.elems[0]->kind == ATOM_SYMBOL &&
                oem_pure_operation(compile, expr->expr.elems[0]->sym_id)) {
         /* A pure operation over computed arguments: the arguments' goals
@@ -3702,8 +3769,20 @@ static bool oem_build_builtin_entry(OemCompile *compile, Atom *expr,
             return oem_guard_native_node(compile, expr, plan, depth, out);
         if (!oem_build_host(compile, expr, plan, depth, "declared builtin protocol", out))
             return false;
-        compile->nodes[*out].host_fast = OEM_HOST_PLAIN;
-        compile->nodes[*out].op = SYMBOL_ID_NONE;
+        /* A library's native operation whose declarations leave the call an
+         * undeclared one (petta_program_call_types_unconstrained: every
+         * domain and the range %Undefined%) keeps its native step, whose
+         * host reads the declarations again when the call is reached. */
+        if (authored || !compile->petta ||
+            compile->nodes[*out].host_fast != OEM_HOST_NATIVE ||
+            !grounded_op_is_library_native(expr->expr.elems[0]->sym_id) ||
+            !petta_program_call_types_unconstrained(
+                compile->petta, compile->program->space, expr->expr.elems[0],
+                expr->expr.len - 1u)) {
+            compile->nodes[*out].host_fast = OEM_HOST_PLAIN;
+            compile->nodes[*out].op = SYMBOL_ID_NONE;
+            compile->nodes[*out].native_site = 0u;
+        }
         return true;
     }
     bool guarded = oem_builtin_source(compile, expr, plan);
@@ -4483,7 +4562,7 @@ static bool oem_build_case(OemCompile *compile, Atom *expr,
         Atom *test = oem_existence_case_if(compile, expr, key_child,
                                            branches_child);
         const PettaPlanNode *test_plan = test && compile->petta
-            ? petta_program_plan_transient(compile->petta, test, NULL)
+            ? petta_program_plan_transient(compile->petta, NULL, test, NULL)
             : NULL;
         if (test_plan)
             return oem_build_tail_native(compile, test, test_plan, depth,
@@ -5012,6 +5091,7 @@ static bool oem_emit_goals(OemCompile *compile, uint32_t index) {
                             .type_dead = node.type_dead,
                             .class_guard = node.class_guard,
                             .existence = node.existence,
+                            .native_site = node.native_site,
                         }, NULL);
     case OEM_N_APPLY:
         if (!oem_emit_element_goals(compile, &node, &first_arg))
@@ -5022,6 +5102,7 @@ static bool oem_emit_goals(OemCompile *compile, uint32_t index) {
                             .value = node.value, .pattern = node.exposed,
                             .target = node.host_fast
                                 ? node.host_fast : OEM_HOST_APPLY,
+                            .native_site = node.native_site,
                         }, NULL);
     case OEM_N_COLLECT:
     case OEM_N_ALTERNATIVES:
@@ -8026,7 +8107,9 @@ static CettaOpenEquationProgram *oem_compile_certificate(
 
 bool cetta_open_equation_program_admitted(
         const CettaOpenEquationProgram *program) {
-    return program && program->admitted;
+    return program && program->admitted && !program->source_read_withdrawn_head &&
+        !petta_semantics_withdraws_read_head(program->read_heads,
+            program->read_head_len, program->read_heads_complete);
 }
 
 CettaOpenEquationProgram *cetta_open_equation_program_compile_certificate(
@@ -10326,6 +10409,8 @@ static bool oem_program_current(CettaOpenEquationCursor *cursor,
                                  const CettaOpenEquationProgram *program) {
     /* One read of the program's token, or the host's revalidation of it. */
     CETTA_SCOPED_SPACE_OBSERVE(program_authority, program ? (Space *)program->space : NULL);
+    if (!cetta_open_equation_program_admitted(program))
+        return false;
     return space_theory_token_is_current(program->token) ||
         (cursor->runtime.program_current &&
          cursor->runtime.program_current(cursor->runtime.context,
@@ -10668,7 +10753,8 @@ static inline __attribute__((always_inline)) OemRun oem_host_arithmetic(
         cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN;
         return OEM_RUN_HANDOFF;
     }
-    if ((he && cursor->runtime.raises_he_errors) && atom_is_error(result))
+    if (he && (cursor->runtime.withdraws_on_error ||
+               cursor->runtime.raises_he_errors) && atom_is_error(result))
         return oem_publish_raise(cursor, result, value_out);
     if (step->kind == OEM_S_TEST) {
         if (!petta_semantics_truth_value(result, truth_out)) {
@@ -11850,7 +11936,9 @@ static inline __attribute__((always_inline)) OemRun oem_match_step_mode(
          * the ordinary match's observable call refusal. */
         return oem_match_host_step(cursor, program, pc, locals,
                                     local_count, cont, depth, step, reference);
-    if (space->overlay_base ||
+    /* A space keeping type evidence beside its stored terms is read by the
+     * host's scan, which reads each copy with its evidence. */
+    if (space->overlay_base || space_reads_type_evidence(space) ||
         (space->match_backend.kind != SPACE_ENGINE_NATIVE &&
          space->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT)) {
         return oem_match_host_step(cursor, program, pc, locals,
@@ -12494,6 +12582,11 @@ static __attribute__((noinline)) OemRun oem_host_with_continuation(
     bool terminal = !resume ? cursor->frame_len == 0u
         : oem_host_returns_only(cursor, resume->program, resume->pc,
                                 resume->parent);
+    /* A field's error must pass through the tuple's completion boundary. */
+    if (terminal && (cursor->runtime.withdraws_on_error ||
+                     cursor->runtime.raises_he_errors) &&
+        oem_deref(cursor, destination) != oem_deref(cursor, cursor->destination))
+        terminal = false;
     if (terminal && resume && !oem_host_return_stores(
             cursor, resume->program, resume->pc, resume->locals,
             resume->parent))
@@ -13472,6 +13565,11 @@ static OemRun oem_apply_step(CettaOpenEquationCursor *cursor,
     bool expanded_partial = false;
     if (petta_semantics_partial_view(
             head, &partial_base, &partial_bound)) {
+        /* A partial value carrying the type evidence of its arguments is
+         * completed by the host's machine, which continues its typed call
+         * from that evidence. */
+        if (petta_semantics_partial_evidence(head))
+            return OEM_RUN_DECLINED;
         partial_base = oem_deref(cursor, partial_base);
         PettaCallableIdentity identity;
         if (partial_base->kind != ATOM_SYMBOL &&
@@ -14411,8 +14509,15 @@ static OemRun oem_native_step(
     Atom *head = oem_instantiate(cursor, program, locals,
         program->template_children[goal->first]);
     head = head ? oem_deref(cursor, head) : NULL;
-    if (!head || head->kind != ATOM_SYMBOL ||
-        !oem_native_operation(head->sym_id, arity))
+    /* An operation outside the generated pure table may change the state
+     * its library holds: once it ran, the run cannot be repeated from its
+     * start (cetta_open_equation_cursor_effected). */
+    bool pure = false;
+    if (!head || head->kind != ATOM_SYMBOL)
+        return OEM_RUN_DECLINED;
+    if ((step->native_site & OEM_NATIVE_CLASSIFIED) && head->sym_id == step->op)
+        pure = (step->native_site & OEM_NATIVE_PURE) != 0u;
+    else if (!oem_native_operation_kind(head->sym_id, arity, &pure))
         return OEM_RUN_DECLINED;
     Atom *arguments[OEM_PURE_INLINE_ARGS];
     for (uint32_t index = 0u; index < arity; index++) {
@@ -14432,9 +14537,13 @@ static OemRun oem_native_step(
         .supplied = {.atoms = arguments, .count = arity},
     };
     CettaCallOutcome outcome;
+    bool admitted = (step->native_site & OEM_NATIVE_ADMITTED) &&
+        head->sym_id == step->op && oem_version_current(cursor, program);
     if (!cursor->runtime.invoke_native(cursor->runtime.context, program->space,
-            &cursor->region, &invocation, &outcome))
+            &cursor->region, &invocation, admitted, &outcome))
         return OEM_RUN_DECLINED;
+    if (!pure)
+        cursor->effected = true;
     cursor->stats.native_calls++;
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_OPEN_EQUATION_NATIVE_CALL);
     return oem_entered_call_result(cursor, program, pc, locals, local_count,
@@ -21952,8 +22061,9 @@ bool cetta_open_equation_cursor_accept(
     /* Under `raises_he_errors`, a host answer that is an error raises where
      * its goal's continuation resumes, instead of filling the goal's cells. */
     Atom *raised = NULL;
-    for (uint32_t index = 0u; cursor->runtime.raises_he_errors && !raised &&
-         index < host_count; index++)
+    for (uint32_t index = 0u;
+         (cursor->runtime.raises_he_errors || cursor->runtime.withdraws_on_error) &&
+         !raised && index < host_count; index++)
         if (atom_is_error(host_values[index]))
             raised = host_values[index];
     oem_restore(cursor, frame);

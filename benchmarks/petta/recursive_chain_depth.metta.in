@@ -1,5 +1,8 @@
 ; Generated recursive-chain depth benchmark.  The divisor is one, so the
-; dividend is exactly the number of recursive source-level calls.
+; dividend is exactly the number of recursive source-level calls.  unify is
+; lib_he's: plain PeTTa reads a unify it is not given as data.
+
+!(import! &self (library lib_he))
 
 (= (recursive-depth $remaining $accum)
    (chain (eval (- $remaining 1)) $next-remaining

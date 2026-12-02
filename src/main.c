@@ -32,6 +32,7 @@
 #endif
 #include "he_type_policy.h"
 #include "library.h"
+#include "petta_semantics.h"
 #include "text_source.h"
 #include "term_domain.h"
 #include "native_handle.h"
@@ -2540,9 +2541,48 @@ static MainPettaBlockLoadResult main_petta_load_declaration_block(
               : MAIN_PETTA_BLOCK_LOAD_FAILED;
 }
 
+/* A declaration that would spell, in a space import-as! linked a view
+ * into, a name the view gives a module's definition is refused as such a
+ * write is (cetta_library_import_as_collision): the block is not loaded. */
+static bool main_check_declaration_block_import_as(
+        const Space *space, TermUniverse *universe,
+        const AtomId *atom_ids, int atom_count) {
+    if (!space || !space->links_import_as_views)
+        return true;
+    bool petta = eval_current_language_id &&
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+    Arena diag;
+    arena_init(&diag);
+    for (int i = 0; i < atom_count; i++) {
+        Atom *source = term_universe_get_atom(universe, atom_ids[i]);
+        SymbolId name = SYMBOL_ID_NONE;
+        CettaExprLen arity = 0u;
+        if (!source ||
+            !cetta_library_import_as_collision(space, source, &name, &arity))
+            continue;
+        Atom *err = petta
+            ? petta_semantics_static_procedure_error(
+                  &diag, name, (int64_t)arity, "assertz")
+            : atom_error(&diag, source,
+                         petta_semantics_static_procedure_formal(
+                             &diag, name, (int64_t)arity));
+        fprintf(stderr, "error: ");
+        if (err)
+            atom_print(err, stderr);
+        fputc('\n', stderr);
+        arena_free(&diag);
+        return false;
+    }
+    arena_free(&diag);
+    return true;
+}
+
 static bool main_check_declaration_block_head_seals(
         const Space *space, TermUniverse *universe,
         const AtomId *atom_ids, int atom_count) {
+    if (!main_check_declaration_block_import_as(space, universe, atom_ids,
+                                                atom_count))
+        return false;
     if (!space_theory_any_head_authority_seals_active())
         return true;
     Arena diag;
@@ -4634,6 +4674,9 @@ process_petta_document:
         goto petta_document_complete;
     }
 
+    if (lang->id == CETTA_LANGUAGE_HE)
+        eval_session_observe_directives();
+
     /* Process top-level atoms */
 petta_next_slice:
     i = 0;
@@ -4814,8 +4857,12 @@ petta_next_slice:
                     goto publish_answers;
                 goto cleanup;
             }
-            if (detailed_initialized && !emit_prime_need_trace &&
-                detailed.completion != CETTA_EVAL_COMPLETE) {
+            CettaEvalCompletion observed = CETTA_EVAL_COMPLETE;
+            if (detailed_initialized)
+                observed = detailed.completion;
+            else if (lang->id == CETTA_LANGUAGE_HE)
+                observed = eval_session_directive_completion();
+            if (!emit_prime_need_trace && observed != CETTA_EVAL_COMPLETE) {
                 /* An incomplete observation is not a finished answer bag.
                  * Logical failure stays a completed empty result. */
                 fprintf(
@@ -4823,22 +4870,25 @@ petta_next_slice:
                     g_count_only
                         ? "error: count observation incomplete: %s\n"
                         : "error: observation incomplete: %s\n",
-                    eval_completion_reason(detailed.completion));
+                    eval_completion_reason(observed));
                 bool resource_fault = lang->id == CETTA_LANGUAGE_PETTA &&
-                    (detailed.completion == CETTA_EVAL_INCOMPLETE_CAPACITY ||
-                     detailed.completion == CETTA_EVAL_INCOMPLETE_STACK);
+                    (observed == CETTA_EVAL_INCOMPLETE_CAPACITY ||
+                     observed == CETTA_EVAL_INCOMPLETE_STACK);
                 if (resource_fault) {
                     CettaErrorPresentation view = {
                         .code = CETTA_DIAGNOSTIC_RESOURCE,
                         .classification = "resource",
                     };
                     snprintf(view.message, sizeof(view.message), "%s",
-                        detailed.completion == CETTA_EVAL_INCOMPLETE_STACK
+                        observed == CETTA_EVAL_INCOMPLETE_STACK
                             ? "Evaluator stack exhausted (StackOverflow)"
                             : "Evaluator capacity exhausted");
                     run_cli_query_fault(run_cli, &view);
                 }
-                eval_outcome_free(&detailed);
+                if (detailed_initialized)
+                    eval_outcome_free(&detailed);
+                else
+                    result_set_free(&rs);
                 prime_need_trace_printer_free(&trace);
                 rc = resource_fault ? 2 : 1;
                 goto cleanup;
@@ -5105,6 +5155,7 @@ publish_answers: ;
         : petta_uncaught_error || petta_answer_without_text ? 2 : 0;
 
 cleanup: {
+    eval_session_unobserve_directives();
     bool stdout_ok = !ferror(stdout) && fflush(stdout) == 0 && !ferror(stdout);
     bool stderr_ok = !ferror(stderr) && fflush(stderr) == 0 && !ferror(stderr);
     bool output_ok = stdout_ok && stderr_ok;

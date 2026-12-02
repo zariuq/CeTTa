@@ -1241,7 +1241,12 @@ static void rho_leaf_init(RhoLeaf *leaf, Atom *atom, bool root) {
         rho_leaf_cstr(leaf, atom_rational_cstr(atom));
         return;
     case GV_SPACE:
-        rho_leaf_format(leaf, "<space %p>", atom->ground.ptr);
+        /* By the number atom.c prints it with, never by its address. */
+        if (space_print_ordinal)
+            rho_leaf_format(leaf, "<space %" PRIu64 ">",
+                            space_print_ordinal(atom->ground.ptr));
+        else
+            rho_leaf_cstr(leaf, "<space>");
         return;
     case GV_BINDINGS:
         rho_leaf_format(leaf, "<bindings %p>", atom->ground.ptr);

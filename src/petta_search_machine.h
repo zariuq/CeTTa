@@ -107,13 +107,18 @@ typedef enum {
 } PettaMemoRetentionPolicy;
 
 typedef enum {
-    /* Ordinary PeTTa/SWI tables assume a static world.  A completed variant
-     * table remains authoritative until an explicit table-control operation
-     * clears it; unrelated source mutation does not update it implicitly. */
-    PETTA_TABLE_MUTATION_STATIC_WORLD = 0,
+    /* Ordinary PeTTa tables answer from the program a call reaches (the
+     * live reading, P-DEF-4): a completed table stands while the program it
+     * was computed under is current, and the next call made after any
+     * change to a definition, a type assignment, an import or an admission
+     * (the program clock) computes it afresh.  Data writes keep it, as the
+     * reference's tables keep theirs.  Work in flight when the program
+     * changes finishes on the tables it is building. */
+    PETTA_TABLE_MUTATION_PROGRAM_GUARDED = 0,
     /* CeTTa's extended policy treats a table as a derived view of one Space
-     * revision.  Any intervening mutation refuses replay and forces a fresh
-     * table before the next root evaluation. */
+     * revision: a call reached after any mutation computes its table afresh.
+     * A call already entered replays its own table, and memo entries follow
+     * the program alone, under either policy. */
     PETTA_TABLE_MUTATION_REVISION_GUARDED,
 } PettaTableMutationPolicy;
 
@@ -778,6 +783,20 @@ typedef struct {
     bool (*tabled_relation_admissible)(
         void *context, Space *space,
         SymbolId head, CettaExprLen arity);
+    /* A table the admission above refuses only because a head of the
+     * relation is decided at run time (PETTA_RELATION_SAFETY_GUARDED_DYNAMIC)
+     * is kept behind a guard: every generator of its generation runs with
+     * `prepare_resolved_call` set to `guard_resolved_call`, which checks each
+     * resolved call before it runs, as the Prime relational plan checks its
+     * own.  A refused call abandons the open generation before any effect of
+     * it; the calls whose tables were open then run untabled.  Absent either
+     * callback, such a relation is not tabled. */
+    bool (*tabled_relation_guarded)(
+        void *context, Space *space,
+        SymbolId head, CettaExprLen arity);
+    bool (*guard_resolved_call)(
+        void *context, Space *space, Arena *arena,
+        Atom *resolved_call, Atom **prepared_call);
     /* A generator's complete observation depends only on the pinned Space
      * and the table answers it reads. Refusal preserves ordinary rounds.
      * The machine captures that Space version, withdraws the license after

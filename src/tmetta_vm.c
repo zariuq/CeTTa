@@ -955,9 +955,13 @@ static bool argument_is_value(TmMachine *machine, TmCode *code, Atom *head,
     return primitive(head) != SYMBOL_ID_NONE || machine->eager;
 }
 
+/* While a module is imported, its target is read and written through the
+ * import's work space, which the library publishes when the import completes;
+ * a write to the target itself would be replaced by that publication. */
 static Space *knowledge_space(TmMachine *machine, Atom *ref) {
     Space *space = ref && ref->kind == ATOM_GROUNDED && ref->ground.gkind == GV_SPACE
         ? ref->ground.ptr : ref ? resolve_space(machine->registry, ref) : NULL;
+    space = cetta_library_import_execution_space(machine->context, space);
     return machine->transaction && space ? transaction_space(machine->transaction, space) : space;
 }
 
@@ -1221,7 +1225,7 @@ static Atom *tm_stored_form(TmMachine *machine, Bindings *bindings, Atom *row, b
 }
 
 static bool tm_admit_stored(Space *space, Arena *arena, Atom *row, bool keeps_captures) {
-    return (keeps_captures || (space->kind == SPACE_KIND_SET && atom_has_vars(row)))
+    return (keeps_captures || (space_is_set(space) && atom_has_vars(row)))
         ? space_admit_scoped_atom(space, arena, row)
         : space_admit_atom_from_source_arena(space, NULL, arena, row);
 }
@@ -2099,7 +2103,7 @@ static bool prepare_match(TmMachine *machine, TmBranch *branch,
     space_match_scan_init_empty(&scan);
     TmCaptureSet captures = {0};
     bool borrowed = false;
-    if (space->kind == SPACE_KIND_ATOM && !space_dense_facts(space) && !space->overlay_base &&
+    if (space_plan_is_bag(space) && !space_dense_facts(space) && !space->overlay_base &&
         (space->match_backend.kind == SPACE_ENGINE_NATIVE ||
          space->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT)) {
         Atom *any = atom_var_with_id(&machine->arena, "row", fresh_var_id());

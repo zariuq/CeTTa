@@ -19,3 +19,21 @@ true
 2
 -3
 -2
+true
+true
+(once)
+0
+true
+(0 5)
+true
+(0 5 6)
+true
+(0 5 6 7)
+(0 5 6 7)
+true
+(5 6 7)
+((s:later))
+true
+(taught)
+((known))
+((later))

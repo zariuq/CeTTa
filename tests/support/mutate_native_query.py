@@ -77,8 +77,8 @@ mutations = {
                          "    if (expected == arity)\n        return false;\n"),
     # A relation's removal published without detaching the readers pinned
     # to the rows.
-    "relation-removal-attached": ("    uint64_t followed_prefix = s->prefix_epoch;\n    space_pinned_occurrences_detach(s);\n    space_publish_mutation(s, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY,",
-                                  "    uint64_t followed_prefix = s->prefix_epoch;\n    space_publish_mutation(s, SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY,"),
+    "relation-removal-attached": ("    uint64_t followed_prefix = s->prefix_epoch;\n    space_pinned_occurrences_detach(s);\n    if (space_theory_any_head_clocks_active())",
+                                  "    uint64_t followed_prefix = s->prefix_epoch;\n    if (space_theory_any_head_clocks_active())"),
     # An equation that answers passed over as if it answered nothing.
     "dead-equation-any": ("        if (meets == PETTA_NATIVE_HEAD_APART ||\n            petta_native_query_empty(root, occurrence.rhs))\n            continue;",
                           "        if (meets == PETTA_NATIVE_HEAD_APART ||\n            petta_native_query_empty(root, occurrence.rhs) || meeting > 0u)\n            continue;"),

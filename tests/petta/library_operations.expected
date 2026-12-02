@@ -1,0 +1,45 @@
+(Pass 3)
+written 3
+(After 3 ())
+(Pass 2)
+written 2
+(After 2 ())
+(Pass 1)
+written 1
+(After 1 ())
+each 1
+each 2
+each 3
+true
+true
+true
+true
+true
+(Passes done)
+(Each (() () ()))
+(SealRounds ((payload 3) (payload 2) (payload 1)))
+(SealKinds (Kinds Sealer Unsealer true))
+(TensorReads ((tensor:present 1.0) (tensor:present 2.0) (tensor:present 3.0)))
+(HeapSizes (2 1 0))
+(Exists (true true true))
+(Lengths (1 1 1))
+(TensorOutside (Tensor:Fault index-out-of-bounds))
+(TensorNone (tensor:shape notatensor))
+(Missing (Error (fs:read-text "tests/support/definitely_missing_fixture.txt") "cannot open file: No such file or directory"))
+(Raised ((Error (seal:nickname notaseal) (SealFault invalid)) (Error (seal:nickname notaseal) (SealFault invalid))))
+(TryUnseal (Error (seal:try-unseal notaseal notacapsule) (SealFault wrong-facet)))
+(Wrapped true)
+(Replaced (Replaced "tests/support/fs_fixture.txt"))
+(Restored true)
+(Widened (Unsealer (AlsoKind (Unsealer w))))
+(Narrowed (Unsealer))
+(Switch ((Switched "tests/support/fs_fixture.txt") true true true))
+(SwitchedBack true)
+(RewrapNow (Rewrapped "tests/support/fs_fixture.txt"))
+(UnwrapNow true)
+(GuardedNow ())
+(Unguarded ((Got true)))
+(Evaluated (true true true))
+(Held ((Error (__cetta_lib_fs_exists (str:concat "tests/support/" "fs_fixture.txt")) expected filename) (Error (__cetta_lib_fs_exists (str:concat "tests/support/" "fs_fixture.txt")) expected filename) (Error (__cetta_lib_fs_exists (str:concat "tests/support/" "fs_fixture.txt")) expected filename)))
+(Released (true true true))
+(HeldSwitch ((Error (__cetta_lib_fs_exists (str:concat "tests/support/" "fs_fixture.txt")) expected filename) true true true))

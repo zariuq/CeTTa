@@ -4321,6 +4321,7 @@ static inline __attribute__((always_inline)) uint32_t atom_summary_finish(
                                       ATOM_STRUCTURAL_OWNER_CLOSED |
                                       ATOM_STRUCTURAL_FRONT_SLACK |
                                       ATOM_STRUCTURAL_STRING_STORAGE |
+                                      ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE |
                                       ATOM_STRUCTURAL_SYMBOLIC |
                                       ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT))
         : 0u;
@@ -5338,6 +5339,47 @@ Atom *atom_internal_tag(Arena *a, CettaInternalTag tag) {
     at->ground.gkind = GV_INTERNAL_TAG;
     at->ground.ival = (int64_t)tag;
     return at;
+}
+
+/* The tag of a partial value carrying the type evidence of the arguments it
+ * has taken.  The evidence stands beside the tag, not among the partial's
+ * children: no observation of the term sees it, and the tag keeps out of the
+ * hash-cons, so no interned term carries one copy's evidence for another. */
+Atom *atom_petta_partial_tag_with_evidence(Arena *a, Atom *evidence) {
+    if (!a || !evidence)
+        return NULL;
+    AtomPettaPartialEvidenceTag *record = arena_alloc(a, sizeof(*record));
+    if (!record) return NULL;
+    Atom *at = &record->atom;
+    at->kind = ATOM_GROUNDED;
+    at->flags = atom_flags_for_internal_tag(
+        (int64_t)CETTA_INTERNAL_TAG_PETTA_PARTIAL);
+    at->var_id = VAR_ID_NONE;
+    at->sym_id = SYMBOL_ID_NONE;
+    at->arena_id = a->identity;
+    at->name_key = NULL;
+    at->hash_cache = 0u;
+    at->structural_facts = atom_structural_facts_for_internal_tag(
+        (int64_t)CETTA_INTERNAL_TAG_PETTA_PARTIAL) |
+        ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE;
+    at->ground.gkind = GV_INTERNAL_TAG;
+    at->ground.slen = 0u;
+    at->ground.ival = (int64_t)CETTA_INTERNAL_TAG_PETTA_PARTIAL;
+    record->evidence = evidence;
+    return at;
+}
+
+bool atom_holds_petta_partial_evidence(const Atom *atom) {
+    if (!atom || atom->kind != ATOM_EXPR ||
+        ((atom->structural_facts & ATOM_STRUCTURAL_FACTS_VALID) != 0u &&
+         (atom->structural_facts & ATOM_STRUCTURAL_HAS_PETTA_NONLIST) == 0u))
+        return false;
+    if (atom_petta_partial_evidence(atom))
+        return true;
+    for (CettaExprIndex i = 0u; i < atom->expr.len; i++)
+        if (atom_holds_petta_partial_evidence(atom->expr.elems[i]))
+            return true;
+    return false;
 }
 
 Atom *atom_petta_no_result(Arena *a) {
@@ -6475,6 +6517,7 @@ Atom *atom_expr_prepend(Arena *a, Atom *head, Atom *list) {
                                         ATOM_STRUCTURAL_OWNER_CLOSED |
                                         ATOM_STRUCTURAL_FRONT_SLACK |
                                         ATOM_STRUCTURAL_STRING_STORAGE |
+                                        ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE |
                                         ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT));
         if ((list->structural_facts & head->structural_facts &
              ATOM_STRUCTURAL_SYMBOLIC) == 0u)
@@ -8379,6 +8422,26 @@ static Atom *atom_deep_copy_impl(
     Arena *dst, Atom *src, bool share, AtomDeepCopyMemo *memo,
     AtomDeepCopyResolver resolver, void *resolver_context,
     AtomDeepCopyLeafMap map, void *map_context,
+    AtomDeepCopyNodeView view, void *view_context);
+
+/* A partial value's tag and the type evidence beside it, copied in the same
+ * episode, so the copy keeps the evidence for as long as it lives. */
+static Atom *atom_deep_copy_partial_evidence_tag(
+    Arena *dst, Atom *src, bool share, AtomDeepCopyMemo *memo,
+    AtomDeepCopyResolver resolver, void *resolver_context,
+    AtomDeepCopyLeafMap map, void *map_context,
+    AtomDeepCopyNodeView view, void *view_context) {
+    Atom *evidence = atom_deep_copy_impl(
+        dst, atom_petta_partial_tag_evidence(src), share, memo, resolver,
+        resolver_context, map, map_context, view, view_context);
+    return evidence ? atom_petta_partial_tag_with_evidence(dst, evidence)
+                    : NULL;
+}
+
+static Atom *atom_deep_copy_impl(
+    Arena *dst, Atom *src, bool share, AtomDeepCopyMemo *memo,
+    AtomDeepCopyResolver resolver, void *resolver_context,
+    AtomDeepCopyLeafMap map, void *map_context,
     AtomDeepCopyNodeView view, void *view_context) {
     AtomDeepCopyFrame inline_stack[16];
     AtomDeepCopyFrame *stack = inline_stack;
@@ -8404,7 +8467,11 @@ static Atom *atom_deep_copy_impl(
     if (complete)
         return atom_deep_copy_record(memo, memo_source, src) ? src : NULL;
     if (src->kind != ATOM_EXPR) {
-        result = map ? map(dst, src, map_context)
+        result = atom_petta_partial_tag_evidence(src)
+                     ? atom_deep_copy_partial_evidence_tag(
+                           dst, src, share, memo, resolver, resolver_context,
+                           map, map_context, view, view_context)
+                 : map ? map(dst, src, map_context)
                      : atom_deep_copy_leaf(dst, src, share);
         if (!result)
             return NULL;
@@ -8543,7 +8610,12 @@ static Atom *atom_deep_copy_impl(
                 PUSH_COPY_FRAME(child, memo_child);
                 continue;
             }
-            child_copy = map ? map(dst, child, map_context)
+            child_copy = atom_petta_partial_tag_evidence(child)
+                             ? atom_deep_copy_partial_evidence_tag(
+                                   dst, child, share, memo, resolver,
+                                   resolver_context, map, map_context,
+                                   view, view_context)
+                         : map ? map(dst, child, map_context)
                              : atom_deep_copy_leaf(dst, child, share);
             if (!child_copy) {
                 atom_deep_copy_stack_free(stack, inline_stack, stack_cap);
@@ -8618,7 +8690,7 @@ Atom *atom_deep_copy_observed(Arena *dst, Atom *src,
 Atom *atom_deep_copy(Arena *dst, Atom *src) {
     if (!dst || !src)
         return NULL;
-    if (src->kind != ATOM_EXPR)
+    if (src->kind != ATOM_EXPR && !atom_petta_partial_tag_evidence(src))
         return atom_deep_copy_leaf(dst, src, false);
     AtomDeepCopyMemo memo;
     atom_deep_copy_memo_init(&memo);
@@ -8866,7 +8938,7 @@ void atom_deep_copy_session_free(AtomDeepCopySession *session) {
 Atom *atom_deep_copy_shared(Arena *dst, Atom *src) {
     if (!dst || !src)
         return NULL;
-    if (src->kind != ATOM_EXPR)
+    if (src->kind != ATOM_EXPR && !atom_petta_partial_tag_evidence(src))
         return atom_deep_copy_leaf(dst, src, true);
     AtomDeepCopyMemo memo;
     atom_deep_copy_memo_init(&memo);
@@ -9457,8 +9529,11 @@ static void atom_print_mode(
             break;
         }
         case GV_SPACE: {
-            /* An HE module space prints by its name, as upstream's does, and
-             * a space new-space made in PeTTa by its generated name. */
+            /* An HE module space prints by its name, as upstream's does, a
+             * space new-space made in PeTTa by its generated name, and any
+             * other by the token the program bound to it.  A space no name
+             * reaches prints by the number it was first printed with,
+             * <space N>, never by its address. */
             const char *module_name = space_module_display_name
                 ? space_module_display_name(a->ground.ptr) : NULL;
             CettaGeneratedName name = {0};
@@ -9468,12 +9543,20 @@ static void atom_print_mode(
                 ? cetta_generated_name_spell(CETTA_NAME_KIND_SPACE, name,
                                              spelling, sizeof(spelling))
                 : 0u;
+            const char *token = !module_name && !spelled &&
+                    space_token_display_name
+                ? space_token_display_name(a->ground.ptr) : NULL;
             if (module_name)
                 fprintf(out, "ModuleSpace(GroundingSpace-%s)", module_name);
             else if (spelled)
                 fwrite(spelling, 1u, spelled, out);
+            else if (token)
+                fputs(token, out);
+            else if (space_print_ordinal)
+                fprintf(out, "<space %" PRIu64 ">",
+                        space_print_ordinal(a->ground.ptr));
             else
-                fprintf(out, "<space %p>", a->ground.ptr);
+                fputs("<space>", out);
             break;
         }
         case GV_STATE: {

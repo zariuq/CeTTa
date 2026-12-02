@@ -1,0 +1,22 @@
+true
+()
+()
+true
+()
+()
+()
+()
+true
+()
+true
+true
+(Before (9) ())
+(After (9) ())
+(Batch (9) ())
+(Back (9) ())
+(Listed (9))
+(Collected (9))
+(Printed ((partial part-evidence-three (part-mark))))
+(Equal true)
+true
+true

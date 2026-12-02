@@ -1,0 +1,8 @@
+!(import! &self module_directives_import)
+!(count (reify (match &self (module-marker $x) $x)))
+!(module-max 1 2)
+!(math:max 3 4)
+!(math:min 1 1.0)
+!(math:max 1 1.0)
+!(math:min -0.0 0)
+!(math:max -0.0 0)

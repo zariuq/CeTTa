@@ -524,6 +524,23 @@ bool __wrap_cetta_library_call_native_prepared_view(CettaLibraryContext *library
     return true;
 }
 
+static bool fixture_conditional_return(Arena *arena, Atom *head,
+                                       CettaCallOutcome *outcome) {
+    if (!atom_is_symbol_id(head, conditional_head))
+        return false;
+    conditional_calls++;
+    Atom *value = atom_int(arena, 9);
+    if (conditional_shape) {
+        Atom *row = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote), value);
+        Atom *rows = conditional_shape == 1u ? atom_expr2(arena, row, row) : atom_unit(arena);
+        value = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote), rows);
+    }
+    *outcome = cetta_call_suspended(value, opaque_check
+        ? atom_symbol(arena, "opaque-client-check")
+        : atom_expr2(arena, atom_unit(arena), atom_unit(arena)));
+    return true;
+}
+
 bool __real_cetta_library_call_native(CettaLibraryContext *, Space *, Arena *, Atom *,
     Atom **, uint32_t, CettaCallOutcome *);
 bool __wrap_cetta_library_call_native(CettaLibraryContext *library, Space *space,
@@ -536,6 +553,8 @@ bool __wrap_cetta_library_call_native(CettaLibraryContext *library, Space *space
         *outcome = alias_test_result;
         return true;
     }
+    if (fixture_conditional_return(arena, head, outcome))
+        return true;
     if (!prepared_fixture || !atom_is_symbol_id(head, prepared_head))
         return __real_cetta_library_call_native(library, space, arena, head, arguments, count, outcome);
     if (prepared_fixture_mutating_result(library, space, arena, outcome))
@@ -550,8 +569,11 @@ bool __wrap_cetta_library_call_native(CettaLibraryContext *library, Space *space
 
 bool __real_grounded_call(Arena *arena, Atom *head, Atom **arguments,
                          uint32_t count, CettaCallOutcome *outcome);
-bool __wrap_grounded_call(Arena *arena, Atom *head, Atom **arguments,
-                         uint32_t count, CettaCallOutcome *outcome) {
+bool __real_grounded_call_with_operand_types(Arena *arena, Atom *head,
+    Atom **arguments, uint32_t count, bool checked, CettaCallOutcome *outcome);
+
+static bool fixture_grounded_call(Arena *arena, Atom *head, Atom **arguments,
+                         uint32_t count, bool checked, CettaCallOutcome *outcome) {
     if (observe_he_division_entries && atom_is_symbol_id(head, g_builtin_syms.op_div))
         he_division_entries++;
     if (source_activation_fixture && atom_is_symbol_id(head, g_builtin_syms.println_bang) &&
@@ -602,19 +624,22 @@ bool __wrap_grounded_call(Arena *arena, Atom *head, Atom **arguments,
         *outcome = cetta_call_completed_value(atom_int(arena, 1));
         return true;
     }
-    if (!atom_is_symbol_id(head, conditional_head))
-        return __real_grounded_call(arena, head, arguments, count, outcome);
-    conditional_calls++;
-    Atom *value = atom_int(arena, 9);
-    if (conditional_shape) {
-        Atom *row = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote), value);
-        Atom *rows = conditional_shape == 1u ? atom_expr2(arena, row, row) : atom_unit(arena);
-        value = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote), rows);
-    }
-    *outcome = cetta_call_suspended(value, opaque_check
-        ? atom_symbol(arena, "opaque-client-check")
-        : atom_expr2(arena, atom_unit(arena), atom_unit(arena)));
-    return true;
+    if (fixture_conditional_return(arena, head, outcome))
+        return true;
+    return checked
+        ? __real_grounded_call_with_operand_types(
+              arena, head, arguments, count, true, outcome)
+        : __real_grounded_call(arena, head, arguments, count, outcome);
+}
+
+bool __wrap_grounded_call(Arena *arena, Atom *head, Atom **arguments,
+                         uint32_t count, CettaCallOutcome *outcome) {
+    return fixture_grounded_call(arena, head, arguments, count, false, outcome);
+}
+
+bool __wrap_grounded_call_with_operand_types(Arena *arena, Atom *head,
+    Atom **arguments, uint32_t count, bool checked, CettaCallOutcome *outcome) {
+    return fixture_grounded_call(arena, head, arguments, count, checked, outcome);
 }
 
 static Atom *fixture_atom(Arena *arena, const char *text) {
@@ -671,6 +696,10 @@ static unsigned evaluator_consumers(void) {
                            NULL, -1, false, &outcomes);
                 g_petta_machine_host_depth--;
                 CettaCount count = shape == 1u ? 2u : shape == 2u ? 0u : 1u;
+                if (conditional_calls != 1u || outcomes.len != count)
+                    fprintf(stderr, "Conditional native consumer: language=%u client=%u shape=%u opaque=%u calls=%u answers=%" PRIu64 " expected=%" PRIu64 "\n",
+                            language, client, shape, opaque, conditional_calls,
+                            (uint64_t)outcomes.len, (uint64_t)count);
                 assert(conditional_calls == 1u && outcomes.len == count);
                 Atom *expected = opaque_check
                     ? atom_symbol(&arena, "opaque-client-check")
@@ -2002,9 +2031,8 @@ static unsigned prepared_native_consumers(void) {
                 assert(prepared_calls == 1u && result.len == 1u);
                 Atom *value = outcome_atom_materialize(&arena, &result.items[0]);
                 if (language)
-                    assert(atom_is_error(value) && value->expr.len == 3u &&
-                        atom_eq(value->expr.elems[2],
-                            fixture_atom(&arena, "(BadArgType 1 Bool Number)")));
+                    assert(atom_eq(value,
+                        fixture_atom(&arena, "(Error 7 (BadType Bool Number))")));
                 else
                     assert(atom_eq(value, fixture_atom(&arena, "else")));
             }
@@ -3895,7 +3923,7 @@ static unsigned source_computation_plans(void) {
         held_dispatch->children[1].role == PETTA_PLAN_VALUE);
     PettaTranslationEnvironment translation = {.host_identity = program,
         .admission_revision = 1u};
-    const PettaPlanNode *quoted_dispatch = petta_program_plan_transient(program,
+    const PettaPlanNode *quoted_dispatch = petta_program_plan_transient(program, NULL,
         fixture_atom(&source, "(quote (reduce (source-probe 7)))"), &translation);
     assert(quoted_dispatch && quoted_dispatch->output == PETTA_PLAN_OUTPUT_QUOTED_CHILD &&
         quoted_dispatch->children[1].role == PETTA_PLAN_VALUE &&
@@ -3904,18 +3932,18 @@ static unsigned source_computation_plans(void) {
         "(reduce (source-probe 7) extra)"))->computation.control.operation != CETTA_CONTROL_DISPATCH);
     Atom *inert = fixture_atom(&source, "(source-packet 7)");
     const PettaPlanNode *translated = petta_program_plan_transient(
-        program, inert, &translation);
+        program, NULL, inert, &translation);
     assert(translated && translated->role == PETTA_PLAN_VALUE &&
         translated->computation.control.operation == CETTA_CONTROL_RETURN_VALUE);
     const PettaPlanNode *cached = petta_program_plan_transient(
-        program, inert, &translation);
+        program, NULL, inert, &translation);
     assert(cached && cached->role == PETTA_PLAN_VALUE &&
         cached->computation.control.operation == CETTA_CONTROL_RETURN_VALUE);
     const PettaPlanNode *variable = petta_program_plan_transient(
-        program, fixture_atom(&source, "$v"), &translation);
+        program, NULL, fixture_atom(&source, "$v"), &translation);
     assert(variable && variable->role == PETTA_PLAN_VALUE &&
         variable->computation.control.operation == CETTA_CONTROL_RETURN_VALUE);
-    const PettaPlanNode *mixed = petta_program_plan_transient(program,
+    const PettaPlanNode *mixed = petta_program_plan_transient(program, NULL,
         fixture_atom(&source, "(source-packet (source-probe 7) (plain 9))"),
         &translation);
     assert(mixed && mixed->computation.control.operation == CETTA_CONTROL_CONSTRUCT &&
@@ -3997,7 +4025,7 @@ static unsigned source_role_elaboration_controls(void) {
     Atom *future = fixture_atom(&arena, "(source-role-future 7)");
     PettaTranslationEnvironment environment = {
         .host_identity = program, .admission_revision = 1u};
-    const PettaPlanNode *captured = petta_program_plan_transient(program, future, &environment);
+    const PettaPlanNode *captured = petta_program_plan_transient(program, NULL, future, &environment);
     assert(captured && captured->role == PETTA_PLAN_VALUE);
     const char *equations[] = {
         "(= (source-role-future $x) $x)",
@@ -4013,7 +4041,7 @@ static unsigned source_role_elaboration_controls(void) {
         assert(petta_program_note_add(program, &space, space_get_at64(&space, at), plan));
     }
     environment.admission_revision++;
-    const PettaPlanNode *fresh = petta_program_plan_transient(program, future, &environment);
+    const PettaPlanNode *fresh = petta_program_plan_transient(program, NULL, future, &environment);
     assert(fresh && fresh->role == PETTA_PLAN_STATIC_CALL &&
         fresh->computation.control.operation == CETTA_CONTROL_INVOKE);
     assert(captured->role == PETTA_PLAN_VALUE &&
@@ -4037,7 +4065,7 @@ static unsigned source_role_elaboration_controls(void) {
     assert(list && list->role == PETTA_PLAN_VALUE && list->child_count == 2u &&
         list->children[1].role == PETTA_PLAN_VALUE &&
         list->children[1].computation.control.operation == CETTA_CONTROL_RETURN_VALUE);
-    const PettaPlanNode *quoted = petta_program_plan_transient(program,
+    const PettaPlanNode *quoted = petta_program_plan_transient(program, NULL,
         fixture_atom(&arena, "(quote (source-role-future 7))"), &environment);
     assert(quoted && quoted->child_count == 2u &&
         quoted->children[1].role == PETTA_PLAN_VALUE && !quoted->children[1].child_count);
@@ -6350,6 +6378,10 @@ static unsigned he_instruction_completion_controls(bool receipts) {
             g_eval_completion_tracker = NULL;
             CettaCount effects = space_length64(&space) - before;
             bool expected_effect = cases[sample].effect && (demand == 1u || demand == 2u);
+            if (effects > (expected_effect ? 1u : 0u))
+                fprintf(stderr, "HE completion effect count: profile=%u sample=%u demand=%u canonical=%u tail=%u credits=%u effects=%" PRIu64 "\n",
+                        profile, sample, demand, canonical, tail, credits[purse],
+                        (uint64_t)effects);
             assert(effects <= (expected_effect ? 1u : 0u));
             if (episode.completion == CETTA_EVAL_COMPLETE) {
                 assert(outcomes.len == cases[sample].count);

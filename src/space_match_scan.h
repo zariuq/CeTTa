@@ -75,6 +75,11 @@ typedef struct SpaceMatchScan {
     /* The universe naming the rows the scan lends by id. */
     TermUniverse *universe;
     bool open;
+    /* The space or a dependency kept type evidence beside some copy when
+     * the scan opened (space_reads_type_evidence): only then is a copy read
+     * with its evidence.  A copy held later is not among those the scan
+     * reads. */
+    bool reads_evidence;
 } SpaceMatchScan;
 
 /* The dialect's matcher: extend its bindings by ROW, building what it needs

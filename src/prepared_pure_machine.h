@@ -559,6 +559,9 @@ typedef struct {
      * may change declarations or foreign dispatch without changing Space. */
     bool (*continuation_current)(const void *context);
     const void *continuation_context;
+    /* Zero uses the ordinary collection floor. A caller with a complete
+     * observation can supply the collection threshold for its local cursor. */
+    size_t collection_floor_bytes;
 } CettaPreparedPureAnswerCursorOptions;
 
 /* Open a cursor at the program's bound closed entry call.  The cursor
@@ -620,6 +623,13 @@ bool cetta_prepared_pure_answer_cursor_native_started(
 /* Immutable compilation metadata for consumers that own only scalar or
  * equation frontiers and cannot yet complete a retained native return. */
 bool cetta_prepared_pure_program_has_native_calls(
+    const CettaPreparedPureProgram *program);
+size_t cetta_prepared_pure_program_equation_count(
+    const CettaPreparedPureProgram *program);
+bool cetta_prepared_pure_program_equation_signature(
+    const CettaPreparedPureProgram *program, size_t index,
+    SymbolId *head_out, uint32_t *arity_out);
+bool cetta_prepared_pure_program_has_repeated_entry_calls(
     const CettaPreparedPureProgram *program);
 /* Structural control metadata; dialects still own completion permission. */
 /* A transferred canonical caller owns every remaining computation; the

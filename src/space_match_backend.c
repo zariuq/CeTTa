@@ -355,11 +355,15 @@ static CettaIndex sort_unique_cetta_index(CettaIndex *items, CettaIndex len) {
     return w;
 }
 
-/* The candidate rows of a space whose kind keeps its rows in sequence (a
- * stack, a queue), each once, in the order its reads answer them: the
- * oldest first, or the newest first for a stack. */
-static CettaIndex native_rows_in_kind_order(const Space *s, CettaIndex *rows,
+/* The candidate positions of a space of an ordered kind, each once, in the
+ * order its plan reads them: a priority space's by rank, a log's by
+ * insertion, the oldest first or, for a stack, the newest first. */
+static CettaIndex native_rows_in_kind_order(Space *s, CettaIndex *rows,
                                             CettaIndex len) {
+    if (space_is_priority(s)) {
+        space_priority_order_positions(s, rows, len);
+        return len;
+    }
     len = sort_unique_cetta_index(rows, len);
     if (rows && space_reads_newest_first(s)) {
         for (CettaIndex i = 0u, j = len ? len - 1u : 0u; i < j; i++, j--) {
@@ -1421,7 +1425,7 @@ static __attribute__((noinline)) CettaIndex native_candidates_marked(
  * has them. */
 static CettaIndex native_candidates(Space *s, Atom *pattern, CettaIndex **out) {
     CettaIndex count = 0u;
-    if (s->kind == SPACE_KIND_PRIORITY && out &&
+    if (space_is_priority(s) && out &&
         space_priority_candidates(s, pattern, out, &count))
         return count;
     return native_candidates_rows(s, pattern, out);
@@ -1778,8 +1782,14 @@ static bool native_count_flat_linear(
     bool warm = rigid &&
         state->cold_flat_scans >= NATIVE_COLD_FLAT_SCAN_LIMIT &&
         !space_match_reads_rows(s, s->native.len);
-    bool selected = native_count_suffix_candidates(
-        s, pattern, &candidates, &candidate_len);
+    /* A priority space's order finds the atoms a pattern with a ground
+     * front may match, in either profile, as its reads find them; a count
+     * reads no order, so the atoms it hands over are counted as they come. */
+    bool selected = space_is_priority(s) &&
+        space_priority_candidates(s, pattern, &candidates, &candidate_len);
+    if (!selected)
+        selected = native_count_suffix_candidates(
+            s, pattern, &candidates, &candidate_len);
     if (!selected && warm && !state->match_trie)
         selected = space_path_index_prefix_candidates(
             s, pattern, true, &candidates, &candidate_len);
@@ -2088,8 +2098,13 @@ static bool native_count_flat_linear_view(
     AtomExprBorrowedView probe_view;
     Atom *probe = rigid && complete && atom_expr_borrowed_view_init(
         &probe_view, columns, column_count) ? &probe_view.root : NULL;
-    bool keyed = probe && native_count_suffix_candidates(
-        s, probe, &keyed_rows, &keyed_len);
+    /* A priority space's order finds the atoms a pattern with a ground
+     * front may match, as its reads find them (native_count_flat_linear). */
+    bool keyed = probe && space_is_priority(s) &&
+        space_priority_candidates(s, probe, &keyed_rows, &keyed_len);
+    if (!keyed)
+        keyed = probe && native_count_suffix_candidates(
+            s, probe, &keyed_rows, &keyed_len);
     bool by_head = false;
     bool scan_head = false;
     CettaSpaceHeadCursor head_cursor;
@@ -2423,10 +2438,7 @@ static bool native_query_in_kind_order(Space *s, Atom *query,
                                        SubstMatchSet *out) {
     CettaIndex *positions = NULL;
     CettaIndex count = native_candidates(s, query, &positions);
-    if (s->kind == SPACE_KIND_PRIORITY)
-        space_priority_order_positions(s, positions, count);
-    else
-        count = native_rows_in_kind_order(s, positions, count);
+    count = native_rows_in_kind_order(s, positions, count);
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_NATIVE_PROBE);
     smset_init(out);
     for (CettaIndex next = 0u; next < count; next++)
@@ -2889,19 +2901,21 @@ static bool imported_projected_pack_space_atom_ids(const Space *space,
         *out_bits = 0;
     if (!space || !space->native.universe || !out_storage || !out_bits)
         return false;
-    if (space->native.len == 0) {
+    /* Every atom the space holds: the facts its relations keep follow its
+     * stored occurrences, at the logical positions after them. */
+    CettaCount len = space_length64(space);
+    if (len == 0) {
         *out_bits = (uint8_t)term_universe_store_format_atom_id_width_bits(
             term_universe_store_format(space->native.universe));
         return true;
     }
-    scratch_ids = cetta_malloc(sizeof(*scratch_ids) * (size_t)space->native.len);
+    scratch_ids = cetta_malloc(sizeof(*scratch_ids) * (size_t)len);
     if (!scratch_ids)
         return false;
-    for (CettaIndex i = 0; i < space->native.len; i++)
+    for (CettaIndex i = 0; i < len; i++)
         scratch_ids[i] = space_get_atom_id_at64(space, i);
     ok = imported_projected_pack_atom_ids(space->native.universe, scratch_ids,
-                                          space->native.len, out_storage,
-                                          out_bits);
+                                          len, out_storage, out_bits);
     free(scratch_ids);
     return ok;
 }
@@ -5098,8 +5112,14 @@ SpaceBridgeImportResult space_match_backend_import_bridge_space(
     Arena scratch;
     ImportedBridgeExprMemo memo;
     CettaMorkCursorHandle *cursor = NULL;
-    Space staged;
-    uint64_t loaded = 0;
+    /* The atoms decoded, in the bridge's order, which DST takes once every
+     * one is decoded.  They wait as their ids: a space holding them would
+     * keep their facts in relations, apart from the occurrences its storage
+     * lists.  Collection waits with them, since no space holds them. */
+    AtomId *items = NULL;
+    CettaCount items_len = 0;
+    CettaCount items_cap = 0;
+    TermUniverse *universe = NULL;
     SpaceBridgeImportResult outcome = SPACE_BRIDGE_IMPORT_ERROR;
 
     if (out_loaded)
@@ -5108,25 +5128,18 @@ SpaceBridgeImportResult space_match_backend_import_bridge_space(
         return SPACE_BRIDGE_IMPORT_ERROR;
     if (!dst->native.universe)
         return SPACE_BRIDGE_IMPORT_NEEDS_TEXT_FALLBACK;
+    universe = dst->native.universe;
 
     arena_init(&scratch);
     imported_bridge_expr_memo_init(&memo);
-    space_init_with_universe(&staged, dst->native.universe);
+    term_universe_collection_inhibit_enter(universe);
     cursor = cetta_mork_bridge_cursor_new(bridge);
     if (!cursor) {
-        AtomId *items = NULL;
-        CettaCount len = 0;
         if (!imported_bridge_decode_expr_rows_from_dump(
-                dst->native.universe, &scratch, &memo, bridge,
-                &items, &len)) {
+                universe, &scratch, &memo, bridge, &items, &items_len)) {
             goto done;
         }
-        for (CettaIndex i = 0; i < len; i++) {
-            space_add_atom_id(&staged, items[i]);
-            loaded++;
-        }
-        free(items);
-        goto commit_staged;
+        goto commit;
     }
 
     for (;;) {
@@ -5146,7 +5159,7 @@ SpaceBridgeImportResult space_match_backend_import_bridge_space(
         }
 
         ImportedBridgeExprDecodeResult result =
-            imported_bridge_expr_to_atom_id_cached(dst->native.universe, &scratch, &memo,
+            imported_bridge_expr_to_atom_id_cached(universe, &scratch, &memo,
                                                    bytes, len, &atom_id);
         cetta_mork_bridge_bytes_free(bytes, len);
         if (result == IMPORTED_BRIDGE_EXPR_DECODE_NEEDS_TEXT_FALLBACK) {
@@ -5155,28 +5168,29 @@ SpaceBridgeImportResult space_match_backend_import_bridge_space(
             goto done;
         }
         if (result != IMPORTED_BRIDGE_EXPR_DECODE_OK ||
-            atom_id == CETTA_ATOM_ID_NONE) {
+            atom_id == CETTA_ATOM_ID_NONE ||
+            !imported_bridge_contextual_exact_rows_append_atom(
+                &items, &items_len, &items_cap, atom_id, 1)) {
             arena_reset(&scratch, scratch_mark);
             goto done;
         }
-        space_add_atom_id(&staged, atom_id);
-        loaded++;
         arena_reset(&scratch, scratch_mark);
     }
 
-commit_staged:
-    for (CettaIndex i = 0; i < staged.native.len; i++)
-        space_add_atom_id(dst, space_get_atom_id_at64(&staged, i));
+commit:
+    for (CettaCount i = 0; i < items_len; i++)
+        space_add_atom_id(dst, items[i]);
     outcome = SPACE_BRIDGE_IMPORT_OK;
 
 done:
+    term_universe_collection_inhibit_leave(universe);
     if (cursor)
         cetta_mork_bridge_cursor_free(cursor);
-    space_free(&staged);
+    free(items);
     imported_bridge_expr_memo_free(&memo);
     arena_free(&scratch);
     if (outcome == SPACE_BRIDGE_IMPORT_OK && out_loaded)
-        *out_loaded = loaded;
+        *out_loaded = items_len;
     return outcome;
 }
 
@@ -8146,7 +8160,7 @@ static bool imported_projection_capture_from_bridge(Space *s,
         if (ok)
             ok = imported_projected_pack_space_atom_ids(
                 &staged, &snapshot, &snapshot_bits);
-        rows = staged.native.len;
+        rows = space_length64(&staged);
         space_free(&staged);
     }
     imported_bridge_expr_memo_free(&memo);
@@ -8230,8 +8244,10 @@ static bool imported_shadow_refresh_from_projection(Space *s) {
         }
     }
     /* Projection can enumerate the same remaining occurrences in a new
-     * order. Index positions belong to the replaced native view. */
+     * order. Index positions belong to the replaced native view; the type
+     * evidence beside the copies stays with their terms. */
     native_note_remove(s);
+    struct SpaceDecorations *evidence = space_decorations_take(s);
     space_rows_release(s);
     free(s->native.atom_ids);
     s->native.atom_ids = next_ids;
@@ -8240,6 +8256,7 @@ static bool imported_shadow_refresh_from_projection(Space *s) {
     s->native.len = st->projected_len;
     s->native.cap = st->projected_len;
     space_rows_hold(s);
+    space_decorations_restore(s, evidence);
     space_mark_derived_state_dirty(s);
     st->native_shadow_synced = true;
     if (s->match_backend.kind == SPACE_ENGINE_PATHMAP) {
@@ -9460,7 +9477,8 @@ static bool transfer_atom_ids_direct(Space *dst, Space *src,
         AtomId atom_id = space_get_atom_id_at64(src, i);
         if (atom_id != CETTA_ATOM_ID_NONE &&
             dst->native.universe == src->native.universe) {
-            space_add_atom_id(dst, atom_id);
+            /* The copy keeps its type evidence. */
+            space_add_atom_id_copy(dst, atom_id, src, i);
             added++;
             continue;
         }
@@ -11332,6 +11350,7 @@ static void imported_query_conjunction(Space *s, Arena *a, Atom **patterns,
 
 static const SpaceMatchBackendOps NATIVE_BACKEND_OPS = {
     .name = "native-subst-tree",
+    .laws = SPACE_LAWS_LOG,
     .store_atom_direct = NULL,
     .store_atom_id_direct = NULL,
     .store_atom_ids_batch_direct = NULL,
@@ -11359,6 +11378,7 @@ static const SpaceMatchBackendOps NATIVE_BACKEND_OPS = {
 
 static const SpaceMatchBackendOps NATIVE_CANDIDATE_EXACT_BACKEND_OPS = {
     .name = "native-candidate-exact",
+    .laws = SPACE_LAWS_LOG,
     .store_atom_direct = NULL,
     .store_atom_id_direct = NULL,
     .store_atom_ids_batch_direct = NULL,
@@ -11387,6 +11407,7 @@ static const SpaceMatchBackendOps NATIVE_CANDIDATE_EXACT_BACKEND_OPS = {
 /* Generic SPACE_ENGINE_PATHMAP stays local to CeTTa-owned atoms. */
 static const SpaceMatchBackendOps PATHMAP_BACKEND_OPS = {
     .name = "pathmap",
+    .laws = SPACE_LAWS_BAG,
     .store_atom_direct = pathmap_local_store_atom_direct,
     .store_atom_id_direct = pathmap_local_store_atom_id_direct,
     .store_atom_ids_batch_direct = pathmap_local_store_atom_ids_batch_direct,
@@ -11413,6 +11434,7 @@ static const SpaceMatchBackendOps PATHMAP_BACKEND_OPS = {
 /* Explicit MORK spaces keep the bridge-backed imported lane. */
 static const SpaceMatchBackendOps MORK_BRIDGE_BACKEND_OPS = {
     .name = "mork",
+    .laws = SPACE_LAWS_BAG,
     .store_atom_direct = NULL,
     .store_atom_id_direct = NULL,
     .store_atom_ids_batch_direct = NULL,
@@ -11433,6 +11455,20 @@ static const SpaceMatchBackendOps MORK_BRIDGE_BACKEND_OPS = {
     .query_conjunction = imported_query_conjunction,
 };
 
+static const SpaceMatchBackendOps *space_engine_ops(SpaceEngine engine) {
+    switch (engine) {
+    case SPACE_ENGINE_NATIVE:
+        return &NATIVE_BACKEND_OPS;
+    case SPACE_ENGINE_NATIVE_CANDIDATE_EXACT:
+        return &NATIVE_CANDIDATE_EXACT_BACKEND_OPS;
+    case SPACE_ENGINE_PATHMAP:
+        return &PATHMAP_BACKEND_OPS;
+    case SPACE_ENGINE_MORK:
+        return &MORK_BRIDGE_BACKEND_OPS;
+    }
+    return NULL;
+}
+
 void space_match_backend_init(Space *s) {
     s->match_backend.kind = SPACE_ENGINE_NATIVE;
     s->match_backend.ops = &NATIVE_BACKEND_OPS;
@@ -11446,24 +11482,17 @@ void space_match_backend_free(Space *s) {
         s->match_backend.ops->free(s);
 }
 
+bool space_engine_carries(SpaceEngine engine, SpaceKind kind) {
+    const SpaceMatchBackendOps *ops = space_engine_ops(engine);
+    const SpaceKindPlan *plan = (unsigned)kind < SPACE_KIND_COUNT
+        ? &space_kind_plans[kind] : NULL;
+    return ops && plan && (plan->laws != SPACE_LAWS_LOG ||
+                           ops->laws == SPACE_LAWS_LOG) &&
+           (!plan->native_only || !space_engine_uses_pathmap(engine));
+}
+
 bool space_match_backend_accepts_space(const Space *s, SpaceEngine kind) {
-    if (!s)
-        return false;
-    switch (s->kind) {
-    case SPACE_KIND_STACK:
-    case SPACE_KIND_QUEUE:
-    case SPACE_KIND_PRIORITY:
-    case SPACE_KIND_SET:
-        return kind == SPACE_ENGINE_NATIVE ||
-               kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT;
-    case SPACE_KIND_ATOM:
-    case SPACE_KIND_HASH:
-        return kind == SPACE_ENGINE_NATIVE ||
-               kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT ||
-               kind == SPACE_ENGINE_PATHMAP || kind == SPACE_ENGINE_MORK;
-    default:
-        return false;
-    }
+    return s && space_engine_carries(kind, s->kind);
 }
 
 bool space_match_backend_try_set(Space *s, SpaceEngine kind) {
@@ -11471,23 +11500,9 @@ bool space_match_backend_try_set(Space *s, SpaceEngine kind) {
     if (!space_match_backend_accepts_space(s, kind) ||
         space_match_backend_unavailable_reason(kind))
         return false;
-    const SpaceMatchBackendOps *ops = NULL;
-    switch (kind) {
-    case SPACE_ENGINE_NATIVE:
-        ops = &NATIVE_BACKEND_OPS;
-        break;
-    case SPACE_ENGINE_NATIVE_CANDIDATE_EXACT:
-        ops = &NATIVE_CANDIDATE_EXACT_BACKEND_OPS;
-        break;
-    case SPACE_ENGINE_PATHMAP:
-        ops = &PATHMAP_BACKEND_OPS;
-        break;
-    case SPACE_ENGINE_MORK:
-        ops = &MORK_BRIDGE_BACKEND_OPS;
-        break;
-    default:
+    const SpaceMatchBackendOps *ops = space_engine_ops(kind);
+    if (!ops)
         return false;
-    }
     if (s && s->match_backend.kind != kind &&
         s->match_backend.ops &&
         s->match_backend.ops->materialize_native_storage &&
@@ -11627,12 +11642,8 @@ CettaIndex space_match_backend_candidates64(Space *s, Atom *pattern,
     /* A space of an ordered kind offers its candidates in its order, as its
      * reads answer them, whichever index found them: a priority space's by
      * rank, a stack's from the newest, a queue's from the oldest. */
-    if (count > 1u && out && *out && space_is_ordered(s)) {
-        if (space_is_priority(s))
-            space_priority_order_positions(s, *out, count);
-        else
-            count = native_rows_in_kind_order(s, *out, count);
-    }
+    if (count > 1u && out && *out && space_is_ordered(s))
+        count = native_rows_in_kind_order(s, *out, count);
     return count;
 }
 
@@ -11731,7 +11742,7 @@ void space_match_backend_query(Space *s, Arena *a, Atom *query, SubstMatchSet *o
         smset_init(out);
         return;
     }
-    if (s->kind == SPACE_KIND_PRIORITY &&
+    if (space_is_priority(s) &&
         s->match_backend.kind == SPACE_ENGINE_NATIVE &&
         native_query_in_kind_order(s, query, out))
         return;
@@ -11944,6 +11955,23 @@ uint32_t space_match_candidates(Space *s, Atom *pattern, uint32_t **out) {
 }
 
 Atom *space_match_candidate_at64(const Space *s, CettaIndex idx) {
+    /* A candidate read as a value is the copy with the type evidence it was
+     * given; copies of one term with different evidence are told apart by
+     * their rank among the term's candidates. */
+    if (s && __builtin_expect(s->native.decorations != NULL, 0)) {
+        AtomId id = space_match_backend_candidate_atom_id_at64(s, idx);
+        bool uniform = true;
+        Atom *decoration = space_decoration_of_term(s, id, 0u, &uniform);
+        if (!uniform) {
+            CettaIndex rank = 0u;
+            for (CettaIndex at = 0u; at < idx; at++)
+                if (space_match_backend_candidate_atom_id_at64(s, at) == id)
+                    rank++;
+            decoration = space_decoration_of_term(s, id, rank, NULL);
+        }
+        if (decoration)
+            return decoration;
+    }
     return space_match_backend_candidate_at64(s, idx);
 }
 

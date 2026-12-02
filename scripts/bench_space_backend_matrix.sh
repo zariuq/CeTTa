@@ -140,11 +140,9 @@ mode_setup() {
     local mode=$1
     case "$mode" in
         native)
-            if [ -z "$CORPUS_PATH" ]; then
-                cat <<'EOF'
+            cat <<'EOF'
 !(bind! &space (new-space native))
 EOF
-            fi
             ;;
         pathmap)
             cat <<'EOF'
@@ -220,12 +218,11 @@ mode_insert() {
     local mode=$1
     if [ -n "$CORPUS_PATH" ]; then
         case "$mode" in
-            native)
-                printf '!(import! &space "%s")\n' "$CORPUS_IMPORT_PATH"
-                ;;
-            pathmap)
-                printf '!(import! &corpus "%s")\n' "$CORPUS_IMPORT_PATH"
-                printf '!(add-atoms &space (get-atoms &corpus))\n'
+            native|pathmap)
+                # The corpus's facts go into the space measured: imported as a
+                # module, it would be a module's space, which holds the
+                # module's own imports too.
+                printf '!(include &space "%s")\n' "$CORPUS_IMPORT_PATH"
                 ;;
             mork-live)
                 [ -f "$ACT_PATH" ] || die "Missing ACT corpus $ACT_PATH"

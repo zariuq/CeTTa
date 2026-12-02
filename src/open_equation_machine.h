@@ -118,6 +118,15 @@ typedef struct {
      * redefined it.  NULL: the session has no such library. */
     bool (*library_function_current)(void *context, SymbolId name,
                                      uint32_t arity);
+    /* Whether a call of the native operation HEAD over ARITY values is the
+     * host's to apply in place (invoke_native), as the program reads now:
+     * no equation, rule, table or memo of the head, no declaration that
+     * constrains the call, an operation the profile offers.  The program
+     * keeps the answer with its other host reads: while the program is
+     * current, its native step passes it on as read.  NULL: each call is
+     * admitted when it is reached. */
+    bool (*native_admitted)(void *context, Space *space, SymbolId head,
+                            uint32_t arity);
     /* Whether a let binder that only counting operations read takes its
      * producer's count, as the search machine's let/count fusion does. */
     bool count_fusion;
@@ -360,9 +369,11 @@ typedef struct {
      * tagged result, including failure, interruption and delayed roots.
      * The host admits current source/type/profile policy independently of
      * the generated operation layout. Borrowed operands live through entry;
-     * returned payloads belong to `arena`. */
+     * returned payloads belong to `arena`.  `admitted`: the call site's
+     * program, which the host's native_admitted admitted it in, is current,
+     * so the host may take that admission as read. */
     bool (*invoke_native)(void *context, Space *space, Arena *arena,
-                           const CettaInvocation *invocation,
+                           const CettaInvocation *invocation, bool admitted,
                            CettaCallOutcome *outcome);
     /* The search machine's own path for `(add-atom space payload)` with a
      * ground payload, or one holding variables where the set keeps the row

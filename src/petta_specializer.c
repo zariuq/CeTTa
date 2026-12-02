@@ -8,6 +8,7 @@
 #include "grounded.h"
 #include "match.h"
 #include "petta_semantics.h"
+#include "petta_type_policy.h"
 #include "stats.h"
 #include "symbol.h"
 
@@ -1963,7 +1964,12 @@ static bool petta_value_specializable(
     Atom *arguments = NULL;
     if (petta_semantics_partial_view(
             atom, &base, &arguments)) {
-        return base && arguments;
+        /* A partial value carrying the type evidence of its arguments is
+         * completed by its own typed call, which checks the later arguments
+         * against that evidence; a specialization would call the base on
+         * the carried arguments as written and check them again. */
+        return base && arguments &&
+               !petta_semantics_value_carries_partial_evidence(atom);
     }
     return atom->kind == ATOM_SYMBOL &&
            petta_symbol_is_callable(context, atom->sym_id);
@@ -4580,6 +4586,18 @@ static bool petta_specializer_first_sight(
     return first;
 }
 
+/* Whether a declaration of SOURCE with ARITY arguments holds its equations'
+ * bodies as data (an Atom result, P-TYPE): such a body has no call to
+ * specialize, and its value is the body as written.  Read when the call is
+ * analyzed, so a declaration added after a specialization was made declines
+ * the specialized route from then on. */
+static bool petta_specializer_body_is_data(
+    PettaSpecializerContext *context, SymbolId source, CettaExprLen arity) {
+    return space_head_has_arrow_signature(context->space, source, arity) &&
+        space_head_has_declared_arrow_result(
+            context->space, source, arity, g_builtin_syms.atom);
+}
+
 static bool petta_specializer_analyze_call(
     PettaSpecializerContext *context, Atom *call,
     bool materialize, PettaSpecializationAnalysis *analysis) {
@@ -4593,7 +4611,9 @@ static bool petta_specializer_analyze_call(
     SymbolId source = call->expr.elems[0]->sym_id;
     petta_specializer_trace_atom("analyze call: ", call);
     if (!space_equations_may_match_known_head(
-            context->space, source)) {
+            context->space, source) ||
+        petta_specializer_body_is_data(
+            context, source, call->expr.len - 1u)) {
         return true;
     }
     PettaSpecializationRecord *routed =

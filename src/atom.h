@@ -279,6 +279,13 @@ static inline bool cetta_internal_tag_is_term_stable(int64_t tag) {
  * no other expression inherits from a child or keeps from the expression
  * it is derived from. */
 #define ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT UINT32_C(0x00004000)
+/* A PeTTa partial value's tag carries, after its Atom, the type evidence of
+ * the arguments the partial has taken: the declaration instances its typed
+ * call left standing (atom_petta_partial_tag_with_evidence).  A fact of that
+ * leaf alone, never inherited.  Equality, hashing, printing, matching and
+ * storage read the tag's value, never the evidence, so two partial values
+ * that differ only in their evidence are the same atom. */
+#define ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE UINT32_C(0x00008000)
 /* Each fact has its own bit: for one-bit flags the sum equals the union
  * exactly when no two share one. */
 _Static_assert(ATOM_STRUCTURAL_FACTS_VALID + ATOM_STRUCTURAL_HAS_INTERNAL_TAG +
@@ -290,7 +297,8 @@ _Static_assert(ATOM_STRUCTURAL_FACTS_VALID + ATOM_STRUCTURAL_HAS_INTERNAL_TAG +
                        ATOM_STRUCTURAL_HAS_PETTA_NONLIST +
                        ATOM_STRUCTURAL_OWNER_CLOSED + ATOM_STRUCTURAL_STRING_STORAGE +
                        ATOM_STRUCTURAL_HAS_HE_EVALUATED + ATOM_STRUCTURAL_SYMBOLIC +
-                       ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT ==
+                       ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT +
+                       ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE ==
                    (ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_HAS_INTERNAL_TAG |
                     ATOM_STRUCTURAL_HAS_NATIVE_HANDLE_ID | ATOM_STRUCTURAL_HAS_NAN |
                     ATOM_STRUCTURAL_HAS_OPEN_LIST | ATOM_STRUCTURAL_HAS_LIST |
@@ -300,7 +308,8 @@ _Static_assert(ATOM_STRUCTURAL_FACTS_VALID + ATOM_STRUCTURAL_HAS_INTERNAL_TAG +
                     ATOM_STRUCTURAL_HAS_PETTA_NONLIST |
                     ATOM_STRUCTURAL_OWNER_CLOSED | ATOM_STRUCTURAL_STRING_STORAGE |
                     ATOM_STRUCTURAL_HAS_HE_EVALUATED | ATOM_STRUCTURAL_SYMBOLIC |
-                    ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT),
+                    ATOM_STRUCTURAL_HE_EVALUATED_THROUGHOUT |
+                    ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE),
                "structural fact bits overlap");
 
 /*
@@ -481,6 +490,31 @@ static inline bool atom_is_petta_partial(const Atom *atom) {
            atom_is_internal_tag(atom->expr.elems[0],
                                 CETTA_INTERNAL_TAG_PETTA_PARTIAL);
 }
+
+/* A PeTTa partial value's tag and the type evidence beside it
+ * (ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE). */
+typedef struct {
+    Atom atom;
+    Atom *evidence;
+} AtomPettaPartialEvidenceTag;
+
+/* The type evidence a PeTTa partial value's tag carries, or NULL. */
+static inline Atom *atom_petta_partial_tag_evidence(const Atom *tag) {
+    if (!atom_is_internal_tag(tag, CETTA_INTERNAL_TAG_PETTA_PARTIAL) ||
+        (tag->structural_facts & ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE) == 0u)
+        return NULL;
+    return ((const AtomPettaPartialEvidenceTag *)(const void *)tag)->evidence;
+}
+
+/* The type evidence a PeTTa partial value carries, or NULL. */
+static inline Atom *atom_petta_partial_evidence(const Atom *partial) {
+    return atom_is_petta_partial(partial)
+        ? atom_petta_partial_tag_evidence(partial->expr.elems[0]) : NULL;
+}
+
+/* Whether ATOM holds, anywhere in it, a PeTTa partial value carrying type
+ * evidence.  Only an atom holding a PeTTa callable carrier is walked. */
+bool atom_holds_petta_partial_evidence(const Atom *atom);
 
 /* Public value role is independent of the expression-shaped executable
  * representation. Private tags establish that role; public head spellings do
@@ -1597,6 +1631,9 @@ static inline bool atom_is_rational_value(const Atom *atom) {
             atom_is_rational_node(atom->expr.elems[1]));
 }
 Atom *atom_internal_tag(Arena *a, CettaInternalTag tag);
+/* A PeTTa partial value's tag carrying EVIDENCE, which must live in A or
+ * outlive it (atom_petta_partial_tag_evidence). */
+Atom *atom_petta_partial_tag_with_evidence(Arena *a, Atom *evidence);
 Atom *atom_petta_prolog_compound(Arena *a, Atom *body);
 /* PeTTa's no-result marker: an internal atom no program can write. */
 Atom *atom_petta_no_result(Arena *a);
@@ -1893,6 +1930,20 @@ char *atom_to_string(Arena *a, Atom *atom);
    without one prints every space by address. */
 const char *space_module_display_name(const void *space)
     __attribute__((weak));
+/* The token the program bound to a space (`&self`, a `bind!` or `import-as!`
+   name, a named space's symbol), found by the space's identity among the
+   bindings in force, or NULL.  A space with no module name and no generated
+   name prints by it, as the program names the space, so a term that holds
+   it, an error's call included, prints the same in every run; a space no
+   token reaches prints by space_print_ordinal.  Weak: the evaluator
+   supplies it. */
+const char *space_token_display_name(const void *space)
+    __attribute__((weak));
+/* The number a space no other name reaches prints by, <space N>: given when
+   it is first printed, from one counter of the run (space.c), so the text of
+   a term that holds the space is deterministic.  Weak: a binary without
+   spaces prints <space>. */
+uint64_t space_print_ordinal(const void *space) __attribute__((weak));
 /* A space's generated name, &space(N), into NAME; false when it has none
    (space.c).  A space with a generated name is presented as a name: it
    prints as &space(N), and its metatype is Symbol. */

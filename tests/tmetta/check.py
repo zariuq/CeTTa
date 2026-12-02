@@ -361,9 +361,21 @@ def main():
         "!(count (transform &s (take (ABTBind lam (Binders y) y)) done))",
         [["()"], ["()"], ["1"]], environment=protocol,
         trace="(engine direct) (requested-engine tcalc)")
+    # lib_pln is an HE library: its untyped helpers take their arguments as
+    # values.  The eager profile computes it as HE does.  The native profile
+    # keeps an untyped call's arguments as data, so clamp hands the typed
+    # math:min an unevaluated (max ...), which its Number parameter refuses.
+    pln = ("!(import! &self lib_pln) !(conditional-probability-consistency 0 1 0) "
+           "!(clamp 1.5 0 1) "
+           "!(Truth_Deduction (stv 0.5 0.7) (stv 0.5 0.8) (stv 0.6 0.9) (stv 0.25 0.85) (stv 0.5 0.95)) "
+           "!(Truth_Deduction (stv 0.5 0.7) (stv 0 0.8) (stv 0.6 0.9) (stv 0.25 0.85) (stv 0 0.95))")
+    run(pln, [["()"], ["False"], ["1"], ["(stv 0.6499999999999999 0.1009375)"], ["(stv 1 0)"]],
+        profile="eager")
+    run(pln, [["()"], ["False"], ["(Error (max 1.5 0) (TypeMismatch Number %Undefined%))"]],
+        profile="native")
     for profile in ("native", "eager"):
         for name in ("transactions.metta", "stored_rows.metta", "imported_stored_rows.metta",
-                     "conflicting_capture_candidate.metta"):
+                     "conflicting_capture_candidate.metta", "module_directives.metta"):
             fixture = fixtures / name
             result = subprocess.run([binary, "--lang", "tmetta", "--profile", profile,
                 str(fixture)], text=True, capture_output=True, timeout=90)

@@ -607,6 +607,96 @@ def test_import_as_shared_state_and_fresh_constructor(cetta: Path, work: Path):
         ["[0]", "[1]", "[1]", "[2]", "[2]"],
     )
 
+    # The instance's own space under its own name and under prefixes: a write
+    # through any name is read through every other, and a write addressed to
+    # a prefix's space is made to the instance in the module's own names.
+    # HE: a fresh `import!` token denotes the instance, a fresh `import-as!`
+    # token the prefix's space.
+    named_files = {
+        "named.metta": (
+            "(= (known) 0)\n"
+            "(= (learn $x) (add-atom &self (= (known) $x)))\n"
+        ),
+        "main.metta": (
+            "!(import-as! &self named t)\n"
+            "!(import-as! &self named u)\n"
+            "!(import! &m named)\n"
+            "!(add-atom &m (= (known) 7))\n"
+            "!(collapse (t:known))\n"
+            "!(import-as! &v named w)\n"
+            "!(add-atom &v (= (w:known) 8))\n"
+            "!(collapse (match &m (= (known) $x) $x))\n"
+            "!(t:learn 9)\n"
+            "!(collapse (u:known))\n"
+            "!(remove-atom &v (= (w:known) 0))\n"
+            "!(collapse (match &m (= (known) $x) $x))\n"
+            "!(collapse (match &v (= (w:known) $x) $x))\n"
+        ),
+    }
+    rc, lines, err = run_metta(
+        cetta, work, named_files, ["--lang", "he", "--profile", "extended"]
+    )
+    check_eq("import-as one instance HE rc", (rc, err), (0, ""))
+    check_eq(
+        "import-as one instance HE results",
+        [lines[i] for i in (4, 7, 9, 11, 12)],
+        ["[(0 7)]", "[(0 7 8)]", "[(0 7 8 9)]", "[(9 7 8)]", "[(9 7 8)]"],
+    )
+    # PeTTa, its imports linked: `import!` links the instance under its own
+    # names, which the module's own code and the prefixes share.
+    petta_named_main = (
+        "!(import-as! &self named t)\n"
+        "!(import! &self named)\n"
+        "!(learn 5)\n"
+        "!(collapse (t:known))\n"
+        "!(t:learn 6)\n"
+        "!(collapse (known))\n"
+        "!(import-as! &self named u)\n"
+        "!(collapse (u:known))\n"
+    )
+    rc, lines, err = run_metta(
+        cetta, work, {**named_files, "main.metta": petta_named_main},
+        ["--lang", "petta", "--petta-linked-import"]
+    )
+    check_eq("import-as one instance PeTTa-linked rc", (rc, err), (0, ""))
+    check_eq(
+        "import-as one instance PeTTa-linked results",
+        [lines[i] for i in (3, 5, 7)],
+        ["(0 5)", "(0 5 6)", "(0 5 6)"],
+    )
+    # PeTTa's import! copies: the copy is the importer's own, and the
+    # prefixes still name the one instance.
+    rc, lines, err = run_metta(
+        cetta, work, {**named_files, "main.metta": petta_named_main},
+        ["--lang", "petta"]
+    )
+    check_eq("import-as one instance PeTTa rc", (rc, err), (0, ""))
+    check_eq(
+        "import-as one instance PeTTa results",
+        [lines[i] for i in (3, 5, 7)],
+        ["(0)", "(0 5)", "(0 6)"],
+    )
+    # Through a prefix the module's definition has the prefix's name; a write
+    # that spells it by the module's own name is refused, in HE too, and
+    # writes nothing (PeTTa: tests/petta/import_as_view_writes.metta).
+    he_private_main = (
+        "!(import-as! &v named w)\n"
+        "!(add-atom &v (= (w:known) 8))\n"
+        "!(collapse (match &v (= (w:known) $x) $x))\n"
+        "!(add-atom &v (= (known) 9))\n"
+    )
+    rc, lines, err = run_metta(
+        cetta, work, {**named_files, "main.metta": he_private_main},
+        ["--lang", "he", "--profile", "extended"]
+    )
+    check_eq("import-as private name HE rc", (rc, err), (0, ""))
+    check_eq("import-as private name HE written", lines[2], "[(0 8)]")
+    # The refusal names the space as the program does, by its token.
+    check_eq("import-as private name HE refusal",
+             lines[3] if len(lines) > 3 else "",
+             "[(Error (add-atom &v (= (known) 9)) (permission_error modify"
+             " private_procedure (/ known 0)))]")
+
     # Fresh independent instances via an exported constructor around `new-space`.
     factory_files = {
         "counter_factory.metta": (

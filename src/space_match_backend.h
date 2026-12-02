@@ -22,6 +22,13 @@ typedef enum {
     SPACE_ENGINE_MORK = 3,
 } SpaceEngine;
 
+/* The laws an engine's rows keep (space.h, "Kinds as plans over engines"):
+ * a bag's, or a log's, insertion order with erasure closing up. */
+typedef enum {
+    SPACE_LAWS_BAG = 0,
+    SPACE_LAWS_LOG = 1,
+} SpaceLaws;
+
 /* A batch accelerator is never the mutation authority.  UNSUPPORTED asks the
    Space layer to replay the same ordered occurrences through the singular
    oracle; ERROR reports a transactional failure after which no occurrence may
@@ -204,6 +211,8 @@ typedef struct {
 
 typedef struct SpaceMatchBackendOps {
     const char *name;
+    /* The laws its rows keep: what plans it carries. */
+    SpaceLaws laws;
     /* Primary storage access seam.
        Positive example: a real backend-owned pathmap space can answer length
        and projection through its own state instead of pretending the native C

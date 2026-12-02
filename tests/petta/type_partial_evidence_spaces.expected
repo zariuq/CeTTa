@@ -1,0 +1,30 @@
+()
+()
+()
+()
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+true
+(Batch (9) ())
+(Bound (9) ())
+(Mapped (9) ())
+(Self (9) ())
+(Both (9))
+(Module (9) ())
+(Module-space (9) ())
+(Prefixed (9) ())
+(Printed ((partial part-evidence-three (part-mark))) ((partial part-evidence-three (part-mark))))
+(Equal true)
+(Pattern (found))
+(Counted 2 2)
+true
+true

@@ -2,6 +2,7 @@
 #include "petta_runtime.h"
 
 #include "library.h"
+#include "petta_arithmetic.h"
 #include "petta_numeric.h"
 
 #include <errno.h>
@@ -510,6 +511,59 @@ static bool petta_runtime_format_time(
     return *result != NULL;
 }
 
+static bool petta_runtime_integer_atom(const Atom *atom) {
+    return atom && atom->kind == ATOM_GROUNDED &&
+           (atom->ground.gkind == GV_INT ||
+            atom->ground.gkind == GV_BIGINT);
+}
+
+#if CETTA_BUILD_WITH_GMP
+static bool petta_runtime_integer_mpz(const Atom *atom, mpz_t out) {
+    if (atom->ground.gkind == GV_INT) {
+        mpz_set_si(out, (long)atom->ground.ival);
+        return true;
+    }
+    return atom_bigint_get_mpz(atom, out);
+}
+
+/* One of the integers MINIMUM..MAXIMUM, uniformly, for bounds past 64 bits:
+ * the range's bits drawn from the generator, a draw past the range drawn
+ * again.  Called with the generator's lock held. */
+static Atom *petta_runtime_random_between_big(
+    struct CettaPettaRuntimeState *state, Arena *arena,
+    const mpz_t minimum, const mpz_t maximum) {
+    mpz_t range, draw, word;
+    mpz_inits(range, draw, word, NULL);
+    mpz_sub(range, maximum, minimum);
+    mpz_add_ui(range, range, 1u);
+    size_t bits = mpz_sizeinbase(range, 2);
+    do {
+        mpz_set_ui(draw, 0u);
+        for (size_t taken = 0u; taken < bits; taken += 64u) {
+            uint64_t value = petta_runtime_random_u64(state);
+            mpz_mul_2exp(draw, draw, 64u);
+            mpz_set_ui(word, (unsigned long)(value >> 32));
+            mpz_mul_2exp(word, word, 32u);
+            mpz_add_ui(draw, draw, (unsigned long)(value & 0xffffffffu));
+            mpz_add(draw, draw, word);
+        }
+        mpz_fdiv_r_2exp(draw, draw, bits);
+    } while (mpz_cmp(draw, range) >= 0);
+    mpz_add(draw, draw, minimum);
+    Atom *result = mpz_fits_slong_p(draw)
+        ? atom_int(arena, (int64_t)mpz_get_si(draw))
+        : atom_bigint_from_mpz(arena, draw);
+    mpz_clears(range, draw, word, NULL);
+    return result;
+}
+#endif
+
+/* SWI-PeTTa's random-int is random_between/3 (library(random)): for two
+ * integers, big ones included, one of Min..Max, and no answer when Min is
+ * above Max; for anything else must_be(integer, X) raises, Min first:
+ * instantiation_error for an unbound bound, (type_error integer X)
+ * otherwise, both with no context.  A constant such as pi is no integer
+ * there. */
 static bool petta_runtime_random_int(
     CettaLibraryContext *context, Arena *arena,
     Atom *expression, Atom **result, bool *recognized) {
@@ -523,25 +577,72 @@ static bool petta_runtime_random_int(
     } else if (arguments != 2u) {
         return true;
     }
-    int64_t minimum;
-    int64_t maximum;
-    if (!petta_runtime_int64(expression->expr.elems[start], &minimum) ||
-        !petta_runtime_int64(
-            expression->expr.elems[start + 1u], &maximum)) {
-        *recognized = false;
-        return false;
+    for (CettaExprIndex index = start; index < start + 2u; index++) {
+        Atom *bound = expression->expr.elems[index];
+        if (!petta_runtime_integer_atom(bound)) {
+            *result = petta_semantics_must_be_integer_error(arena, bound);
+            return *result != NULL;
+        }
     }
-    if (minimum > maximum)
-        return true;
     struct CettaPettaRuntimeState *state = context->petta_runtime;
     if (!state || !state->random_mutex_ready)
         return false;
-    pthread_mutex_lock(&state->random_mutex);
-    uint64_t bound = (uint64_t)maximum - (uint64_t)minimum + 1u;
-    uint64_t offset = petta_runtime_random_bounded(state, bound);
-    pthread_mutex_unlock(&state->random_mutex);
-    *result = atom_int(arena, (int64_t)((uint64_t)minimum + offset));
-    return *result != NULL;
+    int64_t minimum;
+    int64_t maximum;
+    if (petta_runtime_int64(expression->expr.elems[start], &minimum) &&
+        petta_runtime_int64(expression->expr.elems[start + 1u], &maximum)) {
+        if (minimum > maximum)
+            return true;
+        pthread_mutex_lock(&state->random_mutex);
+        uint64_t bound = (uint64_t)maximum - (uint64_t)minimum + 1u;
+        uint64_t offset = petta_runtime_random_bounded(state, bound);
+        pthread_mutex_unlock(&state->random_mutex);
+        *result = atom_int(arena, (int64_t)((uint64_t)minimum + offset));
+        return *result != NULL;
+    }
+#if CETTA_BUILD_WITH_GMP
+    mpz_t low, high;
+    mpz_inits(low, high, NULL);
+    bool read = petta_runtime_integer_mpz(expression->expr.elems[start],
+                                          low) &&
+        petta_runtime_integer_mpz(expression->expr.elems[start + 1u], high);
+    bool empty = read && mpz_cmp(low, high) > 0;
+    if (read && !empty) {
+        pthread_mutex_lock(&state->random_mutex);
+        *result = petta_runtime_random_between_big(state, arena, low, high);
+        pthread_mutex_unlock(&state->random_mutex);
+    }
+    mpz_clears(low, high, NULL);
+    if (!read) {
+        *recognized = false;
+        return false;
+    }
+    return empty || *result != NULL;
+#else
+    *recognized = false;
+    return false;
+#endif
+}
+
+/* SWI-PeTTa's random-float: arith_arg/1 reads Min, then Max (a string or
+ * an expression raises its own term, with no context), then
+ * Result is Min + R * (Max - Min) runs in random-float's clause,
+ * random-float/3, or random-float/4 with &rng: is/2 evaluates Min before
+ * Max, raising instantiation_error or (type_error evaluable (/ X 0)) there,
+ * a constant such as pi evaluates, and a result the float flags refuse
+ * raises in the clause too (float_overflow for an infinite one, undefined
+ * for a NaN).  R is uniform in (0, 1). */
+static bool petta_runtime_random_float_evaluate(
+    Arena *arena, const PettaArithmeticClause *clause, const char *function,
+    Atom *left, Atom *right, Atom **value) {
+    Atom *operands[2] = {left, right};
+    CettaCallOutcome outcome = cetta_call_failure();
+    if (!petta_arithmetic_evaluate(arena, clause, function, operands,
+                                   function ? 2u : 1u, &outcome) ||
+        !outcome.term)
+        return false;
+    *value = outcome.term;
+    return true;
 }
 
 static bool petta_runtime_random_float(
@@ -565,27 +666,74 @@ static bool petta_runtime_random_float(
             return *result != NULL;
         }
     }
-    double minimum;
-    double maximum;
-    if (!petta_runtime_double(expression->expr.elems[start], &minimum) ||
-        !petta_runtime_double(
-            expression->expr.elems[start + 1u], &maximum)) {
-        *recognized = false;
-        return false;
-    }
-    if (!isfinite(minimum) || !isfinite(maximum)) {
-        *recognized = false;
-        return false;
-    }
     struct CettaPettaRuntimeState *state = context->petta_runtime;
     if (!state || !state->random_mutex_ready)
         return false;
     pthread_mutex_lock(&state->random_mutex);
-    double unit = (double)(petta_runtime_random_u64(state) >> 11u) *
-        0x1.0p-53;
+    double unit = 0.0;
+    while (unit == 0.0)
+        unit = (double)(petta_runtime_random_u64(state) >> 11u) * 0x1.0p-53;
     pthread_mutex_unlock(&state->random_mutex);
-    *result = atom_float(arena, minimum + unit * (maximum - minimum));
-    return *result != NULL;
+    Atom *low_atom = expression->expr.elems[start];
+    Atom *high_atom = expression->expr.elems[start + 1u];
+    double minimum;
+    double maximum;
+    if (low_atom->kind == ATOM_GROUNDED && high_atom->kind == ATOM_GROUNDED &&
+        (low_atom->ground.gkind == GV_INT ||
+         low_atom->ground.gkind == GV_FLOAT) &&
+        (high_atom->ground.gkind == GV_INT ||
+         high_atom->ground.gkind == GV_FLOAT) &&
+        petta_runtime_double(low_atom, &minimum) &&
+        petta_runtime_double(high_atom, &maximum)) {
+        double span = maximum - minimum;
+        double value = minimum + unit * span;
+        if (isfinite(span) && isfinite(value)) {
+            *result = atom_float(arena, value);
+            return *result != NULL;
+        }
+    }
+    /* Anything else is is/2's, in the clause. */
+    PettaArithmeticClause clause = {
+        .op = expression->expr.elems[0]->sym_id,
+        .arity = (int64_t)arguments + 1,
+    };
+    Atom *low = NULL;
+    Atom *high = NULL;
+    Atom *span = NULL;
+    Atom *scaled = NULL;
+    Atom *drawn = atom_float(arena, unit);
+    if (!drawn ||
+        !petta_runtime_random_float_evaluate(arena, &clause, NULL, low_atom,
+                                             NULL, &low))
+        return false;
+    if (!atom_is_error(low) &&
+        !petta_runtime_random_float_evaluate(arena, &clause, NULL, high_atom,
+                                             NULL, &high))
+        return false;
+    if (atom_is_error(low) || atom_is_error(high)) {
+        *result = atom_is_error(low) ? low : high;
+        return true;
+    }
+    if (!petta_runtime_random_float_evaluate(arena, &clause, "-", high, low,
+                                             &span))
+        return false;
+    if (!atom_is_error(span) &&
+        !petta_runtime_random_float_evaluate(arena, &clause, "*", drawn,
+                                             span, &scaled))
+        return false;
+    if (atom_is_error(span)) {
+        *result = span;
+        return true;
+    }
+    if (atom_is_error(scaled)) {
+        *result = scaled;
+        return true;
+    }
+    if (!petta_runtime_random_float_evaluate(arena, &clause, "+", low,
+                                             scaled, result))
+        return false;
+    (void)recognized;
+    return true;
 }
 
 bool cetta_petta_runtime_call(

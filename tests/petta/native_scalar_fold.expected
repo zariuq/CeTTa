@@ -21,5 +21,5 @@ true
 false
 7
 (tag true)
-(Error (type_error evaluable (/ false 0)) (context (: system (/ is 2)) $V0))
+(Error (type_error evaluable (/ false 0)) (context (/ + 3) $V0))
 false

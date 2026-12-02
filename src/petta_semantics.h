@@ -253,6 +253,57 @@ Atom *petta_semantics_symbol_metatype(Arena *arena, SymbolId symbol,
 /* Whether SWI-PeTTa registers `symbol` as a builtin function (fun/1) when
  * it loads. */
 bool petta_semantics_registered_builtin(SymbolId symbol);
+/* The registered builtins' names, in registration order. */
+size_t petta_semantics_registered_builtin_count(void);
+const char *petta_semantics_registered_builtin_name(size_t index);
+
+/* PeTTa's function table, fun/1, as the program has edited it through the
+ * embedded Prolog (translatePredicate's retractall(fun(F)), assertz(fun(F))):
+ * the names CeTTa treats as functions that the program has taken out of it,
+ * sorted.  Each is plain data from then on, its arguments evaluated as a
+ * data head's are, until the program puts it back; a name PeTTa's
+ * translator reads as its own syntax (let, match, superpose, ...) keeps its
+ * form, as the translator reads those before it consults fun/1. */
+typedef struct {
+    size_t count;
+    SymbolId heads[];
+} PeTTaWithdrawnFunctions;
+typedef _Atomic(PeTTaWithdrawnFunctions *) PeTTaFunctionTable;
+/* The table this thread reads: its language context's (NULL: none). */
+void petta_semantics_select_function_table(PeTTaFunctionTable *table);
+extern __thread PeTTaFunctionTable *g_petta_function_table
+    __attribute__((visibility("hidden")));
+
+static inline PeTTaWithdrawnFunctions *petta_semantics_withdrawn_functions(void) {
+    return g_petta_function_table
+        ? atomic_load_explicit(g_petta_function_table, memory_order_acquire) : NULL;
+}
+
+bool petta_semantics_withdrawn_function_search(
+    const PeTTaWithdrawnFunctions *withdrawn, SymbolId head);
+bool petta_semantics_translator_syntax_head(SymbolId head);
+
+static inline bool petta_semantics_function_withdrawn(SymbolId head) {
+    const PeTTaWithdrawnFunctions *withdrawn = petta_semantics_withdrawn_functions();
+    return __builtin_expect(withdrawn != NULL, 0) && head != SYMBOL_ID_NONE &&
+        petta_semantics_withdrawn_function_search(withdrawn, head);
+}
+
+static inline bool petta_semantics_call_withdrawn(SymbolId head) {
+    return petta_semantics_function_withdrawn(head) &&
+        !petta_semantics_translator_syntax_head(head);
+}
+
+bool petta_semantics_withdraws_read_head_slow(
+    const PeTTaWithdrawnFunctions *withdrawn, const SymbolId *heads,
+    uint32_t count, bool complete);
+
+static inline bool petta_semantics_withdraws_read_head(
+        const SymbolId *heads, uint32_t count, bool complete) {
+    const PeTTaWithdrawnFunctions *withdrawn = petta_semantics_withdrawn_functions();
+    return __builtin_expect(withdrawn != NULL, 0) &&
+        petta_semantics_withdraws_read_head_slow(withdrawn, heads, count, complete);
+}
 /* A definition at this exact input arity collides with a static predicate
  * in the reference prelude. Dynamic classifiers remain extensible. */
 bool petta_semantics_static_builtin_definition(
@@ -456,15 +507,47 @@ bool petta_semantics_error_message(Arena *arena, Atom *error, char *out,
 Atom *petta_semantics_cyclic_term_error(
     Arena *arena, const char *module, const char *name, int64_t arity);
 /* permission_error(modify, static_procedure, Name/Arity) in
- * context(system:Predicate/1, _): Predicate (assertz, retractall) met the
+ * context(system:Predicate/1, _): Predicate (assertz for an addition,
+ * retract, which the reference's removal calls first, for a removal) met the
  * static predicate that static-import! made of a space's rows. */
 Atom *petta_semantics_static_procedure_error(
+    Arena *arena, SymbolId name, int64_t arity, const char *predicate);
+/* permission_error(modify, static_procedure, Name/Arity) alone: a write to a
+ * space that import-as! gave a module's names would spell one of them
+ * (cetta_library_import_as_collision), the module's procedure, which the
+ * write may not modify. */
+Atom *petta_semantics_static_procedure_formal(
+    Arena *arena, SymbolId name, int64_t arity);
+/* permission_error(import_into(Destination), procedure, Name/Arity), and
+ * that term in context(system:import/1, _): import-as! would give a
+ * module's name the spelling Name, which the destination holds already as
+ * its own (cetta_library_import_as_collision). */
+Atom *petta_semantics_import_into_formal(
+    Arena *arena, Atom *destination, SymbolId name, int64_t arity);
+Atom *petta_semantics_import_into_error(
+    Arena *arena, Atom *destination, SymbolId name, int64_t arity);
+/* permission_error(modify, private_procedure, Name/Arity), and that term in
+ * context(system:Predicate/1, _): a write addressed to a name import-as!
+ * gave a module instance spells a definition of the module by the module's
+ * own name, which that name keeps private under the name the prefix gives
+ * it (cetta_library_import_as_private_name). */
+Atom *petta_semantics_private_procedure_formal(
+    Arena *arena, SymbolId name, int64_t arity);
+Atom *petta_semantics_private_procedure_error(
     Arena *arena, SymbolId name, int64_t arity, const char *predicate);
 /* instantiation_error in context(Module:Name/Arity, _): the predicate needed
  * a bound argument. */
 /* A read of a state name that was never set: the reference's nb_getval/2
  * raises existence_error(variable, Name). */
 Atom *petta_semantics_state_existence_error(Arena *arena, Atom *name);
+/* Whether NAME names a state: the reference keeps states in SWI's global
+ * variables, whose keys are atoms. */
+bool petta_semantics_state_name(const Atom *name);
+/* The reference's term for a state operation whose name is no atom, raised
+ * once its arguments are values: nb_getval/2's for get-state, nb_setval/2's
+ * for change-state! and bind! of (new-state V); an instantiation error for
+ * an unbound name, a type error otherwise (P-ERR-5). */
+Atom *petta_semantics_state_name_error(Arena *arena, Atom *name, bool write);
 Atom *petta_semantics_instantiation_error(
     Arena *arena, const char *module, const char *name, int64_t arity);
 /* Public removal needs a bound atom and, for an equation, a bound function
@@ -474,6 +557,11 @@ Atom *petta_semantics_remove_pattern_error(Arena *arena, Atom *pattern);
  * unbound atom to add or remove, before it reads the space (add_sexp/2,
  * remove_sexp/3). */
 Atom *petta_semantics_unbound_atom_error(Arena *arena);
+/* must_be(integer, VALUE)'s refusal, with no context: instantiation_error
+ * for an unbound VALUE, (type_error integer VALUE) otherwise.  The
+ * reference's random-int raises it for a bound that is no integer
+ * (random_between/3). */
+Atom *petta_semantics_must_be_integer_error(Arena *arena, Atom *value);
 /* What a space operation raises when its operand LOCATION is no space, for
  * the atom ATOM it stores, removes or matches: (type_error atom LOCATION),
  * or instantiation_error when LOCATION is unbound, in =../2's context when
@@ -768,6 +856,20 @@ bool petta_semantics_nullary_lambda_body(const Atom *atom, Atom **body);
  */
 Atom *petta_semantics_partial_value(
     Arena *arena, Atom *base, Atom *const *arguments, CettaExprLen nargs);
+/* The partial value of a typed call, carrying the type evidence of the
+ * arguments it has taken: EVIDENCE, the declaration instances the call left
+ * standing for them, which must live in ARENA or outlive it.  No observation
+ * of the value sees the evidence (ATOM_STRUCTURAL_PETTA_PARTIAL_EVIDENCE);
+ * the call that completes the value checks its later arguments against it
+ * and never checks the taken ones again. */
+Atom *petta_semantics_partial_value_with_evidence(
+    Arena *arena, Atom *base, Atom *const *arguments, CettaExprLen nargs,
+    Atom *evidence);
+/* The type evidence a partial value carries, or NULL. */
+Atom *petta_semantics_partial_evidence(const Atom *partial);
+/* Whether VALUE is a partial value carrying type evidence, or holds one
+ * among the arguments of the partial values it is made of. */
+bool petta_semantics_value_carries_partial_evidence(const Atom *value);
 bool petta_semantics_partial_view(
     const Atom *atom, Atom **base, Atom **arguments);
 bool petta_semantics_partial_head(const Atom *head);

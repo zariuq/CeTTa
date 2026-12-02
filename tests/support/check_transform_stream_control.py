@@ -44,7 +44,7 @@ def run(binary, text, name, reference=False, stats=False, timeout=120,
 
 def normalized(text):
     text = re.sub(r"#\d+", "#VAR", text)
-    return re.sub(r"<space 0x[0-9a-f]+>", "<space>", text)
+    return re.sub(r"<space [0-9]+>", "<space>", text)
 
 
 def diverges(binary, text, name):

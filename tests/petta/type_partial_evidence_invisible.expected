@@ -1,0 +1,29 @@
+true
+true
+true
+true
+(Completion with (9))
+(Completion without ())
+(partial part-evidence-three (part-mark))
+(partial part-evidence-three (part-mark))
+(Repr true)
+(Equal true)
+(Unified yes)
+(Matched same)
+(Pattern value)
+(Types (%Undefined%) (%Undefined%))
+(Metatypes () ())
+(Sorted true)
+(Unique 1)
+(UniqueAtom 1)
+true
+true
+(Stored (found found))
+(Read (9))
+(Indexed (indexed indexed))
+(Listed 2)
+true
+(Left ())
+true
+true
+(Spaces (9) ())

@@ -185,20 +185,81 @@ typedef struct {
     CettaCount inexact_unheaded;
 } ExactAtomIndex;
 
+/* ── Kinds as plans over engines ────────────────────────────────────────
+ *
+ * An engine stores a space's atoms through four operations: an empty store,
+ * appending an atom, erasing one occurrence of an atom, and its rows, the
+ * occurrences it holds (Mettapedia SpaceKindEngine, `Engine`).  It declares
+ * the laws its rows keep: a bag's, in no order a read may rely on
+ * (`BagLaws`), or a log's, in insertion order, an erasure closing up
+ * (`LogLaws`), which are a bag's too.  Whatever indexes an engine keeps
+ * accelerate its reads and never change an answer.
+ *
+ *   native atom ids (space.c)   log: an erasure closes up, a queue's first
+ *                               by moving its front on; under a plan that
+ *                               needs a bag's laws only, the last occurrence
+ *                               moves into the gap instead, the cheaper
+ *                               erasure `swapEngine` names, which keeps a
+ *                               bag's laws and not a log's (space_rows_erase).
+ *                               An erasure may also mark the occurrence and
+ *                               close up later, all marked at once: a stable
+ *                               erasure, so it keeps either laws
+ *                               (space_marks_admit)
+ *   kept relations (space.c,    bag: a fact is counted in its head's relation
+ *     space_dense.c)            and listed after the native ones
+ *   PathMap, MORK bridges       bag: the bridge's trie lists what it holds in
+ *     (space_match_backend.c)   its own order
+ *
+ * A kind is a plan over an engine (`Plan`): what add-atom and remove-atom do
+ * with the engine's operations, and the order its reads give the rows.  The
+ * plan names the laws it needs, and runs over any engine that keeps them
+ * (space_engine_carries).  An overlay is two stores of one engine
+ * (`overlayOver`), a module's view of its own atoms a view of its store. */
 typedef enum {
     SPACE_KIND_ATOM = 0,
     SPACE_KIND_STACK = 1,
     SPACE_KIND_QUEUE = 2,
     SPACE_KIND_HASH = 3,
-    /* Holds each atom once: adding an atom it holds, or an alpha-variant of
-     * one, changes nothing. */
     SPACE_KIND_SET = 4,
-    /* A multiset read in the standard order of terms: its first atom is its
-     * least, a read meets its atoms ascending, and the whole atom is the
-     * key, so the order is a function of the atoms held and of nothing
-     * else.  Its rows are a multiset's; the order is an index over them. */
     SPACE_KIND_PRIORITY = 5,
+    SPACE_KIND_COUNT
 } SpaceKind;
+
+/* The sequence a kind's own operations (peek, pop, get, truncate) address:
+ * none, the log's insertion order, or the standard order of terms over a
+ * bag (petta_semantics_term_compare), kept as an index. */
+typedef enum {
+    SPACE_SEQUENCE_NONE = 0,
+    SPACE_SEQUENCE_INSERTION,
+    SPACE_SEQUENCE_TERMS,
+} SpaceSequence;
+
+typedef struct {
+    const char *name;     /* its name in new-space, and its type (Space NAME) */
+    SpaceLaws laws;       /* the laws it needs of its engine */
+    SpaceSequence sequence;
+    /* Reads and pops take the sequence from its newest end; get and
+     * truncate count from its oldest. */
+    bool newest_first;
+    /* An add of an atom it holds, or of an alpha-variant of one, changes
+     * nothing (`setPlan`). */
+    bool once;
+    /* Keeps the exact index though strict: its lookups are its own. */
+    bool exact_index;
+    /* Its add reads the native occurrences first (the set) or its order is
+     * an index over them (the priority space): no bridge carries it. */
+    bool native_only;
+    bool strict;          /* strict unless made full */
+    const char *empty;    /* what peek and pop raise on an empty space */
+} SpaceKindPlan;
+
+/* The plans (space.c).  Every kind's add-atom appends, the set's unless it
+ * holds the atom; its remove-atom erases one occurrence, the atom itself
+ * where held, else the one alpha-variant of it held, over a log the oldest. */
+extern const SpaceKindPlan space_kind_plans[SPACE_KIND_COUNT];
+/* Whether ENGINE carries KIND's plan: it keeps the laws the plan needs, and
+ * is native where the plan reads the native occurrences. */
+bool space_engine_carries(SpaceEngine engine, SpaceKind kind);
 
 /* ── Space ──────────────────────────────────────────────────────────────── */
 
@@ -260,6 +321,10 @@ typedef struct {
     CettaIndex marked;
     CettaIndex mark_rows;
     CettaIndex mark_cap;
+    /* Beside each stored term holding partial values that carry type
+     * evidence, the evidence of each copy held (space.c, "Type evidence
+     * beside stored terms"); NULL while there is none. */
+    struct SpaceDecorations *decorations;
 } SpaceNativeStorage;
 
 typedef struct Space {
@@ -300,6 +365,7 @@ typedef struct Space {
             CettaIndex marked;
             CettaIndex mark_rows;
             CettaIndex mark_cap;
+            struct SpaceDecorations *decorations;
         };
     };
     SpaceKind kind;
@@ -407,6 +473,12 @@ typedef struct Space {
        text spelled the same is another symbol.  Given once; no collection
        changes it.  The space holds the name's block until space_free. */
     CettaGeneratedName generated_name;
+    /* The number a space no name reaches prints by, <space N>: 0 until it
+       is first printed, then the next of one counter of the run, so a term
+       that holds it prints the same in every run of the program
+       (space_print_ordinal).  The space's identity keeps it, as it keeps
+       generated_name. */
+    _Atomic uint64_t print_ordinal;
     /* Strictly monotone revision of the ground equational-alias projection
        (`(=e lhs rhs)` occurrences).  Always advances on add/remove so caches
        invalidate; active-equation emptiness is read from `alias_table`, never
@@ -418,6 +490,18 @@ typedef struct Space {
     /* Lazily constructed per-head clocks & seals (`src/space_theory.c`); NULL
        until a head is watched or sealed so ordinary spaces pay zero overhead. */
     struct SpaceHeadClocks *head_clocks;
+    /* import-as! reads a module instance under other names (library.c).  The
+     * instance's observer is told after each change of the instance is
+     * published, and the views that rename it follow the change.  A view
+     * holds its record here: a write addressed to the view is made to the
+     * instance, in the instance's names.  NULL for every other space. */
+    void (*change_observer)(struct Space *s, void *context);
+    void *change_observer_context;
+    void *renamed_view;
+    /* A view import-as! made is among its dependencies: a write here that
+     * spells a name the view gives is refused
+     * (cetta_library_import_as_collision). */
+    bool links_import_as_views;
 } Space;
 
 /* ── Space sections ─────────────────────────────────────────────────────
@@ -534,6 +618,11 @@ void space_init_overlay(Space *s, const Space *base);
  * Mutations reach the original storage. Free this view before its owner, or
  * let owner teardown detach it; the view never owns that owner's storage. */
 bool space_init_module_own_view(Space *s, Space *module);
+/* Tell OBSERVER, with CONTEXT, after each change of S is published (NULL
+ * removes it). */
+void space_set_change_observer(Space *s,
+                               void (*observer)(Space *s, void *context),
+                               void *context);
 /* Select observed storage without changing the view's identity. Transaction
    storage is watched until release; its previous storage remains watched so
    restoring that selection requires no allocation. */
@@ -859,23 +948,38 @@ void space_replace_contents(Space *dst, Space *src);
 const char *space_kind_name(SpaceKind kind);
 bool space_kind_from_name(const char *name, SpaceKind *out);
 void space_set_strict(Space *s, bool strict);
-/* A kind that keeps its atoms in an order and gives the order's own
- * operations (peek, pop, get, truncate): a stack, a queue, a priority
- * space.  Its reads follow that order, so a reader of rows in any other
- * order declines for it. */
-bool space_is_ordered(const Space *s);
-/* Whether that order is the order of its rows: a stack's and a queue's,
- * which keep their history.  A priority space's rows are a bag's, and its
- * order an index over them: its rows need not be kept in sequence, and a
- * read that takes no order (a count, a membership) reads it as a bag. */
-bool space_rows_in_kind_order(const Space *s);
-/* Whether a read of the space runs from its newest row to its oldest: a
- * stack's, whose order is the reverse of its rows'.  A queue's reads run
- * from the oldest. */
-bool space_reads_newest_first(const Space *s);
-bool space_is_stack(const Space *s);
-bool space_is_queue(const Space *s);
-bool space_is_priority(const Space *s);
+/* The plan of S's kind; the atom kind's for no space. */
+static inline const SpaceKindPlan *space_plan(const Space *s) {
+    return &space_kind_plans[s ? s->kind : SPACE_KIND_ATOM];
+}
+/* Whether the plan's reads follow an order: a log's insertion order (a
+ * stack, a queue), or the standard order of terms (a priority space).  A
+ * read in any other order declines for it. */
+static inline bool space_is_ordered(const Space *s) {
+    const SpaceKindPlan *plan = space_plan(s);
+    return plan->laws == SPACE_LAWS_LOG || plan->sequence == SPACE_SEQUENCE_TERMS;
+}
+/* Whether the plan needs a log's laws of its engine, the sequence being its
+ * insertion order: a stack's and a queue's.  A priority space's engine
+ * keeps a bag's, its order an index over them: a read that takes no order
+ * (a count, a membership) reads it as a bag. */
+static inline bool space_rows_in_kind_order(const Space *s) {
+    return space_plan(s)->laws == SPACE_LAWS_LOG;
+}
+/* Whether a read of the space runs from its newest atom to its oldest: a
+ * stack's.  A queue's reads run from the oldest. */
+static inline bool space_reads_newest_first(const Space *s) {
+    return space_plan(s)->newest_first;
+}
+static inline bool space_is_priority(const Space *s) {
+    return space_plan(s)->sequence == SPACE_SEQUENCE_TERMS;
+}
+/* Whether a pop takes the oldest atom: a log read from its oldest, a
+ * queue.  A stack, and a space of no sequence, pop the newest; a priority
+ * space its least, by its order. */
+static inline bool space_pops_oldest(const Space *s) {
+    return space_rows_in_kind_order(s) && !space_reads_newest_first(s);
+}
 /* The atom of a priority space with RANK atoms before it in its order; NULL
  * when it holds no such atom. */
 Atom *space_priority_get_at64(const Space *s, CettaIndex rank);
@@ -909,7 +1013,6 @@ bool space_priority_alike_positions(Space *s, Atom *atom, CettaIndex **out,
  * order the space reads them.  False when the places could not be found. */
 bool space_priority_dense_ranks(Space *s, const CettaIndex *positions,
                                 CettaIndex count, CettaIndex *ranks);
-bool space_is_hash(const Space *s);
 /* Whether a general match reads LEN rows in turn instead of an index: a
  * small space, or a strict one. */
 static inline bool space_match_reads_rows(const Space *s, CettaIndex len) {
@@ -918,9 +1021,29 @@ static inline bool space_match_reads_rows(const Space *s, CettaIndex len) {
 /* The exact index is kept by a full space, and by a hash space, whose
  * lookups are its kind's own. */
 static inline bool space_keeps_exact_index(const Space *s) {
-    return s && (!s->strict || s->kind == SPACE_KIND_HASH);
+    return s && (!s->strict || space_plan(s)->exact_index);
 }
-bool space_is_set(const Space *s);
+static inline bool space_is_set(const Space *s) {
+    return space_plan(s)->once;
+}
+/* Whether the plan reads its engine's occurrences as a bag and keeps no
+ * sequence of its own: the atom, hash and set kinds, which the accelerations
+ * written for plain occurrences admit (kept relations, the head index, the
+ * alias scan).  A bag's reads promise no order, so a relation may list its
+ * head's facts after the occurrences, and its reads agree with any other
+ * listing as bags; the hash kind's exact index is its lookup, beside them. */
+static inline bool space_plan_plain_bag(const Space *s) {
+    const SpaceKindPlan *plan = space_plan(s);
+    return plan->laws == SPACE_LAWS_BAG &&
+           plan->sequence == SPACE_SEQUENCE_NONE;
+}
+/* Whether the plan is the bag's over plain occurrences (`bagPlan`):
+ * append, erase, the occurrences as they come, and no lookup of its own.
+ * The atom kind. */
+static inline bool space_plan_is_bag(const Space *s) {
+    return space_plan_plain_bag(s) && !space_plan(s)->once &&
+           !space_plan(s)->exact_index;
+}
 /* Whether the set `s` keeps the row `atom`, which has variables, as its
  * alpha key when it admits it: a record no naming of the variables
  * changes. */
@@ -934,6 +1057,41 @@ Atom *space_get_at64(const Space *s, CettaIndex idx);
  * space_get_at64 reads it. */
 Atom *space_view_at64(const Space *s, CettaIndex idx, Arena *dst);
 Atom *space_get_at(const Space *s, uint32_t idx);
+/* The copy at the space's own logical position INDEX, of the term ID,
+ * copied into DST with the type evidence its partial values carried when it
+ * was added (space.c, "Type evidence beside stored terms"); NULL when the
+ * copy carries none. */
+Atom *space_decorated_copy(const Space *s, CettaIndex index, AtomId id,
+                           Arena *dst);
+/* Whether a read of S may meet a copy given with type evidence: S, its
+ * overlay bases or its dependencies keep some (space.c, "Type evidence
+ * beside stored terms"). */
+bool space_reads_type_evidence(const Space *s);
+/* The decoration of a copy of the term ID that S's own storage holds: when
+ * its copies carry one evidence, that one (*UNIFORM true); otherwise the
+ * copy of RANK among the copies, in the order they were added.  NULL when
+ * the copy carries none. */
+Atom *space_decoration_of_term(const Space *s, AtomId id, CettaIndex rank,
+                               bool *uniform);
+/* Add a copy of the term ATOM_ID as space_add_atom_id does; the copy keeps
+ * the type evidence of GIVEN, the atom it stands for as it was given (NULL:
+ * none), as an add of GIVEN would. */
+void space_add_atom_id_with_evidence(Space *s, AtomId atom_id, Atom *given);
+/* Add to DST a copy of the copy of ATOM_ID that SRC holds at its logical
+ * position INDEX, keeping that copy's evidence. */
+void space_add_atom_id_copy(Space *dst, AtomId atom_id, const Space *src,
+                            CettaIndex index);
+/* DST, which held nothing, now holds a copy of each copy of SRC's logical
+ * view, in its order: each keeps the evidence of the copy it copies.  SRC
+ * and DST are no overlays; an overlay's copies are added one at a time with
+ * space_add_atom_id_copy. */
+void space_decorations_copy_view(Space *dst, const Space *src);
+/* The type evidence S keeps beside its copies, taken from it while its
+ * copies are let go and held again in another order; restored with
+ * space_decorations_restore, which keeps a term's decorations for the
+ * copies of it the space holds then. */
+struct SpaceDecorations *space_decorations_take(Space *s);
+void space_decorations_restore(Space *s, struct SpaceDecorations *taken);
 /* The logical positions that may hold a rule or a declaration: the rows,
  * which come before the facts kept in relations.  An append-only
  * publication keeps them in place and adds after them, so a reader of the
@@ -945,7 +1103,6 @@ bool space_view_row_may_be_rule(const Space *s, CettaIndex index);
 Atom *space_peek(const Space *s);
 bool space_pop(Space *s, Atom **out);
 bool space_truncate64(Space *s, CettaCount new_len);
-bool space_truncate(Space *s, uint32_t new_len);
 bool space_length_u32_checked(const Space *s, uint32_t *out_len);
 static inline uint64_t space_revision(const Space *s) {
     return s ? atomic_load_explicit(&s->revision, memory_order_relaxed) : 0u;
@@ -1257,6 +1414,13 @@ typedef struct {
      * its pattern.  NULL without dependencies. */
     struct SpaceOccurrenceComposition *composition;
 } SpaceOccurrenceCursor;
+
+/* The copy CURSOR lent at INDEX, of the term ID, copied into DST with the
+ * evidence it was given, read where it is held (a dependency's copy in that
+ * dependency); NULL when it carries none. */
+Atom *space_occurrence_cursor_decorated_copy(
+    const SpaceOccurrenceCursor *cursor, CettaIndex index, AtomId id,
+    Arena *dst);
 
 typedef enum {
     SPACE_OCCURRENCE_CURSOR_END = 0,
@@ -1696,6 +1860,9 @@ typedef enum {
 
 bool space_head_has_arrow_signature(Space *s, SymbolId head,
                                     CettaExprLen arity);
+/* Whether an authored arrow of this arity has the given symbolic range. */
+bool space_head_has_declared_arrow_result(Space *s, SymbolId head,
+                                          CettaExprLen arity, SymbolId result);
 /* Whether a call of `head` with `arity` arguments takes the untyped call
  * policy: every argument evaluated, its result evaluated without an
  * expected type, nothing type-checked.  HE types every call of a head that

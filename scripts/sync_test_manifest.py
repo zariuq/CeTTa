@@ -178,6 +178,9 @@ NO_EXPECT_CLASSIFICATION = {
 }
 
 PRIME_TEST_NOTES = {
+    "tests/prime/practical/nil_pln_consistency_guards.metta": (
+        "nil_pln_core consistency guard regression (also he-prime)"
+    ),
     "tests/prime/practical/atp_agenda_example.metta": (
         "Prime ATP example regression"
     ),

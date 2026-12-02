@@ -538,8 +538,10 @@ ifeq ($(ENABLE_GMP),1)
 GMP_CFLAGS ?= $(shell pkg-config --cflags gmp 2>/dev/null)
 GMP_LDFLAGS ?= $(shell pkg-config --libs gmp 2>/dev/null || printf '%s' -lgmp)
 # Missing GMP headers stop the build here, with the remedy, not deep inside it.
+# The native compiler reads the headers: the Cesta frontend that CC names
+# passes them to it, and a fresh checkout has not built that frontend yet.
 ifeq ($(filter clean doctor-gmp,$(MAKECMDGOALS)),)
-ifneq ($(shell printf '\043include <gmp.h>\n' | $(CC) $(GMP_CFLAGS) -x c -fsyntax-only - >/dev/null 2>&1 && echo ok),ok)
+ifneq ($(shell printf '\043include <gmp.h>\n' | $(CESTA_NATIVE_CC) $(GMP_CFLAGS) -x c -fsyntax-only - >/dev/null 2>&1 && echo ok),ok)
 $(error gmp.h was not found: install the GMP development headers, set GMP_CFLAGS and GMP_LDFLAGS for a non-default prefix, or build with ENABLE_GMP=0)
 endif
 endif
@@ -2937,6 +2939,16 @@ METAMATH_STATE_PROOF_MACHINE_PART_V1 = $(METAMATH_STATE_PART_DIR_V1)/proof-machi
 METAMATH_STATE_PROOF_ACTION_PART_V1 = $(METAMATH_STATE_PART_DIR_V1)/proof-action.answers
 METAMATH_STATE_ACTION_PART_V1 = $(METAMATH_STATE_PART_DIR_V1)/action.answers
 METAMATH_STATE_FINAL_PART_V1 = $(METAMATH_STATE_PART_DIR_V1)/final.answers
+# Every stage directory generate-metamath-cogslt-langdef-v1 writes outside the
+# langdef directory, placed inside the langdef directory $(1), so that
+# generations into different directories, concurrent or not, share no
+# intermediate file.
+METAMATH_LANGDEF_STAGE_DIRS_V1 = \
+	METAMATH_FOLD_PART_DIR_V1="$(1)/fold-parts" \
+	METAMATH_OCCURRENCE_SPAN_MASK_STAGE_DIR_V1="$(1)/occurrence-span-mask-parts" \
+	METAMATH_PROOF_SEMANTIC_STAGE_DIR_V1="$(1)/proof-semantic-parts" \
+	METAMATH_PROOF_STORAGE_STAGE_DIR_V1="$(1)/proof-storage-parts" \
+	METAMATH_STATE_PART_DIR_V1="$(1)/state-parts"
 METAMATH_SYNTAX_CORE_V1 = experiments/gslt2parse_foundation/presentations/core/syntax_core_v1.metta
 METAMATH_LOOKAHEAD_CORE_V1 = experiments/gslt2parse_foundation/presentations/shared/lookahead_core_v1.metta
 METAMATH_SYNTAX_COMPILER_V1 = experiments/gslt2parse_foundation/presentations/compiler/syntax_compiler_v1.metta
@@ -3258,6 +3270,8 @@ METAMATH_COGSLT_GENERATED_MUTATION_SHARD_INDEX_V1 ?= 0
 METAMATH_COGSLT_GENERATED_MUTATION_JOBS_V1 ?= 4
 METAMATH_COGSLT_GENERATED_MUTATION_EXEMPTIONS_V1 = \
 	tests/langdef/metamath/generated_form_mutation_exemptions_v1.tsv
+METAMATH_COGSLT_AUTHORED_RULE_MUTATION_EXEMPTIONS_V1 = \
+	tests/langdef/metamath/authored_rule_mutation_exemptions_v1.tsv
 METAMATH_PROOF_BACKEND_VERDICTS_V1 = \
 	tests/langdef/metamath/proof_backend_verdicts_v1.tsv
 METAMATH_SET_MM_V1 ?=
@@ -3397,6 +3411,7 @@ PRIME_CONFORMANCE_TESTS = \
 	tests/prime/need_explicit_control.metta \
 	tests/prime/need_explicit_control_negative.metta \
 	tests/prime/function_faults.metta \
+	tests/prime/authored_map_depth.metta \
 	tests/prime/need_demand_modes.metta \
 	tests/prime/first_class_contexts.metta \
 	tests/prime/if_atom_data_boundary.metta \
@@ -3487,6 +3502,7 @@ PRIME_PRACTICAL_TESTS = \
 	tests/prime/typed_call_routes.metta \
 	tests/prime/let_result_survives_collection.metta \
 	tests/prime/practical/typed_pln_chainer.metta \
+	tests/prime/practical/nil_pln_consistency_guards.metta \
 	tests/prime/practical/atp_guided_inhabitation.metta \
 	tests/prime/practical/atp_direct_example.metta \
 	tests/prime/practical/atp_indexed_example.metta \
@@ -3636,6 +3652,7 @@ BACKEND_DEDICATED_TESTS = \
 	tests/test_mork_long_string_syntax.metta \
 	tests/test_mork_native_handle_fresh_id_regression.metta \
 	tests/test_mork_add_atoms_runtime_stats.metta \
+	tests/test_mork_atoms_added_to_relations.metta \
 	tests/test_mm2_match_order_is_unordered.metta \
 	tests/test_mork_mm2_metta_showcase.metta \
 	tests/test_mork_open_act_syntax.metta \
@@ -3877,9 +3894,11 @@ bench-space-transfer-matrix:
 	@./scripts/bench_space_transfer_matrix.sh
 
 # Standalone frontier entry point; exhaustive readiness runs the witnessed target once.
+# The ladder checks each case's route by its runtime counters, which only a
+# runtime-stats build counts: it runs the bridge build's, as readiness does.
 bench-space-scale-ladder:
-	@$(MAKE) -s BUILD=main ENABLE_RUNTIME_STATS=0 $(BIN)
-	@./scripts/bench_space_scale_ladder.sh
+	@$(MAKE) -s BUILD=main ENABLE_RUNTIME_STATS=1 runtime/cetta-main-runtime-stats
+	@CETTA_BIN="$(abspath runtime/cetta-main-runtime-stats)" ./scripts/bench_space_scale_ladder.sh
 
 bench-ffi-friction-light:
 	@$(MAKE) -s BUILD=main ENABLE_RUNTIME_STATS=0 $(BIN)
@@ -5818,7 +5837,7 @@ $(NATIVE_CONDITIONAL_CONTEXT_TEST_OBJ): tests/test_native_conditional_context.c 
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -Isrc -c $< -o $@
 
 $(NATIVE_CONDITIONAL_CONTEXT_TEST_BIN): $(NATIVE_CONDITIONAL_CONTEXT_TEST_OBJ) $(filter-out src/eval.%,$(FALLBACK_EVAL_TEST_LINK_OBJ)) $(BRIDGE_DEPS)
-	$(CC) $(CFLAGS) -o $@ $^ -Wl,--wrap=grounded_call,--wrap=cetta_library_call_native_prepared_view,--wrap=cetta_library_call_native,--wrap=cetta_invocation_materialize,--wrap=petta_semantics_lambda_arity,--wrap=match_atoms_epoch_builder_planned,--wrap=space_query_effect_for_head,--wrap=space_query_static_effect_for_head,--wrap=malloc,--wrap=calloc,--wrap=cetta_prepared_pure_program_compile_closed,--wrap=atom_graph_any_checked,--wrap=cetta_prepared_pure_program_execute_closed_expression_controlled $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $^ -Wl,--wrap=grounded_call,--wrap=grounded_call_with_operand_types,--wrap=cetta_library_call_native_prepared_view,--wrap=cetta_library_call_native,--wrap=cetta_invocation_materialize,--wrap=petta_semantics_lambda_arity,--wrap=match_atoms_epoch_builder_planned,--wrap=space_query_effect_for_head,--wrap=space_query_static_effect_for_head,--wrap=malloc,--wrap=calloc,--wrap=cetta_prepared_pure_program_compile_closed,--wrap=atom_graph_any_checked,--wrap=cetta_prepared_pure_program_execute_closed_expression_controlled $(LDFLAGS)
 
 $(HE_PRODUCER_COMPLETION_TEST_OBJ): tests/test_he_producer_completion.c src/petta_search_machine.c $(BUILD_CONFIG_HEADER)
 	@mkdir -p $(dir $@)
@@ -6847,7 +6866,7 @@ SPACE_DENSE_PROGRAMS = dense_relations dense_relations_derived term_keyed_column
 	dense_relations_deep_promoted dense_relations_deep_heads \
 	dense_relations_flat_deep dense_relations_read_while_removed \
 	dense_relations_runtime_rules relation_take_over remove_atom_variables dense_relations_far \
-	remove_atom_answer
+	remove_atom_answer dense_relations_hash
 
 .PHONY: test-space-dense
 test-space-dense: $(SPACE_DENSE_TEST_BIN) $(SPACE_DENSE_LEAVES_TEST_BIN) \
@@ -11731,31 +11750,10 @@ test-metamath-cogslt-load-bearing-mutations-v1:
 		"$$mutation_dir/syntax_v1.metta"; \
 	rg -q -U 'def-kw-constant-lexeme(.|\n)*(cp 120)' \
 		"$$mutation_dir/syntax_v1.metta"; \
-	$(MAKE) --no-print-directory -B \
-		BUILD=$(BUILD) ENABLE_LIB_PROLOG=0 \
+	$(MAKE) --no-print-directory BUILD=$(BUILD) ENABLE_LIB_PROLOG=0 \
 		GSLT2PARSE_COMPILER_ROOT="$(GSLT2PARSE_COMPILER_ROOT)" \
-		METAMATH_SYNTAX_MANIFEST_V1="$$mutation_dir/syntax_pack_v1.metta" \
-		METAMATH_SYNTAX_SOURCE_V1="$$mutation_dir/syntax_v1.metta" \
-		METAMATH_SOURCE_PACK_V1="$$mutation_dir/generated/syntax_parser_pack_v1.abi" \
-		METAMATH_SYNTAX_LOCK_V1="$$mutation_dir/generated/syntax_lock_v1.metta" \
-		METAMATH_NORMALIZED_PACK_V1="$$mutation_dir/generated/normalized_parser_pack_v1.abi" \
-		METAMATH_SOURCE_PACK_FACTS_V1="$$mutation_dir/generated/source_parser_pack_facts_v1.metta" \
-		METAMATH_NORMALIZED_PACK_FACTS_V1="$$mutation_dir/generated/normalized_parser_pack_facts_v1.metta" \
-		METAMATH_LEXICAL_ROOTS_V1="$$mutation_dir/generated/lexical_roots_v1.answers" \
-		METAMATH_LEXICAL_NFA_V1="$$mutation_dir/generated/lexical_nfa_v1.answers" \
-		METAMATH_EMPTY_GUARD_ANSWERS_V1="$$mutation_dir/generated/empty_guard_v1.answers" \
-		METAMATH_EMPTY_GUARD_EVIDENCE_V1="$$mutation_dir/generated/empty_guard_v1.evidence" \
-		METAMATH_ACTION_BYTECODE_V1="$$mutation_dir/generated/action_bytecode_v1.answers" \
-		METAMATH_OCCURRENCE_FOLD_V1="$$mutation_dir/generated/occurrence_fold_v1.answers" \
-		METAMATH_OCCURRENCE_SPAN_MASK_V1="$$mutation_dir/generated/occurrence_span_mask_v1.answers" \
-		METAMATH_STATE_PROGRAM_V1="$$mutation_dir/generated/state_program_v1.answers" \
-		METAMATH_CURSOR_FOLD_GENERATED_C_V1="$$mutation_dir/generated/syntax_cursor_fold_v1.generated.c" \
-		METAMATH_COMPILED_CURSOR_V1="$$mutation_dir/generated/syntax_cursor_fold_v1.generated.so" \
-		METAMATH_LANGDEF_MANIFEST_V1="$$mutation_dir/langdef.metta" \
-		METAMATH_LANGDEF_LOCK_V1="$$mutation_dir/generated/langdef_lock_v1.metta" \
-		METAMATH_FOLD_PART_DIR_V1="$$mutation_dir/fold-parts" \
-		METAMATH_OCCURRENCE_SPAN_MASK_STAGE_DIR_V1="$$mutation_dir/occurrence-span-mask-parts" \
-		METAMATH_STATE_PART_DIR_V1="$$mutation_dir/state-parts" \
+		METAMATH_LANGDEF_DIR_V1="$$mutation_dir" \
+		$(call METAMATH_LANGDEF_STAGE_DIRS_V1,$$mutation_dir) \
 		generate-metamath-cogslt-langdef-v1 >/dev/null; \
 	$(MAKE) --no-print-directory BUILD=$(BUILD) ENABLE_LIB_PROLOG=0 \
 		build-parser-pack-cursor-generated-v1 \
@@ -17199,12 +17197,74 @@ test-metamath-cogslt-lowered-artifact-mutations-core-v1: $(BIN) \
 .PHONY: test-metamath-cogslt-every-rule-mutations-v1 \
 	test-metamath-cogslt-every-rule-mutations-core-v1
 test-metamath-cogslt-every-rule-mutations-v1: \
-		test-metamath-cogslt-langdef-v1 $(GSLT_RULE_MUTATOR_V1_BIN)
+		test-metamath-cogslt-langdef-v1 $(GSLT_RULE_MUTATOR_V1_BIN) \
+		$(METAMATH_COGSLT_AUTHORED_RULE_MUTATION_EXEMPTIONS_V1) \
+		$(METAMATH_COGSLT_GENERATED_MUTATION_EXEMPTIONS_V1)
 	@set -uo pipefail; \
 	jobs='$(METAMATH_COGSLT_MUTATION_JOBS_V1)'; \
 	if [[ ! "$$jobs" =~ ^[1-9][0-9]*$$ ]]; then \
 		echo 'invalid coGSLT mutation job count' >&2; exit 1; \
 	fi; \
+	tab=$$'\t'; \
+	exempt=0; \
+	while IFS=$$'\t' read -r exempt_source exempt_rule exempt_mode \
+			exempt_artifact exempt_form exempt_lowered exempt_changed \
+			exempt_reason; do \
+		case "$$exempt_source" in ''|'#'*) continue ;; esac; \
+		source=; \
+		for candidate in $(METAMATH_COGSLT_AUTHORED_RULE_SOURCES_V1); do \
+			if [[ "$$(basename "$$candidate")" == "$$exempt_source" ]]; then \
+				source=$$candidate; \
+			fi; \
+		done; \
+		artifact=$(METAMATH_LANGDEF_GENERATED_DIR_V1)/$$exempt_artifact; \
+		changed_known=1; \
+		for name in $$exempt_changed; do \
+			if [[ "$$name" == */* || \
+				! -f "$(METAMATH_LANGDEF_GENERATED_DIR_V1)/$$name" ]]; then \
+				changed_known=0; \
+			fi; \
+		done; \
+		if [[ -z "$$source" || -z "$$exempt_rule" || \
+			"$$exempt_artifact" == */* || ! -f "$$artifact" || \
+			-z "$$exempt_form" || -z "$$exempt_lowered" || \
+			"$$changed_known" -ne 1 || -z "$$exempt_reason" || \
+			" $$exempt_changed " != *" $$exempt_artifact "* ]] || \
+			[[ "$$exempt_mode" != delete && "$$exempt_mode" != falsify ]]; then \
+			printf 'malformed authored-rule exemption: %s %s %s\n' \
+				"$$exempt_source" "$$exempt_rule" "$$exempt_mode" >&2; \
+			exit 1; \
+		fi; \
+		if [[ "$$($(GSLT_RULE_MUTATOR_V1_BIN) list --source "$$source" | \
+			grep -cxF -- "$$exempt_rule")" -ne 1 ]]; then \
+			printf 'exemption names no rule listed once in %s: %s\n' \
+				"$$source" "$$exempt_rule" >&2; \
+			exit 1; \
+		fi; \
+		if [[ "$$(grep -c '' "$$artifact")" -ne \
+			"$$($(GSLT_RULE_MUTATOR_V1_BIN) list-forms \
+				--source "$$artifact" | grep -c '')" ]]; then \
+			printf 'an exempt artifact must hold one form per line: %s\n' \
+				"$$artifact" >&2; \
+			exit 1; \
+		fi; \
+		if [[ "$$(grep -cxF -- "$$exempt_form" "$$artifact")" -ne 1 ]]; then \
+			printf 'exemption names no form generated once in %s: %s\n' \
+				"$$artifact" "$$exempt_form" >&2; \
+			exit 1; \
+		fi; \
+		for candidate in $(METAMATH_COGSLT_GENERATED_FORM_ARTIFACTS_V1); do \
+			if [[ "$$(basename "$$candidate")" == "$$exempt_artifact" && \
+				"$$(cut -f1-3 $(METAMATH_COGSLT_GENERATED_MUTATION_EXEMPTIONS_V1) | \
+				grep -cxF -- "$$exempt_artifact$$tab$$exempt_mode$$tab$$exempt_form")" \
+				-ne 1 ]]; then \
+				printf 'authored-rule exemption names a form whose %s mutation is not exempt: %s %s\n' \
+					"$$exempt_mode" "$$exempt_source" "$$exempt_rule" >&2; \
+				exit 1; \
+			fi; \
+		done; \
+		exempt=$$((exempt + 1)); \
+	done <$(METAMATH_COGSLT_AUTHORED_RULE_MUTATION_EXEMPTIONS_V1); \
 	status=0; pids=(); \
 	for ((shard = 0; shard < jobs; shard++)); do \
 		$(MAKE) --no-print-directory BUILD=$(BUILD) ENABLE_LIB_PROLOG=0 \
@@ -17228,20 +17288,33 @@ test-metamath-cogslt-every-rule-mutations-v1: \
 		done < <($(GSLT_RULE_MUTATOR_V1_BIN) list --source "$$source"); \
 	done; \
 	total=$$((rule_count * 2)); \
-	printf '(MetamathCoGSLTEveryRuleMutationV1Summary %d %d 0)\n' \
-		"$$total" "$$total"
+	printf '(MetamathCoGSLTEveryRuleMutationV1Summary %d %d 0 %d %d)\n' \
+		"$$total" "$$((total - exempt))" "$$exempt" "$$jobs"
 
 test-metamath-cogslt-every-rule-mutations-core-v1: $(BIN) \
-		$(GSLT_RULE_MUTATOR_V1_BIN)
+		$(GSLT_RULE_MUTATOR_V1_BIN) \
+		$(LANGDEF_PROOF_VERDICT_DRIVER_V1) \
+		$(METAMATH_PROOF_BACKEND_VERDICTS_V1) \
+		$(METAMATH_COGSLT_AUTHORED_RULE_MUTATION_EXEMPTIONS_V1)
 	@if [[ -z "$(strip $(GSLT2PARSE_COMPILER_ROOT))" ]]; then \
 		echo 'set GSLT2PARSE_COMPILER_ROOT to the parser-pack compiler source directory'; \
 		exit 1; \
 	fi
 	@set -uo pipefail; \
-	mutation_dir=$$(mktemp -d runtime/metamath-cogslt-every-rule.XXXXXX); \
+	mutation_dir=$$(mktemp -d runtime/metamath-cogslt-every-rule-XXXXXX); \
 	trap 'rm -rf "$$mutation_dir"' EXIT INT TERM; \
 	mkdir -p "$$mutation_dir/generated"; \
 	cp $(METAMATH_LANGDEF_DIR_V1)/*.metta "$$mutation_dir/"; \
+	registry_root=$$(realpath runtime); \
+	runtime_bin=$$(realpath $(BIN)); \
+	tab=$$'\t'; \
+	declare -A exempt_lowerings=(); \
+	while IFS=$$'\t' read -r exempt_source exempt_rule exempt_mode \
+			exempt_artifact exempt_form exempt_lowered exempt_changed \
+			exempt_reason; do \
+		case "$$exempt_source" in ''|'#'*) continue ;; esac; \
+		exempt_lowerings["$$exempt_source$$tab$$exempt_rule$$tab$$exempt_mode"]="$$exempt_artifact$$tab$$exempt_form$$tab$$exempt_lowered$$tab$$exempt_changed"; \
+	done <$(METAMATH_COGSLT_AUTHORED_RULE_MUTATION_EXEMPTIONS_V1); \
 	source_filter='$(METAMATH_COGSLT_MUTATION_SOURCE_FILTER_V1)'; \
 	rule_filter='$(METAMATH_COGSLT_MUTATION_RULE_FILTER_V1)'; \
 	shard_count='$(METAMATH_COGSLT_MUTATION_SHARD_COUNT_V1)'; \
@@ -17282,17 +17355,32 @@ test-metamath-cogslt-every-rule-mutations-core-v1: $(BIN) \
 		echo 'no authored coGSLT rules selected' >&2; exit 1; \
 	fi; \
 	expected=$$((rule_count * mode_count)); \
-	total=0; killed=0; inert=0; \
+	total=0; killed=0; inert=0; exempt=0; rejected=0; witnessed=0; audited=0; \
 	: >"$$mutation_dir/inert.tsv"; \
 	generate_case() { \
 		timeout 300 $(MAKE) --no-print-directory \
 			BUILD=$(BUILD) ENABLE_LIB_PROLOG=0 \
 			GSLT2PARSE_COMPILER_ROOT="$(GSLT2PARSE_COMPILER_ROOT)" \
 			METAMATH_LANGDEF_DIR_V1="$$mutation_dir" \
-			METAMATH_FOLD_PART_DIR_V1="$$mutation_dir/fold-parts" \
-			METAMATH_STATE_PART_DIR_V1="$$mutation_dir/state-parts" \
+			$(call METAMATH_LANGDEF_STAGE_DIRS_V1,$$mutation_dir) \
 			generate-metamath-cogslt-langdef-v1 \
 			>"$$mutation_dir/generate.log" 2>&1; \
+	}; \
+	lowers_to_exempt_form() { \
+		local artifact form lowered changed file observed; \
+		IFS=$$'\t' read -r artifact form lowered changed <<<"$$1"; \
+		diff "$(METAMATH_LANGDEF_GENERATED_DIR_V1)/$$artifact" \
+			"$$mutation_dir/generated/$$artifact" | \
+			rg '^[<>] ' >"$$mutation_dir/lowering.txt"; \
+		{ printf '< %s\n' "$$form"; \
+			if [[ "$$lowered" != - ]]; then printf '> %s\n' "$$lowered"; fi; } | \
+			cmp -s - "$$mutation_dir/lowering.txt" || return 1; \
+		observed=$$(for file in "$$mutation_dir"/generated/*; do \
+			cmp -s "$$file" \
+				"$(METAMATH_LANGDEF_GENERATED_DIR_V1)/$${file##*/}" || \
+				printf '%s\n' "$${file##*/}"; \
+		done | LC_ALL=C sort); \
+		[[ "$$observed" == "$$(printf '%s\n' $$changed | LC_ALL=C sort)" ]]; \
 	}; \
 	public_witness_changed() { \
 		output=$$(CETTA_LANGDEF_TEST_MANIFEST="$$mutation_dir/langdef.metta" \
@@ -17300,6 +17388,26 @@ test-metamath-cogslt-every-rule-mutations-core-v1: $(BIN) \
 			tests/langdef/metamath/langdef_parse.metta 2>&1); \
 		status=$$?; \
 		[[ "$$status" -ne 0 ]] || printf '%s\n' "$$output" | rg -q '\(Error '; \
+	}; \
+	audit_witness_changed() { \
+		local expected database status observed; \
+		while IFS=$$'\t' read -r expected database; do \
+			case "$$expected" in ''|'#'*) continue ;; esac; \
+			status=0; \
+			CETTA_LANGDEF_ROOT="$$registry_root" \
+			CETTA_LANGDEF_BIN="$$runtime_bin" \
+			CETTA_LANGDEF_MANIFEST="$$mutation_dir/langdef.metta" \
+			CETTA_LANGDEF_PROOF_BACKEND=generated-relational-audit-v1 \
+			timeout 180 $(LANGDEF_PROOF_VERDICT_DRIVER_V1) "$$database" \
+				</dev/null >/dev/null 2>&1 || status=$$?; \
+			case "$$status" in \
+			0) observed=pass ;; \
+			1) observed=fail ;; \
+			*) observed=undecided ;; \
+			esac; \
+			[[ "$$observed" == "$$expected" ]] || return 0; \
+		done <$(METAMATH_PROOF_BACKEND_VERDICTS_V1); \
+		return 1; \
 	}; \
 	candidate_ordinal=0; \
 	for source in $(METAMATH_COGSLT_AUTHORED_RULE_SOURCES_V1); do \
@@ -17327,31 +17435,55 @@ test-metamath-cogslt-every-rule-mutations-core-v1: $(BIN) \
 					exit 1; \
 				fi; \
 				mv "$$mutation_dir/$$base.next" "$$mutation_dir/$$base"; \
-				if ! generate_case; then \
+				exempt_key="$$base$$tab$$rule$$tab$$mode"; \
+				if [[ -n "$${exempt_lowerings[$$exempt_key]+exempt}" ]]; then \
+					if ! generate_case || \
+						! lowers_to_exempt_form \
+							"$${exempt_lowerings[$$exempt_key]}"; then \
+						printf 'exempt authored-rule mutation does not change exactly its listed form and files: %s\t%s\t%s\n' \
+							"$$base" "$$rule" "$$mode" >&2; \
+						exit 1; \
+					fi; \
+					exempt=$$((exempt + 1)); \
+					printf 'exempt: %s\t%s\t%s\n' "$$base" "$$rule" "$$mode"; \
+				elif ! generate_case; then \
 					killed=$$((killed + 1)); \
+					rejected=$$((rejected + 1)); \
 				elif public_witness_changed; then \
 					killed=$$((killed + 1)); \
+					witnessed=$$((witnessed + 1)); \
+				elif audit_witness_changed; then \
+					killed=$$((killed + 1)); \
+					audited=$$((audited + 1)); \
 				else \
 					inert=$$((inert + 1)); \
 					printf '%s\t%s\t%s\n' "$$base" "$$rule" "$$mode" | \
 						tee -a "$$mutation_dir/inert.tsv" >&2; \
 				fi; \
 				if (( total % 25 == 0 || total == expected )); then \
-					printf 'Metamath coGSLT rule mutations: %d/%d, killed=%d, inert=%d\n' \
-						"$$total" "$$expected" "$$killed" "$$inert"; \
+					printf 'Metamath coGSLT rule mutations: %d/%d, killed=%d, inert=%d, exempt=%d, rejected=%d, witnessed=%d, audited=%d\n' \
+						"$$total" "$$expected" "$$killed" "$$inert" "$$exempt" \
+						"$$rejected" "$$witnessed" "$$audited"; \
 				fi; \
 			done; \
 		done < <($(GSLT_RULE_MUTATOR_V1_BIN) list --source "$$source"); \
 		cp "$$source" "$$mutation_dir/$$base"; \
 	done; \
+	if [[ -z "$$source_filter" && -z "$$rule_filter" && \
+		"$$modes" == 'delete falsify' && "$$witnessed" -eq 0 ]]; then \
+		echo 'authored rules never reached a regenerated public witness' >&2; \
+		exit 1; \
+	fi; \
 	if [[ "$$total" -ne "$$expected" || \
-		$$((killed + inert)) -ne "$$expected" || "$$inert" -ne 0 ]]; then \
+		$$((killed + inert + exempt)) -ne "$$expected" || \
+		"$$inert" -ne 0 ]]; then \
 		echo 'inert authored coGSLT mutations remain' >&2; \
 		cat "$$mutation_dir/inert.tsv" >&2; \
 		exit 1; \
 	fi; \
-	printf '(MetamathCoGSLTEveryRuleMutationV1Summary %d %d %d)\n' \
-		"$$total" "$$killed" "$$inert"
+	printf '(MetamathCoGSLTEveryRuleMutationShardV1Summary %d %d %d %d %d %d %d)\n' \
+		"$$total" "$$killed" "$$inert" "$$exempt" "$$rejected" \
+		"$$witnessed" "$$audited"
 
 .PHONY: test-metamath-cogslt-generated-form-mutations-v1 \
 	test-metamath-cogslt-generated-form-mutations-driver-v1 \
@@ -17694,8 +17826,7 @@ test-metamath-cogslt-include-mutations-v1: \
 		$(MAKE) --no-print-directory BUILD=$(BUILD) ENABLE_LIB_PROLOG=0 \
 			GSLT2PARSE_COMPILER_ROOT="$(GSLT2PARSE_COMPILER_ROOT)" \
 			METAMATH_LANGDEF_DIR_V1="$$1" \
-			METAMATH_FOLD_PART_DIR_V1="$$1/fold-parts" \
-			METAMATH_STATE_PART_DIR_V1="$$1/state-parts" \
+			$(call METAMATH_LANGDEF_STAGE_DIRS_V1,$$1) \
 			generate-metamath-cogslt-langdef-v1 >/dev/null; \
 	}; \
 	require_changed_program() { \
@@ -17806,8 +17937,7 @@ test-metamath-cogslt-state-mutations-v1: test-metamath-cogslt-langdef-v1 \
 		$(MAKE) --no-print-directory BUILD=$(BUILD) ENABLE_LIB_PROLOG=0 \
 			GSLT2PARSE_COMPILER_ROOT="$(GSLT2PARSE_COMPILER_ROOT)" \
 			METAMATH_LANGDEF_DIR_V1="$$1" \
-			METAMATH_FOLD_PART_DIR_V1="$$1/fold-parts" \
-			METAMATH_STATE_PART_DIR_V1="$$1/state-parts" \
+			$(call METAMATH_LANGDEF_STAGE_DIRS_V1,$$1) \
 			generate-metamath-cogslt-langdef-v1 >/dev/null; \
 	}; \
 	require_changed_artifacts() { \
@@ -18066,6 +18196,20 @@ test-metamath-cogslt-state-mutations-v1: test-metamath-cogslt-langdef-v1 \
 	rg -q 'LangDef:StageRejected MetamathV1' <<<"$$mutation_output"; \
 	printf '%s\n' '(MetamathCoGSLTStateMutationV1Summary 17 17 0)'
 
+# Targeted mutations of proof_v1.metta, each regenerated with private stage
+# directories and imported through the mutant: the normal check's operands
+# must refuse to generate; the decoder's numbers and the unknown-label policy
+# must refuse the database; a label kind of the proof machine that no proof
+# action classifies must refuse to load; the $d candidates of a theorem read from the
+# active hypotheses (normal) or not computed at all (compressed) must admit
+# the invalid reuse of a theorem without its $d condition; the ordered
+# hypotheses read from the $d relation must refuse the reuse of a theorem with
+# an essential hypothesis.  Summary: mutants, killed, inert, exempt.  One
+# mutant is exempt: reading the hypothesis snapshot from the $d relation
+# changes the generated state program but no verdict, since the snapshot's
+# relation, mm-state-assertion-active-hypothesis, is read by no output of
+# MetamathV1 (generated_form_mutation_exemptions_v1.tsv gives the reason); the
+# gate requires that its database still imports.
 .PHONY: test-metamath-cogslt-proof-mutations-v1
 test-metamath-cogslt-proof-mutations-v1: test-metamath-cogslt-langdef-v1 \
 		$(BIN) $(GSLT_RULE_MUTATOR_V1_BIN) \
@@ -18083,14 +18227,14 @@ test-metamath-cogslt-proof-mutations-v1: test-metamath-cogslt-langdef-v1 \
 	compressed_disjoint_dir=$$(mktemp -d \
 		langdef/metamath-proof-compressed-disjoint.XXXXXX); \
 	hypothesis_dir=$$(mktemp -d langdef/metamath-proof-hypothesis.XXXXXX); \
-	trap 'rm -rf "$$check_dir" "$$decoder_dir" "$$policy_dir" "$$kind_dir" "$$disjoint_dir" "$$compressed_disjoint_dir" "$$hypothesis_dir"' \
+	snapshot_dir=$$(mktemp -d langdef/metamath-proof-snapshot.XXXXXX); \
+	trap 'rm -rf "$$check_dir" "$$decoder_dir" "$$policy_dir" "$$kind_dir" "$$disjoint_dir" "$$compressed_disjoint_dir" "$$hypothesis_dir" "$$snapshot_dir"' \
 		EXIT INT TERM; \
 	build_mutation() { \
 		$(MAKE) --no-print-directory BUILD=$(BUILD) ENABLE_LIB_PROLOG=0 \
 			GSLT2PARSE_COMPILER_ROOT="$(GSLT2PARSE_COMPILER_ROOT)" \
 			METAMATH_LANGDEF_DIR_V1="$$1" \
-			METAMATH_FOLD_PART_DIR_V1="$$1/fold-parts" \
-			METAMATH_STATE_PART_DIR_V1="$$1/state-parts" \
+			$(call METAMATH_LANGDEF_STAGE_DIRS_V1,$$1) \
 			generate-metamath-cogslt-langdef-v1 >/dev/null; \
 	}; \
 	require_changed_artifacts() { \
@@ -18110,7 +18254,8 @@ test-metamath-cogslt-proof-mutations-v1: test-metamath-cogslt-langdef-v1 \
 			-e "!(println! (langdef:import-file &mutation-langdef \"$$2\"))"; \
 	}; \
 	for mutation_dir in "$$check_dir" "$$decoder_dir" "$$policy_dir" "$$kind_dir" \
-		"$$disjoint_dir" "$$compressed_disjoint_dir" "$$hypothesis_dir"; do \
+		"$$disjoint_dir" "$$compressed_disjoint_dir" "$$hypothesis_dir" \
+		"$$snapshot_dir"; do \
 		cp -R $(METAMATH_LANGDEF_DIR_V1)/. "$$mutation_dir/"; \
 	done; \
 	sed '/    (rule mm-proof-normal-check/,/      (body))/s/mm-label mm-symbol mm-proof-step/mm-label mm-proof-step mm-proof-step/' \
@@ -18153,39 +18298,40 @@ test-metamath-cogslt-proof-mutations-v1: test-metamath-cogslt-langdef-v1 \
 	require_changed_artifacts "$$kind_dir"; \
 	mutation_output=$$(import_result "$$kind_dir" \
 		tests/support/metamath_mini_thm_v0.mm); \
-	rg -q 'LangDef:StageRejected MetamathV1' <<<"$$mutation_output"; \
-	sed '/    (rule mm-proof-normal-snapshot-disjoint/,/      (body))/s/mm-state-disjoint-variable/mm-state-active-hypothesis/' \
+	rg -q 'exact action selector is missing or repeats a source kind' \
+		<<<"$$mutation_output"; \
+	sed '/    (rule mm-proof-normal-select-disjoint-left-mandatory/,/      (body))/s/mm-state-disjoint-variable/mm-state-active-hypothesis/' \
 		"$$disjoint_dir/proof_v1.metta" \
 		>"$$disjoint_dir/proof_v1.mutated"; \
 	mv "$$disjoint_dir/proof_v1.mutated" "$$disjoint_dir/proof_v1.metta"; \
-	rg -q -U 'mm-proof-normal-snapshot-disjoint(.|\n)*mm-state-active-hypothesis' \
+	rg -q -U 'mm-proof-normal-select-disjoint-left-mandatory(.|\n)*mm-state-active-hypothesis' \
 		"$$disjoint_dir/proof_v1.metta"; \
 	build_mutation "$$disjoint_dir"; \
 	require_changed_artifacts "$$disjoint_dir"; \
 	mutation_output=$$(import_result "$$disjoint_dir" \
-		tests/langdef/metamath/positive_theorem_disjoint_substitution.mm); \
-	rg -q 'LangDef:StageRejected MetamathV1' \
+		tests/langdef/metamath/invalid_theorem_reused_missing_disjoint.mm); \
+	rg -q 'LangDef:Imported MetamathV1' \
 		<<<"$$mutation_output"; \
 	$(GSLT_RULE_MUTATOR_V1_BIN) mutate \
 		--source "$$compressed_disjoint_dir/proof_v1.metta" \
 		--out "$$compressed_disjoint_dir/proof_v1.mutated" \
-		--rule mm-proof-compressed-snapshot-disjoint --mode falsify; \
+		--rule mm-proof-compressed-select-disjoint-left-mandatory --mode falsify; \
 	mv "$$compressed_disjoint_dir/proof_v1.mutated" \
 		"$$compressed_disjoint_dir/proof_v1.metta"; \
-	rg -q -U 'mm-proof-compressed-snapshot-disjoint(.|\n)*state-noop-v1' \
+	rg -q -U 'mm-proof-compressed-select-disjoint-left-mandatory(.|\n)*state-noop-v1' \
 		"$$compressed_disjoint_dir/proof_v1.metta"; \
 	build_mutation "$$compressed_disjoint_dir"; \
 	require_changed_artifacts "$$compressed_disjoint_dir"; \
 	mutation_output=$$(import_result "$$compressed_disjoint_dir" \
-		tests/langdef/metamath/positive_theorem_compressed_disjoint_substitution.mm); \
-	rg -q 'LangDef:StageRejected MetamathV1' \
+		tests/langdef/metamath/invalid_theorem_compressed_reused_missing_disjoint.mm); \
+	rg -q 'LangDef:Imported MetamathV1' \
 		<<<"$$mutation_output"; \
-	sed '/    (rule mm-proof-normal-snapshot-hypotheses/,/      (body))/s/mm-state-active-hypothesis/mm-state-disjoint-variable/' \
+	sed '/    (rule mm-proof-normal-order-hypotheses/,/      (body))/s/mm-state-active-hypothesis/mm-state-disjoint-variable/' \
 		"$$hypothesis_dir/proof_v1.metta" \
 		>"$$hypothesis_dir/proof_v1.mutated"; \
 	mv "$$hypothesis_dir/proof_v1.mutated" \
 		"$$hypothesis_dir/proof_v1.metta"; \
-	rg -q -U 'mm-proof-normal-snapshot-hypotheses(.|\n)*mm-state-disjoint-variable' \
+	rg -q -U 'mm-proof-normal-order-hypotheses(.|\n)*mm-state-disjoint-variable' \
 		"$$hypothesis_dir/proof_v1.metta"; \
 	build_mutation "$$hypothesis_dir"; \
 	require_changed_artifacts "$$hypothesis_dir"; \
@@ -18193,7 +18339,20 @@ test-metamath-cogslt-proof-mutations-v1: test-metamath-cogslt-langdef-v1 \
 		tests/langdef/metamath/positive_theorem_reused_essential.mm); \
 	rg -q 'LangDef:StageRejected MetamathV1' \
 		<<<"$$mutation_output"; \
-	printf '%s\n' '(MetamathCoGSLTProofMutationV1Summary 7 7 0)'
+	sed '/    (rule mm-proof-normal-snapshot-hypotheses/,/      (body))/s/mm-state-active-hypothesis/mm-state-disjoint-variable/' \
+		"$$snapshot_dir/proof_v1.metta" \
+		>"$$snapshot_dir/proof_v1.mutated"; \
+	mv "$$snapshot_dir/proof_v1.mutated" \
+		"$$snapshot_dir/proof_v1.metta"; \
+	rg -q -U 'mm-proof-normal-snapshot-hypotheses(.|\n)*mm-state-disjoint-variable' \
+		"$$snapshot_dir/proof_v1.metta"; \
+	build_mutation "$$snapshot_dir"; \
+	require_changed_artifacts "$$snapshot_dir"; \
+	mutation_output=$$(import_result "$$snapshot_dir" \
+		tests/langdef/metamath/positive_theorem_reused_essential.mm); \
+	rg -q 'LangDef:Imported MetamathV1' \
+		<<<"$$mutation_output"; \
+	printf '%s\n' '(MetamathCoGSLTProofMutationV1Summary 8 7 0 1)'
 
 
 
@@ -24147,6 +24306,7 @@ example-prime-william-biluk: $(BIN)
 	echo "PASS: WILLIAM-guided example proof is independently admitted by Prime"
 
 .PHONY: example-petta-recursive-chain-division
+test-petta-semantics: example-petta-recursive-chain-division
 example-petta-recursive-chain-division: $(BIN)
 	@actual=$$(timeout 20 $(CETTA_BIN_INVOKE) --quiet --lang petta \
 		examples/petta/recursive_chain_division.metta 2>&1); \
@@ -25593,6 +25753,20 @@ else
 	@echo "SKIP: SWI-Prolog link verification (BUILD=$(BUILD_CANON) has lib-prolog disabled)"
 endif
 .PHONY: test-lib-prolog-build-config
+
+.PHONY: test-petta-function-table
+test-petta-libpl: test-petta-function-table
+test-petta-function-table: $(BIN) tests/petta/function_table_prolog.metta \
+		tests/petta/function_table_prolog.expected
+	@set -eu -o pipefail; \
+	if [ "$(LIB_PROLOG_ENABLED)" != 1 ]; then \
+		echo "SKIP: the function-table test requires embedded Prolog"; exit 0; \
+	fi; \
+	for open in 0 1; do for prepared in 0 1; do \
+		CETTA_OPEN_EQUATIONS_REFERENCE=$$open CETTA_PREPARED_PURE_REFERENCE=$$prepared \
+		$(CETTA_BIN_INVOKE) --lang petta tests/petta/function_table_prolog.metta \
+			| diff -u tests/petta/function_table_prolog.expected /dev/stdin; \
+	done; done
 
 .PHONY: test-petta-libpl-read-evidence
 test-petta-libpl: test-petta-libpl-read-evidence
@@ -27122,11 +27296,22 @@ test-petta-tabled-shared-and-runtime: $(BIN)
 # tabled-lattice: the results for each instance of a tabled call joined (min
 # or max) inside the fixpoint, against SWI's mode-directed tabling through the
 # embedded Prolog on 40 seeded graphs, and min and max against the functions'
-# own selection over the same answers.
+# own selection over the same answers.  The extended profile gives the same
+# answers, its tables over heads decided at run time kept while every call
+# they resolve is effect-free, a lambda's call by its body, a lattice join's
+# calls included (tabled_dynamic_heads).  Every run is bounded.
 .PHONY: test-petta-tabled-lattice
-test-petta-tabled-lattice: $(BIN)
+test-petta-tabled-lattice: $(BIN) tests/petta/tabled_inert_heads.metta tests/petta/tabled_inert_heads.expected \
+		tests/petta/tabled_dynamic_heads.metta tests/petta/tabled_dynamic_heads.expected \
+		tests/petta/tabled_dynamic_heads.extended.expected
 	@actual=runtime/test-petta-tabled-lattice.out; \
-	./$(BIN) --lang petta tests/petta/tabled_lattice.metta >"$$actual" 2>&1; \
+	timeout 60 ./$(BIN) --lang petta tests/petta/tabled_lattice.metta >"$$actual" 2>&1 || { \
+		echo "FAIL: tabled_lattice did not end"; exit 1; }; \
+	diff -u tests/petta/tabled_lattice.expected "$$actual"
+	@actual=runtime/test-petta-tabled-lattice-extended.out; \
+	timeout 60 ./$(BIN) --lang petta --profile extended tests/petta/tabled_lattice.metta \
+		>"$$actual" 2>&1 || { \
+		echo "FAIL: tabled_lattice did not end in the extended profile"; exit 1; }; \
 	diff -u tests/petta/tabled_lattice.expected "$$actual"
 	@actual=runtime/test-petta-tabled-lattice-join-error.out; \
 	if ./$(BIN) --lang petta tests/petta/tabled_lattice_join_error.metta >"$$actual" 2>&1; then \
@@ -27138,7 +27323,44 @@ test-petta-tabled-lattice: $(BIN)
 			tests/petta/tabled_lattice_selection.metta >"$$actual" 2>&1; \
 		diff -u tests/petta/tabled_lattice_selection.expected "$$actual"; \
 	done
-	@echo "PASS: tabled-lattice joins each call instance's results by min, max or a function of two arguments inside the fixpoint: shortest paths and reachable sets on cyclic graphs terminate, and on 40 seeded graphs every pair's shortest and longest path and every node's reachable set equal SWI's mode-directed tabling (min, max, lattice(J/3)); min and max join as the functions select, constants and ties included; a plain table keeps every cost; a join giving two values is reported"
+	@set -eu; actual=runtime/test-petta-tabled-inert-heads.out; \
+	for route in tier machine generic; do \
+		case $$route in \
+			tier) machine=1; reference=;; \
+			machine) machine=1; reference=1;; \
+			generic) machine=0; reference=;; \
+		esac; \
+		for profile in "" "--profile extended"; do \
+			CETTA_PETTA_SEARCH_MACHINE=$$machine \
+			CETTA_OPEN_EQUATIONS_REFERENCE=$$reference timeout 60 ./$(BIN) \
+				--lang petta $$profile tests/petta/tabled_inert_heads.metta \
+				>"$$actual" 2>&1 || { \
+				echo "FAIL: tabled_inert_heads did not end ($$route $$profile)"; exit 1; }; \
+			diff -u tests/petta/tabled_inert_heads.expected "$$actual"; \
+		done; \
+	done
+	@set -eu; actual=runtime/test-petta-tabled-dynamic-heads.out; \
+	for route in tier machine generic; do \
+		case $$route in \
+			tier) machine=1; reference=;; \
+			machine) machine=1; reference=1;; \
+			generic) machine=0; reference=;; \
+		esac; \
+		for profile in default extended; do \
+			flags=; expected=tests/petta/tabled_dynamic_heads.expected; \
+			if [ $$profile = extended ]; then \
+				flags="--profile extended"; \
+				expected=tests/petta/tabled_dynamic_heads.extended.expected; \
+			fi; \
+			CETTA_PETTA_SEARCH_MACHINE=$$machine \
+			CETTA_OPEN_EQUATIONS_REFERENCE=$$reference timeout 60 ./$(BIN) \
+				--lang petta $$flags tests/petta/tabled_dynamic_heads.metta \
+				>"$$actual" 2>&1 || { \
+				echo "FAIL: tabled_dynamic_heads did not end ($$route $$profile)"; exit 1; }; \
+			diff -u $$expected "$$actual"; \
+		done; \
+	done
+	@echo "PASS: tabled-lattice joins each call instance's results by min, max or a function of two arguments inside the fixpoint: shortest paths and reachable sets on cyclic graphs terminate, and on 40 seeded graphs every pair's shortest and longest path and every node's reachable set equal SWI's mode-directed tabling (min, max, lattice(J/3)); min and max join as the functions select, constants and ties included; a plain table keeps every cost; a join giving two values is reported; answers headed by a number, a string or () are data, and their relations are tabled in both profiles on the three routes; in the extended profile the same file ends with the same answers, and a declared table over heads decided at run time is kept while every call it resolves is effect-free, a lambda's call by its body, and abandoned at the first that can reach an effect, a lattice join's call included, whose calls then run untabled, each effect as written, on the three routes"
 
 # A let pattern headed by a variable: PeTTa dispatches it at run time.  A
 # head first bound by the pattern keeps it data, so the compiled tier and the
@@ -27391,10 +27613,104 @@ test-petta-type-policy: $(BIN)
 			exit 1; \
 		fi; \
 	done; \
-	echo "PASS: PeTTa type policy qualifies pinned base semantics and explicit extended observations on both routes"
+	fixture=type_policy_builtin_demands; \
+	for route in generic compiled; do \
+		if [ $$route = generic ]; then \
+			actual=$$(CETTA_PETTA_SEARCH_MACHINE=0 $(CETTA_BIN_INVOKE) \
+				--lang petta --profile extended tests/petta/$$fixture.metta); \
+		else \
+			actual=$$(CETTA_TCALC_EVAL=always $(CETTA_BIN_INVOKE) \
+				--lang petta --profile extended tests/petta/$$fixture.metta); \
+		fi; \
+		if [ "$$actual" != "$$(cat tests/petta/$$fixture.expected)" ]; then \
+			echo "FAIL: PeTTa type policy $$fixture ($$route extended)"; \
+			diff -u tests/petta/$$fixture.expected <(printf '%s\n' "$$actual"); \
+			exit 1; \
+		fi; \
+	done; \
+	echo "PASS: PeTTa type policy qualifies pinned base semantics and explicit extended observations on both routes, the builtin demands also in the generic evaluator and compiled"
 
 test-petta-search-machine: test-petta-type-policy
 test-petta-semantics: test-petta-type-policy
+
+# A partial value carries, invisibly, the type evidence of the arguments it
+# has taken, and a completion reached by a dispatch decided at run time
+# continues its typed call from that evidence: each route (a variable, a
+# function's result, if, case, superpose, eval, a space, a lambda, a fold's
+# step) with a completion the evidence licenses and one it refuses; every
+# observation (printing, ==, matching, get-type, sorting, unique, storage in
+# a space) sees two partials that differ only in their evidence as one atom.
+# A space keeps each copy's evidence however the copy came there: one batch,
+# a copy of the whole space, a module's atoms copied or read through an
+# import.  Exact output, on the tier, in the machine and in the generic
+# evaluator, under both profiles.
+PETTA_PARTIAL_EVIDENCE_FIXTURES = type_partial_dispatch_routes \
+	type_partial_evidence_invisible type_partial_head_forms \
+	type_partial_evidence_spaces
+PETTA_PARTIAL_EVIDENCE_MODULES = type_partial_evidence_module \
+	type_partial_evidence_module_as
+.PHONY: test-petta-partial-evidence
+test-petta-type-policy: test-petta-partial-evidence
+test-petta-partial-evidence: $(BIN) \
+		$(foreach f,$(PETTA_PARTIAL_EVIDENCE_FIXTURES),tests/petta/$(f).metta tests/petta/$(f).expected) \
+		$(foreach f,$(PETTA_PARTIAL_EVIDENCE_MODULES),tests/petta/$(f).metta)
+	@set -eu; mkdir -p runtime; \
+	for fixture in $(PETTA_PARTIAL_EVIDENCE_FIXTURES); do \
+		for route in tier machine generic; do \
+			case $$route in \
+				tier) machine=1; reference=;; \
+				machine) machine=1; reference=1;; \
+				generic) machine=0; reference=;; \
+			esac; \
+			for profile in "" "--profile extended"; do \
+				CETTA_PETTA_SEARCH_MACHINE=$$machine \
+				CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+					--lang petta $$profile tests/petta/$$fixture.metta \
+					> runtime/petta-partial-evidence.out 2>&1 || { \
+					echo "FAIL: $$fixture exited ($$route $$profile)"; \
+					cat runtime/petta-partial-evidence.out; exit 1; }; \
+				if ! cmp -s tests/petta/$$fixture.expected runtime/petta-partial-evidence.out; then \
+					echo "FAIL: partial evidence, $$fixture ($$route $$profile)"; \
+					diff -u tests/petta/$$fixture.expected runtime/petta-partial-evidence.out | head -40; \
+					exit 1; \
+				fi; \
+			done; \
+		done; \
+	done
+	@echo "PASS: a partial value's type evidence licenses its completion on every run-time route and no observation sees it, on the tier, in the machine and in the generic evaluator, under both profiles"
+
+# The same in a space whose atoms live in the pathmap backend, which a build
+# with the bridge offers: under the extended profile, on the three routes.
+.PHONY: test-petta-partial-evidence-pathmap
+ifeq ($(ENABLE_PATHMAP_SPACE),1)
+test-petta-partial-evidence-pathmap: $(BIN) \
+		tests/petta/type_partial_evidence_pathmap.metta \
+		tests/petta/type_partial_evidence_pathmap.expected
+	@set -eu; mkdir -p runtime; \
+	fixture=type_partial_evidence_pathmap; \
+	for route in tier machine generic; do \
+		case $$route in \
+			tier) machine=1; reference=;; \
+			machine) machine=1; reference=1;; \
+			generic) machine=0; reference=;; \
+		esac; \
+		CETTA_PETTA_SEARCH_MACHINE=$$machine \
+		CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+			--lang petta --profile extended tests/petta/$$fixture.metta \
+			> runtime/petta-partial-evidence-pathmap.out 2>&1 || { \
+			echo "FAIL: $$fixture exited ($$route)"; \
+			cat runtime/petta-partial-evidence-pathmap.out; exit 1; }; \
+		if ! cmp -s tests/petta/$$fixture.expected runtime/petta-partial-evidence-pathmap.out; then \
+			echo "FAIL: partial evidence in a pathmap space ($$route)"; \
+			diff -u tests/petta/$$fixture.expected runtime/petta-partial-evidence-pathmap.out | head -40; \
+			exit 1; \
+		fi; \
+	done
+	@echo "PASS: a pathmap space keeps each copy's type evidence, on the tier, in the machine and in the generic evaluator"
+else
+test-petta-partial-evidence-pathmap:
+	$(call reexec_pathmap_bridge_or_skip,partial evidence in a pathmap space,$@)
+endif
 
 .PHONY: test-petta-named-arity-source-cache
 test-petta-named-arity-source-cache: $(BIN)
@@ -27407,6 +27723,16 @@ test-petta-named-arity-source-cache: $(BIN)
 		test "$$actual" = "$$expected"; \
 	done; \
 	echo "PASS: shared source-arity cache preserves mutation, partial calls and duplicates"
+
+.PHONY: test-petta-prepared-constructor-answers
+test-petta-search-machine: test-petta-prepared-constructor-answers
+test-petta-prepared-constructor-answers: $(BIN)
+	@set -eu -o pipefail; \
+	for prepared in 0 1; do \
+		CETTA_PREPARED_PURE_REFERENCE=$$prepared $(CETTA_BIN_INVOKE) \
+			--lang petta tests/petta/prepared_constructor_answers.metta \
+			| diff -u tests/petta/prepared_constructor_answers.expected /dev/stdin; \
+	done
 
 test-petta-search-machine: $(PETTA_SEARCH_MACHINE_TEST_BIN) $(BIN) test-search-controller test-controller-diversity test-petta-machine-trace-config test-petta-capability-ledger test-petta-specializer-relevance-filter test-petta-extended-query-algebra test-petta-prepared-register-loop test-petta-specialized-pure-call test-petta-memoization test-petta-match-existence-fusion test-petta-fresh-frame-occurs-check test-petta-equation-slot-admission test-petta-equation-template-c0 test-petta-relational-equation-view test-petta-argv-native test-petta-activation-admission-cache test-petta-activation-scalar-if test-petta-match-region-hole test-petta-binding-region-hole test-petta-rule-frame-region test-petta-deterministic-region-scalability test-petta-body-resume-segment test-petta-match-decision-tree-repository test-petta-match-decision-shape-receipt test-petta-activation-anonymous-hole test-petta-activation-scalar-argument-segment test-petta-activation-pure-data-segment test-petta-match-decision-equality test-match-closed-expression-decision test-petta-translation-time-callability test-petta-tabled-shared-and-runtime test-petta-tabled-lattice
 	@env -u CETTA_PETTA_EQUATION_BODY_ACTIVATION \
@@ -28412,7 +28738,7 @@ test-petta-search-machine: $(PETTA_SEARCH_MACHINE_TEST_BIN) $(BIN) test-search-c
 	expected=$$(cat \
 		tests/petta/search_machine_tabled_effect_boundary.base.expected); \
 	if [ "$$result" != "$$expected" ]; then \
-		echo "FAIL: PeTTa static-world table lifecycle"; \
+		echo "FAIL: a program change computes the PeTTa table afresh"; \
 		diff <(printf '%s\n' "$$expected") \
 			<(printf '%s\n' "$$result") | head -40; \
 		exit 1; \
@@ -28439,8 +28765,7 @@ test-petta-search-machine: $(PETTA_SEARCH_MACHINE_TEST_BIN) $(BIN) test-search-c
 		printf '%s\n' "$$effect_table_stats"; \
 		exit 1; \
 	fi; \
-	for stem in library_descriptor translator_rule tabled_call \
-			intensional_provenance; do \
+	for stem in translator_rule tabled_call intensional_provenance; do \
 		result=$$(CETTA_PETTA_SEARCH_MACHINE=1 ./$(BIN) --lang petta \
 			tests/petta/unsupported/$$stem.metta 2>&1); \
 		expected=$$(cat tests/petta/unsupported/$$stem.expected); \
@@ -28568,7 +28893,8 @@ PETTA_SEMANTIC_EXACT_STREAM_STEMS = \
 	hyperpose_shared_space_sloppy_update hyperpose_shared_space_transactions \
 	hyperpose_capture_alias_transfer hyperpose_nested_transaction \
 	foldall_open_match_collection named_space_substitution \
-	profile_petta_base_extension_boundary conjunctive_match_count_semantics \
+	profile_petta_base_extension_boundary profile_petta_base_builtin_policy \
+	conjunctive_match_count_semantics \
 	search_machine_relational_head_phases search_machine_relational_output_phases \
 	search_machine_pinned_removal_visibility search_machine_admission_revisions \
 	stream_alpha_unique root_builtin_argument_demand computed_value_arguments \
@@ -28891,7 +29217,10 @@ IMAGE_PATH_COLLISION_OBJ = runtime/image-path-collisions-$(BUILD_OBJ_TAG).o
 IMAGE_PATH_COLLISION_BIN = runtime/test-image-path-collisions-$(BUILD_OBJ_TAG)
 $(IMAGE_PATH_COLLISION_OBJ): src/space_path_index.c src/space_path_index.h $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_TEST_PATH_TERM_KEY_COLLISIONS=1 -c $< -o $@
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -DCETTA_TEST_PATH_TERM_KEY_COLLISIONS=1 -c $< -o $@
+# The object reads the headers the space code reads: a changed layout there
+# rebuilds it.
+-include $(IMAGE_PATH_COLLISION_OBJ:.o=.d)
 $(IMAGE_PATH_COLLISION_BIN): $(IMAGE_PATH_COLLISION_OBJ) $(OBJ) $(BRIDGE_DEPS)
 	$(CC) $(CFLAGS) -Wl,--export-dynamic -o $@ $(filter-out src/space_path_index.%,$(OBJ)) $(IMAGE_PATH_COLLISION_OBJ) $(filter-out FORCE,$(BRIDGE_DEPS)) $(LDFLAGS)
 .PHONY: test-petta-image-index-collisions
@@ -29389,6 +29718,81 @@ test-petta-live-reading: $(BIN) tests/petta/live_reading.metta tests/petta/live_
 	done; done; done; \
 	echo "PASS: an occurrence is decided when it is reached, on every tier, both routes and both profiles"
 
+# The live reading (P-DEF-4) against every fast path that reuses a reading of
+# the program: plans and compiled bodies, argument modes, inlining, keyed
+# clauses, prepared regions, specialization, tables, memo entries, run-time
+# translations, typing fields, demanded destinations, guards read at entry,
+# names a foreign import serves, a module's equations, the compiled route
+# (its own fixture of bare calls, which it compiles), and a library's
+# operations applied in place, with their effects and errors, whose wrappers
+# and declarations then change.  Each fixture changes the program after its code has run once and reaches it
+# again.  On the tier, in the machine, on the generic route and on the
+# compiled route, in both profiles; a module both copied and linked.
+PETTA_LIVE_FAST_PATH_PROLOG_STEMS = $(if $(filter 1,$(LIB_PROLOG_ENABLED)),live_reading_fast_paths_prolog)
+.PHONY: test-petta-live-reading-fast-paths
+test-petta-search-machine: test-petta-live-reading-fast-paths
+test-petta-live-reading-fast-paths: $(BIN) tests/petta/live_reading_fast_paths.metta \
+		tests/petta/live_reading_fast_paths.expected \
+		tests/petta/library_operations.metta \
+		tests/petta/library_operations.expected \
+		tests/petta/live_reading_fast_paths_compiled.metta \
+		tests/petta/live_reading_fast_paths_compiled.expected \
+		tests/petta/live_reading_fast_paths_extended.metta \
+		tests/petta/live_reading_fast_paths_extended.expected \
+		tests/petta/live_reading_fast_paths_import.metta \
+		tests/petta/live_reading_fast_paths_import.expected \
+		tests/petta/live_reading_fast_paths_module.metta \
+		tests/petta/live_reading_fast_paths_prolog.metta \
+		tests/petta/live_reading_fast_paths_prolog.expected \
+		tests/test_live_reading_compiled_he.metta \
+		tests/test_live_reading_compiled_he.expected \
+		tests/test_compiled_typed_constructor_he.metta \
+		tests/test_compiled_typed_constructor_he.expected
+	@set -eu; \
+	check() { \
+		label=$$1; expected=$$2; shift 2; \
+		actual=$$("$$@" 2>&1); \
+		if [[ "$$actual" != "$$(cat $$expected)" ]]; then \
+			echo "FAIL: $$label"; \
+			diff <(cat $$expected) <(printf '%s\n' "$$actual") | head -40; \
+			exit 1; \
+		fi; \
+	}; \
+	for route in tier machine generic compiled; do \
+		case $$route in \
+			tier) route_env=;; \
+			machine) route_env=CETTA_OPEN_EQUATIONS_REFERENCE=1;; \
+			generic) route_env=CETTA_PETTA_SEARCH_MACHINE=0;; \
+			compiled) route_env=CETTA_TCALC_EVAL=always;; \
+		esac; \
+		for profile in default extended; do \
+			flags=; if [ $$profile = extended ]; then flags="--profile extended"; fi; \
+			for fixture in live_reading_fast_paths live_reading_fast_paths_compiled \
+					library_operations $(PETTA_LIVE_FAST_PATH_PROLOG_STEMS); do \
+				check "$$fixture ($$route, $$profile)" tests/petta/$$fixture.expected \
+					env $$route_env timeout 120 ./$(BIN) --lang petta $$flags tests/petta/$$fixture.metta; \
+			done; \
+			for linked in 0 1; do \
+				check "live_reading_fast_paths_import ($$route, $$profile, linked $$linked)" \
+					tests/petta/live_reading_fast_paths_import.expected \
+					env $$route_env CETTA_PETTA_LINKED_IMPORT=$$linked timeout 120 ./$(BIN) --lang petta $$flags \
+					tests/petta/live_reading_fast_paths_import.metta; \
+			done; \
+		done; \
+		check "live_reading_fast_paths_extended ($$route)" \
+			tests/petta/live_reading_fast_paths_extended.expected \
+			env $$route_env timeout 120 ./$(BIN) --lang petta --profile extended \
+			tests/petta/live_reading_fast_paths_extended.metta; \
+	done; \
+	for tcalc in 0 always; do for profile in he extended; do \
+		for fixture in test_live_reading_compiled_he test_compiled_typed_constructor_he; do \
+			check "$$fixture (CETTA_TCALC_EVAL=$$tcalc, $$profile)" tests/$$fixture.expected \
+				env CETTA_TCALC_EVAL=$$tcalc timeout 120 ./$(BIN) --lang he --profile $$profile \
+				tests/$$fixture.metta; \
+		done; \
+	done; done; \
+	echo "PASS: every fast path decides an occurrence when it is reached, on every route and both profiles"
+
 # A demanded output meets a builtin's occurrence as it will be reached: the
 # builtin's own output while the program holds no authored alternative of it
 # and no goal before it can change the program, and open when a goal before
@@ -29582,26 +29986,121 @@ test-generated-name-renaming: $(BIN) tests/support/generated_space_names.py \
 		tests/support/check_generated_name_renaming.py
 	@PYTHONDONTWRITEBYTECODE=1 $(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_generated_name_renaming.py ./$(BIN)
 
+# The builtin policy (src/session.c) names the profiles that offer each
+# builtin.  Plain PeTTa defines none of the names its profile is not offered:
+# an expression such a name heads is data, at a directive's root as nested
+# (P-APP-1), and the extended profile runs it.  Each fixture on the tier, in
+# the equation machine and in the generic evaluator, under both profiles.
 .PHONY: test-petta-profile-boundary test-petta-semantics \
 	test-petta-semantics-differential
-test-petta-profile-boundary: $(BIN)
-	@base=$$(CETTA_PETTA_SEARCH_MACHINE=1 ./$(BIN) --lang petta \
-		tests/petta/profile_petta_base_extension_boundary.metta 2>&1); \
-	base_expected=$$(cat tests/petta/profile_petta_base_extension_boundary.expected); \
-	if [ "$$base" != "$$base_expected" ]; then \
-		echo "FAIL: base PeTTa profile boundary"; \
-		diff <(printf '%s\n' "$$base_expected") <(printf '%s\n' "$$base") | head -40; \
-		exit 1; \
-	fi; \
-	extended=$$(CETTA_PETTA_SEARCH_MACHINE=1 ./$(BIN) --lang petta --profile extended \
-		tests/petta/profile_petta_base_extension_boundary.metta 2>&1); \
-	extended_expected=$$(cat tests/petta/profile_petta_base_extension_boundary.extended.expected); \
-	if [ "$$extended" != "$$extended_expected" ]; then \
-		echo "FAIL: named PeTTa extended profile boundary"; \
-		diff <(printf '%s\n' "$$extended_expected") <(printf '%s\n' "$$extended") | head -40; \
-		exit 1; \
-	fi; \
-	echo "PASS: base PeTTa remains oracle-compatible while named extensions require the extended profile"
+test-petta-semantics: test-petta-profile-boundary
+test-petta-profile-boundary: $(BIN) \
+		tests/petta/profile_petta_base_extension_boundary.metta \
+		tests/petta/profile_petta_base_extension_boundary.expected \
+		tests/petta/profile_petta_base_extension_boundary.extended.expected \
+		tests/petta/profile_petta_base_builtin_policy.metta \
+		tests/petta/profile_petta_base_builtin_policy.expected \
+		tests/petta/profile_petta_base_builtin_policy.extended.expected
+	@set -eu; mkdir -p runtime; \
+	for route in tier machine generic; do \
+		case $$route in \
+			tier) machine=1; reference=;; \
+			machine) machine=1; reference=1;; \
+			generic) machine=0; reference=;; \
+		esac; \
+		for profile in "" "--profile extended"; do \
+			for fixture in profile_petta_base_extension_boundary \
+					profile_petta_base_builtin_policy; do \
+				expected=tests/petta/$$fixture.expected; \
+				if [ -n "$$profile" ]; then \
+					expected=tests/petta/$$fixture.extended.expected; \
+				fi; \
+				CETTA_PETTA_SEARCH_MACHINE=$$machine \
+				CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+					--lang petta $$profile tests/petta/$$fixture.metta \
+					> runtime/petta-$$fixture.out 2>&1 || { \
+					echo "FAIL: $$fixture exited ($$route $$profile)"; \
+					cat runtime/petta-$$fixture.out; exit 1; }; \
+				if ! cmp -s "$$expected" runtime/petta-$$fixture.out; then \
+					echo "FAIL: PeTTa profile boundary, $$fixture ($$route $$profile)"; \
+					diff -u "$$expected" runtime/petta-$$fixture.out | head -40; \
+					exit 1; \
+				fi; \
+			done; \
+		done; \
+	done
+	@echo "PASS: plain PeTTa leaves the builtins its profile is not offered as data, at the root as nested, and the extended profile runs them, on the tier, in the machine and in the generic evaluator"
+
+# The libraries' checks guard a comparison or arithmetic step with `if`: `and`
+# and `or` evaluate both operands, so a guard among their operands let a value
+# it rejects reach the comparison, which raised.  Each check with a value its
+# guard rejects and one it admits, on the three routes, under both profiles.
+.PHONY: test-petta-library-guards
+test-petta-semantics: test-petta-library-guards
+test-petta-library-guards: $(BIN) tests/petta/library_guards.metta \
+		tests/petta/library_guards.expected
+	@set -eu; mkdir -p runtime; \
+	for route in tier machine generic; do \
+		case $$route in \
+			tier) machine=1; reference=;; \
+			machine) machine=1; reference=1;; \
+			generic) machine=0; reference=;; \
+		esac; \
+		for profile in "" "--profile extended"; do \
+			CETTA_PETTA_SEARCH_MACHINE=$$machine \
+			CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+				--lang petta $$profile tests/petta/library_guards.metta \
+				> runtime/petta-library-guards.out 2>&1 || { \
+				echo "FAIL: library_guards exited ($$route $$profile)"; \
+				cat runtime/petta-library-guards.out; exit 1; }; \
+			if ! cmp -s tests/petta/library_guards.expected runtime/petta-library-guards.out; then \
+				echo "FAIL: library checks under a strict guard ($$route $$profile)"; \
+				diff -u tests/petta/library_guards.expected runtime/petta-library-guards.out | head -40; \
+				exit 1; \
+			fi; \
+		done; \
+	done
+	@echo "PASS: the libraries' checks answer for a value their guard rejects instead of raising, on the tier, in the machine and in the generic evaluator, under both profiles"
+
+# Fixtures that need the extended profile say so on their first line (plain
+# PeTTa reads the names offered only there as data, P-APP-1), and run under it
+# on the three routes: library descriptors rooted by register-module!,
+# module-inventory! under hyperpose, and the type evidence a space keeps
+# across space-set-match-backend!, with-space-snapshot and a transfer.
+PETTA_EXTENDED_PROFILE_FIXTURES = library_import_empty_space \
+	library_rooted_descriptor_parent_path library_rooted_descriptor_arbitrary_path \
+	library_rooted_descriptor_nested unsupported/library_descriptor \
+	hyperpose_shared_operation_barrier type_partial_evidence_extended
+.PHONY: test-petta-extended-profile-fixtures
+test-petta-semantics: test-petta-extended-profile-fixtures
+test-petta-extended-profile-fixtures: $(BIN) \
+		$(foreach f,$(PETTA_EXTENDED_PROFILE_FIXTURES),tests/petta/$(f).metta tests/petta/$(f).expected)
+	@set -eu; mkdir -p runtime; \
+	for fixture in $(PETTA_EXTENDED_PROFILE_FIXTURES); do \
+		if ! head -n 1 tests/petta/$$fixture.metta | grep -q '^; Needs --profile extended:'; then \
+			echo "FAIL: tests/petta/$$fixture.metta does not state the profile it needs"; \
+			exit 1; \
+		fi; \
+		for route in tier machine generic; do \
+			case $$route in \
+				tier) machine=1; reference=;; \
+				machine) machine=1; reference=1;; \
+				generic) machine=0; reference=;; \
+			esac; \
+			CETTA_PETTA_SEARCH_MACHINE=$$machine \
+			CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) \
+				--lang petta --profile extended tests/petta/$$fixture.metta \
+				> runtime/petta-extended-profile-fixture.out 2>&1 || { \
+				echo "FAIL: $$fixture exited ($$route)"; \
+				cat runtime/petta-extended-profile-fixture.out; exit 1; }; \
+			if ! cmp -s tests/petta/$$fixture.expected runtime/petta-extended-profile-fixture.out; then \
+				echo "FAIL: $$fixture under the extended profile ($$route)"; \
+				diff -u tests/petta/$$fixture.expected runtime/petta-extended-profile-fixture.out | head -40; \
+				exit 1; \
+			fi; \
+		done; \
+	done
+	@echo "PASS: the fixtures that need the extended profile state it and answer under it, on the tier, in the machine and in the generic evaluator"
 
 test-petta-semantics-differential: $(BIN)
 	@if [[ -z "$(strip $(PETTA_ORACLE_ROOT))" ]]; then \
@@ -30669,6 +31168,16 @@ test-priority-order-scaling: $(BIN) tests/support/check_priority_order_scaling.p
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_priority_order_scaling.py ./$(BIN)
 
 test-asymptotic: test-priority-order-scaling
+
+.PHONY: test-space-kind-scaling
+# Keyed counts and removals of a priority space (strict and full) and of a
+# full stack, queue and atom space, and removals between pops of a full
+# stack and queue, cost linear work: at most 2.3x the instructions at twice
+# the atoms.
+test-space-kind-scaling: $(BIN) tests/support/check_space_kind_scaling.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_space_kind_scaling.py ./$(BIN)
+
+test-asymptotic: test-space-kind-scaling
 
 .PHONY: test-number-removal-kinds
 # Removal, takes and matches of numbers, in every kind of space, against the
@@ -33182,14 +33691,16 @@ test-petta-transform-held-values: $(BIN) tests/petta/transform_held_values.metta
 test-petta-open-row-retention: $(BIN) tests/support/check_open_row_retention.py
 	@python3 tests/support/check_open_row_retention.py $(CETTA_BIN_INVOKE)
 
-test-ordered-kind-operations: $(BIN) tests/petta/ordered_kind_operations.metta tests/petta/ordered_kind_operations.expected
+test-ordered-kind-operations: $(BIN) tests/petta/ordered_kind_operations.metta tests/petta/ordered_kind_operations.expected \
+		tests/petta/space_kind_plans.metta tests/petta/space_kind_plans.expected \
+		tests/petta/log_marks_order.metta tests/petta/log_marks_order.expected
 	@set -eu; \
-	for reference in '' 1; do \
+	for reference in '' 1; do for case in ordered_kind_operations space_kind_plans log_marks_order; do \
 		CETTA_OPEN_EQUATIONS_REFERENCE=$$reference $(CETTA_BIN_INVOKE) --lang petta --profile extended \
-			tests/petta/ordered_kind_operations.metta > runtime/ordered-kind-operations.out; \
-		cmp tests/petta/ordered_kind_operations.expected runtime/ordered-kind-operations.out; \
-	done
-	@echo "PASS: ordered operations select their declared kind on the tier and in the machine"
+			tests/petta/$$case.metta > runtime/ordered-kind-operations.out; \
+		cmp tests/petta/$$case.expected runtime/ordered-kind-operations.out; \
+	done; done
+	@echo "PASS: ordered operations select their declared kind, every kind answers by its plan, and a log keeps its order between removals by marks, on the tier and in the machine"
 
 test-petta-semantics: test-petta-open-row-retention test-ordered-kind-operations
 
@@ -33384,7 +33895,7 @@ test-transform-profiles: test-builtin-policy-lookup $(BIN) lib/lib_transform.met
 		grep -q '^\[transform\] fired' runtime/transform-profile-$$lang.extended.trace; \
 		CETTA_TRANSFORM_TRACE=1 $(CETTA_BIN_INVOKE) --lang $$lang tests/$$lang/transform_profile.metta \
 			> runtime/transform-profile-$$lang.plain.raw 2> runtime/transform-profile-$$lang.plain.trace; \
-		sed -E 's/<space 0x[0-9a-f]+>/<space>/g' runtime/transform-profile-$$lang.plain.raw \
+		sed -E 's/<space [0-9]+>/<space>/g' runtime/transform-profile-$$lang.plain.raw \
 			> runtime/transform-profile-$$lang.plain.out; \
 		diff -u tests/$$lang/transform_profile.plain.expected runtime/transform-profile-$$lang.plain.out; \
 		! grep -q '^\[transform\] fired' runtime/transform-profile-$$lang.plain.trace; \
@@ -34279,26 +34790,58 @@ bench-he-compiled-reader-v1: $(HE_COMPILED_READER_BENCH_BIN)
 		"$(HE_COMPILED_READER_BENCH_ITERATIONS)"
 
 .PHONY: test-import-as
-test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expected tests/petta/import_as.he.expected tests/petta/import_as_lib.metta tests/petta/import_as_ns_lib.metta
+test-import-as: $(BIN) tests/petta/import_as.metta tests/petta/import_as.expected tests/petta/import_as.he.expected tests/petta/import_as_lib.metta tests/petta/import_as_ns_lib.metta tests/petta/import_as_state_lib.metta tests/petta/import_as_view_writes.metta tests/petta/import_as_view_writes.expected \
+		tests/petta/import_as_collisions.metta tests/petta/import_as_collisions.expected \
+		tests/petta/import_as_collisions_he.metta tests/petta/import_as_collisions_he.expected \
+		tests/petta/import_as_collision_load.metta
 	@set -eu; \
-	actual=$$($(CETTA_BIN_INVOKE) --lang petta tests/petta/import_as.metta 2>&1); \
-	if [ "$$actual" != "$$(cat tests/petta/import_as.expected)" ]; then \
-		echo "FAIL: import-as! in PeTTa"; \
-		diff <(cat tests/petta/import_as.expected) <(printf '%s\n' "$$actual") | head -20; \
-		exit 1; \
-	fi; \
+	for route in tier machine generic; do \
+		case $$route in \
+			tier) machine=1; reference=;; \
+			machine) machine=1; reference=1;; \
+			generic) machine=0; reference=;; \
+		esac; \
+		for profile in "" "--profile extended"; do \
+			for fixture in import_as import_as_view_writes import_as_collisions; do \
+				actual=$$(CETTA_PETTA_SEARCH_MACHINE=$$machine \
+					CETTA_OPEN_EQUATIONS_REFERENCE=$$reference \
+					$(CETTA_BIN_INVOKE) --lang petta $$profile tests/petta/$$fixture.metta 2>&1); \
+				if [ "$$actual" != "$$(cat tests/petta/$$fixture.expected)" ]; then \
+					echo "FAIL: import-as! in PeTTa ($$fixture $$route $$profile)"; \
+					diff <(cat tests/petta/$$fixture.expected) <(printf '%s\n' "$$actual") | head -20; \
+					exit 1; \
+				fi; \
+			done; \
+		done; \
+	done; \
 	actual=$$($(CETTA_BIN_INVOKE) --profile extended --lang he tests/petta/import_as.metta 2>&1); \
 	if [ "$$actual" != "$$(cat tests/petta/import_as.he.expected)" ]; then \
 		echo "FAIL: import-as! in extended HE"; \
 		diff <(cat tests/petta/import_as.he.expected) <(printf '%s\n' "$$actual") | head -20; \
 		exit 1; \
 	fi; \
+	actual=$$($(CETTA_BIN_INVOKE) --profile extended --lang he tests/petta/import_as_collisions_he.metta 2>&1); \
+	if [ "$$actual" != "$$(cat tests/petta/import_as_collisions_he.expected)" ]; then \
+		echo "FAIL: import-as! collisions in extended HE"; \
+		diff <(cat tests/petta/import_as_collisions_he.expected) <(printf '%s\n' "$$actual") | head -20; \
+		exit 1; \
+	fi; \
+	for lang in "petta" "he --profile extended"; do \
+		status=0; \
+		actual=$$($(CETTA_BIN_INVOKE) --lang $$lang tests/petta/import_as_collision_load.metta 2>&1) || status=$$?; \
+		if [ "$$status" = 0 ] || \
+		   ! printf '%s\n' "$$actual" | grep -Fq '(permission_error modify static_procedure (/ t:twice 1))'; then \
+			echo "FAIL: a later definition spelling a name import-as! gives is refused at load ($$lang)"; \
+			printf '%s\n' "$$actual"; \
+			exit 1; \
+		fi; \
+	done; \
 	first=$$($(CETTA_BIN_INVOKE) --lang he tests/petta/import_as.metta 2>&1 | head -1); \
 	case "$$first" in \
 		"[(import-as! "*) ;; \
 		*) echo "FAIL: compatible HE leaves import-as! uninterpreted"; printf '%s\n' "$$first"; exit 1;; \
 	esac; \
-	echo "PASS: import-as! reads a module's definitions under the importer's prefix"
+	echo "PASS: import-as! reads a module's definitions under the importer's prefix, each prefix a name of the module's one instance, a write through a prefix that spells a definition by the module's own name refused, an import whose prefix would spell a symbol the importer holds refused and a later write spelling a name a prefix gives refused, and an import! copy after it taking the instance's atoms as of the copy, on the tier, in the machine and in the generic evaluator, under both profiles"
 
 test-import-modes: $(BIN)
 	@default_result=$$($(CETTA_BIN_INVOKE) --profile extended --lang he tests/support/import_mode/nested/use_parent_helper.metta 2>&1); \
@@ -34749,6 +35292,44 @@ test-he-once-prefers-success: $(BIN) tests/he/once_prefers_success.metta \
 # own, and the host runs the call over those values on the prepared machine
 # or at the canonical dispatch step, never checking the values again.  Equal
 # to hyperon-experimental as bags, in every HE profile and on every route.
+.PHONY: test-he-written-arguments
+test-he-contract-suite: test-he-written-arguments
+test-he-written-arguments: $(BIN)
+	@set -eu -o pipefail; \
+	for shared in 0 1; do \
+		for stem in written_car_cdr written_control_operands computed_argument_errors bind_argument_results written_binding_capture prepared_collapse; do \
+			CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) \
+				--lang he tests/he/$$stem.metta \
+				| diff -u tests/he/$$stem.expected /dev/stdin; \
+		done; \
+		CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) \
+			--lang he --profile extended tests/he/bounded_select_successes.metta \
+			| diff -u tests/he/bounded_select_successes.expected /dev/stdin; \
+		CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) \
+			--lang he tests/he/arithmetic_application.metta \
+			| diff -u tests/he/arithmetic_application.expected /dev/stdin; \
+		CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) \
+			--lang he --profile extended tests/he/arithmetic_application.metta \
+			| diff -u tests/he/arithmetic_application.extended.expected /dev/stdin; \
+		CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) \
+			--lang he tests/test_he_raise_completion.metta \
+			| diff -u tests/test_he_raise_completion.expected /dev/stdin; \
+	done
+
+.PHONY: test-he-resource-faults
+test-all: test-he-resource-faults
+test-he-resource-faults: $(BIN) tests/he/resource_typing_stack.metta
+	@set -eu; \
+	for shared in 0 1; do \
+		status=0; \
+		result=$$(CETTA_HE_SHARED_EXECUTION=$$shared $(CETTA_BIN_INVOKE) \
+			--lang he tests/he/resource_typing_stack.metta 2>&1) || status=$$?; \
+		case "$$status:$$result" in \
+			'0:[ok]'|'1:error: observation incomplete: stack-exhausted') ;; \
+			*) printf '%s\n' "$$result"; exit 1 ;; \
+		esac; \
+	done
+
 .PHONY: test-he-typed-shared-dispatch
 test-all: test-he-typed-shared-dispatch
 test-he-typed-shared-dispatch: $(BIN) tests/he/typed_shared_dispatch.metta \
@@ -35729,6 +36310,52 @@ test-he-contract-suite: $(BIN) test-he-type-policy test-he-compat-catalog-guards
 	echo "$$pass passed, $$fail failed"; \
 	[ $$fail -eq 0 ]
 
+# lib_pln's and lib_wmpln's consistency checks guard their divisions with
+# `if`, since `and` evaluates both operands: an integer zero divided there.
+# Every lane that loads these libraries reads them: HE under its four
+# profiles, and Prime.
+.PHONY: test-he-pln-consistency-guards
+# showcase/nil_pln_core.metta guards its consistency check with if, as lib_pln
+# does; its formulas run under the he-prime typer and Prime, one expected output.
+.PHONY: test-he-prime-nil-pln-consistency-guards
+test-he-contract-suite: test-he-prime-nil-pln-consistency-guards
+test-he-prime-nil-pln-consistency-guards: $(BIN) showcase/nil_pln_core.metta \
+		tests/prime/practical/nil_pln_consistency_guards.metta \
+		tests/prime/practical/nil_pln_consistency_guards.expected
+	@set -eu; mkdir -p runtime; stem=tests/prime/practical/nil_pln_consistency_guards; \
+	for args in "--lang he --profile he-prime" "--lang prime"; do \
+		$(CETTA_BIN_INVOKE) $$args $$stem.metta > runtime/nil_pln_consistency_guards.out 2>&1 || { \
+			echo "FAIL: nil_pln_consistency_guards exited ($$args)"; \
+			cat runtime/nil_pln_consistency_guards.out; exit 1; }; \
+		if ! cmp -s $$stem.expected runtime/nil_pln_consistency_guards.out; then \
+			echo "FAIL: nil_pln_consistency_guards ($$args)"; \
+			diff $$stem.expected runtime/nil_pln_consistency_guards.out | head -20; exit 1; \
+		fi; \
+	done
+	@echo 'PASS: nil_pln_core consistency guards (he-prime, Prime): zero probabilities answer False'
+test-he-contract-suite: test-he-pln-consistency-guards
+test-he-pln-consistency-guards: $(BIN) lib/lib_pln.metta lib/lib_wmpln.metta \
+		tests/test_pln_consistency_guards.metta \
+		tests/test_pln_consistency_guards.expected \
+		tests/test_wmpln_consistency_guards.metta \
+		tests/test_wmpln_consistency_guards.expected
+	@set -eu; mkdir -p runtime; \
+	for lane in "he he" "he he-compat" "he extended" "he he-prime" "prime"; do \
+		set -- $$lane; \
+		if [ $$# -eq 2 ]; then args="--lang $$1 --profile $$2"; else args="--lang $$1"; fi; \
+		for stem in test_pln_consistency_guards test_wmpln_consistency_guards; do \
+			$(CETTA_BIN_INVOKE) $$args tests/$$stem.metta \
+				> runtime/$$stem.out 2>&1 || { \
+				echo "FAIL: $$stem exited ($$args)"; cat runtime/$$stem.out; exit 1; }; \
+			if ! cmp -s tests/$$stem.expected runtime/$$stem.out; then \
+				echo "FAIL: $$stem ($$args)"; \
+				diff -u tests/$$stem.expected runtime/$$stem.out | head -40; \
+				exit 1; \
+			fi; \
+		done; \
+	done
+	@echo "PASS: lib_pln's and lib_wmpln's consistency checks answer False for a zero probability, integer or float, without dividing by it, on HE's four profiles and on Prime"
+
 .PHONY: test-he-return-contract-correlation
 test-he-return-contract-correlation: $(BIN)
 	@expected=$$(cat tests/test_he_return_contract_correlation.expected); \
@@ -35802,21 +36429,27 @@ test-mork-lane-core-body: $(BIN)
 # PeTTa's &mork is the MORK space, as in SWI-PeTTa's mork_ffi: lib_mm2's
 # operations reach it and mm2-exec steps its exec rules; mm2-exec has no
 # answer on any other space.  The expected output is SWI-PeTTa's; both
-# routes must reproduce it.  Runs on a MORK bridge build.
-test-petta-mork-space: $(BIN)
+# routes must reproduce it.  petta_mork_space_relations reads &mork past
+# the 4096th fact of a head, which the native space a read takes its atoms
+# into keeps in a relation: every fact is read.  Runs on a MORK bridge
+# build.
+test-petta-mork-space: $(BIN) tests/petta/petta_mork_space_relations.metta \
+		tests/petta/petta_mork_space_relations.expected
 	@set -e; \
 	for route in tier machine; do \
 		if [ $$route = machine ]; then reference=1; else reference=; fi; \
-		actual=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$reference ./$(BIN) \
-			--lang petta tests/petta/petta_mork_space.metta 2>&1); \
-		if [ "$$actual" != "$$(cat tests/petta/petta_mork_space.expected)" ]; then \
-			echo "FAIL: PeTTa &mork and mm2-exec on the $$route route"; \
-			diff <(cat tests/petta/petta_mork_space.expected) \
-				<(printf '%s\n' "$$actual") | head -20; \
-			exit 1; \
-		fi; \
+		for case in petta_mork_space petta_mork_space_relations; do \
+			actual=$$(CETTA_OPEN_EQUATIONS_REFERENCE=$$reference ./$(BIN) \
+				--lang petta tests/petta/$$case.metta 2>&1); \
+			if [ "$$actual" != "$$(cat tests/petta/$$case.expected)" ]; then \
+				echo "FAIL: PeTTa &mork ($$case) on the $$route route"; \
+				diff <(cat tests/petta/$$case.expected) \
+					<(printf '%s\n' "$$actual") | head -20; \
+				exit 1; \
+			fi; \
+		done; \
 	done; \
-	echo "PASS: PeTTa's &mork is the MORK space and mm2-exec steps it, on the tier and in the machine"
+	echo "PASS: PeTTa's &mork is the MORK space and mm2-exec steps it, and every fact a read takes is read, on the tier and in the machine"
 
 test-mork-runtime-stats-lane:
 	@if [ "$(MORK_BUILD_HAS_BRIDGE)" = "1" ] || [ -n "$(CETTA_MORK_SPACE_BRIDGE_LIB)" ]; then \
@@ -37419,6 +38052,7 @@ ifeq ($(MORK_BRIDGE_ACTIVE),1)
 	for stem in \
 		test_mork_counterexample_loom_syntax \
 		test_mork_algebra_syntax \
+		test_mork_atoms_added_to_relations \
 		test_mork_attached_exact_match_regression \
 		test_mork_encoding_boundary_syntax \
 		test_mork_full_pipeline_syntax \
@@ -37887,6 +38521,23 @@ test-intensional-weighted-example: $(BIN) examples/intensional_weighted_max_demo
 			> "runtime/intensional-weighted.$(BUILD_OBJ_TAG).$$profile.log"; \
 	done
 	@echo 'PASS: weighted evidence example computes strengths, coverage and missing observations'
+
+# The query audit's budgeted candidates, top-confidence ties and same-strength
+# pruning over lib_pln_query_audit (lib_wmpln's deduction, induction, abduction,
+# inversion and revision), asserted by the example under each HE profile.
+.PHONY: test-roman-query-audit-example
+test-examples: test-roman-query-audit-example
+test-he-contract-suite: test-roman-query-audit-example
+test-roman-query-audit-example: $(BIN) examples/roman_query_audit.metta \
+		lib/lib_pln_query_audit.metta lib/lib_wmpln.metta lib/lib_wmpln_evidence.metta
+	@set -eu; mkdir -p runtime; for profile in he he-compat extended he-prime; do \
+		$(CETTA_BIN_INVOKE) --lang he --profile "$$profile" --run-contract \
+			examples/roman_query_audit.metta \
+			> "runtime/roman-query-audit.$(BUILD_OBJ_TAG).$$profile.log" 2>&1 || { \
+			echo "FAIL: roman_query_audit (--profile $$profile)"; \
+			tail -5 "runtime/roman-query-audit.$(BUILD_OBJ_TAG).$$profile.log"; exit 1; }; \
+	done
+	@echo 'PASS: roman query audit: budgeted candidates, top ties and same-strength pruning on four HE profiles'
 
 test-help-flags: $(BIN) test-cli-diagnostics
 	@help_long=$$($(CETTA_BIN_INVOKE) --help 2>&1); \

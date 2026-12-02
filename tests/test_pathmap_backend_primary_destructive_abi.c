@@ -470,7 +470,7 @@ static void test_fallback_bucket_lifetime(Arena *arena,
     space_subst_query(&space, arena, row, &matches);
     assert(matches.len == 2u);
     smset_free(&matches);
-    assert(space_truncate(&space, 0u));
+    assert(space_truncate64(&space, 0u));
     assert(!space.match_backend.pathmap.bridge.flat_has_entries);
     /* The clear frees the head buckets with their entries. */
     assert(space.match_backend.pathmap.bridge.buckets == NULL);
@@ -708,7 +708,7 @@ int main(int argc, char **argv) {
     assert(space_contains_atom_id(&space, kept1));
 
     assert(space_match_backend_try_set(&space, SPACE_ENGINE_PATHMAP));
-    assert(space_truncate(&space, 1));
+    assert(space_truncate64(&space, 1));
     assert(space_length64(&space) == 1);
     survivor = space_get_atom_id_at(&space, 0);
     assert(survivor != CETTA_ATOM_ID_NONE);
@@ -718,7 +718,7 @@ int main(int argc, char **argv) {
     assert(space_get_atom_id_at(&space, 0) == survivor);
 
     assert(space_match_backend_try_set(&space, SPACE_ENGINE_PATHMAP));
-    assert(space_truncate(&space, 0));
+    assert(space_truncate64(&space, 0));
     assert(space_length64(&space) == 0);
 
     assert(space_match_backend_try_set(&space, SPACE_ENGINE_NATIVE_CANDIDATE_EXACT));

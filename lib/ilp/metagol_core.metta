@@ -55,6 +55,14 @@
 ; reason about a stable hypothesis vocabulary without giving search authority to
 ; arbitrary executable symbols.
 
+; The semantics is a space or a semantic constructor such as MIL.FrozenFacts.
+; A constructor is an expression, and an expression names no space: a match of
+; it is an error in both dialects (PeTTa raises, HE answers an Error).  So the
+; clauses that read a space read it only when the semantics is no expression; a
+; constructor answers through its own equations.
+(= (mil:semantic-space? $sem)
+   (if (== (get-metatype $sem) Expression) False True))
+
 (= (mil:run $sem (MIL.Id $program) $input)
    (mil:run $sem $program $input))
 
@@ -73,8 +81,10 @@
    (mil:map-run $sem $program $input))
 
 (= (mil:run $sem (MIL.HO1 $operator $program) $input)
-   (match $sem (MIL.HOOperator $operator $callable)
-     ($callable $sem $program $input)))
+   (if (mil:semantic-space? $sem)
+     (match $sem (MIL.HOOperator $operator $callable)
+       ($callable $sem $program $input))
+     (superpose ())))
 
 ; Standard interpreted map is one registered higher-order operator, not a
 ; privileged branch in the learner.
@@ -120,8 +130,7 @@
 (= (mil:fact-outputs $rows $program $input)
    (if (== $rows ()) (superpose ()) (mil:fact-outputs (cdr-atom $rows) $program $input)))
 
-; A concrete semantic constructor uses ordinary structural dispatch. Space
-; primitives keep their original clauses, with no extra helper or case layer.
+; A concrete semantic constructor uses ordinary structural dispatch.
 (= (mil:run (MIL.FrozenFacts $rows) $program $input)
    (mil:fact-outputs $rows $program $input))
 (= (mil:run (MIL.FrozenFacts $rows) (MIL.HO1 MIL.MapOp $program) $input)
@@ -131,16 +140,20 @@
 ; representation for genuinely relational BK because absence then means zero
 ; answers in every dialect rather than an inert residual call.
 (= (mil:run $sem $program $input)
-   (match $sem (MIL.FactPrimitive $program $relation)
-     (match $sem (MIL.Fact $relation $input $output) $output)))
+   (if (mil:semantic-space? $sem)
+     (match $sem (MIL.FactPrimitive $program $relation)
+       (match $sem (MIL.Fact $relation $input $output) $output))
+     (superpose ())))
 
 ; Executable primitives are useful for arithmetic/list transforms.  Their
 ; callable contract is relational: unsupported inputs must produce zero results
 ; (normally `superpose ()`) rather than an inert residual call.  This makes the
 ; boundary identical in Prime and PeTTa and keeps applicability policy explicit.
 (= (mil:run $sem $program $input)
-   (match $sem (MIL.Primitive $program $callable)
-     ($callable $input)))
+   (if (mil:semantic-space? $sem)
+     (match $sem (MIL.Primitive $program $callable)
+       ($callable $input))
+     (superpose ())))
 
 ; ---------- Example semantics ----------
 ;

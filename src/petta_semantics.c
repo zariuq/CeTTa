@@ -1049,10 +1049,11 @@ Atom *petta_semantics_list_error(Arena *arena, SymbolId operation,
     return petta_error_term(arena, formal, context);
 }
 
-static Atom *petta_static_procedure_error_with_context(
-    Arena *arena, const char *module, SymbolId name, int64_t arity,
-    const char *predicate, int64_t predicate_arity) {
-    if (!arena || name == SYMBOL_ID_NONE || !predicate)
+/* permission_error(modify, TYPE, [MODULE:]NAME/ARITY). */
+static Atom *petta_modify_permission_formal(
+    Arena *arena, const char *type, const char *module, SymbolId name,
+    int64_t arity) {
+    if (!arena || !type || name == SYMBOL_ID_NONE)
         return NULL;
     Atom *slash = atom_symbol(arena, "/");
     Atom *indicator = slash
@@ -1062,21 +1063,77 @@ static Atom *petta_static_procedure_error_with_context(
     if (indicator && module)
         indicator = atom_expr3(arena, atom_symbol(arena, ":"),
                               atom_symbol(arena, module), indicator);
-    Atom *formal = indicator
+    return indicator
         ? atom_expr(arena, (Atom *[]){
               atom_symbol(arena, "permission_error"),
               atom_symbol(arena, "modify"),
-              atom_symbol(arena, "static_procedure"), indicator}, 4u)
+              atom_symbol(arena, type), indicator}, 4u)
         : NULL;
+}
+
+static Atom *petta_static_procedure_error_with_context(
+    Arena *arena, const char *module, SymbolId name, int64_t arity,
+    const char *predicate, int64_t predicate_arity) {
+    if (!arena || name == SYMBOL_ID_NONE || !predicate)
+        return NULL;
+    Atom *formal = petta_modify_permission_formal(
+        arena, "static_procedure", module, name, arity);
     Atom *context = petta_error_predicate_context(
         arena, "system", predicate, predicate_arity);
     return petta_error_term(arena, formal, context);
+}
+
+Atom *petta_semantics_private_procedure_formal(
+    Arena *arena, SymbolId name, int64_t arity) {
+    return petta_modify_permission_formal(
+        arena, "private_procedure", NULL, name, arity);
+}
+
+Atom *petta_semantics_private_procedure_error(
+    Arena *arena, SymbolId name, int64_t arity, const char *predicate) {
+    if (!arena || !predicate)
+        return NULL;
+    return petta_error_term(
+        arena, petta_semantics_private_procedure_formal(arena, name, arity),
+        petta_error_predicate_context(arena, "system", predicate, 1));
 }
 
 Atom *petta_semantics_static_procedure_error(
     Arena *arena, SymbolId name, int64_t arity, const char *predicate) {
     return petta_static_procedure_error_with_context(
         arena, NULL, name, arity, predicate, 1);
+}
+
+Atom *petta_semantics_static_procedure_formal(
+    Arena *arena, SymbolId name, int64_t arity) {
+    return petta_modify_permission_formal(
+        arena, "static_procedure", NULL, name, arity);
+}
+
+Atom *petta_semantics_import_into_formal(
+    Arena *arena, Atom *destination, SymbolId name, int64_t arity) {
+    if (!arena || !destination || name == SYMBOL_ID_NONE)
+        return NULL;
+    Atom *indicator = atom_expr3(arena, atom_symbol(arena, "/"),
+                                 atom_symbol_id(arena, name),
+                                 atom_int(arena, arity));
+    Atom *action = atom_expr2(arena, atom_symbol(arena, "import_into"),
+                              destination);
+    return indicator && action
+        ? atom_expr(arena, (Atom *[]){
+              atom_symbol(arena, "permission_error"), action,
+              atom_symbol(arena, "procedure"), indicator}, 4u)
+        : NULL;
+}
+
+Atom *petta_semantics_import_into_error(
+    Arena *arena, Atom *destination, SymbolId name, int64_t arity) {
+    if (!arena)
+        return NULL;
+    return petta_error_term(
+        arena,
+        petta_semantics_import_into_formal(arena, destination, name, arity),
+        petta_error_predicate_context(arena, "system", "import", 1));
 }
 
 Atom *petta_semantics_state_existence_error(Arena *arena, Atom *name) {
@@ -1088,6 +1145,23 @@ Atom *petta_semantics_state_existence_error(Arena *arena, Atom *name) {
     return petta_error_term(
         arena, formal,
         petta_error_predicate_context(arena, "system", "nb_getval", 2));
+}
+
+bool petta_semantics_state_name(const Atom *name) {
+    return name && name->kind == ATOM_SYMBOL;
+}
+
+Atom *petta_semantics_state_name_error(Arena *arena, Atom *name, bool write) {
+    if (!arena || !name)
+        return NULL;
+    const char *predicate = write ? "nb_setval" : "nb_getval";
+    Atom *formal = name->kind == ATOM_VAR
+        ? atom_symbol(arena, "instantiation_error")
+        : atom_expr3(arena, atom_symbol(arena, "type_error"),
+                     atom_symbol(arena, "atom"), name);
+    return petta_error_term(
+        arena, formal,
+        petta_error_predicate_context(arena, "system", predicate, 2));
 }
 
 Atom *petta_semantics_instantiation_error(
@@ -1124,6 +1198,18 @@ Atom *petta_semantics_unbound_atom_error(Arena *arena) {
         ? petta_error_term(arena, atom_symbol(arena, "instantiation_error"),
                            petta_error_unbound_context(arena))
         : NULL;
+}
+
+Atom *petta_semantics_must_be_integer_error(Arena *arena, Atom *value) {
+    if (!arena || !value)
+        return NULL;
+    Atom *formal = value->kind == ATOM_VAR
+        ? atom_symbol(arena, "instantiation_error")
+        : atom_expr3(arena, atom_symbol(arena, "type_error"),
+                     atom_symbol(arena, "integer"), value);
+    return formal ? petta_error_term(arena, formal,
+                                     petta_error_unbound_context(arena))
+                  : NULL;
 }
 
 /* The reference keeps the atoms of a space under predicates named after the
@@ -3937,6 +4023,65 @@ bool petta_semantics_registered_builtin(SymbolId symbol) {
     return petta_semantics_registered_builtin_arities(symbol, NULL);
 }
 
+size_t petta_semantics_registered_builtin_count(void) {
+    return PETTA_REGISTERED_BUILTIN_COUNT;
+}
+
+const char *petta_semantics_registered_builtin_name(size_t index) {
+    return index < PETTA_REGISTERED_BUILTIN_COUNT
+        ? petta_registered_builtins[index].name : NULL;
+}
+
+__thread PeTTaFunctionTable *g_petta_function_table;
+
+void petta_semantics_select_function_table(PeTTaFunctionTable *table) {
+    g_petta_function_table = table;
+}
+
+/* The heads SWI-PeTTa's translator reads as its own syntax before it asks
+ * fun/1 whether a head is a function (translate_expr). */
+bool petta_semantics_translator_syntax_head(SymbolId head) {
+    static const char *const names[] = {
+        "superpose", "collapse", "cut", "hyperpose", "if", "case", "once",
+        "prog1", "progn", "test", "transaction", "with_mutex", "and-then",
+        "or-else", "let", "let*", "chain", "forall", "foldall",
+        "foldl-atom", "map-atom", "filter-atom", "|->", "add-atom",
+        "remove-atom", "match", "eval", "reduce", "call", "catch", "quote",
+        "sealed", "translatePredicate",
+    };
+    const char *name = symbol_bytes(g_symbols, head);
+    for (size_t index = 0u; name && index < sizeof(names) / sizeof(names[0]);
+         index++)
+        if (strcmp(names[index], name) == 0)
+            return true;
+    return false;
+}
+
+bool petta_semantics_withdrawn_function_search(
+        const PeTTaWithdrawnFunctions *withdrawn, SymbolId head) {
+    size_t low = 0u, high = withdrawn->count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2u;
+        if (withdrawn->heads[middle] < head)
+            low = middle + 1u;
+        else
+            high = middle;
+    }
+    return low < withdrawn->count && withdrawn->heads[low] == head;
+}
+
+bool petta_semantics_withdraws_read_head_slow(
+        const PeTTaWithdrawnFunctions *withdrawn, const SymbolId *heads,
+        uint32_t count, bool complete) {
+    if (!complete)
+        return true;
+    for (uint32_t index = 0u; index < count; index++)
+        if (petta_semantics_withdrawn_function_search(withdrawn, heads[index]) &&
+            !petta_semantics_translator_syntax_head(heads[index]))
+            return true;
+    return false;
+}
+
 bool petta_semantics_static_builtin_definition(
     SymbolId symbol, CettaExprLen input_arity) {
     /* get-type/2 is declared dynamic; the other registered prelude
@@ -3968,11 +4113,11 @@ Atom *petta_semantics_builtin_definition_error(
 Atom *petta_semantics_symbol_metatype(Arena *arena, SymbolId symbol,
                                       bool registered) {
     const PeTTaSymbolIds *ids = petta_symbol_ids();
-    bool grounded = registered ||
-        symbol == ids->true_text || symbol == ids->false_text ||
+    bool grounded = symbol == ids->true_text || symbol == ids->false_text ||
         symbol == g_builtin_syms.true_text ||
         symbol == g_builtin_syms.false_text ||
-        petta_semantics_registered_builtin(symbol);
+        ((registered || petta_semantics_registered_builtin(symbol)) &&
+         !petta_semantics_function_withdrawn(symbol));
     return grounded ? atom_grounded_type(arena) : atom_symbol_type(arena);
 }
 
@@ -5860,11 +6005,11 @@ bool petta_semantics_nullary_lambda_body(
     return true;
 }
 
-Atom *petta_semantics_partial_value(
-    Arena *arena, Atom *base, Atom *const *arguments,
+static Atom *petta_semantics_partial_value_tagged(
+    Arena *arena, Atom *tag, Atom *base, Atom *const *arguments,
     CettaExprLen nargs) {
     const PeTTaSymbolIds *ids = petta_symbol_ids();
-    if (!arena || !base || !ids->table ||
+    if (!arena || !tag || !base || !ids->table ||
         (nargs > 0u && !arguments) ||
         (uint64_t)nargs > (uint64_t)(SIZE_MAX / sizeof(Atom *))) {
         return NULL;
@@ -5872,12 +6017,56 @@ Atom *petta_semantics_partial_value(
     Atom **items = nargs
         ? arena_alloc(arena, sizeof(*items) * (size_t)nargs)
         : NULL;
+    if (nargs && !items)
+        return NULL;
     for (CettaExprIndex index = 0u; index < nargs; index++)
         items[index] = arguments[index];
     Atom *bound = atom_expr(arena, items, nargs);
-    return atom_expr3(
-        arena, atom_internal_tag(arena, CETTA_INTERNAL_TAG_PETTA_PARTIAL),
-        base, bound);
+    return bound ? atom_expr3(arena, tag, base, bound) : NULL;
+}
+
+Atom *petta_semantics_partial_value(
+    Arena *arena, Atom *base, Atom *const *arguments,
+    CettaExprLen nargs) {
+    return petta_semantics_partial_value_tagged(
+        arena, arena ? atom_internal_tag(arena, CETTA_INTERNAL_TAG_PETTA_PARTIAL)
+                     : NULL,
+        base, arguments, nargs);
+}
+
+Atom *petta_semantics_partial_value_with_evidence(
+    Arena *arena, Atom *base, Atom *const *arguments, CettaExprLen nargs,
+    Atom *evidence) {
+    if (!evidence)
+        return petta_semantics_partial_value(arena, base, arguments, nargs);
+    return petta_semantics_partial_value_tagged(
+        arena, arena ? atom_petta_partial_tag_with_evidence(arena, evidence)
+                     : NULL,
+        base, arguments, nargs);
+}
+
+Atom *petta_semantics_partial_evidence(const Atom *partial) {
+    return atom_petta_partial_evidence(partial);
+}
+
+static bool petta_semantics_carries_partial_evidence_at(
+    const Atom *value, uint32_t depth) {
+    Atom *arguments = NULL;
+    if (!petta_semantics_partial_view(value, NULL, &arguments))
+        return false;
+    /* Deeper than any authored closure: read as carrying evidence. */
+    if (depth >= 64u || atom_petta_partial_evidence(value))
+        return true;
+    for (CettaExprIndex index = 0u; index < arguments->expr.len; index++) {
+        if (petta_semantics_carries_partial_evidence_at(
+                arguments->expr.elems[index], depth + 1u))
+            return true;
+    }
+    return false;
+}
+
+bool petta_semantics_value_carries_partial_evidence(const Atom *value) {
+    return petta_semantics_carries_partial_evidence_at(value, 0u);
 }
 
 bool petta_semantics_partial_head(const Atom *head) {

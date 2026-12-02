@@ -194,6 +194,63 @@ struct CettaPreparedPureProgram *eval_prepare_pure_lexical_values(
 void eval_top(Space *s, Arena *a, Atom *expr, ResultSet *rs);
 void eval_top_one_step(Space *s, Arena *a, Atom *expr, ResultSet *rs);
 void eval_top_with_registry(Space *s, Arena *a, Arena *persistent, Registry *r, Atom *expr, ResultSet *rs);
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_stack_address)
+#define CETTA_NATIVE_STACK_ADDRESS_BUILTIN 1
+#endif
+#endif
+/* The current native stack address, without requiring a frame. */
+static inline uintptr_t cetta_native_stack_here(void) {
+#ifdef CETTA_NATIVE_STACK_ADDRESS_BUILTIN
+    return (uintptr_t)__builtin_stack_address();
+#else
+    return (uintptr_t)__builtin_frame_address(0);
+#endif
+}
+/* The native stack address below which typing on this thread asks where the
+ * stack ends: a megabyte below where the thread's first directive or branch
+ * began, then the evaluator's stack budget below it, then the stack's own end
+ * above the service reserve, each read when typing first passes the one
+ * before; above every address once a typing stack fault stands.  0 on a
+ * thread no evaluation began on. */
+extern __thread uintptr_t g_cetta_typing_stack_watch
+    __attribute__((visibility("hidden")));
+/* The thread's first directive or branch begins at `top`. */
+void cetta_typing_stack_watch_from(uintptr_t top);
+/* A directive at the top begins without the typing stack fault of the one
+ * before. */
+void cetta_typing_stack_fault_clear(void);
+/* cetta_typing_stack_stops below the watch: reads the next watch, and within
+ * the reserve above the stack's end interrupts the current observation with
+ * a stack fault, as at the evaluator's frames.  Typing links without the
+ * evaluator too, where nothing sets the watch. */
+bool cetta_typing_stack_reached(uintptr_t here)
+    __attribute__((weak, visibility("hidden")));
+/* Typing reads a term to its depth on the native stack.  Whether it stops
+ * here: the directive met a typing stack fault already, or the stack ends
+ * within the service reserve, which is the fault.  Typing that stops answers
+ * nothing, and nothing typed under the fault is kept. */
+static inline bool cetta_typing_stack_stops(void) {
+    uintptr_t here = cetta_native_stack_here();
+    if (__builtin_expect(here < g_cetta_typing_stack_watch, 0))
+        return cetta_typing_stack_reached && cetta_typing_stack_reached(here);
+    return false;
+}
+extern __thread bool g_cetta_typing_stack_fault
+    __attribute__((visibility("hidden")));
+
+/* An unmetered CLI directive records its completion on the fault path. */
+extern __thread CettaEvalEpisode g_eval_session_episode
+    __attribute__((visibility("hidden")));
+void eval_session_observe_directives(void);
+void eval_session_unobserve_directives(void);
+CettaEvalCompletion eval_session_directive_settle(void);
+static inline CettaEvalCompletion eval_session_directive_completion(void) {
+    if (__builtin_expect(
+            g_eval_session_episode.completion != CETTA_EVAL_COMPLETE, 0))
+        return eval_session_directive_settle();
+    return CETTA_EVAL_COMPLETE;
+}
 void eval_top_with_registry_petta_plan_outcome(
     Space *s, Arena *a, Arena *persistent, Registry *r, Atom *expr,
     const struct PettaPlanNode *plan, EvalOutcome *outcome);
@@ -215,10 +272,10 @@ int eval_current_effective_fuel_limit(void);
 bool eval_current_prefer_rationals(void);
 bool eval_current_uses_rust_he_compat_semantics(void);
 bool eval_current_builtin_allowed(const char *name) __attribute__((weak));
-/* Whether HEAD is one of CeTTa's clean primary extensions, offered by some
- * profiles and not others; and whether the active PeTTa session offers such
- * a name (its profile does, or a library it imports enables it). */
-bool eval_builtin_symbol_is_clean_extension(SymbolId head) __attribute__((weak));
+/* Whether HEAD's name has a builtin policy, which lists the profiles that
+ * offer it; and whether the active PeTTa session offers such a name (its
+ * profile does, or a library it imports enables it). */
+bool eval_builtin_symbol_has_policy(SymbolId head) __attribute__((weak));
 bool eval_current_builtin_symbol_allowed(SymbolId head) __attribute__((weak));
 /* The native modules the active session has imported.  The names a PeTTa
  * session offers come from its profile, which does not change, and from
@@ -279,10 +336,14 @@ bool eval_petta_value_typed_once(Space *space, Atom *value, Atom *type)
 /* Whether the active session is PeTTa's ai profile, whose type relation types
  * an application of a function by its tuple type only (sealed sorts). */
 bool eval_petta_sealed_sorts(void) __attribute__((weak));
+bool eval_uses_fork_he_laws(void) __attribute__((weak));
 /* Whether HEAD names a function in PeTTa: the program defines an equation
  * headed by it, or it is a registered builtin.  These are the symbols whose
  * get-metatype is Grounded, the truth values aside. */
 bool eval_petta_head_is_function(Space *space, SymbolId head)
+    __attribute__((weak));
+bool eval_petta_visit_function_heads(
+    bool (*visit)(void *context, SymbolId head), void *context)
     __attribute__((weak));
 /* The shared profile-aware HE type inference engine. Returned arrays are heap
    allocated and must be freed by the caller; atoms live in `a`. */

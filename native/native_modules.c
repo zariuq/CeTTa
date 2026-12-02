@@ -1350,11 +1350,17 @@ uint64_t cetta_native_module_available_mask(const CettaLibraryContext *ctx,
     uint64_t active_mask, uint64_t requested_mask) {
     if (!ctx) return 0u;
     uint64_t available = 0u;
-    for (size_t i = 0; i < sizeof(g_native_modules) / sizeof(*g_native_modules); i++) {
+    /* Each import bit belongs to one descriptor. A requested bit is
+     * settled even when its module is unavailable. */
+    for (size_t i = 0;
+         requested_mask && i < sizeof(g_native_modules) / sizeof(*g_native_modules);
+         i++) {
         const CettaNativeBuiltinModule *module = &g_native_modules[i];
-        if ((requested_mask & module->import_bit) &&
-            ((active_mask & module->import_bit) || native_module_loaded(ctx, module)))
+        if (!(requested_mask & module->import_bit))
+            continue;
+        if ((active_mask & module->import_bit) || native_module_loaded(ctx, module))
             available |= module->import_bit;
+        requested_mask &= ~module->import_bit;
     }
     return available;
 }
@@ -1454,18 +1460,51 @@ static void native_module_petta_outcome(Arena *a, CettaCallOutcome *out) {
     }
 }
 
+enum {
+    NATIVE_MODULE_COUNT =
+        (int)(sizeof(g_native_modules) / sizeof(g_native_modules[0])),
+};
+_Static_assert(NATIVE_MODULE_COUNT <= 32,
+               "a head's candidate modules are one 32-bit mask");
+
+/* The modules a call's head may reach, in table order: each whose prefix
+ * begins the head's name, and each that keeps its ordinary dispatch policy
+ * (no prefix).  A symbol's spelling is fixed for its table, so a thread reads
+ * it once per symbol and keeps the mask. */
+typedef struct {
+    uint64_t table;
+    SymbolId head;
+    uint32_t candidates;
+} NativeModuleCandidates;
+
+static uint32_t native_module_candidates(const Atom *head) {
+    bool named = head && head->kind == ATOM_SYMBOL && g_symbols;
+    uint64_t table = named ? symbol_table_instance_id(g_symbols) : 0u;
+    static _Thread_local NativeModuleCandidates memo[256];
+    NativeModuleCandidates *slot = named ? &memo[head->sym_id & 255u] : NULL;
+    if (slot && slot->table == table && slot->head == head->sym_id)
+        return slot->candidates;
+    const char *name = named ? symbol_bytes(g_symbols, head->sym_id) : NULL;
+    uint32_t candidates = 0u;
+    for (uint32_t i = 0u; i < (uint32_t)NATIVE_MODULE_COUNT; i++) {
+        const char *prefix = g_native_modules[i].head_prefix;
+        if (!prefix || (name && strncmp(name, prefix, strlen(prefix)) == 0))
+            candidates |= UINT32_C(1) << i;
+    }
+    if (slot && name)
+        *slot = (NativeModuleCandidates){table, head->sym_id, candidates};
+    return candidates;
+}
+
 bool cetta_native_module_call_active(struct CettaLibraryContext *ctx,
                                           Space *space, Arena *a,
                                           Atom *head, Atom **args, uint32_t nargs,
                                      uint64_t active_mask, CettaCallOutcome *out) {
-    uint32_t i;
-
-    for (i = 0; i < sizeof(g_native_modules) / sizeof(g_native_modules[0]); i++) {
-        const CettaNativeBuiltinModule *mod = &g_native_modules[i];
+    for (uint32_t candidates = native_module_candidates(head); candidates;
+         candidates &= candidates - 1u) {
+        const CettaNativeBuiltinModule *mod =
+            &g_native_modules[__builtin_ctz(candidates)];
         Atom *result;
-        if (mod->head_prefix && (!head || head->kind != ATOM_SYMBOL ||
-            strncmp(atom_name_cstr(head), mod->head_prefix, strlen(mod->head_prefix))))
-            continue;
         if ((active_mask & mod->import_bit) == 0 &&
             !native_module_loaded(ctx, mod))
             continue;

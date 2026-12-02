@@ -23,9 +23,21 @@ typedef struct EvalOutcome EvalOutcome;
 #define CETTA_MAX_CMDLINE_ARGS 256
 #define CETTA_IMPORT_PREFIX_MAX 128
 
+/* One name of a module instance (import-as!): the space that shows the
+ * instance's own atoms with the module's definitions under PREFIX.  Its
+ * atoms are derived from the instance's at each change of the instance, and
+ * a write addressed to it is made to the instance in the instance's names.
+ * The names it gives are kept twice, ordered by the module's name and by the
+ * given name; they only join, so a name once given stays. */
 typedef struct {
     char prefix[CETTA_IMPORT_PREFIX_MAX];
     Space *space;
+    /* The namespace the prefix replaces, "" when it stands before each
+     * name; chosen when the view is made. */
+    char replaced_namespace[CETTA_IMPORT_PREFIX_MAX];
+    SymbolId *names_from, *names_to;
+    SymbolId *given_from, *given_to;
+    uint32_t names_len;
 } CettaImportAsView;
 
 typedef struct {
@@ -34,11 +46,17 @@ typedef struct {
     CettaModuleProviderKind provider_kind;
     CettaModuleFormat format;
     Space *space;
-    /* Shared unrenamed data space and per-prefix renamed view spaces for
-       import-as! so every prefix shares one loaded module instance. */
+    /* import-as!: the names of this one instance.  The instance's own data
+       that no name changes is shown once, by shared_data_space, which each
+       view links; the rest by each view.  Both follow the instance: while
+       views_current, they were last derived from its first views_own_len
+       own atoms under its prefix stamp views_prefix_epoch. */
     Space *shared_data_space;
     CettaImportAsView *import_as_views;
     uint32_t import_as_view_len, import_as_view_cap;
+    uint64_t views_prefix_epoch;
+    CettaCount views_own_len;
+    bool views_current, views_deriving;
     /* An HE module's own tokens: its `&self`, and those its code binds.
        They are read into its text as it is loaded and stay private to it.
        NULL for a module without its own tokens. */
@@ -215,6 +233,9 @@ typedef struct CettaLibraryContext {
     /* The prefix of a pending import-as!.  The next module document read
        takes it, so imports that document performs are not renamed. */
     char import_as_prefix[CETTA_IMPORT_PREFIX_MAX];
+    /* The destination of that import-as! as the program wrote it, which its
+     * refusal names. */
+    Atom *import_as_destination;
     /* Further `top:` names under which loaded HE modules were imported. */
     char **he_module_aliases;
     uint32_t he_module_alias_len, he_module_alias_cap;
@@ -438,6 +459,32 @@ bool cetta_library_import_module(CettaLibraryContext *ctx, const char *spec,
                                  Arena *persistent_arena, Registry *registry,
                                  int fuel, Space **module_space_out,
                                  Atom **error_out);
+/* A write addressed to VIEW, a name import-as! gave a module instance, is
+ * made to the instance: this answers the instance, with `*atom` spelled in
+ * the instance's names (the names the prefix gave return to the module's,
+ * the view to the instance).  Any other space answers itself, `*atom`
+ * unchanged. */
+Space *cetta_library_import_as_write_target(Space *view, Arena *arena,
+                                            Atom **atom);
+/* Whether ATOM, a write addressed to VIEW (a name import-as! gave a module
+ * instance), spells a definition of the module by the module's own name,
+ * which the view does not give it: the definition's name through VIEW is the
+ * one the prefix gave, and the module's own spelling there is the importer's
+ * symbol, which has no spelling in the instance apart from the definition's.
+ * Such a write is refused.  `*name_out` is that symbol, `*arity_out` the
+ * arity of the expression it heads, or 0. */
+bool cetta_library_import_as_private_name(Space *view, Atom *atom,
+                                          SymbolId *name_out,
+                                          CettaExprLen *arity_out);
+/* Whether ATOM, written to IMPORTER, spells a name that a view import-as!
+ * linked into IMPORTER gives a module's definition: the importer's own
+ * symbol would then be read as the module's, and the prefix would rename
+ * two names alike, which no renaming does (Mettapedia SpaceKindAtoms,
+ * `Controls.prefix_collision`).  *NAME_OUT is that spelling and *ARITY_OUT
+ * the arity of the expression it heads, else 0. */
+bool cetta_library_import_as_collision(const Space *importer, Atom *atom,
+                                       SymbolId *name_out,
+                                       CettaExprLen *arity_out);
 /* Whether `spec` names a module cetta_library_import_module would read,
  * found as that import finds it, without running it; `*metta_document_out`
  * says whether it is a MeTTa document, whose atoms the import adds to its

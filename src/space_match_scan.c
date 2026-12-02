@@ -118,6 +118,7 @@ SpaceMatchCursorStatus space_match_scan_open(
     }
     scan->module = module;
     scan->universe = space_occurrence_cursor_universe(&scan->rows);
+    scan->reads_evidence = space_reads_type_evidence(space);
     scan->open = true;
     return SPACE_MATCH_CURSOR_READY;
 }
@@ -161,6 +162,7 @@ static bool space_match_scan_copy(const SpaceMatchScan *src,
     }
     dst->module = module;
     dst->universe = src->universe;
+    dst->reads_evidence = src->reads_evidence;
     dst->open = true;
     return true;
 }
@@ -277,6 +279,14 @@ Atom *space_match_scan_row_view(const SpaceMatchScan *scan, Arena *arena,
      * nothing for a row it lends, another space keeps a row's decode from
      * its fourth read. */
     const Space *space = space_match_scan_space(scan);
+    /* A copy given with type evidence is read with it, from the space that
+     * holds it: a dependency's copy from the dependency. */
+    if (__builtin_expect(scan->reads_evidence, 0)) {
+        Atom *decorated = space_occurrence_cursor_decorated_copy(
+            &scan->rows, row.index, row.id, arena);
+        if (decorated)
+            return decorated;
+    }
     return space && space->strict
         ? term_universe_view_atom_rented(space_match_scan_universe(scan),
                                          arena, row.id)
@@ -288,6 +298,12 @@ Atom *space_match_scan_row_atom(const SpaceMatchScan *scan, Arena *arena,
                                 SpaceMatchScanRow row) {
     if (!scan || row.id == CETTA_ATOM_ID_NONE)
         return NULL;
+    if (__builtin_expect(scan->reads_evidence, 0)) {
+        Atom *decorated = space_occurrence_cursor_decorated_copy(
+            &scan->rows, row.index, row.id, arena);
+        if (decorated)
+            return decorated;
+    }
     return term_universe_scoped_atom(space_match_scan_universe(scan), arena,
                                      row.id);
 }
