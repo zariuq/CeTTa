@@ -19411,7 +19411,6 @@ NORMAL_TEST_TARGETS := \
 	test-transform-he \
 	test-transform-profiles \
 	test-language-versions \
-	test-prime-normal-fixtures \
 	test-prepared-bound-heads \
 	test-seal \
 	test-numerical-substrate-smoke \
@@ -19509,95 +19508,23 @@ ifeq ($(ENABLE_PATHMAP_SPACE),1)
 	@$(MAKE) -s BUILD=$(BUILD_CANON) test-pathmap-lane-body
 endif
 
+# The main corpus, MAIN_CORPUS_JOBS programs at a time; the report prints in
+# file order (tests/support/run_main_corpus.sh).
+MAIN_CORPUS_JOBS ?= 8
 test-main-corpus-default: $(BIN)
-	@pass=0; fail=0; skip=0; no_exp=0; \
-	cache_dir="$(GIT_TEST_CACHE_DIR)"; mkdir -p "$$cache_dir"; export CETTA_GIT_MODULE_CACHE_DIR="$$cache_dir"; \
-	for f in tests/test_*.metta tests/spec_*.metta tests/he_*.metta; do \
-		[ -f "$$f" ] || continue; \
-		if [ "$(ENABLE_PYTHON)" != "1" ] && \
-		   { [ "$$f" = "tests/test_py_ops_syntax.metta" ] || \
-		     [ "$$f" = "tests/test_import_foreign_python_file.metta" ] || \
-		     [ "$$f" = "tests/test_import_foreign_pkg_error.metta" ] || \
-		     [ "$$f" = "tests/test_namespace_sugar_guardrails.metta" ]; }; then \
-			echo "SKIP: $$f (requires a Python-enabled build)"; \
-			skip=$$((skip + 1)); \
-			continue; \
-		fi; \
-		if printf '%s\n' $(PATHMAP_REQUIRED_TESTS) | grep -Fxq "$$f"; then \
-			echo "SKIP: $$f (covered by test-pathmap-lane)"; \
-			skip=$$((skip + 1)); \
-			continue; \
-		fi; \
-		if printf '%s\n' $(PATHMAP_PROBE_TESTS) | grep -Fxq "$$f"; then \
-			echo "SKIP: $$f (covered by probe-pathmap-lane)"; \
-			skip=$$((skip + 1)); \
-			continue; \
-		fi; \
-		if printf '%s\n' $(CORE_PROBE_TESTS) | grep -Fxq "$$f"; then \
-			echo "SKIP: $$f (covered by probe-core-lane)"; \
-			skip=$$((skip + 1)); \
-			continue; \
-		fi; \
-		if printf '%s\n' $(CORE_XFAIL_TESTS) | grep -Fxq "$$f"; then \
-			runtime_status=0; result=$$($(CETTA_BIN_INVOKE) --profile extended --lang he "$$f" 2>&1) || runtime_status=$$?; \
-			if [ $$runtime_status -ne 0 ]; then \
-				echo "FAIL: $$f (runtime status $$runtime_status)"; \
-				fail=$$((fail + 1)); \
-			elif printf '%s\n' "$$result" | grep -Fq "(Error "; then \
-				echo "XFAIL: $$f"; \
-				skip=$$((skip + 1)); \
-			else \
-				echo "XPASS: $$f"; \
-				printf '%s\n' "$$result" | head -20; \
-				fail=$$((fail + 1)); \
-			fi; \
-			continue; \
-		fi; \
-		if printf '%s\n' $(BACKEND_HEAVY_TESTS) | grep -Fxq "$$f"; then \
-			echo "SKIP: $$f (covered by test-heavy)"; \
-			skip=$$((skip + 1)); \
-			continue; \
-		fi; \
-		if printf '%s\n' $(BACKEND_DEDICATED_TESTS) | grep -Fxq "$$f"; then \
-			continue; \
-		fi; \
-		if printf '%s\n' $(METAMATH_TEST_CORPUS_TESTS) | grep -Fxq "$$f" && \
-		   [ ! -d "$(METAMATH_TEST_CHECKOUT)/tests" ]; then \
-			echo "SKIP: $$f (reads the metamath-test checkout beside this repository, which is absent)"; \
-			skip=$$((skip + 1)); \
-			continue; \
-		fi; \
-		if printf '%s\n' $(OPT_IN_FEATURE_TESTS) | grep -Fxq "$$f"; then \
-			echo "SKIP: $$f (covered by isolated opt-in feature gates)"; \
-			skip=$$((skip + 1)); \
-			continue; \
-		fi; \
-		exp="$${f%.metta}.expected"; \
-		if [ ! -f "$$exp" ]; then \
-			no_exp=$$((no_exp + 1)); \
-			continue; \
-		fi; \
-		runtime_status=0; result=$$($(CETTA_BIN_INVOKE) --profile extended --lang he "$$f" 2>&1) || runtime_status=$$?; \
-		if [ $$runtime_status -eq 0 ] && [ "$$result" = "$$(cat $$exp)" ]; then \
-			echo "PASS: $$f"; \
-			pass=$$((pass + 1)); \
-		elif [ $$runtime_status -eq 0 ] && python3 tests/support/compare_answers.py \
-				--lang he --program "$$f" --expected "$$exp" \
-				--actual <(printf '%s\n' "$$result") 2>/dev/null; then \
-			echo "PASS: $$f (answers as bags)"; \
-			pass=$$((pass + 1)); \
-		else \
-			echo "FAIL: $$f (runtime status $$runtime_status)"; \
-			diff <(cat "$$exp") <(echo "$$result") | head -10; \
-			fail=$$((fail + 1)); \
-		fi; \
-	done; \
-	echo "---"; \
-	summary="$$pass passed, $$fail failed"; \
-	if [ $$skip -gt 0 ]; then summary="$$summary, $$skip skipped"; fi; \
-	if [ $$no_exp -gt 0 ]; then summary="$$summary, $$no_exp no .expected file"; fi; \
-	echo "$$summary"; \
-	[ $$fail -eq 0 ]
+	@cache_dir="$(GIT_TEST_CACHE_DIR)"; mkdir -p "$$cache_dir"; \
+	CETTA_GIT_MODULE_CACHE_DIR="$$cache_dir" \
+	ENABLE_PYTHON="$(ENABLE_PYTHON)" \
+	PATHMAP_REQUIRED_TESTS="$(strip $(PATHMAP_REQUIRED_TESTS))" \
+	PATHMAP_PROBE_TESTS="$(strip $(PATHMAP_PROBE_TESTS))" \
+	CORE_PROBE_TESTS="$(strip $(CORE_PROBE_TESTS))" \
+	CORE_XFAIL_TESTS="$(strip $(CORE_XFAIL_TESTS))" \
+	BACKEND_HEAVY_TESTS="$(strip $(BACKEND_HEAVY_TESTS))" \
+	BACKEND_DEDICATED_TESTS="$(strip $(BACKEND_DEDICATED_TESTS))" \
+	METAMATH_TEST_CORPUS_TESTS="$(strip $(METAMATH_TEST_CORPUS_TESTS))" \
+	METAMATH_TEST_CHECKOUT="$(METAMATH_TEST_CHECKOUT)" \
+	OPT_IN_FEATURE_TESTS="$(strip $(OPT_IN_FEATURE_TESTS))" \
+	bash tests/support/run_main_corpus.sh "$(CETTA_BIN_INVOKE)" "$(MAIN_CORPUS_JOBS)"
 test-light: test test-width-tuple-stack test-wide-typed-call-stack
 
 test-correctness: test
@@ -24445,6 +24372,8 @@ test-prime: $(BIN) $(PRIME_REGULAR_KERNEL_TEST_BIN) test-prime-public-judgment-v
 		langdef/prime/generated/open_regular_kernel_v1.metta
 
 test-prime: test-prime-fast-fixtures
+# Prime's normal fixtures run with Prime's own suite, not in `make test`.
+test-prime: test-prime-normal-fixtures
 
 .PHONY: test-prime-fast-fixtures
 test-prime-fast-fixtures: test-prime-capability-opening
