@@ -17,9 +17,12 @@ tests/gc/test_eval_gc_indirect_state_stream.metta	he	metta	extended	main	native	
 tests/gc/test_eval_gc_nested_outcome_roots.metta	he	metta	extended	main	native	test	golden	-
 tests/gc/test_eval_gc_precise_let_suspension.metta	he	metta	extended	main	native	test-eval-gc-adversarial	golden	tail-safe eval GC adversarial golden regression
 tests/generated/semiring_query_laws.metta	he	metta	extended	main	native	test	golden	-
+tests/he/bind_argument_results.metta	he	metta	he	main	native	test	golden	-
+tests/he/bounded_select_successes.metta	he	metta	extended	main	native	test	golden	-
 tests/he/prepared_completed_values.metta	he	metta		main	native	test	golden	prepared arguments retain completed-value and type-completion authority
 tests/he/search_controller_host_owned_refusal.metta	he	metta		main	native	test	golden	host-owned equations conservatively retain canonical HE control
 tests/he/search_controller_structural_equations.metta	he	metta		main	native	test	golden	qualified eager structural equations share the continuation hub
+tests/he/written_car_cdr.metta	he	metta	he	main	native	test	golden	-
 tests/he_a1_symbols.metta	he	metta	extended	main	native	test	golden	-
 tests/he_a2_opencoggy.metta	he	metta	extended	main	native	test	golden	-
 tests/he_a3_twoside.metta	he	metta	extended	main	native	test	golden	-
@@ -362,6 +365,8 @@ tests/test_import_cycle.metta	he	metta	extended	main	native	test	golden	-
 tests/test_import_foreign_pkg_error.metta	he	metta	extended	python	native	test-python	golden	Python-enabled build golden regression
 tests/test_import_foreign_python_file.metta	he	metta	extended	python	native	test-python	golden	Python-enabled build golden regression
 tests/test_import_fresh_name_conformance.metta	he	metta	extended	main	native	test	golden	-
+tests/test_import_mask_libraries_and_modules.metta	he	metta	extended	main	native	test	golden	-
+tests/test_import_mask_module_then_library.metta	he	metta	extended	main	native	test	golden	-
 tests/test_import_mm2_module_syntax.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_import_mm2_mork_session_lowering.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_import_modules.metta	he	metta	extended	main	native	test	golden	-

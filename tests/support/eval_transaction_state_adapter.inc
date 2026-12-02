@@ -601,7 +601,7 @@ static bool cetta_test_worker_storage_owner_case(Space *root, Arena *persistent,
         AtomId id = CETTA_ATOM_ID_NONE;
         size_t kept = SIZE_MAX;
         SpaceOccurrenceCursorStep step = space_occurrence_cursor_next_kept(
-            &cursor, &id, &kept);
+            &cursor, NULL, &id, &kept);
         if (step == SPACE_OCCURRENCE_CURSOR_END)
             break;
         assert(step == SPACE_OCCURRENCE_CURSOR_ITEM);
@@ -1128,8 +1128,7 @@ static void cetta_test_private_collection_pull(Space *root, Arena *answers,
                                                TermUniverse *universe) {
     PettaEvalMachineContext context = {.fuel = -1};
     PettaMachineHost host = petta_eval_machine_host(&context, -1, false,
-        false, false, false, false,
-        petta_eval_machine_match_semantics(NULL, false));
+        false, false, false, petta_eval_machine_match_semantics(NULL, false));
     assert(host.allocation_universe == universe &&
            host.collect_allocation_universe == petta_eval_collect_allocation_universe);
     Bindings empty, environment;
@@ -1367,7 +1366,7 @@ bool cetta_test_foreign_snapshot_universe(Space *root, bool in_worker,
             AtomId id = CETTA_ATOM_ID_NONE;
             size_t kept = SIZE_MAX;
             SpaceOccurrenceCursorStep step = space_occurrence_cursor_next_kept(
-                &cursor, &id, &kept);
+                &cursor, NULL, &id, &kept);
             if (step == SPACE_OCCURRENCE_CURSOR_END)
                 break;
             assert(step == SPACE_OCCURRENCE_CURSOR_ITEM && rows < 2u);
@@ -1479,8 +1478,7 @@ bool cetta_test_worker_machine_scope_lifetime(Space *root) {
     arena_init_detached(&answers);
     PettaEvalMachineContext context = {.fuel = -1};
     PettaMachineHost host = petta_eval_machine_host(&context, -1, false,
-        false, false, false, false,
-        petta_eval_machine_match_semantics(NULL, false));
+        false, false, false, petta_eval_machine_match_semantics(NULL, false));
     Bindings empty, environment;
     bindings_init(&empty);
     PettaMachine machine = {0};

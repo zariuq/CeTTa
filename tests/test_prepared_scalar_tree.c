@@ -63,7 +63,7 @@ static void check_list_equality(Space *space, Arena *source, Arena *scratch,
         .construct_allocation_bound = atom_expr_allocation_bound};
     EqualityAnswer answer = {source, expected, 0u};
     CettaPreparedPureAnswersResult returned = cetta_prepared_pure_program_visit_closed_answers(
-        program, scratch, &limits, CETTA_PREPARED_PURE_UNMATCHED_DECLINES,
+        program, &limits, CETTA_PREPARED_PURE_UNMATCHED_DECLINES,
         equality_answer, &answer, NULL, NULL, NULL, NULL);
     assert(returned == CETTA_PREPARED_PURE_ANSWERS_COMPLETE && answer.count == 1u);
     cetta_prepared_pure_program_free(program);

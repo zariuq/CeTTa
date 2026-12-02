@@ -68,6 +68,7 @@
 #define rc_nlayers mgk_rc_nlayers
 #define rc_nmemo mgk_rc_nmemo
 #define rc_nnative_ops mgk_rc_nnative_ops
+#define rc_no_value_hook mgk_rc_no_value_hook
 #define rc_nrelations mgk_rc_nrelations
 #define rc_nrules mgk_rc_nrules
 #define rc_nsorts mgk_rc_nsorts
@@ -82,6 +83,8 @@
 #define rc_promise_force mgk_rc_promise_force
 #define rc_promise_hook mgk_rc_promise_hook
 #define rc_refinement_fail mgk_rc_refinement_fail
+#define rc_region_begin mgk_rc_region_begin
+#define rc_region_end mgk_rc_region_end
 #define rc_relation_hook mgk_rc_relation_hook
 #define rc_relation_names mgk_rc_relation_names
 #define rc_reset_constants mgk_rc_reset_constants
@@ -118,6 +121,9 @@
 #define rc_table_roots mgk_rc_table_roots
 #define rc_table_set mgk_rc_table_set
 #define rc_table_stats mgk_rc_table_stats
+#define rc_tail_collect mgk_rc_tail_collect
+#define rc_tc_args mgk_rc_tc_args
+#define rc_tc mgk_rc_tc
 #define rc_term_equal mgk_rc_term_equal
 #define rc_trace_buf mgk_rc_trace_buf
 #define rc_trace_cap mgk_rc_trace_cap

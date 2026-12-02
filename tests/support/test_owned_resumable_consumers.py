@@ -158,18 +158,12 @@ CASES = [
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
-    parser.add_argument("--gmp", choices=("0", "1"), default="1")
     args = parser.parse_args()
     binary = args.binary.resolve()
     failures = []
     observations = 0
     with tempfile.TemporaryDirectory(prefix="owned-consumers-", dir="runtime") as directory:
         for name, language, text, expected, expected_exit in CASES:
-            if name == 'numeric-overflow' and args.gmp == '0':
-                if language == 'he':
-                    expected = '[3]\n[(Error (+ (Error (+ 9223372036854775807 1) BigintArithmeticUnavailable) 2) (BadArgType 1 Number ErrorType))]\n'
-                else:
-                    expected, expected_exit = '', 2
             source = Path(directory) / (name + "-" + language + ".metta")
             source.write_text(text)
             variants = itertools.product(('0', '1'), repeat=2) if (
@@ -190,9 +184,6 @@ def main():
                     failures.append((name, language, switches, result.returncode, result.stdout, result.stderr))
                 elif expected_exit and "uncaught PeTTa error:" not in result.stderr:
                     failures.append((name, language, switches, "missing fault", result.stderr))
-                elif name == 'numeric-overflow' and args.gmp == '0' and language == 'petta' and \
-                        'BigintArithmeticUnavailable' not in result.stderr:
-                    failures.append((name, language, switches, "missing numeric capability fault", result.stderr))
     for failure in failures:
         print(failure, file=sys.stderr)
     if failures:

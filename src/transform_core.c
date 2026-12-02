@@ -6,6 +6,7 @@
 #include "parser.h"
 #include "petta_semantics.h"
 #include "shared_transition.h"
+#include "space_match_scan.h"
 #include "stats.h"
 #include "symbol.h"
 #include "term_universe.h"
@@ -836,46 +837,37 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
     if (!space)
         return TF_CONTINUE; /* an empty location */
     Atom *resolved = atom_has_vars(pattern) ? tf_apply(f, pattern) : pattern;
-    SpaceOccurrenceCursor cursor;
-    space_occurrence_cursor_init_empty(&cursor);
-    if (f->host->logic && f->host->logic->open_row) {
-        /* A contextual row can refine its stored skeleton when opened. */
-        Atom *any = atom_var_with_id(f->scratch, "row", fresh_var_id());
-        if (!any || !space_occurrence_cursor_init(space, any, &cursor))
-            return f->effects ? TF_ERROR : TF_FAIL;
-    } else if (space_match_cursor_open(space, f->scratch, resolved, &cursor, NULL) !=
-               SPACE_MATCH_CURSOR_READY) {
+    /* A contextual row can refine its stored skeleton when opened, so its
+     * scan reads every row. */
+    Atom *selected = f->host->logic && f->host->logic->open_row
+        ? atom_var_with_id(f->scratch, "row", fresh_var_id())
+        : resolved;
+    SpaceMatchScan scan;
+    if (!selected ||
+        space_match_scan_open(&scan, space, f->scratch, selected,
+                              SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
+            SPACE_MATCH_CURSOR_READY)
         return f->effects ? TF_ERROR : TF_FAIL;
-    }
     TfStatus status = TF_CONTINUE;
-    /* Fixed when the cursor opens: whether its positions are its own. */
-    bool lends_kept = f->borrow_match &&
-        space_occurrence_cursor_lends_kept(&cursor);
+    /* Fixed when the scan opens: whether its positions are its own. */
+    bool lends_kept = f->borrow_match && space_match_scan_lends_kept(&scan);
     for (;;) {
         if (!tf_spend(f)) { status = TF_INTERRUPTED; break; }
-        Atom *candidate = NULL;
-        CettaIndex position = 0u;
-        SpaceOccurrenceCursorStep step;
-        if (pretest && !f->host->logic) {
-            /* The row as stored first: a row the tests refuse is not lent. */
-            AtomId row = CETTA_ATOM_ID_NONE;
-            step = space_occurrence_cursor_next_id(&cursor, &position, &row);
-            if (step == SPACE_OCCURRENCE_CURSOR_ITEM) {
-                if (tf_pretest_refuses(
-                        pretest, space_occurrence_cursor_universe(&cursor),
-                        row))
-                    continue;
-                candidate = space_occurrence_cursor_atom(&cursor, position);
-            }
-        } else {
-            step = space_occurrence_cursor_next(&cursor, f->borrow_match ? &position : NULL, &candidate);
-        }
-        if (step == SPACE_OCCURRENCE_CURSOR_END)
+        SpaceMatchScanRow row;
+        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &row);
+        if (step == SPACE_MATCH_SCAN_END)
             break;
-        if (step == SPACE_OCCURRENCE_CURSOR_INVALIDATED) {
+        if (step != SPACE_MATCH_SCAN_ROW) {
             status = f->effects ? TF_ERROR : TF_FAIL;
             break;
         }
+        /* The row as stored first: a row the tests refuse is not lent. */
+        if (pretest && !f->host->logic &&
+            tf_pretest_refuses(pretest, space_match_scan_universe(&scan),
+                               row.id))
+            continue;
+        Atom *candidate = space_match_scan_row_stored(&scan, row);
+        CettaIndex position = f->borrow_match ? row.index : 0u;
         if (!candidate || (exact && !atom_alpha_eq(candidate, resolved)))
             continue;
         Atom *open = NULL;
@@ -905,7 +897,8 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
             Atom *outer = f->stored;
             const CettaTransformWitness *outer_witness = f->current_witness;
             CettaTransformWitness witness = {
-                space, cursor.read, position, candidate, lends_kept};
+                space, space_match_scan_read(&scan), position, candidate,
+                lends_kept};
             f->stored = open;
             f->current_witness = f->borrow_match ? &witness : NULL;
             status = visit(f, data);
@@ -916,7 +909,7 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
         if (status != TF_CONTINUE)
             break;
     }
-    space_occurrence_cursor_release(&cursor);
+    space_match_scan_release(&scan);
     return status;
 }
 
@@ -1514,8 +1507,8 @@ static TfStatus tf_propose(TfFire *f) {
 /* ── Demand-driven entry proposals ─────────────────────────────────────── */
 
 typedef struct {
-    SpaceOccurrenceCursor unstarted;
-    SpaceOccurrenceCursor active;
+    SpaceMatchScan unstarted;
+    SpaceMatchScan active;
     ArenaMark arena_origin;
     ArenaMark candidate_origin;
     uint32_t binding_origin;
@@ -1537,6 +1530,9 @@ struct CettaTransformCandidateCursor {
 };
 
 static void tf_cursor_note_bytes(CettaTransformCandidateCursor *cursor) {
+    /* The peaks are counters: nothing reads these sums where none count. */
+    if (!cetta_runtime_stats_is_enabled())
+        return;
     size_t count = cursor->fire.plan.len;
     uint64_t owned = (uint64_t)(sizeof(*cursor) +
         count * sizeof(*cursor->levels) +
@@ -1549,18 +1545,18 @@ static void tf_cursor_note_bytes(CettaTransformCandidateCursor *cursor) {
     uint64_t retained = 0u;
     for (size_t i = 0u; i < count; i++) {
         TfCursorLevel *level = &cursor->levels[i];
-        size_t unstarted = space_occurrence_cursor_accounted_bytes(
+        size_t unstarted = space_match_scan_accounted_bytes(
             &level->unstarted, false);
         owned += unstarted;
         if (level->active_owned)
-            owned += space_occurrence_cursor_accounted_bytes(&level->active, false);
-        bool first_view = true;
-        for (size_t j = 0u; j < i; j++)
-            if (cursor->levels[j].unstarted.occurrences ==
-                level->unstarted.occurrences)
+            owned += space_match_scan_accounted_bytes(&level->active, false);
+        bool first_view = space_match_scan_is_open(&level->unstarted);
+        for (size_t j = 0u; first_view && j < i; j++)
+            if (space_match_scan_shares_view(&cursor->levels[j].unstarted,
+                                             &level->unstarted))
                 first_view = false;
-        if (first_view && level->unstarted.occurrences)
-            retained += space_occurrence_cursor_accounted_bytes(
+        if (first_view)
+            retained += space_match_scan_accounted_bytes(
                 &level->unstarted, true) - unstarted;
     }
     cetta_runtime_stats_update_max(
@@ -1572,7 +1568,7 @@ static void tf_cursor_note_bytes(CettaTransformCandidateCursor *cursor) {
 
 static void tf_cursor_release_level(TfCursorLevel *level) {
     if (level->active_owned)
-        space_occurrence_cursor_release(&level->active);
+        space_match_scan_release(&level->active);
     level->active_owned = false;
     level->entered = false;
 }
@@ -1626,13 +1622,14 @@ static bool tf_candidate_cursor_open(
             ok = false;
             break;
         }
-        space_occurrence_cursor_init_empty(&cursor->levels[i].unstarted);
-        space_occurrence_cursor_init_empty(&cursor->levels[i].active);
+        space_match_scan_init_empty(&cursor->levels[i].unstarted);
+        space_match_scan_init_empty(&cursor->levels[i].active);
         /* Capture every level's frontier before the first publication.  The
-         * unstarted cursor is never advanced; each entry clones its pinned
+         * unstarted scan is never advanced; each entry clones its pinned
          * rows and selection state, including after the space detaches. */
-        if (c->space && space_match_cursor_open(c->space, &cursor->scratch,
-                c->pattern, &cursor->levels[i].unstarted, NULL) != SPACE_MATCH_CURSOR_READY) {
+        if (c->space && space_match_scan_open(&cursor->levels[i].unstarted,
+                c->space, &cursor->scratch, c->pattern,
+                SPACE_MATCH_SCAN_INDEX_ORDER, NULL) != SPACE_MATCH_CURSOR_READY) {
             ok = false;
             break;
         }
@@ -1739,8 +1736,8 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
             level->candidate_binding = level->binding_origin;
             level->entered = true;
             if (c->space) {
-                if (!space_occurrence_cursor_clone(&level->unstarted,
-                                                   &level->active)) {
+                if (!space_match_scan_clone(&level->unstarted,
+                                            &level->active)) {
                     failure = TF_FAIL;
                     break;
                 }
@@ -1751,15 +1748,15 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
             failure = TF_INTERRUPTED;
             break;
         }
-        Atom *candidate = NULL;
-        SpaceOccurrenceCursorStep step = c->space
-            ? space_occurrence_cursor_next(&level->active, NULL, &candidate)
-            : SPACE_OCCURRENCE_CURSOR_END;
-        if (step == SPACE_OCCURRENCE_CURSOR_INVALIDATED) {
+        SpaceMatchScanRow row;
+        SpaceMatchScanStep step = c->space
+            ? space_match_scan_next_row(&level->active, &row)
+            : SPACE_MATCH_SCAN_END;
+        if (step != SPACE_MATCH_SCAN_ROW && step != SPACE_MATCH_SCAN_END) {
             failure = TF_FAIL;
             break;
         }
-        if (step == SPACE_OCCURRENCE_CURSOR_END) {
+        if (step == SPACE_MATCH_SCAN_END) {
             /* Active selection buffers and this level's scratch high-water mark
              * disappear here even when the whole traversal yields no proposal. */
             tf_cursor_note_bytes(cursor);
@@ -1777,6 +1774,7 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
         }
         cetta_runtime_stats_add(
             CETTA_RUNTIME_COUNTER_TRANSFORM_CURSOR_SCAN_ROW, 1u);
+        Atom *candidate = space_match_scan_row_stored(&level->active, row);
         if (transform_trace()) {
             fprintf(stderr, "[transform] candidate cursor row %zu ", at);
             atom_print(candidate, stderr);
@@ -1830,7 +1828,7 @@ void cetta_transform_candidate_cursor_close(
     if (cursor->levels) {
         for (size_t i = 0u; i < cursor->fire.plan.len; i++) {
             tf_cursor_release_level(&cursor->levels[i]);
-            space_occurrence_cursor_release(&cursor->levels[i].unstarted);
+            space_match_scan_release(&cursor->levels[i].unstarted);
         }
     }
     free(cursor->levels);
@@ -2504,30 +2502,31 @@ static TfStatus tf_each_copy(TfFire *f, Space *space, Atom *atom,
     if (!space)
         return TF_CONTINUE; /* an empty location */
     /* The atom as stored: its variables are its own, whatever the firing's
-     * bindings made of them. */
-    SpaceOccurrenceCursor cursor;
-    space_occurrence_cursor_init_empty(&cursor);
-    if (space_match_cursor_open(space, f->scratch, atom, &cursor, NULL) !=
+     * bindings made of them.  The scan offers the rows the atom may meet,
+     * and a row is a copy when it is the atom. */
+    SpaceMatchScan scan;
+    if (space_match_scan_open(&scan, space, f->scratch, atom,
+                              SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
         SPACE_MATCH_CURSOR_READY)
         return f->effects ? TF_ERROR : TF_FAIL;
     TfStatus status = TF_CONTINUE;
     for (;;) {
         if (!tf_spend(f)) { status = TF_INTERRUPTED; break; }
-        Atom *candidate = NULL;
-        SpaceOccurrenceCursorStep step =
-            space_occurrence_cursor_next(&cursor, NULL, &candidate);
-        if (step == SPACE_OCCURRENCE_CURSOR_END)
+        SpaceMatchScanRow row;
+        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &row);
+        if (step == SPACE_MATCH_SCAN_END)
             break;
-        if (step == SPACE_OCCURRENCE_CURSOR_INVALIDATED) {
+        if (step != SPACE_MATCH_SCAN_ROW) {
             status = f->effects ? TF_ERROR : TF_FAIL;
             break;
         }
+        Atom *candidate = space_match_scan_row_stored(&scan, row);
         if (candidate && (tf_exact_occurrences(f) ?
                 atom_eq(candidate, atom) : atom_alpha_eq(candidate, atom)) &&
             ++(*count) == limit)
             break;
     }
-    space_occurrence_cursor_release(&cursor);
+    space_match_scan_release(&scan);
     return status;
 }
 

@@ -1,0 +1,195 @@
+{- Python 3.15: authored coGSLT lowering from Core.module IR to ISO C11.
+
+   Lower.module is the second realization of the Core.module waist alongside
+   Machine.module.  It is compiled through CeTTa's generic rulec + rulec_validate
+   pipeline (identical to Ast, Scope, Core, and Machine).  A code object that
+   does not suspend (its analysis, CoreAnalysis.metta's core-analyze:code,
+   compiled with these rules, says) becomes a plain C11 function over CeTTa's
+   NativeValueWord (Cesta layout), CettaCallOutcome and CettaMutStore inline
+   caches, while generators, coroutines and async generators stay on
+   rulec-compiled Machine.module.
+
+   Each judgment gives the C text of what it lowers, a tree of texts the host
+   writes out in order, with the lowering's state: (low:out TEXT STATE).  The
+   state numbers the module's temporaries, inline caches, labels and
+   functions, in the order the lowering meets them (LowerHost.metta).  The
+   texts themselves are the host's templates (host_lower.metta); the rules
+   say which, in what order, around what.
+
+   Compile-time handler stack H mirrors Machine.module's continuation K:
+     (lh:top)                  top of function (no enclosing cleanup)
+     (lh:block L ID H)         enclosing c:block L with C label id ID
+     (lh:loop L ID H)          enclosing c:loop L with C label id ID
+     (lh:try ID H)             inside try body (catches raise -> eh_catch_ID)
+     (lh:handling ID H)        inside except handler (unhandle on exit -> eh_uh_ID)
+     (lh:finally ID H)         inside try-finally body (cleanup -> eh_fin_ID)
+     (lh:finrun ID H)          inside finally clause body (unhandle if raising -> eh_fr_ID)
+     (lh:with ID H)            inside with body (call __exit__ -> eh_with_ID)
+   Every statement lowering rule preserves exact evaluation order, completion
+   unwinding, and Clements-Felleisen source-span tracking. -}
+Module PythonLower {
+  Theory Lower() {
+    Empty
+    Types {
+      T;
+    }
+    Rewrites {
+      -- ================================================================ the module
+      -- its text before its functions, and after them (FNS: the functions in order)
+      "LOWER-BEGIN". t:T | "low-begin"(t) |- "LBegin"() ~> t;
+      "LOWER-FINISH". fns:T, t:T | "low-finish"(fns, t) |- "LFinish"(fns) ~> t;
+
+      -- A code object: lowered as its analysis says
+      "CODE". code:T, info:T, st:T, r:T |
+        "core-analyze:code"(code, info),
+        "LAnalyzed"(code, info, st) ~> r
+        |- "LCode"(code, st) ~> r;
+
+      -- A code object, given its analysis: a C11 function when it does not
+      -- suspend; else it stays on Machine.module, and the code objects its
+      -- body holds are named for the host to lower after it
+      "CODE-NATIVE". nm:T, q:T, a:T, ns:T, cs:T, fs:T, fl:T, body:T, cf:T, knd:T, hc:T, eh:T, lp:T, fc:T, st:T, t1:T, fid:T, st1:T, t2:T, st2:T, t3:T |
+        "low-fn-begin"("c:code"(nm, q, a, ns, cs, fs, fl, body, cf), "core-info"(knd, hc, eh, lp, "no"(), fc), st, "low:out-id"(t1, fid, st1)),
+        "LStmt"(body, "lh:top"(), st1) ~> "low:out"(t2, st2),
+        "low-fn-end"(t3)
+        |- "LAnalyzed"("c:code"(nm, q, a, ns, cs, fs, fl, body, cf), "core-info"(knd, hc, eh, lp, "no"(), fc), st) ~> "low:out"("low:cat"(t1, t2, t3), st2);
+
+      "CODE-YIELDING". nm:T, q:T, a:T, ns:T, cs:T, fs:T, fl:T, body:T, cf:T, knd:T, hc:T, eh:T, lp:T, fc:T, st:T, t:T |
+        "low-scan-nested"(body, t)
+        |- "LAnalyzed"("c:code"(nm, q, a, ns, cs, fs, fl, body, cf), "core-info"(knd, hc, eh, lp, "yes"(), fc), st) ~> "low:out"(t, st);
+
+      -- ================================================================ statements
+      -- a list of marked statements, its texts gathered in order (ACC so far)
+      "STMT-STMTS". xs:T, h:T, st:T, r:T |
+        "LStmts"(xs, h, st, "low:nil"()) ~> r
+        |- "LStmt"("c:stmts"(xs), h, st) ~> r;
+      "STMTS-NIL". h:T, st:T, acc:T |- "LStmts"("LNil"(), h, st, acc) ~> "low:out"(acc, st);
+      "STMTS-CONS". sp:T, s:T, rest:T, h:T, st:T, acc:T, t1:T, t2:T, st2:T, r:T |
+        "low-emit-span"(sp, t1),
+        "LStmt"(s, h, st) ~> "low:out"(t2, st2),
+        "LStmts"(rest, h, st2, "low:cat"(acc, t1, t2)) ~> r
+        |- "LStmts"("LCons"("c:at"(sp, s), rest), h, st, acc) ~> r;
+
+      "STMT-SEQ". xs:T, h:T, st:T, r:T |
+        "LSeq"(xs, h, st, "low:nil"()) ~> r
+        |- "LStmt"("c:seq"(xs), h, st) ~> r;
+      "SEQ-NIL". h:T, st:T, acc:T |- "LSeq"("LNil"(), h, st, acc) ~> "low:out"(acc, st);
+      "SEQ-CONS". s:T, rest:T, h:T, st:T, acc:T, t:T, st1:T, r:T |
+        "LStmt"(s, h, st) ~> "low:out"(t, st1),
+        "LSeq"(rest, h, st1, "low:cat"(acc, t)) ~> r
+        |- "LSeq"("LCons"(s, rest), h, st, acc) ~> r;
+
+      "STMT-AT". sp:T, s:T, h:T, st:T, t1:T, t2:T, st2:T |
+        "low-emit-span"(sp, t1),
+        "LStmt"(s, h, st) ~> "low:out"(t2, st2)
+        |- "LStmt"("c:at"(sp, s), h, st) ~> "low:out"("low:cat"(t1, t2), st2);
+
+      -- Operations & assignments
+      "STMT-ASSIGN". t:T, op:T, h:T, st:T, r:T |
+        "low-emit-assign"(t, op, h, st, r)
+        |- "LStmt"("c:assign"(t, op), h, st) ~> r;
+
+      "STMT-DO". op:T, h:T, st:T, r:T |
+        "low-emit-assign"("c:discard"(), op, h, st, r)
+        |- "LStmt"("c:do"(op), h, st) ~> r;
+
+      "STMT-SET-ITEM". o:T, kk:T, v:T, h:T, st:T, r:T |
+        "low-emit-effect"("c:set-item"(o, kk, v), h, st, r)
+        |- "LStmt"("c:set-item"(o, kk, v), h, st) ~> r;
+
+      "STMT-SET-ATTR". o:T, at:T, v:T, h:T, st:T, r:T |
+        "low-emit-effect"("c:set-attr"(o, at, v), h, st, r)
+        |- "LStmt"("c:set-attr"(o, at, v), h, st) ~> r;
+
+      "STMT-DEL-ITEM". o:T, kk:T, h:T, st:T, r:T |
+        "low-emit-effect"("c:del-item"(o, kk), h, st, r)
+        |- "LStmt"("c:del-item"(o, kk), h, st) ~> r;
+
+      "STMT-DEL-ATTR". o:T, at:T, h:T, st:T, r:T |
+        "low-emit-effect"("c:del-attr"(o, at), h, st, r)
+        |- "LStmt"("c:del-attr"(o, at), h, st) ~> r;
+
+      "STMT-DELETE". t:T, h:T, st:T, r:T |
+        "low-emit-delete"(t, h, st, r)
+        |- "LStmt"("c:delete"(t), h, st) ~> r;
+
+      -- Structured branching
+      "STMT-IF". a:T, s1:T, s2:T, h:T, st:T, t1:T, st1:T, t2:T, st2:T, t3:T, t4:T, st4:T, t5:T |
+        "low-emit-if-head"(a, h, st, "low:out"(t1, st1)),
+        "LStmt"(s1, h, st1) ~> "low:out"(t2, st2),
+        "low-emit-if-else"(t3),
+        "LStmt"(s2, h, st2) ~> "low:out"(t4, st4),
+        "low-emit-if-end"(t5)
+        |- "LStmt"("c:if"(a, s1, s2), h, st) ~> "low:out"("low:cat"(t1, t2, t3, t4, t5), st4);
+
+      -- Labelled blocks and loops -> direct C11 while(1) + labels
+      "STMT-BLOCK". l:T, s:T, h:T, st:T, t1:T, id:T, st1:T, t2:T, st2:T, t3:T |
+        "low-emit-block-begin"(st, "low:out-id"(t1, id, st1)),
+        "LStmt"(s, "lh:block"(l, id, h), st1) ~> "low:out"(t2, st2),
+        "low-emit-block-end"(id, t3)
+        |- "LStmt"("c:block"(l, s), h, st) ~> "low:out"("low:cat"(t1, t2, t3), st2);
+
+      "STMT-LOOP". l:T, s:T, h:T, st:T, t1:T, id:T, st1:T, t2:T, st2:T, t3:T |
+        "low-emit-loop-begin"(st, "low:out-id"(t1, id, st1)),
+        "LStmt"(s, "lh:loop"(l, id, h), st1) ~> "low:out"(t2, st2),
+        "low-emit-loop-end"(id, t3)
+        |- "LStmt"("c:loop"(l, s), h, st) ~> "low:out"("low:cat"(t1, t2, t3), st2);
+
+      "STMT-BREAK". l:T, h:T, st:T, t:T |
+        "low-emit-break"(l, h, t)
+        |- "LStmt"("c:break"(l), h, st) ~> "low:out"(t, st);
+
+      "STMT-CONTINUE". l:T, h:T, st:T, t:T |
+        "low-emit-continue"(l, h, t)
+        |- "LStmt"("c:continue"(l), h, st) ~> "low:out"(t, st);
+
+      "STMT-RETURN". a:T, h:T, st:T, r:T |
+        "low-emit-return"(a, h, st, r)
+        |- "LStmt"("c:return"(a), h, st) ~> r;
+
+      -- Exceptions: throw / throw-from / rethrow / reraise
+      "STMT-THROW". t:T, a:T, h:T, st:T, r:T |
+        "low-emit-throw"(t, a, h, st, r)
+        |- "LStmt"("c:throw"(t, a), h, st) ~> r;
+
+      "STMT-THROW-FROM". t:T, a:T, tc:T, ca:T, h:T, st:T, r:T |
+        "low-emit-throw-from"(t, a, tc, ca, h, st, r)
+        |- "LStmt"("c:throw-from"(t, a, tc, ca), h, st) ~> r;
+
+      "STMT-RETHROW". h:T, st:T, r:T |
+        "low-emit-rethrow"(h, st, r)
+        |- "LStmt"("c:rethrow"(), h, st) ~> r;
+
+      "STMT-RERAISE". a:T, h:T, st:T, r:T |
+        "low-emit-reraise"(a, h, st, r)
+        |- "LStmt"("c:reraise"(a), h, st) ~> r;
+
+      -- try / except / else: the body, else the else clause, and the handler
+      "STMT-TRY". b:T, t:T, hb:T, el:T, h:T, st:T, t1:T, id:T, st1:T, t2:T, st2:T, t3:T, st3:T, t4:T, t5:T, st5:T, t6:T |
+        "low-emit-block-begin"(st, "low:out-id"(t1, id, st1)),
+        "LStmt"(b, "lh:try"(id, h), st1) ~> "low:out"(t2, st2),
+        "LStmt"(el, h, st2) ~> "low:out"(t3, st3),
+        "low-emit-try-catch"(id, t, st3, t4),
+        "LStmt"(hb, "lh:handling"(id, h), st3) ~> "low:out"(t5, st5),
+        "low-emit-try-end"(id, h, t6)
+        |- "LStmt"("c:try"(b, t, hb, el), h, st) ~> "low:out"("low:cat"(t1, t2, t3, t4, t5, t6), st5);
+
+      -- try / finally
+      "STMT-TRY-FINALLY". b:T, fin:T, h:T, st:T, t1:T, id:T, st1:T, t2:T, st2:T, t3:T, t4:T, st4:T, t5:T |
+        "low-emit-block-begin"(st, "low:out-id"(t1, id, st1)),
+        "LStmt"(b, "lh:finally"(id, h), st1) ~> "low:out"(t2, st2),
+        "low-emit-fin-body"(id, t3),
+        "LStmt"(fin, "lh:finrun"(id, h), st2) ~> "low:out"(t4, st4),
+        "low-emit-fin-end"(id, h, t5)
+        |- "LStmt"("c:try-finally"(b, fin), h, st) ~> "low:out"("low:cat"(t1, t2, t3, t4, t5), st4);
+
+      -- with
+      "STMT-WITH". m:T, tv:T, body:T, h:T, st:T, t1:T, id:T, st1:T, t2:T, st2:T, t3:T |
+        "low-emit-with-begin"(m, tv, h, st, "low:out-id"(t1, id, st1)),
+        "LStmt"(body, "lh:with"(id, h), st1) ~> "low:out"(t2, st2),
+        "low-emit-with-end"(id, h, t3)
+        |- "LStmt"("c:with"(m, tv, body), h, st) ~> "low:out"("low:cat"(t1, t2, t3), st2);
+    }
+  }
+  theory Lower()
+}

@@ -193,7 +193,8 @@ static Atom *owned_entry(CettaLibraryContext *ctx, Arena *a, CettaReProgramV1 *p
     if (!cetta_native_handle_alloc(ctx, pattern_kind, owner, release_pattern, &id)) {
         release_pattern(owner); return failure(a, "re:capacity", "cannot retain compiled pattern");
     }
-    return cetta_native_handle_owned_atom(ctx, a, pattern_kind, id);
+    return ctx->retain_handles ? cetta_native_handle_atom(a, pattern_kind, id)
+                               : cetta_native_handle_owned_atom(ctx, a, pattern_kind, id);
 }
 static Atom *owned(CettaLibraryContext *ctx, Arena *a, CettaReProgramV1 *p) {
     return owned_entry(ctx, a, p, NULL);
@@ -479,7 +480,7 @@ static Atom *group_observation(Arena *arena, Atom **operands, bool text) {
     const uint8_t *bytes = (const uint8_t *)input->ground.sval; size_t len = atom_string_len(input);
     if (!cetta_re_v1_valid_utf8(bytes, len) ||
         (start < len && (bytes[start] & 0xc0u) == 0x80u) || (end < len && (bytes[end] & 0xc0u) == 0x80u))
-        return failure(arena, "re:invalid-utf8", "capture endpoints must be scalar boundaries in the original text");
+        return failure(arena, "re:invalid-utf8", "capture endpoints must be code point boundaries in the original text");
     return atom_string_n(arena, input->ground.sval + start, end - start);
 }
 
@@ -518,7 +519,8 @@ static TemplateStatus text_parts(const CettaReProgramV1 *program, Atom *input,
                                  ReplacementPart **out, size_t *count) {
     const char *bytes = input->ground.sval; size_t len = atom_string_len(input), n = 0, capacity = 0;
     CettaUtf8Unit *units = NULL; size_t size = 0, bad = SIZE_MAX;
-    if (!cetta_utf8_units(bytes, len, &units, &size, &bad))
+    /* a template is text, read as a subject is */
+    if (!cetta_utf8_units_in(bytes, len, &units, &size, &bad, true))
         return bad == SIZE_MAX ? TEMPLATE_ALLOCATION : TEMPLATE_UTF8;
     ReplacementPart *parts = NULL; TemplateStatus status = TEMPLATE_OK;
     for (size_t i = 0; i < size;) {
@@ -662,13 +664,39 @@ static Atom *render_matches(Arena *arena, const CettaReProgramV1 *program,
 /* Compile a constructed or lowered pattern under an optional capture layout.
  * The compiler's intermediate terms live in work; only the observation is
  * allocated in a. *joined reports the live entry the new owner belongs to. */
+/* WORDS, when given, the word class of the pattern's word boundaries, a list
+ * of (re:range LOW HIGH) sorted and disjoint (a language's own words); else
+ * the regex library's (RegexWord). */
+static bool word_ranges(Arena *work, Atom *words, CettaReRangeV1 **out, size_t *len) {
+    size_t n = 0;
+    for (Atom *l = words; l && l->kind == ATOM_EXPR && l->expr.len == 3u &&
+         atom_is_symbol(l->expr.elems[0], "LCons"); l = l->expr.elems[2]) ++n;
+    CettaReRangeV1 *ranges = arena_alloc(work, (n ? n : 1u) * sizeof(*ranges));
+    size_t i = 0;
+    Atom *l = words;
+    for (; i < n; ++i, l = l->expr.elems[2]) {
+        Atom *row = l->expr.elems[1]; size_t low, high;
+        if (!row || row->kind != ATOM_EXPR || row->expr.len != 3u || !atom_is_symbol(row->expr.elems[0], "re:range") ||
+            !nonnegative(row->expr.elems[1], &low) || !nonnegative(row->expr.elems[2], &high) ||
+            low > 0x10ffffu || high > 0x10ffffu) return false;
+        ranges[i] = (CettaReRangeV1){(uint32_t)low, (uint32_t)high};
+    }
+    if (!atom_is_symbol(l, "LNil")) return false;
+    *out = ranges; *len = n; return true;
+}
+/* BACKTRACKING: the program selects by backtracking (CettaReProgramSpecV1.backtracking) */
 static Atom *compile_pattern(CettaLibraryContext *ctx, Arena *a, Arena *work,
-                             Atom *pattern, Atom *groups, RePreparedEntry **joined) {
+                             Atom *pattern, Atom *groups, Atom *words, bool backtracking, RePreparedEntry **joined) {
     if (joined) *joined = NULL;
-    CettaReProgramV1 *cached = prepared_lookup(ctx, pattern, groups);
+    /* a program is shared by its description: the pattern, with its words and selection when given */
+    Atom *key = words || backtracking
+        ? atom_expr(work, (Atom *[]){atom_symbol(work, "re:described"), words ? words : atom_symbol(work, "LNil"),
+                                     atom_symbol(work, backtracking ? "Backtracking" : "Default"), pattern}, 4u)
+        : pattern;
+    CettaReProgramV1 *cached = prepared_lookup(ctx, key, groups);
     if (cached) {
         Atom *value = owned(ctx, a, cached);
-        RePreparedEntry *entry = prepared_publish(ctx, pattern, groups, value);
+        RePreparedEntry *entry = prepared_publish(ctx, key, groups, value);
         if (joined) *joined = entry;
         return value;
     }
@@ -677,13 +705,20 @@ static Atom *compile_pattern(CettaLibraryContext *ctx, Arena *a, Arena *work,
     char error[512] = {0};
     /* Word membership is an explicit versioned dependency, never a locale
      * query. Its ranges are copied into each independently owned artifact. */
-    UnicodeV1Ranges word_view;
-    if (!unicode_v1_lexical_class("RegexWord", &word_view) || word_view.len > UINT32_MAX ||
-        word_view.len > SIZE_MAX / sizeof(CettaReRangeV1))
-        return failure(a, "re:interpretation-needed", "Unicode word provider is unresolved");
-    CettaReRangeV1 *word = arena_alloc(work, (word_view.len ? word_view.len : 1u) * sizeof(*word));
-    for (size_t i = 0; i < word_view.len; ++i)
-        word[i] = (CettaReRangeV1){word_view.items[i].low, word_view.items[i].high};
+    CettaReRangeV1 *word = NULL; size_t word_len = 0;
+    if (words) {
+        if (!word_ranges(work, words, &word, &word_len) || word_len > UINT32_MAX)
+            return failure(a, "re:invalid-argument", "expected a word class of (re:range LOW HIGH) rows");
+    } else {
+        UnicodeV1Ranges word_view;
+        if (!unicode_v1_lexical_class("RegexWord", &word_view) || word_view.len > UINT32_MAX ||
+            word_view.len > SIZE_MAX / sizeof(CettaReRangeV1))
+            return failure(a, "re:interpretation-needed", "Unicode word provider is unresolved");
+        word = arena_alloc(work, (word_view.len ? word_view.len : 1u) * sizeof(*word));
+        for (size_t i = 0; i < word_view.len; ++i)
+            word[i] = (CettaReRangeV1){word_view.items[i].low, word_view.items[i].high};
+        word_len = word_view.len;
+    }
     const char **names = NULL; uint32_t group_len = 0;
     if (groups) {
         Atom *list = groups; size_t n = 0;
@@ -710,8 +745,8 @@ static Atom *compile_pattern(CettaLibraryContext *ctx, Arena *a, Arena *work,
         }
     }
     bool ok = cetta_re_v1_compiler_load(&compiler, error, sizeof(error)) &&
-        cetta_re_v1_compile_named(compiler, work, pattern, names, group_len, word, (uint32_t)word_view.len, 0u, 0u,
-            &p, &status, error, sizeof(error));
+        cetta_re_v1_compile_selected(compiler, work, pattern, names, group_len, word, (uint32_t)word_len, 0u, 0u,
+            backtracking, &p, &status, error, sizeof(error));
     cetta_re_v1_compiler_free(compiler);
     if (!ok && status == CETTA_DETERMINISTIC_EQUATION_V1_NO_RULE)
         return atom_expr3(a, atom_symbol(a, "re:interpretation-needed"),
@@ -720,7 +755,7 @@ static Atom *compile_pattern(CettaLibraryContext *ctx, Arena *a, Arena *work,
         return atom_expr2(a, atom_symbol(a, "re:incomplete"), atom_string(a, error));
     if (!ok) return failure(a, "re:compile", error);
     Atom *value = owned(ctx, a, p);
-    RePreparedEntry *entry = prepared_publish(ctx, pattern, groups, value);
+    RePreparedEntry *entry = prepared_publish(ctx, key, groups, value);
     if (joined) *joined = entry;
     return value;
 }
@@ -791,7 +826,7 @@ static Atom *compile_text(CettaLibraryContext *ctx, Arena *a, Atom *text, Atom *
     } else if (lowered->kind == ATOM_EXPR && lowered->expr.len == 3u &&
                atom_is_symbol(lowered->expr.elems[0], "re:source-value")) {
         RePreparedEntry *entry = NULL;
-        value = compile_pattern(ctx, a, &work, lowered->expr.elems[1], lowered->expr.elems[2], &entry);
+        value = compile_pattern(ctx, a, &work, lowered->expr.elems[1], lowered->expr.elems[2], NULL, false, &entry);
         alias_publish(ctx, text->ground.sval, atom_string_len(text), reverse, entry);
     } else value = atom_deep_copy(a, lowered);
 done:
@@ -868,9 +903,14 @@ bool cetta_re_call(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **args,
         goto completed;
     }
     if ((!strcmp(operation, "compile-value") && count == 1) ||
-        (!strcmp(operation, "compile-source") && count == 2)) {
+        (!strcmp(operation, "compile-source") && count >= 2 && count <= 4)) {
+        /* (compile-source PATTERN GROUPS [WORDS [SELECTION]]): SELECTION Backtracking or Default */
+        if (count == 4 && !atom_is_symbol(operands[3], "Backtracking") && !atom_is_symbol(operands[3], "Default"))
+            goto arguments;
         Arena work; arena_init_detached(&work);
-        value = compile_pattern(ctx, a, &work, operands[0], count == 2 ? operands[1] : NULL, NULL);
+        value = compile_pattern(ctx, a, &work, operands[0], count >= 2 ? operands[1] : NULL,
+                                count >= 3 ? operands[2] : NULL, count == 4 && atom_is_symbol(operands[3], "Backtracking"),
+                                NULL);
         arena_free(&work);
         goto completed;
     }
@@ -942,6 +982,59 @@ bool cetta_re_call(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **args,
         }
         value = relation_token(ctx, a, relation_id, 0u); goto completed;
     }
+    if (!strcmp(operation, "find-at")) {
+        /* (find-at PREPARED TEXT MODE START END ADVANCE): a selection within TEXT's first END code
+         * points, from the code point START, in MODE (Search; Prefix, a match beginning at START;
+         * Full, one beginning at START and ending at END); ADVANCE 1: no answer is an empty match
+         * at START.  (re:spans S0 E0 S1 E1 ...) in code points, -1 -1 for a group that did not
+         * take part, or re:no-match.  Positions are code points, as a language whose strings are
+         * sequences of code points counts them; assertions see the text before START */
+        size_t start_cp, end_cp, advance;
+        if (count != 6u || !string(operands[1]) || !nonnegative(operands[3], &start_cp) ||
+            !nonnegative(operands[4], &end_cp) || !nonnegative(operands[5], &advance) || advance > 1u) goto arguments;
+        CettaReModeV1 mode;
+        if (atom_is_symbol(operands[2], "Search")) mode = CETTA_RE_V1_SEARCH;
+        else if (atom_is_symbol(operands[2], "Prefix")) mode = CETTA_RE_V1_PREFIX;
+        else if (atom_is_symbol(operands[2], "Full")) mode = CETTA_RE_V1_FULL;
+        else goto arguments;
+        const uint8_t *text = (const uint8_t *)operands[1]->ground.sval; size_t len = atom_string_len(operands[1]);
+        if (!cetta_re_v1_valid_utf8(text, len)) {
+            value = failure(a, "re:invalid-utf8", "expected text without malformed UTF-8"); goto completed;
+        }
+        /* the byte offsets of the code points START and END, each at most the text's end */
+        size_t at = 0, cp = 0, start_b = len, end_b = len;
+        bool have_start = false;
+        for (;; ++cp) {
+            if (!have_start && cp == start_cp) { start_b = at; have_start = true; }
+            if (cp == end_cp || at == len) { end_b = at; break; }
+            ++at;
+            while (at < len && (text[at] & 0xc0u) == 0x80u) ++at;
+        }
+        if (!have_start || start_b > end_b) start_b = end_b;
+        CettaReExecutionPolicyV1 policy = {.cancelled = match_cancelled};
+        CettaReResultV1 r = cetta_re_v1_find_at_valid_utf8(p, text, end_b, start_b, mode, advance != 0u, &policy);
+        if (r.outcome == CETTA_RE_V1_CANCELLED) { cetta_re_v1_result_free(&r); *out = cetta_call_interrupted(); return true; }
+        if (r.outcome != CETTA_RE_V1_FOUND) { value = match_value(a, p, &r); cetta_re_v1_result_free(&r); goto completed; }
+        /* byte offsets back to code points, counted from START's where they are after it */
+        size_t start_at_cp = start_cp < cp ? start_cp : cp;
+        Atom **items = arena_alloc(a, (2u * r.group_len + 1u) * sizeof(Atom *));
+        items[0] = atom_symbol(a, "re:spans");
+        for (uint32_t g = 0; g < r.group_len; ++g) {
+            for (int side = 0; side < 2; ++side) {
+                int64_t v = -1;
+                if (r.groups[g].participated) {
+                    size_t b = side ? r.groups[g].end : r.groups[g].start;
+                    size_t from = b >= start_b ? start_b : 0u, n = b >= start_b ? start_at_cp : 0u;
+                    for (size_t i = from; i < b; ++i) n += (text[i] & 0xc0u) != 0x80u;
+                    v = (int64_t)n;
+                }
+                items[1u + 2u * g + (uint32_t)side] = atom_int(a, v);
+            }
+        }
+        value = atom_expr(a, items, 1u + 2u * r.group_len);
+        cetta_re_v1_result_free(&r);
+        goto completed;
+    }
     if (count < 2 || !string(operands[1])) goto arguments;
     bool split = !strcmp(operation, "split"), replace_literal = !strcmp(operation, "replace-literal"),
          replace_template = !strcmp(operation, "replace-template");
@@ -962,7 +1055,7 @@ bool cetta_re_call(CettaLibraryContext *ctx, Arena *a, Atom *head, Atom **args,
     } else if (count != 2) goto arguments;
     const uint8_t *text = (const uint8_t *)operands[1]->ground.sval; size_t len = atom_string_len(operands[1]);
     if (!cetta_re_v1_valid_utf8(text, len)) {
-        value = failure(a, "re:invalid-utf8", "expected scalar text without malformed UTF-8"); goto completed;
+        value = failure(a, "re:invalid-utf8", "expected text without malformed UTF-8"); goto completed;
     }
     bool all = !strcmp(operation, "find-all");
     if (!all && strcmp(operation, "find") && strcmp(operation, "captures") && strcmp(operation, "full-match") &&

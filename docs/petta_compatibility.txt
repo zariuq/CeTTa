@@ -1,0 +1,160 @@
+Corrected stable PeTTa
+======================
+
+The default --lang petta is stable PeTTa with accepted repairs and established
+semantic decisions. petta@stable-fixed is an alias for that same current
+contract. The historical 1.0.6 selector is retired; old commits and artifacts
+remain reproducibility references, not additional runtime profiles. Typed
+PeTTa remains opt-in.
+
+Library imports
+---------------
+
+The implicit prelude follows the pinned PeTTa contract. Additional library
+names are qualified and require an import: `(str:starts-with "abc" "a")`
+is data before `!(import! &self str)` and returns true afterward. Importing
+one library does not open unrelated namespaces or unqualified aliases.
+The same rule applies to `pat`: its explicit import enables its qualified
+operations in ordinary PeTTa, without requiring the extended profile.
+
+`!(import! &self (str json))` imports the listed libraries from left to right
+and returns true after they finish. The empty list succeeds without loading
+anything. Each member uses the ordinary import policy; `(library str)`
+remains a single library descriptor. If a later import fails, earlier imports
+remain in effect, as with separately written imports. Repeating an import
+does not replay its module in the same space. Importing it into another space
+installs its definitions there as well.
+
+Authority and reference
+-----------------------
+
+Python boolean interchange is an accepted semantic repair: both py: and
+legacy py-call map PeTTa true/false values to Python bool, including nested
+arguments and keywords. Janus's default atom-to-string rule would turn false
+into a truthy string. Quoted strings keep their string meaning. This difference
+is checked by test-python-objects. The corresponding SWI-PeTTa repair is to
+encode boolean argument leaves as Janus boolean terms before the call; it is
+an upstream repair candidate, not a change to that repository here.
+
+Explicit language decisions take precedence over settled contracts, which take
+precedence over observations of a pinned implementation. A new test or a new
+reference commit does not by itself establish the intended semantics.
+
+The reference is stable-fixed SWI-PeTTa: https://github.com/godelclaw/PeTTa,
+branch stable-fixed. langdef/petta/reference.json records the snapshot whose
+example files, libraries and adaptations the suite was qualified against.
+tests/petta/swi_differences.metta retains numbered historical
+observations and intended native outcomes. Some entries are retired or open;
+being numbered does not make an observation an approved difference. Preserve
+DIFF-14's live declarations and DIFF-10's non-executable forward declarations.
+The accepted F5 type-confirmation repair and typed-partial repair supersede the
+older Undefined fallback and partial-codomain rejection observations.
+
+String literals
+---------------
+
+The declared metta-literal-v1 projection preserves unknown escape spellings,
+reads byte and Unicode scalar escapes, and agrees with the portable module
+codec. This is an explicit CeTTa reading contract, not a claim that the
+pinned SWI-PeTTa source reader implements it. See string_literal_profiles.txt;
+raw source regions preserve guest text without applying this interpretation.
+
+Qualification
+-------------
+
+The three top-level named-space import and batch-copy reproducers are
+cross-dialect diagnostics, not programs with one portable output transcript:
+tests/test_import_named_space_reuse_petta_seam_repro.metta,
+tests/test_nested_import_named_space_visibility_petta_repro.metta, and
+tests/test_space_batch_copy_petta_seam_repro.metta. Fresh imports and explicit per-atom or
+fold copies provide the portable controls. Repeated named imports and queries
+over module dependencies retain their dialect's policies. CeTTa's retained
+native add-atoms operation is not registered by the pinned SWI reference;
+its positive and override controls are tests/petta/add_atoms_batch.metta and
+tests/petta/add_atoms_override.metta. It is not evidence that the reference
+implements batch insertion. These diagnostics retain their own dispositions
+instead of contributing passing cases to a universal compatibility count.
+
+Two other fixtures without golden transcripts have executable property gates:
+test-gparse-gslt-core requires all 20 authored assertions and settled native
+query reports; test-rhocalc-cost-observer-transparency checks both state and
+cost-counter observations. Their absence of a golden file does not mean that
+their observations are unchecked.
+
+make test-petta-release-reference verifies source/library identities and
+selected default observations. make test-petta-corrected-stable qualifies
+selected settled requirements, including positive and negative controls for
+imports, arithmetic, term order, partial saturation, live declarations, effect
+counts, forward interfaces and specialization. The broader test-petta-semantics
+gate also covers type confirmations, ready values, space occurrences and the
+registered native difference outcomes.
+
+tools/check_petta_stable_corpus.py records original programs unchanged, then
+instruments a separate copy for each engine's query boundaries. Answers are
+bags with multiplicity and alpha-equivalent variable sharing. Only a top-level
+collapse receives the permitted collection permutation. Ordered structures,
+ordinary list order, ordered effects, faults and unfinished runs remain
+observable. Printed variable names are normalized outside literal strings;
+arbitrary string data is not renamed. Written top-level repr/repra queries
+explicitly grant representation provenance; their rendered variable names may
+change while quoted string contents remain literal. The fixed-clock program is an additional
+control, not a replacement of the original date example.
+
+The corpus tool is diagnostic and returns successfully after recording its
+observations; it is not the semantic gate. Equal failures do not qualify a
+program. Differing output is not automatically an implementation defect. There
+is no conformance percentage inferred from raw agreement. Framing is for both
+implementations independently; one engine's answer counts never partition the
+other's output. The comparator has controls for multiplicity, variable sharing,
+ordered lists/effects, displaced query answers and identical unsuccessful runs.
+
+Observation-level disposition
+----------------------------
+
+The machine-readable ledger is tests/petta/corrected_stable_observations.json.
+It identifies the source hashes, observations, governing rules and native
+contract probes behind the former eleven-file report. It is not a file allowlist.
+
+  Imports: source-relative resolution, duplicate/cycle completion and catchable
+      missing/parse failures are repaired independently of the optional checker.
+      Repository-generated callers explicitly locate their own dependencies.
+  Arithmetic: strings and singleton lists no longer inherit SWI's numeric
+      coercions. Number operations and supported constants retain their meaning.
+      @<, @>, @<=, @>= use PeTTa's existing msort comparator.
+  Arrow declarations: builtin guards are repaired. A later call in a running
+      body observes its live declaration (DIFF-14); the reference's stale first
+      call expectation is inapplicable. Refusal of an incompatible declaration
+      is an OPEN admission question, not an approved exception or a proved bug.
+  Forward calls: declarations alone grant no executable authority. Installed
+      partial-producing aliases are followed by their selected source arity;
+      overload and cycle controls prevent unbounded interface traversal.
+  Dynamic arguments: declared-call selection precedes argument effects on both
+      direct and variable-head routes, retaining held values and cut scope.
+  Memo/reduce: the reduced failure also occurred without memoization. The repair
+      prevents specialization from inserting a second reduce around an already
+      explicit dispatch. It preserves intentionally authored nested reduces.
+  Named closures: an Atom codomain holds its body, retiring an old expanded
+      executable arity; owner and revision behavior remain separately tested.
+  Primitives: qualified occurrence storage/removal is retained. Unbound space
+      operands, whole-variable mutations and related Prolog instantiation-error
+      expectations remain OPEN and are excluded from established conformance.
+
+Original programs remain diagnostic evidence. The separately named
+corrected_stable_live_declarations probe exercises settled requirements without
+silently changing the reference's stale-caller or admission assertions. Clock
+reads from separate executions are an environment limitation; the explicit
+fixed-clock control qualifies the deterministic behavior instead.
+
+Historical results
+------------------
+
+The earlier 182/193 flat-output result at 0f86581a was diagnostic agreement,
+not eleven conformance bugs and not a conformance percentage. It mixed accepted
+differences, implementation defects, open operations and reference-specific
+assertions. Its raw results belong to that build. Newly passing prefixes do not
+prove unexecuted assertions; later failures must be examined independently.
+
+The audit retains the earlier partial/type/primitive/ready-value repairs for
+their independent semantic justification. No claim of complete evaluator
+identity, general cache correctness or full language specification follows from
+these finite regression checks. New semantic questions remain visible research.

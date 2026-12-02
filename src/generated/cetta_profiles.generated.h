@@ -4,7 +4,7 @@
 
 #include <stdint.h>
 
-#if defined(CettaLanguageId) || defined(CettaSyntaxId) || defined(CettaProfileId) || defined(CettaLanguageVersionId) || defined(CETTA_SYNTAX_ROWS) || defined(CETTA_LANGUAGE_ROWS) || defined(CETTA_LANGUAGE_ALIAS_ROWS) || defined(CETTA_LANGUAGE_SYNTAX_ROWS) || defined(CETTA_PROFILE_BEFORE_ROWS) || defined(CETTA_PROFILE_AFTER_ROWS) || defined(CETTA_PROFILE_HOL_ROWS)
+#if defined(CettaLanguageId) || defined(CettaSyntaxId) || defined(CettaProfileId) || defined(CettaLanguageVersionId) || defined(CETTA_SYNTAX_ROWS) || defined(CETTA_LANGUAGE_ROWS) || defined(CETTA_LANGUAGE_ALIAS_ROWS) || defined(CETTA_LANGUAGE_SYNTAX_ROWS) || defined(CETTA_PROFILE_BEFORE_ROWS) || defined(CETTA_PROFILE_AFTER_ROWS) || defined(CETTA_PROFILE_HOL_ROWS) || defined(CETTA_PROFILE_LEAN_ROWS)
 #error an exported name is defined as a preprocessor macro
 #endif
 typedef enum {
@@ -29,6 +29,7 @@ typedef enum {
     CETTA_LANGUAGE_HOL_LIGHT = 18,
     CETTA_LANGUAGE_TCALC = 19,
     CETTA_LANGUAGE_TMETTA = 20,
+    CETTA_LANGUAGE_LEAN = 21,
 } CettaLanguageId;
 
 typedef enum {
@@ -39,6 +40,7 @@ typedef enum {
     CETTA_SYNTAX_HOLR = 4,
     CETTA_SYNTAX_TCALC = 5,
     CETTA_SYNTAX_CHR = 6,
+    CETTA_SYNTAX_NDJSON = 7,
 } CettaSyntaxId;
 
 typedef enum {
@@ -62,6 +64,14 @@ typedef enum {
     CETTA_PROFILE_HOL_STANDARD = 16,
     CETTA_PROFILE_HOL_OPEN = 17,
     CETTA_PROFILE_HOL_SEALED = 18,
+    CETTA_PROFILE_LEAN_STANDARD = 22,
+    CETTA_PROFILE_LEAN_OPEN = 23,
+    CETTA_PROFILE_LEAN_SEALED = 24,
+    CETTA_PROFILE_LEAN_VERICORE = 25,
+    CETTA_PROFILE_LEAN_VERICORE_OPEN = 26,
+    CETTA_PROFILE_LEAN_VERICORE_SEALED = 27,
+    CETTA_PROFILE_LEAN_CHECKED = 28,
+    CETTA_PROFILE_LEAN_C11 = 29,
 } CettaProfileId;
 
 typedef enum {
@@ -81,7 +91,8 @@ typedef enum {
     cesta_table_apply_0(CETTA_SYNTAX_RHO, "rho") \
     cesta_table_apply_0(CETTA_SYNTAX_HOLR, "holr") \
     cesta_table_apply_0(CETTA_SYNTAX_TCALC, "tcalc") \
-    cesta_table_apply_0(CETTA_SYNTAX_CHR, "chr")
+    cesta_table_apply_0(CETTA_SYNTAX_CHR, "chr") \
+    cesta_table_apply_0(CETTA_SYNTAX_NDJSON, "ndjson")
 
 #define CETTA_LANGUAGE_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_LANGUAGE_HE, "he", 1, "Current direct MeTTa/HE evaluator", CETTA_SYNTAX_METTA, 1, 0, 0, 0) \
@@ -104,10 +115,12 @@ typedef enum {
     cesta_table_apply_0(CETTA_LANGUAGE_METTA_INTERACT, "metta-interact", 1, "Experimental proof-relevant interaction and cost language", CETTA_SYNTAX_METTA, 0, 1, 0, 0) \
     cesta_table_apply_0(CETTA_LANGUAGE_HOL_LIGHT, "hol-light", 1, "Native HOL Light kernel; checked HOLR proof streams", CETTA_SYNTAX_HOLR, 0, 0, 0, 0) \
     cesta_table_apply_0(CETTA_LANGUAGE_TCALC, "tcalc", 1, "The transform calculus, a moving target: a program's outcomes under each stated interpretation", CETTA_SYNTAX_TCALC, 0, 0, 0, 0) \
-    cesta_table_apply_0(CETTA_LANGUAGE_TMETTA, "tmetta", 1, "Transform-native MeTTa with explicit activation and constrained answer bags", CETTA_SYNTAX_METTA, 0, 0, 0, 0)
+    cesta_table_apply_0(CETTA_LANGUAGE_TMETTA, "tmetta", 1, "Transform-native MeTTa with explicit activation and constrained answer bags", CETTA_SYNTAX_METTA, 0, 0, 0, 0) \
+    cesta_table_apply_0(CETTA_LANGUAGE_LEAN, "lean", 1, "Check Lean 4 NDJSON proof streams with Transform rules.", CETTA_SYNTAX_NDJSON, 0, 0, 0, 0)
 
 #define CETTA_LANGUAGE_ALIAS_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0("hol", CETTA_LANGUAGE_HOL_LIGHT) \
+    cesta_table_apply_0("lean4", CETTA_LANGUAGE_LEAN) \
     cesta_table_apply_0("mettahe", CETTA_LANGUAGE_HE) \
     cesta_table_apply_0("metta-prime", CETTA_LANGUAGE_PRIME) \
     cesta_table_apply_0("metta-subzero", CETTA_LANGUAGE_SUBZERO) \
@@ -118,7 +131,8 @@ typedef enum {
     cesta_table_apply_0(CETTA_LANGUAGE_RHOCALC, CETTA_SYNTAX_RHO, ".rho") \
     cesta_table_apply_0(CETTA_LANGUAGE_RHOCALC, CETTA_SYNTAX_METTA, "") \
     cesta_table_apply_0(CETTA_LANGUAGE_TCALC, CETTA_SYNTAX_RHO, ".rho") \
-    cesta_table_apply_0(CETTA_LANGUAGE_TCALC, CETTA_SYNTAX_CHR, ".chr")
+    cesta_table_apply_0(CETTA_LANGUAGE_TCALC, CETTA_SYNTAX_CHR, ".chr") \
+    cesta_table_apply_0(CETTA_LANGUAGE_LEAN, CETTA_SYNTAX_NDJSON, ".ndjson")
 
 #define CETTA_PROFILE_BEFORE_ROWS(cesta_table_apply_0) \
     cesta_table_apply_0(CETTA_PROFILE_HE_FORMAL_VALUE, CETTA_PROFILE_HE_FORMAL, CETTA_LANGUAGE_HE, "he", "Hyperon Experimental 0.2.10 with CeTTa's deliberate differences; the default.", 1, 0, 0, 0, CETTA_LANGUAGE_VERSION_HE_0_2_10) \
@@ -145,6 +159,16 @@ typedef enum {
     cesta_table_apply_0(CETTA_PROFILE_HOL_STANDARD_VALUE, CETTA_PROFILE_HOL_STANDARD, CETTA_LANGUAGE_HOL_LIGHT, "standard", "Default: permit only checked HOL Light standard axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
     cesta_table_apply_0(CETTA_PROFILE_HOL_OPEN_VALUE, CETTA_PROFILE_HOL_OPEN, CETTA_LANGUAGE_HOL_LIGHT, "open", "Permit explicit user axioms and retain their dependencies.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
     cesta_table_apply_0(CETTA_PROFILE_HOL_SEALED_VALUE, CETTA_PROFILE_HOL_SEALED, CETTA_LANGUAGE_HOL_LIGHT, "sealed", "Permit no new axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE)
+
+#define CETTA_PROFILE_LEAN_ROWS(cesta_table_apply_0) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_STANDARD_VALUE, CETTA_PROFILE_LEAN_STANDARD, CETTA_LANGUAGE_LEAN, "standard", "Permit standard Lean axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_OPEN_VALUE, CETTA_PROFILE_LEAN_OPEN, CETTA_LANGUAGE_LEAN, "open", "Permit explicit user axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_SEALED_VALUE, CETTA_PROFILE_LEAN_SEALED, CETTA_LANGUAGE_LEAN, "sealed", "Require axiom-free declarations.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_VERICORE_VALUE, CETTA_PROFILE_LEAN_VERICORE, CETTA_LANGUAGE_LEAN, "vericore", "Use x86 firing decisions with the standard axiom policy.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_VERICORE_OPEN_VALUE, CETTA_PROFILE_LEAN_VERICORE_OPEN, CETTA_LANGUAGE_LEAN, "vericore-open", "Use x86 firing decisions and permit explicit user axioms.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_VERICORE_SEALED_VALUE, CETTA_PROFILE_LEAN_VERICORE_SEALED, CETTA_LANGUAGE_LEAN, "vericore-sealed", "Use x86 firing decisions and require axiom-free declarations.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_CHECKED_VALUE, CETTA_PROFILE_LEAN_CHECKED, CETTA_LANGUAGE_LEAN, "checked", "Compare C11 and available x86 firing decisions with the standard axiom policy.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE) \
+    cesta_table_apply_0(CETTA_PROFILE_LEAN_C11_VALUE, CETTA_PROFILE_LEAN_C11, CETTA_LANGUAGE_LEAN, "c11", "Use the C11 Transform engine with the standard axiom policy.", 0, 0, 0, 0, CETTA_LANGUAGE_VERSION_NONE)
 
 
 #endif

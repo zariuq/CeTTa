@@ -40,6 +40,7 @@ TcTerm tc_unknown(TcTerms *terms, uint32_t index);
 TcTerm tc_expression(TcTerms *terms, const TcTerm *items, uint32_t count);
 
 TcKind tc_kind(const TcTerms *terms, TcTerm term);
+bool tc_ground(const TcTerms *terms, TcTerm term);
 uint32_t tc_length(const TcTerms *terms, TcTerm term);     /* expression  */
 TcTerm tc_item(const TcTerms *terms, TcTerm term, uint32_t i);
 const char *tc_bytes(const TcTerms *terms, TcTerm term, size_t *length); /* symbol, string */
@@ -88,6 +89,7 @@ typedef struct {
     const TcCheck *check; uint32_t checks;
     const TcTerm *make;   uint32_t makes;   /* rows made                        */
     uint32_t locals;
+    bool quantified_guards; /* /= may test whether otherwise free locals can unify */
 } TcRule;
 
 typedef struct TcProgram TcProgram;
@@ -434,5 +436,18 @@ typedef enum {
 TcDecision tc_decide(TcProgram *p, uint32_t rule, const TcInterpretation *how,
                      const TcStoreOps *ops, const TcOccurrence *selected, size_t nselected,
                      TcTerms *t, const TcTerm **made, size_t *nmade);
+
+/* Find the first admitted selection of a rule. Patterns are searched in
+ * take/read order and occurrences in cursor order. A non-null FIRST fixes
+ * the occurrence for the first pattern. COMMIT runs after the search closes
+ * its cursors. */
+TcDecision tc_find_firing(TcProgram *p, uint32_t rule, const TcInterpretation *how,
+                          const TcStoreOps *ops, const TcOccurrence *first);
+
+/* The optional stream receives the selected take and read occurrences and
+ * the solver's local and unknown slots on admission. Writing the witness
+ * does not resolve terms or change the decision. */
+TcDecision tc_find_firing_traced(TcProgram *p, uint32_t rule, const TcInterpretation *how,
+                                 const TcStoreOps *ops, const TcOccurrence *first, FILE *trace);
 
 #endif

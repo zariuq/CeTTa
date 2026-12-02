@@ -1,0 +1,429 @@
+#include "tcalc_binder.h"
+#include "tcalc_records.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+enum { HAS_APPLICATION = 1, HAS_BUILDER = 2, RANGE_HIGH = 4, INFO_KNOWN = 8 };
+enum { SUBSTITUTION_CACHE_SIZE = 4096 };
+
+typedef struct {
+    uint64_t loose;
+    unsigned flags;
+} TermInfo;
+
+typedef struct { TcTerm body, argument, result; } Substitution;
+
+typedef struct {
+    TcTerm term;
+    uint32_t next;
+    TermInfo summary;
+} InfoFrame;
+
+typedef struct {
+    TcTerm term;
+    uint32_t depth, next;
+    size_t output;
+    bool changed;
+} EditFrame;
+
+typedef struct {
+    EditFrame *frames;
+    size_t frame_capacity;
+    TcTerm *arguments;
+    size_t arg_capacity;
+} EditWork;
+
+typedef struct {
+    TcTerm term;
+    unsigned wanted;
+    uint32_t next, count;
+    size_t output;
+    bool changed, applying;
+} ProductFrame;
+
+typedef struct {
+    ProductFrame *frames;
+    size_t frame_capacity;
+    TcTerm *arguments;
+    size_t arg_capacity;
+} ProductWork;
+
+struct TcBinder {
+    TcTerms *terms;
+    InfoFrame *info_frames;
+    size_t info_capacity;
+    EditWork substitution, shift;
+    ProductWork products;
+    Substitution substitutions[SUBSTITUTION_CACHE_SIZE];
+};
+
+TcBinder *tc_binder_new(TcTerms *terms) {
+    TcBinder *binder = calloc(1, sizeof *binder);
+    if (binder) binder->terms = terms;
+    return binder;
+}
+
+void tc_binder_free(TcBinder *binder) {
+    if (!binder) return;
+    free(binder->info_frames);
+    free(binder->substitution.frames);
+    free(binder->substitution.arguments);
+    free(binder->shift.frames);
+    free(binder->shift.arguments);
+    free(binder->products.frames);
+    free(binder->products.arguments);
+    free(binder);
+}
+
+void tc_binder_forget_recycled(TcBinder *binder) {
+    memset(binder->substitutions, 0, sizeof binder->substitutions);
+}
+
+TcBinderTag tc_binder_tag(const TcTerms *terms, TcTerm value) {
+    const TcNode *node = terms->node + value;
+    if (node->kind != TC_EXPRESSION || !node->length || node->head) return TC_SYNTAX;
+    const TcNode *head = terms->node + terms->item[node->start];
+    if (head->kind != TC_INTEGER) return TC_SYNTAX;
+    int64_t tag = head->value;
+    return tag <= TC_BINDER_LAMBDA && tag >= TC_BINDER_BUILD_FRESH ? (TcBinderTag)tag : TC_SYNTAX;
+}
+
+TcTerm tc_binder_term(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint32_t count) {
+    if (count == UINT32_MAX) return 0;
+    TcTerm small[16];
+    TcTerm *items = count < 16 ? small : malloc(((size_t)count + 1) * sizeof *items);
+    if (!items) return 0;
+    items[0] = tc_integer(terms, tag);
+    if (count) memcpy(items + 1, args, (size_t)count * sizeof *items);
+    TcTerm result = items[0] ? tc_expression(terms, items, count + 1) : 0;
+    if (items != small) free(items);
+    return result;
+}
+
+static void *grow_work(void *old, size_t *capacity, size_t need, size_t width) {
+    if (need <= *capacity) return old;
+    size_t n = *capacity ? *capacity : 32;
+    while (n < need && n <= SIZE_MAX / 2) n *= 2;
+    if (n < need || n > SIZE_MAX / width) return NULL;
+    void *items = realloc(old, n * width);
+    if (items) *capacity = n;
+    return items;
+}
+
+static TermInfo saved_info(const TcNode *node) {
+    uint64_t upper = node->binder_flags & RANGE_HIGH ? UINT64_C(1) << 32 : 0;
+    return (TermInfo){upper | node->loose, node->binder_flags & (HAS_APPLICATION | HAS_BUILDER)};
+}
+
+static void save_info(TcNode *node, TermInfo info) {
+    if (info.loose <= (UINT64_C(1) << 32)) {
+        node->loose = (uint32_t)info.loose;
+        node->binder_flags = (uint8_t)(INFO_KNOWN | info.flags | (info.loose >> 32 ? RANGE_HIGH : 0));
+    }
+}
+
+/* Postorder fold on the stored DAG. The import may contain arbitrarily deep
+ * expressions even when the checker is only inspecting an outer constructor. */
+static bool compute_info(TcBinder *binder, TcTerm term, TermInfo *out) {
+    TcTerms *t = binder->terms;
+    size_t depth = 0;
+    TermInfo answer = {0};
+    for (;;) {
+        if (term) {
+            TcNode *node = t->node + term;
+            if (node->binder_flags & INFO_KNOWN) answer = saved_info(node);
+            else {
+                TcBinderTag tag = tc_binder_tag(t, term);
+                answer = (TermInfo){0};
+                if (tag == TC_BINDER_INDEX) {
+                    if (node->length != 2) return false;
+                    answer.loose = (uint64_t)t->node[t->item[node->start + 1]].value + 1;
+                } else if (node->kind == TC_EXPRESSION) {
+                    if (tag == TC_BINDER_APPLY) answer.flags = HAS_APPLICATION;
+                    if (tag == TC_BINDER_BUILD_APPLY || tag == TC_BINDER_BUILD_FRESH)
+                        answer.flags = HAS_BUILDER;
+                    if (node->length > 1) {
+                        InfoFrame *more = grow_work(binder->info_frames, &binder->info_capacity,
+                                                   depth + 1, sizeof *more);
+                        if (!more) return false;
+                        binder->info_frames = more;
+                        more[depth++] = (InfoFrame){term, 1, answer};
+                        term = t->item[node->start + 1];
+                        continue;
+                    }
+                }
+                save_info(node, answer);
+            }
+        }
+        if (!depth) { *out = answer; return true; }
+        InfoFrame *f = binder->info_frames + depth - 1;
+        TcNode *node = t->node + f->term;
+        if (answer.loose > f->summary.loose) f->summary.loose = answer.loose;
+        f->summary.flags |= answer.flags;
+        if (++f->next < node->length) {
+            term = t->item[node->start + f->next];
+        } else {
+            answer = f->summary;
+            if (tc_binder_tag(t, f->term) == TC_BINDER_LAMBDA && answer.loose) --answer.loose;
+            save_info(node, answer);
+            --depth;
+            term = 0;
+        }
+    }
+}
+
+static inline bool information(TcBinder *binder, TcTerm term, TermInfo *out) {
+    TcNode *node = binder->terms->node + term;
+    if (!(node->binder_flags & INFO_KNOWN)) return compute_info(binder, term, out);
+    *out = saved_info(node);
+    return true;
+}
+
+typedef struct { uint64_t key; TcTerm value; } BindingMemo;
+
+typedef struct {
+    TcBinder *binder;
+    TcTerm replacement; /* zero for a shift */
+    uint32_t amount;
+    BindingMemo *memo;
+    size_t capacity, used;
+} BinderEdit;
+
+static BindingMemo *memo_slot(BindingMemo *table, size_t capacity, uint64_t key) {
+    uint64_t mixed = (key ^ (key >> 29)) * UINT64_C(0x9e3779b97f4a7c15);
+    size_t slot = (size_t)(mixed ^ (mixed >> 33)) & (capacity - 1);
+    while (table[slot].value && table[slot].key != key) slot = (slot + 1) & (capacity - 1);
+    return table + slot;
+}
+
+static void remember(BinderEdit *edit, uint64_t key, TcTerm value) {
+    if (!value) return;
+    if ((edit->used + 1) * 2 >= edit->capacity) {
+        size_t cap = edit->capacity ? edit->capacity * 2 : 128;
+        BindingMemo *table = calloc(cap, sizeof *table);
+        if (!table) return;
+        for (size_t i = 0; i < edit->capacity; ++i) {
+            BindingMemo item = edit->memo[i];
+            if (item.value) *memo_slot(table, cap, item.key) = item;
+        }
+        free(edit->memo);
+        edit->memo = table;
+        edit->capacity = cap;
+    }
+    BindingMemo *slot = memo_slot(edit->memo, edit->capacity, key);
+    if (!slot->value) ++edit->used;
+    *slot = (BindingMemo){key, value};
+}
+
+static TcTerm edit_term(BinderEdit *edit, TcTerm term, uint32_t depth);
+
+static TcTerm shift(TcBinder *binder, TcTerm value, uint32_t amount) {
+    if (!amount) return value;
+    BinderEdit edit = {.binder = binder, .amount = amount};
+    TcTerm result = edit_term(&edit, value, 0);
+    free(edit.memo);
+    return result;
+}
+
+static TcTerm index_term(TcTerms *terms, uint64_t index) {
+    if (index > UINT32_MAX) return 0;
+    TcTerm n = tc_integer(terms, (int64_t)index);
+    return n ? tc_binder_term(terms, TC_BINDER_INDEX, &n, 1) : 0;
+}
+
+static TcTerm edit_term(BinderEdit *edit, TcTerm term, uint32_t depth) {
+    TcBinder *binder = edit->binder;
+    TcTerms *t = binder->terms;
+    EditWork *work = edit->replacement ? &binder->substitution : &binder->shift;
+    size_t used = 0, arguments = 0;
+    TcTerm result = 0;
+    for (;;) {
+        if (term) {
+            TermInfo info;
+            if (!information(binder, term, &info)) return 0;
+            result = term;
+            if (info.loose > depth) {
+                uint64_t key = ((uint64_t)term << 32) | depth;
+                result = edit->capacity ? memo_slot(edit->memo, edit->capacity, key)->value : 0;
+                if (!result) {
+                    const TcNode node = t->node[term];
+                    TcBinderTag tag = tc_binder_tag(t, term);
+                    if (tag == TC_BINDER_INDEX) {
+                        uint64_t i = (uint64_t)t->node[t->item[node.start + 1]].value;
+                        if (!edit->replacement) result = index_term(t, i + edit->amount);
+                        else if (i == depth) result = shift(binder, edit->replacement, depth);
+                        else result = index_term(t, i - 1);
+                        if (!result) return 0;
+                        remember(edit, key, result);
+                    } else {
+                        if (node.length < 2 || (tag == TC_BINDER_LAMBDA && depth == UINT32_MAX) ||
+                            arguments > SIZE_MAX - node.length) return 0;
+                        EditFrame *f = grow_work(work->frames, &work->frame_capacity, used + 1, sizeof *f);
+                        if (!f) return 0;
+                        work->frames = f;
+                        TcTerm *args = grow_work(work->arguments, &work->arg_capacity,
+                                                 arguments + node.length, sizeof *args);
+                        if (!args) return 0;
+                        work->arguments = args;
+                        f[used++] = (EditFrame){term, depth, 1, arguments, false};
+                        args[arguments] = t->item[node.start];
+                        arguments += node.length;
+                        term = t->item[node.start + 1];
+                        depth += tag == TC_BINDER_LAMBDA;
+                        continue;
+                    }
+                }
+            }
+        }
+        if (!used) return result;
+        EditFrame *f = work->frames + used - 1;
+        const TcNode node = t->node[f->term];
+        TcTerm *args = work->arguments + f->output;
+        args[f->next] = result;
+        f->changed |= result != t->item[node.start + f->next];
+        if (++f->next < node.length) {
+            term = t->item[node.start + f->next];
+            depth = f->depth + (tc_binder_tag(t, f->term) == TC_BINDER_LAMBDA);
+        } else {
+            result = f->term;
+            if (f->changed) {
+                bool ground = node.ground && (!edit->replacement || t->node[edit->replacement].ground);
+                result = ground ? tc_ground_expression(t, node.head, args, node.length)
+                                : tc_expression(t, args, node.length);
+                if (!result) return 0;
+            }
+            remember(edit, ((uint64_t)f->term << 32) | f->depth, result);
+            arguments = f->output;
+            --used;
+            term = 0;
+        }
+    }
+}
+
+TcTerm tc_binder_substitute(TcBinder *binder, TcTerm body, TcTerm argument) {
+    uint32_t hash = body * 0x9e3779b9u ^ argument * 0x85ebca6bu;
+    Substitution *cached = &binder->substitutions[(hash ^ (hash >> 16)) & (SUBSTITUTION_CACHE_SIZE - 1)];
+    if (cached->body == body && cached->argument == argument && cached->result) return cached->result;
+    BinderEdit edit = {.binder = binder, .replacement = argument};
+    TcTerm result = edit_term(&edit, body, 0);
+    free(edit.memo);
+    if (result) *cached = (Substitution){body, argument, result};
+    return result;
+}
+
+static TcTerm pending_application(TcBinder *binder, TcTerm function, const TcTerm *args, uint32_t count) {
+    TcTerms *terms = binder->terms;
+    uint32_t prefix = tc_binder_tag(terms, function) == TC_BINDER_APPLY ? tc_length(terms, function) - 1 : 1;
+    if (count > UINT32_MAX - prefix) return 0;
+    uint32_t total = prefix + count;
+    TcTerm small[16];
+    TcTerm *pending = total <= 16 ? small : malloc((size_t)total * sizeof *pending);
+    if (!pending) return 0;
+    if (tc_binder_tag(terms, function) == TC_BINDER_APPLY) {
+        for (uint32_t i = 0; i < prefix; ++i) pending[i] = tc_item(terms, function, i + 1);
+    } else {
+        pending[0] = function;
+    }
+    memcpy(pending + prefix, args, (size_t)(count) * sizeof *args);
+    TcTerm result = tc_binder_term(terms, TC_BINDER_APPLY, pending, total);
+    if (pending != small) free(pending);
+    return result;
+}
+
+static TcTerm build(TcBinder *binder, TcTerm term, uint64_t first_fresh, uint32_t fresh, unsigned wanted) {
+    TcTerms *t = binder->terms;
+    ProductWork *work = &binder->products;
+    size_t used = 0, arguments = 0;
+    TcTerm result = 0;
+    for (;;) {
+        if (term) {
+            TermInfo info;
+            if (!information(binder, term, &info)) return 0;
+            result = term;
+            if (info.flags & wanted) {
+                TcBinderTag tag = tc_binder_tag(t, term);
+                if (tag == TC_BINDER_BUILD_FRESH) {
+                    uint64_t offset = (uint64_t)tc_value(t, tc_item(t, term, 1));
+                    if (offset >= fresh || first_fresh > (uint64_t)INT64_MAX - offset) return 0;
+                    TcTerm name = tc_integer(t, (int64_t)(first_fresh + offset));
+                    result = name ? tc_binder_term(t, TC_BINDER_NAME, &name, 1) : 0;
+                    if (!result) return 0;
+                } else {
+                    const TcNode node = t->node[term];
+                    if (node.length < 2 || arguments > SIZE_MAX - node.length) return 0;
+                    ProductFrame *more = grow_work(work->frames, &work->frame_capacity, used + 1, sizeof *more);
+                    if (!more) return 0;
+                    work->frames = more;
+                    TcTerm *args = grow_work(work->arguments, &work->arg_capacity,
+                                             arguments + node.length, sizeof *args);
+                    if (!args) return 0;
+                    work->arguments = args;
+                    more[used++] = (ProductFrame){.term = term, .wanted = wanted, .next = 1,
+                                                    .count = node.length, .output = arguments};
+                    args[arguments] = t->item[node.start];
+                    arguments += node.length;
+                    term = t->item[node.start + 1];
+                    continue;
+                }
+            }
+        }
+        if (!used) return result;
+        ProductFrame *f = work->frames + used - 1;
+        TcTerm *args = work->arguments + f->output;
+        if (!f->applying) {
+            const TcNode node = t->node[f->term];
+            args[f->next] = result;
+            f->changed |= result != t->item[node.start + f->next];
+            wanted = f->wanted;
+            if (++f->next < node.length) {
+                term = t->item[node.start + f->next];
+                continue;
+            }
+            TcBinderTag tag = tc_binder_tag(t, f->term);
+            if (tag == TC_BINDER_BUILD_APPLY || (tag == TC_BINDER_APPLY && wanted == HAS_APPLICATION)) {
+                /* Resume any remaining arguments after reducing the body. */
+                result = args[1];
+                f->applying = true;
+                f->next = 2;
+            } else {
+                result = f->changed ? tc_expression(t, args, node.length) : f->term;
+                if (!result) return 0;
+                arguments = f->output;
+                --used;
+                term = 0;
+                continue;
+            }
+        }
+        if (f->next < f->count) {
+            if (tc_binder_tag(t, result) == TC_BINDER_LAMBDA) {
+                term = tc_binder_substitute(binder, tc_item(t, result, 1), args[f->next++]);
+                if (!term) return 0;
+                wanted = HAS_APPLICATION;
+                continue;
+            }
+            result = pending_application(binder, result, args + f->next, f->count - f->next);
+            if (!result) return 0;
+        }
+        arguments = f->output;
+        --used;
+        term = 0;
+    }
+}
+
+TcTerm tc_binder_apply(TcBinder *binder, TcTerm function, const TcTerm *args, uint32_t count) {
+    TcTerms *terms = binder->terms;
+    uint32_t consumed = 0;
+    while (consumed < count && tc_binder_tag(terms, function) == TC_BINDER_LAMBDA) {
+        function = tc_binder_substitute(binder, tc_item(terms, function, 1), args[consumed++]);
+        if (!function) return 0;
+        function = build(binder, function, 0, 0, HAS_APPLICATION);
+        if (!function) return 0;
+    }
+    if (consumed == count) return function;
+    return pending_application(binder, function, args + consumed, count - consumed);
+}
+
+TcTerm tc_binder_make(TcBinder *binder, TcTerm closed_template, uint64_t first_fresh, uint32_t fresh) {
+    return build(binder, closed_template, first_fresh, fresh, HAS_BUILDER);
+}

@@ -109,6 +109,7 @@ typedef struct {
 typedef enum {
     PETTA_RELATION_RELEVANCE_UNKNOWN = 0,
     PETTA_RELATION_RELEVANCE_IRRELEVANT,
+    PETTA_RELATION_RELEVANCE_POSSIBLE,
     PETTA_RELATION_RELEVANCE_CERTAIN,
 } PettaRelationRelevance;
 
@@ -204,7 +205,7 @@ static _Thread_local PettaSpecializationRecords
 enum {
     PETTA_CALLABLE_CACHE_SLOTS = 4096,
     PETTA_NAMED_ARITY_CACHE_SLOTS = 256,
-    PETTA_RELATION_RELEVANCE_CACHE_SLOTS = 256,
+    PETTA_RELATION_RELEVANCE_CACHE_SLOTS = 2048,
     PETTA_RELATION_RELEVANCE_CACHE_WAYS = 4,
     PETTA_RELATION_RELEVANCE_CACHE_BANKS =
         PETTA_RELATION_RELEVANCE_CACHE_SLOTS /
@@ -1205,6 +1206,7 @@ static void petta_relation_relevance_cache_store(
     PettaRelationRelevance relevance) {
     if (!program.space || source == SYMBOL_ID_NONE || !g_symbols ||
         (relevance != PETTA_RELATION_RELEVANCE_IRRELEVANT &&
+         relevance != PETTA_RELATION_RELEVANCE_POSSIBLE &&
          relevance != PETTA_RELATION_RELEVANCE_CERTAIN)) {
         return;
     }
@@ -1758,10 +1760,13 @@ static bool petta_relation_relevance_node_scan(
  * started from, so a relation outside it is certified irrelevant.  `certain`
  * is seeded only by applications seen: reading stops at the first
  * application or unreadable body, so an application behind an unreadable
- * body goes unseen, and a relation in `possible` but not in `certain` is
- * reported unknown and never stored.  A stored class stands in for its
- * relation's subgraph and is keyed by the program token, so a new equation
- * or callable declaration invalidates it.
+ * body goes unseen.  A relation in `possible` but not in `certain` is
+ * reported and cached as `POSSIBLE` (distinct from `UNKNOWN`, which is
+ * returned without caching when no equation is seen or exploration fails),
+ * and reloading a cached `POSSIBLE` callee seeds `unknown` directly so both
+ * fixed points match an uncached traversal identically.  A stored class
+ * stands in for its relation's subgraph and is keyed by the program token,
+ * so a new equation or callable declaration invalidates it.
  */
 static PettaRelationRelevance
 petta_relation_specialization_relevance(
@@ -1824,6 +1829,8 @@ petta_relation_specialization_relevance(
                     program, callee, &known)) {
                 nodes[len].direct =
                     known == PETTA_RELATION_RELEVANCE_CERTAIN;
+                nodes[len].unknown =
+                    known == PETTA_RELATION_RELEVANCE_POSSIBLE;
                 nodes[len].cached = true;
             }
             len++;
@@ -1879,7 +1886,7 @@ petta_relation_specialization_relevance(
                 nodes[index].certain
                     ? PETTA_RELATION_RELEVANCE_CERTAIN
                     : nodes[index].possible
-                        ? PETTA_RELATION_RELEVANCE_UNKNOWN
+                        ? PETTA_RELATION_RELEVANCE_POSSIBLE
                         : PETTA_RELATION_RELEVANCE_IRRELEVANT;
             if (index == 0u)
                 result = relevance;

@@ -1,8 +1,10 @@
 #include "string_ops.h"
 
+#include "atom.h"
 #include "string_literal.h"
 #include "utf8.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,8 +58,45 @@ void cetta_byte_buffer_free(CettaByteBuffer *buffer) {
     cetta_byte_buffer_init(buffer);
 }
 
-bool cetta_utf8_count(const char *text, size_t len, size_t *count,
-                      size_t *bad_offset) {
+void cetta_byte_buffer_put(CettaByteBuffer *buffer, const char *bytes, size_t len) {
+    if (!cetta_byte_buffer_append(buffer, bytes, len))
+        cetta_oom(buffer->len + len + 1u);
+}
+
+void cetta_byte_buffer_put_byte(CettaByteBuffer *buffer, uint8_t byte) {
+    char c = (char)byte;
+    cetta_byte_buffer_put(buffer, &c, 1u);
+}
+
+void cetta_byte_buffer_put_cstr(CettaByteBuffer *buffer, const char *text) {
+    cetta_byte_buffer_put(buffer, text, strlen(text));
+}
+
+void cetta_byte_buffer_put_codepoint(CettaByteBuffer *buffer, uint32_t codepoint) {
+    if (codepoint > UINT32_C(0x10ffff))
+        return;
+    uint8_t encoded[4];
+    size_t width = cetta_utf8_encode(codepoint, encoded);
+    cetta_byte_buffer_put(buffer, (const char *)encoded, width);
+}
+
+void cetta_byte_buffer_printf(CettaByteBuffer *buffer, const char *format, ...) {
+    va_list args, again;
+    va_start(args, format);
+    va_copy(again, args);
+    int need = vsnprintf(NULL, 0, format, args);
+    va_end(args);
+    if (need > 0) {
+        if (!cetta_byte_buffer_reserve(buffer, (size_t)need))
+            cetta_oom(buffer->len + (size_t)need + 1u);
+        vsnprintf(buffer->bytes + buffer->len, (size_t)need + 1u, format, again);
+        buffer->len += (size_t)need;
+    }
+    va_end(again);
+}
+
+bool cetta_utf8_count_in(const char *text, size_t len, size_t *count,
+                         size_t *bad_offset, bool generalized) {
     const uint8_t *bytes = (const uint8_t *)text;
     size_t i = 0u;
     size_t n = 0u;
@@ -66,7 +105,7 @@ bool cetta_utf8_count(const char *text, size_t len, size_t *count,
         uint32_t width = 0u;
         if (bytes[i] < 0x80u) {
             i++;
-        } else if (cetta_utf8_decode_one(bytes, len, i, &scalar, &width)) {
+        } else if (cetta_utf8_decode_one_in(bytes, len, i, &scalar, &width, generalized)) {
             i += width;
         } else {
             if (bad_offset)
@@ -80,10 +119,15 @@ bool cetta_utf8_count(const char *text, size_t len, size_t *count,
     return true;
 }
 
-bool cetta_utf8_units(const char *text, size_t len, CettaUtf8Unit **units,
-                      size_t *count, size_t *bad_offset) {
+bool cetta_utf8_count(const char *text, size_t len, size_t *count,
+                      size_t *bad_offset) {
+    return cetta_utf8_count_in(text, len, count, bad_offset, false);
+}
+
+bool cetta_utf8_units_in(const char *text, size_t len, CettaUtf8Unit **units,
+                         size_t *count, size_t *bad_offset, bool generalized) {
     size_t n = 0u;
-    if (!cetta_utf8_count(text, len, &n, bad_offset))
+    if (!cetta_utf8_count_in(text, len, &n, bad_offset, generalized))
         return false;
     CettaUtf8Unit *out = n ? malloc(sizeof(CettaUtf8Unit) * n) : NULL;
     if (n && !out)
@@ -94,7 +138,7 @@ bool cetta_utf8_units(const char *text, size_t len, CettaUtf8Unit **units,
         uint32_t scalar = bytes[i];
         uint32_t width = 1u;
         if (bytes[i] >= 0x80u)
-            (void)cetta_utf8_decode_one(bytes, len, i, &scalar, &width);
+            (void)cetta_utf8_decode_one_in(bytes, len, i, &scalar, &width, generalized);
         out[k].offset = i;
         out[k].width = width;
         out[k].scalar = scalar;
@@ -103,6 +147,11 @@ bool cetta_utf8_units(const char *text, size_t len, CettaUtf8Unit **units,
     *units = out;
     *count = n;
     return true;
+}
+
+bool cetta_utf8_units(const char *text, size_t len, CettaUtf8Unit **units,
+                      size_t *count, size_t *bad_offset) {
+    return cetta_utf8_units_in(text, len, units, count, bad_offset, false);
 }
 
 static const struct {
@@ -155,10 +204,10 @@ bool cetta_char_class_holds(CettaCharClass cls, uint32_t c) {
     return false;
 }
 
-bool cetta_utf8_spelled(const char *text, size_t len,
-                        const CettaCharClass *initial,
-                        const CettaCharClass *rest,
-                        bool *holds, size_t *bad_offset) {
+bool cetta_utf8_spelled_in(const char *text, size_t len,
+                           const CettaCharClass *initial,
+                           const CettaCharClass *rest,
+                           bool *holds, size_t *bad_offset, bool generalized) {
     const uint8_t *bytes = (const uint8_t *)text;
     bool spelled = !initial || len > 0u;
     size_t i = 0u;
@@ -168,7 +217,7 @@ bool cetta_utf8_spelled(const char *text, size_t len,
         uint32_t scalar = bytes[i];
         uint32_t width = 1u;
         if (bytes[i] >= 0x80u &&
-            !cetta_utf8_decode_one(bytes, len, i, &scalar, &width)) {
+            !cetta_utf8_decode_one_in(bytes, len, i, &scalar, &width, generalized)) {
             if (bad_offset)
                 *bad_offset = i;
             return false;
@@ -179,6 +228,13 @@ bool cetta_utf8_spelled(const char *text, size_t len,
     }
     *holds = spelled;
     return true;
+}
+
+bool cetta_utf8_spelled(const char *text, size_t len,
+                        const CettaCharClass *initial,
+                        const CettaCharClass *rest,
+                        bool *holds, size_t *bad_offset) {
+    return cetta_utf8_spelled_in(text, len, initial, rest, holds, bad_offset, false);
 }
 
 bool cetta_quoting_scheme_from_name(const char *name, CettaQuotingScheme *out) {

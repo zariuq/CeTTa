@@ -2911,6 +2911,7 @@ static bool petta_cons_match_pair_push(
 
 static bool petta_cons_shape_pair_push(
     PeTTaConsShapePair **pairs, size_t *length, size_t *capacity,
+    PeTTaConsShapePair *inline_buf,
     const Atom *pattern, const Atom *value, bool data) {
     if (*length == *capacity) {
         size_t next = *capacity ? *capacity * 2u : 32u;
@@ -2918,9 +2919,15 @@ static bool petta_cons_shape_pair_push(
             next > SIZE_MAX / sizeof(**pairs)) {
             return false;
         }
-        *pairs = *pairs
-            ? cetta_realloc(*pairs, sizeof(**pairs) * next)
-            : cetta_malloc(sizeof(**pairs) * next);
+        if (*pairs == inline_buf) {
+            PeTTaConsShapePair *heap = cetta_malloc(sizeof(*heap) * next);
+            memcpy(heap, inline_buf, sizeof(*heap) * (*length));
+            *pairs = heap;
+        } else {
+            *pairs = *pairs
+                ? cetta_realloc(*pairs, sizeof(**pairs) * next)
+                : cetta_malloc(sizeof(**pairs) * next);
+        }
         *capacity = next;
     }
     (*pairs)[(*length)++] =
@@ -2934,19 +2941,23 @@ static bool petta_cons_shape_pair_push(
 
 bool petta_semantics_cons_pattern_may_match(
     const Atom *pattern, const Atom *value) {
-    if (!pattern || !value)
+    if (!pattern || !value ||
+        pattern->kind != ATOM_EXPR || pattern->expr.len == 0u ||
+        value->kind == ATOM_VAR)
         return true;
     PeTTaConsShapeFacts facts;
     if (!petta_semantics_cons_shape_facts(&facts))
         return true;
 
-    PeTTaConsShapePair *pairs = NULL;
-    size_t length = 0u;
-    size_t capacity = 0u;
-    if (!petta_cons_shape_pair_push(
-            &pairs, &length, &capacity, pattern, value, false)) {
-        return true;
-    }
+    PeTTaConsShapePair inline_pairs[32];
+    PeTTaConsShapePair *pairs = inline_pairs;
+    size_t length = 1u;
+    size_t capacity = 32u;
+    inline_pairs[0] = (PeTTaConsShapePair){
+        .pattern = pattern,
+        .value = value,
+        .data = false,
+    };
 
     while (length > 0u) {
         PeTTaConsShapePair pair = pairs[--length];
@@ -2975,9 +2986,10 @@ bool petta_semantics_cons_pattern_may_match(
                    petta_semantics_facts_is_cons_constraint(&facts, spine) &&
                    !petta_semantics_facts_is_open_cons_value(&facts, spine)) {
                 if (!petta_cons_shape_pair_push(
-                        &pairs, &length, &capacity,
+                        &pairs, &length, &capacity, inline_pairs,
                         spine->expr.elems[1], value->expr.elems[at], true)) {
-                    free(pairs);
+                    if (pairs != inline_pairs)
+                        free(pairs);
                     return true;
                 }
                 spine = spine->expr.elems[2];
@@ -3013,21 +3025,29 @@ bool petta_semantics_cons_pattern_may_match(
         for (CettaExprIndex index = pattern->expr.len;
              index > 0u; index--) {
             CettaExprIndex child = index - 1u;
-                if (!petta_cons_shape_pair_push(
-                        &pairs, &length, &capacity,
-                        pattern->expr.elems[child],
-                        value->expr.elems[child], false)) {
-                free(pairs);
+            const Atom *pchild = pattern->expr.elems[child];
+            const Atom *vchild = value->expr.elems[child];
+            if (!pchild || !vchild ||
+                pchild->kind != ATOM_EXPR || pchild->expr.len == 0u ||
+                vchild->kind == ATOM_VAR)
+                continue;
+            if (!petta_cons_shape_pair_push(
+                    &pairs, &length, &capacity, inline_pairs,
+                    pchild, vchild, false)) {
+                if (pairs != inline_pairs)
+                    free(pairs);
                 return true;
             }
         }
     }
 
-    free(pairs);
+    if (pairs != inline_pairs)
+        free(pairs);
     return true;
 
 impossible:
-    free(pairs);
+    if (pairs != inline_pairs)
+        free(pairs);
     return !petta_semantics_cons_shape_facts_current(&facts);
 }
 
@@ -4023,6 +4043,65 @@ bool petta_semantics_registered_builtin(SymbolId symbol) {
     return petta_semantics_registered_builtin_arities(symbol, NULL);
 }
 
+size_t petta_semantics_registered_builtin_count(void) {
+    return PETTA_REGISTERED_BUILTIN_COUNT;
+}
+
+const char *petta_semantics_registered_builtin_name(size_t index) {
+    return index < PETTA_REGISTERED_BUILTIN_COUNT
+        ? petta_registered_builtins[index].name : NULL;
+}
+
+__thread PeTTaFunctionTable *g_petta_function_table;
+
+void petta_semantics_select_function_table(PeTTaFunctionTable *table) {
+    g_petta_function_table = table;
+}
+
+/* The heads SWI-PeTTa's translator reads as its own syntax before it asks
+ * fun/1 whether a head is a function (translate_expr). */
+bool petta_semantics_translator_syntax_head(SymbolId head) {
+    static const char *const names[] = {
+        "superpose", "collapse", "cut", "hyperpose", "if", "case", "once",
+        "prog1", "progn", "test", "transaction", "with_mutex", "and-then",
+        "or-else", "let", "let*", "chain", "forall", "foldall",
+        "foldl-atom", "map-atom", "filter-atom", "|->", "add-atom",
+        "remove-atom", "match", "eval", "reduce", "call", "catch", "quote",
+        "sealed", "translatePredicate",
+    };
+    const char *name = symbol_bytes(g_symbols, head);
+    for (size_t index = 0u; name && index < sizeof(names) / sizeof(names[0]);
+         index++)
+        if (strcmp(names[index], name) == 0)
+            return true;
+    return false;
+}
+
+bool petta_semantics_withdrawn_function_search(
+        const PeTTaWithdrawnFunctions *withdrawn, SymbolId head) {
+    size_t low = 0u, high = withdrawn->count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2u;
+        if (withdrawn->heads[middle] < head)
+            low = middle + 1u;
+        else
+            high = middle;
+    }
+    return low < withdrawn->count && withdrawn->heads[low] == head;
+}
+
+bool petta_semantics_withdraws_read_head_slow(
+        const PeTTaWithdrawnFunctions *withdrawn, const SymbolId *heads,
+        uint32_t count, bool complete) {
+    if (!complete)
+        return true;
+    for (uint32_t index = 0u; index < count; index++)
+        if (petta_semantics_withdrawn_function_search(withdrawn, heads[index]) &&
+            !petta_semantics_translator_syntax_head(heads[index]))
+            return true;
+    return false;
+}
+
 bool petta_semantics_static_builtin_definition(
     SymbolId symbol, CettaExprLen input_arity) {
     /* get-type/2 is declared dynamic; the other registered prelude
@@ -4054,11 +4133,11 @@ Atom *petta_semantics_builtin_definition_error(
 Atom *petta_semantics_symbol_metatype(Arena *arena, SymbolId symbol,
                                       bool registered) {
     const PeTTaSymbolIds *ids = petta_symbol_ids();
-    bool grounded = registered ||
-        symbol == ids->true_text || symbol == ids->false_text ||
+    bool grounded = symbol == ids->true_text || symbol == ids->false_text ||
         symbol == g_builtin_syms.true_text ||
         symbol == g_builtin_syms.false_text ||
-        petta_semantics_registered_builtin(symbol);
+        ((registered || petta_semantics_registered_builtin(symbol)) &&
+         !petta_semantics_function_withdrawn(symbol));
     return grounded ? atom_grounded_type(arena) : atom_symbol_type(arena);
 }
 

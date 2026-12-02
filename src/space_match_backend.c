@@ -9,6 +9,7 @@
 #include "mork_space_bridge_runtime.h"
 #include "parser.h"
 #include "shared_transition.h"
+#include "space_match_scan.h"
 #include "stats.h"
 #include "space_path_index.h"
 #include "generated/cetta_execution_contracts.generated.h"
@@ -1426,6 +1427,10 @@ static CettaIndex native_candidates(Space *s, Atom *pattern, CettaIndex **out) {
     CettaIndex count = 0u;
     if (space_is_priority(s) && out &&
         space_priority_candidates(s, pattern, out, &count))
+        return count;
+    /* A map finds the one row a pattern with a ground key may match. */
+    if (space_is_map(s) && out &&
+        space_map_candidates(s, pattern, out, &count))
         return count;
     return native_candidates_rows(s, pattern, out);
 }
@@ -12611,7 +12616,7 @@ bool space_native_flat_conjunction_count(
          space->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT))
         return false;
     /* The trie holds the rows only: it counts a pattern no fact kept in
-     * a relation can meet; the occurrence cursors read relations too. */
+     * a relation can meet; the scans read relations too. */
     bool rows_only = true;
     for (size_t index = 0u; index < pattern_count; index++) {
         if (!cetta_flat_join_pattern_ok(patterns[index]))
@@ -12693,7 +12698,7 @@ bool space_native_flat_conjunction_count(
     arena_set_hashcons(&scratch, NULL);
     ArenaMark scratch_origin = arena_mark(&scratch);
 
-    SpaceOccurrenceCursor cursors[CETTA_FLAT_JOIN_MAX_PATTERNS];
+    SpaceMatchScan scans[CETTA_FLAT_JOIN_MAX_PATTERNS];
     size_t bind_marks[CETTA_FLAT_JOIN_MAX_PATTERNS];
     bool open[CETTA_FLAT_JOIN_MAX_PATTERNS];
     memset(open, 0, sizeof(open));
@@ -12708,10 +12713,10 @@ bool space_native_flat_conjunction_count(
             arena_reset(&scratch, scratch_origin);
             Atom *resolved = cetta_flat_join_resolve(
                 &scratch, patterns[level], binds, bind_len);
-            space_occurrence_cursor_init_empty(&cursors[level]);
             if (!resolved ||
-                !space_occurrence_cursor_init(
-                    space, resolved, &cursors[level])) {
+                space_match_scan_open(&scans[level], space, &scratch,
+                                      resolved, SPACE_MATCH_SCAN_INDEX_ORDER,
+                                      NULL) != SPACE_MATCH_CURSOR_READY) {
                 admitted = false;
                 break;
             }
@@ -12719,15 +12724,14 @@ bool space_native_flat_conjunction_count(
             bind_marks[level] = bind_len;
         }
 
-        Atom *fact = NULL;
-        SpaceOccurrenceCursorStep step = space_occurrence_cursor_next(
-            &cursors[level], NULL, &fact);
-        if (step == SPACE_OCCURRENCE_CURSOR_INVALIDATED) {
+        SpaceMatchScanRow row;
+        SpaceMatchScanStep step = space_match_scan_next_row(&scans[level], &row);
+        if (step != SPACE_MATCH_SCAN_ROW && step != SPACE_MATCH_SCAN_END) {
             admitted = false;
             break;
         }
-        if (step == SPACE_OCCURRENCE_CURSOR_END) {
-            space_occurrence_cursor_release(&cursors[level]);
+        if (step == SPACE_MATCH_SCAN_END) {
+            space_match_scan_release(&scans[level]);
             open[level] = false;
             if (level == 0u)
                 break;
@@ -12735,6 +12739,7 @@ bool space_native_flat_conjunction_count(
             bind_len = bind_marks[level];
             continue;
         }
+        Atom *fact = space_match_scan_row_stored(&scans[level], row);
 
         /* A stored variable meets every pattern, and a variable-bearing
          * row of this shape can match.  Counting only ground rows would
@@ -12812,7 +12817,7 @@ bool space_native_flat_conjunction_count(
 
     for (size_t index = 0u; index < pattern_count; index++) {
         if (open[index])
-            space_occurrence_cursor_release(&cursors[index]);
+            space_match_scan_release(&scans[index]);
     }
     arena_free(&scratch);
     if (!admitted)

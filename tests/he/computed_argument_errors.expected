@@ -1,0 +1,3 @@
+[((Error (/ 1 0) DivisionByZero))]
+[((Error (new-space K) IncorrectNumberOfArguments))]
+[(StateMonad %Undefined%)]

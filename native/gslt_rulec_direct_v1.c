@@ -54,6 +54,8 @@
  * different atoms would spell alike.
  */
 #include "gslt_direct_internal_v1.h"
+#include "src/parser.h"
+#include "src/symbol.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -152,6 +154,8 @@ typedef struct {
 static const GroundRelationV1 ground_relations[] = {
     {"different", 2u, "term-different",
      "the shared structural disequality of ground terms (ground_relations_v1.metta): two atoms differ"},
+    {"head-apart", 2u, "head-apart",
+     "two expressions headed by different symbols (lib/host_terms.metta)"},
     {"ground-integer-less", 2u, "int-less",
      "a < b on the builtin-integer carrier, as cetta_petta_ground_integer_relations_v1.metta realizes it"},
     {"ground-integer-not-less", 2u, "int-not-less",
@@ -254,6 +258,22 @@ static bool names_add(NamesV1 *ns, char *name, int kind, const char *sort, size_
     return true;
 }
 
+/* a copy of NS (a trial adds to it alone) */
+static bool names_copy(NamesV1 *out, const NamesV1 *ns) {
+    *out = (NamesV1){0};
+    out->items = malloc((ns->cap ? ns->cap : 1u) * sizeof *out->items);
+    out->slot = calloc(ns->slots ? ns->slots : 1u, sizeof *out->slot);
+    if (!out->items || !out->slot) { free(out->items); free(out->slot); *out = (NamesV1){0}; return false; }
+    for (size_t i = 0; i < ns->len; i++)
+        out->items[i] = (NameV1){str_printf("%s", ns->items[i].name), ns->items[i].kind,
+                                 str_printf("%s", ns->items[i].sort), ns->items[i].arity};
+    if (ns->slots) memcpy(out->slot, ns->slot, ns->slots * sizeof *out->slot);
+    out->len = ns->len;
+    out->cap = ns->cap ? ns->cap : 1u;
+    out->slots = ns->slots;
+    return true;
+}
+
 static void names_free(NamesV1 *ns) {
     for (size_t i = 0; i < ns->len; i++) { free(ns->items[i].name); free(ns->items[i].sort); }
     free(ns->items);
@@ -282,10 +302,20 @@ static char *atom_ctor_name(const Atom *t, int *kind, size_t *arity, char *error
             *kind = NAME_STRING;
             return str_printf("\"%.*s\"", (int)t->ground.slen, t->ground.sval);
         }
-        rulec_error(error, error_size, "rulec-direct: a grounded value of the rules other than an integer or a string");
+        {
+            Arena scratch;
+            arena_init(&scratch);
+            char *txt = atom_to_string(&scratch, (Atom *)t);
+            rulec_error(error, error_size, "rulec-direct: a grounded value of the rules other than an integer or a string: %s", txt ? txt : "?");
+            arena_free(&scratch);
+        }
         return NULL;
     case ATOM_EXPR:
-        if (t->expr.len == 0u || t->expr.elems[0]->kind != ATOM_SYMBOL || cetta_gslt_source_variable_v1(t->expr.elems[0])) {
+        if (t->expr.len == 0u) {   /* the empty expression's literal */
+            *kind = NAME_OTHER;
+            return str_printf("()");
+        }
+        if (t->expr.elems[0]->kind != ATOM_SYMBOL || cetta_gslt_source_variable_v1(t->expr.elems[0])) {
             rulec_error(error, error_size, "rulec-direct: an expression of the rules whose head is not a symbol");
             return NULL;
         }
@@ -533,6 +563,94 @@ static const char *mode_sort(const DirectBindingModeV1 *m, const char *name, cha
     return buf;
 }
 
+typedef struct {
+    char *name;       /* judgment name: REL:BITS */
+    char *c_fn;       /* C function name: rc_ext_<sanitized>_<BITS> */
+    const char *rel;
+    const char *bits;
+    size_t arity;
+    const char *function;  /* compiled from this MeTTa function (the C target's functions), or NULL */
+} ExtCapV1;
+
+typedef struct {
+    ExtCapV1 *items;
+    size_t len, cap;
+} ExtCapsV1;
+
+static const DirectOperatorV1 *find_capability(const DirectOperatorsV1 *caps, const char *name, size_t arity) {
+    if (!caps) return NULL;
+    for (size_t i = 0; i < caps->len; i++)
+        if (caps->items[i].arity == arity && strcmp(caps->items[i].name, name) == 0)
+            return &caps->items[i];
+    return NULL;
+}
+
+static char *ext_cap_c_name(const char *rel, const char *bits) {
+    RBufV1 b = {0};
+    rb_puts(&b, "rc_ext_");
+    for (const char *p = rel; *p; p++) {
+        unsigned char ch = (unsigned char)*p;
+        if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9'))
+            rb_put(&b, p, 1u);
+        else if (ch == '-')
+            rb_put(&b, "_", 1u);
+        else if (ch == ':')
+            rb_puts(&b, "__");
+        else
+            rb_printf(&b, "_x%02x", ch);
+    }
+    rb_put(&b, "_", 1u);
+    rb_puts(&b, bits);
+    if (b.nomem) { free(b.bytes); return NULL; }
+    return (char *)b.bytes;
+}
+
+static bool ext_caps_add(ExtCapsV1 *ec, NamesV1 *names, const char *rel, size_t arity,
+                         const char *bits, const char *jname, const char *function, char *error, size_t error_size) {
+    for (size_t i = 0; i < ec->len; i++)
+        if (strcmp(ec->items[i].name, jname) == 0) return true;
+    size_t outs = 0;
+    for (size_t i = 0; i < arity; i++) outs += bits[i] == '0';
+    size_t ins = arity - outs;
+    char sb[512];
+    const char *sort = outs == 0u ? "Unit" : outs == 1u ? "Term" : (snprintf(sb, sizeof sb, "%s answer", jname), sb);
+    if (outs > 1u) {
+        char *t = str_printf("%s", sort);
+        if (!t || !names_add(names, t, NAME_ANSWER, sort, outs, error, error_size)) return false;
+    }
+    char *jn = str_printf("%s", jname);
+    if (!jn || !names_add(names, jn, NAME_JUDGMENT, sort, ins, error, error_size)) return false;
+    char *c_fn = ext_cap_c_name(rel, bits);
+    if (!c_fn) return rulec_error(error, error_size, "rulec-direct: out of memory");
+    for (size_t suffix = 2u;; suffix++) {
+        bool clash = false;
+        for (size_t i = 0; i < ec->len; i++)
+            if (strcmp(ec->items[i].c_fn, c_fn) == 0) { clash = true; break; }
+        if (!clash) break;
+        char *alt = str_printf("%s_%zu", c_fn, suffix);
+        free(c_fn);
+        c_fn = alt;
+        if (!c_fn) return rulec_error(error, error_size, "rulec-direct: out of memory");
+    }
+    char *owned_name = str_printf("%s", jname);
+    if (!owned_name) { free(c_fn); return rulec_error(error, error_size, "rulec-direct: out of memory"); }
+    if (ec->len == ec->cap) {
+        size_t cap = ec->cap ? ec->cap * 2u : 32u;
+        ExtCapV1 *grown = realloc(ec->items, cap * sizeof *grown);
+        if (!grown) { free(c_fn); free(owned_name); return rulec_error(error, error_size, "rulec-direct: out of memory"); }
+        ec->items = grown;
+        ec->cap = cap;
+    }
+    ec->items[ec->len++] = (ExtCapV1){.name = owned_name, .c_fn = c_fn, .rel = rel, .bits = bits, .arity = arity,
+                                      .function = function};
+    return true;
+}
+
+static void ext_caps_free(ExtCapsV1 *ec) {
+    for (size_t i = 0; i < ec->len; i++) { free(ec->items[i].name); free(ec->items[i].c_fn); }
+    free(ec->items);
+}
+
 /* ---- The reading of one rule in one mode ------------------------------------- */
 
 typedef struct {
@@ -540,8 +658,12 @@ typedef struct {
     const DirectBindingModesV1 *modes;
     const DirectOperatorsV1 *heads;          /* relations with rules */
     const DirectOperatorsV1 *capabilities;
+    const DirectOperatorsV1 *moded_caps;     /* capabilities with declared modes (modes->capabilities) */
     DirectOperatorsV1 *queried;              /* ground relations the module queries */
+    NamesV1 *names;                          /* constructor/judgment namespace (extended on used ext caps) */
+    ExtCapsV1 *ext_caps;                     /* used moded external capabilities */
     bool *used_same;                         /* some rule queries gslt:same */
+    bool functions;                          /* capabilities realized by a function are compiled from it */
     char *error;
     size_t error_size;
 } ReadingV1;
@@ -582,36 +704,100 @@ static bool read_rule(ReadingV1 *x, const DirectRuleV1 *rule, size_t rule_index,
         const Atom *goal = body->expr.elems[g];
         const char *name = atom_name_cstr(goal->expr.elems[0]);
         size_t arity = (size_t)goal->expr.len - 1u;
-        if (!has_operator(x->heads, name, arity) && has_operator(x->capabilities, name, arity)) {
+        if (!has_operator(x->heads, name, arity) &&
+            (has_operator(x->capabilities, name, arity) || find_capability(x->moded_caps, name, arity) != NULL)) {
             const GroundRelationV1 *gr = ground_relation(name, arity);
-            if (!gr) {
+            if (gr) {
+                for (size_t a = 0; a < arity; a++)
+                    if (!term_ground(&vars, goal->expr.elems[a + 1u])) {
+                        rulec_error(x->error, x->error_size,
+                                    "rulec-direct: rule %s in mode %s asks the ground relation %s of an unbound argument",
+                                    rule->source->name, mname, name);
+                        goto done;
+                    }
+                if (!push_operator(x->queried, gr->name, gr->arity)) { rulec_error(x->error, x->error_size, "rulec-direct: out of memory"); goto done; }
+                rb_puts(&prem, " (LCons (RelationQuery ");
+                rb_wire_string(&prem, name, strlen(name));
+                rb_puts(&prem, " ");
+                px.out = &prem;
+                if (!pattern_begin(&px, false)) goto done;
+                for (size_t a = 0; a < arity; a++) {
+                    rb_puts(&prem, "(LCons ");
+                    if (!write_pattern(&px, goal->expr.elems[a + 1u], false)) goto done;
+                    rb_puts(&prem, " ");
+                }
+                rb_puts(&prem, "LNil");
+                for (size_t a = 0; a < arity; a++) rb_puts(&prem, ")");
+                rb_puts(&prem, ")");
+                nprem++;
+                continue;
+            }
+            const DirectOperatorV1 *cap = find_capability(x->moded_caps, name, arity);
+            if (!cap || !cap->modes || strlen(cap->modes) != arity) {
                 rulec_error(x->error, x->error_size,
                             "rulec-direct: rule %s in mode %s asks the ground relation %s/%zu, which C has no realization of",
                             rule->source->name, mname, name, arity);
                 goto done;
             }
             for (size_t a = 0; a < arity; a++)
-                if (!term_ground(&vars, goal->expr.elems[a + 1u])) {
+                if (cap->modes[a] == '1' && !term_ground(&vars, goal->expr.elems[a + 1u])) {
                     rulec_error(x->error, x->error_size,
-                                "rulec-direct: rule %s in mode %s asks the ground relation %s of an unbound argument",
-                                rule->source->name, mname, name);
+                                "rulec-direct: rule %s in mode %s asks the external capability %s of an unbound input %zu",
+                                rule->source->name, mname, name, a + 1u);
                     goto done;
                 }
-            if (!push_operator(x->queried, gr->name, gr->arity)) { rulec_error(x->error, x->error_size, "rulec-direct: out of memory"); goto done; }
-            rb_puts(&prem, " (LCons (RelationQuery ");
-            rb_wire_string(&prem, name, strlen(name));
-            rb_puts(&prem, " ");
+            char *cname = str_printf("%s:%s", name, cap->modes);
+            if (!cname) { rulec_error(x->error, x->error_size, "rulec-direct: out of memory"); goto done; }
+            if (!ext_caps_add(x->ext_caps, x->names, name, arity, cap->modes, cname,
+                              x->functions ? cap->function : NULL, x->error, x->error_size)) {
+                free(cname);
+                goto done;
+            }
+            rb_puts(&prem, " (LCons (Congruence ");
+            write_app_open(&prem, cname);
             px.out = &prem;
-            if (!pattern_begin(&px, false)) goto done;
+            if (!pattern_begin(&px, false)) { free(cname); goto done; }
+            size_t c2 = 0;
             for (size_t a = 0; a < arity; a++) {
+                if (cap->modes[a] != '1') continue;
                 rb_puts(&prem, "(LCons ");
-                if (!write_pattern(&px, goal->expr.elems[a + 1u], false)) goto done;
+                if (!write_pattern(&px, goal->expr.elems[a + 1u], false)) { free(cname); goto done; }
                 rb_puts(&prem, " ");
+                c2++;
             }
             rb_puts(&prem, "LNil");
-            for (size_t a = 0; a < arity; a++) rb_puts(&prem, ")");
+            for (size_t i = 0; i < c2; i++) rb_puts(&prem, ")");
+            rb_puts(&prem, ") ");
+            if (!pattern_begin(&px, true)) { free(cname); goto done; }
+            size_t outs = 0;
+            for (size_t a = 0; a < arity; a++) outs += cap->modes[a] == '0';
+            if (outs == 0u) rb_puts(&prem, "(PApp \"yes\" LNil)");
+            else if (outs == 1u) {
+                for (size_t a = 0; a < arity; a++)
+                    if (cap->modes[a] == '0' && !write_pattern(&px, goal->expr.elems[a + 1u], true)) { free(cname); goto done; }
+            } else {
+                char tuple[512];
+                snprintf(tuple, sizeof tuple, "%s answer", cname);
+                write_app_open(&prem, tuple);
+                size_t c3 = 0;
+                for (size_t a = 0; a < arity; a++) {
+                    if (cap->modes[a] != '0') continue;
+                    rb_puts(&prem, "(LCons ");
+                    if (!write_pattern(&px, goal->expr.elems[a + 1u], true)) { free(cname); goto done; }
+                    rb_puts(&prem, " ");
+                    c3++;
+                }
+                rb_puts(&prem, "LNil");
+                for (size_t i = 0; i < c3; i++) rb_puts(&prem, ")");
+                rb_puts(&prem, ")");
+            }
+            free(cname);
             rb_puts(&prem, ")");
             nprem++;
+            rb_put(&prem, same.len ? (const char *)same.bytes : "", same.len);
+            nprem += px.nsame;
+            same.len = 0;
+            px.nsame = 0;
             continue;
         }
         uint8_t *input = calloc(arity ? arity : 1u, 1u);
@@ -744,6 +930,2287 @@ done:
     return ok;
 }
 
+/* ---- MeTTa functions -------------------------------------------------------
+ * A capability whose PeTTa realization applies a function to its inputs,
+ * (let ?x (F ?a0 ..) (quote (NAME ?a0 .. ?x))), is compiled from F's
+ * equations when the C target is given the MeTTa programs that define them
+ * (cetta_gslt_render_rulec_v1's functions): the capability's judgment
+ * NAME:BITS(inputs) ~> F(inputs), and each function the equations reach a
+ * judgment F#N of its N arguments, its equations its rules.  The functions
+ * are those of CeTTa's PeTTa lane: an equation's body is evaluated call by
+ * value, innermost first and left to right; a call of a function no equation
+ * of which matches has no value (the rule asking it fails).  Read as rules:
+ *   - a call of a function, or of a grounded operation (rc_metta_ops.h: the
+ *     atoms' structure, numbers, booleans, and lib/str, lib/float and
+ *     lib/integer by name), is a premise; an expression of another head is
+ *     data, its arguments evaluated; a boolean literal is the boolean value;
+ *     the libraries str, float, integer and binary by name;
+ *   - (if C T E) is a judgment of C's truth (and the variables T and E read)
+ *     with a rule for true and one for false, which the judgment's dispatch
+ *     tells apart (so a branch's last call is a tail call); (if (== A B) T E)
+ *     asks the truth of A and B being the same atom;
+ *   - (let P V B) binds P to V's value: a variable, a pattern (a premise's
+ *     target, which fails when it does not match), a pattern of N elements
+ *     whatever its head (read through (%tuple N)); a variable bound before is
+ *     compared, as the PeTTa lane compares it;
+ *   - (case V ((P1 B1) ...)) takes the first branch whose pattern matches: a
+ *     decision tree of judgments, one column at a time, a rule per
+ *     constructor its patterns have there and a default rule for the rest,
+ *     which applies where the value's constructor is none of them
+ *     (ctor-different), so that the rules of every judgment are exclusive;
+ *     each branch's body is a judgment of its pattern's variables and those
+ *     it reads; V an expression of K elements whose patterns all have K
+ *     elements is matched column by column;
+ *   - (empty) has no value; (quote X) is X as data; and, or and not are
+ *     conditionals.
+ * Anything else (a nondeterministic form, a space or a state) is refused
+ * with the function that has it. */
+
+static char **g_rulec_function_paths;
+static size_t g_rulec_function_path_count;
+static char **g_rulec_function_entries;   /* NAME#ARITY: functions the host calls by their judgments */
+static size_t g_rulec_function_entry_count;
+static char **g_rulec_host_namespaces;    /* NS: a call of an undefined function NS... is the host's block */
+static size_t g_rulec_host_namespace_count;
+static char **g_rulec_native_namespaces;  /* NS: a call of an undefined function NS... is CeTTa's native operation */
+static size_t g_rulec_native_namespace_count;
+
+void cetta_gslt_rulec_set_native_namespaces_v1(const char *const *namespaces, size_t count) {
+    for (size_t i = 0; i < g_rulec_native_namespace_count; i++) free(g_rulec_native_namespaces[i]);
+    free(g_rulec_native_namespaces);
+    g_rulec_native_namespaces = NULL;
+    g_rulec_native_namespace_count = 0;
+    if (!count) return;
+    g_rulec_native_namespaces = calloc(count, sizeof *g_rulec_native_namespaces);
+    if (!g_rulec_native_namespaces) return;
+    for (size_t i = 0; i < count; i++) g_rulec_native_namespaces[i] = str_printf("%s", namespaces[i]);
+    g_rulec_native_namespace_count = count;
+}
+
+void cetta_gslt_rulec_set_host_namespaces_v1(const char *const *namespaces, size_t count) {
+    for (size_t i = 0; i < g_rulec_host_namespace_count; i++) free(g_rulec_host_namespaces[i]);
+    free(g_rulec_host_namespaces);
+    g_rulec_host_namespaces = NULL;
+    g_rulec_host_namespace_count = 0;
+    if (!count) return;
+    g_rulec_host_namespaces = calloc(count, sizeof *g_rulec_host_namespaces);
+    if (!g_rulec_host_namespaces) return;
+    for (size_t i = 0; i < count; i++) g_rulec_host_namespaces[i] = str_printf("%s", namespaces[i]);
+    g_rulec_host_namespace_count = count;
+}
+
+void cetta_gslt_rulec_set_function_entries_v1(const char *const *entries, size_t count) {
+    for (size_t i = 0; i < g_rulec_function_entry_count; i++) free(g_rulec_function_entries[i]);
+    free(g_rulec_function_entries);
+    g_rulec_function_entries = NULL;
+    g_rulec_function_entry_count = 0;
+    if (!count) return;
+    g_rulec_function_entries = calloc(count, sizeof *g_rulec_function_entries);
+    if (!g_rulec_function_entries) return;
+    for (size_t i = 0; i < count; i++) g_rulec_function_entries[i] = str_printf("%s", entries[i]);
+    g_rulec_function_entry_count = count;
+}
+
+void cetta_gslt_rulec_set_functions_v1(const char *const *paths, size_t count) {
+    for (size_t i = 0; i < g_rulec_function_path_count; i++) free(g_rulec_function_paths[i]);
+    free(g_rulec_function_paths);
+    g_rulec_function_paths = NULL;
+    g_rulec_function_path_count = 0;
+    if (!count) return;
+    g_rulec_function_paths = calloc(count, sizeof *g_rulec_function_paths);
+    if (!g_rulec_function_paths) return;
+    for (size_t i = 0; i < count; i++) g_rulec_function_paths[i] = str_printf("%s", paths[i]);
+    g_rulec_function_path_count = count;
+}
+
+typedef struct {
+    const char *name;
+    size_t arity;
+    const Atom **heads;
+    const Atom **bodies;
+    size_t n, cap;
+    char *jname;
+    bool queued;
+    size_t file;   /* the program that defines it */
+} FnDefV1;
+
+typedef struct {
+    char *judgment;
+    const char *cfn;
+    const char *why;
+} FnBlockV1;
+
+typedef struct {
+    FnDefV1 *defs;
+    size_t ndefs, capdefs;
+    size_t *queue;
+    size_t nqueue, capqueue, done;
+    Atom **forms;
+    size_t nforms;
+    Arena arena;
+    bool arena_ready;
+    NamesV1 *names;
+    RBufV1 rows;
+    size_t nrules;
+    size_t helpers;
+    size_t fresh;
+    size_t labels;
+    bool used_same, used_ctor;
+    FnBlockV1 *blocks;
+    size_t nblocks, capblocks;
+    const char *where;   /* the function being compiled, for refusals */
+    size_t *counts;      /* the rules written of each judgment, by its place in the names */
+    size_t ncounts;
+    char *error;
+    size_t error_size;
+    /* the programs' effects: states (bind! &NAME (new-state INIT)), spaces (bind! &NAME
+     * (new-space)), and facts (the top-level expressions that are no equation) */
+    struct { const char *name; const Atom *init; } *states;
+    size_t nstates, capstates;
+    const char **space_names;
+    size_t nspaces, capspaces;
+    /* spaces a program imports a file into, (import! &NAME FILE): the file's facts their first rows */
+    struct { const char *name; Atom *rows; } *space_inits;
+    size_t nspace_inits, capspace_inits;
+    const Atom **facts;
+    size_t nfacts, capfacts;
+    size_t synth;        /* variables made for the forms read as functions */
+    const Atom **pctors; /* the expressions the programs' patterns are made of (data constructors) */
+    size_t npctors, cappctors;
+} FnCV1;
+
+enum { FC_ERR = -1, FC_FAIL = 0, FC_OK = 1 };
+
+static int fc_refuse(FnCV1 *fc, const char *format, const char *what) {
+    char buf[512];
+    snprintf(buf, sizeof buf, format, what);
+    rulec_error(fc->error, fc->error_size, "rulec-direct: the function %s: %s", fc->where ? fc->where : "?", buf);
+    return FC_ERR;
+}
+
+static void fc_free(FnCV1 *fc) {
+    for (size_t i = 0; i < fc->ndefs; i++) { free(fc->defs[i].heads); free(fc->defs[i].bodies); free(fc->defs[i].jname); }
+    free(fc->defs);
+    free(fc->queue);
+    free(fc->forms);
+    free(fc->rows.bytes);
+    for (size_t i = 0; i < fc->nblocks; i++) free(fc->blocks[i].judgment);
+    free(fc->blocks);
+    free(fc->counts);
+    free(fc->states);
+    free(fc->space_names);
+    free(fc->space_inits);
+    free(fc->facts);
+    free(fc->pctors);
+    if (fc->arena_ready) arena_free(&fc->arena);
+}
+
+static bool fc_head_is(const Atom *e, const char *name, size_t len);
+static bool fc_push_ptr(const void ***items, size_t *n, size_t *cap, const void *x) {
+    if (*n == *cap) {
+        size_t c = *cap ? 2u * *cap : 16u;
+        const void **g = realloc((void *)*items, c * sizeof *g);
+        if (!g) return false;
+        *items = g;
+        *cap = c;
+    }
+    (*items)[(*n)++] = x;
+    return true;
+}
+
+static long fc_state(const FnCV1 *fc, const char *name) {
+    for (size_t i = 0; i < fc->nstates; i++) if (!strcmp(fc->states[i].name, name)) return (long)i;
+    return -1;
+}
+
+static bool fc_space(const FnCV1 *fc, const char *name) {
+    for (size_t i = 0; i < fc->nspaces; i++) if (!strcmp(fc->space_names[i], name)) return true;
+    return false;
+}
+
+/* the symbol-headed expressions inside a pattern P: constructors of data */
+static bool fc_pattern_ctors(FnCV1 *fc, const Atom *p) {
+    if (p->kind != ATOM_EXPR || p->expr.len == 0) return true;
+    if (p->expr.elems[0]->kind == ATOM_SYMBOL && !cetta_gslt_source_variable_v1(p->expr.elems[0]) &&
+        !fc_push_ptr((const void ***)&fc->pctors, &fc->npctors, &fc->cappctors, p))
+        return false;
+    for (CettaExprIndex i = 0; i < p->expr.len; i++) if (!fc_pattern_ctors(fc, p->expr.elems[i])) return false;
+    return true;
+}
+/* the patterns of the case forms in a body */
+static bool fc_case_pattern_ctors(FnCV1 *fc, const Atom *e) {
+    if (e->kind != ATOM_EXPR || e->expr.len == 0) return true;
+    if (fc_head_is(e, "case", 3u) && e->expr.elems[2]->kind == ATOM_EXPR) {
+        const Atom *bs = e->expr.elems[2];
+        for (CettaExprIndex i = 0; i < bs->expr.len; i++) {
+            const Atom *b = bs->expr.elems[i];
+            if (b->kind == ATOM_EXPR && b->expr.len == 2u && !fc_pattern_ctors(fc, b->expr.elems[0])) return false;
+        }
+    }
+    for (CettaExprIndex i = 0; i < e->expr.len; i++) if (!fc_case_pattern_ctors(fc, e->expr.elems[i])) return false;
+    return true;
+}
+/* whether NAME of ARITY arguments is a constructor some pattern of the programs is made of */
+static bool fc_is_pattern_ctor(const FnCV1 *fc, const char *name, size_t arity) {
+    for (size_t i = 0; i < fc->npctors; i++) {
+        const Atom *p = fc->pctors[i];
+        if ((size_t)p->expr.len == arity + 1u && !strcmp(atom_name_cstr((Atom *)p->expr.elems[0]), name)) return true;
+    }
+    return false;
+}
+
+/* a directive of a program: a state or a space it binds */
+static bool fc_is_var(const Atom *a);
+/* the facts of the file a program imports into its space NAME, (import! &NAME MODULE), MODULE a
+ * file beside the program's PATH (MODULE.metta), are the space's first rows */
+static bool fc_space_import(FnCV1 *fc, const char *name, const Atom *module, const char *path) {
+    if (module->kind != ATOM_SYMBOL) return true;
+    const char *mod = atom_name_cstr((Atom *)module);
+    const char *slash = strrchr(path, '/');
+    char *file = str_printf("%.*s%s.metta", slash ? (int)(slash - path + 1) : 0, path, mod);
+    if (!file) return false;
+    Atom **atoms = NULL;
+    int n = parse_metta_file(file, &fc->arena, &atoms);
+    free(file);
+    if (n < 0) return true;   /* a module no file holds: a library's, which the space reads nothing of */
+    Atom **rows = arena_alloc(&fc->arena, (size_t)(n ? n : 1) * sizeof *rows);
+    size_t nr = 0;
+    for (int i = 0; i < n; i++) {
+        const Atom *x = atoms[i];
+        if (x->kind == ATOM_SYMBOL && strcmp(atom_name_cstr((Atom *)x), "!") == 0) { i++; continue; }
+        if (x->kind == ATOM_EXPR && x->expr.len > 0 && x->expr.elems[0]->kind == ATOM_SYMBOL &&
+            !fc_is_var(x->expr.elems[0]) && strcmp(atom_name_cstr(x->expr.elems[0]), "=") != 0 &&
+            strcmp(atom_name_cstr(x->expr.elems[0]), ":") != 0)
+            rows[nr++] = (Atom *)x;
+    }
+    if (fc->nspace_inits == fc->capspace_inits) {
+        size_t cap = fc->capspace_inits ? 2u * fc->capspace_inits : 8u;
+        void *g = realloc(fc->space_inits, cap * sizeof *fc->space_inits);
+        if (!g) return false;
+        fc->space_inits = g;
+        fc->capspace_inits = cap;
+    }
+    fc->space_inits[fc->nspace_inits].name = name;
+    fc->space_inits[fc->nspace_inits].rows = atom_expr(&fc->arena, rows, (CettaExprLen)nr);
+    fc->nspace_inits++;
+    return true;
+}
+
+static bool fc_directive(FnCV1 *fc, const Atom *x, const char *path) {
+    if (fc_head_is(x, "import!", 3u) && x->expr.elems[1]->kind == ATOM_SYMBOL &&
+        fc_space(fc, atom_name_cstr((Atom *)x->expr.elems[1])))
+        return fc_space_import(fc, atom_name_cstr((Atom *)x->expr.elems[1]), x->expr.elems[2], path);
+    if (!fc_head_is(x, "bind!", 3u) || x->expr.elems[1]->kind != ATOM_SYMBOL) return true;
+    const char *name = atom_name_cstr((Atom *)x->expr.elems[1]);
+    const Atom *v = x->expr.elems[2];
+    if (fc_head_is(v, "new-state", 2u)) {
+        if (fc_state(fc, name) >= 0) return true;
+        if (fc->nstates == fc->capstates) {
+            size_t cap = fc->capstates ? 2u * fc->capstates : 16u;
+            void *g = realloc(fc->states, cap * sizeof *fc->states);
+            if (!g) return false;
+            fc->states = g;
+            fc->capstates = cap;
+        }
+        fc->states[fc->nstates].name = name;
+        fc->states[fc->nstates].init = v->expr.elems[1];
+        fc->nstates++;
+        return true;
+    }
+    if (fc_head_is(v, "new-space", 1u) && !fc_space(fc, name))
+        return fc_push_ptr((const void ***)&fc->space_names, &fc->nspaces, &fc->capspaces, name);
+    return true;
+}
+
+static FnDefV1 *fc_def(FnCV1 *fc, const char *name, size_t arity) {
+    for (size_t i = 0; i < fc->ndefs; i++)
+        if (fc->defs[i].arity == arity && strcmp(fc->defs[i].name, name) == 0) return &fc->defs[i];
+    return NULL;
+}
+
+static bool fc_is_var(const Atom *a) { return cetta_gslt_source_variable_v1(a); }
+static const char *fc_var_name(const Atom *a) { return cetta_gslt_source_variable_name_v1(a); }
+
+static bool fc_head_is(const Atom *e, const char *name, size_t len) {
+    return e->kind == ATOM_EXPR && e->expr.len == len && e->expr.elems[0]->kind == ATOM_SYMBOL &&
+           strcmp(atom_name_cstr(e->expr.elems[0]), name) == 0;
+}
+
+/* a boolean literal of the PeTTa lane: true, false, True, False, or a grounded boolean */
+static int fc_bool_literal(const Atom *a) {
+    if (a->kind == ATOM_GROUNDED && a->ground.gkind == GV_BOOL) return a->ground.bval ? 1 : 0;
+    if (a->kind != ATOM_SYMBOL) return -1;
+    const char *n = atom_name_cstr((Atom *)a);
+    if (!strcmp(n, "true") || !strcmp(n, "True")) return 1;
+    if (!strcmp(n, "false") || !strcmp(n, "False")) return 0;
+    return -1;
+}
+
+static bool fc_load(FnCV1 *fc) {
+    arena_init(&fc->arena);
+    fc->arena_ready = true;
+    for (size_t p = 0; p < g_rulec_function_path_count; p++) {
+        Atom **atoms = NULL;
+        int n = parse_metta_file(g_rulec_function_paths[p], &fc->arena, &atoms);
+        if (n < 0) return rulec_error(fc->error, fc->error_size, "rulec-direct: cannot read the functions of %s", g_rulec_function_paths[p]);
+        for (int i = 0; i < n; i++) {
+            const Atom *x = atoms[i];
+            if (x->kind == ATOM_SYMBOL && strcmp(atom_name_cstr((Atom *)x), "!") == 0) {
+                if (i + 1 < n && !fc_directive(fc, atoms[i + 1], g_rulec_function_paths[p]))
+                    return rulec_error(fc->error, fc->error_size, "rulec-direct: out of memory");
+                i++;
+                continue;
+            }
+            if (!fc_head_is(x, "=", 3u)) {
+                /* a fact: a top-level expression headed by a symbol, no type declaration */
+                if (x->kind == ATOM_EXPR && x->expr.len > 0 && x->expr.elems[0]->kind == ATOM_SYMBOL &&
+                    !fc_is_var(x->expr.elems[0]) && strcmp(atom_name_cstr(x->expr.elems[0]), ":") != 0 &&
+                    !fc_push_ptr((const void ***)&fc->facts, &fc->nfacts, &fc->capfacts, x))
+                    return rulec_error(fc->error, fc->error_size, "rulec-direct: out of memory");
+                continue;
+            }
+            const Atom *head = x->expr.elems[1];
+            if (head->kind != ATOM_EXPR || head->expr.len == 0 || head->expr.elems[0]->kind != ATOM_SYMBOL)
+                return rulec_error(fc->error, fc->error_size, "rulec-direct: %s: an equation whose left side is no call", g_rulec_function_paths[p]);
+            const char *name = atom_name_cstr(head->expr.elems[0]);
+            size_t arity = (size_t)head->expr.len - 1u;
+            if (strstr(name, "*/"))
+                return rulec_error(fc->error, fc->error_size, "rulec-direct: %s: a function named %s (a C comment would end inside its name)",
+                                   g_rulec_function_paths[p], name);
+            FnDefV1 *d = fc_def(fc, name, arity);
+            if (!d) {
+                if (fc->ndefs == fc->capdefs) {
+                    size_t cap = fc->capdefs ? 2u * fc->capdefs : 256u;
+                    FnDefV1 *g = realloc(fc->defs, cap * sizeof *g);
+                    if (!g) return rulec_error(fc->error, fc->error_size, "rulec-direct: out of memory");
+                    fc->defs = g;
+                    fc->capdefs = cap;
+                }
+                d = &fc->defs[fc->ndefs++];
+                *d = (FnDefV1){.name = name, .arity = arity, .jname = str_printf("%s#%zu", name, arity), .file = p};
+            } else if (d->file != p)
+                /* the PeTTa lane would answer a call of it once per program */
+                return rulec_error(fc->error, fc->error_size, "rulec-direct: %s/%zu is defined both in %s and in %s",
+                                   name, arity, g_rulec_function_paths[d->file], g_rulec_function_paths[p]);
+            if (d->n == d->cap) {
+                size_t cap = d->cap ? 2u * d->cap : 4u;
+                const Atom **h = realloc(d->heads, cap * sizeof *h), **b = h ? realloc(d->bodies, cap * sizeof *b) : NULL;
+                if (h) d->heads = h;
+                if (!h || !b) return rulec_error(fc->error, fc->error_size, "rulec-direct: out of memory");
+                d->bodies = b;
+                d->cap = cap;
+            }
+            d->heads[d->n] = head;
+            d->bodies[d->n] = x->expr.elems[2];
+            d->n++;
+            for (CettaExprIndex k = 1; k < head->expr.len; k++)
+                if (!fc_pattern_ctors(fc, head->expr.elems[k])) return rulec_error(fc->error, fc->error_size, "rulec-direct: out of memory");
+            if (!fc_case_pattern_ctors(fc, x->expr.elems[2])) return rulec_error(fc->error, fc->error_size, "rulec-direct: out of memory");
+        }
+    }
+    /* the states' initial values: the function metta:state-init of a state's name, which the first
+     * read of a state no write has set asks (rc_metta_effects.h) */
+    if (fc->nstates) {
+        if (fc->ndefs == fc->capdefs) {
+            size_t cap = fc->capdefs ? 2u * fc->capdefs : 256u;
+            FnDefV1 *g = realloc(fc->defs, cap * sizeof *g);
+            if (!g) return rulec_error(fc->error, fc->error_size, "rulec-direct: out of memory");
+            fc->defs = g;
+            fc->capdefs = cap;
+        }
+        FnDefV1 *d = &fc->defs[fc->ndefs++];
+        *d = (FnDefV1){.name = "metta:state-init", .arity = 1, .jname = str_printf("metta:state-init#1"), .file = 0};
+        d->heads = calloc(fc->nstates, sizeof *d->heads);
+        d->bodies = calloc(fc->nstates, sizeof *d->bodies);
+        if (!d->jname || !d->heads || !d->bodies) return rulec_error(fc->error, fc->error_size, "rulec-direct: out of memory");
+        d->cap = fc->nstates;
+        Atom *head_sym = atom_symbol(&fc->arena, "metta:state-init");
+        for (size_t i = 0; i < fc->nstates; i++) {
+            Atom *hd[2] = {head_sym, atom_symbol(&fc->arena, fc->states[i].name)};
+            d->heads[d->n] = atom_expr(&fc->arena, hd, 2u);
+            d->bodies[d->n] = fc->states[i].init;
+            d->n++;
+        }
+    }
+    /* the spaces' first rows: the function metta:space-init of a space's name, which the space's
+     * first use asks (rc_metta_effects.h): the rows as data */
+    if (fc->nspace_inits) {
+        if (fc->ndefs == fc->capdefs) {
+            size_t cap = fc->capdefs ? 2u * fc->capdefs : 256u;
+            FnDefV1 *g = realloc(fc->defs, cap * sizeof *g);
+            if (!g) return rulec_error(fc->error, fc->error_size, "rulec-direct: out of memory");
+            fc->defs = g;
+            fc->capdefs = cap;
+        }
+        FnDefV1 *d = &fc->defs[fc->ndefs++];
+        *d = (FnDefV1){.name = "metta:space-init", .arity = 1, .jname = str_printf("metta:space-init#1"), .file = 0};
+        d->heads = calloc(fc->nspace_inits, sizeof *d->heads);
+        d->bodies = calloc(fc->nspace_inits, sizeof *d->bodies);
+        if (!d->jname || !d->heads || !d->bodies) return rulec_error(fc->error, fc->error_size, "rulec-direct: out of memory");
+        d->cap = fc->nspace_inits;
+        Atom *head_sym = atom_symbol(&fc->arena, "metta:space-init");
+        Atom *quote = atom_symbol(&fc->arena, "quote");
+        for (size_t i = 0; i < fc->nspace_inits; i++) {
+            Atom *hd[2] = {head_sym, atom_symbol(&fc->arena, fc->space_inits[i].name)};
+            Atom *q[2] = {quote, fc->space_inits[i].rows};
+            d->heads[d->n] = atom_expr(&fc->arena, hd, 2u);
+            d->bodies[d->n] = atom_expr(&fc->arena, q, 2u);
+            d->n++;
+        }
+    }
+    return true;
+}
+
+/* ---- a rule being written ---- */
+
+typedef struct {
+    const char *metta;   /* a variable of the functions */
+    char *pat;           /* its value: a pattern of the rule */
+} FnEnvV1;
+
+typedef struct {
+    RBufV1 prem;
+    size_t nprem;
+    char **vars;
+    size_t nvars, capvars;
+    FnEnvV1 *env;
+    size_t nenv, capenv;
+} FnRuleV1;
+
+static void fr_free(FnRuleV1 *r) {
+    free(r->prem.bytes);
+    for (size_t i = 0; i < r->nvars; i++) free(r->vars[i]);
+    free(r->vars);
+    for (size_t i = 0; i < r->nenv; i++) free(r->env[i].pat);
+    free(r->env);
+    *r = (FnRuleV1){0};
+}
+
+static bool fr_has_var(const FnRuleV1 *r, const char *name) {
+    for (size_t i = 0; i < r->nvars; i++) if (!strcmp(r->vars[i], name)) return true;
+    return false;
+}
+
+static bool fr_add_var(FnRuleV1 *r, const char *name) {
+    if (fr_has_var(r, name)) return true;
+    if (r->nvars == r->capvars) {
+        size_t cap = r->capvars ? 2u * r->capvars : 16u;
+        char **g = realloc(r->vars, cap * sizeof *g);
+        if (!g) return false;
+        r->vars = g;
+        r->capvars = cap;
+    }
+    r->vars[r->nvars] = str_printf("%s", name);
+    return r->vars[r->nvars++] != NULL;
+}
+
+static const char *fr_env(const FnRuleV1 *r, const char *metta) {
+    for (size_t i = r->nenv; i-- > 0;) if (!strcmp(r->env[i].metta, metta)) return r->env[i].pat;
+    return NULL;
+}
+
+static bool fr_bind(FnRuleV1 *r, const char *metta, const char *pat) {
+    if (r->nenv == r->capenv) {
+        size_t cap = r->capenv ? 2u * r->capenv : 16u;
+        FnEnvV1 *g = realloc(r->env, cap * sizeof *g);
+        if (!g) return false;
+        r->env = g;
+        r->capenv = cap;
+    }
+    r->env[r->nenv] = (FnEnvV1){metta, str_printf("%s", pat)};
+    return r->env[r->nenv++].pat != NULL;
+}
+
+static char *fc_fresh(FnCV1 *fc, FnRuleV1 *r, const char *prefix) {
+    char *name = str_printf("%%%s%zu", prefix, fc->fresh++);
+    if (!name || !fr_add_var(r, name)) { free(name); return NULL; }
+    return name;
+}
+
+static void fc_fvar(RBufV1 *b, const char *name) {
+    rb_puts(b, "(FVar ");
+    rb_wire_string(b, name, strlen(name));
+    rb_puts(b, ")");
+}
+
+/* (PApp "C" (LCons a0 ... LNil)) */
+static void fc_app(RBufV1 *b, const char *ctor, char *const *args, size_t n) {
+    rb_puts(b, "(PApp ");
+    rb_wire_string(b, ctor, strlen(ctor));
+    rb_puts(b, " ");
+    for (size_t i = 0; i < n; i++) { rb_puts(b, "(LCons "); rb_puts(b, args[i]); rb_puts(b, " "); }
+    rb_puts(b, "LNil");
+    for (size_t i = 0; i < n; i++) rb_puts(b, ")");
+    rb_puts(b, ")");
+}
+
+static bool fc_declare(FnCV1 *fc, const char *name, int kind, size_t arity) {
+    char *n = str_printf("%s", name);
+    return n && names_add(fc->names, n, kind, "Term", arity, fc->error, fc->error_size);
+}
+
+/* a premise J(args) ~> t, t a fresh variable: its pattern into OUT */
+static bool fc_call(FnCV1 *fc, FnRuleV1 *r, const char *jname, char *const *args, size_t n, RBufV1 *out) {
+    char *t = fc_fresh(fc, r, "t");
+    if (!t) return false;
+    rb_puts(&r->prem, " (LCons (Congruence ");
+    fc_app(&r->prem, jname, args, n);
+    rb_puts(&r->prem, " ");
+    fc_fvar(&r->prem, t);
+    rb_puts(&r->prem, ")");
+    r->nprem++;
+    fc_fvar(out, t);
+    free(t);
+    return true;
+}
+
+/* a premise J(args) ~> TARGET, a pattern */
+static void fc_call_into(FnRuleV1 *r, const char *jname, char *const *args, size_t n, const char *target) {
+    rb_puts(&r->prem, " (LCons (Congruence ");
+    fc_app(&r->prem, jname, args, n);
+    rb_puts(&r->prem, " ");
+    rb_puts(&r->prem, target);
+    rb_puts(&r->prem, ")");
+    r->nprem++;
+}
+
+static void fc_query(FnRuleV1 *r, const char *relation, const char *a, const char *b) {
+    rb_puts(&r->prem, " (LCons (RelationQuery ");
+    rb_wire_string(&r->prem, relation, strlen(relation));
+    rb_puts(&r->prem, " (LCons ");
+    rb_puts(&r->prem, a);
+    rb_puts(&r->prem, " (LCons ");
+    rb_puts(&r->prem, b);
+    rb_puts(&r->prem, " LNil)))");
+    r->nprem++;
+}
+
+/* a grounded operation: its judgment, declared once, a block of the binding table */
+static bool fc_block(FnCV1 *fc, const char *jname, size_t arity, const char *cfn, const char *why) {
+    for (size_t i = 0; i < fc->nblocks; i++) if (!strcmp(fc->blocks[i].judgment, jname)) return true;
+    if (!fc_declare(fc, jname, NAME_JUDGMENT, arity)) return false;
+    if (fc->nblocks == fc->capblocks) {
+        size_t cap = fc->capblocks ? 2u * fc->capblocks : 32u;
+        FnBlockV1 *g = realloc(fc->blocks, cap * sizeof *g);
+        if (!g) return rulec_error(fc->error, fc->error_size, "rulec-direct: out of memory");
+        fc->blocks = g;
+        fc->capblocks = cap;
+    }
+    fc->blocks[fc->nblocks++] = (FnBlockV1){str_printf("%s", jname), cfn, why};
+    return true;
+}
+
+/* the rules written so far of the judgment JNAME */
+static size_t fc_rules_of(const FnCV1 *fc, const char *jname) {
+    long at = names_find(fc->names, jname);
+    return at >= 0 && (size_t)at < fc->ncounts ? fc->counts[at] : 0u;
+}
+
+static void fc_count(FnCV1 *fc, const char *jname) {
+    long at = names_find(fc->names, jname);
+    if (at < 0) return;
+    if ((size_t)at >= fc->ncounts) {
+        size_t n = fc->names->cap > (size_t)at ? fc->names->cap : (size_t)at + 1u;
+        size_t *g = realloc(fc->counts, n * sizeof *g);
+        if (!g) return;
+        memset(g + fc->ncounts, 0, (n - fc->ncounts) * sizeof *g);
+        fc->counts = g;
+        fc->ncounts = n;
+    }
+    fc->counts[at]++;
+}
+
+static void fc_rule(FnCV1 *fc, FnRuleV1 *r, const char *jname, const char *lhs, const char *rhs) {
+    fc_count(fc, jname);
+    RBufV1 *o = &fc->rows;
+    char *label = str_printf("fn:%s#%zu", jname, fc->labels++);
+    rb_puts(o, "(ScopedRewriteRuleV1 ");
+    rb_wire_string(o, label ? label : "fn", label ? strlen(label) : 2u);
+    free(label);
+    rb_puts(o, " ");
+    for (size_t v = 0; v < r->nvars; v++) {
+        rb_puts(o, "(LCons (TypeBinding ");
+        rb_wire_string(o, r->vars[v], strlen(r->vars[v]));
+        rb_puts(o, " (TBase \"Term\")) ");
+    }
+    rb_puts(o, "LNil");
+    for (size_t v = 0; v < r->nvars; v++) rb_puts(o, ")");
+    rb_puts(o, " ");
+    if (r->prem.len) rb_put(o, (const char *)r->prem.bytes + 1, r->prem.len - 1u);
+    rb_puts(o, r->prem.len ? " LNil" : "LNil");
+    for (size_t i = 0; i < r->nprem; i++) rb_puts(o, ")");
+    rb_puts(o, " ");
+    rb_puts(o, lhs);
+    rb_puts(o, " ");
+    rb_puts(o, rhs);
+    rb_puts(o, " RuleBindingNone)\n");
+    fc->nrules++;
+}
+
+/* ---- the variables an expression reads ---- */
+
+typedef struct { const char **items; size_t n, cap; } FnNamesV1;
+
+static bool fn_names_has(const FnNamesV1 *s, const char *x) {
+    for (size_t i = 0; i < s->n; i++) if (!strcmp(s->items[i], x)) return true;
+    return false;
+}
+
+static bool fn_names_add(FnNamesV1 *s, const char *x) {
+    if (fn_names_has(s, x)) return true;
+    if (s->n == s->cap) {
+        size_t cap = s->cap ? 2u * s->cap : 16u;
+        const char **g = realloc(s->items, cap * sizeof *g);
+        if (!g) return false;
+        s->items = g;
+        s->cap = cap;
+    }
+    s->items[s->n++] = x;
+    return true;
+}
+
+static bool fc_vars_of(const Atom *e, FnNamesV1 *out) {
+    if (fc_is_var(e)) return fn_names_add(out, fc_var_name(e));
+    if (e->kind == ATOM_EXPR)
+        for (CettaExprIndex i = 0; i < e->expr.len; i++)
+            if (!fc_vars_of(e->expr.elems[i], out)) return false;
+    return true;
+}
+
+/* the variables of E bound in R, in their order there */
+static bool fc_env_of(const FnRuleV1 *r, const Atom *const *es, size_t n, FnNamesV1 *out) {
+    FnNamesV1 all = {0};
+    bool ok = true;
+    for (size_t i = 0; i < n && ok; i++) ok = fc_vars_of(es[i], &all);
+    for (size_t i = 0; i < r->nenv && ok; i++)
+        if (fn_names_has(&all, r->env[i].metta)) ok = fn_names_add(out, r->env[i].metta);
+    free(all.items);
+    return ok;
+}
+
+/* ---- expressions ---- */
+
+static int fc_expr(FnCV1 *fc, FnRuleV1 *r, const Atom *e, RBufV1 *out);
+
+static const struct { const char *metta; size_t arity; const char *cfn; } fc_ops[] = {
+    {"cons-atom", 2, "rc_metta_cons_atom"}, {"decons-atom", 1, "rc_metta_decons_atom"},
+    {"car-atom", 1, "rc_metta_car_atom"}, {"cdr-atom", 1, "rc_metta_cdr_atom"},
+    {"size-atom", 1, "rc_metta_size_atom"}, {"index-atom", 2, "rc_metta_index_atom"},
+    {"get-metatype", 1, "rc_metta_get_metatype"}, {"get-type", 1, "rc_metta_get_type"},
+    {"is-member", 2, "rc_metta_is_member"}, {"union-atom", 2, "rc_metta_union_atom"},
+    {"list:take", 2, "rc_metta_list_take"}, {"list:drop", 2, "rc_metta_list_drop"},
+    {"list:reverse", 1, "rc_metta_list_reverse"},
+    {"+", 2, "rc_metta_add"}, {"-", 2, "rc_metta_sub"}, {"*", 2, "rc_metta_mul"},
+    {"<", 2, "rc_metta_less"}, {"<=", 2, "rc_metta_less_equal"},
+    {">", 2, "rc_metta_greater"}, {">=", 2, "rc_metta_greater_equal"},
+};
+
+/* the judgment of a grounded operation (declared), or NULL */
+static const char *fc_op(FnCV1 *fc, const char *name, size_t arity, bool *bad) {
+    static char jname[96];
+    for (size_t i = 0; i < sizeof fc_ops / sizeof *fc_ops; i++) {
+        if (strcmp(fc_ops[i].metta, name) || fc_ops[i].arity != arity) continue;
+        snprintf(jname, sizeof jname, "metta:%s#%zu", name, arity);
+        if (!fc_block(fc, jname, arity, fc_ops[i].cfn, "a grounded operation of the PeTTa lane (rc_metta_ops.h)")) *bad = true;
+        return jname;
+    }
+    return NULL;
+}
+
+/* str:NAME float:NAME integer:NAME: the library's judgment of the operation's name and its arguments */
+static const char *fc_library(FnCV1 *fc, const char *name, size_t arity, const char **op, bool *bad) {
+    static const char *const libs[4] = {"str:", "float:", "integer:", "binary:"};
+    static const char *const cfns[4][4] = {
+        {"rc_metta_str_0", "rc_metta_str_1", "rc_metta_str_2", "rc_metta_str_3"},
+        {"rc_metta_float_0", "rc_metta_float_1", "rc_metta_float_2", "rc_metta_float_3"},
+        {"rc_metta_integer_0", "rc_metta_integer_1", "rc_metta_integer_2", "rc_metta_integer_3"},
+        {"rc_metta_binary_0", "rc_metta_binary_1", "rc_metta_binary_2", "rc_metta_binary_3"}};
+    static char jname[64];
+    for (int l = 0; l < 4; l++) {
+        size_t n = strlen(libs[l]);
+        if (strncmp(name, libs[l], n) || !name[n]) continue;
+        if (arity > 3u) { *bad = true; fc_refuse(fc, "%s takes more arguments than a library operation does", name); return NULL; }
+        *op = name + n;
+        snprintf(jname, sizeof jname, "metta:%.*s#%zu", (int)(n - 1u), libs[l], arity + 1u);
+        if (!fc_block(fc, jname, arity + 1u, cfns[l][arity],
+                      "an operation of lib/str, lib/float, lib/integer or lib/binary by its name (rc_metta_ops.h)"))
+            *bad = true;
+        return jname;
+    }
+    return NULL;
+}
+
+/* a nullary operation's value: metta:true, metta:false */
+static bool fc_constant(FnCV1 *fc, FnRuleV1 *r, const char *jname, const char *cfn, RBufV1 *out) {
+    if (!fc_block(fc, jname, 0, cfn, "a boolean of the PeTTa lane (rc_metta_ops.h)")) return false;
+    return fc_call(fc, r, jname, NULL, 0, out);
+}
+
+/* the expressions ES, each evaluated, into ARGS (owned) */
+static int fc_args(FnCV1 *fc, FnRuleV1 *r, const Atom *const *es, size_t n, char **args) {
+    for (size_t i = 0; i < n; i++) {
+        RBufV1 b = {0};
+        int s = fc_expr(fc, r, es[i], &b);
+        if (s != FC_OK) {
+            free(b.bytes);
+            for (size_t j = 0; j < i; j++) free(args[j]);
+            return s;
+        }
+        args[i] = b.bytes ? (char *)b.bytes : str_printf("%s", "");
+    }
+    return FC_OK;
+}
+
+static void fc_free_args(char **args, size_t n) { for (size_t i = 0; i < n; i++) free(args[i]); }
+
+/* the expression of the values ARGS whose head is not a symbol: (metta:expr/N) up to six elements,
+ * cons-atom onto the last six beyond that; a long one (more than 24) in parts of six, joined by
+ * union-atom two by two (a premise for each part and each join, not for each element) */
+static bool fc_build_expr(FnCV1 *fc, FnRuleV1 *r, char *const *args, size_t n, RBufV1 *out) {
+    static const char *const cfns[7] = {NULL, "rc_metta_expr_1", "rc_metta_expr_2", "rc_metta_expr_3",
+                                        "rc_metta_expr_4", "rc_metta_expr_5", "rc_metta_expr_6"};
+    if (n > 24u) {
+        size_t nparts = (n + 5u) / 6u;
+        char **parts = calloc(nparts, sizeof *parts);
+        if (!parts) return false;
+        bool ok = true;
+        for (size_t p = 0; p < nparts && ok; p++) {
+            size_t at = p * 6u, k = n - at < 6u ? n - at : 6u;
+            char jn[48];
+            snprintf(jn, sizeof jn, "metta:expr#%zu", k);
+            RBufV1 b = {0};
+            ok = fc_block(fc, jn, k, cfns[k], "an expression whose head is not a symbol (rc_metta_ops.h)") &&
+                 fc_call(fc, r, jn, args + at, k, &b);
+            parts[p] = (char *)b.bytes;
+        }
+        while (ok && nparts > 1u) {
+            size_t m = 0;
+            for (size_t p = 0; p < nparts && ok; p += 2u) {
+                if (p + 1u == nparts) { parts[m++] = parts[p]; continue; }
+                char *pair[2] = {parts[p], parts[p + 1u]};
+                RBufV1 b = {0};
+                ok = fc_block(fc, "metta:union-atom#2", 2, "rc_metta_union_atom", "a grounded operation of the PeTTa lane (rc_metta_ops.h)") &&
+                     fc_call(fc, r, "metta:union-atom#2", pair, 2, &b);
+                free(parts[p]);
+                free(parts[p + 1u]);
+                parts[m++] = (char *)b.bytes;
+            }
+            nparts = m;
+        }
+        if (ok) rb_puts(out, parts[0]);
+        for (size_t p = 0; p < nparts; p++) free(parts[p]);
+        free(parts);
+        return ok;
+    }
+    size_t tail = n > 6u ? 6u : n;
+    char jn[48];
+    snprintf(jn, sizeof jn, "metta:expr#%zu", tail);
+    RBufV1 acc = {0};
+    if (!fc_block(fc, jn, tail, cfns[tail], "an expression whose head is not a symbol (rc_metta_ops.h)") ||
+        !fc_call(fc, r, jn, args + (n - tail), tail, &acc))
+        return false;
+    for (size_t i = n - tail; i-- > 0;) {
+        char *pair[2] = {args[i], (char *)acc.bytes};
+        RBufV1 next = {0};
+        if (!fc_block(fc, "metta:cons-atom#2", 2, "rc_metta_cons_atom", "a grounded operation of the PeTTa lane (rc_metta_ops.h)") ||
+            !fc_call(fc, r, "metta:cons-atom#2", pair, 2, &next)) { free(acc.bytes); return false; }
+        free(acc.bytes);
+        acc = next;
+    }
+    rb_puts(out, (char *)acc.bytes);
+    free(acc.bytes);
+    return true;
+}
+
+/* X as data: variables read, expressions built, nothing evaluated */
+static int fc_data(FnCV1 *fc, FnRuleV1 *r, const Atom *x, RBufV1 *out) {
+    if (fc_is_var(x)) {
+        const char *p = fr_env(r, fc_var_name(x));
+        if (!p) return fc_refuse(fc, "it reads the variable %s, which nothing binds", fc_var_name(x));
+        rb_puts(out, p);
+        return FC_OK;
+    }
+    int bv = fc_bool_literal(x);
+    if (bv >= 0) return fc_constant(fc, r, bv ? "metta:true#0" : "metta:false#0", bv ? "rc_metta_true" : "rc_metta_false", out) ? FC_OK : FC_ERR;
+    if (x->kind == ATOM_GROUNDED && x->ground.gkind == GV_FLOAT) {
+        char text[64];
+        snprintf(text, sizeof text, "\"%.17g\"", x->ground.fval);
+        if (!fc_declare(fc, text, NAME_STRING, 0)) return FC_ERR;
+        RBufV1 lit = {0};
+        fc_app(&lit, text, NULL, 0);
+        char *args[1] = {(char *)lit.bytes};
+        bool ok = fc_block(fc, "metta:float#1", 1, "rc_metta_float_literal", "a float literal of the functions (rc_metta_ops.h)") &&
+                  fc_call(fc, r, "metta:float#1", args, 1, out);
+        free(lit.bytes);
+        return ok ? FC_OK : FC_ERR;
+    }
+    if (x->kind == ATOM_GROUNDED && x->ground.gkind == GV_BIGINT) {
+        /* an integer beyond the machine's words: from its decimal text */
+        char *text = str_printf("\"%s\"", atom_bigint_cstr(x));
+        if (!text || !fc_declare(fc, text, NAME_STRING, 0)) { free(text); return FC_ERR; }
+        RBufV1 lit = {0};
+        fc_app(&lit, text, NULL, 0);
+        free(text);
+        char *args[1] = {(char *)lit.bytes};
+        bool ok = fc_block(fc, "metta:integer#1", 1, "rc_metta_integer_literal", "an integer literal beyond 64 bits (rc_metta_ops.h)") &&
+                  fc_call(fc, r, "metta:integer#1", args, 1, out);
+        free(lit.bytes);
+        return ok ? FC_OK : FC_ERR;
+    }
+    if (x->kind == ATOM_EXPR && x->expr.len == 0) {
+        rb_puts(out, "(PApp \"()\" LNil)");
+        return FC_OK;
+    }
+    if (x->kind == ATOM_EXPR && (x->expr.elems[0]->kind != ATOM_SYMBOL || fc_is_var(x->expr.elems[0]))) {
+        size_t n = (size_t)x->expr.len;
+        char **args = calloc(n, sizeof *args);
+        if (!args) return FC_ERR;
+        int s = FC_OK;
+        for (size_t i = 0; i < n && s == FC_OK; i++) {
+            RBufV1 b = {0};
+            s = fc_data(fc, r, x->expr.elems[i], &b);
+            args[i] = (char *)b.bytes;
+            if (s != FC_OK) { free(b.bytes); args[i] = NULL; }
+        }
+        if (s == FC_OK && !fc_build_expr(fc, r, args, n, out)) s = FC_ERR;
+        fc_free_args(args, n);
+        free(args);
+        return s;
+    }
+    if (x->kind == ATOM_EXPR) {
+        size_t n = (size_t)x->expr.len - 1u;
+        char *ctor = str_printf("(%s %zu)", atom_name_cstr(x->expr.elems[0]), n);
+        if (!ctor || !fc_declare(fc, ctor, NAME_EXPRESSION, n)) { free(ctor); return FC_ERR; }
+        char **args = calloc(n ? n : 1u, sizeof *args);
+        int s = args ? FC_OK : FC_ERR;
+        for (size_t i = 0; i < n && s == FC_OK; i++) {
+            RBufV1 b = {0};
+            s = fc_data(fc, r, x->expr.elems[i + 1u], &b);
+            args[i] = (char *)b.bytes;
+            if (s != FC_OK) { free(b.bytes); args[i] = NULL; }
+        }
+        if (s == FC_OK) fc_app(out, ctor, args, n);
+        if (args) { fc_free_args(args, n); free(args); }
+        free(ctor);
+        return s;
+    }
+    int kind;
+    size_t arity;
+    char *name = atom_ctor_name(x, &kind, &arity, fc->error, fc->error_size);
+    if (!name) return FC_ERR;
+    if (!fc_declare(fc, name, kind, 0)) { free(name); return FC_ERR; }
+    fc_app(out, name, NULL, 0);
+    free(name);
+    return FC_OK;
+}
+
+/* ---- conditionals ---- */
+
+/* a new judgment's name */
+static char *fc_helper(FnCV1 *fc, const char *kind, size_t arity) {
+    char *jname = str_printf("%s/%s#%zu", fc->where ? fc->where : "fn", kind, fc->helpers++);
+    if (!jname || !fc_declare(fc, jname, NAME_JUDGMENT, arity)) { free(jname); return NULL; }
+    return jname;
+}
+
+/* the left side J(FIRST.., the variables of PARAMS) of a helper */
+static void fc_helper_lhs(RBufV1 *b, const char *jname, char *const *first, size_t nfirst, const FnNamesV1 *params) {
+    size_t n = nfirst + params->n;
+    char **args = calloc(n ? n : 1u, sizeof *args);
+    for (size_t i = 0; i < nfirst; i++) args[i] = str_printf("%s", first[i]);
+    for (size_t i = 0; i < params->n; i++) {
+        RBufV1 v = {0};
+        fc_fvar(&v, params->items[i]);
+        args[nfirst + i] = (char *)v.bytes;
+    }
+    fc_app(b, jname, args, n);
+    fc_free_args(args, n);
+    free(args);
+}
+
+/* one rule of a helper: J(FIRST.., PARAMS..) ~> BODY, PARAMS bound to the variables of the
+ * functions of the same names */
+static int fc_helper_rule(FnCV1 *fc, const char *jname, char *const *first, size_t nfirst,
+                          const FnNamesV1 *params, const Atom *body) {
+    FnRuleV1 r = {0};
+    for (size_t i = 0; i < params->n; i++) {
+        RBufV1 v = {0};
+        fc_fvar(&v, params->items[i]);
+        bool ok = fr_add_var(&r, params->items[i]) && fr_bind(&r, params->items[i], (char *)v.bytes);
+        free(v.bytes);
+        if (!ok) { fr_free(&r); return FC_ERR; }
+    }
+    RBufV1 lhs = {0}, rhs = {0};
+    fc_helper_lhs(&lhs, jname, first, nfirst, params);
+    int s = fc_expr(fc, &r, body, &rhs);
+    if (s == FC_OK) fc_rule(fc, &r, jname, (char *)lhs.bytes, (char *)rhs.bytes);
+    free(lhs.bytes);
+    free(rhs.bytes);
+    fr_free(&r);
+    return s == FC_ERR ? FC_ERR : FC_OK;
+}
+
+static bool fc_is_empty(const Atom *e) { return fc_head_is(e, "empty", 1u); }
+
+/* the call of a helper J(FIRST.., the values of PARAMS in R) ~> its value */
+static bool fc_helper_call(FnCV1 *fc, FnRuleV1 *r, const char *jname, char *const *first, size_t nfirst,
+                           const FnNamesV1 *params, RBufV1 *out) {
+    size_t n = nfirst + params->n;
+    char **args = calloc(n ? n : 1u, sizeof *args);
+    if (!args) return false;
+    for (size_t i = 0; i < nfirst; i++) args[i] = str_printf("%s", first[i]);
+    for (size_t i = 0; i < params->n; i++) args[nfirst + i] = str_printf("%s", fr_env(r, params->items[i]));
+    bool ok = fc_call(fc, r, jname, args, n, out);
+    fc_free_args(args, n);
+    free(args);
+    return ok;
+}
+
+/* a literal that the dispatch of a judgment reads as a constructor (rulec's atoms view): a string, an
+ * integer, a symbol (no variable, no boolean) or the empty expression () */
+static bool fc_dispatch_literal(const Atom *x) {
+    if (fc_is_var(x) || fc_bool_literal(x) >= 0) return false;
+    if (x->kind == ATOM_GROUNDED) return x->ground.gkind == GV_INT || x->ground.gkind == GV_STRING;
+    if (x->kind == ATOM_EXPR) return x->expr.len == 0;
+    return x->kind == ATOM_SYMBOL;
+}
+
+/* the second rule of a literal's dispatch: J(V, PARAMS..) ~> BODY for a value V of none of the
+ * literal's constructor (its skeleton SKEL) */
+static int fc_helper_rule_other(FnCV1 *fc, const char *jname, const char *skel, const FnNamesV1 *params, const Atom *body) {
+    FnRuleV1 r = {0};
+    char *v = fc_fresh(fc, &r, "v");
+    if (!v) return FC_ERR;
+    for (size_t i = 0; i < params->n; i++) {
+        RBufV1 pv = {0};
+        fc_fvar(&pv, params->items[i]);
+        bool ok = fr_add_var(&r, params->items[i]) && fr_bind(&r, params->items[i], (char *)pv.bytes);
+        free(pv.bytes);
+        if (!ok) { free(v); fr_free(&r); return FC_ERR; }
+    }
+    RBufV1 vv = {0};
+    fc_fvar(&vv, v);
+    free(v);
+    fc_query(&r, "%ctor-different", (char *)vv.bytes, skel);
+    fc->used_ctor = true;
+    char *first[1] = {(char *)vv.bytes};
+    RBufV1 lhs = {0}, rhs = {0};
+    fc_helper_lhs(&lhs, jname, first, 1, params);
+    int s = fc_expr(fc, &r, body, &rhs);
+    if (s == FC_OK) fc_rule(fc, &r, jname, (char *)lhs.bytes, (char *)rhs.bytes);
+    free(vv.bytes);
+    free(lhs.bytes);
+    free(rhs.bytes);
+    fr_free(&r);
+    return s == FC_ERR ? FC_ERR : FC_OK;
+}
+
+/* (if (== X LIT) T E), LIT a literal the dispatch reads: a judgment of X's value, a rule for LIT and
+ * one for any other value (ctor-different), as a case on X would be; no comparison is called */
+static int fc_if_literal(FnCV1 *fc, FnRuleV1 *r, const Atom *x, const Atom *lit, const Atom *then_e, const Atom *else_e,
+                         const FnNamesV1 *params, RBufV1 *out) {
+    RBufV1 vb = {0}, lp = {0};
+    int s = fc_expr(fc, r, x, &vb);
+    if (s == FC_OK) s = fc_data(fc, r, lit, &lp);
+    char *jname = s == FC_OK ? fc_helper(fc, "if", 1u + params->n) : NULL;
+    if (s == FC_OK && !jname) s = FC_ERR;
+    char *t_first[1] = {(char *)lp.bytes};
+    if (s == FC_OK && !fc_is_empty(then_e)) s = fc_helper_rule(fc, jname, t_first, 1, params, then_e);
+    if (s == FC_OK && !fc_is_empty(else_e)) s = fc_helper_rule_other(fc, jname, (char *)lp.bytes, params, else_e);
+    char *call_first[1] = {(char *)vb.bytes};
+    bool live = s == FC_OK && fc_rules_of(fc, jname) > 0;
+    if (live && !fc_helper_call(fc, r, jname, call_first, 1, params, out)) s = FC_ERR;
+    if (s == FC_OK && !live) s = FC_FAIL;
+    free(jname);
+    free(vb.bytes);
+    free(lp.bytes);
+    return s;
+}
+
+static int fc_if(FnCV1 *fc, FnRuleV1 *r, const Atom *cond, const Atom *then_e, const Atom *else_e, RBufV1 *out) {
+    for (;;) {
+        bool neg = fc_head_is(cond, "not", 2u), ne = fc_head_is(cond, "!=", 3u);
+        if (!neg && !ne) break;
+        const Atom *t = then_e;
+        then_e = else_e;
+        else_e = t;
+        if (neg) cond = cond->expr.elems[1];
+        else {
+            Atom *eq[3] = {atom_symbol(&fc->arena, "=="), cond->expr.elems[1], cond->expr.elems[2]};
+            cond = atom_expr(&fc->arena, eq, 3u);
+        }
+    }
+    const Atom *branches[2] = {then_e, else_e};
+    FnNamesV1 params = {0};
+    if (!fc_env_of(r, branches, 2, &params)) return FC_ERR;
+    if (fc_head_is(cond, "==", 3u)) {
+        const Atom *a = cond->expr.elems[1], *b = cond->expr.elems[2];
+        const Atom *lit = fc_dispatch_literal(b) ? b : fc_dispatch_literal(a) ? a : NULL;
+        if (lit) {
+            int ls = fc_if_literal(fc, r, lit == b ? a : b, lit, then_e, else_e, &params, out);
+            free(params.items);
+            return ls;
+        }
+    }
+    /* the condition's truth, %true or %false: (== A B) asked as one operation */
+    RBufV1 truth = {0};
+    int s = FC_OK;
+    if (!(fc_declare(fc, "%true", NAME_SYMBOL, 0) && fc_declare(fc, "%false", NAME_SYMBOL, 0))) s = FC_ERR;
+    if (s == FC_OK && fc_head_is(cond, "==", 3u)) {
+        char *ab[2] = {NULL, NULL};
+        s = fc_args(fc, r, (const Atom *const *)&cond->expr.elems[1], 2, ab);
+        if (s == FC_OK && !(fc_block(fc, "metta:same-truth#2", 2, "rc_metta_same_truth", "whether two atoms are the same, as a truth (rc_metta_ops.h)") &&
+                            fc_call(fc, r, "metta:same-truth#2", ab, 2, &truth)))
+            s = FC_ERR;
+        if (s == FC_OK) fc_free_args(ab, 2);
+    } else if (s == FC_OK) {
+        RBufV1 cb = {0};
+        s = fc_expr(fc, r, cond, &cb);
+        char *cargs[1] = {(char *)cb.bytes};
+        if (s == FC_OK && !(fc_block(fc, "metta:truth#1", 1, "rc_metta_truth", "a boolean's truth (rc_metta_ops.h)") &&
+                            fc_call(fc, r, "metta:truth#1", cargs, 1, &truth)))
+            s = FC_ERR;
+        free(cb.bytes);
+    }
+    if (s != FC_OK) { free(truth.bytes); free(params.items); return s; }
+    char *jname = fc_helper(fc, "if", 1u + params.n);
+    if (!jname) s = FC_ERR;
+    char *t_first[1] = {"(PApp \"%true\" LNil)"}, *f_first[1] = {"(PApp \"%false\" LNil)"};
+    if (s == FC_OK && !fc_is_empty(then_e)) s = fc_helper_rule(fc, jname, t_first, 1, &params, then_e);
+    if (s == FC_OK && !fc_is_empty(else_e)) s = fc_helper_rule(fc, jname, f_first, 1, &params, else_e);
+    char *call_first[1] = {(char *)truth.bytes};
+    bool live = s == FC_OK && fc_rules_of(fc, jname) > 0;
+    if (live && !fc_helper_call(fc, r, jname, call_first, 1, &params, out)) s = FC_ERR;
+    if (s == FC_OK && !live) s = FC_FAIL;
+    free(jname);
+    free(truth.bytes);
+    free(params.items);
+    return s;
+}
+
+/* ---- patterns ---- */
+
+/* whether P is a pattern rulec reads: variables, literals and expressions headed by a symbol */
+static bool fc_native_pattern(const Atom *p) {
+    if (fc_is_var(p)) return true;
+    if (fc_bool_literal(p) >= 0) return false;
+    if (p->kind == ATOM_GROUNDED) return p->ground.gkind == GV_INT || p->ground.gkind == GV_STRING;
+    if (p->kind == ATOM_SYMBOL) return true;
+    if (p->kind == ATOM_EXPR && p->expr.len == 0) return true;   /* the empty expression's literal () */
+    if (p->kind != ATOM_EXPR || p->expr.elems[0]->kind != ATOM_SYMBOL || fc_is_var(p->expr.elems[0]))
+        return false;
+    for (CettaExprIndex i = 1; i < p->expr.len; i++) if (!fc_native_pattern(p->expr.elems[i])) return false;
+    return true;
+}
+
+/* P written as a binding pattern of R: a variable bound before is its value (rulec compares it), a new
+ * one becomes bound under its own name; NEW collects the new ones */
+static bool g_fc_lhs;   /* writing a left side: a variable met again there is a fresh one compared */
+
+static int fc_bind_pattern(FnCV1 *fc, FnRuleV1 *r, const Atom *p, RBufV1 *out, FnNamesV1 *newvars) {
+    if (fc_is_var(p)) {
+        const char *name = fc_var_name(p);
+        const char *bound = fr_env(r, name);
+        if (bound && fn_names_has(newvars, name)) {
+            if (!g_fc_lhs) return fc_refuse(fc, "a pattern binds the variable %s twice", name);
+            char *f = fc_fresh(fc, r, "same");
+            if (!f) return FC_ERR;
+            RBufV1 fv = {0};
+            fc_fvar(&fv, f);
+            fc->used_same = true;
+            fc_query(r, SAME_RELATION, bound, (char *)fv.bytes);
+            rb_puts(out, (char *)fv.bytes);
+            free(fv.bytes);
+            free(f);
+            return FC_OK;
+        }
+        if (bound) { rb_puts(out, bound); return FC_OK; }
+        RBufV1 v = {0};
+        fc_fvar(&v, name);
+        bool ok = fr_add_var(r, name) && fr_bind(r, name, (char *)v.bytes) && fn_names_add(newvars, name);
+        rb_puts(out, (char *)v.bytes);
+        free(v.bytes);
+        return ok ? FC_OK : FC_ERR;
+    }
+    if (!fc_native_pattern(p)) return fc_refuse(fc, "%s", "a pattern of an expression whose head is not a symbol, inside another pattern");
+    int kind;
+    size_t arity;
+    char *name = atom_ctor_name(p, &kind, &arity, fc->error, fc->error_size);
+    if (!name || !fc_declare(fc, name, kind, arity)) { free(name); return FC_ERR; }
+    char **args = calloc(arity ? arity : 1u, sizeof *args);
+    int s = args ? FC_OK : FC_ERR;
+    for (size_t i = 0; i < arity && s == FC_OK; i++) {
+        RBufV1 b = {0};
+        s = fc_bind_pattern(fc, r, p->expr.elems[i + 1u], &b, newvars);
+        args[i] = (char *)b.bytes;
+        if (s != FC_OK) { free(b.bytes); args[i] = NULL; }
+    }
+    if (s == FC_OK) fc_app(out, name, args, arity);
+    if (args) { fc_free_args(args, arity); free(args); }
+    free(name);
+    return s;
+}
+
+/* P matched against the value VAL in R (a premise); P of N elements whatever its head through
+ * (%tuple N) */
+static int fc_match(FnCV1 *fc, FnRuleV1 *r, const Atom *p, const char *val) {
+    FnNamesV1 newvars = {0};
+    if (fc_is_var(p)) {
+        const char *name = fc_var_name(p);
+        const char *bound = fr_env(r, name);
+        free(newvars.items);
+        if (bound) {
+            fc->used_same = true;
+            fc_query(r, SAME_RELATION, bound, val);
+            return FC_OK;
+        }
+        return fr_bind(r, name, val) ? FC_OK : FC_ERR;
+    }
+    RBufV1 target = {0};
+    int s = FC_OK;
+    const char *jname = "metta:value#1";
+    char *args[1] = {(char *)val};
+    if (p->kind == ATOM_EXPR && !fc_native_pattern(p)) {
+        size_t n = (size_t)p->expr.len;
+        if (n > 12u) { free(newvars.items); return fc_refuse(fc, "%s", "a pattern of more than twelve elements"); }
+        char ctor[48], tj[48];
+        static const char *const cfns[13] = {NULL, "rc_metta_tuple_1", "rc_metta_tuple_2", "rc_metta_tuple_3",
+            "rc_metta_tuple_4", "rc_metta_tuple_5", "rc_metta_tuple_6", "rc_metta_tuple_7", "rc_metta_tuple_8",
+            "rc_metta_tuple_9", "rc_metta_tuple_10", "rc_metta_tuple_11", "rc_metta_tuple_12"};
+        snprintf(ctor, sizeof ctor, "(%%tuple %zu)", n);
+        snprintf(tj, sizeof tj, "metta:tuple#%zu", n);
+        if (!fc_declare(fc, ctor, NAME_EXPRESSION, n)) { free(newvars.items); return FC_ERR; }
+        char **kids = calloc(n ? n : 1u, sizeof *kids);
+        for (size_t i = 0; i < n && s == FC_OK; i++) {
+            RBufV1 b = {0};
+            s = fc_bind_pattern(fc, r, p->expr.elems[i], &b, &newvars);
+            kids[i] = (char *)b.bytes;
+            if (s != FC_OK) { free(b.bytes); kids[i] = NULL; }
+        }
+        if (s == FC_OK) fc_app(&target, ctor, kids, n);
+        fc_free_args(kids, n);
+        free(kids);
+        if (s == FC_OK) {
+            jname = NULL;
+            if (!fc_block(fc, tj, 1, cfns[n], "an expression read by a pattern of its elements (rc_metta_ops.h)")) s = FC_ERR;
+            if (s == FC_OK) fc_call_into(r, tj, args, 1, (char *)target.bytes);
+        }
+    } else {
+        s = fc_bind_pattern(fc, r, p, &target, &newvars);
+        if (s == FC_OK && !fc_block(fc, jname, 1, "rc_metta_value", "a value matched by a pattern (rc_metta_ops.h)")) s = FC_ERR;
+    }
+    if (s == FC_OK && jname) fc_call_into(r, jname, args, 1, (char *)target.bytes);
+    free(target.bytes);
+    free(newvars.items);
+    return s;
+}
+
+/* P bound to V's value in R; P of two elements and V (decons-atom X): the head by car-atom, the tail
+ * by cdr-atom, each matched against its pattern (no pair is made; both have no value where
+ * decons-atom has none) */
+static int fc_bind(FnCV1 *fc, FnRuleV1 *r, const Atom *p, const Atom *v) {
+    RBufV1 vb = {0};
+    int s;
+    if (p->kind == ATOM_EXPR && p->expr.len == 2u && !fc_native_pattern(p) && fc_head_is(v, "decons-atom", 2u)) {
+        s = fc_expr(fc, r, v->expr.elems[1], &vb);
+        for (int part = 0; part < 2 && s == FC_OK; part++) {
+            bool bad = false;
+            const char *op = fc_op(fc, part ? "cdr-atom" : "car-atom", 1u, &bad);
+            if (!op || bad) { s = FC_ERR; break; }
+            char *jn = str_printf("%s", op), *args[1] = {(char *)vb.bytes};
+            RBufV1 val = {0};
+            if (!jn || !fc_call(fc, r, jn, args, 1, &val)) s = FC_ERR;
+            free(jn);
+            if (s == FC_OK) s = fc_match(fc, r, p->expr.elems[part], (char *)val.bytes);
+            free(val.bytes);
+        }
+    } else {
+        s = fc_expr(fc, r, v, &vb);
+        if (s == FC_OK) s = fc_match(fc, r, p, (char *)vb.bytes);
+    }
+    free(vb.bytes);
+    return s;
+}
+
+static int fc_let(FnCV1 *fc, FnRuleV1 *r, const Atom *p, const Atom *v, const Atom *body, RBufV1 *out) {
+    int s = fc_bind(fc, r, p, v);
+    return s == FC_OK ? fc_expr(fc, r, body, out) : s;
+}
+
+/* ---- case: a first-match decision tree ---- */
+
+typedef struct {
+    const Atom **cols;   /* NULL: matches anything, binds nothing */
+    size_t body;
+    const char **bvar;   /* the branch's variables bound so far ... */
+    char **bocc;         /* ... to these helper variables */
+    size_t nb, capb;
+} FnRowV1;
+
+typedef struct {
+    char *jname;          /* the body's judgment */
+    FnNamesV1 pvars;      /* its pattern's variables, then ... */
+    FnNamesV1 evars;      /* ... the variables of the rule it reads */
+    const Atom *body;
+    bool compiled;
+} FnArmV1;
+
+typedef struct {
+    FnArmV1 *arms;
+    size_t narms;
+    const FnNamesV1 *env;     /* the case's variables of the enclosing rule */
+} FnCaseV1;
+
+static bool fc_row_bind(FnRowV1 *row, const char *var, const char *occ) {
+    if (row->nb == row->capb) {
+        size_t cap = row->capb ? 2u * row->capb : 8u;
+        const char **g = realloc(row->bvar, cap * sizeof *g);
+        if (!g) return false;
+        row->bvar = g;
+        char **h = realloc(row->bocc, cap * sizeof *h);
+        if (!h) return false;
+        row->bocc = h;
+        row->capb = cap;
+    }
+    row->bvar[row->nb] = var;
+    row->bocc[row->nb] = str_printf("%s", occ);
+    return row->bocc[row->nb++] != NULL;
+}
+
+static void fc_row_free(FnRowV1 *row) {
+    free(row->cols);
+    free(row->bvar);
+    for (size_t i = 0; i < row->nb; i++) free(row->bocc[i]);
+    free(row->bocc);
+}
+
+static bool fc_row_copy(const FnRowV1 *src, size_t ncols, FnRowV1 *dst) {
+    *dst = (FnRowV1){.body = src->body};
+    dst->cols = calloc(ncols ? ncols : 1u, sizeof *dst->cols);
+    if (!dst->cols) return false;
+    for (size_t i = 0; i < src->nb; i++) if (!fc_row_bind(dst, src->bvar[i], src->bocc[i])) return false;
+    return true;
+}
+
+/* an arm's body judgment, compiled once */
+static int fc_arm(FnCV1 *fc, FnArmV1 *arm) {
+    if (arm->compiled) return FC_OK;
+    arm->compiled = true;
+    FnRuleV1 r = {0};
+    FnNamesV1 all = {0};
+    for (size_t i = 0; i < arm->pvars.n; i++) fn_names_add(&all, arm->pvars.items[i]);
+    for (size_t i = 0; i < arm->evars.n; i++) fn_names_add(&all, arm->evars.items[i]);
+    for (size_t i = 0; i < all.n; i++) {
+        RBufV1 v = {0};
+        fc_fvar(&v, all.items[i]);
+        bool ok = fr_add_var(&r, all.items[i]) && fr_bind(&r, all.items[i], (char *)v.bytes);
+        free(v.bytes);
+        if (!ok) { fr_free(&r); free(all.items); return FC_ERR; }
+    }
+    RBufV1 lhs = {0}, rhs = {0};
+    fc_helper_lhs(&lhs, arm->jname, NULL, 0, &all);
+    int s = fc_expr(fc, &r, arm->body, &rhs);
+    if (s == FC_OK) fc_rule(fc, &r, arm->jname, (char *)lhs.bytes, (char *)rhs.bytes);
+    free(lhs.bytes);
+    free(rhs.bytes);
+    fr_free(&r);
+    free(all.items);
+    return s == FC_ERR ? FC_ERR : FC_OK;
+}
+
+/* the left side J(OCC.., EXTRA..) with column C written as PAT (when given) */
+static void fc_matrix_lhs(RBufV1 *b, const char *jname, char *const *occ, size_t ncol, const FnNamesV1 *extra,
+                          size_t c, const char *pat) {
+    size_t n = ncol + extra->n;
+    char **args = calloc(n ? n : 1u, sizeof *args);
+    for (size_t i = 0; i < ncol; i++) {
+        if (pat && i == c) { args[i] = str_printf("%s", pat); continue; }
+        RBufV1 v = {0};
+        fc_fvar(&v, occ[i]);
+        args[i] = (char *)v.bytes;
+    }
+    for (size_t i = 0; i < extra->n; i++) {
+        RBufV1 v = {0};
+        fc_fvar(&v, extra->items[i]);
+        args[ncol + i] = (char *)v.bytes;
+    }
+    fc_app(b, jname, args, n);
+    fc_free_args(args, n);
+    free(args);
+}
+
+static int fc_matrix(FnCV1 *fc, FnCaseV1 *cs, const char *jname, char **occ, size_t ncol,
+                     FnRowV1 *rows, size_t nrows, const FnNamesV1 *extra);
+
+/* the rule of a judgment of the tree whose right side calls the sub-judgment SUB(NOCC.., NEXTRA..);
+ * column C of the left side is PAT, the tests TESTS (ctor-different against each skeleton) first */
+static int fc_matrix_step(FnCV1 *fc, const char *jname, char **occ, size_t ncol, const FnNamesV1 *extra,
+                          size_t c, const char *pat, const char *const *newvars, size_t nnew,
+                          char *const *skels, size_t nskels,
+                          const char *sub, char *const *subargs, size_t nsub) {
+    FnRuleV1 r = {0};
+    for (size_t i = 0; i < ncol; i++) if (!(pat && i == c) && !fr_add_var(&r, occ[i])) goto nomem;
+    for (size_t i = 0; i < nnew; i++) if (!fr_add_var(&r, newvars[i])) goto nomem;
+    for (size_t i = 0; i < extra->n; i++) if (!fr_add_var(&r, extra->items[i])) goto nomem;
+    for (size_t i = 0; i < nskels; i++) {
+        RBufV1 v = {0};
+        fc_fvar(&v, occ[c]);
+        fc_query(&r, "%ctor-different", (char *)v.bytes, skels[i]);
+        free(v.bytes);
+    }
+    RBufV1 lhs = {0}, rhs = {0};
+    fc_matrix_lhs(&lhs, jname, occ, ncol, extra, c, pat);
+    if (!fc_call(fc, &r, sub, subargs, nsub, &rhs)) { free(lhs.bytes); goto nomem; }
+    fc_rule(fc, &r, jname, (char *)lhs.bytes, (char *)rhs.bytes);
+    free(lhs.bytes);
+    free(rhs.bytes);
+    fr_free(&r);
+    return FC_OK;
+nomem:
+    fr_free(&r);
+    rulec_error(fc->error, fc->error_size, "rulec-direct: out of memory");
+    return FC_ERR;
+}
+
+/* a pattern of N elements whatever its head (a tuple: read through the view (%tuple N)), or -1 */
+static long fc_tuple_pattern(const Atom *p) {
+    if (p->kind != ATOM_EXPR || p->expr.len == 0) return -1;
+    const Atom *h = p->expr.elems[0];
+    if (h->kind == ATOM_SYMBOL && !fc_is_var(h)) return -1;
+    return (long)p->expr.len;
+}
+
+/* A column of tuple patterns, or of boolean ones, read through a view: the value made the constructor
+ * the patterns are written as ((%tuple N) of an expression of N elements, %true or %false of a
+ * boolean; any other value as it is, which only the rows with a variable there take), the patterns
+ * made those constructors, and the tree continued on the view; the rows with a variable at the column
+ * bind its value as it was (carried after the others) */
+static int fc_matrix_view(FnCV1 *fc, FnCaseV1 *cs, const char *jname, char **occ, size_t ncol,
+                          FnRowV1 *rows, size_t nrows, const FnNamesV1 *extra, size_t c, bool tuples) {
+    char *tv = str_printf("%%v%zu", fc->fresh++);
+    FnNamesV1 extra2 = {0};
+    for (size_t i = 0; i < extra->n; i++) fn_names_add(&extra2, extra->items[i]);
+    fn_names_add(&extra2, occ[c]);
+    char **occ2 = calloc(ncol, sizeof *occ2);
+    FnRowV1 *rows2 = calloc(nrows ? nrows : 1u, sizeof *rows2);
+    int s = tv && occ2 && rows2 ? FC_OK : FC_ERR;
+    for (size_t i = 0; i < ncol && s == FC_OK; i++) occ2[i] = str_printf("%s", i == c ? tv : occ[i]);
+    for (size_t i = 0; i < nrows && s == FC_OK; i++) {
+        if (!fc_row_copy(&rows[i], ncol, &rows2[i])) { s = FC_ERR; break; }
+        for (size_t j = 0; j < ncol; j++) rows2[i].cols[j] = rows[i].cols[j];
+        const Atom *p = rows[i].cols[c];
+        if (!p || fc_is_var(p)) {
+            if (p && !fc_row_bind(&rows2[i], fc_var_name(p), occ[c])) s = FC_ERR;
+            rows2[i].cols[c] = NULL;
+        } else if (tuples) {
+            CettaExprLen n = p->expr.len;   /* () is the tuple of none */
+            Atom **el = arena_alloc(&fc->arena, ((size_t)n + 1u) * sizeof *el);
+            el[0] = atom_symbol(&fc->arena, "%tuple");
+            for (CettaExprIndex k = 0; k < n; k++) el[k + 1u] = p->expr.elems[k];
+            rows2[i].cols[c] = atom_expr(&fc->arena, el, n + 1u);
+        } else {
+            rows2[i].cols[c] = atom_symbol(&fc->arena, fc_bool_literal(p) ? "%true" : "%false");
+        }
+    }
+    const char *vj = tuples ? "metta:tuple-view#1" : "metta:truth-view#1";
+    if (s == FC_OK && !fc_block(fc, vj, 1, tuples ? "rc_metta_tuple_view" : "rc_metta_truth_view",
+                                tuples ? "an expression as the tuple of its elements, for a case's patterns (rc_metta_ops.h)"
+                                       : "a boolean as %true or %false, for a case's patterns (rc_metta_ops.h)"))
+        s = FC_ERR;
+    if (s == FC_OK && !tuples && !(fc_declare(fc, "%true", NAME_SYMBOL, 0) && fc_declare(fc, "%false", NAME_SYMBOL, 0))) s = FC_ERR;
+    char *sub = s == FC_OK ? fc_helper(fc, "case", ncol + extra2.n) : NULL;
+    if (s == FC_OK && !sub) s = FC_ERR;
+    if (s == FC_OK) s = fc_matrix(fc, cs, sub, occ2, ncol, rows2, nrows, &extra2);
+    if (s == FC_OK && fc_rules_of(fc, sub) > 0) {
+        /* J(occ.., extra..) :- VIEW(occ[c]) ~> tv; SUB(occ[..c := tv..], extra.., occ[c]) */
+        FnRuleV1 r = {0};
+        for (size_t i = 0; i < ncol && s == FC_OK; i++) if (!fr_add_var(&r, occ[i])) s = FC_ERR;
+        for (size_t i = 0; i < extra->n && s == FC_OK; i++) if (!fr_add_var(&r, extra->items[i])) s = FC_ERR;
+        if (s == FC_OK && !fr_add_var(&r, tv)) s = FC_ERR;
+        RBufV1 cv = {0}, tb = {0};
+        fc_fvar(&cv, occ[c]);
+        fc_fvar(&tb, tv);
+        char *va[1] = {(char *)cv.bytes};
+        if (s == FC_OK) fc_call_into(&r, vj, va, 1, (char *)tb.bytes);
+        size_t nsub = ncol + extra2.n;
+        char **subargs = calloc(nsub ? nsub : 1u, sizeof *subargs);
+        for (size_t i = 0; i < ncol; i++) { RBufV1 v = {0}; fc_fvar(&v, occ2[i]); subargs[i] = (char *)v.bytes; }
+        for (size_t i = 0; i < extra2.n; i++) { RBufV1 v = {0}; fc_fvar(&v, extra2.items[i]); subargs[ncol + i] = (char *)v.bytes; }
+        RBufV1 lhs = {0}, rhs = {0};
+        fc_matrix_lhs(&lhs, jname, occ, ncol, extra, ncol, NULL);
+        if (s == FC_OK && !fc_call(fc, &r, sub, subargs, nsub, &rhs)) s = FC_ERR;
+        if (s == FC_OK) fc_rule(fc, &r, jname, (char *)lhs.bytes, (char *)rhs.bytes);
+        free(lhs.bytes); free(rhs.bytes); free(cv.bytes); free(tb.bytes);
+        fc_free_args(subargs, nsub);
+        free(subargs);
+        fr_free(&r);
+    }
+    for (size_t i = 0; i < nrows; i++) if (rows2[i].cols) fc_row_free(&rows2[i]);
+    free(rows2);
+    if (occ2) { fc_free_args(occ2, ncol); free(occ2); }
+    free(sub);
+    free(tv);
+    free(extra2.items);
+    return s;
+}
+
+static int fc_matrix(FnCV1 *fc, FnCaseV1 *cs, const char *jname, char **occ, size_t ncol,
+                     FnRowV1 *rows, size_t nrows, const FnNamesV1 *extra) {
+    if (nrows == 0) return FC_OK;
+    size_t c = ncol;
+    for (size_t i = 0; i < ncol; i++)
+        if (rows[0].cols[i] && !fc_is_var(rows[0].cols[i])) { c = i; break; }
+    if (c < ncol) {
+        /* a column of tuples or of booleans: read through its view */
+        size_t ntuple = 0, nbool = 0, nother = 0, nempty = 0;
+        for (size_t i = 0; i < nrows; i++) {
+            const Atom *p = rows[i].cols[c];
+            if (!p || fc_is_var(p)) continue;
+            if (fc_tuple_pattern(p) >= 0) ntuple++;
+            else if (p->kind == ATOM_EXPR && p->expr.len == 0) nempty++;   /* a tuple of none, beside tuples */
+            else if (fc_bool_literal(p) >= 0) nbool++;
+            else nother++;
+        }
+        if (ntuple) ntuple += nempty; else nother += nempty;
+        if ((ntuple || nbool) && (nother || (ntuple && nbool)))
+            return fc_refuse(fc, "%s", "a case column whose patterns mix tuples or booleans with constructors");
+        if (ntuple || nbool) return fc_matrix_view(fc, cs, jname, occ, ncol, rows, nrows, extra, c, ntuple > 0);
+    }
+    if (c == ncol) {
+        /* the first row matches: its arm, its variables the columns they bind */
+        FnRowV1 *row = &rows[0];
+        FnArmV1 *arm = &cs->arms[row->body];
+        FnRuleV1 r = {0};
+        for (size_t i = 0; i < ncol; i++) if (!fr_add_var(&r, occ[i])) { fr_free(&r); return FC_ERR; }
+        for (size_t i = 0; i < extra->n; i++) if (!fr_add_var(&r, extra->items[i])) { fr_free(&r); return FC_ERR; }
+        size_t n = arm->pvars.n + arm->evars.n;
+        char **args = calloc(n ? n : 1u, sizeof *args);
+        int s = args ? FC_OK : FC_ERR;
+        for (size_t k = 0; k < arm->pvars.n && s == FC_OK; k++) {
+            const char *where = NULL;
+            for (size_t i = 0; i < ncol && !where; i++)
+                if (row->cols[i] && fc_is_var(row->cols[i]) && !strcmp(fc_var_name(row->cols[i]), arm->pvars.items[k])) where = occ[i];
+            for (size_t b = 0; b < row->nb && !where; b++)
+                if (!strcmp(row->bvar[b], arm->pvars.items[k])) where = row->bocc[b];
+            if (!where) { s = fc_refuse(fc, "a case binds %s where the tree does not reach it", arm->pvars.items[k]); break; }
+            RBufV1 v = {0};
+            fc_fvar(&v, where);
+            args[k] = (char *)v.bytes;
+        }
+        for (size_t k = 0; k < arm->evars.n && s == FC_OK; k++) {
+            RBufV1 v = {0};
+            char *en = str_printf("e:%s", arm->evars.items[k]);
+            fc_fvar(&v, en);
+            free(en);
+            args[arm->pvars.n + k] = (char *)v.bytes;
+        }
+        RBufV1 lhs = {0}, rhs = {0};
+        /* the arm first: a leaf to an arm of no value (its body has none) is no rule */
+        if (s == FC_OK) s = fc_arm(fc, arm);
+        bool live = s == FC_OK && fc_rules_of(fc, arm->jname) > 0;
+        if (live) {
+            fc_matrix_lhs(&lhs, jname, occ, ncol, extra, ncol, NULL);
+            if (!fc_call(fc, &r, arm->jname, args, n, &rhs)) s = FC_ERR;
+        }
+        if (live && s == FC_OK) fc_rule(fc, &r, jname, (char *)lhs.bytes, (char *)rhs.bytes);
+        free(lhs.bytes);
+        free(rhs.bytes);
+        if (args) { fc_free_args(args, n); free(args); }
+        fr_free(&r);
+        return s;
+    }
+    /* the constructors column C has, in the rows' order */
+    char **ctors = calloc(nrows, sizeof *ctors);
+    size_t *arities = calloc(nrows, sizeof *arities);
+    size_t nctors = 0;
+    int s = ctors && arities ? FC_OK : FC_ERR;
+    bool any_var = false;
+    for (size_t i = 0; i < nrows && s == FC_OK; i++) {
+        const Atom *p = rows[i].cols[c];
+        if (!p || fc_is_var(p)) { any_var = true; continue; }
+        /* a constructor at the column (its parts are read as their own columns: tuples and booleans
+         * there through their views) */
+        bool ctor_head = p->kind == ATOM_SYMBOL || (p->kind == ATOM_EXPR && (p->expr.len == 0 ||
+                         (p->expr.elems[0]->kind == ATOM_SYMBOL && !fc_is_var(p->expr.elems[0])))) ||
+                         (p->kind == ATOM_GROUNDED && (p->ground.gkind == GV_INT || p->ground.gkind == GV_STRING));
+        if (!ctor_head || fc_bool_literal(p) >= 0) {
+            char *txt = atom_to_string(&fc->arena, (Atom *)p);
+            s = fc_refuse(fc, "a case pattern this compilation does not read: %s", txt ? txt : "?");
+            break;
+        }
+        int kind;
+        size_t arity;
+        char *name = atom_ctor_name(p, &kind, &arity, fc->error, fc->error_size);
+        if (!name || !fc_declare(fc, name, kind, arity)) { free(name); s = FC_ERR; break; }
+        bool seen = false;
+        for (size_t k = 0; k < nctors; k++) if (!strcmp(ctors[k], name)) seen = true;
+        if (seen) { free(name); continue; }
+        ctors[nctors] = name;
+        arities[nctors++] = arity;
+    }
+    /* carried: column C's whole value, for the rows with a variable there */
+    FnNamesV1 extra2 = {0};
+    for (size_t i = 0; i < extra->n; i++) fn_names_add(&extra2, extra->items[i]);
+    if (any_var) fn_names_add(&extra2, occ[c]);
+    char **skels = calloc(nctors ? nctors : 1u, sizeof *skels);
+    for (size_t k = 0; k < nctors && s == FC_OK; k++) {
+        size_t a = arities[k];
+        /* the sub-judgment's occurrences: column C's children in its place */
+        size_t ncol2 = ncol - 1u + a;
+        char **occ2 = calloc(ncol2 ? ncol2 : 1u, sizeof *occ2);
+        char **kidvars = calloc(a ? a : 1u, sizeof *kidvars);
+        for (size_t i = 0; i < a; i++) kidvars[i] = str_printf("%%o%zu", fc->fresh++);
+        size_t at = 0;
+        for (size_t i = 0; i < ncol; i++) {
+            if (i == c) { for (size_t j = 0; j < a; j++) occ2[at++] = str_printf("%s", kidvars[j]); }
+            else occ2[at++] = str_printf("%s", occ[i]);
+        }
+        FnRowV1 *rows2 = calloc(nrows, sizeof *rows2);
+        size_t nrows2 = 0;
+        for (size_t i = 0; i < nrows && s == FC_OK; i++) {
+            const Atom *p = rows[i].cols[c];
+            bool var = !p || fc_is_var(p);
+            if (!var) {
+                int kind;
+                size_t arity;
+                char *name = atom_ctor_name(p, &kind, &arity, fc->error, fc->error_size);
+                bool same = name && !strcmp(name, ctors[k]);
+                free(name);
+                if (!same) continue;
+            }
+            FnRowV1 *nr = &rows2[nrows2++];
+            if (!fc_row_copy(&rows[i], ncol2, nr)) { s = FC_ERR; break; }
+            size_t at2 = 0;
+            for (size_t j = 0; j < ncol; j++) {
+                if (j == c) {
+                    for (size_t q = 0; q < a; q++) nr->cols[at2++] = var ? NULL : p->expr.elems[q + 1u];
+                } else nr->cols[at2++] = rows[i].cols[j];
+            }
+            if (var && p && !fc_row_bind(nr, fc_var_name(p), occ[c])) s = FC_ERR;
+        }
+        /* the left side's pattern at C and the value carried */
+        RBufV1 pat = {0};
+        {
+            char **kp = calloc(a ? a : 1u, sizeof *kp);
+            for (size_t i = 0; i < a; i++) { RBufV1 v = {0}; fc_fvar(&v, kidvars[i]); kp[i] = (char *)v.bytes; }
+            fc_app(&pat, ctors[k], kp, a);
+            /* the skeleton for the default's test: the constructor over column C's value */
+            RBufV1 sk = {0};
+            RBufV1 cv = {0};
+            fc_fvar(&cv, occ[c]);
+            char **sa = calloc(a ? a : 1u, sizeof *sa);
+            for (size_t i = 0; i < a; i++) sa[i] = str_printf("%s", (char *)cv.bytes);
+            fc_app(&sk, ctors[k], sa, a);
+            skels[k] = (char *)sk.bytes;
+            fc_free_args(sa, a);
+            free(sa);
+            free(cv.bytes);
+            fc_free_args(kp, a);
+            free(kp);
+        }
+        char *sub = fc_helper(fc, "case", ncol2 + extra2.n);
+        if (!sub) s = FC_ERR;
+        if (s == FC_OK) {
+            size_t nsub = ncol2 + extra2.n;
+            char **subargs = calloc(nsub ? nsub : 1u, sizeof *subargs);
+            for (size_t i = 0; i < ncol2; i++) { RBufV1 v = {0}; fc_fvar(&v, occ2[i]); subargs[i] = (char *)v.bytes; }
+            for (size_t i = 0; i < extra2.n; i++) {
+                if (any_var && !strcmp(extra2.items[i], occ[c])) { subargs[ncol2 + i] = str_printf("%s", (char *)pat.bytes); continue; }
+                RBufV1 v = {0};
+                fc_fvar(&v, extra2.items[i]);
+                subargs[ncol2 + i] = (char *)v.bytes;
+            }
+            s = fc_matrix(fc, cs, sub, occ2, ncol2, rows2, nrows2, &extra2);
+            if (s == FC_OK && fc_rules_of(fc, sub) > 0)
+                s = fc_matrix_step(fc, jname, occ, ncol, extra, c, (char *)pat.bytes, (const char *const *)kidvars, a,
+                                   NULL, 0, sub, subargs, nsub);
+            fc_free_args(subargs, nsub);
+            free(subargs);
+        }
+        for (size_t i = 0; i < nrows2; i++) fc_row_free(&rows2[i]);
+        free(rows2);
+        free(sub);
+        free(pat.bytes);
+        fc_free_args(kidvars, a);
+        free(kidvars);
+        fc_free_args(occ2, ncol2);
+        free(occ2);
+    }
+    if (s == FC_OK && any_var) {
+        /* the default: the rows with a variable at C, where the value has none of the constructors */
+        size_t ncol2 = ncol - 1u;
+        char **occ2 = calloc(ncol2 ? ncol2 : 1u, sizeof *occ2);
+        size_t at = 0;
+        for (size_t i = 0; i < ncol; i++) if (i != c) occ2[at++] = str_printf("%s", occ[i]);
+        FnRowV1 *rows2 = calloc(nrows, sizeof *rows2);
+        size_t nrows2 = 0;
+        for (size_t i = 0; i < nrows && s == FC_OK; i++) {
+            const Atom *p = rows[i].cols[c];
+            if (p && !fc_is_var(p)) continue;
+            FnRowV1 *nr = &rows2[nrows2++];
+            if (!fc_row_copy(&rows[i], ncol2, nr)) { s = FC_ERR; break; }
+            size_t at2 = 0;
+            for (size_t j = 0; j < ncol; j++) if (j != c) nr->cols[at2++] = rows[i].cols[j];
+            if (p && !fc_row_bind(nr, fc_var_name(p), occ[c])) s = FC_ERR;
+        }
+        char *sub = fc_helper(fc, "case", ncol2 + extra2.n);
+        if (!sub) s = FC_ERR;
+        if (s == FC_OK) {
+            size_t nsub = ncol2 + extra2.n;
+            char **subargs = calloc(nsub ? nsub : 1u, sizeof *subargs);
+            for (size_t i = 0; i < ncol2; i++) { RBufV1 v = {0}; fc_fvar(&v, occ2[i]); subargs[i] = (char *)v.bytes; }
+            for (size_t i = 0; i < extra2.n; i++) { RBufV1 v = {0}; fc_fvar(&v, extra2.items[i]); subargs[ncol2 + i] = (char *)v.bytes; }
+            s = fc_matrix(fc, cs, sub, occ2, ncol2, rows2, nrows2, &extra2);
+            if (s == FC_OK && fc_rules_of(fc, sub) > 0) {
+                if (nctors) fc->used_ctor = true;
+                s = fc_matrix_step(fc, jname, occ, ncol, extra, c, NULL, NULL, 0, skels, nctors, sub, subargs, nsub);
+            }
+            fc_free_args(subargs, nsub);
+            free(subargs);
+        }
+        for (size_t i = 0; i < nrows2; i++) fc_row_free(&rows2[i]);
+        free(rows2);
+        free(sub);
+        fc_free_args(occ2, ncol2);
+        free(occ2);
+    }
+    if (skels) { fc_free_args(skels, nctors); free(skels); }
+    if (ctors) { fc_free_args(ctors, nctors); free(ctors); }
+    free(arities);
+    free(extra2.items);
+    return s;
+}
+
+static int fc_case(FnCV1 *fc, FnRuleV1 *r, const Atom *scrutinee, const Atom *branches, RBufV1 *out) {
+    if (branches->kind != ATOM_EXPR) return fc_refuse(fc, "%s", "a case whose branches are no list");
+    size_t nb = (size_t)branches->expr.len;
+    for (size_t i = 0; i < nb; i++) {
+        const Atom *b = branches->expr.elems[i];
+        if (b->kind != ATOM_EXPR || b->expr.len != 2u) return fc_refuse(fc, "%s", "a case branch that is no (PATTERN BODY)");
+    }
+    /* a scrutinee of K elements whose head is not a symbol, every pattern a variable or of K elements:
+     * matched column by column */
+    size_t k = 0;
+    bool columns = scrutinee->kind == ATOM_EXPR && scrutinee->expr.len > 0 &&
+                   (scrutinee->expr.elems[0]->kind != ATOM_SYMBOL || fc_is_var(scrutinee->expr.elems[0]));
+    if (columns) {
+        k = (size_t)scrutinee->expr.len;
+        for (size_t i = 0; i < nb && columns; i++) {
+            const Atom *p = branches->expr.elems[i]->expr.elems[0];
+            if (fc_is_var(p)) continue;
+            columns = p->kind == ATOM_EXPR && (size_t)p->expr.len == k;
+        }
+    }
+    size_t ncol = columns ? k : 1u;
+    char **vals = calloc(ncol, sizeof *vals);
+    if (!vals) return FC_ERR;
+    int s = columns ? fc_args(fc, r, (const Atom *const *)scrutinee->expr.elems, k, vals) : FC_OK;
+    if (!columns) {
+        RBufV1 v = {0};
+        s = fc_expr(fc, r, scrutinee, &v);
+        vals[0] = (char *)v.bytes;
+        if (s != FC_OK) { free(v.bytes); vals[0] = NULL; }
+    }
+    if (s != FC_OK) { free(vals); return s; }
+    /* the arms: each branch's body a judgment of its pattern's variables and those it reads */
+    FnCaseV1 cs = {.arms = calloc(nb ? nb : 1u, sizeof(FnArmV1)), .narms = nb};
+    const Atom **bodies = calloc(nb ? nb : 1u, sizeof *bodies);
+    for (size_t i = 0; i < nb; i++) bodies[i] = branches->expr.elems[i]->expr.elems[1];
+    FnNamesV1 env = {0};
+    bool whole = false;
+    if (!fc_env_of(r, bodies, nb, &env)) s = FC_ERR;
+    for (size_t i = 0; i < nb && s == FC_OK; i++) {
+        FnArmV1 *arm = &cs.arms[i];
+        const Atom *p = branches->expr.elems[i]->expr.elems[0];
+        if (!fc_vars_of(p, &arm->pvars)) { s = FC_ERR; break; }
+        for (size_t q = 0; q < arm->pvars.n; q++)
+            if (fr_env(r, arm->pvars.items[q])) { s = fc_refuse(fc, "a case pattern names %s, a variable bound before it (the PeTTa lane would compare it)", arm->pvars.items[q]); break; }
+        if (columns && fc_is_var(p)) whole = true;
+        const Atom *one[1] = {bodies[i]};
+        FnNamesV1 all = {0};
+        if (s == FC_OK && fc_env_of(r, one, 1, &all))
+            for (size_t q = 0; q < all.n; q++) if (!fn_names_has(&arm->pvars, all.items[q])) fn_names_add(&arm->evars, all.items[q]);
+        free(all.items);
+        arm->body = bodies[i];
+        arm->jname = s == FC_OK ? fc_helper(fc, "arm", arm->pvars.n + arm->evars.n) : NULL;
+        if (s == FC_OK && !arm->jname) s = FC_ERR;
+    }
+    /* the tree's root: the columns, then the variables of the rule its arms read (as e:NAME), then
+     * the whole scrutinee for a variable pattern of a column-wise case */
+    char **occ = calloc(ncol, sizeof *occ);
+    for (size_t i = 0; i < ncol; i++) occ[i] = str_printf("%%o%zu", fc->fresh++);
+    FnNamesV1 extra = {0};
+    char **enames = calloc(env.n + 1u, sizeof *enames);
+    for (size_t i = 0; i < env.n; i++) { enames[i] = str_printf("e:%s", env.items[i]); fn_names_add(&extra, enames[i]); }
+    char *wname = whole ? str_printf("%%whole%zu", fc->fresh++) : NULL;
+    if (wname) { enames[env.n] = wname; fn_names_add(&extra, wname); }
+    FnRowV1 *rows = calloc(nb ? nb : 1u, sizeof *rows);
+    for (size_t i = 0; i < nb && s == FC_OK; i++) {
+        const Atom *p = branches->expr.elems[i]->expr.elems[0];
+        rows[i].body = i;
+        rows[i].cols = calloc(ncol, sizeof *rows[i].cols);
+        if (!rows[i].cols) { s = FC_ERR; break; }
+        if (columns && fc_is_var(p)) {
+            if (!fc_row_bind(&rows[i], fc_var_name(p), wname)) s = FC_ERR;
+        } else if (columns) {
+            for (size_t j = 0; j < k; j++) rows[i].cols[j] = p->expr.elems[j];
+        } else rows[i].cols[0] = p;
+    }
+    char *root = s == FC_OK ? fc_helper(fc, "case", ncol + extra.n) : NULL;
+    if (s == FC_OK && !root) s = FC_ERR;
+    if (s == FC_OK) s = fc_matrix(fc, &cs, root, occ, ncol, rows, nb, &extra);
+    /* a case none of whose branches has a value has none */
+    bool live = s == FC_OK && fc_rules_of(fc, root) > 0;
+    /* the call: the columns' values, the variables' values, the whole */
+    if (live) {
+        size_t n = ncol + extra.n;
+        char **args = calloc(n ? n : 1u, sizeof *args);
+        for (size_t i = 0; i < ncol; i++) args[i] = str_printf("%s", vals[i]);
+        for (size_t i = 0; i < env.n; i++) args[ncol + i] = str_printf("%s", fr_env(r, env.items[i]));
+        if (wname) {
+            RBufV1 wb = {0};
+            if (!fc_build_expr(fc, r, vals, k, &wb)) s = FC_ERR;
+            args[ncol + env.n] = (char *)wb.bytes;
+        }
+        if (s == FC_OK && !fc_call(fc, r, root, args, n, out)) s = FC_ERR;
+        fc_free_args(args, n);
+        free(args);
+    }
+    for (size_t i = 0; i < nb; i++) { if (rows[i].cols) fc_row_free(&rows[i]); }
+    free(rows);
+    for (size_t i = 0; i < nb; i++) { free(cs.arms[i].jname); free(cs.arms[i].pvars.items); free(cs.arms[i].evars.items); }
+    free(cs.arms);
+    free(bodies);
+    free(root);
+    fc_free_args(occ, ncol);
+    free(occ);
+    fc_free_args(enames, env.n + (wname ? 1u : 0u));
+    free(enames);
+    free(extra.items);
+    free(env.items);
+    fc_free_args(vals, ncol);
+    free(vals);
+    return s == FC_OK && !live ? FC_FAIL : s;
+}
+
+/* ---- expressions ---- */
+
+static void fc_queue(FnCV1 *fc, FnDefV1 *d) {
+    if (d->queued) return;
+    d->queued = true;
+    if (fc->nqueue == fc->capqueue) {
+        size_t cap = fc->capqueue ? 2u * fc->capqueue : 64u;
+        size_t *g = realloc(fc->queue, cap * sizeof *g);
+        if (!g) return;
+        fc->queue = g;
+        fc->capqueue = cap;
+    }
+    fc->queue[fc->nqueue++] = (size_t)(d - fc->defs);
+}
+
+/* ---- the programs' effects ---- */
+
+/* the block JNAME (C function CFN) applied to the arguments ES; DATA says which are data (read, never
+ * evaluated: a state's or a space's name, an atom added) */
+static int fc_effect(FnCV1 *fc, FnRuleV1 *r, const char *jname, const char *cfn, const char *why,
+                     const Atom *const *es, size_t n, uint32_t data, RBufV1 *out) {
+    char **args = calloc(n ? n : 1u, sizeof *args);
+    if (!args) return FC_ERR;
+    int s = FC_OK;
+    for (size_t i = 0; i < n && s == FC_OK; i++) {
+        RBufV1 b = {0};
+        s = (data & (1u << i)) ? fc_data(fc, r, es[i], &b) : fc_expr(fc, r, es[i], &b);
+        args[i] = (char *)b.bytes;
+        if (s != FC_OK) { free(b.bytes); args[i] = NULL; }
+    }
+    if (s == FC_OK && !(fc_block(fc, jname, n, cfn, why) && fc_call(fc, r, jname, args, n, out))) s = FC_ERR;
+    fc_free_args(args, n);
+    free(args);
+    return s;
+}
+
+/* X with each free variable of NAMES (N of them) replaced by its value in VALS */
+static Atom *fc_subst(FnCV1 *fc, const Atom *x, const char *const *names, Atom *const *vals, size_t n) {
+    if (fc_is_var(x)) {
+        const char *v = fc_var_name(x);
+        for (size_t i = 0; i < n; i++) if (!strcmp(names[i], v)) return vals[i];
+        return (Atom *)x;
+    }
+    if (x->kind != ATOM_EXPR || x->expr.len == 0) return (Atom *)x;
+    Atom **el = arena_alloc(&fc->arena, (size_t)x->expr.len * sizeof *el);
+    bool same = true;
+    for (CettaExprIndex i = 0; i < x->expr.len; i++) {
+        el[i] = fc_subst(fc, x->expr.elems[i], names, vals, n);
+        if (el[i] != x->expr.elems[i]) same = false;
+    }
+    return same ? (Atom *)x : atom_expr(&fc->arena, el, x->expr.len);
+}
+
+static bool fc_has_var(const Atom *x) {
+    if (fc_is_var(x)) return true;
+    if (x->kind != ATOM_EXPR) return false;
+    for (CettaExprIndex i = 0; i < x->expr.len; i++) if (fc_has_var(x->expr.elems[i])) return true;
+    return false;
+}
+
+/* (collapse (match &self PATTERN TEMPLATE)) over the programs' facts: the templates of the facts of
+ * PATTERN's relation that match it, in the facts' order.  A position of the pattern that is data (or
+ * a variable bound before) must equal the fact's there; a new variable takes the fact's value.  The
+ * facts are grouped by their values at the variables bound before, and read as a dispatch on those
+ * values (a case), each group's templates a list. */
+static int fc_facts(FnCV1 *fc, FnRuleV1 *r, const Atom *pat, const Atom *tmpl, RBufV1 *out) {
+    if (pat->kind != ATOM_EXPR || pat->expr.len == 0 || pat->expr.elems[0]->kind != ATOM_SYMBOL || fc_is_var(pat->expr.elems[0]))
+        return fc_refuse(fc, "%s", "a match of the programs' facts by a pattern that names no relation");
+    const char *rel = atom_name_cstr(pat->expr.elems[0]);
+    CettaExprLen len = pat->expr.len;
+    size_t nfree = 0, nbound = 0;
+    const char **free_names = arena_alloc(&fc->arena, (size_t)len * sizeof *free_names);
+    size_t *free_pos = arena_alloc(&fc->arena, (size_t)len * sizeof *free_pos);
+    size_t *bound_pos = arena_alloc(&fc->arena, (size_t)len * sizeof *bound_pos);
+    for (CettaExprIndex i = 1; i < len; i++) {
+        const Atom *a = pat->expr.elems[i];
+        if (fc_is_var(a) && !fr_env(r, fc_var_name(a))) {
+            for (size_t k = 0; k < nfree; k++)
+                if (!strcmp(free_names[k], fc_var_name(a))) return fc_refuse(fc, "%s", "a match of the facts that names a new variable twice");
+            free_names[nfree] = fc_var_name(a);
+            free_pos[nfree++] = (size_t)i;
+        } else if (fc_is_var(a)) {
+            bound_pos[nbound++] = (size_t)i;
+        } else if (fc_has_var(a)) {
+            return fc_refuse(fc, "%s", "a match of the facts by a pattern with a variable inside a part");
+        }
+    }
+    /* the facts of the relation that agree with the pattern's data */
+    size_t nf = 0;
+    const Atom **fs = arena_alloc(&fc->arena, (fc->nfacts ? fc->nfacts : 1u) * sizeof *fs);
+    for (size_t j = 0; j < fc->nfacts; j++) {
+        const Atom *f = fc->facts[j];
+        if (f->expr.len != len || strcmp(atom_name_cstr(f->expr.elems[0]), rel) != 0) continue;
+        bool ok = true;
+        for (CettaExprIndex i = 1; i < len && ok; i++) {
+            const Atom *a = pat->expr.elems[i];
+            if (!fc_is_var(a) && !atom_eq((Atom *)a, f->expr.elems[i])) ok = false;
+        }
+        if (ok) fs[nf++] = f;
+    }
+    {
+        bool any = false;
+        for (size_t j = 0; j < fc->nfacts && !any; j++)
+            if (fc->facts[j]->expr.len == len && !strcmp(atom_name_cstr(fc->facts[j]->expr.elems[0]), rel)) any = true;
+        if (!any) return fc_refuse(fc, "it matches the facts of %s, which no program states (a fact added while the program runs is no fact of the programs)", rel);
+    }
+    /* each fact's template */
+    Atom **inst = arena_alloc(&fc->arena, (nf ? nf : 1u) * sizeof *inst);
+    Atom **vals = arena_alloc(&fc->arena, (nfree ? nfree : 1u) * sizeof *vals);
+    for (size_t j = 0; j < nf; j++) {
+        for (size_t k = 0; k < nfree; k++) vals[k] = fs[j]->expr.elems[free_pos[k]];
+        inst[j] = fc_subst(fc, tmpl, free_names, vals, nfree);
+    }
+    Atom *quote = atom_symbol(&fc->arena, "quote");
+    if (!nbound) {
+        Atom *q[2] = {quote, atom_expr(&fc->arena, inst, (CettaExprLen)nf)};
+        return fc_expr(fc, r, atom_expr(&fc->arena, q, 2u), out);
+    }
+    /* the groups: a key per distinct tuple of values at the bound positions, in first order */
+    Atom **keys = arena_alloc(&fc->arena, (nf ? nf : 1u) * sizeof *keys);
+    size_t *gstart = arena_alloc(&fc->arena, (nf ? nf : 1u) * sizeof *gstart), ng = 0;
+    size_t *group = arena_alloc(&fc->arena, (nf ? nf : 1u) * sizeof *group);
+    for (size_t j = 0; j < nf; j++) {
+        Atom *key;
+        if (nbound == 1) key = fs[j]->expr.elems[bound_pos[0]];
+        else {
+            Atom **kv = arena_alloc(&fc->arena, nbound * sizeof *kv);
+            for (size_t b = 0; b < nbound; b++) kv[b] = fs[j]->expr.elems[bound_pos[b]];
+            key = atom_expr(&fc->arena, kv, (CettaExprLen)nbound);
+        }
+        size_t g = 0;
+        while (g < ng && !atom_eq(keys[g], key)) g++;
+        if (g == ng) { keys[ng] = key; gstart[ng] = j; ng++; }
+        group[j] = g;
+    }
+    Atom **branches = arena_alloc(&fc->arena, (ng + 1u) * sizeof *branches);
+    for (size_t g = 0; g < ng; g++) {
+        size_t m = 0;
+        Atom **items = arena_alloc(&fc->arena, nf * sizeof *items);
+        for (size_t j = gstart[g]; j < nf; j++) if (group[j] == g) items[m++] = inst[j];
+        Atom *q[2] = {quote, atom_expr(&fc->arena, items, (CettaExprLen)m)};
+        Atom *br[2] = {keys[g], atom_expr(&fc->arena, q, 2u)};
+        branches[g] = atom_expr(&fc->arena, br, 2u);
+    }
+    char vname[32];
+    snprintf(vname, sizeof vname, "%%facts%zu", fc->synth++);
+    Atom *none[2] = {atom_var(&fc->arena, vname), atom_expr(&fc->arena, NULL, 0u)};
+    branches[ng] = atom_expr(&fc->arena, none, 2u);
+    Atom *scrut;
+    if (nbound == 1) scrut = pat->expr.elems[bound_pos[0]];
+    else {
+        Atom **sv = arena_alloc(&fc->arena, nbound * sizeof *sv);
+        for (size_t b = 0; b < nbound; b++) sv[b] = pat->expr.elems[bound_pos[b]];
+        scrut = atom_expr(&fc->arena, sv, (CettaExprLen)nbound);
+    }
+    Atom *cs[3] = {atom_symbol(&fc->arena, "case"), scrut, atom_expr(&fc->arena, branches, (CettaExprLen)(ng + 1u))};
+    return fc_expr(fc, r, atom_expr(&fc->arena, cs, 3u), out);
+}
+
+/* X with each variable not bound before replaced by (%var K), K numbered in NAMES */
+static Atom *fc_placeholders(FnCV1 *fc, FnRuleV1 *r, const Atom *x, const char **names, size_t *n) {
+    if (fc_is_var(x)) {
+        const char *v = fc_var_name(x);
+        if (fr_env(r, v)) return (Atom *)x;
+        size_t k = 0;
+        while (k < *n && strcmp(names[k], v)) k++;
+        if (k == *n) names[(*n)++] = v;
+        Atom *ph[2] = {atom_symbol(&fc->arena, "%var"), atom_int(&fc->arena, (int64_t)k)};
+        return atom_expr(&fc->arena, ph, 2u);
+    }
+    if (x->kind != ATOM_EXPR || x->expr.len == 0) return (Atom *)x;
+    Atom **el = arena_alloc(&fc->arena, (size_t)x->expr.len * sizeof *el);
+    for (CettaExprIndex i = 0; i < x->expr.len; i++) el[i] = fc_placeholders(fc, r, x->expr.elems[i], names, n);
+    return atom_expr(&fc->arena, el, x->expr.len);
+}
+
+static size_t fc_count_vars(const Atom *x) {
+    if (fc_is_var(x)) return 1u;
+    if (x->kind != ATOM_EXPR) return 0u;
+    size_t n = 0;
+    for (CettaExprIndex i = 0; i < x->expr.len; i++) n += fc_count_vars(x->expr.elems[i]);
+    return n;
+}
+
+/* the C name of the host's block for the function NAME of N arguments: rc_host_NAME_N, every
+ * character but a letter or a digit an underscore */
+static char *fc_host_cfn(const char *name, size_t n) {
+    size_t len = strlen(name);
+    char *c = malloc(len + 48u);
+    if (!c) return NULL;
+    size_t at = (size_t)snprintf(c, len + 48u, "rc_host_");
+    for (size_t i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)name[i];
+        c[at++] = (char)(((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) ? ch : '_');
+    }
+    snprintf(c + at, len + 48u - at, "_%zu", n);
+    return c;
+}
+
+/* whether NAME of ARITY is among NSS: a namespace NS (every undefined function NS...) or one function
+ * NAME#ARITY */
+static bool fc_in_namespaces(char *const *nss, size_t n, const char *name, size_t arity) {
+    char exact[256];
+    snprintf(exact, sizeof exact, "%s#%zu", name, arity);
+    for (size_t i = 0; i < n; i++) {
+        const char *ns = nss[i];
+        if (strchr(ns, '#') ? !strcmp(ns, exact) : !strncmp(name, ns, strlen(ns))) return true;
+    }
+    return false;
+}
+/* a host's block: of a host's namespace */
+static bool fc_host_namespace(const char *name, size_t arity) {
+    return fc_in_namespaces(g_rulec_host_namespaces, g_rulec_host_namespace_count, name, arity);
+}
+
+static int fc_expr(FnCV1 *fc, FnRuleV1 *r, const Atom *e, RBufV1 *out) {
+    if (e->kind != ATOM_EXPR || e->expr.len == 0) return fc_data(fc, r, e, out);
+    const Atom *h = e->expr.elems[0];
+    if (h->kind != ATOM_SYMBOL || fc_is_var(h)) {
+        /* an expression whose head is not a symbol: its elements evaluated */
+        size_t n = (size_t)e->expr.len;
+        char **args = calloc(n, sizeof *args);
+        int s = args ? fc_args(fc, r, (const Atom *const *)e->expr.elems, n, args) : FC_ERR;
+        if (s == FC_OK) {
+            if (!fc_build_expr(fc, r, args, n, out)) s = FC_ERR;
+            fc_free_args(args, n);
+        }
+        free(args);
+        return s;
+    }
+    const char *name = atom_name_cstr((Atom *)h);
+    size_t arity = (size_t)e->expr.len - 1u;
+    Atom *const *argv = e->expr.elems + 1;
+    if (!strcmp(name, "if") && arity == 3u) return fc_if(fc, r, argv[0], argv[1], argv[2], out);
+    if (!strcmp(name, "let") && arity == 3u) return fc_let(fc, r, argv[0], argv[1], argv[2], out);
+    if (!strcmp(name, "let*") && arity == 2u) {
+        const Atom *bs = argv[0];
+        if (bs->kind != ATOM_EXPR) return fc_refuse(fc, "%s", "a let* whose bindings are no list");
+        if (bs->expr.len == 0) return fc_expr(fc, r, argv[1], out);
+        for (CettaExprIndex i = 0; i < bs->expr.len; i++) {
+            const Atom *b = bs->expr.elems[i];
+            if (b->kind != ATOM_EXPR || b->expr.len != 2u) return fc_refuse(fc, "%s", "a let* binding that is no (PATTERN VALUE)");
+            int s = fc_bind(fc, r, b->expr.elems[0], b->expr.elems[1]);
+            if (s != FC_OK) return s;
+        }
+        return fc_expr(fc, r, argv[1], out);
+    }
+    if (!strcmp(name, "case") && arity == 2u) return fc_case(fc, r, argv[0], argv[1], out);
+    if (!strcmp(name, "quote") && arity == 1u) return fc_data(fc, r, argv[0], out);
+    /* a compiled evaluation raises nothing (each operation answers a value or none): catching what
+     * it raises is the evaluation itself */
+    if (!strcmp(name, "catch") && arity == 1u) return fc_expr(fc, r, argv[0], out);
+    if (!strcmp(name, "empty") && arity == 0u) return FC_FAIL;
+    if (!strcmp(name, "and") && arity == 2u) {
+        Atom *f = atom_symbol(&fc->arena, "false");
+        return fc_if(fc, r, argv[0], argv[1], f, out);
+    }
+    if (!strcmp(name, "or") && arity == 2u) {
+        Atom *t = atom_symbol(&fc->arena, "true");
+        return fc_if(fc, r, argv[0], t, argv[1], out);
+    }
+    if (!strcmp(name, "not") && arity == 1u) {
+        return fc_if(fc, r, argv[0], atom_symbol(&fc->arena, "false"), atom_symbol(&fc->arena, "true"), out);
+    }
+    if (!strcmp(name, "!=") && arity == 2u)
+        return fc_if(fc, r, e, atom_symbol(&fc->arena, "true"), atom_symbol(&fc->arena, "false"), out);
+    if (!strcmp(name, "==") && arity == 2u) {
+        char *ab[2] = {NULL, NULL};
+        int st = fc_args(fc, r, (const Atom *const *)argv, 2, ab);
+        if (st != FC_OK) return st;
+        bool ok = fc_block(fc, "metta:==#2", 2, "rc_metta_same", "whether two atoms are the same (rc_metta_ops.h)") &&
+                  fc_call(fc, r, "metta:==#2", ab, 2, out);
+        fc_free_args(ab, 2);
+        return ok ? FC_OK : FC_ERR;
+    }
+    /* the programs' states and spaces (fc_directive), their facts, a nested run of the module's entry,
+     * a native operation of CeTTa's libraries */
+    if (!strcmp(name, "get-state") && arity == 1u && argv[0]->kind == ATOM_SYMBOL && fc_state(fc, atom_name_cstr(argv[0])) >= 0) {
+        FnDefV1 *init = fc_def(fc, "metta:state-init", 1u);
+        if (init) fc_queue(fc, init);
+        return fc_effect(fc, r, "metta:get-state#1", "rc_metta_get_state", "a state of the programs (rc_metta_effects.h)",
+                         (const Atom *const *)argv, 1u, 1u, out);
+    }
+    if (!strcmp(name, "change-state!") && arity == 2u && argv[0]->kind == ATOM_SYMBOL && fc_state(fc, atom_name_cstr(argv[0])) >= 0)
+        return fc_effect(fc, r, "metta:change-state!#2", "rc_metta_change_state", "a state of the programs (rc_metta_effects.h)",
+                         (const Atom *const *)argv, 2u, 1u, out);
+    /* a space's first use asks its first rows (metta:space-init) */
+    if ((!strcmp(name, "add-atom") || !strcmp(name, "remove-atom")) && arity == 2u && argv[0]->kind == ATOM_SYMBOL &&
+        fc_space(fc, atom_name_cstr(argv[0]))) {
+        FnDefV1 *init = fc_def(fc, "metta:space-init", 1u);
+        if (init) fc_queue(fc, init);
+    }
+    if (!strcmp(name, "collapse") && arity == 1u && fc_head_is(argv[0], "match", 4u) &&
+        argv[0]->expr.elems[1]->kind == ATOM_SYMBOL && fc_space(fc, atom_name_cstr((Atom *)argv[0]->expr.elems[1]))) {
+        FnDefV1 *init = fc_def(fc, "metta:space-init", 1u);
+        if (init) fc_queue(fc, init);
+    }
+    if (!strcmp(name, "add-atom") && arity == 2u && argv[0]->kind == ATOM_SYMBOL && fc_space(fc, atom_name_cstr(argv[0])))
+        return fc_effect(fc, r, "metta:space-add#2", "rc_metta_space_add", "a space of the programs (rc_metta_effects.h)",
+                         (const Atom *const *)argv, 2u, 3u, out);
+    if (!strcmp(name, "remove-atom") && arity == 2u && argv[0]->kind == ATOM_SYMBOL && fc_space(fc, atom_name_cstr(argv[0])))
+        return fc_effect(fc, r, "metta:space-remove#2", "rc_metta_space_remove", "a space of the programs (rc_metta_effects.h)",
+                         (const Atom *const *)argv, 2u, 3u, out);
+    if (!strcmp(name, "collapse") && arity == 1u && fc_head_is(argv[0], "match", 4u)) {
+        const Atom *q = argv[0], *sp = q->expr.elems[1];
+        if (sp->kind == ATOM_SYMBOL && !strcmp(atom_name_cstr((Atom *)sp), "&self"))
+            return fc_facts(fc, r, q->expr.elems[2], q->expr.elems[3], out);
+        if (sp->kind == ATOM_SYMBOL && fc_space(fc, atom_name_cstr((Atom *)sp))) {
+            /* the pattern and the template as data, each variable not bound before a placeholder */
+            size_t nv = fc_count_vars(q->expr.elems[2]) + fc_count_vars(q->expr.elems[3]) + 1u, nn = 0;
+            const char **names = arena_alloc(&fc->arena, nv * sizeof *names);
+            const Atom *es[3] = {sp, fc_placeholders(fc, r, q->expr.elems[2], names, &nn),
+                                 fc_placeholders(fc, r, q->expr.elems[3], names, &nn)};
+            return fc_effect(fc, r, "metta:space-match#3", "rc_metta_space_match", "a space of the programs (rc_metta_effects.h)",
+                             es, 3u, 7u, out);
+        }
+    }
+    if (!strcmp(name, "collapse") && arity == 1u && argv[0]->kind == ATOM_EXPR && argv[0]->expr.len == 2u &&
+        argv[0]->expr.elems[0]->kind == ATOM_SYMBOL && !strncmp(atom_name_cstr(argv[0]->expr.elems[0]), "gslt:entry:", 11u) &&
+        fc_head_is(argv[0]->expr.elems[1], "quote", 2u)) {
+        /* the module's entry run nested: ((gslt:result:ENTRY VALUE)), or () */
+        const char *entry = atom_name_cstr(argv[0]->expr.elems[0]) + 11u;
+        const Atom *es[2] = {atom_string(&fc->arena, entry), argv[0]->expr.elems[1]->expr.elems[1]};
+        return fc_effect(fc, r, "metta:nested-entry#2", "rc_metta_nested_entry", "the module's entry run in a heap of its own (rc_metta_effects.h)",
+                         es, 2u, 3u, out);
+    }
+    bool native_ns = !strncmp(name, "__cetta_lib_", 12u);
+    for (size_t i = 0; !native_ns && i < g_rulec_native_namespace_count; i++)
+        if (!strncmp(name, g_rulec_native_namespaces[i], strlen(g_rulec_native_namespaces[i])) && !fc_def(fc, name, arity))
+            native_ns = true;
+    if (native_ns && arity <= 3u) {
+        static const char *const nj[4] = {"metta:native-library#1", "metta:native-library#2", "metta:native-library#3", "metta:native-library#4"};
+        static const char *const nc[4] = {"rc_metta_native_library_0", "rc_metta_native_library_1", "rc_metta_native_library_2", "rc_metta_native_library_3"};
+        const Atom *es[4] = {h, arity > 0 ? argv[0] : NULL, arity > 1 ? argv[1] : NULL, arity > 2 ? argv[2] : NULL};
+        return fc_effect(fc, r, nj[arity], nc[arity], "a native operation of CeTTa's libraries (rc_metta_effects.h)",
+                         es, arity + 1u, 1u, out);
+    }
+    /* forms this reading has none of, and operations the PeTTa lane's evaluator owns (not its grounded
+     * dispatch) that no table here holds: refused, never data */
+    static const char *const refused[] = {"collapse", "superpose", "match", "add-atom", "remove-atom", "bind!",
+                                          "new-state", "get-state", "change-state!", "new-space", "import!", "unify",
+                                          "chain", "eval", "function", "return", "sealed",
+                                          "foldl-atom", "map-atom", "filter-atom", "foldl", "maplist", "append",
+                                          "length", "reverse", "member", "first", "last", "concat", "decons",
+                                          "sort", "msort", "min-atom", "max-atom", "id", "progn", "prog1", "foldall",
+                                          "intersection-atom", "exclude-item", "list_to_set", "reduce",
+                                          "xor", "implies", "=?", "=", "=alpha"};
+    for (size_t i = 0; i < sizeof refused / sizeof *refused; i++)
+        if (!strcmp(name, refused[i])) return fc_refuse(fc, "it asks %s, which a module of rules has no reading of", name);
+    FnDefV1 *d = fc_def(fc, name, arity);
+    bool bad = false;
+    const char *op = NULL;
+    const char *jname = d ? d->jname : fc_op(fc, name, arity, &bad);
+    const char *libop = NULL;
+    if (!jname && !bad) jname = fc_library(fc, name, arity, &libop, &bad);
+    if (bad) return FC_ERR;
+    (void)op;
+    /* another grounded operation of the PeTTa lane: asked by its name (CeTTa's grounded dispatch) */
+    const char *grounded = NULL;
+    if (!jname && arity <= 3u && (symbol_flags(g_symbols, h->sym_id) & CETTA_SYMBOL_FLAG_CORE_GROUNDED_OP)) {
+        static const char *const gj[4] = {"metta:grounded#1", "metta:grounded#2", "metta:grounded#3", "metta:grounded#4"};
+        static const char *const gc[4] = {"rc_metta_grounded_0", "rc_metta_grounded_1", "rc_metta_grounded_2", "rc_metta_grounded_3"};
+        if (!fc_block(fc, gj[arity], arity + 1u, gc[arity], "a grounded operation of the PeTTa lane by its name (rc_metta_ops.h)")) return FC_ERR;
+        jname = gj[arity];
+        grounded = name;
+    }
+    /* a function of a host's namespace: the host's block */
+    if (!jname && !d && fc_host_namespace(name, arity)) {
+        char *cfn = fc_host_cfn(name, arity), *hj = str_printf("host:%s#%zu", name, arity);
+        if (!cfn || !hj) { free(cfn); free(hj); return FC_ERR; }
+        /* the block's C name lives as long as the compilation: kept in the arena */
+        char *kept = arena_alloc(&fc->arena, strlen(cfn) + 1u);
+        memcpy(kept, cfn, strlen(cfn) + 1u);
+        free(cfn);
+        int st = fc_effect(fc, r, hj, kept, "an operation of the host (its namespace is the host's)",
+                           (const Atom *const *)argv, arity, 0u, out);
+        free(hj);
+        return st;
+    }
+    /* a function of a program's namespace that no program defines (a name alone, of no arguments,
+     * is a marker the PeTTa lane leaves as it is: data) */
+    if (!jname && arity > 0u && !fc_is_pattern_ctor(fc, name, arity)) {
+        const char *colon = strchr(name, ':');
+        for (size_t i = 0; colon && i < fc->ndefs; i++)
+            if (!strncmp(fc->defs[i].name, name, (size_t)(colon - name) + 1u))
+                return fc_refuse(fc, "it calls %s, which no program defines", name);
+    }
+    if (jname) {
+        if (d) fc_queue(fc, d);
+        size_t n = arity + (libop || grounded ? 1u : 0u);
+        char **args = calloc(n ? n : 1u, sizeof *args);
+        if (!args) return FC_ERR;
+        char jcopy[128];
+        snprintf(jcopy, sizeof jcopy, "%s", jname);
+        int s = FC_OK;
+        size_t at = 0;
+        if (libop) {
+            char *lit = str_printf("\"%s\"", libop);
+            if (!lit || !fc_declare(fc, lit, NAME_STRING, 0)) { free(lit); free(args); return FC_ERR; }
+            RBufV1 lb = {0};
+            fc_app(&lb, lit, NULL, 0);
+            free(lit);
+            args[at++] = (char *)lb.bytes;
+        } else if (grounded) {
+            if (!fc_declare(fc, grounded, NAME_SYMBOL, 0)) { free(args); return FC_ERR; }
+            RBufV1 lb = {0};
+            fc_app(&lb, grounded, NULL, 0);
+            args[at++] = (char *)lb.bytes;
+        }
+        s = fc_args(fc, r, (const Atom *const *)argv, arity, args + at);
+        if (s == FC_OK && !fc_call(fc, r, jcopy, args, n, out)) s = FC_ERR;
+        if (s == FC_OK) fc_free_args(args, n);
+        else if (libop || grounded) free(args[0]);
+        free(args);
+        return s;
+    }
+    /* an expression of another head: data, its arguments evaluated */
+    char *ctor = str_printf("(%s %zu)", name, arity);
+    if (!ctor || !fc_declare(fc, ctor, NAME_EXPRESSION, arity)) { free(ctor); return FC_ERR; }
+    char **args = calloc(arity ? arity : 1u, sizeof *args);
+    int s = args ? fc_args(fc, r, (const Atom *const *)argv, arity, args) : FC_ERR;
+    if (s == FC_OK) { fc_app(out, ctor, args, arity); fc_free_args(args, arity); }
+    free(args);
+    free(ctor);
+    return s;
+}
+
+/* ---- functions and capabilities ---- */
+
+static bool fc_compile_def(FnCV1 *fc, FnDefV1 *d) {
+    fc->where = d->jname;
+    if (!fc_declare(fc, d->jname, NAME_JUDGMENT, d->arity)) return false;
+    for (size_t q = 0; q < d->n; q++) {
+        const Atom *head = d->heads[q];
+        FnRuleV1 r = {0};
+        FnNamesV1 newvars = {0};
+        RBufV1 lhs = {0}, rhs = {0};
+        char **args = calloc(d->arity ? d->arity : 1u, sizeof *args);
+        int s = args ? FC_OK : FC_ERR;
+        /* the arguments' patterns; one rulec does not read is a variable matched after */
+        const Atom **later = calloc(d->arity ? d->arity : 1u, sizeof *later);
+        char **latervar = calloc(d->arity ? d->arity : 1u, sizeof *latervar);
+        for (size_t a = 0; a < d->arity && s == FC_OK; a++) {
+            const Atom *p = head->expr.elems[a + 1u];
+            RBufV1 b = {0};
+            if (fc_native_pattern(p)) {
+                g_fc_lhs = true;
+                s = fc_bind_pattern(fc, &r, p, &b, &newvars);
+                g_fc_lhs = false;
+            } else {
+                latervar[a] = fc_fresh(fc, &r, "a");
+                later[a] = p;
+                if (latervar[a]) fc_fvar(&b, latervar[a]);
+                else s = FC_ERR;
+            }
+            args[a] = (char *)b.bytes;
+        }
+        for (size_t a = 0; a < d->arity && s == FC_OK; a++) {
+            if (!later[a]) continue;
+            RBufV1 v = {0};
+            fc_fvar(&v, latervar[a]);
+            s = fc_match(fc, &r, later[a], (char *)v.bytes);
+            free(v.bytes);
+        }
+        if (s == FC_OK) {
+            fc_app(&lhs, d->jname, args, d->arity);
+            s = fc_expr(fc, &r, d->bodies[q], &rhs);
+        }
+        if (s == FC_OK) fc_rule(fc, &r, d->jname, (char *)lhs.bytes, (char *)rhs.bytes);
+        if (args) { fc_free_args(args, d->arity); free(args); }
+        if (latervar) { fc_free_args(latervar, d->arity); free(latervar); }
+        free(later);
+        free(lhs.bytes);
+        free(rhs.bytes);
+        free(newvars.items);
+        fr_free(&r);
+        if (s == FC_ERR) return false;
+    }
+    return true;
+}
+
+/* the capability's judgment REL:BITS(inputs) ~> F(inputs), its realization (let ?x (F ?a0 ..)
+ * (quote (REL ?a0 .. ?x))) */
+static bool fc_compile_capability(FnCV1 *fc, const char *jname, const char *function, size_t inputs) {
+    FnDefV1 *d = fc_def(fc, function, inputs);
+    if (!d) return rulec_error(fc->error, fc->error_size,
+                               "rulec-direct: the capability %s is realized by %s#%zu, which the functions do not define",
+                               jname, function, inputs);
+    fc_queue(fc, d);
+    FnRuleV1 r = {0};
+    char **args = calloc(inputs ? inputs : 1u, sizeof *args);
+    for (size_t i = 0; i < inputs; i++) {
+        char name[32];
+        snprintf(name, sizeof name, "%%i%zu", i);
+        RBufV1 v = {0};
+        fc_fvar(&v, name);
+        args[i] = (char *)v.bytes;
+        fr_add_var(&r, name);
+    }
+    RBufV1 lhs = {0}, rhs = {0};
+    fc_app(&lhs, jname, args, inputs);
+    bool ok = fc_call(fc, &r, d->jname, args, inputs, &rhs);
+    if (ok) fc_rule(fc, &r, jname, (char *)lhs.bytes, (char *)rhs.bytes);
+    fc_free_args(args, inputs);
+    free(args);
+    free(lhs.bytes);
+    free(rhs.bytes);
+    fr_free(&r);
+    return ok;
+}
+
+/* every function queued, compiled */
+static bool fc_drain(FnCV1 *fc) {
+    while (fc->done < fc->nqueue)
+        if (!fc_compile_def(fc, &fc->defs[fc->queue[fc->done++]])) return false;
+    return !fc->rows.nomem || rulec_error(fc->error, fc->error_size, "rulec-direct: out of memory");
+}
+
 static bool rule_of_mode(const DirectRuleV1 *rule, const DirectBindingModeV1 *m) {
     const Atom *h = rule->head;
     return (size_t)h->expr.len - 1u == m->arity && strcmp(atom_name_cstr(h->expr.elems[0]), m->relation) == 0;
@@ -760,8 +3227,11 @@ bool cetta_gslt_render_rulec_v1(
     char *error, size_t error_size) {
     DirectOperatorsV1 heads = {0}, capabilities = {0}, queried = {0};
     NamesV1 names = {0};
+    ExtCapsV1 ext_caps = {0};
     RBufV1 rows = {0}, wire = {0}, bind = {0};
     char *admitted = NULL, *admitted_sort = NULL;
+    FnCV1 fc = {.names = &names, .error = error, .error_size = error_size};
+    bool functions = g_rulec_function_path_count > 0;
     bool ok = false;
     *wire_out = *bindings_out = NULL;
     *wire_len = *bindings_len = 0;
@@ -777,14 +3247,19 @@ bool cetta_gslt_render_rulec_v1(
     }
     bool used_same = false;
     ReadingV1 x = {.rules = rules, .modes = modes, .heads = &heads, .capabilities = &capabilities,
-                   .queried = &queried, .used_same = &used_same, .error = error, .error_size = error_size};
+                   .moded_caps = modes->capabilities, .queried = &queried, .names = &names,
+                   .ext_caps = &ext_caps, .used_same = &used_same, .functions = functions,
+                   .error = error, .error_size = error_size};
+    if (functions && !fc_load(&fc)) goto done;
     /* the constructors: every operator of the composition, every atom of the rules read */
     for (size_t i = 0; i < operators->len; i++) {
         char *n = str_printf("(%s %zu)", operators->items[i].name, operators->items[i].arity);
         if (!n || !names_add(&names, n, NAME_EXPRESSION, "Term", operators->items[i].arity, error, error_size)) goto done;
     }
-    static const char *const others[] = {"other integer", "other string", "other symbol", "other expression"};
-    for (size_t i = 0; i < 4u; i++) {
+    /* the constructors standing for the other integers, strings, symbols and expressions, and the
+     * empty expression's literal () */
+    static const char *const others[] = {"other integer", "other string", "other symbol", "other expression", "()"};
+    for (size_t i = 0; i < 5u; i++) {
         char *n = str_printf("%s", others[i]);
         if (!n || !names_add(&names, n, NAME_OTHER, "Term", 0u, error, error_size)) goto done;
     }
@@ -843,6 +3318,51 @@ bool cetta_gslt_render_rulec_v1(
             nrules++;
         }
     }
+    /* the capabilities realized by functions, compiled from the functions: each whose functions all
+     * have a reading here (tried first on its own); any other stays the host's external C, named */
+    if (functions) {
+        for (size_t i = 0; i < ext_caps.len; i++) {
+            ExtCapV1 *ec = &ext_caps.items[i];
+            if (!ec->function) continue;
+            size_t inputs = 0;
+            for (size_t a = 0; a < ec->arity; a++) inputs += ec->bits[a] == '1';
+            char why[1024] = "";
+            NamesV1 trial_names;
+            if (!names_copy(&trial_names, &names)) goto nomem;
+            /* its own names, its helpers numbered after the module's */
+            FnCV1 trial = {.names = &trial_names, .helpers = fc.helpers, .error = why, .error_size = sizeof why};
+            bool readable = fc_load(&trial) && fc_compile_capability(&trial, ec->name, ec->function, inputs) &&
+                            fc_drain(&trial);
+            fc_free(&trial);
+            names_free(&trial_names);
+            if (!readable) {
+                fprintf(stderr, "rulec-direct: %s stays the host's (%s): %s\n", ec->name, ec->c_fn, why);
+                ec->function = NULL;
+                continue;
+            }
+            if (!fc_compile_capability(&fc, ec->name, ec->function, inputs) || !fc_drain(&fc)) goto done;
+        }
+        /* the functions the host calls by their judgments */
+        for (size_t i = 0; i < g_rulec_function_entry_count; i++) {
+            const char *entry = g_rulec_function_entries[i];
+            const char *hash = strrchr(entry, '#');
+            FnDefV1 *d = NULL;
+            if (hash) {
+                char *name = str_printf("%.*s", (int)(hash - entry), entry);
+                d = name ? fc_def(&fc, name, (size_t)strtoul(hash + 1, NULL, 10)) : NULL;
+                free(name);
+            }
+            if (!d) {
+                rulec_error(error, error_size, "rulec-direct: the function entry %s is no function of the programs", entry);
+                goto done;
+            }
+            fc_queue(&fc, d);
+            if (!fc_drain(&fc)) goto done;
+        }
+        if (fc.rows.len) rb_put(&rows, (const char *)fc.rows.bytes, fc.rows.len);
+        nrules += fc.nrules;
+        if (fc.used_same) used_same = true;
+    }
     if (admitted) {
         rb_puts(&rows, "(ScopedRewriteRuleV1 ");
         rb_wire_string(&rows, admitted, strlen(admitted));
@@ -894,7 +3414,7 @@ bool cetta_gslt_render_rulec_v1(
     rb_printf(&wire, "(wire-end %zu %zu 0 %zu)\n", ntypes, nterms, nrules);
     /* the binding table */
     rb_puts(&bind, "; GSLT terms and ground relations in C (native/gslt_rulec_direct_v1.c)\n");
-    rb_puts(&bind, "(rep \"Term\" atoms \"other integer\" \"other string\" \"other symbol\" \"other expression\")\n");
+    rb_puts(&bind, "(rep \"Term\" atoms \"other integer\" \"other string\" \"other symbol\" \"other expression\" \"()\")\n");
     if (source) rb_puts(&bind, "(atoms-source \"Term\" \"(cons 2)\" \"(cp 1)\" \"nil\")\n");
     if (used_same)
         rb_puts(&bind, "(test \"equal\" \"" SAME_RELATION "\" (term-equal) \"trusted\" "
@@ -903,6 +3423,49 @@ bool cetta_gslt_render_rulec_v1(
         const GroundRelationV1 *gr = ground_relation(queried.items[i].name, queried.items[i].arity);
         rb_printf(&bind, "(test \"%s\" \"%s\" (%s) \"trusted\" ", gr->name, gr->name, gr->component);
         rb_wire_string(&bind, gr->why, strlen(gr->why));
+        rb_puts(&bind, ")\n");
+    }
+    if (fc.used_ctor)
+        rb_puts(&bind, "(test \"ctor-different\" \"%ctor-different\" (ctor-different) \"trusted\" "
+                       "\"a first-match dispatch's default: the value has none of the constructors of the patterns before it\")\n");
+    for (size_t i = 0; i < fc.nblocks; i++) {
+        rb_puts(&bind, "(block ");
+        rb_wire_string(&bind, fc.blocks[i].judgment, strlen(fc.blocks[i].judgment));
+        rb_puts(&bind, " ");
+        rb_wire_string(&bind, fc.blocks[i].judgment, strlen(fc.blocks[i].judgment));
+        rb_puts(&bind, " ");
+        rb_wire_string(&bind, fc.blocks[i].cfn, strlen(fc.blocks[i].cfn));
+        rb_puts(&bind, " \"trusted\" ");
+        rb_wire_string(&bind, fc.blocks[i].why, strlen(fc.blocks[i].why));
+        rb_puts(&bind, ")\n");
+    }
+    /* a capability compiled from its functions is a region: they are pure (nothing they reach keeps a
+     * term they are given), so what a call allocates and its value does not reach is garbage when it
+     * returns */
+    for (size_t i = 0; i < ext_caps.len; i++) {
+        const ExtCapV1 *ec = &ext_caps.items[i];
+        if (!ec->function) continue;
+        rb_puts(&bind, "(region ");
+        rb_wire_string(&bind, ec->name, strlen(ec->name));
+        rb_puts(&bind, " ");
+        rb_wire_string(&bind, ec->name, strlen(ec->name));
+        rb_puts(&bind, " \"trusted\" \"a capability compiled from MeTTa functions, which are pure: what its call allocates "
+                       "and its value does not reach is garbage when it returns\")\n");
+    }
+    for (size_t i = 0; i < ext_caps.len; i++) {
+        const ExtCapV1 *ec = &ext_caps.items[i];
+        if (ec->function) continue;
+        char *why = str_printf("moded external capability %s/%zu (%s)", ec->rel, ec->arity, ec->bits);
+        if (!why) goto nomem;
+        rb_puts(&bind, "(block ");
+        rb_wire_string(&bind, ec->name, strlen(ec->name));
+        rb_puts(&bind, " ");
+        rb_wire_string(&bind, ec->name, strlen(ec->name));
+        rb_puts(&bind, " ");
+        rb_wire_string(&bind, ec->c_fn, strlen(ec->c_fn));
+        rb_puts(&bind, " \"trusted\" ");
+        rb_wire_string(&bind, why, strlen(why));
+        free(why);
         rb_puts(&bind, ")\n");
     }
     if (wire.nomem || bind.nomem || rows.nomem) goto nomem;
@@ -916,11 +3479,13 @@ bool cetta_gslt_render_rulec_v1(
 nomem:
     rulec_error(error, error_size, "rulec-direct: out of memory");
 done:
+    fc_free(&fc);
     free(admitted);
     free(admitted_sort);
     free(heads.items);
     free(capabilities.items);
     free(queried.items);
+    ext_caps_free(&ext_caps);
     names_free(&names);
     free(rows.bytes);
     free(wire.bytes);
@@ -936,10 +3501,16 @@ done:
 int rulec_main(int argc, char **argv);
 
 static char *g_rulec_output;
+static char *g_rulec_safepoint;
 
 void cetta_gslt_rulec_set_output_v1(const char *c_path) {
     free(g_rulec_output);
     g_rulec_output = c_path ? str_printf("%s", c_path) : NULL;
+}
+
+void cetta_gslt_rulec_set_safepoint_v1(const char *safepoint) {
+    free(g_rulec_safepoint);
+    g_rulec_safepoint = safepoint ? str_printf("%s", safepoint) : NULL;
 }
 
 static bool write_file(const char *path, const uint8_t *bytes, size_t n, char *error, size_t error_size) {
@@ -992,10 +3563,30 @@ bool cetta_gslt_rulec_compile_v1(
     if (!write_file(wire_path, wire, wire_len, error, error_size) ||
         !write_file(bind_path, bindings, bindings_len, error, error_size))
         goto done;
-    char *argv[] = {"rulec", wire_path, "--bindings", bind_path, "--dag", dag_path, "--census", census_path,
-                    "--include-rt", "native/rule_runtime/rc_rt.h", "--component-prefix", "native/rule_components/",
-                    "--source-digest", digest, "--emit", c_path, NULL};
-    int status = rulec_main((int)(sizeof argv / sizeof *argv) - 1, argv);
+    char *argv[20];
+    int argc = 0;
+    argv[argc++] = "rulec";
+    argv[argc++] = wire_path;
+    argv[argc++] = "--bindings";
+    argv[argc++] = bind_path;
+    argv[argc++] = "--dag";
+    argv[argc++] = dag_path;
+    argv[argc++] = "--census";
+    argv[argc++] = census_path;
+    argv[argc++] = "--include-rt";
+    argv[argc++] = "native/rule_runtime/rc_rt.h";
+    argv[argc++] = "--component-prefix";
+    argv[argc++] = "native/rule_components/";
+    argv[argc++] = "--source-digest";
+    argv[argc++] = digest;
+    if (g_rulec_safepoint) {
+        argv[argc++] = "--safepoint";
+        argv[argc++] = g_rulec_safepoint;
+    }
+    argv[argc++] = "--emit";
+    argv[argc++] = c_path;
+    argv[argc] = NULL;
+    int status = rulec_main(argc, argv);
     if (status != 0) {
         rulec_error(error, error_size, "rulec-direct: rulec refused the module (%s; its reasons are above)", wire_path);
         goto done;

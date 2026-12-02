@@ -1431,6 +1431,10 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
         if (observation)
             frame->observation = eval_observation_demand_enter(
                 (CettaObservationDemand){ .completion = CETTA_OBSERVATION_COMPLETE_BAG });
+        else if (head == g_builtin_syms.let || head == g_builtin_syms.let_star ||
+                 head == g_builtin_syms.if_text || head == g_builtin_syms.case_text ||
+                 head == g_builtin_syms.switch_text)
+            frame->observation = eval_observation_operand_enter();
         bool atoms_only = observation || head == g_builtin_syms.case_text ||
             head == g_builtin_syms.switch_text || head == g_builtin_syms.assert_text ||
             head == g_builtin_syms.nop || head == g_builtin_syms.bind_bang;
@@ -1447,6 +1451,7 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
             &frame->child);
         return;
     }
+    eval_observation_demand_leave(&frame->observation);
     if (eval_is_reify_head(head)) {
         Atom **items = frame->child.len
             ? arena_alloc(a, sizeof(Atom *) * (size_t)frame->child.len) : NULL;
@@ -1463,10 +1468,19 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
         return;
     }
     if (head == g_builtin_syms.bind_bang) {
-        Atom *first = frame->child.len
-            ? outcome_atom_materialize(a, &frame->child.items[0]) : NULL;
-        bind_publish_value(a, frame->atom, first,
-            &frame->env, frame->preserve_bindings, frame->target);
+        if (eval_uses_fork_he_laws()) {
+            for (CettaCount index = 0u; index < frame->child.len; index++) {
+                Atom *value = outcome_atom_materialize(a, &frame->child.items[index]);
+                if (!atom_is_legacy_empty_sentinel(value))
+                    bind_publish_value(a, frame->atom, value,
+                        &frame->env, frame->preserve_bindings, frame->target);
+            }
+        } else {
+            Atom *first = frame->child.len
+                ? outcome_atom_materialize(a, &frame->child.items[0]) : NULL;
+            bind_publish_value(a, frame->atom, first,
+                &frame->env, frame->preserve_bindings, frame->target);
+        }
         he_canonical_pop();
         return;
     }
@@ -1497,8 +1511,14 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
             for (CettaCount i = 0u; i < frame->child.len; i++) {
                 Outcome *out = &frame->child.items[i];
                 Atom *value = outcome_atom_materialize(a, out);
-                if (!atom_is_legacy_empty_sentinel(value))
-                    pairs[count++] = atom_expr2(a, value, bindings_capture_value(a, &out->env));
+                if (atom_is_legacy_empty_sentinel(value))
+                    continue;
+                Atom *capture = eval_uses_fork_he_laws()
+                    ? he_capture_written_bindings(
+                          a, expr_arg(frame->atom, 0u), &frame->env, &out->env)
+                    : bindings_capture_value(a, &out->env);
+                if (capture)
+                    pairs[count++] = atom_expr2(a, value, capture);
             }
             result = atom_expr(a, pairs, count);
         }
@@ -1523,11 +1543,13 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
         .position = &frame->index, .index = frame->index};
     Atom *value = outcome_atom_materialize(a, source);
     bool single = frame->child.len == 1u;
+    bool held_error = head == g_builtin_syms.let &&
+        atom_is_error(frame->live[0]) && eval_uses_fork_he_laws();
     if (frame->control.operation == CETTA_CONTROL_SEQUENCE && frame->phase == 1u) {
         frame->has_functions = frame->child.len > 0u;
         for (CettaCount i = 0u; i < frame->child.len; i++) {
             Atom *candidate = outcome_atom_materialize(a, &frame->child.items[i]);
-            bool error = atom_is_error(candidate);
+            bool error = !held_error && atom_is_error(candidate);
             frame->has_functions &= error;
             frame->has_non_functions |= !error && !atom_is_legacy_empty_sentinel(candidate);
         }
@@ -1647,7 +1669,8 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
     frame->index++;
     if (atom_is_legacy_empty_sentinel(value))
         return;
-    if ((frame->selected && atom_is_error(value)) || frame->has_functions) {
+    if ((frame->selected && !held_error && atom_is_error(value)) ||
+        frame->has_functions) {
         if (frame->selected && frame->has_non_functions)
             return;
         Bindings empty;
@@ -1667,6 +1690,26 @@ static void he_canonical_resume_control(HeCanonicalFrame *frame) {
         Bindings visible;
         if (bindings_project_body_visible_env(a, body,
                 bindings_builder_bindings(&matched), &visible)) {
+            if (pattern->kind != ATOM_VAR &&
+                atom_head_symbol_id(body) == g_builtin_syms.collapse_bind &&
+                expr_nargs(body) == 1u && eval_uses_fork_he_laws()) {
+                /* The operand evaluates with the bindings. The observer
+                 * keeps the written variables as the roots of its capture. */
+                Bindings environment;
+                bindings_init(&environment);
+                if (bindings_try_merge_live(&environment, &frame->env) &&
+                    bindings_try_merge_live(&environment, &visible)) {
+                    Atom *operand = bindings_apply_if_vars(
+                        &environment, a, expr_arg(body, 0u));
+                    he_canonical_control_schedule(frame->space, a, body, NULL,
+                        operand, frame->fuel, &environment, frame->preserve_bindings,
+                        frame->query_closed, false, &frame->paths);
+                }
+                bindings_free(&environment);
+                bindings_free(&visible);
+                bindings_builder_free(&matched);
+                return;
+            }
             body = bindings_apply_projected_body_visible(&visible, a, body);
             Bindings empty;
             bindings_init(&empty);
@@ -1842,7 +1885,7 @@ static void he_canonical_dispatch_call(HeCanonicalFrame *frame, Outcome *call) {
             bool handled = dispatch_native_invocation(frame->space, a,
                 &(CettaInvocation){.head = binding_value_from_atom(head),
                     .supplied = {.atoms = source->expr.elems + 1u, .count = nargs}},
-                &produced);
+                frame->typed, &produced);
             Atom *value = NULL;
             if (handled && sequence_native_call(
                     frame->space, a, produced, eval_grounded_result_is_final(),
@@ -2678,8 +2721,12 @@ static bool he_canonical_complete_instruction_return(HeCanonicalFrame *frame) {
     Outcome *source = &frame->work.items[frame->path_index++];
     Atom *value = outcome_atom_materialize(frame->arena, source);
     HeInstructionCompletion completion = he_instruction_completion(
-        frame->arena, value, frame->type, frame->typed, false);
+        frame->arena, value, frame->type, frame->control.operation, frame->typed, false);
     if (completion == HE_INSTRUCTION_OMIT) return true;
+    if (completion == HE_INSTRUCTION_HELD) {
+        outcome_set_add_existing(&frame->paths, source);
+        return true;
+    }
     if (completion == HE_INSTRUCTION_REFUSAL) {
         if (frame->typed) value = he_instruction_refusal_readback(frame->live[0], frame->atom, frame->control);
         CettaCount before = frame->paths.len;
@@ -2736,6 +2783,7 @@ static void he_canonical_resume_instruction(HeCanonicalFrame *frame) {
     if (!frame->phase) {
         if (source_chain) {
             frame->phase = 1u;
+            frame->observation = eval_observation_operand_enter();
             he_canonical_push(HE_CANONICAL_CALLER, frame->space, a,
                 expr_arg(frame->atom, control.source), NULL, frame->fuel,
                 &frame->env, true, &frame->child);
@@ -2750,6 +2798,7 @@ static void he_canonical_resume_instruction(HeCanonicalFrame *frame) {
         return;
     }
     if (frame->phase == 1u) {
+        eval_observation_demand_leave(&frame->observation);
         if (frame->index >= frame->child.len) {
             frame->phase = he_retained_execution_active() ? 5u : 3u;
             frame->index = 0u;
@@ -2790,7 +2839,8 @@ static void he_canonical_resume_instruction(HeCanonicalFrame *frame) {
             !eval_unwinding()) {
             Outcome *source = &frame->work.items[0];
             Atom *value = outcome_atom_materialize(a, source);
-            if (he_instruction_completion(a, value, frame->type, true, true) ==
+            if (he_instruction_completion(a, value, frame->type, control.operation,
+                                          true, true) ==
                     HE_INSTRUCTION_TAIL) {
                 frame->phase = 5u;
                 he_canonical_tail_push(frame, value, frame->type,
@@ -2808,7 +2858,7 @@ static void he_canonical_resume_instruction(HeCanonicalFrame *frame) {
             Outcome *source = &frame->work.items[frame->index++];
             Atom *value = outcome_atom_materialize(a, source);
             HeInstructionCompletion completion = he_instruction_completion(
-                a, value, frame->type, frame->typed, false);
+                a, value, frame->type, control.operation, frame->typed, false);
             if (completion == HE_INSTRUCTION_OMIT)
                 return;
             if (completion == HE_INSTRUCTION_REFUSAL) {
@@ -2816,6 +2866,8 @@ static void he_canonical_resume_instruction(HeCanonicalFrame *frame) {
                     value = he_instruction_refusal_readback(
                         frame->live[0], frame->atom, control);
                 outcome_set_add(&frame->paths, value, &source->env);
+            } else if (completion == HE_INSTRUCTION_HELD) {
+                outcome_set_add_existing(&frame->paths, source);
             } else {
                 he_canonical_push(HE_CANONICAL_CALLER, frame->space, a,
                     value, frame->type, frame->fuel, &source->env,

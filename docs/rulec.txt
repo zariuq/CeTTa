@@ -204,16 +204,21 @@ id), RC_KID_<rep>(x, i), RC_NUL_<rep>(c), RC_MK<n>_<rep>(c, ...).  Kinds:
                             run's input (an immediate start << 31 | end) or an interned string
                             (rc_slices.h); the input is given with rc_bytes_input; one such sort per
                             module; never compared by identity, never held across calls
-  atoms INT STRING SYMBOL EXPRESSION
+  atoms INT STRING SYMBOL EXPRESSION [EMPTY]
                             MeTTa atoms (rc_atoms.h): constructor applications as heap terms,
                             integers as immediates (beyond 62 bits a tagged byte string), strings and
                             other symbols as tagged byte strings, other expressions as heap terms
                             tagged EXPRESSION; a nullary constructor named by a decimal integer or a
                             quoted string stands for that literal (the view reads an integer or a
-                            string as its literal's constructor), and the four named stand for the
-                            atoms that are none of the sort's constructors; equality is structural;
-                            one atoms sort per module.  (atoms-source SORT CONS CP NIL) makes the
-                            run's source (rc_atoms_set_source) a value: the list (CONS (CP n) ...)
+                            string as its literal's constructor), EMPTY, when given, for the empty
+                            expression (), and the four named stand for the atoms that are none of
+                            the sort's constructors; equality is structural; one atoms sort per
+                            module.  A string literal is a static term, built where it is written;
+                            the CeTTa bridge (rc_cetta_bridge.h) shares the terms of a symbol (one per
+                            symbol, carrying its symbol id), of the booleans, of the strings of one
+                            ASCII character and of the empty string and expression.
+                            (atoms-source SORT CONS CP NIL) makes the run's source
+                            (rc_atoms_set_source) a value: the list (CONS (CP n) ...)
                             ending in NIL of its scalars, read through cursors (position << 3 | 2)
                             decoded as they are read
 
@@ -284,6 +289,7 @@ rulec --bindings FILE.  One row per line, S-expressions:
   (block NAME JUDGMENT COMPONENT LABEL JUSTIFICATION)
   (test NAME RELATION COMPONENT LABEL JUSTIFICATION)
   (memo NAME JUDGMENT LABEL JUSTIFICATION)
+  (region NAME JUDGMENT LABEL JUSTIFICATION)
   (law NAME JUDGMENT RESULT LABEL JUSTIFICATION)
 
 COMPONENT is one of
@@ -316,11 +322,28 @@ glue (rc_bind_<k>).
 test: the relation's queries, every argument bound, are answered by a component on the atoms sort:
 (term-equal), (term-different) (the two values are, are not, the same atom), (int-less) a < b,
 (int-not-less) b <= a, (int-gap) a + 1 < b, (int-no-gap) b <= a + 1 (integers; no other value passes
-either), (unicode-scalar), (non-unicode-scalar) (an integer that is, is not, a Unicode scalar value).
-A test and its complement never both hold on the same arguments, which the overlap analysis uses.
+either), (unicode-scalar), (non-unicode-scalar) (an integer that is, is not, a Unicode scalar value),
+(ctor-different) (the sort's view reads the two values as different constructors: a rule that
+applies where no other rule's pattern has the value's constructor, the default of a first-match
+dispatch).  A test and its complement never both hold on the same arguments, and ctor-different
+never holds of two values of one constructor, which the overlap analysis uses.
 
 memo: the judgment's results are kept per arguments (all arguments and the result of interned,
-immediate or nullary-only sorts; the judgment must not reach the safepoint).  law: J(x, x) gives the
+immediate or nullary-only sorts; the judgment must not reach the safepoint).  region: a call of the
+judgment is a region (rc_rt.h, rc_region_begin / rc_region_end): what the call allocates and its
+value does not reach is freed when it returns, the value's young part copied to where the call
+began; the judgment's rules must be pure (no host relation keeps a term it is given), it reaches
+neither the safepoint nor a memo (rulec refuses either), and a region is left as it is while a host
+holds slots or roots that may point into it.  Inside a region the judgments it reaches also collect
+at their tail calls (rc_rt.h, rc_tail_collect): every call of one of them that is not a tail call
+marks the young space where it began (RC_TC_CALL, after its arguments are built), and at a tail call,
+where nothing of the caller is live but the callee's arguments, what the chain allocated since the
+mark and those arguments do not reach is freed, the survivors copied back; the next collection is
+due once the chain has allocated as much again as survived (1 MiB at least), so a loop of tail calls
+holds about twice what it keeps and copies each byte a bounded number of times on average.  A
+compaction keeps a chain of cons cells as one flat node of its elements (a cell inside the chain
+that something else holds becomes a slice of it when reached), and puts the survivors in what is
+left of the mark's chunk or in one chunk of their own right after it.  law: J(x, x) gives the
 nullary constructor RESULT without running J's rules; rulec requires J to cover every input.  A law
 and a memo may bind one judgment of two arguments: the law answers equal arguments before the
 tables are asked.
@@ -450,9 +473,120 @@ binding table answers by a test: different, the ground integer relations), the h
 right side.  A variable met again in a left side, or twice in one target, is a fresh variable tested
 equal to it (gslt:same, term-equal).
 
+MeTTa functions (petta-direct --functions FILE ...).  A capability whose PeTTa realization applies a
+function to its inputs, (let ?x (F ?a0 ..) (quote (NAME ?a0 .. ?x))), is compiled from F's equations
+in those programs (CeTTa's PeTTa lane) instead of called as external C: NAME:BITS(inputs) ~> F#N
+(inputs), each function a judgment F#N, its equations its rules, read call by value.  (if C T E) is a
+judgment of C's truth (%true, %false) with a rule for each; (let P V B) a premise whose target is P
+(a pattern of N elements whatever its head read through (%tuple N)), an expression pattern of a
+value that is no constructor's taken apart by car-atom and cdr-atom (no tuple is built); (case V
+...) a first-match decision tree, a column at a time, a rule per constructor its patterns have there
+and a default whose ctor-different tests exclude them, a column of literals (integers, strings, the
+empty expression) a dispatch on the literal's constructor, each branch's body a judgment of its own;
+(empty) no value.  A case column whose patterns are tuples (expressions whose head is not a
+symbol, () among them the tuple of none) or booleans reads its value through a view first
+(metta:tuple-view as (%tuple N), metta:truth-view as %true or %false; any other value as it is,
+which only the rows with a variable there take).  A name alone of no arguments that no program
+defines, and a call of a constructor some pattern of the programs is made of, are data, as the
+PeTTa lane leaves them.  Each capability compiled from functions is a region (section 6): a call's
+garbage is freed when it returns.
+The programs' effects are blocks of native/rule_components/rc_metta_effects.h: a state a program
+binds, (bind! &NAME (new-state INIT)), read by (get-state &NAME) and set by (change-state! &NAME V)
+(its INIT the function metta:state-init#1 of its name, asked at the first read no write preceded); a
+space a program binds, (bind! &NAME (new-space)), with (add-atom &NAME A) and (collapse (match &NAME
+PATTERN TEMPLATE)) (ground rows matched one way, PATTERN's new variables as placeholders); the
+programs' facts (their top-level expressions that are no equation), read by (collapse (match &self
+PATTERN TEMPLATE)) as a dispatch on the pattern's bound positions over the facts grouped by their
+values there (a relation of no fact is refused: a fact added while the program runs is the host's);
+(collapse (gslt:entry:ENTRY (quote CONFIG))) the module's own entry run in a heap of its own, its
+value answered as ((gslt:result:ENTRY V)); and (__cetta_lib_NAME ...), or a call in a namespace
+--native-namespace NS names, a native operation of CeTTa's libraries or modules by name
+(cetta_library_call_sessionless).  --host-namespace NS (a namespace) or NAME#ARITY (one function)
+makes the undefined functions it names blocks of the host, C functions rc_host_NAME_N.  lib/list's
+take, drop and reverse are blocks too (slices of a flat sequence; a flat reversal).
+The grounded operations they call (the atoms' structure, numbers, booleans, lib/str, lib/float,
+lib/integer and lib/binary by name, and the rest of CeTTa's grounded dispatch) are blocks of the
+binding table, realized by native/rule_components/rc_metta_ops.h on the atoms representation.  An
+expression value there is a flat array, a slice of one, a cons cell, or a text (the code points of a
+string read in place, as str:codepoints gives a text of 64 or more) (rc_atoms.h's sequences), so
+decons-atom and cons-atom take constant time; an expression whose head is a symbol S and whose other
+elements are N is the module's constructor (S N) whenever there is one; a truth value of the PeTTa
+lane read from an atom, whatever its spelling (true, True, false, False), is a boolean.  Each
+capability's functions are tried on their own first: one that reaches a form with no reading here (a
+nondeterministic form) or a function no program defines stays external C, and the compiler names
+it.  --function-entry NAME#ARITY compiles a function for the host to call by its judgment.
+Values a module keeps outside its heap are CeTTa's atoms where a native store keeps atoms
+(rc_metta_lift reads one as a static term, the same term for the same atom; rc_metta_lower writes a
+term back, the atom it was read from when it was read), static terms in its states and spaces.
+native/mutstore/mutstore_metta_ops.h is the heap of native/mutstore as such a host's blocks: the
+operations heap: of langdef/python/host_heap.metta, argument for argument.
+
 Hosts: tests/support/gslt_c_answers_v1.c includes a compiled program with the runtime and runs calls
 (recorded answers, or calls printed as the PeTTa target's entries collapse them); the Megalodon
 reader (native/megalodon/mg_reader_instance.c) is an instance of the runtime with a thread's heap per
 reading, its state kept between steps by its own safepoint, the file read through the source's
 cursors.  Gates: test-gslt-c-direct-v1 (the plain-BNF admission program against PeTTa's recorded
 answers; tests/langdef/gslt_c fixtures against the PeTTa target), test-megalodon-gslt-native.
+
+
+9. Compiling a Transform catalogue
+----------------------------------
+
+For an operational module, rulec reads the ordered Transform rules in the wire
+file. The following commands produce the textual catalogue and a C registration
+function for the shared Transform executor.
+
+    rulec kernel.wire --emit-tcalc-catalogue kernel.tcalc
+    rulec kernel.wire --emit-tcalc-native cetta_lean_rules kernel.c
+
+The generated plan selects candidates and describes each rule's takes, reads,
+guards and outputs. At run time the executor matches actual occurrences, checks
+the guards and commits a firing. The Lean module uses an ordered work queue.
+The inventory example in tests/tcalc/modules/StagedInventory.module uses the
+same compiler and executor.
+
+Both cetta --lang lean and lib_lean use the compiled Transform plan by default.
+rulec generates the registration in native/lean/generated/lean_kernel_program.c.
+LEAN_COMPILED=0 selects the comparison interpreter at build time. A load
+publishes a declaration when the verdict names it. A firing limit on the next
+declaration leaves the accepted prefix available to the session.
+
+    make regen-lean-module
+    make test-native-lean-host
+    make bench-lean-repros
+    make bench-lean-compile
+
+Regeneration compares the module's textual projection with the packaged
+catalogue before replacing the plan. The host test exercises CLI and MeTTa
+entry points. The benchmarks report term interning, collection and declaration
+costs. benchmarks/lean/run.py includes the comparison build command.
+For Arena inputs, tests/lean/compare_checkers.py --arena-expectations checks
+the file digest and the expected verdict from the adjacent .stats.json file.
+benchmarks/lean/magma_scale.py generates the same equation and flat-table
+construction at different carrier sizes for scaling measurements.
+
+The rule catalogue defines the source transitions. For a completed check,
+the judgment, named declaration, dependencies and published environment are
+observable. Hashes identify the particular input statement and proof. A
+translation can supply a different proof of the translated statement, which
+its target kernel checks. A firing budget also exposes the point at which a
+load stops. A trace request exposes the ordered firings themselves. Comparing
+the full traces with the earlier executor tests this ordered implementation.
+Use tests/lean/compare_checkers.py --declaration-only to compare the verdict,
+accepted declaration count, input and root hashes, root name and axiom
+dependencies across implementations. It reports each backend's firing count.
+The default comparison also checks firing counts and diagnostic text.
+
+To isolate arithmetic cost, run benchmarks/lean/square.py with --cetta ./cetta
+and --exporter lean4export. It checks the square of a sparse and a dense operand
+of each chosen width, then submits a false result for the same multiplication.
+Use --baseline and --official to compare the checkers on those same inputs.
+
+For a result query, the shared executor can evaluate a closed binary product
+on packed words. It recognizes the shift, add, carry and return rules by their
+patterns and products, including the uses of each local. Every work head that
+the calculation visits must have unambiguous, effect-free rules there. The
+executor rebuilds the resulting digit term and charges the original number of
+firings. An intervening budget cut, a competing rule or a request for individual
+firing records uses ordinary rule execution. TCalcSpec.LeanRules.BinaryProduct
+relates the packed calculation to the authored constructor rules.

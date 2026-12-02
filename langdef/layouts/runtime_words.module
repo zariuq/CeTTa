@@ -31,6 +31,29 @@ Module CeTTaRuntimeWords {
           (Place frame (Bits 0 62))
           (Place kind (Bits 62 2) (Range 0 2)))
         (Location "immutable"));
+      -- A 64-bit tagged native value word for compiled deterministic regions
+      -- across hosted languages and MAM tiers:
+      --   tag 0: canonical Atom* pointer in payload (zero shift for tag 0)
+      --   tag 1: 62-bit biased signed integer (n + IntBias, IntBias = 2^61)
+      --   tag 2: compact singleton code (None / False / True / Unbound / Exhausted)
+      (NativeValueWord) == (Layout "cesta-layout/1"
+        (Word 64)
+        (Constants
+          (Const IntBias (Pow2 61))
+          (Const PayloadMax (Minus (Pow2 62) 1))
+          (Const TagAtom 0)
+          (Const TagInt 1)
+          (Const TagSingleton 2)
+          (Const SingletonNone 0)
+          (Const SingletonFalse 1)
+          (Const SingletonTrue 2)
+          (Const SingletonUnbound 3)
+          (Const SingletonExhausted 4))
+        (Fields (Field payload "value") (Field tag "value"))
+        (Case
+          (Place payload (Bits 0 62))
+          (Place tag (Bits 62 2) (Range 0 2)))
+        (Location "immutable"));
     }
   }
 }

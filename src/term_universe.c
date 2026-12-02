@@ -5465,6 +5465,13 @@ AtomId tu_intern_int(TermUniverse *universe, int64_t value) {
     return tu_intern_int_locked(universe, value);
 }
 
+AtomId tu_lookup_int(const TermUniverse *universe, int64_t value) {
+    if (!universe)
+        return CETTA_ATOM_ID_NONE;
+    TU_SECTION(universe);
+    return term_universe_lookup_integer(universe, value, NULL);
+}
+
 /* Integer positions are independent of the encoded AtomId width. Batch
  * reservation and prefetching preserve scalar constructor identity and order. */
 bool tu_intern_ints(TermUniverse *universe, const int64_t *values,

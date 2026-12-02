@@ -2,6 +2,7 @@
 #include "regex_selection_internal_v1.h"
 #include "regex_trie_v1.h"
 #include "prepared_bytes_v1.h"
+#include "src/utf8.h"
 
 #include <limits.h>
 #include <stdatomic.h>
@@ -11,12 +12,12 @@ static bool re_error(char *error, size_t size, const char *message) {
     if (error && size) snprintf(error, size, "%s", message);
     return false;
 }
+/* a code point: a subject is generalized UTF-8, whose lone surrogates are code points */
 static bool scalar(uint32_t value) {
-    return value <= 0x10ffffu && !(value >= 0xd800u && value <= 0xdfffu);
+    return value <= 0x10ffffu;
 }
 static bool range_valid(CettaReRangeV1 range) {
-    return scalar(range.low) && scalar(range.high) && range.low <= range.high &&
-        !(range.low < 0xd800u && range.high > 0xdfffu);
+    return scalar(range.low) && scalar(range.high) && range.low <= range.high;
 }
 static void *array_copy(const void *source, size_t count, size_t width) {
     if (count > SIZE_MAX / width || (count && !source)) return NULL;
@@ -96,22 +97,26 @@ static bool re_program(const CettaReProgramSpecV1 *s, CettaReProgramV1 **out,
     for (uint32_t i = 0; i < s->instruction_len; ++i) {
         CettaReInstructionV1 op = s->instructions[i];
         bool look = op.opcode == CETTA_RE_V1_LOOKAHEAD || op.opcode == CETTA_RE_V1_LOOKBEHIND;
-        if (op.opcode > CETTA_RE_V1_LOOKBEHIND ||
+        bool forked = op.opcode == CETTA_RE_V1_SPLIT || op.opcode == CETTA_RE_V1_GROUP_EXISTS;
+        if (op.opcode > CETTA_RE_V1_GROUP_EXISTS ||
             (op.opcode > CETTA_RE_V1_MATCH && op.next >= s->instruction_len) ||
-            (op.opcode == CETTA_RE_V1_SPLIT && op.second >= s->instruction_len) ||
+            (forked && op.second >= s->instruction_len) ||
+            (op.opcode == CETTA_RE_V1_GROUP_EXISTS && (!op.argument || op.argument >= s->group_len)) ||
             (op.opcode == CETTA_RE_V1_CHAR && !scalar(op.argument)) ||
             (op.opcode == CETTA_RE_V1_SAVE &&
                 (op.argument < 2u || op.argument >= 2u * s->group_len)) ||
             (op.opcode == CETTA_RE_V1_ASSERT && op.argument > CETTA_RE_V1_NOT_ASCII_WORD_BOUNDARY) ||
             (op.opcode == CETTA_RE_V1_BACKREF &&
                 (!op.argument || op.argument >= s->group_len || op.second > 2u)) ||
-            (look && (op.second >= s->instruction_len || op.argument > 3u || !s->ranks)) ||
+            (look && (op.second >= s->instruction_len || !s->ranks ||
+                (op.opcode == CETTA_RE_V1_LOOKAHEAD ? op.argument > 4u || op.argument == 2u || op.argument == 3u
+                                                    : op.argument > 3u))) ||
             (op.opcode == CETTA_RE_V1_CLASS &&
                 (op.argument > s->range_len || op.second > s->range_len - op.argument)))
             return re_error(error, error_size, "invalid ordered-program instruction");
         if (s->ranks && op.opcode > CETTA_RE_V1_MATCH &&
             (s->ranks[op.next] > s->ranks[i] ||
-             (op.opcode == CETTA_RE_V1_SPLIT && s->ranks[op.second] > s->ranks[i]) ||
+             (forked && s->ranks[op.second] > s->ranks[i]) ||
              (look && s->ranks[op.second] >= s->ranks[i])))
             return re_error(error, error_size, "invalid look-observation rank certificate");
         if (op.opcode >= CETTA_RE_V1_BACKREF) extended = true;
@@ -121,7 +126,7 @@ static bool re_program(const CettaReProgramSpecV1 *s, CettaReProgramV1 **out,
     atomic_init(&p->references, 1u);
     p->instruction_len = s->instruction_len; p->entry = s->entry; p->group_len = s->group_len;
     p->range_len = s->range_len; p->word_range_len = s->word_range_len;
-    p->extended = extended; p->fold_pair_len = s->fold_pair_len;
+    p->extended = extended || s->backtracking; p->fold_pair_len = s->fold_pair_len;
     p->instructions = array_copy(s->instructions, s->instruction_len, sizeof(*s->instructions));
     p->ranges = array_copy(s->ranges, s->range_len, sizeof(*s->ranges));
     p->word_ranges = array_copy(s->word_ranges, s->word_range_len, sizeof(*s->word_ranges));
@@ -252,7 +257,9 @@ bool cetta_re_v1_restore(const uint8_t *bytes, size_t len, CettaReProgramV1 **ou
     bool has_extended = false;
     for (uint32_t i = 0; i < s.instruction_len; ++i)
         if (ops[i].opcode >= CETTA_RE_V1_BACKREF) has_extended = true;
-    if (has_extended != extended) r.failed = true;
+    /* an extended artifact without extended instructions is a program selected by backtracking */
+    if (has_extended && !extended) r.failed = true;
+    s.backtracking = extended && !has_extended;
     for (uint32_t i = 0; i < s.range_len; ++i) {
         ranges[i].low = read_u32(&r); ranges[i].high = read_u32(&r);
     }
@@ -297,22 +304,15 @@ bool cetta_re_v1_restore(const uint8_t *bytes, size_t len, CettaReProgramV1 **ou
     free(names); free(ops); free(ranges); free(word); free(ranks); free(fold_pairs); return ok;
 }
 
-/* Strict scalar decoding: overlong encodings, surrogates and out-of-range
- * values are faults; U+0000 is ordinary input, not a string terminator. */
+/* A subject's code point, read as generalized UTF-8 (src/utf8.h): strict UTF-8
+ * that also reads a lone surrogate, as the text of a language whose strings
+ * are code points holds one; overlong encodings and values past U+10FFFF are
+ * faults; U+0000 is ordinary input, not a string terminator.  A surrogate is
+ * a code point no class of scalars contains. */
 static bool decode(const uint8_t *bytes, size_t len, size_t at, uint32_t *cp, size_t *after) {
-    if (at >= len) return false;
-    uint32_t x = bytes[at++]; unsigned more;
-    if (x < 0x80u) more = 0;
-    else if (x >= 0xc2u && x <= 0xdfu) { x &= 0x1fu; more = 1; }
-    else if (x >= 0xe0u && x <= 0xefu) { x &= 0x0fu; more = 2; }
-    else if (x >= 0xf0u && x <= 0xf4u) { x &= 7u; more = 3; }
-    else return false;
-    unsigned width = more;
-    if (more > len - at) return false;
-    while (more--) { uint8_t b = bytes[at++]; if ((b & 0xc0u) != 0x80u) return false; x = (x << 6u) | (b & 0x3fu); }
-    if ((width == 1u && x < 0x80u) || (width == 2u && x < 0x800u) ||
-        (width == 3u && x < 0x10000u) || !scalar(x)) return false;
-    *cp = x; *after = at; return true;
+    uint32_t width;
+    if (!cetta_utf8_decode_generalized(bytes, len, at, cp, &width)) return false;
+    *after = at + width; return true;
 }
 static bool contains(const CettaReRangeV1 *ranges, uint32_t len, uint32_t cp) {
     for (uint32_t i = 0; i < len; ++i)
@@ -358,7 +358,7 @@ static bool workspace_prepare(CettaReWorkspaceV1 *w, size_t n, size_t slots) {
     w->instructions = n; w->slots = slots;
     return true;
 }
-static CettaReResultV1 find_regular(const CettaReProgramV1 *, const uint8_t *, size_t,
+static CettaReResultV1 find_regular(const CettaReProgramV1 *, const uint8_t *, size_t, bool,
     size_t, CettaReModeV1, const CettaReExecutionPolicyV1 *, CettaReWorkspaceV1 *, bool);
 
 static bool assertion(ReRun *r, uint32_t which, size_t pos) {
@@ -457,23 +457,32 @@ CettaReResultV1 cetta_re_v1_find_workspace_valid_utf8(const CettaReProgramV1 *p,
         (mode != CETTA_RE_V1_FULL || !start) &&
         (start == len || (bytes[start] & 0xc0u) != 0x80u))
         return cetta_re_v1_literal_find(p, bytes, len, start, mode, policy);
-    return find_regular(p, bytes, len, start, mode, policy, workspace, true);
+    return find_regular(p, bytes, len, false, start, mode, policy, workspace, true);
+}
+CettaReResultV1 cetta_re_v1_find_at_valid_utf8(const CettaReProgramV1 *p, const uint8_t *bytes, size_t len,
+    size_t start, CettaReModeV1 mode, bool advance, const CettaReExecutionPolicyV1 *policy) {
+    CettaReWorkspaceV1 workspace = {0};
+    CettaReResultV1 result = advance || (mode == CETTA_RE_V1_FULL && start)
+        ? find_regular(p, bytes, len, advance, start, mode, policy, &workspace, true)
+        : cetta_re_v1_find_workspace_valid_utf8(p, bytes, len, start, mode, policy, &workspace);
+    cetta_re_v1_workspace_free(&workspace);
+    return result;
 }
 CettaReResultV1 cetta_re_v1_find_reference_valid_utf8(const CettaReProgramV1 *p, const uint8_t *bytes, size_t len,
     size_t start, CettaReModeV1 mode, const CettaReExecutionPolicyV1 *policy) {
     CettaReWorkspaceV1 workspace = {0};
-    CettaReResultV1 result = find_regular(p, bytes, len, start, mode, policy, &workspace, false);
+    CettaReResultV1 result = find_regular(p, bytes, len, false, start, mode, policy, &workspace, false);
     cetta_re_v1_workspace_free(&workspace);
     return result;
 }
-static CettaReResultV1 find_regular(const CettaReProgramV1 *p, const uint8_t *bytes, size_t len,
+/* ADVANCE: no answer is an empty match at START */
+static CettaReResultV1 find_regular(const CettaReProgramV1 *p, const uint8_t *bytes, size_t len, bool advance,
     size_t start, CettaReModeV1 mode, const CettaReExecutionPolicyV1 *policy, CettaReWorkspaceV1 *w,
     bool accelerate) {
     CettaReResultV1 result = {.outcome = CETTA_RE_V1_INVALID_ARGUMENT};
-    if (!p || (len && !bytes) || start > len || mode > CETTA_RE_V1_FULL ||
-        (mode == CETTA_RE_V1_FULL && start)) return result;
+    if (!p || (len && !bytes) || start > len || mode > CETTA_RE_V1_FULL) return result;
     if (start < len && (bytes[start] & 0xc0u) == 0x80u) return result;
-    if (p->extended) return cetta_re_v1_extended_find(p, bytes, len, start, mode, policy);
+    if (p->extended) return cetta_re_v1_extended_find(p, bytes, len, start, mode, advance, policy);
     uint32_t cp = 0; size_t after = 0;
     size_t n = p->instruction_len, slots = (size_t)p->group_len * 2u;
     if (!workspace_prepare(w, n, slots)) {
@@ -515,7 +524,7 @@ static CettaReResultV1 find_regular(const CettaReProgramV1 *p, const uint8_t *by
             CettaReInstructionV1 op = p->instructions[current.pc[i]];
             size_t *captures = current.captures + i * slots;
             if (op.opcode == CETTA_RE_V1_MATCH) {
-                if (mode == CETTA_RE_V1_FULL && !at_end) continue;
+                if ((mode == CETTA_RE_V1_FULL && !at_end) || (advance && pos == start)) continue;
                 memcpy(best, captures, slots * sizeof(size_t)); best[1] = pos; found = true;
                 break;
             }

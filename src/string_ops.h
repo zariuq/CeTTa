@@ -6,8 +6,11 @@
 #include <stdint.h>
 
 /* Byte and codepoint operations on strings, which are bytes plus a length.
- * Byte operations take any bytes.  Codepoint operations read strict UTF-8
- * and, on malformed input, report the byte offset of the first invalid
+ * Byte operations take any bytes.  Codepoint operations read strict UTF-8,
+ * or, the _in forms with `generalized` set, generalized UTF-8 (a lone
+ * surrogate in UTF-8's bit pattern is one code point: the text of a language
+ * whose strings are code point sequences, strict UTF-8 on every text without
+ * one); on malformed input they report the byte offset of the first invalid
  * sequence instead of guessing.  Nothing here indexes characters in O(1). */
 
 /* A growable byte buffer, NUL-terminated for C interoperation. */
@@ -23,10 +26,24 @@ bool cetta_byte_buffer_append(CettaByteBuffer *buffer, const char *bytes,
 bool cetta_byte_buffer_append_byte(CettaByteBuffer *buffer, uint8_t byte);
 void cetta_byte_buffer_free(CettaByteBuffer *buffer);
 
+/* The same appends for callers that have no way to report running out of
+ * memory: they end the process through cetta_oom instead of failing.  A code
+ * point is written in UTF-8's bit pattern, a surrogate included (generalized
+ * UTF-8, the text of a language whose strings are code point sequences); one
+ * beyond U+10FFFF writes nothing. */
+void cetta_byte_buffer_put(CettaByteBuffer *buffer, const char *bytes, size_t len);
+void cetta_byte_buffer_put_byte(CettaByteBuffer *buffer, uint8_t byte);
+void cetta_byte_buffer_put_cstr(CettaByteBuffer *buffer, const char *text);
+void cetta_byte_buffer_put_codepoint(CettaByteBuffer *buffer, uint32_t codepoint);
+void cetta_byte_buffer_printf(CettaByteBuffer *buffer, const char *format, ...)
+    __attribute__((format(printf, 2, 3)));
+
 /* The number of scalar values in `text`.  False, with *bad_offset the offset
  * of the first invalid sequence, when `text` is not UTF-8. */
 bool cetta_utf8_count(const char *text, size_t len, size_t *count,
                       size_t *bad_offset);
+bool cetta_utf8_count_in(const char *text, size_t len, size_t *count,
+                         size_t *bad_offset, bool generalized);
 
 /* The scalar values of `text`, each as the offset and width of its bytes. */
 typedef struct {
@@ -39,6 +56,8 @@ typedef struct {
  * with *bad_offset set when `text` is not UTF-8. */
 bool cetta_utf8_units(const char *text, size_t len, CettaUtf8Unit **units,
                       size_t *count, size_t *bad_offset);
+bool cetta_utf8_units_in(const char *text, size_t len, CettaUtf8Unit **units,
+                         size_t *count, size_t *bad_offset, bool generalized);
 
 /* The character classes of the C locale, over scalar values: alpha, digit,
  * alnum, lower, upper, space, blank, punct, print, graph, cntrl and xdigit as
@@ -73,6 +92,10 @@ bool cetta_utf8_spelled(const char *text, size_t len,
                         const CettaCharClass *initial,
                         const CettaCharClass *rest,
                         bool *holds, size_t *bad_offset);
+bool cetta_utf8_spelled_in(const char *text, size_t len,
+                           const CettaCharClass *initial,
+                           const CettaCharClass *rest,
+                           bool *holds, size_t *bad_offset, bool generalized);
 
 /* The quoting schemes.  CETTA_QUOTING_METTA is the body of a MeTTa string
  * literal as the HE printer writes it.  CETTA_QUOTING_JSON is the body of a

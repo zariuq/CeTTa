@@ -1546,6 +1546,28 @@ bool petta_program_function_registered(
     return false;
 }
 
+bool petta_program_visit_function_heads(
+    PettaProgram *program, Space *space,
+    bool (*visit)(void *context, SymbolId head), void *context) {
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
+    if (!program || !space || !visit ||
+        !petta_program_synchronize_space(program, space))
+        return false;
+    PettaProgramSpace *entry = petta_program_find_space(program, space);
+    if (!entry)
+        return true;
+    for (size_t index = 0u; index < entry->pending_head_len; index++)
+        if (!visit(context, entry->pending_heads[index]))
+            return false;
+    for (size_t index = 0u; index < entry->equation_len; index++) {
+        SymbolId head = entry->equations[index].head;
+        if (head != SYMBOL_ID_NONE && !visit(context, head))
+            return false;
+    }
+    return true;
+}
+
 bool petta_program_head_declared(
     const PettaProgram *program, SymbolId head) {
     PETTA_PROGRAM_SECTION(program);
@@ -1795,7 +1817,9 @@ bool petta_program_head_applies_at_any_arity(SymbolId head) {
 
 bool petta_program_head_calls_offered(SymbolId head, bool has_equations,
                                       bool offered) {
-    return offered || has_equations || cetta_petta_head_names_extension(head);
+    return (offered || has_equations ||
+            cetta_petta_head_names_extension(head)) &&
+        !petta_semantics_call_withdrawn(head);
 }
 
 bool petta_program_head_calls(SymbolId head, bool has_equations) {
@@ -7029,8 +7053,11 @@ static bool petta_table_safety_push_node(
     PettaTableSafetyNode **nodes,
     size_t *length, size_t *capacity,
     Atom *atom, const PettaPlanNode *plan) {
-    if (!nodes || !length || !capacity || !atom || !plan ||
-        !petta_program_reserve(
+    if (!nodes || !length || !capacity || !atom || !plan)
+        return false;
+    if (plan->role == PETTA_PLAN_VALUE)
+        return true;
+    if (!petta_program_reserve(
             (void **)nodes, capacity, *length + 1u,
             sizeof(**nodes))) {
         return false;
@@ -7353,9 +7380,6 @@ static bool petta_table_safety_scan_nodes(
         PettaTableSafetyNode item = nodes[--node_len];
         Atom *atom = item.atom;
         const PettaPlanNode *plan = item.plan;
-        if (plan->role == PETTA_PLAN_VALUE) {
-            continue;
-        }
         if (plan->role == PETTA_PLAN_DATA) {
             if (atom->kind != ATOM_EXPR ||
                 plan->child_count != atom->expr.len) {
@@ -7804,8 +7828,6 @@ bool petta_program_occurrence_may_change_program(
         return false;
     if (!program || !space)
         return true;
-    uint64_t native_observers = eval_current_native_observer_mask
-        ? eval_current_native_observer_mask() : 0u;
     PettaTableSafetyNode *nodes = NULL;
     size_t node_len = 0u, node_cap = 0u;
     PettaTableSafetyRelation *relations = NULL;
@@ -7820,6 +7842,8 @@ bool petta_program_occurrence_may_change_program(
         free(nodes);
         return false;
     }
+    uint64_t native_observers = eval_current_native_observer_mask
+        ? eval_current_native_observer_mask() : 0u;
     bool safe = petta_table_safety_scan_nodes(
             &nodes, &node_len, &node_cap, (PettaTableSafetyRelation){0},
             native_observers, true, &relations, &relation_len, &relation_cap,

@@ -1,4 +1,5 @@
 #include "native_query.h"
+#include "space_match_scan.h"
 #include "term_molecule.h"
 
 #include <stdlib.h>
@@ -6,15 +7,15 @@
 
 /*
  * Joins over facts holding variables (native_query.h, for a query whose
- * legs read such facts).  The legs are read in the order given, through the
- * spaces' occurrence cursors, as the ordinary match reads them: each fact
- * under a fresh frame, so that it is renamed apart, and unified with its
- * pattern by ids (term_molecule.h); a fact a relation keeps as a skeleton
- * and holes is unified as those.  Each solution's effect instances are made
- * by ids as alpha keys, into a relation of deep facts as their holes, and
- * the run makes them when the loops end.  It is admitted only where that
- * changes nothing a leg reads: no instance of an addition meets a pattern
- * read in its target.
+ * legs read such facts).  The legs are read in the order given, each by a
+ * scan of its space (space_match_scan), as the ordinary match reads them:
+ * each fact under a fresh frame, so that it is renamed apart, and unified
+ * with its pattern by ids (term_molecule.h); a fact a relation keeps as a
+ * skeleton and holes is unified as those.  Each solution's effect
+ * instances are made by ids as alpha keys, into a relation of deep facts as
+ * their holes, and the run makes them when the loops end.  It is admitted
+ * only where that changes nothing a leg reads: no instance of an addition
+ * meets a pattern read in its target.
  */
 
 enum { NATIVE_OPEN_LEGS = 8u, NATIVE_OPEN_EFFECTS = 4u };
@@ -39,6 +40,8 @@ typedef struct {
 typedef struct {
     const CettaNativeQuery *query;
     TermUniverse *universe;
+    /* Where a leg's scan reads its pattern as the index reads it. */
+    Arena *arena;
     CettaMolStore mol;
     /* The frame of the query's own variables, those of its patterns and
      * effects. */
@@ -108,11 +111,12 @@ static bool native_open_leg(NativeOpenRun *run, size_t leg) {
     if (leg == query->pattern_count)
         return native_open_solution(run);
     Space *space = query->sources ? query->sources[leg] : query->source;
-    SpaceOccurrenceCursor cursor;
-    space_occurrence_cursor_init_empty(&cursor);
-    if (!space_occurrence_cursor_init(space, query->patterns[leg], &cursor) ||
-        space_occurrence_cursor_universe(&cursor) != run->universe) {
-        space_occurrence_cursor_release(&cursor);
+    SpaceMatchScan scan;
+    if (space_match_scan_open(&scan, space, run->arena, query->patterns[leg],
+                              SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
+            SPACE_MATCH_CURSOR_READY ||
+        space_match_scan_universe(&scan) != run->universe) {
+        space_match_scan_release(&scan);
         run->declined = true;
         return false;
     }
@@ -124,15 +128,13 @@ static bool native_open_leg(NativeOpenRun *run, size_t leg) {
     CettaMolResult alignment = CETTA_MOL_DECLINE;
     bool ok = true;
     while (ok) {
-        AtomId row = CETTA_ATOM_ID_NONE;
-        size_t kept = SIZE_MAX;
-        SpaceOccurrenceCursorStep step =
-            space_occurrence_cursor_next_kept(&cursor, &row, &kept);
-        if (step == SPACE_OCCURRENCE_CURSOR_END)
+        SpaceMatchScanRow row;
+        SpaceMatchScanStep step = space_match_scan_next_kept(&scan, &row);
+        if (step == SPACE_MATCH_SCAN_END)
             break;
         /* A row the loops cannot read by its id declines the run. */
-        if (step != SPACE_OCCURRENCE_CURSOR_ITEM ||
-            (row == CETTA_ATOM_ID_NONE && kept == SIZE_MAX)) {
+        if (step != SPACE_MATCH_SCAN_ROW ||
+            (row.id == CETTA_ATOM_ID_NONE && row.kept == SIZE_MAX)) {
             run->declined = true;
             ok = false;
             break;
@@ -140,10 +142,10 @@ static bool native_open_leg(NativeOpenRun *run, size_t leg) {
         CettaMolMark mark = cetta_mol_mark(&run->mol);
         uint32_t frame = cetta_mol_frame(&run->mol);
         CettaMolResult unified;
-        if (kept != SIZE_MAX) {
+        if (row.kept != SIZE_MAX) {
             const CettaSkeleton *spine = NULL;
             const AtomId *holes = NULL;
-            space_occurrence_cursor_kept_fact(&cursor, kept, &spine, &holes);
+            space_match_scan_kept_fact(&scan, row, &spine, &holes);
             if (spine != aligned_spine) {
                 aligned_spine = spine;
                 alignment = cetta_mol_align(&run->mol, pattern, spine,
@@ -160,7 +162,7 @@ static bool native_open_leg(NativeOpenRun *run, size_t leg) {
                                            frame);
         } else {
             unified = cetta_mol_unify(&run->mol, pattern,
-                                      (CettaMol){row, frame});
+                                      (CettaMol){row.id, frame});
         }
         if (unified == CETTA_MOL_DECLINE) {
             run->declined = true;
@@ -170,7 +172,7 @@ static bool native_open_leg(NativeOpenRun *run, size_t leg) {
         }
         cetta_mol_undo(&run->mol, mark);
     }
-    space_occurrence_cursor_release(&cursor);
+    space_match_scan_release(&scan);
     return ok;
 }
 
@@ -223,7 +225,7 @@ CettaNativeQueryStatus cetta_native_open_query_run(
             !space_is_set(made->target))
             return CETTA_NATIVE_QUERY_DECLINED;
     }
-    NativeOpenRun run = {.query = query, .universe = universe};
+    NativeOpenRun run = {.query = query, .universe = universe, .arena = arena};
     cetta_mol_store_init(&run.mol, universe);
     run.frame = cetta_mol_frame(&run.mol);
     /* The patterns and the effects' data are stored as the elements of one

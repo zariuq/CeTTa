@@ -97,6 +97,19 @@ static void mark_used_build(const Rule *r, int upto, const Pat *p) {
     for (int i = 0; i < p->n; i++) mark_used_build(r, upto, p->k[i]);
 }
 static void emit_build_now(FILE *o, const Pat *p);
+static void c_int64(FILE *o, int64_t v);
+/* a nullary constructor of an atoms sort, built where it is written: a literal is the integer (an
+ * immediate when it fits) or the string it names (its static term), any other the constructor's
+ * static header (rc_atoms.h) */
+static void emit_atoms_nul(FILE *o, int c) {
+    const Ctor *k = &ctors[c];
+    if (k->lit == LIT_INT) {
+        if (k->ival >= -(INT64_C(1) << 62) && k->ival < (INT64_C(1) << 62)) { fputs("RC_ATOMS_IMM(", o); c_int64(o, k->ival); fputc(')', o); }
+        else { fprintf(o, "rc_atoms_int(%d, ", sorts[k->sort].rp[0]); c_int64(o, k->ival); fputc(')', o); }
+    } else if (k->lit == LIT_STRING) fprintf(o, "((T *)(void *)&rc_lit_%d)", c);
+    else if (k->lit == LIT_EMPTY) fprintf(o, "RC_NUL_symbolic(%d)", sorts[k->sort].rp[3]);
+    else fprintf(o, "RC_NUL_symbolic(%d)", c);
+}
 void emit_build(FILE *o, const Pat *p) {
     char e[8192];
     if (!p->ground && occ_find(occ_rule, occ_upto, p, e, sizeof e)) { fputs(e, o); return; }
@@ -113,9 +126,10 @@ static void emit_build_now(FILE *o, const Pat *p) {
     const Ctor *c = &ctors[p->ctor];
     int rep = sorts[c->sort].native;
     if (rep == RC_REP_RECORDS) die("rule builds %s, but its sort is read through the record cursor", c->name);
+    if (p->n == 0 && rep == RC_REP_ATOMS) { emit_atoms_nul(o, p->ctor); return; }
     if (p->n == 0) { fprintf(o, "RC_NUL_%s(%d)", sort_rep(c->sort), p->ctor); return; }
-    if (p->n > 8) {
-        /* more than eight children: the representation's array form */
+    if (p->n > 16 || (rep != 0 && rep != RC_REP_ATOMS && rep != RC_REP_PROMISE && p->n > 8)) {
+        /* more than sixteen children (or non-symbolic > 8): the representation's array form */
         fprintf(o, "RC_MKV_%s(%d, %d, ((T *[]){", sort_rep(c->sort), p->ctor, p->n);
         for (int i = 0; i < p->n; i++) { if (i) fputs(", ", o); emit_build(o, p->k[i]); }
         fputs("}))", o);
@@ -317,6 +331,51 @@ void number_trmc(void) {
         }
     }
 }
+/* Collection at tail calls (rc_rt.h: rc_tail_collect).  The judgments regions reach collect at their
+ * tail calls; every call that is not a tail call of one of them sets a mark (RC_TC_CALL), and so do
+ * the region's wrapper and the host's entry.  None of them reaches the safepoint or a memo (rulec
+ * checks regions), so no pending frame and no kept result points into what they allocate; a module
+ * with a judgment of several results collects nowhere (its continuations keep terms on the C stack). */
+static bool *tc_in;   /* per judgment: reached from a region */
+static int n_tc = -1;
+static void plan_tail_collection(void) {
+    if (n_tc >= 0) return;
+    n_tc = 0;
+    tc_in = xcalloc((size_t)(nctors ? nctors : 1), 1);
+    bool any = false;
+    for (int c = 0; c < nctors; c++) {
+        if (ctors[c].defined && ctors[c].nondet) return;
+        if (ctors[c].defined && ctors[c].region) { tc_in[c] = true; any = true; }
+    }
+    if (!any) return;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (int i = 0; i < nrules; i++) {
+            const Rule *r = &rules[i];
+            if (!tc_in[r->head]) continue;
+            for (int j = 0; j < r->np; j++) {
+                if (r->p[j].relation) continue;
+                int callee = r->p[j].src->ctor;
+                if (tc_in[callee] || native_op_of(callee) >= 0) continue;
+                tc_in[callee] = true;
+                changed = true;
+            }
+        }
+    }
+    for (int c = 0; c < nctors; c++) if (tc_in[c]) n_tc++;
+}
+/* whether a call of CALLEE (not a tail call; C the caller, -1 the host) sets a mark: every call of a
+ * judgment regions reach does, whoever makes it, so whatever its chain collects is younger than what
+ * the caller holds */
+static bool tc_marks(int c, int callee) {
+    (void)c;
+    return n_tc > 0 && tc_in[callee] && native_op_of(callee) < 0;
+}
+/* whether judgment C's tail call of CALLEE (N arguments) may collect first */
+static bool tc_collects(int c, int callee, int n) {
+    return n_tc > 0 && tc_in[c] && native_op_of(callee) < 0 && n <= 64 && !ctors[callee].memo;
+}
+
 /* the wrapper of a call that is not a tail call: RC_CLOSED when the callee may leave frames */
 static const char *closed(int callee) { return may_pend && may_pend[callee] ? "RC_CLOSED" : ""; }
 /* a call that is not a tail call: the frames its callee leaves are applied to its result
@@ -387,6 +446,35 @@ static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool tria
             for (int a = 0; a < p->src->n; a++) { if (a) fputs(", ", o); emit_build(o, p->src->k[a]); }
             fputs(");\n", o);
             break;
+        } else if (last_tail && tc_collects(c, callee, p->src->n)) {
+            /* the arguments built, the chain's garbage collected when due, then the tail call */
+            int n = p->src->n;
+            fputs("        {\n", o);
+            for (int a = 0; a < n; a++) { fprintf(o, "        T *x%d_ = ", a); emit_build(o, p->src->k[a]); fputs(";\n", o); }
+            if (n) {
+                fputs("        if (rc_tc_due()) {", o);
+                for (int a = 0; a < n; a++) fprintf(o, " rc_tc_args[%d] = x%d_;", a, a);
+                fprintf(o, " rc_tail_collect(%d);", n);
+                for (int a = 0; a < n; a++) fprintf(o, " x%d_ = rc_tc_args[%d];", a, a);
+                fputs(" }\n", o);
+            }
+            fprintf(o, "        %sreturn p%d(", must ? "RC_TAIL " : "", callee);
+            for (int a = 0; a < n; a++) fprintf(o, "%sx%d_", a ? ", " : "", a);
+            fputs(");\n        }\n", o);
+            break;
+        } else if (!last_tail && tc_marks(c, callee)) {
+            /* the arguments built first (they are the caller's), then the call under its own mark */
+            int n = p->src->n;
+            fprintf(o, "        T *t%d;\n        {\n", j);
+            for (int a = 0; a < n; a++) { fprintf(o, "        T *y%d_ = ", a); emit_build(o, p->src->k[a]); fputs(";\n", o); }
+            fprintf(o, "        t%d = RC_TC_CALL(", j);
+            emit_call_open(o, callee);
+            fprintf(o, "p%d(", callee);
+            for (int a = 0; a < n; a++) fprintf(o, "%sy%d_", a ? ", " : "", a);
+            fputs(")", o);
+            emit_call_close(o);
+            fputs(");\n        }\n", o);
+            fprintf(o, "        if (!t%d) %s\n", j, fail_call_act);
         } else {
             if (last_tail) fprintf(o, "        %sreturn p%d(", must ? "RC_TAIL " : "", callee);
             else { fprintf(o, "        T *t%d = ", j); emit_call_open(o, callee); fprintf(o, "p%d(", callee); }
@@ -434,12 +522,26 @@ static void emit_trial_leaf(FILE *o, int c, int leaf) {
         var_used = xcalloc((size_t)(r0->nv ? r0->nv : 1), 1);
         mark_used(p->src);
         for (int a = 0; a < ctors[c].arity; a++) { char arg[16]; snprintf(arg, sizeof arg, "a%d", a); emit_lhs_bind(o, r0->lhs->k[a], arg); }
-        fputs("        T *s_ = ", o);
-        emit_call_open(o, p->src->ctor);
-        fprintf(o, "p%d(", p->src->ctor);
-        for (int a = 0; a < p->src->n; a++) { if (a) fputs(", ", o); emit_build(o, p->src->k[a]); }
-        fputs(")", o);
-        emit_call_close(o);
+        bool mark = tc_marks(c, p->src->ctor);
+        if (mark) {
+            /* the arguments built first (they are the caller's), then the call under its own mark */
+            fputs("        T *s_;\n        {\n", o);
+            for (int a = 0; a < p->src->n; a++) { fprintf(o, "        T *y%d_ = ", a); emit_build(o, p->src->k[a]); fputs(";\n", o); }
+            fputs("        s_ = RC_TC_CALL(", o);
+            emit_call_open(o, p->src->ctor);
+            fprintf(o, "p%d(", p->src->ctor);
+            for (int a = 0; a < p->src->n; a++) fprintf(o, "%sy%d_", a ? ", " : "", a);
+            fputs(")", o);
+            emit_call_close(o);
+            fputs(");\n        }\n", o);
+        } else {
+            fputs("        T *s_ = ", o);
+            emit_call_open(o, p->src->ctor);
+            fprintf(o, "p%d(", p->src->ctor);
+            for (int a = 0; a < p->src->n; a++) { if (a) fputs(", ", o); emit_build(o, p->src->k[a]); }
+            fputs(")", o);
+            emit_call_close(o);
+        }
         fprintf(o, ";\n        if (!s_) { if (rc_trace_on) rc_trial_end(tm_, %d); return (T *)0; }\n", r0->id);
         free(var_used); var_used = NULL;
     }
@@ -780,32 +882,36 @@ void emit_proc(FILE *o, int c) {
     fprintf(o, "\n/* %s: %d rule%s, %s%s */\n", k->name, k->nrules, k->nrules == 1 ? "" : "s", k->det ? "det" : "semidet",
             nop >= 0 ? "; native operation" : "");
     if (nop >= 0) {
-        /* the rules stay compiled: check mode runs them and compares */
-        fprintf(o, "#ifdef RC_CHECK_NATIVE\nstatic T *p%d_rules", c); emit_params(o, k->arity); fputs(" {\n", o);
-        emit_rules_body(o, c);
-        fputs("}\n#endif\n", o);
+        if (k->nrules > 0) {
+            /* the rules stay compiled: check mode runs them and compares */
+            fprintf(o, "#ifdef RC_CHECK_NATIVE\nstatic T *p%d_rules", c); emit_params(o, k->arity); fputs(" {\n", o);
+            emit_rules_body(o, c);
+            fputs("}\n#endif\n", o);
+        }
         fprintf(o, "static RC_BLOCK_INLINE T *p%d", c); emit_params(o, k->arity); fputs(" {\n", o);
         fprintf(o, "    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + %d));\n", nop);
-        /* check mode: the rules first, since an implementation may update a native representation
-         * in place and the rules must see the inputs as they were; then the implementation; the two
-         * results are compared as module data (a representation that has a read-back gives it) */
-        fprintf(o, "#ifdef RC_CHECK_NATIVE\n    if (rc_check_native) {\n        int tr_ = rc_trace_on; rc_trace_on = 0;\n        rc_check_depth++;\n        T *s_ = ");
-        emit_call_open(o, c);
-        fprintf(o, "p%d_rules(", c);
-        for (int a = 0; a < k->arity; a++) fprintf(o, "%sa%d", a ? ", " : "", a);
-        fputs(")", o);
-        emit_call_close(o);
-        fprintf(o, ";\n        rc_check_depth--;\n        rc_trace_on = tr_;\n        T *n_ = %s(", native_ops[nop].fn);
-        for (int a = 0; a < k->arity; a++) fprintf(o, "%sa%d", a ? ", " : "", a);
-        fputs(");\n", o);
-        if (sorts[k->sort].native == RC_REP_TABLE) {
-            const char *rr = sort_rep(k->sort);
-            fprintf(o, "#ifdef RC_READBACK_%s\n        rc_native_checked(%d, n_ ? RC_READBACK_%s(n_) : n_, s_ ? RC_READBACK_%s(s_) : s_);\n#else\n"
-                       "        rc_native_checked(%d, n_, s_);\n#endif\n", rr, nop, rr, rr, nop);
-        } else {
-            fprintf(o, "        rc_native_checked(%d, n_, s_);\n", nop);
+        if (k->nrules > 0) {
+            /* check mode: the rules first, since an implementation may update a native representation
+             * in place and the rules must see the inputs as they were; then the implementation; the two
+             * results are compared as module data (a representation that has a read-back gives it) */
+            fprintf(o, "#ifdef RC_CHECK_NATIVE\n    if (rc_check_native) {\n        int tr_ = rc_trace_on; rc_trace_on = 0;\n        rc_check_depth++;\n        T *s_ = ");
+            emit_call_open(o, c);
+            fprintf(o, "p%d_rules(", c);
+            for (int a = 0; a < k->arity; a++) fprintf(o, "%sa%d", a ? ", " : "", a);
+            fputs(")", o);
+            emit_call_close(o);
+            fprintf(o, ";\n        rc_check_depth--;\n        rc_trace_on = tr_;\n        T *n_ = %s(", native_ops[nop].fn);
+            for (int a = 0; a < k->arity; a++) fprintf(o, "%sa%d", a ? ", " : "", a);
+            fputs(");\n", o);
+            if (sorts[k->sort].native == RC_REP_TABLE) {
+                const char *rr = sort_rep(k->sort);
+                fprintf(o, "#ifdef RC_READBACK_%s\n        rc_native_checked(%d, n_ ? RC_READBACK_%s(n_) : n_, s_ ? RC_READBACK_%s(s_) : s_);\n#else\n"
+                           "        rc_native_checked(%d, n_, s_);\n#endif\n", rr, nop, rr, rr, nop);
+            } else {
+                fprintf(o, "        rc_native_checked(%d, n_, s_);\n", nop);
+            }
+            fputs("        return n_;\n    }\n#endif\n", o);
         }
-        fputs("        return n_;\n    }\n#endif\n", o);
         fprintf(o, "    return %s(", native_ops[nop].fn);
         for (int a = 0; a < k->arity; a++) fprintf(o, "%sa%d", a ? ", " : "", a);
         fputs(");\n}\n", o);
@@ -877,6 +983,28 @@ void emit_proc(FILE *o, int c) {
                    "    return p%d_value;\n}\n", c, c, c, closed(c), c, c, c, c, c);
         return;
     }
+    if (k->region) {
+        /* a region (rc_rt.h): the rules run inside it; what they allocate and the value does not reach
+         * is freed when they return */
+        fprintf(o, "static T *p%d_rules", c); emit_params(o, k->arity); fputs(" {\n", o);
+        emit_rules_body(o, c);
+        fputs("}\n", o);
+        fprintf(o, "static T *p%d", c); emit_params(o, k->arity);
+        fputs(" {\n    RcRegion rg_ = rc_region_begin();\n    T *v_ = ", o);
+        if (n_tc > 0) fputs("RC_TC_CALL(", o);
+        emit_call_open(o, c);
+        fprintf(o, "p%d_rules(", c);
+        for (int a = 0; a < k->arity; a++) fprintf(o, "%sa%d", a ? ", " : "", a);
+        fputs(")", o);
+        emit_call_close(o);
+        if (n_tc > 0) fputc(')', o);
+        /* a region with no value: the host's hook sees the call (a diagnosis of a failed capability) */
+        fprintf(o, ";\n    if (!v_ && rc_no_value_hook) { T *na_[] = {");
+        for (int a = 0; a < k->arity; a++) fprintf(o, "%sa%d", a ? ", " : "", a);
+        fprintf(o, "%s}; rc_no_value_hook(%d, %d, na_); }\n", k->arity ? "" : "0", c, k->arity);
+        fputs("    return rc_region_end(&rg_, v_);\n}\n", o);
+        return;
+    }
     fprintf(o, "static T *p%d", c); emit_params(o, k->arity); fputs(" {\n", o);
     if (c == safepoint_ctor) {
         for (int a = 0; a < k->arity; a++) fprintf(o, "    rc_roots[%d] = a%d;\n", a, a);
@@ -934,24 +1062,61 @@ static void emit_atoms_views(FILE *o, int s) {
         fputs("    case ", o); c_int64(o, ctors[c].ival); fprintf(o, ": return %d;\n", c);
     }
     fprintf(o, "    default: return %d;\n    }\n}\n", ic);
-    fprintf(o, "static inline uint16_t rc_string_tag_%d(T *x) {\n    (void)x;\n", s);
+    /* a string's literal, by its length, then its first byte, then the rest of its bytes */
+    fprintf(o, "static inline uint16_t rc_string_tag_%d(T *x) {\n    const uint8_t *b_ = rc_bytes(x);\n    (void)b_;\n"
+               "    switch (x->n) {\n", s);
     for (int c = 0; c < nctors; c++) {
         if (ctors[c].sort != s || ctors[c].lit != LIT_STRING) continue;
-        fprintf(o, "    if (x->n == %d && !memcmp(rc_bytes(x), ", ctors[c].slen);
-        c_bytes_literal(o, ctors[c].sval, ctors[c].slen);
-        fprintf(o, ", %d)) return %d;\n", ctors[c].slen, c);
+        bool first = true;
+        for (int d = 0; d < c && first; d++)
+            if (ctors[d].sort == s && ctors[d].lit == LIT_STRING && ctors[d].slen == ctors[c].slen) first = false;
+        if (!first) continue;
+        int len = ctors[c].slen;
+        fprintf(o, "    case %d:\n", len);
+        if (len == 0) { fprintf(o, "        return %d;\n", c); continue; }
+        fputs("        switch (b_[0]) {\n", o);
+        for (int d = c; d < nctors; d++) {
+            if (ctors[d].sort != s || ctors[d].lit != LIT_STRING || ctors[d].slen != len) continue;
+            unsigned char b0 = (unsigned char)ctors[d].sval[0];
+            bool first_b = true;
+            for (int e = c; e < d && first_b; e++)
+                if (ctors[e].sort == s && ctors[e].lit == LIT_STRING && ctors[e].slen == len && (unsigned char)ctors[e].sval[0] == b0)
+                    first_b = false;
+            if (!first_b) continue;
+            fprintf(o, "        case %u:\n", b0);
+            for (int e = d; e < nctors; e++) {
+                if (ctors[e].sort != s || ctors[e].lit != LIT_STRING || ctors[e].slen != len || (unsigned char)ctors[e].sval[0] != b0)
+                    continue;
+                if (len == 1) { fprintf(o, "            return %d;\n", e); break; }
+                fputs("            if (!memcmp(b_ + 1, ", o);
+                c_bytes_literal(o, ctors[e].sval + 1, len - 1);
+                fprintf(o, ", %d)) return %d;\n", len - 1, e);
+            }
+            if (len > 1) fputs("            break;\n", o);
+        }
+        fputs("        default: break;\n        }\n        break;\n", o);
     }
-    fprintf(o, "    return %d;\n}\n", sc);
-    fprintf(o, "static inline uint16_t RC_TAG_%s(T *x) {\n"
+    fprintf(o, "    default: break;\n    }\n    return %d;\n}\n", sc);
+    /* a term's constructor: in line for a heap term of children (an application, an expression; the
+     * empty expression its literal's, when the sort has one), the rest (byte strings, immediates,
+     * cursors) out of line */
+    int empty = -1;
+    for (int c = 0; c < nctors; c++) if (ctors[c].sort == s && ctors[c].lit == LIT_EMPTY) empty = c;
+    fprintf(o, "static uint16_t rc_tag_rest_%d(T *x) {\n"
                "    if (((uintptr_t)x & 7u) == 0u) {\n"
                "        int64_t v_;\n"
-               "        if (!(x->flags & RC_FLAG_BYTES)) return x->tag;\n"
+               "        if (x->flags & RC_FLAG_ATOM_SUBTYPE) return x->tag;\n"
                "        if (x->tag == %d) return rc_string_tag_%d(x);\n"
                "        if (rc_atoms_int_of(x, %d, &v_)) return rc_int_tag_%d(v_);\n"
                "        return x->tag;\n"
-               "    }\n", nm, sc, s, ic, s);
+               "    }\n", s, sc, s, ic, s);
     if (sorts[s].source) fprintf(o, "    if (rc_atoms_is_cursor(x)) return %d;\n", sorts[s].src[0]);
     fprintf(o, "    return rc_int_tag_%d(RC_ATOMS_INT(x));\n}\n", s);
+    fprintf(o, "static inline __attribute__((always_inline)) uint16_t RC_TAG_%s(T *x) {\n"
+               "    if (((uintptr_t)x & 7u) == 0u && !(x->flags & RC_FLAG_BYTES))\n", nm);
+    if (empty >= 0) fprintf(o, "        return x->tag == %d && x->n == 0u ? %d : x->tag;\n", sorts[s].rp[3], empty);
+    else fputs("        return x->tag;\n", o);
+    fprintf(o, "    return rc_tag_rest_%d(x);\n}\n", s);
     if (sorts[s].source)
         fprintf(o, "static inline T *RC_KID_%s(T *x, int i) {\n"
                    "    if (rc_atoms_is_cursor(x)) return i ? rc_atoms_cursor_tail(x) : rc_atoms_cursor_head(x);\n"
@@ -969,9 +1134,10 @@ static void emit_atoms_views(FILE *o, int s) {
         if (ctors[c].sort != s) continue;
         if (ctors[c].lit == LIT_INT) { fprintf(o, "    case %d: return rc_atoms_int(%d, ", c, ic); c_int64(o, ctors[c].ival); fputs(");\n", o); }
         else if (ctors[c].lit == LIT_STRING) fprintf(o, "    case %d: return (T *)(void *)&rc_lit_%d;\n", c, c);
+        else if (ctors[c].lit == LIT_EMPTY) fprintf(o, "    case %d: return RC_NUL_symbolic(%d);\n", c, sorts[s].rp[3]);
     }
     fputs("    default: return RC_NUL_symbolic(c);\n    }\n}\n", o);
-    for (int n = 1; n <= 8; n++) {
+    for (int n = 1; n <= 16; n++) {
         fprintf(o, "#define RC_MK%d_%s(c", n, nm);
         for (int i = 0; i < n; i++) fprintf(o, ", x%d", i);
         fprintf(o, ") rc_mk%d((c)", n);
@@ -985,11 +1151,20 @@ static void emit_test_glue(FILE *o) {
     for (int i = 0; i < ntest_rows; i++) {
         const TestRow *t = &test_rows[i];
         int ic = sorts[t->sort].rp[0];
+        int symc = sorts[t->sort].rp[2];
+        int exprc = sorts[t->sort].rp[3];
+        if (t->kind == TEST_HEAD_APART) fputs("extern const char *const rc_ctor_name[];\n", o);
         fprintf(o, "\n/* test %s: %s answered by %s */\nstatic inline bool rc_test_%d(T *a0%s) {\n", t->name, t->relation, test_kind_name[t->kind],
                 i, t->arity == 2 ? ", T *a1" : "");
         switch (t->kind) {
         case TEST_EQUAL: fputs("    return rc_atoms_equal(a0, a1);\n", o); break;
         case TEST_DIFFERENT: fputs("    return !rc_atoms_equal(a0, a1);\n", o); break;
+        case TEST_HEAD_APART:
+            fprintf(o, "    return rc_atoms_head_apart(a0, a1, rc_ctor_name, %d, %d);\n", symc, exprc);
+            break;
+        case TEST_CTOR_DIFFERENT:
+            fprintf(o, "    return RC_TAG_%s(a0) != RC_TAG_%s(a1);\n", sort_rep(t->sort), sort_rep(t->sort));
+            break;
         case TEST_SCALAR: case TEST_NON_SCALAR:
             fprintf(o, "    int64_t x_;\n    if (!rc_atoms_int_of(a0, %d, &x_)) return false;\n"
                        "    bool s_ = (x_ >= 0 && x_ < 0xD800) || (x_ > 0xDFFF && x_ <= 0x10FFFF);\n    return %ss_;\n", ic, t->kind == TEST_SCALAR ? "" : "!");
@@ -1130,6 +1305,8 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
     number_ground();
     if (nground) fprintf(o, "/* ground terms of the rules, kept per native store */\nstatic T *rc_ground[%d];\n", nground);
     number_trmc();
+    plan_tail_collection();
+    if (n_tc > 0) fprintf(o, "/* %d judgments collect at their tail calls (rc_rt.h: rc_tail_collect) */\n", n_tc);
     if (n_trmc)
         fprintf(o, "/* %d rules push pending wrappers: a call that is not a tail call applies what its callee left */\n"
                    "#define RC_CLOSED(e) ({ size_t rc_m__ = rc_pend_depth; T *rc_v__ = (e); rc_pend_unwind(rc_m__, rc_v__); })\n", n_trmc);
@@ -1176,7 +1353,7 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
         int rep = sorts[d->sort].native;
         if (d->defined || rep == RC_REP_RECORDS) continue;
         if (d->arity == 0) { fprintf(o, "    case %d: return RC_NUL_%s(%d);\n", c, sort_rep(d->sort), c); continue; }
-        if (d->arity > 8) { fprintf(o, "    case %d: return RC_MKV_%s(%d, %d, k);\n", c, sort_rep(d->sort), c, d->arity); continue; }
+        if (d->arity > 16 || (rep != 0 && rep != RC_REP_ATOMS && rep != RC_REP_PROMISE && d->arity > 8)) { fprintf(o, "    case %d: return RC_MKV_%s(%d, %d, k);\n", c, sort_rep(d->sort), c, d->arity); continue; }
         fprintf(o, "    case %d: return RC_MK%d_%s(%d", c, d->arity, sort_rep(d->sort), c);
         for (int a = 0; a < d->arity; a++) fprintf(o, ", k[%d]", a);
         fputs(");\n", o);
@@ -1338,6 +1515,13 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
     }
     fputs("}\n", o);
     fprintf(o, "\nconst int rc_nctors = %d, rc_nrules = %d, rc_nsorts = %d, rc_nnative_ops = %d;\n", nctors, nrules, nsorts, nnative_ops);
+    /* the module's safepoint judgment, -1 when it has none (a run of it collects nothing then), and
+     * for each constructor whether a run of its judgment can reach it (a run that cannot collects
+     * nothing either) */
+    fprintf(o, "const int rc_safepoint_judgment = %d;\n", safepoint_ctor);
+    fputs("const uint8_t rc_safepoint_reach[] = {", o);
+    for (int c = 0; c < nctors; c++) fprintf(o, "%s%d", c ? "," : "", safepoint_reach && safepoint_reach[c] ? 1 : 0);
+    fputs("};\n", o);
     fputs("const char *const rc_sort_name[] = {", o);
     for (int s = 0; s < nsorts; s++) { fputs(s ? ", " : "", o); fput_cstring(o, sorts[s].name); }
     fputs("};\nconst char *const rc_ctor_name[] = {\n", o);
@@ -1349,6 +1533,26 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
     fputs("};\nconst uint8_t rc_ctor_judgment[] = {", o);
     /* 0 data, 1 semidet, 2 det, 3 nondet */
     for (int c = 0; c < nctors; c++) fprintf(o, "%s%d", c ? "," : "", ctors[c].defined ? (ctors[c].det ? 2 : ctors[c].nondet ? 3 : 1) : 0);
+    /* the constructors by name: open addressing over the FNV-1a hash of each name, a slot holding
+     * the constructor plus one (rc_rt.h: rc_ctor_by_name), so a host finds a judgment or a
+     * constructor by its name without a table of its own made at start */
+    {
+        uint32_t cap = 16u;
+        while (cap < 2u * (uint32_t)nctors + 2u) cap *= 2u;
+        int32_t *slot = (int32_t *)calloc(cap, sizeof *slot);
+        if (!slot) die("out of memory");
+        for (int c = 0; c < nctors; c++) {
+            uint64_t hsh = UINT64_C(1469598103934665603);
+            for (const unsigned char *s = (const unsigned char *)ctors[c].name; *s; s++)
+                hsh = (hsh ^ *s) * UINT64_C(1099511628211);
+            uint32_t i = (uint32_t)hsh & (cap - 1u);
+            while (slot[i]) i = (i + 1u) & (cap - 1u);
+            slot[i] = c + 1;
+        }
+        fprintf(o, "};\nconst uint32_t rc_ctor_index_mask = %uu;\nconst int32_t rc_ctor_index[] = {", cap - 1u);
+        for (uint32_t i = 0; i < cap; i++) fprintf(o, "%s%d", i ? "," : "", slot[i]);
+        free(slot);
+    }
     fputs("};\nconst uint16_t rc_ctor_asort_off[] = {", o);
     { int off = 1; /* rc_ctor_asort[0] is a placeholder */
       for (int c = 0; c < nctors; c++) { fprintf(o, "%s%d", c ? "," : "", off); off += ctors[c].arity; } }
@@ -1410,9 +1614,12 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
             fprintf(o, "    case %d: rc_refinement_fail(\"rc_call: a judgment that may give several results (rc_solve gives every one)\");\n", c);
             continue;
         }
-        fprintf(o, "    case %d: return p%d(", c, c);
+        /* the host's call of a judgment regions reach sets a mark; of any other, no mark (whatever it
+         * reaches by tail calls then collects nothing until a call sets one) */
+        bool mark = tc_marks(-1, c), unmark = n_tc > 0 && !mark && native_op_of(c) < 0;
+        fprintf(o, "    case %d: return %sp%d(", c, mark ? "RC_TC_CALL(" : unmark ? "RC_TC_NONE(" : "", c);
         for (int a = 0; a < ctors[c].arity; a++) fprintf(o, "%sa[%d]", a ? ", " : "", a);
-        fputs(");\n", o);
+        fputs(mark || unmark ? "));\n" : ");\n", o);
     }
     fputs("    default: return (T *)0;\n    }\n}\n", o);
     fputs("T *rc_call(int judgment, T **a) {\n    size_t m_ = rc_pend_depth;\n    T *v_ = rc_enter(judgment, a);\n"
@@ -1461,6 +1668,8 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
         fputs("extern const int rc_nctors, rc_nrules, rc_nsorts, rc_nnative_ops;\n"
               "extern const char *const rc_sort_name[];\nextern const char *const rc_ctor_name[];\n"
               "extern const uint8_t rc_ctor_arity[];\nextern const uint16_t rc_ctor_sort[];\nextern const uint8_t rc_ctor_judgment[];\n"
+              "extern const uint32_t rc_ctor_index_mask;\nextern const int32_t rc_ctor_index[];\nextern const int rc_safepoint_judgment;\n"
+              "extern const uint8_t rc_safepoint_reach[];\n"
               "extern const uint16_t rc_ctor_asort_off[];\nextern const uint16_t rc_ctor_asort[];\n"
               "extern const uint8_t rc_sort_rep[];\nextern const char *const rc_rule_label[];\nextern const uint16_t rc_rule_head[];\n"
               "extern const int8_t rc_rule_layer[];\nextern const int rc_nlayers;\nextern const char *const rc_layer_name[];\n"

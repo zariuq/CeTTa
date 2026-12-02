@@ -51,14 +51,17 @@ typedef struct {
     int native_op;    /* index into native_ops or -1 */
     bool memo;        /* results kept per arguments (rc_memo) */
     int memo_slot;    /* a memo of one interned argument: its slot in the argument's node, else -1 */
+    bool region;      /* a call of it is a region: what it allocates and its value does not reach is freed
+                         when it returns (rc_rt.h: regions) */
     int scc;          /* call-graph component */
     bool overlap_open;  /* two of its left sides overlap and their premises are not shown exclusive */
     bool recursive;
-    int lit;          /* a nullary constructor of an atoms sort that stands for a literal: LIT_INT, LIT_STRING */
+    int lit;          /* a nullary constructor of an atoms sort that stands for a literal: LIT_INT, LIT_STRING,
+                         LIT_EMPTY (the empty expression) */
     int64_t ival;     /* LIT_INT: the integer */
     char *sval; int slen;   /* LIT_STRING: the string's bytes */
 } Ctor;
-enum { LIT_NONE = 0, LIT_INT, LIT_STRING };
+enum { LIT_NONE = 0, LIT_INT, LIT_STRING, LIT_EMPTY };
 typedef struct Pat { int var; int ctor; int n; struct Pat **k; int sort; int ground; } Pat;  /* var >= 0: variable; var == -1: app; var == -2: wildcard;
                                                                                 ground: 1 + the index of a kept constant (emit_c) */
 /* a premise is a call J(args) ~> target, or a query of a relation of the module (no target): the
@@ -78,6 +81,8 @@ typedef struct { int rule; Pat **cols; } Row;
 enum { OV_TARGETS, OV_EVALUATED, OV_UNRESOLVED, OV_COUNT };
 typedef struct { int judgment, a, b, cls; } OverlapPair;
 #define MAXLAYERS 16
+/* the most children a constructor (or arguments a judgment) the analysis store holds */
+#define UT_KIDS 32
 /* representations with parameters of their own per sort (Sort.rp, Sort.width; views named by sort) */
 #define REP_PERSORT(r) ((r) == RC_REP_WORD || (r) == RC_REP_BINARY || (r) == RC_REP_SLICES || (r) == RC_REP_ATOMS)
 /* naturals held as immediates: binary numerals (nat) or unary ones (unary) */
@@ -89,9 +94,13 @@ typedef struct { int ctor; int result; char *why; char *name; char *label; } Law
 typedef struct { bool law; char *name, *judgment, *fn, *label, *why; Sx *comp; } BlockRow;
 /* a memo row: judgment ctor keeps its results per arguments */
 typedef struct { int ctor; char *name; char *label; char *why; } MemoRow;
+/* a region row: a call of judgment ctor frees its garbage when it returns */
+typedef MemoRow RegionRow;
 /* a test row: the relation's queries with every argument bound are answered by a test component */
-enum { TEST_EQUAL, TEST_DIFFERENT, TEST_INT_LESS, TEST_INT_NOT_LESS, TEST_INT_GAP, TEST_INT_NO_GAP, TEST_SCALAR, TEST_NON_SCALAR,
-       TEST_KINDS };
+enum { TEST_EQUAL, TEST_DIFFERENT, TEST_HEAD_APART, TEST_INT_LESS, TEST_INT_NOT_LESS, TEST_INT_GAP, TEST_INT_NO_GAP, TEST_SCALAR, TEST_NON_SCALAR,
+       TEST_CTOR_DIFFERENT, TEST_KINDS };
+/* the integer tests: decided on integer literals */
+#define TEST_IS_INTEGER(k) ((k) >= TEST_INT_LESS && (k) <= TEST_NON_SCALAR)
 typedef struct { char *relation; int kind; int arity; int sort; char *name; char *label; char *why; } TestRow;
 
 /* ---- shared state ---- */
@@ -125,6 +134,7 @@ extern const char *rep_id_name[];  /* its constant in the generated code (RC_REP
 extern int rep_ctor[RC_REP_COUNT][4];
 extern int table_ctor[4];             /* TABLE LEAF NODE NONE of an array-table representation */
 extern MemoRow memo_rows[64]; extern int nmemo_rows;
+extern RegionRow *region_rows; extern int nregion_rows;
 extern int *sorts_memo_slots;
 extern const char *component_prefix; /* where the generated code finds the component headers */
 extern int byte_nib[16];
@@ -132,9 +142,10 @@ extern Law laws[64]; extern int nlaws;
 extern TestRow test_rows[64]; extern int ntest_rows;
 extern const char *const test_kind_name[TEST_KINDS];
 extern bool functional_only;
-extern NativeOp native_ops[64]; extern int nnative_ops;
+extern NativeOp *native_ops; extern int nnative_ops, native_op_cap;
 extern char *safepoint_name;
 extern int safepoint_ctor;
+extern bool *safepoint_reach;   /* per constructor: whether the safepoint is reached from its judgment */
 extern bool no_musttail;
 extern bool cache_constants;
 extern const char *blocks_file;
@@ -240,6 +251,9 @@ void emit_proc(FILE *o, int c);
 void c_ident(char *out, size_t cap, const char *name);
 void emit_views(FILE *o);
 void emit_c(const char *path, const char *hpath, const char *wire_path);
+void emit_tcalc_step(const char *judgment, const char *path);
+void emit_tcalc_catalogue(const char *path);
+void emit_tcalc_native(const char *entry, const char *path);
 const char *sort_kind_of_judgment(const Ctor *k);
 const char *sx_atom(const Sx *x, const char *what);
 /* bindings.c */
@@ -249,6 +263,7 @@ void check_component(NativeOp *b);
 void apply_blocks(void);
 void apply_laws(void);
 void check_memo_safepoint(const bool *reaches);
+void check_region_reach(const bool *reaches_safepoint);
 void apply_tests(void);
 /* emit_c.c */
 void emit_component_glue(FILE *o);

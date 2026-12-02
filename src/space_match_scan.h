@@ -41,10 +41,15 @@ typedef enum {
 } SpaceMatchScanStep;
 
 /* A row the scan read: its atom's id in the scan's universe and its index
- * among the occurrences of the space as the scan opened it. */
+ * among the occurrences of the space as the scan opened it.  A fact the
+ * space keeps in a relation of deep facts, read as itself
+ * (space_match_scan_next_kept), has no record and so no id: KEPT is then
+ * its index among the scan's kept facts, and SIZE_MAX for a row lent by
+ * its id. */
 typedef struct {
     AtomId id;
     CettaIndex index;
+    size_t kept;
 } SpaceMatchScanRow;
 
 /* The matcher's verdict on one row. */
@@ -97,9 +102,57 @@ bool space_match_scan_clone_unstarted(const SpaceMatchScan *src,
                                       SpaceMatchScan *dst);
 /* A scan at SRC's exact place, owning its own readers. */
 bool space_match_scan_clone(const SpaceMatchScan *src, SpaceMatchScan *dst);
-/* The next row, matched by no one. */
-SpaceMatchScanStep space_match_scan_next_row(SpaceMatchScan *scan,
-                                             SpaceMatchScanRow *row);
+/* A step of the scan's reader as the scan's step. */
+static inline SpaceMatchScanStep space_match_scan_step(
+    SpaceOccurrenceCursorStep step) {
+    return step == SPACE_OCCURRENCE_CURSOR_ITEM ? SPACE_MATCH_SCAN_ROW
+        : step == SPACE_OCCURRENCE_CURSOR_END   ? SPACE_MATCH_SCAN_END
+                                                : SPACE_MATCH_SCAN_INVALIDATED;
+}
+/* The next row of a scan in module order (space_match_scan.c). */
+SpaceMatchScanStep space_match_scan_next_in_module_order(
+    SpaceMatchScan *scan, SpaceMatchScanRow *row);
+/* The next row, matched by no one.  In index order the scan's reader lends
+ * it as it stands: the scan costs nothing over its reader. */
+static inline SpaceMatchScanStep space_match_scan_next_row(
+    SpaceMatchScan *scan, SpaceMatchScanRow *row) {
+    if (!scan->open)
+        return SPACE_MATCH_SCAN_INVALIDATED;
+    if (scan->module)
+        return space_match_scan_next_in_module_order(scan, row);
+    row->kept = SIZE_MAX;
+    return space_match_scan_step(
+        space_occurrence_cursor_next_id(&scan->rows, &row->index, &row->id));
+}
+/* As space_match_scan_next_row, but a fact the space keeps in a relation of
+ * deep facts comes as itself (ROW->kept), and no record is made for it.  A
+ * scan in module order reads every occurrence as a row. */
+static inline SpaceMatchScanStep space_match_scan_next_kept(
+    SpaceMatchScan *scan, SpaceMatchScanRow *row) {
+    row->id = CETTA_ATOM_ID_NONE;
+    row->kept = SIZE_MAX;
+    if (!scan->open)
+        return SPACE_MATCH_SCAN_INVALIDATED;
+    if (scan->module)
+        return space_match_scan_next_in_module_order(scan, row);
+    return space_match_scan_step(space_occurrence_cursor_next_kept(
+        &scan->rows, &row->index, &row->id, &row->kept));
+}
+/* The spine and holes of the kept fact ROW: the holes stay valid while the
+ * scan lives, the spine while its space does. */
+static inline void space_match_scan_kept_fact(const SpaceMatchScan *scan,
+                                              SpaceMatchScanRow row,
+                                              const CettaSkeleton **spine_out,
+                                              const AtomId **holes_out) {
+    space_occurrence_cursor_kept_fact(&scan->rows, row.kept, spine_out,
+                                      holes_out);
+}
+/* ROW's record: a kept fact's is made when it is first lent. */
+static inline AtomId space_match_scan_lend_kept(SpaceMatchScan *scan,
+                                                SpaceMatchScanRow row) {
+    return row.kept == SIZE_MAX
+        ? row.id : space_occurrence_cursor_lend_kept(&scan->rows, row.kept);
+}
 /* The next row EXTEND meets.  ARENA, when not NULL, is the matcher's: each
  * row it does not meet leaves ARENA as the try found it. */
 SpaceMatchScanStep space_match_scan_next(
@@ -112,6 +165,18 @@ Atom *space_match_scan_row_view(const SpaceMatchScan *scan, Arena *arena,
 /* ROW as the universe's atom, an opaque image retained in ARENA. */
 Atom *space_match_scan_row_atom(const SpaceMatchScan *scan, Arena *arena,
                                 SpaceMatchScanRow row);
+/* Whether the scan lends facts its space's relation kept for its pattern,
+ * whose indexes count them among the facts that pattern selects, so that
+ * another scan may name another fact by the same index. */
+bool space_match_scan_lends_kept(const SpaceMatchScan *scan);
+/* The bytes the scan's readers own, and with INCLUDE_VIEW those of the
+ * rows it pinned (space_occurrence_cursor_accounted_bytes); one owner of
+ * scans sharing a view passes INCLUDE_VIEW for one of them. */
+size_t space_match_scan_accounted_bytes(const SpaceMatchScan *scan,
+                                        bool include_view);
+/* Whether two open scans read the rows of one pinned view. */
+bool space_match_scan_shares_view(const SpaceMatchScan *a,
+                                  const SpaceMatchScan *b);
 static inline const TermUniverse *space_match_scan_universe(
     const SpaceMatchScan *scan) {
     return scan->universe;
@@ -121,6 +186,21 @@ static inline Space *space_match_scan_space(const SpaceMatchScan *scan) {
 }
 static inline bool space_match_scan_is_open(const SpaceMatchScan *scan) {
     return scan->open;
+}
+/* ROW as the atom the universe keeps for it, which needs no arena: a reader
+ * that holds the rows it read by pointer, past the row's try, reads this.
+ * It is read as the space is observed, as the scan's reader lends it. */
+static inline Atom *space_match_scan_row_stored(const SpaceMatchScan *scan,
+                                                SpaceMatchScanRow row) {
+    if (row.id == CETTA_ATOM_ID_NONE)
+        return NULL;
+    CETTA_SCOPED_SPACE_OBSERVE(transition, scan->rows.space);
+    return term_universe_get_atom(scan->universe, row.id);
+}
+/* The space's state the scan reads: a row is named across scans of one
+ * state by this token and its index. */
+static inline SpaceReadToken space_match_scan_read(const SpaceMatchScan *scan) {
+    return scan->rows.read;
 }
 /* Whether a match of SPACE may be read by a scan: a space of the native
  * engine, read in place (no overlay), whose dependencies are too.  A scan

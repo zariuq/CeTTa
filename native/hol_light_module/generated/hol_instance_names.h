@@ -73,6 +73,7 @@
 #define rc_nlayers hlm_rc_nlayers
 #define rc_nmemo hlm_rc_nmemo
 #define rc_nnative_ops hlm_rc_nnative_ops
+#define rc_no_value_hook hlm_rc_no_value_hook
 #define rc_nrelations hlm_rc_nrelations
 #define rc_nrules hlm_rc_nrules
 #define rc_nsorts hlm_rc_nsorts
@@ -90,6 +91,8 @@
 #define rc_record_more hlm_rc_record_more
 #define rc_record_term hlm_rc_record_term
 #define rc_refinement_fail hlm_rc_refinement_fail
+#define rc_region_begin hlm_rc_region_begin
+#define rc_region_end hlm_rc_region_end
 #define rc_relation_hook hlm_rc_relation_hook
 #define rc_relation_names hlm_rc_relation_names
 #define rc_reset_constants hlm_rc_reset_constants
@@ -126,6 +129,9 @@
 #define rc_table_roots hlm_rc_table_roots
 #define rc_table_set hlm_rc_table_set
 #define rc_table_stats hlm_rc_table_stats
+#define rc_tail_collect hlm_rc_tail_collect
+#define rc_tc_args hlm_rc_tc_args
+#define rc_tc hlm_rc_tc
 #define rc_term_equal hlm_rc_term_equal
 #define rc_trace_buf hlm_rc_trace_buf
 #define rc_trace_cap hlm_rc_trace_cap

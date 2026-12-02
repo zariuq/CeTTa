@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #endif
 #include "rc_rt.h"
+#include "src/utf8.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,7 +70,7 @@ void rc_runtime_init(size_t young_chunk) {
 void rc_heap_swap(RcHeap *h) {
     RcHeap cur = {young_first, young_cur, old_first, old_cur, rc_hp, rc_hlim, old_hp, cur_old,
                   old_bytes_in_use, old_live_after_major, major_threshold,
-                  {0}, rc_pend, rc_pend_depth, rc_pend_cap, rc_stop_mark, rc_root_slots, rc_root_nslots};
+                  {0}, rc_pend, rc_pend_depth, rc_pend_cap, rc_stop_mark, rc_root_slots, rc_root_nslots, rc_tc};
     memcpy(cur.roots, rc_roots, sizeof cur.roots);
     if (young_cur) young_cur->top = rc_hp;
     young_first = h->young_first; young_cur = h->young_cur;
@@ -82,6 +83,7 @@ void rc_heap_swap(RcHeap *h) {
     rc_pend = h->pend; rc_pend_depth = h->pend_depth; rc_pend_cap = h->pend_cap;
     rc_stop_mark = h->stop_mark;
     rc_root_slots = h->root_slots; rc_root_nslots = h->root_nslots;
+    rc_tc = h->tc;
     *h = cur;
 }
 void rc_heap_free(RcHeap *h) {
@@ -129,7 +131,7 @@ static inline size_t obj_size(const T *x) {
         size_t pay = ((size_t)x->n + 7u) & ~(size_t)7u;
         return sizeof(TH) + (pay < 8 ? 8 : pay);
     }
-    return sizeof(TH) + (size_t)x->n * sizeof(T *);
+    return sizeof(TH) + (size_t)(x->n ? x->n : 1u) * sizeof(T *);
 }
 
 T *rc_bytes_new(const uint8_t *b, size_t n) {
@@ -310,6 +312,370 @@ void rc_major_now(int nroots) {
     rc_stats.gc_ns += now_ns() - t0;
 }
 
+/* ---------------------------------------------------------------------- regions */
+RcRegion rc_region_begin(void) { return (RcRegion){young_cur, rc_hp}; }
+RC_HEAP_LOCAL void (*rc_no_value_hook)(int judgment, int n, T *const *args);
+
+/* the young space allocated since a region began, as address ranges in chunk order */
+typedef struct { char *lo, *hi; } RcRange;
+static RC_HEAP_LOCAL RcRange *rg_ranges;
+static RC_HEAP_LOCAL size_t rg_nranges, rg_cap_ranges;
+static RC_HEAP_LOCAL char *rg_buf;          /* the survivors, before they go back */
+static RC_HEAP_LOCAL size_t rg_used, rg_cap;
+
+static inline bool rg_in(const T *x) {
+    const char *p = (const char *)x;
+    for (size_t i = 0; i < rg_nranges; i++) if (p >= rg_ranges[i].lo && p < rg_ranges[i].hi) return true;
+    return false;
+}
+
+/* The constructor of the module's sequence nodes, when its values have them (rc_cetta_bridge.h sets
+ * it): a compaction then keeps a chain of cons cells (32 bytes an element) as one flat node of the
+ * sequence's elements (8 bytes an element).  A cell inside the chain that something else holds
+ * stands for a suffix of it: it is forwarded lazily (RC_FLAG_SEQ_LAZY with RC_FLAG_FWD: k[0] the flat
+ * node, k[1] the suffix's offset, k[2] its length as before), made a slice of the flat node when it
+ * is reached.  A sequence has the same elements in every spelling, and a cons cell is never the
+ * spelling of a constructor's application (cons-atom copies those), nor is any of its suffixes. */
+static int rc_seq_ctor = -1;
+/* the atoms representation's strings (their constructor) and its one-character ASCII strings: a
+ * chain of the latter is kept as a text (the bridge sets them) */
+static int rc_text_ctor = -1;
+static T *const *rc_text_ascii;
+#define RC_FLAG_SEQ_LAZY 4u
+static inline bool rg_seq_cons(const T *x) {
+    return x->tag == (uint16_t)rc_seq_ctor && !(x->flags & RC_FLAG_BYTES) && (x->flags & RC_FLAG_SEQ_CONS);
+}
+/* the bytes of a one-character string term (its code point's, 1 to 4 of them as the atoms
+ * representation's texts read them), or 0 when E is no such term */
+static inline uint32_t rg_char_bytes(const T *e) {
+    if (!RC_IS_HEAP(e) || e->tag != (uint16_t)rc_text_ctor || !(e->flags & RC_FLAG_BYTES) || e->n == 0u || e->n > 4u)
+        return 0u;
+    const uint8_t *b = (const uint8_t *)e->k;
+    if (b[0] < 128u) return e->n == 1u ? 1u : 0u;
+    uint32_t scalar = 0, w = 0;
+    if (!cetta_utf8_decode_one_in(b, e->n, 0u, &scalar, &w, true)) return 0u;
+    return w == e->n ? w : 0u;
+}
+/* the elements of a sequence node no compaction has moved, into OUT (LEN of them) */
+static bool rg_seq_items(const T *x, T **out, uint32_t len) {
+    if (x->tag != (uint16_t)rc_seq_ctor || (x->flags & (RC_FLAG_BYTES | RC_FLAG_FWD))) return false;
+    if (x->flags & RC_FLAG_SEQ_STR) {
+        /* a text of ASCII characters: its elements the one-character strings */
+        const T *str = x->k[0];
+        uint64_t off = (uint64_t)((int64_t)(intptr_t)x->k[1] >> 1);
+        if (!rc_text_ascii || !RC_IS_HEAP(str) || !(str->flags & RC_FLAG_BYTES) ||
+            (uint64_t)((int64_t)(intptr_t)x->k[2] >> 1) != len || off + len > str->n)
+            return false;
+        const uint8_t *b = (const uint8_t *)str->k + off;
+        for (uint32_t i = 0; i < len; i++) {
+            if (b[i] >= 128u || !rc_text_ascii[b[i]]) return false;   /* (a non-ASCII element would be made) */
+            out[i] = rc_text_ascii[b[i]];
+        }
+        return true;
+    }
+    if (x->flags & RC_FLAG_SEQ_CONS) return false;
+    if (x->flags & RC_FLAG_SEQ_SLICE) {
+        const T *b = x->k[0];
+        if (!RC_IS_HEAP(b) || (b->flags & (RC_FLAG_BYTES | RC_FLAG_FWD))) return false;
+        uint32_t off = (uint32_t)((int64_t)(intptr_t)x->k[1] >> 1);
+        if ((uint32_t)((int64_t)(intptr_t)x->k[2] >> 1) != len) return false;
+        memcpy(out, b->k + off, (size_t)len * sizeof(T *));
+        return true;
+    }
+    if (x->n != len) return false;
+    memcpy(out, x->k, (size_t)len * sizeof(T *));
+    return true;
+}
+static T *rg_alloc_copy(size_t sz) { T *y = (T *)(rg_buf + rg_used); rg_used += sz; return y; }
+/* a cons chain from X as one flat node, or NULL when its tail is no sequence it can read in place */
+static T *rg_flatten(T *x) {
+    uint32_t n = (uint32_t)((int64_t)(intptr_t)x->k[2] >> 1), cells = 0;
+    const T *c = x;
+    while (cells < n && RC_IS_HEAP(c) && c->space == RC_SPACE_YOUNG && rg_seq_cons(c) && !(c->flags & RC_FLAG_FWD) && rg_in(c)) {
+        cells++;
+        c = c->k[1];
+    }
+    if (cells < 2) return NULL;
+    uint32_t rest = n - cells;
+    /* a chain of one-character strings, 64 of them or more, on a text or on nothing: a text of their
+     * bytes (a string built a character at a time keeps the size of its text) */
+    if (rc_text_ctor >= 0 && n >= 64u) {
+        size_t bytes = 0;
+        const T *cl = x;
+        uint32_t i = 0;
+        for (; i < cells; i++, cl = cl->k[1]) {
+            uint32_t w = rg_char_bytes(cl->k[0]);
+            if (!w) break;
+            bytes += w;
+        }
+        /* the rest: a text, or a flat node or a slice of one-character strings */
+        const T *rstr = NULL;
+        T *const *ritems = NULL;
+        uint64_t roff = 0, rbytes = 0;
+        bool ok = i == cells;
+        if (ok && rest) {
+            ok = RC_IS_HEAP(c) && c->tag == (uint16_t)rc_seq_ctor && !(c->flags & (RC_FLAG_FWD | RC_FLAG_BYTES | RC_FLAG_SEQ_CONS));
+            if (ok && (c->flags & RC_FLAG_SEQ_STR)) {
+                rstr = c->k[0];
+                roff = (uint64_t)((int64_t)(intptr_t)c->k[1] >> 1);
+                ok = (uint32_t)((int64_t)(intptr_t)c->k[2] >> 1) == rest && RC_IS_HEAP(rstr) && (rstr->flags & RC_FLAG_BYTES) &&
+                     roff <= rstr->n;
+                rbytes = ok ? rstr->n - roff : 0;
+            } else if (ok) {
+                const T *base = c;
+                uint32_t from = 0;
+                if (c->flags & RC_FLAG_SEQ_SLICE) {
+                    base = c->k[0];
+                    from = (uint32_t)((int64_t)(intptr_t)c->k[1] >> 1);
+                    ok = RC_IS_HEAP(base) && !(base->flags & (RC_FLAG_BYTES | RC_FLAG_FWD | RC_FLAG_SEQ)) &&
+                         (uint32_t)((int64_t)(intptr_t)c->k[2] >> 1) == rest;
+                } else ok = c->n == rest;
+                if (ok) {
+                    ritems = base->k + from;
+                    for (uint32_t k = 0; ok && k < rest; k++) {
+                        uint32_t w = rg_char_bytes(ritems[k]);
+                        ok = w != 0u;
+                        rbytes += w;
+                    }
+                }
+            }
+        }
+        if (ok && bytes + rbytes <= UINT32_MAX) {
+            uint32_t total = (uint32_t)(bytes + rbytes);
+            size_t pay = ((size_t)total + 7u) & ~(size_t)7u;
+            T *str = rg_alloc_copy(sizeof(TH) + (pay < 8 ? 8 : pay));
+            *(TH *)str = (TH){(uint16_t)rc_text_ctor, RC_SPACE_YOUNG, RC_FLAG_BYTES, total};
+            uint8_t *dst = (uint8_t *)str->k;
+            size_t at = 0;
+            cl = x;
+            for (uint32_t k = 0; k < cells; k++, cl = cl->k[1]) {
+                uint32_t w = (uint32_t)cl->k[0]->n;
+                memcpy(dst + at, cl->k[0]->k, w);
+                at += w;
+            }
+            if (rstr && rbytes) memcpy(dst + at, (const uint8_t *)rstr->k + roff, (size_t)rbytes);
+            else if (ritems)
+                for (uint32_t k = 0; k < rest; k++) {
+                    memcpy(dst + at, ritems[k]->k, ritems[k]->n);
+                    at += ritems[k]->n;
+                }
+            T *node = rg_alloc_copy(sizeof(TH) + 3 * sizeof(T *));
+            *(TH *)node = (TH){(uint16_t)rc_seq_ctor, RC_SPACE_YOUNG, RC_FLAG_SEQ_STR, 3};
+            node->k[0] = str;
+            node->k[1] = (T *)(uintptr_t)1u;   /* from its byte 0 */
+            node->k[2] = (T *)(uintptr_t)(((uint64_t)n << 1) | 1u);
+            /* each cell now the text from its character's byte on */
+            T *cell = x;
+            size_t off = 0;
+            for (uint32_t k = 0; k < cells; k++) {
+                T *next = cell->k[1];
+                uint32_t w = (uint32_t)cell->k[0]->n;
+                if (k == 0) { cell->flags |= RC_FLAG_FWD; cell->k[0] = node; }
+                else { cell->flags |= RC_FLAG_FWD | RC_FLAG_SEQ_LAZY; cell->k[0] = node; cell->k[1] = (T *)(uintptr_t)(((uint64_t)off << 1) | 1u); }
+                off += w;
+                cell = next;
+            }
+            return node;
+        }
+    }
+    size_t fsz = sizeof(TH) + (size_t)n * sizeof(T *);
+    T *f = rg_alloc_copy(fsz);
+    *(TH *)f = (TH){(uint16_t)rc_seq_ctor, RC_SPACE_YOUNG, 0, n};
+    if (rest && !(RC_IS_HEAP(c) && rg_seq_items(c, f->k + cells, rest))) { rg_used -= fsz; return NULL; }
+    T *cell = x;
+    for (uint32_t i = 0; i < cells; i++) {
+        T *next = cell->k[1];
+        f->k[i] = cell->k[0];
+        if (i == 0) { cell->flags |= RC_FLAG_FWD; cell->k[0] = f; }
+        else { cell->flags |= RC_FLAG_FWD | RC_FLAG_SEQ_LAZY; cell->k[0] = f; cell->k[1] = (T *)(uintptr_t)(((uint64_t)i << 1) | 1u); }
+        cell = next;
+    }
+    return f;
+}
+/* a cell inside a chain kept flat: the slice of the flat node it stands for (or of the text, from
+ * its character's byte on), made once */
+static T *rg_lazy_slice(T *x) {
+    T *f = x->k[0];
+    T *s = rg_alloc_copy(sizeof(TH) + 3 * sizeof(T *));
+    if (f->flags & RC_FLAG_SEQ_STR) {
+        /* the text's characters from the cell's on (one byte each) */
+        *(TH *)s = (TH){(uint16_t)rc_seq_ctor, RC_SPACE_YOUNG, RC_FLAG_SEQ_STR, 3};
+        s->k[0] = f->k[0];
+        s->k[1] = x->k[1];
+    } else {
+        *(TH *)s = (TH){(uint16_t)rc_seq_ctor, RC_SPACE_YOUNG, RC_FLAG_SEQ_SLICE, 3};
+        s->k[0] = f;
+        s->k[1] = x->k[1];
+    }
+    s->k[2] = x->k[2];
+    x->flags = (uint8_t)((x->flags & ~RC_FLAG_SEQ_LAZY) | RC_FLAG_FWD);
+    x->k[0] = s;
+    return s;
+}
+static T *rg_copy(T *x) {
+    if (!RC_IS_HEAP(x) || x->space != RC_SPACE_YOUNG || !rg_in(x)) return x;
+    if (x->flags & RC_FLAG_FWD) return (x->flags & RC_FLAG_SEQ_LAZY) && !(x->flags & RC_FLAG_BYTES) ? rg_lazy_slice(x) : x->k[0];
+    if (rc_seq_ctor >= 0 && rg_seq_cons(x)) {
+        T *f = rg_flatten(x);
+        if (f) return f;
+    }
+    size_t sz = obj_size(x);
+    T *y = (T *)(rg_buf + rg_used);
+    rg_used += sz;
+    memcpy(y, x, sz);
+    x->flags |= RC_FLAG_FWD;
+    x->k[0] = y;
+    return y;
+}
+
+/* the young space from (FIRST, START) to the allocation point: its ranges, and the bytes in them; 0
+ * when memory runs out (nothing is collected then) */
+static size_t rg_ranges_from(Chunk *first, char *start) {
+    young_cur->top = rc_hp;
+    rg_nranges = 0;
+    size_t used = 0;
+    for (Chunk *c = first;; c = c->next) {
+        char *lo = c == first ? start : c->start, *hi = c->top;
+        if (hi > lo) {
+            if (rg_nranges == rg_cap_ranges) {
+                size_t cap = rg_cap_ranges ? 2 * rg_cap_ranges : 16;
+                RcRange *r = realloc(rg_ranges, cap * sizeof *r);
+                if (!r) return 0;
+                rg_ranges = r;
+                rg_cap_ranges = cap;
+            }
+            rg_ranges[rg_nranges++] = (RcRange){lo, hi};
+            used += (size_t)(hi - lo);
+        }
+        if (c == young_cur) break;
+    }
+    return used;
+}
+
+/* What ROOTS (N of them, updated) reach of the young space from (FIRST, START), USED bytes in the
+ * ranges rg_ranges_from found, copied back to START (in the order they are reached), the rest freed:
+ * the young space is put back to START, the survivors after it.  The bytes kept, or -1 when memory
+ * runs out (nothing moved). */
+static long rg_compact(Chunk *first, char *start, size_t used, T **roots, int n) {
+    if (used > rg_cap) {
+        size_t cap = rg_cap ? rg_cap : (size_t)64 << 10;
+        while (cap < used) cap *= 2;
+        free(rg_buf);   /* (empty between compactions: nothing is kept in it) */
+        rg_buf = malloc(cap);
+        rg_cap = rg_buf ? cap : 0;
+        if (!rg_buf) return -1;
+    }
+    /* the roots' young part, by a Cheney scan of the copies */
+    rg_used = 0;
+    for (int i = 0; i < n; i++) if (roots[i]) roots[i] = rg_copy(roots[i]);
+    for (size_t p = 0; p < rg_used;) {
+        T *y = (T *)(rg_buf + p);
+        if (!(y->flags & RC_FLAG_BYTES))
+            for (uint32_t i = 0; i < y->n; i++) y->k[i] = rg_copy(y->k[i]);
+        p += obj_size(y);
+    }
+    /* the young space back to the beginning, the survivors after it: in what is left of the first
+     * chunk when they fit there, else in a chunk of their own right after it (a free one big enough,
+     * or a new one); the chunks after that are free, kept up to the retention bound */
+    young_cur = first;
+    rc_hp = start;
+    rc_hlim = first->end;
+    rc_stats.young_bytes += used - rg_used;
+    if (!rg_used) return 0;
+    if ((size_t)(first->end - start) < rg_used) {
+        first->top = start;
+        Chunk *prev = first, *c = first->next, *fit = NULL, *fit_prev = NULL;
+        for (; c; prev = c, c = c->next)
+            if ((size_t)(c->end - c->start) >= rg_used) { fit = c; fit_prev = prev; break; }
+        if (fit) fit_prev->next = fit->next;
+        else fit = chunk_new(rg_used > young_chunk_bytes ? rg_used : young_chunk_bytes);
+        fit->next = first->next;
+        first->next = fit;
+        fit->top = fit->start;
+        size_t kept = 0;
+        Chunk *last = fit;
+        while (last->next && kept + (size_t)(last->next->end - last->next->start) <= young_retain_bytes) {
+            last = last->next;
+            kept += (size_t)(last->end - last->start);
+        }
+        chunks_free(last->next);
+        last->next = NULL;
+        young_cur = fit;
+        rc_hp = fit->start;
+        rc_hlim = fit->end;
+    }
+    char *block = (char *)rc_alloc_bytes(rg_used);
+    memcpy(block, rg_buf, rg_used);
+    ptrdiff_t delta = block - rg_buf;
+    for (size_t p = 0; p < rg_used;) {
+        T *y = (T *)(block + p);
+        if (!(y->flags & RC_FLAG_BYTES))
+            for (uint32_t i = 0; i < y->n; i++) {
+                char *q = (char *)y->k[i];
+                if (RC_IS_HEAP(y->k[i]) && q >= rg_buf && q < rg_buf + rg_used) y->k[i] = (T *)(q + delta);
+            }
+        p += obj_size(y);
+    }
+    for (int i = 0; i < n; i++) {
+        char *q = (char *)roots[i];
+        if (RC_IS_HEAP(roots[i]) && q >= rg_buf && q < rg_buf + rg_used) roots[i] = (T *)(q + delta);
+    }
+    return (long)rg_used;
+}
+
+T *rc_region_end(const RcRegion *region, T *value) {
+    /* a stopped run keeps its state in the region; a host's slots or a native store's cells may
+     * point into it: the region is left as it is */
+    if (value == RC_STOPPED || !young_cur || rc_root_nslots || rc_extra_roots_hook) return value;
+    Chunk *first = region->chunk ? (Chunk *)region->chunk : young_first;
+    char *start = region->chunk ? region->hp : young_first->start;
+    if (first == young_cur && start == rc_hp) return value;   /* nothing allocated */
+    size_t used = rg_ranges_from(first, start);
+    if (!used) return value;
+    T *roots[1] = {value};
+    long kept = rg_compact(first, start, used, roots, 1);
+    if (kept < 0) return value;   /* out of memory: the garbage stays */
+    rc_stats.regions_kept++;
+    rc_stats.region_kept_bytes += (uint64_t)kept;
+    rc_stats.region_freed_bytes += used - (size_t)kept;
+    return roots[0];
+}
+
+RC_HEAP_LOCAL RcTailMark rc_tc;
+RC_HEAP_LOCAL T *rc_tc_args[RC_TC_ARGS];
+
+void rc_tail_collect(int n) {
+    /* no mark (a chain no call began), a host's slots or a native store's cells: nothing is collected */
+    if (!rc_tc.mark || !young_cur || rc_root_nslots || rc_extra_roots_hook) {
+        rc_tc.check = rc_hp;
+        rc_tc.left = SIZE_MAX / 4;
+        return;
+    }
+    /* the mark's chunk: the young chunks in order up to the current one */
+    Chunk *first = NULL;
+    young_cur->top = rc_hp;
+    for (Chunk *c = young_first; c; c = c->next) {
+        if (rc_tc.mark >= c->start && rc_tc.mark <= c->top) { first = c; break; }
+        if (c == young_cur) break;
+    }
+    if (!first) { rc_tc.check = rc_hp; rc_tc.left = SIZE_MAX / 4; return; }
+    size_t used = rg_ranges_from(first, rc_tc.mark);
+    if (used < rc_tc.due) {   /* not yet: the next check when the rest is due */
+        rc_tc.check = rc_hp;
+        rc_tc.left = rc_tc.due - used;
+        return;
+    }
+    long kept = rg_compact(first, rc_tc.mark, used, rc_tc_args, n);
+    if (kept < 0) { rc_tc.check = rc_hp; rc_tc.left = rc_tc.due; return; }
+    rc_stats.tail_collections++;
+    rc_stats.tail_kept_bytes += (uint64_t)kept;
+    rc_stats.tail_freed_bytes += used - (size_t)kept;
+    size_t again = (size_t)kept > RC_TC_FIRST ? (size_t)kept : RC_TC_FIRST;
+    rc_tc.due = (size_t)kept + again;
+    rc_tc.check = rc_hp;
+    rc_tc.left = again;
+}
+
 /* ------------------------------------------------------------- pending wrappers */
 RC_HEAP_LOCAL RcPend *rc_pend;
 RC_HEAP_LOCAL size_t rc_pend_depth, rc_pend_cap;
@@ -366,6 +732,7 @@ void rc_walk_live(int nroots, void (*fn)(T *child, void *ctx), void *ctx) {
 
 void rc_runtime_reset(void) {
     rc_pend_depth = 0;   /* a stopped run may leave frames */
+    rc_tc = (RcTailMark){0};
     uint64_t used = rc_young_in_use();
     rc_stats.young_bytes += used;
     if (used > rc_stats.young_peak) rc_stats.young_peak = used;

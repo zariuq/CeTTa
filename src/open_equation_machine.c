@@ -15,6 +15,7 @@
 #include "petta_specializer.h"
 #include "search_machine.h"
 #include "shared_transition.h"
+#include "space_match_scan.h"
 #include "stats.h"
 #include "symbol.h"
 #include "var_index.h"
@@ -550,6 +551,7 @@ struct CettaOpenEquationProgram {
     SymbolId *read_heads;
     uint32_t read_head_len, read_head_cap;
     bool read_heads_complete;
+    bool source_read_withdrawn_head;
     /* The space's petta_contract_callee_source_arity, once asked.  When a
      * call through a variable was compiled to apply its callee to evaluated
      * arguments, `assumes_value_callees` keeps any later declaration from
@@ -770,6 +772,9 @@ static int oem_read_head_compare(const void *left, const void *right) {
 }
 
 static void oem_read_heads_finish(CettaOpenEquationProgram *program) {
+    if (program)
+        program->source_read_withdrawn_head = petta_semantics_withdraws_read_head(
+            program->read_heads, program->read_head_len, program->read_heads_complete);
     if (!program || !program->read_heads_complete || !program->read_head_len)
         return;
     qsort(program->read_heads, program->read_head_len,
@@ -8102,7 +8107,9 @@ static CettaOpenEquationProgram *oem_compile_certificate(
 
 bool cetta_open_equation_program_admitted(
         const CettaOpenEquationProgram *program) {
-    return program && program->admitted;
+    return program && program->admitted && !program->source_read_withdrawn_head &&
+        !petta_semantics_withdraws_read_head(program->read_heads,
+            program->read_head_len, program->read_heads_complete);
 }
 
 CettaOpenEquationProgram *cetta_open_equation_program_compile_certificate(
@@ -8206,19 +8213,16 @@ typedef struct {
     bool known, active;
 } OemKeptScreen;
 
-/* A match over a large space read lazily: the rows an occurrence cursor
- * pinned to the space when the match ran offers in row order, as the
- * snapshot would hold them, with the next one already read.  A frame holds
- * one only while it has that next row; it is released with the frame.  The
- * rows are ids in the space's universe, read where they are stored. */
+/* A match over a large space read lazily: the rows a scan of the space
+ * (space_match_scan), pinned to it when the match ran, offers in the
+ * index's order, as the snapshot would hold them, with the next one already
+ * read.  A frame holds one only while it has that next row; it is released
+ * with the frame.  The rows are ids in the space's universe, read where they
+ * are stored, and a fact the space keeps as a skeleton and holes comes as
+ * itself, with no record (SpaceMatchScanRow.kept). */
 typedef struct OemLazyRows {
-    SpaceOccurrenceCursor occurrences;
-    const TermUniverse *universe;
-    AtomId next;
-    /* The next row when it is a fact the space keeps as a skeleton and
-     * holes, which it lends no record: its index among the cursor's kept
-     * facts; SIZE_MAX otherwise. */
-    size_t next_kept;
+    SpaceMatchScan scan;
+    SpaceMatchScanRow next;
     OemKeptScreen screen;
 } OemLazyRows;
 
@@ -8247,7 +8251,6 @@ typedef struct {
         OemLazyRows *lazy;
         OemHostCells *host;
         struct OemCollectBox *collect;
-        CettaPreparedPureAnswerCursor *prepared_answers;
     };
     uint32_t relation;
     uint32_t next;
@@ -8305,10 +8308,8 @@ typedef struct {
 /* A once: its CUT step drops it with the frames above it.  Reached by
  * backtracking, its body has no answer left, and it fails. */
 #define OEM_ONCE_FRAME (UINT32_MAX - 5u)
-/* A callee's owned body cursor. Its closed answers resume `cont`. */
-#define OEM_PREPARED_FRAME (UINT32_MAX - 6u)
 /* The lowest of the frame kinds that are no relation's. */
-#define OEM_FIRST_MARKER_FRAME OEM_PREPARED_FRAME
+#define OEM_FIRST_MARKER_FRAME OEM_ONCE_FRAME
 
 /* A collection's answers, copied out of their branches into the cursor's
  * collection storage, newest first; `mark` is that storage's mark when the
@@ -8408,7 +8409,6 @@ typedef struct {
 typedef struct {
     PettaCallableIdentityKey identity;
     uint32_t arity;
-    bool answers_only;
     void *prepared;
 } OemPureCallable;
 
@@ -9911,7 +9911,7 @@ static inline uint32_t oem_frame_arity(const OemFrame *frame) {
 }
 
 static void oem_lazy_rows_release(OemLazyRows *lazy) {
-    space_occurrence_cursor_release(&lazy->occurrences);
+    space_match_scan_release(&lazy->scan);
     free(lazy);
 }
 
@@ -9930,10 +9930,6 @@ static __attribute__((noinline)) void oem_release_external_frames(
             oem_lazy_rows_release(frame->lazy);
             frame->lazy = NULL;
             frame->lazy_rows = false;
-            cursor->external_frames--;
-        } else if (frame->relation == OEM_PREPARED_FRAME) {
-            cetta_prepared_pure_answer_cursor_close(frame->prepared_answers);
-            frame->prepared_answers = NULL;
             cursor->external_frames--;
         }
     }
@@ -10413,6 +10409,8 @@ static bool oem_program_current(CettaOpenEquationCursor *cursor,
                                  const CettaOpenEquationProgram *program) {
     /* One read of the program's token, or the host's revalidation of it. */
     CETTA_SCOPED_SPACE_OBSERVE(program_authority, program ? (Space *)program->space : NULL);
+    if (!cetta_open_equation_program_admitted(program))
+        return false;
     return space_theory_token_is_current(program->token) ||
         (cursor->runtime.program_current &&
          cursor->runtime.program_current(cursor->runtime.context,
@@ -10755,7 +10753,8 @@ static inline __attribute__((always_inline)) OemRun oem_host_arithmetic(
         cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_WITHDRAWN;
         return OEM_RUN_HANDOFF;
     }
-    if ((he && cursor->runtime.raises_he_errors) && atom_is_error(result))
+    if (he && (cursor->runtime.withdraws_on_error ||
+               cursor->runtime.raises_he_errors) && atom_is_error(result))
         return oem_publish_raise(cursor, result, value_out);
     if (step->kind == OEM_S_TEST) {
         if (!petta_semantics_truth_value(result, truth_out)) {
@@ -11635,15 +11634,13 @@ static __attribute__((noinline)) bool oem_lazy_rows_fetch_filtered(
     for (;;) {
         if (remaining-- == 0u)
             return true;
-        if ((lazy->next != CETTA_ATOM_ID_NONE || lazy->next_kept != SIZE_MAX) &&
+        if ((lazy->next.id != CETTA_ATOM_ID_NONE ||
+             lazy->next.kept != SIZE_MAX) &&
             (!pattern || oem_lazy_row_may_unify(cursor, lazy, pattern,
                                                 &lazy->screen)))
             return true;
-        lazy->next = CETTA_ATOM_ID_NONE;
-        lazy->next_kept = SIZE_MAX;
-        if (space_occurrence_cursor_next_kept(&lazy->occurrences, &lazy->next,
-                                              &lazy->next_kept) !=
-            SPACE_OCCURRENCE_CURSOR_ITEM)
+        if (space_match_scan_next_kept(&lazy->scan, &lazy->next) !=
+            SPACE_MATCH_SCAN_ROW)
             return false;
         cursor->stats.match_candidates++;
     }
@@ -11651,26 +11648,23 @@ static __attribute__((noinline)) bool oem_lazy_rows_fetch_filtered(
 
 static inline __attribute__((always_inline)) bool oem_lazy_rows_fetch(
         CettaOpenEquationCursor *cursor, OemLazyRows *lazy, Atom *pattern) {
-    lazy->next = CETTA_ATOM_ID_NONE;
-    lazy->next_kept = SIZE_MAX;
-    if (space_occurrence_cursor_next_kept(&lazy->occurrences, &lazy->next,
-                                          &lazy->next_kept) !=
-        SPACE_OCCURRENCE_CURSOR_ITEM)
+    if (space_match_scan_next_kept(&lazy->scan, &lazy->next) !=
+        SPACE_MATCH_SCAN_ROW)
         return false;
     cursor->stats.match_candidates++;
     /* Stored rows need no kept-spine screen. The filtered path begins with
      * this already-counted candidate, retaining its full screening budget. */
-    if (lazy->next != CETTA_ATOM_ID_NONE && lazy->next_kept == SIZE_MAX)
+    if (lazy->next.id != CETTA_ATOM_ID_NONE && lazy->next.kept == SIZE_MAX)
         return true;
     return oem_lazy_rows_fetch_filtered(cursor, lazy, pattern);
 }
 
 /* A match over a large space whose rows are read as the search needs them:
  * a first match costs the rows before it, not every row of the pattern.
- * The rows and their order are the snapshot's, since the cursor is pinned
- * to the space as the match runs and keeps those rows through any later
- * change.  False when the space's cursor does not admit the pattern, or
- * under the stored-row reference; the snapshot is taken then. */
+ * The rows and their order are the snapshot's, since the scan is pinned to
+ * the space as the match runs and keeps those rows through any later
+ * change.  False when the space's scan declines the pattern, or under the
+ * stored-row reference; the snapshot is taken then. */
 static bool oem_match_lazy(CettaOpenEquationCursor *cursor,
                            const CettaOpenEquationProgram *program,
                            uint32_t pc, Atom **locals, uint32_t local_count,
@@ -11690,15 +11684,15 @@ static bool oem_match_lazy(CettaOpenEquationCursor *cursor,
     if (!lazy)
         return true;
     lazy->screen = (OemKeptScreen){0};
-    space_occurrence_cursor_init_empty(&lazy->occurrences);
-    SpaceMatchCursorStatus opened = space_match_cursor_open(
-        space, &cursor->region, query, &lazy->occurrences, NULL);
+    SpaceMatchCursorStatus opened = space_match_scan_open(
+        &lazy->scan, space, &cursor->region, query,
+        SPACE_MATCH_SCAN_INDEX_ORDER, NULL);
     if (opened != SPACE_MATCH_CURSOR_READY) {
         oem_lazy_rows_release(lazy);
         return opened == SPACE_MATCH_CURSOR_FAILED;
     }
-    lazy->universe = space_occurrence_cursor_universe(&lazy->occurrences);
-    if (!lazy->universe || !oem_lazy_rows_fetch(cursor, lazy, pattern)) {
+    if (!space_match_scan_universe(&lazy->scan) ||
+        !oem_lazy_rows_fetch(cursor, lazy, pattern)) {
         oem_lazy_rows_release(lazy);
         *run = OEM_RUN_FAILED;
         return true;
@@ -12588,6 +12582,11 @@ static __attribute__((noinline)) OemRun oem_host_with_continuation(
     bool terminal = !resume ? cursor->frame_len == 0u
         : oem_host_returns_only(cursor, resume->program, resume->pc,
                                 resume->parent);
+    /* A field's error must pass through the tuple's completion boundary. */
+    if (terminal && (cursor->runtime.withdraws_on_error ||
+                     cursor->runtime.raises_he_errors) &&
+        oem_deref(cursor, destination) != oem_deref(cursor, cursor->destination))
+        terminal = false;
     if (terminal && resume && !oem_host_return_stores(
             cursor, resume->program, resume->pc, resume->locals,
             resume->parent))
@@ -13367,176 +13366,6 @@ static OemRun oem_entered_call_result(CettaOpenEquationCursor *cursor,
     uint32_t local_count, const OemCont *cont, uint32_t depth,
     const OemStep *step, CettaCallOutcome outcome, Atom **value_out);
 
-/* One callee return is copied before its loan is released. Only an
- * unfinished callee escapes to the caller, so only it detaches its inputs. */
-static OemRun oem_pull_callable_answer(CettaOpenEquationCursor *cursor,
-        uint32_t frame_index, CettaCallOutcome *outcome) {
-    OemFrame *frame = &cursor->frames[frame_index];
-    CettaPreparedPureAnswerCursor *callee = frame->prepared_answers;
-    CettaOwnedReturn returned = {0};
-    CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-    CettaOwnedExecutionStep step = cursor->runtime.next_callable_answer(
-        cursor->runtime.context, frame->cont->program->space, callee,
-        &returned, &completion);
-    if (step == CETTA_OWNED_EXECUTION_COMPLETE && completion == CETTA_EVAL_COMPLETE) {
-        oem_pop_frame(cursor);
-        return OEM_RUN_FAILED;
-    }
-    if (step != CETTA_OWNED_EXECUTION_RETURN) {
-        if (!frame->next && !cetta_prepared_pure_answer_cursor_native_started(callee) &&
-            cetta_prepared_pure_answer_cursor_handoff_reason(callee) ==
-                CETTA_PREPARED_PURE_HANDOFF_UNSUPPORTED) {
-            oem_pop_frame(cursor);
-            return OEM_RUN_DECLINED;
-        }
-        cursor->handoff = completion == CETTA_EVAL_INCOMPLETE_CANCELLED
-            ? CETTA_OPEN_EQUATION_HANDOFF_INTERRUPT
-            : completion == CETTA_EVAL_INCOMPLETE_INVALIDATED
-                ? CETTA_OPEN_EQUATION_HANDOFF_INVALIDATED
-                : completion == CETTA_EVAL_INCOMPLETE_CAPACITY
-                    ? CETTA_OPEN_EQUATION_HANDOFF_CAPACITY
-                    : CETTA_OPEN_EQUATION_HANDOFF_SERVICE_ERROR;
-        return OEM_RUN_FAULT;
-    }
-    if (!cetta_call_outcome_shape_valid(returned.outcome) || returned.environment ||
-        (returned.outcome.kind == CETTA_CALL_VALUE &&
-         (returned.outcome.result_form != CETTA_CALL_RESULT_COMPLETED_VALUE ||
-          atom_has_vars(returned.outcome.term) ||
-          atom_has_thread_local_resource(returned.outcome.term))))
-        return oem_service_fault(cursor);
-    *outcome = returned.outcome;
-    if (outcome->term) {
-        outcome->term = cetta_prepared_pure_answer_cursor_copy_value(
-            callee, &cursor->region, outcome->term);
-        if (!outcome->term)
-            goto capacity;
-    }
-    if (outcome->delayed)
-        return oem_service_fault(cursor);
-    frame = &cursor->frames[frame_index];
-    frame->next++;
-    if (returned.final || outcome->kind != CETTA_CALL_VALUE) {
-        oem_pop_frame(cursor);
-    } else {
-        /* The frame's logical snapshot stays fixed. Its storage mark keeps
-         * this closed callee's continuation below caller rollback until the
-         * parent relocates the arena or retires the frame. */
-        if (cetta_prepared_pure_answer_cursor_uses_arena(callee, &cursor->region))
-            frame->mark = arena_mark(&cursor->region);
-        cetta_prepared_pure_answer_cursor_suspend(callee);
-    }
-    return OEM_RUN_CALLED;
-capacity:
-    cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_CAPACITY;
-    return OEM_RUN_FAULT;
-}
-
-static bool oem_prepared_answer_admitted(void *context, const Atom *shape) {
-    CettaOpenEquationCursor *cursor = context;
-    if (!cursor->frame_len)
-        return true;
-    OemFrame *frame = &cursor->frames[cursor->frame_len - 1u];
-    if (frame->relation != OEM_PREPARED_FRAME || !frame->cont)
-        return true;
-    const OemCont *resume = frame->cont;
-    const OemTemplate *pattern = &resume->program->templates[resume->pattern];
-    if (pattern->kind != OEM_T_SLOT || !resume->locals[pattern->slot])
-        return true;
-    Atom *held = oem_deref(cursor, resume->locals[pattern->slot]);
-    if (atom_structural_may_have_list_carrier(held) ||
-        oem_row_may_unify(cursor, held, (Atom *)shape, 0u))
-        return true;
-    if (frame->next != UINT32_MAX)
-        frame->next++;
-    return false;
-}
-
-static OemRun oem_start_callable_answers(CettaOpenEquationCursor *cursor,
-        const CettaOpenEquationProgram *program, uint32_t pc, Atom **locals,
-        uint32_t local_count, const OemCont *cont, uint32_t depth,
-        const OemStep *step, void *prepared, Atom *const *arguments,
-        uint32_t arity, Atom **value_out) {
-    if (!cursor->runtime.open_callable_answers || !cursor->runtime.next_callable_answer)
-        return OEM_RUN_DECLINED;
-    const OemTemplate *destination = &program->templates[step->pattern];
-    CettaPreparedPureAnswerCursor *callee = NULL;
-    CettaOwnedReturn initial = {0};
-    bool entered_body = false;
-    uint32_t destination_cell = 0u;
-    bool free_receiver = destination->kind == OEM_T_SLOT &&
-        (!locals[destination->slot] || oem_is_cell(cursor,
-            oem_deref(cursor, locals[destination->slot]), &destination_cell));
-    if (free_receiver && cursor->runtime.enter_callable_answers) {
-        CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        CettaOwnedExecutionStep first = cursor->runtime.enter_callable_answers(
-            cursor->runtime.context, prepared, &cursor->region, arguments, arity,
-            &callee, &initial, &completion);
-        if (first == CETTA_OWNED_EXECUTION_RETURN && initial.final && !callee)
-            return oem_entered_call_result(cursor, program, pc, locals, local_count,
-                cont, depth, step, initial.outcome, value_out);
-        if (first == CETTA_OWNED_EXECUTION_COMPLETE && completion == CETTA_EVAL_COMPLETE)
-            return OEM_RUN_FAILED;
-        if (first == CETTA_OWNED_EXECUTION_INTERRUPTED || completion != CETTA_EVAL_COMPLETE) {
-            cetta_prepared_pure_answer_cursor_close(callee);
-            cursor->handoff = completion == CETTA_EVAL_INCOMPLETE_CANCELLED
-                ? CETTA_OPEN_EQUATION_HANDOFF_INTERRUPT
-                : completion == CETTA_EVAL_INCOMPLETE_INVALIDATED
-                    ? CETTA_OPEN_EQUATION_HANDOFF_INVALIDATED
-                    : completion == CETTA_EVAL_INCOMPLETE_CAPACITY
-                        ? CETTA_OPEN_EQUATION_HANDOFF_CAPACITY
-                        : CETTA_OPEN_EQUATION_HANDOFF_SERVICE_ERROR;
-            return OEM_RUN_FAULT;
-        }
-        if ((first != CETTA_OWNED_EXECUTION_HANDOFF &&
-             first != CETTA_OWNED_EXECUTION_PAUSED) ||
-            (first == CETTA_OWNED_EXECUTION_PAUSED && !callee) ||
-            (first == CETTA_OWNED_EXECUTION_HANDOFF && callee)) {
-            cetta_prepared_pure_answer_cursor_close(callee);
-            return oem_service_fault(cursor);
-        }
-        entered_body = callee != NULL;
-    }
-    if (!callee)
-        callee = cursor->runtime.open_callable_answers(
-            cursor->runtime.context, prepared, &cursor->region, arguments, arity);
-    if (!callee)
-        return OEM_RUN_DECLINED;
-    OemCont *resume = arena_alloc(&cursor->region, sizeof(*resume));
-    if (!resume)
-        goto before_entry_capacity;
-    if (step->store && !locals[destination->slot]) {
-        Atom *cell = oem_new_cell(cursor);
-        if (!cell || !oem_store_slot(cursor, locals, destination->slot, cell))
-            goto before_entry_capacity;
-    }
-    *resume = (OemCont){.parent = cont, .receiver_parent = oem_receiver_cont(cont),
-        .program = program, .pc = pc + 1u, .locals = locals,
-        .local_count = local_count, .pattern = step->pattern,
-        .depth = depth, .recovers = step->recovers};
-    if (!oem_push_frame(cursor, NULL, OEM_PREPARED_FRAME, NULL, resume, depth + 1u))
-        goto before_entry_capacity;
-    uint32_t index = cursor->frame_len - 1u;
-    cursor->frames[index].prepared_answers = callee;
-    cursor->external_frames++;
-    uint32_t cell = 0u;
-    bool fresh = destination->kind == OEM_T_SLOT &&
-        (!locals[destination->slot] || oem_is_cell(cursor,
-            oem_deref(cursor, locals[destination->slot]), &cell));
-    if (!fresh && !cetta_prepared_pure_answer_cursor_set_admission(
-            callee, oem_prepared_answer_admitted, cursor))
-        return oem_service_fault(cursor);
-    CettaCallOutcome returned = {0};
-    OemRun run = oem_pull_callable_answer(cursor, index, &returned);
-    if (run != OEM_RUN_CALLED)
-        return run;
-    return oem_entered_call_result(cursor, program, pc, locals, local_count,
-        cont, depth, step, returned, value_out);
-before_entry_capacity:
-    cetta_prepared_pure_answer_cursor_close(callee);
-    cursor->handoff = CETTA_OPEN_EQUATION_HANDOFF_CAPACITY;
-    return entered_body ? OEM_RUN_FAULT : OEM_RUN_HANDOFF;
-}
-
 static OemRun oem_lexical_callable_step(
         CettaOpenEquationCursor *cursor,
         const CettaOpenEquationProgram *program, uint32_t pc, Atom **locals,
@@ -13601,8 +13430,6 @@ static OemRun oem_lexical_callable_step(
                 head, arity);
             if (!entry->prepared)
                 arena_reset(&cursor->names, source_mark);
-            entry->answers_only = entry->prepared && cursor->runtime.callable_answers_only &&
-                cursor->runtime.callable_answers_only(cursor->runtime.context, entry->prepared);
         }
     }
     const CettaOpenEquationProgram *target = NULL;
@@ -13641,19 +13468,12 @@ static OemRun oem_lexical_callable_step(
         *target_out = target;
         return OEM_RUN_DECLINED;
     }
-    CettaCallOutcome returned;
-    bool executed = false;
-    if (!entry->answers_only) {
-        returned = (CettaCallOutcome){0};
-        executed = cursor->runtime.execute_pure_callable(
+    /* One answer as the callable's register code; otherwise its body runs
+     * as this cursor's own program, whose choices are this cursor's. */
+    CettaCallOutcome returned = {0};
+    if (!cursor->runtime.execute_pure_callable(
             cursor->runtime.context, entry->prepared, &cursor->region,
-            arguments, arity, &returned);
-    }
-    if (!executed) {
-        OemRun answers = oem_start_callable_answers(cursor, program, pc, locals,
-            local_count, cont, depth, step, entry->prepared, arguments, arity, value_out);
-        if (answers != OEM_RUN_DECLINED)
-            return answers;
+            arguments, arity, &returned)) {
         *target_out = oem_callable_program(cursor, program->space, head, arity);
         return OEM_RUN_DECLINED;
     }
@@ -13662,6 +13482,13 @@ static OemRun oem_lexical_callable_step(
     if (completed == OEM_RUN_CALLED)
         cetta_runtime_stats_inc(
             CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PURE_CALLABLE);
+    /* The register code ran the callable's body in place of the frames a
+     * dispatched body is entered as, so the dispatch's implicit handler,
+     * which those frames would hold, holds this raise too: the raising path
+     * fails and the other alternatives remain (DispatchErrorScope). */
+    if (completed == OEM_RUN_RAISE && step->recovers &&
+        cursor->runtime.dispatch_recovers && !cursor->runtime.raises_he_errors)
+        return OEM_RUN_FAILED;
     return completed;
 }
 
@@ -18464,16 +18291,6 @@ static void oem_collect_decline(OemCollect *collect, uint32_t *before,
 static bool oem_collect_generation(CettaOpenEquationCursor *cursor,
                                    uint32_t detach_identity, bool detach_decoded,
                                    bool major, bool resource_pressure) {
-    /* Opaque callee roots cannot follow the parent's copying collector.
-     * Transfer every live child before either generation or host storage
-     * moves. Failed transfer keeps the actual child and its residual. */
-    for (uint32_t index = 0u; index < cursor->frame_len && cursor->external_frames; index++) {
-        OemFrame *frame = &cursor->frames[index];
-        if (frame->relation == OEM_PREPARED_FRAME &&
-            (!cetta_prepared_pure_answer_cursor_detach(frame->prepared_answers) ||
-             cetta_prepared_pure_answer_cursor_uses_arena(frame->prepared_answers, &cursor->region)))
-            return false;
-    }
     oem_forget_ground_facts(cursor);
     uint32_t old_cells = cursor->cell_len;
     uint32_t frames = cursor->frame_len;
@@ -19950,8 +19767,7 @@ static void oem_sweep_versions(CettaOpenEquationCursor *cursor) {
     for (uint32_t index = 0u; index < cursor->frame_len && !failed; index++) {
         const OemFrame *frame = &cursor->frames[index];
         if (!oem_frame_is_match(frame) && !oem_frame_is_host(frame) &&
-            frame->relation != OEM_COLLECT_FRAME &&
-            frame->relation != OEM_PREPARED_FRAME && frame->program)
+            frame->relation != OEM_COLLECT_FRAME && frame->program)
             (void)oem_pointer_set_add(&live, frame->program, &failed);
         oem_mark_cont_programs(frame->cont, &conts, &live, &failed, &walked);
     }
@@ -20998,20 +20814,20 @@ static bool oem_kept_screen_may_unify(const TermUniverse *universe,
 static bool oem_lazy_row_may_unify(const CettaOpenEquationCursor *cursor,
                                    const OemLazyRows *lazy, Atom *pattern,
                                    OemKeptScreen *screen) {
-    if (lazy->next_kept == SIZE_MAX)
+    if (lazy->next.kept == SIZE_MAX)
         return true;
-    CETTA_SCOPED_SPACE_OBSERVE(read, lazy->occurrences.space);
+    CETTA_SCOPED_SPACE_OBSERVE(read, space_match_scan_space(&lazy->scan));
+    const TermUniverse *universe = space_match_scan_universe(&lazy->scan);
     const CettaSkeleton *spine = NULL;
     const AtomId *holes = NULL;
-    space_occurrence_cursor_kept_fact(&lazy->occurrences, lazy->next_kept,
-                                      &spine, &holes);
+    space_match_scan_kept_fact(&lazy->scan, lazy->next, &spine, &holes);
     if (!screen->known || screen->spine != spine)
         oem_kept_screen_compile(cursor, spine, pattern, screen);
     if (screen->active)
-        return oem_kept_screen_may_unify(lazy->universe, holes, screen);
+        return oem_kept_screen_may_unify(universe, holes, screen);
     uint32_t i = 0u, h = 0u;
     unsigned remaining = 64u;
-    return oem_skeleton_may_unify(cursor, pattern, lazy->universe, spine,
+    return oem_skeleton_may_unify(cursor, pattern, universe, spine,
                                   &i, holes, &h, 0u, &remaining) != OEM_MAY_NOT;
 }
 
@@ -22245,8 +22061,9 @@ bool cetta_open_equation_cursor_accept(
     /* Under `raises_he_errors`, a host answer that is an error raises where
      * its goal's continuation resumes, instead of filling the goal's cells. */
     Atom *raised = NULL;
-    for (uint32_t index = 0u; cursor->runtime.raises_he_errors && !raised &&
-         index < host_count; index++)
+    for (uint32_t index = 0u;
+         (cursor->runtime.raises_he_errors || cursor->runtime.withdraws_on_error) &&
+         !raised && index < host_count; index++)
         if (atom_is_error(host_values[index]))
             raised = host_values[index];
     oem_restore(cursor, frame);
@@ -22445,20 +22262,6 @@ oem_cursor_run_mode(CettaOpenEquationCursor *cursor, uint32_t base,
                 };
                 goto run_body;
             }
-            if (frame->relation == OEM_PREPARED_FRAME) {
-                const OemCont *resume = frame->cont;
-                CettaCallOutcome returned = {0};
-                run = oem_pull_callable_answer(cursor, cursor->frame_len - 1u, &returned);
-                if (run == OEM_RUN_DECLINED)
-                    run = oem_service_fault(cursor);
-                if (run == OEM_RUN_CALLED) {
-                    Atom *value = NULL;
-                    run = oem_prepared_call_result(cursor, returned, &value, value_out);
-                    if (run == OEM_RUN_CALLED)
-                        run = oem_direct_relation_value(cursor, value, resume, &entry, value_out);
-                }
-                goto run_body;
-            }
             if (frame->relation == OEM_ELEMENTS_FRAME) {
                 Atom *list = frame->args[1];
                 if (frame->next >= list->expr.len) {
@@ -22497,19 +22300,19 @@ oem_cursor_run_mode(CettaOpenEquationCursor *cursor, uint32_t base,
             if (frame->lazy_rows) {
                 /* The row read ahead, and the one after it read now: a
                  * frame with none left goes before its last row runs. */
-                stored_universe = frame->lazy->universe;
-                stored = frame->lazy->next;
-                if (frame->lazy->next_kept != SIZE_MAX) {
+                OemLazyRows *lazy = frame->lazy;
+                stored_universe = space_match_scan_universe(&lazy->scan);
+                stored = lazy->next.id;
+                if (lazy->next.kept != SIZE_MAX) {
                     if (frame->args && frame->args[0]) {
                         const AtomId *holes = NULL;
-                        space_occurrence_cursor_kept_fact(
-                            &frame->lazy->occurrences, frame->lazy->next_kept,
-                            &kept_spine, &holes);
+                        space_match_scan_kept_fact(&lazy->scan, lazy->next,
+                                                   &kept_spine, &holes);
                         memcpy(kept_holes, holes,
                                kept_spine->holes * sizeof(*kept_holes));
                     } else {
-                        stored = space_occurrence_cursor_lend_kept(
-                            &frame->lazy->occurrences, frame->lazy->next_kept);
+                        stored = space_match_scan_lend_kept(&lazy->scan,
+                                                            lazy->next);
                     }
                 }
                 more = oem_lazy_rows_fetch(

@@ -13,11 +13,16 @@ static inline bool cetta_utf8_scalar_valid(uint32_t scalar) {
         !(scalar >= UINT32_C(0xd800) && scalar <= UINT32_C(0xdfff));
 }
 
-static inline bool cetta_utf8_decode_one(const uint8_t *bytes,
-                                         size_t len,
-                                         size_t pos,
-                                         uint32_t *scalar,
-                                         uint32_t *width) {
+/* One code point of `bytes` at `pos`, shortest encoding only.  Strict UTF-8
+ * refuses a surrogate; generalized UTF-8 reads one (U+D800..U+DFFF in UTF-8's
+ * bit pattern, the text of a language whose strings are code point
+ * sequences), and is strict UTF-8 on every text that holds none. */
+static inline bool cetta_utf8_decode_one_in(const uint8_t *bytes,
+                                            size_t len,
+                                            size_t pos,
+                                            uint32_t *scalar,
+                                            uint32_t *width,
+                                            bool generalized) {
     uint8_t first;
 
     if (!bytes || !scalar || !width || pos >= len)
@@ -51,7 +56,8 @@ static inline bool cetta_utf8_decode_one(const uint8_t *bytes,
             (first == UINT8_C(0xe0) &&
              (second < UINT8_C(0xa0) || second > UINT8_C(0xbf))) ||
             (first == UINT8_C(0xed) &&
-             (second < UINT8_C(0x80) || second > UINT8_C(0x9f))) ||
+             (second < UINT8_C(0x80) ||
+              second > (generalized ? UINT8_C(0xbf) : UINT8_C(0x9f)))) ||
             ((first != UINT8_C(0xe0) && first != UINT8_C(0xed)) &&
              (second & UINT8_C(0xc0)) != UINT8_C(0x80))) {
             return false;
@@ -60,7 +66,7 @@ static inline bool cetta_utf8_decode_one(const uint8_t *bytes,
             ((uint32_t)(second & UINT8_C(0x3f)) << 6) |
             (uint32_t)(third & UINT8_C(0x3f));
         *width = 3u;
-        return cetta_utf8_scalar_valid(*scalar);
+        return generalized || cetta_utf8_scalar_valid(*scalar);
     }
     if (first >= UINT8_C(0xf0) && first <= UINT8_C(0xf4)) {
         uint8_t second;
@@ -91,6 +97,39 @@ static inline bool cetta_utf8_decode_one(const uint8_t *bytes,
     return false;
 }
 
+static inline bool cetta_utf8_decode_one(const uint8_t *bytes, size_t len,
+                                         size_t pos, uint32_t *scalar,
+                                         uint32_t *width) {
+    return cetta_utf8_decode_one_in(bytes, len, pos, scalar, width, false);
+}
+
+static inline bool cetta_utf8_decode_generalized(const uint8_t *bytes, size_t len,
+                                                 size_t pos, uint32_t *codepoint,
+                                                 uint32_t *width) {
+    return cetta_utf8_decode_one_in(bytes, len, pos, codepoint, width, true);
+}
+
+/* A walk over generalized UTF-8: the width of the code point at `pos`
+ * (pos < len), the code point in *codepoint.  A byte that begins no
+ * well-formed sequence reads as one code point of its own value, so a walk
+ * over any bytes moves on; the walk's length is the text's code points. */
+static inline uint32_t cetta_utf8_step_generalized(const uint8_t *bytes, size_t len,
+                                                   size_t pos, uint32_t *codepoint) {
+    uint32_t width;
+    if (cetta_utf8_decode_generalized(bytes, len, pos, codepoint, &width))
+        return width;
+    *codepoint = bytes[pos];
+    return 1u;
+}
+
+static inline size_t cetta_utf8_length_generalized(const uint8_t *bytes, size_t len) {
+    size_t count = 0u;
+    uint32_t codepoint;
+    for (size_t pos = 0u; pos < len; count++)
+        pos += cetta_utf8_step_generalized(bytes, len, pos, &codepoint);
+    return count;
+}
+
 /* A proper prefix of one valid scalar at the end of a buffer. Malformed
  * prefixes are refused now, not retained waiting for another chunk. */
 static inline bool cetta_utf8_incomplete_prefix(const uint8_t *bytes, size_t len) {
@@ -109,7 +148,9 @@ static inline bool cetta_utf8_incomplete_prefix(const uint8_t *bytes, size_t len
     return true;
 }
 
-/* The UTF-8 encoding of a scalar value, NUL included, into four bytes. */
+/* The UTF-8 encoding of a scalar value, NUL included, into four bytes; a
+ * surrogate code point is written in the same bit pattern (generalized
+ * UTF-8). */
 static inline size_t cetta_utf8_encode(uint32_t scalar, uint8_t out[4]) {
     if (scalar < 0x80u) {
         out[0] = (uint8_t)scalar;

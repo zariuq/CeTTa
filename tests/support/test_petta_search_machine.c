@@ -8082,7 +8082,7 @@ static void test_match_decision_cache_entry_authority(
         MatchDecisionCallabilityAuthorityProbe probe = {.revision = 1u};
         PettaMachineHost host = {
             .context = &probe,
-            .tabled_relation_admissible =
+            .selection_relation_admissible =
                 match_decision_receipt_relation_admissible,
             .callability_authority_token =
                 match_decision_callability_authority_token,
@@ -8156,7 +8156,7 @@ static void test_match_decision_callability_authority_receipt(
     assert(query);
     PettaMachineHost host = {
         .context = &probe,
-        .tabled_relation_admissible =
+        .selection_relation_admissible =
             match_decision_receipt_relation_admissible,
         .classify = match_decision_callability_classify,
         .callability_authority_token =
@@ -8233,7 +8233,7 @@ static void test_match_decision_verification_receipt_revision(
         answers, "(receipt-revision (node payload))");
     assert(query);
     PettaMachineHost host = {
-        .tabled_relation_admissible =
+        .selection_relation_admissible =
             match_decision_receipt_relation_admissible,
     };
 #if CETTA_BUILD_WITH_RUNTIME_STATS
@@ -10177,7 +10177,7 @@ static void test_argument_index_before_unification(
     const char *open_answers[] = {
         "(ax-hit leaf)", "mp-hit", "(open-hit leaf)"};
     PettaMachineHost indexed = {
-        .tabled_relation_admissible =
+        .selection_relation_admissible =
             match_decision_receipt_relation_admissible,
     };
 

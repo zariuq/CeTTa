@@ -69,7 +69,13 @@ static X *rd(const char **pp) {
     } else if (*p == '"') {
         p++;
         char *b = malloc(strlen(p) + 1); int n = 0;
-        while (*p != '"') { if (!*p) die("unterminated string"); if (*p == '\\') p++; b[n++] = *p++; }
+        /* the wire's escapes, as rulec reads them: \n a newline, \t a tab, \" and \\ themselves */
+        while (*p != '"') {
+            if (!*p) die("unterminated string");
+            char c = *p++;
+            if (c == '\\') { c = *p++; if (c == 'n') c = '\n'; else if (c == 't') c = '\t'; }
+            b[n++] = c;
+        }
         p++; b[n] = 0; x->s = b;
     } else {
         const char *q = p;
@@ -97,14 +103,16 @@ typedef struct { char *label; int head; P *lhs, *rhs; int nv; Q *prem; int np; }
 static R rules[MAXC]; static int nr;
 static bool *binding_query_rule;   /* the rule has a relation query with an argument unbound before it */
 static bool nondet_j[MAXC];        /* judgments the DAG file marks nondet */
+static bool blocked_j[MAXC];       /* judgments the DAG file marks as having a block */
 /* tests: relation name -> component kind; integer literals of the atoms sort */
-enum { T_EQUAL, T_DIFFERENT, T_LESS, T_NOT_LESS, T_GAP, T_NO_GAP, T_SCALAR, T_NON_SCALAR, T_KINDS };
-static const char *const t_name[T_KINDS] = {"term-equal", "term-different", "int-less", "int-not-less", "int-gap", "int-no-gap",
-                                            "unicode-scalar", "non-unicode-scalar"};
-static const int t_complement[T_KINDS] = {T_DIFFERENT, T_EQUAL, T_NOT_LESS, T_LESS, T_NO_GAP, T_GAP, T_NON_SCALAR, T_SCALAR};
+enum { T_EQUAL, T_DIFFERENT, T_HEAD_APART, T_LESS, T_NOT_LESS, T_GAP, T_NO_GAP, T_SCALAR, T_NON_SCALAR, T_CTOR_DIFFERENT, T_KINDS };
+static const char *const t_name[T_KINDS] = {"term-equal", "term-different", "head-apart", "int-less", "int-not-less", "int-gap", "int-no-gap",
+                                            "unicode-scalar", "non-unicode-scalar", "ctor-different"};
+static const int t_complement[T_KINDS] = {T_DIFFERENT, T_EQUAL, -1, T_NOT_LESS, T_LESS, T_NO_GAP, T_GAP, T_NON_SCALAR, T_SCALAR, -1};
 static char *test_rel[256]; static int test_kind[256], ntests;
 static bool clit[MAXC]; static long long clit_v[MAXC];
-static char *vnames[256]; static int nvnames;   /* the variables of the rule being read */
+#define MAXRV 8192                              /* the variables of one rule, at most */
+static char *vnames[MAXRV]; static int nvnames;   /* the variables of the rule being read */
 
 static int list_items(X *x, X ***out) {
     int n = 0, cap = 0; X **v = NULL;
@@ -117,7 +125,7 @@ static P *pat(X *x) {
     if (hd(x, "FVar")) {
         p->var = 1; p->vi = -1;
         for (int i = 0; i < nvnames; i++) if (!strcmp(vnames[i], x->v[1]->s)) p->vi = i;
-        if (p->vi < 0) { if (nvnames == 256) die("too many variables in a rule"); vnames[nvnames] = x->v[1]->s; p->vi = nvnames++; }
+        if (p->vi < 0) { if (nvnames == MAXRV) die("too many variables in a rule"); vnames[nvnames] = x->v[1]->s; p->vi = nvnames++; }
         return p;
     }
     if (!hd(x, "PApp")) die("bad pattern");
@@ -144,10 +152,10 @@ static P *vflatten(R *r, P *p, Q *out, int *nout) {
     if (p->var) return p;
     for (int i = 0; i < p->n; i++) p->k[i] = vflatten(r, p->k[i], out, nout);
     if (!judgment[p->c]) return p;
-    if (r->nv == 256) die("too many variables in rule %s", r->label);
+    if (r->nv == MAXRV) die("too many variables in rule %s", r->label);
     P *v = calloc(1, sizeof *v);
     v->var = 1; v->vi = r->nv++;
-    if (*nout == 512) die("too many premises");
+    if (*nout == MAXRV) die("too many premises");
     out[*nout].rel = false; out[*nout].src = p; out[*nout].tgt = v;
     (*nout)++;
     P *w = calloc(1, sizeof *w);
@@ -233,7 +241,8 @@ static void report(const char *what) {
 }
 
 /* ---- G: premises evaluated on a path's input ---- */
-typedef struct { int c; int n; int k[16]; int ref; } GN;   /* c >= 0 a constructor; c == -1 an unknown (ref: its value, or -1) */
+#define MAXK 64                                 /* the children of a term, the arguments of a judgment */
+typedef struct { int c; int n; int k[MAXK]; int ref; } GN;   /* c >= 0 a constructor; c == -1 an unknown (ref: its value, or -1) */
 static GN *gn; static int ngn, gncap;
 static int *gtrail; static int ngtrail, gtrailcap;
 static long gwork;
@@ -275,8 +284,8 @@ static bool gsame(int a, int b) {
 /* a pattern with the rule's unknowns vars[] (made on first use) */
 static int ginst(const P *p, int *vars) {
     if (p->var) { if (vars[p->vi] < 0) vars[p->vi] = gnew(-1, 0); return vars[p->vi]; }
-    if (p->n > 16) die("constructor arity above 16");
-    int k[16];
+    if (p->n > MAXK) die("constructor arity above 64");
+    int k[MAXK];
     for (int i = 0; i < p->n; i++) k[i] = ginst(p->k[i], vars);
     int t = gnew(p->c, p->n);
     memcpy(gn[t].k, k, (size_t)p->n * sizeof(int));
@@ -287,7 +296,7 @@ static int gcopy(int t, int since, bool *own) {
     t = gderef(t);
     if (gn[t].c < 0) { if (t >= since) *own = true; return t; }
     if (!gn[t].n) return t;
-    int k[16], n = gn[t].n, c = gn[t].c;
+    int k[MAXK], n = gn[t].n, c = gn[t].c;
     for (int i = 0; i < n; i++) k[i] = gcopy(gn[t].k[i], since, own);
     int u = gnew(c, n);
     memcpy(gn[u].k, k, (size_t)n * sizeof(int));
@@ -309,16 +318,34 @@ static bool int_holds(int k, const long long *v) {
     default: return true;
     }
 }
+static bool gsame_expr_head(const char *a, const char *b) {
+    if (!a || !b || a[0] != '(' || b[0] != '(') return false;
+    const char *sa = strrchr(a, ' '), *sb = strrchr(b, ' ');
+    if (!sa || !sb) return false;
+    size_t la = (size_t)(sa - (a + 1)), lb = (size_t)(sb - (b + 1));
+    return la == lb && memcmp(a + 1, b + 1, la) == 0;
+}
 /* the tests met since mark cannot all hold */
 static bool gtests_fail(int mark) {
     for (int i = mark; i < ngt; i++) {
         if (gt[i].kind == T_DIFFERENT && gsame(gt[i].a[0], gt[i].a[1])) return true;
+        if (gt[i].kind == T_HEAD_APART) {
+            int a0 = gderef(gt[i].a[0]), a1 = gderef(gt[i].a[1]);
+            if (gn[a0].c >= 0 && gn[a1].c >= 0 && gsame_expr_head(cname[gn[a0].c], cname[gn[a1].c])) return true;
+        }
+        if (gt[i].kind == T_CTOR_DIFFERENT) {
+            int a0 = gderef(gt[i].a[0]), a1 = gderef(gt[i].a[1]);
+            if (gn[a0].c >= 0 && gn[a0].c == gn[a1].c) return true;
+        }
         long long v[2] = {0, 0};
-        if (gt[i].kind >= T_LESS && glit(gt[i].a[0], &v[0]) && (gt[i].n < 2 || glit(gt[i].a[1], &v[1])) && !int_holds(gt[i].kind, v)) return true;
-        for (int j = mark; j < i; j++)
-            if (gt[j].kind == t_complement[gt[i].kind] && gt[j].n == gt[i].n && gsame(gt[i].a[0], gt[j].a[0]) &&
-                (gt[i].n < 2 || gsame(gt[i].a[1], gt[j].a[1])))
-                return true;
+        if (gt[i].kind >= T_LESS && gt[i].kind <= T_NON_SCALAR && glit(gt[i].a[0], &v[0]) && (gt[i].n < 2 || glit(gt[i].a[1], &v[1])) && !int_holds(gt[i].kind, v)) return true;
+        int comp = t_complement[gt[i].kind];
+        if (comp >= 0) {
+            for (int j = mark; j < i; j++)
+                if (gt[j].kind == comp && gt[j].n == gt[i].n && gsame(gt[i].a[0], gt[j].a[0]) &&
+                    (gt[i].n < 2 || gsame(gt[i].a[1], gt[j].a[1])))
+                    return true;
+        }
     }
     return false;
 }
@@ -341,23 +368,39 @@ static bool gprems(const R *r, int *vars, int depth) {
     }
     return true;
 }
+static bool glhs_may_unify(const P *lhs, int t) {
+    if (lhs->var) return true;
+    t = gderef(t);
+    if (gn[t].c < 0) return true;
+    if (gn[t].c != lhs->c || gn[t].n != lhs->n) return false;
+    for (int i = 0; i < lhs->n; i++)
+        if (!glhs_may_unify(lhs->k[i], gn[t].k[i])) return false;
+    return true;
+}
 /* the value of a call: G_NONE when no rule can apply, a term every applicable rule gives, or G_UNKNOWN */
 static int gcall(int t, int depth) {
     t = gderef(t);
     if (gn[t].c < 0 || !judgment[gn[t].c]) return G_UNKNOWN;
     if (depth > 64 || ++gwork > 400000) return G_UNKNOWN;
     int val = G_NONE, head = gn[t].c;
+    if (blocked_j[head]) {
+        bool any = false;
+        for (int r = 0; r < nr; r++) if (rules[r].head == head) { any = true; break; }
+        if (!any) return G_UNKNOWN;
+    }
     for (int r = 0; r < nr; r++) {
         if (rules[r].head != head) continue;
-        int mark = ngtrail, since = ngn, vars[256], tmark = ngt;
+        if (!glhs_may_unify(rules[r].lhs, t)) continue;
+        if (++gwork > 400000) return G_UNKNOWN;
+        int mark = ngtrail, since = ngn, vars[MAXRV], tmark = ngt;
         for (int v = 0; v < rules[r].nv; v++) vars[v] = -1;
         bool out = !gunify(ginst(rules[r].lhs, vars), t) || !gprems(&rules[r], vars, depth) || gtests_fail(tmark);
         ngt = tmark;
-        if (out) { gundo(mark); continue; }
+        if (out) { gundo(mark); ngn = since; continue; }
         bool own = false;
         int res = gcopy(ginst(rules[r].rhs, vars), since, &own);
         gundo(mark);
-        if (own) return G_UNKNOWN;
+        if (own) { ngn = since; return G_UNKNOWN; }
         if (val == G_NONE) val = res;
         else if (!gsame(val, res)) return G_UNKNOWN;
     }
@@ -367,8 +410,8 @@ static int gcall(int t, int depth) {
 static int gpath(int *occ, int olen) {
     int c = fixed_at(occ, olen);
     if (c < 0) return gnew(-1, 0);
-    int k[16];
-    if (carity[c] > 16) die("constructor arity above 16");
+    int k[MAXK];
+    if (carity[c] > MAXK) die("constructor arity above 64");
     for (int i = 0; i < carity[c]; i++) { occ[olen] = i; k[i] = gpath(occ, olen + 1); }
     int t = gnew(c, carity[c]);
     memcpy(gn[t].k, k, (size_t)carity[c] * sizeof(int));
@@ -376,7 +419,8 @@ static int gpath(int *occ, int olen) {
 }
 static int gpath_input(void) {
     ngn = 0; ngtrail = 0; gwork = 0;
-    int k[16], occ[64];
+    int k[MAXK], occ[64];
+    if (carity[cur_j] > MAXK) die("a judgment of more than 64 arguments");
     for (int a = 0; a < carity[cur_j]; a++) { occ[0] = a; k[a] = gpath(occ, 1); }
     int t = gnew(cur_j, carity[cur_j]);
     memcpy(gn[t].k, k, (size_t)carity[cur_j] * sizeof(int));
@@ -384,7 +428,7 @@ static int gpath_input(void) {
 }
 /* E by G: rule s's premises cannot hold for any input on the path */
 static bool g_excluded(int s) {
-    int in = gpath_input(), vars[256];
+    int in = gpath_input(), vars[MAXRV];
     ngt = 0;
     for (int v = 0; v < rules[s].nv; v++) vars[v] = -1;
     return !gunify(ginst(rules[s].lhs, vars), in) || !gprems(&rules[s], vars, 0) || gtests_fail(0);
@@ -419,7 +463,7 @@ static bool g_saturated_clash(int a, int b, int *va, int *vb) {
     return false;
 }
 static bool g_exclusive(int a, int b) {
-    int in = gpath_input(), va[256], vb[256];
+    int in = gpath_input(), va[MAXRV], vb[MAXRV];
     ngt = 0;
     for (int v = 0; v < rules[a].nv; v++) va[v] = -1;
     for (int v = 0; v < rules[b].nv; v++) vb[v] = -1;
@@ -430,7 +474,10 @@ static bool g_exclusive(int a, int b) {
         if (!gsame(ginst(qa->src, va), ginst(qb->src, vb))) break;
         if (!gunify(ginst(qa->tgt, va), ginst(qb->tgt, vb))) return true;
     }
-    if (!gprems(&rules[a], va, 0) || !gprems(&rules[b], vb, 0) || gtests_fail(0)) return true;
+    gwork = 0;
+    if (!gprems(&rules[a], va, 0)) return true;
+    gwork = 0;
+    if (!gprems(&rules[b], vb, 0) || gtests_fail(0)) return true;
     /* again, saturated: the results of calls both make on the same arguments unified first */
     in = gpath_input();
     ngt = 0;
@@ -439,7 +486,10 @@ static bool g_exclusive(int a, int b) {
     gunify(ginst(rules[a].lhs, va), in);
     gunify(ginst(rules[b].lhs, vb), in);
     if (g_saturated_clash(a, b, va, vb)) return true;
-    return !gprems(&rules[a], va, 0) || !gprems(&rules[b], vb, 0) || gtests_fail(0);
+    gwork = 0;
+    if (!gprems(&rules[a], va, 0)) return true;
+    gwork = 0;
+    return !gprems(&rules[b], vb, 0) || gtests_fail(0);
 }
 static long nexcluded, nexclusive_pairs;
 
@@ -763,7 +813,7 @@ int main(int argc, char **argv) {
             X **ps; r->np = list_items(x->v[3], &ps);
             r->prem = calloc((size_t)(r->np ? r->np : 1), sizeof(Q));
             /* variables bound so far: those of the left side, then each premise's target */
-            bool bound[256] = {0};
+            bool bound[MAXRV] = {0};
             mark_vars(r->lhs, bound);
             for (int j = 0; j < r->np; j++) {
                 if (hd(ps[j], "Congruence")) {
@@ -793,10 +843,10 @@ int main(int argc, char **argv) {
      * premise), as the module's reading of such rules says; written here independently of rulec */
     for (int i = 0; i < nr; i++) {
         R *r = &rules[i];
-        static Q out[512]; int nout = 0;
+        static Q out[MAXRV]; int nout = 0;
         for (int j = 0; j < r->np; j++) {
             if (!r->prem[j].rel) for (int a = 0; a < r->prem[j].src->n; a++) r->prem[j].src->k[a] = vflatten(r, r->prem[j].src->k[a], out, &nout);
-            if (nout == 512) die("too many premises");
+            if (nout == MAXRV) die("too many premises");
             out[nout++] = r->prem[j];
         }
         r->rhs = vflatten(r, r->rhs, out, &nout);
@@ -853,6 +903,9 @@ int main(int argc, char **argv) {
             if (c < 0 || !judgment[c]) die("root for %s, which is no judgment", x->v[1]->s);
             root_of[c] = atoi(x->v[2]->s);
             if (x->n == 4 && is(x->v[3], "nondet")) nondet_j[c] = true;
+        } else if (hd(x, "block") && x->n >= 3) {
+            int c = ctor_of(x->v[2]->s);
+            if (c >= 0) blocked_j[c] = true;
         } else if (hd(x, "test")) {
             if (x->n < 4 || !x->v[3]->list || x->v[3]->n != 1 || ntests == 256) die("bad test row");
             int k = -1;

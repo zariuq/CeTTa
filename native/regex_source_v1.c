@@ -12,9 +12,14 @@ typedef struct { bool dotall, multiline, reverse, insensitive, unicode, extended
 typedef enum {
     RX_UNCLASSIFIED = 0, RX_LEAF, RX_PASS, RX_ALT, RX_SEQUENCE, RX_SCOPED_FLAGS,
     RX_LOOKAHEAD, RX_NOT_LOOKAHEAD, RX_LOOKBEHIND, RX_NOT_LOOKBEHIND,
+    RX_ATOMIC, RX_COND, RX_COND_ELSE,
     RX_CAPTURE, RX_GROUP, RX_NAMED, RX_NAMED_PYTHON,
-    RX_STAR, RX_STAR_LAZY, RX_PLUS, RX_PLUS_LAZY, RX_OPTIONAL, RX_OPTIONAL_LAZY,
-    RX_EXACT, RX_EXACT_LAZY, RX_AT_LEAST, RX_AT_LEAST_LAZY, RX_BOUNDED, RX_BOUNDED_LAZY
+    RX_STAR, RX_STAR_LAZY, RX_STAR_POSS,
+    RX_PLUS, RX_PLUS_LAZY, RX_PLUS_POSS,
+    RX_OPTIONAL, RX_OPTIONAL_LAZY, RX_OPTIONAL_POSS,
+    RX_EXACT, RX_EXACT_LAZY, RX_EXACT_POSS,
+    RX_AT_LEAST, RX_AT_LEAST_LAZY, RX_AT_LEAST_POSS,
+    RX_BOUNDED, RX_BOUNDED_LAZY, RX_BOUNDED_POSS
 } RxKind;
 typedef struct { const Atom *label; RxKind kind; } RxKindSlot;
 typedef struct {
@@ -27,14 +32,15 @@ static const struct { const char *name; RxKind kind; } rx_kinds[] = {
     {"re-src:alt", RX_ALT}, {"re-src:sequence", RX_SEQUENCE}, {"re-src:scoped-flags", RX_SCOPED_FLAGS},
     {"re-src:lookahead", RX_LOOKAHEAD}, {"re-src:not-lookahead", RX_NOT_LOOKAHEAD},
     {"re-src:lookbehind", RX_LOOKBEHIND}, {"re-src:not-lookbehind", RX_NOT_LOOKBEHIND},
+    {"re-src:atomic", RX_ATOMIC}, {"re-src:cond", RX_COND}, {"re-src:cond-else", RX_COND_ELSE},
     {"re-src:capture", RX_CAPTURE}, {"re-src:group", RX_GROUP},
     {"re-src:named", RX_NAMED}, {"re-src:named-python", RX_NAMED_PYTHON},
-    {"re-src:star", RX_STAR}, {"re-src:star-lazy", RX_STAR_LAZY},
-    {"re-src:plus", RX_PLUS}, {"re-src:plus-lazy", RX_PLUS_LAZY},
-    {"re-src:optional", RX_OPTIONAL}, {"re-src:optional-lazy", RX_OPTIONAL_LAZY},
-    {"re-src:exact", RX_EXACT}, {"re-src:exact-lazy", RX_EXACT_LAZY},
-    {"re-src:at-least", RX_AT_LEAST}, {"re-src:at-least-lazy", RX_AT_LEAST_LAZY},
-    {"re-src:bounded", RX_BOUNDED}, {"re-src:bounded-lazy", RX_BOUNDED_LAZY},
+    {"re-src:star", RX_STAR}, {"re-src:star-lazy", RX_STAR_LAZY}, {"re-src:star-possessive", RX_STAR_POSS},
+    {"re-src:plus", RX_PLUS}, {"re-src:plus-lazy", RX_PLUS_LAZY}, {"re-src:plus-possessive", RX_PLUS_POSS},
+    {"re-src:optional", RX_OPTIONAL}, {"re-src:optional-lazy", RX_OPTIONAL_LAZY}, {"re-src:optional-possessive", RX_OPTIONAL_POSS},
+    {"re-src:exact", RX_EXACT}, {"re-src:exact-lazy", RX_EXACT_LAZY}, {"re-src:exact-possessive", RX_EXACT_POSS},
+    {"re-src:at-least", RX_AT_LEAST}, {"re-src:at-least-lazy", RX_AT_LEAST_LAZY}, {"re-src:at-least-possessive", RX_AT_LEAST_POSS},
+    {"re-src:bounded", RX_BOUNDED}, {"re-src:bounded-lazy", RX_BOUNDED_LAZY}, {"re-src:bounded-possessive", RX_BOUNDED_POSS},
 };
 static bool take(Source *s) {
     if (!s->bounded) return true;
@@ -338,11 +344,20 @@ static Atom *count_value(Source *s, Atom *at, uint32_t n) {
     }
     return value;
 }
+static Atom *cond_group_identity(Source *s, Atom *tree) {
+    uint32_t group = 0;
+    if (digits(s, tree, &group))
+        return atom_int(s->arena, group);
+    if (s->problem)
+        return NULL;
+    Atom *spelling = group_name(s, tree);
+    return spelling ? node(s, "re:reference-name", spelling) : NULL;
+}
 static Atom *lower(Source *s, Atom *tree, Flags *f, uint32_t depth) {
-    typedef enum { BINARY, GROUP, LOOK, QUANTIFIER, COUNT } Kind;
+    typedef enum { BINARY, GROUP, LOOK, ATOMIC, COND, COND_ELSE, QUANTIFIER, COUNT } Kind;
     typedef struct {
-        Kind kind; Atom *tree, *left; const char *head;
-        uint32_t level, group; bool right, lazy; Flags saved;
+        Kind kind; Atom *tree, *left, *cond_group; const char *head;
+        uint32_t level, group; bool right, lazy, possessive; Flags saved;
     } Frame;
     Frame *frames = NULL; size_t len = 0, capacity = 0;
     uint32_t level = 1; Atom *value = NULL; bool entering = true;
@@ -366,6 +381,16 @@ static Atom *lower(Source *s, Atom *tree, Flags *f, uint32_t depth) {
                 frame.head = kind == RX_LOOKAHEAD ? "re:lookahead" : kind == RX_NOT_LOOKAHEAD ? "re:not-lookahead" :
                     kind == RX_LOOKBEHIND ? "re:lookbehind" : "re:not-lookbehind";
                 break;
+            case RX_ATOMIC:
+                frame.kind = ATOMIC; frame.saved = *f;
+                break;
+            case RX_COND: case RX_COND_ELSE:
+                frame.kind = kind == RX_COND ? COND : COND_ELSE;
+                frame.saved = *f;
+                frame.cond_group = cond_group_identity(s, child(tree, 0));
+                if (!frame.cond_group) goto fail;
+                body = 1u;
+                break;
             case RX_CAPTURE: case RX_GROUP: case RX_NAMED: case RX_NAMED_PYTHON: {
                 frame.kind = GROUP; frame.saved = *f;
                 bool named = kind == RX_NAMED || kind == RX_NAMED_PYTHON;
@@ -379,17 +404,23 @@ static Atom *lower(Source *s, Atom *tree, Flags *f, uint32_t depth) {
                 }
                 break;
             }
-            case RX_STAR: case RX_STAR_LAZY: case RX_PLUS: case RX_PLUS_LAZY: case RX_OPTIONAL: case RX_OPTIONAL_LAZY:
+            case RX_STAR: case RX_STAR_LAZY: case RX_STAR_POSS:
+            case RX_PLUS: case RX_PLUS_LAZY: case RX_PLUS_POSS:
+            case RX_OPTIONAL: case RX_OPTIONAL_LAZY: case RX_OPTIONAL_POSS:
                 frame.kind = QUANTIFIER;
-                frame.head = kind == RX_STAR || kind == RX_STAR_LAZY ? "re:star" :
-                    kind == RX_PLUS || kind == RX_PLUS_LAZY ? "re:plus" : "re:optional";
+                frame.head = kind == RX_STAR || kind == RX_STAR_LAZY || kind == RX_STAR_POSS ? "re:star" :
+                    kind == RX_PLUS || kind == RX_PLUS_LAZY || kind == RX_PLUS_POSS ? "re:plus" : "re:optional";
                 frame.lazy = kind == RX_STAR_LAZY || kind == RX_PLUS_LAZY || kind == RX_OPTIONAL_LAZY;
+                frame.possessive = kind == RX_STAR_POSS || kind == RX_PLUS_POSS || kind == RX_OPTIONAL_POSS;
                 break;
-            case RX_EXACT: case RX_EXACT_LAZY: case RX_AT_LEAST: case RX_AT_LEAST_LAZY: case RX_BOUNDED: case RX_BOUNDED_LAZY:
+            case RX_EXACT: case RX_EXACT_LAZY: case RX_EXACT_POSS:
+            case RX_AT_LEAST: case RX_AT_LEAST_LAZY: case RX_AT_LEAST_POSS:
+            case RX_BOUNDED: case RX_BOUNDED_LAZY: case RX_BOUNDED_POSS:
                 frame.kind = COUNT;
-                frame.head = kind == RX_EXACT || kind == RX_EXACT_LAZY ? "re:repeat-exact" :
-                    kind == RX_AT_LEAST || kind == RX_AT_LEAST_LAZY ? "re:repeat-at-least" : "re:repeat-bounded";
+                frame.head = kind == RX_EXACT || kind == RX_EXACT_LAZY || kind == RX_EXACT_POSS ? "re:repeat-exact" :
+                    kind == RX_AT_LEAST || kind == RX_AT_LEAST_LAZY || kind == RX_AT_LEAST_POSS ? "re:repeat-at-least" : "re:repeat-bounded";
                 frame.lazy = kind == RX_EXACT_LAZY || kind == RX_AT_LEAST_LAZY || kind == RX_BOUNDED_LAZY;
+                frame.possessive = kind == RX_EXACT_POSS || kind == RX_AT_LEAST_POSS || kind == RX_BOUNDED_POSS;
                 break;
             default:
                 descend = false; value = lower_leaf(s, tree, f, depth ? depth - level + 1u : 0u);
@@ -409,17 +440,33 @@ static Atom *lower(Source *s, Atom *tree, Flags *f, uint32_t depth) {
             frame->left = value; frame->right = true;
             tree = child(frame->tree, 1); level = frame->level + 1u; entering = true; continue;
         }
+        if (frame->kind == COND_ELSE && !frame->right) {
+            frame->left = value; frame->right = true; *f = frame->saved;
+            tree = child(frame->tree, 2); level = frame->level + 1u; entering = true; continue;
+        }
         if (frame->kind == BINARY) value = pair(s, frame->head, frame->left, value);
         else if (frame->kind == GROUP) {
             *f = frame->saved;
             if (frame->group) value = pair(s, "re:capture", atom_int(s->arena, frame->group), value);
+        } else if (frame->kind == ATOMIC) {
+            *f = frame->saved;
+            value = node(s, "re:atomic", value);
+        } else if (frame->kind == COND) {
+            *f = frame->saved;
+            value = atom_expr(s->arena, (Atom *[]){atom_symbol_literal(s->arena, "re:if-group"),
+                frame->cond_group, value, atom_symbol_literal(s->arena, "re:epsilon")}, 4u);
+        } else if (frame->kind == COND_ELSE) {
+            *f = frame->saved;
+            value = atom_expr(s->arena, (Atom *[]){atom_symbol_literal(s->arena, "re:if-group"),
+                frame->cond_group, frame->left, value}, 4u);
         } else if (frame->kind == LOOK) {
             *f = frame->saved;
             value = strstr(frame->head, "behind") ? pair(s, frame->head,
                 atom_symbol_literal(s->arena, s->reverse_lookbehind ? "Reverse" : "Forward"), value) :
                 node(s, frame->head, value);
         } else {
-            Atom *preference = atom_symbol_literal(s->arena, frame->lazy != f->reverse ? "Lazy" : "Greedy");
+            Atom *preference = atom_symbol_literal(s->arena,
+                frame->possessive ? "Greedy" : (frame->lazy != f->reverse ? "Lazy" : "Greedy"));
             if (frame->kind == QUANTIFIER) value = pair(s, frame->head, value, preference);
             else {
                 uint32_t low, high = 0;
@@ -438,6 +485,7 @@ static Atom *lower(Source *s, Atom *tree, Flags *f, uint32_t depth) {
                     value = atom_expr(s->arena, (Atom *[]){atom_symbol_literal(s->arena, frame->head), value, count, extra, preference}, 5u);
                 }
             }
+            if (frame->possessive) value = node(s, "re:atomic", value);
         }
         --len;
     }

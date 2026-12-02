@@ -1238,6 +1238,8 @@ AtomId tu_intern_var(TermUniverse *universe, SymbolId sym_id, VarId var_id);
 AtomId tu_intern_named_var(TermUniverse *universe, AtomId name_key_id,
                            VarId var_id);
 AtomId tu_intern_int(TermUniverse *universe, int64_t value);
+/* The id of the integer VALUE when the universe holds it, else NONE. */
+AtomId tu_lookup_int(const TermUniverse *universe, int64_t value);
 /* Canonical scalar admission in input order, with bounded internal windows.
  * Duplicate values retain the same identity as singular admission. A false
  * result may have interned a prefix, but never publishes rows into a Space. */
