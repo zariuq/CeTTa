@@ -2295,6 +2295,9 @@ static inline int32_t bindings_lookup_index(Bindings *b, VarId var_id) {
 }
 
 static size_t bindings_dereference_limit(const Bindings *bindings);
+static inline bool bindings_dereference_step(
+    size_t *dereferences, size_t *limit, const Bindings *current,
+    size_t allowance);
 static BindingValue bindings_lookup_value(
         Bindings *bindings, BindingValue variable);
 
@@ -2385,11 +2388,13 @@ static bool bindings_resolve_value_root(
         bool count_apply_lookups) {
     if (!out || !value.skeleton)
         return false;
-    if (!bindings_has_bound_values(bindings)) {
+    if (value.skeleton->kind != ATOM_VAR ||
+        !bindings_has_bound_values(bindings)) {
         *out = value;
         return true;
     }
-    size_t remaining = bindings_dereference_limit(bindings);
+    /* The full limit is at least two. Only longer chains need it computed. */
+    size_t dereferences = 0u, limit = 2u;
     while (value.skeleton->kind == ATOM_VAR) {
         VarId id = binding_value_variable_id(value);
         if (count_apply_lookups)
@@ -2398,7 +2403,7 @@ static bool bindings_resolve_value_root(
         if (!next.skeleton ||
             (next.skeleton->kind == ATOM_VAR && var_id_eq(binding_value_variable_id(next), id)))
             break;
-        if (remaining-- == 0u)
+        if (!bindings_dereference_step(&dereferences, &limit, bindings, 0u))
             return false;
         value = next;
     }
@@ -4882,21 +4887,8 @@ static Atom *bindings_apply_memo_lookup(BindingApplyMemo *memo, VarId id) {
     return NULL;
 }
 
-static bool bindings_apply_memo_store(BindingApplyMemo *memo, VarId id, Atom *val) {
-    if (memo->slots) {
-        uint32_t found = bindings_apply_memo_index_find(memo, id);
-        if (found > 0u) {
-            memo->vals[found - 1u] = val;
-            return true;
-        }
-    } else {
-        for (uint32_t i = 0; i < memo->len; i++) {
-            if (binding_var_eq(memo->ids[i], id)) {
-                memo->vals[i] = val;
-                return true;
-            }
-        }
-    }
+static bool bindings_apply_memo_append(
+        BindingApplyMemo *memo, VarId id, Atom *val) {
     if (!bindings_apply_memo_reserve(memo, memo->len + 1))
         return false;
     if (memo->slots && (size_t)(memo->len + 1u) * 2u > memo->slot_cap &&
@@ -4912,6 +4904,24 @@ static bool bindings_apply_memo_store(BindingApplyMemo *memo, VarId id, Atom *va
         !bindings_apply_memo_index_build(memo, memo->len))
         return false;
     return true;
+}
+
+static bool bindings_apply_memo_store(BindingApplyMemo *memo, VarId id, Atom *val) {
+    if (memo->slots) {
+        uint32_t found = bindings_apply_memo_index_find(memo, id);
+        if (found > 0u) {
+            memo->vals[found - 1u] = val;
+            return true;
+        }
+    } else {
+        for (uint32_t i = 0; i < memo->len; i++) {
+            if (binding_var_eq(memo->ids[i], id)) {
+                memo->vals[i] = val;
+                return true;
+            }
+        }
+    }
+    return bindings_apply_memo_append(memo, id, val);
 }
 
 /* Applying a substitution is one fold over the term graph.  A variable's
@@ -5516,7 +5526,10 @@ static inline BindingsApplyVarStep bindings_apply_rewrite_var_step(
             result = fold->rewrite_var(fold->a, result, fold->rewrite_ctx);
         if (!result)
             return BINDINGS_APPLY_VAR_FAILED;
-        bindings_apply_memo_store(fold->memo, id, result);
+        if (fold->native)
+            bindings_apply_memo_store(fold->memo, id, result);
+        else
+            bindings_apply_memo_append(fold->memo, id, result);
         *image_out = result;
         return BINDINGS_APPLY_VAR_IMAGE;
     }
@@ -5582,7 +5595,10 @@ static BindingsApplyVarStep bindings_apply_epoch_var_step(
     if (fold->native ? native_action==NO_A_UNBOUND : val.skeleton==NULL) {
         Atom *result = scope->original_side
             ? epoch_var_atom(fold->a, atom, scope->epoch) : atom;
-        bindings_apply_memo_store(memo, lookup_id, result);
+        if (fold->native)
+            bindings_apply_memo_store(memo, lookup_id, result);
+        else
+            bindings_apply_memo_append(memo, lookup_id, result);
         *image_out = result;
         return BINDINGS_APPLY_VAR_IMAGE;
     }
@@ -5702,7 +5718,12 @@ static inline Atom *bindings_apply_fold_impl(BindingsApplyFold *fold, Atom *atom
                       fold, atom, &scope, seen_len, &id, &result, &bound);
             if (step == BINDINGS_APPLY_VAR_FAILED)
                 goto failed;
-            if (step == BINDINGS_APPLY_VAR_BOUND) {
+            if (step == BINDINGS_APPLY_VAR_BOUND && !native &&
+                !atom_has_vars(bound.skeleton)) {
+                /* The image of a ground value is independent of its scope. */
+                result = bound.skeleton;
+                bindings_apply_memo_append(memo, id, result);
+            } else if (step == BINDINGS_APPLY_VAR_BOUND) {
                 if (fold->track_cycles) {
                     if (!bindings_apply_seen_reserve(
                             fold->seen, seen_len, seen_len + 1u))
@@ -6155,19 +6176,28 @@ static bool freshen_epoch_memo_grow(FreshenEpochMemo *memo) {
     return true;
 }
 
-static bool freshen_epoch_memo_store(FreshenEpochMemo *memo,
-                                     const Atom *src, Atom *dst) {
+static inline bool freshen_epoch_memo_put(FreshenEpochMemo *memo,
+        const Atom *src, Atom *dst, bool *already_seen) {
+    if (already_seen)
+        *already_seen = false;
     if (!memo || !src || !dst)
         return true;
-    if (memo->used + 1u >= memo->cap - memo->cap / 4u &&
-        !freshen_epoch_memo_grow(memo)) {
+    if (!already_seen && memo->used + 1u >= memo->cap - memo->cap / 4u &&
+        !freshen_epoch_memo_grow(memo))
         return false;
-    }
+    size_t hash = freshen_epoch_memo_hash(src);
     size_t mask = memo->cap - 1u;
-    size_t pos = freshen_epoch_memo_hash(src) & mask;
+    size_t pos = hash & mask;
     for (;;) {
         FreshenEpochMemoSlot *slot = &memo->slots[pos];
         if (!freshen_epoch_memo_slot_occupied(memo, pos)) {
+            if (already_seen && memo->used + 1u >= memo->cap - memo->cap / 4u) {
+                if (!freshen_epoch_memo_grow(memo))
+                    return false;
+                mask = memo->cap - 1u;
+                pos = hash & mask;
+                continue;
+            }
             slot->src = src;
             slot->dst = dst;
             freshen_epoch_memo_mark_occupied(memo, pos);
@@ -6175,11 +6205,19 @@ static bool freshen_epoch_memo_store(FreshenEpochMemo *memo,
             return true;
         }
         if (slot->src == src) {
-            slot->dst = dst;
+            if (already_seen)
+                *already_seen = true;
+            else
+                slot->dst = dst;
             return true;
         }
         pos = (pos + 1u) & mask;
     }
+}
+
+static bool freshen_epoch_memo_store(FreshenEpochMemo *memo,
+                                     const Atom *src, Atom *dst) {
+    return freshen_epoch_memo_put(memo, src, dst, NULL);
 }
 
 typedef Atom *(*RenameVariable)(Arena *, Atom *, void *);
@@ -6260,7 +6298,18 @@ static Atom *rename_vars_walk(Arena *a, Atom *root, RenameVariable rename,
             }
             if (frame->draft)
                 frame->draft->expr.elems[frame->next] = result;
-            if (++frame->next < source->expr.len) {
+            frame->next++;
+            /* In the uncounted walk, copy a ground run with no memo or
+             * renaming work. A null child still goes through validation. */
+            while (!count_visits && frame->next < source->expr.len) {
+                Atom *child = source->expr.elems[frame->next];
+                if (!child || atom_has_vars(child))
+                    break;
+                if (frame->draft)
+                    frame->draft->expr.elems[frame->next] = child;
+                frame->next++;
+            }
+            if (frame->next < source->expr.len) {
                 current = source->expr.elems[frame->next];
                 break;
             }
@@ -8125,11 +8174,12 @@ static bool collect_value_var_ids_hash_stable(BindingValue value, VarIdSet *set)
                 goto fail;
             continue;
         }
-        if (freshen_epoch_memo_lookup(&visited, atom))
-            continue;
-        if (!freshen_epoch_memo_store(
-                &visited, atom, &g_rename_walk_complete))
+        bool seen;
+        if (!freshen_epoch_memo_put(
+                &visited, atom, &g_rename_walk_complete, &seen))
             goto fail;
+        if (seen)
+            continue;
         if (atom->kind == ATOM_VAR) {
             if (!var_id_set_add(set, binding_value_qualify_id(value, atom->var_id)))
                 goto fail;
@@ -8138,10 +8188,12 @@ static bool collect_value_var_ids_hash_stable(BindingValue value, VarIdSet *set)
         if (atom->kind != ATOM_EXPR)
             continue;
         for (CettaExprIndex i = atom->expr.len; i > 0u; i--) {
+            Atom *child = atom->expr.elems[i - 1u];
+            if (child && !atom_has_vars(child))
+                continue;
             if (!rename_walk_stack_push(
                     &stack,
-                    (RenameWalkTask){RENAME_WALK_ENTER,
-                                     atom->expr.elems[i - 1u]}))
+                    (RenameWalkTask){RENAME_WALK_ENTER, child}))
                 goto fail;
         }
     }
@@ -8242,7 +8294,8 @@ static bool collect_value_var_ids(BindingValue value, VarIdSet *set) {
 }
 
 static bool collect_var_ids(Atom *root, VarIdSet *set) {
-    return collect_value_var_ids(binding_value_from_atom(root), set);
+    return root && set && (!atom_has_vars(root) ||
+        collect_value_var_ids(binding_value_from_atom(root), set));
 }
 
 typedef struct {
@@ -9551,26 +9604,35 @@ static bool bindings_reachable_vars_rehash(
     return true;
 }
 
+static inline size_t bindings_reachable_vars_slot(
+    const BindingsReachableVars *vars, VarId id, size_t hash) {
+    size_t mask = vars->slot_cap - 1u;
+    size_t slot = hash & mask;
+    while (!var_id_is_none(vars->slots[slot]) &&
+           !var_id_eq(vars->slots[slot], id))
+        slot = (slot + 1u) & mask;
+    return slot;
+}
+
 static bool bindings_reachable_vars_contains(
     const BindingsReachableVars *vars, VarId id) {
     if (!vars || var_id_is_none(id) || vars->slot_cap == 0u)
         return false;
-    size_t slot =
-        bindings_var_id_hash(id) & (vars->slot_cap - 1u);
-    while (!var_id_is_none(vars->slots[slot])) {
-        if (var_id_eq(vars->slots[slot], id))
-            return true;
-        slot = (slot + 1u) & (vars->slot_cap - 1u);
-    }
-    return false;
+    size_t slot = bindings_reachable_vars_slot(vars, id, bindings_var_id_hash(id));
+    return !var_id_is_none(vars->slots[slot]);
 }
 
 static bool bindings_reachable_vars_add(
     BindingsReachableVars *vars, VarId id) {
     if (!vars || var_id_is_none(id))
         return false;
-    if (bindings_reachable_vars_contains(vars, id))
-        return true;
+    size_t hash = bindings_var_id_hash(id);
+    size_t slot = 0u;
+    if (vars->slot_cap > 0u) {
+        slot = bindings_reachable_vars_slot(vars, id, hash);
+        if (!var_id_is_none(vars->slots[slot]))
+            return true;
+    }
     if (vars->slot_cap == 0u ||
         vars->slot_len + 1u >= vars->slot_cap / 2u) {
         size_t requested = vars->slot_cap
@@ -9579,6 +9641,7 @@ static bool bindings_reachable_vars_add(
             !bindings_reachable_vars_rehash(vars, requested)) {
             return false;
         }
+        slot = bindings_reachable_vars_slot(vars, id, hash);
     }
     if (vars->work_len == vars->work_cap) {
         size_t next = vars->work_cap ? vars->work_cap * 2u : 16u;
@@ -9590,41 +9653,29 @@ static bool bindings_reachable_vars_add(
             vars->work, next * sizeof(*vars->work));
         vars->work_cap = next;
     }
-    size_t slot =
-        bindings_var_id_hash(id) & (vars->slot_cap - 1u);
-    while (!var_id_is_none(vars->slots[slot]))
-        slot = (slot + 1u) & (vars->slot_cap - 1u);
     vars->slots[slot] = id;
     vars->slot_len++;
     vars->work[vars->work_len++] = id;
     return true;
 }
 
-static bool bindings_reachable_vars_add_value(
+static __attribute__((noinline)) bool bindings_reachable_vars_add_capture(
     BindingsReachableVars *vars, BindingValue value) {
-    Atom *atom = value.skeleton;
-    /* Opaque binding values have identity-bearing ports even when their
-     * enclosing syntax is ground. Reuse the closure-support traversal; the
-     * ordinary-variable path and occurs-check semantics stay separate. */
-    if (bindings_value_has_captured_support(atom)) {
-        BindingsSupportCollector collector = {0};
-        var_id_set_init(&collector.ids);
-        var_id_set_init(&collector.visited_thunks);
-        bool ok = bindings_support_push(&collector, value) &&
-            bindings_support_drain(&collector);
-        for (uint32_t i = 0u; ok && i < collector.ids.len; i++)
-            ok = bindings_reachable_vars_add(vars, collector.ids.items[i]);
-        free(collector.pending);
-        var_id_set_free(&collector.visited_thunks);
-        var_id_set_free(&collector.ids);
-        return ok;
-    }
-    if (!atom || !atom_has_vars(atom))
-        return true;
-    VarId single = binding_value_single_variable_id(value);
-    if (atom->kind == ATOM_VAR ||
-        (!var_id_is_none(single) && (atom->flags & ATOM_FLAG_HASH_STABLE)))
-        return bindings_reachable_vars_add(vars, single);
+    BindingsSupportCollector collector = {0};
+    var_id_set_init(&collector.ids);
+    var_id_set_init(&collector.visited_thunks);
+    bool ok = bindings_support_push(&collector, value) &&
+        bindings_support_drain(&collector);
+    for (uint32_t i = 0u; ok && i < collector.ids.len; i++)
+        ok = bindings_reachable_vars_add(vars, collector.ids.items[i]);
+    free(collector.pending);
+    var_id_set_free(&collector.visited_thunks);
+    var_id_set_free(&collector.ids);
+    return ok;
+}
+
+static __attribute__((noinline)) bool bindings_reachable_vars_add_term(
+    BindingsReachableVars *vars, BindingValue value) {
     VarIdSet found;
     var_id_set_init(&found);
     if (!collect_value_var_ids(value, &found)) {
@@ -9639,6 +9690,21 @@ static bool bindings_reachable_vars_add_value(
     }
     var_id_set_free(&found);
     return true;
+}
+
+static bool bindings_reachable_vars_add_value(
+    BindingsReachableVars *vars, BindingValue value) {
+    Atom *atom = value.skeleton;
+    /* Captured ports contribute support even inside ground syntax. */
+    if (bindings_value_has_captured_support(atom))
+        return bindings_reachable_vars_add_capture(vars, value);
+    if (!atom_has_vars(atom))
+        return true;
+    VarId single = binding_value_single_variable_id(value);
+    if (atom->kind == ATOM_VAR ||
+        (!var_id_is_none(single) && (atom->flags & ATOM_FLAG_HASH_STABLE)))
+        return bindings_reachable_vars_add(vars, single);
+    return bindings_reachable_vars_add_term(vars, value);
 }
 
 static bool bindings_reachable_vars_add_atom(
@@ -13577,7 +13643,8 @@ static bool match_atoms_epoch_views_worklist(
     bool prefer_right_rule_slot,
     const BindingsActivationView *left_frame,
     const CettaOpenPatternPlan *right_plan,
-    RuleFrameRegion *right_frame_region) {
+    RuleFrameRegion *right_frame_region,
+    const VarId *right_source_ids, uint32_t right_source_len) {
     EpochMatchWorklist work;
     MatchPathSet path;
     Bindings *initial = builder ? &builder->current : bindings;
@@ -13596,7 +13663,10 @@ static bool match_atoms_epoch_views_worklist(
         return false;
     if (binding_value_kind_is_contextual(right_kind) &&
         atom_has_vars(right)) {
-        bool registered = builder && right_frame_region
+        bool registered = builder && right_source_ids
+            ? bindings_builder_register_frame(
+                  builder, right_source_ids, right_source_len, right_epoch)
+            : builder && right_frame_region
             ? rule_frame_region_admit_source(
                   right_frame_region, builder, right, right_epoch)
             : builder
@@ -14258,7 +14328,7 @@ retry_pair: ;
                 cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_OPEN_LINEAR_DYNAMIC_FALLBACK);
                 if (!match_atoms_epoch_views_worklist(left,left_kind,left_epoch,left_first_entry,
                         existing.skeleton,bindings,builder,a,binding_value_epoch(existing),binding_value_kind(existing),
-                        prefer_right_rule_slot,left_frame,NULL,&frame_region)) { attempt_repeated_var=true;goto fail; }
+                        prefer_right_rule_slot,left_frame,NULL,&frame_region, NULL, 0u)) { attempt_repeated_var=true;goto fail; }
                 continue;
             }
             case NP_A_BIND_LEFT:case NP_A_BIND_RIGHT:break;
@@ -14381,7 +14451,7 @@ retry_pair: ;
                             right_existing.skeleton, bindings, builder,
                             a, binding_value_epoch(right_existing), binding_value_kind(right_existing),
                             prefer_right_rule_slot,
-                            left_frame, NULL, &frame_region)) {
+                            left_frame, NULL, &frame_region, NULL, 0u)) {
                         attempt_repeated_var = true;
                         goto fail;
                     }
@@ -14471,7 +14541,7 @@ retry_pair: ;
                         existing.skeleton, bindings, builder,
                         a, binding_value_epoch(existing), binding_value_kind(existing),
                         prefer_right_rule_slot,
-                        left_frame, NULL, &frame_region)) {
+                        left_frame, NULL, &frame_region, NULL, 0u)) {
                     attempt_repeated_var = true;
                     goto fail;
                 }
@@ -14595,7 +14665,26 @@ static bool match_atoms_epoch_worklist(Atom *left, Atom *right,
     return match_atoms_epoch_views_worklist(
         left, BINDING_VALUE_MATERIALIZED, CETTA_FRAME_IDENTITY_NONE, 0u,
         right, bindings, builder, a, epoch,
-        BINDING_VALUE_CONTEXTUAL, false, NULL, NULL, NULL);
+        BINDING_VALUE_CONTEXTUAL, false, NULL, NULL, NULL, NULL, 0u);
+}
+
+bool match_atoms_epoch_builder_stored(
+        Atom *left, Atom *right, TermUniverse *universe, AtomId id,
+        BindingsBuilder *builder, Arena *arena, CettaFrameIdentity epoch) {
+    VarId inline_ids[32];
+    VarId *ids = NULL;
+    uint32_t count = 0u;
+    if (atom_has_vars(right))
+        (void)term_universe_copy_decoded_source_ids(
+            universe, id, right, inline_ids,
+            sizeof(inline_ids) / sizeof(inline_ids[0]), &ids, &count);
+    bool matched = match_atoms_epoch_views_worklist(
+        left, BINDING_VALUE_MATERIALIZED, CETTA_FRAME_IDENTITY_NONE, 0u,
+        right, NULL, builder, arena, epoch, BINDING_VALUE_CONTEXTUAL,
+        false, NULL, NULL, NULL, ids, count);
+    if (ids && ids != inline_ids)
+        free(ids);
+    return matched;
 }
 
 static bool match_atoms_epoch_view_worklist(
@@ -14605,7 +14694,7 @@ static bool match_atoms_epoch_view_worklist(
     return match_atoms_epoch_views_worklist(
         left, BINDING_VALUE_CONTEXTUAL, left_epoch, left_first_entry,
         right, bindings, builder, a, right_epoch,
-        BINDING_VALUE_CONTEXTUAL, false, NULL, NULL, NULL);
+        BINDING_VALUE_CONTEXTUAL, false, NULL, NULL, NULL, NULL, 0u);
 }
 
 static bool match_atoms_epoch_view_current_worklist(
@@ -14615,7 +14704,7 @@ static bool match_atoms_epoch_view_current_worklist(
     return match_atoms_epoch_views_worklist(
         left, BINDING_VALUE_CONTEXTUAL, left_epoch, left_first_entry,
         right, bindings, builder, a, CETTA_FRAME_IDENTITY_NONE,
-        BINDING_VALUE_MATERIALIZED, false, NULL, NULL, NULL);
+        BINDING_VALUE_MATERIALIZED, false, NULL, NULL, NULL, NULL, 0u);
 }
 
 static bool match_atoms_epoch_view_rule_local_worklist(
@@ -14625,7 +14714,7 @@ static bool match_atoms_epoch_view_rule_local_worklist(
     return match_atoms_epoch_views_worklist(
         left, BINDING_VALUE_CONTEXTUAL, left_epoch, left_first_entry,
         right, NULL, builder, a, right_epoch,
-        BINDING_VALUE_CONTEXTUAL, true, NULL, NULL, NULL);
+        BINDING_VALUE_CONTEXTUAL, true, NULL, NULL, NULL, NULL, 0u);
 }
 
 static bool match_atoms_epoch_view_rule_local_planned_worklist(
@@ -14638,7 +14727,7 @@ static bool match_atoms_epoch_view_rule_local_planned_worklist(
         left, BINDING_VALUE_CONTEXTUAL, left_epoch, left_first_entry,
         right, NULL, builder, a, right_epoch,
         BINDING_VALUE_CONTEXTUAL, true, NULL, right_plan,
-        right_plan ? &frame_region : NULL);
+        right_plan ? &frame_region : NULL, NULL, 0u);
 }
 
 static bool match_atoms_activation_view_worklist(
@@ -14659,7 +14748,7 @@ static bool match_atoms_activation_view_worklist(
         right_original ? BINDING_VALUE_CONTEXTUAL
                        : BINDING_VALUE_MATERIALIZED,
         prefer_right_rule_slot, left_frame,
-        right_plan, right_plan ? &frame_region : NULL);
+        right_plan, right_plan ? &frame_region : NULL, NULL, 0u);
 }
 
 static bool match_atoms_epoch_rule_local_worklist(
@@ -14668,7 +14757,7 @@ static bool match_atoms_epoch_rule_local_worklist(
     return match_atoms_epoch_views_worklist(
         left, BINDING_VALUE_MATERIALIZED, CETTA_FRAME_IDENTITY_NONE, 0u,
         right, NULL, builder, a, epoch,
-        BINDING_VALUE_CONTEXTUAL, true, NULL, NULL, NULL);
+        BINDING_VALUE_CONTEXTUAL, true, NULL, NULL, NULL, NULL, 0u);
 }
 
 static bool match_atoms_epoch_rule_local_planned_worklist(
@@ -14681,7 +14770,7 @@ static bool match_atoms_epoch_rule_local_planned_worklist(
         left, BINDING_VALUE_MATERIALIZED, CETTA_FRAME_IDENTITY_NONE, 0u,
         right, NULL, builder, a, epoch,
         BINDING_VALUE_CONTEXTUAL, true, NULL, right_plan,
-        right_plan ? &frame_region : NULL);
+        right_plan ? &frame_region : NULL, NULL, 0u);
 }
 
 bool match_binding_value_epoch_builder_rule_local(
@@ -14691,7 +14780,7 @@ bool match_binding_value_epoch_builder_rule_local(
         match_atoms_epoch_views_worklist(
             left.skeleton, binding_value_kind(left), binding_value_epoch(left), 0u,
             right, NULL, bb, a, right_epoch,
-            BINDING_VALUE_CONTEXTUAL, true, NULL, NULL, NULL);
+            BINDING_VALUE_CONTEXTUAL, true, NULL, NULL, NULL, NULL, 0u);
 }
 
 bool match_binding_value_epoch_builder_rule_local_planned(
@@ -14705,7 +14794,7 @@ bool match_binding_value_epoch_builder_rule_local_planned(
             left.skeleton, binding_value_kind(left), binding_value_epoch(left), 0u,
             right, NULL, bb, a, right_epoch,
             BINDING_VALUE_CONTEXTUAL, true, NULL, right_plan,
-            right_plan ? &frame_region : NULL);
+            right_plan ? &frame_region : NULL, NULL, 0u);
 }
 
 /* A rule pattern that is a bare variable, meeting a query value that is not
@@ -14785,7 +14874,7 @@ bool match_binding_value_epoch_builder_rule_local_in_exclusive_frame(
         left.skeleton, binding_value_kind(left), binding_value_epoch(left), 0u,
         right, NULL, bb, a, right_epoch,
         right_kind, true, NULL, right_plan,
-        &frame_region);
+        &frame_region, NULL, 0u);
 }
 
 bool match_atoms_epoch_builder_rule_local_in_exclusive_frame(
@@ -14831,7 +14920,7 @@ bool match_atoms_epoch_view_builder_rule_local_in_exclusive_frame(
         left_epoch, left_first_entry,
         right, NULL, bb, a, right_epoch,
         right_kind, true, NULL, right_plan,
-        &frame_region);
+        &frame_region, NULL, 0u);
 }
 
 bool match_atoms_activation_view_builder_rule_local_in_exclusive_frame(
@@ -14868,7 +14957,7 @@ bool match_atoms_activation_view_builder_rule_local_in_exclusive_frame(
         left_frame->epoch, left_frame->first_entry,
         right, NULL, bb, a, right_epoch,
         right_kind, true, left_frame, right_plan,
-        &frame_region);
+        &frame_region, NULL, 0u);
 }
 
 typedef struct {
@@ -15125,7 +15214,7 @@ retry_pair:
                     left, binding_value_kind(left_value),
                     binding_value_epoch(left_value), 0u, right, b, NULL, a, epoch,
                     BINDING_VALUE_CONTEXTUAL, false,
-                    NULL, NULL, NULL))
+                    NULL, NULL, NULL, NULL, 0u))
                 goto fail;
             continue;
         }
@@ -15228,7 +15317,7 @@ retry_pair:
                         left, binding_value_kind(left_value),
                         binding_value_epoch(left_value), 0u, right, b, NULL, a, epoch,
                         BINDING_VALUE_CONTEXTUAL, false,
-                        NULL, NULL, NULL))
+                        NULL, NULL, NULL, NULL, 0u))
                     goto fail;
                 break;
             }
@@ -15360,5 +15449,5 @@ bool match_atoms_epoch_builder_planned(
     return match_atoms_epoch_views_worklist(
         left, BINDING_VALUE_MATERIALIZED, CETTA_FRAME_IDENTITY_NONE, 0u,
         right, NULL, builder, arena, epoch,
-        BINDING_VALUE_CONTEXTUAL, false, NULL, right_plan, NULL);
+        BINDING_VALUE_CONTEXTUAL, false, NULL, right_plan, NULL, NULL, 0u);
 }

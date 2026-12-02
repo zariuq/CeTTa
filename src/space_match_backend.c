@@ -11573,7 +11573,9 @@ void space_match_backend_note_swap_remove(Space *s, CettaIndex removed_row,
     space_head_index_note_swap_remove(s, removed_row, removed_id, moved_from,
                                       moved_id);
     if (st->match_trie && !st->match_trie_dirty) {
-        bool kept = st->match_trie_pins == 0u &&
+        /* Row readers use their own occurrence coordinates. Only cursors
+         * borrowing this trie's leaves constrain its in-place edits. */
+        bool kept = !space_pinned_index_readers(s) &&
             disc_remove_id(st->match_trie, universe, removed_id, removed_row) &&
             (!moved ||
              (disc_remove_id(st->match_trie, universe, moved_id, moved_from) &&

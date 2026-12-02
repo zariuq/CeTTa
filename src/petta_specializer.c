@@ -4593,9 +4593,8 @@ static bool petta_specializer_first_sight(
  * the specialized route from then on. */
 static bool petta_specializer_body_is_data(
     PettaSpecializerContext *context, SymbolId source, CettaExprLen arity) {
-    return space_head_has_arrow_signature(context->space, source, arity) &&
-        space_head_has_declared_arrow_result(
-            context->space, source, arity, g_builtin_syms.atom);
+    return space_head_has_declared_arrow_result(
+        context->space, source, arity, g_builtin_syms.atom);
 }
 
 static bool petta_specializer_analyze_call(

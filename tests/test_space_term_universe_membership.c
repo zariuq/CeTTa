@@ -229,9 +229,18 @@ bool space_match_backend_materialize_native_storage(Space *s,
 SpaceBackendBatchResult
 space_match_backend_transport_stable_occurrence_coordinates(
         Space *s, const SpaceStableOccurrenceTransport *transport) {
-    (void)s;
-    (void)transport;
-    return SPACE_BACKEND_BATCH_UNSUPPORTED;
+    /* The fixture owns no backend indexes. Its native rows can contract
+     * once the caller supplies the surviving coordinates in order. */
+    assert(s && transport && transport->source_len == s->native.len);
+    assert(!s->match_backend.native.match_trie && !s->match_backend.native.stree);
+    CettaIndex target = 0u;
+    for (CettaIndex source = 0u; source < transport->source_len; source++) {
+        CettaIndex mapped = transport->source_to_target[source];
+        if (mapped != SPACE_OCCURRENCE_COORDINATE_REMOVED)
+            assert(mapped == target++);
+    }
+    assert(target == transport->target_len);
+    return SPACE_BACKEND_BATCH_APPLIED;
 }
 
 bool space_match_backend_require_logical_order(Space *s,
@@ -356,12 +365,13 @@ bool space_match_backend_bridge_space(Space *s, CettaMorkSpaceHandle **out_bridg
 }
 
 uint64_t space_match_backend_logical_len64(const Space *s) {
-    return s ? s->len : 0;
+    return s ? s->native.len - s->native.marked : 0u;
 }
 
 static AtomId test_space_native_atom_id_at(const Space *s, uint64_t idx) {
-    if (!s || !s->atom_ids || idx >= s->len)
+    if (!s || !s->atom_ids || idx >= space_match_backend_logical_len64(s))
         return CETTA_ATOM_ID_NONE;
+    idx = space_marks_select(s, idx);
     return cetta_atom_id_storage_load_bits(
         s->atom_ids +
             ((size_t)(s->start + idx) *

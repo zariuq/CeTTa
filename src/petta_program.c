@@ -7029,8 +7029,11 @@ static bool petta_table_safety_push_node(
     PettaTableSafetyNode **nodes,
     size_t *length, size_t *capacity,
     Atom *atom, const PettaPlanNode *plan) {
-    if (!nodes || !length || !capacity || !atom || !plan ||
-        !petta_program_reserve(
+    if (!nodes || !length || !capacity || !atom || !plan)
+        return false;
+    if (plan->role == PETTA_PLAN_VALUE)
+        return true;
+    if (!petta_program_reserve(
             (void **)nodes, capacity, *length + 1u,
             sizeof(**nodes))) {
         return false;
@@ -7353,9 +7356,6 @@ static bool petta_table_safety_scan_nodes(
         PettaTableSafetyNode item = nodes[--node_len];
         Atom *atom = item.atom;
         const PettaPlanNode *plan = item.plan;
-        if (plan->role == PETTA_PLAN_VALUE) {
-            continue;
-        }
         if (plan->role == PETTA_PLAN_DATA) {
             if (atom->kind != ATOM_EXPR ||
                 plan->child_count != atom->expr.len) {
@@ -7804,8 +7804,6 @@ bool petta_program_occurrence_may_change_program(
         return false;
     if (!program || !space)
         return true;
-    uint64_t native_observers = eval_current_native_observer_mask
-        ? eval_current_native_observer_mask() : 0u;
     PettaTableSafetyNode *nodes = NULL;
     size_t node_len = 0u, node_cap = 0u;
     PettaTableSafetyRelation *relations = NULL;
@@ -7820,6 +7818,8 @@ bool petta_program_occurrence_may_change_program(
         free(nodes);
         return false;
     }
+    uint64_t native_observers = eval_current_native_observer_mask
+        ? eval_current_native_observer_mask() : 0u;
     bool safe = petta_table_safety_scan_nodes(
             &nodes, &node_len, &node_cap, (PettaTableSafetyRelation){0},
             native_observers, true, &relations, &relation_len, &relation_cap,

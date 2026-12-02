@@ -977,6 +977,12 @@ Atom *term_universe_root_token_resolve(
 bool term_universe_variable_support(
     TermUniverse *universe, AtomId id,
     const CettaTermVariableSupport **out);
+/* Copy a kept decoded term's sorted source ids. The caller supplies
+ * inline storage and frees a returned vector when it differs from it. */
+bool term_universe_copy_decoded_source_ids(
+    TermUniverse *universe, AtomId id, const Atom *view,
+    VarId *inline_ids, uint32_t inline_cap, VarId **ids_out,
+    uint32_t *count_out);
 bool term_universe_atom_id_eq(const TermUniverse *universe, AtomId id,
                               Atom *src);
 Atom *term_universe_get_atom(const TermUniverse *universe, AtomId id);

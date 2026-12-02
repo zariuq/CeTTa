@@ -239,10 +239,8 @@ bool cetta_language_version_petta_typed_line(
 
 /* Corrected stable PeTTa uses the audited stable libraries.  PeTTa 1.1.c
  * keeps stable's type language and libraries, takes the typed line's
- * evaluation and module laws, and runs declarations as contracts.  Older
- * and upstream PeTTa versions (1.0.6, upstream 1.1 with its checker, the
- * 1.2 typed line) are not registered: running their programs is a
- * compatibility question, never a reference this registry conforms to. */
+ * evaluation and module laws, and runs declarations as contracts. The
+ * historical 1.0.6 request resolves to the maintained stable version. */
 static const CettaLanguageVersion CETTA_LANGUAGE_VERSIONS[] = {
     {CETTA_LANGUAGE_VERSION_PETTA_STABLE, CETTA_LANGUAGE_PETTA, "stable-fixed",
      NULL, NULL, "Corrected stable PeTTa; the default",
@@ -283,6 +281,8 @@ static const CettaLanguageVersion *language_version_find(
 
 const CettaLanguageVersion *cetta_language_version_from_name(
     CettaLanguageId language_id, const char *name) {
+    if (language_id == CETTA_LANGUAGE_PETTA && name && strcmp(name, "1.0.6") == 0)
+        return language_version_find(language_id, CETTA_LANGUAGE_VERSION_PETTA_STABLE, NULL);
     return name ? language_version_find(language_id, CETTA_LANGUAGE_VERSION_NONE, name)
                 : NULL;
 }

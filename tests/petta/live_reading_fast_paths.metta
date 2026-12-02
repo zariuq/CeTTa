@@ -85,6 +85,8 @@
 !(Specialized (apply12 inc11 (+ 1 2)))
 !(SpecializedDeclared (let $u (add-atom &self (: apply12 (-> Atom Atom Atom)))
                         (apply12 inc11 (+ 1 2))))
+!(SpecializedRemoved (let $u (remove-atom &self (: apply12 (-> Atom Atom Atom)))
+                       (apply12 inc11 (+ 1 2))))
 (= (twice13 $f $x) ($f ($f $x)))
 !(SpecializedTwice (twice13 inc11 1))
 !(SpecializedReplaced (let $u (remove-atom &self (= (inc11 $x) (+ $x 1)))

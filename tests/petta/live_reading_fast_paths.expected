@@ -25,6 +25,7 @@ true
 (SpecializedHeld (inc11 (+ 1 2)))
 (Specialized 4)
 (SpecializedDeclared (inc11 (+ 1 2)))
+(SpecializedRemoved 4)
 (SpecializedTwice 3)
 (SpecializedReplaced 100)
 true
