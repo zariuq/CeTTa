@@ -505,6 +505,9 @@ bool petta_program_predeclare_equation(
  */
 bool petta_program_function_registered(
     PettaProgram *program, Space *space, SymbolId head);
+bool petta_program_visit_function_heads(
+    PettaProgram *program, Space *space,
+    bool (*visit)(void *context, SymbolId head), void *context);
 
 /*
  * True when the parsed document or a live Space occurrence declares a named

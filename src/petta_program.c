@@ -1546,6 +1546,28 @@ bool petta_program_function_registered(
     return false;
 }
 
+bool petta_program_visit_function_heads(
+    PettaProgram *program, Space *space,
+    bool (*visit)(void *context, SymbolId head), void *context) {
+    CETTA_SCOPED_SPACE_OBSERVE(program_space, space);
+    PETTA_PROGRAM_SECTION(program);
+    if (!program || !space || !visit ||
+        !petta_program_synchronize_space(program, space))
+        return false;
+    PettaProgramSpace *entry = petta_program_find_space(program, space);
+    if (!entry)
+        return true;
+    for (size_t index = 0u; index < entry->pending_head_len; index++)
+        if (!visit(context, entry->pending_heads[index]))
+            return false;
+    for (size_t index = 0u; index < entry->equation_len; index++) {
+        SymbolId head = entry->equations[index].head;
+        if (head != SYMBOL_ID_NONE && !visit(context, head))
+            return false;
+    }
+    return true;
+}
+
 bool petta_program_head_declared(
     const PettaProgram *program, SymbolId head) {
     PETTA_PROGRAM_SECTION(program);
@@ -1795,7 +1817,9 @@ bool petta_program_head_applies_at_any_arity(SymbolId head) {
 
 bool petta_program_head_calls_offered(SymbolId head, bool has_equations,
                                       bool offered) {
-    return offered || has_equations || cetta_petta_head_names_extension(head);
+    return (offered || has_equations ||
+            cetta_petta_head_names_extension(head)) &&
+        !petta_semantics_call_withdrawn(head);
 }
 
 bool petta_program_head_calls(SymbolId head, bool has_equations) {

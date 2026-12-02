@@ -4674,6 +4674,9 @@ process_petta_document:
         goto petta_document_complete;
     }
 
+    if (lang->id == CETTA_LANGUAGE_HE)
+        eval_session_observe_directives();
+
     /* Process top-level atoms */
 petta_next_slice:
     i = 0;
@@ -4854,8 +4857,12 @@ petta_next_slice:
                     goto publish_answers;
                 goto cleanup;
             }
-            if (detailed_initialized && !emit_prime_need_trace &&
-                detailed.completion != CETTA_EVAL_COMPLETE) {
+            CettaEvalCompletion observed = CETTA_EVAL_COMPLETE;
+            if (detailed_initialized)
+                observed = detailed.completion;
+            else if (lang->id == CETTA_LANGUAGE_HE)
+                observed = eval_session_directive_completion();
+            if (!emit_prime_need_trace && observed != CETTA_EVAL_COMPLETE) {
                 /* An incomplete observation is not a finished answer bag.
                  * Logical failure stays a completed empty result. */
                 fprintf(
@@ -4863,22 +4870,25 @@ petta_next_slice:
                     g_count_only
                         ? "error: count observation incomplete: %s\n"
                         : "error: observation incomplete: %s\n",
-                    eval_completion_reason(detailed.completion));
+                    eval_completion_reason(observed));
                 bool resource_fault = lang->id == CETTA_LANGUAGE_PETTA &&
-                    (detailed.completion == CETTA_EVAL_INCOMPLETE_CAPACITY ||
-                     detailed.completion == CETTA_EVAL_INCOMPLETE_STACK);
+                    (observed == CETTA_EVAL_INCOMPLETE_CAPACITY ||
+                     observed == CETTA_EVAL_INCOMPLETE_STACK);
                 if (resource_fault) {
                     CettaErrorPresentation view = {
                         .code = CETTA_DIAGNOSTIC_RESOURCE,
                         .classification = "resource",
                     };
                     snprintf(view.message, sizeof(view.message), "%s",
-                        detailed.completion == CETTA_EVAL_INCOMPLETE_STACK
+                        observed == CETTA_EVAL_INCOMPLETE_STACK
                             ? "Evaluator stack exhausted (StackOverflow)"
                             : "Evaluator capacity exhausted");
                     run_cli_query_fault(run_cli, &view);
                 }
-                eval_outcome_free(&detailed);
+                if (detailed_initialized)
+                    eval_outcome_free(&detailed);
+                else
+                    result_set_free(&rs);
                 prime_need_trace_printer_free(&trace);
                 rc = resource_fault ? 2 : 1;
                 goto cleanup;
@@ -5145,6 +5155,7 @@ publish_answers: ;
         : petta_uncaught_error || petta_answer_without_text ? 2 : 0;
 
 cleanup: {
+    eval_session_unobserve_directives();
     bool stdout_ok = !ferror(stdout) && fflush(stdout) == 0 && !ferror(stdout);
     bool stderr_ok = !ferror(stderr) && fflush(stderr) == 0 && !ferror(stderr);
     bool output_ok = stdout_ok && stderr_ok;

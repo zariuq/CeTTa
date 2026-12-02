@@ -32,13 +32,16 @@ CHOICE = '''(= (choose) left)
 '''
 
 
-def cases(petta, modern):
+def cases(profile, petta, modern):
     wrap = (lambda value: value + '\n') if petta else (lambda value: '[' + value + ']\n')
     entries = []
     for operation in ('car-atom', 'cdr-atom'):
         for value in ('()', '5'):
             source = f'!({operation} {value})\n'
-            if not petta:
+            if profile == 'he' and value == '5':
+                expected = (0, wrap(f'(Error ({operation} {value}) '
+                                    '(BadArgType 1 Expression Number))'), '')
+            elif not petta:
                 expected = (0, wrap(f'(Error ({operation} {value}) "{operation} expects a '
                                     'non-empty expression as an argument")'), '')
             elif modern and operation == 'car-atom' and value == '()':
@@ -116,7 +119,7 @@ def main():
                 ('he-extended', ['--lang', 'he', '--profile', 'extended'], False, False)]
     rows = []
     for profile, options, petta, modern in profiles:
-        for name, source, expected in cases(petta, modern):
+        for name, source, expected in cases(profile, petta, modern):
             path = args.out / (profile + '-' + name + '.metta')
             path.write_text(source)
             for machine, reference in [('0', '1'), ('1', '0'), ('1', '1')]:

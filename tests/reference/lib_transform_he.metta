@@ -433,9 +433,11 @@
    (let (tf:p3 $_as $p $a) (tf:parts $c)
      (let $p $a (tf:walk $space $rest $fp $template $phase))))
 
+; Run the source as an evaluation before matching its answers. This also
+; gives a written Error the same source-fault boundary as a computed Error.
 (= (tf:let $space $c $rest $fp $template $phase)
    (let (tf:p3 $_l $pattern $expression) (tf:parts $c)
-     (let $value $expression
+     (let $value (metta $expression %Undefined% &self)
        (let $pattern $value (tf:walk $space $rest $fp $template $phase)))))
 
 (= (tf:unique $space $c $rest $fp $template $phase)

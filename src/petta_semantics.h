@@ -253,6 +253,57 @@ Atom *petta_semantics_symbol_metatype(Arena *arena, SymbolId symbol,
 /* Whether SWI-PeTTa registers `symbol` as a builtin function (fun/1) when
  * it loads. */
 bool petta_semantics_registered_builtin(SymbolId symbol);
+/* The registered builtins' names, in registration order. */
+size_t petta_semantics_registered_builtin_count(void);
+const char *petta_semantics_registered_builtin_name(size_t index);
+
+/* PeTTa's function table, fun/1, as the program has edited it through the
+ * embedded Prolog (translatePredicate's retractall(fun(F)), assertz(fun(F))):
+ * the names CeTTa treats as functions that the program has taken out of it,
+ * sorted.  Each is plain data from then on, its arguments evaluated as a
+ * data head's are, until the program puts it back; a name PeTTa's
+ * translator reads as its own syntax (let, match, superpose, ...) keeps its
+ * form, as the translator reads those before it consults fun/1. */
+typedef struct {
+    size_t count;
+    SymbolId heads[];
+} PeTTaWithdrawnFunctions;
+typedef _Atomic(PeTTaWithdrawnFunctions *) PeTTaFunctionTable;
+/* The table this thread reads: its language context's (NULL: none). */
+void petta_semantics_select_function_table(PeTTaFunctionTable *table);
+extern __thread PeTTaFunctionTable *g_petta_function_table
+    __attribute__((visibility("hidden")));
+
+static inline PeTTaWithdrawnFunctions *petta_semantics_withdrawn_functions(void) {
+    return g_petta_function_table
+        ? atomic_load_explicit(g_petta_function_table, memory_order_acquire) : NULL;
+}
+
+bool petta_semantics_withdrawn_function_search(
+    const PeTTaWithdrawnFunctions *withdrawn, SymbolId head);
+bool petta_semantics_translator_syntax_head(SymbolId head);
+
+static inline bool petta_semantics_function_withdrawn(SymbolId head) {
+    const PeTTaWithdrawnFunctions *withdrawn = petta_semantics_withdrawn_functions();
+    return __builtin_expect(withdrawn != NULL, 0) && head != SYMBOL_ID_NONE &&
+        petta_semantics_withdrawn_function_search(withdrawn, head);
+}
+
+static inline bool petta_semantics_call_withdrawn(SymbolId head) {
+    return petta_semantics_function_withdrawn(head) &&
+        !petta_semantics_translator_syntax_head(head);
+}
+
+bool petta_semantics_withdraws_read_head_slow(
+    const PeTTaWithdrawnFunctions *withdrawn, const SymbolId *heads,
+    uint32_t count, bool complete);
+
+static inline bool petta_semantics_withdraws_read_head(
+        const SymbolId *heads, uint32_t count, bool complete) {
+    const PeTTaWithdrawnFunctions *withdrawn = petta_semantics_withdrawn_functions();
+    return __builtin_expect(withdrawn != NULL, 0) &&
+        petta_semantics_withdraws_read_head_slow(withdrawn, heads, count, complete);
+}
 /* A definition at this exact input arity collides with a static predicate
  * in the reference prelude. Dynamic classifiers remain extensible. */
 bool petta_semantics_static_builtin_definition(

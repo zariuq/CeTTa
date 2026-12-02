@@ -82,16 +82,9 @@ static bool eval_owned_shape(EvalOwnedAdmission *admission, Atom *term,
                    variable_count, EVAL_OWNED_NUMBER, depth + 1u);
     }
     if (head == SYMBOL_ID_NONE || is_grounded_op(head) ||
-        symbol_id_is_builtin(head) ||
-        (eval_current_language_id() == CETTA_LANGUAGE_PETTA &&
-         petta_program_head_is_intrinsic(head)))
+        symbol_id_is_builtin(head))
         return false;
     bool defined = space_equations_may_match_known_head(admission->space, head);
-    if (eval_current_language_id() == CETTA_LANGUAGE_PETTA && g_library_context &&
-        (cetta_library_petta_translator_rule_contains(g_library_context, head) ||
-         cetta_library_petta_tabled_relation_contains(g_library_context, head, arity) ||
-         cetta_library_petta_memo_contains(g_library_context, head, arity)))
-        return false;
     if (!defined) {
         if (shape != EVAL_OWNED_DATA)
             return false;
@@ -173,21 +166,18 @@ typedef struct {
     CettaPreparedPureExpressionViewFn expression_view;
 } EvalOwnedDemandAdapter;
 
+/* HE's ordered answers: PeTTa's calls with several answers run on the
+ * machine's choices. */
 static EvalOwnedDemandAdapter eval_owned_demand_adapter(void) {
-    CettaLanguageId language = eval_current_language_id();
-    bool petta = language == CETTA_LANGUAGE_PETTA;
     return (EvalOwnedDemandAdapter){
-        .language = language,
-        .boolean_value = petta ? petta_semantics_boolean_value : atom_bool,
-        .construct_value = petta ? petta_semantics_construct_value : atom_expr,
-        .constructs_expression = petta
-            ? petta_semantics_construct_value_is_expression
-            : cetta_prepared_pure_constructs_expression_always,
-        .opaque_value = petta ? petta_semantics_is_opaque_runtime_value : NULL,
-        .register_view = petta
-            ? petta_prepared_pure_register_view : cetta_prepared_pure_register_view,
-        .pattern_view = petta ? petta_prepared_pure_pattern_view : NULL,
-        .expression_view = prepared_pure_expression_view_for_language(language),
+        .language = CETTA_LANGUAGE_HE,
+        .boolean_value = atom_bool,
+        .construct_value = atom_expr,
+        .constructs_expression = cetta_prepared_pure_constructs_expression_always,
+        .opaque_value = NULL,
+        .register_view = cetta_prepared_pure_register_view,
+        .pattern_view = NULL,
+        .expression_view = prepared_pure_expression_view_for_language(CETTA_LANGUAGE_HE),
     };
 }
 
@@ -284,7 +274,7 @@ static bool eval_owned_answers_open(EvalOwnedAnswers *answers,
     memset(answers, 0, sizeof(*answers));
     CettaLanguageId language = eval_current_language_id();
     if (!space || !producer || fuel >= 0 ||
-        (language != CETTA_LANGUAGE_HE && language != CETTA_LANGUAGE_PETTA) ||
+        language != CETTA_LANGUAGE_HE ||
         g_eval_payload_transactional || gslt_match_chain_trace_active() ||
         g_active_search_controller_requested || g_active_search_controller_auto ||
         petta_eval_machine_diagnostic_transition_limit() != 0u ||
@@ -341,13 +331,9 @@ static bool eval_owned_answers_open(EvalOwnedAnswers *answers,
         .limits = {
             .max_transitions = UINT64_MAX,
             .max_scratch_bytes = scratch_budget,
-            .construct_allocation_bound = language == CETTA_LANGUAGE_PETTA
-                ? petta_semantics_construct_value_allocation_bound
-                : atom_expr_allocation_bound,
+            .construct_allocation_bound = atom_expr_allocation_bound,
         },
-        .unmatched_call = language == CETTA_LANGUAGE_HE
-            ? CETTA_PREPARED_PURE_UNMATCHED_REDUCES_TO_ITSELF
-            : CETTA_PREPARED_PURE_UNMATCHED_FAILS,
+        .unmatched_call = CETTA_PREPARED_PURE_UNMATCHED_REDUCES_TO_ITSELF,
         .interrupt_poll = eval_prepared_pure_interrupt_poll,
         .interrupt_poll_interval = 64u,
         .allow_continuations = true,
@@ -819,8 +805,7 @@ static bool eval_owned_collapsed_fold(Space *space, Arena *arena, Atom *collapse
         return false;
     closed_body = atom_deep_copy(&answers.captures, closed_body);
     EvalOwnedDemandAdapter *adapter = &answers.adapter;
-    CettaGsltPureCallMode mode = adapter->language == CETTA_LANGUAGE_PETTA
-        ? CETTA_GSLT_PURE_CALL_EAGER : CETTA_GSLT_PURE_CALL_CALL_BY_NEED;
+    CettaGsltPureCallMode mode = CETTA_GSLT_PURE_CALL_CALL_BY_NEED;
     CettaPreparedPureSourceView source_view =
         prepared_pure_source_view_for_language(adapter->language, body);
     CettaPreparedPureProgram *step = NULL;
@@ -1090,8 +1075,6 @@ static CettaOwnedExecutionStep prepared_pure_next_return(Space *space,
             continue;
         if (cetta_prepared_pure_answer_cursor_handoff_reason(cursor) !=
                 CETTA_PREPARED_PURE_HANDOFF_NATIVE_RETURN)
-            return step;
-        if (cetta_prepared_pure_answer_cursor_native_transfer_ready(cursor))
             return step;
         CettaInvocation invocation;
         bool entered;

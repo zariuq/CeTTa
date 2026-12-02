@@ -266,6 +266,14 @@ product_done:
 static Atom *label(ModuleWorkV1 *work, Atom *node) {
     Atom *args[1];
     if (ast_args(work, node, "Id", args, 1u)) return module_text_v1(work, args[0]);
+    /* A process keyword in declaration-label position is still the written
+     * label. Its nullary grammar constructor retains that exact spelling. */
+    if (module_form_v1(node, "LbnfAstNodeV1", 4u) && module_string_v1(node->expr.elems[2])) {
+        const char *tag=node->expr.elems[2]->ground.sval;
+        const char prefix[]="ProcessLabel_";
+        if (!strncmp(tag,prefix,sizeof(prefix)-1u) && tag[sizeof(prefix)-1u] &&
+            ast_args(work,node,tag,args,0u)) return atom_string(work->arena,tag+sizeof(prefix)-1u);
+    }
     if (ast_args(work, node, "Wild", args, 0u)) return atom_string(work->arena, "_");
     static const char *heads[] = {"ListE", "ListCons", "ListOne"};
     static const char *values[] = {"[]", "(:)", "(:[])"};
@@ -684,4 +692,242 @@ bool cetta_module_value_v1_finish_read(Arena *arena, Atom *source, Atom *result,
         return *out != NULL;
     }
     return cetta_module_value_v1_project(arena, source, values->expr.elems[0], limit, out, refusal);
+}
+
+/* The module grammar already supplies the declaration constructors. Only
+ * their addresses are additional data: field number / ordered occurrence.
+ * Paths restart at each named module. Non-declaration payloads are opaque. */
+typedef struct {
+    ModuleWorkV1 w;
+    Atom *owner;
+    ModuleValuesV1 path, rows;
+    size_t cursor;
+    bool reading;
+} ModuleOccurrenceWalk;
+
+typedef struct { const char *tag; unsigned arity, lists, children, nested_items; } ModuleFields;
+#define FIELD(i) (1u << (i))
+static const ModuleFields occurrence_fields[] = {
+    {"ModuleValueV1",7,FIELD(3)|FIELD(4)|FIELD(5)|FIELD(6)|FIELD(7),0,FIELD(4)|FIELD(5)},
+    {"ModuleTheoryV1",3,FIELD(2),FIELD(3),0},
+    {"ModuleApplyV1",2,FIELD(2),0,FIELD(2)},
+    {"ModuleLetV1",3,0,FIELD(2)|FIELD(3),0},
+    {"ModuleAddTypesV1",2,FIELD(2),FIELD(1),0},
+    {"ModuleAddTermsV1",2,FIELD(2),FIELD(1),0},
+    {"ModuleAddEquationsV1",2,FIELD(2),FIELD(1),0},
+    {"ModuleAddRewritesV1",2,FIELD(2),FIELD(1),0},
+    {"ModuleAddExportsV1",2,FIELD(2),FIELD(1),0},
+    {"ModuleReplaceV1",2,FIELD(2),FIELD(1),0},
+    {"ModuleMeetV1",2,0,FIELD(1)|FIELD(2),0},
+    {"ModuleJoinV1",2,0,FIELD(1)|FIELD(2),0},
+    {"ModuleDifferenceV1",2,0,FIELD(1)|FIELD(2),0}
+};
+
+static bool under_path(ModuleOccurrenceWalk *v, const Atom *key) {
+    if (key->expr.len <= v->path.len) return false;
+    for (size_t j=0; j<v->path.len; ++j)
+        if (key->expr.elems[j+1]->ground.ival != v->path.items[j]->ground.ival) return false;
+    return true;
+}
+
+static int coordinate_order(const void *lhs, const void *rhs) {
+    const Atom *a = (*(Atom *const *)lhs)->expr.elems[1], *b = (*(Atom *const *)rhs)->expr.elems[1];
+    for (CettaExprIndex i=1u; i<a->expr.len && i<b->expr.len; ++i) {
+        int64_t x=a->expr.elems[i]->ground.ival, y=b->expr.elems[i]->ground.ival;
+        if (x != y) return x < y ? -1 : 1;
+    }
+    return (a->expr.len > b->expr.len) - (a->expr.len < b->expr.len);
+}
+
+static Atom *walk_declaration(ModuleOccurrenceWalk *, Atom *);
+
+/* Compare meanings, not source-site numbers. The list macro label itself
+ * includes its category: []{Nat} and []{Digit} are different keys. */
+static Atom *declaration_key(Atom *row, Atom **meaning) {
+    if (module_form_v1(row,"ModuleDeclarationV1",2u)) row=row->expr.elems[2];
+    if (module_form_v1(row,"ModuleCoreTermV1",1u) || module_form_v1(row,"ModuleCoreTypeV1",1u) ||
+        module_form_v1(row,"ModuleCoreRewriteV1",1u) || module_form_v1(row,"ModuleCoreEquationV1",1u))
+        row=row->expr.elems[1];
+    *meaning=row;
+    if (module_form_v1(row,"ModuleImportAsV1",2u)) return row->expr.elems[2];
+    if (module_form_v1(row,"ModuleTermV1",4u) || module_form_v1(row,"GrammarRuleV2",6u)) {
+        Atom *key=row->expr.elems[1];
+        if (module_string_v1(key) && !strcmp(key->ground.sval,"_")) return NULL;
+        return key;
+    }
+    if (module_form_v1(row,"ModuleRewriteV1",4u) || module_form_v1(row,"ScopedRewriteRuleV1",6u) ||
+        module_form_v1(row,"TypeDecl",2u) || module_form_v1(row,"ModuleImportFromV1",2u) ||
+        module_form_v1(row,"ModuleTheoryV1",3u)) return row->expr.elems[1];
+    if (module_form_v1(row,"ModuleExportV1",2u)) return row->expr.elems[2];
+    return NULL;
+}
+
+static bool keyed_declarations(ModuleWorkV1 *w, const ModuleValuesV1 *items, ModuleValuesV1 *out) {
+    size_t cap=4u;
+    if(items->len>SIZE_MAX/4u)return false;
+    while(cap<items->len*2u)cap*=2u;
+    typedef struct { Atom *family,*key,*meaning; } Definition;
+    Definition *defs=calloc(cap,sizeof(*defs));
+    if(!defs)return false;
+    bool ok=true;
+    for(size_t i=0;ok && i<items->len;++i) {
+        Atom *entry=items->items[i], *meaning=NULL;
+        if(!module_form_v1(entry,"ModuleEntryV1",3u)){ok=false;break;}
+        Atom *body=entry->expr.elems[3], *key=declaration_key(body,&meaning);
+        if(!meaning || meaning->kind!=ATOM_EXPR || !meaning->expr.len){ok=false;break;}
+        Atom *family=meaning->expr.elems[0];
+        if(module_form_v1(meaning,"ModuleEquationV1",4u)) {
+            /* An unnamed equation's generated site name is not its meaning. */
+            meaning=atom_expr(w->arena,meaning->expr.elems+2,3u);
+            if(!meaning){ok=false;break;}
+        }
+        if(!key)key=meaning;
+        size_t slot=(atom_hash(key)^atom_hash(family))&(cap-1u);
+        while(defs[slot].key && !(atom_eq(defs[slot].key,key) && atom_eq(defs[slot].family,family)))
+            slot=(slot+1u)&(cap-1u);
+        if(defs[slot].key && !atom_eq(defs[slot].meaning,meaning))
+            ok=module_fail_v1(w,"module-declaration-conflict","Distinct declarations have the same key.");
+        else if(!defs[slot].key){
+            defs[slot]=(Definition){family,key,meaning};
+            ok=module_push_v1(w,out,body);
+        }
+    }
+    free(defs);return ok;
+}
+
+/* Keys belong to the assembled theory, after scope and substitution. The
+ * root and the origin-aware presentation both retain all source witnesses. */
+Atom *module_declarations_v1(Arena *arena, Atom *presentation, uint32_t limit) {
+    ModuleWorkV1 work = {.arena = arena, .remaining = limit};
+    ModuleValuesV1 entries = {0}, witnesses = {0};
+    Atom *out = NULL;
+    if (module_form_v1(presentation, "ModulePresentationV1", 5u) &&
+        module_unlist_v1(&work, presentation->expr.elems[3], &entries) &&
+        keyed_declarations(&work, &entries, &witnesses))
+        out = module_list_v1(arena, &witnesses);
+    module_clear_v1(&entries);
+    module_clear_v1(&witnesses);
+    if (out) return out;
+    module_fail_v1(&work, "module-declarations", "Expected an assembled declaration presentation.");
+    return work.refusal;
+}
+
+static bool occurrence_at_path(ModuleOccurrenceWalk *v, Atom *body) {
+    Atom *coord = module_make_v1(v->w.arena, "module:at", v->path.items, v->path.len);
+    return module_push_v1(&v->w, &v->rows, module_make_v1(v->w.arena, v->owner->ground.sval,
+        (Atom *[]){coord,body}, 2u));
+}
+
+static Atom *walk_field(ModuleOccurrenceWalk *v, Atom *field, bool nested) {
+    ModuleValuesV1 children = {0};
+    Atom *result = NULL;
+    if (v->reading && !atom_is_symbol(field, "LNil")) goto done;
+    size_t ordinal = 0u;
+    for (;;) {
+        Atom *item;
+        if (v->reading) {
+            if (v->cursor == v->rows.len) break;
+            Atom *row=v->rows.items[v->cursor], *coord=row->expr.elems[1];
+            if (!under_path(v, coord)) break;
+            if (coord->expr.len != v->path.len + 2u ||
+                (uint64_t)coord->expr.elems[v->path.len+1u]->ground.ival != ordinal) goto done;
+            item=row->expr.elems[2]; ++v->cursor;
+        } else {
+            if (atom_is_symbol(field,"LNil")) break;
+            if (!module_form_v1(field,"LCons",2u)) goto done;
+            item=field->expr.elems[1]; field=field->expr.elems[2];
+        }
+        if (!module_push_v1(&v->w,&v->path,atom_int(v->w.arena,ordinal++))) goto done;
+        Atom *body=nested ? walk_declaration(v,item) : item;
+        bool ok = body && (v->reading ? module_push_v1(&v->w,&children,body) : occurrence_at_path(v,body));
+        --v->path.len;
+        if (!ok) goto done;
+    }
+    result = v->reading ? module_list_v1(v->w.arena,&children) : atom_symbol(v->w.arena,"LNil");
+done:
+    module_clear_v1(&children);
+    return result;
+}
+
+static Atom *walk_declaration(ModuleOccurrenceWalk *v, Atom *value) {
+    if (!module_spend_v1(&v->w) || v->path.len > MODULE_STRUCTURAL_DEPTH_V1) return NULL;
+    for (size_t k=0; k<sizeof occurrence_fields / sizeof *occurrence_fields; ++k) {
+        const ModuleFields *f=&occurrence_fields[k];
+        if (!module_form_v1(value, f->tag, f->arity)) continue;
+        Atom *args[7];
+        for (unsigned i=1; i<=f->arity; ++i) {
+            Atom *child=value->expr.elems[i];
+            if ((f->lists|f->children) & FIELD(i)) {
+                if (!module_push_v1(&v->w,&v->path,atom_int(v->w.arena,i))) return NULL;
+                child = (f->lists & FIELD(i)) ? walk_field(v, child, (f->nested_items & FIELD(i)) != 0u) :
+                    walk_declaration(v,child);
+                --v->path.len;
+            }
+            if (!child) return NULL;
+            args[i-1]=child;
+        }
+        return module_make_v1(v->w.arena, f->tag, args, f->arity);
+    }
+    return value;
+}
+#undef FIELD
+
+bool module_occurrences_v1(Arena *a, Atom *module, uint32_t limit, Atom **out, Atom **refusal) {
+    if (!module_form_v1(module,"ModuleValueV1",7u))
+        return module_portable_occurrences_v1(a,module,limit,out,refusal);
+    *out=NULL; *refusal=NULL;
+    ModuleOccurrenceWalk v={.w={.arena=a,.remaining=limit},.owner=module->expr.elems[2]};
+    if (module_string_v1(v.owner) && strlen(v.owner->ground.sval)==atom_string_len(v.owner)) {
+        Atom *root=walk_declaration(&v,module);
+        if (root && occurrence_at_path(&v,root)) *out=atom_expr(a,v.rows.items,(CettaExprLen)v.rows.len);
+    }
+    module_clear_v1(&v.path); module_clear_v1(&v.rows);
+    if (*out) return true;
+    module_fail_v1(&v.w,"module-declarations","Invalid source module or declaration field.");
+    *refusal=v.w.refusal; return false;
+}
+
+bool module_from_occurrences_v1(Arena *a, Atom *owner, Atom *const *atoms, size_t count,
+                                uint32_t limit, Atom **out, Atom **refusal) {
+    *out=NULL; *refusal=NULL;
+    ModuleOccurrenceWalk v={.w={.arena=a,.remaining=limit},.owner=owner,.reading=true};
+    if (!module_string_v1(owner) || strlen(owner->ground.sval)!=atom_string_len(owner)) goto done;
+    bool historical=false;
+    for (size_t i=0; i<count; ++i) {
+        Atom *row=atoms[i];
+        if (module_form_v1(row,owner->ground.sval,2u) && module_form_v1(row->expr.elems[1],"module:at",0u)
+            && module_form_v1(row->expr.elems[2],"ModuleValueV1",7u)) { historical=true;break; }
+    }
+    if (!historical) return module_portable_from_occurrences_v1(a,owner,atoms,count,limit,out,refusal);
+    for (size_t i=0; i<count; ++i) {
+        Atom *row=atoms[i];
+        if (!row || row->kind!=ATOM_EXPR || row->expr.len<2u ||
+            !atom_is_symbol(row->expr.elems[0],owner->ground.sval)) continue;
+        Atom *coord=row->expr.elems[1];
+        if (coord->kind!=ATOM_EXPR || !coord->expr.len || !atom_is_symbol(coord->expr.elems[0],"module:at")) continue;
+        if (row->expr.len!=3u || coord->expr.len>MODULE_STRUCTURAL_DEPTH_V1+1u) goto done;
+        for (CettaExprIndex j=1u; j<coord->expr.len; ++j) {
+            Atom *iota=coord->expr.elems[j];
+            if (iota->kind!=ATOM_GROUNDED || iota->ground.gkind!=GV_INT || iota->ground.ival<0) goto done;
+        }
+        if (!module_push_v1(&v.w,&v.rows,row)) goto done;
+    }
+    qsort(v.rows.items,v.rows.len,sizeof(*v.rows.items),coordinate_order);
+    size_t kept=0;
+    for (size_t i=0;i<v.rows.len;++i) {
+        if (kept && !coordinate_order(&v.rows.items[kept-1],&v.rows.items[i])) {
+            if (!atom_eq(v.rows.items[kept-1]->expr.elems[2],v.rows.items[i]->expr.elems[2])) goto done;
+        } else v.rows.items[kept++]=v.rows.items[i];
+    }
+    v.rows.len=kept; v.cursor=1u;
+    Atom *root=v.rows.items[0]->expr.elems[2];
+    if (module_form_v1(root,"ModuleValueV1",7u) && atom_eq(owner,root->expr.elems[2])) {
+        Atom *loaded=walk_declaration(&v,root);
+        if (loaded && v.cursor==v.rows.len) *out=atom_deep_copy(a,loaded);
+    }
+done:
+    module_clear_v1(&v.path); module_clear_v1(&v.rows);
+    if (*out) return true;
+    module_fail_v1(&v.w,"module-declarations","Malformed or conflicting source module declarations.");
+    *refusal=v.w.refusal; return false;
 }

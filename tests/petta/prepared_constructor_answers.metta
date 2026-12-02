@@ -1,0 +1,8 @@
+(= (branch Z) a)
+(= (branch Z) b)
+(= (branch Z) a)
+(= (branch (S $n)) (P (branch $n) (branch $n)))
+!(branch (S Z))
+!(once (branch (S Z)))
+(= (effectful-branch (S $n)) (let $_ (println! reached) (branch $n)))
+!(effectful-branch (S (S Z)))

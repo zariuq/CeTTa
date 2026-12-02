@@ -19,6 +19,14 @@ PeTTaNamedArity petta_libpl_named_arity(
 uint64_t petta_libpl_capability_revision(
     const CettaLibPrologRuntime *runtime);
 
+/* PeTTa's function table, fun/1, which the runtime keeps in its engine as
+ * the reference's prelude does: every name CeTTa treats as a function is in
+ * it while the program has not edited it.  The table's readers see the
+ * names the program has taken out (petta_semantics_function_withdrawn).
+ * NULL without an engine. */
+PeTTaFunctionTable *petta_libpl_function_table(
+    CettaLibPrologRuntime *runtime);
+
 /*
  * Plan-time resolution of a source application head against the live
  * engine, mirroring the reference translator: a name current_predicate/1

@@ -100,9 +100,10 @@ def acceptance(binary):
     owned_peaks = []
     accounted_peaks = []
     # TfFire holds one pointer to the all-extension binding image.  Each of
-    # the join's two levels holds two occurrence cursors, and each cursor a
-    # pointer to the composition of a space with dependencies.
-    expected_owned_peak = 3968
+    # the join's two levels holds two scans of its space: each an occurrence
+    # cursor, with a pointer to the composition of a space with dependencies,
+    # and the scan's universe, module-order reader and open state.
+    expected_owned_peak = 4064
     for n in (200, 400):
         proc, counters = run(binary, join_program(n), f"join_{n}", stats=True)
         if proc.returncode != 0 or proc.stdout.splitlines()[-1] != "(claimed 0 0)":
@@ -128,7 +129,7 @@ def acceptance(binary):
         # copy of the rows, so neither grows with the space.
         # The fixed firing record includes the matching-frame loan and
         # prepared destination bookkeeping. Vectors retain the same bounds.
-        expected_peaks = (expected_owned_peak, 4096)
+        expected_peaks = (expected_owned_peak, 4192)
         if (owned, peak) != expected_peaks:
             raise AssertionError(
                 f"cursor-owned vector accounting changed for n={n}: "

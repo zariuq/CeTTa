@@ -44,6 +44,9 @@ def load_manifest(path):
                        for name in names) or len(set(names)) != len(names):
         raise ValueError("parser names must be nonempty, unique catalog identifiers")
     for row in rows:
+        if "fragments" in row and (row.get("format") != "lbnf" or not isinstance(row["fragments"], list)
+                or not all(isinstance(fragment, str) and fragment for fragment in row["fragments"])):
+            raise ValueError("LBNF fragments must be an ordered list of source paths")
         if row.get("strategy", "auto") not in ("general", "auto", "predictive"):
             raise ValueError("unknown parser execution strategy")
         if row.get("format") not in ("authored", "syntax", "lbnf", "bnf", "ebnf", "join", "reader", "module"):
@@ -67,6 +70,7 @@ def source_path(manifest, name):
 def dependencies(manifest, rows):
     result = {manifest}
     for row in rows:
+        result.update(source_path(manifest, fragment) for fragment in row.get("fragments", []))
         for key in ("language", "profile", "source", "authority"):
             if key in row:
                 result.add(source_path(manifest, row[key]))
@@ -126,7 +130,12 @@ class Inputs:
                 start = text(row["start"]) if "start" in row else "LbnfDefaultStartV1"
                 read, binding, source, document, failure = (prefix + role for role in
                     ("read", "binding", "source", "document", "failure"))
-                return lets([(read, form("lbnf:read-file", text(source_path(self.manifest, row["source"]))))],
+                source_file = source_path(self.manifest, row["source"])
+                read_source = form("lbnf:read-file", text(source_file))
+                if row.get("fragments"):
+                    parts = [source_file, *(source_path(self.manifest, f) for f in row["fragments"])]
+                    read_source = form("lbnf:read-text", text("\n".join(p.read_text(encoding="utf-8") for p in parts)))
+                return lets([(read, read_source)],
                     form("case", read, form(
                         form(form("LbnfReadValueV1", binding, source, document),
                              form("lbnf:lower-document", document, text(name), start,

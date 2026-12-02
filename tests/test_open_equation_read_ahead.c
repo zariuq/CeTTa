@@ -1,5 +1,5 @@
 /* Compile the actual worker here to exercise its private fetch and copy
- * primitives with real occurrence cursors and arena-owned values. */
+ * primitives with real scans of a space and arena-owned values. */
 #ifndef CETTA_OEM_READ_AHEAD_SOURCE
 #define CETTA_OEM_READ_AHEAD_SOURCE "open_equation_machine.c"
 #endif
@@ -193,30 +193,36 @@ int main(void) {
     assert(space_remove_atom_id(&space, warm_id));
     Atom *coarse = parse_boundary(&source, "(read-ahead-boundary-row $key $value)");
     Atom *pattern = parse_boundary(&source, "(read-ahead-boundary-row 0 (wanted $x))");
-    OemLazyRows lazy = {.universe = &universe};
-    assert(space_occurrence_cursor_init(&space, coarse, &lazy.occurrences));
+    OemLazyRows lazy = {0};
+    assert(space_match_scan_open(&lazy.scan, &space, &source, coarse,
+                                 SPACE_MATCH_SCAN_INDEX_ORDER, NULL) ==
+           SPACE_MATCH_CURSOR_READY);
+    assert(space_match_scan_universe(&lazy.scan) == &universe);
     assert(space_dense_facts(&space) == ROWS);
-    assert(lazy.occurrences.kept);
+    assert(space_match_scan_lends_kept(&lazy.scan));
     CettaOpenEquationCursor cursor = {0};
     uint64_t examined = 0u;
     for (unsigned offered = 0u; offered < ROWS / 33u; offered++) {
         assert(oem_lazy_rows_fetch(&cursor, &lazy, pattern));
         examined += 33u;
         assert(cursor.stats.match_candidates == examined);
-        assert(lazy.next == CETTA_ATOM_ID_NONE && lazy.next_kept == examined - 1u);
+        assert(lazy.next.id == CETTA_ATOM_ID_NONE &&
+               lazy.next.kept == examined - 1u);
     }
     assert(!oem_lazy_rows_fetch(&cursor, &lazy, pattern));
     assert(cursor.stats.match_candidates == ROWS);
     assert(!oem_lazy_rows_fetch(&cursor, &lazy, pattern));
     assert(cursor.stats.match_candidates == ROWS);
-    space_occurrence_cursor_release(&lazy.occurrences);
-    lazy = (OemLazyRows){.universe = &universe};
-    assert(space_occurrence_cursor_init(&space, coarse, &lazy.occurrences));
+    space_match_scan_release(&lazy.scan);
+    lazy = (OemLazyRows){0};
+    assert(space_match_scan_open(&lazy.scan, &space, &source, coarse,
+                                 SPACE_MATCH_SCAN_INDEX_ORDER, NULL) ==
+           SPACE_MATCH_CURSOR_READY);
     cursor = (CettaOpenEquationCursor){0};
     assert(oem_lazy_rows_fetch(&cursor, &lazy, NULL));
-    assert(lazy.next == CETTA_ATOM_ID_NONE && lazy.next_kept == 0u);
+    assert(lazy.next.id == CETTA_ATOM_ID_NONE && lazy.next.kept == 0u);
     assert(cursor.stats.match_candidates == 1u);
-    space_occurrence_cursor_release(&lazy.occurrences);
+    space_match_scan_release(&lazy.scan);
     space_free(&space);
 
     space_init_with_universe(&space, &universe);
@@ -224,16 +230,18 @@ int main(void) {
     AtomId id = term_universe_store_atom_id(&universe, NULL, ordinary);
     assert(id != CETTA_ATOM_ID_NONE);
     space_add_atom_id(&space, id);
-    lazy = (OemLazyRows){.universe = &universe};
-    assert(space_occurrence_cursor_init(&space,
-        parse_boundary(&source, "$any-row"), &lazy.occurrences));
+    lazy = (OemLazyRows){0};
+    assert(space_match_scan_open(&lazy.scan, &space, &source,
+                                 parse_boundary(&source, "$any-row"),
+                                 SPACE_MATCH_SCAN_INDEX_ORDER, NULL) ==
+           SPACE_MATCH_CURSOR_READY);
     cursor = (CettaOpenEquationCursor){0};
     assert(oem_lazy_rows_fetch(&cursor, &lazy, pattern));
-    assert(lazy.next == id && lazy.next_kept == SIZE_MAX);
+    assert(lazy.next.id == id && lazy.next.kept == SIZE_MAX);
     assert(cursor.stats.match_candidates == 1u);
     assert(!oem_lazy_rows_fetch(&cursor, &lazy, pattern));
     assert(cursor.stats.match_candidates == 1u);
-    space_occurrence_cursor_release(&lazy.occurrences);
+    space_match_scan_release(&lazy.scan);
     space_free(&space);
     term_universe_free(&universe);
     arena_free(&source);

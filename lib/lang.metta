@@ -205,6 +205,35 @@
 
 ; Source is last, so a multiline guest body closes the invocation.
 ; Evaluation returns the declared output fact sets without publication.
+; A compiled plan retains a checked program of this language. Each invocation
+; still captures its own input, and owns its cursor and publication.
+(: __cetta_lib_module_compile_language_v1 (-> Atom Atom Atom))
+(: __cetta_lib_module_program_data_v1 (-> Atom Atom Atom))
+(= (lang:compile $language $source)
+   (function (chain (eval (__cetta_lib_module_compile_language_v1 $language $source))
+     $result (return $result))))
+(= (lang-internal:compile-request $request)
+   (case (__cetta_lib_module_program_request_v1 $request)
+     (((LangCompileRequestV1 $language $source) (lang-internal:compile-static $language $source))
+      ($other $other))))
+(= (lang-internal:compile-static $language $source)
+   (case (lang-internal:components $language)
+     (((LangComponentsV1 $module $parser $compiler $compiler-data $execution)
+       (if (and (== (langdef:execution-language) (lang-internal:field $execution "language"))
+                (== (langdef:execution-profile) (lang-internal:field $execution "hostProfile")))
+         (let $text (case $source
+                 (((SourceFile $path) (SourceTextV1 (SourceFile $path) (fs:read-text $path)))
+                  ((SourceTextV1 $origin $bytes) (SourceTextV1 $origin $bytes))
+                  ($inline (SourceTextV1 SourceInlineV1 $inline))))
+           (lang-internal:compile-units (LangReadV1
+             (LangInvocationV1 $language (LangComponentsV1 $module $parser $compiler $compiler-data $execution))
+             $text LangCompileOnlyV1 LangNoInputV1 4000000 65536 4096 NoSourceForestV1)))
+         (LangRunUnadmittedV1 (ExecutionLanguageMismatchV1 $language) $source)))
+      ($other (LangRunUnadmittedV1 $other $source)))))
+(= (lang-internal:compile-units $state)
+   (case (lang-internal:unit $state)
+     (((LangStepV1 $next) (lang-internal:compile-units $next))
+      ($terminal $terminal))))
 (= (lang:eval $language $source)
    (lang:eval $language &self $source))
 (= (lang:eval $language $input $source)
@@ -248,7 +277,9 @@
 (= (lang-internal:captured-invoke $components $input $sink $budget $source)
    (let $rows (lang-internal:capture-for $components $input)
      (case $source
-       (((SourceFile $path)
+       (((LangProgramV1 $plan)
+          (lang-internal:open-program $components $plan $sink $rows $budget))
+        ((SourceFile $path)
           (let $text (fs:read-text $path)
             (lang-internal:begin-read $components (SourceTextV1 (SourceFile $path) $text) $sink $rows $budget)))
         ((SourceTextV1 $origin $text)
@@ -353,9 +384,11 @@
                ($reply (lang-internal:reply (langdef:source-compiler-call $compiler $operation $request-data))))
           (case $reply
             (((LangReplyV1 $read)
-               (lang-internal:prepare
+               (if (== $sink LangCompileOnlyV1)
+                 (LangStaticNativeV1 $source $forest $read)
+                 (lang-internal:prepare
                  (LangInvocationV1 $owner (LangComponentsV1 $module $parser $compiler $compiler-data $execution))
-                 $source $sink $rows $forest $read))
+                 $source $sink $rows $forest $read)))
              ($other (lang-internal:diagnostic $source $other)))))))))
       ($other (LangSourceReadV1 (SourceTextV1 $origin $text) (SelectedCatalogueV1 $other))))))
 
@@ -369,15 +402,33 @@
      (((LangReplyV1 $program)
         (case (lang-internal:metta-call $compiler $compiler-data "inputs" ($program))
           (((LangReplyV1 $names)
-             (case (lang-internal:select-inputs $rows $names)
-               (((SourceInputFieldsV1 $facts)
-                  (case (lang-internal:metta-call $compiler $compiler-data "prepare" ($program $facts))
-                    (((LangReplyV1 (MettaPreparedV1 $run $dictionary))
-                       (LangStepV1 (LangPortExecutionV1 $owner $source $space $program $dictionary $run $sink $rows)))
-                     ($other (lang-internal:diagnostic $source $other)))))
-                ($other (lang-internal:diagnostic $source $other)))))
+             (if (== $sink LangCompileOnlyV1)
+               (LangStaticMettaV1 $source $space $program $names)
+               (lang-internal:prepare-metta $owner $source $space $compiler-data $program $names $rows $sink)))
            ($other (lang-internal:diagnostic $source $other)))))
       ($other (lang-internal:diagnostic $source $other))))))
+
+(= (lang-internal:prepare-metta $owner $source $space $compiler-data $program $names $rows $sink)
+   (case (lang-internal:select-inputs $rows $names)
+     (((SourceInputFieldsV1 $facts)
+        (case (lang-internal:metta-call (LangMettaCompilerV1 $space) $compiler-data "prepare" ($program $facts))
+          (((LangReplyV1 (MettaPreparedV1 $run $dictionary))
+             (LangStepV1 (LangPortExecutionV1 $owner $source $space $program $dictionary $run $sink $rows)))
+           ($other (lang-internal:diagnostic $source $other)))))
+      ($other (lang-internal:diagnostic $source $other)))))
+
+(= (lang-internal:open-program
+      (LangInvocationV1 $owner $components) $plan $sink $rows $budget)
+   (case (__cetta_lib_module_program_data_v1 $owner $plan)
+     (((LangStaticNativeV1 $source $forest $read)
+        (lang-internal:start-units (LangPrepareNativeV1 (LangInvocationV1 $owner $components)
+          $source $sink $rows $forest $read) $budget))
+      ((LangStaticMettaV1 $source $space $program $names)
+        (case $components (((LangComponentsV1 $module $parser $compiler $data $execution)
+          (lang-internal:start-units (LangPrepareMettaV1 $owner $source $space $data $program $names $rows $sink) $budget)))))
+      ((LangRecompileSourceV1 $source)
+        (lang-internal:begin-read (LangInvocationV1 $owner $components) $source $sink $rows $budget))
+      ($other $other))))
 
 ; A package port reads the whole selected catalogue and applies its own
 ; ambiguity policy; the snapshot profile reads exactly one selected packet.
@@ -616,7 +667,11 @@
 (= (lang-internal:unit $state)
    (case
      $state
-     (((LangReadV1 $language $source $sink $rows $work $results $depth $forest)
+     (((LangPrepareNativeV1 $language $source $sink $rows $forest $read)
+         (lang-internal:prepare $language $source $sink $rows $forest $read))
+       ((LangPrepareMettaV1 $owner $source $space $data $program $names $rows $sink)
+         (lang-internal:prepare-metta $owner $source $space $data $program $names $rows $sink))
+       ((LangReadV1 $language $source $sink $rows $work $results $depth $forest)
          (lang-internal:read $language $source $sink $rows $work $results $depth))
        ((LangVerifyV1 $language $source $sink $rows $values $forest $forest-wire $identity-wire $rounds)
          (lang-internal:verify $language $source $sink $rows $values $forest $forest-wire $identity-wire $rounds))
@@ -837,8 +892,10 @@
       ($refusal (LangPublicationErrorV1 $destination $head $tail $outputs $refusal)))))
 
 (= (lang-internal:begin-read $language $source $sink $rows $budget)
- (let $cursor (langdef:source-cursor (LangCursorStateV1
-       (LangReadV1 $language $source $sink $rows 4000000 65536 4096 NoSourceForestV1)))
+ (lang-internal:start-units
+   (LangReadV1 $language $source $sink $rows 4000000 65536 4096 NoSourceForestV1) $budget))
+(= (lang-internal:start-units $state $budget)
+ (let $cursor (langdef:source-cursor (LangCursorStateV1 $state))
    (lang-internal:work $cursor $budget)))
 
 (= (lang-internal:diagnostic $source $error)

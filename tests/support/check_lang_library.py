@@ -219,9 +219,41 @@ Seed("written").
     module_path = engine / 'langdef/lang/Datalog.module'
     for name, language in [
         ('package-file', f'(lang:load {quote(str(module_path))})'),
-        ('package-memory', '(lang:def (lang:module (lang:load Datalog)))')]:
+        ('package-memory', '(lang:def (lang:module (lang:load Datalog)))'),
+        ('package-space', '(let* (($s (new-space)) ($m (lang:module (lang:load Datalog))) '
+         '($_ (module:populate $s $m))) (lang:def (module:from-space $s Datalog)))')]:
         cases[name] = edges + f'''!(test (check:status {runlang(language=language)}) Complete)
 !(test (size-atom (collapse (match &self (Reach $x $y) ($x $y)))) 3)
+'''
+    cases['space-package-isolated-set'] = edges + '(Edge "a" "c")\n' + f'''
+!(let* (($file (lang:load Datalog))
+        ($root (lang:module $file)) ($catalog (new-space))
+        ($_ (module:populate $catalog $root))
+        ($_ (module:populate $catalog $root))
+        ($read (module:from-space $catalog Datalog))
+        ($_ (test (if (== $read $root) Same Different) Same))
+        ($language (lang:def $read))
+        ($reference (lang:eval $file {raw(source)}))
+        ($actual (lang:eval $language {raw(source)}))
+        ($_ (test (if (== $actual $reference) Same Different) Same)))
+    (case $actual (((LangCompleteV1 $facts) (test (size-atom $facts) 3)))))
+!(test (collapse (match &self (Reach $x $y) ($x $y))) ())
+!(test (size-atom (collapse (match &self (Edge $x $y) ($x $y)))) 3)
+'''
+    cases['compile-two-spaces'] = f'''(= (check:plan (LangProgramV1 $handle)) Compiled)
+(= (check:static $owner (LangProgramV1 $h))
+   (case (__cetta_lib_module_program_data_v1 $owner $h) (((LangStaticNativeV1 $s $f $p) Retained))))
+!(let* (($language (lang:load Datalog)) ($plan (lang:compile $language {raw(source)}))
+        ($_ (test (check:plan $plan) Compiled)) ($a (new-space)) ($b (new-space))
+        ($_ (test (check:static $language $plan) Retained))
+        ($_ (add-atom $a (Edge "a" "b"))) ($_ (add-atom $b (Edge "x" "y")))
+        ($_ (test (check:status (lang:run $language $a $plan)) Complete))
+        ($_ (test (check:status (lang:run $language $b $plan)) Complete))
+        ($_ (test (collapse (match $b (Reach $x $y) ($x $y))) (("x" "y"))))
+        ($_ (add-atom $b (Edge "y" "z")))
+        ($_ (test (check:status (lang:run $language $b $plan)) Complete))
+        ($_ (test (size-atom (collapse (match $b (Reach $x $y) ($x $y)))) 3)))
+    (test (collapse (match $a (Reach $x $y) ($x $y))) (("a" "b"))))
 '''
     evaluate = f'(lang:eval (lang:load Datalog) {raw(source)})'
     cases['isolated-default'] = edges + f'''!(test (case {evaluate}

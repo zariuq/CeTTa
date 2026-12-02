@@ -252,6 +252,14 @@ typedef const void *(*CettaPreparedPureProjectSourceFn)(
  * normalizer's rules; CETTA_ADMISSION_NORMALIZE=0 turns it off). */
 bool cetta_prepared_pure_admission_normalize_enabled(void);
 
+/* Words the host changes whenever a source call's ownership may change:
+ * the program clock, its dispatch registrations and its observers.  Equal
+ * words at two times mean that every ownership verdict read at the first
+ * still holds at the second. */
+typedef struct {
+    uint64_t words[11];
+} CettaPreparedPureOwnershipStamp;
+
 typedef struct {
     void *context;
     const void *root;
@@ -269,6 +277,10 @@ typedef struct {
      * memo/table protocol or checked-language boundary is being bypassed.
      * This grants no effect or value fact. */
     bool (*source_call_owned)(Space *space, SymbolId head, CettaExprLen arity);
+    /* The stamp source_call_owned's verdicts hold under; NULL or false
+     * keeps every verdict read again. */
+    bool (*source_ownership_stamp)(Space *space,
+                                   CettaPreparedPureOwnershipStamp *stamp);
     /* Execute a native whose head/arity was positively admitted by the
      * generated intrinsic contract. False with complete invocation status
      * declines before entry and transfers no packet. True with complete
@@ -383,22 +395,6 @@ bool cetta_prepared_pure_program_has_multiple_calls(
 /* The compiled node graph only selects, constructs, or observes values.
  * It neither interprets argument syntax nor matches/binds caller variables.
  * A live unresolved branch condition can still decline at execution. */
-/* Compile a body over distinct ready-value parameters into the ordinary
- * answer cursor's continuation steps. The root has no Space equation or
- * named-call admission. Source syntax remains owned by the caller. */
-CettaPreparedPureProgram *cetta_prepared_pure_program_compile_body_answers(
-    Space *space, Atom *expression, const VarId *parameters, uint32_t arity,
-    CettaPreparedPureBooleanValue boolean_value,
-    CettaPreparedPureConstructValue construct_value,
-    CettaPreparedPureConstructsExpression constructs_expression,
-    CettaPreparedPureOpaqueValue opaque_value,
-    CettaPreparedPureRegisterViewFn register_view,
-    CettaPreparedPureExpressionViewFn expression_view,
-    CettaPreparedPurePatternViewFn pattern_view,
-    const CettaPreparedPureSourceView *source_view,
-    bool total_structural_equality,
-    CettaMatchDecisionSemanticIdentity match_decision_semantics);
-
 bool cetta_prepared_pure_program_accepts_open_values(
     const CettaPreparedPureProgram *program);
 /* Immutable slot accounting for root admission and retained-storage bounds. */
@@ -496,12 +492,12 @@ typedef enum {
  * are provisional unless a consumer has a separate partial-stream contract.
  * Limits bound loop transitions and charged constructor allocations; input,
  * compiled metadata, matcher workspace, arena block overhead, and output
- * publication have separate ownership and resource obligations.  A NULL
- * arena gives the enumeration a private arena it reclaims as it goes; an
- * answer is then valid only during its visit. */
+ * publication have separate ownership and resource obligations.  The
+ * enumeration has a private arena it reclaims as it goes; an answer is
+ * valid only during its visit. */
 CettaPreparedPureAnswersResult
 cetta_prepared_pure_program_visit_closed_answers(
-    CettaPreparedPureProgram *program, Arena *arena,
+    CettaPreparedPureProgram *program,
     const CettaPreparedPureAnswerLimits *limits,
     CettaPreparedPureUnmatchedCall unmatched_call,
     CettaPreparedPureAnswerVisitorFn visitor, void *visitor_context,
@@ -542,29 +538,15 @@ typedef enum {
     CETTA_PREPARED_PURE_HANDOFF_NATIVE_RETURN = 6,
 } CettaPreparedPureHandoffReason;
 
-/* Asked once per relation, when the cursor first enters it and before any of
- * its equations is tried.  False stops the cursor with that call on the
- * frontier. */
-typedef bool (*CettaPreparedPureHeadAdmissionFn)(
-    void *context, SymbolId head);
-
+/* A cursor owns a private scratch arena, from which it reclaims the storage
+ * of consumed answers and finished calls. */
 typedef struct {
-    /* NULL gives the cursor a private scratch arena, from which it reclaims
-     * the storage of consumed answers and finished calls.  A caller arena
-     * keeps every answer valid until the caller resets it. */
-    Arena *arena;
-    /* Use caller storage synchronously, then copy the exact live frontier
-     * into private storage before retaining or suspending work. */
-    bool borrowed_until_escape;
     CettaPreparedPureAnswerLimits limits;
     CettaPreparedPureUnmatchedCall unmatched_call;
     CettaPreparedPureInterruptPollFn interrupt_poll;
     void *interrupt_context;
     /* Steps between interrupt polls; zero means every step. */
     uint32_t interrupt_poll_interval;
-    /* Optional; every relation is admitted without it. */
-    CettaPreparedPureHeadAdmissionFn head_admission;
-    void *head_admission_context;
     /* A program with a body that resumes after a call keeps continuations on
      * its frontier.  That frontier has no equation-choice reading.  A consumer
      * may open it when the cursor runs those continuations itself.  On handoff
@@ -577,26 +559,10 @@ typedef struct {
      * may change declarations or foreign dispatch without changing Space. */
     bool (*continuation_current)(const void *context);
     const void *continuation_context;
+    /* Zero uses the ordinary collection floor. A caller with a complete
+     * observation can supply the collection threshold for its local cursor. */
+    size_t collection_floor_bytes;
 } CettaPreparedPureAnswerCursorOptions;
-
-/* Conservative admission of an immutable possible result. Variables in
- * shape are unknown operands, not values to interpret or bind. False may
- * reject only when no instantiation can meet the consumer. The callback
- * neither retains the shape nor changes logical bindings. */
-typedef bool (*CettaPreparedPureAnswerAdmissionFn)(void *context, const Atom *shape);
-/* Enter the same body worker without installing an enumeration root.
- * RETURN is one final completed value; COMPLETE is established logical
- * failure. PAUSED transfers the exact entered cursor. HANDOFF has entered
- * no work and owns no cursor. Interruption carries its actual cause. */
-CettaOwnedExecutionStep cetta_prepared_pure_body_enter(
-    CettaPreparedPureProgram *program, Atom *const *arguments, uint32_t arity,
-    const CettaPreparedPureAnswerCursorOptions *options,
-    CettaPreparedPureAnswerCursor **remaining, CettaOwnedReturn *returned,
-    CettaEvalCompletion *completion);
-
-bool cetta_prepared_pure_answer_cursor_set_admission(
-    CettaPreparedPureAnswerCursor *cursor, CettaPreparedPureAnswerAdmissionFn admit,
-    void *context);
 
 /* Open a cursor at the program's bound closed entry call.  The cursor
  * retains the program; it borrows the entry arguments, which must stay valid
@@ -612,13 +578,6 @@ CettaPreparedPureAnswerCursor *cetta_prepared_pure_answer_cursor_open(
     CettaPreparedPureProgram *program,
     const CettaPreparedPureAnswerCursorOptions *options);
 
-/* Closed, resource-free ready parameters enter the compiled root body
- * directly. They are borrowed until detachment or an entered native return
- * retains the frontier. The entry source belongs to the program's caller. */
-CettaPreparedPureAnswerCursor *cetta_prepared_pure_answer_cursor_open_body(
-    CettaPreparedPureProgram *program, Atom *const *arguments, uint32_t arity,
-    const CettaPreparedPureAnswerCursorOptions *options);
-
 /* Produce the next answer.  An answer is borrowed until the next call on
  * this cursor.  After HANDOFF the frontier describes the remaining
  * enumeration and the cursor must not be advanced again. */
@@ -627,8 +586,7 @@ CettaPreparedPureCursorStep cetta_prepared_pure_answer_cursor_next(
 
 /* Copy every value the frontier holds into the cursor's own arena, so that
  * nothing it holds borrows storage its caller may move or free.  An answer
- * borrowed before the call is released.  A cursor opened on a caller arena
- * stays borrowed unless borrowed_until_escape requested promotion. */
+ * borrowed before the call is released. */
 bool cetta_prepared_pure_answer_cursor_detach(
     CettaPreparedPureAnswerCursor *cursor);
 
@@ -648,29 +606,6 @@ CettaOwnedExecutionStep cetta_prepared_pure_answer_cursor_return(
 bool cetta_prepared_pure_answer_cursor_frontier_is_complete(
     const CettaPreparedPureAnswerCursor *cursor);
 
-/* Withdraw the answer just produced: restore the frontier to the state
- * before the step that produced it.  A consumer calls this when the answer
- * needs a treatment the producer does not own. */
-bool cetta_prepared_pure_answer_cursor_unyield(
-    CettaPreparedPureAnswerCursor *cursor);
-
-/* Execution storage, separately from any borrowed input graph. A containing
- * owner must detach this cursor before relocating that storage. */
-bool cetta_prepared_pure_answer_cursor_uses_arena(
-    const CettaPreparedPureAnswerCursor *cursor, const Arena *arena);
-
-/* Keep a result in destination storage before releasing its loan. Values
- * already allocated in that caller arena need no second materialization. */
-Atom *cetta_prepared_pure_answer_cursor_copy_value(
-    const CettaPreparedPureAnswerCursor *cursor, Arena *destination, Atom *value);
-
-/* The consumer has taken the answer just produced for good and keeps the
- * cursor only for its remaining alternatives: the answer can no longer be
- * withdrawn, its storage is released now rather than at the next step, and
- * the blocks the frontier does not use go back to the allocator. */
-void cetta_prepared_pure_answer_cursor_suspend(
-    CettaPreparedPureAnswerCursor *cursor);
-
 CettaPreparedPureHandoffReason cetta_prepared_pure_answer_cursor_handoff_reason(
     const CettaPreparedPureAnswerCursor *cursor);
 
@@ -683,16 +618,18 @@ CettaPreparedPureHandoffReason cetta_prepared_pure_answer_cursor_handoff_reason(
 bool cetta_prepared_pure_answer_cursor_native_boundary(
     CettaPreparedPureAnswerCursor *cursor, CettaInvocation *invocation,
     bool *entered, CettaOwnedReturn *returned);
-/* Move a replacement producer for that boundary into the retained cursor.
- * An entered packet remains live until the replacement finishes. A stale or
- * interrupted cursor refuses the move without changing either owner. */
-bool cetta_prepared_pure_answer_cursor_resume_native(
-    CettaOwnedExecution *execution, CettaOwnedExecution *replacement);
 bool cetta_prepared_pure_answer_cursor_native_started(
     const CettaPreparedPureAnswerCursor *cursor);
 /* Immutable compilation metadata for consumers that own only scalar or
  * equation frontiers and cannot yet complete a retained native return. */
 bool cetta_prepared_pure_program_has_native_calls(
+    const CettaPreparedPureProgram *program);
+size_t cetta_prepared_pure_program_equation_count(
+    const CettaPreparedPureProgram *program);
+bool cetta_prepared_pure_program_equation_signature(
+    const CettaPreparedPureProgram *program, size_t index,
+    SymbolId *head_out, uint32_t *arity_out);
+bool cetta_prepared_pure_program_has_repeated_entry_calls(
     const CettaPreparedPureProgram *program);
 /* Structural control metadata; dialects still own completion permission. */
 /* A transferred canonical caller owns every remaining computation; the
@@ -703,31 +640,6 @@ bool cetta_prepared_pure_answer_cursor_owns_native_frontier(
  * not grant authority to execute a saved caller or an untried equation. */
 bool cetta_prepared_pure_answer_cursor_native_frontier_complete(
     const CettaPreparedPureAnswerCursor *cursor);
-/* A parent continuation can request an entered native boundary instead of
- * constructing a second dialect machine. Readiness grants no ownership.
- * Taking moves the raw producer, including its pending return. The cursor
- * retains its untried equations; owns_native_frontier is true only when none
- * remain. The parent first captures untried frames and their shared callers. It
- * can also transfer an entered packet after declaration changes when saved
- * plans cover its callers and host continuation authority is still current.
- * Without saved plans, stale transfer requires exhausted ordinary frames
- * and no compiled caller left to resume. It
- * still owns the producer's backing storage: cancel the moved execution
- * before closing it. A parent that closes this cursor captures its
- * untried frames first. Refusal leaves destination intact. */
-void cetta_prepared_pure_answer_cursor_defer_native_completion(
-    CettaPreparedPureAnswerCursor *cursor);
-bool cetta_prepared_pure_answer_cursor_native_transfer_ready(
-    CettaPreparedPureAnswerCursor *cursor);
-bool cetta_prepared_pure_answer_cursor_take_native(
-    CettaPreparedPureAnswerCursor *cursor, CettaOwnedExecution *destination);
-/* After the exact moved producer and its parent caller bodies have finished,
- * retire that native frame and retain the actual compiled alternatives.
- * Success consumes completed; refusal preserves it. Stale authority refuses
- * untried compiled work, allowing a frozen frontier to take over; retiring
- * an exhausted frontier requires no new source authority. */
-bool cetta_prepared_pure_answer_cursor_resume_native_frontier(
-    CettaPreparedPureAnswerCursor *cursor, CettaOwnedExecution *completed);
 bool cetta_prepared_pure_program_has_branches(
     const CettaPreparedPureProgram *program);
 /* Extend physical work only at an intact frontier transition boundary. This
@@ -747,24 +659,7 @@ bool cetta_prepared_pure_answer_cursor_complete_native(
     CettaPreparedPureAnswerCursor *cursor, CettaOwnedExecution *replacement,
     bool completes_callers);
 
-bool cetta_prepared_pure_answer_cursor_resume_transitions(
-    CettaOwnedExecution *execution, uint64_t allowance);
-
-/* The Space program the producer reads. */
-SpaceTheoryToken cetta_prepared_pure_answer_cursor_program_token(
-    const CettaPreparedPureAnswerCursor *cursor);
-
-/* Calls entered so far, by head, in first-entry order. */
-size_t cetta_prepared_pure_answer_cursor_head_count(
-    const CettaPreparedPureAnswerCursor *cursor);
-SymbolId cetta_prepared_pure_answer_cursor_head(
-    const CettaPreparedPureAnswerCursor *cursor, size_t index);
-
-/* The named-call frontier, outermost call first. A parameterized root has no
- * authored equation: frame_count includes its execution frame, but frame
- * refuses that frame. Its owned cursor retains the body; physical refills
- * and native-boundary inspection do not fabricate an equation choice.
- * `next_ordinal` indexes the head's
+/* The named-call frontier, outermost call first.  `next_ordinal` indexes the head's
  * equation occurrences in Space cursor order.  While it is below
  * `equation_count`, `next_equation` and `next_logical_index` name that
  * occurrence.  Arguments are owned by the cursor. */
@@ -871,23 +766,10 @@ void cetta_prepared_pure_answer_cursor_close(
 CettaPreparedPureProgram *cetta_prepared_pure_program_retain(
     CettaPreparedPureProgram *program);
 
-/* The head and arity of each equation occurrence the program compiled. */
-size_t cetta_prepared_pure_program_equation_count(
-    const CettaPreparedPureProgram *program);
 /* Number of bounded, already-ready scalar regions in the compiled code.
  * This reports admission, not an assertion that every region was executed. */
 size_t cetta_prepared_pure_program_scalar_tree_count(
     const CettaPreparedPureProgram *program);
-bool cetta_prepared_pure_program_equation_signature(
-    const CettaPreparedPureProgram *program, size_t index,
-    SymbolId *head_out, uint32_t *arity_out);
-
-/* A value the host attaches to a program, zero until set: for example the
- * revision at which the host last admitted it. */
-uint64_t cetta_prepared_pure_program_host_stamp(
-    const CettaPreparedPureProgram *program);
-void cetta_prepared_pure_program_set_host_stamp(
-    CettaPreparedPureProgram *program, uint64_t stamp);
 
 /* Resume a closed expression through the revision-pinned code and semantic
  * views of an existing Need program.  This is the producer-side dual of the

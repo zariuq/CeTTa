@@ -85,11 +85,8 @@ bool __wrap_cetta_prepared_pure_program_execute_closed_expression_controlled(
         program, arena, expression, nursery, poll, context, value);
 }
 static CettaPreparedPureCompileReport refusal_last_report;
-static bool completed_entry_allocation_refused(void);
 void *__real_calloc(size_t, size_t);
 void *__wrap_calloc(size_t count, size_t bytes) {
-    if (count && bytes && completed_entry_allocation_refused())
-        return NULL;
     if (source_graph_allocation_fail && count && bytes <= SIZE_MAX / count &&
         count * bytes == 64u * sizeof(Atom *)) {
         source_graph_allocation_fail = false;
@@ -147,22 +144,9 @@ CettaPreparedPureProgram *__wrap_cetta_prepared_pure_program_compile_closed(
     return program;
 }
 
-static int completed_entry_allocation_countdown = -1;
-static unsigned completed_entry_allocation_failures;
-static bool completed_entry_allocation_refused(void) {
-    if (completed_entry_allocation_countdown < 0)
-        return false;
-    if (completed_entry_allocation_countdown--)
-        return false;
-    completed_entry_allocation_countdown = -1;
-    completed_entry_allocation_failures++;
-    return true;
-}
 
 void *__real_malloc(size_t);
 void *__wrap_malloc(size_t bytes) {
-    if (bytes && completed_entry_allocation_refused())
-        return NULL;
     if (refusal_cache_allocation_fail && bytes == sizeof(PreparedPureCacheEntry)) {
         refusal_cache_allocation_fail = false;
         refusal_cache_allocation_failures++;
@@ -467,6 +451,39 @@ static bool prepared_fixture_mutating_result(CettaLibraryContext *library,
     return false;
 }
 
+/* A native that records an incomplete cause on its first call and still
+ * answers 7, from either native entry. */
+static bool prepared_fixture_stopping_result(Arena *arena, CettaCallOutcome *outcome) {
+    if (prepared_mode != 60u)
+        return false;
+    prepared_calls++;
+    if (prepared_calls == 1u) {
+        if (body_stop_weak)
+            eval_mark_incomplete(body_stop_reason);
+        else
+            eval_mark_interrupted(body_stop_reason);
+    }
+    *outcome = cetta_call_completed_value(atom_int(arena, 7));
+    return true;
+}
+
+/* Natives that answer their argument, from either native entry. */
+static bool prepared_fixture_argument_result(Arena *arena, Atom **arguments,
+        uint32_t count, CettaCallOutcome *outcome) {
+    if (prepared_mode != 24u && prepared_mode != 26u && prepared_mode != 28u)
+        return false;
+    prepared_calls++;
+    assert(count == 1u);
+    if (prepared_mode == 28u) {
+        /* Force parent collection while the callee retains its input. */
+        assert(arena_alloc(arena, 24u * 1024u));
+        prepared_effects++;
+    }
+    *outcome = prepared_mode != 26u ? cetta_call_completed_value(arguments[0])
+        : cetta_call_completed_frontier(atom_expr2(arena, arguments[0], arguments[0]));
+    return true;
+}
+
 bool __real_cetta_library_call_native_prepared_view(CettaLibraryContext *, Space *,
     Arena *, Atom *, Atom **, uint32_t, CettaCallOutcome *);
 bool __wrap_cetta_library_call_native_prepared_view(CettaLibraryContext *library, Space *space,
@@ -482,29 +499,12 @@ bool __wrap_cetta_library_call_native_prepared_view(CettaLibraryContext *library
             eval_mark_interrupted(body_stop_reason);
         return false;
     }
-    if (prepared_mode == 60u) {
-        prepared_calls++;
-        if (prepared_calls == 1u) {
-            if (body_stop_weak) eval_mark_incomplete(body_stop_reason);
-            else eval_mark_interrupted(body_stop_reason);
-        }
-        *outcome = cetta_call_completed_value(atom_int(arena, 7));
+    if (prepared_fixture_stopping_result(arena, outcome))
         return true;
-    }
     if (prepared_fixture_caller_effect(arena, arguments, count, outcome))
         return true;
-    if (prepared_mode == 24u || prepared_mode == 26u || prepared_mode == 28u) {
-        prepared_calls++;
-        assert(count == 1u);
-        if (prepared_mode == 28u) {
-            /* Force parent collection while the callee retains its input. */
-            assert(arena_alloc(arena, 24u * 1024u));
-            prepared_effects++;
-        }
-        *outcome = prepared_mode != 26u ? cetta_call_completed_value(arguments[0])
-            : cetta_call_completed_frontier(atom_expr2(arena, arguments[0], arguments[0]));
+    if (prepared_fixture_argument_result(arena, arguments, count, outcome))
         return true;
-    }
     if (prepared_fixture_mutating_result(library, space, arena, outcome))
         return true;
     if (prepared_mode == 11u)
@@ -524,6 +524,23 @@ bool __wrap_cetta_library_call_native_prepared_view(CettaLibraryContext *library
     return true;
 }
 
+static bool fixture_conditional_return(Arena *arena, Atom *head,
+                                       CettaCallOutcome *outcome) {
+    if (!atom_is_symbol_id(head, conditional_head))
+        return false;
+    conditional_calls++;
+    Atom *value = atom_int(arena, 9);
+    if (conditional_shape) {
+        Atom *row = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote), value);
+        Atom *rows = conditional_shape == 1u ? atom_expr2(arena, row, row) : atom_unit(arena);
+        value = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote), rows);
+    }
+    *outcome = cetta_call_suspended(value, opaque_check
+        ? atom_symbol(arena, "opaque-client-check")
+        : atom_expr2(arena, atom_unit(arena), atom_unit(arena)));
+    return true;
+}
+
 bool __real_cetta_library_call_native(CettaLibraryContext *, Space *, Arena *, Atom *,
     Atom **, uint32_t, CettaCallOutcome *);
 bool __wrap_cetta_library_call_native(CettaLibraryContext *library, Space *space,
@@ -536,19 +553,27 @@ bool __wrap_cetta_library_call_native(CettaLibraryContext *library, Space *space
         *outcome = alias_test_result;
         return true;
     }
+    if (fixture_conditional_return(arena, head, outcome))
+        return true;
     if (!prepared_fixture || !atom_is_symbol_id(head, prepared_head))
         return __real_cetta_library_call_native(library, space, arena, head, arguments, count, outcome);
     if (prepared_fixture_mutating_result(library, space, arena, outcome))
         return true;
-    if (!prepared_fixture_caller_effect(arena, arguments, count, outcome))
+    if (prepared_fixture_stopping_result(arena, outcome))
+        return true;
+    if (!prepared_fixture_caller_effect(arena, arguments, count, outcome) &&
+        !prepared_fixture_argument_result(arena, arguments, count, outcome))
         prepared_fixture_result(arena, outcome);
     return true;
 }
 
 bool __real_grounded_call(Arena *arena, Atom *head, Atom **arguments,
                          uint32_t count, CettaCallOutcome *outcome);
-bool __wrap_grounded_call(Arena *arena, Atom *head, Atom **arguments,
-                         uint32_t count, CettaCallOutcome *outcome) {
+bool __real_grounded_call_with_operand_types(Arena *arena, Atom *head,
+    Atom **arguments, uint32_t count, bool checked, CettaCallOutcome *outcome);
+
+static bool fixture_grounded_call(Arena *arena, Atom *head, Atom **arguments,
+                         uint32_t count, bool checked, CettaCallOutcome *outcome) {
     if (observe_he_division_entries && atom_is_symbol_id(head, g_builtin_syms.op_div))
         he_division_entries++;
     if (source_activation_fixture && atom_is_symbol_id(head, g_builtin_syms.println_bang) &&
@@ -599,19 +624,22 @@ bool __wrap_grounded_call(Arena *arena, Atom *head, Atom **arguments,
         *outcome = cetta_call_completed_value(atom_int(arena, 1));
         return true;
     }
-    if (!atom_is_symbol_id(head, conditional_head))
-        return __real_grounded_call(arena, head, arguments, count, outcome);
-    conditional_calls++;
-    Atom *value = atom_int(arena, 9);
-    if (conditional_shape) {
-        Atom *row = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote), value);
-        Atom *rows = conditional_shape == 1u ? atom_expr2(arena, row, row) : atom_unit(arena);
-        value = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote), rows);
-    }
-    *outcome = cetta_call_suspended(value, opaque_check
-        ? atom_symbol(arena, "opaque-client-check")
-        : atom_expr2(arena, atom_unit(arena), atom_unit(arena)));
-    return true;
+    if (fixture_conditional_return(arena, head, outcome))
+        return true;
+    return checked
+        ? __real_grounded_call_with_operand_types(
+              arena, head, arguments, count, true, outcome)
+        : __real_grounded_call(arena, head, arguments, count, outcome);
+}
+
+bool __wrap_grounded_call(Arena *arena, Atom *head, Atom **arguments,
+                         uint32_t count, CettaCallOutcome *outcome) {
+    return fixture_grounded_call(arena, head, arguments, count, false, outcome);
+}
+
+bool __wrap_grounded_call_with_operand_types(Arena *arena, Atom *head,
+    Atom **arguments, uint32_t count, bool checked, CettaCallOutcome *outcome) {
+    return fixture_grounded_call(arena, head, arguments, count, checked, outcome);
 }
 
 static Atom *fixture_atom(Arena *arena, const char *text) {
@@ -668,6 +696,10 @@ static unsigned evaluator_consumers(void) {
                            NULL, -1, false, &outcomes);
                 g_petta_machine_host_depth--;
                 CettaCount count = shape == 1u ? 2u : shape == 2u ? 0u : 1u;
+                if (conditional_calls != 1u || outcomes.len != count)
+                    fprintf(stderr, "Conditional native consumer: language=%u client=%u shape=%u opaque=%u calls=%u answers=%" PRIu64 " expected=%" PRIu64 "\n",
+                            language, client, shape, opaque, conditional_calls,
+                            (uint64_t)outcomes.len, (uint64_t)count);
                 assert(conditional_calls == 1u && outcomes.len == count);
                 Atom *expected = opaque_check
                     ? atom_symbol(&arena, "opaque-client-check")
@@ -1239,54 +1271,27 @@ static unsigned native_completion_episode_controls(void) {
     return checks;
 }
 
-static unsigned prepared_machine_pulls;
-static Arena *prepared_machine_parent;
-static bool prepared_machine_collect;
-static CettaPreparedPureAnswerCursor *prepared_machine_observe_heap(void *context,
-        Space *space, Arena *arena, Atom *call,
-        CettaPreparedPureHeadAdmissionFn head_admission, void *admission_context,
-        bool (*current)(const void *)) {
-    prepared_machine_parent = arena;
-    return petta_eval_machine_open_answer_cursor(context, space, arena, call,
-        head_admission, admission_context, current);
-}
-
-static CettaOwnedExecutionStep counted_prepared_machine_return(void *context,
-        Space *space, CettaPreparedPureAnswerCursor *cursor,
-        CettaOwnedReturn *returned, CettaEvalCompletion *completion) {
-    prepared_machine_pulls++;
-    CettaOwnedExecutionStep step = petta_eval_machine_next_answer_cursor(
-        context, space, cursor, returned, completion);
-    if (prepared_machine_collect && step == CETTA_OWNED_EXECUTION_RETURN) {
-        assert(prepared_machine_parent);
-        for (unsigned i = 0u; i < 2048u; i++)
-            assert(atom_int(prepared_machine_parent, i));
-    }
-    return step;
-}
-
+/* The machine runs a definition whose native call answers every packet
+ * form, with and without the host's register-code call step. */
 static unsigned prepared_machine_consumers(CettaLibraryContext *library,
         Space *space, Arena *arena) {
     unsigned checks = 0u;
     for (unsigned mode = 0u; mode < 21u; mode++)
     for (unsigned tail = 0u; tail < 2u; tail++)
-    for (unsigned ordinary = 0u;
-         ordinary < (mode == 8u || mode == 10u || mode == 13u || mode == 14u || mode == 15u ||
-                     mode == 16u || mode == 17u || mode == 18u || mode == 19u ||
-                     mode == 20u ? 2u : 1u);
-         ordinary++) {
+    for (unsigned ordinary = 0u; ordinary < 2u; ordinary++) {
         assert(cetta_library_petta_translator_rule_set(library, prepared_head, false));
+        CettaEvalEpisode tracker = {0};
+        g_eval_completion_tracker = &tracker;
         prepared_mode = mode;
-        prepared_calls = prepared_attempts = prepared_effects = prepared_machine_pulls = 0u;
+        prepared_calls = prepared_attempts = prepared_effects = 0u;
         PettaEvalMachineContext context = {.fuel = -1, .library_context = library,
             .semantic_authority_epoch = 1u, .prepared_pure_cache = {.root_space = space}};
         PettaMachineHost host = petta_eval_machine_host(&context, -1,
             false, false, false, false,
             petta_eval_machine_match_semantics(library, false));
-        host.next_answer_cursor = counted_prepared_machine_return;
         if (ordinary) {
             host.execute_prepared_pure_call = NULL;
-            host.open_answer_cursor = NULL;
+            host.execute_prepared_pure_region = NULL;
             host.open_relation_cursor = NULL;
         }
         PettaMachine machine;
@@ -1347,16 +1352,19 @@ static unsigned prepared_machine_consumers(CettaLibraryContext *library,
             }
             bindings_free(&environment);
         }
-        if ((!ordinary && !prepared_machine_pulls) || prepared_calls != 1u ||
-            prepared_attempts != (ordinary ? 0u : 1u))
-            fprintf(stderr, "PSM prepared worker: mode=%u pulls=%u calls=%u attempts=%u count=%u stop=%u\n",
-                mode, prepared_machine_pulls, prepared_calls, prepared_attempts, count, stop);
-        assert((ordinary ? !prepared_machine_pulls : !!prepared_machine_pulls) &&
-            prepared_calls == 1u && prepared_attempts == (ordinary ? 0u : 1u));
+        /* A definition whose native may answer several values is not graded
+         * exactly-one: it runs on the machine's choices, and its native is an
+         * ordinary call on either host. */
+        if (prepared_calls != 1u || prepared_attempts != 0u)
+            fprintf(stderr, "PSM prepared worker: mode=%u ordinary=%u calls=%u attempts=%u count=%u stop=%u\n",
+                mode, ordinary, prepared_calls, prepared_attempts, count, stop);
+        assert(prepared_calls == 1u && prepared_attempts == 0u);
         if (mode == 8u || mode == 10u || mode == 12u || mode == 16u || mode == 20u) {
-            if (count != (mode == 12u ? 1u : 0u))
+            /* A malformed packet (10, 12, 16) is refused whole: no element of
+             * it is answered before the host error. */
+            if (count != 0u)
                 fprintf(stderr, "prepared stop observation mode=%u tail=%u ordinary=%u count=%u stop=%u effects=%u\n", mode, tail, ordinary, count, stop, prepared_effects);
-            assert(count == (mode == 12u ? 1u : 0u));
+            assert(count == 0u);
             PettaMachineStep expected_stop = mode == 8u || mode == 20u ? PETTA_MACHINE_STEP_SUSPENDED
                 : ordinary ? PETTA_MACHINE_STEP_SUSPENDED
                 : PETTA_MACHINE_STEP_HOST_ERROR;
@@ -1381,42 +1389,79 @@ static unsigned prepared_machine_consumers(CettaLibraryContext *library,
         petta_machine_destroy(&machine);
         prepared_pure_program_cache_free(&context.prepared_pure_cache);
         assert(!petta_eval_take_raise());
+        /* The run records why it stopped: a cancelled native or effect
+         * (8, 20) and a malformed packet (10, 12, 16) are not completion. */
+        CettaEvalCompletion expected_completion = mode == 8u || mode == 20u
+            ? CETTA_EVAL_INCOMPLETE_CANCELLED
+            : mode == 10u || mode == 12u || mode == 16u ? CETTA_EVAL_INCOMPLETE_HOST_FAILURE
+            : CETTA_EVAL_COMPLETE;
+        /* A machine run reports a malformed packet by its stop; the
+         * evaluator records that stop as the episode's cause. */
+        bool cause_in_stop = stop == PETTA_MACHINE_STEP_HOST_ERROR &&
+            expected_completion == CETTA_EVAL_INCOMPLETE_HOST_FAILURE;
+        if (tracker.completion != (cause_in_stop ? CETTA_EVAL_COMPLETE : expected_completion))
+            fprintf(stderr, "machine completion mode=%u tail=%u ordinary=%u completion=%u expected=%u stop=%u\n",
+                mode, tail, ordinary, tracker.completion, expected_completion, stop);
+        assert(tracker.completion == (cause_in_stop ? CETTA_EVAL_COMPLETE : expected_completion));
+        g_eval_completion_tracker = NULL;
+        if (expected_completion != CETTA_EVAL_COMPLETE && !ordinary) {
+            /* Through the evaluator the call answers nothing and the
+             * episode records the cause. */
+            EvalOutcome observation;
+            eval_outcome_init(&observation);
+            prepared_calls = prepared_effects = 0u;
+            metta_eval_outcome(space, arena, NULL, call, -1, &observation);
+            unsigned answers = 0u;
+            for (CettaCount row = 0u; row < observation.results.len; row++)
+                answers += !atom_is_error(observation.results.items[row]);
+            if (observation.completion != expected_completion || answers)
+                fprintf(stderr, "evaluated completion mode=%u tail=%u completion=%u expected=%u answers=%u results=%" PRIu64 "\n",
+                    mode, tail, observation.completion, expected_completion, answers,
+                    (uint64_t)observation.results.len);
+            assert(observation.completion == expected_completion && !answers &&
+                prepared_calls == 1u);
+            eval_outcome_free(&observation);
+            assert(!petta_eval_take_raise());
+        }
         checks++;
     }
     assert(cetta_library_petta_translator_rule_set(library, prepared_head, false));
     prepared_mode = 2u;
-    prepared_calls = prepared_attempts = prepared_effects = prepared_machine_pulls = 0u;
+    prepared_calls = prepared_attempts = prepared_effects = 0u;
     PettaEvalMachineContext context = {.fuel = -1, .library_context = library,
         .semantic_authority_epoch = 1u, .prepared_pure_cache = {.root_space = space}};
     PettaMachineHost host = petta_eval_machine_host(&context, -1,
         false, false, false, false,
         petta_eval_machine_match_semantics(library, false));
-    host.next_answer_cursor = counted_prepared_machine_return;
-    host.open_answer_cursor = prepared_machine_observe_heap;
-    prepared_machine_collect = true;
-    prepared_machine_parent = NULL;
-    PettaMachine machine;
     Atom *call = fixture_atom(arena, "(native-box 1)");
-    assert(petta_machine_init(&machine, space, arena, call, NULL, &host));
-    for (unsigned row = 0u; row < 4u; row++) {
-        Atom *answer = NULL;
-        Bindings environment;
-        PettaMachineStep step = petta_machine_next(&machine, &answer, &environment);
-        assert(step == (row == 3u ? PETTA_MACHINE_STEP_EXHAUSTED : PETTA_MACHINE_STEP_ANSWER));
-        bindings_free(&environment);
+    {
+        /* Collection between pulls keeps the remaining duplicate answers. */
+        PettaMachine machine;
+        assert(petta_machine_init(&machine, space, arena, call, NULL, &host));
+        for (unsigned row = 0u; row < 4u; row++) {
+            Atom *answer = NULL;
+            Bindings environment;
+            PettaMachineStep step = petta_machine_next(&machine, &answer, &environment);
+            assert(step == (row == 3u ? PETTA_MACHINE_STEP_EXHAUSTED : PETTA_MACHINE_STEP_ANSWER));
+            if (step == PETTA_MACHINE_STEP_ANSWER) {
+                Atom *value = bindings_apply_if_vars(&environment, arena, answer);
+                assert(atom_eq(value, fixture_atom(arena, row == 2u ? "(Box 9 9)" : "(Box 7 7)")));
+            }
+            bindings_free(&environment);
+        }
+        const char *stress = getenv("CETTA_PETTA_COLLECT_STRESS");
+        if (stress && stress[0] && strcmp(stress, "0") != 0) {
+            PettaMachineStats stats;
+            assert(petta_machine_stats(&machine, &stats) &&
+                (stats.deterministic_heap_collections || stats.choice_nursery_evacuations));
+        }
+        assert(prepared_calls == 1u && !prepared_effects);
+        petta_machine_destroy(&machine);
+        prepared_calls = prepared_attempts = 0u;
+        checks++;
     }
-    const char *stress = getenv("CETTA_PETTA_COLLECT_STRESS");
-    if (stress && stress[0] && strcmp(stress, "0") != 0) {
-        PettaMachineStats stats;
-        assert(petta_machine_stats(&machine, &stats) &&
-            (stats.deterministic_heap_collections || stats.choice_nursery_evacuations));
-    }
-    assert(prepared_calls == 1u && prepared_attempts == 1u);
-    petta_machine_destroy(&machine);
-    prepared_machine_collect = false;
-    checks++;
-    /* Two readers reuse one cached callee program; cancelling one leaves
-     * the other's exact remaining duplicate occurrences and native count. */
+    /* Two readers of one call keep their own choices; destroying one leaves
+     * the other's remaining duplicate answers, and each enters the native once. */
     PettaMachine first, second;
     assert(petta_machine_init(&first, space, arena, call, NULL, &host));
     Atom *answer = NULL;
@@ -1426,14 +1471,14 @@ static unsigned prepared_machine_consumers(CettaLibraryContext *library,
     assert(petta_machine_init(&second, space, arena, call, NULL, &host));
     assert(petta_machine_next(&second, &answer, &environment) == PETTA_MACHINE_STEP_ANSWER);
     bindings_free(&environment);
-    assert(prepared_calls == 3u && prepared_attempts == 3u);
+    assert(prepared_calls == 2u && prepared_attempts == 0u);
     petta_machine_destroy(&second);
     for (unsigned row = 0u; row < 3u; row++) {
         PettaMachineStep step = petta_machine_next(&first, &answer, &environment);
         assert(step == (row == 2u ? PETTA_MACHINE_STEP_EXHAUSTED : PETTA_MACHINE_STEP_ANSWER));
         bindings_free(&environment);
     }
-    assert(prepared_calls == 3u && prepared_attempts == 3u);
+    assert(prepared_calls == 2u && prepared_attempts == 0u);
     petta_machine_destroy(&first);
     prepared_pure_program_cache_free(&context.prepared_pure_cache);
     checks++;
@@ -1522,10 +1567,10 @@ static unsigned result_policy_admissions(CettaLibraryContext *context,
     return 5u;
 }
 
-/* Exercise the ordinary entry adapter with a large caller-owned value.
- * A completed native result borrows it; a suspended native frontier owns it
- * before the caller reuses its storage. Both occurrences keep one image. */
-static unsigned prepared_native_borrow_controls(CettaLibraryContext *library,
+/* A large native value answers as itself on the machine's choices, once or
+ * as a frontier of two, entering the native once; the answers read out of
+ * the run outlive the arena the call was written in. */
+static unsigned prepared_native_value_controls(CettaLibraryContext *library,
         Space *space) {
     unsigned checks = 0u;
     for (unsigned frontier = 0u; frontier < 2u; frontier++) {
@@ -1544,49 +1589,37 @@ static unsigned prepared_native_borrow_controls(CettaLibraryContext *library,
         prepared_calls = prepared_attempts = prepared_effects = 0u;
         PettaEvalMachineContext context = {.fuel = -1, .library_context = library,
             .semantic_authority_epoch = 1u, .prepared_pure_cache = {.root_space = space}};
+        PettaMachineHost host = petta_eval_machine_host(&context, -1,
+            false, false, false, false, petta_eval_machine_match_semantics(library, false));
         Atom *call = atom_expr2(&source, atom_symbol(&source, "native-tail"), data);
-        CettaPreparedPureAnswerCursor *cursor = petta_eval_machine_open_answer_cursor(
-            &context, space, &source, call, NULL, NULL, NULL);
-        assert(cursor && cetta_prepared_pure_answer_cursor_storage(cursor).live_bytes == 0u);
-        CettaOwnedReturn returned = {0};
-        CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        prepared_borrowed_parent_depth = g_eval_gc.external_owner_depth;
-        assert(petta_eval_machine_next_answer_cursor(&context, space, cursor,
-            &returned, &completion) == CETTA_OWNED_EXECUTION_RETURN);
-        assert(g_eval_gc.external_owner_depth == prepared_borrowed_parent_depth);
-        assert(returned.outcome.kind == CETTA_CALL_VALUE &&
-            returned.outcome.result_form == CETTA_CALL_RESULT_COMPLETED_VALUE);
-        Atom *answer = returned.outcome.term;
-        assert(atom_eq(answer, data));
-        if (!frontier) {
-            assert(answer == data);
-            assert(cetta_prepared_pure_answer_cursor_storage(cursor).live_bytes < 65536u);
-            assert(cetta_prepared_pure_answer_cursor_detach(cursor));
-        } else {
-            assert(answer != data);
-            assert((answer->flags & ATOM_FLAG_ARENA_CLOSED) != 0u);
-            CettaPreparedPureAnswerFrame frame;
-            assert(cetta_prepared_pure_answer_cursor_frame(cursor, 0u, &frame));
-            assert(frame.arity == 1u && frame.arguments[0] == answer);
+        PettaMachine machine;
+        assert(petta_machine_init(&machine, space, &source, call, NULL, &host));
+        Atom *selected[2] = {NULL, NULL};
+        unsigned count = 0u;
+        PettaMachineStep step;
+        for (;;) {
+            Atom *answer = NULL;
+            Bindings environment;
+            step = petta_machine_next(&machine, &answer, &environment);
+            if (step == PETTA_MACHINE_STEP_ANSWER) {
+                Atom *value = bindings_apply_if_vars(&environment, &publication, answer);
+                assert(count < 2u && value && atom_eq(value, data));
+                selected[count++] = atom_deep_copy(&publication, value);
+            }
+            bindings_free(&environment);
+            if (step != PETTA_MACHINE_STEP_ANSWER)
+                break;
         }
-        Atom *selected = atom_deep_copy(&publication, answer);
-        assert(selected);
+        assert(step == PETTA_MACHINE_STEP_EXHAUSTED && count == (frontier ? 2u : 1u));
+        assert(prepared_calls == 1u && !prepared_effects);
+        petta_machine_destroy(&machine);
+        prepared_pure_program_cache_free(&context.prepared_pure_cache);
         arena_reset(&source, empty);
         for (unsigned i = 0u; i < 4096u; i++)
             assert(atom_int(&source, -(int64_t)i));
-        if (frontier) {
-            memset(&returned, 0, sizeof(returned));
-            assert(petta_eval_machine_next_answer_cursor(&context, space, cursor,
-                &returned, &completion) == CETTA_OWNED_EXECUTION_RETURN);
-            assert(returned.outcome.term == answer && atom_eq(returned.outcome.term, selected));
-        }
-        assert(petta_eval_machine_next_answer_cursor(&context, space, cursor,
-            &returned, &completion) == CETTA_OWNED_EXECUTION_COMPLETE);
-        assert(prepared_calls == 1u && prepared_attempts == 1u &&
-            completion == CETTA_EVAL_COMPLETE);
-        cetta_prepared_pure_answer_cursor_close(cursor);
-        prepared_pure_program_cache_free(&context.prepared_pure_cache);
-        assert(selected->expr.len == 2049u && selected->expr.elems[2048]->ground.ival == 2048);
+        for (unsigned index = 0u; index < count; index++)
+            assert(selected[index] && selected[index]->expr.len == 2049u &&
+                selected[index]->expr.elems[2048]->ground.ival == 2048);
         prepared_borrowed_value = NULL;
         arena_free(&source);
         arena_free(&publication);
@@ -1863,7 +1896,7 @@ static unsigned prepared_native_consumers(void) {
         checks++;
         prepared_fixture = true;
         if (!language) {
-            checks += prepared_native_borrow_controls(context, &space);
+            checks += prepared_native_value_controls(context, &space);
             checks += prepared_native_gc_borrow_controls(context, &space, &arena);
             checks += prepared_native_callee_controls(context, &space, &arena);
         }
@@ -1877,83 +1910,17 @@ static unsigned prepared_native_consumers(void) {
             Atom *call = fixture_atom(&arena, prepared_mode == 9u ? "(native-fault 1)" : "(native-box 1)");
             CettaPreparedPureAnswersResult result = prepared_pure_closed_answers_try(
                 &space, &arena, call, -1, NULL, NULL, false, &outcomes);
-            if (language) {
-                /* HE answers a native's value as it is, unmarked, and reads
-                 * it again where it lands in a constructor's field or a
-                 * numeric operand; the prepared route cannot keep it there
-                 * unevaluated, so the call keeps its canonical entry before
-                 * the native runs. */
-                assert(result == CETTA_PREPARED_PURE_ANSWERS_DECLINED &&
-                    prepared_calls == 0u && prepared_attempts == 0u &&
-                    outcomes.len == 0u && !petta_eval_take_raise());
-                outcome_set_free(&outcomes);
-                g_eval_completion_tracker = NULL;
-                checks++;
-                continue;
-            }
-            if (result == CETTA_PREPARED_PURE_ANSWERS_DECLINED || prepared_calls != 1u)
-                fprintf(stderr, "prepared ordinary boundary: lang=%u mode=%u result=%u calls=%u attempts=%u count=%" PRIu64 " completion=%u\n",
-                    language, prepared_mode, result, prepared_calls, prepared_attempts,
-                    (uint64_t)outcomes.len, tracker.completion);
-            assert(result != CETTA_PREPARED_PURE_ANSWERS_DECLINED && prepared_calls == 1u);
-            assert(prepared_attempts == 1u);
-            Atom *raised = petta_eval_take_raise();
-            if (prepared_mode == 13u) {
-                assert(result == CETTA_PREPARED_PURE_ANSWERS_STOPPED && outcomes.len == 0u);
-                assert(tracker.completion == CETTA_EVAL_INCOMPLETE_INVALIDATED);
-            } else if (prepared_mode == 8u || prepared_mode == 10u || prepared_mode == 12u ||
-                       prepared_mode == 16u || prepared_mode == 20u) {
-                assert(result == CETTA_PREPARED_PURE_ANSWERS_STOPPED &&
-                    outcomes.len == (prepared_mode == 12u ? 1u : 0u));
-                assert(tracker.completion == (prepared_mode == 8u || prepared_mode == 20u
-                    ? CETTA_EVAL_INCOMPLETE_CANCELLED : CETTA_EVAL_INCOMPLETE_HOST_FAILURE));
-            } else if (prepared_mode == 4u || prepared_mode == 9u) {
-                if (!language)
-                    assert(raised && outcomes.len == 0u);
-                else {
-                    assert(outcomes.len == 1u);
-                    Atom *value = outcomes.len
-                        ? outcome_atom_materialize(&arena, &outcomes.items[0]) : NULL;
-                    /* HE keeps this ill-typed scalar application unreduced;
-                     * the frozen implementation is the independent oracle. */
-                    assert(value && (prepared_mode == 9u
-                        ? atom_eq(value, fixture_atom(&arena, "(+ 7 bad)"))
-                        : atom_is_error(value)));
-                }
-            } else {
-                assert(!raised && tracker.completion == CETTA_EVAL_COMPLETE);
-                unsigned count = prepared_mode == 2u ? 3u : prepared_mode == 3u || prepared_mode == 15u ? 0u
-                    : prepared_mode == 14u || prepared_mode == 17u ? 2u
-                    : prepared_mode == 19u ? (language ? 1u : 2u) : 1u;
-                if (outcomes.len != count) {
-                    fprintf(stderr, "native frontier lang=%u mode=%u count=%" PRIu64 " expected=%u\n",
-                        language, prepared_mode, (uint64_t)outcomes.len, count);
-                    for (CettaCount row = 0u; row < outcomes.len; row++)
-                        fprintf(stderr, "%s\n", atom_to_string(&arena,
-                            outcome_atom_materialize(&arena, &outcomes.items[row])));
-                }
-                assert(outcomes.len == count);
-                /* Read only the answers there are: a run whose count is
-                 * wrong reports that, and never reads past its answers. */
-                for (CettaCount i = 0u; i < outcomes.len; i++) {
-                    Atom *value = outcome_atom_materialize(&arena, &outcomes.items[i]);
-                    assert(value && value->kind == ATOM_EXPR && value->expr.len == 3u);
-                    assert(atom_eq(value->expr.elems[1], value->expr.elems[2]));
-                    if (prepared_mode == 5u)
-                        assert(atom_eq(value->expr.elems[1], atom_int(&arena, 5)));
-                    if (prepared_mode == 14u)
-                        assert(atom_eq(value->expr.elems[1], atom_int(&arena, 6)));
-                    if (prepared_mode == 17u)
-                        assert(atom_eq(value->expr.elems[1], fixture_atom(&arena, "(+ (readln!) 1)")));
-                    if (prepared_mode == 18u)
-                        assert(atom_eq(value->expr.elems[1], fixture_atom(&arena, "(readln!)")));
-                    if (prepared_mode == 19u)
-                        assert(atom_eq(value->expr.elems[1], !language && i == 0u
-                            ? fixture_atom(&arena, "(Error native datum)") : atom_int(&arena, 7)));
-                }
-            }
-            assert(prepared_effects == (prepared_mode == 14u || prepared_mode == 20u ? 2u
-                : prepared_mode == 5u || prepared_mode == 13u ? 1u : 0u));
+            /* PeTTa's calls with several answers run on the machine's
+             * choices (prepared_machine_consumers reads these answers
+             * there).  HE answers a native's value as it is, unmarked, and
+             * reads it again where it lands in a constructor's field or a
+             * numeric operand; the prepared route cannot keep it there
+             * unevaluated, so the call keeps its canonical entry.  Either
+             * way the call is declined before the native runs. */
+            assert(result == CETTA_PREPARED_PURE_ANSWERS_DECLINED &&
+                prepared_calls == 0u && prepared_attempts == 0u &&
+                outcomes.len == 0u && !petta_eval_take_raise() &&
+                tracker.completion == CETTA_EVAL_COMPLETE);
             outcome_set_free(&outcomes);
             g_eval_completion_tracker = NULL;
             checks++;
@@ -1982,14 +1949,14 @@ static unsigned prepared_native_consumers(void) {
             outcome_set_init(&result);
             CettaPreparedPureAnswersResult answered = prepared_pure_closed_answers_try(
                 &space, &arena, call, -1, &cache, NULL, false, &result);
-            if (language) {
-                /* As above: HE reads the native's value again in the
-                 * constructor's fields. */
-                assert(answered == CETTA_PREPARED_PURE_ANSWERS_DECLINED &&
-                    result.len == 0u && prepared_calls == 0u && prepared_attempts == 0u);
-            } else {
-                assert(answered == CETTA_PREPARED_PURE_ANSWERS_COMPLETE);
-                assert(result.len == 1u && prepared_calls == 1u && prepared_attempts == 1u);
+            /* As above: ordered answers are HE's, and HE reads the native's
+             * value again in the constructor's fields. */
+            assert(answered == CETTA_PREPARED_PURE_ANSWERS_DECLINED &&
+                result.len == 0u && prepared_calls == 0u && prepared_attempts == 0u);
+            if (!language) {
+                /* The PeTTa call runs on the machine and enters the native once. */
+                eval_for_caller(&space, &arena, NULL, call, -1, NULL, false, &result);
+                assert(result.len == 1u && prepared_calls == 1u);
                 assert(atom_eq(outcome_atom_materialize(&arena, &result.items[0]),
                     fixture_atom(&arena, "(Box 7 7)")));
             }
@@ -2005,31 +1972,20 @@ static unsigned prepared_native_consumers(void) {
                 outcome_set_init(&result);
                 prepared_mode = frontier ? 2u : 0u;
                 prepared_calls = prepared_attempts = 0u;
+                Atom *call = fixture_atom(&arena, body
+                    ? "(native-bind-miss 1)" : "(native-tail-miss 1)");
                 CettaPreparedPureAnswersResult completed = prepared_pure_closed_answers_try(
-                    &space, &arena, fixture_atom(&arena, body
-                        ? "(native-bind-miss 1)" : "(native-tail-miss 1)"),
-                    -1, NULL, NULL, false, &result);
-                if (language) {
-                    /* HE passes the native's value on to only-a as an
-                     * argument it evaluates again: the canonical entry. */
-                    assert(completed == CETTA_PREPARED_PURE_ANSWERS_DECLINED &&
-                        result.len == 0u && prepared_calls == 0u && prepared_attempts == 0u);
-                    outcome_set_free(&result);
-                    g_eval_completion_tracker = NULL;
-                    checks++;
-                    continue;
-                }
-                assert(completed == CETTA_PREPARED_PURE_ANSWERS_COMPLETE &&
-                    tracker.completion == CETTA_EVAL_COMPLETE &&
-                    prepared_calls == 1u && prepared_attempts == 1u && !petta_eval_take_raise());
-                unsigned count = 0u;
-                assert(result.len == count);
-                for (unsigned k = 0u; k < count; k++) {
-                    char expected[64];
-                    snprintf(expected, sizeof(expected), body
-                        ? "(Box (only-a %u))" : "(only-a %u)", k == 2u ? 9u : 7u);
-                    assert(atom_eq(outcome_atom_materialize(&arena, &result.items[k]),
-                        fixture_atom(&arena, expected)));
+                    &space, &arena, call, -1, NULL, NULL, false, &result);
+                /* HE passes the native's value on to only-a as an argument it
+                 * evaluates again: the canonical entry.  PeTTa's call runs on
+                 * the machine. */
+                assert(completed == CETTA_PREPARED_PURE_ANSWERS_DECLINED &&
+                    result.len == 0u && prepared_calls == 0u && prepared_attempts == 0u);
+                if (!language) {
+                    /* Every value the native answers misses only-a. */
+                    eval_for_caller(&space, &arena, NULL, call, -1, NULL, false, &result);
+                    assert(tracker.completion == CETTA_EVAL_COMPLETE && result.len == 0u &&
+                        prepared_calls == 1u && !petta_eval_take_raise());
                 }
                 outcome_set_free(&result);
                 g_eval_completion_tracker = NULL;
@@ -2042,13 +1998,16 @@ static unsigned prepared_native_consumers(void) {
             OutcomeSet result;
             outcome_set_init(&result);
             prepared_mode = prepared_calls = prepared_attempts = 0u;
+            Atom *call = fixture_atom(&arena, "(native-before-miss 1)");
             CettaPreparedPureAnswersResult before_miss = prepared_pure_closed_answers_try(
-                &space, &arena, fixture_atom(&arena, "(native-before-miss 1)"), -1,
-                NULL, NULL, false, &result);
-            /* PeTTa's miss answers nothing before the native; HE builds the
-             * native's value into a constructor, the canonical entry. */
-            assert(before_miss == (language ? CETTA_PREPARED_PURE_ANSWERS_DECLINED
-                                            : CETTA_PREPARED_PURE_ANSWERS_COMPLETE));
+                &space, &arena, call, -1, NULL, NULL, false, &result);
+            /* HE builds the native's value into a constructor, the canonical
+             * entry; PeTTa's call runs on the machine. */
+            assert(before_miss == CETTA_PREPARED_PURE_ANSWERS_DECLINED &&
+                prepared_calls == 0u && prepared_attempts == 0u && result.len == 0u);
+            /* PeTTa's miss answers nothing, and the native is never reached. */
+            if (!language)
+                eval_for_caller(&space, &arena, NULL, call, -1, NULL, false, &result);
             assert(tracker.completion == CETTA_EVAL_COMPLETE &&
                 prepared_calls == 0u && prepared_attempts == 0u && result.len == 0u);
             outcome_set_free(&result);
@@ -2065,22 +2024,17 @@ static unsigned prepared_native_consumers(void) {
                 ? "(native-dynamic-head 1)" : "(native-condition 1)");
             CettaPreparedPureAnswersResult completed = prepared_pure_closed_answers_try(
                 &space, &arena, call, -1, NULL, NULL, false, &result);
-            if (dynamic || language) {
-                assert(completed == CETTA_PREPARED_PURE_ANSWERS_DECLINED &&
-                    prepared_calls == 0u && prepared_attempts == 0u && result.len == 0u);
-                if (!dynamic) {
-                    eval_for_caller(&space, &arena, NULL, call, -1, NULL, false, &result);
-                    assert(prepared_calls == 1u && result.len == 1u);
-                    Atom *error = outcome_atom_materialize(&arena, &result.items[0]);
-                    assert(atom_is_error(error) && error->expr.len == 3u &&
-                        atom_eq(error->expr.elems[2],
-                            fixture_atom(&arena, "(BadArgType 1 Bool Number)")));
-                }
-            } else {
-                assert(completed == CETTA_PREPARED_PURE_ANSWERS_COMPLETE &&
-                    prepared_calls == 1u && prepared_attempts == 1u && result.len == 1u);
-                assert(atom_eq(outcome_atom_materialize(&arena, &result.items[0]),
-                    fixture_atom(&arena, "else")));
+            assert(completed == CETTA_PREPARED_PURE_ANSWERS_DECLINED &&
+                prepared_calls == 0u && prepared_attempts == 0u && result.len == 0u);
+            if (!dynamic) {
+                eval_for_caller(&space, &arena, NULL, call, -1, NULL, false, &result);
+                assert(prepared_calls == 1u && result.len == 1u);
+                Atom *value = outcome_atom_materialize(&arena, &result.items[0]);
+                if (language)
+                    assert(atom_eq(value,
+                        fixture_atom(&arena, "(Error 7 (BadType Bool Number))")));
+                else
+                    assert(atom_eq(value, fixture_atom(&arena, "else")));
             }
             outcome_set_free(&result);
             g_eval_completion_tracker = NULL;
@@ -2456,15 +2410,18 @@ static unsigned lexical_source_controls(void) {
         Atom *closed_callable = petta_capture_lambda(&input, closed_raw, NULL);
         bindings_free(&close_capture);
         assert(closed_callable && !atom_has_vars(closed_callable));
+        Atom *wide_callable = arity > 2u ? atom_deep_copy(&retained, closed_callable) : NULL;
         TermUniverse universe;
         term_universe_init(&universe);
         term_universe_set_persistent_arena(&universe, &input);
         Space space;
         space_init_with_universe(&space, &universe);
         PettaEvalMachineContext context = {.library_context = library, .fuel = -1};
+        /* Register code with one answer has two parameter slots; a wider
+         * callable runs as the open cursor's own program. */
         void *compiled = petta_eval_open_prepare_pure_callable(
             &context, &space, &retained, closed_callable, arity);
-        assert(compiled);
+        assert(!compiled == (arity > 2u));
         /* Mutation makes a missing ownership copy fail even without a
          * sanitizer; freeing the loan also checks every retained leaf. */
         assert(borrowed.body->kind == ATOM_EXPR && borrowed.body->expr.len == arity + 5u);
@@ -2482,24 +2439,50 @@ static unsigned lexical_source_controls(void) {
         assert(bindings_add_var(&close_capture, expected_capture, atom_string(&retained, "capture")));
         Atom *closed_expected = bindings_apply_if_vars(&close_capture, &retained, expected);
         CettaCallOutcome result = {0};
-        if (arity <= 2u) {
+        if (compiled) {
             assert(petta_eval_open_execute_pure_callable(&context, compiled, &retained,
                 arguments, arity, &result));
             assert(result.kind == CETTA_CALL_VALUE &&
                 result.result_form == CETTA_CALL_RESULT_COMPLETED_VALUE &&
                 atom_eq(result.term, closed_expected));
+            petta_eval_open_release_pure_callable(&context, compiled);
         } else {
-            CettaPreparedPureAnswerCursor *cursor = petta_eval_open_callable_answers(
-                &context, compiled, &retained, arguments, arity);
+            /* The wide callable applied on the machine answers its record
+             * once; its arguments here are numbers, which evaluate to
+             * themselves. */
+            Atom *places[65], *record_fields[69];
+            places[0] = wide_callable;
+            for (uint32_t index = 0u; index < arity; index++)
+                places[index + 1u] = atom_int(&retained, (int64_t)index + 100);
+            Atom *application = atom_expr(&retained, places, arity + 1u);
+            record_fields[0] = atom_symbol(&retained, "LexicalFields");
+            for (uint32_t index = 0u; index < arity; index++)
+                record_fields[index + 1u] = places[index + 1u];
+            record_fields[arity + 1u] = record_fields[arity + 2u] =
+                atom_string(&retained, "capture");
+            record_fields[arity + 3u] = fixture_atom(&retained, "(Frozen \"payload\")");
+            record_fields[arity + 4u] = places[1];
+            Atom *record = atom_expr(&retained, record_fields, arity + 5u);
+            Space wide_space;
+            space_init(&wide_space);
+            PettaEvalMachineContext machine_context = {.fuel = -1, .library_context = library,
+                .semantic_authority_epoch = 1u, .prepared_pure_cache = {.root_space = &wide_space}};
+            PettaMachineHost host = petta_eval_machine_host(&machine_context, -1, false, false,
+                false, false, petta_eval_machine_match_semantics(library, false));
+            PettaMachine machine;
+            assert(petta_machine_init(&machine, &wide_space, &retained, application, NULL, &host));
             Atom *answer = NULL;
-            assert(cursor && cetta_prepared_pure_answer_cursor_next(cursor, &answer) ==
-                CETTA_PREPARED_PURE_CURSOR_ANSWER && atom_eq(answer, closed_expected));
-            assert(cetta_prepared_pure_answer_cursor_next(cursor, &answer) ==
-                CETTA_PREPARED_PURE_CURSOR_EXHAUSTED);
-            cetta_prepared_pure_answer_cursor_close(cursor);
+            Bindings environment;
+            assert(petta_machine_next(&machine, &answer, &environment) == PETTA_MACHINE_STEP_ANSWER);
+            assert(atom_eq(bindings_apply_if_vars(&environment, &retained, answer), record));
+            bindings_free(&environment);
+            assert(petta_machine_next(&machine, &answer, &environment) == PETTA_MACHINE_STEP_EXHAUSTED);
+            bindings_free(&environment);
+            petta_machine_destroy(&machine);
+            prepared_pure_program_cache_free(&machine_context.prepared_pure_cache);
+            space_free(&wide_space);
         }
         bindings_free(&close_capture);
-        petta_eval_open_release_pure_callable(&context, compiled);
         space_free(&space);
         term_universe_free(&universe);
         arena_free(&retained);
@@ -2711,7 +2694,7 @@ static unsigned caller_result_controls(void) {
     PettaMachineHost host = petta_eval_machine_host(&context, -1,
         false, false, false, false, petta_eval_machine_match_semantics(library, false));
     host.prepare_call = NULL;
-    host.open_answer_cursor = NULL;
+    host.execute_prepared_pure_region = NULL;
     host.open_relation_cursor = NULL;
     host.measure_stats = true;
     host.execute_prepared_pure_call = caller_prepared_result;
@@ -2921,7 +2904,7 @@ static unsigned caller_result_controls(void) {
     frontend_host.admit_space_query_values = caller_span_admit_values;
     frontend_host.admit_space_query = caller_span_admit_query;
     frontend_host.prepared_pure_call_declined = NULL;
-    frontend_host.answer_cursor_declined = caller_frontend_available;
+    frontend_host.closed_answers_declined = caller_frontend_available;
     frontend_host.collect_closed_answers = caller_collected_result;
     caller_scalar_refusal = true;
     caller_entries = caller_frontend_consults = 0u;
@@ -3043,6 +3026,14 @@ static unsigned caller_real_collection_controls(void) {
     return checks;
 }
 
+static bool authority_tokens_equal(const PettaMachineAuthorityToken *left,
+        const PettaMachineAuthorityToken *right) {
+    return left->length == right->length &&
+        !memcmp(left->words, right->words, left->length * sizeof(uint64_t));
+}
+
+/* The answer authority token reads every host input an open cursor's answers
+ * depend on; changing one input changes exactly its word. */
 static unsigned authority_observation_controls(void) {
     CettaLibraryContext *library = calloc(1u, sizeof(*library));
     assert(library);
@@ -3060,74 +3051,55 @@ static unsigned authority_observation_controls(void) {
         cetta_library_petta_admission_revision(library),
         library->lib_prolog ? petta_libpl_capability_revision(library->lib_prolog) : 0u,
         library->active_mask};
-    PettaMachineAuthorityToken semantic, snapshot;
+    PettaMachineAuthorityToken semantic, snapshot, again;
     assert(petta_eval_machine_semantic_authority_token(&context, &semantic));
     assert(semantic.length == 5u && !memcmp(semantic.words, expected, 5u * sizeof(uint64_t)));
     for (unsigned index = 5u; index < PETTA_MACHINE_AUTHORITY_WORD_CAPACITY; index++)
         assert(semantic.words[index] == 0u);
     assert(petta_eval_machine_answer_authority_token(&context, &snapshot));
     assert(snapshot.length == 8u && !memcmp(snapshot.words, expected, sizeof(expected)));
-    assert(petta_eval_machine_answer_authority_current(&context, &snapshot));
-    unsigned checks = 2u;
-    for (unsigned index = 0u; index < 8u; index++) {
-        PettaMachineAuthorityToken changed = snapshot;
-        changed.words[index] ^= UINT64_C(1);
-        assert(!petta_eval_machine_answer_authority_current(&context, &changed));
-        checks++;
-    }
-    const uint8_t lengths[] = {0u, 1u, 3u, 5u, 7u, 9u, UINT8_MAX};
-    for (size_t index = 0u; index < sizeof(lengths) / sizeof(*lengths); index++) {
-        PettaMachineAuthorityToken changed = snapshot;
-        changed.length = lengths[index];
-        assert(!petta_eval_machine_answer_authority_current(&context, &changed));
-        checks++;
-    }
-    context.semantic_authority_epoch++;
-    assert(!petta_eval_machine_answer_authority_current(&context, &snapshot));
-    context.semantic_authority_epoch--;
+    assert(petta_eval_machine_answer_authority_token(&context, &again) &&
+        authority_tokens_equal(&snapshot, &again));
+    unsigned checks = 3u;
     PettaEvalTransaction transaction = {0};
-    context.transaction = &transaction;
-    assert(!petta_eval_machine_answer_authority_current(&context, &snapshot));
-    context.transaction = NULL;
-    library->active_mask ^= UINT64_C(1);
-    assert(!petta_eval_machine_answer_authority_current(&context, &snapshot));
-    library->active_mask ^= UINT64_C(1);
+    for (unsigned input = 0u; input < 3u; input++) {
+        unsigned word = input == 0u ? 2u : input == 1u ? 3u : 7u;
+        if (input == 0u)
+            context.semantic_authority_epoch++;
+        else if (input == 1u)
+            context.transaction = &transaction;
+        else
+            library->active_mask ^= UINT64_C(1);
+        PettaMachineAuthorityToken changed;
+        assert(petta_eval_machine_answer_authority_token(&context, &changed));
+        assert(changed.length == snapshot.length && !authority_tokens_equal(&changed, &snapshot));
+        for (unsigned index = 0u; index < snapshot.length; index++)
+            assert((changed.words[index] == snapshot.words[index]) == (index != word));
+        if (input == 0u)
+            context.semantic_authority_epoch--;
+        else if (input == 1u)
+            context.transaction = NULL;
+        else
+            library->active_mask ^= UINT64_C(1);
+        assert(petta_eval_machine_answer_authority_token(&context, &again) &&
+            authority_tokens_equal(&snapshot, &again));
+        checks += 2u;
+    }
+    /* A translator rule is read by revision: changing one changes the
+     * translator word and leaves the inputs before it. */
+    SymbolId ruled = symbol_intern_cstr(g_symbols, "authority-ruled-head");
+    assert(cetta_library_petta_translator_rule_set(library, ruled, true));
+    PettaMachineAuthorityToken ruled_token;
+    assert(petta_eval_machine_answer_authority_token(&context, &ruled_token) &&
+        ruled_token.length == snapshot.length && ruled_token.words[4] != snapshot.words[4]);
+    for (unsigned index = 0u; index < 4u; index++)
+        assert(ruled_token.words[index] == snapshot.words[index]);
+    assert(ruled_token.words[7] == snapshot.words[7]);
+    assert(cetta_library_petta_translator_rule_set(library, ruled, false));
     checks += 3u;
-    PettaCallableAuthority retained = {.context = &context, .library = library,
-        .symbol_table_instance = symbol_table_instance_id(g_symbols), .token = snapshot};
-    assert(petta_eval_callable_authority_current(&retained));
-    for (unsigned index = 0u; index < 8u; index++) {
-        retained.token = snapshot;
-        retained.token.words[index] ^= UINT64_C(1);
-        assert(!petta_eval_callable_authority_current(&retained));
-        checks++;
-    }
-    for (size_t index = 0u; index < sizeof(lengths)/sizeof(*lengths); index++) {
-        retained.token = snapshot;
-        retained.token.length = lengths[index];
-        assert(!petta_eval_callable_authority_current(&retained));
-        checks++;
-    }
-    retained.token = snapshot;
-    SymbolTable alternate;
-    symbol_table_init(&alternate);
-    SymbolTable *prior_symbols = g_symbols;
-    g_symbols = &alternate;
-    assert(!petta_eval_callable_authority_current(&retained));
-    g_symbols = prior_symbols;
-    symbol_table_free(&alternate);
-    assert(petta_eval_callable_authority_current(&retained));
+    assert(!petta_eval_machine_answer_authority_token(NULL, &again));
+    assert(!petta_eval_machine_answer_authority_token(&context, NULL));
     checks += 2u;
-    eval_set_library_context(NULL);
-    assert(!petta_eval_callable_authority_current(&retained));
-    eval_set_library_context(library);
-    context.library_context = NULL;
-    assert(!petta_eval_callable_authority_current(&retained));
-    context.library_context = library;
-    assert(petta_eval_callable_authority_current(&retained));
-    assert(!petta_eval_machine_answer_authority_current(NULL, &snapshot));
-    assert(!petta_eval_machine_answer_authority_current(&context, NULL));
-    checks += 4u;
     eval_set_library_context(previous);
     cetta_library_context_free(library);
     free(library);
@@ -3166,8 +3138,7 @@ static unsigned scalar_callable_admission(void) {
     assert(prepared_calls == 0u && prepared_attempts == 0u);
     petta_eval_open_release_pure_callable(&context, native_plan);
     void *compiled = petta_eval_open_prepare_pure_callable(&context, &space, &owner, pure, 1u);
-    assert(compiled && !petta_eval_open_callable_answers_only(&context, compiled));
-    assert(!petta_eval_open_callable_answers_only(&context, NULL));
+    assert(compiled);
     Atom *arguments[] = {atom_int(&source, 5)};
     CettaCallOutcome result = {0};
     assert(petta_eval_open_execute_pure_callable(&context, compiled, &owner,
@@ -3179,7 +3150,6 @@ static unsigned scalar_callable_admission(void) {
         fixture_atom(&source, "(= (ScalarEntryRevision) changed)")));
     assert(!cetta_prepared_pure_program_is_current(
         ((PettaPreparedCallable *)compiled)->program));
-    assert(!petta_eval_open_callable_answers_only(&context, compiled));
     size_t stale_live = arena_accounted_live_bytes(&owner);
     result = (CettaCallOutcome){0};
     assert(!petta_eval_open_execute_pure_callable(&context, compiled, &owner,
@@ -4270,7 +4240,7 @@ static unsigned source_invocation_plans(void) {
     PettaMachineHost dispatch_host = petta_eval_machine_host(&dispatch_context, -1,
         false, false, false, false, petta_eval_machine_match_semantics(dispatch_library, false));
     dispatch_host.execute_prepared_pure_call = NULL;
-    dispatch_host.open_answer_cursor = NULL;
+    dispatch_host.execute_prepared_pure_region = NULL;
     dispatch_host.open_relation_cursor = NULL;
     /* A retained stage owns the operation even when its physical wrapper
      * still spells the other one. The held argument contains executable data. */
@@ -4886,7 +4856,7 @@ static unsigned source_first_success_plans(void) {
         PettaMachineHost ordinary = host;
         ordinary.unlimited_transition_budget = true;
         ordinary.execute_prepared_pure_call = NULL;
-        ordinary.open_answer_cursor = NULL;
+        ordinary.execute_prepared_pure_region = NULL;
         ordinary.open_relation_cursor = NULL;
         PettaMachine machine;
         assert(petta_machine_init_with_plan(&machine, &space, &arena, call, &selected, NULL, &ordinary));
@@ -4919,7 +4889,7 @@ static unsigned source_first_success_plans(void) {
     PettaMachineHost default_host = host;
     default_host.unlimited_transition_budget = true;
     default_host.execute_prepared_pure_call = NULL;
-    default_host.open_answer_cursor = NULL;
+    default_host.execute_prepared_pure_region = NULL;
     default_host.open_relation_cursor = NULL;
     PettaMachine default_machine;
     assert(petta_machine_init_with_plan(&default_machine, &space, &arena,
@@ -4937,7 +4907,7 @@ static unsigned source_first_success_plans(void) {
     PettaMachineHost observing = host;
     observing.unlimited_transition_budget = true;
     observing.execute_prepared_pure_call = NULL;
-    observing.open_answer_cursor = NULL;
+    observing.execute_prepared_pure_region = NULL;
     observing.open_relation_cursor = NULL;
     PettaMachine machine;
     assert(petta_machine_init_with_plan(&machine, &space, &arena, escaping,
@@ -5412,7 +5382,7 @@ static unsigned prepared_worker_availability(void) {
             petta_eval_machine_match_semantics(NULL, false));
         bool available = fuel < 0 && !prepared_pure_reference_enabled();
         assert(!!host.execute_prepared_pure_call == available);
-        assert(!!host.open_answer_cursor == available);
+        assert(!!host.execute_prepared_pure_region == available);
         checks++;
     }
     CettaEvalEpisode tracker = {.budget_limited = true};
@@ -5420,7 +5390,7 @@ static unsigned prepared_worker_availability(void) {
     PettaMachineHost inherited = petta_eval_machine_host(&context, -1,
         false, false, false, false,
         petta_eval_machine_match_semantics(NULL, false));
-    assert(!inherited.execute_prepared_pure_call && !inherited.open_answer_cursor);
+    assert(!inherited.execute_prepared_pure_call && !inherited.execute_prepared_pure_region);
     g_eval_completion_tracker = NULL;
     return checks + 1u;
 }
@@ -6408,6 +6378,10 @@ static unsigned he_instruction_completion_controls(bool receipts) {
             g_eval_completion_tracker = NULL;
             CettaCount effects = space_length64(&space) - before;
             bool expected_effect = cases[sample].effect && (demand == 1u || demand == 2u);
+            if (effects > (expected_effect ? 1u : 0u))
+                fprintf(stderr, "HE completion effect count: profile=%u sample=%u demand=%u canonical=%u tail=%u credits=%u effects=%" PRIu64 "\n",
+                        profile, sample, demand, canonical, tail, credits[purse],
+                        (uint64_t)effects);
             assert(effects <= (expected_effect ? 1u : 0u));
             if (episode.completion == CETTA_EVAL_COMPLETE) {
                 assert(outcomes.len == cases[sample].count);
@@ -6864,7 +6838,7 @@ static unsigned lexical_packet_controls(void) {
 typedef struct {
     uint32_t arity;
     Atom *first, *second;
-    unsigned prepares, calls, releases, inquiries, availability_reads;
+    unsigned prepares, calls, releases, inquiries;
 } ProgramOperandProbe;
 
 static void program_operand_check(ProgramOperandProbe *probe,
@@ -6907,13 +6881,6 @@ static void *program_operand_prepare(void *context, Space *space, Arena *arena,
     return probe;
 }
 
-
-static bool program_operand_answers_only(void *context, const void *prepared) {
-    ProgramOperandProbe *probe = context;
-    assert(prepared == probe);
-    probe->availability_reads++;
-    return false;
-}
 
 static bool program_operand_execute(void *context, void *prepared, Arena *arena,
         Atom *const *operands, uint32_t arity, CettaCallOutcome *outcome) {
@@ -7110,7 +7077,6 @@ static unsigned callable_preparation_retry_controls(void) {
         CettaOpenEquationRuntime runtime = {.context = &probe,
             .prepare_pure_callable = callable_retry_prepare,
             .execute_pure_callable = callable_retry_execute,
-            .callable_answers_only = petta_eval_open_callable_answers_only,
             .release_pure_callable = petta_eval_open_release_pure_callable,
             .compile_callable = callable_retry_compile,
             .head_callable = petta_eval_open_head_callable,
@@ -7215,7 +7181,6 @@ static unsigned callable_signature_reuse_controls(void) {
         CettaOpenEquationRuntime runtime = {.context = &probe,
             .prepare_pure_callable = program_operand_prepare,
             .execute_pure_callable = program_operand_execute,
-            .callable_answers_only = program_operand_answers_only,
             .release_pure_callable = program_operand_release};
         Atom *arguments[] = {atom_int(&source, counts[run]), callable};
         CettaOpenEquationCursor *cursor = cetta_open_equation_cursor_open(
@@ -7226,7 +7191,7 @@ static unsigned callable_signature_reuse_controls(void) {
             result.kind == CETTA_CALL_VALUE && atom_is_symbol(result.term, "done"));
         assert(cetta_open_equation_cursor_next(cursor, NULL, &result, NULL) == CETTA_OPEN_EQUATION_EXHAUSTED);
         assert(probe.calls == counts[run] && probe.prepares == 1u &&
-            probe.availability_reads == 1u && observed_callable_arity_reads == 2u);
+            observed_callable_arity_reads == 2u);
         cetta_open_equation_cursor_close(cursor);
         assert(probe.releases == 1u);
         observing_callable_identity = false;
@@ -7243,6 +7208,137 @@ static unsigned callable_signature_reuse_controls(void) {
 
 /* Real lexical compilation and native entry, followed by the search
  * machine's ordinary host completion of the retained OEM packet. */
+/* An equation as a document's equations are prepared before they are
+ * planned: each written lambda of its body becomes a callable value. */
+static void add_document_equation(Space *space, Arena *owner, const char *text) {
+    Atom *form = fixture_atom(owner, text);
+    Atom *scoped = petta_scope_lambda_children(owner, form, 2u, 0u, 0u);
+    assert(scoped && scoped->kind == ATOM_EXPR && scoped->expr.len == 3u);
+    Atom *body = petta_call_output_closure(owner, scoped->expr.elems[2], 0u);
+    assert(body);
+    Atom *equation = body == scoped->expr.elems[2] ? scoped
+        : atom_expr3(owner, scoped->expr.elems[0], scoped->expr.elems[1], body);
+    PettaProgram *program = g_library_context->petta_program;
+    const PettaPlanNode *plan = petta_program_plan_dynamic_add(program, equation);
+    assert(plan);
+    CettaCount row = space_length64(space);
+    space_add(space, equation);
+    assert(petta_program_note_add(program, space, space_get_at64(space, row), plan));
+}
+
+/* A native's raise inside the body of a callable applied through a variable
+ * head, a dispatch decided at run time, fails that path alone and leaves the
+ * call's other alternatives (DispatchErrorScope); a written lambda is a
+ * direct call, and a native called directly raises to the caller.  Every
+ * host reading agrees: the open tier, register code and the machine's own
+ * choices. */
+static unsigned dispatch_raise_controls(void) {
+    CettaLibraryContext *library = calloc(1u, sizeof(*library));
+    assert(library);
+    cetta_library_context_init_for_language_profile(library, CETTA_LANGUAGE_PETTA, NULL);
+    eval_set_library_context(library);
+    Arena source;
+    arena_init(&source);
+    Space space;
+    space_init(&space);
+    const char *definitions[] = {
+        "(= (raise-inner $x $n) (Inner $x $n $n))",
+        "(= (raise-direct $x) (let $v (__cetta_lib_json_parse_v1 $x) (pair $v $v)))",
+        "(= (raise-written) ((|-> ($x) (__cetta_lib_json_parse_v1 $x)) 1))",
+        "(= (raise-written-body) ((|-> ($x) (raise-inner $x (__cetta_lib_json_parse_v1 $x))) 1))",
+        "(= (raise-driver) (let $f (|-> ($x) (__cetta_lib_json_parse_v1 $x)) (let $v ($f 1) (pair $v $v))))",
+        "(= (raise-body) (let $f (|-> ($x) (raise-inner $x (__cetta_lib_json_parse_v1 $x))) (let $v ($f 1) (pair $v $v))))",
+        "(= (raise-tail) (let $f (|-> ($x) (__cetta_lib_json_parse_v1 $x)) ($f 1)))",
+        "(= (raise-alternative) (let $f (|-> ($x) (__cetta_lib_json_parse_v1 $x)) ($f 1)))",
+        "(= (raise-alternative) after)",
+        "(= (raise-native-head) (let $f __cetta_lib_json_parse_v1 ($f 1)))",
+    };
+    for (size_t index = 0u; index < sizeof(definitions) / sizeof(*definitions); index++)
+        add_document_equation(&space, &source, definitions[index]);
+    const struct { const char *query, *value; bool dispatched; } cases[] = {
+        {"(raise-direct 1)", "(pair 7 7)", false},
+        {"(raise-written)", "7", false},
+        {"(raise-written-body)", "(Inner 1 7 7)", false},
+        {"(raise-driver)", "(pair 7 7)", true},
+        {"(raise-body)", "(pair (Inner 1 7 7) (Inner 1 7 7))", true},
+        {"(raise-tail)", "7", true},
+        {"(raise-alternative)", "7", true},
+        {"(raise-native-head)", "7", true},
+    };
+    prepared_head = symbol_intern_cstr(g_symbols, "__cetta_lib_json_parse_v1");
+    prepared_fixture = true;
+    unsigned checks = 0u, mismatches = 0u;
+    for (size_t item = 0u; item < sizeof(cases) / sizeof(*cases); item++)
+    for (unsigned raising = 0u; raising < 2u; raising++)
+    for (unsigned reading = 0u; reading < 3u; reading++) {
+        Arena execution;
+        arena_init_detached(&execution);
+        PettaEvalMachineContext context = {.fuel = -1, .library_context = library,
+            .semantic_authority_epoch = 1u, .prepared_pure_cache = {.root_space = &space}};
+        PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
+            false, false, petta_eval_machine_match_semantics(library, false));
+        if (reading >= 1u)
+            host.open_relation_cursor = NULL;
+        if (reading >= 2u) {
+            host.execute_prepared_pure_call = NULL;
+            host.execute_prepared_pure_region = NULL;
+        }
+        prepared_mode = raising ? 4u : 0u;
+        prepared_calls = prepared_attempts = prepared_effects = 0u;
+        PettaMachine machine;
+        assert(petta_machine_init(&machine, &space, &execution,
+            fixture_atom(&execution, cases[item].query), NULL, &host));
+        unsigned answers = 0u, raised = 0u, after = 0u;
+        PettaMachineStep step;
+        for (;;) {
+            Atom *answer = NULL;
+            Bindings environment;
+            step = petta_machine_next(&machine, &answer, &environment);
+            if (step == PETTA_MACHINE_STEP_ANSWER) {
+                Atom *value = bindings_apply_if_vars(&environment, &execution, answer);
+                bool was_raised = petta_machine_last_answer_raised(&machine);
+                if (atom_is_symbol(value, "after"))
+                    after++;
+                else if (was_raised) {
+                    assert(atom_eq(value, fixture_atom(&execution, "(Error 7 fixture)")));
+                    raised++;
+                } else
+                    assert(atom_eq(value, fixture_atom(&execution, cases[item].value)));
+                answers++;
+            }
+            bindings_free(&environment);
+            if (step != PETTA_MACHINE_STEP_ANSWER || raised)
+                break;
+        }
+        bool alternative = item == 6u;
+        unsigned expected = !raising ? 1u + alternative
+            : cases[item].dispatched ? alternative : 1u;
+        bool pending = petta_eval_take_raise() != NULL;
+        if (answers != expected || after != alternative ||
+            raised != (raising && !cases[item].dispatched) ||
+            (!raised && step != PETTA_MACHINE_STEP_EXHAUSTED) ||
+            prepared_calls != 1u || prepared_effects || pending) {
+            fprintf(stderr, "dispatch raise %s raising=%u reading=%u answers=%u raised=%u after=%u step=%u calls=%u pending=%u\n",
+                cases[item].query, raising, reading, answers, raised, after, step,
+                prepared_calls, pending);
+            mismatches++;
+        }
+        petta_machine_destroy(&machine);
+        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        arena_free(&execution);
+        checks += 4u;
+    }
+    prepared_fixture = false;
+    space_free(&space);
+    arena_free(&source);
+    eval_set_library_context(NULL);
+    cetta_library_context_free(library);
+    free(library);
+    assert(!mismatches);
+    printf("PASS: %u dispatched-body raise controls fail the raising path alone\n", checks);
+    return checks;
+}
+
 static unsigned lexical_native_tail_controls(void) {
     CettaLibraryContext *library = calloc(1u, sizeof(*library));
     assert(library);
@@ -7280,20 +7376,11 @@ static unsigned lexical_native_tail_controls(void) {
     prepared_calls = prepared_attempts = 0u;
     for (size_t index = 0u; index < sizeof(refusals) / sizeof(*refusals); index++) {
         Atom *callable = petta_capture_lambda(&source, fixture_atom(&source, refusals[index]), NULL);
+        /* None of these is register code with one answer: each runs as
+         * the open cursor's own program, before any native is entered. */
         PettaPreparedCallable *plan = petta_eval_open_prepare_pure_callable(
             &compile_context, &space, &owner, callable, 1u);
-        if (index == 1u) {
-            assert(callable && !plan && !prepared_calls && !prepared_attempts);
-            checks += 2u;
-            continue;
-        }
-        assert(callable && plan && plan->body_authority);
-        Atom *args[] = {atom_int(&source, 1)};
-        CettaCallOutcome refused;
-        assert(!petta_eval_open_execute_pure_callable(&compile_context, plan,
-            &owner, args, 1u, &refused));
-        assert(!prepared_calls && !prepared_attempts);
-        petta_eval_open_release_pure_callable(&compile_context, plan);
+        assert(callable && !plan && !prepared_calls && !prepared_attempts);
         checks += 2u;
     }
     Atom *callable = petta_capture_lambda(&source, fixture_atom(&source,
@@ -7357,6 +7444,9 @@ static unsigned lexical_native_tail_controls(void) {
         assert(cetta_library_petta_translator_rule_set(library, prepared_head, false));
         prepared_mode = modes[index];
         prepared_calls = prepared_attempts = prepared_effects = 0u;
+        SymbolId unrelated = symbol_intern_cstr(g_symbols, "body-authority-unrelated");
+        bool unrelated_before = cetta_library_petta_translator_rule_contains(library, unrelated);
+        CettaCount program_before = space_length64(&space);
         Arena execution;
         arena_init_detached(&execution);
         PettaEvalMachineContext context = {.fuel = -1, .library_context = library,
@@ -7400,26 +7490,46 @@ static unsigned lexical_native_tail_controls(void) {
                         assert(atom_is_error(payload));
                     if (prepared_mode == 7u)
                         assert(atom_is_symbol(payload, "Empty"));
+                    if (prepared_mode == 25u || prepared_mode == 27u)
+                        assert(atom_eq(payload, atom_int(&execution, 17)));
                 }
             }
             bindings_free(&bindings);
             if (step != PETTA_MACHINE_STEP_ANSWER || stop_early)
                 break;
         }
-        if (prepared_calls != 1u || prepared_attempts != 1u)
+        /* The driver's callable is register code, which enters its native
+         * through the prepared view; the body's callable is not, and its
+         * native is an ordinary call. */
+        unsigned expected_attempts = body_route ? 0u : 1u;
+        if (prepared_calls != 1u || prepared_attempts != expected_attempts)
             fprintf(stderr, "lexical native mode=%u body=%u calls=%u attempts=%u count=%u step=%u\n",
                 prepared_mode, body_route, prepared_calls, prepared_attempts, count, step);
-        assert(prepared_calls == 1u && prepared_attempts == 1u);
+        assert(prepared_calls == 1u && prepared_attempts == expected_attempts);
         if (!(stop_early && count)) {
+            /* A native that changes the program (25 adds an equation of an
+             * unrelated head, 27 turns an unrelated translator rule) answers
+             * as entered: its callers are decided when reached against the
+             * current program, and nothing they reach changed.  A raise (4)
+             * inside the body of `$f`, a dispatch decided at run time, fails
+             * that path alone (DispatchErrorScope). */
             unsigned expected = prepared_mode == 2u ? 3u
-                : prepared_mode == 3u || prepared_mode == 8u || prepared_mode == 10u ||
-                  prepared_mode == 15u || prepared_mode == 20u || prepared_mode == 25u || prepared_mode == 27u ? 0u
+                : prepared_mode == 3u || prepared_mode == 4u || prepared_mode == 8u ||
+                  prepared_mode == 10u || prepared_mode == 15u || prepared_mode == 20u ? 0u
                 : prepared_mode == 14u || prepared_mode == 17u || prepared_mode == 19u ? 2u : 1u;
-            assert(count == expected);
-            assert(step == (prepared_mode == 8u || prepared_mode == 20u ? PETTA_MACHINE_STEP_SUSPENDED
+            PettaMachineStep expected_step = prepared_mode == 8u || prepared_mode == 20u
+                ? PETTA_MACHINE_STEP_SUSPENDED
                 : prepared_mode == 10u ? PETTA_MACHINE_STEP_HOST_ERROR
-                : prepared_mode == 25u || prepared_mode == 27u ? PETTA_MACHINE_STEP_INVALIDATED : PETTA_MACHINE_STEP_EXHAUSTED));
+                : PETTA_MACHINE_STEP_EXHAUSTED;
+            if (count != expected || step != expected_step)
+                fprintf(stderr, "lexical native mode=%u body=%u count=%u expected=%u step=%u expected_step=%u effects=%u\n",
+                    prepared_mode, body_route, count, expected, step, expected_step, prepared_effects);
+            assert(count == expected);
+            assert(step == expected_step);
         }
+        assert(space_length64(&space) == program_before + (prepared_mode == 25u ? 1u : 0u));
+        assert(cetta_library_petta_translator_rule_contains(library, unrelated) ==
+            (prepared_mode == 27u ? !unrelated_before : unrelated_before));
         if (step != PETTA_MACHINE_STEP_ANSWER) {
             Atom *again = NULL;
             Bindings again_bindings;
@@ -7483,7 +7593,7 @@ static unsigned lexical_native_tail_controls(void) {
         if (!early)
             assert(step == PETTA_MACHINE_STEP_EXHAUSTED && count == 9u &&
                 counts[0][0] == 4u && counts[0][1] == 2u && counts[1][0] == 2u && counts[1][1] == 1u);
-        assert(prepared_calls == (early ? 2u : 4u) && prepared_attempts == prepared_calls);
+        assert(prepared_calls == (early ? 2u : 4u) && prepared_attempts == 0u);
         unsigned calls = prepared_calls;
         petta_machine_destroy(&machine);
         assert(prepared_calls == calls);
@@ -7502,59 +7612,8 @@ static unsigned lexical_native_tail_controls(void) {
     return checks;
 }
 
-typedef struct {
-    PettaEvalMachineContext context;
-    size_t peak_live;
-    unsigned pulls;
-    Arena *caller_arena;
-    unsigned borrowed_returns;
-    unsigned owned_returns;
-} OemBodyRetentionProbe;
-
-static CettaPreparedPureAnswerCursor *oem_body_probe_open(void *context, void *prepared,
-        Arena *arena, Atom *const *arguments, uint32_t arity) {
-    OemBodyRetentionProbe *probe = context;
-    probe->caller_arena = arena;
-    return petta_eval_open_callable_answers(&probe->context, prepared, arena, arguments, arity);
-}
-
-static CettaOwnedExecutionStep oem_body_retention_next(void *context, Space *space,
-        CettaPreparedPureAnswerCursor *cursor, CettaOwnedReturn *returned,
-        CettaEvalCompletion *completion) {
-    OemBodyRetentionProbe *probe = context;
-    probe->pulls++;
-    CettaOwnedExecutionStep step = petta_eval_machine_next_answer_cursor(
-        &probe->context, space, cursor, returned, completion);
-    CettaPreparedPureCursorStorage storage = cetta_prepared_pure_answer_cursor_storage(cursor);
-    if (storage.live_bytes > probe->peak_live)
-        probe->peak_live = storage.live_bytes;
-    if (step == CETTA_OWNED_EXECUTION_RETURN && probe->caller_arena) {
-        if (cetta_prepared_pure_answer_cursor_uses_arena(cursor, probe->caller_arena))
-            probe->borrowed_returns++;
-        else
-            probe->owned_returns++;
-    }
-    return step;
-}
-
 /* Rejected partial matches restore the caller while the same callee
  * retains its remaining alternatives and committed effects. */
-
-static CettaOwnedExecutionStep oem_body_probe_enter(void *context, void *prepared,
-        Arena *arena, Atom *const *arguments, uint32_t arity,
-        CettaPreparedPureAnswerCursor **remaining, CettaOwnedReturn *returned,
-        CettaEvalCompletion *completion) {
-    OemBodyRetentionProbe *probe = context;
-    probe->caller_arena = arena;
-    CettaOwnedExecutionStep step = petta_eval_open_enter_callable_answers(
-        &probe->context, prepared, arena, arguments, arity, remaining, returned, completion);
-    if (step == CETTA_OWNED_EXECUTION_RETURN) {
-        probe->pulls++;
-        probe->borrowed_returns++;
-    }
-    return step;
-}
-
 static unsigned relational_body_destination_controls(void) {
     CettaLibraryContext *library = calloc(1u, sizeof(*library));
     assert(library);
@@ -7611,15 +7670,11 @@ static unsigned relational_body_destination_controls(void) {
         {"rel-nonlinear", 3u, {"(Result 9)", "(Result 9)", "(Result 9)"}, 2u, "(Result 9)"},
         {"rel-wrapped", 3u, {"(Result 9)", "(Result 9)", "(Result 9)"}, 2u, "(Result 9)"},
     };
-    Atom *callable = petta_capture_lambda(&source, fixture_atom(&source,
-        "(|-> ($x) (rel-inner $x (__cetta_lib_json_parse_v1 $x)))"), NULL);
-    Atom *choices_callable = petta_capture_lambda(&source, fixture_atom(&source,
-        "(|-> ($x) (rel-choice-inner $x (__cetta_lib_json_parse_v1 $x)))"), NULL);
-    Atom *mixed_callable = petta_capture_lambda(&source, fixture_atom(&source,
-        "(|-> ($x) (rel-mixed-inner $x (__cetta_lib_json_parse_v1 $x)))"), NULL);
-    Atom *wrapped_callable = petta_capture_lambda(&source, fixture_atom(&source,
-        "(|-> ($x) (rel-wrap (rel-choice-inner $x (__cetta_lib_json_parse_v1 $x))))"), NULL);
-    assert(callable && choices_callable && mixed_callable && wrapped_callable);
+    const char *callable = "(|-> ($x) (rel-inner $x (__cetta_lib_json_parse_v1 $x)))";
+    const char *choices_callable = "(|-> ($x) (rel-choice-inner $x (__cetta_lib_json_parse_v1 $x)))";
+    const char *mixed_callable = "(|-> ($x) (rel-mixed-inner $x (__cetta_lib_json_parse_v1 $x)))";
+    const char *wrapped_callable =
+        "(|-> ($x) (rel-wrap (rel-choice-inner $x (__cetta_lib_json_parse_v1 $x))))";
     prepared_head = symbol_intern_cstr(g_symbols, "__cetta_lib_json_parse_v1");
     prepared_fixture = true;
     unsigned checks = 0u;
@@ -7629,68 +7684,58 @@ static unsigned relational_body_destination_controls(void) {
         bool effects = variant == 1u;
         Arena answers;
         arena_init_detached(&answers);
-        OemBodyRetentionProbe probe = {.context = {.library_context = library,
-            .fuel = -1, .semantic_authority_epoch = 1u}};
-        CettaOpenEquationHost host = petta_eval_open_compile_host(&probe.context, &space, false);
-        uint32_t arity = item == 4u ? 2u : 1u;
-        const char *reason = NULL;
-        CettaOpenEquationProgram *program = cetta_open_equation_program_compile(
-            library->petta_program, &space, symbol_intern_cstr(g_symbols, cases[item].head),
-            arity, &host, &reason);
-        if (!program) fprintf(stderr, "relational body compile %s: %s\n", cases[item].head, reason);
-        assert(program);
-        CettaOpenEquationRuntime runtime = {.context = &probe,
-            .prepare_pure_callable = petta_eval_open_prepare_pure_callable,
-            .execute_pure_callable = petta_eval_open_execute_pure_callable,
-            .callable_answers_only = petta_eval_open_callable_answers_only,
-            .open_callable_answers = oem_body_probe_open,
-            .enter_callable_answers = oem_body_probe_enter,
-            .next_callable_answer = oem_body_retention_next,
-            .release_pure_callable = petta_eval_open_release_pure_callable,
-            .head_callable = petta_eval_open_head_callable,
-            .builtin_allowed = petta_eval_machine_builtin_allowed,
-            .function_registered = petta_eval_open_function_registered,
-            .boolean_value = petta_eval_machine_boolean_value, .open_head_is_data = true};
-        Atom *arguments[] = {item == 10u ? wrapped_callable : item == 9u ? mixed_callable : variant == 2u ? choices_callable : callable, fixture_atom(&source, "(Inner 1 7 7)")};
-        CettaOpenEquationCursor *cursor = cetta_open_equation_cursor_open(
-            program, &answers, arguments, arity, NULL, NULL, 0u, &runtime);
-        assert(cursor);
+        PettaEvalMachineContext context = {.library_context = library,
+            .fuel = -1, .semantic_authority_epoch = 1u,
+            .prepared_pure_cache = {.root_space = &space}};
+        PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
+            false, false, petta_eval_machine_match_semantics(library, false));
+        const char *argument = item == 10u ? wrapped_callable : item == 9u ? mixed_callable
+            : variant == 2u ? choices_callable : callable;
+        char text[256];
+        assert(snprintf(text, sizeof(text), item == 4u ? "(%s %s (Inner 1 7 7))" : "(%s %s)",
+            cases[item].head, argument) < (int)sizeof(text));
+        PettaMachine machine;
+        assert(petta_machine_init(&machine, &space, &answers, fixture_atom(&answers, text),
+            NULL, &host));
         prepared_mode = effects ? 14u : variant == 2u ? 0u : 2u;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
         unsigned count = 0u;
         unsigned expected = item >= 9u && variant == 2u ? 1u
             : effects ? cases[item].effect_count : cases[item].count;
-        CettaOpenEquationStep step;
-        CettaCallOutcome returned;
-        while ((step = cetta_open_equation_cursor_next(cursor, NULL, &returned, NULL)) ==
-                CETTA_OPEN_EQUATION_ANSWER) {
-            assert(count < expected && returned.kind == CETTA_CALL_VALUE &&
-                returned.result_form == CETTA_CALL_RESULT_COMPLETED_VALUE);
-            const char *observation = effects ? cases[item].effect_answer : cases[item].answers[count];
-            assert(observation && atom_eq(returned.term, fixture_atom(&answers, observation)));
-            count++;
-            if (early)
+        PettaMachineStep step;
+        for (;;) {
+            Atom *answer = NULL;
+            Bindings environment;
+            step = petta_machine_next(&machine, &answer, &environment);
+            if (step == PETTA_MACHINE_STEP_ANSWER) {
+                Atom *value = bindings_apply_if_vars(&environment, &answers, answer);
+                const char *observation = count < expected
+                    ? effects ? cases[item].effect_answer : cases[item].answers[count] : NULL;
+                if (!observation || !atom_eq(value, fixture_atom(&answers, observation))) {
+                    fprintf(stderr, "relational body %s variant=%u count=%u value=",
+                        cases[item].head, variant, count);
+                    atom_print(value, stderr);
+                    fputc('\n', stderr);
+                }
+                assert(observation && atom_eq(value, fixture_atom(&answers, observation)));
+                count++;
+            }
+            bindings_free(&environment);
+            if (step != PETTA_MACHINE_STEP_ANSWER || early)
                 break;
-            assert(cetta_open_equation_cursor_detach(cursor, &answers));
         }
-        if (step != CETTA_OPEN_EQUATION_ANSWER && step != CETTA_OPEN_EQUATION_EXHAUSTED)
-            fprintf(stderr, "relational body %s effects=%u early=%u count=%u step=%u reason=%u calls=%u attempts=%u\n",
-                cases[item].head, effects, early, count, step,
-                cetta_open_equation_cursor_handoff(cursor), prepared_calls, prepared_attempts);
+        if (step != PETTA_MACHINE_STEP_ANSWER && step != PETTA_MACHINE_STEP_EXHAUSTED)
+            fprintf(stderr, "relational body %s effects=%u early=%u count=%u step=%u calls=%u\n",
+                cases[item].head, effects, early, count, step, prepared_calls);
         assert(count == (early && expected ? 1u : expected));
         if (!early || !count)
-            assert(step == CETTA_OPEN_EQUATION_EXHAUSTED);
-        assert(prepared_calls == 1u && prepared_attempts == 1u && probe.pulls);
-        if (variant == 2u)
-            assert(probe.borrowed_returns > 0u);
-        else
-            assert(probe.owned_returns > 0u && !probe.borrowed_returns);
+            assert(step == PETTA_MACHINE_STEP_EXHAUSTED);
+        assert(prepared_calls == 1u);
         unsigned committed = prepared_effects;
         assert(committed == (effects ? 2u : 0u));
-        cetta_open_equation_cursor_close(cursor);
-        assert(prepared_calls == 1u && prepared_attempts == 1u && prepared_effects == committed);
-        cetta_open_equation_program_release(program);
-        prepared_pure_program_cache_free(&probe.context.prepared_pure_cache);
+        petta_machine_destroy(&machine);
+        assert(prepared_calls == 1u && prepared_effects == committed);
+        prepared_pure_program_cache_free(&context.prepared_pure_cache);
         arena_free(&answers);
         checks++;
     }
@@ -7703,9 +7748,10 @@ static unsigned relational_body_destination_controls(void) {
     return checks;
 }
 
-/* A failed evacuation after native entry is terminal. Re-entering source
- * would duplicate the effect even though no answer has been published. */
-static unsigned borrowed_collection_failure_control(void) {
+/* The open cursor's own frames keep a native's answer through collection
+ * after its entry: the call answers once and the native is never entered
+ * again, so its effect is not duplicated. */
+static unsigned oem_native_collection_control(void) {
     CettaLibraryContext *library = calloc(1u, sizeof(*library));
     assert(library);
     cetta_library_context_init_for_language_profile(library, CETTA_LANGUAGE_PETTA, NULL);
@@ -7743,22 +7789,20 @@ static unsigned borrowed_collection_failure_control(void) {
     assert(payload);
     Arena execution;
     arena_init_detached(&execution);
-    OemBodyRetentionProbe probe = {.context = {.fuel = -1,
-        .library_context = library, .semantic_authority_epoch = 1u}};
-    CettaOpenEquationHost host = petta_eval_open_compile_host(&probe.context, &space, false);
+    PettaEvalMachineContext context = {.fuel = -1,
+        .library_context = library, .semantic_authority_epoch = 1u};
+    CettaOpenEquationHost host = petta_eval_open_compile_host(&context, &space, false);
     const char *reason = NULL;
     CettaOpenEquationProgram *program = cetta_open_equation_program_compile(
         library->petta_program, &space, symbol_intern_cstr(g_symbols, "capacity-driver"),
         2u, &host, &reason);
     assert(program);
-    CettaOpenEquationRuntime runtime = {.context = &probe,
+    CettaOpenEquationRuntime runtime = {.context = &context,
         .prepare_pure_callable = petta_eval_open_prepare_pure_callable,
         .execute_pure_callable = petta_eval_open_execute_pure_callable,
-        .callable_answers_only = petta_eval_open_callable_answers_only,
-        .open_callable_answers = oem_body_probe_open,
-        .enter_callable_answers = oem_body_probe_enter,
-        .next_callable_answer = oem_body_retention_next,
         .release_pure_callable = petta_eval_open_release_pure_callable,
+        .compile_callable = petta_eval_open_compile_callable,
+        .invoke_native = petta_eval_open_invoke_native,
         .head_callable = petta_eval_open_head_callable,
         .builtin_allowed = petta_eval_machine_builtin_allowed,
         .function_registered = petta_eval_open_function_registered,
@@ -7776,20 +7820,23 @@ static unsigned borrowed_collection_failure_control(void) {
     prepared_calls = prepared_attempts = prepared_effects = 0u;
     CettaCallOutcome returned = cetta_call_failure();
     CettaOpenEquationStep step = cetta_open_equation_cursor_next(cursor, NULL, &returned, NULL);
-    if (step != CETTA_OPEN_EQUATION_FAULT)
-        fprintf(stderr, "borrowed collection failure: step=%u calls=%u attempts=%u effects=%u\n",
-            step, prepared_calls, prepared_attempts, prepared_effects);
-    assert(step == CETTA_OPEN_EQUATION_FAULT &&
-        cetta_open_equation_cursor_handoff(cursor) == CETTA_OPEN_EQUATION_HANDOFF_CAPACITY);
-    assert(prepared_calls == 1u && prepared_attempts == 1u && prepared_effects == 1u &&
-        probe.borrowed_returns == 1u && !probe.owned_returns);
+    if (step != CETTA_OPEN_EQUATION_ANSWER)
+        fprintf(stderr, "native collection: step=%u calls=%u effects=%u\n",
+            step, prepared_calls, prepared_effects);
+    assert(step == CETTA_OPEN_EQUATION_ANSWER && returned.kind == CETTA_CALL_VALUE);
+    Atom *result = returned.term;
+    assert(result && result->kind == ATOM_EXPR && result->expr.len == 3u &&
+        atom_is_symbol(result->expr.elems[0], "Result") &&
+        atom_eq(result->expr.elems[1], payload) &&
+        atom_eq(result->expr.elems[2], atom_int(&execution, 9)));
+    assert(prepared_calls == 1u && prepared_effects == 1u);
     assert(cetta_open_equation_cursor_next(cursor, NULL, &returned, NULL) ==
-        CETTA_OPEN_EQUATION_HANDOFF);
+        CETTA_OPEN_EQUATION_EXHAUSTED);
     assert(prepared_calls == 1u && prepared_effects == 1u);
     cetta_open_equation_cursor_close(cursor);
     assert(prepared_calls == 1u && prepared_effects == 1u);
     cetta_open_equation_program_release(program);
-    prepared_pure_program_cache_free(&probe.context.prepared_pure_cache);
+    prepared_pure_program_cache_free(&context.prepared_pure_cache);
     arena_free(&execution);
     prepared_fixture = false;
     g_eval_gc.enabled = was_enabled;
@@ -7802,8 +7849,8 @@ static unsigned borrowed_collection_failure_control(void) {
     return 5u;
 }
 
-/* A callee can loan one final result, or retain a single shared graph for
- * repeated results, while the OEM caller collects and rolls back. */
+/* A callable whose native answers one value, or the same value twice, gives
+ * every answer the caller's payload while its caller collects and rolls back. */
 static unsigned oem_body_retention_controls(void) {
     CettaLibraryContext *library = calloc(1u, sizeof(*library));
     assert(library);
@@ -7840,82 +7887,66 @@ static unsigned oem_body_retention_controls(void) {
     for (unsigned early = 0u; early < 2u; early++) {
         Arena answers;
         arena_init_detached(&answers);
-        OemBodyRetentionProbe probe = {.context = {.library_context = library,
-            .fuel = -1, .semantic_authority_epoch = 1u}};
-        CettaOpenEquationHost host = petta_eval_open_compile_host(&probe.context, &space, false);
-        const char *reason = NULL;
-        CettaOpenEquationProgram *program = cetta_open_equation_program_compile(
-            library->petta_program, &space, symbol_intern_cstr(g_symbols, "body-retained-driver"),
-            2u, &host, &reason);
-        if (!program) fprintf(stderr, "retained body compile: %s\n", reason);
-        assert(program);
-        CettaOpenEquationRuntime runtime = {.context = &probe,
-            .prepare_pure_callable = petta_eval_open_prepare_pure_callable,
-            .execute_pure_callable = petta_eval_open_execute_pure_callable,
-            .callable_answers_only = petta_eval_open_callable_answers_only,
-            .open_callable_answers = petta_eval_open_callable_answers,
-            .enter_callable_answers = oem_body_probe_enter,
-            .next_callable_answer = oem_body_retention_next,
-            .release_pure_callable = petta_eval_open_release_pure_callable,
-            .head_callable = petta_eval_open_head_callable,
-            .builtin_allowed = petta_eval_machine_builtin_allowed,
-            .function_registered = petta_eval_open_function_registered,
-            .boolean_value = petta_eval_machine_boolean_value,
-            .open_head_is_data = true};
-        Atom *callable = petta_capture_lambda(&source, fixture_atom(&source,
-            "(|-> ($p) (body-retained-inner $p (__cetta_lib_json_parse_v1 $p)))"), NULL);
-        assert(callable);
-        Atom *args[] = {callable, payload};
-        CettaOpenEquationCursor *cursor = cetta_open_equation_cursor_open(
-            program, &answers, args, 2u, NULL, NULL, 0u, &runtime);
-        assert(cursor);
+        PettaEvalMachineContext context = {.library_context = library,
+            .fuel = -1, .semantic_authority_epoch = 1u,
+            .prepared_pure_cache = {.root_space = &space}};
+        PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
+            false, false, petta_eval_machine_match_semantics(library, false));
+        host.measure_stats = true;
+        Atom *query = atom_expr3(&answers, atom_symbol(&answers, "body-retained-driver"),
+            fixture_atom(&answers,
+                "(|-> ($p) (body-retained-inner $p (__cetta_lib_json_parse_v1 $p)))"),
+            payload);
+        PettaMachine machine;
+        assert(petta_machine_init(&machine, &space, &answers, query, NULL, &host));
         prepared_mode = frontier ? 26u : 24u;
         prepared_calls = prepared_attempts = 0u;
         unsigned count = 0u;
-        CettaCallOutcome returned;
-        CettaOpenEquationStep stop;
-        while ((stop = cetta_open_equation_cursor_next(cursor, NULL, &returned, NULL)) ==
-                CETTA_OPEN_EQUATION_ANSWER) {
-            Atom *value = returned.term;
-            assert(++count <= 2u && returned.kind == CETTA_CALL_VALUE &&
-                value->kind == ATOM_EXPR && value->expr.len == 3u &&
-                atom_eq(value->expr.elems[1], value->expr.elems[2]));
+        PettaMachineStep stop;
+        for (;;) {
+            Atom *answer = NULL;
+            Bindings environment;
+            stop = petta_machine_next(&machine, &answer, &environment);
+            if (stop != PETTA_MACHINE_STEP_ANSWER) {
+                bindings_free(&environment);
+                break;
+            }
+            Atom *value = bindings_apply_if_vars(&environment, &answers, answer);
+            assert(++count <= 2u && value && value->kind == ATOM_EXPR &&
+                value->expr.len == 3u && atom_eq(value->expr.elems[1], value->expr.elems[2]));
             Atom *inner = value->expr.elems[1];
             assert(inner->kind == ATOM_EXPR && inner->expr.len == 4u);
             for (unsigned i = 1u; i < 4u; i++)
                 assert(atom_eq(inner->expr.elems[i], payload));
+            bindings_free(&environment);
             if (early)
                 break;
         }
-        if (count != (frontier && !early ? 2u : 1u)) {
-            Atom *host_goal = NULL, *host_destination = NULL;
-            Atom *const *host_vars = NULL;
-            uint32_t host_count = 0u;
-            const PettaPlanNode *host_plan = NULL;
-            CettaOpenEquationHostMode mode;
-            bool host_recovers = false;
-            if (cetta_open_equation_cursor_host_goal(cursor, &host_goal, &host_destination,
-                    &host_vars, &host_count, &host_plan, &mode, &host_recovers)) {
-                fprintf(stderr, "retention host mode=%u goal=", mode);
-                atom_print(host_goal, stderr);
-                fputc(10, stderr);
-            }
-            fprintf(stderr, "retention frontier=%u early=%u count=%u stop=%u reason=%u pulls=%u calls=%u attempts=%u peak=%zu\n",
-                frontier, early, count, stop, cetta_open_equation_cursor_handoff(cursor),
-                probe.pulls, prepared_calls, prepared_attempts, probe.peak_live);
-        }
+        if (count != (frontier && !early ? 2u : 1u))
+            fprintf(stderr, "retention frontier=%u early=%u count=%u stop=%u calls=%u\n",
+                frontier, early, count, stop, prepared_calls);
         assert(count == (frontier && !early ? 2u : 1u));
-        assert(prepared_calls == 1u && prepared_attempts == 1u && probe.pulls);
-        /* One escaping shared payload, with room for cursor/continuation
-         * metadata, is below the size of two complete payload copies. */
-        assert(probe.peak_live < 2u * PAYLOAD_BYTES);
-        printf("owned body payload: %u bytes, frontier %u, early %u, peak %zu callee bytes, %u pulls\n",
-            PAYLOAD_BYTES, frontier, early, probe.peak_live, probe.pulls);
-        cetta_open_equation_cursor_close(cursor);
+        if (!early)
+            assert(stop == PETTA_MACHINE_STEP_EXHAUSTED);
         assert(prepared_calls == 1u);
-        cetta_open_equation_program_release(program);
+        /* One shared payload, with room for the run's own metadata, stays
+         * below two payload copies at the run's peak and in the arena its
+         * answers are read into, whether one answer or two hold it. */
+        PettaMachineStats stats;
+        assert(petta_machine_stats(&machine, &stats));
+        if (stats.maximum_heap_live_bytes >= 2u * PAYLOAD_BYTES ||
+            arena_accounted_live_bytes(&answers) >= 2u * PAYLOAD_BYTES)
+            fprintf(stderr, "retention frontier=%u early=%u heap=%zu tenured=%zu answers=%zu\n",
+                frontier, early, stats.maximum_heap_live_bytes,
+                stats.maximum_tenured_live_bytes, arena_accounted_live_bytes(&answers));
+        assert(stats.maximum_heap_live_bytes < 2u * PAYLOAD_BYTES &&
+            stats.maximum_tenured_live_bytes < 2u * PAYLOAD_BYTES &&
+            arena_accounted_live_bytes(&answers) < 2u * PAYLOAD_BYTES);
+        petta_machine_destroy(&machine);
+        assert(prepared_calls == 1u);
+        prepared_pure_program_cache_free(&context.prepared_pure_cache);
         arena_free(&answers);
-        checks += 6u;
+        checks += 5u;
     }
     prepared_fixture = false;
     space_free(&space);
@@ -7926,17 +7957,23 @@ static unsigned oem_body_retention_controls(void) {
     return checks;
 }
 
-static CettaPreparedPureProgram *test_body_program(Space *space, Atom *body,
-        const VarId *parameters, uint32_t arity) {
+/* A cursor over the answers of a closed call, compiled against SPACE. */
+static CettaPreparedPureAnswerCursor *closed_answer_cursor(Space *space, Atom *call,
+        const CettaPreparedPureAnswerCursorOptions *options) {
     CettaPreparedPureSourceView view = prepared_pure_source_view_for_language(
-        CETTA_LANGUAGE_PETTA, body);
-    return cetta_prepared_pure_program_compile_body_answers(space, body, parameters, arity,
-        petta_semantics_boolean_value, petta_semantics_construct_value,
-        petta_semantics_construct_value_is_expression, petta_semantics_is_opaque_runtime_value,
-        petta_prepared_pure_register_view, petta_prepared_pure_expression_view,
-        petta_prepared_pure_pattern_view, &view,
-        active_composition_uses_total_structural_eq(),
-        prepared_pure_match_decision_semantics(CETTA_GSLT_PURE_CALL_EAGER));
+        CETTA_LANGUAGE_PETTA, call);
+    CettaPreparedPureProgram *program = cetta_prepared_pure_program_compile_closed_answers(
+        space, call, CETTA_GSLT_PURE_CALL_EAGER, petta_semantics_boolean_value,
+        petta_semantics_construct_value, petta_semantics_construct_value_is_expression,
+        petta_semantics_is_opaque_runtime_value, petta_prepared_pure_register_view,
+        petta_prepared_pure_expression_view, petta_prepared_pure_pattern_view, &view,
+        true, active_composition_uses_total_structural_eq(),
+        prepared_pure_match_decision_semantics(CETTA_GSLT_PURE_CALL_EAGER), NULL);
+    assert(program);
+    CettaPreparedPureAnswerCursor *cursor = cetta_prepared_pure_answer_cursor_open(program, options);
+    cetta_prepared_pure_program_clear_closed_entry_call(program);
+    cetta_prepared_pure_program_free(program);
+    return cursor;
 }
 
 /* A completed native loan is interpreted in its carried bindings before
@@ -7952,27 +7989,22 @@ static unsigned bound_native_completion_controls(void) {
     space_init(&space);
     prepared_head = symbol_intern_cstr(g_symbols, "__cetta_lib_json_parse_v1");
     prepared_fixture = true;
-    Atom *callable = petta_capture_lambda(&source, fixture_atom(&source,
-        "(|-> ($x) (let $y (__cetta_lib_json_parse_v1 $x) (Pair $x $y $y)))"), NULL);
-    Atom *parameter = atom_var_with_id(&source, "$bound-input", fresh_var_id());
-    Atom *body = cetta_petta_open_callable(&source, callable, parameter);
-    CettaPreparedPureProgram *program = test_body_program(&space, body, &parameter->var_id, 1u);
-    assert(program);
-    const uint64_t allowances[] = {0u, 1u, 64u};
+    refusal_add_equation(&space, &source,
+        "(= (bound-native $x) (let $y (__cetta_lib_json_parse_v1 $x) (Pair $x $y $y)))");
+    Atom *call = fixture_atom(&source, "(bound-native 11)");
     unsigned checks = 0u;
     for (unsigned item = 0u; item < 9u; item++)
-    for (unsigned budget = 0u; budget < 3u; budget++)
     for (unsigned early = 0u; early < 2u; early++) {
+        /* A closed call's cursor reaches its native within its first
+         * allowance; later work refills at transition boundaries. */
         CettaPreparedPureAnswerCursorOptions options = {
-            .limits = {.max_transitions = allowances[budget],
+            .limits = {.max_transitions = 64u,
                 .max_scratch_bytes = item == 4u ? ARENA_BLOCK_SIZE : 1024u * 1024u,
                 .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
             .allow_continuations = true};
-        Atom *arguments[] = {atom_int(&source, 11)};
         prepared_mode = 23u;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
-        CettaPreparedPureAnswerCursor *cursor = cetta_prepared_pure_answer_cursor_open_body(
-            program, arguments, 1u, &options);
+        CettaPreparedPureAnswerCursor *cursor = closed_answer_cursor(&space, call, &options);
         assert(cursor);
         CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
         CettaOwnedReturn returned;
@@ -8052,8 +8084,8 @@ static unsigned bound_native_completion_controls(void) {
                 break;
         }
         if (completion != CETTA_EVAL_COMPLETE)
-            fprintf(stderr, "bound completion item=%u budget=%u early=%u count=%u step=%u completion=%u live=%zu\n",
-                item, budget, early, count, step, completion,
+            fprintf(stderr, "bound completion item=%u early=%u count=%u step=%u completion=%u live=%zu\n",
+                item, early, count, step, completion,
                 cetta_prepared_pure_answer_cursor_storage(cursor).live_bytes);
         assert(completion == CETTA_EVAL_COMPLETE);
         if (item >= 5u) {
@@ -8076,7 +8108,6 @@ static unsigned bound_native_completion_controls(void) {
         bindings_free(&environment);
         checks++;
     }
-    cetta_prepared_pure_program_free(program);
     prepared_fixture = false;
     space_free(&space);
     arena_free(&source);
@@ -8086,13 +8117,8 @@ static unsigned bound_native_completion_controls(void) {
     return checks;
 }
 
-static uint64_t resumption_allowance;
-static SymbolId resumption_root;
-static unsigned resumption_opened, resumption_entered_handoffs, resumption_pulls;
-static unsigned resumption_native_transfers;
 static uint64_t resumption_parent_credit;
 static bool resumption_missing_source_root;
-static bool resumption_missing_caller_plans;
 static bool resumption_cancel_armed, resumption_cancelled;
 static CettaSourceStep resumption_refused_step;
 
@@ -8117,54 +8143,6 @@ static bool resumption_parent_permit(void *context, const CettaSourceStep *step)
         return false;
     resumption_parent_credit--;
     return true;
-}
-
-static CettaPreparedPureAnswerCursor *resumption_open_cursor(void *context,
-        Space *space, Arena *scratch, Atom *call,
-        CettaPreparedPureHeadAdmissionFn admit, void *admission,
-        bool (*current)(const void *)) {
-    (void)context; (void)scratch;
-    if (atom_head_symbol_id(call) != resumption_root)
-        return NULL;
-    CettaPreparedPureSourceView view = prepared_pure_source_view_for_language(
-        CETTA_LANGUAGE_PETTA, call);
-    if (resumption_missing_caller_plans)
-        view.project_source = NULL;
-    CettaPreparedPureProgram *program = cetta_prepared_pure_program_compile_closed_answers(
-        space, call, CETTA_GSLT_PURE_CALL_EAGER, petta_semantics_boolean_value,
-        petta_semantics_construct_value, petta_semantics_construct_value_is_expression,
-        petta_semantics_is_opaque_runtime_value, petta_prepared_pure_register_view,
-        petta_prepared_pure_expression_view, petta_prepared_pure_pattern_view, &view,
-        true, active_composition_uses_total_structural_eq(),
-        prepared_pure_match_decision_semantics(CETTA_GSLT_PURE_CALL_EAGER), NULL);
-    assert(program);
-    CettaPreparedPureAnswerCursorOptions options = {
-        .limits = {.max_transitions = resumption_allowance,
-            .max_scratch_bytes = 1024u * 1024u,
-            .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
-        .head_admission = admit, .head_admission_context = admission,
-        .allow_continuations = true,
-        .continuation_current = current, .continuation_context = admission};
-    CettaPreparedPureAnswerCursor *cursor = cetta_prepared_pure_answer_cursor_open(program, &options);
-    cetta_prepared_pure_program_clear_closed_entry_call(program);
-    cetta_prepared_pure_program_free(program);
-    if (cursor)
-        resumption_opened++;
-    return cursor;
-}
-
-static CettaOwnedExecutionStep resumption_next_cursor(void *context, Space *space,
-        CettaPreparedPureAnswerCursor *cursor, CettaOwnedReturn *returned,
-        CettaEvalCompletion *completion) {
-    (void)context;
-    resumption_pulls++;
-    CettaOwnedExecutionStep step = prepared_pure_next_return(space, cursor, 0u, returned, completion);
-    if (cetta_prepared_pure_answer_cursor_native_transfer_ready(cursor))
-        resumption_native_transfers++;
-    if (step == CETTA_OWNED_EXECUTION_HANDOFF &&
-        cetta_prepared_pure_answer_cursor_native_started(cursor))
-        resumption_entered_handoffs++;
-    return step;
 }
 
 /* Executable readback preserves captured data and the pending computation
@@ -8251,11 +8229,8 @@ static unsigned contextual_resumption_controls(void) {
     prepared_head = symbol_intern_cstr(g_symbols, "__cetta_lib_json_parse_v1");
     unsigned checks = 0u;
     for (unsigned item = 0u; item < sizeof(cases) / sizeof(*cases); item++) {
-        Atom *callable = petta_capture_lambda(&source, fixture_atom(&source, cases[item].body), NULL);
-        Atom *parameter = atom_var_with_id(&source, "$resume-input", fresh_var_id());
-        Atom *body = cetta_petta_open_callable(&source, callable, parameter);
-        CettaPreparedPureProgram *program = test_body_program(&space, body, &parameter->var_id, 1u);
-        assert(program);
+        Atom *call = atom_expr2(&source, atom_symbol(&source, cases[item].head),
+            atom_int(&source, 11));
         for (unsigned budget = 0u; budget < 3u; budget++)
         for (unsigned refuse = 0u; refuse < 2u; refuse++)
         for (unsigned nested_host = 0u; nested_host < 2u; nested_host++) {
@@ -8263,13 +8238,23 @@ static unsigned contextual_resumption_controls(void) {
             arena_init_detached(&publication);
             ResidualRecipient recipient = {.arena = &publication,
                 .expected = cases[item].answers, .refuse = refuse, .case_index = item};
-            EvalOwnedAnswers owner = {.program = cetta_prepared_pure_program_retain(program), .space = &space};
+            CettaPreparedPureSourceView view = prepared_pure_source_view_for_language(
+                CETTA_LANGUAGE_PETTA, call);
+            CettaPreparedPureProgram *program = cetta_prepared_pure_program_compile_closed_answers(
+                &space, call, CETTA_GSLT_PURE_CALL_EAGER, petta_semantics_boolean_value,
+                petta_semantics_construct_value, petta_semantics_construct_value_is_expression,
+                petta_semantics_is_opaque_runtime_value, petta_prepared_pure_register_view,
+                petta_prepared_pure_expression_view, petta_prepared_pure_pattern_view, &view,
+                true, active_composition_uses_total_structural_eq(),
+                prepared_pure_match_decision_semantics(CETTA_GSLT_PURE_CALL_EAGER), NULL);
+            assert(program);
+            EvalOwnedAnswers owner = {.program = program, .space = &space};
             CettaPreparedPureAnswerCursorOptions options = {
                 .limits = {.max_transitions = allowances[budget], .max_scratch_bytes = 1024u * 1024u,
                     .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
                 .allow_continuations = true};
-            Atom *arguments[] = {atom_int(&source, 11)};
-            owner.cursor = cetta_prepared_pure_answer_cursor_open_body(program, arguments, 1u, &options);
+            owner.cursor = cetta_prepared_pure_answer_cursor_open(program, &options);
+            cetta_prepared_pure_program_clear_closed_entry_call(program);
             assert(owner.cursor);
             eval_owned_answers_capture_authority(&owner);
             cetta_owned_execution_init(&owner.execution, &owner,
@@ -8302,11 +8287,9 @@ static unsigned contextual_resumption_controls(void) {
             arena_free(&publication);
             checks++;
         }
-        cetta_prepared_pure_program_free(program);
     }
-    const uint64_t machine_allowances[] = {0u, 1u, 2u, 64u};
+    /* The same definitions' answers on the machine's own choices. */
     for (unsigned item = 0u; item < sizeof(cases) / sizeof(*cases); item++)
-    for (unsigned budget = 0u; budget < 4u; budget++)
     for (unsigned early = 0u; early < 2u; early++) {
         Arena execution;
         arena_init_detached(&execution);
@@ -8314,15 +8297,11 @@ static unsigned contextual_resumption_controls(void) {
             .semantic_authority_epoch = 1u, .prepared_pure_cache = {.root_space = &space}};
         PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false, false, false, petta_eval_machine_match_semantics(library, false));
         host.execute_prepared_pure_call = NULL;
+        host.execute_prepared_pure_region = NULL;
         host.open_relation_cursor = NULL;
-        host.open_answer_cursor = resumption_open_cursor;
-        host.next_answer_cursor = resumption_next_cursor;
-        resumption_allowance = machine_allowances[budget];
-        resumption_root = symbol_intern_cstr(g_symbols, cases[item].head);
-        resumption_opened = resumption_entered_handoffs = 0u;
         prepared_mode = cases[item].mode;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
-        Atom *call = atom_expr2(&execution, atom_symbol_id(&execution, resumption_root), atom_int(&execution, 11));
+        Atom *call = atom_expr2(&execution, atom_symbol(&execution, cases[item].head), atom_int(&execution, 11));
         PettaMachine machine;
         assert(petta_machine_init(&machine, &space, &execution, call, NULL, &host));
         unsigned count = 0u;
@@ -8341,13 +8320,11 @@ static unsigned contextual_resumption_controls(void) {
             if (step != PETTA_MACHINE_STEP_ANSWER || early)
                 break;
         }
-        if (count != (early ? 1u : 3u) || (!early && step != PETTA_MACHINE_STEP_EXHAUSTED) || !resumption_opened)
-            fprintf(stderr, "source handoff item=%u budget=%u early=%u count=%u step=%u opened=%u entered=%u native=%u attempts=%u\n",
-                item, budget, early, count, step, resumption_opened, resumption_entered_handoffs, prepared_calls, prepared_attempts);
+        if (count != (early ? 1u : 3u) || (!early && step != PETTA_MACHINE_STEP_EXHAUSTED))
+            fprintf(stderr, "source handoff item=%u early=%u count=%u step=%u native=%u attempts=%u\n",
+                item, early, count, step, prepared_calls, prepared_attempts);
         assert(count == (early ? 1u : 3u) &&
-            (early || step == PETTA_MACHINE_STEP_EXHAUSTED) && resumption_opened > 0u);
-        if (cases[item].native && budget == 1u)
-            assert(resumption_entered_handoffs > 0u);
+            (early || step == PETTA_MACHINE_STEP_EXHAUSTED));
         assert(prepared_calls == (cases[item].native ? 1u : 0u) && !prepared_effects);
         petta_machine_destroy(&machine);
         assert(prepared_calls == (cases[item].native ? 1u : 0u) && !prepared_effects);
@@ -8362,14 +8339,11 @@ static unsigned contextual_resumption_controls(void) {
             .semantic_authority_epoch = 1u, .prepared_pure_cache = {.root_space = &space}};
         PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false, false, false, petta_eval_machine_match_semantics(library, false));
         host.execute_prepared_pure_call = NULL;
+        host.execute_prepared_pure_region = NULL;
         host.open_relation_cursor = NULL;
-        host.open_answer_cursor = resumption_open_cursor;
-        host.next_answer_cursor = resumption_next_cursor;
         host.permit_transition = resumption_parent_permit;
         host.unlimited_transition_budget = false;
-        resumption_allowance = 1u;
-        resumption_root = symbol_intern_cstr(g_symbols, "resume-data");
-        resumption_pulls = resumption_entered_handoffs = 0u;
+        resumption_missing_source_root = false;
         prepared_mode = 1u;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
         PettaMachine machine;
@@ -8380,15 +8354,14 @@ static unsigned contextual_resumption_controls(void) {
         for (;;) {
             for (unsigned refused = 0u; refused < 2u; refused++) {
                 resumption_parent_credit = 0u;
-                unsigned calls = prepared_calls, pulls = resumption_pulls;
+                unsigned calls = prepared_calls;
                 Atom *answer = NULL;
                 Bindings environment;
                 step = petta_machine_next(&machine, &answer, &environment);
                 bindings_free(&environment);
                 if (step == PETTA_MACHINE_STEP_EXHAUSTED)
                     break;
-                assert(step == PETTA_MACHINE_STEP_SUSPENDED &&
-                    prepared_calls == calls && resumption_pulls == pulls);
+                assert(step == PETTA_MACHINE_STEP_SUSPENDED && prepared_calls == calls);
             }
             if (step == PETTA_MACHINE_STEP_EXHAUSTED)
                 break;
@@ -8407,8 +8380,10 @@ static unsigned contextual_resumption_controls(void) {
             if (step == PETTA_MACHINE_STEP_EXHAUSTED)
                 break;
         }
-        /* A finite parent purse keeps canonical selection before entry. */
-        assert(count == 3u && prepared_calls == 1u && !prepared_effects && !resumption_pulls);
+        /* A refused transition suspends the run without entering the native
+         * again; a granted one resumes it, and the answers are unchanged. */
+        assert(count == 3u && prepared_calls == 1u && !prepared_effects &&
+            !resumption_missing_source_root);
         petta_machine_destroy(&machine);
         prepared_pure_program_cache_free(&context.prepared_pure_cache);
         arena_free(&execution);
@@ -8421,13 +8396,9 @@ static unsigned contextual_resumption_controls(void) {
             .semantic_authority_epoch = 1u, .prepared_pure_cache = {.root_space = &space}};
         PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false, false, false, petta_eval_machine_match_semantics(library, false));
         host.execute_prepared_pure_call = NULL;
+        host.execute_prepared_pure_region = NULL;
         host.open_relation_cursor = NULL;
-        host.open_answer_cursor = resumption_open_cursor;
-        host.next_answer_cursor = resumption_next_cursor;
         host.permit_transition = resumption_cancel_permit;
-        resumption_allowance = 1u;
-        resumption_root = symbol_intern_cstr(g_symbols, "resume-data");
-        resumption_pulls = resumption_entered_handoffs = 0u;
         resumption_cancel_armed = true;
         resumption_cancelled = false;
         prepared_mode = 1u;
@@ -8441,7 +8412,7 @@ static unsigned contextual_resumption_controls(void) {
             Bindings environment;
             assert(petta_machine_next(&machine, &answer, &environment) == PETTA_MACHINE_STEP_SUSPENDED);
             bindings_free(&environment);
-            assert(prepared_calls == 1u && resumption_pulls == 1u && !prepared_effects);
+            assert(prepared_calls == 1u && !prepared_effects);
             if (repeat)
                 assert(resumption_refused_step.occurrence_instance == occurrence);
             occurrence = resumption_refused_step.occurrence_instance;
@@ -8464,7 +8435,7 @@ static unsigned contextual_resumption_controls(void) {
                 break;
         }
         assert(step == PETTA_MACHINE_STEP_EXHAUSTED && count == 3u &&
-            prepared_calls == 1u && !prepared_effects && resumption_entered_handoffs > 0u);
+            prepared_calls == 1u && !prepared_effects);
         petta_machine_destroy(&machine);
         prepared_pure_program_cache_free(&context.prepared_pure_cache);
         arena_free(&execution);
@@ -8475,23 +8446,19 @@ static unsigned contextual_resumption_controls(void) {
         {"resume-empty-root", "Empty", 7u, 3u, false},
         {"resume-raise-root", "(Error 7 fixture)", 32u, 1u, true},
     };
-    for (unsigned item = 0u; item < sizeof(controls) / sizeof(*controls); item++)
-    for (unsigned budget = 0u; budget < 4u; budget++) {
+    for (unsigned item = 0u; item < sizeof(controls) / sizeof(*controls); item++) {
         Arena execution;
         arena_init_detached(&execution);
         PettaEvalMachineContext context = {.fuel = -1, .library_context = library,
             .semantic_authority_epoch = 1u, .prepared_pure_cache = {.root_space = &space}};
         PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false, false, false, petta_eval_machine_match_semantics(library, false));
         host.execute_prepared_pure_call = NULL;
+        host.execute_prepared_pure_region = NULL;
         host.open_relation_cursor = NULL;
-        host.open_answer_cursor = resumption_open_cursor;
-        host.next_answer_cursor = resumption_next_cursor;
-        resumption_allowance = machine_allowances[budget];
-        resumption_root = symbol_intern_cstr(g_symbols, controls[item].head);
         prepared_mode = controls[item].mode;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
         PettaMachine machine;
-        Atom *call = atom_expr2(&execution, atom_symbol_id(&execution, resumption_root), atom_int(&execution, 11));
+        Atom *call = atom_expr2(&execution, atom_symbol(&execution, controls[item].head), atom_int(&execution, 11));
         assert(petta_machine_init(&machine, &space, &execution, call, NULL, &host));
         unsigned count = 0u;
         PettaMachineStep step;
@@ -8514,8 +8481,8 @@ static unsigned contextual_resumption_controls(void) {
         PettaMachineStep expected_step = controls[item].raised
             ? PETTA_MACHINE_STEP_ANSWER : PETTA_MACHINE_STEP_EXHAUSTED;
         if (count != controls[item].count || step != expected_step)
-            fprintf(stderr, "source control item=%u budget=%u count=%u step=%u native=%u\n",
-                item, budget, count, step, prepared_calls);
+            fprintf(stderr, "source control item=%u count=%u step=%u native=%u\n",
+                item, count, step, prepared_calls);
         assert(count == controls[item].count && step == expected_step &&
             prepared_calls == (controls[item].raised ? 2u : 1u) && !prepared_effects);
         petta_machine_destroy(&machine);
@@ -8524,59 +8491,70 @@ static unsigned contextual_resumption_controls(void) {
         arena_free(&execution);
         checks++;
     }
+    /* A native that changes the program answers as entered: the callers
+     * after it are decided when reached, against the program as it is then.
+     * Turning an unrelated translator rule changes nothing they reach; a new
+     * equation of the choice they reach next is one more alternative. */
     for (unsigned reason = 0u; reason < 2u; reason++) {
-        bool revoked = reason == 0u;
+        bool turned = reason == 0u;
         Arena execution;
         arena_init_detached(&execution);
         PettaEvalMachineContext context = {.fuel = -1, .library_context = library,
             .semantic_authority_epoch = 1u, .prepared_pure_cache = {.root_space = &space}};
         PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false, false, false, petta_eval_machine_match_semantics(library, false));
         host.execute_prepared_pure_call = NULL;
+        host.execute_prepared_pure_region = NULL;
         host.open_relation_cursor = NULL;
-        host.open_answer_cursor = resumption_open_cursor;
-        host.next_answer_cursor = resumption_next_cursor;
-        resumption_allowance = 64u;
-        resumption_root = symbol_intern_cstr(g_symbols, "resume-data");
-        prepared_mode = revoked ? 27u : 31u;
+        prepared_mode = turned ? 27u : 31u;
         prepared_mutation_arena = &source;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
         PettaMachine machine;
-        Atom *call = fixture_atom(&execution, "(resume-data 11)");
-        resumption_missing_caller_plans = !revoked;
-        assert(petta_machine_init(&machine, &space, &execution, call, NULL, &host));
-        for (unsigned repeat = 0u; repeat < 2u; repeat++) {
+        assert(petta_machine_init(&machine, &space, &execution,
+            fixture_atom(&execution, "(resume-data 11)"), NULL, &host));
+        const char *expected[] = {"(Pair 11 17 7)", "(Pair 11 17 7)", "(Pair 11 17 9)",
+            "(Pair 11 17 99)"};
+        unsigned count = 0u;
+        PettaMachineStep step;
+        for (;;) {
             Atom *answer = NULL;
             Bindings environment;
-            PettaMachineStep step = petta_machine_next(&machine, &answer, &environment);
-            assert(step == PETTA_MACHINE_STEP_INVALIDATED);
+            step = petta_machine_next(&machine, &answer, &environment);
+            if (step == PETTA_MACHINE_STEP_ANSWER) {
+                Atom *observed = bindings_apply_if_vars(&environment, &execution, answer);
+                assert(count < (turned ? 3u : 4u) &&
+                    atom_eq(observed, fixture_atom(&execution, expected[count])));
+                count++;
+            }
             bindings_free(&environment);
-            assert(prepared_calls == 1u && !prepared_effects);
+            if (step != PETTA_MACHINE_STEP_ANSWER)
+                break;
         }
+        if (count != (turned ? 3u : 4u) || step != PETTA_MACHINE_STEP_EXHAUSTED)
+            fprintf(stderr, "changed program reason=%u count=%u step=%u native=%u\n",
+                reason, count, step, prepared_calls);
+        assert(count == (turned ? 3u : 4u) && step == PETTA_MACHINE_STEP_EXHAUSTED);
         petta_machine_destroy(&machine);
         assert(prepared_calls == 1u && !prepared_effects);
         prepared_pure_program_cache_free(&context.prepared_pure_cache);
-        resumption_missing_caller_plans = false;
         prepared_mutation_arena = NULL;
         arena_free(&execution);
         checks++;
     }
+    /* A cursor's pending caller of an entered native reads back as the
+     * source computation the native's answers still owe. */
+    refusal_add_equation(&space, &source, "(= (native-resume-tail $x) (__cetta_lib_json_parse_v1 $x))");
+    refusal_add_equation(&space, &source,
+        "(= (native-resume $x) (let $a (__cetta_lib_json_parse_v1 $x) (Pair $x $a $a)))");
     for (unsigned tail = 0u; tail < 2u; tail++)
     for (unsigned datum = 0u; datum < 3u; datum++) {
-        Atom *callable = petta_capture_lambda(&source, fixture_atom(&source, tail
-            ? "(|-> ($x) (__cetta_lib_json_parse_v1 $x))"
-            : "(|-> ($x) (let $a (__cetta_lib_json_parse_v1 $x) (Pair $x $a $a)))"), NULL);
-        Atom *parameter = atom_var_with_id(&source, "$native-resume", fresh_var_id());
-        Atom *body = cetta_petta_open_callable(&source, callable, parameter);
-        CettaPreparedPureProgram *program = test_body_program(&space, body, &parameter->var_id, 1u);
-        assert(program);
         CettaPreparedPureAnswerCursorOptions options = {
             .limits = {.max_transitions = 64u, .max_scratch_bytes = 1024u * 1024u,
                 .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
             .allow_continuations = true};
-        Atom *arguments[] = {atom_int(&source, 11)};
         prepared_mode = 23u;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
-        CettaPreparedPureAnswerCursor *cursor = cetta_prepared_pure_answer_cursor_open_body(program, arguments, 1u, &options);
+        CettaPreparedPureAnswerCursor *cursor = closed_answer_cursor(&space, fixture_atom(&source,
+            tail ? "(native-resume-tail 11)" : "(native-resume 11)"), &options);
         assert(cursor);
         CettaOwnedReturn pending;
         CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
@@ -8622,7 +8600,6 @@ static unsigned contextual_resumption_controls(void) {
             after.outcome.term == pending.outcome.term && after.outcome.delayed == pending.outcome.delayed);
         bindings_free(&captures);
         cetta_prepared_pure_answer_cursor_close(cursor);
-        cetta_prepared_pure_program_free(program);
         arena_free(&output);
         assert(prepared_calls == 1u && !prepared_effects);
     }
@@ -8635,142 +8612,117 @@ static unsigned contextual_resumption_controls(void) {
     return checks;
 }
 
-static bool body_storage_authority(const void *context) {
+static bool cursor_authority_current(const void *context) {
     return *(const bool *)context;
 }
 
-static bool body_storage_interrupt(void *context) {
+static bool cursor_interrupt_requested(void *context) {
     return *(const bool *)context;
 }
 
-/* Opening borrows storage; the first pull admits the actual authority.
- * Refused and successful invocations repeatedly reuse the same body plan. */
-static unsigned prepared_body_open_admission_controls(void) {
-    Arena source;
+/* HE's answer cursor over a closed call: authority is admitted at the first
+ * pull, before any native entry; terminal states leave nothing for the next
+ * cursor; a native's packets answer as the machine's choices answer them; a
+ * program change during native entry keeps the entered packet and refuses a
+ * completion that would resume the stale caller. */
+static unsigned closed_cursor_controls(void) {
+    CettaLibraryContext *library = calloc(1u, sizeof(*library));
+    assert(library);
+    cetta_library_context_init_for_language_profile(library, CETTA_LANGUAGE_PETTA, NULL);
+    eval_set_library_context(library);
+    Arena source, published;
     arena_init_detached(&source);
+    arena_init_detached(&published);
     Space space;
     space_init(&space);
-    Atom *parameter = atom_var_with_id(&source, "$open-authority-input", fresh_var_id());
-    Atom *body = atom_expr2(&source,
-        atom_symbol(&source, "__cetta_lib_json_parse_v1"), parameter);
-    CettaPreparedPureProgram *program = test_body_program(&space, body, &parameter->var_id, 1u);
-    assert(program);
-    PettaEvalMachineContext context = {.library_context = g_library_context,
-        .fuel = -1, .semantic_authority_epoch = 1u};
-    PettaCallableAuthority authority = {.context = &context, .library = g_library_context};
-    assert(petta_eval_machine_answer_authority_token(&context, &authority.token));
-    PettaPreparedCallable plan = {.program = program, .body_authority = &authority};
+    refusal_add_equation(&space, &source, "(= (cursor-native $x) (__cetta_lib_json_parse_v1 $x))");
+    refusal_add_equation(&space, &source,
+        "(= (cursor-entry $x) (let $y (__cetta_lib_json_parse_v1 $x) (Pair $x $y $y)))");
+    refusal_add_equation(&space, &source, "(= (cursor-choice $x) (Box $x $x))");
+    refusal_add_equation(&space, &source, "(= (cursor-choice $x) (Box $x $x))");
     prepared_head = symbol_intern_cstr(g_symbols, "__cetta_lib_json_parse_v1");
-    bool saved_fixture = prepared_fixture;
     prepared_fixture = true;
     unsigned checks = 0u;
-    for (unsigned round = 0u; round < 24u; round++) {
-        Arena loan;
-        arena_init_detached(&loan);
-        Atom *arguments[] = {atom_int(&loan, round)};
-        unsigned mode = round % 3u;
-        context.semantic_authority_epoch = mode == 0u ? 2u : 1u;
+    /* Authority is read at the first pull: a stale authority hands off
+     * before the native is entered, a current one answers once. */
+    for (unsigned round = 0u; round < 6u; round++) {
+        bool current = round % 2u != 0u;
+        CettaPreparedPureAnswerCursorOptions options = {
+            .limits = {.max_transitions = UINT64_MAX, .max_scratch_bytes = 1024u * 1024u,
+                .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
+            .allow_continuations = true, .continuation_current = cursor_authority_current,
+            .continuation_context = &current};
         prepared_mode = 0u;
         prepared_calls = prepared_attempts = 0u;
-        CettaPreparedPureAnswerCursor *cursor = petta_eval_open_callable_answers(
-            &context, &plan, &loan, arguments, 1u);
+        Atom *call = atom_expr2(&source, atom_symbol(&source, "cursor-native"),
+            atom_int(&source, (int64_t)round));
+        CettaPreparedPureAnswerCursor *cursor = closed_answer_cursor(&space, call, &options);
         assert(cursor && !prepared_calls);
-        if (mode == 1u)
-            context.semantic_authority_epoch = 2u;
         Atom *answer = NULL;
         CettaPreparedPureCursorStep step = cetta_prepared_pure_answer_cursor_next(cursor, &answer);
-        if (mode < 2u) {
-            assert(step == CETTA_PREPARED_PURE_CURSOR_HANDOFF && !answer &&
-                !prepared_calls && !prepared_attempts &&
+        if (!current) {
+            if (step != CETTA_PREPARED_PURE_CURSOR_HANDOFF || prepared_calls)
+                fprintf(stderr, "cursor authority round=%u step=%u calls=%u reason=%u\n",
+                    round, step, prepared_calls, cetta_prepared_pure_answer_cursor_handoff_reason(cursor));
+            assert(step == CETTA_PREPARED_PURE_CURSOR_HANDOFF && !answer && !prepared_calls &&
                 cetta_prepared_pure_answer_cursor_handoff_reason(cursor) ==
                     CETTA_PREPARED_PURE_HANDOFF_STALE);
             assert(cetta_prepared_pure_answer_cursor_next(cursor, &answer) == step &&
                 !answer && !prepared_calls);
         } else {
             assert(step == CETTA_PREPARED_PURE_CURSOR_ANSWER &&
-                atom_eq(answer, atom_int(&loan, 7)) && prepared_calls == 1u);
+                atom_eq(answer, atom_int(&source, 7)) && prepared_calls == 1u);
             assert(cetta_prepared_pure_answer_cursor_next(cursor, &answer) ==
                 CETTA_PREPARED_PURE_CURSOR_EXHAUSTED && !answer && prepared_calls == 1u);
         }
         cetta_prepared_pure_answer_cursor_close(cursor);
-        arena_free(&loan);
-        checks++;
+        checks += 2u;
     }
-    prepared_fixture = saved_fixture;
-    cetta_prepared_pure_program_free(program);
-    space_free(&space);
-    arena_free(&source);
-    return checks;
-}
-
-/* Alternating terminal states must leave no input, callback or allowance in
- * the next invocation. Promoted siblings survive retirement of their loan. */
-static unsigned prepared_body_storage_controls(void) {
-    Arena source, published;
-    arena_init_detached(&source);
-    arena_init_detached(&published);
-    Space space;
-    space_init(&space);
-    for (unsigned index = 0u; index < 2u; index++) {
-        Atom *equation = fixture_atom(&source, "(= (storage-choice $x) (Box $x $x))");
-        const PettaPlanNode *plan = petta_program_plan_dynamic_add(
-            g_library_context->petta_program, equation);
-        assert(plan);
-        space_add(&space, equation);
-        assert(petta_program_note_add(g_library_context->petta_program, &space,
-            space_get_at64(&space, index), plan));
-    }
-    Atom *parameter = atom_var_with_id(&source, "$storage-argument", fresh_var_id());
-    Atom *body = atom_expr2(&source, atom_symbol(&source, "storage-choice"), parameter);
-    CettaPreparedPureProgram *program = test_body_program(&space, body, &parameter->var_id, 1u);
-    assert(program);
-    unsigned checks = 1u;
+    /* Alternating terminal states leave no input, callback or allowance in
+     * the next cursor; a detached cursor's answers outlive its input. */
     for (unsigned round = 0u; round < 24u; round++) {
         Arena loan;
         arena_init_detached(&loan);
-        Atom *args[] = {atom_expr2(&loan, atom_symbol(&loan, "Input"), atom_int(&loan, round))};
+        Atom *input = atom_expr2(&loan, atom_symbol(&loan, "Input"), atom_int(&loan, round));
+        Atom *call = atom_expr2(&loan, atom_symbol(&loan, "cursor-choice"), input);
         bool current = round % 6u != 1u;
         bool interrupted = round % 6u == 2u;
         CettaPreparedPureAnswerCursorOptions options = {
-            .arena = &loan, .borrowed_until_escape = true,
             .limits = {.max_transitions = round % 6u == 0u ? 0u : UINT64_MAX,
                 .max_scratch_bytes = 1024u * 1024u,
                 .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
-            .interrupt_poll = body_storage_interrupt, .interrupt_context = &interrupted,
-            .interrupt_poll_interval = 1u, .continuation_current = body_storage_authority,
+            .interrupt_poll = cursor_interrupt_requested, .interrupt_context = &interrupted,
+            .interrupt_poll_interval = 1u, .continuation_current = cursor_authority_current,
             .continuation_context = &current, .allow_continuations = true,
             .unmatched_call = CETTA_PREPARED_PURE_UNMATCHED_FAILS};
-        CettaPreparedPureAnswerCursor *cursor = cetta_prepared_pure_answer_cursor_open_body(
-            program, args, 1u, &options);
+        CettaPreparedPureAnswerCursor *cursor = closed_answer_cursor(&space, call, &options);
         assert(cursor);
         Atom *value = NULL;
         CettaPreparedPureCursorStep step = cetta_prepared_pure_answer_cursor_next(cursor, &value);
         if (round % 6u < 3u) {
-            assert(step == CETTA_PREPARED_PURE_CURSOR_HANDOFF && !value);
-            assert(cetta_prepared_pure_answer_cursor_handoff_reason(cursor) ==
-                (round % 6u == 0u ? CETTA_PREPARED_PURE_HANDOFF_LIMIT
-                 : !current ? CETTA_PREPARED_PURE_HANDOFF_STALE
-                 : CETTA_PREPARED_PURE_HANDOFF_INTERRUPT));
+            CettaPreparedPureHandoffReason expected = round % 6u == 0u
+                ? CETTA_PREPARED_PURE_HANDOFF_LIMIT
+                : !current ? CETTA_PREPARED_PURE_HANDOFF_STALE
+                : CETTA_PREPARED_PURE_HANDOFF_INTERRUPT;
+            if (step != CETTA_PREPARED_PURE_CURSOR_HANDOFF ||
+                cetta_prepared_pure_answer_cursor_handoff_reason(cursor) != expected)
+                fprintf(stderr, "cursor storage round=%u step=%u reason=%u expected=%u\n", round, step,
+                    cetta_prepared_pure_answer_cursor_handoff_reason(cursor), expected);
+            assert(step == CETTA_PREPARED_PURE_CURSOR_HANDOFF && !value &&
+                cetta_prepared_pure_answer_cursor_handoff_reason(cursor) == expected);
         } else {
             assert(step == CETTA_PREPARED_PURE_CURSOR_ANSWER &&
                 value->kind == ATOM_EXPR && value->expr.len == 3u &&
-                atom_eq(value->expr.elems[1], args[0]) &&
+                atom_eq(value->expr.elems[1], input) &&
                 atom_eq(value->expr.elems[1], value->expr.elems[2]));
-            Atom *saved = cetta_prepared_pure_answer_cursor_copy_value(cursor, &published, value);
-            assert(saved);
-            if (round % 6u != 3u) {
-                assert(cetta_prepared_pure_answer_cursor_detach(cursor));
-                cetta_prepared_pure_answer_cursor_suspend(cursor);
-                arena_free(&loan);
-                arena_init_detached(&loan);
-                assert(cetta_prepared_pure_answer_cursor_next(cursor, &value) ==
-                    CETTA_PREPARED_PURE_CURSOR_ANSWER && atom_eq(value, saved));
-                assert(cetta_prepared_pure_answer_cursor_next(cursor, &value) ==
-                    CETTA_PREPARED_PURE_CURSOR_EXHAUSTED);
-            }
-            cetta_prepared_pure_answer_cursor_close(cursor);
-            cursor = NULL;
-            arena_reset(&loan, (ArenaMark){0});
+            Atom *saved = atom_deep_copy(&published, value);
+            assert(saved && cetta_prepared_pure_answer_cursor_detach(cursor));
+            arena_free(&loan);
+            arena_init_detached(&loan);
+            assert(cetta_prepared_pure_answer_cursor_next(cursor, &value) ==
+                CETTA_PREPARED_PURE_CURSOR_ANSWER && atom_eq(value, saved));
+            assert(cetta_prepared_pure_answer_cursor_next(cursor, &value) ==
+                CETTA_PREPARED_PURE_CURSOR_EXHAUSTED);
             assert(saved->kind == ATOM_EXPR &&
                 atom_eq(saved->expr.elems[1]->expr.elems[1], atom_int(&published, round)));
         }
@@ -8778,94 +8730,26 @@ static unsigned prepared_body_storage_controls(void) {
         arena_free(&loan);
         checks += 4u;
     }
-    cetta_prepared_pure_program_free(program);
-    space_free(&space);
-    arena_free(&source);
-    arena_free(&published);
-    return checks;
-}
-
-static unsigned prepared_body_entry_controls(void) {
-    CettaLibraryContext *library = calloc(1u, sizeof(*library));
-    assert(library);
-    cetta_library_context_init_for_language_profile(library, CETTA_LANGUAGE_PETTA, NULL);
-    eval_set_library_context(library);
-    Arena source;
-    arena_init_detached(&source);
-    Space space;
-    space_init(&space);
-    prepared_head = symbol_intern_cstr(g_symbols, "__cetta_lib_json_parse_v1");
-    prepared_fixture = true;
-    Atom *callable = petta_capture_lambda(&source, fixture_atom(&source,
-        "(|-> ($x) (let $y (__cetta_lib_json_parse_v1 $x) (Pair $x $y $y)))"), NULL);
-    Atom *parameter = atom_var_with_id(&source, "$body-argument", fresh_var_id());
-    Atom *body = cetta_petta_open_callable(&source, callable, parameter);
-    assert(body);
-    CettaPreparedPureProgram *program = test_body_program(&space, body, &parameter->var_id, 1u);
-    assert(program && cetta_prepared_pure_program_equation_count(program) == 0u);
-    unsigned checks = 1u + prepared_body_storage_controls() + prepared_body_open_admission_controls();
-    VarId duplicates[] = {parameter->var_id, parameter->var_id};
-    assert(!test_body_program(&space, body, duplicates, 2u));
-    assert(!test_body_program(&space, body, NULL, 1u));
-    assert(!test_body_program(&space, body, &parameter->var_id, 65u));
-    VarId absent = VAR_ID_NONE;
-    assert(!test_body_program(&space, body, &absent, 1u));
-    checks += 4u;
-    {
-        enum { WIDTH = 64u };
-        VarId parameters[WIDTH];
-        Atom *elements[WIDTH + 1u], *arguments[WIDTH];
-        elements[0] = atom_symbol(&source, "Record");
-        for (unsigned index = 0u; index < WIDTH; index++) {
-            parameters[index] = fresh_var_id();
-            elements[index + 1u] = atom_var_with_id(&source, "$position", parameters[index]);
-            arguments[index] = atom_int(&source, index % 2u ? (int64_t)index : 7);
-        }
-        Atom *record = atom_expr(&source, elements, WIDTH + 1u);
-        CettaPreparedPureProgram *wide = test_body_program(&space, record, parameters, WIDTH);
-        assert(wide && cetta_prepared_pure_program_equation_count(wide) == 0u);
-        CettaPreparedPureAnswerCursorOptions options = {
-            .limits = {.max_transitions = UINT64_MAX, .max_scratch_bytes = 1024u * 1024u,
-                .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
-            .allow_continuations = true};
-        CettaPreparedPureAnswerCursor *cursor = cetta_prepared_pure_answer_cursor_open_body(
-            wide, arguments, WIDTH, &options);
-        assert(cursor);
-        CettaOwnedReturn returned;
-        CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        assert(prepared_pure_next_return(&space, cursor, 64u, &returned, &completion) ==
-            CETTA_OWNED_EXECUTION_RETURN && returned.final &&
-            returned.outcome.result_form == CETTA_CALL_RESULT_COMPLETED_VALUE &&
-            returned.outcome.term->expr.len == WIDTH + 1u);
-        for (unsigned index = 0u; index < WIDTH; index++) {
-            assert(atom_eq(returned.outcome.term->expr.elems[index + 1u], arguments[index]));
-            checks++;
-        }
-        cetta_prepared_pure_answer_cursor_close(cursor);
-        cetta_prepared_pure_program_free(wide);
-        checks += 3u;
-    }
+    /* Every native packet form answers through the cursor as on the
+     * machine's choices, entering the native once. */
     const unsigned modes[] = {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u, 10u, 14u, 15u, 17u, 18u, 19u, 20u};
-    const uint64_t allowances[] = {0u, 1u, 64u, UINT64_MAX};
+    const uint64_t allowances[] = {64u, UINT64_MAX};
     for (size_t m = 0u; m < sizeof(modes) / sizeof(*modes); m++)
     for (size_t a = 0u; a < sizeof(allowances) / sizeof(*allowances); a++) {
         prepared_mode = modes[m];
         prepared_calls = prepared_attempts = prepared_effects = 0u;
         Arena arguments;
         arena_init_detached(&arguments);
-        Atom *input = atom_int(&arguments, 11);
-        Atom *args[] = {input};
+        Atom *call = atom_expr2(&arguments, atom_symbol(&arguments, "cursor-entry"),
+            atom_int(&arguments, 11));
         CettaPreparedPureAnswerCursorOptions options = {
             .limits = {.max_transitions = allowances[a],
                 .max_scratch_bytes = 1024u * 1024u,
                 .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
             .allow_continuations = true,
             .unmatched_call = CETTA_PREPARED_PURE_UNMATCHED_FAILS};
-        assert(!cetta_prepared_pure_answer_cursor_open(program, &options));
-        CettaPreparedPureAnswerCursor *cursor = cetta_prepared_pure_answer_cursor_open_body(
-            program, args, 1u, &options);
-        assert(cursor && !prepared_calls && !prepared_attempts &&
-            cetta_prepared_pure_answer_cursor_head_count(cursor) == 0u);
+        CettaPreparedPureAnswerCursor *cursor = closed_answer_cursor(&space, call, &options);
+        assert(cursor && !prepared_calls && !prepared_attempts);
         assert(cetta_prepared_pure_answer_cursor_detach(cursor));
         arena_free(&arguments);
         unsigned count = 0u;
@@ -8898,16 +8782,15 @@ static unsigned prepared_body_entry_controls(void) {
                     assert(atom_is_symbol(value->expr.elems[2], "Empty"));
             }
         }
-        if (prepared_calls != 1u || prepared_attempts != 1u)
-            fprintf(stderr, "body entry mode=%u allowance=%llu calls=%u attempts=%u count=%u step=%u\n",
-                prepared_mode, (unsigned long long)allowances[a], prepared_calls,
-                prepared_attempts, count, step);
-        assert(prepared_calls == 1u && prepared_attempts == 1u);
         unsigned expected = prepared_mode == 2u ? 3u
             : prepared_mode == 3u || prepared_mode == 8u || prepared_mode == 10u ||
               prepared_mode == 15u || prepared_mode == 20u ? 0u
             : prepared_mode == 14u || prepared_mode == 17u || prepared_mode == 19u ? 2u : 1u;
-        assert(count == expected);
+        if (prepared_calls != 1u || count != expected)
+            fprintf(stderr, "cursor entry mode=%u allowance=%llu calls=%u attempts=%u count=%u step=%u completion=%u\n",
+                prepared_mode, (unsigned long long)allowances[a], prepared_calls,
+                prepared_attempts, count, step, completion);
+        assert(prepared_calls == 1u && count == expected);
         if (prepared_mode == 8u || prepared_mode == 20u)
             assert(step == CETTA_OWNED_EXECUTION_INTERRUPTED &&
                 completion == CETTA_EVAL_INCOMPLETE_CANCELLED);
@@ -8922,41 +8805,10 @@ static unsigned prepared_body_entry_controls(void) {
         assert(prepared_calls == 1u);
         checks += 6u;
     }
-    CettaCallOutcome raw;
-    prepared_calls = prepared_attempts = 0u;
-    assert(!cetta_prepared_pure_program_execute_closed_controlled(program, &source,
-        0u, NULL, NULL, &raw) && !prepared_calls && !prepared_attempts);
-    checks++;
+    /* A program change during native entry hands off as invalidated; the
+     * entered packet stays inspectable and no completion resumes the stale
+     * caller. */
     {
-        Arena arguments, published;
-        arena_init_detached(&arguments);
-        arena_init_detached(&published);
-        Atom *args[] = {fixture_atom(&arguments, "(shared payload)")};
-        CettaPreparedPureAnswerCursorOptions options = {
-            .limits = {.max_transitions = UINT64_MAX, .max_scratch_bytes = 1024u * 1024u,
-                .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
-            .allow_continuations = true};
-        prepared_mode = 24u;
-        prepared_calls = prepared_attempts = 0u;
-        CettaPreparedPureAnswerCursor *cursor = cetta_prepared_pure_answer_cursor_open_body(
-            program, args, 1u, &options);
-        assert(cursor && cetta_prepared_pure_answer_cursor_detach(cursor));
-        arena_free(&arguments);
-        CettaOwnedReturn returned;
-        CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        assert(prepared_pure_next_return(&space, cursor, 64u, &returned, &completion) ==
-            CETTA_OWNED_EXECUTION_RETURN);
-        Atom *value = atom_deep_copy(&published, returned.outcome.term);
-        cetta_prepared_pure_answer_cursor_close(cursor);
-        assert(value && atom_eq(value->expr.elems[1], value->expr.elems[2]) &&
-            atom_eq(value->expr.elems[2], value->expr.elems[3]) &&
-            atom_eq(value->expr.elems[1], fixture_atom(&published, "(shared payload)")) &&
-            prepared_calls == 1u && prepared_attempts == 1u);
-        checks += 3u;
-        arena_free(&published);
-    }
-    {
-        Atom *args[] = {atom_int(&source, 11)};
         CettaPreparedPureAnswerCursorOptions options = {
             .limits = {.max_transitions = UINT64_MAX, .max_scratch_bytes = 1024u * 1024u,
                 .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
@@ -8964,8 +8816,8 @@ static unsigned prepared_body_entry_controls(void) {
         prepared_mode = 25u;
         prepared_mutation_arena = &source;
         prepared_calls = prepared_attempts = 0u;
-        CettaPreparedPureAnswerCursor *cursor = cetta_prepared_pure_answer_cursor_open_body(
-            program, args, 1u, &options);
+        CettaPreparedPureAnswerCursor *cursor = closed_answer_cursor(&space,
+            fixture_atom(&source, "(cursor-entry 11)"), &options);
         assert(cursor);
         CettaOwnedReturn returned;
         CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
@@ -8977,8 +8829,7 @@ static unsigned prepared_body_entry_controls(void) {
         assert(cetta_prepared_pure_answer_cursor_native_boundary(cursor, &invocation, &entered, &snapshot));
         assert(entered && snapshot.outcome.kind == CETTA_CALL_VALUE &&
             snapshot.outcome.result_form == CETTA_CALL_RESULT_COMPLETED_VALUE &&
-            atom_eq(snapshot.outcome.term, atom_int(&source, 17)) &&
-            prepared_calls == 1u && prepared_attempts == 1u);
+            atom_eq(snapshot.outcome.term, atom_int(&source, 17)) && prepared_calls == 1u);
         CettaCallReturnCursor replacement_value = {.outcome = cetta_call_completed_value(atom_int(&source, 99))};
         CettaOwnedExecution replacement;
         cetta_owned_execution_init(&replacement, &replacement_value, cetta_call_return_next, NULL);
@@ -8990,9 +8841,9 @@ static unsigned prepared_body_entry_controls(void) {
         prepared_mutation_arena = NULL;
         checks += 5u;
     }
-    cetta_prepared_pure_program_free(program);
     prepared_fixture = false;
     space_free(&space);
+    arena_free(&published);
     arena_free(&source);
     eval_set_library_context(NULL);
     cetta_library_context_free(library);
@@ -9313,7 +9164,7 @@ static unsigned tagged_raise_route_controls(void) {
             false, true, petta_eval_machine_match_semantics(library, false));
         if (route != 1u) {
             host.execute_prepared_pure_call = NULL;
-            host.open_answer_cursor = NULL;
+            host.execute_prepared_pure_region = NULL;
         }
         if (!route)
             host.open_relation_cursor = NULL;
@@ -9477,29 +9328,33 @@ static unsigned conditional_native_continuation_controls(void) {
         assert(petta_program_note_add(library->petta_program, &space,
             space_get_at64(&space, space_length64(&space) - 1u), plan));
     }
-    const uint64_t allowances[] = {0u, 1u, 2u, 64u};
     unsigned checks = 0u;
     for (unsigned item = 0u; item < sizeof(cases) / sizeof(*cases); item++) {
         if (cases[item].needs_prolog && !prolog)
             continue;
-        Atom *parameter = atom_var_with_id(&source, "$input", fresh_var_id());
-        char text[512];
-        assert(snprintf(text, sizeof(text), "(|-> ($input) %s)", cases[item].body) < (int)sizeof(text));
-        Atom *callable = petta_capture_lambda(&source, fixture_atom(&source, text), NULL);
-        Atom *body = callable ? cetta_petta_open_callable(&source, callable, parameter) : NULL;
-        CettaPreparedPureProgram *program = body ? test_body_program(&space, body, &parameter->var_id, 1u) : NULL;
-        if (!program) fprintf(stderr, "conditional compile item=%u\n", item);
-        assert(program);
-        for (unsigned budget = 0u; budget < 4u; budget++)
+        char definition[768], name[64];
+        snprintf(name, sizeof(name), "conditional-entry-%u", item);
+        assert(snprintf(definition, sizeof(definition), "(= (%s $input) %s)",
+            name, cases[item].body) < (int)sizeof(definition));
+        Atom *equation = fixture_atom(&source, definition);
+        const PettaPlanNode *plan = petta_program_plan_dynamic_add(library->petta_program, equation);
+        assert(plan);
+        space_add(&space, equation);
+        assert(petta_program_note_add(library->petta_program, &space,
+            space_get_at64(&space, space_length64(&space) - 1u), plan));
+        SymbolId root = symbol_intern_cstr(g_symbols, name);
+        Atom *entry = atom_expr2(&source, atom_symbol_id(&source, root), atom_int(&source, 11));
+        /* HE's cursor over the definition's call answers it as the machine's
+         * choices do below. */
+        const uint64_t allowances[] = {64u, UINT64_MAX};
+        for (unsigned budget = 0u; budget < 2u; budget++)
         for (unsigned early = 0u; early < 2u; early++) {
             CettaPreparedPureAnswerCursorOptions options = {
                 .limits = {.max_transitions = allowances[budget],
                     .max_scratch_bytes = 1024u * 1024u,
                     .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
                 .allow_continuations = true};
-            Atom *arguments[] = {atom_int(&source, 11)};
-            CettaPreparedPureAnswerCursor *cursor = cetta_prepared_pure_answer_cursor_open_body(
-                program, arguments, 1u, &options);
+            CettaPreparedPureAnswerCursor *cursor = closed_answer_cursor(&space, entry, &options);
             assert(cursor);
             prepared_mode = cases[item].mode;
             prepared_calls = prepared_attempts = prepared_effects = 0u;
@@ -9550,18 +9405,7 @@ static unsigned conditional_native_continuation_controls(void) {
             cetta_prepared_pure_answer_cursor_close(cursor);
             checks++;
         }
-        cetta_prepared_pure_program_free(program);
-        char definition[768], name[64];
-        snprintf(name, sizeof(name), "conditional-entry-%u", item);
-        assert(snprintf(definition, sizeof(definition), "(= (%s $input) %s)",
-            name, cases[item].body) < (int)sizeof(definition));
-        Atom *equation = fixture_atom(&source, definition);
-        const PettaPlanNode *plan = petta_program_plan_dynamic_add(library->petta_program, equation);
-        assert(plan);
-        space_add(&space, equation);
-        assert(petta_program_note_add(library->petta_program, &space,
-            space_get_at64(&space, space_length64(&space) - 1u), plan));
-        for (unsigned budget = 0u; budget < 4u; budget++)
+        /* The definition's answers on the machine's own choices. */
         for (unsigned early = 0u; early < 2u; early++) {
             Arena execution;
             arena_init_detached(&execution);
@@ -9570,16 +9414,12 @@ static unsigned conditional_native_continuation_controls(void) {
             PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
                 false, true, petta_eval_machine_match_semantics(library, false));
             host.execute_prepared_pure_call = NULL;
+            host.execute_prepared_pure_region = NULL;
             host.open_relation_cursor = NULL;
-            host.open_answer_cursor = resumption_open_cursor;
-            host.next_answer_cursor = resumption_next_cursor;
-            resumption_root = symbol_intern_cstr(g_symbols, name);
-            resumption_allowance = allowances[budget];
-            resumption_pulls = resumption_native_transfers = 0u;
             prepared_caller_collect = cases[item].effectful;
             prepared_mode = cases[item].mode;
             prepared_calls = prepared_attempts = prepared_effects = 0u;
-            Atom *query = atom_expr2(&execution, atom_symbol_id(&execution, resumption_root),
+            Atom *query = atom_expr2(&execution, atom_symbol_id(&execution, root),
                 atom_int(&execution, 11));
             PettaMachine machine;
             assert(petta_machine_init(&machine, &space, &execution, query, NULL, &host));
@@ -9614,19 +9454,12 @@ static unsigned conditional_native_continuation_controls(void) {
                     break;
             }
             if (step != PETTA_MACHINE_STEP_ANSWER && step != PETTA_MACHINE_STEP_EXHAUSTED)
-                fprintf(stderr, "conditional parent item=%u budget=%u step=%u count=%u pulls=%u\n",
-                    item, budget, step, count, resumption_pulls);
+                fprintf(stderr, "conditional parent item=%u early=%u step=%u count=%u\n",
+                    item, early, step, count);
             assert(count == (early && cases[item].count ? 1u : cases[item].count) &&
                 (early && count ? step == PETTA_MACHINE_STEP_ANSWER : step == PETTA_MACHINE_STEP_EXHAUSTED));
-            assert(resumption_pulls && prepared_calls == 1u &&
+            assert(prepared_calls == 1u &&
                 prepared_effects == (cases[item].effectful ? count : 0u));
-            if (budget == 3u)
-                assert(resumption_native_transfers == 1u);
-            if (cases[item].effectful && resumption_native_transfers) {
-                PettaMachineStats stats;
-                assert(petta_machine_stats(&machine, &stats) &&
-                    stats.choice_nursery_evacuations + stats.deterministic_heap_collections > 0u);
-            }
             prepared_caller_collect = false;
             petta_machine_destroy(&machine);
             prepared_pure_program_cache_free(&context.prepared_pure_cache);
@@ -9634,77 +9467,18 @@ static unsigned conditional_native_continuation_controls(void) {
             checks++;
         }
     }
-    /* Moving a raw producer preserves its loan and every remaining occurrence.
-     * A refused destination must leave the original frontier intact. */
-    for (unsigned early = 0u; early < 2u; early++) {
-        Atom *parameter = atom_var_with_id(&source, "$transfer-input", fresh_var_id());
-        Atom *callable = petta_capture_lambda(&source, fixture_atom(&source,
-            "(|-> ($x) (__cetta_lib_json_parse_v1 $x))"), NULL);
-        Atom *body = cetta_petta_open_callable(&source, callable, parameter);
-        CettaPreparedPureProgram *program = test_body_program(&space, body, &parameter->var_id, 1u);
-        assert(program);
-        CettaPreparedPureAnswerCursorOptions options = {
-            .limits = {.max_transitions = 64u, .max_scratch_bytes = 1024u * 1024u,
-                .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
-            .allow_continuations = true};
-        Atom *arguments[] = {atom_int(&source, 11)};
-        CettaPreparedPureAnswerCursor *cursor = cetta_prepared_pure_answer_cursor_open_body(
-            program, arguments, 1u, &options);
-        assert(cursor);
-        cetta_prepared_pure_answer_cursor_defer_native_completion(cursor);
-        prepared_mode = 40u;
-        prepared_calls = prepared_attempts = prepared_effects = 0u;
-        CettaOwnedReturn pending;
-        CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        assert(prepared_pure_next_return(&space, cursor, 0u, &pending, &completion) ==
-            CETTA_OWNED_EXECUTION_HANDOFF && completion == CETTA_EVAL_COMPLETE);
-        CettaInvocation invocation;
-        bool entered = false;
-        assert(cetta_prepared_pure_answer_cursor_native_boundary(cursor, &invocation,
-            &entered, &pending) && entered &&
-            cetta_prepared_pure_answer_cursor_native_transfer_ready(cursor));
-        CettaOwnedExecution refused = {.computation = &completion};
-        assert(!cetta_prepared_pure_answer_cursor_take_native(cursor, &refused) &&
-            refused.computation == &completion &&
-            cetta_prepared_pure_answer_cursor_native_transfer_ready(cursor));
-        CettaOwnedExecution producer = {0}, duplicate = {0};
-        assert(cetta_prepared_pure_answer_cursor_take_native(cursor, &producer) &&
-            !cetta_prepared_pure_answer_cursor_take_native(cursor, &duplicate));
-        const CettaOwnedReturn *loan = NULL;
-        assert(cetta_owned_execution_loan(&producer, &loan) == CETTA_OWNED_EXECUTION_RETURN &&
-            loan->outcome.term == pending.outcome.term && loan->outcome.term->kind == ATOM_VAR);
-        VarId first = loan->outcome.term->var_id;
-        if (!early) {
-            assert(cetta_owned_execution_accept(&producer) &&
-                cetta_owned_execution_loan(&producer, &loan) == CETTA_OWNED_EXECUTION_RETURN &&
-                loan->outcome.term->kind == ATOM_VAR &&
-                !var_id_eq(loan->outcome.term->var_id, first));
-            assert(cetta_owned_execution_accept(&producer) &&
-                cetta_owned_execution_loan(&producer, &loan) == CETTA_OWNED_EXECUTION_RETURN &&
-                atom_eq(loan->outcome.term, atom_int(&source, 9)));
-            assert(cetta_owned_execution_accept(&producer) &&
-                cetta_owned_execution_loan(&producer, &loan) == CETTA_OWNED_EXECUTION_COMPLETE);
-        }
-        cetta_owned_execution_cancel(&producer);
-        cetta_prepared_pure_answer_cursor_close(cursor);
-        cetta_prepared_pure_program_free(program);
-        assert(prepared_calls == 1u && !prepared_effects);
-        checks++;
-    }
+    /* A native continuation worker runs the saved caller one transition per
+     * quantum and answers once. */
     {
-        Atom *parameter = atom_var_with_id(&source, "$quantum-input", fresh_var_id());
-        Atom *callable = petta_capture_lambda(&source, fixture_atom(&source,
-            "(|-> ($x) (let $v (__cetta_lib_json_parse_v1 $x) (let 2 $v (Pair $v $v))))"), NULL);
-        Atom *body = cetta_petta_open_callable(&source, callable, parameter);
-        CettaPreparedPureProgram *program = test_body_program(&space, body, &parameter->var_id, 1u);
-        assert(program);
+        refusal_add_equation(&space, &source,
+            "(= (conditional-quantum $x) (let $v (__cetta_lib_json_parse_v1 $x) (let 2 $v (Pair $v $v))))");
         CettaPreparedPureAnswerCursorOptions options = {
             .limits = {.max_transitions = 64u, .max_scratch_bytes = 1024u * 1024u,
                 .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
             .allow_continuations = true};
-        Atom *arguments[] = {atom_int(&source, 11)};
-        CettaPreparedPureAnswerCursor *cursor = cetta_prepared_pure_answer_cursor_open_body(program,
-            arguments, 1u, &options);
+        CettaPreparedPureAnswerCursor *cursor = closed_answer_cursor(&space,
+            fixture_atom(&source, "(conditional-quantum 11)"), &options);
+        assert(cursor);
         prepared_mode = 33u;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
         CettaOwnedReturn pending;
@@ -9738,7 +9512,6 @@ static unsigned conditional_native_continuation_controls(void) {
         prepared_native_continuation_free(worker);
         arena_free(&answers);
         cetta_prepared_pure_answer_cursor_close(cursor);
-        cetta_prepared_pure_program_free(program);
         checks++;
     }
     /* A retained caller can explicitly keep a value, or carry an
@@ -9844,19 +9617,15 @@ static unsigned conditional_native_continuation_controls(void) {
         PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
             false, true, petta_eval_machine_match_semantics(library, false));
         host.execute_prepared_pure_call = NULL;
+        host.execute_prepared_pure_region = NULL;
         host.open_relation_cursor = NULL;
-        host.open_answer_cursor = resumption_open_cursor;
-        host.next_answer_cursor = resumption_next_cursor;
-        resumption_root = symbol_intern_cstr(g_symbols, entry_name);
-        resumption_allowance = 64u;
-        resumption_pulls = resumption_native_transfers = 0u;
         prepared_mode = 41u;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
         prepared_mutation_arena = &source;
         prepared_staged_space = &space;
         prepared_staged_definition = known ? NULL : declaration;
         PettaMachine machine;
-        Atom *query = atom_expr2(&execution, atom_symbol_id(&execution, resumption_root),
+        Atom *query = atom_expr2(&execution, atom_symbol(&execution, entry_name),
             atom_int(&execution, 11));
         assert(petta_machine_init(&machine, &space, &execution, query, NULL, &host));
         Atom *answer = NULL;
@@ -9867,7 +9636,7 @@ static unsigned conditional_native_continuation_controls(void) {
         bindings_free(&environment);
         assert(petta_machine_next(&machine, &answer, &environment) == PETTA_MACHINE_STEP_EXHAUSTED);
         bindings_free(&environment);
-        assert(resumption_native_transfers == 1u && prepared_calls == 1u && prepared_effects == 1u);
+        assert(prepared_calls == 1u && prepared_effects == 1u);
         prepared_staged_definition = NULL;
         prepared_staged_space = NULL;
         prepared_mutation_arena = NULL;
@@ -9888,10 +9657,12 @@ static unsigned conditional_native_continuation_controls(void) {
     }
     prepared_mode = 33u;
     prepared_calls = prepared_attempts = prepared_effects = 0u;
-    resumption_root = symbol_intern_cstr(g_symbols, "conditional-remaining");
-    resumption_allowance = 1u;
-    CettaPreparedPureAnswerCursor *remaining = resumption_open_cursor(NULL, &space, &source,
-        fixture_atom(&source, "(conditional-remaining 11)"), NULL, NULL, NULL);
+    CettaPreparedPureAnswerCursorOptions remaining_options = {
+        .limits = {.max_transitions = 1u, .max_scratch_bytes = 1024u * 1024u,
+            .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
+        .allow_continuations = true};
+    CettaPreparedPureAnswerCursor *remaining = closed_answer_cursor(&space,
+        fixture_atom(&source, "(conditional-remaining 11)"), &remaining_options);
     assert(remaining);
     CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
     CettaOwnedReturn returned;
@@ -9917,13 +9688,8 @@ static unsigned conditional_native_continuation_controls(void) {
 }
 
 
-static bool rejoin_decline_head(void *context, SymbolId head) {
-    *(SymbolId *)context = head;
-    return false;
-}
-
-/* Native caller execution can retire independently of the prepared equations
- * still held by its cursor. No published prefix or entered effect is replayed. */
+/* A native call's callers and the equations still untried around it resume
+ * on the machine's choices. No published prefix or entered effect is replayed. */
 static unsigned native_frontier_rejoin_controls(void) {
     CettaLibraryContext *library = calloc(1u, sizeof(*library));
     assert(library);
@@ -9945,25 +9711,9 @@ static unsigned native_frontier_rejoin_controls(void) {
         "(= (rejoin-fail $input) (let $v (rejoin-leaf $input) (let 1 $v (let $_ (__cetta_lib_json_parse_v1 99) (Pair $input $v $v)))))",
         "(= (rejoin-bound $input) (let $v (rejoin-leaf $input) (let 2 $v (let $_ (__cetta_lib_json_parse_v1 99) (Pair $input $v $v)))))",
         "(= (rejoin-expression $input) (let $v (rejoin-leaf $input) (Pair $input $v $v)))",
-        "(= (rejoin-long-3 $input) (let $v (rejoin-leaf $input) (Pair $v $v)))",
-        "(= (rejoin-long-2 $input) (let $v (rejoin-long-3 $input) (Pair $v $v)))",
-        "(= (rejoin-long-1 $input) (let $v (rejoin-long-2 $input) (Pair $v $v)))",
-        "(= (rejoin-long-0 $input) (let $v (rejoin-long-1 $input) (Pair $v $v)))",
-        "(= (rejoin-short-1 $input) (let $v (rejoin-leaf $input) (Pair $v $v)))",
-        "(= (rejoin-short-0 $input) (let $v (rejoin-short-1 $input) (Pair $v $v)))",
-        "(= (rejoin-many $input) (__cetta_lib_json_parse_v1 $input))",
     };
     for (unsigned i = 0u; i < sizeof(equations) / sizeof(*equations); i++) {
         Atom *equation = fixture_atom(&source, equations[i]);
-        const PettaPlanNode *plan = petta_program_plan_dynamic_add(library->petta_program, equation);
-        assert(plan); space_add(&space, equation);
-        assert(petta_program_note_add(library->petta_program, &space,
-            space_get_at64(&space, space_length64(&space) - 1u), plan));
-    }
-    for (unsigned index = 0u; index < 20u; index++) {
-        char definition[96];
-        snprintf(definition, sizeof(definition), "(= (rejoin-many $input) %u)", index);
-        Atom *equation = fixture_atom(&source, definition);
         const PettaPlanNode *plan = petta_program_plan_dynamic_add(library->petta_program, equation);
         assert(plan); space_add(&space, equation);
         assert(petta_program_note_add(library->petta_program, &space,
@@ -9982,13 +9732,10 @@ static unsigned native_frontier_rejoin_controls(void) {
         {"rejoin-expression", 5u, 2u, 2u, false, false},
         {"rejoin-expression", 42u, 2u, 2u, false, false},
     };
-    const uint64_t allowances[] = {0u, 1u, 2u, 64u};
     unsigned checks = 0u;
     for (unsigned item = 0u; item < sizeof(cases) / sizeof(*cases); item++) {
         if (cases[item].prolog && !cetta_lib_prolog_runtime_available(library->lib_prolog))
             continue;
-        for (unsigned ordinary = 0u; ordinary < 2u; ordinary++)
-        for (unsigned budget = 0u; budget < 4u; budget++)
         for (unsigned early = 0u; early < 2u; early++) {
             Arena execution;
             arena_init_detached(&execution);
@@ -9997,17 +9744,13 @@ static unsigned native_frontier_rejoin_controls(void) {
             PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
                 false, true, petta_eval_machine_match_semantics(library, false));
             host.execute_prepared_pure_call = NULL;
+            host.execute_prepared_pure_region = NULL;
             host.open_relation_cursor = NULL;
-            host.open_answer_cursor = ordinary ? NULL : resumption_open_cursor;
-            host.next_answer_cursor = resumption_next_cursor;
-            resumption_root = symbol_intern_cstr(g_symbols, cases[item].head);
-            resumption_allowance = allowances[budget];
-            resumption_pulls = resumption_native_transfers = 0u;
             prepared_mode = cases[item].mode;
             prepared_calls = prepared_attempts = prepared_effects = 0u;
             prepared_caller_collect = cases[item].allocates;
             PettaMachine machine;
-            Atom *query = atom_expr2(&execution, atom_symbol_id(&execution, resumption_root),
+            Atom *query = atom_expr2(&execution, atom_symbol(&execution, cases[item].head),
                 atom_int(&execution, 11));
             assert(petta_machine_init(&machine, &space, &execution, query, NULL, &host));
             unsigned count = 0u;
@@ -10036,19 +9779,12 @@ static unsigned native_frontier_rejoin_controls(void) {
             }
             unsigned expected = early && cases[item].answers ? 1u : cases[item].answers;
             if (count != expected || (step != PETTA_MACHINE_STEP_ANSWER && step != PETTA_MACHINE_STEP_EXHAUSTED))
-                fprintf(stderr, "native rejoin item=%u ordinary=%u budget=%u early=%u count=%u step=%u calls=%u transfers=%u\n",
-                    item, ordinary, budget, early, count, step, prepared_calls, resumption_native_transfers);
+                fprintf(stderr, "native rejoin item=%u early=%u count=%u step=%u calls=%u\n",
+                    item, early, count, step, prepared_calls);
             assert(count == expected && (early && count ? step == PETTA_MACHINE_STEP_ANSWER
                 : step == PETTA_MACHINE_STEP_EXHAUSTED));
             assert(prepared_calls == (early && count ? 1u : cases[item].calls) &&
                 prepared_effects == count);
-            if (!ordinary && budget == 3u)
-                assert(resumption_native_transfers >= 1u &&
-                    resumption_native_transfers <= prepared_calls);
-            if (!ordinary && budget == 3u && cases[item].allocates && resumption_native_transfers) {
-                PettaMachineStats stats;
-                assert(petta_machine_stats(&machine, &stats) && stats.choice_nursery_evacuations > 0u);
-            }
             prepared_caller_collect = false;
             petta_machine_destroy(&machine);
             prepared_pure_program_cache_free(&context.prepared_pure_cache);
@@ -10058,7 +9794,7 @@ static unsigned native_frontier_rejoin_controls(void) {
     }
     /* Native expression completion owns its cut scope. Neither the saved
      * equation alternatives nor an external caller's choice is committed. */
-    for (unsigned ordinary = 0u; ordinary < 2u; ordinary++) {
+    {
         Arena execution;
         arena_init_detached(&execution);
         PettaEvalMachineContext context = {.fuel = -1, .library_context = library,
@@ -10066,10 +9802,7 @@ static unsigned native_frontier_rejoin_controls(void) {
         PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
             false, true, petta_eval_machine_match_semantics(library, false));
         host.execute_prepared_pure_call = NULL; host.open_relation_cursor = NULL;
-        host.open_answer_cursor = ordinary ? NULL : resumption_open_cursor;
-        host.next_answer_cursor = resumption_next_cursor;
-        resumption_root = symbol_intern_cstr(g_symbols, "rejoin-expression");
-        resumption_allowance = 64u; resumption_pulls = resumption_native_transfers = 0u;
+        host.execute_prepared_pure_region = NULL;
         prepared_mode = 42u; prepared_calls = prepared_attempts = prepared_effects = 0u;
         PettaMachine machine;
         Atom *query = fixture_atom(&execution,
@@ -10084,161 +9817,19 @@ static unsigned native_frontier_rejoin_controls(void) {
                 snprintf(expected, sizeof(expected), "(Pair %u 5 5)", 11u + count / 2u);
                 Atom *observed = bindings_apply_if_vars(&environment, &execution, answer);
                 if (!atom_eq(observed, fixture_atom(&execution, expected))) {
-                    fprintf(stderr, "external cut ordinary=%u count=%u observed=", ordinary, count);
+                    fprintf(stderr, "external cut count=%u observed=", count);
                     atom_print(observed, stderr); fprintf(stderr, " expected=%s\n", expected);
                 }
                 assert(atom_eq(observed, fixture_atom(&execution, expected)));
             }
             bindings_free(&environment);
         }
-        assert(prepared_calls == 4u && prepared_effects == 4u &&
-            (ordinary ? !resumption_native_transfers :
-                resumption_native_transfers >= 2u && resumption_native_transfers <= 4u));
+        assert(prepared_calls == 4u && prepared_effects == 4u);
         petta_machine_destroy(&machine); prepared_pure_program_cache_free(&context.prepared_pure_cache);
         arena_free(&execution); checks++;
     }
-    /* An unentered body stays opaque. After entering its callee, the cursor
-     * keeps the actual body as that callee's pending caller, without replay. */
-    {
-        Atom *parameter = atom_var_with_id(&source, "$opaque-root-input", fresh_var_id());
-        Atom *callable = petta_capture_lambda(&source, fixture_atom(&source,
-            "(|-> ($x) (let $v (rejoin-leaf $x) (Pair $v $v)))"), NULL);
-        Atom *body = cetta_petta_open_callable(&source, callable, parameter);
-        CettaPreparedPureProgram *program = test_body_program(&space, body, &parameter->var_id, 1u);
-        assert(program);
-        SymbolId declined = SYMBOL_ID_NONE;
-        CettaPreparedPureAnswerCursorOptions options = {
-            .limits = {.max_transitions = 0u, .max_scratch_bytes = 1024u * 1024u,
-                .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
-            .allow_continuations = true,
-            .head_admission = rejoin_decline_head, .head_admission_context = &declined};
-        Atom *arguments[] = {atom_int(&source, 11)};
-        CettaPreparedPureAnswerCursor *opaque = cetta_prepared_pure_answer_cursor_open_body(
-            program, arguments, 1u, &options);
-        assert(opaque);
-        prepared_mode = 33u; prepared_calls = prepared_attempts = prepared_effects = 0u;
-        CettaOwnedReturn pending;
-        CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        CettaOwnedExecutionStep opaque_step = cetta_prepared_pure_answer_cursor_return(opaque, &pending, &completion);
-        CettaPreparedPureAnswerFrame frame;
-        assert(opaque_step == CETTA_OWNED_EXECUTION_HANDOFF &&
-            cetta_prepared_pure_answer_cursor_handoff_reason(opaque) == CETTA_PREPARED_PURE_HANDOFF_LIMIT &&
-            cetta_prepared_pure_answer_cursor_frame_count(opaque) == 1u &&
-            !cetta_prepared_pure_answer_cursor_frame(opaque, 0u, &frame) && !prepared_calls);
-        assert(cetta_prepared_pure_answer_cursor_refill_transitions(opaque, 64u, &completion));
-        assert(cetta_prepared_pure_answer_cursor_return(opaque, &pending, &completion) == CETTA_OWNED_EXECUTION_HANDOFF &&
-            cetta_prepared_pure_answer_cursor_handoff_reason(opaque) == CETTA_PREPARED_PURE_HANDOFF_UNSUPPORTED &&
-            declined == symbol_intern_cstr(g_symbols, "rejoin-leaf") &&
-            cetta_prepared_pure_answer_cursor_frame_count(opaque) == 1u && !prepared_calls);
-        assert(cetta_prepared_pure_answer_cursor_frame(opaque, 0u, &frame) &&
-            frame.head == declined && frame.next_ordinal == 0u && frame.equation_count == 2u &&
-            frame.resumes_continuation);
-        cetta_prepared_pure_answer_cursor_close(opaque);
-        cetta_prepared_pure_program_free(program); checks++;
-    }
-    /* Multiple unfinished frames and long caller chains share their saved
-     * ancestors. Taking the packet does not replay the native entry. */
-    for (unsigned long_chain = 0u; long_chain < 3u; long_chain++) {
-        prepared_mode = 33u;
-        prepared_calls = prepared_attempts = prepared_effects = 0u;
-        const char *head = long_chain == 0u ? "rejoin-nested"
-            : long_chain == 1u ? "rejoin-long-1" : "rejoin-long-0";
-        const char *call = long_chain == 0u ? "(rejoin-nested 11)"
-            : long_chain == 1u ? "(rejoin-long-1 11)" : "(rejoin-long-0 11)";
-        resumption_root = symbol_intern_cstr(g_symbols, head);
-        resumption_allowance = 64u;
-        CettaPreparedPureAnswerCursor *cursor = resumption_open_cursor(NULL, &space, &source,
-            fixture_atom(&source, call), NULL, NULL, NULL);
-        assert(cursor);
-        cetta_prepared_pure_answer_cursor_defer_native_completion(cursor);
-        CettaOwnedReturn returned;
-        CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        assert(cetta_prepared_pure_answer_cursor_return(cursor, &returned, &completion) ==
-            CETTA_OWNED_EXECUTION_HANDOFF && completion == CETTA_EVAL_COMPLETE &&
-            cetta_prepared_pure_answer_cursor_handoff_reason(cursor) == CETTA_PREPARED_PURE_HANDOFF_NATIVE_RETURN);
-        unsigned unfinished = 0u;
-        size_t frames = cetta_prepared_pure_answer_cursor_frame_count(cursor);
-        for (size_t index = 0u; index + 1u < frames; index++) {
-            CettaPreparedPureAnswerFrame frame;
-            assert(cetta_prepared_pure_answer_cursor_frame(cursor, index, &frame));
-            unfinished += frame.next_ordinal < frame.equation_count;
-        }
-        CettaInvocation invocation; bool entered = false;
-        assert(unfinished == (long_chain ? 1u : 2u) && cetta_prepared_pure_answer_cursor_native_boundary(
-            cursor, &invocation, &entered, &returned) && entered && returned.outcome.term &&
-            returned.outcome.term->kind == ATOM_VAR && prepared_calls == 1u);
-        Atom *pending = returned.outcome.term;
-        CettaOwnedExecution moved = {0};
-        assert(cetta_prepared_pure_answer_cursor_native_transfer_ready(cursor) &&
-            cetta_prepared_pure_answer_cursor_take_native(cursor, &moved));
-        const CettaOwnedReturn *loan = NULL;
-        assert(cetta_owned_execution_loan(&moved, &loan) == CETTA_OWNED_EXECUTION_RETURN &&
-            loan->outcome.term == pending && prepared_calls == 1u);
-        cetta_owned_execution_cancel(&moved);
-        cetta_prepared_pure_answer_cursor_close(cursor);
-        assert(prepared_calls == 1u && !prepared_effects); checks++;
-    }
-    /* A short caller chain and many equations in one frame remain eligible.
-     * Each accepted transfer moves the entered packet exactly once. */
-    for (unsigned many = 0u; many < 2u; many++) {
-        prepared_mode = 33u;
-        prepared_calls = prepared_attempts = prepared_effects = 0u;
-        resumption_root = symbol_intern_cstr(g_symbols, many ? "rejoin-many" : "rejoin-short-0");
-        resumption_allowance = 64u;
-        CettaPreparedPureAnswerCursor *cursor = resumption_open_cursor(NULL, &space, &source,
-            fixture_atom(&source, many ? "(rejoin-many 11)" : "(rejoin-short-0 11)"), NULL, NULL, NULL);
-        assert(cursor);
-        cetta_prepared_pure_answer_cursor_defer_native_completion(cursor);
-        CettaOwnedReturn returned; CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        assert(cetta_prepared_pure_answer_cursor_return(cursor, &returned, &completion) ==
-            CETTA_OWNED_EXECUTION_HANDOFF && completion == CETTA_EVAL_COMPLETE &&
-            cetta_prepared_pure_answer_cursor_native_transfer_ready(cursor));
-        CettaPreparedPureAnswerFrame frame;
-        size_t frames = cetta_prepared_pure_answer_cursor_frame_count(cursor);
-        assert(frames >= 2u && cetta_prepared_pure_answer_cursor_frame(cursor, frames - 2u, &frame) &&
-            frame.next_ordinal == 1u && frame.equation_count == (many ? 21u : 2u));
-        CettaOwnedExecution producer = {0};
-        assert(cetta_prepared_pure_answer_cursor_take_native(cursor, &producer) &&
-            !cetta_prepared_pure_answer_cursor_owns_native_frontier(cursor));
-        const CettaOwnedReturn *loan = NULL;
-        assert(cetta_owned_execution_loan(&producer, &loan) == CETTA_OWNED_EXECUTION_RETURN &&
-            loan->outcome.term && loan->outcome.term->kind == ATOM_VAR && prepared_calls == 1u);
-        cetta_owned_execution_cancel(&producer); cetta_prepared_pure_answer_cursor_close(cursor);
-        assert(prepared_calls == 1u && !prepared_effects); checks++;
-    }
-    /* The entered loan is independent of each untried equation. The public
-     * frame image retains that next occurrence until its parent takes it. */
-    prepared_mode = 40u;
-    prepared_calls = prepared_attempts = prepared_effects = 0u;
-    resumption_root = symbol_intern_cstr(g_symbols, "rejoin-leaf");
-    resumption_allowance = 64u;
-    CettaPreparedPureAnswerCursor *cursor = resumption_open_cursor(NULL, &space, &source,
-        fixture_atom(&source, "(rejoin-leaf 11)"), NULL, NULL, NULL);
-    assert(cursor);
-    cetta_prepared_pure_answer_cursor_defer_native_completion(cursor);
-    CettaOwnedReturn pending;
-    CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-    assert(prepared_pure_next_return(&space, cursor, 32u, &pending, &completion) ==
-        CETTA_OWNED_EXECUTION_HANDOFF && completion == CETTA_EVAL_COMPLETE);
-    CettaPreparedPureAnswerFrame frame;
-    assert(cetta_prepared_pure_answer_cursor_frame(cursor, 0u, &frame) &&
-        frame.next_ordinal == 1u && frame.equation_count == 2u && frame.next_equation);
-    const Atom *next = frame.next_equation;
-    CettaOwnedExecution producer = {0};
-    assert(cetta_prepared_pure_answer_cursor_take_native(cursor, &producer) &&
-        !cetta_prepared_pure_answer_cursor_owns_native_frontier(cursor));
-    unsigned count = 0u;
-    const CettaOwnedReturn *loan = NULL;
-    while (cetta_owned_execution_loan(&producer, &loan) == CETTA_OWNED_EXECUTION_RETURN) {
-        assert(++count <= 3u && cetta_owned_execution_accept(&producer));
-    }
-    assert(count == 3u && cetta_prepared_pure_answer_cursor_frame(cursor, 0u, &frame) &&
-        frame.next_ordinal == 1u && frame.next_equation == next && prepared_calls == 1u);
-    cetta_owned_execution_cancel(&producer);
-    cetta_prepared_pure_answer_cursor_close(cursor);
-    checks++;
-    /* Retirement schedules the remaining cursor. A refused parent permit
-     * cannot advance the next equation or enter its native effect. */
+    /* A refused transition cannot advance the next equation or enter its
+     * native effect; once granted, the run resumes where it stopped. */
     {
         Arena execution;
         arena_init_detached(&execution);
@@ -10247,28 +9838,24 @@ static unsigned native_frontier_rejoin_controls(void) {
         PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
             false, true, petta_eval_machine_match_semantics(library, false));
         host.execute_prepared_pure_call = NULL; host.open_relation_cursor = NULL;
-        host.open_answer_cursor = resumption_open_cursor; host.next_answer_cursor = resumption_next_cursor;
+        host.execute_prepared_pure_region = NULL;
         host.permit_transition = resumption_parent_permit;
-        resumption_root = symbol_intern_cstr(g_symbols, "rejoin-pair");
-        resumption_allowance = 64u; resumption_pulls = resumption_native_transfers = 0u;
         resumption_parent_credit = UINT64_MAX;
         resumption_missing_source_root = false;
         prepared_mode = 33u; prepared_calls = prepared_attempts = prepared_effects = 0u;
         PettaMachine machine;
-        Atom *query = atom_expr2(&execution, atom_symbol_id(&execution, resumption_root), atom_int(&execution, 11));
+        Atom *query = atom_expr2(&execution, atom_symbol(&execution, "rejoin-pair"), atom_int(&execution, 11));
         assert(petta_machine_init(&machine, &space, &execution, query, NULL, &host));
         Atom *answer = NULL; Bindings environment;
         assert(petta_machine_next(&machine, &answer, &environment) == PETTA_MACHINE_STEP_ANSWER);
         bindings_free(&environment);
-        unsigned pulls = resumption_pulls;
         resumption_parent_credit = 0u;
         assert(petta_machine_next(&machine, &answer, &environment) == PETTA_MACHINE_STEP_SUSPENDED &&
-            resumption_pulls == pulls && prepared_calls == 1u && prepared_effects == 1u);
+            prepared_calls == 1u && prepared_effects == 1u);
         bindings_free(&environment);
         resumption_parent_credit = UINT64_MAX;
         assert(petta_machine_next(&machine, &answer, &environment) == PETTA_MACHINE_STEP_ANSWER &&
-            prepared_calls == 2u && prepared_effects == 2u &&
-            resumption_native_transfers >= 1u && resumption_native_transfers <= 2u);
+            prepared_calls == 2u && prepared_effects == 2u);
         bindings_free(&environment);
         assert(petta_machine_next(&machine, &answer, &environment) == PETTA_MACHINE_STEP_EXHAUSTED);
         bindings_free(&environment);
@@ -10276,9 +9863,9 @@ static unsigned native_frontier_rejoin_controls(void) {
         petta_machine_destroy(&machine); prepared_pure_program_cache_free(&context.prepared_pure_cache);
         arena_free(&execution); checks++;
     }
-    /* Every transferred caller rechecks a written head at reach. A
-     * second installation is a second equation occurrence; it counts
-     * for the later call without replaying either native effect. */
+    /* Every caller rechecks a written head when it is reached. A second
+     * installation is a second equation occurrence; it counts for the later
+     * call without replaying either native effect. */
     for (unsigned known = 0u; known < 2u; known++) {
         char declaration[160], definition[256], entry_name[64], head[64];
         snprintf(head, sizeof(head), "rejoin-born-%u", known);
@@ -10305,14 +9892,12 @@ static unsigned native_frontier_rejoin_controls(void) {
         PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
             false, true, petta_eval_machine_match_semantics(library, false));
         host.execute_prepared_pure_call = NULL; host.open_relation_cursor = NULL;
-        host.open_answer_cursor = resumption_open_cursor; host.next_answer_cursor = resumption_next_cursor;
-        resumption_root = symbol_intern_cstr(g_symbols, entry_name);
-        resumption_allowance = 64u; resumption_pulls = resumption_native_transfers = 0u;
+        host.execute_prepared_pure_region = NULL;
         prepared_mode = 41u; prepared_calls = prepared_attempts = prepared_effects = 0u;
         prepared_mutation_arena = &source; prepared_staged_space = &space;
         prepared_staged_definition = known ? NULL : declaration;
         PettaMachine machine;
-        Atom *query = atom_expr2(&execution, atom_symbol_id(&execution, resumption_root), atom_int(&execution, 11));
+        Atom *query = atom_expr2(&execution, atom_symbol(&execution, entry_name), atom_int(&execution, 11));
         assert(petta_machine_init(&machine, &space, &execution, query, NULL, &host));
         Atom *expected = atom_symbol(&execution, "changed");
         unsigned answers = known ? 2u : 3u;
@@ -10324,60 +9909,10 @@ static unsigned native_frontier_rejoin_controls(void) {
                 assert(atom_eq(bindings_apply_if_vars(&environment, &execution, answer), expected));
             bindings_free(&environment);
         }
-        assert(prepared_calls == 2u && prepared_effects == 2u &&
-            resumption_native_transfers >= 1u && resumption_native_transfers <= 2u);
+        assert(prepared_calls == 2u && prepared_effects == 2u);
         prepared_staged_definition = NULL; prepared_staged_space = NULL; prepared_mutation_arena = NULL;
         petta_machine_destroy(&machine); prepared_pure_program_cache_free(&context.prepared_pure_cache);
         arena_free(&execution); checks++;
-    }
-    /* Native mutation retires compiled authority. Transferred alternatives
-     * have the same observations as the independent ordinary equation path. */
-    Atom *observations[8] = {0};
-    unsigned expected_count = 0u, expected_effects = 0u, expected_calls = 0u;
-    for (unsigned compiled = 0u; compiled < 2u; compiled++) {
-        assert(cetta_library_petta_translator_rule_set(library, prepared_head, false));
-        Arena execution;
-        arena_init_detached(&execution);
-        PettaEvalMachineContext context = {.fuel = -1, .library_context = library,
-            .semantic_authority_epoch = 1u, .prepared_pure_cache = {.root_space = &space}};
-        PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
-            false, true, petta_eval_machine_match_semantics(library, false));
-        host.execute_prepared_pure_call = NULL; host.open_relation_cursor = NULL;
-        host.open_answer_cursor = compiled ? resumption_open_cursor : NULL;
-        host.next_answer_cursor = resumption_next_cursor;
-        resumption_root = symbol_intern_cstr(g_symbols, "rejoin-expression");
-        resumption_allowance = 64u; resumption_pulls = resumption_native_transfers = 0u;
-        prepared_mode = 13u; prepared_calls = prepared_attempts = prepared_effects = 0u;
-        PettaMachine machine;
-        Atom *query = atom_expr2(&execution, atom_symbol_id(&execution, resumption_root), atom_int(&execution, 11));
-        assert(petta_machine_init(&machine, &space, &execution, query, NULL, &host));
-        unsigned count = 0u;
-        for (;;) {
-            Atom *answer = NULL; Bindings environment;
-            PettaMachineStep step = petta_machine_next(&machine, &answer, &environment);
-            if (step == PETTA_MACHINE_STEP_ANSWER) {
-                Atom *value = bindings_apply_if_vars(&environment, &execution, answer);
-                assert(value && count < 8u);
-                if (compiled) {
-                    if (!atom_eq(value, observations[count])) {
-                        fputs("native mutation actual=", stderr); atom_print(value, stderr);
-                        fputs(" expected=", stderr); atom_print(observations[count], stderr); fputc('\n', stderr);
-                    }
-                    assert(count < expected_count && atom_eq(value, observations[count]));
-                } else observations[count] = atom_deep_copy(&source, value);
-                count++;
-            }
-            bindings_free(&environment);
-            if (step == PETTA_MACHINE_STEP_ANSWER) continue;
-            assert(step == PETTA_MACHINE_STEP_EXHAUSTED); break;
-        }
-        if (compiled) assert(count == expected_count && prepared_calls == expected_calls &&
-            prepared_effects == expected_effects && resumption_native_transfers == 1u);
-        else { expected_count = count; expected_calls = prepared_calls; expected_effects = prepared_effects; }
-        petta_machine_destroy(&machine); prepared_pure_program_cache_free(&context.prepared_pure_cache);
-        arena_free(&execution);
-        assert(cetta_library_petta_translator_rule_set(library, prepared_head, false));
-        checks++;
     }
     prepared_fixture = false;
     space_free(&space); arena_free(&source);
@@ -10437,15 +9972,12 @@ static unsigned live_source_caller_controls(void) {
     prepared_head = symbol_intern_cstr(g_symbols, "__cetta_lib_json_parse_v1");
     prepared_fixture = true;
     prepared_mutation_arena = &source;
-    const uint64_t allowances[] = {0u, 1u, 2u, 64u};
     unsigned checks = 0u;
     for (unsigned known = 0u; known < 2u; known++)
-    for (unsigned data = 0u; data < 2u; data++)
-    for (unsigned ordinary = 0u; ordinary < 2u; ordinary++)
-    for (size_t budget = 0u; budget < sizeof(allowances) / sizeof(*allowances); budget++) {
+    for (unsigned data = 0u; data < 2u; data++) {
         char name[96], root[96], rows[2][384], declaration[192], query[128];
-        snprintf(name, sizeof(name), "caller-born-%u-%u-%u-%zu", known, data, ordinary, budget);
-        snprintf(root, sizeof(root), "caller-owner-%u-%u-%u-%zu", known, data, ordinary, budget);
+        snprintf(name, sizeof(name), "caller-born-%u-%u", known, data);
+        snprintf(root, sizeof(root), "caller-owner-%u-%u", known, data);
         snprintf(rows[0], sizeof(rows[0]), "(= (%s $x) (let $v (__cetta_lib_json_parse_v1 $x) (%s $v (Pair $v $v))))", root, name);
         snprintf(rows[1], sizeof(rows[1]), "(= (%s $a $b) 42)", name);
         /* Callability is established when the caller is installed. */
@@ -10460,7 +9992,7 @@ static unsigned live_source_caller_controls(void) {
         }
         snprintf(declaration, sizeof(declaration), "(= (%s $a $b) 99)", name);
         snprintf(query, sizeof(query), "(%s 11)", root);
-        if (!known && !data && !ordinary && !budget) {
+        if (!known && !data) {
             /* A source adapter's refused caller projection must decline
              * compilation before the native effect can be entered. */
             Atom *call = fixture_atom(&source, query);
@@ -10481,9 +10013,6 @@ static unsigned live_source_caller_controls(void) {
         prepared_staged_definition = declaration;
         prepared_mode = data ? 52u : 51u;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
-        resumption_root = symbol_intern_cstr(g_symbols, root);
-        resumption_allowance = allowances[budget];
-        resumption_opened = resumption_pulls = resumption_native_transfers = 0u;
         uint64_t before = space_length64(&space);
         Arena output;
         arena_init_detached(&output);
@@ -10492,9 +10021,8 @@ static unsigned live_source_caller_controls(void) {
         PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
             false, true, petta_eval_machine_match_semantics(library, false));
         host.execute_prepared_pure_call = NULL;
+        host.execute_prepared_pure_region = NULL;
         host.open_relation_cursor = NULL;
-        host.open_answer_cursor = ordinary ? NULL : resumption_open_cursor;
-        host.next_answer_cursor = resumption_next_cursor;
         PettaMachine machine;
         assert(petta_machine_init(&machine, &space, &output, fixture_atom(&output, query), NULL, &host));
         unsigned answers = 0u, old = 0u, added = 0u;
@@ -10519,12 +10047,10 @@ static unsigned live_source_caller_controls(void) {
         }
         if (answers != (known ? 2u : 1u) || old != known || added != 1u ||
             prepared_calls != 1u || prepared_effects || space_length64(&space) != before + 1u)
-            fprintf(stderr, "live caller known=%u data=%u ordinary=%u budget=%zu answers=%u old=%u added=%u calls=%u effects=%u\n",
-                known, data, ordinary, budget, answers, old, added, prepared_calls, prepared_effects);
+            fprintf(stderr, "live caller known=%u data=%u answers=%u old=%u added=%u calls=%u effects=%u\n",
+                known, data, answers, old, added, prepared_calls, prepared_effects);
         assert(answers == (known ? 2u : 1u) && old == known && added == 1u &&
             prepared_calls == 1u && !prepared_effects && space_length64(&space) == before + 1u);
-        if (!ordinary && budget == 3u)
-            assert(resumption_opened && resumption_native_transfers == 1u);
         petta_machine_destroy(&machine);
         prepared_pure_program_cache_free(&context.prepared_pure_cache);
         arena_free(&output);
@@ -10570,7 +10096,6 @@ static unsigned branching_native_frontier_controls(void) {
         "(= (branch-root $x) 10)",
         "(= (branch-out $x) (let $v (branch-root $x) (Outer $v $v)))",
         "(= (branch-out $x) 11)",
-        "(= (branch-stale-only $x) (let $v (__cetta_lib_json_parse_v1 $x) (Pair $x $v)))",
         "(= (branch-pressure-root $x) (let $v (branch-leaf $x) (let $w (branch-side $v) (let $_first (__cetta_lib_json_parse_v1 99) (let $_second (__cetta_lib_json_parse_v1 99) (Pair $x $w $w))))))",
         "(= (branch-pressure-root $x) 10)",
         "(= (branch-pressure-out $x) (let $v (branch-pressure-root $x) (Outer $v $v)))",
@@ -10586,14 +10111,18 @@ static unsigned branching_native_frontier_controls(void) {
     }
     prepared_head = symbol_intern_cstr(g_symbols, "__cetta_lib_json_parse_v1");
     prepared_fixture = true;
-    resumption_root = symbol_intern_cstr(g_symbols, "branch-out");
-    resumption_allowance = 256u;
+    /* HE's cursor stops at the entered native with its callers saved: each
+     * pending frame reads back its source, and sibling callers share their
+     * saved ancestors. */
     prepared_mode = 33u;
     prepared_calls = prepared_attempts = prepared_effects = 0u;
-    CettaPreparedPureAnswerCursor *cursor = resumption_open_cursor(NULL, &space, &source,
-        fixture_atom(&source, "(branch-out 11)"), NULL, NULL, NULL);
+    CettaPreparedPureAnswerCursorOptions branch_options = {
+        .limits = {.max_transitions = 256u, .max_scratch_bytes = 1024u * 1024u,
+            .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
+        .allow_continuations = true};
+    CettaPreparedPureAnswerCursor *cursor = closed_answer_cursor(&space,
+        fixture_atom(&source, "(branch-out 11)"), &branch_options);
     assert(cursor);
-    cetta_prepared_pure_answer_cursor_defer_native_completion(cursor);
     CettaOwnedReturn packet;
     CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
     assert(cetta_prepared_pure_answer_cursor_return(cursor, &packet, &completion) ==
@@ -10670,23 +10199,7 @@ static unsigned branching_native_frontier_controls(void) {
         assert(cetta_prepared_pure_answer_cursor_native_boundary(cursor, &invocation, &entered, &packet) &&
             entered && packet.outcome.term == retained && prepared_calls == 1u);
     }
-    assert(cetta_prepared_pure_answer_cursor_native_transfer_ready(cursor));
-    CettaOwnedExecution refused = {.computation = &callers};
-    assert(!cetta_prepared_pure_answer_cursor_take_native(cursor, &refused) &&
-        refused.computation == &callers && prepared_calls == 1u);
-    CettaOwnedExecution moved = {0};
-    assert(cetta_prepared_pure_answer_cursor_take_native(cursor, &moved) &&
-        !cetta_prepared_pure_answer_cursor_owns_native_frontier(cursor));
-    const CettaOwnedReturn *loan = NULL;
-    assert(cetta_owned_execution_loan(&moved, &loan) == CETTA_OWNED_EXECUTION_RETURN &&
-        loan->outcome.term == retained && prepared_calls == 1u);
-    assert(!cetta_prepared_pure_answer_cursor_resume_native_frontier(cursor, &moved) &&
-        moved.has_pending && cetta_prepared_pure_answer_cursor_frame_count(cursor) == count);
-    CettaOwnedExecution unrelated = {.computation = &callers, .terminal = true,
-        .stop = CETTA_OWNED_EXECUTION_COMPLETE};
-    assert(!cetta_prepared_pure_answer_cursor_resume_native_frontier(cursor, &unrelated) &&
-        unrelated.computation == &callers && moved.has_pending);
-    cetta_owned_execution_cancel(&moved);
+    assert(prepared_calls == 1u);
     cetta_prepared_pure_answer_cursor_close(cursor);
     /* The readout owns its values independently of the compiled cursor. */
     for (size_t index = 0u; index < callers.length; index++) {
@@ -10699,11 +10212,10 @@ static unsigned branching_native_frontier_controls(void) {
     bindings_free(&side_captures);
     arena_free(&reading);
     unsigned checks = 1u;
-
-    const uint64_t allowances[] = {0u, 1u, 2u, 64u};
-    for (unsigned scenario = 0u; scenario < 3u; scenario++)
-    for (unsigned ordinary = 0u; ordinary < 2u; ordinary++)
-    for (size_t budget = 0u; budget < sizeof(allowances) / sizeof(*allowances); budget++) {
+    /* Branching callers around a native call answer on the machine's
+     * choices, under collection pressure and with a native that installs a
+     * definition. */
+    for (unsigned scenario = 0u; scenario < 3u; scenario++) {
         bool pressure = scenario != 0u;
         bool mutates = scenario == 1u;
         Arena output;
@@ -10713,17 +10225,12 @@ static unsigned branching_native_frontier_controls(void) {
         PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
             false, true, petta_eval_machine_match_semantics(library, false));
         host.execute_prepared_pure_call = NULL;
+        host.execute_prepared_pure_region = NULL;
         host.open_relation_cursor = NULL;
-        host.open_answer_cursor = ordinary ? NULL : resumption_open_cursor;
-        host.next_answer_cursor = resumption_next_cursor;
-        resumption_allowance = allowances[budget];
-        resumption_root = symbol_intern_cstr(g_symbols,
-            pressure ? "branch-pressure-out" : "branch-out");
-        resumption_pulls = resumption_native_transfers = 0u;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
         prepared_mode = pressure ? 50u : 33u;
         char added[128];
-        snprintf(added, sizeof(added), "(= (branch-added-%u-%zu $x) added)", ordinary, budget);
+        snprintf(added, sizeof(added), "(= (branch-added-%u $x) added)", scenario);
         prepared_staged_definition = mutates ? added : NULL;
         prepared_staged_space = mutates ? &space : NULL;
         prepared_mutation_arena = mutates ? &source : NULL;
@@ -10746,8 +10253,8 @@ static unsigned branching_native_frontier_controls(void) {
             if (step != PETTA_MACHINE_STEP_ANSWER) {
                 bindings_free(&environment);
                 if (step != PETTA_MACHINE_STEP_EXHAUSTED)
-                    fprintf(stderr, "branching frontier ordinary=%u budget=%zu step=%u calls=%u\n",
-                        ordinary, budget, (unsigned)step, prepared_calls);
+                    fprintf(stderr, "branching frontier scenario=%u step=%u calls=%u\n",
+                        scenario, (unsigned)step, prepared_calls);
                 assert(step == PETTA_MACHINE_STEP_EXHAUSTED);
                 break;
             }
@@ -10782,15 +10289,6 @@ static unsigned branching_native_frontier_controls(void) {
         assert(opened == 2u && closed == 2u && outer_alt == 1u && root_alt == 1u &&
             prepared_calls == 2u && prepared_effects == (pressure ? 12u : 0u) &&
             space_length64(&space) == before_run + (mutates ? 4u : 0u));
-        if (!ordinary && budget == 3u) {
-            assert(resumption_native_transfers >= 1u);
-            if (mutates)
-                assert(resumption_native_transfers == 1u);
-            if (pressure) {
-                PettaMachineStats stats;
-                assert(petta_machine_stats(&machine, &stats) && stats.choice_nursery_evacuations >= 2u);
-            }
-        }
         prepared_staged_definition = NULL;
         prepared_staged_space = NULL;
         prepared_mutation_arena = NULL;
@@ -10800,61 +10298,11 @@ static unsigned branching_native_frontier_controls(void) {
         arena_free(&output);
         checks++;
     }
-    /* Invalidation during native entry retains both sibling callers and
-     * the actual entered packet. Lowering has already saved their plans. */
-    resumption_allowance = 256u;
-    resumption_root = symbol_intern_cstr(g_symbols, "branch-out");
+    /* The machine's choices retain six answers, the two actual native calls
+     * and their two mutations. */
     prepared_mode = 31u;
     prepared_mutation_arena = &source;
-    prepared_calls = prepared_attempts = prepared_effects = 0u;
-    uint64_t before_stale = space_length64(&space);
-    cursor = resumption_open_cursor(NULL, &space, &source,
-        fixture_atom(&source, "(branch-out 11)"), NULL, NULL, NULL);
-    assert(cursor);
-    cetta_prepared_pure_answer_cursor_defer_native_completion(cursor);
-    completion = CETTA_EVAL_COMPLETE;
-    assert(cetta_prepared_pure_answer_cursor_return(cursor, &packet, &completion) ==
-        CETTA_OWNED_EXECUTION_HANDOFF && completion == CETTA_EVAL_INCOMPLETE_INVALIDATED &&
-        cetta_prepared_pure_answer_cursor_handoff_reason(cursor) == CETTA_PREPARED_PURE_HANDOFF_STALE);
-    assert(cetta_prepared_pure_answer_cursor_native_boundary(cursor, &invocation, &entered, &packet) &&
-        entered && packet.outcome.term && atom_eq(packet.outcome.term, atom_int(&source, 17)) &&
-        prepared_calls == 1u && space_length64(&space) == before_stale + 1u);
-    retained = packet.outcome.term;
-    assert(cetta_prepared_pure_answer_cursor_native_transfer_ready(cursor));
-    refused = (CettaOwnedExecution){0};
-    const CettaOwnedReturn *stale_loan = NULL;
-    assert(cetta_prepared_pure_answer_cursor_take_native(cursor, &refused) && refused.computation &&
-        cetta_owned_execution_loan(&refused, &stale_loan) == CETTA_OWNED_EXECUTION_RETURN &&
-        stale_loan->outcome.term == retained && prepared_calls == 1u);
-    cetta_owned_execution_cancel(&refused);
-    cetta_prepared_pure_answer_cursor_close(cursor);
-    checks++;
-    /* An exhausted frontier still needs its saved caller's plan. */
-    resumption_root = symbol_intern_cstr(g_symbols, "branch-stale-only");
-    prepared_calls = prepared_attempts = prepared_effects = 0u;
-    cursor = resumption_open_cursor(NULL, &space, &source,
-        fixture_atom(&source, "(branch-stale-only 11)"), NULL, NULL, NULL);
-    assert(cursor);
-    cetta_prepared_pure_answer_cursor_defer_native_completion(cursor);
-    completion = CETTA_EVAL_COMPLETE;
-    assert(cetta_prepared_pure_answer_cursor_return(cursor, &packet, &completion) ==
-        CETTA_OWNED_EXECUTION_HANDOFF && completion == CETTA_EVAL_INCOMPLETE_INVALIDATED &&
-        cetta_prepared_pure_answer_cursor_native_frontier_complete(cursor) && prepared_calls == 1u);
-    assert(cetta_prepared_pure_answer_cursor_native_transfer_ready(cursor));
-    refused = (CettaOwnedExecution){0};
-    assert(cetta_prepared_pure_answer_cursor_take_native(cursor, &refused) && refused.computation &&
-        cetta_owned_execution_loan(&refused, &stale_loan) == CETTA_OWNED_EXECUTION_RETURN &&
-        atom_eq(stale_loan->outcome.term, atom_int(&source, 17)) &&
-        prepared_calls == 1u);
-    cetta_owned_execution_cancel(&refused);
-    cetta_prepared_pure_answer_cursor_close(cursor);
-    checks++;
-    resumption_root = symbol_intern_cstr(g_symbols, "branch-out");
-    /* Ordinary and prepared execution retain six answers, the two actual
-     * native calls and their two mutations, at every physical allowance. */
-    for (unsigned ordinary = 0u; ordinary < 2u; ordinary++)
-    for (unsigned quantum = 0u; quantum < 4u; quantum++) {
-        resumption_allowance = allowances[quantum];
+    {
         Arena output;
         arena_init_detached(&output);
         PettaEvalMachineContext context = {.fuel = -1, .library_context = library,
@@ -10862,10 +10310,8 @@ static unsigned branching_native_frontier_controls(void) {
         PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
             false, true, petta_eval_machine_match_semantics(library, false));
         host.execute_prepared_pure_call = NULL;
+        host.execute_prepared_pure_region = NULL;
         host.open_relation_cursor = NULL;
-        host.open_answer_cursor = ordinary ? NULL : resumption_open_cursor;
-        host.next_answer_cursor = resumption_next_cursor;
-        resumption_pulls = resumption_native_transfers = 0u;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
         uint64_t before_ordinary = space_length64(&space);
         PettaMachine machine;
@@ -10910,8 +10356,6 @@ static unsigned branching_native_frontier_controls(void) {
         assert(native_values == 2u && alternative_values == 2u && root_alt == 1u &&
             outer_alt == 1u && prepared_calls == 2u && !prepared_effects &&
             space_length64(&space) == before_ordinary + 2u);
-        if (!ordinary && quantum == 3u)
-            assert(resumption_native_transfers == 1u);
         petta_machine_destroy(&machine);
         prepared_pure_program_cache_free(&context.prepared_pure_cache);
         arena_free(&output);
@@ -10927,8 +10371,6 @@ static unsigned branching_native_frontier_controls(void) {
     return checks;
 }
 
-/* Once a tail native packet is the cursor's only remaining work, a source
- * change during entry must not discard it or invoke the native a second time. */
 /* A geometric depth ladder exercises shared ancestors with an unfinished
  * equation at every level. Values have linear printed size; repeated leaf
  * variables still expose broken aliasing without an exponential tree. */
@@ -10970,19 +10412,23 @@ static unsigned caller_dag_scaling_controls(void) {
         char call[96], head[64];
         snprintf(head, sizeof(head), "dag-%u-%u", depth, depth);
         snprintf(call, sizeof(call), "(%s 11)", head);
-        resumption_root = symbol_intern_cstr(g_symbols, head);
-        resumption_allowance = 65536u;
+        /* HE's cursor stopped at the entered leaf native reads every pending
+         * caller back as one shared ancestor record per level. */
         prepared_mode = 33u;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
-        CettaPreparedPureAnswerCursor *cursor = resumption_open_cursor(NULL, &space, &source,
-            fixture_atom(&source, call), NULL, NULL, NULL);
+        CettaPreparedPureAnswerCursorOptions options = {
+            .limits = {.max_transitions = 65536u, .max_scratch_bytes = 1024u * 1024u,
+                .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
+            .allow_continuations = true};
+        CettaPreparedPureAnswerCursor *cursor = closed_answer_cursor(&space,
+            fixture_atom(&source, call), &options);
         assert(cursor);
-        cetta_prepared_pure_answer_cursor_defer_native_completion(cursor);
         CettaOwnedReturn packet;
         CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
         assert(cetta_prepared_pure_answer_cursor_return(cursor, &packet, &completion) ==
             CETTA_OWNED_EXECUTION_HANDOFF && completion == CETTA_EVAL_COMPLETE &&
-            cetta_prepared_pure_answer_cursor_native_transfer_ready(cursor));
+            cetta_prepared_pure_answer_cursor_handoff_reason(cursor) ==
+                CETTA_PREPARED_PURE_HANDOFF_NATIVE_RETURN);
         size_t count = cetta_prepared_pure_answer_cursor_frame_count(cursor);
         size_t *frames = calloc(count, sizeof(*frames));
         assert(frames);
@@ -11013,7 +10459,7 @@ static unsigned caller_dag_scaling_controls(void) {
         free(frames);
         cetta_prepared_pure_answer_cursor_close(cursor);
         checks++;
-        for (unsigned ordinary = 0u; ordinary < 2u; ordinary++) {
+        {
             Arena output;
             arena_init_detached(&output);
             PettaEvalMachineContext context = {.fuel = -1, .library_context = library,
@@ -11021,10 +10467,9 @@ static unsigned caller_dag_scaling_controls(void) {
             PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
                 false, true, petta_eval_machine_match_semantics(library, false));
             host.execute_prepared_pure_call = NULL;
+            host.execute_prepared_pure_region = NULL;
             host.open_relation_cursor = NULL;
-            host.open_answer_cursor = ordinary ? NULL : resumption_open_cursor;
-            host.next_answer_cursor = resumption_next_cursor;
-            resumption_pulls = resumption_native_transfers = 0u;
+            prepared_mode = 33u;
             prepared_calls = prepared_attempts = prepared_effects = 0u;
             PettaMachine machine;
             assert(petta_machine_init(&machine, &space, &output, fixture_atom(&output, call), NULL, &host));
@@ -11056,8 +10501,7 @@ static unsigned caller_dag_scaling_controls(void) {
                 bindings_free(&environment);
                 answers++;
             }
-            assert(answers == depth + 2u && prepared_calls == 1u && !prepared_effects &&
-                resumption_native_transfers == (ordinary ? 0u : 1u));
+            assert(answers == depth + 2u && prepared_calls == 1u && !prepared_effects);
             petta_machine_destroy(&machine);
             prepared_pure_program_cache_free(&context.prepared_pure_cache);
             arena_free(&output);
@@ -11073,6 +10517,8 @@ static unsigned caller_dag_scaling_controls(void) {
     return checks;
 }
 
+/* A source change during a native call's entry neither discards the call's
+ * answer nor invokes the native a second time. */
 static unsigned stale_native_tail_controls(void) {
     CettaLibraryContext *library = calloc(1u, sizeof(*library));
     assert(library);
@@ -11084,9 +10530,6 @@ static unsigned stale_native_tail_controls(void) {
     space_init(&space);
     const char *equations[] = {
         "(= (stale-tail $x) (__cetta_lib_json_parse_v1 $x))",
-        "(= (stale-caller $x) (let $v (__cetta_lib_json_parse_v1 $x) (Pair $v $v)))",
-        "(= (stale-choice $x) (__cetta_lib_json_parse_v1 $x))",
-        "(= (stale-choice $x) 99)",
     };
     for (size_t index = 0u; index < sizeof(equations) / sizeof(*equations); index++) {
         Atom *equation = fixture_atom(&source, equations[index]);
@@ -11100,11 +10543,8 @@ static unsigned stale_native_tail_controls(void) {
     prepared_head = symbol_intern_cstr(g_symbols, "__cetta_lib_json_parse_v1");
     prepared_mutation_arena = &source;
     SymbolId unrelated = symbol_intern_cstr(g_symbols, "body-authority-unrelated");
-    const uint64_t allowances[] = {0u, 1u, 2u, 64u};
-    unsigned checks = 0u, transfers = 0u;
+    unsigned checks = 0u;
     for (unsigned mutation = 0u; mutation < 2u; mutation++)
-    for (unsigned compiled = 0u; compiled < 2u; compiled++)
-    for (unsigned budget = 0u; budget < 4u; budget++)
     for (unsigned early = 0u; early < 2u; early++) {
         assert(cetta_library_petta_translator_rule_set(library, unrelated, false));
         Arena execution;
@@ -11114,12 +10554,8 @@ static unsigned stale_native_tail_controls(void) {
         PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
             false, false, petta_eval_machine_match_semantics(library, false));
         host.execute_prepared_pure_call = NULL;
+        host.execute_prepared_pure_region = NULL;
         host.open_relation_cursor = NULL;
-        host.open_answer_cursor = compiled ? resumption_open_cursor : NULL;
-        host.next_answer_cursor = resumption_next_cursor;
-        resumption_root = symbol_intern_cstr(g_symbols, "stale-tail");
-        resumption_allowance = allowances[budget];
-        resumption_opened = resumption_pulls = resumption_native_transfers = 0u;
         prepared_mode = mutation ? 27u : 25u;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
         uint64_t before = space_length64(&space);
@@ -11130,8 +10566,8 @@ static unsigned stale_native_tail_controls(void) {
         Bindings environment;
         PettaMachineStep step = petta_machine_next(&machine, &answer, &environment);
         if (step != PETTA_MACHINE_STEP_ANSWER)
-            fprintf(stderr, "stale tail mutation=%u compiled=%u budget=%u early=%u step=%u native=%u\n",
-                mutation, compiled, budget, early, step, prepared_calls);
+            fprintf(stderr, "stale tail mutation=%u early=%u step=%u native=%u\n",
+                mutation, early, step, prepared_calls);
         assert(step == PETTA_MACHINE_STEP_ANSWER &&
             atom_eq(bindings_apply_if_vars(&environment, &execution, answer), atom_int(&execution, 17)));
         bindings_free(&environment);
@@ -11144,23 +10580,16 @@ static unsigned stale_native_tail_controls(void) {
             space_length64(&space) == before + (mutation ? 0u : 1u));
         if (mutation)
             assert(cetta_library_petta_translator_rule_contains(library, unrelated));
-        if (compiled && budget != 0u)
-            assert(resumption_opened && resumption_native_transfers == 1u);
-        if (!compiled)
-            assert(!resumption_opened && !resumption_native_transfers);
-        transfers += resumption_native_transfers;
         petta_machine_destroy(&machine);
         assert(prepared_calls == 1u);
         prepared_pure_program_cache_free(&context.prepared_pure_cache);
         arena_free(&execution);
         checks++;
     }
-    assert(transfers > 0u);
-    /* The stale tail transfers provenance and control, not just integers. */
+    /* The answer keeps the native's provenance and control, not just integers. */
     bool delayed_provider = cetta_lib_prolog_runtime_available(library->lib_prolog);
     for (unsigned scoped = 0u; scoped < 2u; scoped++)
     for (unsigned mode = 43u; mode <= 49u; mode++)
-    for (unsigned compiled = 0u; compiled < 2u; compiled++)
     for (unsigned early = 0u; early < 2u; early++) {
         Arena execution;
         arena_init_detached(&execution);
@@ -11169,12 +10598,8 @@ static unsigned stale_native_tail_controls(void) {
         PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
             false, false, petta_eval_machine_match_semantics(library, false));
         host.execute_prepared_pure_call = NULL;
+        host.execute_prepared_pure_region = NULL;
         host.open_relation_cursor = NULL;
-        host.open_answer_cursor = compiled ? resumption_open_cursor : NULL;
-        host.next_answer_cursor = resumption_next_cursor;
-        resumption_root = symbol_intern_cstr(g_symbols, "stale-tail");
-        resumption_allowance = 64u;
-        resumption_opened = resumption_pulls = resumption_native_transfers = 0u;
         prepared_mode = mode;
         prepared_calls = prepared_attempts = prepared_effects = 0u;
         uint64_t before = space_length64(&space);
@@ -11234,8 +10659,8 @@ static unsigned stale_native_tail_controls(void) {
             : early || scoped || mode == 43u || mode == 45u || mode == 49u ? 1u
             : mode == 46u ? 3u : 2u;
         if (count != expected || (mode != 48u && !count && step != PETTA_MACHINE_STEP_EXHAUSTED))
-            fprintf(stderr, "stale packet mode=%u scoped=%u compiled=%u early=%u count=%u step=%u native=%u\n",
-                mode, scoped, compiled, early, count, step, prepared_calls);
+            fprintf(stderr, "stale packet mode=%u scoped=%u early=%u count=%u step=%u native=%u\n",
+                mode, scoped, early, count, step, prepared_calls);
         assert(count == expected && prepared_calls == 1u &&
             space_length64(&space) == before + 1u);
         if (mode == 48u)
@@ -11249,47 +10674,12 @@ static unsigned stale_native_tail_controls(void) {
                 (early || scoped || prepared_effects == 2u));
         else
             assert(!prepared_effects);
-        if (compiled)
-            assert(resumption_opened && resumption_native_transfers == 1u);
         petta_machine_destroy(&machine);
         assert(prepared_calls == 1u);
         prepared_pure_program_cache_free(&context.prepared_pure_cache);
         arena_free(&execution);
         checks++;
     }
-    /* Without saved source plans, stale source still blocks a caller or
-     * an untried equation. Refusal must leave the entered packet intact. */
-    const char *blocked[] = {"(stale-caller 11)", "(stale-choice 11)"};
-    const char *blocked_heads[] = {"stale-caller", "stale-choice"};
-    resumption_missing_caller_plans = true;
-    for (unsigned item = 0u; item < 2u; item++) {
-        resumption_root = symbol_intern_cstr(g_symbols, blocked_heads[item]);
-        resumption_allowance = 64u;
-        prepared_mode = 25u;
-        prepared_calls = prepared_attempts = prepared_effects = 0u;
-        CettaPreparedPureAnswerCursor *cursor = resumption_open_cursor(NULL, &space, &source,
-            fixture_atom(&source, blocked[item]), NULL, NULL, NULL);
-        assert(cursor);
-        cetta_prepared_pure_answer_cursor_defer_native_completion(cursor);
-        CettaOwnedReturn returned;
-        CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        assert(prepared_pure_next_return(&space, cursor, 64u, &returned, &completion) ==
-            CETTA_OWNED_EXECUTION_HANDOFF && completion == CETTA_EVAL_INCOMPLETE_INVALIDATED);
-        CettaInvocation invocation;
-        bool entered = false;
-        assert(cetta_prepared_pure_answer_cursor_native_boundary(cursor, &invocation, &entered, &returned) &&
-            entered && atom_eq(returned.outcome.term, atom_int(&source, 17)));
-        Atom *packet = returned.outcome.term;
-        CettaOwnedExecution refused = {0};
-        assert(!cetta_prepared_pure_answer_cursor_native_transfer_ready(cursor) &&
-            !cetta_prepared_pure_answer_cursor_take_native(cursor, &refused) &&
-            !refused.computation && cetta_prepared_pure_answer_cursor_native_boundary(
-                cursor, &invocation, &entered, &returned) && returned.outcome.term == packet);
-        cetta_prepared_pure_answer_cursor_close(cursor);
-        assert(prepared_calls == 1u && !prepared_effects);
-        checks++;
-    }
-    resumption_missing_caller_plans = false;
     prepared_fixture = false;
     prepared_mutation_arena = NULL;
     space_free(&space);
@@ -11877,7 +11267,7 @@ static unsigned metered_activation_controls(void) {
             host.equation_activation_relation_admissible = source_activation_admit;
             host.execute_prepared_pure_call = NULL;
             host.open_relation_cursor = NULL;
-            host.open_answer_cursor = NULL;
+            host.execute_prepared_pure_region = NULL;
             host.collect_closed_answers = NULL;
             if (observed)
                 host.record_equation_use = source_activation_observe;
@@ -11947,7 +11337,7 @@ static unsigned metered_activation_controls(void) {
         host.equation_activation_relation_admissible = source_activation_admit;
         host.execute_prepared_pure_call = NULL;
         host.open_relation_cursor = NULL;
-        host.open_answer_cursor = NULL;
+        host.execute_prepared_pure_region = NULL;
         host.collect_closed_answers = NULL;
         Atom *query = fixture_atom(&source, queries[family]);
         PettaMachine machine;
@@ -12308,133 +11698,127 @@ static unsigned native_alias_controls(void) {
 }
 
 
-static unsigned completed_body_entry_controls(void) {
+/* A body of two native calls on the machine's choices: ordered native
+ * alternatives answer every pair in order, entering the second native once
+ * per value of the first; an incomplete cause the first native records
+ * stops the run before the second is entered. */
+static unsigned native_pair_controls(void) {
     CettaLibraryContext *library = calloc(1u, sizeof(*library));
     assert(library);
     cetta_library_context_init_for_language_profile(library, CETTA_LANGUAGE_PETTA, NULL);
     eval_set_library_context(library);
-    Arena source, owner, values;
-    arena_init(&source); arena_init(&owner); arena_init(&values);
-    Space space; space_init(&space);
-    PettaEvalMachineContext context = {.library_context = library, .fuel = -1,
-        .semantic_authority_epoch = 1u};
-    Atom *lambda = petta_capture_lambda(&source, fixture_atom(&source,
-        "(|-> ($x) (Pair (__cetta_lib_json_parse_v1 $x) (__cetta_lib_json_parse_v1 $x)))"), NULL);
-    PettaPreparedCallable *plan = petta_eval_open_prepare_pure_callable(
-        &context, &space, &owner, lambda, 1u);
-    assert(plan && plan->body_authority);
-    Atom *arguments[] = {atom_int(&source, 1)};
-    Atom *expected = fixture_atom(&source, "(Pair 1 1)");
-    CettaPreparedPureAnswerCursorOptions options = {.arena = &values,
-        .borrowed_until_escape = true, .limits = {.max_transitions = 4096u,
-        .max_scratch_bytes = 1024u * 1024u,
-        .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
-        .unmatched_call = CETTA_PREPARED_PURE_UNMATCHED_FAILS,
-        .allow_continuations = true,
-        .continuation_current = petta_eval_callable_authority_current,
-        .continuation_context = plan->body_authority};
+    Arena source;
+    arena_init(&source);
+    Space space;
+    space_init(&space);
+    refusal_add_equation(&space, &source,
+        "(= (native-pair $x) (Pair (__cetta_lib_json_parse_v1 $x) (__cetta_lib_json_parse_v1 $x)))");
     prepared_fixture = true;
     prepared_head = symbol_intern_cstr(g_symbols, "__cetta_lib_json_parse_v1");
-    prepared_mode = 24u;
     unsigned checks = 0u;
-    uint64_t allowances[] = {0u, 1u, 2u, 64u, 65u, 4096u};
-    for (unsigned i = 0u; i < sizeof(allowances)/sizeof(*allowances); i++) {
-        options.limits.max_transitions = allowances[i];
-        prepared_calls = prepared_attempts = 0u;
-        CettaPreparedPureAnswerCursor *remaining = NULL;
-        CettaOwnedReturn returned = {0};
-        CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        CettaOwnedExecutionStep step = cetta_prepared_pure_body_enter(plan->program,
-            arguments, 1u, &options, &remaining, &returned, &completion);
-        if (step == CETTA_OWNED_EXECUTION_HANDOFF) {
-            assert(prepared_calls == 0u && !remaining && !returned.outcome.term);
-            remaining = cetta_prepared_pure_answer_cursor_open_body(
-                plan->program, arguments, 1u, &options);
-            assert(remaining);
-            unsigned resumes = 0u;
-            for (;;) {
-                step = prepared_pure_next_return(&space, remaining, 0u, &returned, &completion);
-                if (step == CETTA_OWNED_EXECUTION_RETURN)
-                    break;
-                assert(step == CETTA_OWNED_EXECUTION_HANDOFF &&
-                    cetta_prepared_pure_answer_cursor_handoff_reason(remaining) ==
-                        CETTA_PREPARED_PURE_HANDOFF_LIMIT);
-                assert(cetta_prepared_pure_answer_cursor_refill_transitions(remaining, 1u, &completion));
-                assert(++resumes < 32u);
-            }
-        }
-        assert(step == CETTA_OWNED_EXECUTION_RETURN && completion == CETTA_EVAL_COMPLETE);
-        assert(returned.outcome.kind == CETTA_CALL_VALUE &&
-            returned.outcome.result_form == CETTA_CALL_RESULT_COMPLETED_VALUE &&
-            atom_eq(returned.outcome.term, expected) && prepared_calls == 2u);
-        cetta_prepared_pure_answer_cursor_close(remaining);
-        checks++;
-    }
-    options.limits.max_transitions = 4096u;
-    /* Hold the idle cursor so each fault case reserves fresh entry storage. */
-    for (unsigned failure = 0u; failure < 3u; failure++) {
-        CettaPreparedPureAnswerCursor *held = cetta_prepared_pure_answer_cursor_open_body(
-            plan->program, arguments, 1u, &options);
-        assert(held);
-        prepared_calls = prepared_attempts = 0u;
-        completed_entry_allocation_countdown = (int)failure;
-        unsigned before = completed_entry_allocation_failures;
-        CettaPreparedPureAnswerCursor *remaining = NULL;
-        CettaOwnedReturn returned = {0};
-        CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        CettaOwnedExecutionStep step = cetta_prepared_pure_body_enter(plan->program,
-            arguments, 1u, &options, &remaining, &returned, &completion);
-        completed_entry_allocation_countdown = -1;
-        assert(completed_entry_allocation_failures == before + 1u);
-        if (step == CETTA_OWNED_EXECUTION_HANDOFF) {
-            assert(!remaining && !returned.outcome.term && prepared_calls == 0u);
-            step = cetta_prepared_pure_body_enter(plan->program, arguments, 1u,
-                &options, &remaining, &returned, &completion);
-        }
-        assert(step == CETTA_OWNED_EXECUTION_RETURN && returned.final && !remaining &&
-            atom_eq(returned.outcome.term, expected) && prepared_calls == 2u);
-        cetta_prepared_pure_answer_cursor_close(held);
-        checks++;
-    }
-    /* Ordered native alternatives must fully retire their saved caller. */
-    prepared_mode = 2u; prepared_calls = prepared_attempts = 0u;
-    CettaPreparedPureAnswerCursor *branch = NULL;
-    CettaOwnedReturn branch_return = {0};
-    CettaEvalCompletion branch_completion = CETTA_EVAL_COMPLETE;
-    assert(cetta_prepared_pure_body_enter(plan->program, arguments, 1u, &options,
-        &branch, &branch_return, &branch_completion) == CETTA_OWNED_EXECUTION_PAUSED);
     const char *ordered[] = {"(Pair 7 7)", "(Pair 7 7)", "(Pair 7 9)",
         "(Pair 7 7)", "(Pair 7 7)", "(Pair 7 9)",
         "(Pair 9 7)", "(Pair 9 7)", "(Pair 9 9)"};
-    unsigned produced = 0u;
-    for (;;) {
-        CettaOwnedExecutionStep step = prepared_pure_next_return(&space, branch, 0u,
-            &branch_return, &branch_completion);
-        if (step == CETTA_OWNED_EXECUTION_COMPLETE)
-            break;
-        assert(step == CETTA_OWNED_EXECUTION_RETURN && produced < 9u);
-        assert(atom_eq(branch_return.outcome.term, fixture_atom(&source, ordered[produced])));
-        produced++;
+    for (unsigned frontier = 0u; frontier < 2u; frontier++)
+    for (unsigned reading = 0u; reading < 2u; reading++) {
+        Arena execution;
+        arena_init_detached(&execution);
+        PettaEvalMachineContext context = {.fuel = -1, .library_context = library,
+            .semantic_authority_epoch = 1u, .prepared_pure_cache = {.root_space = &space}};
+        PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
+            false, false, petta_eval_machine_match_semantics(library, false));
+        if (reading) {
+            host.open_relation_cursor = NULL;
+            host.execute_prepared_pure_call = NULL;
+            host.execute_prepared_pure_region = NULL;
+        }
+        prepared_mode = frontier ? 2u : 24u;
+        prepared_calls = prepared_attempts = prepared_effects = 0u;
+        PettaMachine machine;
+        assert(petta_machine_init(&machine, &space, &execution,
+            fixture_atom(&execution, "(native-pair 1)"), NULL, &host));
+        unsigned count = 0u;
+        PettaMachineStep step;
+        for (;;) {
+            Atom *answer = NULL;
+            Bindings environment;
+            step = petta_machine_next(&machine, &answer, &environment);
+            if (step == PETTA_MACHINE_STEP_ANSWER) {
+                Atom *value = bindings_apply_if_vars(&environment, &execution, answer);
+                assert(count < (frontier ? 9u : 1u) && atom_eq(value,
+                    fixture_atom(&execution, frontier ? ordered[count] : "(Pair 1 1)")));
+                count++;
+            }
+            bindings_free(&environment);
+            if (step != PETTA_MACHINE_STEP_ANSWER)
+                break;
+        }
+        assert(step == PETTA_MACHINE_STEP_EXHAUSTED && count == (frontier ? 9u : 1u));
+        assert(prepared_calls == (frontier ? 4u : 2u) && !prepared_effects);
+        petta_machine_destroy(&machine);
+        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        arena_free(&execution);
+        checks++;
     }
-    assert(produced == 9u && prepared_calls == 4u &&
-        branch_completion == CETTA_EVAL_COMPLETE);
-    assert(cetta_prepared_pure_answer_cursor_frontier_is_complete(branch));
-    cetta_prepared_pure_answer_cursor_close(branch);
-    checks++;
-    /* The old source token declines before any provider entry. */
-    context.semantic_authority_epoch++;
-    prepared_calls = 0u;
-    CettaPreparedPureAnswerCursor *remaining = NULL;
-    CettaOwnedReturn returned = {0};
-    CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-    assert(cetta_prepared_pure_body_enter(plan->program, arguments, 1u, &options,
-        &remaining, &returned, &completion) == CETTA_OWNED_EXECUTION_HANDOFF);
-    assert(prepared_calls == 0u && !remaining);
-    checks++;
+    CettaEvalCompletion reasons[] = {CETTA_EVAL_INCOMPLETE_FUEL, CETTA_EVAL_INCOMPLETE_CANCELLED,
+        CETTA_EVAL_INCOMPLETE_CAPACITY, CETTA_EVAL_INCOMPLETE_INVALIDATED,
+        CETTA_EVAL_INCOMPLETE_HOST_FAILURE, CETTA_EVAL_INCOMPLETE_STACK};
+    for (unsigned parent = 0u; parent < 4u; parent++)
+    for (unsigned weak = 0u; weak < 2u; weak++)
+    for (unsigned reason = 0u; reason < 6u; reason++) {
+        CettaEvalEpisode old = {0};
+        if (parent >= 2u) old.completion = CETTA_EVAL_INCOMPLETE_HOST_FAILURE;
+        if (parent == 3u) old.interrupted = true;
+        g_eval_completion_tracker = parent ? &old : NULL;
+        Arena execution;
+        arena_init_detached(&execution);
+        PettaEvalMachineContext context = {.fuel = -1, .library_context = library,
+            .semantic_authority_epoch = 1u, .prepared_pure_cache = {.root_space = &space}};
+        PettaMachineHost host = petta_eval_machine_host(&context, -1, false, false,
+            false, false, petta_eval_machine_match_semantics(library, false));
+        prepared_mode = 60u;
+        prepared_calls = prepared_attempts = 0u;
+        body_stop_reason = reasons[reason];
+        body_stop_weak = weak != 0u;
+        PettaMachine machine;
+        assert(petta_machine_init(&machine, &space, &execution,
+            fixture_atom(&execution, "(native-pair 1)"), NULL, &host));
+        Atom *answer = NULL;
+        Bindings environment;
+        PettaMachineStep step = petta_machine_next(&machine, &answer, &environment);
+        Atom *value = step == PETTA_MACHINE_STEP_ANSWER
+            ? bindings_apply_if_vars(&environment, &execution, answer) : NULL;
+        bindings_free(&environment);
+        /* An episode already interrupted enters no native.  An interruption
+         * the first native records stops the run with no answer, under the
+         * first cause the episode records; a weak incompleteness is recorded
+         * and the work it does not refute still answers.  Without a tracker
+         * nothing is recorded and the call answers. */
+        bool stops = parent == 3u || (parent && !weak);
+        CettaEvalCompletion expected = parent >= 2u
+            ? CETTA_EVAL_INCOMPLETE_HOST_FAILURE : parent ? reasons[reason] : CETTA_EVAL_COMPLETE;
+        if (step != (stops ? PETTA_MACHINE_STEP_SUSPENDED : PETTA_MACHINE_STEP_ANSWER) ||
+            old.completion != (parent ? expected : CETTA_EVAL_COMPLETE) ||
+            (parent == 3u && prepared_calls))
+            fprintf(stderr, "native pair cause parent=%u weak=%u reason=%u step=%u calls=%u completion=%u\n",
+                parent, weak, reasons[reason], step, prepared_calls, old.completion);
+        assert(step == (stops ? PETTA_MACHINE_STEP_SUSPENDED : PETTA_MACHINE_STEP_ANSWER));
+        assert(stops || atom_eq(value, fixture_atom(&execution, "(Pair 7 7)")));
+        assert(!parent || old.completion == expected);
+        assert(parent != 3u || prepared_calls == 0u);
+        assert(stops || prepared_calls == 2u);
+        petta_machine_destroy(&machine);
+        prepared_pure_program_cache_free(&context.prepared_pure_cache);
+        arena_free(&execution);
+        g_eval_completion_tracker = NULL;
+        checks++;
+    }
     prepared_fixture = false;
-    petta_eval_open_release_pure_callable(&context, plan);
-    space_free(&space); arena_free(&values); arena_free(&owner); arena_free(&source);
-    eval_set_library_context(NULL); cetta_library_context_free(library); free(library);
+    space_free(&space);
+    arena_free(&source);
+    eval_set_library_context(NULL);
+    cetta_library_context_free(library);
+    free(library);
     return checks;
 }
 
@@ -12452,7 +11836,7 @@ static unsigned terminal_native_disposition_controls(void) {
         "(|-> ($x) (__cetta_lib_json_parse_v1 $x))"), NULL);
     PettaPreparedCallable *plan = petta_eval_open_prepare_pure_callable(
         &context, &space, &owner, lambda, 1u);
-    assert(plan && !plan->body_authority);
+    assert(plan);
     prepared_fixture = true;
     prepared_head = symbol_intern_cstr(g_symbols, "__cetta_lib_json_parse_v1");
     Atom *arguments[] = {atom_int(&source, 1)};
@@ -12504,72 +11888,6 @@ static unsigned terminal_native_disposition_controls(void) {
     return checks;
 }
 
-static unsigned completed_body_scope_controls(void) {
-    CettaLibraryContext *library = calloc(1u, sizeof(*library)); assert(library);
-    cetta_library_context_init_for_language_profile(library, CETTA_LANGUAGE_PETTA, NULL);
-    eval_set_library_context(library);
-    Arena source, owner, values; arena_init(&source); arena_init(&owner); arena_init(&values);
-    Space space; space_init(&space);
-    PettaEvalMachineContext context = {.library_context = library, .fuel = -1, .semantic_authority_epoch = 1u};
-    Atom *lambda = petta_capture_lambda(&source, fixture_atom(&source,
-        "(|-> ($x) (Pair (__cetta_lib_json_parse_v1 $x) (__cetta_lib_json_parse_v1 $x)))"), NULL);
-    void *plan = petta_eval_open_prepare_pure_callable(&context, &space, &owner, lambda, 1u);
-    assert(plan && ((PettaPreparedCallable *)plan)->body_authority);
-    Atom *arguments[] = {atom_int(&source, 1)};
-    prepared_fixture = true; prepared_head = symbol_intern_cstr(g_symbols, "__cetta_lib_json_parse_v1");
-    CettaEvalCompletion reasons[] = {CETTA_EVAL_INCOMPLETE_FUEL, CETTA_EVAL_INCOMPLETE_CANCELLED,
-        CETTA_EVAL_INCOMPLETE_CAPACITY, CETTA_EVAL_INCOMPLETE_INVALIDATED,
-        CETTA_EVAL_INCOMPLETE_HOST_FAILURE, CETTA_EVAL_INCOMPLETE_STACK};
-    unsigned checks = 0u;
-    for (unsigned parent=0u; parent<4u; parent++)
-    for (unsigned weak=0u; weak<2u; weak++)
-    for (unsigned reason=0u; reason<6u; reason++) {
-        CettaEvalEpisode old = {0};
-        if (parent >= 2u) old.completion = CETTA_EVAL_INCOMPLETE_HOST_FAILURE;
-        if (parent == 3u) old.interrupted = true;
-        g_eval_completion_tracker = parent ? &old : NULL;
-        prepared_mode = 60u; prepared_calls = prepared_attempts = 0u;
-        body_stop_reason = reasons[reason]; body_stop_weak = weak != 0u;
-        CettaPreparedPureAnswerCursor *remaining = NULL; CettaOwnedReturn returned = {0};
-        CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        CettaOwnedExecutionStep result = petta_eval_open_enter_callable_answers(&context, plan,
-            &values, arguments, 1u, &remaining, &returned, &completion);
-        if (result != CETTA_OWNED_EXECUTION_INTERRUPTED || prepared_calls != (parent==3u?0u:1u))
-            fprintf(stderr,"body cause parent%u weak%u reason%u step%u calls%u cause%u\\n",parent,weak,reason,result,prepared_calls,completion);
-        assert(result == CETTA_OWNED_EXECUTION_INTERRUPTED && !remaining && !returned.outcome.term);
-        assert(completion == (parent==3u ? CETTA_EVAL_INCOMPLETE_HOST_FAILURE : reasons[reason]));
-        assert(prepared_calls == (parent==3u ? 0u : 1u));
-        assert(g_eval_completion_tracker == (parent ? &old : NULL));
-        if (parent>=2u) assert(old.completion == CETTA_EVAL_INCOMPLETE_HOST_FAILURE);
-        checks++;
-    }
-    g_eval_completion_tracker = NULL;
-    CettaPreparedPureAnswerCursorOptions options = {.arena = &values,
-        .borrowed_until_escape = true, .allow_continuations = true,
-        .limits = {.max_transitions = 4096u, .max_scratch_bytes = 1024u * 1024u,
-            .construct_allocation_bound = petta_semantics_construct_value_allocation_bound}};
-    for (unsigned weak = 0u; weak < 2u; weak++)
-    for (unsigned reason = 0u; reason < 6u; reason++) {
-        prepared_mode = 60u; prepared_calls = prepared_attempts = 0u;
-        body_stop_reason = reasons[reason]; body_stop_weak = weak != 0u;
-        CettaPreparedPureAnswerCursor *remaining = NULL;
-        CettaOwnedReturn returned = {0};
-        CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
-        CettaOwnedExecutionStep result = cetta_prepared_pure_body_enter(
-            ((PettaPreparedCallable *)plan)->program, arguments, 1u, &options,
-            &remaining, &returned, &completion);
-        assert(result == CETTA_OWNED_EXECUTION_INTERRUPTED && !remaining &&
-            !returned.outcome.term && completion == reasons[reason]);
-        assert(prepared_calls == 1u && !g_eval_completion_tracker);
-        checks++;
-    }
-    g_eval_completion_tracker = NULL; prepared_fixture = false;
-    petta_eval_open_release_pure_callable(&context, plan); space_free(&space);
-    arena_free(&values); arena_free(&owner); arena_free(&source);
-    eval_set_library_context(NULL); cetta_library_context_free(library); free(library);
-    return checks;
-}
-
 int main(int argc, char **argv) {
     SymbolTable symbols;
     VarInternTable variables;
@@ -12579,16 +11897,13 @@ int main(int argc, char **argv) {
     g_symbols = &symbols;
     g_var_intern = &variables;
     if (argc == 2 && strcmp(argv[1], "--completed-body-scope") == 0) {
-        printf("PASS: %u completed-body scope controls, %u entry controls, %u terminal disposition controls\n",
-            completed_body_scope_controls(), completed_body_entry_controls(),
-            terminal_native_disposition_controls());
+        printf("PASS: %u native pair controls, %u terminal disposition controls\n",
+            native_pair_controls(), terminal_native_disposition_controls());
         var_intern_free(&variables); symbol_table_free(&symbols); return 0;
     }
-    if (argc == 1) {
-        printf("PASS: %u completed-body scope controls, %u entry controls, %u terminal disposition controls\n",
-            completed_body_scope_controls(), completed_body_entry_controls(),
-            terminal_native_disposition_controls());
-    }
+    if (argc == 1)
+        printf("PASS: %u native pair controls, %u terminal disposition controls\n",
+            native_pair_controls(), terminal_native_disposition_controls());
     bool native_episode_only = argc == 2 && strcmp(argv[1], "--native-completion-episode") == 0;
     bool residual_completion_only = argc == 2 && strcmp(argv[1], "--residual-completion") == 0;
     bool native_alias_only = argc == 2 && strcmp(argv[1], "--native-alias") == 0;
@@ -12604,8 +11919,9 @@ int main(int argc, char **argv) {
     bool prime_data_only = argc == 2 && strcmp(argv[1], "--prime-data") == 0;
     bool fold_only = argc == 2 && strcmp(argv[1], "--fold-completion") == 0;
     bool callee_only = argc == 2 && strcmp(argv[1], "--callee-entry") == 0;
-    bool body_only = argc == 2 && strcmp(argv[1], "--body-entry") == 0;
     bool lexical_only = argc == 2 && strcmp(argv[1], "--lexical-completion") == 0;
+    bool body_only = argc == 2 && strcmp(argv[1], "--body-entry") == 0;
+    bool dispatch_raise_only = argc == 2 && strcmp(argv[1], "--dispatch-raise") == 0;
     bool collection_failure_only = argc == 2 && strcmp(argv[1], "--borrowed-collection-failure") == 0;
     bool bound_completion_only = argc == 2 && strcmp(argv[1], "--bound-completion") == 0;
     bool caller_dag_only = argc == 2 && strcmp(argv[1], "--caller-dag") == 0;
@@ -12617,7 +11933,7 @@ int main(int argc, char **argv) {
     bool ledger_only = argc == 2 && strcmp(argv[1], "--semantic-ledger") == 0;
     bool ordered_only = argc == 2 && strcmp(argv[1], "--ordered-pattern-plans") == 0;
     bool metered_invocation_only = argc == 2 && strcmp(argv[1], "--metered-invocation") == 0;
-    assert(argc == 1 || native_episode_only || residual_completion_only || native_alias_only || callback_source_only || metered_invocation_only || ordered_only || ledger_only || caller_only || he_prepared_only || authority_only || source_role_only || lexical_source_only || compiler_refusal_only || refusal_only || availability_only || episode_only || prime_data_only || fold_only || callee_only || lexical_only || body_only || collection_failure_only || bound_completion_only || resumption_only || conditional_only || stale_tail_only || caller_dag_only || he_completion_only);
+    assert(argc == 1 || native_episode_only || residual_completion_only || native_alias_only || callback_source_only || metered_invocation_only || ordered_only || ledger_only || caller_only || he_prepared_only || authority_only || source_role_only || lexical_source_only || compiler_refusal_only || refusal_only || availability_only || episode_only || prime_data_only || fold_only || callee_only || lexical_only || body_only || dispatch_raise_only || collection_failure_only || bound_completion_only || resumption_only || conditional_only || stale_tail_only || caller_dag_only || he_completion_only);
     unsigned checks = prepared_worker_availability();
     if (conditional_only || caller_dag_only || ledger_only || argc == 1) {
         unsigned graph_checks = caller_graph_entry_controls();
@@ -12677,11 +11993,13 @@ int main(int argc, char **argv) {
     else if (bound_completion_only)
         checks += bound_native_completion_controls();
     else if (collection_failure_only)
-        checks += borrowed_collection_failure_control();
+        checks += oem_native_collection_control();
     else if (body_only)
-        checks += prepared_body_entry_controls();
+        checks += closed_cursor_controls();
+    else if (dispatch_raise_only)
+        checks += dispatch_raise_controls();
     else if (lexical_only)
-        checks += callable_preparation_retry_controls() + callable_signature_reuse_controls() + scalar_callable_admission() + lexical_packet_controls() + program_operand_controls() + lexical_native_tail_controls() + oem_body_retention_controls() + relational_body_destination_controls();
+        checks += dispatch_raise_controls() + callable_preparation_retry_controls() + callable_signature_reuse_controls() + scalar_callable_admission() + lexical_packet_controls() + program_operand_controls() + lexical_native_tail_controls() + oem_body_retention_controls() + relational_body_destination_controls();
     else if (callee_only)
         checks += oem_callee_owner_controls() + ready_invocation_controls();
     else if (fold_only)
@@ -12691,7 +12009,7 @@ int main(int argc, char **argv) {
     else if (episode_only)
         checks += episode_accounting() + evaluator_episode_consumers();
     else if (!availability_only && !ledger_only && !ordered_only && !metered_invocation_only)
-        checks += callable_preparation_retry_controls() + callable_signature_reuse_controls() + caller_result_controls() + caller_real_collection_controls() + he_prepared_completion_controls() + authority_observation_controls() + lexical_source_controls() + uncertified_compile_refusal_controls() + source_admission_refusal_controls() + he_source_refusal_controls() + graph_consumer_refusal_controls() + he_instruction_completion_controls(false) + live_source_caller_controls() + stale_native_tail_controls() + conditional_native_continuation_controls() + native_frontier_rejoin_controls() + branching_native_frontier_controls() + caller_dag_scaling_controls() + contextual_resumption_controls() + bound_native_completion_controls() + relational_body_destination_controls() + oem_body_retention_controls() + prepared_body_entry_controls() + lexical_native_tail_controls() + lexical_packet_controls() + program_operand_controls() + oem_callee_owner_controls() + fold_completion_controls() + prime_prepared_data_controls() + episode_accounting() + evaluator_episode_consumers() + source_computation_plans() + source_role_elaboration_controls() + source_invocation_plans() + prepared_computation_plans() + generic_budget_checks() + source_first_success_plans() + source_collection_plans() + source_case_plans() + captured_binding_projection_controls() + he_instruction_plan_controls() + he_canonical_plan_controls() + he_instruction_source_gc_controls() + ordinary_invocation_consumers() + retry_demand_controls() + shared_compilation_refusals() + closed_failure_cache() + ready_invocation_controls() + evaluator_consumers() + projected_roots() + residual_consumers() + prepared_native_consumers() + scalar_callable_admission();
+        checks += callable_preparation_retry_controls() + callable_signature_reuse_controls() + caller_result_controls() + caller_real_collection_controls() + he_prepared_completion_controls() + authority_observation_controls() + lexical_source_controls() + uncertified_compile_refusal_controls() + source_admission_refusal_controls() + he_source_refusal_controls() + graph_consumer_refusal_controls() + he_instruction_completion_controls(false) + live_source_caller_controls() + stale_native_tail_controls() + conditional_native_continuation_controls() + native_frontier_rejoin_controls() + branching_native_frontier_controls() + caller_dag_scaling_controls() + contextual_resumption_controls() + closed_cursor_controls() + bound_native_completion_controls() + relational_body_destination_controls() + oem_body_retention_controls() + dispatch_raise_controls() + lexical_native_tail_controls() + lexical_packet_controls() + program_operand_controls() + oem_callee_owner_controls() + fold_completion_controls() + prime_prepared_data_controls() + episode_accounting() + evaluator_episode_consumers() + source_computation_plans() + source_role_elaboration_controls() + source_invocation_plans() + prepared_computation_plans() + generic_budget_checks() + source_first_success_plans() + source_collection_plans() + source_case_plans() + captured_binding_projection_controls() + he_instruction_plan_controls() + he_canonical_plan_controls() + he_instruction_source_gc_controls() + ordinary_invocation_consumers() + retry_demand_controls() + shared_compilation_refusals() + closed_failure_cache() + ready_invocation_controls() + evaluator_consumers() + projected_roots() + residual_consumers() + prepared_native_consumers() + scalar_callable_admission();
     cetta_lib_prolog_global_shutdown();
     symbol_table_free(&symbols);
     var_intern_free(&variables);

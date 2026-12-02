@@ -3093,7 +3093,7 @@ static Atom *grounded_remove_all_atom(
 /* ── Dispatch ──────────────────────────────────────────────────────────── */
 
 
-static bool grounded_is_binary_numeric_operator(SymbolId head_id) {
+bool grounded_op_is_binary_numeric(SymbolId head_id) {
     return head_id == g_builtin_syms.op_plus ||
            head_id == g_builtin_syms.op_minus ||
            head_id == g_builtin_syms.op_mul ||
@@ -3987,13 +3987,16 @@ bool grounded_op_sequence_data_arg(SymbolId id, uint32_t argument_index) {
     return false;
 }
 
-bool grounded_call(Arena *a, Atom *head, Atom **args, uint32_t nargs,
-                   CettaCallOutcome *out) {
+static Atom *grounded_dispatch_with_operand_types(Arena *a, Atom *head,
+    Atom **args, uint32_t nargs, bool checked);
+
+bool grounded_call_with_operand_types(Arena *a, Atom *head, Atom **args,
+        uint32_t nargs, bool checked, CettaCallOutcome *out) {
     /* An operation run inside another, by a callback, keeps the enclosing
      * operation's mark. */
     bool enclosing_raised = g_grounded_raised;
     g_grounded_raised = false;
-    Atom *result = grounded_dispatch(a, head, args, nargs);
+    Atom *result = grounded_dispatch_with_operand_types(a, head, args, nargs, checked);
     bool raised = g_grounded_raised;
     g_grounded_raised = enclosing_raised;
     if (!result || !out)
@@ -4011,8 +4014,13 @@ bool grounded_call(Arena *a, Atom *head, Atom **args, uint32_t nargs,
     return true;
 }
 
+bool grounded_call(Arena *a, Atom *head, Atom **args, uint32_t nargs,
+                   CettaCallOutcome *out) {
+    return grounded_call_with_operand_types(a, head, args, nargs, false, out);
+}
+
 static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
-                                    uint32_t nargs);
+                                    uint32_t nargs, bool checked);
 
 /* The operations that write a term as text, and how many of their first
  * arguments they write. */
@@ -4033,7 +4041,7 @@ static uint32_t grounded_written_arguments(SymbolId head_id, uint32_t nargs) {
  * a node among its arguments as its term one level open, so it sees the
  * structure the node's unfolding has at that level. */
 static Atom *grounded_dispatch_rational(Arena *a, Atom *head, Atom **args,
-                                        uint32_t nargs) {
+                                        uint32_t nargs, bool checked) {
     uint32_t written = grounded_written_arguments(head->sym_id, nargs);
     for (uint32_t i = 0u; i < written; i++) {
         if (atom_structural_has_rational(args[i]) &&
@@ -4048,7 +4056,7 @@ static Atom *grounded_dispatch_rational(Arena *a, Atom *head, Atom **args,
         if (!opened[i])
             return NULL;
     }
-    return grounded_dispatch_open(a, head, opened, nargs);
+    return grounded_dispatch_open(a, head, opened, nargs, checked);
 }
 
 bool grounded_dispatch_declines_head(SymbolId head) {
@@ -4056,19 +4064,24 @@ bool grounded_dispatch_declines_head(SymbolId head) {
         grounded_op_is_library_native(head);
 }
 
-Atom *grounded_dispatch(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
+static Atom *grounded_dispatch_with_operand_types(Arena *a, Atom *head,
+        Atom **args, uint32_t nargs, bool checked) {
     if (head->kind != ATOM_SYMBOL) return NULL;
     if (grounded_dispatch_declines_head(head->sym_id))
         return NULL;
     for (uint32_t i = 0u; i < nargs; i++) {
         if (atom_structural_has_rational(args[i]))
-            return grounded_dispatch_rational(a, head, args, nargs);
+            return grounded_dispatch_rational(a, head, args, nargs, checked);
     }
-    return grounded_dispatch_open(a, head, args, nargs);
+    return grounded_dispatch_open(a, head, args, nargs, checked);
+}
+
+Atom *grounded_dispatch(Arena *a, Atom *head, Atom **args, uint32_t nargs) {
+    return grounded_dispatch_with_operand_types(a, head, args, nargs, false);
 }
 
 static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
-                                    uint32_t nargs) {
+                                    uint32_t nargs, bool checked) {
     {
         Atom *abt = abt_grounded_dispatch(a, head, args, nargs);
         if (abt) return abt;
@@ -4847,7 +4860,7 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
     if (nargs != 2) return NULL;
 
     /* Check if this is an arithmetic op that expects numeric args */
-    bool is_arith = grounded_is_binary_numeric_operator(head_id);
+    bool is_arith = grounded_op_is_binary_numeric(head_id);
     bool rust_compat = eval_current_uses_rust_he_compat_semantics();
     if (rust_compat && head_id == g_builtin_syms.op_floor_div)
         return NULL;
@@ -4891,6 +4904,13 @@ static Atom *grounded_dispatch_open(Arena *a, Atom *head, Atom **args,
          * unevaluated. */
         Atom *bad_arg = !na_ok ? args[0] : args[1];
         if (bad_arg->kind == ATOM_GROUNDED) {
+            /* Formal HE checks the written call before evaluating its
+             * operands. The arithmetic operation may then be inapplicable
+             * to those values, leaving the evaluated call unreduced. */
+            if (checked && head_id != g_builtin_syms.op_floor_div &&
+                head_id != g_builtin_syms.numeric_eq &&
+                eval_uses_fork_he_laws && eval_uses_fork_he_laws())
+                return NULL;
             return grounded_bad_arg_type(a, head, args, nargs,
                                          !na_ok ? 1 : 2,
                                          atom_symbol(a, "Number"),

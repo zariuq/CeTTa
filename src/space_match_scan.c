@@ -30,8 +30,10 @@ struct SpaceMatchScanModule {
 };
 
 void space_match_scan_init_empty(SpaceMatchScan *scan) {
-    memset(scan, 0, sizeof(*scan));
     space_occurrence_cursor_init_empty(&scan->rows);
+    scan->module = NULL;
+    scan->universe = NULL;
+    scan->open = false;
 }
 
 static bool space_match_scan_engine_native(const Space *space) {
@@ -109,9 +111,9 @@ SpaceMatchCursorStatus space_match_scan_open(
                                                          &module->imported);
     }
     if (!opened) {
+        /* The scan is left empty, as it began. */
         space_match_scan_module_free(module);
         space_occurrence_cursor_release(&scan->rows);
-        space_match_scan_init_empty(scan);
         return SPACE_MATCH_CURSOR_DECLINED;
     }
     scan->module = module;
@@ -156,7 +158,6 @@ static bool space_match_scan_copy(const SpaceMatchScan *src,
     if (!rows) {
         space_match_scan_module_free(module);
         space_occurrence_cursor_release(&dst->rows);
-        space_match_scan_init_empty(dst);
         return false;
     }
     dst->module = module;
@@ -177,23 +178,15 @@ bool space_match_scan_clone(const SpaceMatchScan *src, SpaceMatchScan *dst) {
 
 static SpaceMatchScanStep space_match_scan_cursor_next(
     SpaceOccurrenceCursor *cursor, SpaceMatchScanRow *row) {
-    CettaIndex index = 0u;
-    AtomId id = CETTA_ATOM_ID_NONE;
-    SpaceOccurrenceCursorStep step =
-        space_occurrence_cursor_next_id(cursor, &index, &id);
-    if (step == SPACE_OCCURRENCE_CURSOR_ITEM) {
-        row->id = id;
-        row->index = index;
-        return SPACE_MATCH_SCAN_ROW;
-    }
-    return step == SPACE_OCCURRENCE_CURSOR_END ? SPACE_MATCH_SCAN_END
-                                               : SPACE_MATCH_SCAN_INVALIDATED;
+    row->kept = SIZE_MAX;
+    return space_match_scan_step(
+        space_occurrence_cursor_next_id(cursor, &row->index, &row->id));
 }
 
 /* Module order over the composed reader, whose rows come in row order: the
  * imported prefix (passed over here), the own rows, then the dependencies'
  * rows, the first of which waits while the imported prefix is read. */
-static SpaceMatchScanStep space_match_scan_next_in_module_order(
+SpaceMatchScanStep space_match_scan_next_in_module_order(
     SpaceMatchScan *scan, SpaceMatchScanRow *row) {
     SpaceMatchScanModule *module = scan->module;
     for (;;) {
@@ -252,15 +245,6 @@ static SpaceMatchScanStep space_match_scan_next_in_module_order(
             return SPACE_MATCH_SCAN_END;
         }
     }
-}
-
-SpaceMatchScanStep space_match_scan_next_row(SpaceMatchScan *scan,
-                                             SpaceMatchScanRow *row) {
-    if (!scan || !scan->open || !row)
-        return SPACE_MATCH_SCAN_INVALIDATED;
-    if (!scan->module)
-        return space_match_scan_cursor_next(&scan->rows, row);
-    return space_match_scan_next_in_module_order(scan, row);
 }
 
 SpaceMatchScanStep space_match_scan_next(
@@ -324,10 +308,36 @@ Atom *space_match_scan_row_atom(const SpaceMatchScan *scan, Arena *arena,
                                      row.id);
 }
 
+bool space_match_scan_lends_kept(const SpaceMatchScan *scan) {
+    return scan && space_occurrence_cursor_lends_kept(&scan->rows);
+}
+
+size_t space_match_scan_accounted_bytes(const SpaceMatchScan *scan,
+                                        bool include_view) {
+    if (!scan || !scan->open)
+        return 0u;
+    size_t bytes = space_occurrence_cursor_accounted_bytes(&scan->rows,
+                                                           include_view);
+    if (scan->module)
+        bytes += sizeof(*scan->module) +
+            space_occurrence_cursor_accounted_bytes(&scan->module->imported,
+                                                    false);
+    return bytes;
+}
+
+bool space_match_scan_shares_view(const SpaceMatchScan *a,
+                                  const SpaceMatchScan *b) {
+    return a && b && a->open && b->open &&
+           a->rows.occurrences == b->rows.occurrences;
+}
+
 void space_match_scan_release(SpaceMatchScan *scan) {
     if (!scan)
         return;
     space_match_scan_module_free(scan->module);
+    /* A released reader is empty again. */
     space_occurrence_cursor_release(&scan->rows);
-    space_match_scan_init_empty(scan);
+    scan->module = NULL;
+    scan->universe = NULL;
+    scan->open = false;
 }

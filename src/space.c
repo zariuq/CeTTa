@@ -4147,20 +4147,6 @@ CettaIndex space_occurrence_cursor_dependency_base(
         ? cursor->composition->first_base : UINT64_MAX;
 }
 
-SpaceMatchCursorStatus space_match_cursor_open(
-    Space *s, Arena *arena, Atom *pattern, SpaceOccurrenceCursor *cursor,
-    Atom **selector_out) {
-    Atom *selector = match_index_selector(arena, pattern, NULL);
-    if (selector_out)
-        *selector_out = selector;
-    if (!selector)
-        return SPACE_MATCH_CURSOR_FAILED;
-    if (space_occurrence_cursor_init(s, selector, cursor))
-        return SPACE_MATCH_CURSOR_READY;
-    space_occurrence_cursor_release(cursor);
-    return SPACE_MATCH_CURSOR_DECLINED;
-}
-
 /* A priority space's rows the pattern may match, in its order, which is
  * the index a priority space reads by.  A ground pattern: the rows equal to
  * it, found by a search.  A pattern with a ground front at any depth: the
@@ -4991,12 +4977,13 @@ SpaceOccurrenceCursorStep space_occurrence_cursor_next_id(
 }
 
 SpaceOccurrenceCursorStep space_occurrence_cursor_next_kept(
-        SpaceOccurrenceCursor *cursor, AtomId *id_out, size_t *kept_out) {
+        SpaceOccurrenceCursor *cursor, CettaIndex *logical_index_out,
+        AtomId *id_out, size_t *kept_out) {
     CETTA_SCOPED_SPACE_OBSERVE(transition, cursor ? cursor->space : NULL);
     *id_out = CETTA_ATOM_ID_NONE;
     *kept_out = SIZE_MAX;
     SpaceOccurrenceCursorStep step =
-        space_occurrence_cursor_next_locked(cursor, NULL);
+        space_occurrence_cursor_next_locked(cursor, logical_index_out);
     if (step != SPACE_OCCURRENCE_CURSOR_ITEM)
         return step;
     const SpaceOccurrenceCursor *lender =
@@ -17231,6 +17218,13 @@ static bool space_admit_atom_body(Space *s, Arena *fallback,
 
 static bool space_admit_atom_impl(Space *s, Arena *fallback,
                                   const Arena *source_arena, Atom *atom) {
+    /* The common storage path carries no evidence. A caller's outstanding
+     * single-atom loan still needs saving, since a nested hold can take it. */
+    if (__builtin_expect(!g_space_incoming_atom && atom &&
+            (atom->structural_facts & (ATOM_STRUCTURAL_FACTS_VALID |
+                                      ATOM_STRUCTURAL_HAS_PETTA_NONLIST)) ==
+                ATOM_STRUCTURAL_FACTS_VALID, 1))
+        return space_admit_atom_body(s, fallback, source_arena, atom);
     SpaceIncoming incoming = space_incoming_begin(s, atom);
     bool admitted = space_admit_atom_body(s, fallback, source_arena, atom);
     space_incoming_end(incoming);
@@ -21247,7 +21241,8 @@ Atom *get_grounded_type(Arena *a, Atom *atom) {
             state_cell_snapshot_acquire(cell, &snapshot);
         Atom *content_type = held ? snapshot.content_type : cell->content_type;
         Atom *result = content_type &&
-            !atom_is_symbol_id(content_type, g_builtin_syms.undefined_type)
+            (!atom_is_symbol_id(content_type, g_builtin_syms.undefined_type) ||
+             (eval_uses_fork_he_laws && eval_uses_fork_he_laws()))
             ? atom_expr2(a, atom_symbol_literal(a, "StateMonad"),
                 held ? atom_deep_copy(a, content_type) : content_type)
             : atom_symbol_literal(a, "State");
@@ -22814,6 +22809,9 @@ static bool type_stamps_head_reads_shapes(Space *s, SymbolId head) {
     return ok;
 }
 
+__thread bool g_cetta_typing_stack_fault;
+__thread uintptr_t g_cetta_typing_stack_watch;
+
 static uint32_t get_atom_types_mode(Space *s, Arena *a, Atom *atom,
                                     Atom ***out_types,
                                     bool include_direct_annotations,
@@ -23438,6 +23436,14 @@ static uint32_t get_atom_types_mode(Space *s, Arena *a, Atom *atom,
                                     Atom ***out_types,
                                     bool include_direct_annotations,
                                     CettaTypeInferenceBudget *budget) {
+    if (__builtin_expect(cetta_typing_stack_stops(), 0)) {
+        if (budget) {
+            budget->complete = false;
+            budget->evaluator_stack_exhausted = true;
+        }
+        *out_types = NULL;
+        return 0u;
+    }
     TypeInferenceMemoQuestion question = include_direct_annotations
         ? TYPE_INFERENCE_MEMO_TYPES_DECLARED
         : TYPE_INFERENCE_MEMO_TYPES_INFERRED;
@@ -23487,6 +23493,7 @@ static uint32_t get_atom_types_mode(Space *s, Arena *a, Atom *atom,
     uint32_t count = get_atom_types_mode_inferred(
         s, a, atom, out_types, include_direct_annotations, budget);
     if (keyed && !(cetta_native_memory_failed && cetta_native_memory_failed()) &&
+        !g_cetta_typing_stack_fault &&
         type_inference_types_ground(*out_types, count) &&
         !type_inference_memo_find(atom, question)) {
         Atom **kept = type_inference_types_copy(*out_types, count);
@@ -23501,6 +23508,7 @@ static uint32_t get_atom_types_mode(Space *s, Arena *a, Atom *atom,
     }
     if (stamped &&
         !(cetta_native_memory_failed && cetta_native_memory_failed()) &&
+        !g_cetta_typing_stack_fault &&
         (shaped || type_stamps_children_kept(s, atom))) {
         uint32_t state = type_stamps_intern(*out_types, count);
         if (state) {

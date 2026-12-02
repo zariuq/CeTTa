@@ -3973,6 +3973,24 @@ static bool he_shared_execution_try(Space *space, Arena *arena, Atom *source,
         return false;
     CettaCount result_start = outcomes->len;
     SymbolId source_head = atom_head_symbol_id(source);
+    /* HE's closed collapse consumes the complete, ordered bag. Try the
+     * prepared producer at the collector itself, before allocating a
+     * search episode. Its unmarked tuple keeps each completed item's mark. */
+    if (source_head == g_builtin_syms.collapse && source->expr.len == 2u &&
+        !plan.open_root && !plan.effects && !plan.typed_dispatch &&
+        !plan.native_resource_operations && !preserve_bindings &&
+        plan.result_provenance == HE_RETURN_COLLECTED &&
+        !space_equations_may_match_known_head(space, source_head)) {
+        if (eval_try_tcalc_collapse_slow(space, arena, source, CETTA_LANGUAGE_HE,
+                                        environment, outcomes))
+            return true;
+        CettaPreparedPureAnswersResult reified = prepared_pure_closed_answers_execute(
+            space, arena, source->expr.elems[1], fuel,
+            eval_execution_prepared_cache(), NULL, false, outcomes, true);
+        if (reified == CETTA_PREPARED_PURE_ANSWERS_COMPLETE ||
+            reified == CETTA_PREPARED_PURE_ANSWERS_STOPPED)
+            return true;
+    }
     /* Retain the existing qualified closed realizations before allocating a
      * relational episode. A decline publishes nothing and leaves the source
      * for the general machine; open calls never enter this closed attempt. */

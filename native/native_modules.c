@@ -1350,11 +1350,17 @@ uint64_t cetta_native_module_available_mask(const CettaLibraryContext *ctx,
     uint64_t active_mask, uint64_t requested_mask) {
     if (!ctx) return 0u;
     uint64_t available = 0u;
-    for (size_t i = 0; i < sizeof(g_native_modules) / sizeof(*g_native_modules); i++) {
+    /* Each import bit belongs to one descriptor. A requested bit is
+     * settled even when its module is unavailable. */
+    for (size_t i = 0;
+         requested_mask && i < sizeof(g_native_modules) / sizeof(*g_native_modules);
+         i++) {
         const CettaNativeBuiltinModule *module = &g_native_modules[i];
-        if ((requested_mask & module->import_bit) &&
-            ((active_mask & module->import_bit) || native_module_loaded(ctx, module)))
+        if (!(requested_mask & module->import_bit))
+            continue;
+        if ((active_mask & module->import_bit) || native_module_loaded(ctx, module))
             available |= module->import_bit;
+        requested_mask &= ~module->import_bit;
     }
     return available;
 }
