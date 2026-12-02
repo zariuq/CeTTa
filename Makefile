@@ -51367,6 +51367,12 @@ test-sparse-interchange-mutants: $(SPARSE_INTERCHANGE_TEST)
 # (langdef/lang/chr/); it needs no build step and no Lean.
 .PHONY: test-lang-chr test-lang-package-manifest
 
+# Reference modules live in the MeTTaIL checkout, not in this repository.
+.PHONY: test-module-space-corpus
+test-module-space-corpus: $(BIN)
+	@test -n "$(METTAIL_MODULE_CORPUS)" || { echo "Set METTAIL_MODULE_CORPUS to the MeTTaIL module fixture directory."; exit 2; }
+	@python3 tests/support/check_module_space_corpus.py ./$(BIN) "$(METTAIL_MODULE_CORPUS)"
+
 # Generated and copied package files match the hashes in their manifest.
 test-lang-package-manifest:
 	@python3 tools/lang_package_manifest.py check

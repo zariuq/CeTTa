@@ -28,6 +28,7 @@ Interface
     lang:load Datalog
     lang:load "Language.module"
     lang:def MODULE_VALUE
+    lang:compile LANGUAGE SOURCE
     lang:module LANGUAGE
     lang:eval LANGUAGE SOURCE
     lang:eval LANGUAGE INPUT SOURCE
@@ -37,6 +38,50 @@ Interface
     lang:run LANGUAGE INPUT OUTPUT SOURCE
     lang:run LANGUAGE INPUT OUTPUT N SOURCE
     lang:resume PENDING BUDGET
+
+A program plan returned by lang:compile can be passed in place of SOURCE to
+lang:eval or lang:run with the same bound LANGUAGE. Compilation reads the
+program; it takes no input or output space. Each run captures its own input
+and starts with a new cursor. A pending run retains that capture. If the
+compiler's retained context is stale, execution reads the captured source
+text again. This interface does not request native code generation.
+
+Packages as space declarations
+
+    module:populate CATALOG MODULE_VALUE
+    module:from-space CATALOG NAME
+    module:close-package CATALOG NAME
+
+Populate adds inert declaration atoms. From-space reads the root, not its
+imports. For a portable package, (NAME (module:at) HEADER) retains its
+source origin and field layout; (NAME (module:at "exports" N) EXPORT) and
+(NAME (module:at "dependencies" N) DEPENDENCY) are individual field entries.
+They may be authored directly and inserted in any order. Reasserting the
+same positioned declaration has no effect on the reading; a conflicting
+position is refused. Ordinary space facts retain their multiplicities.
+
+The two-argument close-package reads and links at one space snapshot.
+Pass the resulting closed package to lang:def. Later catalog edits affect
+new links, not that value. A file commitment hashes exact source bytes:
+populate can take (SourceTextV1 ORIGIN TEXT) to install a portable module
+and its byte witness together. The linker checks the digest and that the
+bytes decode to the selected declarations; it never consults files to fill
+a missing in-space dependency. Canonical portable text also suffices when
+its bytes match the commitment.
+
+For historical MeTTaIL files, select the baked "module-historical-reader"
+with module:read-file. The "module-core-reader" keeps the declaration-only
+keyword policy. Both use the same module projection and space operations.
+A bare theory may be inspected or assembled; storage does not supply a
+guest evaluator.
+
+The root retains every authored production site, even when two sites have
+identical declarations. To observe declarations by meaning, apply
+module:declarations to the result of module:assemble. It returns an LCons
+list with the first witness for each key, or a declaration conflict if
+the same named constructor has different bodies. This also applies across
+Terms blocks. It does not change how an origin-aware grammar counts parses
+or how a CHR program consumes duplicate constraints.
 
 SOURCE is text or (SourceFile "program.dl"). Language loading performs no
 guest-program execution. Presets, files and in-memory definitions use the same

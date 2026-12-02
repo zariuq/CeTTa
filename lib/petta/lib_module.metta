@@ -3,7 +3,14 @@
 ; HE-only native wrappers spelled as PeTTa calls.
 
 !(import! &self (library langdef))
+(: module:from-space (-> %Undefined% Atom %Undefined%))
+(: module:declarations (-> Atom %Undefined%))
+(= (module:declarations $presentation) (__cetta_lib_module_declarations_v1 $presentation))
+(= (module:populate $space $module) (__cetta_lib_module_populate_v1 $space $module))
+(= (module:from-space $space $name) (__cetta_lib_module_from_space_v1 $space $name))
 (: module:close-package (-> Atom %Undefined%))
+(: module:close-package (-> %Undefined% Atom %Undefined%))
+(= (module:close-package $space $name) (__cetta_lib_module_link_space_v1 $space $name))
 (: module:package-export (-> Atom String %Undefined%))
 (= (module:close-package $module) (__cetta_lib_module_close_package_v1 $module))
 (= (module:package-export $package $name) (__cetta_lib_module_package_export_v1 $package $name))

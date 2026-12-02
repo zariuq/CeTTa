@@ -73,7 +73,8 @@ def main():
     compiler=next(row for row in field(package[1],'exports')[1:] if field(row,'name')==quote('compiler'))
     resource=next(row for row in field(compiler,'spec')[1:] if row[1]==quote('resource'))
     resource[2]=quote(str(engine/'runtime/lang/datalog-compiler.so'))
-    dependency=work/'dependency.module';dependency.write_text(show(package))
+    dependency=work/'dependency.module'
+    dependency.write_text('; this spelling, including the newline, is committed\n' + show(package) + '\n')
     digest=hashlib.sha256(dependency.read_bytes()).digest()
     names=['syntax','core','parserPlan','compiler','execution','regions']
     def wrapper(path,commitment=digest,uri='dependency.module',preferred=None):
@@ -91,6 +92,29 @@ def main():
     bad=wrapper(work/'bad-commitment.module',bytes(32))
     missing=wrapper(work/'missing.module',digest,'missing.module')
     reach=(engine/'tests/lang/reachability.dl').read_text()
+    # These origins deliberately do not exist on disk. A successful link
+    # must come from the captured space. The file commitment remains the
+    # digest of the original bytes, not of any reprinted module.
+    base_origin=quote(str(work/'space-only'/'dependency.module'))
+    app_origin=quote(str(work/'space-only'/'app.module'))
+    cases['space-link-and-relink']=f'''(Edge "a" "b")
+!(let* (($s (new-space))
+        ($bytes (fs:read-text {quote(str(dependency))}))
+        ($_ (module:populate $s (SourceTextV1 {base_origin} $bytes)))
+        ($root (module:read-text ModulePortableV1 {app_origin} (fs:read-text {quote(str(linked))})))
+        ($_ (module:populate $s $root))
+        ($_ (test (if (== (module:from-space $s Wrapped) $root) Same Different) Same))
+        ($closed (module:close-package $s Wrapped))
+        ($depRoot (module:from-space $s Datalog))
+        ($exp (match $s (Datalog (module:at "exports" 0) $dep) $dep))
+        ($_ (remove-atom $s (Datalog (module:at "exports" 0) $exp)))
+        ($_ (test (case (module:close-package $s Wrapped)
+                  (((ModuleClosureUnresolvedV1 $root $why) Refused))) Refused))
+        ($old (lang:def $closed)))
+    (test (case (lang:eval $old &self {raw(reach)})
+           (((LangCompleteV1 $answers) (size-atom $answers)))) 1))
+!(test (collapse (match &self (Reach $x $y) ($x $y))) ())
+'''
     cases['declared-imports']=f'''(Edge "a" "b")
 !(let $dl (lang:load {quote(str(linked))})
  (test (case (lang:run $dl &self {raw(reach)})

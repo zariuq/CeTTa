@@ -227,16 +227,98 @@ def cases(engine, work):
 !(test (check:status (lang:run {chr_} &self 17 {raw(GCD)})) ArgumentRejected)
 '''
     for name, language in [('package-file', f'(lang:load {quote(str(module_path))})'),
-                           ('package-memory', '(lang:def (lang:module (lang:load CHR)))')]:
+                           ('package-memory', '(lang:def (lang:module (lang:load CHR)))'),
+                           ('package-space', '(let* (($s (new-space)) '
+                            '($m (lang:module (lang:load CHR))) ($_ (module:populate $s $m))) '
+                            '(lang:def (module:from-space $s CHR)))')]:
         out[name] = '''(gcd 12)
 (gcd 18)
 ''' + f'''!(test (check:status {run(GCD, language=language)}) Complete)
 !(test (check:rows &self (gcd $x)) ((gcd 6)))
 '''
+    out['space-package-occurrence-replay'] = f'''!(let* (($modules (new-space))
+          ($original (lang:module (lang:load CHR)))
+          ($_ (module:populate $modules $original))
+          ($snapshot (module:from-space $modules CHR))
+          ($_ (test (if (== $snapshot $original) Same Different) Same))
+          ($_ (add-atom $modules (unrelated untouched)))
+          ($_ (test (if (== (module:from-space $modules CHR) $original) Same Different) Same))
+          ($language (lang:def $snapshot))
+          ($inputs (new-space))
+          ($_ (add-atom $inputs (minimum 4)))
+          ($_ (add-atom $inputs (minimum 2)))
+          ($_ (add-atom $inputs (minimum 2)))
+          ($pending (lang:run $language $inputs $inputs 0 {raw(MINIMUM)}))
+          ($_ (test (check:status $pending) Pending))
+          ($done (lang:resume $pending 1000000))
+          ($_ (test (check:status $done) Complete))
+          ($_ (test (lang:resume $pending 1000000) $done)))
+       (test (check:rows $inputs (minimum $x)) ((minimum 2))))
+'''
+    # Author declarations directly. No file reader or population pass is
+    # involved. Insert in reverse order and repeat the same assertion.
+    out['space-authored-declarations'] = '''(= (check:spec $m $k)
+ (case (module:portable-export $m $k) (((ModuleValueFoundV1 $value) $value))))
+(= (check:refused (ModuleRefusedV1 $why $site $detail)) Refused)
+!(let* (($s (new-space))
+   ($first (Record (Field "name" "first") (Field "spec" "a")))
+   ($second (Record (Field "name" "second") (Field "spec" "b")))
+   ($changed (Record (Field "name" "second") (Field "spec" "c")))
+   ($_ (add-atom $s (Demo (module:at "exports" 1) $second)))
+   ($_ (add-atom $s (Demo (module:at "exports" 0) $first)))
+   ($_ (add-atom $s (Demo (module:at "exports" 0) $first)))
+   ($_ (add-atom $s (Demo (module:at) (ModulePortableValueV1 "origin" (Record
+      (Field "name" "Demo") (Field "mettail" "module/1")
+      (Field "exports" (List)) (Field "dependencies" (List)))))))
+   ($_ (add-atom $s (Demo other-data)))
+   ($old (module:from-space $s Demo))
+   ($_ (test (check:spec $old "first") "a"))
+   ($text (module:write-text ModulePortableV1 $old))
+   ($_ (test (if (== (module:read-text ModulePortableV1 "origin" $text) $old) Same Different) Same))
+   ($_ (add-atom $s (Demo (module:at))))
+   ($_ (test (check:refused (module:from-space $s Demo)) Refused))
+   ($_ (remove-atom $s (Demo (module:at))))
+   ($_ (add-atom $s (Demo (module:at "exports" 1) $changed)))
+   ($_ (test (check:refused (module:from-space $s Demo)) Refused))
+   ($_ (remove-atom $s (Demo (module:at "exports" 1) $second)))
+   ($_ (test (check:spec (module:from-space $s Demo) "second") "c")))
+ (test (check:spec $old "second") "b"))
+'''
+    out['stack-module-round-trip'] = '''!(let* (($s (new-space stack))
+        ($root (lang:module (lang:load CHR))) ($_ (module:populate $s $root)))
+    (test (if (== (module:from-space $s CHR) $root) Same Different) Same))
+'''
+    out['sealed-module-remains-readable'] = '''!(import! &self seal)
+!(let* (($s (new-space)) ($root (lang:module (lang:load CHR)))
+        ($_ (module:populate $s $root))
+        ($write (seal:seal-head $s CHR frozen))
+        ($n (size-atom (collapse (get-atoms $s))))
+        ($_ (test (case (catch (module:populate $s $root))
+                 (((Error $at (SealFault $why)) $why))) head-sealed))
+        ($_ (test (size-atom (collapse (get-atoms $s))) $n)))
+    (test (if (== (module:from-space $s CHR) $root) Same Different) Same))
+'''
     out['stack-space-copied-capture'] = f'''!(let* (($space (new-space stack))
          ($_ (add-atom $space (gcd 12))) ($_ (add-atom $space (gcd 18)))
          ($done (lang:run {chr_} $space {raw(GCD)})))
    (test (Stack (check:status $done) (check:rows $space (gcd $x))) (Stack Complete ((gcd 6)))))
+'''
+    out['compile-two-spaces'] = f'''(= (check:plan (LangProgramV1 $handle)) Compiled)
+(= (check:static $owner (LangProgramV1 $h))
+   (case (__cetta_lib_module_program_data_v1 $owner $h) (((LangStaticMettaV1 $s $c $p $n) Retained))))
+!(let* (($language (lang:load CHR)) ($plan (lang:compile $language {raw(MINIMUM)}))
+        ($_ (test (check:plan $plan) Compiled)) ($a (new-space)) ($b (new-space))
+        ($_ (test (check:static $language $plan) Retained))
+        ($_ (add-atom $a (minimum 3))) ($_ (add-atom $a (minimum 3)))
+        ($_ (add-atom $b (minimum 9))) ($_ (add-atom $b (minimum 5)))
+        ($_ (test (lang:eval $language $a $plan) (LangCompleteV1 ((minimum 3)))))
+        ($_ (test (check:count $a (minimum 3)) 2))
+        ($p (lang:run $language $b $b 0 $plan))
+        ($_ (test (check:status $p) Pending))
+        ($r (lang:resume $p 1000000))
+        ($_ (test $r (LangCompleteV1 ((minimum 5)))))
+        ($_ (test (lang:resume $p 1000000) $r)))
+    (test (check:rows $b (minimum $x)) ((minimum 5))))
 '''
     # Names whose plain host-source spelling is not faithful travel as strings: each C0 value has one
     # host form, and capturing that form gives the same value back.

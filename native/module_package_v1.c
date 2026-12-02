@@ -10,6 +10,7 @@
 
 typedef struct {
     Arena *arena;
+    Atom *environment;
     ModuleValuesV1 members;
     const char **active;
     size_t depth;
@@ -24,18 +25,46 @@ static Atom *field(Arena *a, Atom *record, const char *key) {
     Atom *result = cetta_module_portable_field_v1(a, record, atom_string(a,key));
     return module_form_v1(result,"ModuleValueFoundV1",1u) ? result->expr.elems[1] : NULL;
 }
-static bool resolve(const char *origin, const char *reference, char out[PATH_MAX]) {
+static bool relative_path(const char *origin, const char *reference, char path[PATH_MAX]) {
     if (!strncmp(reference,"file:",5)) reference += 5;
     if (!*reference || strchr(reference,':')) return false;
-    char path[PATH_MAX];
     int n;
-    if (*reference == '/') n = snprintf(path,sizeof(path),"%s",reference);
+    if (*reference == '/') n = snprintf(path,PATH_MAX,"%s",reference);
     else {
         const char *slash = strrchr(origin,'/');
-        n = slash ? snprintf(path,sizeof(path),"%.*s/%s",(int)(slash-origin),origin,reference)
-                  : snprintf(path,sizeof(path),"%s",reference);
+        n = slash ? snprintf(path,PATH_MAX,"%.*s/%s",(int)(slash-origin),origin,reference)
+                  : snprintf(path,PATH_MAX,"%s",reference);
     }
-    return n >= 0 && (size_t)n < sizeof(path) && realpath(path,out) != NULL;
+    return n >= 0 && n < PATH_MAX;
+}
+
+/* Lexical names in an in-memory catalog have no working directory or
+ * symlinks. File linking continues to use the file resolver. */
+static bool normalized_path(const char *path, char out[PATH_MAX]) {
+    if (!*path || strlen(path)>=PATH_MAX) return false;
+    size_t before[PATH_MAX/2u+1u], depth=0u, used=0u;
+    bool absolute=*path=='/';
+    if (absolute) out[used++]='/';
+    const char *p=path;
+    while (*p) {
+        while (*p=='/') ++p;
+        const char *word=p; while (*p && *p!='/') ++p;
+        size_t n=(size_t)(p-word);
+        if (!n || (n==1u && *word=='.')) continue;
+        if (n==2u && !memcmp(word,"..",2u)) {
+            if (!depth) return false;
+            used=before[--depth];continue;
+        }
+        before[depth++]=used;
+        if (used && out[used-1]!='/') out[used++]='/';
+        memcpy(out+used,word,n);used+=n;
+    }
+    out[used]=0;return used!=0u;
+}
+
+static bool origin_equal(const char *origin,const char *wanted) {
+    char normalized[PATH_MAX];
+    return !strcmp(origin,wanted) || (normalized_path(origin,normalized) && !strcmp(normalized,wanted));
 }
 static Atom *find(Closure *c, const char *path) {
     for (size_t i=0;i<c->members.len;i++) {
@@ -68,6 +97,51 @@ static bool read_file(const char *path,uint8_t **bytes,size_t *length) {
     if(!ok){free(data);return false;}
     data[n]=0; *bytes=data; *length=(size_t)n; return true;
 }
+/* A byte commitment is to a spelling, not just its decoded meaning.
+ * A matching witness must both hash correctly and decode to the very root
+ * selected in this snapshot. Canonical portable text is one possible witness. */
+static bool byte_witness(Closure *c, Atom *root, Atom *bytes, Atom *commitment) {
+    if(!text(bytes) || !commit_matches(commitment,(const uint8_t *)bytes->ground.sval,atom_string_len(bytes)))return false;
+    Atom *doc=NULL,*value=NULL,*refusal=NULL;char err[256]={0};
+    return fh_ground_term_v1_read_source(c->arena,(const uint8_t *)bytes->ground.sval,atom_string_len(bytes),&doc,err,sizeof(err)) &&
+        cetta_module_portable_v1_read(c->arena,root->expr.elems[1],doc,1000000u,&value,&refusal) && atom_eq(root,value);
+}
+
+static Atom *catalog_dependency(Closure *c, const char *wanted, Atom *commitment, Atom **witness) {
+    Atom *env=c->environment,*root=NULL,*owner=NULL,*refusal=NULL;
+    for (CettaExprIndex i=1;i<env->expr.len;++i) {
+        Atom *row=env->expr.elems[i],*v=row;
+        bool header=row->kind==ATOM_EXPR && row->expr.len==3u && module_form_v1(row->expr.elems[1],"module:at",0u);
+        if(header)v=row->expr.elems[2];
+        if(!module_form_v1(v,"ModulePortableValueV1",2u)||!text(v->expr.elems[1])||
+           !origin_equal(v->expr.elems[1]->ground.sval,wanted))continue;
+        if(header) {
+            Atom *named=field(c->arena,v->expr.elems[2],"name");
+            if(!text(named)||!atom_is_symbol(row->expr.elems[0],named->ground.sval))continue;
+            if(owner && !atom_eq(owner,named))return NULL;
+            owner=named;
+        } else if(atom_is_symbol(env->expr.elems[0],"ModuleMembersV1")) {
+            if(root && !atom_eq(root,v))return NULL;
+            root=v;
+        }
+    }
+    if(owner && !module_portable_from_occurrences_v1(c->arena,owner,env->expr.elems+1,env->expr.len-1u,
+                                                     1000000u,&root,&refusal))return NULL;
+    if(!root)return NULL;
+    for(CettaExprIndex i=1;i<env->expr.len;++i) {
+        Atom *row=env->expr.elems[i];
+        if(module_form_v1(row,"SourceTextV1",2u) && atom_eq(row->expr.elems[1],root->expr.elems[1]) &&
+           byte_witness(c,root,row->expr.elems[2],commitment)) { *witness=row;return root; }
+    }
+    Atom *canonical=NULL;
+    if(cetta_module_portable_v1_write(c->arena,root,1000000u,&canonical,&refusal) &&
+       byte_witness(c,root,canonical,commitment)) {
+        *witness=module_make_v1(c->arena,"SourceTextV1",(Atom *[]){root->expr.elems[1],canonical},2u);
+        return root;
+    }
+    c->reason="no captured spelling verifies the dependency commitment and declarations";return NULL;
+}
+
 static bool visit(Closure *c,Atom *module) {
     if(c->depth>=512u){c->reason="dependency depth exhausted";return false;}
     const char *origin=module->expr.elems[1]->ground.sval;
@@ -86,21 +160,35 @@ static bool visit(Closure *c,Atom *module) {
     for(CettaExprIndex i=1;i<dependencies->expr.len;i++) {
         Atom *dep=dependencies->expr.elems[i];
         Atom *uri=field(c->arena,dep,"uri"),*commitment=field(c->arena,dep,"commitment");
-        char path[PATH_MAX];
-        if(!text(uri)||!resolve(origin,uri->ground.sval,path)){
+        char path[PATH_MAX],joined[PATH_MAX];
+        if(!text(uri)||!relative_path(origin,uri->ground.sval,joined) ||
+           !(c->environment?normalized_path(joined,path):realpath(joined,path)!=NULL)){
             c->reason="unresolved module dependency";return false;
         }
+        Atom *loaded=NULL,*witness=NULL;
+        if(c->environment) {
+            loaded=catalog_dependency(c,path,commitment,&witness);
+            if(!loaded||!witness){if(!c->reason)c->reason="unresolved snapshot dependency";return false;}
+            if(strlen(loaded->expr.elems[1]->ground.sval)>=sizeof(path))return false;
+            strcpy(path,loaded->expr.elems[1]->ground.sval);
+        } else {
         uint8_t *bytes=NULL;size_t length=0;
         if(!read_file(path,&bytes,&length)){c->reason="dependency read failed";return false;}
         if(!commit_matches(commitment,bytes,length)){
             free(bytes);c->reason="dependency file commitment mismatch";return false;
         }
-        Atom *document=NULL,*loaded=NULL,*refusal=NULL;char error[256]={0};
-        bool ok=fh_ground_term_v1_parse(c->arena,bytes,length,&document,error,sizeof(error))&&
+        Atom *document=NULL,*refusal=NULL;char error[256]={0};
+        bool ok=fh_ground_term_v1_read_source(c->arena,bytes,length,&document,error,sizeof(error))&&
             cetta_module_portable_v1_read(c->arena,atom_string(c->arena,path),document,
                 1000000u,&loaded,&refusal);
+        if(ok && !find(c,path)) {
+            Atom *source=atom_string_n(c->arena,(const char *)bytes,length);
+            witness=module_make_v1(c->arena,"SourceTextV1",(Atom *[]){loaded->expr.elems[1],source},2u);
+            if(!witness)ok=false;
+        }
         free(bytes);
         if(!ok){c->reason="invalid dependency module";return false;}
+        }
         for(size_t j=0;j<c->members.len;j++) {
             Atom *capture=c->members.items[j];
             if(module_form_v1(capture,"ModuleCaptureV1",2u)&&text(capture->expr.elems[1])&&
@@ -110,6 +198,7 @@ static bool visit(Closure *c,Atom *module) {
             }
         }
         ModuleWorkV1 work={.arena=c->arena,.remaining=1000000u};
+        if(witness && !find(c,path) && !module_push_v1(&work,&c->members,witness))return false;
         Atom *capture_fields[]={atom_string(c->arena,path),commitment};
         Atom *link_fields[]={module->expr.elems[1],uri,capture_fields[0]};
         if(!module_push_v1(&work,&c->members,module_make_v1(c->arena,"ModuleCaptureV1",capture_fields,2u))||
@@ -124,19 +213,27 @@ static bool visit(Closure *c,Atom *module) {
     return true;
 }
 
-Atom *cetta_module_package_close_v1(Arena *arena,Atom *module) {
-    Closure c={.arena=arena}; Atom *checked=NULL,*refusal=NULL;
+Atom *module_package_close_in_v1(Arena *arena,Atom *module,Atom *environment,Atom *revision) {
+    Closure c={.arena=arena,.environment=environment}; Atom *checked=NULL,*refusal=NULL;
+    if(environment && (environment->kind!=ATOM_EXPR || !environment->expr.len ||
+       !(atom_is_symbol(environment->expr.elems[0],"ModuleMembersV1") ||
+         atom_is_symbol(environment->expr.elems[0],"ModuleCatalogV1"))))return atom_symbol(arena,"ModuleValueMalformedV1");
     if(!module_form_v1(module,"ModulePortableValueV1",2u)||!text(module->expr.elems[1]))
+        return atom_symbol(arena,"ModuleValueMalformedV1");
+    Atom *format=field(arena,module->expr.elems[2],"mettail");
+    if(!text(format)||strcmp(format->ground.sval,"module/1"))
         return atom_symbol(arena,"ModuleValueMalformedV1");
     char canonical[PATH_MAX];
     Atom *origin=module->expr.elems[1];
-    if(realpath(origin->ground.sval,canonical))origin=atom_string(arena,canonical);
-    Atom *data[]={module->expr.elems[2]};
-    Atom *document=module_make_v1(arena,"module:document",data,1u);
-    bool ok=cetta_module_portable_v1_read(arena,origin,document,1000000u,&checked,&refusal)&&visit(&c,checked);
+    if(!environment && realpath(origin->ground.sval,canonical))origin=atom_string(arena,canonical);
+    bool ok=module_portable_check_decoded_v1(arena,origin,module->expr.elems[2],1000000u,&checked,&refusal)&&visit(&c,checked);
     free(c.active);
     Atom *result;
     if(ok) {
+        ModuleWorkV1 work={.arena=arena,.remaining=1000000u};
+        if(revision && !module_push_v1(&work,&c.members,revision)) {
+            module_clear_v1(&c.members);return atom_symbol(arena,"ModuleValueMalformedV1");
+        }
         Atom *fields[]={checked,module_make_v1(arena,"ModuleMembersV1",c.members.items,c.members.len)};
         result=module_make_v1(arena,"ModuleClosureV1",fields,2u);
     }else {
@@ -144,6 +241,20 @@ Atom *cetta_module_package_close_v1(Arena *arena,Atom *module) {
         result=module_make_v1(arena,"ModuleClosureUnresolvedV1",fields,2u);
     }
     module_clear_v1(&c.members);return result;
+}
+
+Atom *cetta_module_package_close_v1(Arena *a,Atom *module) {
+    if(module_form_v1(module,"ModuleClosureV1",2u)) {
+        Atom *members=module->expr.elems[2],*revision=NULL;
+        if(members->kind!=ATOM_EXPR||!members->expr.len||!atom_is_symbol(members->expr.elems[0],"ModuleMembersV1"))
+            return atom_symbol(a,"ModuleValueMalformedV1");
+        for(CettaExprIndex i=1;i<members->expr.len;i++)
+            if(module_form_v1(members->expr.elems[i],"ModuleSnapshotV1",2u))revision=members->expr.elems[i];
+        /* Recompute links from captured roots and evidence. A caller-supplied
+         * link record or revision is never authority for an export. */
+        return module_package_close_in_v1(a,module->expr.elems[1],members,revision);
+    }
+    return module_package_close_in_v1(a,module,NULL,NULL);
 }
 
 /* A reference spec is exactly {dependency: URI, export: NAME}; all other
