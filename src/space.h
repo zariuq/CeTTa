@@ -1863,6 +1863,9 @@ typedef enum {
 
 bool space_head_has_arrow_signature(Space *s, SymbolId head,
                                     CettaExprLen arity);
+/* Whether an authored arrow of this arity has the given symbolic range. */
+bool space_head_has_declared_arrow_result(Space *s, SymbolId head,
+                                          CettaExprLen arity, SymbolId result);
 /* Whether a call of `head` with `arity` arguments takes the untyped call
  * policy: every argument evaluated, its result evaluated without an
  * expected type, nothing type-checked.  HE types every call of a head that

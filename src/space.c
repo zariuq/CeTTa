@@ -25079,10 +25079,11 @@ static bool prepared_register_compile_guarded_step(
 
 /* Whether one member of a composed read declares `head` with an arrow type
  * of the call arity: the space's declarations, or with `own_only` those that
- * are not imported atoms. */
+ * are not imported atoms. A named result restricts the range. */
 static bool space_member_has_arrow_signature(Space *s, SymbolId head,
                                              CettaExprLen arity,
-                                             bool own_only) {
+                                             bool own_only,
+                                             SymbolId result) {
     if (space_has_overlay_base(s)) {
         CettaCount logical_len = space_length64(s);
         for (CettaIndex i = own_only ? space_imported_length(s) : 0u;
@@ -25097,9 +25098,11 @@ static bool space_member_has_arrow_signature(Space *s, SymbolId head,
             }
             Atom *type = annotation->expr.elems[2];
             if (type && type->kind == ATOM_EXPR &&
-                type->expr.len == (CettaExprLen)(arity + 2u) &&
-                atom_is_symbol_id(type->expr.elems[0],
-                                  g_builtin_syms.arrow)) {
+                type->expr.len >= 2u && type->expr.len - 2u == arity &&
+                atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.arrow) &&
+                (result == SYMBOL_ID_NONE ||
+                 atom_is_symbol_id(type->expr.elems[type->expr.len - 1u],
+                                   result))) {
                 return true;
             }
         }
@@ -25122,11 +25125,18 @@ static bool space_member_has_arrow_signature(Space *s, SymbolId head,
                 tu_sym(s->native.universe, subject_id) == head &&
                 tu_hdr(s->native.universe, type_id) &&
                 tu_kind(s->native.universe, type_id) == ATOM_EXPR &&
-                tu_arity(s->native.universe, type_id) ==
-                    (CettaExprLen)(arity + 2u) &&
+                tu_arity(s->native.universe, type_id) >= 2u &&
+                tu_arity(s->native.universe, type_id) - 2u == arity &&
                 tu_head_sym(s->native.universe, type_id) ==
                     g_builtin_syms.arrow) {
-                return true;
+                if (result == SYMBOL_ID_NONE)
+                    return true;
+                AtomId range = tu_child(s->native.universe, type_id, arity + 1u);
+                if (tu_hdr(s->native.universe, range) &&
+                    tu_kind(s->native.universe, range) == ATOM_SYMBOL &&
+                    tu_sym(s->native.universe, range) == result)
+                    return true;
+                continue;
             }
 
             Atom *annotation = space_indexed_occurrence_atom(
@@ -25140,13 +25150,29 @@ static bool space_member_has_arrow_signature(Space *s, SymbolId head,
             }
             Atom *type = annotation->expr.elems[2];
             if (type && type->kind == ATOM_EXPR &&
-                type->expr.len == (CettaExprLen)(arity + 2u) &&
-                atom_is_symbol_id(type->expr.elems[0],
-                                  g_builtin_syms.arrow)) {
+                type->expr.len >= 2u && type->expr.len - 2u == arity &&
+                atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.arrow) &&
+                (result == SYMBOL_ID_NONE ||
+                 atom_is_symbol_id(type->expr.elems[type->expr.len - 1u],
+                                   result))) {
                 return true;
             }
         }
     }
+    return false;
+}
+
+bool space_head_has_declared_arrow_result(Space *s, SymbolId head,
+                                          CettaExprLen arity, SymbolId result) {
+    if (!s || head == SYMBOL_ID_NONE || result == SYMBOL_ID_NONE)
+        return false;
+    CETTA_SCOPED_SPACE_OBSERVE(observation, s);
+    if (space_member_has_arrow_signature(s, head, arity, false, result))
+        return true;
+    for (uint32_t d = 0u; d < space_dependency_count(s); d++)
+        if (space_member_has_arrow_signature(
+                space_dependency_at(s, d), head, arity, true, result))
+            return true;
     return false;
 }
 
@@ -25190,10 +25216,11 @@ bool space_head_has_arrow_signature(Space *s, SymbolId head,
         return entry->shadowed;
     }
     SpaceTheoryToken theory = space_theory_token(s);
-    bool shadowed = space_member_has_arrow_signature(s, head, arity, false);
+    bool shadowed = space_member_has_arrow_signature(s, head, arity, false,
+                                                       SYMBOL_ID_NONE);
     for (uint32_t d = 0u; !shadowed && d < space_dependency_count(s); d++)
         shadowed = space_member_has_arrow_signature(
-            space_dependency_at(s, d), head, arity, true);
+            space_dependency_at(s, d), head, arity, true, SYMBOL_ID_NONE);
     if (space_theory_token_cacheable(theory)) {
         *entry = (ArrowSignatureMemo){
             .theory = theory,
