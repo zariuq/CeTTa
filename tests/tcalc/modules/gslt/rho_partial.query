@@ -1,0 +1,7 @@
+-- A query with a target the run never reaches: (found) needs every target, so it is not made.
+module Rho.module
+sort Proc
+depth 2
+start {"PInput"("NQuote"("PDrop"("NQuote"("PZero"))), ^."PZero"), "POutput"("NQuote"("PZero"), "PZero")}
+target {"PZero"}
+target "POutput"("NQuote"("PZero"), "PZero")

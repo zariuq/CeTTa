@@ -1,0 +1,7 @@
+-- Scope extrusion read backwards lowers the rest out from under the binder (strengthening): a rest
+-- that does not use the restricted name moves out.
+module CCS.module
+sort Proc
+depth 1
+start "CNu"(^.{"CSum"({"CAct"(#0, "CNil")}), "CSum"({"CTau"("CNil")})})
+target {"CNu"(^."CSum"({"CAct"(#0, "CNil")})), "CSum"({"CTau"("CNil")})}

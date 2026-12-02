@@ -1,0 +1,2 @@
+-- pi without replication under the capture convention: blocks in their trace order.
+case pi_capture_restriction

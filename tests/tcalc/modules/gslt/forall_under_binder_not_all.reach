@@ -1,0 +1,6 @@
+-- succ(zero) under the binder does not step to ok.
+module AllOk.module
+sort Term
+depth 1
+start "All"(^.{#0, "Succ"("Zero")})
+target "Ok"

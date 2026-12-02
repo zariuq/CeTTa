@@ -1,0 +1,14 @@
+-- An equation typed at no sort its sides determine: its left side holds the index #0 under no binder.
+Module Untyped {
+  Theory Untyped() {
+    Types { T; }
+    Terms {
+      "Zero" .  |- "0" : T;
+      "F" . a:T |- "f" a : T;
+    }
+    Equations {
+      "Loose" .  |- "F"(#0) = "Zero";
+    }
+  }
+  theory Untyped()
+}

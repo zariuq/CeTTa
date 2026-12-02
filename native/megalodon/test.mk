@@ -15,7 +15,21 @@
 
 MEGALODON_TEST_DIR ?= runtime/megalodon
 MEGALODON_KERNEL_SRC = $(filter-out native/megalodon/mg_atom.c native/megalodon/mg_cetta_module.c,$(MEGALODON_SRC)) \
-	$(MEGALODON_GSLT_READER_SRC)
+	$(MEGALODON_GSLT_READER_SRC) $(MEGALODON_COMPILED_KERNEL_SRC)
+MEGALODON_COMPILED_KERNEL_API = mg_ck_new mg_ck_free mg_ck_for_theory mg_ck_item_check \
+	mg_ck_check_theorem_proof mg_ck_infer mg_ck_isprop mg_ck_conv \
+	mg_ck_conv_typed mg_ck_tm_nf mg_ck_tm_normalize mg_ck_infer_proof \
+	mg_ck_stats mg_ck_stats_reset mg_ck_set_timing mg_ck_dump_profile
+MEGALODON_COMPILED_KERNEL_DEPS = $(MEGALODON_COMPILED_KERNEL_NAMES) \
+	native/megalodon/mg_compiled_kernel.c native/megalodon/mg_compiled_kernel.h \
+	native/megalodon_module/generated/mgk_module.c native/megalodon_module/generated/mgk_module_ids.h \
+	native/rule_runtime/rc_rt.c native/rule_runtime/rc_rt.h \
+	native/rule_components/rc_bytes.c native/rule_components/rc_intern.c \
+	native/rule_components/rc_memo.c native/rule_components/rc_order.c \
+	native/rule_components/rc_set.c native/rule_components/rc_table.c \
+	native/rule_module/rc_kernel_mode.h native/rule_module/rc_kernel_host.h \
+	native/rule_module/rc_kernel_host.c native/rule_module/rc_kernel_instance.inc \
+	$(wildcard native/rule_components/*.h)
 MEGALODON_HEADERS = $(wildcard native/megalodon/*.h)
 MEGALODON_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -pthread
 # The sanitized units also inject allocation failure at every allocation
@@ -33,12 +47,12 @@ $(MEGALODON_TEST_DIR):
 
 $(addprefix $(MEGALODON_TEST_DIR)/,$(MEGALODON_UNITS) $(MEGALODON_TOOLS)): \
 		$(MEGALODON_TEST_DIR)/%: tests/megalodon/%.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) \
-		$(MEGALODON_GSLT_READER_DEPS) | $(MEGALODON_TEST_DIR)
+		$(MEGALODON_GSLT_READER_DEPS) $(MEGALODON_COMPILED_KERNEL_DEPS) | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_TEST_CFLAGS) -I. -Inative/megalodon $< $(MEGALODON_KERNEL_SRC) -o $@
 
 $(addprefix $(MEGALODON_TEST_DIR)/,$(addsuffix _sanitized,$(MEGALODON_UNITS))): \
 		$(MEGALODON_TEST_DIR)/%_sanitized: tests/megalodon/%.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) \
-		$(MEGALODON_GSLT_READER_DEPS) | $(MEGALODON_TEST_DIR)
+		$(MEGALODON_GSLT_READER_DEPS) $(MEGALODON_COMPILED_KERNEL_DEPS) | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_SANITIZE_CFLAGS) -I. -Inative/megalodon $< $(MEGALODON_KERNEL_SRC) -o $@
 
 .PHONY: test-megalodon test-megalodon-core test-megalodon-sanitized test-megalodon-metta \
@@ -56,7 +70,7 @@ test-megalodon-sanitized: $(addprefix $(MEGALODON_TEST_DIR)/,$(addsuffix _saniti
 MEGALODON_TSAN_CFLAGS ?= -O1 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -pthread \
 	-fsanitize=thread
 $(MEGALODON_TEST_DIR)/test_mg_threads_tsan: tests/megalodon/test_mg_threads.c $(MEGALODON_KERNEL_SRC) \
-		$(MEGALODON_HEADERS) $(MEGALODON_GSLT_READER_DEPS) | $(MEGALODON_TEST_DIR)
+		$(MEGALODON_HEADERS) $(MEGALODON_GSLT_READER_DEPS) $(MEGALODON_COMPILED_KERNEL_DEPS) | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_TSAN_CFLAGS) -I. -Inative/megalodon $< $(MEGALODON_KERNEL_SRC) -o $@
 
 .PHONY: test-megalodon-tsan
@@ -106,13 +120,13 @@ MG_SEXPRINFO = $(MEGALODON_TEST_DIR)/mg-sexprinfo
 MG_CHECK = $(MEGALODON_TEST_DIR)/mg-check
 
 $(MG_SEXPRINFO): tests/megalodon/mg_sexprinfo.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) \
-		$(MEGALODON_GSLT_READER_DEPS) native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
+		$(MEGALODON_GSLT_READER_DEPS) $(MEGALODON_COMPILED_KERNEL_DEPS) native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_TEST_CFLAGS) -I. -Inative/megalodon $< $(MEGALODON_KERNEL_SRC) -o $@
 
 # mg-check: the verdict of the native kernel on a document (what is verified,
 # under which of the document's axioms).
 $(MG_CHECK): tests/megalodon/mg_check.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) $(MEGALODON_GSLT_READER_DEPS) \
-		native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
+		$(MEGALODON_COMPILED_KERNEL_DEPS) native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_TEST_CFLAGS) -DRC_COUNT -I. -Inative/megalodon $< $(MEGALODON_KERNEL_SRC) -o $@
 
 .PHONY: test-megalodon-elab test-megalodon-verdict
@@ -203,6 +217,25 @@ $(MEGALODON_GSLT_READER_NAMES): native/megalodon/mg_reader_instance.c tools/rule
 
 $(foreach variant,o stage0.o runtime-stats.o,native/megalodon/mg_reader_instance.$(BUILD_OBJ_TAG).$(variant)): \
 		$(MEGALODON_GSLT_READER_DEPS)
+
+# Compiled MegalodonKernel.module instance (mg_kernel_instance.c): prefixed
+# internal names (mgck_*) so it links cleanly beside the compiled reader (mgr_*)
+# and CeTTa's other rule modules (mgk_*, hol_*).
+.PRECIOUS: $(MEGALODON_COMPILED_KERNEL_NAMES)
+
+$(MEGALODON_COMPILED_KERNEL_NAMES): native/megalodon/mg_kernel_instance.c tools/rulec/instance_names.sh native/megalodon/test.mk \
+		$(filter-out $(MEGALODON_COMPILED_KERNEL_NAMES),$(MEGALODON_COMPILED_KERNEL_DEPS))
+	@mkdir -p $(dir $@)
+	@set -eu; \
+	work=$$(mktemp -d "$(dir $@).kernel.XXXXXX"); \
+	trap 'rm -rf -- "$$work"' EXIT; \
+	mkdir -p "$$work/$(dir $@)"; \
+	sh tools/rulec/instance_names.sh native/megalodon/mg_kernel_instance.c "$$work/$@" mgck_ "$(MEGALODON_COMPILED_KERNEL_API)" \
+		-O0 -std=c11 -D_GNU_SOURCE -DRC_COUNT -pthread -I"$$work" -I. -Inative/megalodon >/dev/null; \
+	mv -- "$$work/$@" "$@"
+
+$(foreach variant,o stage0.o runtime-stats.o,native/megalodon/mg_kernel_instance.$(BUILD_OBJ_TAG).$(variant)): \
+		$(MEGALODON_COMPILED_KERNEL_DEPS)
 
 $(MG_GSLT_NATIVE): tests/megalodon/mg_gslt_native.c $(MEGALODON_GSLT_READER_SRC) $(MEGALODON_GSLT_READER_DEPS) \
 		| $(MEGALODON_TEST_DIR)

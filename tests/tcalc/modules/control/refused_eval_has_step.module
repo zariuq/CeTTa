@@ -1,0 +1,17 @@
+Module RefusedEvalHasStep {
+  Theory HasStep() {
+    Types {
+      Term;
+    }
+    Terms {
+      "Ok" .  |- "ok" : Term;
+      "App" . f:Term, a:Term |- f a : Term;
+    }
+    Equations {
+    }
+    Rewrites {
+      Cong : if x ~> y then "App"(x, a) ~> "App"(y, a);
+    }
+  }
+  theory HasStep()
+}

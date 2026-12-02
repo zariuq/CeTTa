@@ -1,0 +1,21 @@
+-- Chaos absorbs every process: {Chaos, P} = Chaos.  Read backwards the equation leaves P open; the
+-- choice of P is asked with the instance read back and drawn from its parts and from the data over
+-- the supply, so a run is finite.
+Module Absorbing {
+  Theory Absorbing() {
+    Types { Proc; }
+    Terms {
+      "Zero" .  |- "0" : Proc;
+      "Chaos" .  |- "chaos" : Proc;
+      "Par" . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc;
+      "Tick" . p:Proc |- "tick" p : Proc;
+    }
+    Equations {
+      "Absorb" . P:Proc |- {"Chaos", P} = "Chaos";
+    }
+    Rewrites {
+      "Step" . p:Proc |- "Tick"(p) ~> p;
+    }
+  }
+  theory Absorbing()
+}

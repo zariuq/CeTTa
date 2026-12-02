@@ -1,0 +1,1 @@
+(observed no (witness (ap "App" (cell (ap "Lam" (cell (lam none (ap "App" (cell (bv z) (cell (bv z) nil)))) nil)) (cell (ap "Lam" (cell (lam none (ap "App" (cell (bv z) (cell (bv z) nil)))) nil)) nil)))))

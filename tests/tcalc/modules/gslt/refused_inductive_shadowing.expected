@@ -1,0 +1,1 @@
+(tcalc:gslt-refused "an inductive declaration whose telescope repeats a name or names a family or constructor" ("Cons" "Zero"))

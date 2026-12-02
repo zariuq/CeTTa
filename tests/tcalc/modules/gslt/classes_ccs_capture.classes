@@ -1,0 +1,3 @@
+-- CCS under the capture convention: blocks ordered by their trace, so the two orders of restrictions no
+-- component shares are one representative.
+case ccs_capture_order

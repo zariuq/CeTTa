@@ -1,0 +1,7 @@
+-- FullLambda: (\x.x) ok reduces to ok, and not to err.
+module FullLambda.module
+sort Term
+depth 1
+start "App"("Lam"(^.#0), "Ok")
+target "Ok"
+target "Err"

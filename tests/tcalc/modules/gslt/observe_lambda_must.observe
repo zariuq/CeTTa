@@ -1,0 +1,5 @@
+-- must: (\x.x) ok has one run, to ok.
+module FullLambda.module
+sort Term
+start "App"("Lam"(^.#0), "Ok")
+observe (observe (target (term "\"Ok\"")) (modality must))

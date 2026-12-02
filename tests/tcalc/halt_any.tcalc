@@ -1,0 +1,10 @@
+; Several halt rows mean any of them: two counts grow a step at a time under step every, one halted
+; at three and the other at one, and the run stops at the store that holds the first one reached.
+(store set)
+(step every)
+(halt (n (s (s (s z)))))
+(halt (m (s z)))
+(n z)
+(m z)
+(rule up-n (read (n $k)) (make (n (s $k))))
+(rule up-m (read (m $k)) (make (m (s $k))))

@@ -1,0 +1,5 @@
+-- A free name used twice at one sort: the channel and the name dropped (unify).
+module Rho.module
+term "POutput"(x, "PDrop"(x))
+sort Proc
+typing unify

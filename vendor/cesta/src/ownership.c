@@ -4251,13 +4251,15 @@ static bool result_description(Ownership *o, Function *f, size_t *input, Range *
             if (same(type->tag->record->members[j].name,name)) member = &type->tag->record->members[j];
         if (!member) return fail(o,f->body,"result path member not found");
         relative->first += member->offset;
+        FieldSpec *member_contract = field_spec(o,type,member->name);
         type = member->type;
         if (reference_type(o,type)) {
             if (followed_pointer) return fail(o,f->body,"result paths through multiple pointer fields require a path contract");
             followed_pointer = true;
             const FieldPart *found = NULL;
             for (size_t j = 0; j < f->nfields; ++j)
-                if (f->fields[j].parameter == (size_t)f->result_from && f->fields[j].offset == relative->first) {
+                if (f->fields[j].parameter == (size_t)f->result_from && f->fields[j].through < 0 &&
+                    f->fields[j].field == member_contract && f->fields[j].offset == relative->first) {
                     *input = f->entity->type->nparameters + j; found = &f->fields[j]; break;
                 }
             if (!found) return fail(o,f->body,"returned pointer field has no input contract");

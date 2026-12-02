@@ -6,14 +6,14 @@
 # With CESTA_BUILD=1 the export is made again whenever the core changes, which
 # runs Cesta's ownership check: a core the check refuses does not build.
 TCALC_CORE = native/tcalc/tcalc_core.export.c
-TCALC_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_surface.c tcalc_cli.c tcalc_x86.c)
+TCALC_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_surface.c tcalc_cli.c tcalc_x86.c tcalc_compiled.c tcalc_binder.c tcalc_pool.c tcalc_binary.c)
 TCALC_OWNERSHIP = cd native/tcalc && $(CESTA) export-c --std=c11 tcalc_core.cesta
 TCALC_OWNERSHIP_FLAGS = -- -I. -D_POSIX_C_SOURCE=200809L
 # The MeTTa module (lib/tcalc.metta) is CeTTa's; the standalone runners do without it.
 SRC += $(TCALC_SRC) native/tcalc/tcalc_cetta_module.c
 
 TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_surface.h \
-	tcalc_cli.h tcalc_x86.h x86/ordinary_flat_cesta.h \
+	tcalc_cli.h tcalc_x86.h tcalc_compiled.h tcalc_binder.h tcalc_pool.h tcalc_binary.h x86/ordinary_flat_cesta.h \
 	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
 	tcalc_fire.generated.h) \
 	src/runner.h src/generated/runner_axes.generated.h src/generated/runner_lists.generated.h \
@@ -79,6 +79,10 @@ $(TCALC_TEST_DIR)/tcalc_successors_test: tests/tcalc/tcalc_successors_test.c $(T
 $(TCALC_TEST_DIR)/tcalc_decide_test: tests/tcalc/tcalc_decide_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_SANITIZE_CFLAGS) -Inative/tcalc $< $(TCALC_CORE) native/tcalc/tcalc_syntax.c -o $@
 
+$(TCALC_TEST_DIR)/tcalc_compiled_test: tests/tcalc/tcalc_compiled_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_SANITIZE_CFLAGS) -Inative/tcalc $< $(TCALC_CORE) \
+		native/tcalc/tcalc_compiled.c native/tcalc/tcalc_binder.c native/tcalc/tcalc_pool.c native/tcalc/tcalc_binary.c -o $@
+
 $(TCALC_TEST_DIR)/tcalc_allocation_faults: tests/tcalc/tcalc_allocation_faults.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_SANITIZE_CFLAGS) -Inative/tcalc $< $(TCALC_CORE) native/tcalc/tcalc_syntax.c \
 		-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o $@
@@ -98,11 +102,12 @@ define tcalc_plans_check
 endef
 
 test-tcalc-core: $(TCALC_TEST_DIR)/tcalc_main_sanitized $(TCALC_TEST_DIR)/tcalc_successors_test $(TCALC_TEST_DIR)/tcalc_decide_test $(TCALC_TEST_DIR)/tcalc_allocation_faults \
-		$(TCALC_TEST_DIR)/tcalc_growth_test
+		$(TCALC_TEST_DIR)/tcalc_compiled_test $(TCALC_TEST_DIR)/tcalc_growth_test
 	$(call tcalc_check,$(TCALC_TEST_DIR)/tcalc_main_sanitized,standalone core with sanitizers)
 	$(call tcalc_plans_check,$(TCALC_TEST_DIR)/tcalc_main_sanitized)
 	@$(TCALC_TEST_DIR)/tcalc_successors_test
 	@$(TCALC_TEST_DIR)/tcalc_decide_test
+	@$(TCALC_TEST_DIR)/tcalc_compiled_test
 	@$(TCALC_TEST_DIR)/tcalc_allocation_faults
 	@$(TCALC_TEST_DIR)/tcalc_growth_test
 	@$(TCALC_TEST_DIR)/tcalc_growth_test step-one
@@ -228,10 +233,30 @@ check-tcalc-generated: $(CESTA)
 
 # Rule modules read as tcalc programs by demand (lib/tcalc_modules.metta, docs/tcalc.md section
 # 10): readings, refusals, and rulec's compiled modules against the reading (the lambda client on
-# its cases, the Megalodon kernel on calls captured from mgmodule).  The reading of the Megalodon
+# its cases, the Megalodon kernel on calls captured from mgmodule); and GSLT modules compiled to
+# transform programs by their steps modulo their equations (lib/tcalc_gslt.metta, section 11):
+# the runs of tests/tcalc/modules/gslt and its refusals.  The reading of the Megalodon
 # kernel is checked in (tests/tcalc/modules/megalodon_kernel.tcalc), since its module lives in
 # Mettapedia; tcalc-modules-regenerate MEGALODON_MODULE=<path to MegalodonKernel.module> makes it
 # again, and its first line names the module's SHA-256, which is mgmodule's too.
+# Instance selection and speculative publication on live PeTTa spaces.
+.PHONY: test-tcalc-control-effects test-tcalc-control-schemas
+test-tcalc: test-tcalc-control-effects
+test-tcalc-control-effects: $(BIN)
+	@set -eu; mkdir -p "$(TCALC_TEST_DIR)"; for workers in 1 4; do \
+		out="$(TCALC_TEST_DIR)/control-effects-$$workers.out"; \
+		$(abspath $(BIN)) --num-threads $$workers --lang petta tests/petta/tcalc_control_effects.metta > "$$out"; \
+		diff -u tests/petta/tcalc_control_effects.expected "$$out"; \
+	done
+	@python3 tests/support/check_tcalc_control_effects.py $(abspath $(BIN))
+
+test-tcalc-modules: test-tcalc-control-schemas
+test-tcalc-control-schemas: $(BIN)
+	@sh tests/tcalc/modules/control/run.sh $(abspath $(BIN))
+	@mkdir -p "$(TCALC_TEST_DIR)"
+	@$(abspath $(BIN)) --lang petta tests/tcalc/control_publication.metta > "$(TCALC_TEST_DIR)/control-publication.out"
+	@diff -u tests/tcalc/control_publication.expected "$(TCALC_TEST_DIR)/control-publication.out"
+
 .PHONY: test-tcalc-modules tcalc-modules-regenerate
 test-tcalc-modules: $(BIN)
 	@sh tests/tcalc/modules/run.sh $(abspath $(BIN)) $(abspath $(TCALC_TEST_DIR))/modules

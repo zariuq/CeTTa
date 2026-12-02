@@ -1,0 +1,7 @@
+-- rho modulo QuoteDrop as a query: both targets are reached, so (found) is made.
+module Rho.module
+sort Proc
+depth 2
+start {"PInput"("NQuote"("PDrop"("NQuote"("PZero"))), ^."PZero"), "POutput"("NQuote"("PZero"), "PZero")}
+target {"PInput"("NQuote"("PZero"), ^."PZero"), "POutput"("NQuote"("PZero"), "PZero")}
+target {"PZero"}

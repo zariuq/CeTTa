@@ -1,0 +1,8 @@
+-- CCS: in nu x. {nu y. [x.0], [~x.0]} the action sits under a second restriction, so the reaction needs
+-- scope extrusion first: one equation move extrudes the restriction, a reaction under both follows.
+module CCS.module
+sort Proc
+depth 2
+start "CNu"(^.{"CNu"(^."CSum"({"CAct"(#1, "CNil")})), "CSum"({"CCoAct"(#0, "CNil")})})
+target "CNu"(^."CNu"(^.{"CSum"({"CAct"(#1, "CNil")}), "CSum"({"CCoAct"(#1, "CNil")})}))
+target "CNu"(^."CNu"(^.{"CNil", "CNil"}))

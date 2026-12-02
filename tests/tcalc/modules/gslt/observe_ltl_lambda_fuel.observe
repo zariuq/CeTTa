@@ -1,0 +1,5 @@
+-- a term that grows never decides eventually ok, and the fuel ends the run first.
+module FullLambda.module
+sort Term
+start "App"("Lam"(^."App"("App"(#0, #0), #0)), "Lam"(^."App"("App"(#0, #0), #0)))
+observe (observe (ltl (eventually (term "\"Ok\""))) (fuel 3000))

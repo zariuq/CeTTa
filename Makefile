@@ -857,6 +857,12 @@ MEGALODON_GSLT_NATIVE_C = runtime/generated/megalodon/reader_v1.generated.c
 MEGALODON_GSLT_READER_NAMES = runtime/generated/megalodon/reader_v1_names.h
 MEGALODON_GSLT_READER_SRC = native/megalodon/mg_reader_instance.c
 SRC += $(MEGALODON_GSLT_READER_SRC)
+# Megalodon's kernel module (MegalodonKernel.module) compiled to C through rulec
+# (native/megalodon_module/generated/mgk_module.c), linked as a standalone C11
+# instance (mg_kernel_instance.c) with prefixed runtime symbols (mgck_*).
+MEGALODON_COMPILED_KERNEL_NAMES = runtime/generated/megalodon/kernel_v1_names.h
+MEGALODON_COMPILED_KERNEL_SRC = native/megalodon/mg_kernel_instance.c
+SRC += $(MEGALODON_COMPILED_KERNEL_SRC)
 SRC += src/petta_type_policy.c src/petta_type_relation.c src/he_type_policy.c
 SRC += src/petta_contract_core.c
 SRC += src/gslt_language_manifest_v1.c
@@ -1023,6 +1029,7 @@ endif
 endif
 export CETTA_PARENT_BUILD_SIGNATURE := $(BUILD_OBJ_TAG):$(ENABLE_RUNTIME_STATS)
 export CETTA_PARENT_BINARY := $(abspath $(BIN))
+RULEC_BIN = runtime/rulec-$(BUILD_OBJ_TAG)
 include native/hol_light/build.mk
 include native/tcalc/build.mk
 include native/kernel/build.mk
@@ -1030,6 +1037,7 @@ include native/hol_light_module/build.mk
 include native/holr_reader_module/build.mk
 include native/megalodon_module/build.mk
 include native/mm0/build.mk
+include native/lean/build.mk
 RUNTIME_STATS_SECTIONED_OBJ = $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),runtime/bootstrap/runtime_stats_sectioned.$(BUILD_OBJ_TAG).runtime-stats.o,)
 COMPILED_READER_RUNTIME_OBJ = $(patsubst %.c,%.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o,$(COMPILED_READER_RUNTIME_SRC))
 FALLBACK_EVAL_TEST_SRC = tests/support/test_fallback_eval_session.c
@@ -2312,7 +2320,6 @@ LANGDEF_GSLT_RULEC_DIRECT_V1_OBJ = runtime/bootstrap/langdef_gslt_rulec_direct_v
 # compiler, its independent validator and its trace checker as commands.
 RULEC_COMPILER_SRC = $(wildcard tools/rulec/compiler/*.c)
 RULEC_LIBRARY_OBJ = runtime/bootstrap/rulec_library.$(BUILD_OBJ_TAG).o
-RULEC_BIN = runtime/rulec-$(BUILD_OBJ_TAG)
 RULEC_VALIDATE_BIN = runtime/rulec-validate-$(BUILD_OBJ_TAG)
 RULEC_TRACECHECK_BIN = runtime/rulec-tracecheck-$(BUILD_OBJ_TAG)
 LANGDEF_GSLT_TCALC_DIRECT_V1_OBJ = runtime/bootstrap/langdef_gslt_tcalc_direct_v1.$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_RUNTIME_STATS)),.runtime-stats,).o

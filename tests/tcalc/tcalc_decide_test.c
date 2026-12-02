@@ -242,6 +242,11 @@ int main(void) {
         s.invalidate_after = 0;
         check(decide(p, 0, &s, sel, 1, t, &nmade) == TC_DECIDED_INVALIDATED && s.commits == 0 && live_count(&s, 2),
               "a check's cursor invalidated: INVALIDATED, never read as the end");
+        TcStoreOps ops = ops_of(&s);
+        TcInterpretation h = how();
+        check(tc_find_firing(p, 0, &h, &ops, sel) == TC_DECIDED_INVALIDATED &&
+              s.commits == 0 && live_count(&s, 2),
+              "ordered firing search refuses an invalidated absence check");
         tc_program_free(p); tc_terms_free(t);
     }
 

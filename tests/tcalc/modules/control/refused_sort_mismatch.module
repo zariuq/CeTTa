@@ -1,0 +1,20 @@
+Module RefusedSortMismatch {
+  Theory BadSort() {
+    Types {
+      Prop;
+      Ctx;
+    }
+    Terms {
+      "P" .  |- "p" : Prop;
+      "Empty" .  |- "empty" : Ctx;
+      "F" . a:Prop |- "f" a : Prop;
+      "G" . c:Ctx |- "g" c : Ctx;
+    }
+    Equations {
+    }
+    Rewrites {
+      Bad : "F"(x) ~> "G"(x);
+    }
+  }
+  theory BadSort()
+}

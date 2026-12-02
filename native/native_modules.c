@@ -25,6 +25,7 @@
 #include "native/hol_light_module/holm_cetta_module.h"
 #include "native/megalodon_module/mgm_instance.h"
 #include "native/mm0/mm0_cetta_module.h"
+#include "native/lean/lean_cetta_module.h"
 #include "native/seal_module.h"
 #include "native/megalodon/mg_cetta_module.h"
 
@@ -1299,6 +1300,15 @@ static bool mm0_module_call(CettaLibraryContext *ctx, Space *space,
     return true;
 }
 
+static bool lean_module_call(CettaLibraryContext *ctx, Space *space,
+                             Arena *arena, Atom *head, Atom **args,
+                             uint32_t nargs, CettaCallOutcome *out) {
+    Atom *result = cetta_lean_dispatch(ctx, space, arena, head, args, nargs);
+    if (!result) return false;
+    *out = cetta_call_completed_value(result);
+    return true;
+}
+
 /* Every operation of the module speaks the term language. */
 static bool native_module_every_operation(const Atom *head) {
     (void)head;
@@ -1341,6 +1351,8 @@ static const CettaNativeBuiltinModule g_native_modules[] = {
      * values are CeTTa's term language, as langdef's are. */
     {"tptp", 0u, NULL, "__cetta_lib_tptp_", tptp_module_call, NULL,
      native_module_every_operation},
+    /* Keyed by name: answers once lib/lib_lean.metta is imported. */
+    {"lib_lean", 0u, NULL, "__cetta_lib_lean_", lean_module_call, NULL},
 #if CETTA_BUILD_WITH_DURABLE
     {"supervise", CETTA_NATIVE_IMPORT_SUPERVISE, cetta_supervise_dispatch, "__cetta_lib_supervise_", NULL, NULL},
 #endif

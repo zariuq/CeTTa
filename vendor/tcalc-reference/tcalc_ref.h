@@ -1,0 +1,340 @@
+/* tcalc_ref.h: didactic first-order + Miller-pattern reference implementation
+ * of the Transform Calculus step (RuleSyntax.step).
+ *
+ * Instantiates the formal calculus of transform-calculus.tex (Sections 2-4, 6-9)
+ * and the Lean development ConstraintMultisetRewriting (with Lean's
+ * RuleSyntax.step as the normative semantics) at a concrete first-order +
+ * Miller higher-order pattern frame action:
+ *
+ *   terms   = hash-consed APP, CODE (int64), STRING, generative NAME, frame VAR,
+ *             firing/schema LOCAL, minted FRESH, and de Bruijn binders (BVAR / LAM)
+ *             with capture-avoiding substitution and Miller pattern unification
+ *   state   = frame (declared variables, minted names, disequations, born ledger),
+ *             settled bindings, space-located present occurrences, revision counter,
+ *             accumulated grade, and optional equational-theory normalizer
+ *   firing  = extension (locals, fresh names), selection (takes, reads, makes with
+ *             optional stored-schema locals and target spaces), tells, told apart
+ *             disequations, universal-over-all-solutions guards/queries/aggregates/
+ *             maximality, AfterTells/BeforeTells ask cut, per-space rights/tickets,
+ *             and optional explicit fuel budget. (Note: arbitrary host-callback
+ *             checks can inspect raw syntax and are explicitly an escape hatch
+ *             outside the pure solution-observing query contract.)
+ *   verdict = ADMITTED | REFUSED (with exact reason) | NO_VERDICT | BUDGET_EXHAUSTED
+ *
+ * Execution backends (same real term/frame/disequation/occurrence store — no flat
+ * restriction): TR_BACKEND_C (C11), TR_BACKEND_X86 (idiomatic x86-64 assembly),
+ * or TR_BACKEND_CHECKED (lockstep C11 + x86-64 differential verification).
+ */
+#ifndef TCALC_REF_H
+#define TCALC_REF_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+/* ---------------------------------------------------------------------------------------------
+ * Terms: hash-consed (equal terms have equal ids).
+ *
+ *   APP     declared symbol of fixed arity applied to that many terms (constants: arity 0)
+ *   CODE    structural 64-bit integer value (disjoint from generative NAME)
+ *   NAME    generative name, meaningful only once minted by a frame extension
+ *   VAR     metavariable of the frame
+ *   LOCAL   in a firing: i-th fresh local; in a stored schema: i-th private variable opened
+ *           at a fresh scope per port (captured frame VARs stay shared)
+ *   FRESH   in a firing: j-th generative name minted by this firing
+ *   STRING  hash-consed byte string
+ *   BVAR    de Bruijn bound variable (0 = innermost enclosing LAM)
+ *   LAM     de Bruijn binder abstraction (1 child: body)
+ * ------------------------------------------------------------------------------------------- */
+
+typedef uint32_t tr_term;
+#define TR_NONE ((tr_term)0) /* never a term */
+
+typedef enum {
+  TR_APP = 0,
+  TR_CODE = 1,
+  TR_NAME = 2,
+  TR_VAR = 3,
+  TR_LOCAL = 4,
+  TR_FRESH = 5,
+  TR_STRING = 6,
+  TR_BVAR = 7,
+  TR_LAM = 8
+} tr_kind;
+
+typedef struct tr_ctx tr_ctx;
+
+tr_ctx *tr_ctx_new(void);
+void tr_ctx_free(tr_ctx *ctx);
+size_t tr_ctx_terms(const tr_ctx *ctx);
+
+uint32_t tr_symbol(tr_ctx *ctx, const char *name, uint32_t arity);
+const char *tr_symbol_name(const tr_ctx *ctx, uint32_t symbol);
+uint32_t tr_symbol_arity(const tr_ctx *ctx, uint32_t symbol);
+
+tr_term tr_app(tr_ctx *ctx, uint32_t symbol, const tr_term *args);
+tr_term tr_const(tr_ctx *ctx, const char *name);
+tr_term tr_code(tr_ctx *ctx, int64_t value);
+tr_term tr_string(tr_ctx *ctx, const char *bytes, size_t len);
+tr_term tr_name(tr_ctx *ctx, uint32_t index);
+tr_term tr_var(tr_ctx *ctx, uint32_t index);
+tr_term tr_local(tr_ctx *ctx, uint32_t index);
+tr_term tr_fresh(tr_ctx *ctx, uint32_t index);
+tr_term tr_bvar(tr_ctx *ctx, uint32_t index);
+tr_term tr_lam(tr_ctx *ctx, tr_term body);
+/* Higher-order beta application: (@apply fn args...) reduces when fn is LAM. */
+tr_term tr_apply(tr_ctx *ctx, tr_term fn, const tr_term *args, uint32_t nargs);
+tr_term tr_shift_bvar(tr_ctx *ctx, tr_term t, int32_t delta, uint32_t cutoff);
+tr_term tr_subst_bvar(tr_ctx *ctx, tr_term t, uint32_t idx, tr_term replacement);
+tr_term tr_beta_reduce(tr_ctx *ctx, tr_term fn, const tr_term *args, uint32_t nargs);
+
+tr_kind tr_term_kind(const tr_ctx *ctx, tr_term t);
+uint32_t tr_term_symbol(const tr_ctx *ctx, tr_term t);    /* APP */
+uint32_t tr_term_arity(const tr_ctx *ctx, tr_term t);     /* APP, LAM (1) */
+tr_term tr_term_arg(const tr_ctx *ctx, tr_term t, uint32_t i);
+int64_t tr_term_code(const tr_ctx *ctx, tr_term t);       /* CODE */
+const char *tr_term_string(const tr_ctx *ctx, tr_term t, size_t *len); /* STRING */
+uint32_t tr_term_index(const tr_ctx *ctx, tr_term t);     /* NAME, VAR, LOCAL, FRESH, BVAR */
+
+/* Surface reader & printer.
+ * Syntax: 12, -3 (codes); "hi" (strings); f(t, ...) or a (symbols); X, Head (locals);
+ * _ (fresh local); $3 (var 3); @3 (name 3); #3 (fresh name 3); ^0 (bvar 0); lam(body). */
+typedef struct tr_scope tr_scope;
+tr_scope *tr_scope_new(void);
+void tr_scope_free(tr_scope *scope);
+uint32_t tr_scope_size(const tr_scope *scope);
+tr_term tr_read(tr_ctx *ctx, tr_scope *scope, const char *text);
+void tr_print(FILE *out, const tr_ctx *ctx, tr_term t);
+
+/* ---------------------------------------------------------------------------------------------
+ * Named spaces, permissions, backends, and equational theories.
+ * ------------------------------------------------------------------------------------------- */
+
+#define TR_SPACE_DEFAULT 0u
+#define TR_SPACE_ANY UINT32_MAX
+
+typedef struct {
+  bool receive;     /* take from space */
+  bool peek;        /* read from space */
+  bool send;        /* make into space */
+  bool observe;     /* query space (any, none, count, collect, region, aggregate, best) */
+  bool has_tickets; /* if true, at most `tickets` makes into this space in one firing */
+  uint32_t tickets;
+} tr_perm;
+
+static inline tr_perm tr_perm_all(void) {
+  tr_perm p = {true, true, true, true, false, 0};
+  return p;
+}
+
+typedef enum {
+  TR_BACKEND_C = 0,       /* C11 reference implementation */
+  TR_BACKEND_X86 = 1,     /* idiomatic x86-64 assembly over the real store */
+  TR_BACKEND_CHECKED = 2, /* run both C11 and x86-64 in lockstep and assert equality */
+  TR_BACKEND_VERICORE = 3 /* x86-64 decisions with no C11 fallback */
+} tr_backend;
+
+typedef enum {
+  TR_ASK_AFTER_TELLS = 0, /* default (Core.lean): guards see the firing's own tells */
+  TR_ASK_BEFORE_TELLS = 1 /* TellDependentGuards option: guards asked before tells */
+} tr_ask_cut;
+
+typedef tr_term (*tr_normalize_fn)(tr_ctx *ctx, tr_term t, void *env);
+
+/* ---------------------------------------------------------------------------------------------
+ * States (EffectCore.frame, knowledge, present, born ledger, spaces, revision, grade).
+ * ------------------------------------------------------------------------------------------- */
+
+typedef uint64_t tr_occ; /* 0 and UINT64_MAX are reserved, never occurrence identities */
+typedef struct tr_state tr_state;
+
+tr_state *tr_state_new(tr_ctx *ctx);
+tr_state *tr_state_clone(const tr_state *s);
+void tr_state_free(tr_state *s);
+tr_ctx *tr_state_ctx(const tr_state *s);
+
+void tr_state_set_backend(tr_state *s, tr_backend backend);
+tr_backend tr_state_backend(const tr_state *s);
+void tr_state_set_eta(tr_state *s, bool enabled);
+bool tr_state_eta(const tr_state *s);
+void tr_state_set_pair_eta(tr_state *s, bool enabled);
+bool tr_state_pair_eta(const tr_state *s);
+void tr_state_set_rational(tr_state *s, bool enabled);
+bool tr_state_rational(const tr_state *s);
+void tr_state_add_bubble_eq(tr_state *s, tr_term left, tr_term right);
+void tr_state_clear_bubbles(tr_state *s);
+size_t tr_state_bubble_count(const tr_state *s);
+void tr_state_set_var_level(tr_state *s, uint32_t var, uint32_t level);
+uint32_t tr_state_var_level(const tr_state *s, uint32_t var);
+void tr_state_set_name_level(tr_state *s, uint32_t name, uint32_t level);
+uint32_t tr_state_name_level(const tr_state *s, uint32_t name);
+/* Install a conversion view and invalidate prepared matches. Call again if
+ * the same callback is to observe a changed environment. */
+void tr_state_set_theory(tr_state *s, tr_normalize_fn norm, void *env);
+bool tr_state_has_theory(const tr_state *s);
+void tr_state_set_born_ledger(tr_state *s, bool enforce);
+bool tr_state_was_born(const tr_state *s, tr_occ id);
+uint64_t tr_state_revision(const tr_state *s);
+double tr_state_grade(const tr_state *s);
+bool tr_occ_space(const tr_state *s, tr_occ id, uint32_t *space);
+uint32_t tr_occ_schema(const tr_state *s, tr_occ id);
+
+bool tr_state_equal(const tr_state *a, const tr_state *b);
+
+uint32_t tr_vars(const tr_state *s);
+uint32_t tr_names(const tr_state *s);
+size_t tr_present_count(const tr_state *s);
+tr_occ tr_next_present(const tr_state *s, tr_occ after, tr_term *label);
+tr_occ tr_next_candidate(const tr_state *s, tr_term pattern, tr_occ after, tr_term *label);
+bool tr_present(const tr_state *s, tr_occ id, tr_term *label);
+tr_term tr_resolve(const tr_state *s, tr_term t);
+bool tr_bound(const tr_state *s, uint32_t var);
+size_t tr_apart_count(const tr_state *s);
+/* Direct read of the i-th live/all disequation for reflection and inspection. */
+size_t tr_diseq_raw_count(const tr_state *s);
+bool tr_diseq_at(const tr_state *s, size_t idx, tr_term *left, tr_term *right);
+
+/* ---------------------------------------------------------------------------------------------
+ * Firings, Guards, Queries, Aggregates, and Maximality.
+ * ------------------------------------------------------------------------------------------- */
+
+typedef struct { tr_term pattern; tr_occ occ; } tr_use;
+typedef struct { tr_term left, right; } tr_eq;
+typedef struct {
+  tr_term label;
+  tr_occ id;              /* 0: auto; explicit IDs are reserved before assigning auto IDs */
+  uint32_t schema_locals; /* > 0: stored schema with private LOCAL 0 .. n-1 */
+} tr_make;
+
+typedef struct tr_view tr_view;
+typedef enum { TR_OUT = 0, TR_IN = 1, TR_DEPENDS = 2 } tr_member;
+
+typedef enum {
+  TR_G_EQUAL = 0,     /* ask: a = b at every solution */
+  TR_G_ABSENT = 1,    /* none: no present occurrence in space equals pattern a */
+  TR_G_NONE = 1,      /* synonym matching Lean's Quantifier.none */
+  TR_G_COUNT = 2,     /* count: exactly `number` occurrences in space equal pattern a */
+  TR_G_QUERY = 3,     /* region query: region's present occurrences equal `seen` */
+  TR_G_HOST = 4,      /* host predicate decided at every solution */
+  TR_G_ANY = 5,       /* any: at least one occurrence in space equals pattern a at every sol */
+  TR_G_DIFFERENT = 6, /* different: no solution equates a and b */
+  TR_G_LESS = 7,      /* exact integer a < b (codes or rule-level (+ A B) sums) */
+  TR_G_LE = 8,        /* exact integer a <= b (codes or rule-level (+ A B) sums) */
+  TR_G_COLLECT = 9,   /* exact identity set matching pattern a in space equals `seen` */
+  TR_G_AGGREGATE = 10,/* exact region aggregate (SIZE, SUM, MIN, MAX, BAG) */
+  TR_G_BEST = 11      /* live maximality (isBest / argmax) over region */
+} tr_guard_kind;
+
+typedef enum {
+  TR_AGG_SIZE = 0,
+  TR_AGG_SUM = 1,
+  TR_AGG_MIN = 2,
+  TR_AGG_MAX = 3,
+  TR_AGG_BAG = 4
+} tr_agg_kind;
+
+typedef struct {
+  tr_guard_kind kind;
+  tr_term a, b;
+  size_t number;
+  tr_member (*region)(tr_view *view, tr_term label, void *env);
+  const tr_occ *seen;
+  size_t nseen;
+  int (*entailed)(tr_view *view, void *env); /* 1 holds, 0 fails, -1 no verdict */
+  void *env;
+} tr_guard;
+
+typedef struct {
+  uint32_t space; /* space observed by ANY/NONE/COUNT/COLLECT/QUERY/AGGREGATE/BEST */
+  tr_agg_kind agg_kind;
+  int64_t agg_expected;
+  const tr_term *agg_bag;
+  size_t agg_nbag;
+  bool (*score)(tr_view *view, tr_term label, int64_t *out, void *env);
+  tr_occ candidate_occ;
+  bool strict_unique; /* BEST: true => strictly beats all others; false => >= all others */
+  bool has_score_arg; /* declarative M3 scoring: if true, use score_arg (-1 => label, k >= 0 => arg[k]) */
+  int32_t score_arg;
+} tr_guard_ext;
+
+typedef struct {
+  uint32_t locals, fresh;
+  const tr_use *takes;    size_t ntakes;
+  const tr_use *reads;    size_t nreads;
+  const tr_make *makes;   size_t nmakes;
+  const tr_eq *tells;     size_t ntells;
+  const tr_eq *apart;     size_t napart;
+  const tr_guard *guards; size_t nguards;
+} tr_firing;
+
+typedef struct {
+  const uint32_t *make_spaces;  /* optional, length nmakes; NULL => TR_SPACE_DEFAULT */
+  const tr_guard_ext *guards;   /* optional, length nguards; NULL => zeroed defaults */
+  tr_ask_cut ask_cut;           /* TR_ASK_AFTER_TELLS (default) or TR_ASK_BEFORE_TELLS */
+  tr_perm (*rights)(uint32_t space, void *rights_env);
+  void *rights_env;
+  bool has_budget;
+  uint64_t budget;
+  double grade_factor;          /* 0.0 treated as 1.0 */
+  bool allow_read_of_taken;     /* synchronous entry-snapshot read of a taken occurrence */
+  const uint32_t *local_levels; /* optional, length locals; NULL => level 0 */
+  const uint32_t *fresh_levels; /* optional, length fresh; NULL => level 0 */
+} tr_firing_ext;
+
+typedef enum {
+  TR_ADMITTED = 0,
+  TR_REFUSED = 1,
+  TR_NO_VERDICT = 2,
+  TR_BUDGET_EXHAUSTED = 3
+} tr_verdict;
+
+typedef enum {
+  TR_OK = 0,
+  TR_SHAPES = 1,
+  TR_FITS = 2,
+  TR_UNSOLVABLE = 3,
+  TR_GUARD = 4,
+  TR_PERMISSIONS = 5,
+  TR_BUDGET = 6
+} tr_reason;
+
+/* Executor that decided solvability and guards. Preparation and publication
+ * use the host on every route. */
+typedef enum {
+  TR_DECISION_NOT_RUN,
+  TR_DECISION_HOST,
+  TR_DECISION_HOST_RESUME,
+  TR_DECISION_X86,
+  TR_DECISION_CHECKED,
+  TR_DECISION_VERICORE,
+  TR_DECISION_VERICORE_DECLINED
+} tr_decision_route;
+
+typedef struct {
+  tr_verdict verdict;
+  tr_reason reason;
+  size_t guard;
+  tr_occ *made;
+  tr_term *locals;
+  uint32_t first_name;
+  tr_decision_route decision_route;
+} tr_result;
+
+tr_verdict tr_admits(tr_state *s, const tr_firing *f, tr_result *r);
+tr_verdict tr_fire(tr_state *s, const tr_firing *f, tr_result *r);
+tr_verdict tr_admits_ext(tr_state *s, const tr_firing *f, const tr_firing_ext *ext, tr_result *r);
+tr_verdict tr_fire_ext(tr_state *s, const tr_firing *f, const tr_firing_ext *ext, tr_result *r);
+uint64_t tr_state_last_fuel_remaining(const tr_state *s);
+size_t tr_run(tr_state *s, const tr_firing *firings, size_t n);
+
+/* View callbacks for QUERY, AGGREGATE, BEST, and HOST guards. */
+tr_ctx *tr_view_ctx(const tr_view *v);
+tr_term tr_view_resolve(tr_view *v, tr_term t);
+bool tr_view_ground(tr_view *v, tr_term t);
+bool tr_view_same(tr_view *v, tr_term a, tr_term b);
+bool tr_view_possible(tr_view *v, tr_term a, tr_term b);
+bool tr_view_code(tr_view *v, tr_term t, int64_t *value);
+tr_occ tr_view_next_present(tr_view *v, tr_occ after, tr_term *label);
+
+#endif

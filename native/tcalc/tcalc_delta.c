@@ -530,9 +530,16 @@ static bool delta_list(Explorer *x, TcOutcomes *o) {
            tc_push_u32(realloc, &o->size, &o->sizes, &o->size_cap, n);
 }
 
+/* Whether the store holds a halt row: then it is the outcome, with no step. */
+static bool delta_halted(const Explorer *x) {
+    for (size_t i = 0; i < x->program.halts; i++)
+        if (delta_has(&x->delta_store, x->program.halt[i])) return true;
+    return false;
+}
+
 /* The run of a program that propagates, from a state of fixed terms, under
  * step every over a set store (above).  *finished: it reached a store with no
- * step.  False when memory ran out. */
+ * step, or one that holds a halt row.  False when memory ran out. */
 static bool delta_loop(Explorer *x, const TcTerm *initial, size_t initials, TcOutcomes *o,
                        bool *finished) {
     bool run = x->how.observe == TC_OBSERVE_RUN;
@@ -549,6 +556,11 @@ static bool delta_loop(Explorer *x, const TcTerm *initial, size_t initials, TcOu
     for (;;) {
         if (!spend(x)) break;
         if (run && !delta_list(x, o)) return false;
+        if (delta_halted(x)) {   /* a halt row: the store is the outcome */
+            if (!run && !delta_list(x, o)) return false;
+            *finished = true;
+            break;
+        }
         TcShortcuts shortcuts = x->how.shortcuts;
         if (!delta_step(x, shortcuts == TC_SHORTCUTS_NONE ? 0 : delta_lo)) return false;
         if (shortcuts == TC_SHORTCUTS_CHECKED && delta_lo != 0) {   /* the step again, every match */

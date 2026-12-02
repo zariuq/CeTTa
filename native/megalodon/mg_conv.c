@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "mg_core.h"
+#include "mg_compiled_kernel.h"
 
 #include <string.h>
 
@@ -428,6 +429,13 @@ MgStatus mg_conv(MgCheck *c, MgTm *a, MgTm *b, bool *equal) {
     *equal = false;
     if (c->status != MG_OK)
         return c->status;
+    MgTheory *t = c->env.theory;
+    if (t->kernel_mode == MG_KERNEL_COMPILED) {
+        MgCkState *ck = mg_ck_for_theory(t);
+        if (!ck)
+            return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
+        return mg_ck_conv_typed(ck, c, a, b, equal);
+    }
     Conv v = {.c = c};
     bool r = conv_rec(&v, a, b);
     mg_sys_free(v.slots);
@@ -1142,6 +1150,13 @@ MgStatus mg_infer_proof_lazy(MgCheck *c, MgCtx *ctx, MgPf *proof, MgTm **prop) {
     if (!ctx->safe || !proof->payload_protected) {
         mg_fail(c, MG_MALFORMED, "proof outside the protected fragment");
         return MG_MALFORMED;
+    }
+    MgTheory *t = c->env.theory;
+    if (t->kernel_mode == MG_KERNEL_COMPILED) {
+        MgCkState *ck = mg_ck_for_theory(t);
+        if (!ck)
+            return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
+        return mg_ck_infer_proof(ck, c, ctx, proof, false, prop);
     }
     if (!mg_ctx_formed(c, ctx))
         return c->status;

@@ -1,0 +1,6 @@
+-- The same label spelled as a string: the same constructor, the same step.
+module DelimitedLabels.module
+sort E
+depth 1
+start "a:b"("Zero")
+target (Zero)

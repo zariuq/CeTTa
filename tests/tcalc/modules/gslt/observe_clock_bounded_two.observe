@@ -1,0 +1,5 @@
+-- bounded: four is within two moves.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Four\"")) (modality (bounded 2)))

@@ -15,8 +15,25 @@
  * refusal, an allocation failure or an interruption before the commit
  * leaves no visible trace; the provisional events become garbage. */
 #include "hol_internal.h"
+#include "hol_compiled_kernel.h"
 
 #include <stdio.h>
+
+static bool env_diff_active(const HolKernel *k) {
+    return k->kernel_mode == RC_KERNEL_DIFF && !k->fail_at && !k->failing;
+}
+
+static bool env_diff_is_resource(HolStatus st) {
+    return st == HOL_NOMEM || st == HOL_INTERRUPTED || st == HOL_LIMIT;
+}
+
+static void env_diff_abort(const char *op, HolStatus sc, HolReason rc,
+                           HolStatus sn, HolReason rn, const char *detail) {
+    fprintf(stderr,
+            "HOL_KERNEL=diff MISMATCH in %s: compiled=(%d/%d) native=(%d/%d) %s\n",
+            op, (int)sc, (int)rc, (int)sn, (int)rn, detail ? detail : "");
+    abort();
+}
 
 /* ------------------------------------------------------------------------ */
 /* Event creation and commit                                                 */
@@ -314,8 +331,8 @@ static bool in_env(HolKernel *k, HolDecl *env, HolDecl *anchor) {
  *     failwith ("mk_type: type "^tyop^" has not been defined") in
  *   if arity = length args then Tyapp(tyop,args)
  *   else failwith ("mk_type: wrong number of arguments to "^tyop)          */
-HolType *hk_mk_type_in(HolKernel *k, HolDecl *env, HolName name,
-                        HolType *const *args, uint32_t n) {
+static HolType *hk_mk_type_in_native(HolKernel *k, HolDecl *env, HolName name,
+                                     HolType *const *args, uint32_t n) {
     HolDecl *d = hk_lookup_type(k, env, name);
     if (!d) return hk_fail(k, HOL_REFUSED, HOL_R_MK_TYPE_UNDECLARED);
     if (d->arity != n) return hk_fail(k, HOL_REFUSED, HOL_R_MK_TYPE_ARITY);
@@ -324,12 +341,40 @@ HolType *hk_mk_type_in(HolKernel *k, HolDecl *env, HolName name,
     return hk_ty_app(k, d, args, n);
 }
 
+HolType *hk_mk_type_in(HolKernel *k, HolDecl *env, HolName name,
+                        HolType *const *args, uint32_t n) {
+    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
+        return hk_mk_type_in_native(k, env, name, args, n);
+    HolCkState *ck = hol_ck_for_kernel(k);
+    if (!ck) return (HolType *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
+    RcKernelMode saved = k->kernel_mode;
+    bool diff = env_diff_active(k);
+    k->kernel_mode = RC_KERNEL_COMPILED;
+    HolType *rc = hol_ck_mk_type_in(ck, k, env, name, args, n);
+    if (diff) {
+        HolStatus sc = k->status; HolReason rrc = k->reason;
+        k->status = HOL_OK; k->reason = HOL_R_NONE;
+        k->fuel = k->fuel_per_call; k->tick = 1024;
+        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
+        HolType *rn = hk_mk_type_in_native(k, env, name, args, n);
+        HolStatus sn = k->status; HolReason rrn = k->reason;
+        k->status = sc; k->reason = rrc;
+        k->kernel_mode = saved;
+        if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
+            (sc != sn || rrc != rrn || rc != rn))
+            env_diff_abort("mk_type", sc, rrc, sn, rrn, rc != rn ? "result differs" : "");
+        return rc;
+    }
+    k->kernel_mode = saved;
+    return rc;
+}
+
 /* let mk_const(name,theta) =
  *   let uty = try get_const_type name with Failure _ ->
  *     failwith "mk_const: not a constant name" in
  *   Const(name,type_subst theta uty)                                        */
-HolTerm *hk_mk_const_in(HolKernel *k, HolDecl *env, HolName name,
-                         const HolTyPair *theta, size_t n) {
+static HolTerm *hk_mk_const_in_native(HolKernel *k, HolDecl *env, HolName name,
+                                      const HolTyPair *theta, size_t n) {
     HolDecl *d = hk_lookup_const(k, env, name);
     if (!d) return hk_fail(k, HOL_REFUSED, HOL_R_MK_CONST_UNDECLARED);
     for (size_t i = 0; i < n; i++)
@@ -340,6 +385,34 @@ HolTerm *hk_mk_const_in(HolKernel *k, HolDecl *env, HolName name,
     HolType *ty = hk_type_subst(k, &s, d->gtype);
     if (!ty) return NULL;
     return hk_tm_const(k, d, ty);
+}
+
+HolTerm *hk_mk_const_in(HolKernel *k, HolDecl *env, HolName name,
+                         const HolTyPair *theta, size_t n) {
+    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
+        return hk_mk_const_in_native(k, env, name, theta, n);
+    HolCkState *ck = hol_ck_for_kernel(k);
+    if (!ck) return (HolTerm *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
+    RcKernelMode saved = k->kernel_mode;
+    bool diff = env_diff_active(k);
+    k->kernel_mode = RC_KERNEL_COMPILED;
+    HolTerm *rc = hol_ck_mk_const_in(ck, k, env, name, theta, n);
+    if (diff) {
+        HolStatus sc = k->status; HolReason rrc = k->reason;
+        k->status = HOL_OK; k->reason = HOL_R_NONE;
+        k->fuel = k->fuel_per_call; k->tick = 1024;
+        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
+        HolTerm *rn = hk_mk_const_in_native(k, env, name, theta, n);
+        HolStatus sn = k->status; HolReason rrn = k->reason;
+        k->status = sc; k->reason = rrc;
+        k->kernel_mode = saved;
+        if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
+            (sc != sn || rrc != rrn || rc != rn))
+            env_diff_abort("mk_const", sc, rrc, sn, rrn, rc != rn ? "result differs" : "");
+        return rc;
+    }
+    k->kernel_mode = saved;
+    return rc;
 }
 
 /* One-way matching of a generic type against an instance: succeeds exactly
@@ -359,7 +432,7 @@ static int ty_match(HolKernel *k, HolType *pat, HolType *inst, HolVec *bind) {
     return 1;
 }
 
-HolTerm *hk_mk_const_at(HolKernel *k, HolDecl *env, HolName name, HolType *ty) {
+static HolTerm *hk_mk_const_at_native(HolKernel *k, HolDecl *env, HolName name, HolType *ty) {
     HolDecl *d = hk_lookup_const(k, env, name);
     if (!d) return hk_fail(k, HOL_REFUSED, HOL_R_MK_CONST_UNDECLARED);
     if (!in_env(k, env, ty->anchor)) return NULL;
@@ -371,6 +444,33 @@ HolTerm *hk_mk_const_at(HolKernel *k, HolDecl *env, HolName name, HolType *ty) {
     return hk_tm_const(k, d, ty);
 }
 
+HolTerm *hk_mk_const_at(HolKernel *k, HolDecl *env, HolName name, HolType *ty) {
+    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE)
+        return hk_mk_const_at_native(k, env, name, ty);
+    HolCkState *ck = hol_ck_for_kernel(k);
+    if (!ck) return (HolTerm *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
+    RcKernelMode saved = k->kernel_mode;
+    bool diff = env_diff_active(k);
+    k->kernel_mode = RC_KERNEL_COMPILED;
+    HolTerm *rc = hol_ck_mk_const_at(ck, k, env, name, ty);
+    if (diff) {
+        HolStatus sc = k->status; HolReason rrc = k->reason;
+        k->status = HOL_OK; k->reason = HOL_R_NONE;
+        k->fuel = k->fuel_per_call; k->tick = 1024;
+        k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
+        HolTerm *rn = hk_mk_const_at_native(k, env, name, ty);
+        HolStatus sn = k->status; HolReason rrn = k->reason;
+        k->status = sc; k->reason = rrc;
+        k->kernel_mode = saved;
+        if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
+            (sc != sn || rrc != rrn || rc != rn))
+            env_diff_abort("mk_const_at", sc, rrc, sn, rrn, rc != rn ? "result differs" : "");
+        return rc;
+    }
+    k->kernel_mode = saved;
+    return rc;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Declarations                                                              */
 /* ------------------------------------------------------------------------ */
@@ -379,8 +479,42 @@ HolTerm *hk_mk_const_at(HolKernel *k, HolDecl *env, HolName name, HolType *ty) {
  *   if can get_type_arity name then
  *     failwith ("new_type: type "^name^" has already been declared")
  *   else the_type_constants := (name,arity)::(!the_type_constants)          */
+static bool check_new_type_native(HolKernel *k, HolDecl *env, HolName name) {
+    if (hk_lookup_type(k, env, name)) {
+        hk_fail(k, HOL_REFUSED, HOL_R_TYPE_EXISTS);
+        return false;
+    }
+    return true;
+}
+
 HolDecl *hk_env_new_type(HolKernel *k, HolDecl *env, HolName name, uint32_t arity) {
-    if (hk_lookup_type(k, env, name)) return hk_fail(k, HOL_REFUSED, HOL_R_TYPE_EXISTS);
+    bool ok;
+    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE) {
+        ok = check_new_type_native(k, env, name);
+    } else {
+        HolCkState *ck = hol_ck_for_kernel(k);
+        if (!ck) return (HolDecl *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
+        RcKernelMode saved = k->kernel_mode;
+        bool diff = env_diff_active(k);
+        k->kernel_mode = RC_KERNEL_COMPILED;
+        ok = hol_ck_check_new_type(ck, k, env, name, arity);
+        if (diff) {
+            HolStatus sc = k->status; HolReason rrc = k->reason;
+            k->status = HOL_OK; k->reason = HOL_R_NONE;
+            k->fuel = k->fuel_per_call; k->tick = 1024;
+            k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
+            bool ok_n = check_new_type_native(k, env, name);
+            HolStatus sn = k->status; HolReason rrn = k->reason;
+            k->status = sc; k->reason = rrc;
+            k->kernel_mode = saved;
+            if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
+                (sc != sn || rrc != rrn || ok != ok_n))
+                env_diff_abort("new_type", sc, rrc, sn, rrn, "");
+        } else {
+            k->kernel_mode = saved;
+        }
+    }
+    if (!ok) return NULL;
     HolDecl *d = decl_new(k, env, HOL_DECL_TYPE, name);
     if (!d) return NULL;
     d->arity = arity;
@@ -393,9 +527,43 @@ HolDecl *hk_env_new_type(HolKernel *k, HolDecl *env, HolName name, uint32_t arit
  *   if can get_const_type name then
  *     failwith ("new_constant: constant "^name^" has already been declared")
  *   else the_term_constants := (name,ty)::(!the_term_constants)            */
+static bool check_new_constant_native(HolKernel *k, HolDecl *env, HolName name, HolType *ty) {
+    if (!in_env(k, env, ty->anchor)) return false;
+    if (hk_lookup_const(k, env, name)) {
+        hk_fail(k, HOL_REFUSED, HOL_R_CONST_EXISTS);
+        return false;
+    }
+    return true;
+}
+
 HolDecl *hk_env_new_constant(HolKernel *k, HolDecl *env, HolName name, HolType *ty) {
-    if (!in_env(k, env, ty->anchor)) return NULL;
-    if (hk_lookup_const(k, env, name)) return hk_fail(k, HOL_REFUSED, HOL_R_CONST_EXISTS);
+    bool ok;
+    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE) {
+        ok = check_new_constant_native(k, env, name, ty);
+    } else {
+        HolCkState *ck = hol_ck_for_kernel(k);
+        if (!ck) return (HolDecl *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
+        RcKernelMode saved = k->kernel_mode;
+        bool diff = env_diff_active(k);
+        k->kernel_mode = RC_KERNEL_COMPILED;
+        ok = hol_ck_check_new_constant(ck, k, env, name, ty);
+        if (diff) {
+            HolStatus sc = k->status; HolReason rrc = k->reason;
+            k->status = HOL_OK; k->reason = HOL_R_NONE;
+            k->fuel = k->fuel_per_call; k->tick = 1024;
+            k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
+            bool ok_n = check_new_constant_native(k, env, name, ty);
+            HolStatus sn = k->status; HolReason rrn = k->reason;
+            k->status = sc; k->reason = rrc;
+            k->kernel_mode = saved;
+            if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
+                (sc != sn || rrc != rrn || ok != ok_n))
+                env_diff_abort("new_constant", sc, rrc, sn, rrn, "");
+        } else {
+            k->kernel_mode = saved;
+        }
+    }
+    if (!ok) return NULL;
     HolDecl *d = decl_new(k, env, HOL_DECL_CONST, name);
     if (!d) return NULL;
     d->gtype = ty;
@@ -425,14 +593,52 @@ static int std_recognize_axiom(HolKernel *k, HolDecl *env, HolTerm *tm);
  *   else failwith "new_axiom: Not a proposition"
  * The axiom theorem depends on its own event, so no theorem derived from
  * it can pass for a theorem of an axiom-free or standard theory. */
-HolDecl *hk_env_new_axiom(HolKernel *k, HolDecl *env, HolTerm *tm, HolThm **th_out) {
-    if (!in_env(k, env, tm->anchor)) return NULL;
-    if (tm->type != k->bool_ty) return hk_fail(k, HOL_REFUSED, HOL_R_AXIOM_NOT_BOOL);
-    if (env->policy == HOL_AXIOMS_SEALED) return hk_fail(k, HOL_POLICY, HOL_R_AXIOM_POLICY);
+static bool check_new_axiom_native(HolKernel *k, HolDecl *env, HolTerm *tm, int *std_out) {
+    *std_out = 0;
+    if (!in_env(k, env, tm->anchor)) return false;
+    if (tm->type != k->bool_ty) { hk_fail(k, HOL_REFUSED, HOL_R_AXIOM_NOT_BOOL); return false; }
+    if (env->policy == HOL_AXIOMS_SEALED) { hk_fail(k, HOL_POLICY, HOL_R_AXIOM_POLICY); return false; }
     int std = std_recognize_axiom(k, env, tm);
-    if (std < 0) return NULL;
-    if (env->policy == HOL_AXIOMS_STANDARD && std == 0)
-        return hk_fail(k, HOL_POLICY, HOL_R_AXIOM_POLICY);
+    if (std < 0) return false;
+    if (env->policy == HOL_AXIOMS_STANDARD && std == 0) {
+        hk_fail(k, HOL_POLICY, HOL_R_AXIOM_POLICY);
+        return false;
+    }
+    *std_out = std;
+    return true;
+}
+
+HolDecl *hk_env_new_axiom(HolKernel *k, HolDecl *env, HolTerm *tm, HolThm **th_out) {
+    int std = 0;
+    bool ok;
+    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE) {
+        ok = check_new_axiom_native(k, env, tm, &std);
+    } else {
+        HolCkState *ck = hol_ck_for_kernel(k);
+        if (!ck) return (HolDecl *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
+        RcKernelMode saved = k->kernel_mode;
+        bool diff = env_diff_active(k);
+        k->kernel_mode = RC_KERNEL_COMPILED;
+        ok = hol_ck_check_new_axiom(ck, k, env, tm, &std);
+        if (diff) {
+            HolStatus sc = k->status; HolReason rrc = k->reason;
+            k->status = HOL_OK; k->reason = HOL_R_NONE;
+            k->fuel = k->fuel_per_call; k->tick = 1024;
+            k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
+            int std_n = 0;
+            bool ok_n = check_new_axiom_native(k, env, tm, &std_n);
+            HolStatus sn = k->status; HolReason rrn = k->reason;
+            k->status = sc; k->reason = rrc;
+            k->kernel_mode = saved;
+            if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
+                (sc != sn || rrc != rrn || ok != ok_n || (ok && std != std_n)))
+                env_diff_abort("new_axiom", sc, rrc, sn, rrn,
+                               ok && std != std_n ? "std_auth differs" : "");
+        } else {
+            k->kernel_mode = saved;
+        }
+    }
+    if (!ok) return NULL;
     HolDecl *d = decl_new(k, env, HOL_DECL_AXIOM, 0);
     if (!d) return NULL;
     d->body = tm;
@@ -476,26 +682,69 @@ static int subset_types(HolKernel *k, HolTerm *r, HolType *ty, bool *out) {
  *   | Comb(Comb(Const("=",_),Const(cname,ty)),r) ->
  *     failwith ("new_basic_definition: '" ^ cname ^ "' is already defined")
  *   | _ -> failwith "new_basic_definition"                                 */
-HolDecl *hk_env_new_definition(HolKernel *k, HolDecl *env, HolTerm *tm, HolThm **th_out) {
-    if (!in_env(k, env, tm->anchor)) return NULL;
-    if (!hk_tm_is_eq(k, tm)) return hk_fail(k, HOL_REFUSED, HOL_R_DEF_SHAPE);
+static bool check_new_definition_native(HolKernel *k, HolDecl *env, HolTerm *tm,
+                                        HolName *cname_out, HolType **ctype_out,
+                                        HolTerm **rhs_out) {
+    if (!in_env(k, env, tm->anchor)) return false;
+    if (!hk_tm_is_eq(k, tm)) { hk_fail(k, HOL_REFUSED, HOL_R_DEF_SHAPE); return false; }
     HolTerm *lhs = hk_eq_lhs(tm), *rhs = hk_eq_rhs(tm);
-    if (lhs->kind == HOL_TM_CONST) return hk_fail(k, HOL_REFUSED, HOL_R_DEF_ALREADY_CONST);
-    if (lhs->kind != HOL_TM_VAR) return hk_fail(k, HOL_REFUSED, HOL_R_DEF_SHAPE);
+    if (lhs->kind == HOL_TM_CONST) { hk_fail(k, HOL_REFUSED, HOL_R_DEF_ALREADY_CONST); return false; }
+    if (lhs->kind != HOL_TM_VAR) { hk_fail(k, HOL_REFUSED, HOL_R_DEF_SHAPE); return false; }
     int closed = hk_freesin(k, NULL, 0, rhs);
-    if (closed < 0) return NULL;
-    if (!closed) return hk_fail(k, HOL_REFUSED, HOL_R_DEF_NOT_CLOSED);
+    if (closed < 0) return false;
+    if (!closed) { hk_fail(k, HOL_REFUSED, HOL_R_DEF_NOT_CLOSED); return false; }
     bool sub;
-    if (subset_types(k, rhs, lhs->type, &sub) < 0) return NULL;
-    if (!sub) return hk_fail(k, HOL_REFUSED, HOL_R_DEF_TYVARS);
-    if (hk_lookup_const(k, env, lhs->u.leaf.name))
-        return hk_fail(k, HOL_REFUSED, HOL_R_CONST_EXISTS);
-    HolDecl *d = decl_new(k, env, HOL_DECL_DEF, lhs->u.leaf.name);
+    if (subset_types(k, rhs, lhs->type, &sub) < 0) return false;
+    if (!sub) { hk_fail(k, HOL_REFUSED, HOL_R_DEF_TYVARS); return false; }
+    if (hk_lookup_const(k, env, lhs->u.leaf.name)) {
+        hk_fail(k, HOL_REFUSED, HOL_R_CONST_EXISTS);
+        return false;
+    }
+    *cname_out = lhs->u.leaf.name;
+    *ctype_out = lhs->type;
+    *rhs_out = rhs;
+    return true;
+}
+
+HolDecl *hk_env_new_definition(HolKernel *k, HolDecl *env, HolTerm *tm, HolThm **th_out) {
+    HolName cname = 0;
+    HolType *ctype = NULL;
+    HolTerm *rhs = NULL;
+    bool ok;
+    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE) {
+        ok = check_new_definition_native(k, env, tm, &cname, &ctype, &rhs);
+    } else {
+        HolCkState *ck = hol_ck_for_kernel(k);
+        if (!ck) return (HolDecl *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
+        RcKernelMode saved = k->kernel_mode;
+        bool diff = env_diff_active(k);
+        k->kernel_mode = RC_KERNEL_COMPILED;
+        ok = hol_ck_check_new_definition(ck, k, env, tm, &cname, &ctype, &rhs);
+        if (diff) {
+            HolStatus sc = k->status; HolReason rrc = k->reason;
+            k->status = HOL_OK; k->reason = HOL_R_NONE;
+            k->fuel = k->fuel_per_call; k->tick = 1024;
+            k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
+            HolName cn_n = 0; HolType *ct_n = NULL; HolTerm *r_n = NULL;
+            bool ok_n = check_new_definition_native(k, env, tm, &cn_n, &ct_n, &r_n);
+            HolStatus sn = k->status; HolReason rrn = k->reason;
+            k->status = sc; k->reason = rrc;
+            k->kernel_mode = saved;
+            if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
+                (sc != sn || rrc != rrn || ok != ok_n ||
+                 (ok && (cname != cn_n || ctype != ct_n || rhs != r_n))))
+                env_diff_abort("new_basic_definition", sc, rrc, sn, rrn, "");
+        } else {
+            k->kernel_mode = saved;
+        }
+    }
+    if (!ok) return NULL;
+    HolDecl *d = decl_new(k, env, HOL_DECL_DEF, cname);
     if (!d) return NULL;
-    d->gtype = lhs->type;
+    d->gtype = ctype;
     d->body = rhs;
     d->authority = HOL_AUTH_DEFINED;
-    HolTerm *c = hk_tm_const(k, d, lhs->type);
+    HolTerm *c = hk_tm_const(k, d, ctype);
     HolTerm *eq = c ? hk_tm_eq(k, c, rhs) : NULL;
     HolThm *th = eq ? hk_thm_make(k, NULL, 0, eq, NULL, d) : NULL;
     if (!th) return NULL;
@@ -509,29 +758,76 @@ static int ty_sort_cmp_k(const HolKernel *k, const void *a, const void *b) {
     return hk_ty_compare(k, (const HolType *)a, (const HolType *)b);
 }
 
+static bool check_new_type_definition_native(HolKernel *k, HolDecl *env, HolName tyname,
+                                             HolName absname, HolName repname,
+                                             HolThm *witness, HolVec *tv_out,
+                                             HolTerm **pred_out, HolType **rty_out) {
+    if (!in_env(k, env, witness->anchor)) return false;
+    if (hk_lookup_const(k, env, absname) || hk_lookup_const(k, env, repname)) {
+        hk_fail(k, HOL_REFUSED, HOL_R_TYDEF_CONSTS_IN_USE);
+        return false;
+    }
+    if (witness->nhyps != 0) { hk_fail(k, HOL_REFUSED, HOL_R_TYDEF_HYPS); return false; }
+    HolTerm *c = witness->concl;
+    if (c->kind != HOL_TM_COMB) { hk_fail(k, HOL_REFUSED, HOL_R_TYDEF_NOT_COMB); return false; }
+    HolTerm *P = c->u.node.l, *x = c->u.node.r;
+    int closed = hk_freesin(k, NULL, 0, P);
+    if (closed < 0) return false;
+    if (!closed) { hk_fail(k, HOL_REFUSED, HOL_R_TYDEF_NOT_CLOSED); return false; }
+    if (hk_type_vars_in_term_exact(k, P, tv_out) < 0) return false;
+    /* sort (<=): the elements are distinct type variables, so any correct
+     * sort gives the unique ascending order by OCaml compare. */
+    for (size_t i = 1; i < tv_out->n; i++) {
+        void *x0 = tv_out->v[i];
+        size_t j = i;
+        while (j > 0 && ty_sort_cmp_k(k, tv_out->v[j - 1], x0) > 0) {
+            tv_out->v[j] = tv_out->v[j - 1];
+            j--;
+        }
+        tv_out->v[j] = x0;
+    }
+    if (hk_lookup_type(k, env, tyname)) {
+        hk_fail(k, HOL_REFUSED, HOL_R_TYDEF_TYPE_EXISTS);
+        return false;
+    }
+    if (absname == repname) {
+        hk_fail(k, HOL_REFUSED, HOL_R_TYDEF_SAME_NAMES);
+        return false;
+    }
+    *pred_out = P;
+    *rty_out = x->type;
+    return true;
+}
+
+static bool build_tydef_thms_native(HolKernel *k, HolDecl *da, HolDecl *dr,
+                                    HolType *aty, HolType *rty,
+                                    HolType *absty, HolType *repty,
+                                    HolTerm *P, HolThm *witness,
+                                    HolThm **th1_out, HolThm **th2_out) {
+    HolTerm *abs = hk_tm_const(k, da, absty);
+    HolTerm *rep = abs ? hk_tm_const(k, dr, repty) : NULL;
+    HolTerm *a = rep ? hk_tm_var(k, k->n_a, aty) : NULL;
+    HolTerm *r = a ? hk_tm_var(k, k->n_r, rty) : NULL;
+    if (!r) return false;
+    HolTerm *rep_a = hk_tm_comb(k, rep, a);
+    HolTerm *abs_rep_a = rep_a ? hk_tm_comb(k, abs, rep_a) : NULL;
+    HolTerm *e1 = abs_rep_a ? hk_tm_eq(k, abs_rep_a, a) : NULL;
+    HolTerm *p_r = e1 ? hk_tm_comb(k, P, r) : NULL;
+    HolTerm *abs_r = p_r ? hk_tm_comb(k, abs, r) : NULL;
+    HolTerm *rep_abs_r = abs_r ? hk_tm_comb(k, rep, abs_r) : NULL;
+    HolTerm *inner = rep_abs_r ? hk_tm_eq(k, rep_abs_r, r) : NULL;
+    HolTerm *e2 = inner ? hk_tm_eq(k, p_r, inner) : NULL;
+    if (!e2) return false;
+    HolThm *th1 = hk_thm_make(k, NULL, 0, e1, witness->deps, dr);
+    HolThm *th2 = th1 ? hk_thm_make(k, NULL, 0, e2, witness->deps, dr) : NULL;
+    if (!th2) return false;
+    *th1_out = th1;
+    *th2_out = th2;
+    return true;
+}
+
 /* let new_basic_type_definition tyname (absname,repname) (Sequent(asl,c)) =
- *   if exists (can get_const_type) [absname; repname] then
- *     failwith "new_basic_type_definition: Constant(s) already in use" else
- *   if not (asl = []) then
- *     failwith "new_basic_type_definition: Assumptions in theorem" else
- *   let P,x = try dest_comb c
- *             with Failure _ ->
- *               failwith "new_basic_type_definition: Not a combination" in
- *   if not(freesin [] P) then
- *     failwith "new_basic_type_definition: Predicate is not closed" else
- *   let tyvars = sort (<=) (type_vars_in_term P) in
- *   let _ = try new_type(tyname,length tyvars)
- *           with Failure _ ->
- *               failwith "new_basic_type_definition: Type already defined" in
- *   let aty = Tyapp(tyname,tyvars)
- *   and rty = type_of x in
- *   let absty = Tyapp("fun",[rty;aty]) and repty = Tyapp("fun",[aty;rty]) in
- *   let abs = (new_constant(absname,absty); Const(absname,absty))
- *   and rep = (new_constant(repname,repty); Const(repname,repty)) in
- *   let a = Var("a",aty) and r = Var("r",rty) in
- *   Sequent([],safe_mk_eq (Comb(abs,mk_comb(rep,a))) a),
- *   Sequent([],safe_mk_eq (Comb(P,r))
- *                         (safe_mk_eq (mk_comb(rep,mk_comb(abs,r))) r))
+ *   ...
  * Deliberate divergence: when absname = repname, fusion.ml has already
  * declared the type and the abstraction constant when the second
  * new_constant fails.  Here the request is refused before any event is
@@ -539,37 +835,50 @@ static int ty_sort_cmp_k(const HolKernel *k, const void *a, const void *b) {
 HolDecl *hk_env_new_type_definition(HolKernel *k, HolDecl *env, HolName tyname,
                                      HolName absname, HolName repname,
                                      HolThm *witness, HolThm **th1_out, HolThm **th2_out) {
-    if (!in_env(k, env, witness->anchor)) return NULL;
-    if (hk_lookup_const(k, env, absname) || hk_lookup_const(k, env, repname))
-        return hk_fail(k, HOL_REFUSED, HOL_R_TYDEF_CONSTS_IN_USE);
-    if (witness->nhyps != 0) return hk_fail(k, HOL_REFUSED, HOL_R_TYDEF_HYPS);
-    HolTerm *c = witness->concl;
-    if (c->kind != HOL_TM_COMB) return hk_fail(k, HOL_REFUSED, HOL_R_TYDEF_NOT_COMB);
-    HolTerm *P = c->u.node.l, *x = c->u.node.r;
-    int closed = hk_freesin(k, NULL, 0, P);
-    if (closed < 0) return NULL;
-    if (!closed) return hk_fail(k, HOL_REFUSED, HOL_R_TYDEF_NOT_CLOSED);
     HolVec tv = {0};
-    if (hk_type_vars_in_term_exact(k, P, &tv) < 0) { hk_vec_free(k, &tv); return NULL; }
-    /* sort (<=): the elements are distinct type variables, so any correct
-     * sort gives the unique ascending order by OCaml compare. */
-    for (size_t i = 1; i < tv.n; i++) {
-        void *x0 = tv.v[i];
-        size_t j = i;
-        while (j > 0 && ty_sort_cmp_k(k, tv.v[j - 1], x0) > 0) {
-            tv.v[j] = tv.v[j - 1];
-            j--;
+    HolTerm *P = NULL;
+    HolType *rty = NULL;
+    bool use_compiled = (k->kernel_mode != RC_KERNEL_NATIVE_ORACLE);
+    bool diff = env_diff_active(k);
+    RcKernelMode saved = k->kernel_mode;
+    HolCkState *ck = NULL;
+    bool ok;
+
+    if (!use_compiled) {
+        ok = check_new_type_definition_native(k, env, tyname, absname, repname,
+                                              witness, &tv, &P, &rty);
+    } else {
+        ck = hol_ck_for_kernel(k);
+        if (!ck) return (HolDecl *)hk_fail(k, HOL_NOMEM, HOL_R_NOMEM);
+        k->kernel_mode = RC_KERNEL_COMPILED;
+        ok = hol_ck_check_new_type_definition(ck, k, env, tyname, absname, repname,
+                                              witness, &tv, &P, &rty);
+        if (diff) {
+            HolStatus sc = k->status; HolReason rrc = k->reason;
+            k->status = HOL_OK; k->reason = HOL_R_NONE;
+            k->fuel = k->fuel_per_call; k->tick = 1024;
+            k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
+            HolVec tv_n = {0}; HolTerm *P_n = NULL; HolType *rty_n = NULL;
+            bool ok_n = check_new_type_definition_native(k, env, tyname, absname, repname,
+                                                         witness, &tv_n, &P_n, &rty_n);
+            HolStatus sn = k->status; HolReason rrn = k->reason;
+            k->status = sc; k->reason = rrc;
+            k->kernel_mode = saved;
+            bool tv_eq = (tv.n == tv_n.n);
+            for (size_t i = 0; tv_eq && i < tv.n; i++) tv_eq = (tv.v[i] == tv_n.v[i]);
+            if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
+                (sc != sn || rrc != rrn || ok != ok_n ||
+                 (ok && (!tv_eq || P != P_n || rty != rty_n)))) {
+                hk_vec_free(k, &tv_n);
+                hk_vec_free(k, &tv);
+                env_diff_abort("new_basic_type_definition", sc, rrc, sn, rrn, "");
+            }
+            hk_vec_free(k, &tv_n);
+        } else {
+            k->kernel_mode = saved;
         }
-        tv.v[j] = x0;
     }
-    if (hk_lookup_type(k, env, tyname)) {
-        hk_vec_free(k, &tv);
-        return hk_fail(k, HOL_REFUSED, HOL_R_TYDEF_TYPE_EXISTS);
-    }
-    if (absname == repname) {
-        hk_vec_free(k, &tv);
-        return hk_fail(k, HOL_REFUSED, HOL_R_TYDEF_SAME_NAMES);
-    }
+    if (!ok) { hk_vec_free(k, &tv); return NULL; }
     if (tv.n > UINT32_MAX) { hk_vec_free(k, &tv); return hk_fail(k, HOL_LIMIT, HOL_R_DEPTH); }
     HolDecl *dt = decl_new(k, env, HOL_DECL_TYDEF, tyname);
     HolDecl *da = dt ? decl_new(k, dt, HOL_DECL_TYDEF_ABS, absname) : NULL;
@@ -586,29 +895,38 @@ HolDecl *hk_env_new_type_definition(HolKernel *k, HolDecl *env, HolName tyname,
     HolType *aty = hk_ty_app(k, dt, (HolType *const *)tv.v, (uint32_t)tv.n);
     hk_vec_free(k, &tv);
     if (!aty) return NULL;
-    HolType *rty = x->type;
     HolType *absty = hk_ty_fun(k, rty, aty);
     HolType *repty = absty ? hk_ty_fun(k, aty, rty) : NULL;
     if (!repty) return NULL;
     da->gtype = absty;
     dr->gtype = repty;
-    HolTerm *abs = hk_tm_const(k, da, absty);
-    HolTerm *rep = abs ? hk_tm_const(k, dr, repty) : NULL;
-    HolTerm *a = rep ? hk_tm_var(k, k->n_a, aty) : NULL;
-    HolTerm *r = a ? hk_tm_var(k, k->n_r, rty) : NULL;
-    if (!r) return NULL;
-    HolTerm *rep_a = hk_tm_comb(k, rep, a);
-    HolTerm *abs_rep_a = rep_a ? hk_tm_comb(k, abs, rep_a) : NULL;
-    HolTerm *e1 = abs_rep_a ? hk_tm_eq(k, abs_rep_a, a) : NULL;
-    HolTerm *p_r = e1 ? hk_tm_comb(k, P, r) : NULL;
-    HolTerm *abs_r = p_r ? hk_tm_comb(k, abs, r) : NULL;
-    HolTerm *rep_abs_r = abs_r ? hk_tm_comb(k, rep, abs_r) : NULL;
-    HolTerm *inner = rep_abs_r ? hk_tm_eq(k, rep_abs_r, r) : NULL;
-    HolTerm *e2 = inner ? hk_tm_eq(k, p_r, inner) : NULL;
-    if (!e2) return NULL;
-    HolThm *th1 = hk_thm_make(k, NULL, 0, e1, witness->deps, dr);
-    HolThm *th2 = th1 ? hk_thm_make(k, NULL, 0, e2, witness->deps, dr) : NULL;
-    if (!th2) return NULL;
+
+    HolThm *th1 = NULL, *th2 = NULL;
+    if (!use_compiled) {
+        if (!build_tydef_thms_native(k, da, dr, aty, rty, absty, repty, P, witness, &th1, &th2))
+            return NULL;
+    } else {
+        k->kernel_mode = RC_KERNEL_COMPILED;
+        bool fok = hol_ck_finish_new_type_definition(ck, k, env, dr, tyname, absname, repname,
+                                                     witness, &th1, &th2);
+        if (diff && fok) {
+            HolStatus sc = k->status; HolReason rrc = k->reason;
+            k->status = HOL_OK; k->reason = HOL_R_NONE;
+            k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
+            HolThm *th1_n = NULL, *th2_n = NULL;
+            bool fok_n = build_tydef_thms_native(k, da, dr, aty, rty, absty, repty, P, witness,
+                                                 &th1_n, &th2_n);
+            HolStatus sn = k->status; HolReason rrn = k->reason;
+            k->status = sc; k->reason = rrc;
+            k->kernel_mode = saved;
+            if (!env_diff_is_resource(sn) && (!fok_n || th1 != th1_n || th2 != th2_n))
+                env_diff_abort("new_basic_type_definition(thms)", sc, rrc, sn, rrn,
+                               "theorems differ");
+        } else {
+            k->kernel_mode = saved;
+        }
+        if (!fok) return NULL;
+    }
     dr->thm = th1;
     dr->thm2 = th2;
     decls_commit(k, dr);
@@ -701,7 +1019,7 @@ static int read_matches(HolKernel *k, HolDecl *env, const char *text, HolTerm *a
     return c == 0;
 }
 
-int hk_decl_standard(HolKernel *k, HolDecl *d) {
+static int hk_decl_standard_native(HolKernel *k, HolDecl *d) {
     if (d->std_cert) return d->std_cert == 1;
     int ok = 0;
     switch (d->kind) {
@@ -753,6 +1071,38 @@ int hk_decl_standard(HolKernel *k, HolDecl *d) {
     default:
         ok = 0;
     }
+    return ok;
+}
+
+int hk_decl_standard(HolKernel *k, HolDecl *d) {
+    if (d->std_cert) return d->std_cert == 1;
+    int ok;
+    if (k->kernel_mode == RC_KERNEL_NATIVE_ORACLE) {
+        ok = hk_decl_standard_native(k, d);
+    } else {
+        HolCkState *ck = hol_ck_for_kernel(k);
+        if (!ck) { hk_fail(k, HOL_NOMEM, HOL_R_NOMEM); return -1; }
+        RcKernelMode saved = k->kernel_mode;
+        bool diff = env_diff_active(k);
+        k->kernel_mode = RC_KERNEL_COMPILED;
+        ok = hol_ck_decl_standard(ck, k, d);
+        if (diff) {
+            HolStatus sc = k->status; HolReason rrc = k->reason;
+            k->status = HOL_OK; k->reason = HOL_R_NONE;
+            k->fuel = k->fuel_per_call; k->tick = 1024;
+            k->kernel_mode = RC_KERNEL_NATIVE_ORACLE;
+            int ok_n = hk_decl_standard_native(k, d);
+            HolStatus sn = k->status; HolReason rrn = k->reason;
+            k->status = sc; k->reason = rrc;
+            k->kernel_mode = saved;
+            if (!env_diff_is_resource(sc) && !env_diff_is_resource(sn) &&
+                (sc != sn || rrc != rrn || ok != ok_n))
+                env_diff_abort("decl_standard", sc, rrc, sn, rrn, "");
+        } else {
+            k->kernel_mode = saved;
+        }
+    }
+    if (ok < 0) return -1;
     d->std_cert = ok ? 1 : 2;
     return ok;
 }

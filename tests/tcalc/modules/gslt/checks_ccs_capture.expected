@@ -1,0 +1,1 @@
+(checks (pairs 8 joined (schemas 6)) (overlaps 25 covered (schemas 13)))

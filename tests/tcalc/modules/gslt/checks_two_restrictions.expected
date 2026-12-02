@@ -1,0 +1,1 @@
+(checks (pairs 20 (unjoined (pair "ScopeExtrusion2" "ScopeExtrusion" (coll bag (LCons (apply "CNu2" (LCons (lambda none (apply "skolem1:Proc:Name" (LCons (bvar 0) LNil))) LNil)) (LCons (apply "CNu" (LCons (lambda none (apply "skolem2:Proc:Name" (LCons (bvar 0) LNil))) LNil)) (LCons (fvar "rz0") LNil))) none))) (schemas 12)) (overlaps 44 covered (schemas 27)))

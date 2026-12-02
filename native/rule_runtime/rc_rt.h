@@ -157,7 +157,40 @@ extern RC_HEAP_LOCAL uint64_t *rc_rule_count;
 #else
 #define RC_COUNT_RULE(r) ((void)0)
 #endif
-#define RC_RULE(r) do { RC_COUNT_RULE(r); if (rc_trace_on) rc_trace_push((uint16_t)(r)); } while (0)
+/* Optional generic rule-step budget (rc_budget.used == NULL when inactive: a single
+ * predicted-not-taken branch).  When active, rule r adds rc_budget.weight ? rc_budget.weight[r] : 1
+ * to *rc_budget.used; reaching rc_budget.limit (when > 0) or rc_budget.raw_limit raw rules (when > 0)
+ * calls rc_refinement_fail("budget exhausted"), and interrupt_hook is polled every 1024 rules. */
+typedef struct {
+    uint64_t *used;
+    uint64_t limit;
+    const uint8_t *weight;
+    uint64_t raw;
+    uint64_t raw_limit;
+    bool (*interrupt_hook)(void);
+} RcBudget;
+extern RC_HEAP_LOCAL RcBudget rc_budget;
+extern RC_HEAP_LOCAL uint32_t rc_memo_rec_depth, rc_memo_rec_work;
+_Noreturn void rc_refinement_fail(const char *what);
+_Noreturn void rc_budget_fail_exhausted(void);
+void rc_budget_poll_slow(uint64_t raw);
+static inline void rc_budget_charge(uint16_t r) {
+    uint64_t *used = rc_budget.used;
+    if (__builtin_expect(used != (uint64_t *)0, 0)) {
+        uint64_t w = rc_budget.weight ? (uint64_t)rc_budget.weight[r] : UINT64_C(1);
+        if (w) {
+            uint64_t u = *used;
+            uint64_t lim = rc_budget.limit;
+            if (__builtin_expect(lim && (u >= lim || w > lim - u), 0))
+                rc_budget_fail_exhausted();
+            *used = u + w;
+        }
+        uint64_t raw = ++rc_budget.raw;
+        if (__builtin_expect((raw & 1023u) == 0u || (rc_budget.raw_limit && raw > rc_budget.raw_limit), 0))
+            rc_budget_poll_slow(raw);
+    }
+}
+#define RC_RULE(r) do { RC_COUNT_RULE(r); rc_budget_charge((uint16_t)(r)); if (rc_trace_on) rc_trace_push((uint16_t)(r)); } while (0)
 static inline T *rc_no_rule(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_NO_RULE); return (T *)0; }
 static inline T *rc_fail_target(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_TARGET); return (T *)0; }
 static inline T *rc_no_row(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_NO_ROW); return (T *)0; }
@@ -207,9 +240,11 @@ typedef struct RcK RcK;
 struct RcK { void (*fn)(const RcK *k, T *answer); };
 
 /* Tail calls are guaranteed where GCC's musttail is available (GCC 15; clang's needs identical
- * prototypes, which these calls do not have).  Without it a tail call is an ordinary call in tail
- * position: the result is the same, only the stack grows with the records. */
-#if !defined(RC_NO_MUSTTAIL) && defined(__has_attribute) && !defined(__clang__)
+ * prototypes, which these calls do not have; sanitizers instrument stack frames in ways that
+ * reject musttail).  Without it a tail call is an ordinary call in tail position: the result is
+ * the same, only the stack grows with the records. */
+#if !defined(RC_NO_MUSTTAIL) && defined(__has_attribute) && !defined(__clang__) && \
+    !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
 #if __has_attribute(musttail)
 #define RC_TAIL __attribute__((musttail))
 #endif

@@ -1,0 +1,5 @@
+-- a formula within one move: two and then four takes two moves, so no.
+module Clock.module
+sort Time
+start "One"
+observe (observe (ltl (then (term "\"Two\"") (term "\"Four\""))) (modality (bounded 1)))

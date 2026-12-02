@@ -1,0 +1,5 @@
+-- never four fails where four is met, a bad prefix of the negation.
+module Clock.module
+sort Time
+start "One"
+observe (observe (ltl (negation (eventually (term "\"Four\"")))) (modality must) (returned witness))

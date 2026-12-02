@@ -112,12 +112,16 @@ justified blocks (the judgment's rules are the contract):
   empty table            hl:empty-table                 1  proved   (table-empty)                  emptyTable_readback; trusted: the array code is the model NTable
   type_of                hl:type-of                     4  proved   (memo)                         type-of is a function of an interned term: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection
   alphaorder             hl:alphaorder                  1  proved   (memo)                         alphaorder is a function of two interned terms: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection
+  orda                   hl:orda                       16  proved   (memo)                         orda is a function of an interned binder environment and two interned terms: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection
   inst                   hl:inst                        2  proved   (memo)                         inst is a function of an interned instantiation and an interned term: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection
   vsubst recursion       hl:vsubst-rec                  4  proved   (memo)                         vsubst-rec is a function of an interned substitution and an interned term: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection
   type_subst             hl:type-subst                  2  proved   (memo)                         type_subst is a function of an interned instantiation and an interned type: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection
   term list equality, reflexive hl:tms-eq                      4  proved   law hl:tms-eq(x, x) = hl:yes; tmsEq_refl, fastPath_sound
-sorts with a native representation: 11
+  alphaorder, reflexive  hl:alphaorder                  1  checked  law hl:alphaorder(x, x) = hl:eq; cached per-node reflexivity on interned Term: set only after hl:alphaorder(a,a) returns hl:eq, preserving failure on malformed Abs; model: RuleModuleAlphaOrder.compiledOrder_exact, order_eq_iff
+  orda, diagonal reflexive hl:orda                       16  checked  law hl:orda(x, x) = hl:eq; cached per-node reflexivity under diagonal binder env (forall (x,y) in env, x = y): set only after hl:orda(env,a,a) returns hl:eq, preserving failure on malformed Abs; model: RuleModuleAlphaOrder.compiledOrder_exact, order_eq_iff
+sorts with a native representation: 17
   Str        bytes
+  Strs       intern
   Nat        nat
   Type       intern
   Tys        intern
@@ -125,6 +129,11 @@ sorts with a native representation: 11
   Tms        intern
   TyPairs    intern
   TmPairs    intern
+  OptTy      intern
+  OptNat     intern
+  TyCons     intern
+  Cons       intern
+  Std        intern
   Table      table
   Records    records
   Terminal   promise

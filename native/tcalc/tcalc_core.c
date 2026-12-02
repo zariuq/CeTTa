@@ -60,16 +60,6 @@
  * 1. Terms
  * ====================================================================== */
 
-struct TcTerms {
-    TcNode *node;   size_t nodes, node_cap;    /* node[0] stands for no term */
-    uint32_t *item; size_t items, item_cap;    /* expression items           */
-    char *byte;     size_t bytes, byte_cap;    /* symbol and string bytes    */
-    uint32_t *slot; size_t slots;              /* hash index: term ids, 0 empty */
-    uint32_t *seen; TcTerm *seen_value; size_t seen_cap; uint32_t walk; /* see "Walks" */
-    TcTerm *decided; size_t decided_len, decided_cap;  /* the rows the last tc_decide made */
-    bool failed;                               /* an allocation failed       */
-};
-
 static uint32_t hash_mix(uint32_t h, uint64_t v) {
     v ^= v >> 33; v *= UINT64_C(0xff51afd7ed558ccd); v ^= v >> 33;
     return (h ^ (uint32_t)v ^ (uint32_t)(v >> 32)) * 16777619u;
@@ -85,11 +75,17 @@ static const TcNode *node_of(const TcTerms *t, TcTerm id) { return &t->node[id];
  * these accessors rely on. */
 static inline TcNode term_node(const TcTerms *t, TcTerm id) { return t->node[id]; }
 static inline TcTerm term_item(const TcTerms *t, size_t at) { return t->item[at]; }
+static bool reserve(TcTerm **table, size_t *cap, size_t count);
+
+bool tc_ground(const TcTerms *terms, TcTerm term) {
+    return term && term < terms->nodes && term_node(terms, term).ground;
+}
 
 static bool same_node(const TcTerms *t, TcTerm id, const TcNode *probe,
                       const uint32_t *items, const char *bytes) {
     const TcNode *n = node_of(t, id);
-    if (n->kind != probe->kind || n->length != probe->length || n->value != probe->value)
+    if (n->kind != probe->kind || n->length != probe->length ||
+        (n->kind != TC_EXPRESSION && n->value != probe->value))
         return false;
     if (n->length == 0) return true;
     if (n->kind == TC_EXPRESSION)
@@ -101,12 +97,14 @@ static bool same_node(const TcTerms *t, TcTerm id, const TcNode *probe,
 
 static bool grow_index(TcTerms *t) {
     size_t slots = t->slots ? t->slots * 2 : 1024;
-    uint32_t *slot = calloc(slots, sizeof *slot);
+    uint64_t *slot = calloc(slots, sizeof *slot);
     if (!slot) return false;
-    for (size_t id = 1; id < t->nodes; id++) {
-        size_t i = t->node[id].hash & (slots - 1);
+    for (size_t old = 0; old < t->slots; ++old) {
+        uint64_t entry = t->slot[old];
+        if (!entry) continue;
+        size_t i = (entry >> 32) & (slots - 1);
         while (slot[i]) i = (i + 1) & (slots - 1);
-        slot[i] = (uint32_t)id;
+        slot[i] = entry;
     }
     free(t->slot);
     t->slot = slot;
@@ -117,21 +115,54 @@ static bool grow_index(TcTerms *t) {
 /* The one term equal to the probe, made if it does not exist yet. */
 static TcTerm intern(TcTerms *t, TcNode probe, const uint32_t *items, const char *bytes) {
     if (t->failed) return 0;
-    uint32_t h = hash_mix(hash_mix(probe.kind, (uint64_t)probe.value), probe.length);
-    for (uint32_t i = 0; i < probe.length; i++)
-        h = hash_mix(h, probe.kind == TC_EXPRESSION ? items[i] : (uint8_t)bytes[i]);
-    probe.hash = h;
-    if ((t->nodes + 1) * 2 > t->slots && !grow_index(t)) { t->failed = true; return 0; }
-    size_t i = h & (t->slots - 1);
-    for (; t->slot[i]; i = (i + 1) & (t->slots - 1))
-        if (t->node[t->slot[i]].hash == h && same_node(t, t->slot[i], &probe, items, bytes))
-            return t->slot[i];
+    TcTerm anchor = probe.kind == TC_EXPRESSION ? tc_parent_anchor(t, items, probe.length) : 0;
+    TcTerm parent = anchor ? (TcTerm)t->node[anchor].value : 0;
+    if (parent) {
+        if (t->measure) ++t->comparisons;
+        if (same_node(t, parent, &probe, items, bytes)) {
+            if (t->measure) { ++t->hits; ++t->parent_hits; }
+            return parent;
+        }
+    }
+    uint32_t h = 0;
+    size_t i = 0;
+    if (!anchor || parent) {
+        h = hash_mix(hash_mix(probe.kind, (uint64_t)probe.value), probe.length);
+        for (uint32_t k = 0; k < probe.length; ++k)
+            h = hash_mix(h, probe.kind == TC_EXPRESSION ? items[k] : (uint8_t)bytes[k]);
+        probe.hash = h;
+        if ((t->indexed + 2) * 2 > t->slots && !grow_index(t)) { t->failed = true; return 0; }
+        size_t start_slot = h & (t->slots - 1);
+        i = start_slot;
+        for (; t->slot[i]; i = (i + 1) & (t->slots - 1)) {
+            if ((uint32_t)(t->slot[i] >> 32) != h) continue;
+            if (t->measure) ++t->comparisons;
+            if (same_node(t, (TcTerm)t->slot[i], &probe, items, bytes)) break;
+        }
+        if (t->measure) {
+            size_t distance = ((i - start_slot) & (t->slots - 1)) + 1;
+            t->probes += distance;
+            if (distance > t->max_probe) t->max_probe = distance;
+            if (t->slot[i]) ++t->hits;
+            else ++t->misses;
+        }
+        if (t->slot[i]) return (TcTerm)t->slot[i];
+    } else if (t->measure) {
+        ++t->misses;
+        ++t->parent_inserts;
+    }
     if (probe.kind == TC_EXPRESSION) {
-        probe.start = (uint32_t)t->items;
-        for (uint32_t k = 0; k < probe.length; k++)
-            if (!tc_push_u32(realloc, &t->item, &t->items, &t->item_cap, items[k])) {
-                t->failed = true; return 0;
+        size_t start = t->items;
+        probe.start = (uint32_t)start;
+        if (probe.length) {
+            if (probe.length > UINT32_MAX - start ||
+                !reserve(&t->item, &t->item_cap, start + probe.length)) {
+                t->failed = true;
+                return 0;
             }
+            t->items = start + probe.length;
+            memcpy(t->item + start, items, (size_t)probe.length * sizeof *items);
+        }
     } else if (probe.kind == TC_SYMBOL || probe.kind == TC_STRING) {
         probe.start = (uint32_t)t->bytes;
         for (uint32_t k = 0; k < probe.length; k++)
@@ -140,10 +171,19 @@ static TcTerm intern(TcTerms *t, TcNode probe, const uint32_t *items, const char
             }
     }
     TcTerm id = (TcTerm)t->nodes;
-    if (!tc_push_node(realloc, &t->node, &t->nodes, &t->node_cap, probe)) {
+    if (t->recycled && t->recycled < t->nodes) {
+        id = t->recycled;
+        t->recycled = t->node[id].start;
+        t->node[id] = probe;
+    } else if (!tc_push_node(realloc, &t->node, &t->nodes, &t->node_cap, probe)) {
         t->failed = true; return 0;
     }
-    t->slot[i] = id;
+    ++t->live;
+    if (anchor && !parent) t->node[anchor].value = id;
+    else {
+        t->slot[i] = ((uint64_t)h << 32) | id;
+        ++t->indexed;
+    }
     return id;
 }
 
@@ -155,7 +195,7 @@ TcTerms *tc_terms_new(void) {
     TcNode *node = realloc(NULL, 8 * sizeof *node);   /* the generated worklists' first capacity */
     if (!node) { tc_terms_free(t); return NULL; }
     node[0] = none;
-    uint32_t *slot = calloc(1024, sizeof *slot);      /* grow_index's first table */
+    uint64_t *slot = calloc(1024, sizeof *slot);      /* grow_index's first table */
     if (!slot) { free(node); tc_terms_free(t); return NULL; }
     *t = (TcTerms){.node = node, .nodes = 1, .node_cap = 8,
                    .slot = slot, .slots = 1024};
@@ -249,6 +289,12 @@ TcTerm tc_expression(TcTerms *t, const TcTerm *items, uint32_t count) {
     return intern(t, probe, count ? items : no_items, no_bytes);
 }
 
+TcTerm tc_ground_expression(TcTerms *t, TcTerm head, const TcTerm *items, uint32_t count) {
+    TcNode probe = {.kind = TC_EXPRESSION, .ground = 1, .length = count, .head = head};
+    if (count && !head && t->node[items[0]].kind == TC_SYMBOL) probe.head = items[0];
+    return intern(t, probe, count ? items : no_items, no_bytes);
+}
+
 TcKind tc_kind(const TcTerms *t, TcTerm id) { return (TcKind)node_of(t, id)->kind; }
 uint32_t tc_length(const TcTerms *t, TcTerm id) {
     return node_of(t, id)->kind == TC_EXPRESSION ? node_of(t, id)->length : 0;
@@ -260,8 +306,11 @@ const char *tc_bytes(const TcTerms *t, TcTerm id, size_t *length) {
     *length = node_of(t, id)->length;
     return t->byte + node_of(t, id)->start;
 }
-int64_t tc_value(const TcTerms *t, TcTerm id) { return node_of(t, id)->value; }
-uint32_t tc_index(const TcTerms *t, TcTerm id) { return (uint32_t)node_of(t, id)->value; }
+int64_t tc_value(const TcTerms *t, TcTerm id) {
+    const TcNode *n = node_of(t, id);
+    return n->kind == TC_EXPRESSION ? 0 : n->value;
+}
+uint32_t tc_index(const TcTerms *t, TcTerm id) { return (uint32_t)tc_value(t, id); }
 
 void tc_print(const TcTerms *t, TcTerm id, FILE *out) {
     const TcNode *n = node_of(t, id);
@@ -1726,7 +1775,8 @@ static bool tc_fire_loose(Explorer *x) { return loose_members(x->how.step); }
 /* tc_decide's admit: the host commits the rows taken and made.  The buffer the
  * made rows are returned in is reserved first, so that nothing can fail after
  * the host's effects. */
-static bool store_admit(Explorer *x, const TcStoredRule *r) {
+static bool store_admit_selected(Explorer *x, const TcStoredRule *r,
+                                 const TcOccurrence *selected) {
     const TcStoreOps *ops = &x->store;
     if (x->solver.failed || x->terms->failed) return false;
     if (!ops->commit) { x->store_status = TC_STORE_INVALIDATED; return false; }
@@ -1737,13 +1787,13 @@ static bool store_admit(Explorer *x, const TcStoredRule *r) {
     TcOccurrence empty_taken = 0;
     TcTerm empty_made = 0;
     if (r->takes) {
-        if (!x->selected) return false;
+        if (!selected) return false;
         if (x->next_len) {
             if (!x->next) return false;
-            x->commit = ops->commit(ops->store, x->terms, x->selected, r->takes,
+            x->commit = ops->commit(ops->store, x->terms, selected, r->takes,
                                     x->next, x->next_len);
         } else
-            x->commit = ops->commit(ops->store, x->terms, x->selected, r->takes,
+            x->commit = ops->commit(ops->store, x->terms, selected, r->takes,
                                     &empty_made, 0);
     } else if (x->next_len) {
         if (!x->next) return false;
@@ -1758,6 +1808,11 @@ static bool store_admit(Explorer *x, const TcStoredRule *r) {
         x->terms->decided_len = x->next_len;
     }
     return true;
+}
+
+static bool store_admit(Explorer *x, const TcStoredRule *r) {
+    const TcOccurrence *selected = x->selected;
+    return store_admit_selected(x, r, selected);
 }
 
 /* Whether a step reads a member's own successor: step one steps to it and
@@ -2657,6 +2712,21 @@ static bool nth_least_state(Explorer *x, uint32_t *states, size_t n, size_t k, u
     return true;
 }
 
+/* Whether state q holds a halt row, its rows listed in x->listed: 1, 0, or
+ * -1 when memory ran out. */
+static int state_halted(Explorer *x, uint32_t q) {
+    if (!x->program.halts) return 0;
+    TcState s = state_at(&x->states, q);
+    x->listed_len = 0;
+    if (!store_rows(&x->trie, &x->places, x->terms, s.rows, x->states.loose + s.loose,
+                    x->states.shape + s.loose, s.looses, &x->listed, &x->listed_len, &x->listed_cap))
+        return -1;
+    int halted = 0;
+    for (size_t i = 0; !halted && i < x->listed_len; i++)
+        for (size_t h = 0; !halted && h < x->program.halts; h++) halted = x->listed[i] == x->program.halt[h];
+    return halted;
+}
+
 /* observe run: from state q, each step to the successor the schedule picks of
  * those in the structural order (the runner's: canonical, the first; rotating,
  * the n-th at the n-th step), listing each state of the run in turn.  The run
@@ -2680,6 +2750,12 @@ static bool run_path(Explorer *x, TcOutcomes *o, uint32_t q, bool *finished) {
     if (!list_table_state(o, x, q, false, 0)) {
         run_visits_free(&visits);
         return false;
+    }
+    int halted = state_halted(x, q);
+    if (halted) {   /* a halt row: the run ends here */
+        *finished = halted > 0;
+        run_visits_free(&visits);
+        return halted > 0;
     }
     ok = expand(x, q, &next);
     if (!ok || next.budget_out) {
@@ -2709,6 +2785,8 @@ static bool run_path(Explorer *x, TcOutcomes *o, uint32_t q, bool *finished) {
         if (again < 0) { ok = false; break; }
         if (again) { o->cyclic = true; *finished = true; break; }
         if (!(ok = list_table_state(o, x, q, false, 0))) break;
+        int stop = state_halted(x, q);
+        if (stop) { ok = stop > 0; *finished = ok; break; }   /* a halt row: the run ends here */
         if (!(ok = expand(x, q, &next)) || next.budget_out) break;
     }
     run_visits_free(&visits);
@@ -2753,12 +2831,16 @@ typedef struct {
 } Exploration;
 
 /* Expands state q: its successors are its steps, and q is listed when it has
- * none (an outcome) or when it is ambiguous (unique). */
+ * none (an outcome), when it holds a halt row (an outcome, not expanded) or
+ * when it is ambiguous (unique). */
 static RunExpansion explore_state(void *lane, uint32_t q, RunGraph *g) {
     Exploration *e = lane;
     Explorer *x = e->x;
     Successors *next = &e->next;
     if (!spend(x)) return RUN_STOP;
+    int halted = state_halted(x, q);
+    if (halted < 0) return RUN_FAILED;
+    if (halted) return run_steps(g, NULL, 0) && list_table_state(e->o, x, q, false, 0) ? RUN_EXPANDED : RUN_FAILED;
     if (!expand(x, q, next)) return RUN_FAILED;
     if (next->budget_out) return RUN_STOP;   /* partly expanded: neither outcome nor steps */
     if (x->how.store == TC_STORE_SET && next->len) {   /* a firing that changes nothing is no step */
@@ -2993,6 +3075,24 @@ static bool selection_enabled(const TcOccurrence *selected, uint32_t takes, size
     return true;
 }
 
+static TcDecision match_row(Explorer *x, TcTerm pattern, TcOccurrence occurrence) {
+    if (!store_spend(x)) return store_decision(x->store_status);
+    TcTerm row = 0;
+    TcStoreStatus (*import_row)(void *, TcDecideScope *, TcTerms *, TcOccurrence, TcTerm *) =
+        x->store.import;
+    if (!import_row) return TC_DECIDED_INVALIDATED;
+    const void *store = x->store.store;
+    TcTerms *terms = x->terms;
+    TcStoreStatus status;
+    {
+        TcDecideScope scope = {x};
+        status = import_row((void *)store, &scope, terms, occurrence, &row);
+    }
+    if (status != TC_STORE_ROW) return store_decision(status);
+    if (unify(x->terms, &x->solver, pattern, 0, row, 0)) return TC_DECIDED_ADMITTED;
+    return x->solver.failed || x->terms->failed ? TC_DECIDED_NO_MEMORY : TC_DECIDED_DECLINED;
+}
+
 /* The match itself: the selected rows imported and unified with the rule's
  * patterns, then the protocol tc_fire, whose admit hook commits through the
  * store (tc_fire_admit). */
@@ -3069,5 +3169,107 @@ TcDecision tc_decide(TcProgram *p, uint32_t rule, const TcInterpretation *how,
     }
     explorer_free(&x);
     return d;
+}
+
+static TcDecision find_selection(Explorer *x, const TcStoredRule *r,
+                                  TcOccurrence *selected, uint32_t leg);
+
+static TcDecision find_with_row(Explorer *x, const TcStoredRule *r,
+                                 TcOccurrence *selected, uint32_t leg, TcTerm pattern, TcOccurrence row) {
+    for (uint32_t i = 0; i < leg; i++)
+        if (i < r->takes && selected[i] == row) return TC_DECIDED_DECLINED;
+    Mark before = mark(&x->solver);
+    TcDecision result = match_row(x, pattern, row);
+    if (result == TC_DECIDED_ADMITTED) {
+        selected[leg] = row;
+        result = find_selection(x, r, selected, leg + 1);
+    }
+    if (result != TC_DECIDED_ADMITTED) undo(&x->solver, before);
+    return result;
+}
+
+static TcDecision find_selection(Explorer *x, const TcStoredRule *r,
+                                  TcOccurrence *selected, uint32_t leg) {
+    if (leg == r->takes + r->reads) {
+        if (admitted(x, r, 0)) return TC_DECIDED_ADMITTED;
+        if (x->store_status != TC_STORE_ROW) return store_decision(x->store_status);
+        return x->solver.failed || x->terms->failed ? TC_DECIDED_NO_MEMORY : TC_DECIDED_DECLINED;
+    }
+    TcTerm pattern = pattern_at(&x->program, r, leg);
+    TcStoreStatus (*open)(void *, const TcTerms *, TcTerm, void **) = x->store.open;
+    TcStoreStatus (*next)(void *, TcOccurrence *) = x->store.next;
+    void (*close)(void *) = x->store.close;
+    if (!open || !next || !close) return TC_DECIDED_INVALIDATED;
+    TcTerm probe = resolve(x->terms, &x->solver, pattern, 0);
+    if (!probe || x->solver.failed || x->terms->failed) return TC_DECIDED_NO_MEMORY;
+
+    void *cursor = NULL;
+    TcStoreStatus status = open(x->store.store, x->terms, probe, &cursor);
+    if (status != TC_STORE_ROW) return store_decision(status);
+    TcDecision result = TC_DECIDED_DECLINED;
+    do {
+        TcOccurrence row = 0;
+        status = next(cursor, &row);
+        if (status == TC_STORE_END) break;
+        if (status != TC_STORE_ROW) {
+            result = store_decision(status);
+            break;
+        }
+        result = find_with_row(x, r, selected, leg, pattern, row);
+    } while (result == TC_DECIDED_DECLINED);
+    close(cursor);
+    return result;
+}
+
+static TcDecision find_ready(Explorer *x, const TcStoredRule *r, TcOccurrence *selected,
+                             bool fixed, TcOccurrence first) {
+    if (!frame(x, 0, r)) return TC_DECIDED_NO_MEMORY;
+    if (fixed) return find_with_row(x, r, selected, 0, pattern_at(&x->program, r, 0), first);
+    return find_selection(x, r, selected, 0);
+}
+
+static void write_match_witness(FILE *trace, const TcStoredRule *r, const Solver *solver,
+                                const TcOccurrence *selected) {
+    uint64_t counts[] = {r->takes, r->reads, r->locals, solver->unknowns};
+    (void)fwrite(counts, sizeof *counts, sizeof counts / sizeof *counts, trace);
+    (void)fwrite(selected, sizeof *selected, (size_t)r->takes + r->reads, trace);
+    if (r->locals && solver->local)
+        (void)fwrite(solver->local, sizeof *solver->local, r->locals, trace);
+    if (solver->unknowns && solver->unknown)
+        (void)fwrite(solver->unknown, sizeof *solver->unknown, solver->unknowns, trace);
+}
+
+TcDecision tc_find_firing_traced(TcProgram *p, uint32_t rule, const TcInterpretation *how,
+                                 const TcStoreOps *ops, const TcOccurrence *first, FILE *trace) {
+    if (!p || !how || !ops || rule >= p->rules ||
+        !ops->open || !ops->next || !ops->close || !ops->import || !ops->commit)
+        return TC_DECIDED_DECLINED;
+    TcInterpretation one = *how;
+    one.step = TC_STEP_ONE;
+    one.backend = TC_BACKEND_C;
+    Explorer x = {.terms = p->terms, .program = program_view(p), .how = one,
+                  .budget = {.limit = one.budget}, .has_store = true,
+                  .store_status = TC_STORE_ROW, .commit = TC_COMMIT_NO_MEMORY};
+    x.store = *ops;
+    TcStoredRule r = rule_at(&x.program, rule);
+    size_t total = (size_t)r.takes + r.reads;
+    if (first && !total) return TC_DECIDED_DECLINED;
+    TcOccurrence *selected = calloc(total ? total : 1, sizeof *selected);
+    if (!selected) return TC_DECIDED_NO_MEMORY;
+    x.terms->decided_len = 0;
+    TcDecision result = find_ready(&x, &r, selected, first != NULL, first ? *first : 0);
+    if (result == TC_DECIDED_ADMITTED)
+        result = store_admit_selected(&x, &r, selected) ?
+            commit_decision(x.commit) : TC_DECIDED_NO_MEMORY;
+    if (trace && result == TC_DECIDED_ADMITTED)
+        write_match_witness(trace, &r, &x.solver, selected);
+    free(selected);
+    explorer_free(&x);
+    return result;
+}
+
+TcDecision tc_find_firing(TcProgram *p, uint32_t rule, const TcInterpretation *how,
+                          const TcStoreOps *ops, const TcOccurrence *first) {
+    return tc_find_firing_traced(p, rule, how, ops, first, NULL);
 }
 

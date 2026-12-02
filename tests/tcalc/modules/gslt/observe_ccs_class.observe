@@ -1,0 +1,6 @@
+-- a class target under raw search, within three moves: a spelling of the class of 0 is reached, and the run
+-- halts there (raw search spells every term an equation move reaches, without end).
+module CCS.module
+sort Proc
+start "CNu"(^.{"CNu"(^."CSum"({"CAct"(#1, "CNil")})), "CSum"({"CCoAct"(#0, "CNil")})})
+observe (observe (target (class "\"CNil\"")) (depth 3))

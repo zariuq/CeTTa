@@ -936,6 +936,7 @@ static void test_failed_vectors(void) {
             between += k->nslots == k->capslots; /* the first result was made, then dropped */
         } else if (st == HOL_OK) {
             for (size_t i = 0; i < cnt; i++) hol_ref_release(k, buf[i]);
+            break; /* past the last allocation site; further rounds only double capslots */
         }
     }
     CHECK(between > 0 && clean == failed);

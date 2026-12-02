@@ -1,0 +1,22 @@
+import "Rho.module" as rho
+
+Module RhoWithNew {
+  Theory Allocation(base: rho.RhoCalc) {
+    base
+    Types { World; Configuration; }
+    Terms {
+      World0 . |- "empty-world" : World;
+      WorldExtend . w:World, n:Name |- "reserve" w n : World;
+      Config . w:World, p:Proc |- "run" w p : Configuration;
+      PNew . ^p:[Name -> Proc] |- "new" p : Proc;
+    }
+    Rewrites {
+      "Allocate" . w:World, p:Proc, n:Name | "FreshAtom"(w,n) |-
+        "Config"(w,"PNew"(^.p)) ~> "Config"("WorldExtend"(w,n),[n/#0]p);
+      "AllocatePar" . w:World, p:Proc, n:Name, r:HashBag(Proc) | "FreshAtom"(w,n) |-
+        "Config"(w,{"PNew"(^.p),...r}) ~> "Config"("WorldExtend"(w,n),{[n/#0]p,...r});
+      Compute : if p ~> q then "Config"(w,p) ~> "Config"(w,q);
+    }
+  }
+  theory Allocation(rho.RhoCalc())
+}

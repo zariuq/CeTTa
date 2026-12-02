@@ -30,16 +30,38 @@ typedef struct RcINode {
     uint8_t mark;
     uint8_t nslots;     /* memo slots after the children (rc_ctor_slots[ctor]) */
     uint32_t n;         /* number of children, or of bytes */
-    uint32_t pad2;
+    uint32_t meta;      /* bits 0..23: DAG height; bits 24..28: cached refl law bits;
+                         * bit 29: diagonal pair-list; bit 30: used as child; bit 31: shared */
     T *kid[];           /* the children, then nslots memo slots; for a byte string, the bytes */
 } RcINode;
 
+#define RC_INODE_H_MASK    0x00FFFFFFu
+#define RC_INODE_LAW_SHIFT 24u
+#define RC_INODE_LAW_MASK  0x1F000000u
+#define RC_INODE_LAW_BIT(i) (UINT32_C(1) << (RC_INODE_LAW_SHIFT + (uint32_t)(i)))
+#define RC_INODE_DIAG      0x20000000u
+#define RC_INODE_USED1     0x40000000u
+#define RC_INODE_SHARED    0x80000000u
 
 #define RC_INTERN_TAG 2u
 #define RC_INTERN_BYTES 0xFFFFu
 #define RC_INODE(x) ((RcINode *)RC_FOREIGN_PTR(x))
 #define RC_IVAL(p) RC_FOREIGN((p), RC_INTERN_TAG)
 #define RC_IS_INODE(x) (RC_IS_FOREIGN(x) && RC_FOREIGN_TAG(x) == RC_INTERN_TAG)
+static inline bool rc_intern_memo_worthy(T *x, uint32_t min_h) {
+    if (!RC_IS_INODE(x)) return false;
+    uint32_t m = RC_INODE(x)->meta;
+    return (m & RC_INODE_SHARED) != 0u && (m & RC_INODE_H_MASK) >= min_h;
+}
+static inline bool rc_intern_is_diag(T *x) {
+    return RC_IS_INODE(x) && (RC_INODE(x)->meta & RC_INODE_DIAG) != 0u;
+}
+static inline bool rc_intern_law_has(T *x, unsigned bit) {
+    return RC_IS_INODE(x) && (RC_INODE(x)->meta & RC_INODE_LAW_BIT(bit)) != 0u;
+}
+static inline void rc_intern_law_set(T *x, unsigned bit) {
+    if (RC_IS_INODE(x)) RC_INODE(x)->meta |= RC_INODE_LAW_BIT(bit);
+}
 /* memo slots: a memoised judgment of one interned argument keeps its result in a slot of the
  * argument's node (rulec numbers the slots per sort: rc_ctor_slots); NULL is "not computed",
  * RC_SLOT_NONE a kept failure; the slots are cleared when the store collects */
@@ -48,6 +70,7 @@ extern const uint8_t rc_ctor_slots[];
 static inline T **rc_intern_slot(T *x, int i) { RcINode *p = RC_INODE(x); return &p->kid[p->n + (uint32_t)i]; }
 
 T *rc_intern_node(uint16_t ctor, uint32_t n, T *const *kids);
+T *rc_intern_node2(uint16_t ctor, T *k0, T *k1);
 T *rc_intern_bytes(const uint8_t *b, size_t n);
 static inline const uint8_t *rc_ibytes(T *x) { return (const uint8_t *)RC_INODE(x)->kid; }
 static inline size_t rc_ibytes_len(T *x) { return RC_INODE(x)->n; }
@@ -56,10 +79,15 @@ static inline size_t rc_ibytes_len(T *x) { return RC_INODE(x)->n; }
  * through these */
 static inline uint16_t RC_TAG_intern(T *x) { return RC_INODE(x)->ctor; }
 static inline T *RC_KID_intern(T *x, int i) { return RC_INODE(x)->kid[i]; }
+extern T **rc_intern_nullary_tab;
+extern size_t rc_intern_nnullary;
 T *rc_intern_nullary(uint16_t ctor);   /* rc_intern_node(ctor, 0, NULL), kept per constructor */
-#define RC_NUL_intern(c) rc_intern_nullary((uint16_t)(c))
+static inline T *rc_intern_nullary_fast(uint16_t c) {
+    return (c < rc_intern_nnullary && rc_intern_nullary_tab[c]) ? rc_intern_nullary_tab[c] : rc_intern_nullary(c);
+}
+#define RC_NUL_intern(c) rc_intern_nullary_fast((uint16_t)(c))
 static inline T *RC_MK1_intern(uint16_t c, T *a) { T *k[1] = {a}; return rc_intern_node(c, 1, k); }
-static inline T *RC_MK2_intern(uint16_t c, T *a, T *b) { T *k[2] = {a, b}; return rc_intern_node(c, 2, k); }
+static inline T *RC_MK2_intern(uint16_t c, T *a, T *b) { return rc_intern_node2(c, a, b); }
 static inline T *RC_MK3_intern(uint16_t c, T *a, T *b, T *d) { T *k[3] = {a, b, d}; return rc_intern_node(c, 3, k); }
 static inline T *RC_MK4_intern(uint16_t c, T *a, T *b, T *d, T *e) { T *k[4] = {a, b, d, e}; return rc_intern_node(c, 4, k); }
 static inline T *RC_MK5_intern(uint16_t c, T *a, T *b, T *d, T *e, T *f) { T *k[5] = {a, b, d, e, f}; return rc_intern_node(c, 5, k); }

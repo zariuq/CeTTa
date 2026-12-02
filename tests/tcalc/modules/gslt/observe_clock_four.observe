@@ -1,0 +1,5 @@
+-- may: the clock reaches four, with the path that does.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Four\"")) (returned path))

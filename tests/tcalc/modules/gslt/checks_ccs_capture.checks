@@ -1,0 +1,2 @@
+-- CCS under the capture convention, blocks in their trace order.
+module CCSCapture.module

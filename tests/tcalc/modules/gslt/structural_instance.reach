@@ -1,0 +1,6 @@
+-- The structural instance: the processes over Others' names step.
+module StructuralInstance.module
+sort Proc
+depth 1
+start "Out"("A")
+target "Zero"

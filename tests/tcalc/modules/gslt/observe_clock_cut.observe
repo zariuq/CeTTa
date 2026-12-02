@@ -1,0 +1,7 @@
+-- The run that "reach two" cuts at two, read for "reach four": four is not in it, so the cut keeps
+-- the answer of its own query and loses that of another (the whole run reaches four).
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Four\"")))
+under (observe (target (term "\"Two\"")))

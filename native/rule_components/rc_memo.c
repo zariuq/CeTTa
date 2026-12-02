@@ -15,13 +15,6 @@ uint64_t rc_memo_gen = 1;
 static bool hooked;
 #define NONE_RESULT ((T *)(uintptr_t)8)   /* a failure (no result); never a value */
 
-static uint32_t hash_key(uint16_t j, int n, T *const *a) {
-    uint64_t h = 0x9e3779b97f4a7c15ull ^ ((uint64_t)j << 8) ^ (uint64_t)n;
-    for (int i = 0; i < n; i++) { h ^= (uint64_t)(uintptr_t)a[i]; h *= 0xff51afd7ed558ccdull; h ^= h >> 29; }
-    h ^= h >> 33; h *= 0xc4ceb9fe1a85ec53ull; h ^= h >> 33;   /* every bit of the key reaches the low bits */
-    uint32_t r = (uint32_t)h;
-    return r ? r : 1u;   /* 0 marks an empty slot */
-}
 static void gen_free(Gen *g) { free(g->tab); g->tab = NULL; g->cap = g->count = 0; }
 void rc_memo_clear(void) {
     rc_memo_gen++;   /* every front cache entry made before is invalid */
@@ -66,8 +59,7 @@ static void gen_put(uint32_t h, uint16_t j, int n, T *const *args, T *stored) {
     e->result = stored;
     cur.count++;
 }
-bool rc_memo_get(uint16_t j, int n, T *const *args, T **out) {
-    uint32_t h = hash_key(j, n, args);
+bool rc_memo_get_h(uint32_t h, uint16_t j, int n, T *const *args, T **out) {
     Entry *e = gen_find(&cur, h, j, n, args);
     if (!e && (e = gen_find(&old, h, j, n, args))) {
         T *stored = e->result;
@@ -81,8 +73,14 @@ bool rc_memo_get(uint16_t j, int n, T *const *args, T **out) {
     *out = e->result == NONE_RESULT ? NULL : e->result;
     return true;
 }
-void rc_memo_put(uint16_t j, int n, T *const *args, T *result) {
+void rc_memo_put_h(uint32_t h, uint16_t j, int n, T *const *args, T *result) {
     if (!hooked) { rc_intern_on_collect(rc_memo_clear); hooked = true; }
-    gen_put(hash_key(j, n, args), j, n, args, result ? result : NONE_RESULT);
+    gen_put(h, j, n, args, result ? result : NONE_RESULT);
+}
+bool rc_memo_get(uint16_t j, int n, T *const *args, T **out) {
+    return rc_memo_get_h(rc_memo_hash(j, n, args), j, n, args, out);
+}
+void rc_memo_put(uint16_t j, int n, T *const *args, T *result) {
+    rc_memo_put_h(rc_memo_hash(j, n, args), j, n, args, result);
 }
 RcMemoStats rc_memo_stats(void) { return (RcMemoStats){hits, misses, clears, cur.count + old.count}; }

@@ -1,0 +1,31 @@
+Module MultiSortLet {
+  Theory Lang() {
+    Types {
+      Bool;
+      Exp;
+    }
+    Terms {
+      "True" . |- "true" : Bool;
+      "False" . |- "false" : Bool;
+      "And" . left:Bool, right:Bool |- left "&&" right : Bool;
+      "Zero" . |- "0" : Exp;
+      "One" . |- "1" : Exp;
+      "Lam" . ^body:[Exp] |- "lam" body : Exp;
+      "Stuck" . |- "stuck" : Exp;
+      "If" . cond:Bool, yes:Exp, no:Exp |- "if" cond "then" yes "else" no : Exp;
+      "Let" . rhs:Exp, ^body:[Exp] |- "let" rhs "in" body : Exp;
+      "Thunk" . body:Exp |- "thunk" body : Exp;
+    }
+    Equations {
+    }
+    Rewrites {
+      AndTrue : "And"("True", y) ~> y;
+      AndFalse : "And"("False", y) ~> "False";
+      IfTrue : "If"("True", t, e) ~> t;
+      IfFalse : "If"("False", t, e) ~> e;
+      "LetBeta" . rhs:Exp |- "Let"(rhs, ^.body) ~> [rhs/#0]body;
+      Unthunk : "Thunk"(x) ~> x;
+    }
+  }
+  theory Lang()
+}

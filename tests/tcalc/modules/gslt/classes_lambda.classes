@@ -1,0 +1,2 @@
+-- lambda with beta under binders.
+case lambda_self_application

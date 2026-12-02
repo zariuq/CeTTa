@@ -6,6 +6,7 @@
  * All input construction goes through the checked kernel API. */
 #include "hol_cetta_module.h"
 #include "hol_internal.h"
+#include "hol_compiled_kernel.h"
 #include "hol_replay.h"
 #include "hol_cli.h"
 #include "seal.h"
@@ -190,6 +191,12 @@ static void *handle_arg(struct CettaLibraryContext *host, Atom *x, const char *k
 #ifdef CETTA_TEST_HOOKS
 bool cetta_hol_test_is_value(Atom *atom, const char *kind) {
     return handle_arg(NULL, atom, kind) != NULL;
+}
+
+uint64_t cetta_hol_test_compiled_calls(Atom *atom) {
+    Session *s = handle_arg(NULL, atom, KIND_SESSION);
+    if (!s || !s->kernel) return 0;
+    return hol_ck_stats_for_kernel(s->kernel).calls;
 }
 #endif
 static Held *held(Call *c, Atom *x, const char *kind) {

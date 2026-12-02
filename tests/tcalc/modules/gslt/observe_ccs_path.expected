@@ -1,0 +1,1 @@
+(observed yes (path ((ap "CNu" (cell (lam none (coll bag (cell (ap "CSum" (cell (coll bag (cell (ap "CAct" (cell (bv z) (cell (ap "CNil" nil) nil))) nil) none) nil)) (cell (ap "CSum" (cell (coll bag (cell (ap "CCoAct" (cell (bv z) (cell (ap "CNil" nil) nil))) nil) none) nil)) nil)) none)) nil)) (ap "CNil" nil))))

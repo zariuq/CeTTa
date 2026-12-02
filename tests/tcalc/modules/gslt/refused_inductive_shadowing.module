@@ -1,0 +1,17 @@
+-- A constructor's field named like a constructor of its block: the telescope's name would shadow
+-- the constructor in the field types after it.
+Module Shadowing {
+  Theory Data() {
+    Inductives {
+      Nat parameters () indices () : Type {
+        Zero () : Nat;
+        Succ (previous : Nat) : Nat;
+      }
+      Vec parameters (A : Type) indices (length : Nat) : Type {
+        Nil () : Vec A Zero;
+        Cons (Zero : Nat, a : A, xs : Vec A Zero) : Vec A (Succ Zero);
+      }
+    }
+  }
+  theory Data()
+}

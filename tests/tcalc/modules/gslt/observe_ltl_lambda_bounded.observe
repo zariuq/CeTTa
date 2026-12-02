@@ -1,0 +1,5 @@
+-- within one move, (\x.x) ok eventually meets ok.
+module FullLambda.module
+sort Term
+start "App"("Lam"(^.#0), "Ok")
+observe (observe (ltl (eventually (term "\"Ok\""))) (modality (bounded 1)))

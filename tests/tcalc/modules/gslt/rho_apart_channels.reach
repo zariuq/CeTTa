@@ -1,0 +1,7 @@
+-- rho: @0 and @(@0?.0) are different channels, equal modulo no equation: within three moves (one more
+-- than the communication modulo QuoteDrop needs) no communication fires and {0} is not reached.
+module Rho.module
+sort Proc
+depth 3
+start {"PInput"("NQuote"("PZero"), ^."PZero"), "POutput"("NQuote"("PInput"("NQuote"("PZero"), ^."PZero")), "PZero")}
+target {"PZero"}
