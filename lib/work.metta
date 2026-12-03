@@ -13,4 +13,6 @@
 (: work:epoch (-> %Undefined% %Undefined%))
 ; Lifetime-qualified source read view, including live base/module dependencies.
 (: work:source-epoch (-> %Undefined% %Undefined%))
+; (Work:Require epoch) validates the enclosing transaction's captured source
+; and requires that source to stay current through atomic publication.
 (: work:source-status (-> %Undefined% %Undefined% %Undefined%))

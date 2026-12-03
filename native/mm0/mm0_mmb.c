@@ -967,9 +967,9 @@ static bool check_file(Mmb *v) {
     return true;
 }
 
-Mm0Status mm0_load_mmb(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
-                       const char *spec, size_t spec_len,
-                       const Mm0Options *options, Mm0Error *error) {
+Mm0Status mm0_load_mmb_native_oracle(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
+                                     const char *spec, size_t spec_len,
+                                     const Mm0Options *options, Mm0Error *error) {
     Mm0Options defaults;
     if (!options) { mm0_options_init(&defaults); options = &defaults; }
     Mm0Error local_error;
@@ -1018,4 +1018,56 @@ Mm0Status mm0_load_mmb(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
     decoder_free(&v.dec);
     free(v.rhyps);
     return error->status;
+}
+
+struct Mm0MmbRetainer {
+    Mmb v;
+};
+
+Mm0MmbRetainer *mm0_mmb_retainer_new(Mm0Theory *theory, const MmbTables *tables, Mm0Error *error) {
+    Mm0MmbRetainer *r = calloc(1, sizeof *r);
+    if (!r) return NULL;
+    r->v.file = tables->file;
+    r->v.end = tables->end;
+    r->v.len = (size_t)(tables->end - tables->file);
+    r->v.num_sorts = tables->num_sorts;
+    r->v.sorts = tables->sorts;
+    r->v.term_table = tables->term_table;
+    r->v.thm_table = tables->thm_table;
+    r->v.theory = theory;
+    r->v.error = error;
+    return r;
+}
+
+void mm0_mmb_retainer_free(Mm0MmbRetainer *r) {
+    if (!r) return;
+    decoder_free(&r->v.dec);
+    free(r->v.rhyps);
+    free(r);
+}
+
+bool mm0_mmb_retainer_sort(Mm0MmbRetainer *r, uint32_t index, const Mm0SpecNames *names) {
+    r->v.names = names ? *names : (Mm0SpecNames){0};
+    bool ok = retain_sort(&r->v, index);
+    if (ok) ++r->v.nsorts;
+    return ok;
+}
+
+bool mm0_mmb_retainer_term(Mm0MmbRetainer *r, uint32_t index, bool local, const Mm0SpecNames *names) {
+    r->v.names = names ? *names : (Mm0SpecNames){0};
+    r->v.spec = (names && names->var_names) ? (Mm0Spec *)(uintptr_t)1 : NULL;
+    bool ok = retain_term(&r->v, index, local);
+    r->v.spec = NULL;
+    if (ok) ++r->v.nterms;
+    return ok;
+}
+
+bool mm0_mmb_retainer_thm(Mm0MmbRetainer *r, uint32_t index, bool axiom, bool local,
+                          const Mm0SpecNames *names) {
+    r->v.names = names ? *names : (Mm0SpecNames){0};
+    r->v.spec = (names && names->var_names) ? (Mm0Spec *)(uintptr_t)1 : NULL;
+    bool ok = retain_thm(&r->v, index, axiom, local);
+    r->v.spec = NULL;
+    if (ok) ++r->v.nthms;
+    return ok;
 }

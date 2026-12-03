@@ -459,6 +459,10 @@ bool cetta_library_import_module(CettaLibraryContext *ctx, const char *spec,
                                  Arena *persistent_arena, Registry *registry,
                                  int fuel, Space **module_space_out,
                                  Atom **error_out);
+/* Resolve a given name and expose the existing given-name table to an
+ * authority snapshot. Its storage is borrowed from the live module view. */
+const Space *cetta_library_import_as_view_instance(const Space *view, SymbolId given,
+    SymbolId *own_out, const SymbolId **given_names, uint32_t *name_count);
 /* A write addressed to VIEW, a name import-as! gave a module instance, is
  * made to the instance: this answers the instance, with `*atom` spelled in
  * the instance's names (the names the prefix gave return to the module's,

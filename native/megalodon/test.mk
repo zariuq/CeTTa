@@ -17,11 +17,13 @@ MEGALODON_TEST_DIR ?= runtime/megalodon
 MEGALODON_KERNEL_SRC = $(filter-out native/megalodon/mg_atom.c native/megalodon/mg_cetta_module.c,$(MEGALODON_SRC)) \
 	$(MEGALODON_GSLT_READER_SRC) $(MEGALODON_COMPILED_KERNEL_SRC)
 MEGALODON_COMPILED_KERNEL_API = mg_ck_new mg_ck_free mg_ck_for_theory mg_ck_item_check \
-	mg_ck_check_theorem_proof mg_ck_infer mg_ck_isprop mg_ck_conv \
+	mg_ck_item_check_deps mg_ck_check_theorem_proof mg_ck_check_theorem_proof_deps \
+	mg_ck_known_meta mg_ck_infer mg_ck_isprop mg_ck_conv \
 	mg_ck_conv_typed mg_ck_tm_nf mg_ck_tm_normalize mg_ck_infer_proof \
 	mg_ck_stats mg_ck_stats_reset mg_ck_set_timing mg_ck_dump_profile
 MEGALODON_COMPILED_KERNEL_DEPS = $(MEGALODON_COMPILED_KERNEL_NAMES) \
 	native/megalodon/mg_compiled_kernel.c native/megalodon/mg_compiled_kernel.h \
+	native/megalodon/mg_host_views.inc \
 	native/megalodon_module/generated/mgk_module.c native/megalodon_module/generated/mgk_module_ids.h \
 	native/rule_runtime/rc_rt.c native/rule_runtime/rc_rt.h \
 	native/rule_components/rc_bytes.c native/rule_components/rc_intern.c \
@@ -30,7 +32,7 @@ MEGALODON_COMPILED_KERNEL_DEPS = $(MEGALODON_COMPILED_KERNEL_NAMES) \
 	native/rule_module/rc_kernel_mode.h native/rule_module/rc_kernel_host.h \
 	native/rule_module/rc_kernel_host.c native/rule_module/rc_kernel_instance.inc \
 	$(wildcard native/rule_components/*.h)
-MEGALODON_HEADERS = $(wildcard native/megalodon/*.h)
+MEGALODON_HEADERS = $(wildcard native/megalodon/*.h) native/rule_module/rc_hole_ledger.h
 MEGALODON_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -pthread
 # The sanitized units also inject allocation failure at every allocation
 # site they exercise (MG_TEST_HOOKS).

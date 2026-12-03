@@ -86,7 +86,7 @@ typedef struct { int judgment, a, b, cls; } OverlapPair;
 /* a block: judgment ctor answered by fn (a C function the back end binds) or by a generic component
  * (comp: the component's expression in the binding table; fn is then the generated glue) */
 typedef struct { int ctor; char *fn; char *why; char *name; char *label; Sx *comp; } NativeOp;
-enum { LAW_REFL = 0, LAW_REFL_INTERN = 1, LAW_DIAG_REFL = 2 };
+enum { LAW_REFL = 0, LAW_REFL_INTERN = 1, LAW_DIAG_REFL = 2, LAW_JOIN_UNIT = 3 };
 typedef struct { int ctor; int result; char *why; char *name; char *label; int kind; int bit; } Law;
 typedef struct { bool law; char *name, *judgment, *fn, *label, *why; Sx *comp; } BlockRow;
 /* a memo row: judgment ctor keeps its results per arguments */
@@ -139,6 +139,7 @@ extern char *safepoint_name;
 extern int safepoint_ctor;
 extern bool no_musttail;
 extern bool cache_constants;
+extern bool compact_code;
 extern const char *blocks_file;
 extern BlockRow *block_rows; extern int nblock_rows, block_row_cap;
 extern const char *include_rt;

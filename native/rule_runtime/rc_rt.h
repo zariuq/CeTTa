@@ -53,6 +53,12 @@ enum { RC_SPACE_STATIC = 0, RC_SPACE_YOUNG = 1, RC_SPACE_OLD0 = 2, RC_SPACE_OLD1
 #define RC_FOREIGN_TAG(x) ((unsigned)(((uintptr_t)(x)) & 7u))
 #define RC_FOREIGN_PTR(x) ((void *)(((uintptr_t)(x)) & ~(uintptr_t)7u))
 #define RC_FOREIGN(p, tag) ((T *)(((uintptr_t)(p)) | (uintptr_t)(tag)))
+/* Host-backed interned values (tag 4): a pointer or packed ID owned by a kernel host's native
+ * hash-consed store, read and built directly by per-sort host views (RC_HOST_VIEW_<Sort>). */
+#define RC_HOST_TAG 4u
+#define RC_IS_HOST(x) (RC_IS_FOREIGN(x) && RC_FOREIGN_TAG(x) == RC_HOST_TAG)
+#define RC_HOST_VAL(p) RC_FOREIGN((p), RC_HOST_TAG)
+#define RC_HOST_PTR(x) RC_FOREIGN_PTR(x)
 
 /* ---------------------------------------------------------------- allocation */
 extern RC_HEAP_LOCAL char *rc_hp, *rc_hlim;
@@ -157,40 +163,40 @@ extern RC_HEAP_LOCAL uint64_t *rc_rule_count;
 #else
 #define RC_COUNT_RULE(r) ((void)0)
 #endif
-/* Optional generic rule-step budget (rc_budget.used == NULL when inactive: a single
- * predicted-not-taken branch).  When active, rule r adds rc_budget.weight ? rc_budget.weight[r] : 1
- * to *rc_budget.used; reaching rc_budget.limit (when > 0) or rc_budget.raw_limit raw rules (when > 0)
- * calls rc_refinement_fail("budget exhausted"), and interrupt_hook is polled every 1024 rules. */
+/* Optional generic rule-step budget (rc_budget.countdown == UINT64_MAX when inactive: a single
+ * decrement and predicted-not-taken branch).  When active, interrupt-only and unweighted budgets
+ * batch up to 1024 rules per slow-path poll; weighted budgets (rc_budget.weight != NULL) charge
+ * rc_budget.weight[r] per rule, failing with "budget exhausted" or "budget interrupted". */
 typedef struct {
+    uint64_t countdown;
     uint64_t *used;
     uint64_t limit;
     const uint8_t *weight;
     uint64_t raw;
     uint64_t raw_limit;
     bool (*interrupt_hook)(void);
+    uint32_t chunk;
+    uint8_t tracing;   /* 1 between rc_trace_start() and rc_trace_stop(); keeps countdown == 1 */
 } RcBudget;
 extern RC_HEAP_LOCAL RcBudget rc_budget;
 extern RC_HEAP_LOCAL uint32_t rc_memo_rec_depth, rc_memo_rec_work;
 _Noreturn void rc_refinement_fail(const char *what);
 _Noreturn void rc_budget_fail_exhausted(void);
-void rc_budget_poll_slow(uint64_t raw);
-static inline void rc_budget_charge(uint16_t r) {
-    uint64_t *used = rc_budget.used;
-    if (__builtin_expect(used != (uint64_t *)0, 0)) {
-        uint64_t w = rc_budget.weight ? (uint64_t)rc_budget.weight[r] : UINT64_C(1);
-        if (w) {
-            uint64_t u = *used;
-            uint64_t lim = rc_budget.limit;
-            if (__builtin_expect(lim && (u >= lim || w > lim - u), 0))
-                rc_budget_fail_exhausted();
-            *used = u + w;
-        }
-        uint64_t raw = ++rc_budget.raw;
-        if (__builtin_expect((raw & 1023u) == 0u || (rc_budget.raw_limit && raw > rc_budget.raw_limit), 0))
-            rc_budget_poll_slow(raw);
+void rc_budget_poll_slow(uint16_t r);
+static inline void rc_budget_flush(void) {
+    if (__builtin_expect(rc_budget.used != (uint64_t *)0 && !rc_budget.weight &&
+                         rc_budget.chunk && rc_budget.countdown < rc_budget.chunk, 0)) {
+        uint64_t done = (uint64_t)rc_budget.chunk - rc_budget.countdown;
+        *rc_budget.used += done;
+        rc_budget.raw += done;
+        rc_budget.chunk = 0u;
     }
 }
-#define RC_RULE(r) do { RC_COUNT_RULE(r); rc_budget_charge((uint16_t)(r)); if (rc_trace_on) rc_trace_push((uint16_t)(r)); } while (0)
+static inline void rc_budget_charge(uint16_t r) {
+    if (__builtin_expect(--rc_budget.countdown == 0u, 0))
+        rc_budget_poll_slow(r);
+}
+#define RC_RULE(r) do { RC_COUNT_RULE(r); rc_budget_charge((uint16_t)(r)); } while (0)
 static inline T *rc_no_rule(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_NO_RULE); return (T *)0; }
 static inline T *rc_fail_target(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_TARGET); return (T *)0; }
 static inline T *rc_no_row(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_NO_ROW); return (T *)0; }

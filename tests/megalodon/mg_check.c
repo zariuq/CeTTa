@@ -95,10 +95,11 @@
     "  --help                   print this help\n" \
     "\n" \
     "The report lists every theorem that is not verified, with its verdict:\n" \
-    "checked, assuming document axioms; not checked, as it cites theorems without\n" \
-    "proof; admitted by the document; left to automation (aby); unfinished at the\n" \
-    "end of the document; or not decided, as it used up its work budget.  Then\n" \
-    "every axiom the document itself states, a summary and the verdict.\n" \
+    "checked, assuming document axioms; checked relative to holes (admitted, aby,\n" \
+    "or dependent), listing each open hole's name, kind, hint facts and statement;\n" \
+    "unfinished at the end of the document; or not decided, as it used up its work\n" \
+    "budget.  Then every axiom the document itself states, a summary (including\n" \
+    "hole counts) and the verdict.\n" \
     "\n" \
     "Exit status: 0 when every theorem of the document, or each --theorem, is\n" \
     "verified; 1 when one is not; 2 when the document does not go through (a\n" \
@@ -181,6 +182,22 @@ static void print_names(const Ctx *c, const uint32_t *pos, uint32_t n, bool only
     }
 }
 
+static void print_holes(const Ctx *c, const MgLedgerEntry *x) {
+    const RcHoleLedger *hl = mg_ledger_holes(c->ledger);
+    for (uint32_t k = 0; k < x->hole_count; ++k) {
+        RcHoleView hv;
+        if (!rc_hole_ledger_get(hl, x->holes[k], &hv))
+            continue;
+        printf("  hole %s (%s", hv.name, hv.kind ? hv.kind : "hole");
+        if (hv.hint_count > 0u) {
+            printf(", hints: ");
+            for (uint32_t j = 0; j < hv.hint_count; ++j)
+                printf("%s%s", j ? ", " : "", hv.hints[j]);
+        }
+        printf("): %s\n", hv.statement ? hv.statement : "");
+    }
+}
+
 static void print_theorem(const Ctx *c, const MgLedgerEntry *x, bool verbose) {
     printf("theorem %s line %llu: ", x->name, (unsigned long long)x->line);
     switch (x->verdict) {
@@ -194,11 +211,25 @@ static void print_theorem(const Ctx *c, const MgLedgerEntry *x, bool verbose) {
         }
         break;
     case MG_VERDICT_DEPENDENT:
-        printf("not checked: it cites theorems without proof: ");
-        print_names(c, x->unproved, x->unproved_count, false);
+        if (x->unproved_count > 0u) {
+            printf("not checked: it cites theorems without proof: ");
+            print_names(c, x->unproved, x->unproved_count, false);
+        } else {
+            printf("checked relative to holes (dependent)");
+        }
         break;
-    case MG_VERDICT_ADMITTED: printf("admitted by the document"); break;
-    case MG_VERDICT_ABY: printf("left to automation (aby)"); break;
+    case MG_VERDICT_ADMITTED:
+        if (x->hole_count > 0u)
+            printf("checked relative to holes (admitted)");
+        else
+            printf("admitted by the document");
+        break;
+    case MG_VERDICT_ABY:
+        if (x->hole_count > 0u)
+            printf("checked relative to holes (aby)");
+        else
+            printf("left to automation (aby)");
+        break;
     case MG_VERDICT_PENDING: printf("unfinished at the end of the document"); break;
     case MG_VERDICT_EXHAUSTED:
         printf("not decided: checking it used up its work budget of %llu units", (unsigned long long)c->work);
@@ -208,6 +239,8 @@ static void print_theorem(const Ctx *c, const MgLedgerEntry *x, bool verbose) {
         printf(" (id %s, %llu conversions, %llu work units)", id_text(c->theory, x->id),
                (unsigned long long)x->conversions, (unsigned long long)x->work);
     printf("\n");
+    if (x->hole_count > 0u)
+        print_holes(c, x);
 }
 
 int main(int argc, char **argv) {
@@ -343,13 +376,17 @@ int main(int argc, char **argv) {
             all_ok = false;
         }
     }
+    const RcHoleLedger *hl = mg_ledger_holes(ledger);
+    uint32_t total_holes = rc_hole_ledger_len(hl);
+    uint32_t open_holes = rc_hole_ledger_open_count(hl);
     printf("summary: %llu theorems: %llu checked (%llu verified), %llu admitted, %llu aby, "
            "%llu dependent, %llu unfinished, %llu out of budget; "
-           "%llu document axioms (%llu approved)\n",
+           "%llu document axioms (%llu approved); %u holes (%u open)\n",
            (unsigned long long)thms, (unsigned long long)nchecked, (unsigned long long)nverified,
            (unsigned long long)admitted, (unsigned long long)aby,
            (unsigned long long)dependent, (unsigned long long)pending, (unsigned long long)exhausted,
-           (unsigned long long)daxioms, (unsigned long long)dapproved);
+           (unsigned long long)daxioms, (unsigned long long)dapproved,
+           total_holes, open_holes);
     if (options.prove_aby) {
         uint64_t tried, proved;
         mg_elab_aby_counts(e, &tried, &proved);

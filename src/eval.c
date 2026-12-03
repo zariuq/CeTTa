@@ -11,6 +11,7 @@
 #include "state_cell.h"
 #include "var_index.h"
 #include "eval.h"
+#include "library_work.h"
 #include "tmetta.h"
 #include "host_services.h"
 #include "abt.h"
@@ -44381,6 +44382,7 @@ typedef struct {
     void *identity_hold;
     SpaceReadToken original_read;
     uint64_t working_base_revision;
+    bool required_source;
 } PettaEvalTransactionSpace;
 
 typedef struct {
@@ -45796,25 +45798,6 @@ static bool petta_eval_transaction_registry_value_changed(
     return !initial || !current || !atom_eq(initial, current);
 }
 
-static bool petta_eval_transaction_bind_commit_value(
-    Registry *registry, const Registry *source,
-    uint32_t source_index, Atom *value) {
-    if (!registry || !source || source_index >= source->len ||
-        !value) {
-        return false;
-    }
-    const RegistryEntry *entry = &source->entries[source_index];
-    if (entry->key != SYMBOL_ID_NONE) {
-        registry_bind_id(registry, entry->key, value);
-        return registry_lookup_id(registry, entry->key) == value;
-    }
-    Atom *name = (Atom *)registry_entry_name_key(
-        source, source_index);
-    return name &&
-           registry_bind_name(registry, name, value) &&
-           registry_lookup_name(registry, name) == value;
-}
-
 /* Validation and publication read every original space the transaction
  * cloned and write the ones it changed: the world channel and all of
  * those guards are taken at one instant, so the validation is one cut. */
@@ -45842,6 +45825,11 @@ static void petta_eval_transaction_publication_open(
     space_guard_section_enter_spaces(section, spaces, modes, taken);
     free(spaces);
     free(modes);
+}
+
+static Space *petta_eval_transaction_public_dependency(void *opaque, Space *space) {
+    PettaEvalTransactionSpace *entry = petta_eval_transaction_space_by_working(opaque, space);
+    return entry ? entry->original : space;
 }
 
 static bool petta_eval_machine_transaction_commit(
@@ -45879,9 +45867,9 @@ static bool petta_eval_machine_transaction_commit(
         bool dirty =
             space_revision(entry->working) !=
             entry->working_base_revision;
-        if (dirty &&
-            !space_read_token_is_current(
-                entry->original_read)) {
+        if ((dirty || entry->required_source) &&
+            !space_read_token_matches_live_space(entry->original_read,
+                                                entry->original)) {
             return false;
         }
     }
@@ -46015,18 +46003,36 @@ static bool petta_eval_machine_transaction_commit(
         }
     }
 
-    for (size_t index = 0u;
-         index < transaction->space_len; index++) {
-        PettaEvalTransactionSpace *entry =
-            &transaction->spaces[index];
-        if (space_revision(entry->working) !=
-            entry->working_base_revision) {
-            cetta_runtime_stats_inc(
-                CETTA_RUNTIME_COUNTER_PETTA_TRANSACTION_DIRTY_SPACE_COMMIT);
-            space_replace_contents(
-                entry->original, entry->working);
+    size_t dirty = 0;
+    for (size_t i = 0; i < transaction->space_len; ++i)
+        dirty += space_revision(transaction->spaces[i].working) != transaction->spaces[i].working_base_revision;
+    SpaceReplacement *replacements = dirty ? cetta_fallible_calloc(dirty, sizeof(*replacements)) : NULL;
+    bool prepared = !dirty || replacements;
+    if (prepared && dirty) {
+        size_t n = 0;
+        for (size_t i = 0; i < transaction->space_len; ++i) {
+            PettaEvalTransactionSpace *entry = &transaction->spaces[i];
+            if (space_revision(entry->working) != entry->working_base_revision)
+                replacements[n++] = (SpaceReplacement){.destination = entry->original, .source = entry->working};
         }
+        prepared = space_prepare_replacements(replacements, dirty,
+                petta_eval_transaction_public_dependency, transaction);
     }
+    if (!prepared || !registry_publish_changes(transaction->outer_registry, &transaction->registry,
+                                                registry_values)) {
+        for (size_t i = 0; replacements && i < dirty; ++i) space_discard_replacement(&replacements[i]);
+        free(replacements);
+        free(registry_values);
+        free(state_values);
+        free(state_types);
+        return false;
+    }
+    for (size_t i = 0; i < dirty; ++i) {
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PETTA_TRANSACTION_DIRTY_SPACE_COMMIT);
+        space_commit_replacement(&replacements[i]);
+        space_discard_replacement(&replacements[i]);
+    }
+    free(replacements);
     for (size_t index = 0u;
          index < transaction->state_len; index++) {
         if (!state_values[index])
@@ -46050,21 +46056,6 @@ static bool petta_eval_machine_transaction_commit(
             state_values[index];
         transaction->states[index].original->content_type =
             state_types[index];
-    }
-    for (uint32_t index = 0u;
-         index < transaction->registry.len; index++) {
-        if (!registry_values[index])
-            continue;
-        if (!transaction->outer_registry ||
-            !petta_eval_transaction_bind_commit_value(
-                transaction->outer_registry,
-                &transaction->registry,
-                index, registry_values[index])) {
-            free(registry_values);
-            free(state_values);
-            free(state_types);
-            return false;
-        }
     }
 
     free(registry_values);
@@ -47013,7 +47004,7 @@ static bool petta_token_space_admit_clause(
             target->payload_owner_epoch;
         replacement->payload_export_owner_epoch =
             target->payload_export_owner_epoch;
-        space_replace_contents(target, replacement);
+        ok = space_replace_contents(target, replacement);
     }
     space_free(replacement);
     free(replacement);
@@ -49747,6 +49738,25 @@ static bool petta_eval_machine_evaluate_host_body(
 
 /* The host's error is the machine's to propagate: this call is the boundary
  * that takes it, on every path the evaluation took. */
+/* A native library call may explicitly require a read-only dependency for
+ * optimistic publication. Keep the active delimiter local to this host call,
+ * including across nested host evaluation and resumed machine invocations. */
+static __thread PettaEvalTransaction *g_source_guard_transaction;
+
+bool eval_transaction_require_source(Space *view, SpaceReadToken *base) {
+    PettaEvalTransaction *t = g_source_guard_transaction;
+    if (!t || !view || !base) return false;
+    for (; t; t = t->parent) {
+        PettaEvalTransactionSpace *e = petta_eval_transaction_space_by_working(t, view);
+        if (!e) e = petta_eval_transaction_space_by_original(t, view);
+        if (!e) return false;
+        e->required_source = true;
+        *base = e->original_read;
+        view = e->original;
+    }
+    return base->instance_id != 0;
+}
+
 static bool petta_eval_machine_evaluate_host(
     void *context, Space *space, Arena *arena, Atom *expression,
     const Bindings *environment, OutcomeSet *outcomes,
@@ -49755,8 +49765,12 @@ static bool petta_eval_machine_evaluate_host(
     PettaEvalDelayScope delay_scope = {0};
     petta_eval_delay_scope_enter(&delay_scope,
                                  delay ? delay->service : NULL);
+    PettaEvalTransaction *saved_guard = g_source_guard_transaction;
+    PettaEvalMachineContext *machine_context = context;
+    g_source_guard_transaction = machine_context ? machine_context->transaction : NULL;
     bool evaluated = petta_eval_machine_evaluate_host_body(
         context, space, arena, expression, environment, outcomes, end);
+    g_source_guard_transaction = saved_guard;
     Atom *raised = petta_eval_take_raise();
     if (raised)
         *end = cetta_call_raised(raised);

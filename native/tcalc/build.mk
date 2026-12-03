@@ -250,6 +250,16 @@ test-tcalc-control-effects: $(BIN)
 	done
 	@python3 tests/support/check_tcalc_control_effects.py $(abspath $(BIN))
 
+.PHONY: test-tcalc-resumable
+test-tcalc-control-effects: test-tcalc-resumable
+test-tcalc-resumable: $(BIN)
+	@set -eu; mkdir -p "$(TCALC_TEST_DIR)"; for workers in 1 4; do \
+		out="$(TCALC_TEST_DIR)/control-resumable-$$workers.out"; \
+		$(abspath $(BIN)) --num-threads $$workers --lang petta tests/petta/tcalc_control_resumable.metta > "$$out"; \
+		diff -u tests/petta/tcalc_control_resumable.expected "$$out"; \
+	done
+	@python3 tests/support/check_tcalc_suspended_publication.py $(abspath $(BIN))
+
 test-tcalc-modules: test-tcalc-control-schemas
 test-tcalc-control-schemas: $(BIN)
 	@sh tests/tcalc/modules/control/run.sh $(abspath $(BIN))

@@ -258,6 +258,10 @@ def main():
         accepted = run.stdout
     for args, code, fragment in (
         (["--count-only", str(paths["identity"])], 0, "2\n"),
+        (["--hol-max-depth", "32", "--count-only", str(paths["identity"])], 0, "2\n"),
+        (["--hol-max-depth", "3", str(paths["identity"])], 3, "depth limit"),
+        (["--hol-max-depth", "0", str(paths["identity"])], 2, "invalid HOL term depth"),
+        (["--hol-max-depth", "4294967296", str(paths["identity"])], 2, "invalid HOL term depth"),
         (["--no-results", str(paths["identity"])], 0, ""),
         (["--profile", "open", str(paths["axiom"])], 0, "(hol:accepted 8 1)"),
         ([str(paths["axiom"])], 1, '"POLICY"'),

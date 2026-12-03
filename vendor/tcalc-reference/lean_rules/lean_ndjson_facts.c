@@ -478,7 +478,7 @@ static uint64_t hash_expr_memo(const tr_ctx *c, tr_term root, hash_memo *m) {
     if (fr->state == 0 && hm_get(m, t, &cached)) { sp--; continue; }
     tr_kind k = tr_term_kind(c, t);
     if (k == TR_BVAR) {
-      hm_put(m, t, fnv_mix(1ULL, (uint64_t)tr_term_index(c, t)));
+      hm_put(m, t, fnv_mix(1ULL, tr_bvar_index(c, t)));
       sp--;
       continue;
     }

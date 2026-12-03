@@ -19,5 +19,11 @@
 #include "native/rule_components/rc_order.c"
 #include "native/rule_components/rc_set.c"
 #include "native/rule_components/rc_table.c"
+#ifdef RC_KERNEL_USE_BIGNAT
+#include "native/rule_components/rc_bignat.c"
+#endif
+#ifdef RC_KERNEL_HOST_VIEWS_H
+#include RC_KERNEL_HOST_VIEWS_H
+#endif
 #include RC_KERNEL_MODULE_C
 #include "native/rule_module/rc_kernel_host.c"

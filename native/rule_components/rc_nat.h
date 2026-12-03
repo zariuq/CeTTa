@@ -34,5 +34,9 @@ static inline T *rc_nat_add(T *a, T *b) {
 static inline T *rc_nat_max(T *a, T *b) {
     return RC_IMM_VAL(a) < RC_IMM_VAL(b) ? b : a;
 }
+static inline T *rc_nat_pred(T *a) {
+    uint64_t x = RC_IMM_VAL(a);
+    return x ? RC_IMM(x - 1) : NULL;
+}
 
 #endif

@@ -144,7 +144,10 @@ static tr_term s_parse(sexpr_r *r) {
   else if (len >= 2 && tok[0] == '$' && parse_u32_str(tok + 1, &idx)) out = tr_local(r->c, idx);
   else if (len >= 2 && tok[0] == '@' && parse_u32_str(tok + 1, &idx)) out = tr_name(r->c, idx);
   else if (len >= 2 && tok[0] == '#' && parse_u32_str(tok + 1, &idx)) out = tr_fresh(r->c, idx);
-  else if (len >= 2 && tok[0] == '^' && parse_u32_str(tok + 1, &idx)) out = tr_bvar(r->c, idx);
+  else if (len >= 2 && tok[0] == '^' && strspn(tok + 1, "0123456789") == len - 1) {
+    out = tr_read(r->c, NULL, tok);
+    if (out == TR_NONE) r->bad = true;
+  }
   else if (parse_i64_str(tok, &num)) out = tr_code(r->c, num);
   else out = tr_const(r->c, tok);
   free(tok);
@@ -165,7 +168,7 @@ void tc_print_sexpr(FILE *out, const tr_ctx *c, tr_term t) {
   case TR_VAR: fprintf(out, "?%u", tr_term_index(c, t)); return;
   case TR_LOCAL: fprintf(out, "$%u", tr_term_index(c, t)); return;
   case TR_FRESH: fprintf(out, "#%u", tr_term_index(c, t)); return;
-  case TR_BVAR: fprintf(out, "^%u", tr_term_index(c, t)); return;
+  case TR_BVAR: fprintf(out, "^%llu", (unsigned long long)tr_bvar_index(c, t)); return;
   case TR_STRING: {
     size_t len = 0;
     const char *s = tr_term_string(c, t, &len);

@@ -7,6 +7,7 @@
 #endif
 #include "runtime/generated/hol_light/kernel_v1_names.h"
 #define RC_KERNEL_MODULE_IDS_H "native/hol_light_module/generated/hol_module_ids.h"
+#define RC_KERNEL_HOST_VIEWS_H "native/hol_light/hol_host_views.inc"
 #define RC_KERNEL_MODULE_C "native/hol_light_module/generated/hol_module.c"
 #include "native/rule_module/rc_kernel_instance.inc"
 #include "native/hol_light/hol_compiled_kernel.c"

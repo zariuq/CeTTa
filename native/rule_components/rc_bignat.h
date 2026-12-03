@@ -7,7 +7,8 @@
  * Contract.
  *   - The view: 0 is ZERO; n > 0 is BIT (n mod 2) (n div 2).  Building BIT b m gives 2m + b; building
  *     BIT BIT0 ZERO stops the run (a refinement violation: no canonical numeral is that term).
- *   - rc_bn_cmp: the numeric order (-1, 0, 1); rc_bn_add, rc_bn_mul, rc_bn_xor (bitwise): exact;
+ *   - rc_bn_cmp: the numeric order (-1, 0, 1); rc_bn_add, rc_bn_mul, rc_bn_xor, rc_bn_or, rc_bn_and,
+ *     rc_bn_andnot (bitwise, a & ~b): exact;
  *     rc_bn_sub(a, b): a - b when b <= a, else 0; rc_bn_trim(a, w): a mod 2^w; rc_bn_pred(a): a - 1,
  *     NULL for 0; rc_bn_succ(a): a + 1; rc_bn_pack(high, v, bits): high * 2^bits + v.
  *   - A number above 2^20 bits stops the run (a refinement violation), never wraps; so does a product
@@ -55,6 +56,21 @@ static inline T *rc_bn_add(T *a, T *b) {
 }
 T *rc_bn_sub(T *a, T *b);
 T *rc_bn_xor(T *a, T *b);
+T *rc_bn_or_big(T *a, T *b);
+T *rc_bn_and_big(T *a, T *b);
+T *rc_bn_andnot_big(T *a, T *b);
+static inline T *rc_bn_or(T *a, T *b) {
+    if (RC_IS_IMM(a) && RC_IS_IMM(b)) return RC_IMM(RC_IMM_VAL(a) | RC_IMM_VAL(b));
+    return rc_bn_or_big(a, b);
+}
+static inline T *rc_bn_and(T *a, T *b) {
+    if (RC_IS_IMM(a) && RC_IS_IMM(b)) return RC_IMM(RC_IMM_VAL(a) & RC_IMM_VAL(b));
+    return rc_bn_and_big(a, b);
+}
+static inline T *rc_bn_andnot(T *a, T *b) {
+    if (RC_IS_IMM(a) && RC_IS_IMM(b)) return RC_IMM(RC_IMM_VAL(a) & ~RC_IMM_VAL(b));
+    return rc_bn_andnot_big(a, b);
+}
 T *rc_bn_mul(T *a, T *b);
 T *rc_bn_trim(T *a, T *width);
 T *rc_bn_pred(T *a);

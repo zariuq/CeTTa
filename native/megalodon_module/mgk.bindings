@@ -26,6 +26,9 @@
 (rep "TermEntry" intern)
 (rep "KnownEntry" intern)
 (rep "SelEntry" intern)
+(rep "NameSet" intern)
+(rep "Deps" intern)
+(rep "KnownMeta" intern)
 (rep "TermTrie" intern)
 (rep "KnownTrie" intern)
 (rep "SelTrie" intern)
@@ -47,6 +50,7 @@
 (block "type equality" "tp.eq" (equal "bool.t" "bool.f") "proved" "tpEq_iff, tpEq_binding: tp.eq's rules (TP-EQ-HEADS for different heads, a rule per head) decide syntactic equality of types; trusted: a node's id stands for its pointer")
 (block "term equality" "tm.eq" (equal "bool.t" "bool.f") "proved" "tmEq_iff, tmEq_binding: tm.eq's rules (TM-EQ-HEADS for different heads, a rule per head) decide syntactic equality of terms; trusted: a node's id stands for its pointer")
 (block "spine equality" "sp.eq" (equal "bool.t" "bool.f") "proved" "spEq_iff, spEq_binding (Megalodon/RuleModuleLazyConv.lean): sp.eq's rules decide structural equality of interned spines, and two interned spines are equal iff they are one node; trusted: a node's id stands for its pointer")
+(block "name set equality" "ns.eq" (equal "bool.t" "bool.f") "proved" "nsEq_iff, nsEq_binding (Megalodon/RuleModuleHoleSoundness.lean): ns.eq's rules decide structural equality of interned radix NameSet tries, and two interned sets are equal iff they are one node; trusted: a node's id stands for its pointer")
 
 ; memoised judgments: compiled from the module's rules, results kept per interned arguments (each a
 ; function of its arguments: every overlap of the module resolved, no relation query binds)
@@ -69,3 +73,6 @@
 (memo "lazy conversion" "conv.lazy" "proved" "conv.lazy is a function of an interned term trie and two interned terms (both bool.t and bool.f kept): memo_sound, memo2_sound; trusted: rc_memo.c is the model")
 (memo "lazy proof inference" "pf.lazy" "proved" "pf.lazy is a function of an interned theory, context and proof: memo_sound, memo2_sound; trusted: rc_memo.c is the model")
 (memo "reference proof inference" "pf.ref" "proved" "pf.ref is a function of an interned theory, context and proof: memo_sound, memo2_sound; trusted: rc_memo.c is the model")
+(law "name set union fast path" "ns.union" (join-unit "ns.nil") "proved" "radixTrie_joinUnit_sound (HOLLight/RuleModuleJoinLaws.lean), nsHas_union_iff (Megalodon/RuleModuleHoleSoundness.lean)")
+(memo "name set union" "ns.union" "proved" "ns.union is a function of two interned radix NameSet tries: memo_sound, memo2_sound; trusted: rc_memo.c is the model")
+(memo "proof dependencies" "pf.deps" "proved" "pf.deps is a function of an interned KnownTrie and proof: memo_sound, memo2_sound; trusted: rc_memo.c is the model")

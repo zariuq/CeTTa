@@ -13,6 +13,7 @@
  * 64 usage; 66 unreadable input. */
 #define _POSIX_C_SOURCE 200809L
 #include "mm0.h"
+#include "mm0_kernel.h"
 
 #include <fcntl.h>
 #include <stdio.h>
@@ -70,16 +71,18 @@ int main(int argc, char **argv) {
     bool mapped = false;
     int i = 1;
     for (; i < argc && argv[i][0] == '-' && argv[i][1] == '-'; ++i) {
+        RcKernelMode km = RC_KERNEL_COMPILED;
         if (!strcmp(argv[i], "--no-spec")) options.without_spec = true;
         else if (!strcmp(argv[i], "--check-only")) options.check_only = true;
         else if (!strcmp(argv[i], "--budget") && i + 1 < argc) options.budget = strtoull(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--repeat") && i + 1 < argc) repeat = strtol(argv[++i], NULL, 10);
         else if (!strcmp(argv[i], "--mmap")) mapped = true;
+        else if (rc_kernel_mode_parse_flag(argv[i], &km)) mm0_kernel_set_mode(km);
         else { fprintf(stderr, "unknown option %s\n", argv[i]); return 64; }
     }
     if (i >= argc || argc - i > 2 || repeat < 1) {
         fprintf(stderr, "usage: mm0_check [--no-spec] [--check-only] [--budget N] [--repeat N] [--mmap] "
-                "FILE.mmb [FILE.mm0]\n");
+                "[--kernel=diff|native-oracle] FILE.mmb [FILE.mm0]\n");
         return 64;
     }
     size_t mmb_len = 0, spec_len = 0;

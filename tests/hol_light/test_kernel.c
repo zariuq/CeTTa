@@ -494,6 +494,42 @@ static void test_axioms_policy(void) {
 /* Builds the standard theory from the embedded canonical texts through the
  * internal constructors, and checks the certification labels. */
 #include "hol_std_data.inc"
+static void test_support_unions(HolKernel *k, HolDecl *env, HolThm *leaf[4]) {
+    HolThm *proof[16];
+    HolTerm *p = hk_tm_var(k, hk_name_intern(k, "support-input", 13), k->bool_ty);
+    if (!p || !hk_env_new_axiom(k, env, p, &leaf[3])) {
+        CHECK(false);
+        return;
+    }
+    proof[0] = hk_ASSUME(k, p);
+    for (unsigned mask = 1; mask < 16; ++mask) {
+        unsigned bit = 0;
+        while (!(mask & (1u << bit))) ++bit;
+        proof[mask] = hk_DEDUCT_ANTISYM_RULE(k, proof[mask ^ (1u << bit)], leaf[bit]);
+        if (!proof[mask]) { CHECK(false); return; }
+    }
+    for (unsigned a = 0; a < 16; ++a) {
+        for (unsigned b = 0; b < 16; ++b) {
+            unsigned mask = a | b;
+            HolThm *root = hk_DEDUCT_ANTISYM_RULE(k, proof[a], proof[b]);
+            if (!root) { CHECK(false); return; }
+            unsigned i = 0;
+            bool exact = true;
+            for (unsigned bit = 0; bit < 4; ++bit) {
+                if (mask & (1u << bit)) {
+                    exact &= root->deps && i < root->deps->n &&
+                             root->deps->ax[i] == leaf[bit]->deps->ax[0];
+                    ++i;
+                }
+            }
+            CHECK(exact && (root->deps ? root->deps->n : 0u) == i);
+            CHECK(hk_thm_is_standard(k, root) == !(mask & 8u));
+            if (mask == a) CHECK(root->deps == proof[a]->deps);
+            if (mask == b) CHECK(root->deps == proof[b]->deps);
+        }
+    }
+}
+
 static void test_standard_certification(void) {
     SECTION("standard");
     HolKernel *k = hol_kernel_new(NULL);
@@ -515,6 +551,7 @@ static void test_standard_certification(void) {
         env = d;
         CHECK(hk_decl_standard(k, d) == 1);
     }
+    HolThm *standard_leaves[4] = {NULL};
     for (int i = 0; i < 3; i++) {
         hk_begin_call(k);
         HolTerm *ax = hk_parse_term(k, env, hol_std_axioms[i], strlen(hol_std_axioms[i]));
@@ -522,8 +559,10 @@ static void test_standard_certification(void) {
         HolDecl *d = ax ? hk_env_new_axiom(k, env, ax, &th) : NULL;
         CHECK(d && d->authority == HOL_AUTH_STD_ETA + i);
         if (d) env = d;
-        if (d) CHECK(hk_thm_is_standard(k, th));
+        if (d) { CHECK(hk_thm_is_standard(k, th)); standard_leaves[i] = th; }
     }
+    if (standard_leaves[0] && standard_leaves[1] && standard_leaves[2])
+        test_support_unions(k, env, standard_leaves);
     /* under the STANDARD policy the same axioms are admitted again on a
      * fresh branch, and a user axiom is refused */
     hk_begin_call(k);

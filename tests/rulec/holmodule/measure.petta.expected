@@ -1,0 +1,6 @@
+true
+(holm:measure 7 <ns> <ns> 2080 0 0)
+(holm:measure 7 <ns> <ns> 1824 0 0)
+(holm:measure 7 <ns> <ns> 1824 0 0)
+(holm:error "axiom policy is open, standard or sealed")
+(holm:error "cannot read the stream")

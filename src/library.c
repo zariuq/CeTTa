@@ -10146,19 +10146,19 @@ static bool load_module_file_transactional(CettaLibraryContext *ctx, const char 
         return false;
     }
 
-    if (ctx->petta_program &&
-        !petta_program_replace_space(
-            ctx->petta_program, target, work_space)) {
+    SpaceReplacement publication = {.destination = target, .source = work_space};
+    if (!space_prepare_replacements(&publication, 1, NULL, NULL) ||
+        (ctx->petta_program && !petta_program_replace_space(ctx->petta_program, target, work_space))) {
+        space_discard_replacement(&publication);
         rollback_imported_files(ctx, imported_len_before);
-        petta_program_forget_space(
-            ctx->petta_program, work_space);
+        if (ctx->petta_program) petta_program_forget_space(ctx->petta_program, work_space);
         space_free(work_space);
         free(work_space);
-        *error_out = atom_symbol(
-            eval_arena, "PeTTaProgramCommitFailed");
+        *error_out = atom_symbol(eval_arena, "PeTTaProgramCommitFailed");
         return false;
     }
-    space_replace_contents(target, work_space);
+    space_commit_replacement(&publication);
+    space_discard_replacement(&publication);
     if (ctx->petta_program)
         petta_program_forget_space(
             ctx->petta_program, work_space);
@@ -12898,8 +12898,11 @@ static bool import_as_importer_holds_given(const Space *importer,
 
 /* space_theory's hook: the instance VIEW shows and, for GIVEN, the
  * module's own name of it, by which the instance's seals hold. */
-static const Space *import_as_view_instance(const Space *view, SymbolId given,
-                                            SymbolId *own_out) {
+const Space *cetta_library_import_as_view_instance(const Space *view, SymbolId given,
+                                            SymbolId *own_out,
+                                            const SymbolId **given_names, uint32_t *name_count) {
+    if (given_names) *given_names = NULL;
+    if (name_count) *name_count = 0;
     CettaLoadedModule *entry = view ? view->renamed_view : NULL;
     if (own_out)
         *own_out = SYMBOL_ID_NONE;
@@ -12909,6 +12912,8 @@ static const Space *import_as_view_instance(const Space *view, SymbolId given,
         const CettaImportAsView *record = &entry->import_as_views[v];
         if (record->space != view)
             continue;
+        if (given_names) *given_names = record->given_from;
+        if (name_count) *name_count = record->names_len;
         if (given != SYMBOL_ID_NONE && own_out) {
             ImportAsRenames names = import_as_view_given_names(record);
             SymbolId own = import_as_renamed(&names, given);
@@ -12996,7 +13001,7 @@ static Space *library_get_or_build_import_as_view(
     }
     space_init_with_universe(view, u);
     view->renamed_view = entry;
-    space_theory_set_renamed_view_instance(import_as_view_instance);
+    space_theory_set_renamed_view_instance(cetta_library_import_as_view_instance);
     /* The view reads the shared data, then the modules the instance imports
      * under their own names. */
     bool ok = library_link_he_module(view, entry->shared_data_space,

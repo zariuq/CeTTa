@@ -20,29 +20,17 @@
 
 struct HolCkState {
     RcKhClient client;
+    HolKernel *owner_k;
     uint16_t kernel_tag;
     uint64_t intern_epoch;
     uint64_t gc_epoch;
-
-    /* Name id -> interned Str (T*). */
-    T **name_vals;
-    uint32_t name_cap;
-
-    /* Forward node caches (Hol* -> interned T*); cleared on GC or intern epoch change. */
-    RcPtrMap ty_map;
-    RcPtrMap tm_map;
-    RcPtrMap thm_hyps_map;
-
-    /* Reverse decode caches (interned T* -> Hol*); validated by hk_decl_le(hit->anchor, env). */
-    RcPtrMap dec_ty_map;
-    RcPtrMap dec_tm_map;
 
     /* Persistent per-HolDecl theory mirrors (all interned sorts: TyCons, Cons, Std). */
     RcPtrMap env_tcs_map;
     RcPtrMap env_ccs_map;
     RcPtrMap env_std_map;
 
-    /* Pending interned conclusions from hol_ck_check_new_type_definition until committed. */
+    /* Pending conclusions from hol_ck_check_new_type_definition until committed. */
     T *pending_tydef_e1;
     T *pending_tydef_e2;
 
@@ -51,7 +39,9 @@ struct HolCkState {
 
 /* ── per-call fuel/interruption context ───────────────────────────────── */
 
-static HolKernel *g_hck_cur_k = NULL;
+static HolKernel *g_hck_bound_k = NULL;
+static uint16_t g_hck_bound_tag = 0;
+static uint64_t g_hck_bound_gc_epoch = 0;
 static uint64_t g_hck_fuel_used = 0;
 static bool g_hck_weights_ready = false;
 static uint8_t g_hck_weight[RC_NRULES];
@@ -103,6 +93,8 @@ static bool hck_budget_begin(HolKernel *k) {
 }
 
 static void hck_fail_status(HolKernel *k) {
+    if (k->status != HOL_OK)
+        return;
     const char *msg = rc_kh_fail_msg() ? rc_kh_fail_msg() : "compiled kernel failure";
     if (strstr(msg, "budget exhausted") != NULL) {
         hk_fail(k, HOL_INTERRUPTED, HOL_R_FUEL);
@@ -120,40 +112,20 @@ static void hck_fail_status(HolKernel *k) {
 static size_t hck_mark_roots(void *state, void (*mark)(T *v)) {
     const HolCkState *ck = (const HolCkState *)state;
     size_t n = 0;
-    for (uint32_t i = 0; i < ck->name_cap; ++i) {
-        if (ck->name_vals[i]) {
-            if (mark) mark(ck->name_vals[i]);
-            ++n;
-        }
-    }
     if (ck->pending_tydef_e1) { if (mark) mark(ck->pending_tydef_e1); ++n; }
     if (ck->pending_tydef_e2) { if (mark) mark(ck->pending_tydef_e2); ++n; }
-    n += rc_ptrmap_mark(&ck->ty_map, mark);
-    n += rc_ptrmap_mark(&ck->tm_map, mark);
-    n += rc_ptrmap_mark(&ck->thm_hyps_map, mark);
     n += rc_ptrmap_mark(&ck->env_tcs_map, mark);
     n += rc_ptrmap_mark(&ck->env_ccs_map, mark);
     n += rc_ptrmap_mark(&ck->env_std_map, mark);
     return n;
 }
 
-static void hck_clear_ptr_caches(HolCkState *ck) {
-    rc_ptrmap_clear(&ck->ty_map);
-    rc_ptrmap_clear(&ck->tm_map);
-    rc_ptrmap_clear(&ck->thm_hyps_map);
-    rc_ptrmap_clear(&ck->dec_ty_map);
-    rc_ptrmap_clear(&ck->dec_tm_map);
+static void hck_clear_all_caches(HolCkState *ck) {
+    ck->pending_tydef_e1 = NULL;
+    ck->pending_tydef_e2 = NULL;
     rc_ptrmap_clear(&ck->env_tcs_map);
     rc_ptrmap_clear(&ck->env_ccs_map);
     rc_ptrmap_clear(&ck->env_std_map);
-}
-
-static void hck_clear_all_caches(HolCkState *ck) {
-    if (ck->name_vals)
-        memset(ck->name_vals, 0, ck->name_cap * sizeof(T *));
-    ck->pending_tydef_e1 = NULL;
-    ck->pending_tydef_e2 = NULL;
-    hck_clear_ptr_caches(ck);
 }
 
 static void hck_init_runtime_locked(void) {
@@ -164,6 +136,7 @@ static void hck_init_runtime_locked(void) {
 
 static void hck_finish_call_locked(bool failed) {
     g_hck_cur_k = NULL;
+    g_hck_cur_env = NULL;
     rc_kh_finish_locked(failed);
 }
 
@@ -173,16 +146,25 @@ static void hck_abort_call_locked(HolKernel *k) {
     rc_kh_unlock();
 }
 
-static void hck_sync_epochs(HolCkState *ck, HolKernel *k) {
+static void hck_sync_epochs(HolCkState *ck, HolKernel *k, HolDecl *env) {
+    g_hck_cur_k = k;
+    g_hck_cur_env = env;
+    if (__builtin_expect(g_hck_bound_k != k || g_hck_bound_tag != k->tag ||
+                         g_hck_bound_gc_epoch != k->gc_epoch, 0)) {
+        rc_reset_constants();
+        rc_free_statics();
+        rc_memo_clear();
+        g_hck_bound_k = k;
+        g_hck_bound_tag = k->tag;
+        g_hck_bound_gc_epoch = k->gc_epoch;
+        g_hck_empty_name = 0;
+    }
     uint64_t cur_epoch = rc_intern_epoch();
-    if (ck->kernel_tag != k->tag || ck->intern_epoch != cur_epoch) {
+    if (__builtin_expect(ck->kernel_tag != k->tag || ck->intern_epoch != cur_epoch ||
+                         ck->gc_epoch != k->gc_epoch, 0)) {
         hck_clear_all_caches(ck);
         ck->kernel_tag = k->tag;
         ck->intern_epoch = cur_epoch;
-        ck->gc_epoch = k->gc_epoch;
-    } else if (ck->gc_epoch != k->gc_epoch) {
-        /* hol_gc freed unreachable HolType/HolTerm/HolThm/HolDecl pointers. */
-        hck_clear_ptr_caches(ck);
         ck->gc_epoch = k->gc_epoch;
     }
 }
@@ -194,11 +176,6 @@ static HolCkState *hck_new_locked(void) {
     if (!ck)
         return NULL;
     RcAllocOps ops = {NULL, NULL}; /* standard malloc/free: keep k->bytes_live exact */
-    rc_ptrmap_init(&ck->ty_map, ops);
-    rc_ptrmap_init(&ck->tm_map, ops);
-    rc_ptrmap_init(&ck->thm_hyps_map, ops);
-    rc_ptrmap_init(&ck->dec_ty_map, ops);
-    rc_ptrmap_init(&ck->dec_tm_map, ops);
     rc_ptrmap_init(&ck->env_tcs_map, ops);
     rc_ptrmap_init(&ck->env_ccs_map, ops);
     rc_ptrmap_init(&ck->env_std_map, ops);
@@ -222,8 +199,11 @@ HolCkState *hol_ck_for_kernel(HolKernel *k) {
     if (k->ck)
         return k->ck;
     rc_kh_lock();
-    if (!k->ck)
+    if (!k->ck) {
         k->ck = hck_new_locked();
+        if (k->ck)
+            k->ck->owner_k = k;
+    }
     HolCkState *ck = k->ck;
     rc_kh_unlock();
     return ck;
@@ -233,12 +213,15 @@ void hol_ck_free(HolCkState *ck) {
     if (!ck)
         return;
     rc_kh_lock();
-    free(ck->name_vals);
-    rc_ptrmap_free(&ck->ty_map);
-    rc_ptrmap_free(&ck->tm_map);
-    rc_ptrmap_free(&ck->thm_hyps_map);
-    rc_ptrmap_free(&ck->dec_ty_map);
-    rc_ptrmap_free(&ck->dec_tm_map);
+    if (ck->owner_k && ck->owner_k == g_hck_bound_k) {
+        rc_reset_constants();
+        rc_free_statics();
+        rc_memo_clear();
+        g_hck_bound_k = NULL;
+        g_hck_bound_tag = 0;
+        g_hck_bound_gc_epoch = 0;
+        g_hck_empty_name = 0;
+    }
     rc_ptrmap_free(&ck->env_tcs_map);
     rc_ptrmap_free(&ck->env_ccs_map);
     rc_ptrmap_free(&ck->env_std_map);
@@ -268,212 +251,28 @@ void hol_ck_dump_profile(FILE *out) {
     rc_kh_dump_profile(out);
 }
 
-/* ── iterative encoding: HolKernel -> HOLLightKernel.module values ────── */
+/* ── zero-copy encoding: HolKernel -> HOLLightKernel.module values ────── */
 
-static T *enc_name(HolCkState *ck, const HolKernel *k, HolName id) {
-    if (id >= ck->name_cap) {
-        uint32_t ncap = ck->name_cap ? ck->name_cap : 256u;
-        while (ncap <= id)
-            ncap *= 2u;
-        T **nv = (T **)realloc(ck->name_vals, (size_t)ncap * sizeof(T *));
-        if (!nv)
-            rc_kh_fail("out of memory for HOL name cache");
-        memset(nv + ck->name_cap, 0, (size_t)(ncap - ck->name_cap) * sizeof(T *));
-        ck->name_vals = nv;
-        ck->name_cap = ncap;
-    }
-    if (ck->name_vals[id])
-        return ck->name_vals[id];
-    const HolNameRec *nr = hk_name(k, id);
-    T *v = rc_intern_bytes((const uint8_t *)nr->bytes, nr->len);
-    ck->name_vals[id] = v;
-    return v;
+static inline T *enc_name(HolCkState *ck, const HolKernel *k, HolName id) {
+    (void)ck;
+    return HCK_STR_VAL(k->tag, id);
 }
 
-static HolName dec_name(HolKernel *k, T *v) {
-    return hk_name_intern(k, (const char *)rc_ibytes(v), rc_ibytes_len(v));
+static inline HolName dec_name(HolKernel *k, T *v) {
+    (void)k;
+    return HCK_STR_ID(v);
 }
 
-typedef struct {
-    HolType *ty;
-    uint32_t next;
-    T *small[4];
-    T **wide;
-} EncTyFrame;
-
-static T *enc_ty(HolCkState *ck, const HolKernel *k, HolType *root) {
-    T *hit = (T *)rc_ptrmap_get(&ck->ty_map, root);
-    if (hit)
-        return hit;
-
-    EncTyFrame local[64];
-    EncTyFrame *st = local;
-    size_t cap = 64u, top = 0u;
-    HolType *cur = root;
-    T *val = NULL;
-    bool entering = true;
-
-    for (;;) {
-        if (entering) {
-            T *cached = (T *)rc_ptrmap_get(&ck->ty_map, cur);
-            if (cached) {
-                val = cached;
-            } else if (cur->kind == HOL_TY_VAR) {
-                val = RC_MK1_intern(C_hl_Tyvar, enc_name(ck, k, cur->name));
-                if (!rc_ptrmap_put(&ck->ty_map, cur, val))
-                    goto oom;
-                if (!cur->anchor || cur->anchor->committed)
-                    (void)rc_ptrmap_put(&ck->dec_ty_map, val, cur);
-            } else if (cur->nargs == 0u) {
-                val = RC_MK2_intern(C_hl_Tyapp, enc_name(ck, k, cur->name),
-                                    RC_NUL_intern(C_hl_tynil));
-                if (!rc_ptrmap_put(&ck->ty_map, cur, val))
-                    goto oom;
-                if (!cur->anchor || cur->anchor->committed)
-                    (void)rc_ptrmap_put(&ck->dec_ty_map, val, cur);
-            } else {
-                if (top == cap) {
-                    size_t ncap = cap * 2u;
-                    EncTyFrame *ns = (st == local)
-                        ? (EncTyFrame *)malloc(ncap * sizeof(*ns))
-                        : (EncTyFrame *)realloc(st, ncap * sizeof(*ns));
-                    if (!ns)
-                        goto oom;
-                    if (st == local)
-                        memcpy(ns, local, top * sizeof(*ns));
-                    st = ns;
-                    cap = ncap;
-                }
-                EncTyFrame *f = &st[top++];
-                f->ty = cur;
-                f->next = 0u;
-                f->wide = NULL;
-                if (cur->nargs > 4u) {
-                    f->wide = (T **)malloc((size_t)cur->nargs * sizeof(T *));
-                    if (!f->wide) {
-                        --top;
-                        goto oom;
-                    }
-                }
-                cur = cur->args[0];
-                continue;
-            }
-        }
-        if (top == 0u)
-            break;
-        EncTyFrame *f = &st[top - 1u];
-        T **kids = f->wide ? f->wide : f->small;
-        kids[f->next++] = val;
-        if (f->next < f->ty->nargs) {
-            cur = f->ty->args[f->next];
-            entering = true;
-            continue;
-        }
-        T *acc = RC_NUL_intern(C_hl_tynil);
-        for (uint32_t i = f->ty->nargs; i-- > 0u;)
-            acc = RC_MK2_intern(C_hl_tycons, kids[i], acc);
-        val = RC_MK2_intern(C_hl_Tyapp, enc_name(ck, k, f->ty->name), acc);
-        free(f->wide);
-        HolType *done_ty = f->ty;
-        --top;
-        if (!rc_ptrmap_put(&ck->ty_map, done_ty, val))
-            goto oom;
-        if (!done_ty->anchor || done_ty->anchor->committed)
-            (void)rc_ptrmap_put(&ck->dec_ty_map, val, done_ty);
-        entering = false;
-    }
-
-    if (st != local)
-        free(st);
-    return val;
-
-oom:
-    for (size_t i = 0; i < top; ++i)
-        free(st[i].wide);
-    if (st != local)
-        free(st);
-    rc_kh_fail("out of memory encoding HOL type");
+static inline T *enc_ty(HolCkState *ck, const HolKernel *k, HolType *root) {
+    (void)ck;
+    (void)k;
+    return RC_HOST_VAL(root);
 }
 
-typedef struct {
-    HolTerm *tm;
-    T *left;
-    uint8_t stage;
-} EncTmFrame;
-
-static T *enc_tm(HolCkState *ck, const HolKernel *k, HolTerm *root) {
-    T *hit = (T *)rc_ptrmap_get(&ck->tm_map, root);
-    if (hit)
-        return hit;
-
-    EncTmFrame local[64];
-    EncTmFrame *st = local;
-    size_t cap = 64u, top = 0u;
-    HolTerm *cur = root;
-    T *val = NULL;
-    bool entering = true;
-
-    for (;;) {
-        if (entering) {
-            T *cached = (T *)rc_ptrmap_get(&ck->tm_map, cur);
-            if (cached) {
-                val = cached;
-            } else if (cur->kind == HOL_TM_VAR || cur->kind == HOL_TM_CONST) {
-                uint16_t ctor = (cur->kind == HOL_TM_VAR) ? C_hl_Var : C_hl_Const;
-                T *nm = enc_name(ck, k, cur->u.leaf.name);
-                T *ty = enc_ty(ck, k, cur->type);
-                val = RC_MK2_intern(ctor, nm, ty);
-                if (!rc_ptrmap_put(&ck->tm_map, cur, val))
-                    goto oom;
-                if (!cur->anchor || cur->anchor->committed)
-                    (void)rc_ptrmap_put(&ck->dec_tm_map, val, cur);
-            } else {
-                if (top == cap) {
-                    size_t ncap = cap * 2u;
-                    EncTmFrame *ns = (st == local)
-                        ? (EncTmFrame *)malloc(ncap * sizeof(*ns))
-                        : (EncTmFrame *)realloc(st, ncap * sizeof(*ns));
-                    if (!ns)
-                        goto oom;
-                    if (st == local)
-                        memcpy(ns, local, top * sizeof(*ns));
-                    st = ns;
-                    cap = ncap;
-                }
-                st[top++] = (EncTmFrame){cur, NULL, 0u};
-                cur = cur->u.node.l;
-                continue;
-            }
-        }
-        if (top == 0u)
-            break;
-        EncTmFrame *f = &st[top - 1u];
-        if (f->stage == 0u) {
-            f->left = val;
-            f->stage = 1u;
-            cur = f->tm->u.node.r;
-            entering = true;
-            continue;
-        }
-        uint16_t ctor = (f->tm->kind == HOL_TM_COMB) ? C_hl_Comb : C_hl_Abs;
-        val = RC_MK2_intern(ctor, f->left, val);
-        HolTerm *done_tm = f->tm;
-        --top;
-        if (!rc_ptrmap_put(&ck->tm_map, done_tm, val))
-            goto oom;
-        if (!done_tm->anchor || done_tm->anchor->committed)
-            (void)rc_ptrmap_put(&ck->dec_tm_map, val, done_tm);
-        entering = false;
-    }
-
-    if (st != local)
-        free(st);
-    return val;
-
-oom:
-    if (st != local)
-        free(st);
-    rc_kh_fail("out of memory encoding HOL term");
+static inline T *enc_tm(HolCkState *ck, const HolKernel *k, HolTerm *root) {
+    (void)ck;
+    (void)k;
+    return RC_HOST_VAL(root);
 }
 
 static T *enc_tys(HolCkState *ck, const HolKernel *k, HolType *const *args, size_t n) {
@@ -504,15 +303,21 @@ static T *enc_tmpairs(HolCkState *ck, const HolKernel *k, const HolTmPair *p, si
     return acc;
 }
 
-static T *enc_thm(HolCkState *ck, const HolKernel *k, HolThm *th) {
-    T *asl = (T *)rc_ptrmap_get(&ck->thm_hyps_map, th);
-    if (!asl) {
-        asl = enc_tms(ck, k, th->hyps, th->nhyps);
-        if (!rc_ptrmap_put(&ck->thm_hyps_map, th, asl))
-            rc_kh_fail("out of memory encoding HOL theorem hypotheses");
+static inline T *enc_thm(HolCkState *ck, const HolKernel *k, HolThm *th) {
+    T *asl;
+    if (th->nhyps == 0u) {
+        asl = RC_NUL_intern(C_hl_tmnil);
+    } else {
+        uint32_t cgen = (uint32_t)rc_intern_collect_gen();
+        if (__builtin_expect(th->rc_hyps_gen == cgen && th->rc_hyps != NULL, 1)) {
+            asl = (T *)th->rc_hyps;
+        } else {
+            asl = enc_tms(ck, k, th->hyps, th->nhyps);
+            th->rc_hyps = asl;
+            th->rc_hyps_gen = cgen;
+        }
     }
-    T *c = enc_tm(ck, k, th->concl);
-    return RC_MK2_symbolic(C_hl_Sequent, asl, c);
+    return RC_MK2_symbolic(C_hl_Sequent, asl, enc_tm(ck, k, th->concl));
 }
 
 /* ── persistent incremental theory mirror (branch-safe) ───────────────── */
@@ -560,9 +365,13 @@ static void enc_env(HolCkState *ck, HolKernel *k, HolDecl *env,
         ccs = (T *)rc_ptrmap_get(&ck->env_ccs_map, cur);
         std = (T *)rc_ptrmap_get(&ck->env_std_map, cur);
     } else {
-        /* Base bootstrap k->d_eq via compiled hl:initial-theory and hl:initial-std. */
+        /* Base bootstrap k->d_eq via compiled hl:initial-theory and hl:initial-std.
+         * Use k->d_eq as g_hck_cur_env so cached module constants are branch-independent. */
+        HolDecl *saved_env = g_hck_cur_env;
+        g_hck_cur_env = k->d_eq;
         T *init_thy = rc_call(C_hl_initial_theory, NULL);
         T *init_std = rc_call(C_hl_initial_std, NULL);
+        g_hck_cur_env = saved_env;
         if (!init_thy || !init_std) {
             if (chain != local) free(chain);
             rc_kh_fail("compiled initial-theory failed");
@@ -614,8 +423,12 @@ static void enc_env(HolCkState *ck, HolKernel *k, HolDecl *env,
             T *gt = enc_ty(ck, k, d->gtype);
             T *bd = enc_tm(ck, k, d->body);
             ccs = RC_MK3_intern(C_hl_cc_cons, nm, gt, ccs);
-            if (!std_defs)
+            if (!std_defs) {
+                HolDecl *saved_env = g_hck_cur_env;
+                g_hck_cur_env = k->d_eq;
                 std_defs = rc_call(C_hl_std_defs, NULL);
+                g_hck_cur_env = saved_env;
+            }
             if (std_defs) {
                 T *sargs[5] = {std_defs, nm, gt, bd, std};
                 T *nstd = rc_call(C_hl_std_def_lookup, sargs);
@@ -648,25 +461,7 @@ static T *mk_thy(T *tcs, T *ccs) {
                            RC_NUL_symbolic(C_hl_thnil), RC_NUL_symbolic(C_hl_thnil));
 }
 
-/* ── iterative decoding: HOLLightKernel.module values -> HolKernel ────── */
-
-static HolDecl *lookup_type_prov(HolKernel *k, HolDecl *env, HolName name) {
-    for (HolDecl *d = env; d && !d->committed; d = d->parent) {
-        if ((d->kind == HOL_DECL_TYPE || d->kind == HOL_DECL_TYDEF) && d->name == name)
-            return d;
-    }
-    return hk_lookup_type(k, env, name);
-}
-
-static HolDecl *lookup_const_prov(HolKernel *k, HolDecl *env, HolName name) {
-    for (HolDecl *d = env; d && !d->committed; d = d->parent) {
-        if ((d->kind == HOL_DECL_CONST || d->kind == HOL_DECL_DEF ||
-             d->kind == HOL_DECL_TYDEF_ABS || d->kind == HOL_DECL_TYDEF_REP) &&
-            d->name == name)
-            return d;
-    }
-    return hk_lookup_const(k, env, name);
-}
+/* ── decoding: O(1) unwrap for host-backed values, iterative fallback ─── */
 
 typedef struct {
     T *v;
@@ -678,18 +473,10 @@ typedef struct {
     HolType **wide;
 } DecTyFrame;
 
-static inline bool hck_anchor_cacheable(const HolDecl *a) {
-    return !a || a->committed;
-}
-
-static inline bool hck_dec_hit_ok(const HolDecl *hit_anchor, const HolDecl *env) {
-    return !hit_anchor || (hit_anchor->committed && hk_decl_le(hit_anchor, env));
-}
-
 static HolType *dec_ty(HolCkState *ck, HolKernel *k, HolDecl *env, T *root) {
-    HolType *hit = (HolType *)rc_ptrmap_get(&ck->dec_ty_map, root);
-    if (hit && hck_dec_hit_ok(hit->anchor, env))
-        return hit;
+    (void)ck;
+    if (__builtin_expect(RC_IS_HOST(root), 1))
+        return (HolType *)RC_HOST_PTR(root);
 
     DecTyFrame local[64];
     DecTyFrame *st = local;
@@ -700,9 +487,8 @@ static HolType *dec_ty(HolCkState *ck, HolKernel *k, HolDecl *env, T *root) {
 
     for (;;) {
         if (entering) {
-            HolType *cached = (HolType *)rc_ptrmap_get(&ck->dec_ty_map, cur);
-            if (cached && hck_dec_hit_ok(cached->anchor, env)) {
-                val = cached;
+            if (RC_IS_HOST(cur)) {
+                val = (HolType *)RC_HOST_PTR(cur);
             } else if (RC_TAG_intern(cur) == C_hl_Tyvar) {
                 HolName nm = dec_name(k, RC_KID_intern(cur, 0));
                 if (!nm)
@@ -710,13 +496,11 @@ static HolType *dec_ty(HolCkState *ck, HolKernel *k, HolDecl *env, T *root) {
                 val = hk_ty_var(k, nm);
                 if (!val)
                     goto fail;
-                (void)rc_ptrmap_put(&ck->ty_map, val, cur);
-                (void)rc_ptrmap_put(&ck->dec_ty_map, cur, val);
             } else if (RC_TAG_intern(cur) == C_hl_Tyapp) {
                 HolName nm = dec_name(k, RC_KID_intern(cur, 0));
                 if (!nm)
                     goto fail;
-                HolDecl *op = lookup_type_prov(k, env, nm);
+                HolDecl *op = hck_lookup_type_prov(k, env, nm);
                 if (!op) {
                     hk_fail(k, HOL_REFUSED, HOL_R_MK_TYPE_UNDECLARED);
                     goto fail;
@@ -729,10 +513,6 @@ static HolType *dec_ty(HolCkState *ck, HolKernel *k, HolDecl *env, T *root) {
                     val = hk_ty_app(k, op, NULL, 0u);
                     if (!val)
                         goto fail;
-                    if (hck_anchor_cacheable(val->anchor)) {
-                        (void)rc_ptrmap_put(&ck->ty_map, val, cur);
-                        (void)rc_ptrmap_put(&ck->dec_ty_map, cur, val);
-                    }
                 } else {
                     if (top == cap) {
                         size_t ncap = cap * 2u;
@@ -784,14 +564,9 @@ static HolType *dec_ty(HolCkState *ck, HolKernel *k, HolDecl *env, T *root) {
         }
         val = hk_ty_app(k, f->op, kids, f->nargs);
         free(f->wide);
-        T *done_v = f->v;
         --top;
         if (!val)
             goto fail;
-        if (hck_anchor_cacheable(val->anchor)) {
-            (void)rc_ptrmap_put(&ck->ty_map, val, done_v);
-            (void)rc_ptrmap_put(&ck->dec_ty_map, done_v, val);
-        }
         entering = false;
     }
 
@@ -814,9 +589,8 @@ typedef struct {
 } DecTmFrame;
 
 static HolTerm *dec_tm(HolCkState *ck, HolKernel *k, HolDecl *env, T *root) {
-    HolTerm *hit = (HolTerm *)rc_ptrmap_get(&ck->dec_tm_map, root);
-    if (hit && hck_dec_hit_ok(hit->anchor, env))
-        return hit;
+    if (__builtin_expect(RC_IS_HOST(root), 1))
+        return (HolTerm *)RC_HOST_PTR(root);
 
     DecTmFrame local[64];
     DecTmFrame *st = local;
@@ -827,9 +601,8 @@ static HolTerm *dec_tm(HolCkState *ck, HolKernel *k, HolDecl *env, T *root) {
 
     for (;;) {
         if (entering) {
-            HolTerm *cached = (HolTerm *)rc_ptrmap_get(&ck->dec_tm_map, cur);
-            if (cached && hck_dec_hit_ok(cached->anchor, env)) {
-                val = cached;
+            if (RC_IS_HOST(cur)) {
+                val = (HolTerm *)RC_HOST_PTR(cur);
             } else {
                 uint16_t tag = RC_TAG_intern(cur);
                 if (tag == C_hl_Var || tag == C_hl_Const) {
@@ -842,7 +615,7 @@ static HolTerm *dec_tm(HolCkState *ck, HolKernel *k, HolDecl *env, T *root) {
                     if (tag == C_hl_Var) {
                         val = hk_tm_var(k, nm, ty);
                     } else {
-                        HolDecl *d = lookup_const_prov(k, env, nm);
+                        HolDecl *d = hck_lookup_const_prov(k, env, nm);
                         if (!d) {
                             hk_fail(k, HOL_REFUSED, HOL_R_MK_CONST_UNDECLARED);
                             goto fail;
@@ -851,10 +624,6 @@ static HolTerm *dec_tm(HolCkState *ck, HolKernel *k, HolDecl *env, T *root) {
                     }
                     if (!val)
                         goto fail;
-                    if (hck_anchor_cacheable(val->anchor)) {
-                        (void)rc_ptrmap_put(&ck->tm_map, val, cur);
-                        (void)rc_ptrmap_put(&ck->dec_tm_map, cur, val);
-                    }
                 } else if (tag == C_hl_Comb || tag == C_hl_Abs) {
                     if (top == cap) {
                         size_t ncap = cap * 2u;
@@ -905,10 +674,6 @@ static HolTerm *dec_tm(HolCkState *ck, HolKernel *k, HolDecl *env, T *root) {
         }
         if (!val)
             goto fail;
-        if (hck_anchor_cacheable(val->anchor)) {
-            (void)rc_ptrmap_put(&ck->tm_map, val, done_v);
-            (void)rc_ptrmap_put(&ck->dec_tm_map, done_v, val);
-        }
         entering = false;
     }
 
@@ -961,8 +726,10 @@ static HolThm *dec_sequent(HolCkState *ck, HolKernel *k, HolDecl *env,
     HolThm *th = hk_thm_make(k, hyps, nhyps, concl, deps, eff_anchor);
     if (hyps != small)
         hk_dealloc(k, hyps, (size_t)nhyps * sizeof(HolTerm *));
-    if (th)
-        (void)rc_ptrmap_put(&ck->thm_hyps_map, th, asl);
+    if (th && nhyps > 0u) {
+        th->rc_hyps = asl;
+        th->rc_hyps_gen = (uint32_t)rc_intern_collect_gen();
+    }
     return th;
 }
 
@@ -1027,6 +794,11 @@ static HolDecl *env_of_anchor(HolKernel *k, HolDecl *anchor) {
     return (anchor && hk_decl_le(k->d_eq, anchor)) ? anchor : k->d_eq;
 }
 
+static HolDecl *hck_opt_join_env(HolKernel *k, HolDecl *a, HolDecl *b) {
+    HolDecl *anc = NULL;
+    return (hk_anchor_join(a, b, &anc) == 0) ? env_of_anchor(k, anc) : k->d_eq;
+}
+
 /* ── Types & terms ────────────────────────────────────────────────────── */
 
 HolType *hol_ck_mk_type_in(HolCkState *ck, HolKernel *k, HolDecl *env, HolName name,
@@ -1039,7 +811,7 @@ HolType *hol_ck_mk_type_in(HolCkState *ck, HolKernel *k, HolDecl *env, HolName n
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, env);
     HolType *out = NULL;
 
     T *tcs, *ccs, *std;
@@ -1097,7 +869,7 @@ HolType *hol_ck_type_subst(HolCkState *ck, HolKernel *k, const HolTyPair *p, siz
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, env_of_anchor(k, anc));
     HolType *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1134,7 +906,8 @@ int hol_ck_tyvars_exact(HolCkState *ck, HolKernel *k, HolType *ty, HolVec *out) 
         return -1;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    HolDecl *env = env_of_anchor(k, ty->anchor);
+    hck_sync_epochs(ck, k, env);
     int rc = -1;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1152,7 +925,6 @@ int hol_ck_tyvars_exact(HolCkState *ck, HolKernel *k, HolType *ty, HolVec *out) 
     ++ck->stats.calls;
 
     if (res) {
-        HolDecl *env = env_of_anchor(k, ty->anchor);
         rc = 0;
         for (T *p = res; RC_TAG_intern(p) == C_hl_tycons; p = RC_KID_intern(p, 1)) {
             HolType *tv = dec_ty(ck, k, env, RC_KID_intern(p, 0));
@@ -1180,7 +952,7 @@ HolTerm *hol_ck_mk_const_in(HolCkState *ck, HolKernel *k, HolDecl *env, HolName 
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, env);
     HolTerm *out = NULL;
 
     T *tcs, *ccs, *std;
@@ -1218,7 +990,7 @@ HolTerm *hol_ck_mk_const_in(HolCkState *ck, HolKernel *k, HolDecl *env, HolName 
                 !hck_check_in_env(k, env, theta[i].key->anchor))
                 goto done;
         }
-        HolDecl *d = lookup_const_prov(k, env, name);
+        HolDecl *d = hck_lookup_const_prov(k, env, name);
         HolType *ty = inst_ty ? dec_ty(ck, k, env, inst_ty) : NULL;
         if (d && ty)
             out = hk_tm_const(k, d, ty);
@@ -1241,7 +1013,7 @@ HolTerm *hol_ck_mk_const_at(HolCkState *ck, HolKernel *k, HolDecl *env, HolName 
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, env);
     HolTerm *out = NULL;
 
     T *tcs, *ccs, *std;
@@ -1289,7 +1061,7 @@ HolTerm *hol_ck_tm_comb(HolCkState *ck, HolKernel *k, HolTerm *f, HolTerm *x) {
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, hck_opt_join_env(k, f->anchor, x->anchor));
     HolTerm *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1314,14 +1086,7 @@ HolTerm *hol_ck_tm_comb(HolCkState *ck, HolKernel *k, HolTerm *f, HolTerm *x) {
         HolDecl *anc = NULL;
         if (!hck_join_anchor(k, f->anchor, x->anchor, &anc))
             goto done;
-        out = hk_tm_node(k, HOL_TM_COMB, f, x, f->type->args[1]);
-        if (out && hck_anchor_cacheable(out->anchor)) {
-            T *cv = RC_KID_symbolic(res, 0);
-            if (rc_ptrmap_get(&ck->tm_map, out) != cv) {
-                (void)rc_ptrmap_put(&ck->tm_map, out, cv);
-                (void)rc_ptrmap_put(&ck->dec_tm_map, cv, out);
-            }
-        }
+        out = dec_tm(ck, k, env_of_anchor(k, anc), RC_KID_symbolic(res, 0));
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
 
@@ -1340,7 +1105,7 @@ HolTerm *hol_ck_tm_abs(HolCkState *ck, HolKernel *k, HolTerm *v, HolTerm *body) 
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, hck_opt_join_env(k, v->anchor, body->anchor));
     HolTerm *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1365,15 +1130,7 @@ HolTerm *hol_ck_tm_abs(HolCkState *ck, HolKernel *k, HolTerm *v, HolTerm *body) 
         HolDecl *anc = NULL;
         if (!hck_join_anchor(k, v->anchor, body->anchor, &anc))
             goto done;
-        HolType *fty = hk_ty_fun(k, v->type, body->type);
-        out = fty ? hk_tm_node(k, HOL_TM_ABS, v, body, fty) : NULL;
-        if (out && hck_anchor_cacheable(out->anchor)) {
-            T *av = RC_KID_symbolic(res, 0);
-            if (rc_ptrmap_get(&ck->tm_map, out) != av) {
-                (void)rc_ptrmap_put(&ck->tm_map, out, av);
-                (void)rc_ptrmap_put(&ck->dec_tm_map, av, out);
-            }
-        }
+        out = dec_tm(ck, k, env_of_anchor(k, anc), RC_KID_symbolic(res, 0));
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
 
@@ -1392,7 +1149,8 @@ HolType *hol_ck_type_of(HolCkState *ck, HolKernel *k, HolTerm *tm) {
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    HolDecl *env = env_of_anchor(k, tm->anchor);
+    hck_sync_epochs(ck, k, env);
     HolType *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1410,7 +1168,7 @@ HolType *hol_ck_type_of(HolCkState *ck, HolKernel *k, HolTerm *tm) {
     ++ck->stats.calls;
 
     if (res) {
-        out = dec_ty(ck, k, env_of_anchor(k, tm->anchor), res);
+        out = dec_ty(ck, k, env, res);
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
 
@@ -1429,7 +1187,7 @@ int hol_ck_alphaorder(HolCkState *ck, HolKernel *k, HolTerm *a, HolTerm *b, int 
         return -1;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, hck_opt_join_env(k, a->anchor, b->anchor));
     int rc = -1;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1466,7 +1224,7 @@ int hol_ck_vfree_in(HolCkState *ck, HolKernel *k, HolTerm *v, HolTerm *tm) {
         return -1;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, hck_opt_join_env(k, v->anchor, tm->anchor));
     int rc = -1;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1501,7 +1259,7 @@ int hol_ck_freesin(HolCkState *ck, HolKernel *k, HolTerm *const *acc, size_t n, 
         return -1;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, env_of_anchor(k, tm->anchor));
     int rc = -1;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1536,7 +1294,8 @@ int hol_ck_frees_exact(HolCkState *ck, HolKernel *k, HolTerm *tm, HolVec *out) {
         return -1;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    HolDecl *env = env_of_anchor(k, tm->anchor);
+    hck_sync_epochs(ck, k, env);
     int rc = -1;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1554,7 +1313,6 @@ int hol_ck_frees_exact(HolCkState *ck, HolKernel *k, HolTerm *tm, HolVec *out) {
     ++ck->stats.calls;
 
     if (res) {
-        HolDecl *env = env_of_anchor(k, tm->anchor);
         rc = 0;
         for (T *p = res; RC_TAG_intern(p) == C_hl_tmcons; p = RC_KID_intern(p, 1)) {
             HolTerm *v = dec_tm(ck, k, env, RC_KID_intern(p, 0));
@@ -1581,7 +1339,8 @@ int hol_ck_type_vars_in_term_exact(HolCkState *ck, HolKernel *k, HolTerm *tm, Ho
         return -1;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    HolDecl *env = env_of_anchor(k, tm->anchor);
+    hck_sync_epochs(ck, k, env);
     int rc = -1;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1599,7 +1358,6 @@ int hol_ck_type_vars_in_term_exact(HolCkState *ck, HolKernel *k, HolTerm *tm, Ho
     ++ck->stats.calls;
 
     if (res) {
-        HolDecl *env = env_of_anchor(k, tm->anchor);
         rc = 0;
         for (T *p = res; RC_TAG_intern(p) == C_hl_tycons; p = RC_KID_intern(p, 1)) {
             HolType *tv = dec_ty(ck, k, env, RC_KID_intern(p, 0));
@@ -1627,7 +1385,8 @@ HolTerm *hol_ck_variant(HolCkState *ck, HolKernel *k, HolTerm *const *avoid, siz
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    HolDecl *env = env_of_anchor(k, v->anchor);
+    hck_sync_epochs(ck, k, env);
     HolTerm *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1656,7 +1415,7 @@ HolTerm *hol_ck_variant(HolCkState *ck, HolKernel *k, HolTerm *const *avoid, siz
     if (!res) {
         hk_fail(k, HOL_REFUSED, HOL_R_VARIANT_NOT_VAR);
     } else {
-        out = (res == margs[1]) ? v : dec_tm(ck, k, env_of_anchor(k, v->anchor), res);
+        out = (res == margs[1]) ? v : dec_tm(ck, k, env, res);
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
 
@@ -1666,8 +1425,19 @@ done:
     return out;
 }
 
+static bool hck_opt_join_tmpairs(HolDecl *base, const HolTmPair *p, size_t n, HolDecl **out) {
+    HolDecl *anc = base;
+    for (size_t i = 0; i < n; ++i) {
+        if (hk_anchor_join(anc, p[i].t->anchor, &anc) < 0 ||
+            hk_anchor_join(anc, p[i].x->anchor, &anc) < 0)
+            return false;
+    }
+    *out = anc;
+    return true;
+}
+
 static HolTerm *hol_ck_vsubst_run(HolCkState *ck, HolKernel *k, const HolTmPair *p, size_t n,
-                                  HolTerm *tm) {
+                                  HolTerm *tm, HolDecl *opt_anc, bool anc_ok) {
     rc_kh_lock();
     hck_init_runtime_locked();
     rc_kh_call_begin_locked();
@@ -1676,7 +1446,7 @@ static HolTerm *hol_ck_vsubst_run(HolCkState *ck, HolKernel *k, const HolTmPair 
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, anc_ok ? env_of_anchor(k, opt_anc) : k->d_eq);
     HolTerm *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1696,14 +1466,12 @@ static HolTerm *hol_ck_vsubst_run(HolCkState *ck, HolKernel *k, const HolTmPair 
     if (!res || RC_TAG_symbolic(res) == C_hl_vs_bad) {
         hk_fail(k, HOL_REFUSED, HOL_R_VSUBST_BAD);
     } else {
-        HolDecl *anc = tm->anchor;
-        for (size_t i = 0; i < n; ++i) {
-            if (!hck_join_anchor(k, anc, p[i].t->anchor, &anc) ||
-                !hck_join_anchor(k, anc, p[i].x->anchor, &anc))
-                goto done;
+        if (!anc_ok) {
+            hk_fail(k, HOL_FOREIGN, HOL_R_INCOMPATIBLE_ENV);
+            goto done;
         }
         T *rv = RC_KID_symbolic(res, 0);
-        out = (rv == margs[1]) ? tm : dec_tm(ck, k, env_of_anchor(k, anc), rv);
+        out = (rv == margs[1]) ? tm : dec_tm(ck, k, env_of_anchor(k, opt_anc), rv);
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
 
@@ -1717,7 +1485,9 @@ HolTerm *hol_ck_vsubst(HolCkState *ck, HolKernel *k, const HolTmPair *p, size_t 
                        HolTerm *tm) {
     if (n == 0u)
         return tm;
-    return hol_ck_vsubst_run(ck, k, p, n, tm);
+    HolDecl *opt_anc = NULL;
+    bool anc_ok = hck_opt_join_tmpairs(tm->anchor, p, n, &opt_anc);
+    return hol_ck_vsubst_run(ck, k, p, n, tm, opt_anc, anc_ok);
 }
 
 static HolTerm *hol_ck_inst_run(HolCkState *ck, HolKernel *k, const HolTyPair *p, size_t n,
@@ -1730,7 +1500,8 @@ static HolTerm *hol_ck_inst_run(HolCkState *ck, HolKernel *k, const HolTyPair *p
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    HolDecl *env = env_of_anchor(k, anc);
+    hck_sync_epochs(ck, k, env);
     HolTerm *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1748,7 +1519,7 @@ static HolTerm *hol_ck_inst_run(HolCkState *ck, HolKernel *k, const HolTyPair *p
     ++ck->stats.calls;
 
     if (res) {
-        out = (res == margs[1]) ? tm : dec_tm(ck, k, env_of_anchor(k, anc), res);
+        out = (res == margs[1]) ? tm : dec_tm(ck, k, env, res);
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
 
@@ -1781,7 +1552,8 @@ HolThm *hol_ck_REFL(HolCkState *ck, HolKernel *k, HolTerm *tm) {
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    HolDecl *env = env_of_anchor(k, tm->anchor);
+    hck_sync_epochs(ck, k, env);
     HolThm *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1799,7 +1571,7 @@ HolThm *hol_ck_REFL(HolCkState *ck, HolKernel *k, HolTerm *tm) {
     ++ck->stats.calls;
 
     if (res) {
-        out = dec_sequent(ck, k, env_of_anchor(k, tm->anchor), NULL, tm->anchor, false, res);
+        out = dec_sequent(ck, k, env, NULL, tm->anchor, false, res);
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
 
@@ -1822,7 +1594,8 @@ static HolThm *hck_binary_kr(HolCkState *ck, HolKernel *k, int judgment,
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    HolDecl *env = env_of_anchor(k, anc);
+    hck_sync_epochs(ck, k, env);
     HolThm *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1846,7 +1619,7 @@ static HolThm *hck_binary_kr(HolCkState *ck, HolKernel *k, int judgment,
     } else {
         HolDeps *deps = hk_deps_union(k, a->deps, b->deps);
         if (!HOL_ERR(k))
-            out = dec_sequent(ck, k, env_of_anchor(k, anc), deps, anc, true,
+            out = dec_sequent(ck, k, env, deps, anc, true,
                               RC_KID_symbolic(res, 0));
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
@@ -1881,7 +1654,8 @@ HolThm *hol_ck_ABS(HolCkState *ck, HolKernel *k, HolTerm *v, HolThm *th) {
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    HolDecl *env = env_of_anchor(k, anc);
+    hck_sync_epochs(ck, k, env);
     HolThm *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1904,7 +1678,7 @@ HolThm *hol_ck_ABS(HolCkState *ck, HolKernel *k, HolTerm *v, HolThm *th) {
                           : HOL_R_ABS_FREE_IN_HYP;
         hk_fail(k, HOL_REFUSED, r);
     } else {
-        out = dec_sequent(ck, k, env_of_anchor(k, anc), th->deps, anc, false,
+        out = dec_sequent(ck, k, env, th->deps, anc, false,
                           RC_KID_symbolic(res, 0));
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
@@ -1924,7 +1698,8 @@ HolThm *hol_ck_BETA(HolCkState *ck, HolKernel *k, HolTerm *tm) {
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    HolDecl *env = env_of_anchor(k, tm->anchor);
+    hck_sync_epochs(ck, k, env);
     HolThm *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1944,7 +1719,7 @@ HolThm *hol_ck_BETA(HolCkState *ck, HolKernel *k, HolTerm *tm) {
     if (!res || RC_TAG_symbolic(res) == C_hl_fail) {
         hk_fail(k, HOL_REFUSED, HOL_R_BETA);
     } else {
-        out = dec_sequent(ck, k, env_of_anchor(k, tm->anchor), NULL, tm->anchor, false,
+        out = dec_sequent(ck, k, env, NULL, tm->anchor, false,
                           RC_KID_symbolic(res, 0));
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
@@ -1964,7 +1739,8 @@ HolThm *hol_ck_ASSUME(HolCkState *ck, HolKernel *k, HolTerm *tm) {
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    HolDecl *env = env_of_anchor(k, tm->anchor);
+    hck_sync_epochs(ck, k, env);
     HolThm *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -1984,7 +1760,7 @@ HolThm *hol_ck_ASSUME(HolCkState *ck, HolKernel *k, HolTerm *tm) {
     if (!res || RC_TAG_symbolic(res) == C_hl_fail) {
         hk_fail(k, HOL_REFUSED, HOL_R_ASSUME_NOT_BOOL);
     } else {
-        out = dec_sequent(ck, k, env_of_anchor(k, tm->anchor), NULL, tm->anchor, false,
+        out = dec_sequent(ck, k, env, NULL, tm->anchor, false,
                           RC_KID_symbolic(res, 0));
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
@@ -2007,7 +1783,8 @@ HolThm *hol_ck_DEDUCT_ANTISYM_RULE(HolCkState *ck, HolKernel *k, HolThm *a, HolT
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    HolDecl *env = env_of_anchor(k, anc);
+    hck_sync_epochs(ck, k, env);
     HolThm *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -2027,7 +1804,7 @@ HolThm *hol_ck_DEDUCT_ANTISYM_RULE(HolCkState *ck, HolKernel *k, HolThm *a, HolT
     if (res) {
         HolDeps *deps = hk_deps_union(k, a->deps, b->deps);
         if (!HOL_ERR(k))
-            out = dec_sequent(ck, k, env_of_anchor(k, anc), deps, anc, false, res);
+            out = dec_sequent(ck, k, env, deps, anc, false, res);
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
 
@@ -2047,7 +1824,8 @@ static HolThm *hol_ck_INST_TYPE_run(HolCkState *ck, HolKernel *k, const HolTyPai
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    HolDecl *env = env_of_anchor(k, anc);
+    hck_sync_epochs(ck, k, env);
     HolThm *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -2065,7 +1843,7 @@ static HolThm *hol_ck_INST_TYPE_run(HolCkState *ck, HolKernel *k, const HolTyPai
     ++ck->stats.calls;
 
     if (res) {
-        out = dec_sequent(ck, k, env_of_anchor(k, anc), th->deps, anc, false, res);
+        out = dec_sequent(ck, k, env, th->deps, anc, false, res);
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
 
@@ -2089,7 +1867,7 @@ HolThm *hol_ck_INST_TYPE(HolCkState *ck, HolKernel *k, const HolTyPair *p, size_
 }
 
 static HolThm *hol_ck_INST_run(HolCkState *ck, HolKernel *k, const HolTmPair *p, size_t n,
-                               HolThm *th) {
+                               HolThm *th, HolDecl *opt_anc, bool anc_ok) {
     rc_kh_lock();
     hck_init_runtime_locked();
     rc_kh_call_begin_locked();
@@ -2098,7 +1876,7 @@ static HolThm *hol_ck_INST_run(HolCkState *ck, HolKernel *k, const HolTmPair *p,
         return NULL;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, anc_ok ? env_of_anchor(k, opt_anc) : k->d_eq);
     HolThm *out = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
@@ -2118,13 +1896,11 @@ static HolThm *hol_ck_INST_run(HolCkState *ck, HolKernel *k, const HolTmPair *p,
     if (!res || RC_TAG_symbolic(res) == C_hl_fail) {
         hk_fail(k, HOL_REFUSED, HOL_R_VSUBST_BAD);
     } else {
-        HolDecl *anc = th->anchor;
-        for (size_t i = 0; i < n; ++i) {
-            if (!hck_join_anchor(k, anc, p[i].t->anchor, &anc) ||
-                !hck_join_anchor(k, anc, p[i].x->anchor, &anc))
-                goto done;
+        if (!anc_ok) {
+            hk_fail(k, HOL_FOREIGN, HOL_R_INCOMPATIBLE_ENV);
+            goto done;
         }
-        out = dec_sequent(ck, k, env_of_anchor(k, anc), th->deps, anc, false,
+        out = dec_sequent(ck, k, env_of_anchor(k, opt_anc), th->deps, opt_anc, false,
                           RC_KID_symbolic(res, 0));
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
@@ -2139,7 +1915,9 @@ HolThm *hol_ck_INST(HolCkState *ck, HolKernel *k, const HolTmPair *p, size_t n,
                     HolThm *th) {
     if (n == 0u)
         return th;
-    return hol_ck_INST_run(ck, k, p, n, th);
+    HolDecl *opt_anc = NULL;
+    bool anc_ok = hck_opt_join_tmpairs(th->anchor, p, n, &opt_anc);
+    return hol_ck_INST_run(ck, k, p, n, th, opt_anc, anc_ok);
 }
 
 /* ── Theory extension & standard certification checks ─────────────────── */
@@ -2154,7 +1932,7 @@ bool hol_ck_check_new_type(HolCkState *ck, HolKernel *k, HolDecl *env, HolName n
         return false;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, env);
     bool ok = false;
 
     T *tcs, *ccs, *std;
@@ -2197,7 +1975,7 @@ bool hol_ck_check_new_constant(HolCkState *ck, HolKernel *k, HolDecl *env, HolNa
         return false;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, env);
     bool ok = false;
 
     T *tcs, *ccs, *std;
@@ -2241,7 +2019,7 @@ bool hol_ck_check_new_axiom(HolCkState *ck, HolKernel *k, HolDecl *env, HolTerm 
         return false;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, env);
     bool ok = false;
 
     T *tcs, *ccs, *std;
@@ -2270,6 +2048,8 @@ bool hol_ck_check_new_axiom(HolCkState *ck, HolKernel *k, HolDecl *env, HolTerm 
         hk_fail(k, HOL_POLICY, HOL_R_AXIOM_POLICY);
         goto done;
     }
+    /* Build cached standard-axiom templates against root k->d_eq for branch independence. */
+    g_hck_cur_env = k->d_eq;
     T *sargs[2] = {std, tm_v};
     T *is_std = rc_call(C_hl_std_axiom, sargs);
     int auth = 0;
@@ -2288,6 +2068,7 @@ bool hol_ck_check_new_axiom(HolCkState *ck, HolKernel *k, HolDecl *env, HolTerm 
             }
         }
     }
+    g_hck_cur_env = env;
     ck->stats.module_ns += rc_kh_now_ns() - te1;
     ck->stats.rule_apps += rc_kh_count_total() - r0;
     ++ck->stats.calls;
@@ -2317,7 +2098,7 @@ bool hol_ck_check_new_definition(HolCkState *ck, HolKernel *k, HolDecl *env, Hol
         return false;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, env);
     bool ok = false;
 
     T *tcs, *ccs, *std;
@@ -2342,10 +2123,10 @@ bool hol_ck_check_new_definition(HolCkState *ck, HolKernel *k, HolDecl *env, Hol
         /* res = hl:thy-thm(thy', hl:Sequent(tmnil, Comb(Comb(Const("="), Const(n, ty)), r))) */
         T *seq = RC_KID_symbolic(res, 1);
         T *eq_tm = RC_KID_symbolic(seq, 1);
-        T *c_tm = RC_KID_intern(RC_KID_intern(eq_tm, 0), 1);
-        T *r_tm = RC_KID_intern(eq_tm, 1);
-        HolName nm = dec_name(k, RC_KID_intern(c_tm, 0));
-        HolType *ty = nm ? dec_ty(ck, k, env, RC_KID_intern(c_tm, 1)) : NULL;
+        T *c_tm = RC_KID_s_Term(RC_KID_s_Term(eq_tm, 0), 1);
+        T *r_tm = RC_KID_s_Term(eq_tm, 1);
+        HolName nm = dec_name(k, RC_KID_s_Term(c_tm, 0));
+        HolType *ty = nm ? dec_ty(ck, k, env, RC_KID_s_Term(c_tm, 1)) : NULL;
         HolTerm *rv = ty ? dec_tm(ck, k, env, r_tm) : NULL;
         ck->stats.decode_ns += rc_kh_now_ns() - tm1;
         if (nm && ty && rv) {
@@ -2376,7 +2157,7 @@ bool hol_ck_check_new_type_definition(HolCkState *ck, HolKernel *k, HolDecl *env
         return false;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, env);
     bool ok = false;
     ck->pending_tydef_e1 = NULL;
     ck->pending_tydef_e2 = NULL;
@@ -2411,13 +2192,13 @@ bool hol_ck_check_new_type_definition(HolCkState *ck, HolKernel *k, HolDecl *env
          * th2 = Sequent([], Comb(Comb(=, Comb(P, Var("r", rty))), ...)) */
         T *e1 = RC_KID_symbolic(RC_KID_symbolic(res, 1), 1);
         T *e2 = RC_KID_symbolic(RC_KID_symbolic(res, 2), 1);
-        T *a_var = RC_KID_intern(e1, 1);
-        T *aty_v = RC_KID_intern(a_var, 1);
-        T *stvs_v = RC_KID_intern(aty_v, 1);
-        T *p_r = RC_KID_intern(RC_KID_intern(e2, 0), 1);
-        T *p_v = RC_KID_intern(p_r, 0);
-        T *r_var = RC_KID_intern(p_r, 1);
-        T *rty_v = RC_KID_intern(r_var, 1);
+        T *a_var = RC_KID_s_Term(e1, 1);
+        T *aty_v = RC_KID_s_Term(a_var, 1);
+        T *stvs_v = RC_KID_s_Type(aty_v, 1);
+        T *p_r = RC_KID_s_Term(RC_KID_s_Term(e2, 0), 1);
+        T *p_v = RC_KID_s_Term(p_r, 0);
+        T *r_var = RC_KID_s_Term(p_r, 1);
+        T *rty_v = RC_KID_s_Term(r_var, 1);
 
         bool dec_ok = true;
         for (T *p = stvs_v; RC_TAG_intern(p) == C_hl_tycons; p = RC_KID_intern(p, 1)) {
@@ -2458,7 +2239,7 @@ bool hol_ck_finish_new_type_definition(HolCkState *ck, HolKernel *k, HolDecl *en
         return false;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, dr);
     bool ok = false;
 
     T *e1 = ck->pending_tydef_e1;
@@ -2503,7 +2284,7 @@ int hol_ck_decl_standard(HolCkState *ck, HolKernel *k, HolDecl *d) {
         return -1;
     }
     rc_kh_jmp_arm_locked();
-    hck_sync_epochs(ck, k);
+    hck_sync_epochs(ck, k, d);
     int rc = -1;
     if (!hck_budget_begin(k))
         goto done;

@@ -452,7 +452,7 @@ static fv_term fv_intern(tcalc_fast_vm *vm, fv_kind kind, uint64_t val,
   return id;
 }
 
-static inline fv_term fv_mk_bvar(tcalc_fast_vm *vm, uint32_t i) { return fv_intern(vm, FV_BVAR, i, NULL, 0); }
+static inline fv_term fv_mk_bvar(tcalc_fast_vm *vm, uint64_t i) { return fv_intern(vm, FV_BVAR, i, NULL, 0); }
 static inline fv_term fv_mk_lam(tcalc_fast_vm *vm, fv_term b) { return fv_intern(vm, FV_LAM, 0, &b, 1); }
 static inline fv_term fv_mk_app(tcalc_fast_vm *vm, uint32_t sym, const fv_term *a, uint8_t na) {
   return fv_intern(vm, FV_APP, sym, a, na);
@@ -462,7 +462,7 @@ static inline fv_term fv_mk_name(tcalc_fast_vm *vm, uint64_t nid) { return fv_in
 /* -------------------------------------------------------------------------
  * O(N) DAG-memoized shiftBVar & substBVar with O(1) loose_bvar_range pruning
  * ------------------------------------------------------------------------- */
-static fv_term fv_shift_rec(tcalc_fast_vm *vm, fv_term t, int32_t delta, uint32_t cutoff) {
+static fv_term fv_shift_rec(tcalc_fast_vm *vm, fv_term t, int32_t delta, uint64_t cutoff) {
   const fv_node *n = &vm->nodes[t];
   uint32_t nlbr = FV_NODE_LBR(n);
   if (nlbr != FV_LBR_SAT && nlbr <= cutoff) {
@@ -470,10 +470,14 @@ static fv_term fv_shift_rec(tcalc_fast_vm *vm, fv_term t, int32_t delta, uint32_
     return t;
   }
   if (n->kind == FV_BVAR) {
-    int64_t nv = (int64_t)n->val + delta;
-    return fv_mk_bvar(vm, nv < 0 ? 0u : (uint32_t)nv);
+    if (n->val < cutoff) return t;
+    if (delta < 0) {
+      uint64_t d = (uint64_t)(-(int64_t)delta);
+      return fv_mk_bvar(vm, n->val < d ? 0 : n->val - d);
+    }
+    return fv_mk_bvar(vm, n->val + (uint32_t)delta);
   }
-  uint64_t mkey = ((uint64_t)t << 32) | cutoff;
+  uint64_t mkey = ((uint64_t)t << 32) | (uint32_t)cutoff;
   fv_term hit = fv_memo_get(&vm->shift_memo, mkey);
   if (hit != FV_NONE) return hit;
 
@@ -502,7 +506,7 @@ static fv_term fv_shift_rec(tcalc_fast_vm *vm, fv_term t, int32_t delta, uint32_
   return out;
 }
 
-static fv_term fv_shift_top(tcalc_fast_vm *vm, fv_term t, int32_t delta, uint32_t cutoff) {
+static fv_term fv_shift_top(tcalc_fast_vm *vm, fv_term t, int32_t delta, uint64_t cutoff) {
   const fv_node *n = &vm->nodes[t];
   uint32_t nlbr = FV_NODE_LBR(n);
   if (nlbr != FV_LBR_SAT && nlbr <= cutoff) {
@@ -513,7 +517,7 @@ static fv_term fv_shift_top(tcalc_fast_vm *vm, fv_term t, int32_t delta, uint32_
   return fv_shift_rec(vm, t, delta, cutoff);
 }
 
-static fv_term fv_subst_rec(tcalc_fast_vm *vm, fv_term t, uint32_t idx, fv_term repl) {
+static fv_term fv_subst_rec(tcalc_fast_vm *vm, fv_term t, uint64_t idx, fv_term repl) {
   const fv_node *n = &vm->nodes[t];
   uint32_t nlbr = FV_NODE_LBR(n);
   if (nlbr != FV_LBR_SAT && nlbr <= idx) {
@@ -521,12 +525,12 @@ static fv_term fv_subst_rec(tcalc_fast_vm *vm, fv_term t, uint32_t idx, fv_term 
     return t;
   }
   if (n->kind == FV_BVAR) {
-    uint32_t i = (uint32_t)n->val;
+    uint64_t i = n->val;
     if (i == idx) return repl;
     if (i > idx) return fv_mk_bvar(vm, i - 1u);
     return t;
   }
-  uint64_t mkey = ((uint64_t)t << 32) | idx;
+  uint64_t mkey = ((uint64_t)t << 32) | (uint32_t)idx;
   fv_term hit = fv_memo_get(&vm->subst_memo, mkey);
   if (hit != FV_NONE) return hit;
 
@@ -731,7 +735,14 @@ fv_term tcalc_fast_vm_import(tcalc_fast_vm *vm, tr_term t) {
         continue;
       }
       case TR_BVAR:
-        res = fv_mk_bvar(vm, tr_term_index(tc, cur));
+        /* Each generated lift increases an index by one and allocates a new
+         * 32-bit handle. Reserve enough headroom for exporting every result. */
+        if (tr_bvar_index(tc, cur) > (uint64_t)INT64_MAX - UINT32_MAX) {
+          vm->stats.unsupported = true;
+          free(stk);
+          return FV_NONE;
+        }
+        res = fv_mk_bvar(vm, tr_bvar_index(tc, cur));
         fv_imp_put(vm, cur, res);
         continue;
       case TR_LOCAL:
@@ -839,7 +850,7 @@ static tr_term fv_export_rec(tcalc_fast_vm *vm, fv_term t, tr_term *cache) {
       case FV_CODE:  cache[cur] = tr_code(tc, (int64_t)n->val); continue;
       case FV_STR:   cache[cur] = tr_string(tc, vm->strs[n->val].bytes, vm->strs[n->val].len); continue;
       case FV_NAME:  cache[cur] = tr_name(tc, (uint32_t)n->val); continue;
-      case FV_BVAR:  cache[cur] = tr_bvar(tc, (uint32_t)n->val); continue;
+      case FV_BVAR:  cache[cur] = tr_bvar(tc, n->val); continue;
       case FV_LOCAL: cache[cur] = tr_local(tc, (uint32_t)n->val); continue;
       case FV_FRESH: cache[cur] = tr_fresh(tc, (uint32_t)n->val); continue;
       case FV_LAM:
@@ -2126,7 +2137,7 @@ static void fv_print_bounded(const tcalc_fast_vm *vm, fv_term t, FILE *out, int 
       fprintf(out, "\"?str%zu\"", idx);
     return;
   }
-  if (nd->kind == FV_BVAR) { fprintf(out, "^%u", (unsigned)nd->val); return; }
+  if (nd->kind == FV_BVAR) { fprintf(out, "^%llu", (unsigned long long)nd->val); return; }
   if (nd->kind == FV_NAME) { fprintf(out, "#%u", (unsigned)nd->val); return; }
   if (nd->kind == FV_LAM) {
     if (depth <= 0) { fputs("(lam ...)", out); return; }

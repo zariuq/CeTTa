@@ -41,6 +41,7 @@ int rulec_main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--census-only")) census_only = true;
         else if (!strcmp(argv[i], "--functional")) functional_only = true;
         else if (!strcmp(argv[i], "--cache-constants")) cache_constants = true;
+        else if (!strcmp(argv[i], "--compact")) compact_code = true;
         else if (!strcmp(argv[i], "--include-rt") && i + 1 < argc) include_rt = argv[++i];
         else if ((!strcmp(argv[i], "--blocks") || !strcmp(argv[i], "--bindings")) && i + 1 < argc) blocks_file = argv[++i];
         else if (!strcmp(argv[i], "--component-prefix") && i + 1 < argc) component_prefix = argv[++i];

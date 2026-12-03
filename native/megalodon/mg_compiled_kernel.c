@@ -35,22 +35,18 @@ struct MgCkState {
     uint64_t synced_decl_len;
     uint32_t synced_assoc_len;
     uint32_t synced_withdrawal_len;
+    uint32_t synced_fill_len;
 
-    /* Name id -> T* (bit string) and reserved-check tracking. */
-    T **name_vals;
+    /* Pending Deps value computed during the most recent checked theorem/fill
+     * so the immediately following ck_sync avoids re-encoding NameSets. */
+    uint32_t pending_deps_name;
+    const MgPf *pending_deps_proof;
+    T *pending_deps_kt;
+    T *pending_deps_val;
+
+    /* Reserved-name tracking (1 byte per name id); syntax sorts are zero-copy via mg_host_views.inc. */
     uint8_t *name_reserved_added;
     uint32_t name_cap;
-
-    /* Node caches (cleared whenever store.memo_epoch or intern_epoch changes). */
-    RcPtrMap tp_map;
-    RcPtrMap tm_map;
-    RcPtrMap pf_map;
-    RcPtrMap tplist_map;
-    RcPtrMap tmlist_map;
-    RcPtrMap ctx_map;
-    /* Reverse decode caches (T* -> MgTp* or MgTm*; keys are held alive by tp_map/tm_map). */
-    RcPtrMap dec_tp_map;
-    RcPtrMap dec_tm_map;
 
     MgCkStats stats;
 };
@@ -107,40 +103,25 @@ static bool ck_budget_begin(MgCheck *c) {
 static size_t ck_mark_roots(void *state, void (*mark)(T *v)) {
     const MgCkState *ck = (const MgCkState *)state;
     size_t n = 0;
-    T *roots[8] = {ck->prims_val, ck->rs_val, ck->tt_val, ck->tenv_val,
-                   ck->kt_val, ck->sp_val, ck->sk_val, ck->thy_val};
-    for (int i = 0; i < 8; ++i) {
+    T *roots[10] = {ck->prims_val, ck->rs_val, ck->tt_val, ck->tenv_val,
+                    ck->kt_val, ck->sp_val, ck->sk_val, ck->thy_val,
+                    ck->pending_deps_kt, ck->pending_deps_val};
+    for (int i = 0; i < 10; ++i) {
         if (roots[i]) {
             if (mark)
                 mark(roots[i]);
             ++n;
         }
     }
-    for (uint32_t i = 0; i < ck->name_cap; ++i) {
-        if (ck->name_vals[i]) {
-            if (mark)
-                mark(ck->name_vals[i]);
-            ++n;
-        }
-    }
-    n += rc_ptrmap_mark(&ck->tp_map, mark);
-    n += rc_ptrmap_mark(&ck->tm_map, mark);
-    n += rc_ptrmap_mark(&ck->pf_map, mark);
-    n += rc_ptrmap_mark(&ck->tplist_map, mark);
-    n += rc_ptrmap_mark(&ck->tmlist_map, mark);
-    n += rc_ptrmap_mark(&ck->ctx_map, mark);
     return n;
 }
 
 static void ck_clear_node_caches(MgCkState *ck) {
-    rc_ptrmap_clear(&ck->tp_map);
-    rc_ptrmap_clear(&ck->tm_map);
-    rc_ptrmap_clear(&ck->pf_map);
-    rc_ptrmap_clear(&ck->tplist_map);
-    rc_ptrmap_clear(&ck->tmlist_map);
-    rc_ptrmap_clear(&ck->ctx_map);
-    rc_ptrmap_clear(&ck->dec_tp_map);
-    rc_ptrmap_clear(&ck->dec_tm_map);
+    ck->pending_deps_name = 0;
+    ck->pending_deps_proof = NULL;
+    ck->pending_deps_kt = NULL;
+    ck->pending_deps_val = NULL;
+    rc_memo_clear();
 }
 
 static void ck_clear_all_caches(MgCkState *ck) {
@@ -158,363 +139,174 @@ static void ck_clear_all_caches(MgCkState *ck) {
     ck->synced_decl_len = 0;
     ck->synced_assoc_len = 0;
     ck->synced_withdrawal_len = 0;
-    if (ck->name_vals)
-        memset(ck->name_vals, 0, ck->name_cap * sizeof(T *));
+    ck->synced_fill_len = 0;
     if (ck->name_reserved_added)
         memset(ck->name_reserved_added, 0, ck->name_cap * sizeof(uint8_t));
     ck_clear_node_caches(ck);
 }
 
-/* ── encoding: MgStore -> compiled module values ──────────────────────── */
+/* ── zero-copy boundary: MgStore <-> compiled module host views ───────── */
 
-static T *enc_name(MgCkState *ck, uint32_t id) {
-    if (id >= ck->name_cap) {
-        uint32_t ncap = ck->name_cap ? ck->name_cap : 256u;
-        while (ncap <= id)
-            ncap *= 2u;
-        T **nv = mg_sys_realloc(ck->name_vals, ncap * sizeof(T *));
-        if (!nv)
-            rc_kh_fail("out of memory for name cache");
-        memset(nv + ck->name_cap, 0, (ncap - ck->name_cap) * sizeof(T *));
-        ck->name_vals = nv;
-        uint8_t *nr = mg_sys_realloc(ck->name_reserved_added, ncap * sizeof(uint8_t));
-        if (!nr)
-            rc_kh_fail("out of memory for reserved cache");
-        memset(nr + ck->name_cap, 0, (ncap - ck->name_cap) * sizeof(uint8_t));
-        ck->name_reserved_added = nr;
-        ck->name_cap = ncap;
-    }
-    if (ck->name_vals[id])
-        return ck->name_vals[id];
-    /* Injective LSB-first bit-string encoding of uint32_t id. */
-    uint32_t bits[32];
-    int nbits = 0;
-    uint32_t v = id;
-    while (v) {
-        bits[nbits++] = v & 1u;
-        v >>= 1u;
-    }
-    T *acc = RC_NUL_intern(C_nm_nil);
-    for (int i = nbits - 1; i >= 0; --i)
-        acc = RC_MK1_intern(bits[i] ? C_nm_i : C_nm_o, acc);
-    ck->name_vals[id] = acc;
-    return acc;
+static inline T *enc_name(MgCkState *ck, uint32_t id) {
+    (void)ck;
+    return MGCK_NAME_VAL(id);
 }
 
-static uint32_t dec_name(T *v) {
-    uint32_t id = 0;
-    uint32_t bit = 0;
-    while (RC_TAG_intern(v) != C_nm_nil) {
-        if (RC_TAG_intern(v) == C_nm_i && bit < 32u)
-            id |= (1u << bit);
-        ++bit;
-        v = RC_KID_intern(v, 0);
-    }
-    return id;
+static inline T *enc_tp(MgCkState *ck, MgTp *a) {
+    (void)ck;
+    return RC_HOST_VAL(a);
 }
 
-static T *enc_tp(MgCkState *ck, MgTp *a) {
-    T *hit = rc_ptrmap_get(&ck->tp_map, a);
-    if (hit)
-        return hit;
-    T *v = NULL;
-    switch (a->tag) {
-    case MG_TP_VAR:
-        v = RC_MK1_intern(C_Tp_var, RC_IMM(a->n));
-        break;
-    case MG_TP_PROP:
-        v = RC_NUL_intern(C_Tp_prop);
-        break;
-    case MG_TP_BASE:
-        v = RC_MK1_intern(C_Tp_base, RC_IMM(a->n));
-        break;
-    case MG_TP_ARR: {
-        T *x = enc_tp(ck, a->a);
-        T *y = enc_tp(ck, a->b);
-        v = RC_MK2_intern(C_Tp_arr, x, y);
-        break;
-    }
-    case MG_TP_ALL: {
-        T *x = enc_tp(ck, a->a);
-        v = RC_MK1_intern(C_Tp_all, x);
-        break;
-    }
-    default:
-        rc_kh_fail("unknown MgTp tag");
-    }
-    if (!rc_ptrmap_put(&ck->tp_map, a, v))
-        rc_kh_fail("out of memory for tp map");
-    (void)rc_ptrmap_put(&ck->dec_tp_map, v, a);
-    return v;
-}
-
-static T *enc_tm(MgCkState *ck, MgTm *m) {
-    T *hit = rc_ptrmap_get(&ck->tm_map, m);
-    if (hit)
-        return hit;
-    T *v = NULL;
-    switch (m->tag) {
-    case MG_TM_DB:
-        v = RC_MK1_intern(C_Tm_db, RC_IMM(m->n));
-        break;
-    case MG_TM_NAME:
-        v = RC_MK1_intern(C_Tm_named, enc_name(ck, m->n));
-        break;
-    case MG_TM_PRIM:
-        v = RC_MK1_intern(C_Tm_prim, RC_IMM(m->n));
-        break;
-    case MG_TM_AP: {
-        T *f = enc_tm(ck, m->f);
-        T *x = enc_tm(ck, m->x);
-        v = RC_MK2_intern(C_Tm_app, f, x);
-        break;
-    }
-    case MG_TM_LAM: {
-        T *a = enc_tp(ck, m->tp);
-        T *b = enc_tm(ck, m->f);
-        v = RC_MK2_intern(C_Tm_lam, a, b);
-        break;
-    }
-    case MG_TM_IMP: {
-        T *p = enc_tm(ck, m->f);
-        T *q = enc_tm(ck, m->x);
-        v = RC_MK2_intern(C_Tm_imp, p, q);
-        break;
-    }
-    case MG_TM_ALL: {
-        T *a = enc_tp(ck, m->tp);
-        T *b = enc_tm(ck, m->f);
-        v = RC_MK2_intern(C_Tm_all, a, b);
-        break;
-    }
-    case MG_TM_TAP: {
-        T *f = enc_tm(ck, m->f);
-        T *a = enc_tp(ck, m->tp);
-        v = RC_MK2_intern(C_Tm_typeApp, f, a);
-        break;
-    }
-    case MG_TM_TLAM: {
-        T *b = enc_tm(ck, m->f);
-        v = RC_MK1_intern(C_Tm_typeLam, b);
-        break;
-    }
-    case MG_TM_TALL: {
-        T *b = enc_tm(ck, m->f);
-        v = RC_MK1_intern(C_Tm_typeAll, b);
-        break;
-    }
-    default:
-        rc_kh_fail("unknown MgTm tag");
-    }
-    if (!rc_ptrmap_put(&ck->tm_map, m, v))
-        rc_kh_fail("out of memory for tm map");
-    (void)rc_ptrmap_put(&ck->dec_tm_map, v, m);
-    return v;
+static inline T *enc_tm(MgCkState *ck, MgTm *m) {
+    (void)ck;
+    return RC_HOST_VAL(m);
 }
 
 /* Returns NULL and sets *had_gpa = true if pf contains an automation placeholder. */
-static T *enc_pf(MgCkState *ck, const MgPf *pf, bool *had_gpa) {
-    T *hit = rc_ptrmap_get(&ck->pf_map, pf);
-    if (hit)
-        return hit;
-    T *v = NULL;
-    switch (pf->tag) {
-    case MG_PF_GPA:
+static inline T *enc_pf(MgCkState *ck, const MgPf *pf, bool *had_gpa) {
+    (void)ck;
+    if (pf->has_gpa) {
         *had_gpa = true;
         return NULL;
-    case MG_PF_HYP:
-        v = RC_MK1_intern(C_Pf_hyp, RC_IMM(pf->n));
-        break;
-    case MG_PF_KNOWN:
-        v = RC_MK1_intern(C_Pf_known, enc_name(ck, pf->n));
-        break;
-    case MG_PF_TMAP: {
-        T *d = enc_pf(ck, pf->p, had_gpa);
-        if (!d) return NULL;
-        T *m = enc_tm(ck, pf->t);
-        v = RC_MK2_intern(C_Pf_termApp, d, m);
-        break;
     }
-    case MG_PF_PFAP: {
-        T *d = enc_pf(ck, pf->p, had_gpa);
-        if (!d) return NULL;
-        T *e = enc_pf(ck, pf->q, had_gpa);
-        if (!e) return NULL;
-        v = RC_MK2_intern(C_Pf_proofApp, d, e);
-        break;
-    }
-    case MG_PF_PLAM: {
-        T *p = enc_tm(ck, pf->t);
-        T *d = enc_pf(ck, pf->p, had_gpa);
-        if (!d) return NULL;
-        v = RC_MK2_intern(C_Pf_proofLam, p, d);
-        break;
-    }
-    case MG_PF_TLAM: {
-        T *a = enc_tp(ck, pf->tp);
-        T *d = enc_pf(ck, pf->p, had_gpa);
-        if (!d) return NULL;
-        v = RC_MK2_intern(C_Pf_termLam, a, d);
-        break;
-    }
-    case MG_PF_TPAP: {
-        T *d = enc_pf(ck, pf->p, had_gpa);
-        if (!d) return NULL;
-        T *a = enc_tp(ck, pf->tp);
-        v = RC_MK2_intern(C_Pf_typeApp, d, a);
-        break;
-    }
-    case MG_PF_TPLAM: {
-        T *d = enc_pf(ck, pf->p, had_gpa);
-        if (!d) return NULL;
-        v = RC_MK1_intern(C_Pf_typeLam, d);
-        break;
-    }
-    default:
-        rc_kh_fail("unknown MgPf tag");
-    }
-    if (!rc_ptrmap_put(&ck->pf_map, pf, v))
-        rc_kh_fail("out of memory for pf map");
-    return v;
+    return RC_HOST_VAL((void *)pf);
 }
 
-static T *enc_tplist(MgCkState *ck, const MgTpList *l) {
-    if (!l)
-        return RC_NUL_intern(C_tps_nil);
-    T *hit = rc_ptrmap_get(&ck->tplist_map, l);
-    if (hit)
-        return hit;
-    T *tail = enc_tplist(ck, l->tail);
-    T *head = enc_tp(ck, l->head);
-    T *v = RC_MK2_intern(C_tps_cons, head, tail);
-    if (!rc_ptrmap_put(&ck->tplist_map, l, v))
-        rc_kh_fail("out of memory for tplist map");
-    return v;
+static inline T *enc_tplist(MgCkState *ck, const MgTpList *l) {
+    (void)ck;
+    return RC_HOST_VAL((void *)l);
 }
 
-static T *enc_tmlist(MgCkState *ck, const MgTmList *l) {
-    if (!l)
-        return RC_NUL_intern(C_tms_nil);
-    T *hit = rc_ptrmap_get(&ck->tmlist_map, l);
-    if (hit)
-        return hit;
-    T *tail = enc_tmlist(ck, l->tail);
-    T *head = enc_tm(ck, l->head);
-    T *v = RC_MK2_intern(C_tms_cons, head, tail);
-    if (!rc_ptrmap_put(&ck->tmlist_map, l, v))
-        rc_kh_fail("out of memory for tmlist map");
-    return v;
+static inline T *enc_ctx(MgCkState *ck, const MgCtx *ctx) {
+    (void)ck;
+    return RC_HOST_VAL((void *)ctx);
 }
 
-static T *enc_ctx(MgCkState *ck, const MgCtx *ctx) {
-    T *hit = rc_ptrmap_get(&ck->ctx_map, ctx);
-    if (hit)
-        return hit;
-    T *ts = enc_tplist(ck, ctx->terms);
-    T *hs = enc_tmlist(ck, ctx->hyps);
-    T *v = RC_MK3_intern(C_ctx, RC_IMM(ctx->depth), ts, hs);
-    if (!rc_ptrmap_put(&ck->ctx_map, ctx, v))
-        rc_kh_fail("out of memory for ctx map");
-    return v;
+static inline MgTp *dec_tp(MgCkState *ck, MgStore *s, T *v) {
+    (void)ck;
+    (void)s;
+    return (MgTp *)RC_HOST_PTR(v);
 }
 
-/* ── decoding: compiled module values -> MgStore ──────────────────────── */
-
-static MgTp *dec_tp(MgCkState *ck, MgStore *s, T *v) {
-    MgTp *hit = rc_ptrmap_get(&ck->dec_tp_map, v);
-    if (hit)
-        return hit;
-    MgTp *r = NULL;
-    switch (RC_TAG_intern(v)) {
-    case C_Tp_var:
-        r = mg_tp_var(s, (uint32_t)RC_IMM_VAL(RC_KID_intern(v, 0)));
-        break;
-    case C_Tp_prop:
-        r = mg_tp_prop(s);
-        break;
-    case C_Tp_base:
-        r = mg_tp_base(s, (uint32_t)RC_IMM_VAL(RC_KID_intern(v, 0)));
-        break;
-    case C_Tp_arr: {
-        MgTp *a = dec_tp(ck, s, RC_KID_intern(v, 0));
-        MgTp *b = a ? dec_tp(ck, s, RC_KID_intern(v, 1)) : NULL;
-        r = b ? mg_tp_arr(s, a, b) : NULL;
-        break;
-    }
-    case C_Tp_all: {
-        MgTp *a = dec_tp(ck, s, RC_KID_intern(v, 0));
-        r = a ? mg_tp_all(s, a) : NULL;
-        break;
-    }
-    default:
-        return NULL;
-    }
-    if (r && rc_ptrmap_put(&ck->tp_map, r, v))
-        (void)rc_ptrmap_put(&ck->dec_tp_map, v, r);
-    return r;
+static inline MgTm *dec_tm(MgCkState *ck, MgStore *s, T *v) {
+    (void)ck;
+    (void)s;
+    return (MgTm *)RC_HOST_PTR(v);
 }
 
-static MgTm *dec_tm(MgCkState *ck, MgStore *s, T *v) {
-    MgTm *hit = rc_ptrmap_get(&ck->dec_tm_map, v);
-    if (hit)
-        return hit;
-    MgTm *r = NULL;
-    switch (RC_TAG_intern(v)) {
-    case C_Tm_db:
-        r = mg_tm_db(s, (uint32_t)RC_IMM_VAL(RC_KID_intern(v, 0)));
-        break;
-    case C_Tm_named:
-        r = mg_tm_name(s, dec_name(RC_KID_intern(v, 0)));
-        break;
-    case C_Tm_prim:
-        r = mg_tm_prim(s, (uint32_t)RC_IMM_VAL(RC_KID_intern(v, 0)));
-        break;
-    case C_Tm_app: {
-        MgTm *f = dec_tm(ck, s, RC_KID_intern(v, 0));
-        MgTm *x = f ? dec_tm(ck, s, RC_KID_intern(v, 1)) : NULL;
-        r = x ? mg_tm_ap(s, f, x) : NULL;
-        break;
+/* ── encoding / decoding NameSet and Deps ─────────────────────────────── */
+
+static T *enc_nameset(MgCkState *ck, const uint32_t *ids, uint32_t count) {
+    T *acc = RC_NUL_intern(C_ns_nil);
+    for (uint32_t i = 0; i < count; ++i) {
+        T *sargs[1] = {enc_name(ck, ids[i])};
+        T *single = rc_call(C_ns_single, sargs);
+        if (!single)
+            rc_kh_fail("ns.single failed");
+        T *uargs[2] = {acc, single};
+        acc = rc_call(C_ns_union, uargs);
+        if (!acc)
+            rc_kh_fail("ns.union failed");
     }
-    case C_Tm_lam: {
-        MgTp *a = dec_tp(ck, s, RC_KID_intern(v, 0));
-        MgTm *b = a ? dec_tm(ck, s, RC_KID_intern(v, 1)) : NULL;
-        r = b ? mg_tm_lam(s, a, b) : NULL;
-        break;
+    return acc;
+}
+
+static T *enc_deps(MgCkState *ck, const uint32_t *axioms, uint32_t axiom_count,
+                   const uint32_t *holes, uint32_t hole_count) {
+    T *axs = enc_nameset(ck, axioms, axiom_count);
+    T *hs = enc_nameset(ck, holes, hole_count);
+    return RC_MK2_intern(C_deps, axs, hs);
+}
+
+static int ck_u32_cmp(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a;
+    uint32_t y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+typedef struct {
+    uint32_t *v;
+    uint32_t len, cap;
+    bool nomem;
+} CkU32Buf;
+
+static void ck_u32_push(CkU32Buf *buf, uint32_t id) {
+    if (buf->nomem)
+        return;
+    if (buf->len == buf->cap) {
+        uint32_t ncap = buf->cap ? buf->cap * 2u : 8u;
+        uint32_t *nv = mg_sys_realloc(buf->v, (size_t)ncap * sizeof(uint32_t));
+        if (!nv) {
+            buf->nomem = true;
+            return;
+        }
+        buf->v = nv;
+        buf->cap = ncap;
     }
-    case C_Tm_imp: {
-        MgTm *p = dec_tm(ck, s, RC_KID_intern(v, 0));
-        MgTm *q = p ? dec_tm(ck, s, RC_KID_intern(v, 1)) : NULL;
-        r = q ? mg_tm_imp(s, p, q) : NULL;
-        break;
+    buf->v[buf->len++] = id;
+}
+
+static void dec_nameset_walk(T *ns, uint32_t acc, uint32_t bit, CkU32Buf *buf) {
+    if (!ns || buf->nomem || RC_TAG_intern(ns) == C_ns_nil)
+        return;
+    if (RC_TAG_intern(ns) != C_ns_node)
+        return;
+    T *b = RC_KID_intern(ns, 0);
+    T *l = RC_KID_intern(ns, 1);
+    T *r = RC_KID_intern(ns, 2);
+    if (RC_TAG_symbolic(b) == C_bool_t)
+        ck_u32_push(buf, acc);
+    if (bit < 32u) {
+        if (RC_TAG_intern(l) != C_ns_nil)
+            dec_nameset_walk(l, acc, bit + 1u, buf);
+        if (RC_TAG_intern(r) != C_ns_nil)
+            dec_nameset_walk(r, acc | (1u << bit), bit + 1u, buf);
     }
-    case C_Tm_all: {
-        MgTp *a = dec_tp(ck, s, RC_KID_intern(v, 0));
-        MgTm *b = a ? dec_tm(ck, s, RC_KID_intern(v, 1)) : NULL;
-        r = b ? mg_tm_all(s, a, b) : NULL;
-        break;
+}
+
+static bool dec_nameset(T *ns, uint32_t **out_ids, uint32_t *out_count) {
+    *out_ids = NULL;
+    *out_count = 0u;
+    if (!ns || RC_TAG_intern(ns) == C_ns_nil)
+        return true;
+    CkU32Buf buf = {0};
+    dec_nameset_walk(ns, 0u, 0u, &buf);
+    if (buf.nomem) {
+        mg_sys_free(buf.v);
+        return false;
     }
-    case C_Tm_typeApp: {
-        MgTm *f = dec_tm(ck, s, RC_KID_intern(v, 0));
-        MgTp *a = f ? dec_tp(ck, s, RC_KID_intern(v, 1)) : NULL;
-        r = a ? mg_tm_tap(s, f, a) : NULL;
-        break;
+    if (buf.len > 1u)
+        qsort(buf.v, buf.len, sizeof(uint32_t), ck_u32_cmp);
+    *out_ids = buf.v;
+    *out_count = buf.len;
+    return true;
+}
+
+static bool dec_deps(T *deps_val, MgKnownDeps *out) {
+    memset(out, 0, sizeof(*out));
+    if (!deps_val || RC_TAG_intern(deps_val) != C_deps)
+        return false;
+    T *axs = RC_KID_intern(deps_val, 0);
+    T *hs = RC_KID_intern(deps_val, 1);
+    if (!dec_nameset(axs, &out->axioms, &out->axiom_count) ||
+        !dec_nameset(hs, &out->holes, &out->hole_count)) {
+        mg_known_deps_free(out);
+        return false;
     }
-    case C_Tm_typeLam: {
-        MgTm *b = dec_tm(ck, s, RC_KID_intern(v, 0));
-        r = b ? mg_tm_tlam(s, b) : NULL;
-        break;
+    return true;
+}
+
+static T *ck_take_pending_deps(MgCkState *ck, uint32_t name, const MgPf *proof, T *kt) {
+    if (ck->pending_deps_val && ck->pending_deps_name == name &&
+        ck->pending_deps_proof == proof && ck->pending_deps_kt == kt) {
+        T *v = ck->pending_deps_val;
+        ck->pending_deps_name = 0;
+        ck->pending_deps_proof = NULL;
+        ck->pending_deps_kt = NULL;
+        ck->pending_deps_val = NULL;
+        return v;
     }
-    case C_Tm_typeAll: {
-        MgTm *b = dec_tm(ck, s, RC_KID_intern(v, 0));
-        r = b ? mg_tm_tall(s, b) : NULL;
-        break;
-    }
-    default:
-        return NULL;
-    }
-    if (r && rc_ptrmap_put(&ck->tm_map, r, v))
-        (void)rc_ptrmap_put(&ck->dec_tm_map, v, r);
-    return r;
+    return NULL;
 }
 
 /* ── host relation "identity" for ADMIT-DEF-REALIZE ───────────────────── */
@@ -550,10 +342,24 @@ static T *ck_build_thy_idx(MgCkState *ck) {
     return rc_intern_node(C_thy_idx, 6, kids);
 }
 
+static void ck_ensure_reserved_cap(MgCkState *ck, uint32_t id) {
+    if (id < ck->name_cap)
+        return;
+    uint32_t ncap = ck->name_cap ? ck->name_cap : 256u;
+    while (ncap <= id)
+        ncap *= 2u;
+    uint8_t *nr = mg_sys_realloc(ck->name_reserved_added, ncap * sizeof(uint8_t));
+    if (!nr)
+        rc_kh_fail("out of memory for reserved cache");
+    memset(nr + ck->name_cap, 0, (ncap - ck->name_cap) * sizeof(uint8_t));
+    ck->name_reserved_added = nr;
+    ck->name_cap = ncap;
+}
+
 static void ck_ensure_reserved_for(MgCkState *ck, const MgTheory *t, uint32_t id) {
-    T *nv = enc_name(ck, id);
-    if (id < ck->name_cap && !ck->name_reserved_added[id] && ck_is_reserved_name(t, id)) {
-        ck->rs_val = RC_MK2_intern(C_names_cons, nv, ck->rs_val);
+    ck_ensure_reserved_cap(ck, id);
+    if (!ck->name_reserved_added[id] && ck_is_reserved_name(t, id)) {
+        ck->rs_val = RC_MK2_intern(C_names_cons, enc_name(ck, id), ck->rs_val);
         ck->name_reserved_added[id] = 1;
         ck->thy_val = ck_build_thy_idx(ck);
     }
@@ -599,6 +405,7 @@ static void ck_sync(MgCkState *ck, MgEnv env) {
         ck->rs_val = RC_NUL_intern(C_names_nil);
         for (uint32_t id = 1u; id < t->store.name_len; ++id) {
             if (ck_is_reserved_name(t, id)) {
+                ck_ensure_reserved_cap(ck, id);
                 T *nv = enc_name(ck, id);
                 ck->rs_val = RC_MK2_intern(C_names_cons, nv, ck->rs_val);
                 ck->name_reserved_added[id] = 1;
@@ -612,6 +419,7 @@ static void ck_sync(MgCkState *ck, MgEnv env) {
         ck->synced_decl_len = 0;
         ck->synced_assoc_len = 0;
         ck->synced_withdrawal_len = t->withdrawal_len;
+        ck->synced_fill_len = 0;
         ck->has_base = true;
     }
 
@@ -654,9 +462,46 @@ static void ck_sync(MgCkState *ck, MgEnv env) {
                 tt_changed = true;
                 break;
             }
-            case MG_DECL_AXIOM:
+            case MG_DECL_AXIOM: {
+                T *sargs[1] = {nm};
+                T *ax = rc_call(C_ns_single, sargs);
+                T *dval = RC_MK2_intern(C_deps, ax, RC_NUL_intern(C_ns_nil));
+                T *args[5] = {ck->kt_val, nm, RC_MK1_intern(C_ke_known, enc_tm(ck, d->prop)),
+                              RC_NUL_symbolic(C_ka_axiom), dval};
+                ck->kt_val = rc_call(C_kt_put, args);
+                break;
+            }
+            case MG_DECL_HOLE: {
+                T *auth_val;
+                T *dval;
+                if (d->filled_rev <= rev) {
+                    auth_val = RC_NUL_symbolic(C_ka_thm);
+                    dval = enc_deps(ck, d->fill_axioms, d->fill_axiom_count,
+                                    d->fill_holes, d->fill_hole_count);
+                } else {
+                    T *sargs[1] = {nm};
+                    T *hs = rc_call(C_ns_single, sargs);
+                    auth_val = RC_NUL_symbolic(C_ka_hole);
+                    dval = RC_MK2_intern(C_deps, RC_NUL_intern(C_ns_nil), hs);
+                }
+                T *args[5] = {ck->kt_val, nm, RC_MK1_intern(C_ke_known, enc_tm(ck, d->prop)),
+                              auth_val, dval};
+                ck->kt_val = rc_call(C_kt_put, args);
+                break;
+            }
             case MG_DECL_THEOREM: {
-                T *args[3] = {ck->kt_val, nm, RC_MK1_intern(C_ke_known, enc_tm(ck, d->prop))};
+                T *dval = NULL;
+                if (d->filled_rev <= rev) {
+                    dval = enc_deps(ck, d->fill_axioms, d->fill_axiom_count,
+                                    d->fill_holes, d->fill_hole_count);
+                } else {
+                    dval = ck_take_pending_deps(ck, d->name, d->proof, ck->kt_val);
+                    if (!dval)
+                        dval = enc_deps(ck, d->known_axioms, d->known_axiom_count,
+                                        d->known_holes, d->known_hole_count);
+                }
+                T *args[5] = {ck->kt_val, nm, RC_MK1_intern(C_ke_known, enc_tm(ck, d->prop)),
+                              RC_NUL_symbolic(C_ka_thm), dval};
                 ck->kt_val = rc_call(C_kt_put, args);
                 break;
             }
@@ -670,6 +515,28 @@ static void ck_sync(MgCkState *ck, MgEnv env) {
         ++next_decl;
     }
     ck->synced_decl_len = next_decl;
+
+    /* Incrementally replay hole fills / theorem upgrades up to snapshot `rev`. */
+    uint32_t next_fill = ck->synced_fill_len;
+    while (next_fill < t->fill_len) {
+        const MgHoleFill *hf = &t->fills[next_fill];
+        if (hf->rev > rev)
+            break;
+        const MgDecl *d = hf->decl;
+        if (d && mg_env_decl_visible(env, d)) {
+            T *nm = enc_name(ck, d->name);
+            T *dval = ck_take_pending_deps(ck, d->name, d->fill_proof, ck->kt_val);
+            if (!dval)
+                dval = enc_deps(ck, d->fill_axioms, d->fill_axiom_count,
+                                d->fill_holes, d->fill_hole_count);
+            T *args[5] = {ck->kt_val, nm, RC_MK1_intern(C_ke_known, enc_tm(ck, d->prop)),
+                          RC_NUL_symbolic(C_ka_thm), dval};
+            ck->kt_val = rc_call(C_kt_put, args);
+            changed = true;
+        }
+        ++next_fill;
+    }
+    ck->synced_fill_len = next_fill;
     ck->synced_rev = rev;
 
     if (tt_changed || !ck->tenv_val)
@@ -688,6 +555,7 @@ static void ck_init_runtime_locked(void) {
 
 static void ck_finish_call_locked(bool failed) {
     g_ck_cur_check = NULL;
+    g_ck_cur_store = NULL;
     g_ck_cur_item = NULL;
     g_ck_cur_identity_known = false;
     g_ck_cur_identity_ok = false;
@@ -701,15 +569,6 @@ static MgCkState *ck_new_locked(void) {
     if (!ck)
         return NULL;
     memset(ck, 0, sizeof(*ck));
-    RcAllocOps ops = {mg_sys_alloc, mg_sys_free};
-    rc_ptrmap_init(&ck->tp_map, ops);
-    rc_ptrmap_init(&ck->tm_map, ops);
-    rc_ptrmap_init(&ck->pf_map, ops);
-    rc_ptrmap_init(&ck->tplist_map, ops);
-    rc_ptrmap_init(&ck->tmlist_map, ops);
-    rc_ptrmap_init(&ck->ctx_map, ops);
-    rc_ptrmap_init(&ck->dec_tp_map, ops);
-    rc_ptrmap_init(&ck->dec_tm_map, ops);
     ck_init_runtime_locked();
     ck->client.mark_roots = ck_mark_roots;
     ck->client.state = ck;
@@ -739,16 +598,8 @@ void mg_ck_free(MgCkState *ck) {
     if (!ck)
         return;
     rc_kh_lock();
-    mg_sys_free(ck->name_vals);
     mg_sys_free(ck->name_reserved_added);
-    rc_ptrmap_free(&ck->tp_map);
-    rc_ptrmap_free(&ck->tm_map);
-    rc_ptrmap_free(&ck->pf_map);
-    rc_ptrmap_free(&ck->tplist_map);
-    rc_ptrmap_free(&ck->tmlist_map);
-    rc_ptrmap_free(&ck->ctx_map);
-    rc_ptrmap_free(&ck->dec_tp_map);
-    rc_ptrmap_free(&ck->dec_tm_map);
+    rc_memo_clear();
     rc_kh_unregister_client_locked(&ck->client);
     rc_kh_unlock();
     mg_sys_free(ck);
@@ -798,7 +649,10 @@ static bool ck_name_withdrawn(MgEnv env, uint32_t name, MgNamespace ns) {
     return !mg_env_decl_visible(env, n->decl[ns]);
 }
 
-MgStatus mg_ck_item_check(MgCkState *ck, MgCheck *c, const MgItem *item) {
+MgStatus mg_ck_item_check_deps(MgCkState *ck, MgCheck *c, const MgItem *item,
+                               MgKnownDeps *out_deps) {
+    if (out_deps)
+        memset(out_deps, 0, sizeof(*out_deps));
     if (!item)
         return MG_MALFORMED;
     /* Protected-fragment / shape check preserves MG_MALFORMED vs MG_REFUSED. */
@@ -812,9 +666,14 @@ MgStatus mg_ck_item_check(MgCkState *ck, MgCheck *c, const MgItem *item) {
             return mg_fail(c, MG_MALFORMED, "item outside the protected fragment"), MG_MALFORMED;
         break;
     case MG_ITEM_KNOWN:
+    case MG_ITEM_HOLE:
     case MG_ITEM_CONJECTURE:
         if (!item->prop || !mg_tm_protected(item->prop))
             return mg_fail(c, MG_MALFORMED, "proposition outside the protected fragment"), MG_MALFORMED;
+        break;
+    case MG_ITEM_FILL_HOLE:
+        if (!item->proof || !item->proof->payload_protected)
+            return mg_fail(c, MG_MALFORMED, "proof outside the protected fragment"), MG_MALFORMED;
         break;
     case MG_ITEM_THEOREM:
         if (!item->prop || !item->proof || !mg_tm_protected(item->prop) ||
@@ -845,6 +704,7 @@ MgStatus mg_ck_item_check(MgCkState *ck, MgCheck *c, const MgItem *item) {
     ck_init_runtime_locked();
     rc_kh_call_begin_locked();
     g_ck_cur_check = c;
+    g_ck_cur_store = &c->env.theory->store;
     g_ck_cur_item = item;
     g_ck_cur_name_val = NULL;
     g_ck_cur_tp_val = NULL;
@@ -860,6 +720,10 @@ MgStatus mg_ck_item_check(MgCkState *ck, MgCheck *c, const MgItem *item) {
     rc_kh_jmp_arm_locked();
 
     ck_sync(ck, c->env);
+    ck->pending_deps_name = 0;
+    ck->pending_deps_proof = NULL;
+    ck->pending_deps_kt = NULL;
+    ck->pending_deps_val = NULL;
 
     uint64_t te0 = rc_kh_now_ns();
     int j = -1;
@@ -907,6 +771,34 @@ MgStatus mg_ck_item_check(MgCkState *ck, MgCheck *c, const MgItem *item) {
         args[1] = enc_name(ck, item->name);
         args[2] = enc_tm(ck, item->prop);
         break;
+    case MG_ITEM_HOLE:
+        if (!item->name || ck_name_withdrawn(c->env, item->name, MG_NS_KNOWN)) {
+            status = MG_REFUSED;
+            mg_fail(c, MG_REFUSED, "name is not fresh");
+            goto done;
+        }
+        ck_ensure_reserved_for(ck, c->env.theory, item->name);
+        j = C_thy_admit_hole;
+        args[0] = ck->thy_val;
+        args[1] = enc_name(ck, item->name);
+        args[2] = enc_tm(ck, item->prop);
+        break;
+    case MG_ITEM_FILL_HOLE:
+        if (!item->name || ck_name_withdrawn(c->env, item->name, MG_NS_KNOWN)) {
+            status = MG_REFUSED;
+            mg_fail(c, MG_REFUSED, "target is not an open hole");
+            goto done;
+        }
+        j = C_thy_fill_hole;
+        args[0] = ck->thy_val;
+        args[1] = enc_name(ck, item->name);
+        args[2] = enc_pf(ck, item->proof, &had_gpa);
+        if (had_gpa) {
+            status = MG_REFUSED;
+            mg_fail(c, MG_REFUSED, "automation placeholder is not a proof");
+            goto done;
+        }
+        break;
     case MG_ITEM_THEOREM:
         if (!item->name || ck_name_withdrawn(c->env, item->name, MG_NS_KNOWN)) {
             status = MG_REFUSED;
@@ -941,15 +833,60 @@ MgStatus mg_ck_item_check(MgCkState *ck, MgCheck *c, const MgItem *item) {
 
     uint64_t r0 = rc_kh_count_total();
     T *res = NULL;
+    T *deps_val = NULL;
     if (item->kind == MG_ITEM_THEOREM && c->env.theory->reference_conversion) {
         T *fr_args[2] = {ck->thy_val, args[1]};
         T *fr = rc_call(C_thy_fresh_known, fr_args);
         if (fr && RC_TAG_symbolic(fr) == C_bool_t) {
             T *targs[3] = {ck->thy_val, args[2], args[3]};
             res = rc_call(C_thm_check, targs);
+            if (res) {
+                rc_kh_budget_setup(NULL, 0, 0, NULL, NULL);
+                T *pargs[2] = {ck->kt_val, args[3]};
+                T *d1 = rc_call(C_pf_deps, pargs);
+                if (d1) {
+                    T *rargs[2] = {ck->kt_val, d1};
+                    deps_val = rc_call(C_deps_resolve, rargs);
+                }
+            }
+        }
+    } else if (item->kind == MG_ITEM_FILL_HOLE && c->env.theory->reference_conversion) {
+        T *margs[2] = {ck->kt_val, args[1]};
+        T *meta = rc_call(C_kt_get_meta, margs);
+        if (meta && RC_TAG_intern(meta) == C_km_entry &&
+            RC_TAG_symbolic(RC_KID_intern(meta, 1)) == C_ka_hole) {
+            T *prop_val = RC_KID_intern(meta, 0);
+            T *targs[3] = {ck->thy_val, prop_val, args[2]};
+            T *ok = rc_call(C_thm_check, targs);
+            if (ok) {
+                rc_kh_budget_setup(NULL, 0, 0, NULL, NULL);
+                T *pargs[2] = {ck->kt_val, args[2]};
+                T *d1 = rc_call(C_pf_deps, pargs);
+                T *d2 = NULL;
+                if (d1) {
+                    T *rargs[2] = {ck->kt_val, d1};
+                    d2 = rc_call(C_deps_resolve, rargs);
+                }
+                if (d2 && RC_TAG_intern(d2) == C_deps) {
+                    T *hargs[2] = {RC_KID_intern(d2, 1), args[1]};
+                    T *cyc = rc_call(C_ns_has, hargs);
+                    if (cyc && RC_TAG_symbolic(cyc) == C_bool_f) {
+                        res = ok;
+                        deps_val = d2;
+                    }
+                }
+            }
         }
     } else {
         res = rc_call(j, args);
+        if (res && (item->kind == MG_ITEM_THEOREM || item->kind == MG_ITEM_FILL_HOLE)) {
+            rc_kh_budget_setup(NULL, 0, 0, NULL, NULL);
+            T *kt2 = RC_KID_intern(res, 3);
+            T *margs[2] = {kt2, args[1]};
+            T *meta = rc_call(C_kt_get_meta, margs);
+            if (meta && RC_TAG_intern(meta) == C_km_entry)
+                deps_val = RC_KID_intern(meta, 2);
+        }
     }
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
@@ -963,9 +900,11 @@ MgStatus mg_ck_item_check(MgCkState *ck, MgCheck *c, const MgItem *item) {
             if (item->kind == MG_ITEM_PARAMETER || item->kind == MG_ITEM_DEFINITION) {
                 if (!mg_theory_name_fresh(c->env.theory, item->name, MG_NS_TERM))
                     why = "name is not fresh";
-            } else if (item->kind == MG_ITEM_KNOWN) {
+            } else if (item->kind == MG_ITEM_KNOWN || item->kind == MG_ITEM_HOLE) {
                 if (!mg_theory_name_fresh(c->env.theory, item->name, MG_NS_KNOWN))
                     why = "name is not fresh";
+            } else if (item->kind == MG_ITEM_FILL_HOLE) {
+                why = "hole fill refused (not an open hole, invalid proof, or cyclic)";
             } else if (item->kind == MG_ITEM_THEOREM) {
                 if (!mg_theory_name_fresh(c->env.theory, item->name, MG_NS_KNOWN))
                     why = "name is not fresh";
@@ -974,6 +913,16 @@ MgStatus mg_ck_item_check(MgCkState *ck, MgCheck *c, const MgItem *item) {
             }
             mg_fail(c, MG_REFUSED, why);
         }
+    } else if (deps_val) {
+        ck->pending_deps_name = item->name;
+        ck->pending_deps_proof = item->proof;
+        ck->pending_deps_kt = ck->kt_val;
+        ck->pending_deps_val = deps_val;
+        if (out_deps && !dec_deps(deps_val, out_deps)) {
+            status = MG_NOMEM;
+            mg_fail(c, MG_NOMEM, "allocation");
+        }
+        ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
 
 done:
@@ -982,7 +931,14 @@ done:
     return status;
 }
 
-MgStatus mg_ck_check_theorem_proof(MgCkState *ck, MgCheck *c, MgTm *claim, MgPf *proof) {
+MgStatus mg_ck_item_check(MgCkState *ck, MgCheck *c, const MgItem *item) {
+    return mg_ck_item_check_deps(ck, c, item, NULL);
+}
+
+MgStatus mg_ck_check_theorem_proof_deps(MgCkState *ck, MgCheck *c, MgTm *claim, MgPf *proof,
+                                        MgKnownDeps *out_deps) {
+    if (out_deps)
+        memset(out_deps, 0, sizeof(*out_deps));
     if (!claim || !proof)
         return MG_MALFORMED;
     if (!mg_tm_protected(claim) || !proof->payload_protected)
@@ -992,6 +948,7 @@ MgStatus mg_ck_check_theorem_proof(MgCkState *ck, MgCheck *c, MgTm *claim, MgPf 
     ck_init_runtime_locked();
     rc_kh_call_begin_locked();
     g_ck_cur_check = c;
+    g_ck_cur_store = &c->env.theory->store;
     g_ck_cur_item = NULL;
 
     MgStatus status = MG_OK;
@@ -1023,7 +980,23 @@ MgStatus mg_ck_check_theorem_proof(MgCkState *ck, MgCheck *c, MgTm *claim, MgPf 
     }
 
     uint64_t r0 = rc_kh_count_total();
-    T *res = rc_call(c->env.theory->reference_conversion ? C_thm_check : C_thm_check_lazy, args);
+    T *res = NULL;
+    T *deps_val = NULL;
+    if (out_deps && !c->env.theory->reference_conversion) {
+        deps_val = rc_call(C_thy_check_thm_deps, args);
+        res = deps_val;
+    } else {
+        res = rc_call(c->env.theory->reference_conversion ? C_thm_check : C_thm_check_lazy, args);
+        if (res && out_deps) {
+            rc_kh_budget_setup(NULL, 0, 0, NULL, NULL);
+            T *pargs[2] = {ck->kt_val, args[2]};
+            T *d1 = rc_call(C_pf_deps, pargs);
+            if (d1) {
+                T *rargs[2] = {ck->kt_val, d1};
+                deps_val = rc_call(C_deps_resolve, rargs);
+            }
+        }
+    }
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
     ck->stats.rule_apps += rc_kh_count_total() - r0;
@@ -1033,6 +1006,88 @@ MgStatus mg_ck_check_theorem_proof(MgCkState *ck, MgCheck *c, MgTm *claim, MgPf 
         status = (c->status != MG_OK) ? c->status : MG_REFUSED;
         if (c->status == MG_OK)
             mg_fail(c, MG_REFUSED, "proof does not prove the stated proposition");
+    } else if (out_deps) {
+        if (!deps_val || !dec_deps(deps_val, out_deps)) {
+            status = MG_NOMEM;
+            mg_fail(c, MG_NOMEM, "allocation");
+        }
+        ck->stats.decode_ns += rc_kh_now_ns() - tm1;
+    }
+
+done:
+    ck_finish_call_locked(rc_kh_fail_msg() != NULL);
+    rc_kh_unlock();
+    return status;
+}
+
+MgStatus mg_ck_check_theorem_proof(MgCkState *ck, MgCheck *c, MgTm *claim, MgPf *proof) {
+    return mg_ck_check_theorem_proof_deps(ck, c, claim, proof, NULL);
+}
+
+MgStatus mg_ck_known_meta(MgCkState *ck, MgCheck *c, uint32_t name,
+                          MgKnownAuth *out_auth, MgKnownDeps *out_deps) {
+    if (out_deps)
+        memset(out_deps, 0, sizeof(*out_deps));
+    if (!name)
+        return mg_fail(c, MG_REFUSED, "unknown known"), MG_REFUSED;
+
+    rc_kh_lock();
+    ck_init_runtime_locked();
+    rc_kh_call_begin_locked();
+    g_ck_cur_check = c;
+    g_ck_cur_store = &c->env.theory->store;
+    g_ck_cur_item = NULL;
+
+    MgStatus status = MG_OK;
+    if (setjmp(rc_kh_jmp) != 0) {
+        status = ck_fail_status(c);
+        goto done;
+    }
+    rc_kh_jmp_arm_locked();
+
+    ck_sync(ck, c->env);
+    if (ck_name_withdrawn(c->env, name, MG_NS_KNOWN)) {
+        status = MG_REFUSED;
+        mg_fail(c, MG_REFUSED, "known was withdrawn");
+        goto done;
+    }
+
+    uint64_t te0 = rc_kh_now_ns();
+    T *args[2] = {ck->thy_val, enc_name(ck, name)};
+    uint64_t te1 = rc_kh_now_ns();
+    ck->stats.encode_ns += te1 - te0;
+
+    if (!ck_budget_begin(c)) {
+        status = c->status;
+        goto done;
+    }
+
+    uint64_t r0 = rc_kh_count_total();
+    T *res = rc_call(C_thy_known_meta, args);
+    uint64_t tm1 = rc_kh_now_ns();
+    ck->stats.module_ns += tm1 - te1;
+    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ++ck->stats.calls;
+
+    if (!res || RC_TAG_intern(res) != C_km_entry) {
+        status = (c->status != MG_OK) ? c->status : MG_REFUSED;
+        if (c->status == MG_OK)
+            mg_fail(c, MG_REFUSED, "unknown known");
+    } else {
+        if (out_auth) {
+            uint16_t atag = RC_TAG_symbolic(RC_KID_intern(res, 1));
+            if (atag == C_ka_axiom)
+                *out_auth = MG_AUTH_AXIOM;
+            else if (atag == C_ka_hole)
+                *out_auth = MG_AUTH_HOLE;
+            else
+                *out_auth = MG_AUTH_THM;
+        }
+        if (out_deps && !dec_deps(RC_KID_intern(res, 2), out_deps)) {
+            status = MG_NOMEM;
+            mg_fail(c, MG_NOMEM, "allocation");
+        }
+        ck->stats.decode_ns += rc_kh_now_ns() - tm1;
     }
 
 done:
@@ -1048,6 +1103,7 @@ MgTp *mg_ck_infer(MgCkState *ck, MgCheck *c, uint32_t depth, MgTpList *terms, Mg
     ck_init_runtime_locked();
     rc_kh_call_begin_locked();
     g_ck_cur_check = c;
+    g_ck_cur_store = &c->env.theory->store;
     g_ck_cur_item = NULL;
 
     MgTp *out = NULL;
@@ -1101,6 +1157,7 @@ bool mg_ck_isprop(MgCkState *ck, MgCheck *c, uint32_t depth, MgTpList *terms, Mg
     ck_init_runtime_locked();
     rc_kh_call_begin_locked();
     g_ck_cur_check = c;
+    g_ck_cur_store = &c->env.theory->store;
     g_ck_cur_item = NULL;
 
     bool ok = false;
@@ -1145,6 +1202,7 @@ MgStatus mg_ck_conv(MgCkState *ck, MgCheck *c, uint32_t depth, MgTpList *terms,
     ck_init_runtime_locked();
     rc_kh_call_begin_locked();
     g_ck_cur_check = c;
+    g_ck_cur_store = &c->env.theory->store;
     g_ck_cur_item = NULL;
 
     MgStatus status = MG_OK;
@@ -1204,6 +1262,7 @@ MgStatus mg_ck_conv_typed(MgCkState *ck, MgCheck *c, MgTm *a, MgTm *b, bool *equ
     ck_init_runtime_locked();
     rc_kh_call_begin_locked();
     g_ck_cur_check = c;
+    g_ck_cur_store = &c->env.theory->store;
     g_ck_cur_item = NULL;
 
     MgStatus status = MG_OK;
@@ -1260,6 +1319,7 @@ MgTm *mg_ck_tm_nf(MgCkState *ck, MgCheck *c, MgTm *m) {
     ck_init_runtime_locked();
     rc_kh_call_begin_locked();
     g_ck_cur_check = c;
+    g_ck_cur_store = &c->env.theory->store;
     g_ck_cur_item = NULL;
 
     MgTm *out = NULL;
@@ -1312,6 +1372,7 @@ MgTm *mg_ck_tm_normalize(MgCkState *ck, MgCheck *c, MgTm *m) {
     ck_init_runtime_locked();
     rc_kh_call_begin_locked();
     g_ck_cur_check = c;
+    g_ck_cur_store = &c->env.theory->store;
     g_ck_cur_item = NULL;
 
     MgTm *out = NULL;
@@ -1364,6 +1425,7 @@ MgStatus mg_ck_infer_proof(MgCkState *ck, MgCheck *c, MgCtx *ctx, MgPf *proof,
     ck_init_runtime_locked();
     rc_kh_call_begin_locked();
     g_ck_cur_check = c;
+    g_ck_cur_store = &c->env.theory->store;
     g_ck_cur_item = NULL;
 
     MgStatus status = MG_OK;

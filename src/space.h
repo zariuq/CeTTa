@@ -929,6 +929,7 @@ void space_discard_native_logical_view(Space *s);
  * for invalidating either descriptor when its corresponding row class changes. */
 void space_discard_native_logical_view_preserving_dispatch(Space *s);
 void space_note_external_backend_mutation(Space *s);
+void space_note_write_authority_change(Space *s);
 Space *space_heap_clone_shallow(Space *src);
 typedef enum {
     SPACE_ADDITIVE_COPY_UNSUPPORTED = 0,
@@ -944,7 +945,20 @@ typedef enum {
  * concurrent scope; ordered raw rows retain their relative order. */
 SpaceAdditiveCopyResult space_heap_additive_copy(
     TermUniverse *destination_universe, Space *left, Space *right, Space **out);
-void space_replace_contents(Space *dst, Space *src);
+typedef struct {
+    Space *destination, *source;
+    const Space *overlay_base;
+    struct SpaceHeadClocks *write_seals;
+    Space **added_dependencies;
+    uint32_t added_count;
+} SpaceReplacement;
+/* The caller serializes the whole prepare/publish interval. Preparation
+ * retains logical contents on failure. Discard releases staged ownership. */
+bool space_prepare_replacements(SpaceReplacement *, size_t,
+                                Space *(*project)(void *, Space *), void *context);
+void space_commit_replacement(SpaceReplacement *);
+void space_discard_replacement(SpaceReplacement *);
+bool space_replace_contents(Space *dst, Space *src);
 const char *space_kind_name(SpaceKind kind);
 bool space_kind_from_name(const char *name, SpaceKind *out);
 void space_set_strict(Space *s, bool strict);
@@ -1932,6 +1946,8 @@ Atom *registry_lookup_id_hinted(Registry *r, SymbolId key, uint32_t *hint);
 void registry_bind(Registry *r, const char *name, Atom *value);
 Atom *registry_lookup(Registry *r, const char *name);
 bool registry_bind_name(Registry *r, Atom *name_key, Atom *value);
+/* Non-null values select source bindings. The caller serializes publication. */
+bool registry_publish_changes(Registry *dst, const Registry *src, Atom *const *values);
 Atom *registry_lookup_name(Registry *r, Atom *name_key);
 const Atom *registry_entry_name_key(const Registry *r, uint32_t index);
 

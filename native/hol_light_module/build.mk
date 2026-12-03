@@ -14,10 +14,17 @@ SRC += native/hol_light_module/hlm_instance.c
 # and malformed (a wrong checksum, cut inside a record, a wrong magic number, a byte after the end).
 # The rule compiler's own client gate: the lambda calculus compiled with and without its bindings.
 .PHONY: test-holmodule test-rulec-lambda
-test-holmodule: $(BIN) tests/rulec/holmodule/check.metta tests/rulec/holmodule/check.expected
+test-holmodule: $(BIN) tests/rulec/holmodule/check.metta tests/rulec/holmodule/check.expected \
+	tests/rulec/holmodule/measure.metta tests/rulec/holmodule/measure.he.expected tests/rulec/holmodule/measure.petta.expected
 	@mkdir -p runtime
 	@$(call cetta_exec,./$(BIN)) --lang he tests/rulec/holmodule/check.metta > runtime/test-holmodule.out 2>&1
 	@diff -u tests/rulec/holmodule/check.expected runtime/test-holmodule.out
-	@echo "PASS: holmodule reads every fixture stream through the compiled HOLR reader and gives the kernel's verdicts, refusals and malformations"
+	@$(call cetta_exec,./$(BIN)) --lang he tests/rulec/holmodule/measure.metta 2>&1 \
+		| sed -E 's/(\(holm:measure [0-9]+) [0-9]+ [0-9]+ /\1 <ns> <ns> /' > runtime/test-holmodule-measure.he.out
+	@diff -u tests/rulec/holmodule/measure.he.expected runtime/test-holmodule-measure.he.out
+	@$(call cetta_exec,./$(BIN)) --lang petta tests/rulec/holmodule/measure.metta 2>&1 \
+		| sed -E 's/(\(holm:measure [0-9]+) [0-9]+ [0-9]+ /\1 <ns> <ns> /' > runtime/test-holmodule-measure.petta.out
+	@diff -u tests/rulec/holmodule/measure.petta.expected runtime/test-holmodule-measure.petta.out
+	@echo "PASS: holmodule reads every fixture stream through the compiled HOLR reader and gives the kernel's verdicts, measurements (HE + PeTTa), refusals and malformations"
 test-rulec-lambda: $(BIN)
 	@sh tests/rulec/lambda/gate.sh ./$(BIN)

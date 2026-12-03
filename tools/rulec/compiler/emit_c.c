@@ -7,6 +7,20 @@ bool pat_has_var(const Pat *p) {
     return false;
 }
 
+/* View-macro suffix for a sort in generated C: intern and bytes sorts get per-sort
+ * s_<Sort> wrappers defaulting to RC_*_intern / RC_*_bytes so a kernel host can bind
+ * RC_HOST_VIEW_<Sort> to read/build its own hash-consed store directly (zero-copy). */
+static const char *view_rep(int s, char *buf, size_t cap) {
+    int r = sorts[s].native;
+    if (r == RC_REP_INTERN || r == RC_REP_BYTES) {
+        char id[200];
+        c_ident(id, sizeof id, sorts[s].name);
+        snprintf(buf, cap, "s_%s", id);
+        return buf;
+    }
+    return sort_rep(s);
+}
+
 /* ---- generic unboxed symbolic return & consumer-arg deforestation ---- */
 static int *sort_max_arity;
 static bool *sort_unboxable;
@@ -19,6 +33,9 @@ static bool cur_ret_unbox;
 static bool cur_no_unbox;
 static int cur_ua_pos = -1;
 static bool cur_prem_unbox[512];
+static bool *self_loop_elig;
+static bool cur_self_loop;
+static bool cur_self_loop_used;
 
 void occ_expr(char *out, size_t cap, int occ) {
     Occ *x = &occs[occ];
@@ -31,7 +48,8 @@ void occ_expr(char *out, size_t cap, int occ) {
         snprintf(out, cap, "a%d", x->p[0]);
     }
     for (int l = start; l < x->len; l++) {
-        snprintf(tmp, sizeof tmp, "RC_KID_%s(%s, %d)", sort_rep(x->s[l - 1]), out, x->p[l]);
+        char vr[220];
+        snprintf(tmp, sizeof tmp, "RC_KID_%s(%s, %d)", view_rep(x->s[l - 1], vr, sizeof vr), out, x->p[l]);
         snprintf(out, cap, "%s", tmp);
     }
 }
@@ -82,8 +100,8 @@ static bool occ_in(const Pat *s, const Pat *p, const char *e, char *out, size_t 
     if (s->var != -1 || s->ctor < 0) return false;
     if (pat_same(s, p)) { snprintf(out, cap, "%s", e); return true; }
     for (int i = 0; i < s->n; i++) {
-        char sub[4096];
-        snprintf(sub, sizeof sub, "RC_KID_%s(%s, %d)", sort_rep(s->sort), e, i);
+        char sub[4096], vr[220];
+        snprintf(sub, sizeof sub, "RC_KID_%s(%s, %d)", view_rep(s->sort, vr, sizeof vr), e, i);
         if (occ_in(s->k[i], p, sub, out, cap)) return true;
     }
     return false;
@@ -143,15 +161,17 @@ static void emit_build_now(FILE *o, const Pat *p) {
     const Ctor *c = &ctors[p->ctor];
     int rep = sorts[c->sort].native;
     if (rep == RC_REP_RECORDS) die("rule builds %s, but its sort is read through the record cursor", c->name);
-    if (p->n == 0) { fprintf(o, "RC_NUL_%s(%d)", sort_rep(c->sort), p->ctor); return; }
+    char vr[220];
+    const char *vrep = view_rep(c->sort, vr, sizeof vr);
+    if (p->n == 0) { fprintf(o, "RC_NUL_%s(%d)", vrep, p->ctor); return; }
     if (p->n > 8) {
         /* more than eight children: the representation's array form */
-        fprintf(o, "RC_MKV_%s(%d, %d, ((T *[]){", sort_rep(c->sort), p->ctor, p->n);
+        fprintf(o, "RC_MKV_%s(%d, %d, ((T *[]){", vrep, p->ctor, p->n);
         for (int i = 0; i < p->n; i++) { if (i) fputs(", ", o); emit_build(o, p->k[i]); }
         fputs("}))", o);
         return;
     }
-    fprintf(o, "RC_MK%d_%s(%d", p->n, sort_rep(c->sort), p->ctor);
+    fprintf(o, "RC_MK%d_%s(%d", p->n, vrep, p->ctor);
     for (int i = 0; i < p->n; i++) { fputs(", ", o); emit_build(o, p->k[i]); }
     fputc(')', o);
 }
@@ -173,8 +193,8 @@ void emit_lhs_bind(FILE *o, const Pat *p, const char *e) {
     if (p->var >= 0) { if (var_used[p->var]) fprintf(o, "        T *v%d = %s;\n", p->var, e); return; }
     for (int i = 0; i < p->n; i++) {
         if (!pat_has_used_var(p->k[i])) continue;
-        char sub[8192];
-        snprintf(sub, sizeof sub, "RC_KID_%s(%s, %d)", sort_rep(p->sort), e, i);
+        char sub[8192], vr[220];
+        snprintf(sub, sizeof sub, "RC_KID_%s(%s, %d)", view_rep(p->sort, vr, sizeof vr), e, i);
         emit_lhs_bind(o, p->k[i], sub);
     }
 }
@@ -220,21 +240,28 @@ void emit_tgt_match(FILE *o, const Pat *p, const char *e, int judgment) {
     (void)judgment;
     if (p->var >= 0) {
         /* an equality test: by identity or structure, or through the views for a sort whose equal
-         * values may differ as words (byte strings as slices) */
-        if (cur_eqv && cur_eqv[p->var] && sorts[p->sort].native == RC_REP_SLICES)
+         * values may differ as words (byte strings as slices, or mixed host/intern views) */
+        int pr = sorts[p->sort].native;
+        if (cur_eqv && cur_eqv[p->var] && pr == RC_REP_SLICES)
             fprintf(o, "        if (!rc_value_equal(%d, %s, v%d)) %s\n", p->sort, e, p->var, fail_target_act);
-        else if (cur_eqv && cur_eqv[p->var] && sorts[p->sort].native == RC_REP_ATOMS)
+        else if (cur_eqv && cur_eqv[p->var] && pr == RC_REP_ATOMS)
             fprintf(o, "        if (!rc_atoms_equal(%s, v%d)) %s\n", e, p->var, fail_target_act);
+        else if (cur_eqv && cur_eqv[p->var] && (pr == RC_REP_INTERN || pr == RC_REP_BYTES)) {
+            char vr[220];
+            fprintf(o, "        if (!RC_EQ_%s(%s, v%d)) %s\n", view_rep(p->sort, vr, sizeof vr), e, p->var, fail_target_act);
+        }
         else if (cur_eqv && cur_eqv[p->var]) fprintf(o, "        if (!rc_term_equal(%s, v%d)) %s\n", e, p->var, fail_target_act);
         else if (var_used[p->var]) fprintf(o, "        T *v%d = %s;\n", p->var, e);
         return;
     }
+    char vr[220];
+    const char *vrep = view_rep(p->sort, vr, sizeof vr);
     if (!irrefutable(p))
-        fprintf(o, "        if (RC_TAG_%s(%s) != %d) %s\n", sort_rep(p->sort), e, p->ctor, fail_target_act);
+        fprintf(o, "        if (RC_TAG_%s(%s) != %d) %s\n", vrep, e, p->ctor, fail_target_act);
     for (int i = 0; i < p->n; i++) {
         if (!pat_has_used_var(p->k[i]) && irrefutable(p->k[i]) && !pat_tests_bound(p->k[i], cur_eqv)) continue;
         int t = tmpno++;
-        fprintf(o, "        T *m%d = RC_KID_%s(%s, %d);\n", t, sort_rep(p->sort), e, i);
+        fprintf(o, "        T *m%d = RC_KID_%s(%s, %d);\n", t, vrep, e, i);
         char sub[64];
         snprintf(sub, sizeof sub, "m%d", t);
         emit_tgt_match(o, p->k[i], sub, judgment);
@@ -413,6 +440,65 @@ static void rule_prem_plan(const Rule *r, bool tail, bool trial, bool shared, in
     }
 }
 
+static bool comp_glue_inline(const NativeOp *b) {
+    if (!b || !b->comp) return false;
+    const char *kind = b->comp->v[0]->s;
+    return !strcmp(kind, "equal") || !strcmp(kind, "nat-order") || !strcmp(kind, "nat-lt") ||
+           !strcmp(kind, "nat-le") || !strcmp(kind, "nat-succ") || !strcmp(kind, "nat-pred") ||
+           !strcmp(kind, "nat-add") || !strcmp(kind, "nat-push-bit") || !strcmp(kind, "nat-or") ||
+           !strcmp(kind, "nat-and") || !strcmp(kind, "nat-andnot") || !strcmp(kind, "nat-max") ||
+           !strcmp(kind, "word-to-nat") || !strcmp(kind, "bytes-length") ||
+           !strcmp(kind, "table-get") || !strcmp(kind, "table-next") ||
+           !strcmp(kind, "table-put") || !strcmp(kind, "table-set") || !strcmp(kind, "table-empty");
+}
+
+static bool comp_unbox_ret(int nop) {
+    if (nop < 0 || !native_ops[nop].comp) return false;
+    const Sx *x = native_ops[nop].comp;
+    const char *kind = x->v[0]->s;
+    if (!strcmp(kind, "tagged-le2")) {
+        int dc = map_get(&ctor_map, x->v[1]->s);
+        return dc >= 0 && ctors[dc].arity == 3 && sort_unboxable[ctors[native_ops[nop].ctor].sort];
+    }
+    return (!strcmp(kind, "bytes-span") || !strcmp(kind, "bytes-take")) &&
+           sort_unboxable[ctors[native_ops[nop].ctor].sort];
+}
+
+static void emit_err_expr(FILE *o, const Sx *node, const char *rr) {
+    if (node->k != SX_LIST) {
+        int c = map_get(&ctor_map, node->s);
+        fprintf(o, "RC_NUL_%s(%d)", rr, c);
+    } else {
+        int ec = map_get(&ctor_map, node->v[0]->s);
+        int rc = map_get(&ctor_map, node->v[1]->s);
+        char rb[220];
+        const char *er = view_rep(ctors[ec].asort[0], rb, sizeof rb);
+        fprintf(o, "RC_MK1_%s(%d, RC_NUL_%s(%d))", rr, ec, er, rc);
+    }
+}
+
+static void emit_mask_scan(FILE *o, const Sx *x) {
+    uint64_t m[4];
+    for (int i = 0; i < 4; i++) m[i] = strtoull(x->v[i + 1]->s, NULL, 0);
+    int nexcl = 0, stop_byte = -1;
+    for (int w = 0; w < 4; w++) {
+        uint64_t inv = ~m[w];
+        while (inv) {
+            int bit = __builtin_ctzll(inv);
+            stop_byte = (w << 6) | bit;
+            nexcl++;
+            inv &= inv - 1ull;
+        }
+    }
+    if (nexcl == 1)
+        fprintf(o, "    size_t i_ = rc_sl_find_byte(a0, (uint8_t)%du);\n", stop_byte);
+    else
+        fprintf(o, "    static const uint64_t m_[4] = {0x%llxull, 0x%llxull, 0x%llxull, 0x%llxull};\n"
+                   "    size_t i_ = rc_sl_span_mask(a0, m_);\n",
+                (unsigned long long)m[0], (unsigned long long)m[1],
+                (unsigned long long)m[2], (unsigned long long)m[3]);
+}
+
 static void analyze_unbox(void) {
     sort_max_arity = xmalloc((size_t)(nsorts ? nsorts : 1) * sizeof(int));
     sort_unboxable = xcalloc((size_t)(nsorts ? nsorts : 1), sizeof(bool));
@@ -455,12 +541,27 @@ static void analyze_unbox(void) {
         }
     }
 
+    free(self_loop_elig);
+    self_loop_elig = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
     unbox_ret_elig = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
     unbox_arg_elig = xcalloc((size_t)(nctors ? nctors : 1), sizeof(uint16_t));
     for (int c = 0; c < nctors; c++) {
         const Ctor *k = &ctors[c];
-        if (!k->defined || k->nondet || k->memo || native_op_of(c) >= 0 || law_of(c) >= 0) continue;
-        if (reaches_sp[c] || (may_pend && may_pend[c]) || has_trial[c] || has_self_tail[c]) continue;
+        if (!k->defined || k->nondet || k->memo || law_of(c) >= 0) continue;
+        int nop = native_op_of(c);
+        if (nop >= 0) {
+            if (comp_unbox_ret(nop)) unbox_ret_elig[c] = true;
+            if (has_self_tail[c] && !(may_pend && may_pend[c]) && !has_trial[c] &&
+                !(reaches_sp[c] && c != safepoint_ctor))
+                self_loop_elig[c] = true;
+            continue;
+        }
+        if (has_self_tail[c] && !(may_pend && may_pend[c]) && !has_trial[c] &&
+            !(reaches_sp[c] && c != safepoint_ctor) &&
+            !(cache_constants && k->arity == 0 && c != safepoint_ctor))
+            self_loop_elig[c] = true;
+        if (compact_code) continue;
+        if (c == safepoint_ctor || reaches_sp[c] || (may_pend && may_pend[c]) || has_trial[c] || has_self_tail[c]) continue;
         if (k->arity > 0 && sort_unboxable[k->sort]) unbox_ret_elig[c] = true;
         if (k->arity <= 8) {
             int no = 0;
@@ -611,8 +712,9 @@ static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool tria
          * compiler may inline the callee */
         int caller_slots = k->arity > 6 ? k->arity - 6 : 0, callee_slots = ctors[callee].arity > 6 ? ctors[callee].arity - 6 : 0;
         bool recurs = ctors[callee].scc == k->scc || c == safepoint_ctor || callee == safepoint_ctor;
+        bool self_loop = cur_self_loop && last_tail && callee == c && !trial && !cur_ret_unbox && cur_ua_pos < 0 && in_pos < 0;
         bool must = !no_musttail && !cur_ret_unbox && cur_ua_pos < 0 && in_pos < 0 && callee_slots <= caller_slots && recurs;
-        if (last_tail && !must && (c == safepoint_ctor || callee == safepoint_ctor))
+        if (last_tail && !self_loop && !must && (c == safepoint_ctor || callee == safepoint_ctor))
             die("rule %s: the tail call into the safepoint cycle cannot be guaranteed", r->label);
         if (last_tail && trial) fprintf(o, "        if (rc_trace_on) rc_trial_end(tm_, %d);\n        RC_COUNT_RULE(%d);\n", r->id, r->id);
         if (shared && j == 0) fprintf(o, "        T *t0 = s_; (void)t0;\n");
@@ -630,6 +732,23 @@ static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool tria
             fprintf(o, "        %sreturn p%d(", must ? "RC_TAIL " : "", callee);
             for (int a = 0; a < p->src->n; a++) { if (a) fputs(", ", o); emit_build(o, p->src->k[a]); }
             fputs(");\n", o);
+            break;
+        } else if (self_loop) {
+            /* direct self-tail call compiled as a loop back to head_ (O(1) stack in every build) */
+            cur_self_loop_used = true;
+            if (p->src->n > 0) {
+                fputs("        { ", o);
+                for (int a = 0; a < p->src->n; a++) {
+                    fprintf(o, "T *na%d_ = ", a);
+                    emit_build(o, p->src->k[a]);
+                    fputs("; ", o);
+                }
+                for (int a = 0; a < p->src->n; a++)
+                    fprintf(o, "a%d = na%d_; ", a, a);
+                fputs("goto head_; }\n", o);
+            } else {
+                fputs("        goto head_;\n", o);
+            }
             break;
         } else {
             bool wrap_unbox = last_tail && cur_ret_unbox && !want_u;
@@ -779,8 +898,9 @@ static void emit_rules_body_to(FILE *o, int c) {
         if (cur_ua_pos >= 0 && oc->p[0] == cur_ua_pos && oc->len == 1) {
             fprintf(o, "n%d: switch (a%d_tag) {", order[i], cur_ua_pos);
         } else {
+            char vr[220];
             occ_expr(e, sizeof e, x->occ);
-            fprintf(o, "n%d: switch (RC_TAG_%s(%s)) {", order[i], sort_rep(oc->s[oc->len - 1]), e);
+            fprintf(o, "n%d: switch (RC_TAG_%s(%s)) {", order[i], view_rep(oc->s[oc->len - 1], vr, sizeof vr), e);
         }
         for (int j = 0; j < x->ncase; j++) {
             fprintf(o, " case %d: goto %s;", x->cctor[j], target_label(x->cchild[j], lab, sizeof lab));
@@ -828,7 +948,8 @@ void emit_relation_table(FILE *o) {
  * check mode runs the rules on fast-path hits too and compares */
 static void emit_law_wrapper(FILE *o, int c, int law, const char *next) {
     int res = laws[law].result;
-    const char *rr = sort_rep(ctors[res].sort);
+    char rr_buf[220], a0_buf[220], a1_buf[220];
+    const char *rr = view_rep(ctors[res].sort, rr_buf, sizeof rr_buf);
     const char *cl = closed(c);
     const char *tail = no_musttail ? "" : "RC_TAIL ";
     if (laws[law].kind == LAW_REFL) {
@@ -844,9 +965,10 @@ static void emit_law_wrapper(FILE *o, int c, int law, const char *next) {
         return;
     }
     if (laws[law].kind == LAW_REFL_INTERN) {
+        const char *a0r = view_rep(ctors[c].asort[0], a0_buf, sizeof a0_buf);
         fprintf(o, "static T *p%d(T *a0, T *a1) {\n"
                    "    if (a0 == a1) {\n"
-                   "        if (rc_intern_law_has(a0, %du)) {\n"
+                   "        if (RC_LAW_HAS_%s(a0, %du)) {\n"
                    "            if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
                    "#ifdef RC_CHECK_NATIVE\n"
                    "            if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(%d, RC_NUL_%s(%d), s_); }\n"
@@ -854,17 +976,46 @@ static void emit_law_wrapper(FILE *o, int c, int law, const char *next) {
                    "            return RC_NUL_%s(%d);\n"
                    "        }\n"
                    "        T *r_ = %s(p%d_rules(a0, a1));\n"
-                   "        if (r_ == RC_NUL_%s(%d)) rc_intern_law_set(a0, %du);\n"
+                   "        if (r_ == RC_NUL_%s(%d)) RC_LAW_SET_%s(a0, %du);\n"
                    "        return r_;\n"
                    "    }\n"
                    "    %sreturn p%d%s(a0, a1);\n}\n",
-                c, (unsigned)laws[law].bit, law, cl, c, law, rr, res, rr, res, cl, c, rr, res, (unsigned)laws[law].bit, tail, c, next);
+                c, a0r, (unsigned)laws[law].bit, law, cl, c, law, rr, res, rr, res, cl, c, rr, res, a0r, (unsigned)laws[law].bit, tail, c, next);
+        return;
+    }
+    if (laws[law].kind == LAW_JOIN_UNIT) {
+        const char *sr = view_rep(ctors[c].asort[0], a0_buf, sizeof a0_buf);
+        fprintf(o, "static T *p%d(T *a0, T *a1) {\n"
+                   "    if (a0 == a1 || RC_TAG_%s(a1) == %d) {\n"
+                   "        if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
+                   "#ifdef RC_CHECK_NATIVE\n"
+                   "        if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(%d, a0, s_); }\n"
+                   "#endif\n"
+                   "        return a0;\n"
+                   "    }\n"
+                   "    if (RC_TAG_%s(a0) == %d) {\n"
+                   "        if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
+                   "#ifdef RC_CHECK_NATIVE\n"
+                   "        if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(%d, a1, s_); }\n"
+                   "#endif\n"
+                   "        return a1;\n"
+                   "    }\n"
+                   "    if (!rc_trace_on && (uintptr_t)a0 > (uintptr_t)a1) {\n"
+                   "#ifdef RC_CHECK_NATIVE\n"
+                   "        if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; T *n_ = p%d%s(a1, a0); rc_law_checked(%d, n_, s_); return n_; }\n"
+                   "#endif\n"
+                   "        %sreturn p%d%s(a1, a0);\n"
+                   "    }\n"
+                   "    %sreturn p%d%s(a0, a1);\n}\n",
+                c, sr, res, law, cl, c, law, sr, res, law, cl, c, law, cl, c, c, next, law, tail, c, next, tail, c, next);
         return;
     }
     /* LAW_DIAG_REFL: 3 arguments (env, a, b), fast path when a == b && env is diagonal */
+    const char *a0r = view_rep(ctors[c].asort[0], a0_buf, sizeof a0_buf);
+    const char *a1r = view_rep(ctors[c].asort[1], a1_buf, sizeof a1_buf);
     fprintf(o, "static T *p%d(T *a0, T *a1, T *a2) {\n"
-               "    if (a1 == a2 && rc_intern_is_diag(a0)) {\n"
-               "        if (rc_intern_law_has(a1, %du)) {\n"
+               "    if (a1 == a2 && RC_DIAG_%s(a0)) {\n"
+               "        if (RC_LAW_HAS_%s(a1, %du)) {\n"
                "            if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
                "#ifdef RC_CHECK_NATIVE\n"
                "            if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1, a2)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(%d, RC_NUL_%s(%d), s_); }\n"
@@ -872,11 +1023,11 @@ static void emit_law_wrapper(FILE *o, int c, int law, const char *next) {
                "            return RC_NUL_%s(%d);\n"
                "        }\n"
                "        T *r_ = %s(p%d_rules(a0, a1, a2));\n"
-               "        if (r_ == RC_NUL_%s(%d)) rc_intern_law_set(a1, %du);\n"
+               "        if (r_ == RC_NUL_%s(%d)) RC_LAW_SET_%s(a1, %du);\n"
                "        return r_;\n"
                "    }\n"
                "    %sreturn p%d%s(a0, a1, a2);\n}\n",
-            c, (unsigned)laws[law].bit, law, cl, c, law, rr, res, rr, res, cl, c, rr, res, (unsigned)laws[law].bit, tail, c, next);
+            c, a0r, a1r, (unsigned)laws[law].bit, law, cl, c, law, rr, res, rr, res, cl, c, rr, res, a1r, (unsigned)laws[law].bit, tail, c, next);
 }
 
 /* ---- procedures that may give several results (nondet) ----
@@ -1062,7 +1213,8 @@ static void emit_nondet_proc(FILE *o, int c) {
         if (x->kind != N_SWITCH) continue;
         occ_expr(e, sizeof e, x->occ);
         Occ *oc = &occs[x->occ];
-        fprintf(b, "n%d: switch (RC_TAG_%s(%s)) {", order[i], sort_rep(oc->s[oc->len - 1]), e);
+        char vr[220];
+        fprintf(b, "n%d: switch (RC_TAG_%s(%s)) {", order[i], view_rep(oc->s[oc->len - 1], vr, sizeof vr), e);
         for (int j = 0; j < x->ncase; j++) {
             fprintf(b, " case %d: goto %s;", x->cctor[j], target_label(x->cchild[j], lab, sizeof lab));
             if (nodes[x->cchild[j]].kind == N_FAIL) fail_used = true;
@@ -1154,8 +1306,23 @@ void emit_proc(FILE *o, int c) {
         /* the rules stay compiled: check mode runs them and compares */
         fprintf(o, "#ifdef RC_CHECK_NATIVE\nstatic T *p%d_rules", c); emit_params(o, k->arity); fputs(" {\n", o);
         cur_no_unbox = true;
-        emit_rules_body(o, c);
+        cur_self_loop = self_loop_elig && self_loop_elig[c];
+        cur_self_loop_used = false;
+        char *rbody = NULL; size_t rblen = 0;
+        FILE *rb = open_memstream(&rbody, &rblen);
+        if (!rb) die("out of memory");
+        emit_rules_body_to(rb, c);
+        fclose(rb);
+        cur_self_loop = false;
         cur_no_unbox = false;
+        if (cur_self_loop_used) {
+            fputs("head_:\n", o);
+            for (int a = 0; a < k->arity; a++) fprintf(o, "    (void)a%d;\n", a);
+        } else {
+            void_unread_args(o, rbody, k->arity);
+        }
+        fputs(rbody, o);
+        free(rbody);
         fputs("}\n#endif\n", o);
         fprintf(o, "static RC_BLOCK_INLINE T *p%d", c); emit_params(o, k->arity); fputs(" {\n", o);
         fprintf(o, "    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + %d));\n", nop);
@@ -1193,18 +1360,20 @@ void emit_proc(FILE *o, int c) {
         return;
     }
     if (k->memo && k->memo_slot >= 0) {
-        /* the result kept in a slot of the argument's node (rc_intern.h) */
+        /* the result kept in a slot of the argument's node (rc_intern.h or host view) */
         int mi = 0;
         while (memo_rows[mi].ctor != c) mi++;
+        char vr[220];
+        const char *a0r = view_rep(k->asort[0], vr, sizeof vr);
         fprintf(o, "static T *p%d_rules(T *a0) {\n", c);
         emit_rules_body(o, c);
         fputs("}\n", o);
-        fprintf(o, "static T *p%d(T *a0) {\n    T **s_ = rc_intern_slot(a0, %d), *r_ = *s_;\n    if (r_) {\n"
+        fprintf(o, "static T *p%d(T *a0) {\n    T *r_ = RC_SLOT_GET_%s(a0, %d);\n    if (r_) {\n"
                    "        if (r_ == RC_SLOT_NONE) r_ = NULL;\n"
                    "        if (rc_trace_on) { rc_trace_push((uint16_t)(RC_EV_MEMO + %d)); if (!r_) rc_trace_push(RC_EV_NO_RULE); }\n"
                    "#ifdef RC_CHECK_NATIVE\n        if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *t_ = %s(p%d_rules(a0)); rc_check_depth--; rc_trace_on = tr_; rc_memo_checked(%d, r_, t_); }\n#endif\n"
-                   "        return r_;\n    }\n    r_ = %s(p%d_rules(a0));\n    *rc_intern_slot(a0, %d) = r_ ? r_ : RC_SLOT_NONE;\n    return r_;\n}\n",
-                c, k->memo_slot, c, closed(c), c, mi, closed(c), c, k->memo_slot);
+                   "        return r_;\n    }\n    r_ = %s(p%d_rules(a0));\n    RC_SLOT_SET_%s(a0, %d, r_ ? r_ : RC_SLOT_NONE);\n    return r_;\n}\n",
+                c, a0r, k->memo_slot, c, closed(c), c, mi, closed(c), c, a0r, k->memo_slot);
         return;
     }
     if (k->memo) {
@@ -1231,7 +1400,8 @@ void emit_proc(FILE *o, int c) {
                     if (ch->kind == N_LEAF && ch->ncand == 1 && rules[ch->rule].np == 0) nzero++;
                 }
                 if (nzero > 0) {
-                    fprintf(o, "    { uint16_t zt_ = RC_TAG_%s(a%d); if (", sort_rep(k->asort[arg]), arg);
+                    char vr[220];
+                    fprintf(o, "    { uint16_t zt_ = RC_TAG_%s(a%d); if (", view_rep(k->asort[arg], vr, sizeof vr), arg);
                     bool first = true;
                     for (int j = 0; j < rn->ncase; j++) {
                         const Node *ch = &nodes[rn->cchild[j]];
@@ -1254,7 +1424,8 @@ void emit_proc(FILE *o, int c) {
             bool first = true;
             for (int a = 0; a < k->arity; a++) {
                 if (!(gate_mask & (1u << a))) continue;
-                fprintf(o, "%src_intern_memo_worthy(a%d, 4u)", first ? "" : " && ", a);
+                char vr[220];
+                fprintf(o, "%sRC_WORTHY_%s(a%d, 4u)", first ? "" : " && ", view_rep(k->asort[a], vr, sizeof vr), a);
                 first = false;
             }
             fprintf(o, ")) {\n        rc_memo_rec_depth = rd_ + 1u;\n        T *r_ = %s(p%d_rules(", closed(c), c);
@@ -1299,13 +1470,28 @@ void emit_proc(FILE *o, int c) {
         return;
     }
     fprintf(o, "static T *p%d", c); emit_params(o, k->arity); fputs(" {\n", o);
+    cur_self_loop = self_loop_elig && self_loop_elig[c];
+    cur_self_loop_used = false;
+    char *body = NULL; size_t blen = 0;
+    FILE *b = open_memstream(&body, &blen);
+    if (!b) die("out of memory");
+    emit_rules_body_to(b, c);
+    fclose(b);
+    cur_self_loop = false;
+    if (cur_self_loop_used) {
+        fputs("head_:\n", o);
+        for (int a = 0; a < k->arity; a++) fprintf(o, "    (void)a%d;\n", a);
+    } else {
+        void_unread_args(o, body, k->arity);
+    }
     if (c == safepoint_ctor) {
         for (int a = 0; a < k->arity; a++) fprintf(o, "    rc_roots[%d] = a%d;\n", a, a);
         fprintf(o, "    bool stop_ = rc_safepoint(%d);\n", k->arity);
         for (int a = 0; a < k->arity; a++) fprintf(o, "    a%d = rc_roots[%d];\n", a, a);
         fputs("    if (stop_) return RC_STOPPED;   /* the host resumes from rc_roots (rc_resume) */\n", o);
     }
-    emit_rules_body(o, c);
+    fputs(body, o);
+    free(body);
     fputs("}\n", o);
 }
 
@@ -1341,6 +1527,51 @@ static void emit_params_ua(FILE *o, int c, int ua_pos) {
     fputc(')', o);
 }
 static void emit_unbox_proc(FILE *o, int c, bool ret_u, int ua_pos) {
+    int nop = native_op_of(c);
+    if (nop >= 0 && ret_u && ua_pos < 0 && comp_unbox_ret(nop)) {
+        const Sx *x = native_ops[nop].comp;
+        const char *kind = x->v[0]->s;
+        if (!strcmp(kind, "tagged-le2")) {
+            int dc = map_get(&ctor_map, x->v[1]->s), nd = map_get(&ctor_map, x->v[2]->s), ma = atoi(x->v[3]->s);
+            fprintf(o, "\nstatic RC_BLOCK_INLINE RcBox up%d(T *a0) {\n"
+                       "#ifdef RC_CHECK_NATIVE\n    return rc_unbox(p%d(a0));\n#else\n"
+                       "    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + %d));\n"
+                       "    const uint8_t *d_ = rc_sl_data(a0);\n    size_t n_ = rc_sl_length(a0);\n"
+                       "    if (n_ < (size_t)%d) return (RcBox){%d, 0, {(T *)0, (T *)0, (T *)0}};\n"
+                       "    unsigned h_ = d_[0], tag_ = h_ >> 6, op_ = h_ & 0x3fu;\n"
+                       "    static const uint8_t pl_[4] = {0, 1, 2, 4};\n    size_t p_ = pl_[tag_];\n"
+                       "    if (n_ < 1u + p_) return (RcBox){%d, 0, {(T *)0, (T *)0, (T *)0}};\n"
+                       "    uint64_t v_ = 0;\n"
+                       "    if (tag_ == 1u) v_ = (uint64_t)d_[1];\n"
+                       "    else if (tag_ == 2u) v_ = (uint64_t)d_[1] | ((uint64_t)d_[2] << 8);\n"
+                       "    else if (tag_ == 3u) v_ = (uint64_t)d_[1] | ((uint64_t)d_[2] << 8) | ((uint64_t)d_[3] << 16) | ((uint64_t)d_[4] << 24);\n"
+                       "    return (RcBox){%d, 3, {rc_bn_from_u64(op_), rc_bn_from_u64(v_), rc_sl_drop(a0, 1u + p_)}};\n#endif\n}\n",
+                    c, c, nop, ma, nd, nd, dc);
+            return;
+        }
+        if (!strcmp(kind, "bytes-span")) {
+            int pc = map_get(&ctor_map, x->v[5]->s);
+            fprintf(o, "\nstatic RC_BLOCK_INLINE RcBox up%d(T *a0) {\n"
+                       "#ifdef RC_CHECK_NATIVE\n    return rc_unbox(p%d(a0));\n#else\n"
+                       "    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + %d));\n", c, c, nop);
+            emit_mask_scan(o, x);
+            fprintf(o, "    return (RcBox){%d, 2, {rc_sl_take(a0, i_), rc_sl_drop(a0, i_), (T *)0}};\n#endif\n}\n", pc);
+            return;
+        }
+        if (!strcmp(kind, "bytes-take")) {
+            int tk = map_get(&ctor_map, x->v[1]->s), nd = map_get(&ctor_map, x->v[2]->s);
+            bool bin = sorts[ctors[c].asort[0]].native == RC_REP_BINARY;
+            fprintf(o, "\nstatic RC_BLOCK_INLINE RcBox up%d(T *a0, T *a1) {\n"
+                       "#ifdef RC_CHECK_NATIVE\n    return rc_unbox(p%d(a0, a1));\n#else\n"
+                       "    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + %d));\n", c, c, nop);
+            if (bin)
+                fprintf(o, "    uint64_t n_;\n    if (!rc_bn_to_u64(a0, &n_) || n_ > (uint64_t)rc_sl_length(a1)) return (RcBox){%d, 0, {(T *)0, (T *)0, (T *)0}};\n", nd);
+            else
+                fprintf(o, "    uint64_t n_ = RC_IMM_VAL(a0);\n    if (n_ > (uint64_t)rc_sl_length(a1)) return (RcBox){%d, 0, {(T *)0, (T *)0, (T *)0}};\n", nd);
+            fprintf(o, "    return (RcBox){%d, 2, {rc_sl_take(a1, (size_t)n_), rc_sl_drop(a1, (size_t)n_), (T *)0}};\n#endif\n}\n", tk);
+            return;
+        }
+    }
     cur_ret_unbox = ret_u;
     cur_ua_pos = ua_pos;
     char *body = NULL; size_t blen = 0;
@@ -1563,6 +1794,55 @@ void emit_views(FILE *o) {
             fprintf(o, "static inline T *RC_KID_%s(T *x, int i) { return i == 0 ? RC_IMM(rc_sl_first(x)) : rc_sl_rest(x); }\n", nm);
             fprintf(o, "#define RC_NUL_%s(c) RC_IMM(0)\n", nm);
             fprintf(o, "static inline T *RC_MK2_%s(uint16_t c, T *b, T *s) { (void)c; return rc_sl_cons((unsigned)RC_IMM_VAL(b), s); }\n", nm);
+        } else if (rep == RC_REP_INTERN) {
+            char id[200];
+            c_ident(id, sizeof id, sorts[s].name);
+            fprintf(o,
+                    "/* %s: interned sort; a kernel host may define RC_HOST_VIEW_%s to read/build native nodes directly */\n"
+                    "#ifndef RC_HOST_VIEW_%s\n"
+                    "#define RC_TAG_s_%s(x) RC_TAG_intern(x)\n"
+                    "#define RC_KID_s_%s(x, i) RC_KID_intern((x), (i))\n"
+                    "#define RC_NUL_s_%s(c) RC_NUL_intern(c)\n"
+                    "#define RC_MK1_s_%s(c, a) RC_MK1_intern((c), (a))\n"
+                    "#define RC_MK2_s_%s(c, a, b) RC_MK2_intern((c), (a), (b))\n"
+                    "#define RC_MK3_s_%s(c, a, b, d) RC_MK3_intern((c), (a), (b), (d))\n"
+                    "#define RC_MK4_s_%s(c, a, b, d, e) RC_MK4_intern((c), (a), (b), (d), (e))\n"
+                    "#define RC_MK5_s_%s(c, a, b, d, e, f) RC_MK5_intern((c), (a), (b), (d), (e), (f))\n"
+                    "#define RC_MK6_s_%s(c, a, b, d, e, f, g) RC_MK6_intern((c), (a), (b), (d), (e), (f), (g))\n"
+                    "#define RC_SLOT_s_%s(x, i) rc_intern_slot((x), (i))\n"
+                    "#define RC_LAW_HAS_s_%s(x, b) rc_intern_law_has((x), (b))\n"
+                    "#define RC_LAW_SET_s_%s(x, b) rc_intern_law_set((x), (b))\n"
+                    "#define RC_WORTHY_s_%s(x, h) rc_intern_memo_worthy((x), (h))\n"
+                    "#define RC_DIAG_s_%s(x) rc_intern_is_diag(x)\n"
+                    "#define RC_EQ_s_%s(a, b) ((a) == (b))\n"
+                    "#endif\n"
+                    "#ifndef RC_SLOT_GET_s_%s\n"
+                    "#define RC_SLOT_GET_s_%s(x, i) (*RC_SLOT_s_%s((x), (i)))\n"
+                    "#define RC_SLOT_SET_s_%s(x, i, v) (*RC_SLOT_s_%s((x), (i)) = (v))\n"
+                    "#endif\n",
+                    sorts[s].name, id, id,
+                    id, id, id, id, id, id, id, id, id,
+                    id, id, id, id, id, id,
+                    id, id, id, id, id);
+        } else if (rep == RC_REP_BYTES) {
+            char id[200];
+            c_ident(id, sizeof id, sorts[s].name);
+            fprintf(o,
+                    "/* %s: interned byte-string sort; a kernel host may define RC_HOST_VIEW_%s to bind native names directly */\n"
+                    "#ifndef RC_HOST_VIEW_%s\n"
+                    "#define RC_TAG_s_%s(x) RC_TAG_bytes(x)\n"
+                    "#define RC_KID_s_%s(x, i) RC_KID_bytes((x), (i))\n"
+                    "#define RC_NUL_s_%s(c) RC_NUL_bytes(c)\n"
+                    "#define RC_MK2_s_%s(c, b, s) RC_MK2_bytes((c), (b), (s))\n"
+                    "#define RC_BYTES_PTR_s_%s(x) rc_ibytes(x)\n"
+                    "#define RC_BYTES_LEN_s_%s(x) rc_ibytes_len(x)\n"
+                    "#define RC_BYTES_MK_s_%s(p, n) rc_intern_bytes((p), (n))\n"
+                    "#define RC_BYTES_CMP_s_%s(a, b) rc_bytes_cmp((a), (b))\n"
+                    "#define RC_BYTES_SNOC_s_%s(a, s, n) rc_bytes_snoc((a), (s), (n))\n"
+                    "#define RC_EQ_s_%s(a, b) ((a) == (b))\n"
+                    "#endif\n",
+                    sorts[s].name, id, id,
+                    id, id, id, id, id, id, id, id, id, id);
         } else if (rep == RC_REP_UNARY) {
             int z = rep_ctor[rep][0], su = rep_ctor[rep][1];
             fprintf(o, "/* %s: native naturals (immediates), viewed as %s / %s n (n + 1) */\n", sorts[s].name, ctors[z].name, ctors[su].name);
@@ -1595,10 +1875,16 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
     if (nnative_ops || nlaws || nmemo_rows)
         fputs("#ifdef RC_CHECK_NATIVE\nextern int rc_check_native, rc_check_depth;\nvoid rc_native_checked(int op, T *native_result, T *rule_result);\n"
               "void rc_law_checked(int law, T *law_result, T *rule_result);\nvoid rc_memo_checked(int memo, T *kept_result, T *rule_result);\n#endif\n", o);
+    /* a judgment answered by a block is a call of the component's glue: inlined where it is called
+     * (in check mode it also runs the rules, and stays a call) */
+    if (nnative_ops)
+        fputs("#ifdef RC_CHECK_NATIVE\n#define RC_BLOCK_INLINE\n#else\n#define RC_BLOCK_INLINE inline __attribute__((always_inline))\n#endif\n", o);
     if (nnative_ops) {
         for (int i = 0; i < nnative_ops; i++) {
             Ctor *k = &ctors[native_ops[i].ctor];
-            fprintf(o, "%sT *%s", native_ops[i].comp ? "static " : "", native_ops[i].fn); emit_params(o, k->arity); fputs(";\n", o);
+            fprintf(o, "%s%sT *%s", native_ops[i].comp ? "static " : "",
+                    comp_glue_inline(&native_ops[i]) ? "RC_BLOCK_INLINE " : "", native_ops[i].fn);
+            emit_params(o, k->arity); fputs(";\n", o);
         }
     }
     emit_views(o);
@@ -1622,18 +1908,20 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
               "    if (b.n > 2) b.k[2] = t->k[2];\n"
               "    return b;\n}\n", o);
     }
-    /* a judgment answered by a block is a call of the component's glue: inlined where it is called
-     * (in check mode it also runs the rules, and stays a call) */
-    if (nnative_ops)
-        fputs("#ifdef RC_CHECK_NATIVE\n#define RC_BLOCK_INLINE\n#else\n#define RC_BLOCK_INLINE inline __attribute__((always_inline))\n#endif\n", o);
     for (int c = 0; c < nctors; c++) {
         if (!ctors[c].defined) continue;
         if (ctors[c].nondet) { fprintf(o, "static int p%d", c); emit_params_k(o, ctors[c].arity); fputs(";\n", o); continue; }
-        fprintf(o, "static %sT *p%d", native_op_of(c) >= 0 ? "RC_BLOCK_INLINE " : "", c); emit_params(o, ctors[c].arity); fputs(";\n", o);
+        const char *attr = native_op_of(c) >= 0 ? "RC_BLOCK_INLINE "
+                         : compact_code ? "__attribute__((noinline)) " : "";
+        fprintf(o, "static %sT *p%d", attr, c); emit_params(o, ctors[c].arity); fputs(";\n", o);
     }
     if (any_unbox) {
         for (int c = 0; c < nctors; c++) {
-            if (need_u[c]) { fprintf(o, "static RcBox up%d", c); emit_params(o, ctors[c].arity); fputs(";\n", o); }
+            if (need_u[c]) {
+                fprintf(o, "static %sRcBox up%d", comp_unbox_ret(native_op_of(c)) ? "RC_BLOCK_INLINE " : "", c);
+                emit_params(o, ctors[c].arity);
+                fputs(";\n", o);
+            }
             for (int pos = 0; pos < ctors[c].arity && pos < 16; pos++) {
                 if (need_ua[c] & (1u << pos)) { fprintf(o, "static T *uap%d_%d", c, pos); emit_params_ua(o, c, pos); fputs(";\n", o); }
                 if (need_uau[c] & (1u << pos)) { fprintf(o, "static RcBox uap%d_%d_u", c, pos); emit_params_ua(o, c, pos); fputs(";\n", o); }
@@ -1681,23 +1969,56 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
         const Ctor *d = &ctors[c];
         int rep = sorts[d->sort].native;
         if (d->defined || rep == RC_REP_RECORDS) continue;
-        if (d->arity == 0) { fprintf(o, "    case %d: return RC_NUL_%s(%d);\n", c, sort_rep(d->sort), c); continue; }
-        if (d->arity > 8) { fprintf(o, "    case %d: return RC_MKV_%s(%d, %d, k);\n", c, sort_rep(d->sort), c, d->arity); continue; }
-        fprintf(o, "    case %d: return RC_MK%d_%s(%d", c, d->arity, sort_rep(d->sort), c);
+        char vr[220];
+        const char *vrep = view_rep(d->sort, vr, sizeof vr);
+        if (d->arity == 0) { fprintf(o, "    case %d: return RC_NUL_%s(%d);\n", c, vrep, c); continue; }
+        if (d->arity > 8) { fprintf(o, "    case %d: return RC_MKV_%s(%d, %d, k);\n", c, vrep, c, d->arity); continue; }
+        fprintf(o, "    case %d: return RC_MK%d_%s(%d", c, d->arity, vrep, c);
         for (int a = 0; a < d->arity; a++) fprintf(o, ", k[%d]", a);
         fputs(");\n", o);
     }
     fputs("    default: return (T *)0;\n    }\n}\n", o);
-    fputs("int rc_view(int sort, T *x, T **kids) {\n    int c;\n    switch (sort) {\n", o);
+    fputs("extern const uint8_t rc_ctor_arity[];\nint rc_view(int sort, T *x, T **kids) {\n    if (!x) return -1;\n    int c;\n    switch (sort) {\n", o);
     for (int s = 0; s < nsorts; s++) {
-        fprintf(o, "    case %d: c = RC_TAG_%s(x);\n        switch (c) {\n", s, sort_rep(s));
+        char vr[220], id[200];
+        const char *vrep = view_rep(s, vr, sizeof vr);
+        int rep = sorts[s].native;
+        fprintf(o, "    case %d:\n", s);
+        if (rep == RC_REP_SYMBOLIC) fputs("        if (!RC_IS_HEAP(x)) return -1;\n", o);
+        else if (rep == RC_REP_INTERN || rep == RC_REP_BYTES) {
+            c_ident(id, sizeof id, sorts[s].name);
+            fprintf(o, "#ifdef RC_VIEW_ACCEPTS_%s\n        if (!RC_VIEW_ACCEPTS_%s(x)) return -1;\n"
+                       "#elif defined(RC_HOST_VIEW_%s)\n        if (!RC_IS_HOST(x)) return -1;\n#else\n", id, id, id);
+            fprintf(o, "        if (!RC_IS_INODE(x) || RC_INODE(x)->ctor %s RC_INTERN_BYTES) return -1;\n#endif\n",
+                    rep == RC_REP_INTERN ? "==" : "!=");
+        } else if (REP_IMMNAT(rep) || rep == RC_REP_WORD || rep == RC_REP_RECORDS)
+            fputs("        if (!RC_IS_IMM(x)) return -1;\n", o);
+        else if (rep == RC_REP_BINARY || rep == RC_REP_SLICES)
+            fputs("        if (!RC_IS_IMM(x) && !(RC_IS_INODE(x) && RC_INODE(x)->ctor == RC_INTERN_BYTES)) return -1;\n", o);
+        else if (rep == RC_REP_PROMISE)
+            fputs("        if (!RC_IS_HEAP(x) && !RC_IS_PROMISE(x)) return -1;\n", o);
+        else if (rep == RC_REP_TABLE)
+            fputs("        if (!RC_IS_IMM(x) && !(RC_IS_HEAP(x) && x->tag == rc_table_ctor() && x->n == 2)) return -1;\n", o);
+        else if (rep == RC_REP_ATOMS)
+            fprintf(o, "        if (!RC_IS_HEAP(x) && !RC_IS_IMM(x)%s) return -1;\n",
+                    sorts[s].source ? " && !rc_atoms_is_cursor(x)" : "");
+        fprintf(o, "        c = RC_TAG_%s(x);\n", vrep);
+        if (rep == RC_REP_INTERN)
+            fprintf(o, "#ifndef RC_HOST_VIEW_%s\n        if (RC_IS_INODE(x) && ((unsigned)c >= RC_NCTORS || RC_INODE(x)->n != rc_ctor_arity[c])) return -1;\n#endif\n", id);
+        fputs("        switch (c) {\n", o);
         for (int c = 0; c < nctors; c++) {
-            if (ctors[c].defined || ctors[c].sort != s || !ctors[c].arity) continue;
+            const Ctor *d = &ctors[c];
+            if (d->defined || d->sort != s) continue;
             fprintf(o, "        case %d:", c);
-            for (int a = 0; a < ctors[c].arity; a++) fprintf(o, " kids[%d] = RC_KID_%s(x, %d);", a, sort_rep(s), a);
-            fputs(" break;\n", o);
+            if (rep == RC_REP_SYMBOLIC) fprintf(o, " if (x->n != %d) return -1;", d->arity);
+            if (d->arity) {
+                fputs(" if (kids) {", o);
+                for (int a = 0; a < d->arity; a++) fprintf(o, " kids[%d] = RC_KID_%s(x, %d);", a, vrep, a);
+                fputs(" }", o);
+            }
+            fputs(" return c;\n", o);
         }
-        fputs("        default: break;\n        }\n        return c;\n", o);
+        fputs("        default: return -1;\n        }\n", o);
     }
     fputs("    default: return -1;\n    }\n}\n", o);
     /* a host's direct access to values held natively: a number of a word, binary or immediate natural
@@ -1713,7 +2034,11 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
     for (int s = 0; s < nsorts; s++) {
         int r = sorts[s].native;
         if (r == RC_REP_SLICES) fprintf(o, "    case %d: *p = rc_sl_data(x); *n = rc_sl_length(x); return true;\n", s);
-        else if (r == RC_REP_BYTES) fprintf(o, "    case %d: *p = rc_ibytes(x); *n = rc_ibytes_len(x); return true;\n", s);
+        else if (r == RC_REP_BYTES) {
+            char vr[220];
+            const char *vrep = view_rep(s, vr, sizeof vr);
+            fprintf(o, "    case %d: *p = RC_BYTES_PTR_%s(x); *n = RC_BYTES_LEN_%s(x); return true;\n", s, vrep, vrep);
+        }
     }
     fputs("    default: (void)x; (void)p; (void)n; return false;\n    }\n}\n", o);
     /* and the converse, a host's number or byte string as a value of such a sort (NULL when the sort
@@ -1729,7 +2054,11 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
     fputs("T *rc_value_of_bytes(int sort, const uint8_t *p, size_t n) {\n    switch (sort) {\n", o);
     for (int s = 0; s < nsorts; s++) {
         int r = sorts[s].native;
-        if (r == RC_REP_SLICES || r == RC_REP_BYTES) fprintf(o, "    case %d: return n <= UINT32_MAX ? rc_intern_bytes(p, n) : (T *)0;\n", s);
+        if (r == RC_REP_SLICES) fprintf(o, "    case %d: return n <= UINT32_MAX ? rc_intern_bytes(p, n) : (T *)0;\n", s);
+        else if (r == RC_REP_BYTES) {
+            char vr[220];
+            fprintf(o, "    case %d: return n <= UINT32_MAX ? RC_BYTES_MK_%s(p, n) : (T *)0;\n", s, view_rep(s, vr, sizeof vr));
+        }
     }
     fputs("    default: (void)p; (void)n; return (T *)0;\n    }\n}\n", o);
     /* a value's items in pre-order, for a host that reads module data in bulk: a number (a sort with a
@@ -1744,7 +2073,8 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
         for (int st = 0; st < nsorts; st++) fprintf(o, "static size_t rcw_%d(T *x, RcItem *b, size_t at, size_t cap);\n", st);
         for (int st = 0; st < nsorts; st++) {
             int r = sorts[st].native;
-            const char *rr = sort_rep(st);
+            char vr[220];
+            const char *rr = view_rep(st, vr, sizeof vr);
             fprintf(o, "static size_t rcw_%d(T *x, RcItem *b, size_t at, size_t cap) {\n", st);
             if (REP_IMMNAT(r) || r == RC_REP_WORD) {
                 fputs("    if (at == cap) return " RCW_FULL ";\n    b[at].ctor = -1; b[at].v = RC_IMM_VAL(x); b[at].p = 0; b[at].n = 0;\n    return at + 1;\n}\n", o);
@@ -1756,8 +2086,14 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
                 continue;
             }
             if (r == RC_REP_SLICES || r == RC_REP_BYTES) {
-                const char *dp = r == RC_REP_SLICES ? "rc_sl_data(x)" : "rc_ibytes(x)";
-                const char *ln = r == RC_REP_SLICES ? "rc_sl_length(x)" : "rc_ibytes_len(x)";
+                char dp[256], ln[256];
+                if (r == RC_REP_SLICES) {
+                    snprintf(dp, sizeof dp, "rc_sl_data(x)");
+                    snprintf(ln, sizeof ln, "rc_sl_length(x)");
+                } else {
+                    snprintf(dp, sizeof dp, "RC_BYTES_PTR_%s(x)", rr);
+                    snprintf(ln, sizeof ln, "RC_BYTES_LEN_%s(x)", rr);
+                }
                 fprintf(o, "    if (at == cap) return " RCW_FULL ";\n    b[at].ctor = -2; b[at].v = 0; b[at].p = %s; b[at].n = (uint32_t)%s;\n    return at + 1;\n}\n", dp, ln);
                 continue;
             }
@@ -1794,7 +2130,8 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
                 sorts[st].native == RC_REP_TABLE || sorts[st].native == RC_REP_SLICES || sorts[st].native == RC_REP_BYTES ||
                 sorts[st].native == RC_REP_ATOMS)
                 continue;
-            const char *rr = sort_rep(st);
+            char vr[220];
+            const char *rr = view_rep(st, vr, sizeof vr);
             fprintf(o, "    case %d: {\n        size_t at = 0;\n        for (T *x = *cursor; RC_TAG_%s(x) == %d; x = RC_KID_%s(x, 1)) {\n"
                        "            size_t m = rcw_%d(RC_KID_%s(x, 0), buf, at, cap);\n            if (m == " RCW_FULL ") break;\n"
                        "            at = m;\n            *cursor = RC_KID_%s(x, 1);\n        }\n        return at;\n    }\n",
@@ -1818,7 +2155,7 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
                    "    T *ka[%d], *kb[%d];\n"
                    "%s"
                    "    for (;;) {\n"
-                   "        if (a == b) return true;\n"
+                   "        if (a == b) return a && rc_view(sort, a, NULL) >= 0;\n"
                    "        if (!a || !b) return false;\n"
                    "        int ca = rc_view(sort, a, ka), cb = rc_view(sort, b, kb);\n"
                    "        if (ca != cb || ca < 0) return false;\n"
@@ -1997,27 +2334,42 @@ void emit_component_glue(FILE *o) {
         const Ctor *k = &ctors[b->ctor];
         const Sx *x = b->comp;
         const char *kind = x->v[0]->s;
-        const char *rr = sort_rep(k->sort);
+        char rr_buf[220], ar_buf[220];
+        const char *rr = view_rep(k->sort, rr_buf, sizeof rr_buf);
         #define CT(j) map_get(&ctor_map, x->v[j]->s)
         /* a comparator judgment called by the component: its frames closed before the component reads
          * the answer */
         if ((!strcmp(kind, "set-union") || !strcmp(kind, "set-remove")) && n_trmc)
             fprintf(o, "\nstatic T *rc_cmp_%d(T *a, T *b) { return %s(p%d(a, b)); }", i, closed(CT(1)), CT(1));
-        fprintf(o, "\n/* block %s: %s answered by %s */\nstatic T *%s", b->name, k->name, kind, b->fn); emit_params(o, k->arity); fputs(" {\n", o);
+        fprintf(o, "\n/* block %s: %s answered by %s */\nstatic %sT *%s", b->name, k->name, kind,
+                comp_glue_inline(b) ? "RC_BLOCK_INLINE " : "", b->fn); emit_params(o, k->arity); fputs(" {\n", o);
         if (!strcmp(kind, "equal")) {
-            fprintf(o, "    return a0 == a1 ? RC_NUL_%s(%d) : RC_NUL_%s(%d);\n", rr, CT(1), rr, CT(2));
+            int as = k->asort[0];
+            int ar = sorts[as].native;
+            if (ar == RC_REP_INTERN || ar == RC_REP_BYTES)
+                fprintf(o, "    return RC_EQ_%s(a0, a1) ? RC_NUL_%s(%d) : RC_NUL_%s(%d);\n",
+                        view_rep(as, ar_buf, sizeof ar_buf), rr, CT(1), rr, CT(2));
+            else
+                fprintf(o, "    return a0 == a1 ? RC_NUL_%s(%d) : RC_NUL_%s(%d);\n", rr, CT(1), rr, CT(2));
         } else if (!strcmp(kind, "bytes-order") || !strcmp(kind, "nat-order") || !strcmp(kind, "structural-order")) {
-            if (!strcmp(kind, "bytes-order")) fputs("    int c_ = rc_bytes_cmp(a0, a1);\n", o);
+            if (!strcmp(kind, "bytes-order"))
+                fprintf(o, "    int c_ = RC_BYTES_CMP_%s(a0, a1);\n", view_rep(k->asort[0], ar_buf, sizeof ar_buf));
             else if (!strcmp(kind, "nat-order") && sorts[k->asort[0]].native == RC_REP_BINARY) fputs("    int c_ = rc_bn_cmp(a0, a1);\n", o);
             else if (!strcmp(kind, "nat-order")) fputs("    int c_ = rc_nat_cmp(a0, a1);\n", o);
             else fprintf(o, "    int c_ = rc_order_cmp(%d, a0, a1);\n", k->asort[0]);
             fprintf(o, "    return c_ < 0 ? RC_NUL_%s(%d) : c_ > 0 ? RC_NUL_%s(%d) : RC_NUL_%s(%d);\n", rr, CT(1), rr, CT(3), rr, CT(2));
+        } else if (!strcmp(kind, "nat-lt") || !strcmp(kind, "nat-le")) {
+            const char *op = !strcmp(kind, "nat-lt") ? "<" : "<=";
+            if (sorts[k->asort[0]].native == RC_REP_BINARY)
+                fprintf(o, "    return rc_bn_cmp(a0, a1) %s 0 ? RC_NUL_%s(%d) : RC_NUL_%s(%d);\n", op, rr, CT(1), rr, CT(2));
+            else
+                fprintf(o, "    return RC_IMM_VAL(a0) %s RC_IMM_VAL(a1) ? RC_NUL_%s(%d) : RC_NUL_%s(%d);\n", op, rr, CT(1), rr, CT(2));
         } else if (!strcmp(kind, "bytes-snoc")) {
             const char *hex = x->v[1]->s;
             size_t n = strlen(hex) / 2;
             fputs("    static const uint8_t s_[] = {", o);
             for (size_t j = 0; j < n; j++) fprintf(o, "%s0x%c%c", j ? ", " : "", hex[2 * j], hex[2 * j + 1]);
-            fprintf(o, "};\n    return rc_bytes_snoc(a0, s_, %zu);\n", n);
+            fprintf(o, "};\n    return RC_BYTES_SNOC_%s(a0, s_, %zu);\n", view_rep(k->asort[0], ar_buf, sizeof ar_buf), n);
         } else if (!strcmp(kind, "nat-succ")) {
             fputs(sorts[k->sort].native == RC_REP_BINARY ? "    return rc_bn_succ(a0);\n" : "    return rc_nat_succ(a0);\n", o);
         } else if (!strcmp(kind, "nat-add")) {
@@ -2025,9 +2377,15 @@ void emit_component_glue(FILE *o) {
         } else if (!strcmp(kind, "nat-max")) {
             fputs(sorts[k->sort].native == RC_REP_BINARY ? "    return rc_bn_cmp(a0, a1) < 0 ? a1 : a0;\n" : "    return rc_nat_max(a0, a1);\n", o);
         } else if (!strcmp(kind, "nat-pred")) {
-            fputs("    return rc_bn_pred(a0);\n", o);
+            fputs(sorts[k->sort].native == RC_REP_BINARY ? "    return rc_bn_pred(a0);\n" : "    return rc_nat_pred(a0);\n", o);
         } else if (!strcmp(kind, "nat-xor")) {
             fputs("    return rc_bn_xor(a0, a1);\n", o);
+        } else if (!strcmp(kind, "nat-or")) {
+            fputs("    return rc_bn_or(a0, a1);\n", o);
+        } else if (!strcmp(kind, "nat-and")) {
+            fputs("    return rc_bn_and(a0, a1);\n", o);
+        } else if (!strcmp(kind, "nat-andnot")) {
+            fputs("    return rc_bn_andnot(a0, a1);\n", o);
         } else if (!strcmp(kind, "nat-multiply")) {
             fputs("    return rc_bn_mul(a0, a1);\n", o);
         } else if (!strcmp(kind, "nat-subtract")) {
@@ -2038,13 +2396,59 @@ void emit_component_glue(FILE *o) {
             fprintf(o, "    return rc_bn_shl1_or(a1, a0 == RC_NUL_symbolic(%d));\n", sorts[k->sort].rp[3]);
         } else if (!strcmp(kind, "word-pack")) {
             fprintf(o, "    return rc_bn_pack(a1, RC_IMM_VAL(a0), %d);\n", sorts[k->asort[0]].width);
+        } else if (!strcmp(kind, "word-to-nat")) {
+            if (sorts[k->sort].native == RC_REP_BINARY)
+                fputs("    return rc_bn_from_u64(RC_IMM_VAL(a0));\n", o);
+            else
+                fputs("    return a0;\n", o);
         } else if (!strcmp(kind, "bytes-length")) {
-            fputs("    return rc_bn_from_u64((uint64_t)rc_sl_length(a0));\n", o);
+            if (sorts[k->sort].native == RC_REP_BINARY)
+                fputs("    return rc_bn_from_u64((uint64_t)rc_sl_length(a0));\n", o);
+            else
+                fputs("    return RC_IMM((uint64_t)rc_sl_length(a0));\n", o);
         } else if (!strcmp(kind, "bytes-take")) {
-            fprintf(o, "    uint64_t n_;\n    if (!rc_bn_to_u64(a0, &n_) || n_ > (uint64_t)rc_sl_length(a1)) return RC_NUL_%s(%d);\n"
-                       "    return RC_MK2_%s(%d, rc_sl_take(a1, (size_t)n_), rc_sl_drop(a1, (size_t)n_));\n", rr, CT(2), rr, CT(1));
+            if (sorts[k->asort[0]].native == RC_REP_BINARY)
+                fprintf(o, "    uint64_t n_;\n    if (!rc_bn_to_u64(a0, &n_) || n_ > (uint64_t)rc_sl_length(a1)) return RC_NUL_%s(%d);\n"
+                           "    return RC_MK2_%s(%d, rc_sl_take(a1, (size_t)n_), rc_sl_drop(a1, (size_t)n_));\n", rr, CT(2), rr, CT(1));
+            else
+                fprintf(o, "    uint64_t n_ = RC_IMM_VAL(a0);\n    if (n_ > (uint64_t)rc_sl_length(a1)) return RC_NUL_%s(%d);\n"
+                           "    return RC_MK2_%s(%d, rc_sl_take(a1, (size_t)n_), rc_sl_drop(a1, (size_t)n_));\n", rr, CT(2), rr, CT(1));
         } else if (!strcmp(kind, "bytes-equal")) {
             fprintf(o, "    return rc_sl_equal(a0, a1) ? RC_NUL_%s(%d) : RC_NUL_%s(%d);\n", rr, CT(1), rr, CT(2));
+        } else if (!strcmp(kind, "bytes-reject-byte")) {
+            unsigned long bv = strtoul(x->v[1]->s, NULL, 0);
+            int okc = CT(2), errc = CT(3);
+            fprintf(o, "    size_t i_ = rc_sl_find_byte(a0, (uint8_t)%luu);\n"
+                       "    if (i_ == rc_sl_length(a0)) return RC_NUL_%s(%d);\n", bv, rr, okc);
+            if (x->n == 4)
+                fprintf(o, "    return RC_MK1_%s(%d, rc_sl_drop(a0, i_));\n", rr, errc);
+            else {
+                char tr_buf[220];
+                fprintf(o, "    return RC_MK2_%s(%d, RC_NUL_%s(%d), rc_sl_drop(a0, i_));\n",
+                        rr, errc, view_rep(ctors[errc].asort[0], tr_buf, sizeof tr_buf), CT(4));
+            }
+        } else if (!strcmp(kind, "bytes-check-utf8")) {
+            unsigned long long lo = strtoull(x->v[1]->s, NULL, 0), hi = strtoull(x->v[2]->s, NULL, 0);
+            int okc = CT(3);
+            fprintf(o, "    size_t pos_ = 0;\n    int rc_ = rc_sl_check_utf8(a0, 0x%llxull, 0x%llxull, &pos_);\n"
+                       "    if (rc_ == 0) return RC_NUL_%s(%d);\n", lo, hi, rr, okc);
+            if (x->n == 6)
+                fprintf(o, "    return RC_MK1_%s(rc_ == 1 ? %d : %d, rc_sl_drop(a0, pos_));\n", rr, CT(4), CT(5));
+            else {
+                int errc = CT(4);
+                char tr_buf[220];
+                const char *tr = view_rep(ctors[errc].asort[0], tr_buf, sizeof tr_buf);
+                fprintf(o, "    return RC_MK2_%s(%d, rc_ == 1 ? RC_NUL_%s(%d) : RC_NUL_%s(%d), rc_sl_drop(a0, pos_));\n",
+                        rr, errc, tr, CT(5), tr, CT(6));
+            }
+        } else if (!strcmp(kind, "bytes-drop-while")) {
+            emit_mask_scan(o, x);
+            fputs("    return rc_sl_drop(a0, i_);\n", o);
+        } else if (!strcmp(kind, "bytes-span")) {
+            emit_mask_scan(o, x);
+            fprintf(o, "    return RC_MK2_%s(%d, rc_sl_take(a0, i_), rc_sl_drop(a0, i_));\n", rr, CT(5));
+        } else if (!strcmp(kind, "slice-to-bytes")) {
+            fputs("    return rc_intern_bytes(rc_sl_data(a0), rc_sl_length(a0));\n", o);
         } else if (!strcmp(kind, "uleb")) {
             int dc = CT(1), mb = atoi(x->v[4]->s), lb = atoi(x->v[5]->s);
             const char *dr = sort_rep(ctors[dc].sort);
@@ -2059,6 +2463,205 @@ void emit_component_glue(FILE *o) {
                        "            return RC_MK2_%s(%d, rc_bn_from_u64(v_), rc_sl_drop(a0, i_ + 1));\n"
                        "        }\n    }\n",
                     dr, CT(2), mb - 1, lb, dr, CT(3), dr, CT(3), dr, dc);
+        } else if (!strcmp(kind, "tagged-le2")) {
+            int dc = CT(1), ma = atoi(x->v[3]->s);
+            fprintf(o, "    const uint8_t *d_ = rc_sl_data(a0);\n    size_t n_ = rc_sl_length(a0);\n"
+                       "    if (n_ < (size_t)%d) return RC_NUL_%s(%d);\n"
+                       "    unsigned h_ = d_[0], tag_ = h_ >> 6, op_ = h_ & 0x3fu;\n"
+                       "    static const uint8_t pl_[4] = {0, 1, 2, 4};\n"
+                       "    size_t p_ = pl_[tag_];\n"
+                       "    if (n_ < 1u + p_) return RC_NUL_%s(%d);\n"
+                       "    uint64_t v_ = 0;\n"
+                       "    if (tag_ == 1u) v_ = (uint64_t)d_[1];\n"
+                       "    else if (tag_ == 2u) v_ = (uint64_t)d_[1] | ((uint64_t)d_[2] << 8);\n"
+                       "    else if (tag_ == 3u) v_ = (uint64_t)d_[1] | ((uint64_t)d_[2] << 8) | ((uint64_t)d_[3] << 16) | ((uint64_t)d_[4] << 24);\n",
+                    ma, rr, CT(2), rr, CT(2));
+            if (ctors[dc].arity == 3) {
+                bool imm0 = REP_IMMNAT(sorts[ctors[dc].asort[0]].native);
+                bool imm1 = REP_IMMNAT(sorts[ctors[dc].asort[1]].native);
+                fprintf(o, "    return RC_MK3_%s(%d, %s(op_), %s(v_), rc_sl_drop(a0, 1u + p_));\n",
+                        rr, dc, imm0 ? "RC_IMM" : "rc_bn_from_u64", imm1 ? "RC_IMM" : "rc_bn_from_u64");
+            } else {
+                int r0 = sorts[ctors[dc].asort[0]].native;
+                bool imm0 = (r0 == RC_REP_WORD || REP_IMMNAT(r0));
+                bool imm1 = REP_IMMNAT(sorts[ctors[dc].asort[1]].native);
+                bool imm2 = REP_IMMNAT(sorts[ctors[dc].asort[2]].native);
+                fprintf(o, "    return RC_MK4_%s(%d, %s(op_), %s(1u + p_), %s(v_), rc_sl_drop(a0, 1u + p_));\n",
+                        rr, dc, imm0 ? "RC_IMM" : "rc_bn_from_u64",
+                        imm1 ? "RC_IMM" : "rc_bn_from_u64", imm2 ? "RC_IMM" : "rc_bn_from_u64");
+            }
+        } else if (!strcmp(kind, "bytes-read-le-word")) {
+            int dc = CT(1), nd = CT(2);
+            bool imm_w = REP_IMMNAT(sorts[k->asort[0]].native);
+            if (imm_w)
+                fputs("    uint64_t w_ = RC_IMM_VAL(a0); bool w_ok_ = true;\n", o);
+            else
+                fputs("    uint64_t w_ = 0; bool w_ok_ = rc_bn_to_u64(a0, &w_);\n", o);
+            fprintf(o, "    const uint8_t *d_ = rc_sl_data(a1);\n    size_t n_ = rc_sl_length(a1);\n"
+                       "    if (__builtin_expect(!w_ok_ || w_ > (uint64_t)n_, 0)) return RC_NUL_%s(%d);\n"
+                       "    size_t sw_ = (size_t)w_;\n    T *val_;\n"
+                       "    if (__builtin_expect(sw_ <= 8u, 1)) {\n"
+                       "        uint64_t v_ = 0;\n"
+                       "        for (size_t i_ = sw_; i_-- > 0; ) v_ = (v_ << 8) | (uint64_t)d_[i_];\n"
+                       "        val_ = rc_bn_from_u64(v_);\n"
+                       "    } else {\n"
+                       "        val_ = RC_IMM(0u);\n"
+                       "        for (size_t i_ = sw_; i_-- > 0; ) val_ = rc_bn_pack(val_, (uint64_t)d_[i_], 8u);\n"
+                       "    }\n"
+                       "    return RC_MK2_%s(%d, val_, rc_sl_drop(a1, sw_));\n",
+                    rr, nd, rr, dc);
+        } else if (!strcmp(kind, "bytes-read-le-record")) {
+            int w = atoi(x->v[1]->s), okc = CT(2);
+            const Sx *bits = x->v[4];
+            int b0 = bits->n == 2 ? map_get(&ctor_map, bits->v[0]->s) : -1;
+            int b1 = bits->n == 2 ? map_get(&ctor_map, bits->v[1]->s) : -1;
+            int bit_sort = b0 >= 0 ? ctors[b0].sort : -1;
+            char br_buf[220];
+            const char *br = bit_sort >= 0 ? view_rep(bit_sort, br_buf, sizeof br_buf) : "";
+            int nf = x->n - 5;
+            fprintf(o, "    const uint8_t *d_ = rc_sl_data(a0);\n    size_t n_ = rc_sl_length(a0);\n"
+                       "    if (__builtin_expect(n_ < (size_t)%d, 0)) return ", w);
+            emit_err_expr(o, x->v[3], rr);
+            fputs(";\n    uint64_t w_ = 0;\n", o);
+            if (w == 8) {
+                fputs("#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__\n"
+                      "    memcpy(&w_, d_, 8u);\n#else\n"
+                      "    for (size_t i_ = 8u; i_-- > 0; ) w_ = (w_ << 8) | (uint64_t)d_[i_];\n#endif\n", o);
+            } else {
+                fprintf(o, "    for (size_t i_ = (size_t)%d; i_-- > 0; ) w_ = (w_ << 8) | (uint64_t)d_[i_];\n", w);
+            }
+            fprintf(o, "    return RC_MK%d_%s(%d", ctors[okc].arity, rr, okc);
+            for (int f = 0; f < nf; f++) {
+                int lo = atoi(x->v[5 + f]->v[0]->s);
+                int fw = atoi(x->v[5 + f]->v[1]->s);
+                uint64_t mask = fw == 64 ? ~UINT64_C(0) : ((UINT64_C(1) << fw) - 1u);
+                int as = ctors[okc].asort[f], rep = sorts[as].native;
+                fputs(", ", o);
+                if (as == bit_sort) {
+                    fprintf(o, "(((w_ >> %d) & 1u) ? RC_NUL_%s(%d) : RC_NUL_%s(%d))", lo, br, b1, br, b0);
+                } else if (rep == RC_REP_BINARY) {
+                    fprintf(o, "rc_bn_from_u64((w_ >> %d) & 0x%llxull)", lo, (unsigned long long)mask);
+                } else {
+                    fprintf(o, "RC_IMM((w_ >> %d) & 0x%llxull)", lo, (unsigned long long)mask);
+                }
+            }
+            if (ctors[okc].arity == nf + 1)
+                fprintf(o, ", rc_sl_drop(a0, (size_t)%d)", w);
+            fputs(");\n", o);
+        } else if (!strcmp(kind, "bytes-read-le-words")) {
+            int w = atoi(x->v[1]->s), okc = CT(2), cc = CT(4), nl = CT(5);
+            unsigned long long rmask = strtoull(x->v[6]->s, NULL, 0);
+            char lr_buf[220];
+            const char *lr = view_rep(ctors[cc].sort, lr_buf, sizeof lr_buf);
+            bool imm_cnt = REP_IMMNAT(sorts[k->asort[0]].native);
+            bool imm_el = REP_IMMNAT(sorts[ctors[cc].asort[0]].native);
+            if (imm_cnt)
+                fputs("    uint64_t cnt_ = RC_IMM_VAL(a0); bool cnt_ok_ = true;\n", o);
+            else
+                fputs("    uint64_t cnt_ = 0; bool cnt_ok_ = rc_bn_to_u64(a0, &cnt_);\n", o);
+            fprintf(o, "    const uint8_t *d_ = rc_sl_data(a1);\n    size_t n_ = rc_sl_length(a1), pos_ = 0;\n"
+                       "    uint64_t ws_s_[64]; uint64_t *ws_ = ws_s_; size_t cap_ = 64u, got_ = 0;\n"
+                       "    int err_ = 0;\n"
+                       "    for (uint64_t idx_ = 0; !cnt_ok_ || idx_ < cnt_; idx_++) {\n"
+                       "        if (__builtin_expect(n_ - pos_ < (size_t)%d, 0)) { err_ = 1; break; }\n"
+                       "        uint64_t v_ = 0;\n", w);
+            if (w == 8) {
+                fputs("#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__\n"
+                      "        memcpy(&v_, d_ + pos_, 8u);\n#else\n"
+                      "        for (size_t j_ = 8u; j_-- > 0; ) v_ = (v_ << 8) | (uint64_t)d_[pos_ + j_];\n#endif\n", o);
+            } else {
+                fprintf(o, "        for (size_t j_ = (size_t)%d; j_-- > 0; ) v_ = (v_ << 8) | (uint64_t)d_[pos_ + j_];\n", w);
+            }
+            if (rmask != 0ull) {
+                fprintf(o, "        if (__builtin_expect((v_ & 0x%llxull) != 0ull, 0)) { err_ = 2; break; }\n", rmask);
+            }
+            fputs("        if (__builtin_expect(got_ == cap_, 0)) {\n"
+                  "            size_t nc_ = cap_ * 2u;\n"
+                  "            uint64_t *nw_ = (uint64_t *)(ws_ == ws_s_ ? malloc(nc_ * sizeof(uint64_t)) : realloc(ws_, nc_ * sizeof(uint64_t)));\n"
+                  "            if (!nw_) {\n"
+                  "                if (ws_ != ws_s_) free(ws_);\n"
+                  "                rc_refinement_fail(\"out of memory (bytes-read-le-words)\");\n"
+                  "            }\n"
+                  "            if (ws_ == ws_s_) memcpy(nw_, ws_s_, got_ * sizeof(uint64_t));\n"
+                  "            ws_ = nw_; cap_ = nc_;\n"
+                  "        }\n"
+                  "        ws_[got_++] = v_;\n", o);
+            fprintf(o, "        pos_ += (size_t)%d;\n    }\n"
+                       "    if (__builtin_expect(err_ != 0, 0)) {\n"
+                       "        if (ws_ != ws_s_) free(ws_);\n"
+                       "        if (err_ == 1) return ", w);
+            emit_err_expr(o, x->v[3], rr);
+            fputs(";\n        return ", o);
+            emit_err_expr(o, x->v[7], rr);
+            fprintf(o, ";\n    }\n    T *list_ = RC_NUL_%s(%d);\n"
+                       "    for (size_t i_ = got_; i_-- > 0; )\n"
+                       "        list_ = RC_MK2_%s(%d, %s(ws_[i_]), list_);\n"
+                       "    if (__builtin_expect(ws_ != ws_s_, 0)) free(ws_);\n"
+                       "    return RC_MK2_%s(%d, list_, rc_sl_drop(a1, pos_));\n",
+                    lr, nl, lr, cc, imm_el ? "RC_IMM" : "rc_bn_from_u64", rr, okc);
+        } else if (!strcmp(kind, "tagged-le2-chunk")) {
+            int dn = CT(1), mr = CT(2), sh = CT(3), cc = CT(4), nl = CT(5), ma = atoi(x->v[6]->s);
+            char lr_buf[220];
+            const char *lr = view_rep(ctors[cc].sort, lr_buf, sizeof lr_buf);
+            bool imm_lim = REP_IMMNAT(sorts[k->asort[0]].native);
+            bool imm_op = REP_IMMNAT(sorts[ctors[cc].asort[0]].native);
+            bool imm_da = REP_IMMNAT(sorts[ctors[cc].asort[1]].native);
+            if (imm_lim)
+                fputs("    uint64_t lim_ = RC_IMM_VAL(a0); bool lim_ok_ = true;\n", o);
+            else
+                fputs("    uint64_t lim_ = 0; bool lim_ok_ = rc_bn_to_u64(a0, &lim_);\n", o);
+            fprintf(o, "    const uint8_t *d_ = rc_sl_data(a1);\n"
+                       "    size_t n_ = rc_sl_length(a1), pos_ = 0, cnt_ = 0, cap_ = 512u;\n"
+                       "    uint8_t ops_s_[512]; uint32_t datas_s_[512];\n"
+                       "    uint8_t *ops_ = ops_s_; uint32_t *datas_ = datas_s_;\n"
+                       "    int res_c_ = %d;\n"
+                       "    static const uint8_t pl_[4] = {0, 1, 2, 4};\n"
+                       "    static const uint32_t pm_[4] = {0u, 0xffu, 0xffffu, 0xffffffffu};\n"
+                       "    (void)pm_;\n"
+                       "    while (!lim_ok_ || cnt_ < lim_) {\n"
+                       "        size_t rem_ = n_ - pos_;\n"
+                       "        if (__builtin_expect(rem_ < (size_t)%d, 0)) { res_c_ = %d; break; }\n"
+                       "        unsigned h_ = d_[pos_], tag_ = h_ >> 6, op_ = h_ & 0x3fu;\n"
+                       "        size_t step_ = (size_t)1u + pl_[tag_];\n"
+                       "        if (%d < 5 && __builtin_expect(rem_ < step_, 0)) { res_c_ = %d; break; }\n"
+                       "        uint32_t v_ = 0;\n"
+                       "#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__\n"
+                       "        if (%d >= 5 || rem_ >= 5u) {\n"
+                       "            uint32_t raw_; memcpy(&raw_, d_ + pos_ + 1u, 4u); v_ = raw_ & pm_[tag_];\n"
+                       "        } else\n"
+                       "#endif\n"
+                       "        {\n"
+                       "            if (tag_ == 1u) v_ = (uint32_t)d_[pos_ + 1];\n"
+                       "            else if (tag_ == 2u) v_ = (uint32_t)d_[pos_ + 1] | ((uint32_t)d_[pos_ + 2] << 8);\n"
+                       "            else if (tag_ == 3u) v_ = (uint32_t)d_[pos_ + 1] | ((uint32_t)d_[pos_ + 2] << 8) | ((uint32_t)d_[pos_ + 3] << 16) | ((uint32_t)d_[pos_ + 4] << 24);\n"
+                       "        }\n"
+                       "        pos_ += step_;\n"
+                       "        if (__builtin_expect(op_ == 0u, 0)) { res_c_ = %d; break; }\n"
+                       "        if (__builtin_expect(cnt_ == cap_, 0)) {\n"
+                       "            size_t nc_ = cap_ * 2u;\n"
+                       "            uint8_t *no_ = (uint8_t *)(ops_ == ops_s_ ? malloc(nc_) : realloc(ops_, nc_));\n"
+                       "            uint32_t *nd_ = (uint32_t *)(datas_ == datas_s_ ? malloc(nc_ * sizeof(uint32_t)) : realloc(datas_, nc_ * sizeof(uint32_t)));\n"
+                       "            if (!no_ || !nd_) {\n"
+                       "                if (no_ && no_ != ops_s_) free(no_); else if (ops_ != ops_s_) free(ops_);\n"
+                       "                if (nd_ && nd_ != datas_s_) free(nd_); else if (datas_ != datas_s_) free(datas_);\n"
+                       "                rc_refinement_fail(\"out of memory (tagged-le2-chunk)\");\n"
+                       "            }\n"
+                       "            if (ops_ == ops_s_) memcpy(no_, ops_s_, cnt_);\n"
+                       "            if (datas_ == datas_s_) memcpy(nd_, datas_s_, cnt_ * sizeof(uint32_t));\n"
+                       "            ops_ = no_; datas_ = nd_; cap_ = nc_;\n"
+                       "        }\n"
+                       "        ops_[cnt_] = (uint8_t)op_; datas_[cnt_] = v_; cnt_++;\n"
+                       "    }\n"
+                       "    T *cmds_ = RC_NUL_%s(%d);\n"
+                       "    for (size_t i_ = cnt_; i_-- > 0; )\n"
+                       "        cmds_ = RC_MK3_%s(%d, %s(ops_[i_]), %s(datas_[i_]), cmds_);\n"
+                       "    if (__builtin_expect(ops_ != ops_s_, 0)) free(ops_);\n"
+                       "    if (__builtin_expect(datas_ != datas_s_, 0)) free(datas_);\n"
+                       "    return RC_MK2_%s(res_c_, cmds_, rc_sl_drop(a1, pos_));\n",
+                    mr, ma, sh, ma, sh, ma, dn, lr, nl, lr, cc,
+                    imm_op ? "RC_IMM" : "rc_bn_from_u64",
+                    imm_da ? "RC_IMM" : "rc_bn_from_u64",
+                    rr);
         } else if (!strcmp(kind, "fnv-hash")) {
             unsigned long long basis = strtoull(x->v[1]->s, NULL, 0), prime = strtoull(x->v[2]->s, NULL, 0), bits = strtoull(x->v[3]->s, NULL, 0);
             /* ((h xor b) * PRIME) mod 2^BITS: the product mod 2^64 (unsigned wrap), then the low BITS bits */

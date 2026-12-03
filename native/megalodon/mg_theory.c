@@ -36,11 +36,26 @@ static char *dup_text(const char *text) {
     return copy;
 }
 
+void mg_known_deps_free(MgKnownDeps *deps) {
+    if (!deps)
+        return;
+    mg_sys_free(deps->axioms);
+    mg_sys_free(deps->holes);
+    deps->axioms = NULL;
+    deps->axiom_count = 0u;
+    deps->holes = NULL;
+    deps->hole_count = 0u;
+}
+
 static void decl_free(MgDecl *d) {
     if (!d)
         return;
     mg_evidence_destroy(d->evidence);
     mg_footprint_free(&d->deps);
+    mg_sys_free(d->known_axioms);
+    mg_sys_free(d->known_holes);
+    mg_sys_free(d->fill_axioms);
+    mg_sys_free(d->fill_holes);
     mg_sys_free(d->source_name);
     for (uint32_t i = 0; i < d->also_len; ++i)
         mg_sys_free(d->also_named[i]);
@@ -81,6 +96,7 @@ static void theory_free(MgTheory *t) {
     for (uint64_t i = 0; i < t->decl_len; ++i)
         decl_free(t->decls[i]);
     mg_sys_free(t->decls);
+    mg_sys_free(t->fills);
     mg_sys_free(t->withdrawals);
     mg_sys_free(t->assoc);
     mg_sys_free(t->prims);
@@ -323,6 +339,212 @@ bool mg_footprint_add_proof(MgFootprint *f, const MgPf *root) {
     return ok && !f->nomem;
 }
 
+/* ── native transitive dependency computation (oracle + diff check) ───── */
+
+typedef struct {
+    uint32_t *v;
+    uint32_t len, cap;
+    bool nomem;
+} U32Buf;
+
+static int u32_cmp(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a;
+    uint32_t y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+static bool u32buf_push(U32Buf *b, uint32_t id) {
+    if (b->nomem)
+        return false;
+    if (b->len == b->cap) {
+        uint32_t ncap = b->cap ? b->cap * 2u : 8u;
+        uint32_t *nv = mg_sys_realloc(b->v, (size_t)ncap * sizeof(uint32_t));
+        if (!nv) {
+            b->nomem = true;
+            return false;
+        }
+        b->v = nv;
+        b->cap = ncap;
+    }
+    b->v[b->len++] = id;
+    return true;
+}
+
+static void u32buf_sort_unique(U32Buf *b) {
+    if (b->len <= 1u)
+        return;
+    qsort(b->v, b->len, sizeof(uint32_t), u32_cmp);
+    uint32_t w = 1u;
+    for (uint32_t r = 1u; r < b->len; ++r)
+        if (b->v[r] != b->v[w - 1u])
+            b->v[w++] = b->v[r];
+    b->len = w;
+}
+
+static bool u32_sorted_has(const uint32_t *v, uint32_t len, uint32_t x) {
+    uint32_t lo = 0u, hi = len;
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (v[mid] == x)
+            return true;
+        if (v[mid] < x)
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+    return false;
+}
+
+static bool deps_equal(const MgKnownDeps *a, const MgKnownDeps *b) {
+    if (a->axiom_count != b->axiom_count || a->hole_count != b->hole_count)
+        return false;
+    if (a->axiom_count &&
+        memcmp(a->axioms, b->axioms, (size_t)a->axiom_count * sizeof(uint32_t)) != 0)
+        return false;
+    if (a->hole_count &&
+        memcmp(a->holes, b->holes, (size_t)a->hole_count * sizeof(uint32_t)) != 0)
+        return false;
+    return true;
+}
+
+static bool deps_copy(const MgKnownDeps *src, MgKnownDeps *dst) {
+    memset(dst, 0, sizeof(*dst));
+    if (src->axiom_count) {
+        dst->axioms = mg_sys_alloc((size_t)src->axiom_count * sizeof(uint32_t));
+        if (!dst->axioms)
+            return false;
+        memcpy(dst->axioms, src->axioms, (size_t)src->axiom_count * sizeof(uint32_t));
+        dst->axiom_count = src->axiom_count;
+    }
+    if (src->hole_count) {
+        dst->holes = mg_sys_alloc((size_t)src->hole_count * sizeof(uint32_t));
+        if (!dst->holes) {
+            mg_known_deps_free(dst);
+            return false;
+        }
+        memcpy(dst->holes, src->holes, (size_t)src->hole_count * sizeof(uint32_t));
+        dst->hole_count = src->hole_count;
+    }
+    return true;
+}
+
+static bool resolve_decl_deps_native(MgEnv env, const MgDecl *d,
+                                     U32Buf *axioms, U32Buf *holes,
+                                     uint32_t depth) {
+    if (!d || depth > 4096u)
+        return true;
+    if (d->kind == MG_DECL_AXIOM)
+        return u32buf_push(axioms, d->name);
+    if (d->kind == MG_DECL_HOLE && d->filled_rev > env.rev)
+        return u32buf_push(holes, d->name);
+    const uint32_t *src_ax = (d->filled_rev <= env.rev) ? d->fill_axioms : d->known_axioms;
+    uint32_t src_ax_len = (d->filled_rev <= env.rev) ? d->fill_axiom_count : d->known_axiom_count;
+    const uint32_t *src_h = (d->filled_rev <= env.rev) ? d->fill_holes : d->known_holes;
+    uint32_t src_h_len = (d->filled_rev <= env.rev) ? d->fill_hole_count : d->known_hole_count;
+    for (uint32_t i = 0u; i < src_ax_len; ++i)
+        if (!u32buf_push(axioms, src_ax[i]))
+            return false;
+    for (uint32_t i = 0u; i < src_h_len; ++i) {
+        const MgDecl *hd = mg_env_lookup_quiet(env, src_h[i], MG_NS_KNOWN);
+        if (!hd) {
+            if (!u32buf_push(holes, src_h[i]))
+                return false;
+        } else if (hd->kind == MG_DECL_HOLE && hd->filled_rev > env.rev) {
+            if (!u32buf_push(holes, src_h[i]))
+                return false;
+        } else if (!resolve_decl_deps_native(env, hd, axioms, holes, depth + 1u)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static MgStatus compute_proof_deps_native(MgEnv env, const MgPf *root, MgKnownDeps *out) {
+    memset(out, 0, sizeof(*out));
+    PfSet seen = {0};
+    U32Buf axioms = {0}, holes = {0};
+    const MgPf **stack = NULL;
+    uint32_t len = 0u, cap = 0u;
+    bool ok = true;
+#define DPUSH(x) do { \
+        if (len == cap) { \
+            uint32_t nc = cap ? cap * 2u : 64u; \
+            const MgPf **ns = mg_sys_realloc(stack, sizeof(*ns) * nc); \
+            if (!ns) { ok = false; break; } \
+            stack = ns; cap = nc; \
+        } \
+        stack[len++] = (x); \
+    } while (0)
+    DPUSH(root);
+    while (ok && len) {
+        const MgPf *pf = stack[--len];
+        bool fresh = false;
+        if (!pfset_insert(&seen, pf, &fresh)) {
+            ok = false;
+            break;
+        }
+        if (!fresh)
+            continue;
+        if (pf->tag == MG_PF_KNOWN) {
+            const MgDecl *d = mg_env_lookup_quiet(env, pf->n, MG_NS_KNOWN);
+            if (d && !resolve_decl_deps_native(env, d, &axioms, &holes, 0u))
+                ok = false;
+        }
+        if (pf->p)
+            DPUSH(pf->p);
+        if (pf->q)
+            DPUSH(pf->q);
+    }
+#undef DPUSH
+    mg_sys_free(stack);
+    mg_sys_free(seen.slots);
+    if (!ok || axioms.nomem || holes.nomem) {
+        mg_sys_free(axioms.v);
+        mg_sys_free(holes.v);
+        return MG_NOMEM;
+    }
+    u32buf_sort_unique(&axioms);
+    u32buf_sort_unique(&holes);
+    out->axioms = axioms.v;
+    out->axiom_count = axioms.len;
+    out->holes = holes.v;
+    out->hole_count = holes.len;
+    return MG_OK;
+}
+
+static MgStatus known_meta_native(MgEnv env, uint32_t name,
+                                  MgKnownAuth *out_auth, MgKnownDeps *out_deps) {
+    if (out_deps)
+        memset(out_deps, 0, sizeof(*out_deps));
+    const MgDecl *d = mg_env_lookup_quiet(env, name, MG_NS_KNOWN);
+    if (!d)
+        return MG_REFUSED;
+    if (out_auth) {
+        if (d->kind == MG_DECL_AXIOM)
+            *out_auth = MG_AUTH_AXIOM;
+        else if (d->kind == MG_DECL_HOLE && d->filled_rev > env.rev)
+            *out_auth = MG_AUTH_HOLE;
+        else
+            *out_auth = MG_AUTH_THM;
+    }
+    if (out_deps) {
+        U32Buf axioms = {0}, holes = {0};
+        if (!resolve_decl_deps_native(env, d, &axioms, &holes, 0u) ||
+            axioms.nomem || holes.nomem) {
+            mg_sys_free(axioms.v);
+            mg_sys_free(holes.v);
+            return MG_NOMEM;
+        }
+        u32buf_sort_unique(&axioms);
+        u32buf_sort_unique(&holes);
+        out_deps->axioms = axioms.v;
+        out_deps->axiom_count = axioms.len;
+        out_deps->holes = holes.v;
+        out_deps->hole_count = holes.len;
+    }
+    return MG_OK;
+}
+
 /* ── item checks ──────────────────────────────────────────────────────── */
 
 /* SourceAdmission.ItemSafe, decided before any native admission check
@@ -332,7 +554,9 @@ static bool item_safe(const MgItem *item) {
     case MG_ITEM_PARAMETER: return true;
     case MG_ITEM_DEFINITION: return item->body && mg_tm_protected(item->body);
     case MG_ITEM_KNOWN:
+    case MG_ITEM_HOLE:
     case MG_ITEM_CONJECTURE: return item->prop && mg_tm_protected(item->prop);
+    case MG_ITEM_FILL_HOLE: return item->proof && item->proof->payload_protected;
     case MG_ITEM_THEOREM:
         return item->prop && item->proof && mg_tm_protected(item->prop) &&
                item->proof->payload_protected;
@@ -373,13 +597,16 @@ static MgStatus check_theorem_proof_native(MgCheck *c, MgTm *claim, MgPf *proof)
     return MG_OK;
 }
 
-MgStatus mg_check_theorem_proof(MgCheck *c, MgTm *claim, MgPf *proof) {
+MgStatus mg_check_theorem_proof_deps(MgCheck *c, MgTm *claim, MgPf *proof,
+                                     MgKnownDeps *out_deps) {
+    if (out_deps)
+        memset(out_deps, 0, sizeof(*out_deps));
     MgTheory *t = c->env.theory;
     if (t->kernel_mode == MG_KERNEL_COMPILED) {
         MgCkState *ck = theory_ck(t);
         if (!ck)
             return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
-        return mg_ck_check_theorem_proof(ck, c, claim, proof);
+        return mg_ck_check_theorem_proof_deps(ck, c, claim, proof, out_deps);
     }
     if (t->kernel_mode == MG_KERNEL_DIFF) {
         MgCkState *ck = theory_ck(t);
@@ -389,20 +616,49 @@ MgStatus mg_check_theorem_proof(MgCheck *c, MgTm *claim, MgPf *proof) {
         MgBudget b_ck;
         mg_budget_init(&b_ck, 0);
         c_ck.budget = &b_ck;
-        MgStatus st_ck = mg_ck_check_theorem_proof(ck, &c_ck, claim, proof);
+        MgKnownDeps deps_ck = {0}, deps_nat = {0};
+        MgStatus st_ck = mg_ck_check_theorem_proof_deps(ck, &c_ck, claim, proof,
+                                                        out_deps ? &deps_ck : NULL);
         MgStatus st_nat = check_theorem_proof_native(c, claim, proof);
+        if (st_nat == MG_OK && out_deps)
+            st_nat = compute_proof_deps_native(c->env, proof, &deps_nat);
         if ((st_ck == MG_OK) != (st_nat == MG_OK) && st_nat != MG_EXHAUSTED) {
             fprintf(stderr, "DIFF MISMATCH thm_check: compiled=%s (%s) native=%s (%s)\n",
                     mg_status_name(st_ck), c_ck.reason ? c_ck.reason : "",
                     mg_status_name(st_nat), c->reason ? c->reason : "");
+            mg_known_deps_free(&deps_ck);
+            mg_known_deps_free(&deps_nat);
             return mg_fail(c, MG_REFUSED, "compiled/native kernel disagreement"), MG_REFUSED;
         }
+        if (st_ck == MG_OK && st_nat == MG_OK && out_deps && !deps_equal(&deps_ck, &deps_nat)) {
+            fprintf(stderr, "DIFF MISMATCH thm_check deps: compiled=(ax=%u,h=%u) native=(ax=%u,h=%u)\n",
+                    deps_ck.axiom_count, deps_ck.hole_count,
+                    deps_nat.axiom_count, deps_nat.hole_count);
+            mg_known_deps_free(&deps_ck);
+            mg_known_deps_free(&deps_nat);
+            return mg_fail(c, MG_REFUSED, "compiled/native kernel dependency disagreement"), MG_REFUSED;
+        }
+        mg_known_deps_free(&deps_ck);
+        if (out_deps && st_nat == MG_OK)
+            *out_deps = deps_nat;
+        else
+            mg_known_deps_free(&deps_nat);
         return st_nat;
     }
-    return check_theorem_proof_native(c, claim, proof);
+    MgStatus st = check_theorem_proof_native(c, claim, proof);
+    if (st == MG_OK && out_deps)
+        st = compute_proof_deps_native(c->env, proof, out_deps);
+    return st;
 }
 
-static MgStatus item_check_native(MgCheck *c, const MgItem *item) {
+MgStatus mg_check_theorem_proof(MgCheck *c, MgTm *claim, MgPf *proof) {
+    return mg_check_theorem_proof_deps(c, claim, proof, NULL);
+}
+
+static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
+                                       MgKnownDeps *out_deps) {
+    if (out_deps)
+        memset(out_deps, 0, sizeof(*out_deps));
     MgTheory *t = c->env.theory;
     MgStore *s = &t->store;
     if (!item)
@@ -489,6 +745,41 @@ static MgStatus item_check_native(MgCheck *c, const MgItem *item) {
                            "axiom is not in the selected authority"),
                    MG_REFUSED;
         return MG_OK;
+    case MG_ITEM_HOLE:
+        if (!item->prop || !mg_theory_name_fresh(t, item->name, MG_NS_KNOWN))
+            return mg_fail(c, MG_REFUSED, "name is not fresh"), MG_REFUSED;
+        if (!mg_tm_protected(item->prop))
+            return mg_fail(c, MG_MALFORMED,
+                           "proposition outside the protected fragment"),
+                   MG_MALFORMED;
+        if (!mg_check_proposition(c, 0, NULL, item->prop))
+            return c->status;
+        return MG_OK;
+    case MG_ITEM_FILL_HOLE: {
+        if (!item->name || !item->proof)
+            return mg_fail(c, MG_REFUSED, "target is not an open hole"), MG_REFUSED;
+        const MgDecl *hd = mg_env_lookup_quiet(c->env, item->name, MG_NS_KNOWN);
+        if (!hd || hd->kind != MG_DECL_HOLE || hd->filled_rev <= c->env.rev)
+            return mg_fail(c, MG_REFUSED, "target is not an open hole"), MG_REFUSED;
+        if (!item->proof->payload_protected)
+            return mg_fail(c, MG_MALFORMED, "proof outside the protected fragment"), MG_MALFORMED;
+        MgStatus st = check_theorem_proof_native(c, hd->prop, item->proof);
+        if (st != MG_OK)
+            return st;
+        MgKnownDeps deps = {0};
+        st = compute_proof_deps_native(c->env, item->proof, &deps);
+        if (st != MG_OK)
+            return mg_fail(c, st, "allocation"), st;
+        if (u32_sorted_has(deps.holes, deps.hole_count, item->name)) {
+            mg_known_deps_free(&deps);
+            return mg_fail(c, MG_REFUSED, "cyclic hole fill"), MG_REFUSED;
+        }
+        if (out_deps)
+            *out_deps = deps;
+        else
+            mg_known_deps_free(&deps);
+        return MG_OK;
+    }
     case MG_ITEM_THEOREM: {
         if (!item->prop || !item->proof ||
             !mg_theory_name_fresh(t, item->name, MG_NS_KNOWN))
@@ -499,7 +790,13 @@ static MgStatus item_check_native(MgCheck *c, const MgItem *item) {
                    MG_MALFORMED;
         if (!mg_check_proposition(c, 0, NULL, item->prop))
             return c->status;
-        return mg_check_theorem_proof(c, item->prop, item->proof);
+        MgStatus st = check_theorem_proof_native(c, item->prop, item->proof);
+        if (st == MG_OK && out_deps) {
+            st = compute_proof_deps_native(c->env, item->proof, out_deps);
+            if (st != MG_OK)
+                mg_fail(c, st, "allocation");
+        }
+        return st;
     }
     case MG_ITEM_CONJECTURE:
         if (!item->prop)
@@ -515,13 +812,15 @@ static MgStatus item_check_native(MgCheck *c, const MgItem *item) {
     return MG_MALFORMED;
 }
 
-MgStatus mg_item_check(MgCheck *c, const MgItem *item) {
+MgStatus mg_item_check_deps(MgCheck *c, const MgItem *item, MgKnownDeps *out_deps) {
+    if (out_deps)
+        memset(out_deps, 0, sizeof(*out_deps));
     MgTheory *t = c->env.theory;
     if (t->kernel_mode == MG_KERNEL_COMPILED) {
         MgCkState *ck = theory_ck(t);
         if (!ck)
             return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
-        return mg_ck_item_check(ck, c, item);
+        return mg_ck_item_check_deps(ck, c, item, out_deps);
     }
     if (t->kernel_mode == MG_KERNEL_DIFF) {
         MgCkState *ck = theory_ck(t);
@@ -531,19 +830,42 @@ MgStatus mg_item_check(MgCheck *c, const MgItem *item) {
         MgBudget b_ck;
         mg_budget_init(&b_ck, 0);
         c_ck.budget = &b_ck;
-        MgStatus st_ck = mg_ck_item_check(ck, &c_ck, item);
-        MgStatus st_nat = item_check_native(c, item);
+        bool want_deps = item && (item->kind == MG_ITEM_THEOREM || item->kind == MG_ITEM_FILL_HOLE);
+        MgKnownDeps deps_ck = {0}, deps_nat = {0};
+        MgStatus st_ck = mg_ck_item_check_deps(ck, &c_ck, item, want_deps ? &deps_ck : NULL);
+        MgStatus st_nat = item_check_native_deps(c, item, want_deps ? &deps_nat : NULL);
         if ((st_ck == MG_OK) != (st_nat == MG_OK) && st_nat != MG_EXHAUSTED) {
             const MgName *nm = item ? mg_name_get(&t->store, item->name) : NULL;
             fprintf(stderr, "DIFF MISMATCH item kind=%d name=%s: compiled=%s (%s) native=%s (%s)\n",
                     item ? (int)item->kind : -1, nm ? nm->text : "",
                     mg_status_name(st_ck), c_ck.reason ? c_ck.reason : "",
                     mg_status_name(st_nat), c->reason ? c->reason : "");
+            mg_known_deps_free(&deps_ck);
+            mg_known_deps_free(&deps_nat);
             return mg_fail(c, MG_REFUSED, "compiled/native kernel disagreement"), MG_REFUSED;
         }
+        if (want_deps && st_ck == MG_OK && st_nat == MG_OK && !deps_equal(&deps_ck, &deps_nat)) {
+            const MgName *nm = item ? mg_name_get(&t->store, item->name) : NULL;
+            fprintf(stderr, "DIFF MISMATCH item deps kind=%d name=%s: compiled=(ax=%u,h=%u) native=(ax=%u,h=%u)\n",
+                    (int)item->kind, nm ? nm->text : "",
+                    deps_ck.axiom_count, deps_ck.hole_count,
+                    deps_nat.axiom_count, deps_nat.hole_count);
+            mg_known_deps_free(&deps_ck);
+            mg_known_deps_free(&deps_nat);
+            return mg_fail(c, MG_REFUSED, "compiled/native kernel dependency disagreement"), MG_REFUSED;
+        }
+        mg_known_deps_free(&deps_ck);
+        if (out_deps && st_nat == MG_OK)
+            *out_deps = deps_nat;
+        else
+            mg_known_deps_free(&deps_nat);
         return st_nat;
     }
-    return item_check_native(c, item);
+    return item_check_native_deps(c, item, out_deps);
+}
+
+MgStatus mg_item_check(MgCheck *c, const MgItem *item) {
+    return mg_item_check_deps(c, item, NULL);
 }
 
 /* ── commits ──────────────────────────────────────────────────────────── */
@@ -562,6 +884,18 @@ static MgDecl *reserve_decl(MgTheory *t) {
     if (d)
         memset(d, 0, sizeof(*d));
     return d;
+}
+
+static bool reserve_fill(MgTheory *t) {
+    if (t->fill_len < t->fill_cap)
+        return true;
+    uint32_t cap = t->fill_cap ? t->fill_cap * 2u : 16u;
+    MgHoleFill *grown = mg_sys_realloc(t->fills, sizeof(*grown) * cap);
+    if (!grown)
+        return false;
+    t->fills = grown;
+    t->fill_cap = cap;
+    return true;
 }
 
 static bool decl_set_provenance(MgDecl *d, const char *source_name,
@@ -592,6 +926,7 @@ static void commit_decl(MgTheory *t, MgDecl *d) {
     d->seq = t->decl_len;
     d->added_rev = t->rev + 1u;
     d->removed_rev = UINT64_MAX;
+    d->filled_rev = UINT64_MAX;
     if (d->ns == MG_NS_TERM && n->decl[MG_NS_TERM]) {
         n->realization = d;
         t->withdrawals[t->withdrawal_len++] = d->added_rev;
@@ -609,23 +944,42 @@ MgStatus mg_theory_admit(MgTheory *t, MgBudget *budget, const MgItem *item,
                          uint64_t expected_rev, const MgDecl **out) {
     if (out)
         *out = NULL;
+    if (!item)
+        return MG_MALFORMED;
+    if (item->kind == MG_ITEM_FILL_HOLE) {
+        MgStatus st = mg_theory_fill_hole(t, budget, item->name, item->proof,
+                                          expected_rev, NULL);
+        if (st == MG_OK && out) {
+            const MgName *n = mg_name_get(&t->store, item->name);
+            *out = n ? n->decl[MG_NS_KNOWN] : NULL;
+        }
+        return st;
+    }
     if (t->closed)
         return MG_DENIED;
     if (expected_rev && expected_rev != t->rev)
         return MG_CONFLICT;
     MgCheck c;
     mg_check_init(&c, mg_theory_snapshot(t), budget, NULL);
-    MgStatus st = mg_item_check(&c, item);
-    if (st != MG_OK)
+    MgKnownDeps deps = {0};
+    bool need_deps = (item->kind == MG_ITEM_THEOREM);
+    MgStatus st = mg_item_check_deps(&c, item, need_deps ? &deps : NULL);
+    if (st != MG_OK) {
+        mg_known_deps_free(&deps);
         return st;
+    }
     if (item->kind == MG_ITEM_CONJECTURE)
         return MG_OK; /* conjectures add nothing */
     if (item->kind != MG_ITEM_PARAMETER && item->kind != MG_ITEM_DEFINITION &&
-        !t->publication_permitted)
+        !t->publication_permitted) {
+        mg_known_deps_free(&deps);
         return MG_DENIED;
+    }
     MgDecl *d = reserve_decl(t);
-    if (!d)
+    if (!d) {
+        mg_known_deps_free(&deps);
         return MG_NOMEM;
+    }
     mg_footprint_init(&d->deps);
     d->name = item->name;
     switch (item->kind) {
@@ -646,6 +1000,23 @@ MgStatus mg_theory_admit(MgTheory *t, MgBudget *budget, const MgItem *item,
         d->ns = MG_NS_KNOWN;
         d->kind = MG_DECL_AXIOM;
         d->prop = item->prop;
+        d->known_axioms = mg_sys_alloc(sizeof(uint32_t));
+        if (!d->known_axioms)
+            goto nomem;
+        d->known_axioms[0] = item->name;
+        d->known_axiom_count = 1u;
+        if (!mg_footprint_add_term(&d->deps, item->prop))
+            goto nomem;
+        break;
+    case MG_ITEM_HOLE:
+        d->ns = MG_NS_KNOWN;
+        d->kind = MG_DECL_HOLE;
+        d->prop = item->prop;
+        d->known_holes = mg_sys_alloc(sizeof(uint32_t));
+        if (!d->known_holes)
+            goto nomem;
+        d->known_holes[0] = item->name;
+        d->known_hole_count = 1u;
         if (!mg_footprint_add_term(&d->deps, item->prop))
             goto nomem;
         break;
@@ -654,11 +1025,17 @@ MgStatus mg_theory_admit(MgTheory *t, MgBudget *budget, const MgItem *item,
         d->kind = MG_DECL_THEOREM;
         d->prop = item->prop;
         d->proof = item->proof;
+        d->known_axioms = deps.axioms;
+        d->known_axiom_count = deps.axiom_count;
+        d->known_holes = deps.holes;
+        d->known_hole_count = deps.hole_count;
+        deps = (MgKnownDeps){0};
         if (!mg_footprint_add_term(&d->deps, item->prop) ||
             !mg_footprint_add_proof(&d->deps, item->proof))
             goto nomem;
         break;
     default:
+        mg_known_deps_free(&deps);
         decl_free(d);
         return MG_MALFORMED;
     }
@@ -672,8 +1049,174 @@ MgStatus mg_theory_admit(MgTheory *t, MgBudget *budget, const MgItem *item,
         *out = d;
     return MG_OK;
 nomem:
+    mg_known_deps_free(&deps);
     decl_free(d);
     return MG_NOMEM;
+}
+
+MgStatus mg_theory_fill_hole(MgTheory *t, MgBudget *budget, uint32_t name,
+                             MgPf *proof, uint64_t expected_rev,
+                             MgKnownDeps *out_deps) {
+    if (out_deps)
+        memset(out_deps, 0, sizeof(*out_deps));
+    if (t->closed)
+        return MG_DENIED;
+    if (expected_rev && expected_rev != t->rev)
+        return MG_CONFLICT;
+    MgItem item = {.kind = MG_ITEM_FILL_HOLE, .name = name, .proof = proof};
+    MgCheck c;
+    mg_check_init(&c, mg_theory_snapshot(t), budget, NULL);
+    MgKnownDeps deps = {0};
+    MgStatus st = mg_item_check_deps(&c, &item, &deps);
+    if (st != MG_OK) {
+        mg_known_deps_free(&deps);
+        return st;
+    }
+    if (!t->publication_permitted) {
+        mg_known_deps_free(&deps);
+        return MG_DENIED;
+    }
+    const MgName *n = mg_name_get(&t->store, name);
+    MgDecl *d = n ? n->decl[MG_NS_KNOWN] : NULL;
+    if (!d || d->kind != MG_DECL_HOLE || d->filled_rev != UINT64_MAX ||
+        !mg_env_decl_visible(mg_theory_snapshot(t), d)) {
+        mg_known_deps_free(&deps);
+        return MG_REFUSED;
+    }
+    /* Reserve all allocations before mutating live state. */
+    MgKnownDeps ret_copy = {0};
+    MgFootprint merged;
+    mg_footprint_init(&merged);
+    if (!reserve_fill(t) ||
+        !mg_footprint_union(&merged, &d->deps) ||
+        !mg_footprint_add_proof(&merged, proof) ||
+        (out_deps && !deps_copy(&deps, &ret_copy))) {
+        mg_footprint_free(&merged);
+        mg_known_deps_free(&ret_copy);
+        mg_known_deps_free(&deps);
+        return MG_NOMEM;
+    }
+    /* Commit atomically. */
+    mg_footprint_free(&d->deps);
+    d->deps = merged;
+    d->fill_proof = proof;
+    d->fill_axioms = deps.axioms;
+    d->fill_axiom_count = deps.axiom_count;
+    d->fill_holes = deps.holes;
+    d->fill_hole_count = deps.hole_count;
+    d->filled_rev = t->rev + 1u;
+    t->fills[t->fill_len++] = (MgHoleFill){d, d->filled_rev};
+    t->rev += 1u;
+    if (out_deps)
+        *out_deps = ret_copy;
+    return MG_OK;
+}
+
+MgStatus mg_theory_reprove_theorem(MgTheory *t, MgBudget *budget,
+                                   uint32_t name, MgTm *prop, MgPf *proof,
+                                   MgKnownDeps *out_deps) {
+    if (out_deps)
+        memset(out_deps, 0, sizeof(*out_deps));
+    if (t->closed)
+        return MG_DENIED;
+    if (!name || !prop || !proof)
+        return MG_MALFORMED;
+    MgCheck c;
+    mg_check_init(&c, mg_theory_snapshot(t), budget, NULL);
+    if (!mg_tm_protected(prop) || !proof->payload_protected)
+        return MG_MALFORMED;
+    if (!mg_check_proposition(&c, 0, NULL, prop))
+        return c.status == MG_OK ? MG_REFUSED : c.status;
+    MgKnownDeps deps = {0};
+    MgStatus st = mg_check_theorem_proof_deps(&c, prop, proof, &deps);
+    if (st != MG_OK) {
+        mg_known_deps_free(&deps);
+        return st;
+    }
+    /* If `name` is an existing hole-dependent theorem and this reproof has
+     * zero open holes, upgrade its active dependencies atomically. */
+    const MgName *n = mg_name_get(&t->store, name);
+    MgDecl *d = n ? n->decl[MG_NS_KNOWN] : NULL;
+    if (d && d->kind == MG_DECL_THEOREM && d->filled_rev == UINT64_MAX &&
+        d->known_hole_count > 0u && deps.hole_count == 0u &&
+        mg_env_decl_visible(mg_theory_snapshot(t), d) &&
+        t->publication_permitted) {
+        MgKnownDeps fill_copy = {0};
+        MgFootprint merged;
+        mg_footprint_init(&merged);
+        if (!reserve_fill(t) ||
+            !deps_copy(&deps, &fill_copy) ||
+            !mg_footprint_union(&merged, &d->deps) ||
+            !mg_footprint_add_proof(&merged, proof)) {
+            mg_footprint_free(&merged);
+            mg_known_deps_free(&fill_copy);
+            mg_known_deps_free(&deps);
+            return MG_NOMEM;
+        }
+        mg_footprint_free(&d->deps);
+        d->deps = merged;
+        d->fill_proof = proof;
+        d->fill_axioms = fill_copy.axioms;
+        d->fill_axiom_count = fill_copy.axiom_count;
+        d->fill_holes = fill_copy.holes;
+        d->fill_hole_count = fill_copy.hole_count;
+        d->filled_rev = t->rev + 1u;
+        t->fills[t->fill_len++] = (MgHoleFill){d, d->filled_rev};
+        t->rev += 1u;
+    }
+    if (out_deps)
+        *out_deps = deps;
+    else
+        mg_known_deps_free(&deps);
+    return MG_OK;
+}
+
+MgStatus mg_theory_known_meta(MgTheory *t, uint32_t name,
+                              MgKnownAuth *out_auth, MgKnownDeps *out_deps) {
+    if (out_deps)
+        memset(out_deps, 0, sizeof(*out_deps));
+    if (!t || t->closed)
+        return MG_DENIED;
+    MgCheck c;
+    mg_check_init(&c, mg_theory_snapshot(t), NULL, NULL);
+    if (t->kernel_mode == MG_KERNEL_COMPILED) {
+        MgCkState *ck = theory_ck(t);
+        if (!ck)
+            return MG_NOMEM;
+        return mg_ck_known_meta(ck, &c, name, out_auth, out_deps);
+    }
+    if (t->kernel_mode == MG_KERNEL_DIFF) {
+        MgCkState *ck = theory_ck(t);
+        if (!ck)
+            return MG_NOMEM;
+        MgCheck c_ck = c;
+        MgKnownAuth auth_ck = MG_AUTH_THM, auth_nat = MG_AUTH_THM;
+        MgKnownDeps deps_ck = {0}, deps_nat = {0};
+        MgStatus st_ck = mg_ck_known_meta(ck, &c_ck, name, &auth_ck, &deps_ck);
+        MgStatus st_nat = known_meta_native(c.env, name, &auth_nat, &deps_nat);
+        if ((st_ck == MG_OK) != (st_nat == MG_OK) ||
+            (st_ck == MG_OK && (auth_ck != auth_nat || !deps_equal(&deps_ck, &deps_nat)))) {
+            fprintf(stderr, "DIFF MISMATCH known_meta name=%u: compiled=%s(auth=%d,ax=%u,h=%u) native=%s(auth=%d,ax=%u,h=%u)\n",
+                    name, mg_status_name(st_ck), (int)auth_ck, deps_ck.axiom_count, deps_ck.hole_count,
+                    mg_status_name(st_nat), (int)auth_nat, deps_nat.axiom_count, deps_nat.hole_count);
+            mg_known_deps_free(&deps_ck);
+            mg_known_deps_free(&deps_nat);
+            return MG_REFUSED;
+        }
+        mg_known_deps_free(&deps_ck);
+        if (st_nat == MG_OK) {
+            if (out_auth)
+                *out_auth = auth_nat;
+            if (out_deps)
+                *out_deps = deps_nat;
+            else
+                mg_known_deps_free(&deps_nat);
+        } else {
+            mg_known_deps_free(&deps_nat);
+        }
+        return st_nat;
+    }
+    return known_meta_native(c.env, name, out_auth, out_deps);
 }
 
 MgStatus mg_theory_publish_known(MgTheory *t, uint64_t captured_rev,

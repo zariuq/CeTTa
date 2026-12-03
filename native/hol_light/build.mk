@@ -13,6 +13,7 @@ HOL_COMPILED_KERNEL_API = hol_ck_new hol_ck_free hol_ck_for_kernel \
 	hol_ck_stats hol_ck_stats_for_kernel hol_ck_stats_reset hol_ck_set_timing hol_ck_dump_profile
 HOL_COMPILED_KERNEL_DEPS = $(HOL_COMPILED_KERNEL_NAMES) \
 	native/hol_light/hol_compiled_kernel.c native/hol_light/hol_compiled_kernel.h \
+	native/hol_light/hol_host_views.inc \
 	native/hol_light_module/generated/hol_module.c native/hol_light_module/generated/hol_module_ids.h \
 	native/rule_module/rc_kernel_mode.h native/rule_module/rc_kernel_host.h \
 	native/rule_module/rc_kernel_host.c native/rule_module/rc_kernel_instance.inc \

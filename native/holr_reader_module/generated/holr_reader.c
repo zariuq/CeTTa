@@ -120,6 +120,94 @@ static inline T *RC_MK2_binary_5(uint16_t c, T *b, T *n) {
     if (!bit && rc_bn_is_zero(n)) rc_refinement_fail("NatBit Bit0 NatZero is not a canonical numeral");
     return rc_bn_shl1_or(n, bit);
 }
+/* FieldLayout: interned sort; a kernel host may define RC_HOST_VIEW_FieldLayout to read/build native nodes directly */
+#ifndef RC_HOST_VIEW_FieldLayout
+#define RC_TAG_s_FieldLayout(x) RC_TAG_intern(x)
+#define RC_KID_s_FieldLayout(x, i) RC_KID_intern((x), (i))
+#define RC_NUL_s_FieldLayout(c) RC_NUL_intern(c)
+#define RC_MK1_s_FieldLayout(c, a) RC_MK1_intern((c), (a))
+#define RC_MK2_s_FieldLayout(c, a, b) RC_MK2_intern((c), (a), (b))
+#define RC_MK3_s_FieldLayout(c, a, b, d) RC_MK3_intern((c), (a), (b), (d))
+#define RC_MK4_s_FieldLayout(c, a, b, d, e) RC_MK4_intern((c), (a), (b), (d), (e))
+#define RC_MK5_s_FieldLayout(c, a, b, d, e, f) RC_MK5_intern((c), (a), (b), (d), (e), (f))
+#define RC_MK6_s_FieldLayout(c, a, b, d, e, f, g) RC_MK6_intern((c), (a), (b), (d), (e), (f), (g))
+#define RC_SLOT_s_FieldLayout(x, i) rc_intern_slot((x), (i))
+#define RC_LAW_HAS_s_FieldLayout(x, b) rc_intern_law_has((x), (b))
+#define RC_LAW_SET_s_FieldLayout(x, b) rc_intern_law_set((x), (b))
+#define RC_WORTHY_s_FieldLayout(x, h) rc_intern_memo_worthy((x), (h))
+#define RC_DIAG_s_FieldLayout(x) rc_intern_is_diag(x)
+#define RC_EQ_s_FieldLayout(a, b) ((a) == (b))
+#endif
+#ifndef RC_SLOT_GET_s_FieldLayout
+#define RC_SLOT_GET_s_FieldLayout(x, i) (*RC_SLOT_s_FieldLayout((x), (i)))
+#define RC_SLOT_SET_s_FieldLayout(x, i, v) (*RC_SLOT_s_FieldLayout((x), (i)) = (v))
+#endif
+/* Schema: interned sort; a kernel host may define RC_HOST_VIEW_Schema to read/build native nodes directly */
+#ifndef RC_HOST_VIEW_Schema
+#define RC_TAG_s_Schema(x) RC_TAG_intern(x)
+#define RC_KID_s_Schema(x, i) RC_KID_intern((x), (i))
+#define RC_NUL_s_Schema(c) RC_NUL_intern(c)
+#define RC_MK1_s_Schema(c, a) RC_MK1_intern((c), (a))
+#define RC_MK2_s_Schema(c, a, b) RC_MK2_intern((c), (a), (b))
+#define RC_MK3_s_Schema(c, a, b, d) RC_MK3_intern((c), (a), (b), (d))
+#define RC_MK4_s_Schema(c, a, b, d, e) RC_MK4_intern((c), (a), (b), (d), (e))
+#define RC_MK5_s_Schema(c, a, b, d, e, f) RC_MK5_intern((c), (a), (b), (d), (e), (f))
+#define RC_MK6_s_Schema(c, a, b, d, e, f, g) RC_MK6_intern((c), (a), (b), (d), (e), (f), (g))
+#define RC_SLOT_s_Schema(x, i) rc_intern_slot((x), (i))
+#define RC_LAW_HAS_s_Schema(x, b) rc_intern_law_has((x), (b))
+#define RC_LAW_SET_s_Schema(x, b) rc_intern_law_set((x), (b))
+#define RC_WORTHY_s_Schema(x, h) rc_intern_memo_worthy((x), (h))
+#define RC_DIAG_s_Schema(x) rc_intern_is_diag(x)
+#define RC_EQ_s_Schema(a, b) ((a) == (b))
+#endif
+#ifndef RC_SLOT_GET_s_Schema
+#define RC_SLOT_GET_s_Schema(x, i) (*RC_SLOT_s_Schema((x), (i)))
+#define RC_SLOT_SET_s_Schema(x, i, v) (*RC_SLOT_s_Schema((x), (i)) = (v))
+#endif
+/* Schemas: interned sort; a kernel host may define RC_HOST_VIEW_Schemas to read/build native nodes directly */
+#ifndef RC_HOST_VIEW_Schemas
+#define RC_TAG_s_Schemas(x) RC_TAG_intern(x)
+#define RC_KID_s_Schemas(x, i) RC_KID_intern((x), (i))
+#define RC_NUL_s_Schemas(c) RC_NUL_intern(c)
+#define RC_MK1_s_Schemas(c, a) RC_MK1_intern((c), (a))
+#define RC_MK2_s_Schemas(c, a, b) RC_MK2_intern((c), (a), (b))
+#define RC_MK3_s_Schemas(c, a, b, d) RC_MK3_intern((c), (a), (b), (d))
+#define RC_MK4_s_Schemas(c, a, b, d, e) RC_MK4_intern((c), (a), (b), (d), (e))
+#define RC_MK5_s_Schemas(c, a, b, d, e, f) RC_MK5_intern((c), (a), (b), (d), (e), (f))
+#define RC_MK6_s_Schemas(c, a, b, d, e, f, g) RC_MK6_intern((c), (a), (b), (d), (e), (f), (g))
+#define RC_SLOT_s_Schemas(x, i) rc_intern_slot((x), (i))
+#define RC_LAW_HAS_s_Schemas(x, b) rc_intern_law_has((x), (b))
+#define RC_LAW_SET_s_Schemas(x, b) rc_intern_law_set((x), (b))
+#define RC_WORTHY_s_Schemas(x, h) rc_intern_memo_worthy((x), (h))
+#define RC_DIAG_s_Schemas(x) rc_intern_is_diag(x)
+#define RC_EQ_s_Schemas(a, b) ((a) == (b))
+#endif
+#ifndef RC_SLOT_GET_s_Schemas
+#define RC_SLOT_GET_s_Schemas(x, i) (*RC_SLOT_s_Schemas((x), (i)))
+#define RC_SLOT_SET_s_Schemas(x, i, v) (*RC_SLOT_s_Schemas((x), (i)) = (v))
+#endif
+/* FoundLayout: interned sort; a kernel host may define RC_HOST_VIEW_FoundLayout to read/build native nodes directly */
+#ifndef RC_HOST_VIEW_FoundLayout
+#define RC_TAG_s_FoundLayout(x) RC_TAG_intern(x)
+#define RC_KID_s_FoundLayout(x, i) RC_KID_intern((x), (i))
+#define RC_NUL_s_FoundLayout(c) RC_NUL_intern(c)
+#define RC_MK1_s_FoundLayout(c, a) RC_MK1_intern((c), (a))
+#define RC_MK2_s_FoundLayout(c, a, b) RC_MK2_intern((c), (a), (b))
+#define RC_MK3_s_FoundLayout(c, a, b, d) RC_MK3_intern((c), (a), (b), (d))
+#define RC_MK4_s_FoundLayout(c, a, b, d, e) RC_MK4_intern((c), (a), (b), (d), (e))
+#define RC_MK5_s_FoundLayout(c, a, b, d, e, f) RC_MK5_intern((c), (a), (b), (d), (e), (f))
+#define RC_MK6_s_FoundLayout(c, a, b, d, e, f, g) RC_MK6_intern((c), (a), (b), (d), (e), (f), (g))
+#define RC_SLOT_s_FoundLayout(x, i) rc_intern_slot((x), (i))
+#define RC_LAW_HAS_s_FoundLayout(x, b) rc_intern_law_has((x), (b))
+#define RC_LAW_SET_s_FoundLayout(x, b) rc_intern_law_set((x), (b))
+#define RC_WORTHY_s_FoundLayout(x, h) rc_intern_memo_worthy((x), (h))
+#define RC_DIAG_s_FoundLayout(x) rc_intern_is_diag(x)
+#define RC_EQ_s_FoundLayout(a, b) ((a) == (b))
+#endif
+#ifndef RC_SLOT_GET_s_FoundLayout
+#define RC_SLOT_GET_s_FoundLayout(x, i) (*RC_SLOT_s_FoundLayout((x), (i)))
+#define RC_SLOT_SET_s_FoundLayout(x, i, v) (*RC_SLOT_s_FoundLayout((x), (i)) = (v))
+#endif
 
 /* ground terms of the rules, kept per native store */
 static T *rc_ground[90];
@@ -1384,6 +1472,9 @@ r86: { /* FnvByte */
 
 /* FNVFrom: 2 rules, semidet */
 static T *p47(T *a0, T *a1) {
+head_:
+    (void)a0;
+    (void)a1;
     goto n132;
 n132: switch (RC_TAG_slices_3(a1)) { case 4: goto r84; case 5: goto r85; default: goto f; }
 r84: { /* FnvDone */
@@ -1399,7 +1490,7 @@ r85: { /* FnvNext */
         T *t0 = (p46(v0, v1));
         if (!t0) return (T *)0;
         T *v3 = t0;
-        RC_TAIL return p47(v3, v2);
+        { T *na0_ = v3; T *na1_ = v2; a0 = na0_; a1 = na1_; goto head_; }
     }
 f:  return rc_no_rule(47);
 }
@@ -1514,17 +1605,17 @@ f:  return rc_no_rule(53);
 /* LookupSchema: 2 rules, det */
 static T *p79_rules(T *a0, T *a1) {
     goto n148;
-n148: switch (RC_TAG_intern(a1)) { case 61: goto r87; case 62: goto n147; default: goto f; }
-n147: switch (RC_TAG_intern(RC_KID_intern(a1, 0))) { case 60: goto r88; default: goto f; }
+n148: switch (RC_TAG_s_Schemas(a1)) { case 61: goto r87; case 62: goto n147; default: goto f; }
+n147: switch (RC_TAG_s_Schema(RC_KID_s_Schemas(a1, 0))) { case 60: goto r88; default: goto f; }
 r87: { /* LookupEmpty */
         RC_RULE(87);
-        return RC_NUL_intern(63);
+        return RC_NUL_s_FoundLayout(63);
     }
 r88: { /* LookupMore */
         T *v0 = a0;
-        T *v1 = RC_KID_intern(RC_KID_intern(a1, 0), 0);
-        T *v2 = RC_KID_intern(RC_KID_intern(a1, 0), 1);
-        T *v3 = RC_KID_intern(a1, 1);
+        T *v1 = RC_KID_s_Schema(RC_KID_s_Schemas(a1, 0), 0);
+        T *v2 = RC_KID_s_Schema(RC_KID_s_Schemas(a1, 0), 1);
+        T *v3 = RC_KID_s_Schemas(a1, 1);
         RC_RULE(88);
         T *t0 = (p45(v0, RC_NUL_binary_5(10)));
         if (!t0) return (T *)0;
@@ -1541,7 +1632,7 @@ f:  return rc_no_rule(79);
 }
 static struct { T *k[2]; T *r; uint64_t gen; } p79_front[RC_MEMO_FRONT];
 static T *p79(T *a0, T *a1) {
-    { uint16_t zt_ = RC_TAG_intern(a1); if (zt_ == 61) return (p79_rules(a0, a1)); }
+    { uint16_t zt_ = RC_TAG_s_Schemas(a1); if (zt_ == 61) return (p79_rules(a0, a1)); }
     T *k_[] = {a0, a1}, *r_;
     uint32_t h_ = rc_memo_hash(79, 2, k_);
     size_t f_ = (size_t)(h_ >> (32 - RC_MEMO_FRONT_BITS));
@@ -1568,7 +1659,7 @@ n152: switch (RC_TAG_symbolic(a0)) { case 13: goto r89; case 12: goto r90; case 
 r89: { /* LookupEqual */
         T *v1 = a2;
         RC_RULE(89);
-        return RC_MK1_intern(64, v1);
+        return RC_MK1_s_FoundLayout(64, v1);
     }
 r90: { /* LookupLess */
         T *v0 = a1;
@@ -1610,12 +1701,12 @@ f:  return rc_no_rule(81);
 /* SelectRecord: 2 rules, semidet */
 static T *p82(T *a0, T *a1, T *a2, T *a3) {
     goto n158;
-n158: switch (RC_TAG_intern(a3)) { case 64: goto r94; case 63: goto r95; default: goto f; }
+n158: switch (RC_TAG_s_FoundLayout(a3)) { case 64: goto r94; case 63: goto r95; default: goto f; }
 r94: { /* RecordKnown */
         T *v0 = a0;
         T *v1 = a1;
         T *v2 = a2;
-        T *v3 = RC_KID_intern(a3, 0);
+        T *v3 = RC_KID_s_FoundLayout(a3, 0);
         RC_RULE(94);
         RcBox u0 = up86(v0, v3, v2);
         if (u0.tag == 0xFFFFu) return (T *)0;
@@ -1658,7 +1749,7 @@ f:  return rc_no_rule(83);
 /* DecodeFields: 2 rules, semidet */
 static T *p86(T *a0, T *a1, T *a2) {
     goto n166;
-n166: switch (RC_TAG_intern(a1)) { case 58: goto r97; case 59: goto r98; default: goto f; }
+n166: switch (RC_TAG_s_FieldLayout(a1)) { case 58: goto r97; case 59: goto r98; default: goto f; }
 r97: { /* FieldsEmpty */
         T *v1 = a2;
         RC_RULE(97);
@@ -1666,8 +1757,8 @@ r97: { /* FieldsEmpty */
     }
 r98: { /* FieldsMore */
         T *v0 = a0;
-        T *v1 = RC_KID_intern(a1, 0);
-        T *v2 = RC_KID_intern(a1, 1);
+        T *v1 = RC_KID_s_FieldLayout(a1, 0);
+        T *v2 = RC_KID_s_FieldLayout(a1, 1);
         T *v3 = a2;
         RC_RULE(98);
         RcBox u0 = up90(v0, v1, v3);
@@ -2201,7 +2292,7 @@ r167: { /* SchemaPart0 */
         T *t0 = (p136());
         if (!t0) return (T *)0;
         T *v0 = t0;
-        return RC_MK2_intern(62, (rc_ground[19] ? rc_ground[19] : (rc_ground[19] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(55), RC_NUL_intern(58)))))), RC_MK2_intern(62, (rc_ground[20] ? rc_ground[20] : (rc_ground[20] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58)))))), RC_MK2_intern(62, (rc_ground[21] ? rc_ground[21] : (rc_ground[21] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(56), RC_NUL_intern(58))))))), RC_MK2_intern(62, (rc_ground[22] ? rc_ground[22] : (rc_ground[22] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))))), RC_MK2_intern(62, (rc_ground[23] ? rc_ground[23] : (rc_ground[23] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))))), RC_MK2_intern(62, (rc_ground[24] ? rc_ground[24] : (rc_ground[24] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))))), RC_MK2_intern(62, (rc_ground[25] ? rc_ground[25] : (rc_ground[25] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))))), RC_MK2_intern(62, (rc_ground[26] ? rc_ground[26] : (rc_ground[26] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58)))))), v0))))))));
+        return RC_MK2_s_Schemas(62, (rc_ground[19] ? rc_ground[19] : (rc_ground[19] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(55), RC_NUL_s_FieldLayout(58)))))), RC_MK2_s_Schemas(62, (rc_ground[20] ? rc_ground[20] : (rc_ground[20] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58)))))), RC_MK2_s_Schemas(62, (rc_ground[21] ? rc_ground[21] : (rc_ground[21] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(56), RC_NUL_s_FieldLayout(58))))))), RC_MK2_s_Schemas(62, (rc_ground[22] ? rc_ground[22] : (rc_ground[22] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))))), RC_MK2_s_Schemas(62, (rc_ground[23] ? rc_ground[23] : (rc_ground[23] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))))), RC_MK2_s_Schemas(62, (rc_ground[24] ? rc_ground[24] : (rc_ground[24] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))))), RC_MK2_s_Schemas(62, (rc_ground[25] ? rc_ground[25] : (rc_ground[25] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))))), RC_MK2_s_Schemas(62, (rc_ground[26] ? rc_ground[26] : (rc_ground[26] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58)))))), v0))))))));
     }
 }
 static T *p111_value; static int p111_done;
@@ -2390,7 +2481,7 @@ r168: { /* SchemaPart1 */
         T *t0 = (p137());
         if (!t0) return (T *)0;
         T *v0 = t0;
-        return RC_MK2_intern(62, (rc_ground[27] ? rc_ground[27] : (rc_ground[27] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))))), RC_MK2_intern(62, (rc_ground[28] ? rc_ground[28] : (rc_ground[28] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))))), RC_MK2_intern(62, (rc_ground[29] ? rc_ground[29] : (rc_ground[29] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))))), RC_MK2_intern(62, (rc_ground[30] ? rc_ground[30] : (rc_ground[30] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58)))))), RC_MK2_intern(62, (rc_ground[31] ? rc_ground[31] : (rc_ground[31] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58)))))), RC_MK2_intern(62, (rc_ground[32] ? rc_ground[32] : (rc_ground[32] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))))), RC_MK2_intern(62, (rc_ground[33] ? rc_ground[33] : (rc_ground[33] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))))), RC_MK2_intern(62, (rc_ground[34] ? rc_ground[34] : (rc_ground[34] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(57), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))))), v0))))))));
+        return RC_MK2_s_Schemas(62, (rc_ground[27] ? rc_ground[27] : (rc_ground[27] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))))), RC_MK2_s_Schemas(62, (rc_ground[28] ? rc_ground[28] : (rc_ground[28] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))))), RC_MK2_s_Schemas(62, (rc_ground[29] ? rc_ground[29] : (rc_ground[29] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))))), RC_MK2_s_Schemas(62, (rc_ground[30] ? rc_ground[30] : (rc_ground[30] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58)))))), RC_MK2_s_Schemas(62, (rc_ground[31] ? rc_ground[31] : (rc_ground[31] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58)))))), RC_MK2_s_Schemas(62, (rc_ground[32] ? rc_ground[32] : (rc_ground[32] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))))), RC_MK2_s_Schemas(62, (rc_ground[33] ? rc_ground[33] : (rc_ground[33] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))))), RC_MK2_s_Schemas(62, (rc_ground[34] ? rc_ground[34] : (rc_ground[34] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(57), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))))), v0))))))));
     }
 }
 static T *p136_value; static int p136_done;
@@ -2408,7 +2499,7 @@ r169: { /* SchemaPart2 */
         T *t0 = (p138());
         if (!t0) return (T *)0;
         T *v0 = t0;
-        return RC_MK2_intern(62, (rc_ground[35] ? rc_ground[35] : (rc_ground[35] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(57), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))))), RC_MK2_intern(62, (rc_ground[36] ? rc_ground[36] : (rc_ground[36] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))))), RC_MK2_intern(62, (rc_ground[37] ? rc_ground[37] : (rc_ground[37] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))))), RC_MK2_intern(62, (rc_ground[38] ? rc_ground[38] : (rc_ground[38] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58)))))), RC_MK2_intern(62, (rc_ground[39] ? rc_ground[39] : (rc_ground[39] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58)))))), RC_MK2_intern(62, (rc_ground[40] ? rc_ground[40] : (rc_ground[40] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))))))), RC_MK2_intern(62, (rc_ground[41] ? rc_ground[41] : (rc_ground[41] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58)))))), RC_MK2_intern(62, (rc_ground[42] ? rc_ground[42] : (rc_ground[42] = rc_make_static(RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(56), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58)))))))), v0))))))));
+        return RC_MK2_s_Schemas(62, (rc_ground[35] ? rc_ground[35] : (rc_ground[35] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(57), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))))), RC_MK2_s_Schemas(62, (rc_ground[36] ? rc_ground[36] : (rc_ground[36] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))))), RC_MK2_s_Schemas(62, (rc_ground[37] ? rc_ground[37] : (rc_ground[37] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))))), RC_MK2_s_Schemas(62, (rc_ground[38] ? rc_ground[38] : (rc_ground[38] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58)))))), RC_MK2_s_Schemas(62, (rc_ground[39] ? rc_ground[39] : (rc_ground[39] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58)))))), RC_MK2_s_Schemas(62, (rc_ground[40] ? rc_ground[40] : (rc_ground[40] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))))))), RC_MK2_s_Schemas(62, (rc_ground[41] ? rc_ground[41] : (rc_ground[41] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58)))))), RC_MK2_s_Schemas(62, (rc_ground[42] ? rc_ground[42] : (rc_ground[42] = rc_make_static(RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(56), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58)))))))), v0))))))));
     }
 }
 static T *p137_value; static int p137_done;
@@ -2423,7 +2514,7 @@ static T *p138_rules(void) {
     goto r170;
 r170: { /* SchemaPart3 */
         RC_RULE(170);
-        return (rc_ground[43] ? rc_ground[43] : (rc_ground[43] = rc_make_static(RC_MK2_intern(62, RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(56), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))))), RC_MK2_intern(62, RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(56), RC_NUL_intern(58)))), RC_MK2_intern(62, RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1)), RC_NUL_intern(58)), RC_MK2_intern(62, RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58)))), RC_MK2_intern(62, RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))), RC_MK2_intern(62, RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))), RC_MK2_intern(62, RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))), RC_MK2_intern(62, RC_MK2_intern(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0)), RC_MK2_intern(59, RC_NUL_symbolic(54), RC_NUL_intern(58))), RC_NUL_intern(61))))))))))));
+        return (rc_ground[43] ? rc_ground[43] : (rc_ground[43] = rc_make_static(RC_MK2_s_Schemas(62, RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(56), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))))), RC_MK2_s_Schemas(62, RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(56), RC_NUL_s_FieldLayout(58)))), RC_MK2_s_Schemas(62, RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1)), RC_NUL_s_FieldLayout(58)), RC_MK2_s_Schemas(62, RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58)))), RC_MK2_s_Schemas(62, RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))), RC_MK2_s_Schemas(62, RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))), RC_MK2_s_Schemas(62, RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))), RC_MK2_s_Schemas(62, RC_MK2_s_Schema(60, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(0), RC_NUL_symbolic(1), RC_NUL_symbolic(0)), RC_MK2_s_FieldLayout(59, RC_NUL_symbolic(54), RC_NUL_s_FieldLayout(58))), RC_NUL_s_Schemas(61))))))))))));
     }
 }
 static T *p138_value; static int p138_done;
@@ -3400,7 +3491,7 @@ f:  return rc_no_rule(83);
 
 static RcBox up86(T *a0, T *a1, T *a2) {
     goto n166;
-n166: switch (RC_TAG_intern(a1)) { case 58: goto r97; case 59: goto r98; default: goto f; }
+n166: switch (RC_TAG_s_FieldLayout(a1)) { case 58: goto r97; case 59: goto r98; default: goto f; }
 r97: { /* FieldsEmpty */
         T *v1 = a2;
         RC_RULE(97);
@@ -3408,8 +3499,8 @@ r97: { /* FieldsEmpty */
     }
 r98: { /* FieldsMore */
         T *v0 = a0;
-        T *v1 = RC_KID_intern(a1, 0);
-        T *v2 = RC_KID_intern(a1, 1);
+        T *v1 = RC_KID_s_FieldLayout(a1, 0);
+        T *v2 = RC_KID_s_FieldLayout(a1, 1);
         T *v3 = a2;
         RC_RULE(98);
         RcBox u0 = up90(v0, v1, v3);
@@ -4105,13 +4196,13 @@ T *rc_construct(int ctor, T *const *k) {
     case 55: return RC_NUL_symbolic(55);
     case 56: return RC_NUL_symbolic(56);
     case 57: return RC_NUL_symbolic(57);
-    case 58: return RC_NUL_intern(58);
-    case 59: return RC_MK2_intern(59, k[0], k[1]);
-    case 60: return RC_MK2_intern(60, k[0], k[1]);
-    case 61: return RC_NUL_intern(61);
-    case 62: return RC_MK2_intern(62, k[0], k[1]);
-    case 63: return RC_NUL_intern(63);
-    case 64: return RC_MK1_intern(64, k[0]);
+    case 58: return RC_NUL_s_FieldLayout(58);
+    case 59: return RC_MK2_s_FieldLayout(59, k[0], k[1]);
+    case 60: return RC_MK2_s_Schema(60, k[0], k[1]);
+    case 61: return RC_NUL_s_Schemas(61);
+    case 62: return RC_MK2_s_Schemas(62, k[0], k[1]);
+    case 63: return RC_NUL_s_FoundLayout(63);
+    case 64: return RC_MK1_s_FoundLayout(64, k[0]);
     case 65: return RC_MK1_symbolic(65, k[0]);
     case 66: return RC_MK1_symbolic(66, k[0]);
     case 67: return RC_MK1_symbolic(67, k[0]);
@@ -4153,159 +4244,255 @@ T *rc_construct(int ctor, T *const *k) {
     default: return (T *)0;
     }
 }
+extern const uint8_t rc_ctor_arity[];
 int rc_view(int sort, T *x, T **kids) {
+    if (!x) return -1;
     int c;
     switch (sort) {
-    case 0: c = RC_TAG_symbolic(x);
+    case 0:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        default: break;
+        case 0: if (x->n != 0) return -1; return c;
+        case 1: if (x->n != 0) return -1; return c;
+        default: return -1;
         }
-        return c;
-    case 1: c = RC_TAG_word_1(x);
+    case 1:
+        if (!RC_IS_IMM(x)) return -1;
+        c = RC_TAG_word_1(x);
         switch (c) {
-        case 2: kids[0] = RC_KID_word_1(x, 0); kids[1] = RC_KID_word_1(x, 1); kids[2] = RC_KID_word_1(x, 2); kids[3] = RC_KID_word_1(x, 3); kids[4] = RC_KID_word_1(x, 4); kids[5] = RC_KID_word_1(x, 5); kids[6] = RC_KID_word_1(x, 6); kids[7] = RC_KID_word_1(x, 7); break;
-        default: break;
+        case 2: if (kids) { kids[0] = RC_KID_word_1(x, 0); kids[1] = RC_KID_word_1(x, 1); kids[2] = RC_KID_word_1(x, 2); kids[3] = RC_KID_word_1(x, 3); kids[4] = RC_KID_word_1(x, 4); kids[5] = RC_KID_word_1(x, 5); kids[6] = RC_KID_word_1(x, 6); kids[7] = RC_KID_word_1(x, 7); } return c;
+        default: return -1;
         }
-        return c;
-    case 2: c = RC_TAG_word_2(x);
+    case 2:
+        if (!RC_IS_IMM(x)) return -1;
+        c = RC_TAG_word_2(x);
         switch (c) {
-        case 3: kids[0] = RC_KID_word_2(x, 0); kids[1] = RC_KID_word_2(x, 1); kids[2] = RC_KID_word_2(x, 2); kids[3] = RC_KID_word_2(x, 3); kids[4] = RC_KID_word_2(x, 4); kids[5] = RC_KID_word_2(x, 5); kids[6] = RC_KID_word_2(x, 6); kids[7] = RC_KID_word_2(x, 7); kids[8] = RC_KID_word_2(x, 8); kids[9] = RC_KID_word_2(x, 9); kids[10] = RC_KID_word_2(x, 10); kids[11] = RC_KID_word_2(x, 11); kids[12] = RC_KID_word_2(x, 12); kids[13] = RC_KID_word_2(x, 13); kids[14] = RC_KID_word_2(x, 14); kids[15] = RC_KID_word_2(x, 15); break;
-        default: break;
+        case 3: if (kids) { kids[0] = RC_KID_word_2(x, 0); kids[1] = RC_KID_word_2(x, 1); kids[2] = RC_KID_word_2(x, 2); kids[3] = RC_KID_word_2(x, 3); kids[4] = RC_KID_word_2(x, 4); kids[5] = RC_KID_word_2(x, 5); kids[6] = RC_KID_word_2(x, 6); kids[7] = RC_KID_word_2(x, 7); kids[8] = RC_KID_word_2(x, 8); kids[9] = RC_KID_word_2(x, 9); kids[10] = RC_KID_word_2(x, 10); kids[11] = RC_KID_word_2(x, 11); kids[12] = RC_KID_word_2(x, 12); kids[13] = RC_KID_word_2(x, 13); kids[14] = RC_KID_word_2(x, 14); kids[15] = RC_KID_word_2(x, 15); } return c;
+        default: return -1;
         }
-        return c;
-    case 3: c = RC_TAG_slices_3(x);
+    case 3:
+        if (!RC_IS_IMM(x) && !(RC_IS_INODE(x) && RC_INODE(x)->ctor == RC_INTERN_BYTES)) return -1;
+        c = RC_TAG_slices_3(x);
         switch (c) {
-        case 5: kids[0] = RC_KID_slices_3(x, 0); kids[1] = RC_KID_slices_3(x, 1); break;
-        default: break;
+        case 4: return c;
+        case 5: if (kids) { kids[0] = RC_KID_slices_3(x, 0); kids[1] = RC_KID_slices_3(x, 1); } return c;
+        default: return -1;
         }
-        return c;
-    case 4: c = RC_TAG_symbolic(x);
+    case 4:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        case 6: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        case 7: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        case 8: kids[0] = RC_KID_symbolic(x, 0); break;
-        case 17: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        case 20: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        case 84: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        case 85: kids[0] = RC_KID_symbolic(x, 0); break;
-        case 89: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        case 92: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        case 102: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        case 107: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        case 118: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); kids[2] = RC_KID_symbolic(x, 2); break;
-        case 131: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        case 132: kids[0] = RC_KID_symbolic(x, 0); break;
-        default: break;
+        case 6: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        case 7: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        case 8: if (x->n != 1) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); } return c;
+        case 9: if (x->n != 0) return -1; return c;
+        case 17: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        case 18: if (x->n != 0) return -1; return c;
+        case 19: if (x->n != 0) return -1; return c;
+        case 20: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        case 84: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        case 85: if (x->n != 1) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); } return c;
+        case 89: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        case 92: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        case 102: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        case 107: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        case 118: if (x->n != 3) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); kids[2] = RC_KID_symbolic(x, 2); } return c;
+        case 131: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        case 132: if (x->n != 1) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); } return c;
+        default: return -1;
         }
-        return c;
-    case 5: c = RC_TAG_binary_5(x);
+    case 5:
+        if (!RC_IS_IMM(x) && !(RC_IS_INODE(x) && RC_INODE(x)->ctor == RC_INTERN_BYTES)) return -1;
+        c = RC_TAG_binary_5(x);
         switch (c) {
-        case 11: kids[0] = RC_KID_binary_5(x, 0); kids[1] = RC_KID_binary_5(x, 1); break;
-        default: break;
+        case 10: return c;
+        case 11: if (kids) { kids[0] = RC_KID_binary_5(x, 0); kids[1] = RC_KID_binary_5(x, 1); } return c;
+        default: return -1;
         }
-        return c;
-    case 6: c = RC_TAG_symbolic(x);
+    case 6:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        default: break;
+        case 12: if (x->n != 0) return -1; return c;
+        case 13: if (x->n != 0) return -1; return c;
+        case 14: if (x->n != 0) return -1; return c;
+        default: return -1;
         }
-        return c;
-    case 7: c = RC_TAG_symbolic(x);
+    case 7:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        case 16: kids[0] = RC_KID_symbolic(x, 0); break;
-        default: break;
+        case 15: if (x->n != 0) return -1; return c;
+        case 16: if (x->n != 1) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); } return c;
+        default: return -1;
         }
-        return c;
-    case 8: c = RC_TAG_symbolic(x);
+    case 8:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        default: break;
+        case 54: if (x->n != 0) return -1; return c;
+        case 55: if (x->n != 0) return -1; return c;
+        case 56: if (x->n != 0) return -1; return c;
+        case 57: if (x->n != 0) return -1; return c;
+        default: return -1;
         }
-        return c;
-    case 9: c = RC_TAG_intern(x);
+    case 9:
+#ifdef RC_VIEW_ACCEPTS_FieldLayout
+        if (!RC_VIEW_ACCEPTS_FieldLayout(x)) return -1;
+#elif defined(RC_HOST_VIEW_FieldLayout)
+        if (!RC_IS_HOST(x)) return -1;
+#else
+        if (!RC_IS_INODE(x) || RC_INODE(x)->ctor == RC_INTERN_BYTES) return -1;
+#endif
+        c = RC_TAG_s_FieldLayout(x);
+#ifndef RC_HOST_VIEW_FieldLayout
+        if (RC_IS_INODE(x) && ((unsigned)c >= RC_NCTORS || RC_INODE(x)->n != rc_ctor_arity[c])) return -1;
+#endif
         switch (c) {
-        case 59: kids[0] = RC_KID_intern(x, 0); kids[1] = RC_KID_intern(x, 1); break;
-        default: break;
+        case 58: return c;
+        case 59: if (kids) { kids[0] = RC_KID_s_FieldLayout(x, 0); kids[1] = RC_KID_s_FieldLayout(x, 1); } return c;
+        default: return -1;
         }
-        return c;
-    case 10: c = RC_TAG_intern(x);
+    case 10:
+#ifdef RC_VIEW_ACCEPTS_Schema
+        if (!RC_VIEW_ACCEPTS_Schema(x)) return -1;
+#elif defined(RC_HOST_VIEW_Schema)
+        if (!RC_IS_HOST(x)) return -1;
+#else
+        if (!RC_IS_INODE(x) || RC_INODE(x)->ctor == RC_INTERN_BYTES) return -1;
+#endif
+        c = RC_TAG_s_Schema(x);
+#ifndef RC_HOST_VIEW_Schema
+        if (RC_IS_INODE(x) && ((unsigned)c >= RC_NCTORS || RC_INODE(x)->n != rc_ctor_arity[c])) return -1;
+#endif
         switch (c) {
-        case 60: kids[0] = RC_KID_intern(x, 0); kids[1] = RC_KID_intern(x, 1); break;
-        default: break;
+        case 60: if (kids) { kids[0] = RC_KID_s_Schema(x, 0); kids[1] = RC_KID_s_Schema(x, 1); } return c;
+        default: return -1;
         }
-        return c;
-    case 11: c = RC_TAG_intern(x);
+    case 11:
+#ifdef RC_VIEW_ACCEPTS_Schemas
+        if (!RC_VIEW_ACCEPTS_Schemas(x)) return -1;
+#elif defined(RC_HOST_VIEW_Schemas)
+        if (!RC_IS_HOST(x)) return -1;
+#else
+        if (!RC_IS_INODE(x) || RC_INODE(x)->ctor == RC_INTERN_BYTES) return -1;
+#endif
+        c = RC_TAG_s_Schemas(x);
+#ifndef RC_HOST_VIEW_Schemas
+        if (RC_IS_INODE(x) && ((unsigned)c >= RC_NCTORS || RC_INODE(x)->n != rc_ctor_arity[c])) return -1;
+#endif
         switch (c) {
-        case 62: kids[0] = RC_KID_intern(x, 0); kids[1] = RC_KID_intern(x, 1); break;
-        default: break;
+        case 61: return c;
+        case 62: if (kids) { kids[0] = RC_KID_s_Schemas(x, 0); kids[1] = RC_KID_s_Schemas(x, 1); } return c;
+        default: return -1;
         }
-        return c;
-    case 12: c = RC_TAG_intern(x);
+    case 12:
+#ifdef RC_VIEW_ACCEPTS_FoundLayout
+        if (!RC_VIEW_ACCEPTS_FoundLayout(x)) return -1;
+#elif defined(RC_HOST_VIEW_FoundLayout)
+        if (!RC_IS_HOST(x)) return -1;
+#else
+        if (!RC_IS_INODE(x) || RC_INODE(x)->ctor == RC_INTERN_BYTES) return -1;
+#endif
+        c = RC_TAG_s_FoundLayout(x);
+#ifndef RC_HOST_VIEW_FoundLayout
+        if (RC_IS_INODE(x) && ((unsigned)c >= RC_NCTORS || RC_INODE(x)->n != rc_ctor_arity[c])) return -1;
+#endif
         switch (c) {
-        case 64: kids[0] = RC_KID_intern(x, 0); break;
-        default: break;
+        case 63: return c;
+        case 64: if (kids) { kids[0] = RC_KID_s_FoundLayout(x, 0); } return c;
+        default: return -1;
         }
-        return c;
-    case 13: c = RC_TAG_symbolic(x);
+    case 13:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        case 65: kids[0] = RC_KID_symbolic(x, 0); break;
-        case 66: kids[0] = RC_KID_symbolic(x, 0); break;
-        case 67: kids[0] = RC_KID_symbolic(x, 0); break;
-        case 68: kids[0] = RC_KID_symbolic(x, 0); break;
-        default: break;
+        case 65: if (x->n != 1) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); } return c;
+        case 66: if (x->n != 1) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); } return c;
+        case 67: if (x->n != 1) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); } return c;
+        case 68: if (x->n != 1) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); } return c;
+        default: return -1;
         }
-        return c;
-    case 14: c = RC_TAG_symbolic(x);
+    case 14:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        case 70: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        default: break;
+        case 69: if (x->n != 0) return -1; return c;
+        case 70: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        default: return -1;
         }
-        return c;
-    case 15: c = RC_TAG_symbolic(x);
+    case 15:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        case 71: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        default: break;
+        case 71: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        default: return -1;
         }
-        return c;
-    case 16: c = RC_TAG_symbolic(x);
+    case 16:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        case 73: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        default: break;
+        case 72: if (x->n != 0) return -1; return c;
+        case 73: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        default: return -1;
         }
-        return c;
-    case 17: c = RC_TAG_symbolic(x);
+    case 17:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        case 75: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        default: break;
+        case 74: if (x->n != 0) return -1; return c;
+        case 75: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        default: return -1;
         }
-        return c;
-    case 18: c = RC_TAG_symbolic(x);
+    case 18:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        case 76: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        default: break;
+        case 76: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        default: return -1;
         }
-        return c;
-    case 19: c = RC_TAG_symbolic(x);
+    case 19:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        case 78: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); break;
-        default: break;
+        case 77: if (x->n != 0) return -1; return c;
+        case 78: if (x->n != 2) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); } return c;
+        default: return -1;
         }
-        return c;
-    case 20: c = RC_TAG_symbolic(x);
+    case 20:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        case 114: kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); kids[2] = RC_KID_symbolic(x, 2); kids[3] = RC_KID_symbolic(x, 3); kids[4] = RC_KID_symbolic(x, 4); break;
-        default: break;
+        case 114: if (x->n != 5) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); kids[1] = RC_KID_symbolic(x, 1); kids[2] = RC_KID_symbolic(x, 2); kids[3] = RC_KID_symbolic(x, 3); kids[4] = RC_KID_symbolic(x, 4); } return c;
+        default: return -1;
         }
-        return c;
-    case 21: c = RC_TAG_symbolic(x);
+    case 21:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        case 116: kids[0] = RC_KID_symbolic(x, 0); break;
-        default: break;
+        case 115: if (x->n != 0) return -1; return c;
+        case 116: if (x->n != 1) return -1; if (kids) { kids[0] = RC_KID_symbolic(x, 0); } return c;
+        case 117: if (x->n != 0) return -1; return c;
+        default: return -1;
         }
-        return c;
-    case 22: c = RC_TAG_symbolic(x);
+    case 22:
+        if (!RC_IS_HEAP(x)) return -1;
+        c = RC_TAG_symbolic(x);
         switch (c) {
-        default: break;
+        case 120: if (x->n != 0) return -1; return c;
+        case 121: if (x->n != 0) return -1; return c;
+        case 122: if (x->n != 0) return -1; return c;
+        case 123: if (x->n != 0) return -1; return c;
+        case 124: if (x->n != 0) return -1; return c;
+        case 125: if (x->n != 0) return -1; return c;
+        case 126: if (x->n != 0) return -1; return c;
+        case 127: if (x->n != 0) return -1; return c;
+        case 128: if (x->n != 0) return -1; return c;
+        case 129: if (x->n != 0) return -1; return c;
+        case 130: if (x->n != 0) return -1; return c;
+        default: return -1;
         }
-        return c;
     default: return -1;
     }
 }
@@ -4507,15 +4694,15 @@ static size_t rcw_8(T *x, RcItem *b, size_t at, size_t cap) {
 static size_t rcw_9(T *x, RcItem *b, size_t at, size_t cap) {
     for (;;) {
         if (at == cap) return (size_t)-1;
-        uint16_t c = RC_TAG_intern(x);
+        uint16_t c = RC_TAG_s_FieldLayout(x);
         b[at].ctor = c; b[at].v = 0; b[at].p = 0; b[at].n = 0;
         at++;
         switch (c) {
         case 58: return at;
         case 59: b[at - 1].n = 2;
-            at = rcw_8(RC_KID_intern(x, 0), b, at, cap);
+            at = rcw_8(RC_KID_s_FieldLayout(x, 0), b, at, cap);
             if (at == (size_t)-1) return at;
-            x = RC_KID_intern(x, 1);
+            x = RC_KID_s_FieldLayout(x, 1);
             continue;
         default: return (size_t)-1;
         }
@@ -4524,14 +4711,14 @@ static size_t rcw_9(T *x, RcItem *b, size_t at, size_t cap) {
 static size_t rcw_10(T *x, RcItem *b, size_t at, size_t cap) {
     for (;;) {
         if (at == cap) return (size_t)-1;
-        uint16_t c = RC_TAG_intern(x);
+        uint16_t c = RC_TAG_s_Schema(x);
         b[at].ctor = c; b[at].v = 0; b[at].p = 0; b[at].n = 0;
         at++;
         switch (c) {
         case 60: b[at - 1].n = 2;
-            at = rcw_1(RC_KID_intern(x, 0), b, at, cap);
+            at = rcw_1(RC_KID_s_Schema(x, 0), b, at, cap);
             if (at == (size_t)-1) return at;
-            return rcw_9(RC_KID_intern(x, 1), b, at, cap);
+            return rcw_9(RC_KID_s_Schema(x, 1), b, at, cap);
         default: return (size_t)-1;
         }
     }
@@ -4539,15 +4726,15 @@ static size_t rcw_10(T *x, RcItem *b, size_t at, size_t cap) {
 static size_t rcw_11(T *x, RcItem *b, size_t at, size_t cap) {
     for (;;) {
         if (at == cap) return (size_t)-1;
-        uint16_t c = RC_TAG_intern(x);
+        uint16_t c = RC_TAG_s_Schemas(x);
         b[at].ctor = c; b[at].v = 0; b[at].p = 0; b[at].n = 0;
         at++;
         switch (c) {
         case 61: return at;
         case 62: b[at - 1].n = 2;
-            at = rcw_10(RC_KID_intern(x, 0), b, at, cap);
+            at = rcw_10(RC_KID_s_Schemas(x, 0), b, at, cap);
             if (at == (size_t)-1) return at;
-            x = RC_KID_intern(x, 1);
+            x = RC_KID_s_Schemas(x, 1);
             continue;
         default: return (size_t)-1;
         }
@@ -4556,13 +4743,13 @@ static size_t rcw_11(T *x, RcItem *b, size_t at, size_t cap) {
 static size_t rcw_12(T *x, RcItem *b, size_t at, size_t cap) {
     for (;;) {
         if (at == cap) return (size_t)-1;
-        uint16_t c = RC_TAG_intern(x);
+        uint16_t c = RC_TAG_s_FoundLayout(x);
         b[at].ctor = c; b[at].v = 0; b[at].p = 0; b[at].n = 0;
         at++;
         switch (c) {
         case 63: return at;
         case 64: b[at - 1].n = 1;
-            return rcw_9(RC_KID_intern(x, 0), b, at, cap);
+            return rcw_9(RC_KID_s_FoundLayout(x, 0), b, at, cap);
         default: return (size_t)-1;
         }
     }
@@ -4784,21 +4971,21 @@ size_t rc_list_items(int sort, T **cursor, RcItem *buf, size_t cap) {
     }
     case 9: {
         size_t at = 0;
-        for (T *x = *cursor; RC_TAG_intern(x) == 59; x = RC_KID_intern(x, 1)) {
-            size_t m = rcw_8(RC_KID_intern(x, 0), buf, at, cap);
+        for (T *x = *cursor; RC_TAG_s_FieldLayout(x) == 59; x = RC_KID_s_FieldLayout(x, 1)) {
+            size_t m = rcw_8(RC_KID_s_FieldLayout(x, 0), buf, at, cap);
             if (m == (size_t)-1) break;
             at = m;
-            *cursor = RC_KID_intern(x, 1);
+            *cursor = RC_KID_s_FieldLayout(x, 1);
         }
         return at;
     }
     case 11: {
         size_t at = 0;
-        for (T *x = *cursor; RC_TAG_intern(x) == 62; x = RC_KID_intern(x, 1)) {
-            size_t m = rcw_10(RC_KID_intern(x, 0), buf, at, cap);
+        for (T *x = *cursor; RC_TAG_s_Schemas(x) == 62; x = RC_KID_s_Schemas(x, 1)) {
+            size_t m = rcw_10(RC_KID_s_Schemas(x, 0), buf, at, cap);
             if (m == (size_t)-1) break;
             at = m;
-            *cursor = RC_KID_intern(x, 1);
+            *cursor = RC_KID_s_Schemas(x, 1);
         }
         return at;
     }
@@ -4850,7 +5037,7 @@ extern const uint16_t rc_ctor_asort_off[], rc_ctor_asort[];
 bool rc_value_equal(int sort, T *a, T *b) {
     T *ka[16], *kb[16];
     for (;;) {
-        if (a == b) return true;
+        if (a == b) return a && rc_view(sort, a, NULL) >= 0;
         if (!a || !b) return false;
         int ca = rc_view(sort, a, ka), cb = rc_view(sort, b, kb);
         if (ca != cb || ca < 0) return false;

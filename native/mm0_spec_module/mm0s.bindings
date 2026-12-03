@@ -1,0 +1,48 @@
+; Binding table for MM0Spec.module (see docs/rulec.txt).
+; Every component is generic; nothing here calls the native MM0 verifier.
+; Zero memo tables so static BSS stays minimal.
+; Checked under -DRC_CHECK_NATIVE against MM0Spec.module's own rules.
+
+; representations
+(rep "Byte" word "byte8" "b0" "b1")
+(rep "Bytes" slices "b.nil" "b.cons")
+(rep "Sym" bytes "sym.nil" "sym.cons" "sym.byte" "sym.nib")
+(rep "Nat" nat "nat.z" "nat.b0" "nat.b1")
+(rep "BNat" binary "bn.z" "bn.bit" "b0" "b1")
+(rep "Table" array-table "tbl" "tleaf" "tnode" "c.none")
+
+; naturals: binary immediates
+(block "natural order" "nat.cmp" (nat-order "cmp.lt" "cmp.eq" "cmp.gt") "proved" "natCmp_iff (MM0/RuleModuleBindings.lean); trusted: uint64_t order")
+(block "natural equality" "nat.eq" (equal "bool.t" "bool.f") "proved" "natEq_iff (MM0/RuleModuleBindings.lean); trusted: immediate equality")
+(block "natural less" "nat.lt" (nat-lt "bool.t" "bool.f") "proved" "natLt_iff (MM0/RuleModuleBindings.lean); trusted: uint64_t order")
+(block "natural less-equal" "nat.le" (nat-le "bool.t" "bool.f") "proved" "natLe_binding (HOLLight/RuleModuleByteScans.lean); trusted: uint64_t order")
+(block "natural increment" "nat.inc" (nat-succ) "proved" "natInc_iff (MM0/RuleModuleBindings.lean); checked at run time: immediate range")
+(block "natural pred" "nat.pred" (nat-pred) "proved" "natPred_iff (MM0/RuleModuleBindings.lean); trusted: uint64_t predecessor")
+(block "natural addition" "nat.add" (nat-add) "proved" "natAdd_iff (MM0/RuleModuleBindings.lean); checked at run time: immediate range")
+(block "byte to nat" "byte.to-nat" (word-to-nat) "proved" "wordToNat_binding (HOLLight/RuleModuleByteScans.lean); trusted: immediate word representation")
+
+; canonical binary dependency bitsets (BNat, backed by rc_bignat)
+(block "bitset push" "bn.push" (nat-push-bit) "proved" "dsPush_binding (MM0/RuleModuleBindings.lean); trusted: rc_bignat")
+(block "bitset or" "bn.or" (nat-or) "proved" "dsOr_binding (MM0/RuleModuleBindings.lean); trusted: rc_bignat")
+(block "bitset eq" "bn.eq" (equal "bool.t" "bool.f") "proved" "dsEq_binding (MM0/RuleModuleBindings.lean); trusted: rc_bignat canonical uniqueness")
+(block "bitset inc" "bn.inc" (nat-succ) "proved" "natInc_binding (HOLLight/RuleModuleReader.lean); trusted: rc_bignat")
+
+; interned byte-string symbols (Sym) and input slices (Bytes)
+(block "symbol order" "sym.cmp" (bytes-order "cmp.lt" "cmp.eq" "cmp.gt") "proved" "bytesOrder_binding (HOLLight/RuleModuleComponents.lean); trusted: rc_bytes_cmp")
+(block "symbol eq" "sym.eq" (equal "bool.t" "bool.f") "proved" "bytesEq_binding (HOLLight/RuleModuleComponents.lean); trusted: rc_intern_bytes identity")
+(block "bytes eq" "bytes.eq" (bytes-equal "bool.t" "bool.f") "proved" "bytesEqual_binding (HOLLight/RuleModuleReader.lean); trusted: rc_sl_equal")
+(block "slice to bytes" "bytes.to-sym" (slice-to-bytes) "proved" "sliceToBytes_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_intern_bytes")
+(block "bytes take" "bytes.take" (bytes-take "take.ok" "take.need") "proved" "bytesTakeNat_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_slices")
+(block "reject NUL byte" "spec.check-nul" (bytes-reject-byte 0x00 "bc.ok" "bc.err" "err.nul") "proved" "bytesRejectByte_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_find_byte")
+(block "UTF-8 and blank check" "spec.check-utf8" (bytes-check-utf8 0x0000000000003a00 0x0 "bc.ok" "bc.err" "err.bad-ws" "err.bad-utf8") "proved" "bytesCheckUtf8_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_check_utf8")
+(block "skip math blanks" "ws.math" (bytes-drop-while 0x0000000100000400 0x0 0x0 0x0) "proved" "bytesDropWhile_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_span_mask")
+(block "skip comment body" "bytes.drop-non-nl" (bytes-drop-while 0xfffffffffffffbff 0xffffffffffffffff 0xffffffffffffffff 0xffffffffffffffff) "proved" "bytesDropWhile_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_find_byte")
+(block "span ident bytes" "bytes.span-ident" (bytes-span 0x03ff000000000000 0x07fffffe87fffffe 0x0 0x0 "bp.mk") "proved" "bytesSpan_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_span_mask")
+(block "span new-tok bytes" "bytes.span-new-tok" (bytes-span 0xffffffeefffffbff 0xffffffffffffffff 0xffffffffffffffff 0xffffffffffffffff "bp.mk") "proved" "bytesSpan_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_span_mask")
+
+; array-backed linear tables
+(block "table empty" "tbl.empty" (table-empty) "proved" "emptyTable_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c")
+(block "table get" "tbl.get" (table-get) "proved" "tableGet_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version")
+(block "table put" "tbl.put" (table-put) "proved" "tablePut_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version")
+(block "table set" "tbl.set" (table-set) "proved" "tableSet_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version")
+(block "table next" "tbl.next" (table-next) "proved" "tableNext_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version")

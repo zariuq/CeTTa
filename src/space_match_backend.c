@@ -5353,6 +5353,12 @@ static bool mork_materialize_native_storage(Space *s, Arena *persistent_arena) {
     if (!ok)
         goto done;
 
+    SpaceReplacement replacement = {.destination = s, .source = fresh};
+    ok = space_prepare_replacements(&replacement, 1, NULL, NULL);
+    if (!ok) {
+        space_discard_replacement(&replacement);
+        goto done;
+    }
     imported_flat_state_clear(st);
     st->built = false;
     st->dirty = false;
@@ -5362,7 +5368,8 @@ static bool mork_materialize_native_storage(Space *s, Arena *persistent_arena) {
     if (st->bridge_space)
         (void)cetta_mork_bridge_space_clear((CettaMorkSpaceHandle *)st->bridge_space);
 
-    space_replace_contents(s, fresh);
+    space_commit_replacement(&replacement);
+    space_discard_replacement(&replacement);
     if (ok) {
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_ATTACHED_ACT_MATERIALIZE);
 #if CETTA_BUILD_WITH_RUNTIME_STATS
@@ -5373,12 +5380,8 @@ static bool mork_materialize_native_storage(Space *s, Arena *persistent_arena) {
 
 done:
     if (fresh) {
-        if (ok) {
-            free(fresh);
-        } else {
-            space_free(fresh);
-            free(fresh);
-        }
+        space_free(fresh);
+        free(fresh);
     }
     return ok;
 }
@@ -8325,19 +8328,19 @@ bool space_match_backend_step(Space *s, Arena *persistent_arena,
         goto done;
     }
 
-    space_replace_contents(s, fresh);
+    if (!space_replace_contents(s, fresh)) {
+        imported_mark_bridge_untrusted(s);
+        ok = false;
+        goto done;
+    }
     if (out_performed)
         *out_performed = performed;
     ok = true;
 
 done:
     if (fresh) {
-        if (ok) {
-            free(fresh);
-        } else {
-            space_free(fresh);
-            free(fresh);
-        }
+        space_free(fresh);
+        free(fresh);
     }
     (void)packet;
     (void)packet_len;
@@ -8412,19 +8415,19 @@ bool space_match_backend_load_sexpr_chunk(Space *s, Arena *persistent_arena,
         goto done;
     }
 
-    space_replace_contents(s, fresh);
+    if (!space_replace_contents(s, fresh)) {
+        imported_mark_bridge_untrusted(s);
+        ok = false;
+        goto done;
+    }
     if (out_added)
         *out_added = added;
     ok = true;
 
 done:
     if (fresh) {
-        if (ok) {
-            free(fresh);
-        } else {
-            space_free(fresh);
-            free(fresh);
-        }
+        space_free(fresh);
+        free(fresh);
     }
     (void)packet;
     (void)packet_len;
@@ -8499,19 +8502,19 @@ bool space_match_backend_remove_sexpr_chunk(Space *s, Arena *persistent_arena,
         goto done;
     }
 
-    space_replace_contents(s, fresh);
+    if (!space_replace_contents(s, fresh)) {
+        imported_mark_bridge_untrusted(s);
+        ok = false;
+        goto done;
+    }
     if (out_removed)
         *out_removed = removed;
     ok = true;
 
 done:
     if (fresh) {
-        if (ok) {
-            free(fresh);
-        } else {
-            space_free(fresh);
-            free(fresh);
-        }
+        space_free(fresh);
+        free(fresh);
     }
     (void)packet;
     (void)packet_len;

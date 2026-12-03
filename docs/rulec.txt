@@ -234,6 +234,14 @@ which use each sort's representation, so one host works with every build of a mo
 a constructor (followed by its children's items), a number or a byte string; one walker per sort,
 through the sort's own views, reads values in bulk without a call per node.
 
+A call to rc_view(sort, x, NULL) returns the declared data constructor tag or -1.
+After a successful tag query, provide room for rc_ctor_arity[tag] pointers to
+read its children in order. A mismatched constructor leaves the output untouched.
+The caller supplies a live value of this instance. A kernel override with multiple
+physical representations can define RC_VIEW_ACCEPTS_<Sort>(x) to recognize them
+before its tag accessor runs. The adapter that imports a raw host pointer supplies
+its nominal sort when the underlying representation erases that distinction.
+
 
 5. The component library
 ------------------------
@@ -291,6 +299,7 @@ COMPONENT is one of
                                immediate)
   (bytes-order LT EQ GT)       rc_bytes_cmp          (bytes-snoc HEX)   append the bytes HEX
   (nat-order LT EQ GT)         rc_nat_cmp            (nat-succ)         rc_nat_succ
+  (nat-lt YES NO)              a < b                 (nat-le YES NO)    a <= b
   (nat-add)                    rc_nat_add (binary or unary naturals as immediates)
   (structural-order LT EQ GT)  rc_order_cmp on the arguments' sort
   (set-union CMP LT EQ GT)     rc_set_union over the comparator judgment CMP
@@ -298,11 +307,38 @@ COMPONENT is one of
   (table-get) (table-put) (table-set) (table-next) (table-empty)
 and, over a binary natural sort, a word sort and a slices sort:
   (nat-push-bit)               J(b, n) = 2n + b      (nat-pred)          J(n) = n - 1, none for 0
-  (nat-xor) (nat-multiply)     exclusive or; product
+  (nat-xor) (nat-or) (nat-and) (nat-andnot) (nat-multiply)
+                               bitwise xor, or, and, and-not (a & ~b); product
   (nat-subtract)               J(a, b) = a - b, 0 when b > a
   (nat-trim)                   J(w, n) = n mod 2^w   (word-pack)         J(word, n) = n 2^w + word
+  (word-to-nat)                J(word) = word (0..2^w - 1)
   (bytes-length)               the number of bytes   (bytes-equal YES NO) equal contents
+  (slice-to-bytes)             convert a slices value to an interned bytes value
   (bytes-take TAKEN NEED)      TAKEN (first n bytes) (the rest), NEED when n > length
+  (bytes-reject-byte B OK ERR REASON)
+                               OK when byte B is absent; ERR REASON tail at first B
+  (bytes-check-utf8 BADLO BADHI OK ERR BADWS BADUTF8)
+                               OK when valid UTF-8 and no ASCII byte matches bitmasks BADLO/BADHI;
+                               else ERR BADWS/BADUTF8 tail at the first offending byte
+  (bytes-drop-while M0 M1 M2 M3)
+                               drop the longest prefix whose bytes match the 256-bit mask M0..M3
+  (bytes-span M0 M1 M2 M3 PAIR)
+                               PAIR prefix rest where prefix is the longest match of M0..M3
+  (tagged-le2 DECODED NEED MINAHEAD)
+                               decode one 2-bit-tagged little-endian command with MINAHEAD bytes ahead
+                               into 3-ary DECODED(op, data, rest) or 4-ary DECODED(op, size, data, rest)
+  (tagged-le2-chunk DONE MORE SHORT CONS NIL MINAHEAD)
+                               decode up to limit 2-bit-tagged little-endian commands (tag 0 ends,
+                               each step requires MINAHEAD bytes ahead) into a flat CONS(op, data, rest)/NIL list
+  (bytes-read-le-word DECODED NEED)
+                               decode width little-endian bytes into DECODED(val, rest), or NEED if short
+  (bytes-read-le-record WIDTH OK SHORT (BIT0 BIT1) (LO BITS)...)
+                               decode one WIDTH-byte (1..8) little-endian record into bit-sliced fields
+                               (Nat, Word, or 1-bit Bit) and optional trailing rest slice, else SHORT
+  (bytes-read-le-words WIDTH OK SHORT CONS NIL REJECT_MASK BAD)
+                               decode count consecutive WIDTH-byte (1..8) little-endian words into a
+                               CONS(val, tail)/NIL list + rest slice, returning SHORT on EOF or BAD on
+                               the first word matching (w & REJECT_MASK) != 0
   (fnv-hash BASIS PRIME BITS)  BASIS, then h' = ((h xor byte) * PRIME) mod 2^BITS per byte
   (uleb DECODED NEED BAD MAXBYTES LASTBITS)
                                a minimal unsigned LEB128 number of at most MAXBYTES bytes whose byte
@@ -321,8 +357,10 @@ A test and its complement never both hold on the same arguments, which the overl
 
 memo: the judgment's results are kept per arguments (all arguments and the result of interned,
 immediate or nullary-only sorts; the judgment must not reach the safepoint).  law: J(x, x) gives the
-nullary constructor RESULT without running J's rules; rulec requires J to cover every input.  A law
-and a memo may bind one judgment of two arguments: the law answers equal arguments before the
+nullary constructor RESULT without running J's rules; rulec requires J to cover every input.  The
+form (join-unit UNIT) binds a commutative, idempotent binary judgment with unit UNIT: J(x, x) = x,
+J(x, UNIT) = x, J(UNIT, y) = y, and canonicalizes argument order before any memo lookup.  A law
+and a memo may bind one judgment of two arguments: the law answers fast-path cases before the
 tables are asked.
 
 The contract of a block is the judgment's rules.  LABEL:

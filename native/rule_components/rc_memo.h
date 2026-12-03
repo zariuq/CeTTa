@@ -19,13 +19,13 @@
 #include "../rule_runtime/rc_rt.h"
 
 #define RC_MEMO_ARGS 4
-#define RC_MEMO_MAX ((size_t)1 << 20)
+#define RC_MEMO_MAX ((size_t)1 << 16)
 /* A direct-mapped front cache of RC_MEMO_FRONT entries per memoised judgment, kept by the judgment's
  * generated wrapper: an entry holds arguments and the result the tables gave (or the rules gave and
  * the tables were given) for them, and is valid while rc_memo_gen is the generation it was made in;
  * rc_memo_clear starts a new generation, so no entry outlives the tables' contents. */
 #ifndef RC_MEMO_FRONT_BITS
-#define RC_MEMO_FRONT_BITS 8
+#define RC_MEMO_FRONT_BITS 10
 #endif
 #define RC_MEMO_FRONT ((size_t)1 << RC_MEMO_FRONT_BITS)
 extern uint64_t rc_memo_gen;

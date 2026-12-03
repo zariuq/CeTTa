@@ -43,7 +43,7 @@
  *       components of a binary sort (rc_bignat.h), a word sort and a slices sort (rc_slices.h):
  *         (nat-push-bit)                 J(b, n) = 2n + b
  *         (nat-pred)                     J(n) = n - 1, no result for 0
- *         (nat-xor) (nat-multiply)       bitwise exclusive or; product
+ *         (nat-xor) (nat-or) (nat-and) (nat-andnot) (nat-multiply)  bitwise ops; product
  *         (nat-subtract)                 J(a, b) = a - b when b <= a, else 0
  *         (nat-trim)                     J(w, n) = n mod 2^w
  *         (word-pack)                    J(word, n) = n * 2^width + word
@@ -99,6 +99,7 @@ char *safepoint_name;
 int safepoint_ctor = -1;
 bool no_musttail;
 bool cache_constants;
+bool compact_code;
 const char *blocks_file;
 BlockRow *block_rows; int nblock_rows, block_row_cap;
 const char *include_rt = "rc_rt.h";
@@ -397,6 +398,23 @@ static int comp_ctor(const NativeOp *b, const Sx *x, int i, int sort, int arity)
         die("block %s: %s is not a constructor of the right sort and arity", b->name, nm);
     return c;
 }
+static void comp_err_spec(const NativeOp *b, const Sx *node, int want_sort) {
+    if (node->k != SX_LIST) {
+        const char *nm = sx_atom(node, "constructor");
+        int c = map_get(&ctor_map, nm);
+        if (c < 0 || ctors[c].defined || ctors[c].sort != want_sort || ctors[c].arity != 0)
+            die("block %s: %s is not a 0-ary data constructor of sort %s", b->name, nm, sorts[want_sort].name);
+        return;
+    }
+    if (node->n != 2) die("block %s: error spec must be CTOR or (ERR REASON)", b->name);
+    const char *en = sx_atom(node->v[0], "error constructor");
+    const char *rn = sx_atom(node->v[1], "reason constructor");
+    int ec = map_get(&ctor_map, en), rc = map_get(&ctor_map, rn);
+    if (ec < 0 || ctors[ec].defined || ctors[ec].sort != want_sort || ctors[ec].arity != 1)
+        die("block %s: %s is not a 1-ary data constructor of sort %s", b->name, en, sorts[want_sort].name);
+    if (rc < 0 || ctors[rc].defined || ctors[rc].sort != ctors[ec].asort[0] || ctors[rc].arity != 0)
+        die("block %s: %s is not a 0-ary reason constructor of sort %s", b->name, rn, sorts[ctors[ec].asort[0]].name);
+}
 static int list_sort_ctors(int s, int *nil, int *cons) {
     *nil = *cons = -1;
     for (int c = 0; c < nctors; c++) {
@@ -424,6 +442,11 @@ void check_component(NativeOp *b) {
                       : want == RC_REP_NAT ? (REP_IMMNAT(rep) || rep == RC_REP_BINARY) : rep == want,
              "arguments of the component's representation");
         for (int i = 1; i <= 3; i++) comp_ctor(b, x, i, r, 0);
+    } else if (!strcmp(kind, "nat-lt") || !strcmp(kind, "nat-le")) {
+        NEED(x->n == 3 && k->arity == 2 && k->asort[0] == k->asort[1], "two naturals; YES NO");
+        int rep = sorts[k->asort[0]].native;
+        NEED(REP_IMMNAT(rep) || rep == RC_REP_BINARY, "arguments of a natural representation");
+        comp_ctor(b, x, 1, r, 0); comp_ctor(b, x, 2, r, 0);
     } else if (!strcmp(kind, "bytes-snoc")) {
         NEED(k->arity == 1 && k->asort[0] == r && sorts[r].native == RC_REP_BYTES && x->n == 2, "a byte string to a byte string, one hex parameter");
         const char *hex = sx_atom(x->v[1], "bytes");
@@ -434,8 +457,9 @@ void check_component(NativeOp *b) {
         NEED(k->arity == 2 && k->asort[0] == r && k->asort[1] == r && (REP_IMMNAT(sorts[r].native) || sorts[r].native == RC_REP_BINARY),
              "two naturals to a natural");
     } else if (!strcmp(kind, "nat-pred")) {
-        NEED(x->n == 1 && k->arity == 1 && k->asort[0] == r && sorts[r].native == RC_REP_BINARY, "a binary natural to a binary natural");
-    } else if (!strcmp(kind, "nat-xor") || !strcmp(kind, "nat-multiply") || !strcmp(kind, "nat-subtract") || !strcmp(kind, "nat-trim")) {
+        NEED(x->n == 1 && k->arity == 1 && k->asort[0] == r && (REP_IMMNAT(sorts[r].native) || sorts[r].native == RC_REP_BINARY),
+             "a natural to a natural");
+    } else if (!strcmp(kind, "nat-xor") || !strcmp(kind, "nat-or") || !strcmp(kind, "nat-and") || !strcmp(kind, "nat-andnot") || !strcmp(kind, "nat-multiply") || !strcmp(kind, "nat-subtract") || !strcmp(kind, "nat-trim")) {
         NEED(x->n == 1 && k->arity == 2 && k->asort[0] == r && k->asort[1] == r && sorts[r].native == RC_REP_BINARY,
              "two binary naturals to a binary natural");
     } else if (!strcmp(kind, "nat-push-bit")) {
@@ -444,12 +468,19 @@ void check_component(NativeOp *b) {
     } else if (!strcmp(kind, "word-pack")) {
         NEED(x->n == 1 && sorts[r].native == RC_REP_BINARY && k->arity == 2 && sorts[k->asort[0]].native == RC_REP_WORD && k->asort[1] == r,
              "a word and a binary natural to a binary natural");
+    } else if (!strcmp(kind, "word-to-nat")) {
+        NEED(x->n == 1 && k->arity == 1 && sorts[k->asort[0]].native == RC_REP_WORD &&
+             (REP_IMMNAT(sorts[r].native) || sorts[r].native == RC_REP_BINARY) &&
+             (!REP_IMMNAT(sorts[r].native) || sorts[k->asort[0]].width <= 62),
+             "a word to a natural representation");
     } else if (!strcmp(kind, "bytes-length")) {
-        NEED(x->n == 1 && sorts[r].native == RC_REP_BINARY && k->arity == 1 && sorts[k->asort[0]].native == RC_REP_SLICES,
-             "a slices byte string to a binary natural");
+        NEED(x->n == 1 && (sorts[r].native == RC_REP_BINARY || REP_IMMNAT(sorts[r].native)) &&
+             k->arity == 1 && sorts[k->asort[0]].native == RC_REP_SLICES,
+             "a slices byte string to a natural");
     } else if (!strcmp(kind, "bytes-take")) {
-        NEED(k->arity == 2 && sorts[k->asort[0]].native == RC_REP_BINARY && sorts[k->asort[1]].native == RC_REP_SLICES,
-             "a binary natural and a slices byte string");
+        NEED(k->arity == 2 && (sorts[k->asort[0]].native == RC_REP_BINARY || REP_IMMNAT(sorts[k->asort[0]].native)) &&
+             sorts[k->asort[1]].native == RC_REP_SLICES,
+             "a natural and a slices byte string");
         int tk = comp_ctor(b, x, 1, r, 2);
         comp_ctor(b, x, 2, r, 0);
         NEED(ctors[tk].asort[0] == k->asort[1] && ctors[tk].asort[1] == k->asort[1], "TAKEN holds two byte strings of the argument's sort");
@@ -458,6 +489,61 @@ void check_component(NativeOp *b) {
         NEED(k->arity == 2 && k->asort[0] == k->asort[1] && sorts[k->asort[0]].native == RC_REP_SLICES, "two slices byte strings");
         comp_ctor(b, x, 1, r, 0); comp_ctor(b, x, 2, r, 0);
         NEED(x->n == 3, "YES NO");
+    } else if (!strcmp(kind, "bytes-reject-byte")) {
+        NEED((x->n == 4 || x->n == 5) && k->arity == 1 && sorts[k->asort[0]].native == RC_REP_SLICES,
+             "a slices byte string; BYTE OK ERR [ERR_TAG]");
+        char *e1;
+        errno = 0;
+        unsigned long bv = strtoul(sx_atom(x->v[1], "byte"), &e1, 0);
+        NEED(!errno && !*e1 && bv <= 255ul, "BYTE in 0..255");
+        comp_ctor(b, x, 2, r, 0);
+        if (x->n == 4) {
+            int ec = comp_ctor(b, x, 3, r, 1);
+            NEED(ctors[ec].asort[0] == k->asort[0], "ERR holds a slices byte string");
+        } else {
+            int ec = comp_ctor(b, x, 3, r, 2);
+            comp_ctor(b, x, 4, ctors[ec].asort[0], 0);
+            NEED(ctors[ec].asort[1] == k->asort[0], "ERR holds (TAG, slices byte string)");
+        }
+    } else if (!strcmp(kind, "bytes-check-utf8")) {
+        NEED((x->n == 6 || x->n == 7) && k->arity == 1 && sorts[k->asort[0]].native == RC_REP_SLICES,
+             "a slices byte string; BAD_LO BAD_HI OK ERR_ASCII ERR_UTF8 | BAD_LO BAD_HI OK ERR TAG_ASCII TAG_UTF8");
+        char *e1, *e2;
+        errno = 0;
+        (void)strtoull(sx_atom(x->v[1], "bad-lo"), &e1, 0);
+        (void)strtoull(sx_atom(x->v[2], "bad-hi"), &e2, 0);
+        NEED(!errno && !*e1 && !*e2, "BAD_LO BAD_HI as 64-bit masks");
+        comp_ctor(b, x, 3, r, 0);
+        if (x->n == 6) {
+            int ea = comp_ctor(b, x, 4, r, 1), eu = comp_ctor(b, x, 5, r, 1);
+            NEED(ctors[ea].asort[0] == k->asort[0] && ctors[eu].asort[0] == k->asort[0], "errors hold slices byte string");
+        } else {
+            int ec = comp_ctor(b, x, 4, r, 2);
+            comp_ctor(b, x, 5, ctors[ec].asort[0], 0);
+            comp_ctor(b, x, 6, ctors[ec].asort[0], 0);
+            NEED(ctors[ec].asort[1] == k->asort[0], "ERR holds (TAG, slices byte string)");
+        }
+    } else if (!strcmp(kind, "bytes-drop-while")) {
+        NEED(x->n == 5 && k->arity == 1 && k->asort[0] == r && sorts[r].native == RC_REP_SLICES,
+             "a slices byte string to itself; M0 M1 M2 M3");
+        for (int i = 1; i <= 4; i++) {
+            char *e; errno = 0;
+            (void)strtoull(sx_atom(x->v[i], "mask"), &e, 0);
+            NEED(!errno && !*e, "four 64-bit masks");
+        }
+    } else if (!strcmp(kind, "bytes-span")) {
+        NEED(x->n == 6 && k->arity == 1 && sorts[k->asort[0]].native == RC_REP_SLICES,
+             "a slices byte string; M0 M1 M2 M3 PAIR");
+        for (int i = 1; i <= 4; i++) {
+            char *e; errno = 0;
+            (void)strtoull(sx_atom(x->v[i], "mask"), &e, 0);
+            NEED(!errno && !*e, "four 64-bit masks");
+        }
+        int pc = comp_ctor(b, x, 5, r, 2);
+        NEED(ctors[pc].asort[0] == k->asort[0] && ctors[pc].asort[1] == k->asort[0], "PAIR holds two slices byte strings");
+    } else if (!strcmp(kind, "slice-to-bytes")) {
+        NEED(x->n == 1 && k->arity == 1 && sorts[k->asort[0]].native == RC_REP_SLICES && sorts[r].native == RC_REP_BYTES,
+             "a slices byte string to an interned bytes sort");
     } else if (!strcmp(kind, "uleb")) {
         NEED(x->n == 6 && k->arity == 1 && sorts[k->asort[0]].native == RC_REP_SLICES, "a slices byte string; DECODED NEED BAD MAXBYTES LASTBITS");
         int dc = comp_ctor(b, x, 1, r, 2);
@@ -466,6 +552,121 @@ void check_component(NativeOp *b) {
         char *e1, *e2;
         long mb = strtol(sx_atom(x->v[4], "bytes"), &e1, 10), lb = strtol(sx_atom(x->v[5], "bits"), &e2, 10);
         NEED(!*e1 && !*e2 && mb >= 1 && mb <= 9 && lb >= 1 && lb <= 7 && 7 * (mb - 1) + lb <= 64, "1 <= MAXBYTES <= 9, 1 <= LASTBITS <= 7, at most 64 bits");
+    } else if (!strcmp(kind, "tagged-le2")) {
+        NEED(x->n == 4 && k->arity == 1 && sorts[k->asort[0]].native == RC_REP_SLICES, "a slices byte string; DECODED NEED MINAHEAD");
+        int dc = comp_ctor(b, x, 1, r, -1);
+        comp_ctor(b, x, 2, r, 0);
+        if (ctors[dc].arity == 3) {
+            NEED((sorts[ctors[dc].asort[0]].native == RC_REP_BINARY || REP_IMMNAT(sorts[ctors[dc].asort[0]].native)) &&
+                 (sorts[ctors[dc].asort[1]].native == RC_REP_BINARY || REP_IMMNAT(sorts[ctors[dc].asort[1]].native)) &&
+                 ctors[dc].asort[2] == k->asort[0], "DECODED holds (Nat, Nat, slices)");
+        } else if (ctors[dc].arity == 4) {
+            int r0 = sorts[ctors[dc].asort[0]].native;
+            NEED(((r0 == RC_REP_WORD && sorts[ctors[dc].asort[0]].width >= 6) || r0 == RC_REP_BINARY || REP_IMMNAT(r0)) &&
+                 (sorts[ctors[dc].asort[1]].native == RC_REP_BINARY || REP_IMMNAT(sorts[ctors[dc].asort[1]].native)) &&
+                 (sorts[ctors[dc].asort[2]].native == RC_REP_BINARY || REP_IMMNAT(sorts[ctors[dc].asort[2]].native)) &&
+                 ctors[dc].asort[3] == k->asort[0], "4-ary DECODED holds (Word/Nat op, Nat size, Nat data, slices)");
+        } else {
+            NEED(false, "DECODED must have arity 3 or 4");
+        }
+        char *e1;
+        long ma = strtol(sx_atom(x->v[3], "min-ahead"), &e1, 10);
+        NEED(!*e1 && ma >= 1 && ma <= 16, "1 <= MINAHEAD <= 16");
+    } else if (!strcmp(kind, "bytes-read-le-word")) {
+        NEED(x->n == 3 && k->arity == 2 &&
+             (sorts[k->asort[0]].native == RC_REP_BINARY || REP_IMMNAT(sorts[k->asort[0]].native)) &&
+             sorts[k->asort[1]].native == RC_REP_SLICES,
+             "(Nat, slices) -> result; DECODED NEED");
+        int dc = comp_ctor(b, x, 1, r, 2);
+        comp_ctor(b, x, 2, r, 0);
+        NEED(sorts[ctors[dc].asort[0]].native == RC_REP_BINARY && ctors[dc].asort[1] == k->asort[1],
+             "DECODED holds (binary Nat, slices)");
+    } else if (!strcmp(kind, "bytes-read-le-record")) {
+        NEED(x->n >= 6 && k->arity == 1 && sorts[k->asort[0]].native == RC_REP_SLICES,
+             "slices -> result; WIDTH OK SHORT (BIT0 BIT1) (LO W)...");
+        char *ew;
+        long w = strtol(sx_atom(x->v[1], "width"), &ew, 10);
+        NEED(!*ew && w >= 1 && w <= 8, "1 <= WIDTH <= 8");
+        int okc = comp_ctor(b, x, 2, r, -1);
+        comp_err_spec(b, x->v[3], r);
+        const Sx *bits = x->v[4];
+        NEED(bits->k == SX_LIST && (bits->n == 0 || bits->n == 2), "BIT spec must be () or (BIT0 BIT1)");
+        int bit_sort = -1;
+        if (bits->n == 2) {
+            int b0 = map_get(&ctor_map, sx_atom(bits->v[0], "BIT0"));
+            int b1 = map_get(&ctor_map, sx_atom(bits->v[1], "BIT1"));
+            NEED(b0 >= 0 && b1 >= 0 && b0 != b1 && !ctors[b0].defined && !ctors[b1].defined &&
+                 ctors[b0].arity == 0 && ctors[b1].arity == 0 && ctors[b0].sort == ctors[b1].sort,
+                 "BIT0 and BIT1 must be distinct 0-ary constructors of one sort");
+            bit_sort = ctors[b0].sort;
+        }
+        int nf = x->n - 5;
+        NEED(ctors[okc].arity == nf || (ctors[okc].arity == nf + 1 && ctors[okc].asort[nf] == k->asort[0]),
+             "OK arity must match field count (optionally +1 trailing slices)");
+        for (int f = 0; f < nf; f++) {
+            const Sx *fs = x->v[5 + f];
+            NEED(fs->k == SX_LIST && fs->n == 2, "each field must be (LO WIDTH)");
+            char *e1, *e2;
+            long lo = strtol(sx_atom(fs->v[0], "lo"), &e1, 10);
+            long fw = strtol(sx_atom(fs->v[1], "bits"), &e2, 10);
+            NEED(!*e1 && !*e2 && lo >= 0 && fw >= 1 && fw <= 64 && lo + fw <= 8 * w,
+                 "0 <= LO, 1 <= BITS <= 64, LO + BITS <= 8*WIDTH");
+            int as = ctors[okc].asort[f], rep = sorts[as].native;
+            if (as == bit_sort) {
+                NEED(fw == 1, "Bit field must have width 1");
+            } else if (rep == RC_REP_BINARY) {
+                /* any width 1..64 fits in uint64_t -> rc_bn_from_u64 */
+            } else if (REP_IMMNAT(rep)) {
+                NEED(fw <= 61, "immediate Nat field must have width <= 61");
+            } else if (rep == RC_REP_WORD) {
+                NEED(fw <= sorts[as].width, "Word field exceeds word width");
+            } else {
+                NEED(false, "field sort must be binary Nat, immediate Nat, Word, or Bit");
+            }
+        }
+    } else if (!strcmp(kind, "bytes-read-le-words")) {
+        NEED(x->n == 8 && k->arity == 2 &&
+             (sorts[k->asort[0]].native == RC_REP_BINARY || REP_IMMNAT(sorts[k->asort[0]].native)) &&
+             sorts[k->asort[1]].native == RC_REP_SLICES,
+             "(Nat, slices) -> result; WIDTH OK SHORT CONS NIL REJECT_MASK BAD");
+        char *ew, *em;
+        long w = strtol(sx_atom(x->v[1], "width"), &ew, 10);
+        NEED(!*ew && w >= 1 && w <= 8, "1 <= WIDTH <= 8");
+        int okc = comp_ctor(b, x, 2, r, 2);
+        comp_err_spec(b, x->v[3], r);
+        int ls = ctors[okc].asort[0];
+        NEED(ctors[okc].asort[1] == k->asort[1], "OK holds (List, slices)");
+        int cc = comp_ctor(b, x, 4, ls, 2);
+        comp_ctor(b, x, 5, ls, 0);
+        int er = sorts[ctors[cc].asort[0]].native;
+        NEED((er == RC_REP_BINARY || (REP_IMMNAT(er) && w <= 7)) && ctors[cc].asort[1] == ls,
+             "CONS holds (Nat, List)");
+        errno = 0;
+        (void)strtoull(sx_atom(x->v[6], "reject-mask"), &em, 0);
+        NEED(!errno && !*em, "64-bit REJECT_MASK");
+        comp_err_spec(b, x->v[7], r);
+    } else if (!strcmp(kind, "tagged-le2-chunk")) {
+        NEED(x->n == 7 && k->arity == 2 &&
+             (sorts[k->asort[0]].native == RC_REP_BINARY || REP_IMMNAT(sorts[k->asort[0]].native)) &&
+             sorts[k->asort[1]].native == RC_REP_SLICES,
+             "(Nat, slices) -> chunk; DONE MORE SHORT CONS NIL MINAHEAD");
+        int dn = comp_ctor(b, x, 1, r, 2);
+        int mr = comp_ctor(b, x, 2, r, 2);
+        int sh = comp_ctor(b, x, 3, r, 2);
+        int ls = ctors[dn].asort[0];
+        NEED(ctors[dn].asort[1] == k->asort[1] &&
+             ctors[mr].asort[0] == ls && ctors[mr].asort[1] == k->asort[1] &&
+             ctors[sh].asort[0] == ls && ctors[sh].asort[1] == k->asort[1],
+             "DONE, MORE, SHORT hold (List, slices)");
+        int cc = comp_ctor(b, x, 4, ls, 3);
+        comp_ctor(b, x, 5, ls, 0);
+        NEED((sorts[ctors[cc].asort[0]].native == RC_REP_BINARY || REP_IMMNAT(sorts[ctors[cc].asort[0]].native)) &&
+             (sorts[ctors[cc].asort[1]].native == RC_REP_BINARY || REP_IMMNAT(sorts[ctors[cc].asort[1]].native)) &&
+             ctors[cc].asort[2] == ls,
+             "CONS holds (Nat, Nat, List)");
+        char *e1;
+        long ma = strtol(sx_atom(x->v[6], "min-ahead"), &e1, 10);
+        NEED(!*e1 && ma >= 1 && ma <= 16, "1 <= MINAHEAD <= 16");
     } else if (!strcmp(kind, "fnv-hash")) {
         NEED(x->n == 4 && sorts[r].native == RC_REP_BINARY && k->arity == 1 && sorts[k->asort[0]].native == RC_REP_SLICES,
              "a slices byte string to a binary natural, BASIS PRIME BITS");
@@ -558,9 +759,10 @@ void apply_laws(void) {
         const char *rname = b->fn;
         if (b->comp) {
             if (b->comp->n != 2 || b->comp->v[0]->k != SX_SYM)
-                die("law %s: expected RESULT, (refl-intern RESULT) or (diag-refl RESULT)", b->name);
+                die("law %s: expected RESULT, (refl-intern RESULT), (diag-refl RESULT) or (join-unit UNIT)", b->name);
             if (!strcmp(b->comp->v[0]->s, "refl-intern")) kind = LAW_REFL_INTERN;
             else if (!strcmp(b->comp->v[0]->s, "diag-refl")) kind = LAW_DIAG_REFL;
+            else if (!strcmp(b->comp->v[0]->s, "join-unit")) kind = LAW_JOIN_UNIT;
             else die("law %s: unknown law form %s", b->name, b->comp->v[0]->s);
             rname = sx_str(b->comp->v[1], "law result");
         }
@@ -576,6 +778,11 @@ void apply_laws(void) {
                 die("law %s: refl-intern requires two arguments of one interned sort", b->name);
             if (next_bit >= 5) die("law %s: more than 5 cached interned-reflexive laws", b->name);
             bit = next_bit++;
+        } else if (kind == LAW_JOIN_UNIT) {
+            if (ctors[c].arity != 2 || ctors[c].asort[0] != ctors[c].asort[1] ||
+                ctors[c].sort != ctors[c].asort[0] || !identity_sort(ctors[c].sort))
+                die("law %s: join-unit requires S x S -> S on an identity sort", b->name);
+            if (!ctors[c].complete) die("law %s: %s does not cover every input", b->name, b->judgment);
         } else {
             if (ctors[c].arity != 3 || ctors[c].asort[1] != ctors[c].asort[2] ||
                 sorts[ctors[c].asort[0]].native != RC_REP_INTERN ||
@@ -617,10 +824,16 @@ void write_census_blocks(const char *path) {
     for (int i = 0; i < nmemo_rows; i++)
         fprintf(o, "  %-22s %-26s %5d  %-8s %-30s %s\n", memo_rows[i].name, ctors[memo_rows[i].ctor].name, ctors[memo_rows[i].ctor].nrules,
                 memo_rows[i].label, "(memo)", memo_rows[i].why);
-    for (int i = 0; i < nlaws; i++)
-        fprintf(o, "  %-22s %-26s %5d  %-8s law %s(x, x) = %s; %s\n", laws[i].name ? laws[i].name : "", ctors[laws[i].ctor].name,
-                ctors[laws[i].ctor].nrules, laws[i].label ? laws[i].label : "", ctors[laws[i].ctor].name, ctors[laws[i].result].name,
-                laws[i].why ? laws[i].why : "");
+    for (int i = 0; i < nlaws; i++) {
+        if (laws[i].kind == LAW_JOIN_UNIT)
+            fprintf(o, "  %-22s %-26s %5d  %-8s law %s(x,x)=x, unit %s; %s\n", laws[i].name ? laws[i].name : "", ctors[laws[i].ctor].name,
+                    ctors[laws[i].ctor].nrules, laws[i].label ? laws[i].label : "", ctors[laws[i].ctor].name, ctors[laws[i].result].name,
+                    laws[i].why ? laws[i].why : "");
+        else
+            fprintf(o, "  %-22s %-26s %5d  %-8s law %s(x, x) = %s; %s\n", laws[i].name ? laws[i].name : "", ctors[laws[i].ctor].name,
+                    ctors[laws[i].ctor].nrules, laws[i].label ? laws[i].label : "", ctors[laws[i].ctor].name, ctors[laws[i].result].name,
+                    laws[i].why ? laws[i].why : "");
+    }
     for (int i = 0; i < ntest_rows; i++)
         fprintf(o, "  %-22s %-26s %5s  %-8s (%s) %s\n", test_rows[i].name, test_rows[i].relation, "test", test_rows[i].label,
                 test_kind_name[test_rows[i].kind], test_rows[i].why);

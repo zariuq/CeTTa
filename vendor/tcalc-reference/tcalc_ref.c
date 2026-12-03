@@ -426,7 +426,7 @@ tr_term tr_name(tr_ctx *c, uint32_t i) { return intern(c, TR_NAME, i, 0, NULL); 
 tr_term tr_var(tr_ctx *c, uint32_t i) { return intern(c, TR_VAR, i, 0, NULL); }
 tr_term tr_local(tr_ctx *c, uint32_t i) { return intern(c, TR_LOCAL, i, 0, NULL); }
 tr_term tr_fresh(tr_ctx *c, uint32_t i) { return intern(c, TR_FRESH, i, 0, NULL); }
-tr_term tr_bvar(tr_ctx *c, uint32_t i) { return intern(c, TR_BVAR, i, 0, NULL); }
+tr_term tr_bvar(tr_ctx *c, uint64_t i) { return i <= INT64_MAX ? intern(c, TR_BVAR, i, 0, NULL) : TR_NONE; }
 tr_term tr_lam(tr_ctx *c, tr_term body) { return intern(c, TR_LAM, 0, 1, &body); }
 
 tr_term tr_apply(tr_ctx *c, tr_term fn, const tr_term *args, uint32_t nargs) {
@@ -494,15 +494,27 @@ static void dag_memo_put(dag_memo *m, uint64_t key, tr_term val) {
   m->len++;
 }
 
-static tr_term shift_bvar_rec(tr_ctx *c, tr_term t, int32_t delta, uint32_t cutoff, dag_memo *memo) {
+static tr_term shift_bvar_rec(tr_ctx *c, tr_term t, int32_t delta, uint64_t cutoff, dag_memo *memo) {
   const tr_node *n = ND(c, t);
   if (delta == 0 || (n->loose_bvar < 65535u && n->loose_bvar <= cutoff)) return t;
   if (n->kind == TR_BVAR) {
-    uint32_t idx = (uint32_t)n->val;
-    if (idx >= cutoff) return tr_bvar(c, (uint32_t)((int32_t)idx + delta));
-    return t;
+    uint64_t idx = n->val;
+    if (idx < cutoff) return t;
+    uint64_t shifted;
+    if (delta < 0) {
+      uint64_t amount = (uint64_t)(-(int64_t)delta);
+      shifted = idx < amount ? 0 : idx - amount;
+    } else {
+      /* External indices are at most INT64_MAX and each new index consumes
+       * a distinct 32-bit term handle. Shifts increase an index by at most
+       * INT32_MAX. Thus every reachable shifted value fits in this field. */
+      shifted = idx + (uint32_t)delta;
+    }
+    return intern(c, TR_BVAR, shifted, 0, NULL);
   }
-  uint64_t mkey = ((uint64_t)t << 32) | cutoff;
+  /* Within one walk, offsets differ by at most the height of the term DAG,
+   * strictly fewer than 2^32 nodes. Their low 32 bits distinguish them. */
+  uint64_t mkey = ((uint64_t)t << 32) | (uint32_t)cutoff;
   tr_term cached = TR_NONE;
   if (dag_memo_get(memo, mkey, &cached)) return cached;
   tr_term out = t;
@@ -536,16 +548,17 @@ tr_term tr_shift_bvar(tr_ctx *c, tr_term t, int32_t delta, uint32_t cutoff) {
   return out;
 }
 
-static tr_term subst_bvar_rec(tr_ctx *c, tr_term t, uint32_t idx, tr_term replacement, dag_memo *memo) {
+static tr_term subst_bvar_rec(tr_ctx *c, tr_term t, uint64_t idx, tr_term replacement, dag_memo *memo) {
   const tr_node *n = ND(c, t);
   if (n->loose_bvar < 65535u && n->loose_bvar <= idx) return t;
   if (n->kind == TR_BVAR) {
-    uint32_t i = (uint32_t)n->val;
+    uint64_t i = n->val;
     if (i == idx) return replacement;
-    if (i > idx) return tr_bvar(c, i - 1);
+    if (i > idx) return intern(c, TR_BVAR, i - 1, 0, NULL);
     return t;
   }
-  uint64_t mkey = ((uint64_t)t << 32) | idx;
+  /* As for shift, offsets in a single walk differ by less than 2^32. */
+  uint64_t mkey = ((uint64_t)t << 32) | (uint32_t)idx;
   tr_term cached = TR_NONE;
   if (dag_memo_get(memo, mkey, &cached)) return cached;
   tr_term out = t;
@@ -628,6 +641,7 @@ const char *tr_term_string(const tr_ctx *c, tr_term t, size_t *len) {
   if (len) *len = e->len;
   return e->bytes;
 }
+uint64_t tr_bvar_index(const tr_ctx *c, tr_term t) { return c->nodes[t].val; }
 uint32_t tr_term_index(const tr_ctx *c, tr_term t) { return (uint32_t)c->nodes[t].val; }
 
 static void pairs_begin(tr_ctx *c) {
@@ -757,12 +771,21 @@ static tr_term read_term(reader *r) {
   if (ch == '-' || isdigit((unsigned char)ch)) return tr_code(r->c, number(r));
   if (ch == '$' || ch == '@' || ch == '#' || ch == '^') {
     r->p++;
+    if (ch == '^') {
+      uint64_t value = 0;
+      if (!isdigit((unsigned char)*r->p)) { r->bad = true; return TR_NONE; }
+      while (isdigit((unsigned char)*r->p)) {
+        uint32_t digit = (uint32_t)(*r->p++ - '0');
+        if (value > ((uint64_t)INT64_MAX - digit) / 10u) r->bad = true;
+        else value = 10u * value + digit;
+      }
+      return r->bad ? TR_NONE : tr_bvar(r->c, value);
+    }
     int64_t i = number(r);
     if (i < 0 || i > (int64_t)UINT32_MAX) r->bad = true;
     if (ch == '$') return tr_var(r->c, (uint32_t)i);
     if (ch == '@') return tr_name(r->c, (uint32_t)i);
-    if (ch == '#') return tr_fresh(r->c, (uint32_t)i);
-    return tr_bvar(r->c, (uint32_t)i);
+    return tr_fresh(r->c, (uint32_t)i);
   }
   const char *start = r->p;
   while (isalnum((unsigned char)*r->p) || *r->p == '_') r->p++;
@@ -1928,15 +1951,15 @@ static int64_t ho_prune_rename_rec_c(tr_state *s, const ho_pctx *pc, uint32_t ex
     return (int64_t)t;
   }
   if (n->kind == TR_BVAR) {
-    uint32_t k = (uint32_t)n->val;
+    uint64_t k = n->val;
     if (k < extra) return (int64_t)t;
-    uint32_t i = k - extra;
+    uint64_t i = k - extra;
     if (i < pc->depth) {
       for (uint32_t pos = 0; pos < pc->arity; pos++)
-        if (pc->ys[pos] == i) return (int64_t)tr_bvar(c, extra + (pc->arity - 1 - pos));
+        if (pc->ys[pos] == i) return (int64_t)intern(c, TR_BVAR, (uint64_t)extra + (pc->arity - 1 - pos), 0, NULL);
       return 0; /* bound variable escape */
     }
-    return (int64_t)tr_bvar(c, k - pc->depth + pc->arity);
+    return (int64_t)intern(c, TR_BVAR, k - pc->depth + pc->arity, 0, NULL);
   }
   if (is_var(n)) {
     if (ho_var_level_c(s, t) <= pc->fn_level) return (int64_t)t;
@@ -1962,7 +1985,7 @@ static int64_t ho_prune_rename_rec_c(tr_state *s, const ho_pctx *pc, uint32_t ex
       tr_term g = deref(s, ARG(c, t, 0));
       if (g == pc->fn_var) return 0; /* occurs */
       if (is_var(ND(c, g))) {
-        uint32_t u_buf[TC_X86_HO_MAX_ARITY];
+        uint64_t u_buf[TC_X86_HO_MAX_ARITY];
         bool ok_sp = true;
         for (uint32_t j = 0; j < b; j++) {
           tr_term aj = deref(s, ARG(c, t, 1 + j));
@@ -1971,7 +1994,7 @@ static int64_t ho_prune_rename_rec_c(tr_state *s, const ho_pctx *pc, uint32_t ex
             ok_sp = false;
             break;
           }
-          uint32_t uj = (uint32_t)na->val;
+          uint64_t uj = na->val;
           for (uint32_t q = 0; q < j; q++)
             if (u_buf[q] == uj) {
               ok_sp = false;
@@ -1985,10 +2008,10 @@ static int64_t ho_prune_rename_rec_c(tr_state *s, const ho_pctx *pc, uint32_t ex
           uint32_t nkept = 0;
           bool any_dropped = false;
           for (uint32_t j = 0; j < b; j++) {
-            uint32_t uj = u_buf[j];
+            uint64_t uj = u_buf[j];
             bool keep = (uj < extra);
             if (!keep) {
-              uint32_t idx = uj - extra;
+              uint64_t idx = uj - extra;
               for (uint32_t pos = 0; pos < pc->arity; pos++)
                 if (pc->ys[pos] == idx) {
                   keep = true;
@@ -2008,10 +2031,10 @@ static int64_t ho_prune_rename_rec_c(tr_state *s, const ho_pctx *pc, uint32_t ex
             uint32_t mapped[TC_X86_HO_MAX_ARITY];
             uint32_t nk = 0;
             for (uint32_t j = 0; j < b; j++) {
-              uint32_t uj = u_buf[j];
+              uint64_t uj = u_buf[j];
               if (uj < extra) mapped[nk++] = uj;
               else {
-                uint32_t idx = uj - extra;
+                uint64_t idx = uj - extra;
                 for (uint32_t pos = 0; pos < pc->arity; pos++)
                   if (pc->ys[pos] == idx) {
                     mapped[nk++] = extra + (pc->arity - 1 - pos);

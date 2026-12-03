@@ -531,11 +531,12 @@ static inline bool space_theory_any_head_authority_seals_active(void) {
 }
 
 void space_head_authority_seals_free(struct SpaceHeadAuthoritySeals *seals);
-struct SpaceHeadAuthoritySeals *space_head_authority_seals_clone_space(
-    const Space *src);
-struct SpaceHeadAuthoritySeals *space_head_authority_seals_take(Space *s);
-bool space_head_authority_seals_merge(
-    Space *dst, const struct SpaceHeadAuthoritySeals *src);
+/* Copy the effective named and wildcard checks into a disposable snapshot.
+ * A failed partial copy must be discarded with its destination. */
+bool space_head_authority_copy_snapshot(Space *dst, const Space *src);
+bool space_has_local_write_seals(const Space *space);
+bool space_prepare_write_seals(const Space *dst, const Space *src,
+                               struct SpaceHeadClocks **prepared);
 
 bool space_theory_head_attach_write_seal(
     Space *s, SymbolId head, struct CettaSealObject *brand_anchor,
@@ -549,7 +550,8 @@ bool space_theory_head_is_authority_sealed(const Space *s, SymbolId head);
  * instance's own name of it (SYMBOL_ID_NONE when VIEW gives no such name);
  * NULL for a space that is no such view. */
 typedef const Space *(*SpaceTheoryRenamedViewInstance)(
-    const Space *view, SymbolId given, SymbolId *own_out);
+    const Space *view, SymbolId given, SymbolId *own_out,
+    const SymbolId **given_names, uint32_t *name_count);
 void space_theory_set_renamed_view_instance(
     SpaceTheoryRenamedViewInstance hook);
 

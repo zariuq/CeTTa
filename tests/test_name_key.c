@@ -97,10 +97,26 @@ int main(void) {
             scale_found = false;
     CHECK(scale_found, "rehash preserves every structural identity");
 
+    /* The failed prefix grows and rehashes the collision-forced table. */
+    NameKeyRequest batch[130] = {0};
+    for (uint32_t i = 0; i < 128; ++i)
+        batch[i].key = node1(&inputs, "batch", atom_int(&inputs, i));
+    batch[128].key = batch[0].key;
+    batch[129].key = open;
+    CHECK(!name_key_intern_batch(table, batch, 130) &&
+          name_key_count(table) == 131 && name_key_find(table, batch[0].key) == NAME_ID_NONE,
+          "failed batch restores key membership and next identity after rehash");
+    CHECK(name_key_find(table, state) == state_id &&
+          name_key_find(table, scale_keys[127]) == scale_ids[127],
+          "rollback retains previously issued identities in colliding buckets");
+    CHECK(name_key_intern_batch(table, batch, 129) && batch[0].id == 132 &&
+          batch[128].id == batch[0].id && name_key_count(table) == 259,
+          "retry publishes exactly the distinct new names");
+
     printf("(NameKeySummary %u %u %u)\n", checks, checks - failures, failures);
     name_key_table_delete(table);
     arena_free(&inputs);
     symbol_table_free(&symbols);
     g_symbols = NULL;
-    return failures == 0u && checks == 19u ? 0 : 1;
+    return failures == 0u && checks == 22u ? 0 : 1;
 }

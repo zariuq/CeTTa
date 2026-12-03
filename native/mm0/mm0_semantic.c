@@ -11,6 +11,37 @@
 #include <stdatomic.h>
 #include <stdlib.h>
 
+/* Exposed as the native reference oracle; the compiled MM0Kernel.module
+ * dispatcher in mm0_compiled_kernel.c provides the public entry points. */
+#define mm0_decl_new             mm0_decl_new_native_oracle
+#define mm0_decl_free            mm0_decl_free_native_oracle
+#define mm0_decl_error           mm0_decl_error_native_oracle
+#define mm0_decl_resume          mm0_decl_resume_native_oracle
+#define mm0_decl_binder          mm0_decl_binder_native_oracle
+#define mm0_decl_dummy           mm0_decl_dummy_native_oracle
+#define mm0_decl_nbinders        mm0_decl_nbinders_native_oracle
+#define mm0_decl_var             mm0_decl_var_native_oracle
+#define mm0_decl_app             mm0_decl_app_native_oracle
+#define mm0_node_sort            mm0_node_sort_native_oracle
+#define mm0_decl_hyp             mm0_decl_hyp_native_oracle
+#define mm0_decl_concl           mm0_decl_concl_native_oracle
+#define mm0_conv_refl            mm0_conv_refl_native_oracle
+#define mm0_conv_symm            mm0_conv_symm_native_oracle
+#define mm0_conv_trans           mm0_conv_trans_native_oracle
+#define mm0_conv_cong            mm0_conv_cong_native_oracle
+#define mm0_conv_unfold          mm0_conv_unfold_native_oracle
+#define mm0_conv_left            mm0_conv_left_native_oracle
+#define mm0_conv_right           mm0_conv_right_native_oracle
+#define mm0_row_hyp              mm0_row_hyp_native_oracle
+#define mm0_row_thm              mm0_row_thm_native_oracle
+#define mm0_row_conv             mm0_row_conv_native_oracle
+#define mm0_row_concl            mm0_row_concl_native_oracle
+#define mm0_add_sort             mm0_add_sort_native_oracle
+#define mm0_decl_finish_term     mm0_decl_finish_term_native_oracle
+#define mm0_decl_finish_def      mm0_decl_finish_def_native_oracle
+#define mm0_decl_finish_axiom    mm0_decl_finish_axiom_native_oracle
+#define mm0_decl_finish_theorem  mm0_decl_finish_theorem_native_oracle
+
 struct Mm0Node {
     const Mm0Decl *owner;    /* the builder whose table holds it */
     uint64_t hash;

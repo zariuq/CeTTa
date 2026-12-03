@@ -107,6 +107,9 @@ bool rc_intern_active(void);
  * the epoch changes whenever the store is freed, after which no value of an earlier epoch may be used */
 extern size_t (*rc_intern_held_hook)(void (*mark)(T *v));
 uint64_t rc_intern_epoch(void);
+/* Generation bumped on every rc_intern_collect and rc_intern_free (starts at 1): allows hosts to
+ * keep non-rooted epoch-stamped caches pointing into rc_intern with O(1) invalidation on GC. */
+uint64_t rc_intern_collect_gen(void);
 /* the module's safepoint: a collection when the store has grown by its live size (at least 64 MiB)
  * since the last one; the heap is copied first so that it holds exactly the live terms */
 void rc_intern_safepoint(int nroots);

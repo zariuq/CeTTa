@@ -1896,7 +1896,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta [--lang he[@0.2.10] --profile <he|he-compat|extended|he-prime>] <file.metta>\n", out);
     fputs("       note: HE is CeTTa's fork of Hyperon Experimental 0.2.10; he-compat keeps Rust's behavior where he differs\n", out);
     fputs("       cetta --lang prime@0.0.1 <file.metta> # frozen Prime draft\n", out);
-    fputs("       cetta --lang hol-light [--profile <standard|open|sealed>] <proof.holr>\n", out);
+    fputs("       cetta --lang hol-light [--profile <standard|open|sealed>] [--hol-max-depth N] <proof.holr>\n", out);
     fputs("       note: hol aliases hol-light; HOLR is a checked proof stream, not OCaml source\n", out);
     fputs("       cetta --lang lean [--profile <standard|open|sealed|vericore|vericore-open|vericore-sealed|checked|c11>] [--verified-tcalc] [--explain] [--root <name>] [--steps N] [--allow-unsafe] [--allow-partial] <export.ndjson>\n", out);
     fputs("       note: lean4 aliases lean; checks lean4export NDJSON v3.1.0 through tcalc rules\n", out);
@@ -3000,6 +3000,7 @@ static int cetta_main(int argc, char **argv) {
     bool prefer_rationals_cli = false;
     int fuel_override = -1;
     bool fuel_override_requested = false;
+    uint32_t hol_max_depth = 0;
     uint32_t num_threads = 1u;
     bool num_threads_requested = false;
     uint32_t rho_reduction_limit = CETTA_RHOCALC_DEFAULT_REDUCTION_LIMIT;
@@ -3298,6 +3299,20 @@ static int cetta_main(int argc, char **argv) {
             }
             fuel_override = (int)parsed;
             fuel_override_requested = true;
+            continue;
+        }
+        if (strcmp(argv[i], "--hol-max-depth") == 0) {
+            if (i + 1 >= argc) { print_usage(stderr); return 1; }
+            const char *value = argv[++i];
+            char *end;
+            errno = 0;
+            unsigned long long parsed = strtoull(value, &end, 10);
+            if (!isdigit((unsigned char)value[0]) || *end != '\0' ||
+                errno == ERANGE || parsed == 0 || parsed > UINT32_MAX) {
+                fprintf(stderr, "error: invalid HOL term depth '%s'\n", value);
+                return 2;
+            }
+            hol_max_depth = (uint32_t)parsed;
             continue;
         }
         if (strcmp(argv[i], "--num-threads") == 0) {
@@ -3618,7 +3633,7 @@ static int cetta_main(int argc, char **argv) {
             import_mode_overridden ||
             emit_prime_need_trace || prime_rewrite_frontier ||
             prefer_rationals_cli || eval_hashcons ||
-            fuel_override_requested ||
+            fuel_override_requested || hol_max_depth ||
             num_threads_requested || rho_reduction_limit_requested ||
             rho_scheduler_requested ||
             mm2_step_limit != CETTA_MM2_DEFAULT_RUN_STEPS ||
@@ -3650,6 +3665,11 @@ static int cetta_main(int argc, char **argv) {
     }
 
     const CettaLanguageSpec *lang = source_endpoint.lang;
+    if (hol_max_depth && (!lang || lang->id != CETTA_LANGUAGE_HOL_LIGHT)) {
+        fputs("error: --hol-max-depth requires --lang hol-light\n", stderr);
+        free(inline_buf);
+        return 2;
+    }
     profile = source_endpoint.profile;
     if (lang->id == CETTA_LANGUAGE_PETTA && filename && !inline_text) {
         petta_file_arg_cursor = filename_arg_index;
@@ -3792,7 +3812,7 @@ static int cetta_main(int argc, char **argv) {
         HolAxiomPolicy policy = profile && profile->id == CETTA_PROFILE_HOL_OPEN ? HOL_AXIOMS_OPEN :
             profile && profile->id == CETTA_PROFILE_HOL_SEALED ? HOL_AXIOMS_SEALED : HOL_AXIOMS_STANDARD;
         uint64_t fuel = fuel_override_requested ? (fuel_override < 0 ? 0 : (uint64_t)fuel_override) : 0;
-        int hol_rc = cetta_hol_run_file(filename, policy, fuel, count_only, g_no_results, emit_runtime_stats);
+        int hol_rc = cetta_hol_run_file(filename, policy, fuel, hol_max_depth, count_only, g_no_results, emit_runtime_stats);
         free(inline_buf);
         return hol_rc;
     }

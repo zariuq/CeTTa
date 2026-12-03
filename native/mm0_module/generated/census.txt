@@ -1,0 +1,116 @@
+rule census of Kernel, theory Kernel
+
+sorts 89; constructors 649 (data 263, judgments 386); rules 1129; premises 890
+mode: every judgment (in, ..., in) -> out; every premise source has its inputs bound (checked)
+judgments det 227 (632 rules), semidet 159 (497 rules); groups covering every input 369 of 386
+share of rules in det judgments: 56.0%; judgments whose determinism is not established (an overlap not shown exclusive): 0 (0 rules)
+premises with a refutable target (a constructor pattern or a bound variable that can fail): 0 of 890
+premise targets that test a variable already bound (an equality test): 0
+overlapping left sides in one judgment: 0 pairs; shown exclusive by their premises: 0 (by lockstep targets 0, by evaluated guards 0); not shown: 0
+relation premises (queries of the module's relations): 0, of which 0 bind a variable; judgments with one that binds (possibly several answers): 0
+rules whose last premise is a tail call: 363; recursive judgments (self or mutual): 145
+rules in functional form (calls nested in a right side or a premise's arguments, read call by value): 0, their calls made premises: 0
+rules whose recursion passes its result to a wrapper (tail recursion modulo the wrapper: the wrapper's frame pushed, no C stack): 0
+
+dispatch-group sizes (rules per judgment): 1:73 2:188 3:50 4-5:32 6-9:37 10-16:3 17-32:2 >32:1
+
+largest dispatch groups:
+  judgment                         rules arity    class  nodes  tests max-test argument sorts
+  mmb.step-proofs.go                  47     4  semidet     72     25        6 PCmdList,SlotList,Table,PEnv
+  mmb.term.build-thm                  27     5  semidet     50     22       13 Nat,TermEntry,Nat,SlotList,Nat
+  mmb.pop-exprs                       21     2  semidet     31     10        7 Nat,SlotList
+  mmb.go.ref                          13     5  semidet     17      4        4 Cell,PCmdList,SlotList,Table,PEnv
+  mmb.run-unify                       12     5      det     18      6        4 UCmdList,MbExprList,Table,Nat,UEnv
+  mmb.pop-exprs.go                    11     3  semidet     16      5        3 Nat,SlotList,MbExprList
+  mmb.copy-heap-uheap.c                9     5      det     11      2        2 Cell,Table,Table,Nat,Nat
+  mmb.do-dummy.g                       9     4  semidet     16      7        7 Cell,Bool,Nat,MbState
+  mmb.do-unfold                        9     5      det     13      4        4 SlotList,Table,Nat,Table,MbCtx
+  mmb.do-unfold.te                     9     6      det     14      5        5 Cell,MbExprList,MbExpr,MbExpr,SlotList,MbState
+  mmb.load-arg.bound                   9    13  semidet     14      5        5 Cell,Bool,Bool,Nat,DepSet,MbTyList,Table,Nat,Nat,Nat,Table,MbEnv,Nat
+  mmb.thm-finish.off                   9     7      det     16      7        6 Bool,MbState,Bool,Bool,Bool,MbTyList,UCmdList
+  mmb.u-hyp                            9     5      det     15      6        4 UEnv,UCmdList,MbExprList,Table,Nat
+  nat.cmp.go                           9     3      det     13      4        2 Nat,Nat,Cmp
+  mmb.u-ref.chk                        8     3      det     11      3        3 Bool,Cell,MbExpr
+  ns.resolve.here                      8     3      det     12      4        3 HoleTrie,Bool,ThmEntry
+  sem.app-step.c                       8     2  semidet     10      2        2 Cell,SemArgInfoList
+  sem.chk-dum.c                        8     1      det     12      4        4 Cell
+  sem.conv-cong-step.c                 8     4  semidet     10      2        2 Cell,Nat,SemArgInfoList,SemArgInfoList
+  sem.row-thm-step.c                   8     5  semidet     10      2        2 Cell,SemArgInfoList,ExprList,Deps,OptExpr
+  ds.eq                                7     2      det     13      6        4 DepSet,DepSet
+  mmb.cong.step                        7     1  semidet     11      4        4 SlotList
+  mmb.def-finish.off                   7     6      det     13      6        6 Bool,MbState,Bool,MbTyList,MbTy,UCmdList
+  mmb.do-sorry                         7     5      det     14      7        7 SlotList,Table,Nat,Table,MbCtx
+  mmb.term-precheck.sort               7     1      det     10      3        3 Cell
+
+premise data flow: 373 later premises read an earlier premise's output, 79 read only the left side; at most 7 premises in a rule
+
+judgments whose arguments are names or numerals only (candidates for native primitives):
+  nat.add                      numerals    7 rules  (det)
+  nat.add.c                    numerals    7 rules  (det)
+  nat.pred                     numerals    4 rules  (semidet)
+  nat.inc                      numerals    3 rules  (det)
+
+justified blocks (the judgment's rules are the contract):
+  block                  judgment                   rules  label    implementation                 justification
+  natural order          nat.cmp                        1  proved   (nat-order cmp.lt cmp.eq cmp.gt) natCmp_iff (MM0/RuleModuleBindings.lean); trusted: uint64_t order
+  natural equality       nat.eq                         1  proved   (equal bool.t bool.f)          natEq_iff (MM0/RuleModuleBindings.lean); trusted: immediate equality
+  natural less           nat.lt                         1  proved   (nat-lt bool.t bool.f)         natLt_iff (MM0/RuleModuleBindings.lean); trusted: uint64_t order
+  natural increment      nat.inc                        3  proved   (nat-succ)                     natInc_iff (MM0/RuleModuleBindings.lean); checked at run time: immediate range
+  natural pred           nat.pred                       4  proved   (nat-pred)                     natPred_iff (MM0/RuleModuleBindings.lean); trusted: uint64_t predecessor
+  natural addition       nat.add                        7  proved   (nat-add)                      natAdd_iff (MM0/RuleModuleBindings.lean); checked at run time: immediate range
+  bitset push            ds.push                        3  proved   (nat-push-bit)                 dsPush_binding (MM0/RuleModuleBindings.lean); trusted: rc_bignat
+  bitset or              ds.or                          4  proved   (nat-or)                       dsOr_binding (MM0/RuleModuleBindings.lean: Nat.lor); trusted: rc_bignat
+  bitset and             ds.and                         3  proved   (nat-and)                      dsAnd_binding (MM0/RuleModuleBindings.lean: Nat.land); trusted: rc_bignat
+  bitset andnot          ds.andnot                      3  proved   (nat-andnot)                   dsAndnot_binding (MM0/RuleModuleBindings.lean: Nat.ldiff); trusted: rc_bignat
+  bitset equality        ds.eq                          7  proved   (equal bool.t bool.f)          dsEq_binding (MM0/RuleModuleBindings.lean); trusted: rc_bignat canonical uniqueness
+  id set equality        ns.eq                          4  proved   (equal bool.t bool.f)          nsEq_binding (Megalodon/RuleModuleHoleSoundness.lean + MM0/RuleModuleBindings.lean); trusted: interned pointer identity
+  deps equality          deps.eq                        1  proved   (equal bool.t bool.f)          depsEq_binding (MM0/RuleModuleBindings.lean); trusted: host-view canonical identity
+  mb allocation identity mb.same                        1  proved   (equal bool.t bool.f)          mbSame_binding (MM0/RuleModuleBindings.lean): fresh alloc id invariant makes pointer identity coincide with alloc equality
+  table empty            tbl.empty                      1  proved   (table-empty)                  emptyTable_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c
+  table get              tbl.get                        1  proved   (table-get)                    tableGet_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version
+  table put              tbl.put                        1  proved   (table-put)                    tablePut_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version
+  table set              tbl.set                        1  proved   (table-set)                    tableSet_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version
+  table next             tbl.next                       1  proved   (table-next)                   tableNext_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version
+  expr equality          expr.eq                        4  proved   (equal bool.t bool.f)          exprEq_binding (MM0/RuleModuleSemanticSoundness.lean + HOLLight/RuleModuleInterning.lean); trusted: rc_intern pointer identity
+  id set union           ns.union                       1  proved   (memo)                         memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model
+  bitset single          ds.single                      3  proved   (memo)                         memo_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model
+  bitset mask            ds.mask                        3  proved   (memo)                         memo_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model
+  sem subst              sem.subst                      2  proved   (memo)                         memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model
+  sem infer              sem.infer.m                    2  proved   (memo)                         memo3_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model
+  sem fv                 sem.fv.m                       2  proved   (memo)                         memo3_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model
+  id set union fast path ns.union                       1  proved   law ns.union(x,x)=x, unit ns.nil; radixTrie_joinUnit_sound (HOLLight/RuleModuleJoinLaws.lean), nsHas_union_iff (MM0/RuleModuleHoleSoundness.lean)
+sorts with a native representation: 34
+  Nat        nat
+  DepSet     binary_4
+  IdSet      intern
+  Deps       intern
+  SortMods   intern
+  MbTy       intern
+  MbTyList   intern
+  UCmd       intern
+  UCmdList   intern
+  PCmd       intern
+  PCmdList   intern
+  TermEntry  intern
+  ThmEntry   intern
+  HoleTrie   intern
+  ThmMeta    intern
+  MbExpr     intern
+  MbExprList intern
+  MbSlot     intern
+  UHeapEntry intern
+  Cell       intern
+  Table      table
+  SemBinder  intern
+  SemBinderList intern
+  OptBinder  intern
+  NatList    intern
+  Expr       intern
+  ExprList   intern
+  OptExpr    intern
+  DefBody    intern
+  SemTermTrie intern
+  SemTyped   intern
+  SemDepRes  intern
+  SemExprRes intern
+  SemExprsRes intern

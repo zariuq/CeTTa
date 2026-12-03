@@ -7535,7 +7535,7 @@ space_head_clocks_note_atom_and_importers_slow(
 static __attribute__((noinline, cold)) void
 space_head_clocks_note_head_and_importers_slow(
     Space *s, SymbolId head, uint8_t roles);
-static void space_replace_contents_classified(
+static bool space_replace_contents_classified(
     Space *dst, Space *src,
     SpaceMutationEquationProjection equation_projection);
 static SpaceMutationEquationProjection
@@ -13742,7 +13742,7 @@ static void space_set_overlay_base(Space *space, const Space *base) {
         atomic_store_explicit(&space->has_user_theory, 1u, memory_order_relaxed);
 }
 
-static void space_move_storage_and_backend(Space *dst, Space *src) {
+static void space_move_storage_and_backend(Space *dst, Space *src, const Space *base) {
     if (!dst || !src)
         return;
     /* Physical storage transfer remains serialized by its caller. Copy the
@@ -13761,7 +13761,7 @@ static void space_move_storage_and_backend(Space *dst, Space *src) {
     dst->strict = src->strict;
     dst->module_own_view = src->module_own_view;
     dst->match_backend = src->match_backend;
-    space_set_overlay_base(dst, src->overlay_base);
+    space_set_overlay_base(dst, base);
     dst->overlay_base_visible_len = src->overlay_base_visible_len;
     dst->overlay_removed_base_indices = src->overlay_removed_base_indices;
     dst->overlay_removed_base_len = src->overlay_removed_base_len;
@@ -13775,13 +13775,7 @@ static void space_move_storage_and_backend(Space *dst, Space *src) {
         &dst->has_user_theory,
         atomic_load_explicit(&src->has_user_theory, memory_order_relaxed),
         memory_order_relaxed);
-    if (space_theory_any_head_authority_seals_active()) {
-        struct SpaceHeadAuthoritySeals *taken = space_head_authority_seals_take(src);
-        if (taken) {
-            (void)space_head_authority_seals_merge(dst, taken);
-            space_head_authority_seals_free(taken);
-        }
-    }
+
 }
 
 static void space_reset_moved_from(Space *s) {
@@ -16460,6 +16454,13 @@ static void space_publish_mutation(
     space_publish_mutation_noted(s, equation_projection, prefix_effect, false);
 }
 
+void space_note_write_authority_change(Space *s) {
+    /* Permissions affect future firings while leaving the stored rows and
+     * their journal intact. Invalidate retained snapshots and importers. */
+    space_publish_mutation(s, SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE,
+                           SPACE_MUTATION_PREFIX_REWRITTEN);
+}
+
 void space_note_external_backend_mutation(Space *s) {
     if (!s)
         return;
@@ -17651,18 +17652,10 @@ Space *space_heap_clone_shallow(Space *src) {
         free(clone);
         return NULL;
     }
-    if (space_theory_any_head_authority_seals_active()) {
-        struct SpaceHeadAuthoritySeals *cloned =
-            space_head_authority_seals_clone_space(src);
-        if (cloned) {
-            bool merged = space_head_authority_seals_merge(clone, cloned);
-            space_head_authority_seals_free(cloned);
-            if (!merged) {
-                space_free(clone);
-                free(clone);
-                return NULL;
-            }
-        }
+    if (space_theory_any_head_authority_seals_active() && !space_head_authority_copy_snapshot(clone, src)) {
+        space_free(clone);
+        free(clone);
+        return NULL;
     }
     clone->imported_equation_revision = src->imported_equation_revision;
     atomic_store_explicit(
@@ -17672,16 +17665,9 @@ Space *space_heap_clone_shallow(Space *src) {
     return clone;
 }
 
-static void space_replace_contents_classified(
-        Space *dst, Space *src,
+static void space_commit_replacement_classified(SpaceReplacement *plan,
         SpaceMutationEquationProjection equation_projection) {
-    if (!space_proof_prepare_mutation(dst) || !space_proof_prepare_mutation(src)) return;
-    space_dense_settle(dst, SYMBOL_ID_NONE);
-    space_dense_settle(src, SYMBOL_ID_NONE);
-    space_settle_marks(dst);
-    space_settle_marks(src);
-    if (!dst || !src || dst == src)
-        return;
+    Space *dst = plan->destination, *src = plan->source;
     uint64_t dst_instance_id = space_instance_id(dst);
     uint64_t old_revision = space_revision(dst);
     uint64_t src_revision = space_revision(src);
@@ -17733,19 +17719,17 @@ static void space_replace_contents_classified(
     dst->generated_name = (CettaGeneratedName){0};
     uint64_t print_ordinal =
         atomic_load_explicit(&dst->print_ordinal, memory_order_relaxed);
-    struct SpaceHeadAuthoritySeals *dst_seals =
-        space_theory_any_head_authority_seals_active()
-            ? space_head_authority_seals_take(dst) : NULL;
     uint32_t dst_imp_eq_rev = dst->imported_equation_revision;
+    void (*observer)(Space *, void *) = dst->change_observer;
+    void *observer_context = dst->change_observer_context;
     space_free(dst);
-    space_move_storage_and_backend(dst, src);
+    space_move_storage_and_backend(dst, src, plan->overlay_base);
+    space_set_change_observer(dst, observer, observer_context);
     dst->generated_name = generated_name;
     atomic_store_explicit(&dst->print_ordinal, print_ordinal,
                           memory_order_relaxed);
-    if (dst_seals) {
-        (void)space_head_authority_seals_merge(dst, dst_seals);
-        space_head_authority_seals_free(dst_seals);
-    }
+    dst->head_clocks = plan->write_seals;
+    plan->write_seals = NULL;
     if (dst->imported_equation_revision == 0u)
         dst->imported_equation_revision = dst_imp_eq_rev;
     if (space_equation_revision(dst) != (uint64_t)dst->imported_equation_revision ||
@@ -17764,8 +17748,12 @@ static void space_replace_contents_classified(
     dst->importers = importers;
     dst->importer_count = importer_count;
     dst->importer_cap = importer_cap;
-    for (uint32_t i = 0u; i < src->dep_count; i++)
-        (void)space_add_dependency(dst, src->deps[i]);
+    for (uint32_t i = 0u; i < plan->added_count; ++i) {
+        bool linked = space_add_dependency_link(dst, plan->added_dependencies[i]);
+        assert(linked);
+        (void)linked;
+        atomic_store_explicit(&dst->has_user_theory, 1u, memory_order_relaxed);
+    }
     space_dependencies_unlink(src);
     space_detach_from_universe(src);
     space_attach_to_universe(dst, dst->native.universe);
@@ -17808,9 +17796,107 @@ static void space_replace_contents_classified(
     space_reset_moved_from(src);
 }
 
-void space_replace_contents(Space *dst, Space *src) {
-    space_replace_contents_classified(
-        dst, src, SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE);
+void space_discard_replacement(SpaceReplacement *plan) {
+    space_head_clocks_free(plan->write_seals);
+    free(plan->added_dependencies);
+    plan->write_seals = NULL;
+    plan->added_dependencies = NULL;
+    plan->added_count = 0u;
+}
+
+static bool space_handle_list_contains(Space *const *items, uint32_t count, const Space *target) {
+    for (uint32_t i = 0; i < count; ++i)
+        if (items[i] == target) return true;
+    return false;
+}
+
+static bool space_reserve_links(Space ***items, uint32_t *cap, size_t count) {
+    if (count <= *cap) return true;
+    if (count > UINT32_MAX || count > SIZE_MAX / sizeof(**items)) return false;
+    Space **grown = cetta_fallible_realloc(*items, sizeof(*grown) * count);
+    if (!grown) return false;
+    *items = grown;
+    *cap = (uint32_t)count;
+    return true;
+}
+
+static int space_pointer_order(const void *a, const void *b) {
+    uintptr_t x = (uintptr_t)*(Space *const *)a, y = (uintptr_t)*(Space *const *)b;
+    return (x > y) - (x < y);
+}
+
+bool space_prepare_replacements(SpaceReplacement *plans, size_t count,
+                                Space *(*project)(void *, Space *), void *context) {
+    size_t added = 0;
+    for (size_t i = 0; i < count; ++i) {
+        SpaceReplacement *p = &plans[i];
+        Space *dst = p->destination, *src = p->source;
+        if (!dst || !src || dst == src || !space_proof_prepare_mutation(dst) ||
+            !space_proof_prepare_mutation(src)) return false;
+        space_dense_settle(dst, SYMBOL_ID_NONE);
+        space_dense_settle(src, SYMBOL_ID_NONE);
+        space_settle_marks(dst);
+        space_settle_marks(src);
+        p->overlay_base = src->overlay_base && project
+            ? project(context, (Space *)src->overlay_base) : src->overlay_base;
+        if (p->overlay_base == dst || p->overlay_base == src ||
+            !space_prepare_write_seals(dst, src, &p->write_seals)) return false;
+        for (uint32_t j = 0; j < src->dep_count; ++j) {
+            Space *dep = project ? project(context, src->deps[j]) : src->deps[j];
+            if (!dep || dep == dst || dep == src) return false;
+            if (space_handle_list_contains(dst->deps, dst->dep_count, dep) ||
+                space_handle_list_contains(p->added_dependencies, p->added_count, dep)) continue;
+            if (!p->added_dependencies) {
+                p->added_dependencies = cetta_fallible_calloc(src->dep_count, sizeof(*p->added_dependencies));
+                if (!p->added_dependencies) return false;
+            }
+            p->added_dependencies[p->added_count++] = dep;
+        }
+        if (p->added_count > UINT32_MAX - dst->dep_count ||
+            !space_reserve_links(&dst->deps, &dst->dep_cap, dst->dep_count + p->added_count) ||
+            p->added_count > SIZE_MAX - added) return false;
+        added += p->added_count;
+    }
+    if (!added) return true;
+    /* Multiple dirty spaces may import the same module. Reserve every reverse
+     * slot before publishing the first edge under the enclosing world guard. */
+    Space **dependencies = cetta_fallible_calloc(added, sizeof(*dependencies));
+    if (!dependencies) return false;
+    size_t n = 0;
+    for (size_t i = 0; i < count; ++i)
+        for (uint32_t j = 0; j < plans[i].added_count; ++j)
+            dependencies[n++] = plans[i].added_dependencies[j];
+    qsort(dependencies, added, sizeof(*dependencies), space_pointer_order);
+    bool ok = true;
+    for (size_t first = 0; first < added && ok;) {
+        Space *dep = dependencies[first];
+        size_t end = first + 1;
+        while (end < added && dependencies[end] == dep) ++end;
+        CETTA_SCOPED_SPACE_WRITE(reserve, dep);
+        size_t extra = end - first;
+        ok = extra <= UINT32_MAX - dep->importer_count &&
+             space_reserve_links(&dep->importers, &dep->importer_cap, dep->importer_count + extra);
+        first = end;
+    }
+    free(dependencies);
+    return ok;
+}
+
+void space_commit_replacement(SpaceReplacement *plan) {
+    space_commit_replacement_classified(plan, SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE);
+}
+
+static bool space_replace_contents_classified(Space *dst, Space *src,
+        SpaceMutationEquationProjection projection) {
+    SpaceReplacement plan = {.destination = dst, .source = src};
+    bool ok = space_prepare_replacements(&plan, 1, NULL, NULL);
+    if (ok) space_commit_replacement_classified(&plan, projection);
+    space_discard_replacement(&plan);
+    return ok;
+}
+
+bool space_replace_contents(Space *dst, Space *src) {
+    return space_replace_contents_classified(dst, src, SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE);
 }
 
 bool space_publish_native_replacements(Space *const *destinations,
@@ -17833,12 +17919,34 @@ bool space_publish_native_replacements(Space *const *destinations,
             space_revision(dst) == UINT64_MAX ||
             space_equation_revision(dst) == UINT64_MAX ||
             space_declaration_revision(dst) == UINT64_MAX ||
-            space_equational_revision(dst) == UINT64_MAX)
+            space_equational_revision(dst) == UINT64_MAX ||
+            space_revision(src) == UINT64_MAX || space_equation_revision(src) == UINT64_MAX ||
+            space_declaration_revision(src) == UINT64_MAX || space_equational_revision(src) == UINT64_MAX)
             return false;
         for (uint32_t dependency = 0; dependency < dst->dep_count; ++dependency)
             if (dst->deps[dependency] != src->deps[dependency]) return false;
         for (size_t j = 0; j < count; ++j)
             if ((i != j && (dst == destinations[j] || src == prepared[j])) || dst == prepared[j]) return false;
+    }
+    /* The private source receives the old payload in this swap and may outlive
+     * the call. Both receivers must retain the union of the write seals. */
+    struct SpaceHeadClocks **seals = NULL;
+    if (space_theory_any_head_authority_seals_active()) {
+        for (size_t i = 0; i < count; ++i) {
+            if (!space_has_local_write_seals(destinations[i]) &&
+                !space_has_local_write_seals(prepared[i])) continue;
+            if (!seals) {
+                if (count > SIZE_MAX / 2) return false;
+                seals = cetta_fallible_calloc(count * 2, sizeof(*seals));
+                if (!seals) return false;
+            }
+            if (!space_prepare_write_seals(destinations[i], prepared[i], &seals[2*i]) ||
+                !space_prepare_write_seals(destinations[i], prepared[i], &seals[2*i+1])) {
+                for (size_t j = 0; j < count * 2; ++j) space_head_clocks_free(seals[j]);
+                free(seals);
+                return false;
+            }
+        }
     }
     const size_t marker = offsetof(SpaceNativeStorage, has_proof_image);
     const size_t after = marker + sizeof((SpaceNativeStorage *)0)->has_proof_image;
@@ -17864,13 +17972,17 @@ bool space_publish_native_replacements(Space *const *destinations,
         space_alias_table_free(src->alias_table);
         src->alias_table = NULL;
         space_head_clocks_free(dst->head_clocks);
-        dst->head_clocks = NULL;
+        dst->head_clocks = seals ? seals[2*i] : NULL;
         space_head_clocks_free(src->head_clocks);
-        src->head_clocks = NULL;
+        src->head_clocks = seals ? seals[2*i+1] : NULL;
     }
-    for (size_t i = 0; i < count; ++i)
+    free(seals);
+    for (size_t i = 0; i < count; ++i) {
         space_publish_mutation(destinations[i], SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE,
-            SPACE_MUTATION_PREFIX_REWRITTEN);
+                               SPACE_MUTATION_PREFIX_REWRITTEN);
+        space_publish_mutation(prepared[i], SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE,
+                               SPACE_MUTATION_PREFIX_REWRITTEN);
+    }
     return true;
 }
 
@@ -18380,26 +18492,34 @@ static bool registry_ensure_capacity(Registry *r, uint32_t min_needed) {
     return true;
 }
 
-void registry_bind_id(Registry *r, SymbolId key, Atom *value) {
-    if (!r || key == SYMBOL_ID_NONE) return;
-    uint32_t existing = registry_index_find(r, key, NAME_ID_NONE);
+static void registry_publish_entry(Registry *r, uint32_t existing, SymbolId key, NameId name, Atom *value) {
     if (existing != UINT32_MAX) {
         r->entries[existing].value = value;
         return;
     }
-    if (!registry_ensure_capacity(r, r->len + 1u) ||
-        !registry_index_ensure_capacity(r, r->len + 1u))
-        return;
-    r->entries[r->len].key = key;
-    r->entries[r->len].name_id = NAME_ID_NONE;
-    r->entries[r->len].value = value;
+    r->entries[r->len] = (RegistryEntry){ .key = key, .name_id = name, .value = value };
     registry_index_insert(r, r->len);
     r->len++;
-    const char *spelling = symbol_bytes(g_symbols, key);
-    if (spelling[0] != '&')
-        r->word_len++;
-    else if (strncmp(spelling, "&space(", 7u) == 0)
-        r->space_spelled_len++;
+    if (key != SYMBOL_ID_NONE) {
+        const char *spelling = symbol_bytes(g_symbols, key);
+        if (spelling[0] != '&')
+            r->word_len++;
+        else if (strncmp(spelling, "&space(", 7u) == 0)
+            r->space_spelled_len++;
+    }
+}
+
+static bool registry_reserve_bindings(Registry *r, uint32_t extra) {
+    return extra <= UINT32_MAX - r->len &&
+           registry_ensure_capacity(r, r->len + extra) &&
+           registry_index_ensure_capacity(r, r->len + extra);
+}
+
+void registry_bind_id(Registry *r, SymbolId key, Atom *value) {
+    if (!r || key == SYMBOL_ID_NONE) return;
+    uint32_t existing = registry_index_find(r, key, NAME_ID_NONE);
+    if (existing != UINT32_MAX || registry_reserve_bindings(r, 1u))
+        registry_publish_entry(r, existing, key, NAME_ID_NONE, value);
 }
 
 Atom *registry_lookup_id_hinted(Registry *r, SymbolId key, uint32_t *hint) {
@@ -18550,18 +18670,53 @@ bool registry_bind_name(Registry *r, Atom *name_key, Atom *value) {
     NameId id = name_key_intern(r->name_keys, name_key);
     if (id == NAME_ID_NONE) return false;
     uint32_t existing = registry_index_find(r, SYMBOL_ID_NONE, id);
-    if (existing != UINT32_MAX) {
-        r->entries[existing].value = value;
-        return true;
-    }
-    if (!registry_ensure_capacity(r, r->len + 1u) ||
-        !registry_index_ensure_capacity(r, r->len + 1u))
+    if (existing == UINT32_MAX && !registry_reserve_bindings(r, 1u))
         return false;
-    r->entries[r->len].key = SYMBOL_ID_NONE;
-    r->entries[r->len].name_id = id;
-    r->entries[r->len].value = value;
-    registry_index_insert(r, r->len);
-    r->len++;
+    registry_publish_entry(r, existing, SYMBOL_ID_NONE, id, value);
+    return true;
+}
+
+/* Source entries are unique bindings in insertion order. First make all
+   capacity, name identity, and admission decisions under the caller's
+   publication guard. After the first value is published the loop is total. */
+bool registry_publish_changes(Registry *dst, const Registry *src, Atom *const *values) {
+    if (!src || (src->len && !values)) return false;
+    uint32_t extra = 0, names = 0;
+    for (uint32_t i = 0; i < src->len; ++i) {
+        if (!values[i]) continue;
+        if (!dst) return false;
+        SymbolId key = src->entries[i].key;
+        NameId id = NAME_ID_NONE;
+        if (key == SYMBOL_ID_NONE) {
+            Atom *name = (Atom *)registry_entry_name_key(src, i);
+            if (!name) return false;
+            id = name_key_find(dst->name_keys, name);
+            names++;
+        }
+        if (registry_index_find(dst, key, id) == UINT32_MAX) extra++;
+    }
+    if (extra && !registry_reserve_bindings(dst, extra)) return false;
+    NameKeyRequest *requests = NULL;
+    if (names) {
+        requests = cetta_fallible_calloc(names, sizeof(*requests));
+        if (!requests) return false;
+        uint32_t k = 0;
+        for (uint32_t i = 0; i < src->len; ++i)
+            if (values[i] && src->entries[i].key == SYMBOL_ID_NONE)
+                requests[k++].key = (Atom *)registry_entry_name_key(src, i);
+        if (!name_key_intern_batch(dst->name_keys, requests, names)) {
+            free(requests);
+            return false;
+        }
+    }
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < src->len; ++i) {
+        if (!values[i]) continue;
+        SymbolId key = src->entries[i].key;
+        NameId id = key == SYMBOL_ID_NONE ? requests[k++].id : NAME_ID_NONE;
+        registry_publish_entry(dst, registry_index_find(dst, key, id), key, id, values[i]);
+    }
+    free(requests);
     return true;
 }
 
@@ -19288,10 +19443,11 @@ static bool space_contract_occurrence_mask(
         if (ok) {
             empty.payload_owner_epoch = s->payload_owner_epoch;
             empty.payload_export_owner_epoch = s->payload_export_owner_epoch;
-            space_replace_contents_classified(s, &empty, equation_projection);
-            cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_PRIVATE_RESET);
-            if (out_removed)
-                *out_removed = removed;
+            ok = space_replace_contents_classified(s, &empty, equation_projection);
+            if (ok) {
+                cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_PRIVATE_RESET);
+                if (out_removed) *out_removed = removed;
+            }
         }
         space_free(&empty);
         return ok;
@@ -19500,7 +19656,7 @@ static bool space_contract_occurrence_mask(
         replacement->payload_owner_epoch = s->payload_owner_epoch;
         replacement->payload_export_owner_epoch =
             s->payload_export_owner_epoch;
-        space_replace_contents_classified(
+        ok = space_replace_contents_classified(
             s, replacement, equation_projection);
     }
     space_free(replacement);

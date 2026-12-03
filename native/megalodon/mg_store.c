@@ -1203,6 +1203,7 @@ static MgPf *pf_intern(MgStore *s, uint8_t tag, uint32_t n, MgPf *p, MgPf *q,
     if (t)
         safe = safe && mg_tm_protected(t);
     node->payload_protected = safe;
+    node->has_gpa = (tag == MG_PF_GPA) || (p && p->has_gpa) || (q && q->has_gpa);
     node->height = height + 1u;
     node->size = size;
     table_insert_at(s, tab, i, node, hash);

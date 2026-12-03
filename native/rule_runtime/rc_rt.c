@@ -10,20 +10,79 @@
 
 RC_HEAP_LOCAL char *rc_hp, *rc_hlim;
 RC_HEAP_LOCAL RcStats rc_stats;
-RC_HEAP_LOCAL RcBudget rc_budget;
+RC_HEAP_LOCAL RcBudget rc_budget = {.countdown = UINT64_MAX};
 RC_HEAP_LOCAL uint32_t rc_memo_rec_depth, rc_memo_rec_work;
 
 _Noreturn void rc_budget_fail_exhausted(void) {
-    *rc_budget.used = rc_budget.limit;
+    if (rc_budget.used)
+        *rc_budget.used = rc_budget.limit;
     rc_refinement_fail("budget exhausted");
 }
-void rc_budget_poll_slow(uint64_t raw) {
-    if (rc_budget.raw_limit && raw > rc_budget.raw_limit)
-        rc_refinement_fail("budget exhausted");
-    if ((raw & 1023u) == 0u && rc_budget.interrupt_hook != NULL) {
-        if (rc_budget.interrupt_hook())
-            rc_refinement_fail("budget interrupted");
+static uint32_t rc_budget_next_chunk(void) {
+    uint64_t ch = 1024u;
+    if (rc_budget.limit && rc_budget.used) {
+        uint64_t u = *rc_budget.used;
+        uint64_t rem = u < rc_budget.limit ? rc_budget.limit - u : 1u;
+        if (rem < ch) ch = rem;
     }
+    if (rc_budget.raw_limit) {
+        uint64_t rem = rc_budget.raw <= rc_budget.raw_limit
+            ? (rc_budget.raw_limit - rc_budget.raw) + 1u
+            : 1u;
+        if (rem < ch) ch = rem;
+    }
+    return ch ? (uint32_t)ch : 1u;
+}
+void rc_budget_poll_slow(uint16_t r) {
+    if (rc_budget.weight) {
+        uint64_t w = (uint64_t)rc_budget.weight[r];
+        if (w && rc_budget.used) {
+            uint64_t u = *rc_budget.used;
+            uint64_t lim = rc_budget.limit;
+            if (__builtin_expect(lim && (u >= lim || w > lim - u), 0))
+                rc_budget_fail_exhausted();
+            *rc_budget.used = u + w;
+        }
+        uint64_t raw = ++rc_budget.raw;
+        if (__builtin_expect((raw & 1023u) == 0u || (rc_budget.raw_limit && raw > rc_budget.raw_limit), 0)) {
+            if (rc_budget.raw_limit && raw > rc_budget.raw_limit)
+                rc_refinement_fail("budget exhausted");
+            if ((raw & 1023u) == 0u && rc_budget.interrupt_hook && rc_budget.interrupt_hook())
+                rc_refinement_fail("budget interrupted");
+        }
+        rc_budget.countdown = 1u;
+        if (rc_trace_on) rc_trace_push(r);
+        return;
+    }
+    uint32_t ch = rc_budget.chunk;
+    if (!ch) {
+        rc_budget.countdown = rc_budget.tracing ? 1u : UINT64_MAX;
+        if (rc_trace_on) rc_trace_push(r);
+        return;
+    }
+    rc_budget.raw += ch;
+    if (rc_budget.used) {
+        uint64_t u = *rc_budget.used;
+        uint64_t lim = rc_budget.limit;
+        if (lim && (u >= lim || (uint64_t)ch > lim - u))
+            rc_budget_fail_exhausted();
+        *rc_budget.used = u + ch;
+        if (lim && *rc_budget.used >= lim)
+            rc_budget_fail_exhausted();
+    }
+    if (rc_budget.raw_limit && rc_budget.raw > rc_budget.raw_limit)
+        rc_refinement_fail("budget exhausted");
+    if (rc_budget.interrupt_hook && rc_budget.interrupt_hook())
+        rc_refinement_fail("budget interrupted");
+    if (rc_budget.tracing) {
+        rc_budget.chunk = 1u;
+        rc_budget.countdown = 1u;
+        if (rc_trace_on) rc_trace_push(r);
+        return;
+    }
+    uint32_t next = rc_budget_next_chunk();
+    rc_budget.chunk = next;
+    rc_budget.countdown = next;
 }
 RC_HEAP_LOCAL T *rc_roots[8];
 TH rc_empty_bytes = {0, RC_SPACE_STATIC, RC_FLAG_BYTES, 0};
@@ -34,11 +93,17 @@ uint64_t rc_prof_objects;
 /* --------------------------------------------------------------------- chunks */
 typedef struct Chunk { struct Chunk *next; char *start, *end, *top; } Chunk;
 
+static _Noreturn void rc_oom(const char *what) {
+    if (rc_fail_hook) rc_fail_hook(what);
+    fprintf(stderr, "rc: %s\n", what);
+    exit(3);
+}
+
 static Chunk *chunk_new(size_t bytes) {
     Chunk *c = malloc(sizeof *c);
-    if (!c) { fputs("rc: out of memory (chunk)\n", stderr); exit(3); }
+    if (!c) rc_oom("out of memory (chunk)");
     c->start = aligned_alloc(64, (bytes + 63) & ~(size_t)63);
-    if (!c->start) { fputs("rc: out of memory (chunk)\n", stderr); exit(3); }
+    if (!c->start) { free(c); rc_oom("out of memory (chunk)"); }
     c->end = c->start + bytes;
     c->top = c->start;
     c->next = NULL;
@@ -158,18 +223,8 @@ T *rc_bytes_new(const uint8_t *b, size_t n) {
     return t;
 }
 
-#include <sys/mman.h>
 void *rc_alloc_table(size_t bytes) {
-    size_t huge = (size_t)2 << 20;
-    if (bytes < huge) return calloc(1, bytes ? bytes : 1);
-    size_t rounded = (bytes + huge - 1) & ~(huge - 1);
-    void *t = aligned_alloc(huge, rounded);
-    if (!t) return NULL;
-#ifdef MADV_HUGEPAGE
-    madvise(t, rounded, MADV_HUGEPAGE);
-#endif
-    memset(t, 0, bytes);
-    return t;
+    return calloc(1, bytes ? bytes : 1);
 }
 
 void (*rc_fail_hook)(const char *what);
@@ -335,7 +390,7 @@ RC_HEAP_LOCAL size_t rc_pend_depth, rc_pend_cap;
 void rc_pend_grow(void) {
     size_t n = rc_pend_cap ? 2 * rc_pend_cap : 1024;
     RcPend *p = realloc(rc_pend, n * sizeof *p);
-    if (!p) { fputs("rc: out of memory (pending wrappers)\n", stderr); exit(3); }
+    if (!p) rc_oom("out of memory (pending wrappers)");
     rc_pend = p;
     rc_pend_cap = n;
 }
@@ -423,7 +478,7 @@ void rc_trace_flush(void) {
         /* a trial is open: its events may still be dropped, so the buffer grows instead */
         size_t cap = 2 * rc_trace_cap;
         uint16_t *b = realloc(rc_trace_buf, cap * sizeof(uint16_t));
-        if (!b) { fputs("rc: out of memory (trace)\n", stderr); exit(3); }
+        if (!b) rc_oom("out of memory (trace)");
         rc_trace_buf = b; rc_trace_cap = cap;
         return;
     }
@@ -436,16 +491,36 @@ void rc_trace_start(size_t buffer_events) {
     if (rc_trace_cap != buffer_events) {
         free(rc_trace_buf);
         rc_trace_buf = malloc(buffer_events * sizeof(uint16_t));
-        if (!rc_trace_buf) { fputs("rc: out of memory (trace)\n", stderr); exit(3); }
+        if (!rc_trace_buf) { rc_trace_cap = 0; rc_oom("out of memory (trace)"); }
         rc_trace_cap = buffer_events;
+    }
+    if (!rc_budget.weight && rc_budget.chunk) {
+        if (rc_budget.countdown < rc_budget.chunk) {
+            uint64_t done = (uint64_t)rc_budget.chunk - rc_budget.countdown;
+            if (rc_budget.used) *rc_budget.used += done;
+            rc_budget.raw += done;
+        }
+        rc_budget.chunk = 1u;
     }
     rc_trace_len = 0;
     rc_trace_hold = 0;
     rc_trace_on = 1;
+    rc_budget.tracing = 1u;
+    rc_budget.countdown = 1u;
 }
 void rc_trace_stop(void) {
     if (rc_trace_on && rc_trace_len) rc_trace_flush();
     rc_trace_on = 0;
+    rc_budget.tracing = 0u;
+    if (rc_budget.weight) {
+        rc_budget.countdown = 1u;
+    } else if (rc_budget.chunk) {
+        uint32_t next = rc_budget_next_chunk();
+        rc_budget.chunk = next;
+        rc_budget.countdown = next;
+    } else {
+        rc_budget.countdown = UINT64_MAX;
+    }
 }
 
 /* ------------------------------------------------------------------ promises */
@@ -461,7 +536,7 @@ T *rc_promise_force(T *x) {
 bool rc_term_equal(const T *a, const T *b) {
     size_t cap = 256, sp = 0;
     const T **st = malloc(2 * cap * sizeof(T *));
-    if (!st) { fputs("rc: out of memory\n", stderr); exit(3); }
+    if (!st) rc_oom("out of memory");
     st[sp++] = a; st[sp++] = b;
     bool eq = true;
     while (sp && eq) {
@@ -479,7 +554,12 @@ bool rc_term_equal(const T *a, const T *b) {
         if (x->flags & RC_FLAG_BYTES) { if (x->tag != y->tag || memcmp(x->k, y->k, x->n)) eq = false; continue; }
         if (x->tag != y->tag) { eq = false; break; }
         for (uint32_t i = 0; i < x->n; i++) {
-            if (sp + 2 > 2 * cap) { cap *= 2; st = realloc(st, 2 * cap * sizeof(T *)); if (!st) { fputs("rc: out of memory\n", stderr); exit(3); } }
+            if (sp + 2 > 2 * cap) {
+                size_t ncap = cap * 2;
+                const T **nst = realloc(st, 2 * ncap * sizeof(T *));
+                if (!nst) { free(st); rc_oom("out of memory"); }
+                st = nst; cap = ncap;
+            }
             st[sp++] = x->k[i]; st[sp++] = y->k[i];
         }
     }
@@ -491,9 +571,10 @@ bool rc_term_equal(const T *a, const T *b) {
 T *rc_make_static(T *x) {
     if (RC_IS_FOREIGN(x)) {
         if (nstatic_vals == capstatic_vals) {
-            capstatic_vals = capstatic_vals ? 2 * capstatic_vals : 64;
-            static_vals = realloc(static_vals, capstatic_vals * sizeof(T *));
-            if (!static_vals) { fputs("rc: out of memory (constant)\n", stderr); exit(3); }
+            size_t ncap = capstatic_vals ? 2 * capstatic_vals : 64;
+            T **nv = realloc(static_vals, ncap * sizeof(T *));
+            if (!nv) rc_oom("out of memory (constant)");
+            static_vals = nv; capstatic_vals = ncap;
         }
         static_vals[nstatic_vals++] = x;
         return x;
@@ -501,18 +582,19 @@ T *rc_make_static(T *x) {
     if (!RC_IS_HEAP(x) || x->space == RC_SPACE_STATIC) return x;
     size_t sz = obj_size(x);
     T *y = malloc(sz);
-    if (!y) { fputs("rc: out of memory (constant)\n", stderr); exit(3); }
+    if (!y) rc_oom("out of memory (constant)");
     memcpy(y, x, sz);
     y->space = RC_SPACE_STATIC;
     y->flags &= (uint8_t)~RC_FLAG_FWD;
-    if (!(y->flags & RC_FLAG_BYTES))
-        for (uint32_t i = 0; i < y->n; i++) y->k[i] = rc_make_static(y->k[i]);
     if (nstatics == capstatics) {
-        capstatics = capstatics ? 2 * capstatics : 64;
-        statics = realloc(statics, capstatics * sizeof(T *));
-        if (!statics) { fputs("rc: out of memory (constant)\n", stderr); exit(3); }
+        size_t ncap = capstatics ? 2 * capstatics : 64;
+        T **ns = realloc(statics, ncap * sizeof(T *));
+        if (!ns) { free(y); rc_oom("out of memory (constant)"); }
+        statics = ns; capstatics = ncap;
     }
     statics[nstatics++] = y;
+    if (!(y->flags & RC_FLAG_BYTES))
+        for (uint32_t i = 0; i < y->n; i++) y->k[i] = rc_make_static(y->k[i]);
     return y;
 }
 

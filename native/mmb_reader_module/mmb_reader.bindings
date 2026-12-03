@@ -1,0 +1,41 @@
+; Bindings of the MMB stream reader (module MMBStream, theory Format, compiled by rulec): how its
+; sorts are represented and which judgments a generic component answers.  The judgments' rules stay
+; the contract; every block is compared with its rules in check mode.  The theorems named below are in
+; Mettapedia's Mettapedia/Languages/HOLLight/RuleModuleReader.lean and MM0/RuleModuleBindings.lean.
+
+; bytes as words of eight bits, naturals of any size, byte strings as slices of the input
+(rep "Byte" word "Byte8" "Bit0" "Bit1")
+(rep "Word16" word "Word16Bits" "Bit0" "Bit1")
+(rep "Nat" binary "NatZero" "NatBit" "Bit0" "Bit1")
+(rep "Bytes" slices "BNil" "BCons")
+; record schema sorts from ByteRecords, interned
+(rep "FieldKind" intern)
+(rep "FieldLayout" intern)
+(rep "Schema" intern)
+(rep "Schemas" intern)
+(rep "FoundLayout" intern)
+
+; arithmetic on binary naturals
+(block "canonical bit" "MakeNatBit" (nat-push-bit) "proved" "cMakeNatBit_binding, makeNatBit_iff (rules CanonZero, CanonOne, CanonMore: 2n + b); trusted: rc_bignat computes the stated functions of the magnitudes")
+(block "predecessor" "NatPred" (nat-pred) "proved" "natPred_binding, natPred_eq_none_iff (rules PredOdd, PredEven: n - 1, no rule for zero); trusted: rc_bignat")
+(block "numeral order" "NatCompare" (nat-order "Less" "Equal" "Greater") "proved" "natCompare_binding, natCompare_canonical (rules CompareZero ... CompareLowGreater); trusted: rc_bignat, one word per number")
+(block "increment" "NatInc" (nat-succ) "proved" "natInc_binding (rules IncZero, IncEven, IncOdd); trusted: rc_bignat")
+(block "sum" "NatAdd" (nat-add) "proved" "natAdd_binding (rules AddZero ... AddOddOdd); trusted: rc_bignat")
+(block "exclusive or" "NatXor" (nat-xor) "proved" "natXor_binding (rules XorZero ... XorMore); trusted: rc_bignat")
+(block "product" "NatMultiply" (nat-multiply) "proved" "natMultiply_binding, bnMul_eq_none_iff (rules MultiplyZero, MultiplyEven, MultiplyOdd); trusted: rc_bignat")
+(block "low bits" "NatTrim" (nat-trim) "proved" "natTrim_binding, natTrim_val (rules TrimEnd, TrimZero, TrimMore: n mod 2^w); trusted: rc_bignat")
+(block "difference" "NatSubtract" (nat-subtract) "proved" "natSubtract_binding (rules SubtractZero, SubtractRightZero, SubtractMore); trusted: rc_bignat")
+(block "byte packing" "PackByte" (word-pack) "proved" "packByte_binding (rule Pack: 256 high + byte); trusted: rc_bignat")
+; byte strings
+(block "length" "ByteLength" (bytes-length) "proved" "byteLength_binding (rules LengthEmpty, LengthCons); trusted: a slice is used only while its input is the run's")
+(block "take" "TakeBytes" (bytes-take "Taken" "NeedInput") "proved" "takeBytes_binding (rules TakeEmpty, TakeShort, TakeMore, TakeCons, TakePropagate); trusted: rc_slices keeps contents")
+(block "fixed-width LE word" "ReadFixedLE" (bytes-read-le-word "DecodedWord" "NeedInput") "proved" "bytesReadLeWord_binding (HOLLight/RuleModuleByteScans.lean: arbitrary-width little-endian word decode); trusted: rc_slices keeps contents")
+(block "8-byte term table record" "MMBTermEntryDecode" (bytes-read-le-record 8 "MMBTermEntryOK" ("MMBMalformed" "MMBTermTableRange") ("Bit0" "Bit1") (0 16) (23 1) (16 7) (32 32)) "proved" "le8_extractBits_identities (HOLLight/RuleModuleByteScans.lean: 8-byte LE bitfield unpacking); trusted: rc_slices keeps contents")
+(block "8-byte theorem table record" "MMBThmEntryDecode" (bytes-read-le-record 8 "MMBThmEntryOK" ("MMBMalformed" "MMBThmTableRange") () (0 16) (32 32)) "proved" "le8_extractBits_identities (HOLLight/RuleModuleByteScans.lean: 8-byte LE bitfield unpacking); trusted: rc_slices keeps contents")
+(block "counted 8-byte type words" "MMBReadTypeWordsVec" (bytes-read-le-words 8 "MMBTysVecOK" "MMBTysVecShort" "MMBTysCons" "MMBTysNil" 0x0080000000000000 "MMBTysVecBad") "proved" "bytesReadLeWords_binding, le8_bit55_iff (HOLLight/RuleModuleByteScans.lean: counted 8-byte LE words with reserved bit 55 guard); trusted: rc_slices keeps contents")
+(block "unsigned LEB128" "ReadULEB62" (uleb "DecodedWord" "NeedInput" "BadInteger" 9 6) "proved" "readULEB62_binding, ulebLoop_eq (rules StartLEB ... LebJoinBad)")
+(block "raw tagged 2-bit LE command" "MMBReadCmdRaw" (tagged-le2 "MMBCmdDecoded" "NeedInput" 1) "proved" "taggedLe2Sized_binding (HOLLight/RuleModuleByteScans.lean: sized 2-bit LE command decode); trusted: rc_slices keeps contents")
+(block "tagged 2-bit LE command" "MMBReadCmd5" (tagged-le2 "MMBCmd5OK" "MMBCmd5Need" 5) "proved" "readCmd5_binding (MM0/RuleModuleBindings.lean: 5-byte read-ahead + 2-bit LE payload); trusted: rc_slices keeps contents")
+(block "tagged 2-bit LE command chunk" "MMBReadCmdChunk" (tagged-le2-chunk "MMBChunkDone" "MMBChunkMore" "MMBChunkShort" "MMBCmdsCons" "MMBCmdsNil" 5) "proved" "taggedLe2Chunk_binding, taggedLe2Chunk_stream_equiv (HOLLight/RuleModuleByteScans.lean: bounded 5-byte read-ahead 2-bit LE chunk); trusted: rc_slices keeps contents")
+(block "checksum" "FNV" (fnv-hash 0xcbf29ce484222325 0x100000001b3 64) "proved" "fnv_binding, fnvBasis_eq, fnvPrime_eq, fnvWidth_eq (rules FnvInit ... FnvByte)")
+(memo "schema lookup" "LookupSchema" "proved" "lookupSchema_memo_sound, lookupSchema_eq; memo2_sound of RuleModuleComponents; trusted: rc_memo.c is the model")

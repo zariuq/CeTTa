@@ -260,6 +260,7 @@ struct MgElab {
     uint32_t thm_levels;
     MgTm *thm_prop;            /* gpgtm, closed over the sections */
     uint32_t thm_hash;
+    uint32_t thm_hole_count;   /* holes introduced in current theorem (0, 1, ...) */
     const PfSt *pfstate;
     bool admitted;             /* prooffun raises AdmittedPf */
     bool admit_used, aby_used; /* why: an admit, an aby */
