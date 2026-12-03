@@ -1,5 +1,6 @@
 {
   "format": "ParserBuildManifestV1",
+  "fixed_source_plans": [{"name": "datalog", "package": "../lang/Datalog.module"}],
   "parsers": [
     {"name": "bnf-reader", "format": "authored", "language": "../bnf/plain_bnf_source_v1.metta", "profile": "../bnf/plain_bnf_parser_profile_v1.metta"},
     {"name": "ebnf-reader", "format": "reader", "reader": "ebnf"},

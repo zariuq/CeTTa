@@ -78,6 +78,11 @@ bool cetta_exec_directive_rows(Space *facts, Space *delta, Arena *a,
                                const CettaExecDirective *directive,
                                CettaExecRowVisit visit, void *context);
 
+typedef Atom *(*CettaClosureWriteCheck)(Arena *, Space *, Atom *call, Atom *fact);
+Atom *cetta_transform_view_rules(Arena *, Space *, Atom *call, Atom *rules);
+Atom *cetta_transform_saturate(Arena *answers, Space *facts, Atom *call,
+    Atom *rules, uint64_t fuel, CettaClosureWriteCheck check);
+
 /* `call` is `(exec:saturate SPACE DIRECTIVES)` with its arguments as data;
  * `program` holds the live definitions and `facts` is the space SPACE
  * resolves to. */

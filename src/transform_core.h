@@ -18,6 +18,9 @@ typedef enum {
     CETTA_TRANSFORM_NAME_FIRE,
     CETTA_TRANSFORM_NAME_FIRE_INTO,
     CETTA_TRANSFORM_NAME_RUN,
+    CETTA_TRANSFORM_NAME_SATURATE,
+    CETTA_TRANSFORM_NAME_POSITIVE_CLOSURE,
+    CETTA_TRANSFORM_NAME_PREPARE_VIEW,
 } CettaTransformName;
 
 /* Symbol ids are cached per thread and per symbol-table incarnation.  Builtin

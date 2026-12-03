@@ -514,6 +514,7 @@ bool cetta_library_context_try_init_for_language_profile(CettaLibraryContext *ct
     ctx->parser_cache_mutex_ready = error == 0;
     if (!mutex_error) mutex_error = error;
     ctx->parser_cache = NULL;
+    ctx->fixed_source_plan_anchor = 0;
     term_universe_init(&ctx->term_universe);
     ctx->owned_term_domain = NULL;
     if (mutex_error) { errno = mutex_error; return false; }

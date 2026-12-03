@@ -14126,6 +14126,21 @@ bool space_view_row_may_be_rule(const Space *s, CettaIndex index) {
     return true;
 }
 
+static void space_links_section_enter(CettaGuardSection *section, Space *s);
+
+/* Moving the boundary changes query order here and the visible suffix in
+ * every direct importer, even though no atom was added or removed. Callers
+ * hold the space and its importer links through publication. */
+static void space_publish_imported_prefix(Space *s, CettaIndex imported) {
+    if (s->imported_len == imported) return;
+    s->imported_len = imported;
+    space_note_dependency_mutation(s, SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE, true, false);
+    for (uint32_t i = 0; i < s->importer_count; ++i)
+        space_note_dependency_mutation(s->importers[i],
+                                       SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE, true, false);
+    space_advance_global_mutation_epoch();
+}
+
 bool space_copy_module_view(Space *dst, const Space *src) {
     if (!dst || !src)
         return false;
@@ -14137,8 +14152,11 @@ bool space_copy_module_view(Space *dst, const Space *src) {
         for (CettaIndex i = 0u; i < imported && same_prefix; i++)
             same_prefix = space_get_atom_id_at64(dst, i) ==
                           space_get_atom_id_at64(src, i);
-        if (same_prefix)
-            dst->imported_len = imported;
+        if (same_prefix) {
+            __attribute__((cleanup(cetta_guard_section_close))) CettaGuardSection links = {0};
+            if (cetta_shared_transition_scope_active()) space_links_section_enter(&links, dst);
+            space_publish_imported_prefix(dst, imported);
+        }
     }
     uint32_t dependencies = space_dependency_count(src);
     for (uint32_t d = 0u; d < dependencies; d++) {
@@ -14218,11 +14236,14 @@ static void space_dependencies_unlink(Space *s) {
 }
 
 bool space_mark_imported_prefix(Space *s) {
+    if (!s) return false;
+    __attribute__((cleanup(cetta_guard_section_close))) CettaGuardSection links = {0};
+    if (cetta_shared_transition_scope_active()) space_links_section_enter(&links, s);
     if (!space_proof_prepare_mutation(s)) return false;
-    if (!s || space_has_overlay_base(s) || !space_plan_is_bag(s))
+    if (space_has_overlay_base(s) || !space_plan_is_bag(s))
         return false;
     space_dense_settle(s, SYMBOL_ID_NONE);
-    s->imported_len = space_length64(s);
+    space_publish_imported_prefix(s, space_length64(s));
     uint64_t eq_rev = space_equation_revision(s);
     s->imported_equation_revision =
         eq_rev <= UINT32_MAX ? (uint32_t)eq_rev : UINT32_MAX;
@@ -15328,11 +15349,13 @@ static CettaGsltQueryEffect space_primitive_query_head_effect(
      * loaded library's equations alone do not describe their effects. */
     if (head != SYMBOL_ID_NONE && !symbol_id_is_builtin(head)) {
         const char *name = symbol_bytes(g_symbols, head);
-        if (name && name[0] == 't') {
+        if (name && (name[0] == 't' || name[0] == 's')) {
             if (strcmp(name, "transform") == 0 ||
+                strcmp(name, "saturate") == 0 || strcmp(name, "tf:saturate") == 0 ||
                 strcmp(name, "tf:run") == 0 ||
                 strcmp(name, "tf:fire") == 0 ||
-                strcmp(name, "tf:fire-into") == 0)
+                strcmp(name, "tf:fire-into") == 0 ||
+                strcmp(name, "tf:prepare-view") == 0)
                 result = CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE;
         }
     }
@@ -16971,6 +16994,19 @@ bool space_add_alpha_keys_batch(Space *s, const AtomId *keys,
 
 static bool space_add_atom_ids_batch_rows(Space *s, const AtomId *atom_ids,
                                           CettaCount atom_count);
+
+bool space_publish_fresh_data(Space *s, const AtomId *keys, CettaCount count) {
+    if (!s || !space_plan_plain_bag(s) || s->native.start || s->overlay_base ||
+        s->module_own_view || s->renamed_view || s->dep_count || space_proof_present(s) ||
+        s->match_backend.kind != SPACE_ENGINE_NATIVE || !space_tracks_atom_ids(s))
+        return false;
+    for (CettaCount i = 0; i < count; ++i)
+        if (space_atom_equation_projection(s, keys[i], NULL) != SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY)
+            return false;
+    /* The native row append reserves the complete suffix before exposing its
+     * length. Do not scatter part of an atomic batch into dense relations. */
+    return space_add_atom_ids_batch_rows(s, keys, count);
+}
 
 /* The facts of a batch the relations take leave it; the rest are rows.
  * `set_checked`: a set's rows are known to hold none of them, nor an
@@ -23834,9 +23870,12 @@ static bool he_type_is_function(const Atom *type) {
 }
 
 /* The types T of the rows (:< type T). */
-static uint32_t he_direct_supertypes(Space *s, Arena *a, Atom *type,
-                                     Atom ***out) {
+uint32_t space_theory_view_direct_supertypes(const SpaceTheoryView *view,
+                                            Arena *a, Atom *type, Atom ***out) {
+    if (!out) return 0u;
     *out = NULL;
+    if (!view || !view->space || !a || !type) return 0u;
+    Space *s = view->space;
     Atom *super = atom_var(a, "%he-supertype");
     Atom *pattern = atom_expr3(a, atom_symbol_id(a, g_builtin_syms.subtype),
                                type, super);
@@ -23878,6 +23917,10 @@ static bool he_program_declares_subtypes(const Space *s) {
     return false;
 }
 
+bool space_theory_view_declares_subtypes(const SpaceTheoryView *view) {
+    return view && he_program_declares_subtypes(view->space);
+}
+
 static bool he_repeats_ancestor(const HeTypings *list, uint32_t index,
                                 Atom *type) {
     for (uint32_t at = index; at != HE_TYPING_NO_PARENT; at = list->parents[at])
@@ -23903,7 +23946,8 @@ static void he_close_supertypes(Space *s, Arena *a, HeTypings *list,
             if (list->items[i].error || !type_inference_step(budget, 1))
                 continue;
             Atom **supers = NULL;
-            uint32_t n = he_direct_supertypes(s, a, list->items[i].type, &supers);
+            SpaceTheoryView view = space_theory_view_borrow(s);
+            uint32_t n = space_theory_view_direct_supertypes(&view, a, list->items[i].type, &supers);
             for (uint32_t j = 0u; j < n; j++) {
                 bool seen = false;
                 for (uint32_t k = 0u; k < known && !seen; k++)

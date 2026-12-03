@@ -29033,6 +29033,8 @@ bool cetta_eval_transform_first(Space *space, Arena *a, Atom *call,
 /* The PeTTa lane's firing, or the HE lane's: in HE a declined call goes on as
  * ordinary evaluation of the library's equations, and an error is the
  * firing's answer, as HE's errors are values. */
+static Atom *eval_closure_check_write(Arena *a, Space *space, Atom *call, Atom *fact);
+
 static bool eval_try_transform_fire(Space *s, Arena *a, Atom *atom, int fuel,
                                     const Bindings *environment,
                                     OutcomeSet *os) {
@@ -29056,6 +29058,48 @@ static bool eval_try_transform_fire(Space *s, Arena *a, Atom *atom, int fuel,
     CettaTransformOutcome outcome;
     if (head == atom_symbol_literal_id("transform"))
         return false;
+    if (head == cetta_transform_name_id(CETTA_TRANSFORM_NAME_PREPARE_VIEW)) {
+        if (he || call->expr.len != 3u || !g_library_context || !g_registry ||
+            !eval_transform_in_profile_signature(dialect)) return false;
+        Space *target = resolve_registry_space_payload(g_registry, call->expr.elems[1]);
+        answer = cetta_transform_view_rules(a, target, call, call->expr.elems[2]);
+        if (answer && !atom_is_error(answer)) {
+            /* The implementation belongs to this evaluation's program, not
+             * to the lexical &self of a linked Transform module. Use the
+             * normal importer: copying and linking retain their own laws,
+             * including module identity, write checks and repeated import. */
+            const PeTTaLibraryReference module = {
+                .kind = PETTA_LIBRARY_REFERENCE_STANDARD, .member = "transform_views"};
+            Atom *error = NULL;
+            if (!cetta_library_import_petta_reference_at(g_library_context, &module, 0,
+                    s, false, a, eval_storage_arena(a), g_registry, fuel, &error))
+                answer = atom_error(a, call, error ? error : atom_symbol(a, "ViewImportFailed"));
+        }
+        Bindings empty;
+        bindings_init(&empty);
+        outcome_set_add(os, answer, &empty);
+        return true;
+    }
+    if (head == cetta_transform_name_id(CETTA_TRANSFORM_NAME_SATURATE) ||
+        head == cetta_transform_name_id(CETTA_TRANSFORM_NAME_POSITIVE_CLOSURE)) {
+        if (!eval_transform_in_profile_signature(dialect) ||
+            !active_builtin_allowed("add-atom-nodup") || call->expr.len != 4u) return false;
+        if (head == cetta_transform_name_id(CETTA_TRANSFORM_NAME_SATURATE) &&
+            space_equations_may_match_known_head(s, head)) return false;
+        Space *target = resolve_registry_space_payload(g_registry, call->expr.elems[1]);
+        target = target ? payload_resolve_space_write(target) : NULL;
+        Atom *budget = call->expr.elems[3];
+        if (!target || target->renamed_view || eval_space_links_import_as_views(target))
+            answer = atom_error(a, call, atom_symbol(a, "InvalidSaturationSpace"));
+        else if (budget->kind != ATOM_GROUNDED || budget->ground.gkind != GV_INT || budget->ground.ival < 0)
+            answer = atom_error(a, call, atom_symbol(a, "InvalidSaturationFuel"));
+        else answer = cetta_transform_saturate(a, target, call, call->expr.elems[2],
+            (uint64_t)budget->ground.ival, eval_closure_check_write);
+        Bindings empty;
+        bindings_init(&empty);
+        outcome_set_add(os, answer, &empty);
+        return true;
+    }
     if (eval_transform_run_head(head, call->expr.len - 1u))
         return false;
     if (head == eval_transform_split_symbol()) {
@@ -29088,6 +29132,12 @@ static bool eval_try_transform_fire(Space *s, Arena *a, Atom *atom, int fuel,
         outcome_set_add(os, he ? he_answer_as_value(a, answer) : answer, &empty);
     }
     return true;
+}
+
+static Atom *eval_closure_check_write(Arena *a, Space *space, Atom *call, Atom *fact) {
+    Atom *fault = eval_check_head_seal_slow(space, a, call, fact);
+    if (!fault) fault = petta_static_rows_refusal(a, space, fact, "assertz");
+    return fault;
 }
 
 bool cetta_eval_transform_module_call(
@@ -48704,7 +48754,7 @@ static bool eval_support_presentation_admitted(Space *s) {
     char path[4200];
     if (!g_library_context || !g_library_context->root_dir[0])
         return false;
-    int n = snprintf(path, sizeof(path), "%s/lib/petta/lib_support.metta",
+    int n = snprintf(path, sizeof(path), "%s/lib/petta/transform_views.metta",
                      g_library_context->root_dir);
     return n > 0 && (size_t)n < sizeof(path) &&
            cetta_support_presentation_admitted(s, path);

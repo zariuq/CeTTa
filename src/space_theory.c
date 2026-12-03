@@ -1008,6 +1008,71 @@ bool space_theory_head_set_clock_current(
     return combined == stamp->combined_rev;
 }
 
+void space_theory_reads_note(SpaceTheoryReads *reads, SymbolId head) {
+    if (!reads || reads->broad) return;
+    for (uint32_t i = 0; i < reads->count; ++i)
+        if (reads->heads[i] == head) return;
+    if (head == SYMBOL_ID_NONE || reads->count == sizeof(reads->heads)/sizeof(*reads->heads))
+        reads->broad = true;
+    else
+        reads->heads[reads->count++] = head;
+}
+
+/* The composed readers visit own rows, then each directly linked module's
+ * own suffix. The importer already receives head-clock changes from those
+ * modules. Record the ordered visibility boundaries, not pointers into
+ * their storage. Other compositions retain the whole-program check. */
+static bool theory_reads_plain_member(const Space *s) {
+    return s && !s->overlay_base && !s->module_own_view && !s->renamed_view &&
+           s->match_backend.kind == SPACE_ENGINE_NATIVE;
+}
+
+void space_theory_reads_capture(SpaceTheoryReads *reads, SpaceTheoryView view) {
+    Space *s = view.space;
+    reads->source = view;
+    reads->stamp = (SpaceHeadSetStamp){0};
+    reads->flat = theory_reads_plain_member(s) &&
+        s->dep_count <= sizeof(reads->modules)/sizeof(*reads->modules);
+    if (!reads->flat) return;
+    reads->imported = s->imported_len;
+    reads->module_count = s->dep_count;
+    for (uint32_t i = 0; i < s->dep_count; ++i) {
+        const Space *module = s->deps[i];
+        if (!theory_reads_plain_member(module) || module->dep_count) {
+            reads->flat = false;
+            return;
+        }
+        reads->modules[i].instance = space_instance_id(module);
+        reads->modules[i].imported = module->imported_len;
+    }
+    if (!reads->broad)
+        space_theory_head_set_clock_capture(s, reads->heads, reads->count,
+            SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_DECLS | SPACE_THEORY_ROLE_ALIAS,
+            &reads->stamp);
+}
+
+bool space_theory_reads_current(const SpaceTheoryReads *reads, Space *s) {
+    if (!s || reads->source.space != s ||
+        !space_theory_token_cacheable(reads->source.token) ||
+        reads->source.token.instance_id != s->instance_id) return false;
+    if (!reads->flat)
+        return reads->source.program_clock == space_global_program_epoch() &&
+               space_theory_token_matches_live_space(reads->source.token, s);
+    if (!theory_reads_plain_member(s) || s->imported_len != reads->imported ||
+        s->dep_count != reads->module_count) return false;
+    for (uint32_t i = 0; i < s->dep_count; ++i) {
+        const Space *module = s->deps[i];
+        if (!theory_reads_plain_member(module) || module->dep_count ||
+            space_instance_id(module) != reads->modules[i].instance ||
+            module->imported_len != reads->modules[i].imported) return false;
+    }
+    if (s->dep_count && !reads->stamp.active)
+        return reads->source.program_clock == space_global_program_epoch() &&
+               space_theory_token_matches_live_space(reads->source.token, s);
+    if (space_theory_token_matches_live_space(reads->source.token, s)) return true;
+    return space_theory_head_set_clock_current(s, reads->heads, reads->count, &reads->stamp);
+}
+
 static bool space_own_atoms_touch_head(const Space *s, SymbolId head,
                                        uint8_t roles) {
     if (!s || head == SYMBOL_ID_NONE || roles == 0u)

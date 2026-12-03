@@ -1,6 +1,7 @@
 #include "exec_saturation.h"
 
 #include "equation_presentation.h"
+#include "shared_transition.h"
 #include "match.h"
 #include "stats.h"
 #include "symbol.h"
@@ -64,7 +65,7 @@ static const ExecSaturationPresentation EXEC_SATURATION_PRESENTATION[] = {
 
 /* Equations, declarations and imported boundaries of the presentation. */
 static _Thread_local struct {
-    SpaceTheoryToken program;
+    SpaceTheoryReads reads;
     bool admitted;
 } g_exec_saturation_presentation;
 
@@ -82,9 +83,10 @@ static bool exec_saturation_reference(void) {
 bool cetta_exec_saturation_presentation_admitted(Space *program) {
     if (!program || exec_saturation_reference())
         return false;
-    SpaceTheoryToken token = space_theory_token(program);
-    if (space_theory_token_eq(g_exec_saturation_presentation.program, token))
+    CETTA_SCOPED_SPACE_OBSERVE(observation, program);
+    if (space_theory_reads_current(&g_exec_saturation_presentation.reads, program))
         return g_exec_saturation_presentation.admitted;
+    SpaceTheoryReads reads = {0};
     Arena scratch;
     arena_init(&scratch);
     bool admitted = true;
@@ -93,11 +95,13 @@ bool cetta_exec_saturation_presentation_admitted(Space *program) {
     for (size_t i = 0u; admitted && i < count; i++) {
         const ExecSaturationPresentation *part =
             &EXEC_SATURATION_PRESENTATION[i];
+        space_theory_reads_note(&reads, symbol_intern_cstr(g_symbols, part->head));
         admitted = part->count == 0u || cetta_equation_presentation_exact(
             &scratch, program, part->head, part->sources, part->count);
         Atom **types = NULL;
-        uint32_t ntypes = space_get_declared_types(
-            program, &scratch, atom_symbol(&scratch, part->head), &types);
+        SpaceTheoryView view = space_theory_view_borrow(program);
+        uint32_t ntypes = space_theory_view_declared_types(
+            &view, &scratch, atom_symbol(&scratch, part->head), &types);
         Atom *expected = cetta_presentation_parse_one(&scratch, part->type);
         admitted = admitted && expected && ntypes == 1u &&
             atom_alpha_eq(types[0], expected);
@@ -109,7 +113,7 @@ bool cetta_exec_saturation_presentation_admitted(Space *program) {
     Atom *directive = cetta_presentation_parse_one(
         &scratch, "(exec $key $query $templates)");
     if (admitted && (!directive || exec == SYMBOL_ID_NONE ||
-                     !space_equation_cursor_init(program, exec, &cursor)))
+                     !cetta_presentation_open_cursor(program, exec, &cursor)))
         admitted = false;
     while (admitted) {
         SpaceEquationOccurrenceId occurrence_id;
@@ -119,12 +123,16 @@ bool cetta_exec_saturation_presentation_admitted(Space *program) {
             break;
         SpaceEquationOccurrence occurrence;
         if (step != SPACE_EQUATION_CURSOR_ITEM ||
-            !space_equation_occurrence_resolve(occurrence_id, &occurrence) ||
+            !space_rule_occurrence_resolve(occurrence_id, CETTA_RULE_SYNTAX_FORMS, &occurrence) ||
             cetta_patterns_overlap(occurrence.lhs, directive))
             admitted = false;
     }
     arena_free(&scratch);
-    g_exec_saturation_presentation.program = token;
+    if (!admitted) reads.broad = true;
+    space_theory_reads_capture(&reads, space_theory_view_open(program));
+    if (getenv("CETTA_TRANSFORM_TRACE"))
+        fprintf(stderr, "[transform] checked saturation presentation: %s\n", admitted ? "admitted" : "refused");
+    g_exec_saturation_presentation.reads = reads;
     g_exec_saturation_presentation.admitted = admitted;
     return admitted;
 }
@@ -393,6 +401,207 @@ static bool exec_saturation_propose(void *context,
     return true;
 }
 
+/* Both the MM2 adapter and positive Transform closure evaluate exactly this
+ * round. What differs is their publication contract, not their join engine. */
+static bool positive_round(Space *facts, Space *delta, Arena *a,
+        const CettaExecDirective *rules, CettaExprLen count,
+        const CettaU64Index *delta_heads, ExecSaturationAtoms *proposals, uint64_t *cold) {
+    ExecSaturationProposer proposer = {a, proposals};
+    for (CettaExprIndex i = 0; i < count; ++i) {
+        if (delta_heads && !exec_saturation_hot_rule(&rules[i], delta_heads)) {
+            ++*cold; continue;
+        }
+        if (!cetta_exec_directive_rows(facts, delta, a, &rules[i],
+                                       exec_saturation_propose, &proposer)) return false;
+    }
+    return true;
+}
+
+/* A tcalc rule has any number of clauses. Collect the premises and
+ * conclusions separately: even a make written first reads the bindings
+ * of the entire premise. Borrow a single group's elements directly. */
+static bool positive_rule(Arena *owner, Atom *source, CettaExecDirective *rule) {
+    if (!source || source->kind != ATOM_EXPR || source->expr.len < 2 ||
+        !atom_is_symbol(source->expr.elems[0], "rule")) return false;
+    CettaExprLen lengths[2] = {0};
+    Atom **items[2] = {NULL, NULL};
+    bool join[2] = {false, false};
+    for (CettaExprIndex i = 2; i < source->expr.len; ++i) {
+        Atom *group = source->expr.elems[i];
+        if (!group || group->kind != ATOM_EXPR || !group->expr.len) return false;
+        unsigned phase = !atom_is_symbol(group->expr.elems[0], "read");
+        if (phase && !atom_is_symbol(group->expr.elems[0], "make")) return false;
+        CettaExprLen n = group->expr.len - 1u;
+        if (!n) continue;
+        if (n > UINT64_MAX - lengths[phase]) return false;
+        join[phase] |= lengths[phase] != 0;
+        lengths[phase] += n;
+        items[phase] = group->expr.elems + 1;
+    }
+    ExecSaturationLicense vars = {.reading = true};
+    bool ok = true;
+    for (unsigned phase = 0; ok && phase < 2; ++phase) {
+        if (join[phase]) {
+            if (!cetta_expr_len_mul_fits_size(lengths[phase], sizeof(Atom *)) ||
+                !(items[phase] = arena_alloc(owner, lengths[phase] * sizeof(Atom *)))) {
+                ok = false; break;
+            }
+            size_t pos = 0;
+            for (CettaExprIndex j = 2; j < source->expr.len; ++j) {
+                Atom *group = source->expr.elems[j];
+                if (!atom_is_symbol(group->expr.elems[0], phase ? "make" : "read")) continue;
+                size_t n = group->expr.len - 1u;
+                memcpy(items[phase] + pos, group->expr.elems + 1, n * sizeof(Atom *));
+                pos += n;
+            }
+        }
+        vars.reading = phase == 0;
+        for (CettaExprIndex i = 0; ok && i < lengths[phase]; ++i) {
+            Atom *atom = items[phase][i];
+            SymbolId head = exec_saturation_head(atom);
+            ok = head != SYMBOL_ID_NONE && !space_theory_is_theory_head(head) &&
+                exec_saturation_licensed_term(&vars, atom);
+        }
+    }
+    cetta_var_index_free(&vars.index);
+    free(vars.variables);
+    if (ok) *rule = (CettaExecDirective){source->expr.elems[1], items[0], lengths[0],
+                                        items[1], lengths[1]};
+    return ok;
+}
+
+static bool closure_seed_admitted(Space *facts, CettaExecDirective *rules,
+                                  CettaExprLen count) {
+    for (CettaIndex i = 0; i < space_length64(facts); ++i) {
+        Atom *row = space_get_at64(facts, i);
+        if (!row) return false;
+        SymbolId head = exec_saturation_head(row);
+        if (head == SYMBOL_ID_NONE && atom_has_vars(row)) return false;
+        for (CettaExprIndex r = 0; r < count; ++r)
+            for (CettaExprIndex j = 0; j < rules[r].npatterns; ++j)
+                if (head == exec_saturation_head(rules[r].patterns[j])) {
+                    ExecSaturationLicense data = {0};
+                    if (!exec_saturation_licensed_term(&data, row)) return false;
+                    goto next;
+                }
+next:   ;
+    }
+    return true;
+}
+
+/* An unbounded maintained view needs a finite active domain: a variable
+ * may be copied into an argument. Constructed outputs containing variables
+ * are also finite when no premise reads their predicate.
+ * The private directive notation is shared with the authored view runner. */
+Atom *cetta_transform_view_rules(Arena *a, Space *facts, Atom *call, Atom *sources) {
+    if (!facts || !sources || sources->kind != ATOM_EXPR)
+        return atom_error(a, call, atom_symbol(a, "InvalidViewArguments"));
+    CETTA_SCOPED_SPACE_OBSERVE(observe, facts);
+    CettaExprLen n = sources->expr.len;
+    CettaExecDirective *rules = arena_alloc(a, (n ? n : 1u) * sizeof(*rules));
+    Atom *list = atom_expr_builder_begin(a, n);
+    if (!list || !rules) return atom_error(a, call, atom_symbol(a, "ViewResourceLimit"));
+    for (CettaExprIndex i = 0; i < n; ++i) {
+        Atom *src = sources->expr.elems[i];
+        if (!positive_rule(a, src, &rules[i]) || atom_has_vars(rules[i].key))
+            return atom_error(a, src, atom_symbol(a, "NotPositiveRule"));
+    }
+    for (CettaExprIndex i = 0; i < n; ++i) {
+        Atom *src = sources->expr.elems[i];
+        for (CettaExprIndex j = 0; j < rules[i].ntemplates; ++j) {
+            Atom *t = rules[i].templates[j];
+            if (t->kind != ATOM_EXPR) continue;
+            for (CettaExprIndex k = 1; k < t->expr.len; ++k)
+                if (t->expr.elems[k]->kind == ATOM_EXPR && atom_has_vars(t->expr.elems[k]))
+                    for (CettaExprIndex r = 0; r < n; ++r)
+                        for (CettaExprIndex h = 0; h < rules[r].npatterns; ++h)
+                            if (exec_saturation_head(t) == exec_saturation_head(rules[r].patterns[h]))
+                                return atom_error(a, src, atom_symbol(a, "ViewRequiresFiniteDomain"));
+        }
+        Atom *pieces[4] = {atom_symbol(a, "exec"), rules[i].key};
+        for (unsigned j = 2; j < 4; ++j) {
+            CettaExprLen len = j == 2 ? rules[i].npatterns : rules[i].ntemplates;
+            Atom **items = j == 2 ? rules[i].patterns : rules[i].templates;
+            if (len == UINT64_MAX) return atom_error(a, call, atom_symbol(a, "ViewResourceLimit"));
+            Atom *tuple = atom_expr_builder_begin(a, len + 1u);
+            if (!tuple) return atom_error(a, call, atom_symbol(a, "ViewResourceLimit"));
+            tuple->expr.elems[0] = atom_symbol_id(a, g_builtin_syms.comma);
+            for (CettaExprIndex k = 0; k < len; ++k)
+                tuple->expr.elems[k + 1u] = items[k];
+            pieces[j] = atom_expr_builder_finish(a, tuple);
+        }
+        list->expr.elems[i] = atom_expr(a, pieces, 4);
+    }
+    if (!closure_seed_admitted(facts, rules, n))
+        return atom_error(a, call, atom_symbol(a, "NotPositiveFactSpace"));
+    return atom_expr2(a, atom_symbol(a, "view:rules"), atom_expr_builder_finish(a, list));
+}
+
+Atom *cetta_transform_saturate(Arena *answers, Space *facts, Atom *call,
+        Atom *sources, uint64_t fuel, CettaClosureWriteCheck check) {
+    if (!facts || !sources || sources->kind != ATOM_EXPR || !check)
+        return atom_error(answers, call, atom_symbol(answers, "InvalidSaturationArguments"));
+    CettaExprLen n = sources->expr.len;
+    CettaExecDirective *rules = arena_alloc(answers, (n ? n : 1u) * sizeof(*rules));
+    if (!rules) return atom_error(answers, call, atom_symbol(answers, "SaturationResourceLimit"));
+    for (CettaExprIndex i = 0; i < n; ++i)
+        if (!positive_rule(answers, sources->expr.elems[i], &rules[i]))
+            return atom_error(answers, sources->expr.elems[i], atom_symbol(answers, "NotPositiveRule"));
+    if (!fuel) return atom_symbol(answers, "fuel-exhausted");
+    SpaceReadToken version = space_read_token(facts);
+    Space delta;
+    bool has_delta = false;
+    Atom *answer = NULL;
+    for (uint64_t round = 0; round < fuel && !answer; ++round) {
+        CETTA_SCOPED_SPACE_WRITE(publication, facts);
+        if (!space_read_token_matches_live_space(version, facts)) {
+            answer = atom_error(answers, call, atom_symbol(answers, "StaleSpace")); break;
+        }
+        if (!round && (!space_publish_fresh_data(facts, NULL, 0) || !closure_seed_admitted(facts, rules, n))) {
+            answer = atom_error(answers, call, atom_symbol(answers, "NotPositiveFactSpace")); break;
+        }
+        Arena a; arena_init(&a);
+        ExecSaturationAtoms proposals = {0};
+        bool ok = positive_round(facts, has_delta ? &delta : NULL, &a,
+                                 rules, n, NULL, &proposals, NULL);
+        AtomId *ids = proposals.len ? calloc(proposals.len, sizeof(*ids)) : NULL;
+        size_t fresh = 0;
+        CettaU64Index seen = {0};
+        ok = ok && (!proposals.len || ids);
+        term_universe_collection_inhibit_enter(facts->native.universe);
+        for (size_t i = 0; ok && i < proposals.len; ++i) {
+            Atom *p = proposals.items[i];
+            if (space_contains_for_add_nodup(facts, p)) continue;
+            AtomId id = term_universe_store_atom_id(facts->native.universe, NULL, p);
+            if (id == CETTA_ATOM_ID_NONE) { ok = false; break; }
+            CettaGsltU32IndexInsertResultV1 inserted = cetta_u64_index_insert(&seen, id, 0u);
+            if (inserted == CETTA_GSLT_U32_INDEX_DUPLICATE_V1) continue;
+            if (inserted != CETTA_GSLT_U32_INDEX_INSERTED_V1) { ok = false; break; }
+            answer = check(answers, facts, call, p);
+            if (answer) { ok = false; break; }
+            ids[fresh++] = id;
+        }
+        if (has_delta) { space_free(&delta); has_delta = false; }
+        if (ok && fresh && round+1u < fuel && !exec_saturation_reference()) {
+            space_init_with_universe(&delta, facts->native.universe);
+            has_delta = true;
+            ok = space_add_atom_ids_batch(&delta, ids, fresh);
+        }
+        if (ok && !space_read_token_matches_live_space(version, facts)) {
+            ok = false;
+            answer = atom_error(answers, call, atom_symbol(answers, "StaleSpace"));
+        }
+        if (ok && fresh) ok = space_publish_fresh_data(facts, ids, fresh);
+        term_universe_collection_inhibit_leave(facts->native.universe);
+        version = space_read_token(facts);
+        if (!ok && !answer) answer = atom_error(answers, call, atom_symbol(answers, "SaturationPublicationFailed"));
+        if (ok && !fresh) answer = atom_symbol(answers, "complete");
+        cetta_u64_index_free(&seen); free(ids); free(proposals.items); arena_free(&a);
+    }
+    if (has_delta) space_free(&delta);
+    return answer ? answer : atom_symbol(answers, "fuel-exhausted");
+}
+
 CettaExecSaturationOutcome cetta_exec_saturate(
     Space *program, Arena *a, Atom *call, Space *facts,
     const CettaExecSaturationHost *host, Atom **answer_out) {
@@ -432,7 +641,6 @@ CettaExecSaturationOutcome cetta_exec_saturate(
             for (size_t i = 0u; i < added.len; i++)
                 space_add(&delta, added.items[i]);
         }
-        ExecSaturationProposer proposer = {a, &proposals};
         CettaU64Index heads = {0};
         bool indexed = licensed && !first;
         for (size_t i = 0u; indexed && i < added.len; i++) {
@@ -442,17 +650,9 @@ CettaExecSaturationOutcome cetta_exec_saturate(
             indexed = inserted == CETTA_GSLT_U32_INDEX_INSERTED_V1 ||
                 inserted == CETTA_GSLT_U32_INDEX_DUPLICATE_V1;
         }
-        bool ok = true;
         uint64_t cold = 0u;
-        for (CettaExprLen i = 0u; ok && i < nrules; i++) {
-            if (indexed && !exec_saturation_hot_rule(&rules[i], &heads)) {
-                cold++;
-                continue;
-            }
-            ok = cetta_exec_directive_rows(facts, first ? NULL : &delta, a,
-                                           &rules[i], exec_saturation_propose,
-                                           &proposer);
-        }
+        bool ok = positive_round(facts, first ? NULL : &delta, a, rules, nrules,
+                                 indexed ? &heads : NULL, &proposals, &cold);
         cetta_u64_index_free(&heads);
         if (licensed && getenv("CETTA_TRANSFORM_TRACE"))
             fprintf(stderr, "[transform] saturation round (cold-rules %llu)\n", (unsigned long long)cold);

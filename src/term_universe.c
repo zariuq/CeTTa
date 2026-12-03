@@ -6319,7 +6319,9 @@ static void term_universe_walk_memo_store(TermUniverseWalkMemo *memo,
     memo->len++;
 }
 
-static AtomId term_universe_stable_atom_id_iterative(TermUniverse *universe,
+/* The caller has just ruled out the root's stored identity in this
+ * universe section. Children still read their own stored identities. */
+static AtomId term_universe_stable_atom_id_after_root_miss(TermUniverse *universe,
                                                      Atom *src, bool insert,
                                                      bool *out_stable) {
     TermUniverseStoreStack stack;
@@ -6332,13 +6334,6 @@ static AtomId term_universe_stable_atom_id_iterative(TermUniverse *universe,
         *out_stable = false;
     if (!universe || !src)
         goto done;
-
-    AtomId existing_ptr = term_universe_lookup_ptr_id(universe, src);
-    if (existing_ptr != CETTA_ATOM_ID_NONE) {
-        stable = true;
-        result = existing_ptr;
-        goto done;
-    }
 
     if (!term_universe_store_stack_push(&stack, src, UINT32_MAX))
         goto done;
@@ -6413,7 +6408,21 @@ done:
     return result;
 }
 
-static AtomId term_universe_stable_atom_id_iterative_source_memo(
+static AtomId term_universe_stable_atom_id_iterative(TermUniverse *universe,
+                                                     Atom *src, bool insert,
+                                                     bool *out_stable) {
+    if (universe && src) {
+        AtomId existing = term_universe_lookup_ptr_id(universe, src);
+        if (existing != CETTA_ATOM_ID_NONE) {
+            if (out_stable) *out_stable = true;
+            return existing;
+        }
+    }
+    return term_universe_stable_atom_id_after_root_miss(universe, src, insert,
+                                                       out_stable);
+}
+
+static AtomId term_universe_stable_atom_id_source_memo_after_root_miss(
     TermUniverse *universe, Atom *src, bool insert, bool *out_stable,
     TermUniverseSourceMemoRun *source_memo) {
     TermUniverseStoreStack stack;
@@ -6426,12 +6435,6 @@ static AtomId term_universe_stable_atom_id_iterative_source_memo(
     if (!universe || !src)
         goto done;
 
-    AtomId existing_ptr = term_universe_lookup_ptr_id(universe, src);
-    if (existing_ptr != CETTA_ATOM_ID_NONE) {
-        stable = true;
-        result = existing_ptr;
-        goto done;
-    }
     if (term_universe_source_memo_lookup(source_memo, src, &result)) {
         stable = true;
         goto done;
@@ -7973,9 +7976,9 @@ static AtomId term_universe_store_atom_id_impl(
     if (term_universe_atom_is_stable(lookup)) {
         bool stable = false;
         AtomId stable_id = source_memo.memo
-            ? term_universe_stable_atom_id_iterative_source_memo(
+            ? term_universe_stable_atom_id_source_memo_after_root_miss(
                   universe, lookup, true, &stable, &source_memo)
-            : term_universe_stable_atom_id_iterative(
+            : term_universe_stable_atom_id_after_root_miss(
                   universe, lookup, true, &stable);
         if (!stable)
             goto done;

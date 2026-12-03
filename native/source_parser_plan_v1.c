@@ -9,8 +9,11 @@
 #include <string.h>
 #include "source_family_selection_v1.h"
 #include "source_plan_identity_v1.h"
+#include "parser_baked_v1.h"
+#include "src/library.h"
 
 #define PLAN_KIND "cetta.source-parser-plan.v1"
+#define FIXED_PLAN_KIND "cetta.fixed-source-plan-anchor.v1"
 #define FOREST_KIND "cetta.source-parser-forest.v1"
 
 typedef struct {
@@ -19,6 +22,8 @@ typedef struct {
     Atom *start;
     SourceFamilyPolicy selection;
     Atom *definition[4];
+    const CettaBakedSourcePlanV1 *image;
+    uint64_t symbol_instance, older_anchor;
 } Plan;
 
 typedef struct {
@@ -89,6 +94,100 @@ static bool parse_data(Arena *a, Atom *text, Atom **value, char *err, size_t siz
         atom_string_len(text), value, err, size);
 }
 
+static Plan *materialize_source_plan(Atom **args, const CettaBakedSourcePlanV1 *image,
+                                     char *err, size_t size) {
+    Plan *p = calloc(1, sizeof(*p));
+    if (!p) return NULL;
+    arena_init(&p->storage); ppabi_v1_pack_init(&p->pack);
+    bool ok;
+    if (image) {
+        char digest[65]; Atom *stored = NULL;
+        cetta_native_sha256_hex(image->bytes, image->length, digest);
+        ok = !strcmp(digest, image->digest) &&
+            /* The builder checked canonical bytes and their restored tables.
+             * The pinned digest above identifies those exact bytes. */
+            fh_ground_term_v1_read_source(&p->storage, image->bytes, image->length, &stored, err, size) &&
+            ppabi_v1_pack_import_storage(&p->pack, stored, err, size);
+    } else {
+        Atom **prod = NULL, **classes = NULL;
+        size_t np = 0, nc = 0;
+        char pd[65], cd[65], adapter[65];
+        static const uint8_t tag[] = "GSLTDirectParserPackV1";
+        cetta_native_sha256_hex(tag, sizeof(tag)-1, adapter);
+        ok = rows(&p->storage, args[0], &prod, &np, pd, err, size) &&
+            rows(&p->storage, args[1], &classes, &nc, cd, err, size) &&
+            ppabi_v1_pack_load_structural(&p->pack, prod, np, classes, nc, pd, adapter, cd, err, size);
+        free(prod); free(classes);
+    }
+    Atom *policy = NULL;
+    ok = ok && parse_data(&p->storage, args[2], &p->start, err, size) &&
+        ppabi_v1_pack_start_is_closed(&p->pack, p->start, err, size) &&
+        parse_data(&p->storage, args[3], &policy, err, size) && source_policy_read(&p->selection, &p->pack, policy);
+    for (size_t i = 0; ok && i < 4; ++i)
+        ok = (p->definition[i] = atom_deep_copy(&p->storage, args[i])) != NULL;
+    if (!ok) { plan_free(p); return NULL; }
+    p->image = image;
+    p->symbol_instance = symbol_table_instance_id(g_symbols);
+    return p;
+}
+
+/* Each public load gets its own closable lease. Only the finite catalogue
+ * of trusted fixed images is retained by the context, never a user grammar,
+ * forest, parser result, source program, or input space. */
+static Atom *open_source_plan(struct CettaLibraryContext *ctx, Arena *a, Atom *head,
+                              Atom **args, char *err, size_t size) {
+    const char *fields[4]; size_t lengths[4];
+    for (size_t i = 0; i < 4; ++i) {
+        if (!string(args[i])) return error(a, head, "source plan fields must be strings");
+        fields[i] = args[i]->ground.sval; lengths[i] = atom_string_len(args[i]);
+    }
+    const CettaBakedSourcePlanV1 *image = cetta_baked_source_plan_v1_find(fields, lengths);
+    bool locked = image && ctx->parser_cache_mutex_ready, anchored = false;
+    Plan *p = NULL; const char *route = "compile";
+    if (locked) {
+        pthread_mutex_lock(&ctx->parser_cache_mutex);
+        for (uint64_t id = ctx->fixed_source_plan_anchor; id;) {
+            Plan *old = cetta_native_handle_get(ctx, FIXED_PLAN_KIND, id);
+            if (!old) break;
+            if (old->image == image && old->symbol_instance == symbol_table_instance_id(g_symbols)) {
+                p = old; route = "share"; anchored = true; break;
+            }
+            id = old->older_anchor;
+        }
+    }
+    if (!p) {
+        p = materialize_source_plan(args, image, err, size);
+        if (p && image) route = "restore";
+        else if (!p && image) {
+            /* A damaged optimization must not change the language. */
+            err[0] = 0;
+            p = materialize_source_plan(args, NULL, err, size);
+        }
+        if (p && p->image && locked) {
+            uint64_t anchor;
+            if (cetta_native_handle_alloc(ctx, FIXED_PLAN_KIND, p, plan_free, &anchor)) {
+                p->older_anchor = ctx->fixed_source_plan_anchor;
+                ctx->fixed_source_plan_anchor = anchor;
+                anchored = true;
+            }
+        }
+    }
+    if (locked) pthread_mutex_unlock(&ctx->parser_cache_mutex);
+    if (!p) return error(a, head, err[0] ? err : "could not realize the source grammar");
+    uint64_t id;
+    if (!cetta_native_handle_alloc(ctx, PLAN_KIND, p, anchored ? NULL : plan_free, &id)) {
+        if (!anchored) plan_free(p);
+        return error(a, head, "source plan owner allocation failed");
+    }
+    Atom *value = cetta_native_handle_owned_atom(ctx, a, PLAN_KIND, id);
+    if (!value) {
+        cetta_native_handle_close(ctx, PLAN_KIND, id);
+        return error(a, head, "source plan publication failed");
+    }
+    if (getenv("CETTA_SOURCE_PLAN_TRACE")) fprintf(stderr, "[source-plan] %s\n", route);
+    return value;
+}
+
 static bool finish(Forest *f, const Plan *p, uint32_t limit,uint32_t depth, char *err, size_t size) {
     uint32_t *saved = f->result.forest.roots, count = f->result.forest.root_len;
     uint32_t *whole = calloc(count ? count : 1u, sizeof(*whole)), n = 0;
@@ -141,34 +240,23 @@ Atom *cetta_source_parser_plan_dispatch_v1(struct CettaLibraryContext *ctx, Aren
         Atom *parts[]={atom_symbol(a,"SourceParserEvidenceV1"),forest_wire,identity_wire};
         return atom_expr(a,parts,3u);
     }
-    if (atom_is_symbol(head, "__cetta_lib_source_plan_load_v1")) {
-        if (nargs != 4u) return error(a, head, "source plan requires production/class rows, start and selection data");
-        Plan *p = calloc(1, sizeof(*p));
-        if (!p) return error(a, head, "source plan allocation failed");
-        arena_init(&p->storage); ppabi_v1_pack_init(&p->pack);
-        Atom **productions = NULL, **classes = NULL, *policy = NULL;
-        size_t production_count = 0, class_count = 0;
-        char pd[65], cd[65], adapter[65];
-        static const uint8_t tag[] = "GSLTDirectParserPackV1";
-        cetta_native_sha256_hex(tag, sizeof(tag) - 1u, adapter);
-        bool ok = rows(&p->storage, args[0], &productions, &production_count, pd, err, sizeof(err)) &&
-            rows(&p->storage, args[1], &classes, &class_count, cd, err, sizeof(err)) &&
-            ppabi_v1_pack_load_structural(&p->pack, productions, production_count, classes, class_count,
-                pd, adapter, cd, err, sizeof(err)) &&
-            parse_data(&p->storage, args[2], &p->start, err, sizeof(err)) &&
-            ppabi_v1_pack_start_is_closed(&p->pack, p->start, err, sizeof(err)) &&
-            parse_data(&p->storage, args[3], &policy, err, sizeof(err)) &&
-            source_policy_read(&p->selection, &p->pack, policy);
-        free(productions); free(classes);
-        if (!ok) { plan_free(p); return error(a, head, err[0] ? err : "invalid source plan data"); }
-        for(size_t i=0;i<4u;i++)p->definition[i]=atom_deep_copy(&p->storage,args[i]);
-        uint64_t id;
-        if (!cetta_native_handle_alloc(ctx, PLAN_KIND, p, plan_free, &id)) {
-            plan_free(p); return error(a, head, "source plan owner allocation failed");
-        }
-        Atom *value = cetta_native_handle_owned_atom(ctx, a, PLAN_KIND, id);
-        if (!value) { cetta_native_handle_close(ctx, PLAN_KIND, id); return error(a, head, "source plan publication failed"); }
-        return value;
+    if (atom_is_symbol(head, "__cetta_lib_source_plan_load_v1"))
+        return nargs == 4u ? open_source_plan(ctx, a, head, args, err, sizeof(err))
+            : error(a, head, "source plan requires production/class rows, start and selection data");
+    if (atom_is_symbol(head, "__cetta_lib_source_plan_bake_v1")) {
+        Plan *p = nargs == 1u ? cetta_native_handle_get_owned(ctx, args[0], PLAN_KIND) : NULL;
+        if (!p) return error(a, head, "baking requires a live source parser");
+        Atom *stored = ppabi_v1_pack_export_storage(a, &p->pack, err, sizeof(err)), *decoded = NULL;
+        PPABIV1Pack restored; ppabi_v1_pack_init(&restored);
+        uint8_t *bytes = NULL; size_t length = 0;
+        bool ok = stored && fh_ground_term_v1_render(stored, &bytes, &length, err, sizeof(err)) &&
+            fh_ground_term_v1_parse(a, bytes, length, &decoded, err, sizeof(err)) &&
+            ppabi_v1_pack_import_storage(&restored, decoded, err, sizeof(err)) &&
+            !strcmp(restored.pack_digest, p->pack.pack_digest) &&
+            ppabi_v1_pack_check_storage(&restored, err, sizeof(err));
+        Atom *result = ok ? atom_string_n(a, (const char *)bytes, length) : NULL;
+        free(bytes); ppabi_v1_pack_free(&restored);
+        return result ? result : error(a, head, err[0] ? err : "source plan did not round-trip");
     }
     if (atom_is_symbol(head, "__cetta_lib_source_plan_forest_v1")) {
         Forest *f = nargs == 2u ? cetta_native_handle_get_owned(ctx, args[0], FOREST_KIND) : NULL;

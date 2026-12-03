@@ -31,6 +31,20 @@
 ; as with match.
 
 (: transform (-> Atom Atom Atom %Undefined%))
+; Rules are held data. Fuel counts complete rounds, including the last
+; no-change round that establishes completion.
+(: saturate (-> %Undefined% Atom Number %Undefined%))
+(: tf:saturate (-> %Undefined% Atom Number %Undefined%))
+(= (saturate $space $rules $fuel) (tf:saturate $space $rules $fuel))
+
+; Preparation reads the rules and imports the editable view equations into
+; the evaluating space. Opening a view, not importing Transform, opts in.
+(: tf:prepare-view (-> %Undefined% Atom %Undefined%))
+(= (view:open $space $rules)
+   (case (tf:prepare-view $space $rules)
+     (((view:rules $directives)
+       (support:open $space $directives))
+      ($other $other))))
 (: transform (-> Atom Atom Atom Atom %Undefined%))
 (= (transform $space $sources $template) (tf:run $space $sources $template tf:caller))
 (= (transform $space $sources $template $destination)

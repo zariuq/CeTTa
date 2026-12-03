@@ -15,6 +15,6 @@
 bool cetta_library_presentation_exact(Space *program, const char *path,
                                       const char *const *constructors,
                                       size_t nconstructors,
-                                      const char *trace_tag);
+                                      const char *trace_tag, SpaceTheoryReads *reads);
 
 #endif

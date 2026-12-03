@@ -64,7 +64,7 @@ typedef struct {
 typedef struct {
     const SymbolTable *owner;
     uint64_t owner_id;
-    SymbolId ids[7];
+    SymbolId ids[CETTA_TRANSFORM_NAME_PREPARE_VIEW + 1];
     TransformHeadMemo recent[16];
 } TransformNameCache;
 
@@ -76,6 +76,9 @@ static void transform_name_cache_reset(TransformNameCache *cache) {
     cache->ids[CETTA_TRANSFORM_NAME_FIRE] = atom_symbol_literal_id("tf:fire");
     cache->ids[CETTA_TRANSFORM_NAME_FIRE_INTO] = atom_symbol_literal_id("tf:fire-into");
     cache->ids[CETTA_TRANSFORM_NAME_RUN] = atom_symbol_literal_id("tf:run");
+    cache->ids[CETTA_TRANSFORM_NAME_SATURATE] = atom_symbol_literal_id("saturate");
+    cache->ids[CETTA_TRANSFORM_NAME_POSITIVE_CLOSURE] = atom_symbol_literal_id("tf:saturate");
+    cache->ids[CETTA_TRANSFORM_NAME_PREPARE_VIEW] = atom_symbol_literal_id("tf:prepare-view");
     cache->owner = g_symbols;
     cache->owner_id = g_symbols->instance_id;
 }
@@ -93,13 +96,12 @@ transform_name_cache(void) {
 
 static uint32_t transform_head_classify_slow(TransformNameCache *cache,
                                              SymbolId head) {
-    /* Every name of the family begins with `t`: any other symbol is
-     * classified by its first byte. */
+    /* Apart from the public saturate operation the family begins with t. */
     const char *spelling = symbol_bytes(g_symbols, head);
-    if (!spelling || spelling[0] != 't')
+    if (!spelling || (spelling[0] != 't' && head != cache->ids[CETTA_TRANSFORM_NAME_SATURATE]))
         return 0u;
     uint32_t mask = 0u;
-    for (size_t i = 0u; i < 7u && mask == 0u; i++) {
+    for (size_t i = 0u; i < sizeof(cache->ids)/sizeof(*cache->ids) && mask == 0u; i++) {
         if (head != cache->ids[i])
             continue;
         mask = TF_HEAD_NAME;
@@ -108,9 +110,12 @@ static uint32_t transform_head_classify_slow(TransformNameCache *cache,
             mask |= TF_HEAD_PUBLIC_3 | TF_HEAD_PUBLIC_4;
             break;
         case CETTA_TRANSFORM_NAME_SPLIT:
+        case CETTA_TRANSFORM_NAME_PREPARE_VIEW:
             mask |= TF_HEAD_PUBLIC_2 | TF_HEAD_NATIVE_2;
             break;
         case CETTA_TRANSFORM_NAME_PROPOSE:
+        case CETTA_TRANSFORM_NAME_SATURATE:
+        case CETTA_TRANSFORM_NAME_POSITIVE_CLOSURE:
             mask |= TF_HEAD_PUBLIC_3 | TF_HEAD_NATIVE_3;
             break;
         case CETTA_TRANSFORM_NAME_FIRE:
@@ -146,7 +151,7 @@ transform_head_mask(SymbolId head) {
 SymbolId cetta_transform_name_id(CettaTransformName name) {
     TransformNameCache *cache = transform_name_cache();
     return cache && name >= CETTA_TRANSFORM_NAME_TRANSFORM &&
-           name <= CETTA_TRANSFORM_NAME_RUN
+           name <= CETTA_TRANSFORM_NAME_PREPARE_VIEW
         ? cache->ids[name] : SYMBOL_ID_NONE;
 }
 

@@ -2354,6 +2354,11 @@ test-lang-chr-reference: $(BIN)
 # built from Lean (make build-lang-datalog), and join test-lang-library when
 # that compiler runs as MeTTa, as the CHR compiler does.
 .PHONY: test-lang-library-datalog
+.PHONY: test-fixed-source-plan
+test-fixed-source-plan: $(BIN) $(PARSER_COMPILER_BIN)
+	@set -eu; work="$$(mktemp -d runtime/fixed-source-plan.XXXXXX)"; \
+	python3 tests/support/check_fixed_source_plan.py ./$(BIN) $(PARSER_COMPILER_BIN) "$$work/check"
+
 test-lang-library-datalog: $(BIN)
 	@test -f runtime/lang/datalog-compiler.so || \
 		{ echo 'Run make build-lang-datalog first' >&2; exit 2; }

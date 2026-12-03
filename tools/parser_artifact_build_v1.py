@@ -10,7 +10,7 @@ import re
 import subprocess
 import tempfile
 
-from gslt2parse_schema_v1 import Symbol, parse_sexprs, render
+from gslt2parse_schema_v1 import StringLiteral, Symbol, parse_sexprs, render
 from parser_artifact_publication_v1 import publish_file, publish_generation
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +69,7 @@ def source_path(manifest, name):
 
 def dependencies(manifest, rows):
     result = {manifest}
+    result.update(package for _, package in fixed_source_plans(manifest))
     for row in rows:
         result.update(source_path(manifest, fragment) for fragment in row.get("fragments", []))
         for key in ("language", "profile", "source", "authority"):
@@ -97,6 +98,61 @@ def one_form(path):
     if len(values) != 1:
         raise ValueError("a structured parser input must contain one data form")
     return values[0]
+
+
+def fixed_source_plans(manifest):
+    entries = json.loads(manifest.read_text(encoding="utf-8")).get("fixed_source_plans", [])
+    if not isinstance(entries, list):
+        raise ValueError("fixed_source_plans must be a list")
+    plans = {}
+    for row in entries:
+        if not isinstance(row, dict):
+            raise ValueError("expected a fixed source plan entry")
+        name, package = row.get("name"), row.get("package")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", name) or name in plans:
+            raise ValueError("expected a unique fixed source plan name")
+        if not isinstance(package, str) or not package:
+            raise ValueError("expected a source package")
+        plans[name] = source_path(manifest, package)
+    return plans.items()
+
+
+def source_descriptor(package):
+    def field(record, key):
+        if not isinstance(record, tuple) or record[:1] != (Symbol("Record"),):
+            raise ValueError("expected a package record")
+        matches = [f[2] for f in record[1:] if headed(f, "Field", 2) and f[1] == StringLiteral(key)]
+        if len(matches) != 1:
+            raise ValueError(f"expected exactly one package field: {key}")
+        return matches[0]
+
+    root = one_form(package)
+    if not headed(root, "module:document", 1):
+        raise ValueError("expected a module:document")
+    exports = field(root[1], "exports")
+    if not isinstance(exports, tuple) or exports[:1] != (Symbol("List"),):
+        raise ValueError("expected a list of exports")
+    plans = [entry for entry in exports[1:] if field(entry, "name") == StringLiteral("parserPlan")]
+    if len(plans) != 1:
+        raise ValueError("expected exactly one parserPlan export")
+    spec = field(plans[0], "spec")
+    values = tuple(field(spec, key) for key in ("productions", "classes", "start", "selection"))
+    if not all(isinstance(value, StringLiteral) for value in values):
+        raise ValueError("expected four parser descriptor strings")
+    return tuple(value.text for value in values)
+
+
+def bake_source_plan(binary, directory, name, fields, timeout):
+    program = f'!(import! &self {text(ROOT / "lib/lib_module.metta")})\n!' + lets([
+        ("$parser", form("langdef:load-source-plan", *(text(s) for s in fields))),
+        ("$stored", form("__cetta_lib_source_plan_bake_v1", "$parser")),
+        ("$closed", form("langdef:close-source-plan", "$parser")),
+    ], "(function (return (SourcePlanBuildV1 $stored $closed)))") + "\n"
+    values = run_compiler(binary, directory, "source-plan-" + name, program, timeout)
+    if len(values) != 1 or not headed(values[0], "SourcePlanBuildV1", 2) or not (
+            isinstance(values[0][1], StringLiteral) and values[0][2] == Symbol("true")):
+        raise ValueError(f"checked storage construction refused {name}: {str(values)[:500]}")
+    return values[0][1].text.encode("utf-8")
 
 
 class Inputs:
@@ -327,12 +383,35 @@ def compile_catalog(binary, manifest, rows, output, header, timeout):
             emitted.append(f"    {{{json.dumps(name)}, cetta_baked_parser_bytes_v1_{index}, "
                            f"sizeof(cetta_baked_parser_bytes_v1_{index})}},")
         emitted += ["};", f"#define CETTA_BAKED_PARSER_COUNT_V1 {len(artifacts)}u", ""]
+        files = {name + ".tpp": artifact for name, artifact in artifacts}
+        fixed = []
+        for i, (name, package) in enumerate(fixed_source_plans(manifest)):
+            fields = source_descriptor(package)
+            content = bake_source_plan(binary, directory, name, fields, timeout)
+            filename = name + ".srcpack"
+            files[filename] = content
+            (directory / filename).write_bytes(content)
+            keys = tuple(s.encode("utf-8") for s in fields)
+            digest.update(b"\0fixed-source-plan\0" + filename.encode("ascii") + b"\0")
+            for value in (*keys, content):
+                digest.update(len(value).to_bytes(8, "little") + value)
+            array = f"cetta_baked_source_plan_bytes_{i}"
+            emitted.append(f"static const uint8_t {array}[] = {{")
+            for offset in range(0, len(content), 24):
+                emitted.append("    " + ",".join(map(str, content[offset:offset+24])) + ",")
+            emitted.append("};")
+            sizes = ", ".join(str(len(s)) for s in keys)
+            hashes = ", ".join(json.dumps(hashlib.sha256(s).hexdigest()) for s in keys)
+            fixed.append(f'    {{{{{sizes}}}, {{{hashes}}}, {array}, sizeof({array}), '
+                         f'"{hashlib.sha256(content).hexdigest()}"}},')
+        if fixed:
+            emitted += ["static const CettaBakedSourcePlanV1 cetta_baked_source_plans_v1[] = {",
+                        *fixed, "};", "#define CETTA_BAKED_SOURCE_PLANS_V1 1", ""]
         content = "\n".join(emitted).encode("ascii")
         generation = output / digest.hexdigest()
         # The generation is published only after every parser was restored
         # by the checked loader. Interrupted construction cannot expose it.
-        publish_generation(directory, generation,
-                           {name + ".tpp": artifact for name, artifact in artifacts})
+        publish_generation(directory, generation, files)
         publish_file(header, content)
     print(f"(ParserBuildCatalogV1 {len(artifacts)} {digest.hexdigest()})")
 

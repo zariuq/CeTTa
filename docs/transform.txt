@@ -1,6 +1,54 @@
 Transform
 =========
 
+Positive closure (extended HE and PeTTa)
+---------------------------------------
+
+    (saturate SPACE ((rule NAME CLAUSE ...) ...) FUEL)
+
+Each round matches all the reads against the same entry state, then adds its
+new ground facts once. Existing copies remain. A no-change round returns
+complete; spending the last round without proving closure returns
+fuel-exhausted. Zero fuel publishes nothing. Calling again with unchanged
+rules and store continues from those facts. The observation is the fact set,
+not the order or number of matches. Fuel limits rounds, not the size of a join.
+For example:
+
+    !(saturate &graph
+        ((rule hop (read (edge $x $y)) (make (reach $x $y)))
+         (rule extend (read (reach $x $y) (edge $y $z)) (make (reach $x $z))))
+        8)
+
+This operation accepts first-order data predicates with constant heads,
+ground relevant facts, and output variables supplied by reads. Its clauses
+are tcalc's (read P ...) and (make T ...); either may be omitted or repeated.
+Their grouping is not a schedule. For instance, (rule start (make (seed 1)))
+needs no facts, and a make may use a variable from a later read. Saturation neither
+evaluates output syntax nor installs definitions. A take, an absence test,
+or an unbound output variable is not a positive propagation rule. The
+atomic publication path currently accepts local native bag and set plans;
+it does not downgrade another kind's ordering or import semantics.
+
+Maintained views (extended PeTTa, import lib_transform)
+------------------------------------------------------
+
+    (view:open SPACE RULES)        ; existing facts become the base
+    (view:assert VIEW FACT)        ; (added (...))
+    (view:retract VIEW FACT)       ; (removed (...))
+    (view:why VIEW FACT)           ; (base), or (derived NAME PREMISES)
+    (view:space VIEW)
+
+A view remembers a base separately from its consequences. A fact stays
+after a retraction if another founded derivation still reaches it. A cycle
+alone is not a derivation. Why gives one witness, not a canonical or
+minimal explanation. In PeTTa the first open loads the editable equations
+using the ordinary module importer. Repeated opens or a compatibility
+import of lib_support do not create another copy. The unbounded view
+accepts rules over a finite active
+domain: a variable cannot be wrapped in a new constructor in the output
+of a predicate that rules read. Finite-fuel saturation has no such
+restriction. Plain spaces and one-shot closure do not allocate a view log.
+
 Import (library lib_transform) in PeTTa or HE. The extended profiles also
 provide transform directly. Plain profiles leave it as data before import.
 

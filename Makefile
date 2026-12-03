@@ -4355,10 +4355,10 @@ test-smt-library: $(BIN) $(LRA_SIMPLEX_TEST_BIN) lib/smt.metta lib/petta/smt.met
 # presentation is live; CETTA_SUPPORT_REFERENCE=1 runs the library's own
 # definitions, which must answer alike.
 .PHONY: test-support-views
-test-support-views: $(BIN) lib/petta/lib_support.metta tests/petta/support_views.metta tests/petta/support_views.expected
+test-support-views: $(BIN) lib/petta/lib_transform.metta lib/petta/transform_views.metta tests/petta/support_views.metta tests/petta/support_views.expected
 	@CETTA_SUPPORT_TRACE=1 $(call cetta_exec,./$(BIN)) --lang petta --profile extended tests/petta/support_views.metta > runtime/test-support-views.out 2> runtime/test-support-views.trace
 	@diff -u tests/petta/support_views.expected runtime/test-support-views.out
-	@grep -q '^\[support\] support:retract answered' runtime/test-support-views.trace
+	@grep -q '^\[support\] view:retract answered' runtime/test-support-views.trace
 	@! grep -q -E '^\[support\] .* (declined|error)$$' runtime/test-support-views.trace
 	@CETTA_SUPPORT_REFERENCE=1 $(call cetta_exec,./$(BIN)) --lang petta --profile extended tests/petta/support_views.metta > runtime/test-support-views.reference.out 2>&1
 	@diff -u tests/petta/support_views.expected runtime/test-support-views.reference.out
@@ -4371,10 +4371,10 @@ test-support-views: $(BIN) lib/petta/lib_support.metta tests/petta/support_views
 # answers, views and logs; the realization must have answered, and declined
 # only where the library alone can answer.
 .PHONY: test-support-view-differential
-test-support-view-differential: $(BIN) lib/petta/lib_support.metta tests/petta/support_view_differential.metta tests/petta/support_view_differential.expected
+test-support-view-differential: $(BIN) lib/petta/lib_transform.metta lib/petta/transform_views.metta tests/petta/support_view_differential.metta tests/petta/support_view_differential.expected
 	@CETTA_SUPPORT_TRACE=1 $(call cetta_exec,./$(BIN)) --lang petta --profile extended tests/petta/support_view_differential.metta > runtime/test-support-view-differential.out 2> runtime/test-support-view-differential.trace
 	@diff -u tests/petta/support_view_differential.expected runtime/test-support-view-differential.out
-	@test "$$(grep -c -E '^\[support\] support:[a-z]+ answered$$' runtime/test-support-view-differential.trace)" -ge 900
+	@test "$$(grep -c -E '^\[support\] (support:open|view:(assert|retract|why)) answered$$' runtime/test-support-view-differential.trace)" -ge 900
 	@! grep -q -E '^\[support\] .* error$$' runtime/test-support-view-differential.trace
 	@CETTA_SUPPORT_REFERENCE=1 $(call cetta_exec,./$(BIN)) --lang petta --profile extended tests/petta/support_view_differential.metta > runtime/test-support-view-differential.reference.out 2>&1
 	@diff -u tests/petta/support_view_differential.expected runtime/test-support-view-differential.reference.out
@@ -6713,7 +6713,7 @@ endif
 $(SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN): private CPPFLAGS += -DCETTA_RUNTIME_STATS_IMPL=1
 $(SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN): tests/test_space_term_universe_membership.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(GROUNDED_STANDALONE_DEPS) src/native_sha256.c src/search_machine.c $(SPACE_STANDALONE_DEPS) $(SHARED_TRANSITION_STANDALONE_SRC) $(PARSER_STANDALONE_SRC) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_space_term_universe_membership.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(GROUNDED_STANDALONE_SRC) src/native_sha256.c src/search_machine.c $(SPACE_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(PARSER_STANDALONE_SRC) $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/test_space_term_universe_membership.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c $(GROUNDED_STANDALONE_SRC) src/native_sha256.c src/search_machine.c $(SPACE_STANDALONE_SRC) $(SHARED_TRANSITION_STANDALONE_SRC) $(PARSER_STANDALONE_SRC) $(filter-out $(LEAN_SHARED_ARCHIVE) $(LEAN_TCALC_PREBUILT),$(LDFLAGS))
 
 test-space-term-universe-membership: $(SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN)
 	@$(call cetta_exec,./$(SPACE_TERM_UNIVERSE_MEMBERSHIP_TEST_BIN))
@@ -36999,7 +36999,11 @@ endif
 # authored rounds on fixed and seeded programs, declined shapes included; in
 # the runtime-stats lane, every admitted program took the semi-naive rounds
 # and no declined one did.
-test-all: test-exec-saturation
+test-all: test-exec-saturation test-transform-positive-closure
+.PHONY: test-transform-positive-closure
+test-transform-positive-closure: $(BIN)
+	@python3 tests/support/check_transform_closure.py ./$(BIN)
+
 test-exec-saturation: $(BIN)
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_exec_saturation_differential.py ./$(BIN) --machine 1 $(if $(filter 1,$(ENABLE_LIB_PROLOG)),--constraints,)
 	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_exec_saturation_differential.py ./$(BIN) --lang petta --machine 0 $(if $(filter 1,$(ENABLE_LIB_PROLOG)),--constraints,)
@@ -50738,6 +50742,14 @@ test-seal-open-fault: $(SEAL_OPEN_FAULT_TEST)
 test-seal: test-seal-open-fault
 
 TRANSFORM_OWNED_HANDLES_TEST := runtime/test-transform-owned-handles-$(EMBED_TAG)
+SATURATION_CONFLICT_TEST := runtime/test-saturation-round-conflict-$(EMBED_TAG)
+$(SATURATION_CONFLICT_TEST): tests/support/test_saturation_round_conflict.c \
+        $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(LDFLAGS)
+.PHONY: test-saturation-round-conflict
+test-saturation-round-conflict: $(SATURATION_CONFLICT_TEST)
+	@$(SATURATION_CONFLICT_TEST)
+test-transform-positive-closure: test-saturation-round-conflict
 $(TRANSFORM_OWNED_HANDLES_TEST): tests/support/test_transform_owned_handles.c \
         $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $< $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(LDFLAGS)

@@ -88,6 +88,14 @@ guest-program execution. Presets, files and in-memory definitions use the same
 module/1 package definition path. Language values own their compiled parser
 and source provider; their printed representation cannot reconstruct ownership.
 
+The default parser catalogue includes Datalog's fixed source grammar. The
+build compiles and checks its parser tables. A load can reuse those tables
+only for the same productions, lexical classes, start and selection policy.
+An edited descriptor uses the ordinary compiler. Two loads still get
+separately closable parsers; a forest belongs to the parser that read it.
+Neither the fixed grammar nor its verifier stores a guest program's inputs
+or answers. Each source and its parse evidence are checked on their own.
+
 The source body always comes last. lang:eval returns LangCompleteV1 with the
 declared output fact sets without writing them to any Space. lang:run publishes
 the same fact sets to OUTPUT. An omitted Space defaults to &self. The single

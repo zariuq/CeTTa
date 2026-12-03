@@ -198,6 +198,7 @@ typedef struct CettaLibraryContext {
     pthread_mutex_t parser_cache_mutex;
     bool parser_cache_mutex_ready;
     struct CettaAuthoredParserV1 *parser_cache;
+    uint64_t fixed_source_plan_anchor;
     TermUniverse term_universe;
     /* The session's imports: libraries in the lower half, native modules in
      * the upper half (native/native_modules.h). */

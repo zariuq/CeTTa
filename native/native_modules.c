@@ -1336,7 +1336,7 @@ static const CettaNativeBuiltinModule g_native_modules[] = {
      langdef_text_operation},
     {"pat", CETTA_NATIVE_IMPORT_PAT, NULL, "pat:", cetta_pattern_module_call, NULL},
     {"lib_transform", CETTA_NATIVE_IMPORT_TRANSFORM, NULL, "tf:", cetta_eval_transform_module_call,
-     "tf:run tf:split tf:propose tf:inst tf:fire tf:fire-into"},
+     "tf:run tf:split tf:propose tf:inst tf:fire tf:fire-into tf:saturate tf:prepare-view"},
     {"holkernel", CETTA_NATIVE_IMPORT_HOL, NULL, "__cetta_lib_hol_", hol_module_call, NULL},
     {"holmodule", CETTA_NATIVE_IMPORT_HOLM, NULL, "__cetta_lib_holm_", holm_module_call, NULL},
     {"mgmodule", CETTA_NATIVE_IMPORT_MGM, NULL, "__cetta_lib_mgm_", mgm_module_call, NULL},
