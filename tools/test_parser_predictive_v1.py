@@ -7,7 +7,7 @@ from pathlib import Path
 from gslt2parse_schema_v1 import Symbol
 from test_composable_syntax_v1 import form, lets, operand, origin, rule, text
 from test_lbnf_values_v1 import CFLEX, library_import, lower_read
-from test_parser_artifacts_v1 import headed, run
+from test_parser_artifacts_v1 import headed, run, prime_built
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -29,7 +29,7 @@ def main():
         ], form("langdef:join-syntax-gslts", text("PredictiveJoin"), text("E"), "$left", "$right")), "b"),
     ]
     count = 0
-    for language in ("prime", "he", "petta"):
+    for language in (("prime",) if prime_built(binary) else ()) + ("he", "petta"):
         for name, syntax, sample in cases:
             path = output / f"{language}-{name}.tpp"
             program = library_import() + "\n".join([

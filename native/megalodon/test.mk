@@ -14,6 +14,10 @@
 # so its tests do too.
 
 MEGALODON_TEST_DIR ?= runtime/megalodon
+MEGALODON_GSLT_READER_DEPS = $(MEGALODON_GSLT_NATIVE_C) $(MEGALODON_GSLT_READER_NAMES) \
+	native/megalodon/mg_gslt_reader.c native/megalodon/mg_gslt_reader.h \
+	native/rule_runtime/rc_rt.c native/rule_runtime/rc_rt.h \
+	native/rule_components/rc_atoms.c native/rule_components/rc_atoms.h
 MEGALODON_KERNEL_SRC = $(filter-out native/megalodon/mg_atom.c native/megalodon/mg_cetta_module.c,$(MEGALODON_SRC)) \
 	$(MEGALODON_GSLT_READER_SRC) $(MEGALODON_COMPILED_KERNEL_SRC) $(MEGALODON_ABY_SRC)
 MEGALODON_COMPILED_KERNEL_API = mg_ck_new mg_ck_free mg_ck_for_theory mg_ck_item_check \
@@ -32,6 +36,10 @@ MEGALODON_COMPILED_KERNEL_DEPS = $(MEGALODON_COMPILED_KERNEL_NAMES) $(MEGALODON_
 	native/rule_module/rc_kernel_mode.h native/rule_module/rc_kernel_host.h \
 	native/rule_module/rc_kernel_host.c native/rule_module/rc_kernel_instance.inc \
 	$(wildcard native/rule_components/*.h)
+MGABY_GEN = native/megalodon_aby_module/generated
+MGABY_RULEC_OUTPUTS = $(MGABY_GEN)/mgaby_module.c $(MGABY_GEN)/mgaby_module_ids.h $(MGABY_GEN)/MegalodonAbySearch.dag $(MGABY_GEN)/census.txt
+$(MGABY_RULEC_OUTPUTS) &: $(MGABY_GEN)/MegalodonAbySearch.wire native/megalodon_aby_module/mgaby.bindings $(RULEC_TRACKED_DEPS) | $(RULEC_BIN) $(RULEC_VALIDATE_BIN)
+	$(call rulec_tracked_module,$(MGABY_GEN),MegalodonAbySearch,mgaby_module.c,mgaby_module_ids.h,--functional --bindings native/megalodon_aby_module/mgaby.bindings)
 MEGALODON_ABY_API = mg_aby_compiled_run
 MEGALODON_ABY_DEPS = $(MEGALODON_ABY_NAMES) \
 	native/megalodon/mg_aby_compiled.c native/megalodon/mg_aby_compiled.h \
@@ -143,6 +151,22 @@ $(MG_CHECK): tests/megalodon/mg_check.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEAD
 		$(MEGALODON_COMPILED_KERNEL_DEPS) native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_TEST_CFLAGS) -DRC_COUNT -I. -Inative/megalodon $< $(MEGALODON_KERNEL_SRC) -o $@
 
+# Compare the native ABY operations with their authored rules on both verdict
+# fixtures. The instrumentation belongs to the ABY instance in this executable.
+MG_ABY_CHECKED_OBJ = $(MEGALODON_TEST_DIR)/mg_aby_checked.o
+MG_ABY_CHECKED = $(MEGALODON_TEST_DIR)/mg-check-aby-native
+$(MG_ABY_CHECKED_OBJ): $(MEGALODON_ABY_SRC) $(MEGALODON_ABY_DEPS) | $(MEGALODON_TEST_DIR)
+	$(CC) $(MEGALODON_TEST_CFLAGS) -DRC_COUNT -DRC_CHECK_NATIVE -I. -Inative/megalodon -c $< -o $@
+
+$(MG_ABY_CHECKED): tests/megalodon/mg_check.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) $(MEGALODON_GSLT_READER_DEPS) \
+		$(MEGALODON_COMPILED_KERNEL_DEPS) $(MG_ABY_CHECKED_OBJ) native/megalodon/mg_upstream_tables.inc | $(MEGALODON_TEST_DIR)
+	$(CC) $(MEGALODON_TEST_CFLAGS) -DRC_COUNT -I. -Inative/megalodon $< \
+		$(filter-out $(MEGALODON_ABY_SRC),$(MEGALODON_KERNEL_SRC)) $(MG_ABY_CHECKED_OBJ) -o $@
+
+.PHONY: test-megalodon-aby-native
+test-megalodon-aby-native: $(MG_ABY_CHECKED)
+	bash tests/megalodon/run_verdict_fixtures.sh $< --native-aby
+
 .PHONY: test-megalodon-elab test-megalodon-verdict test-megalodon-aby-contract
 test-megalodon-elab: $(MG_SEXPRINFO)
 	@bash tests/megalodon/run_elab_fixtures.sh $(MG_SEXPRINFO)
@@ -191,10 +215,7 @@ MG_GSLT_NATIVE = $(MEGALODON_TEST_DIR)/mg-gslt-native
 MEGALODON_GSLT_READER_API = mg_gslt_file_bytes mg_gslt_node mg_gslt_child mg_gslt_read_tokens \
 	mg_source_read_items mg_gslt_reader_work mg_gslt_reader_trace mg_source_new mg_source_free \
 	mg_source_set_input mg_source_position mg_source_error mg_source_next
-MEGALODON_GSLT_READER_DEPS = $(MEGALODON_GSLT_NATIVE_C) $(MEGALODON_GSLT_READER_NAMES) \
-	native/megalodon/mg_gslt_reader.c native/megalodon/mg_gslt_reader.h \
-	native/rule_runtime/rc_rt.c native/rule_runtime/rc_rt.h \
-	native/rule_components/rc_atoms.c native/rule_components/rc_atoms.h
+
 
 # The ordinary, stats and sanitizer builds can all need these files. Build
 # and validate privately: nobody reads a compiler's temporary output or an
@@ -277,7 +298,7 @@ $(MEGALODON_ABY_NAMES): native/megalodon/mg_aby_instance.c tools/rulec/instance_
 	trap 'rm -rf -- "$$work"' EXIT; \
 	mkdir -p "$$work/$(dir $@)"; \
 	sh tools/rulec/instance_names.sh native/megalodon/mg_aby_instance.c "$$work/$@" mgaby_ "$(MEGALODON_ABY_API)" \
-		-O0 -std=c11 -D_GNU_SOURCE -DRC_COUNT -pthread -I"$$work" -I. -Inative/megalodon >/dev/null; \
+		-O0 -std=c11 -D_GNU_SOURCE -DRC_COUNT -DRC_CHECK_NATIVE -pthread -I"$$work" -I. -Inative/megalodon >/dev/null; \
 	mv -- "$$work/$@" "$@"
 
 $(foreach variant,o stage0.o runtime-stats.o,native/megalodon/mg_aby_instance.$(BUILD_OBJ_TAG).$(variant)): \

@@ -1,3 +1,4 @@
+; source-digest 14cf0c32cf63f0e504831e024a1fe24248301b817c844afa87203e4ad1e9b6a4
 (wire-module "Kernel" "Kernel")
 (TypeDecl "Nat" CarrierAst)
 (TypeDecl "Bool" CarrierAst)

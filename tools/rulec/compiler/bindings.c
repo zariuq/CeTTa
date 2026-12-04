@@ -22,13 +22,16 @@
  *                                                BIT BIT0 ZERO is not canonical and stops the run
  *   (rep SORT slices NIL CONS)                   byte strings of a word sort of 8 bits as slices of the
  *                                                run's input or interned strings (rc_slices.h)
- *   (rep SORT atoms INT STRING SYMBOL EXPRESSION)
+ *   (rep SORT atoms INT STRING SYMBOL EXPRESSION [EMPTY])
  *                                                MeTTa atoms (rc_atoms.h): constructor applications as heap
  *                                                terms, integers as immediates, strings and symbols as byte
  *                                                strings; a nullary constructor named by a decimal integer
  *                                                or by a quoted string stands for that literal; the four
  *                                                nullary constructors named stand for the integers, strings,
- *                                                symbols and expressions that are no constructor of the sort
+ *                                                symbols and expressions that are no constructor of the sort;
+ *                                                EMPTY, when given, stands for the empty expression (an
+ *                                                EXPRESSION of no elements is read as it, and it is built as
+ *                                                that expression)
  *   (atoms-source SORT CONS CP NIL)              the run's source (rc_atoms_set_source) as a value of the
  *                                                atoms sort: the list (CONS (CP n) ...) ending in NIL of
  *                                                its scalars, read through cursors (rc_atoms.h)
@@ -67,6 +70,10 @@
  *         (table-get) (table-put) (table-set) (table-next) (table-empty)
  *         (symmap-get NONE SOME) (symmap-put)
  *   (memo NAME JUDGMENT LABEL WHY)               keep the judgment's results per arguments
+ *   (region NAME JUDGMENT LABEL WHY)             a call of the judgment is a region (rc_rt.h): what it
+ *                                                allocates and its value does not reach is freed when it
+ *                                                returns; its rules must be pure (no host relation keeps a
+ *                                                term it is given)
  *   (test NAME RELATION COMPONENT LABEL WHY)     the relation's queries (every argument bound) answered by a
  *                                                test component on an atoms sort (rc_atoms.h):
  *         (term-equal) (term-different)  two values equal, or different, as module data
@@ -95,9 +102,11 @@ int table_ctor[4];            /* TABLE LEAF NODE NONE */
 int symmap_ctor[2];           /* NIL NODE */
 Law laws[64]; int nlaws;
 TestRow test_rows[64]; int ntest_rows;
+FoldRow *fold_rows; int nfold_rows; static int fold_row_cap;
 bool functional_only;
-NativeOp native_ops[64]; int nnative_ops;
+NativeOp *native_ops; int nnative_ops, native_op_cap;
 MemoRow memo_rows[64]; int nmemo_rows;
+RegionRow *region_rows; int nregion_rows; static int region_row_cap;
 int *sorts_memo_slots;     /* memo slots per sort (apply_blocks) */
 char *safepoint_name;
 int safepoint_ctor = -1;
@@ -170,16 +179,18 @@ void set_rep(int sort, const char *kind, char **args, int na, const char *where)
         return;
     }
     if (!strcmp(kind, "atoms")) {
-        if (na != 4) die("%s: (rep %s atoms INT STRING SYMBOL EXPRESSION)", where, sorts[sort].name);
+        if (na != 4 && na != 5) die("%s: (rep %s atoms INT STRING SYMBOL EXPRESSION [EMPTY])", where, sorts[sort].name);
         Sort *so = &sorts[sort];
-        for (int i = 0; i < 4; i++) {
-            so->rp[i] = ctor_named(args[i], where);
-            if (ctors[so->rp[i]].sort != sort || ctors[so->rp[i]].defined || ctors[so->rp[i]].arity)
+        for (int i = 0; i < na; i++) {
+            int c = ctor_named(args[i], where);
+            if (ctors[c].sort != sort || ctors[c].defined || ctors[c].arity)
                 die("%s: %s is not a nullary data constructor of %s", where, args[i], so->name);
+            if (i < 4) so->rp[i] = c;
+            else ctors[c].lit = LIT_EMPTY;
         }
         for (int c = 0; c < nctors; c++) {
             Ctor *k = &ctors[c];
-            if (k->sort != sort || k->defined || k->arity) continue;
+            if (k->sort != sort || k->defined || k->arity || k->lit) continue;
             const char *nm = k->name;
             size_t n = strlen(nm);
             if (n >= 2 && nm[0] == '"' && nm[n - 1] == '"') {
@@ -369,6 +380,16 @@ void read_blocks(const char *path) {
             memo_rows[nmemo_rows++] = m;
             continue;
         }
+        if (sx_head(x, "region")) {
+            if (x->n != 5) die("%s: (region NAME JUDGMENT LABEL WHY)", path);
+            const char *jn = sx_str(x->v[2], "judgment");
+            int c = map_get(&ctor_map, jn);
+            if (c < 0 || !ctors[c].defined) die("%s: region: %s is not a judgment", path, jn);
+            RegionRow m = {c, xstrdup(sx_str(x->v[1], "name")), xstrdup(sx_str(x->v[3], "label")), xstrdup(sx_str(x->v[4], "justification")), false};
+            check_label(path, m.name, m.label);
+            VEC_PUSH(region_rows, nregion_rows, region_row_cap, m);
+            continue;
+        }
         if (sx_head(x, "atoms-source")) {
             if (x->n != 5) die("%s: (atoms-source SORT CONS CP NIL)", path);
             int sort = sort_id(sx_str(x->v[1], "sort"));
@@ -398,6 +419,25 @@ void read_blocks(const char *path) {
                 if (!strcmp(test_rows[i].relation, t.relation)) die("%s: relation %s has two test rows", path, t.relation);
             if (ntest_rows == 64) die("%s: too many test rows", path);
             test_rows[ntest_rows++] = t;
+            continue;
+        }
+        if (sx_head(x, "fold")) {
+            if (x->n != 6 || x->v[3]->k != SX_LIST || x->v[3]->n < 1) die("%s: (fold NAME JUDGMENT (OPERATION) LABEL WHY)", path);
+            const char *jn = sx_str(x->v[2], "judgment");
+            int c = map_get(&ctor_map, jn);
+            if (c < 0 || !ctors[c].defined) die("%s: fold: %s is not a judgment", path, jn);
+            const Sx *op = x->v[3];
+            const char *kn = sx_atom(op->v[0], "operation");
+            int kind = FOLD_NONE;
+            if (!strcmp(kn, "expression") && op->n == 1) kind = FOLD_EXPRESSION;
+            else if (!strcmp(kn, "append") && op->n == 1) kind = FOLD_APPEND;
+            else if (!strcmp(kn, "cons") && op->n == 1) kind = FOLD_CONS;
+            else if (!strcmp(kn, "boolean") && op->n == 2 && sx_is_sym(op->v[1], "true")) kind = FOLD_TRUE;
+            else if (!strcmp(kn, "boolean") && op->n == 2 && sx_is_sym(op->v[1], "false")) kind = FOLD_FALSE;
+            else die("%s: fold: unknown operation %s (expression, append, cons, boolean true, boolean false)", path, kn);
+            FoldRow fr = {c, kind, xstrdup(sx_str(x->v[1], "name")), xstrdup(sx_str(x->v[4], "label")), xstrdup(sx_str(x->v[5], "justification"))};
+            check_label(path, fr.name, fr.label);
+            VEC_PUSH(fold_rows, nfold_rows, fold_row_cap, fr);
             continue;
         }
         bool law = sx_head(x, "law");
@@ -756,7 +796,6 @@ void apply_blocks(void) {
         int c = map_get(&ctor_map, b->judgment);
         if (c < 0 || !ctors[c].defined) die("block %s: %s is not a judgment", b->name, b->judgment);
         for (int j = 0; j < nnative_ops; j++) if (native_ops[j].ctor == c) die("block %s: %s is bound twice", b->name, b->judgment);
-        if (nnative_ops == 64) die("too many blocks");
         NativeOp op = {c, b->fn, b->why, b->name, b->label, b->comp};
         if (op.comp) {
             check_component(&op);
@@ -764,7 +803,7 @@ void apply_blocks(void) {
             snprintf(nm, sizeof nm, "rc_bind_%d", nnative_ops);
             op.fn = xstrdup(nm);
         }
-        native_ops[nnative_ops++] = op;
+        VEC_PUSH(native_ops, nnative_ops, native_op_cap, op);
     }
     int *slots_of_sort = xcalloc((size_t)nsorts, sizeof(int));
     for (int c = 0; c < nctors; c++) ctors[c].memo_slot = -1;
@@ -783,6 +822,13 @@ void apply_blocks(void) {
     }
     for (int s = 0; s < nsorts; s++) if (slots_of_sort[s] > 8) die("more than 8 memo slots on sort %s", sorts[s].name);
     sorts_memo_slots = slots_of_sort;
+    for (int i = 0; i < nregion_rows; i++) {
+        int c = region_rows[i].ctor;
+        const Ctor *k = &ctors[c];
+        if (native_op_of(c) >= 0) die("region %s: %s has a block", region_rows[i].name, k->name);
+        if (k->memo) die("region %s: %s keeps its results", region_rows[i].name, k->name);
+        ctors[c].region = true;
+    }
 }
 static bool is_pair_list_sort(int s) {
     int nnil = 0, ncons = 0;
@@ -849,6 +895,29 @@ void check_memo_safepoint(const bool *reaches) {
     for (int i = 0; i < nmemo_rows; i++)
         if (reaches && reaches[memo_rows[i].ctor]) die("memo %s: %s reaches the safepoint", memo_rows[i].name, ctors[memo_rows[i].ctor].name);
 }
+/* a region frees what its call allocates and its value does not reach, so it reaches neither the
+ * safepoint (a collection there empties the young space under it) nor a judgment that keeps its
+ * results (a kept result would be freed with the region) */
+void check_region_reach(const bool *reaches_safepoint) {
+    if (!nregion_rows) return;
+    bool *keeps = xcalloc((size_t)(nctors ? nctors : 1), 1);
+    for (int i = 0; i < nmemo_rows; i++) keeps[memo_rows[i].ctor] = true;
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (int i = 0; i < nrules; i++) {
+            const Rule *r = &rules[i];
+            if (keeps[r->head]) continue;
+            for (int j = 0; j < r->np; j++)
+                if (!r->p[j].relation && keeps[r->p[j].src->ctor]) { keeps[r->head] = true; changed = true; break; }
+        }
+    }
+    for (int i = 0; i < nregion_rows; i++) {
+        int c = region_rows[i].ctor;
+        if (reaches_safepoint && reaches_safepoint[c]) die("region %s: %s reaches the safepoint", region_rows[i].name, ctors[c].name);
+        if (keeps[c]) die("region %s: %s reaches a judgment that keeps its results", region_rows[i].name, ctors[c].name);
+    }
+    free(keeps);
+}
 
 int native_op_of(int c) { for (int i = 0; i < nnative_ops; i++) if (native_ops[i].ctor == c) return i; return -1; }
 int law_of(int c) { for (int i = 0; i < nlaws; i++) if (laws[i].ctor == c) return i; return -1; }
@@ -869,6 +938,9 @@ void write_census_blocks(const char *path) {
     for (int i = 0; i < nmemo_rows; i++)
         fprintf(o, "  %-22s %-26s %5d  %-8s %-30s %s\n", memo_rows[i].name, ctors[memo_rows[i].ctor].name, ctors[memo_rows[i].ctor].nrules,
                 memo_rows[i].label, "(memo)", memo_rows[i].why);
+    for (int i = 0; i < nregion_rows; i++)
+        fprintf(o, "  %-22s %-26s %5d  %-8s %-30s %s\n", region_rows[i].name, ctors[region_rows[i].ctor].name, ctors[region_rows[i].ctor].nrules,
+                region_rows[i].label, "(region)", region_rows[i].why);
     for (int i = 0; i < nlaws; i++) {
         if (laws[i].kind == LAW_JOIN_UNIT)
             fprintf(o, "  %-22s %-26s %5d  %-8s law %s(x,x)=x, unit %s; %s\n", laws[i].name ? laws[i].name : "", ctors[laws[i].ctor].name,
@@ -892,8 +964,15 @@ void write_census_blocks(const char *path) {
 void write_block_table(const char *path, const char *mode) {
     FILE *o = fopen(path, mode);
     if (!o) die("cannot write %s", path);
-    for (int s = 0; s < nsorts; s++)
-        if (sorts[s].native) fprintf(o, "(rep \"%s\" \"%s\")\n", sorts[s].name, sort_rep(s));
+    for (int s = 0; s < nsorts; s++) {
+        if (!sorts[s].native) continue;
+        fprintf(o, "(rep \"%s\" \"%s\"", sorts[s].name, sort_rep(s));
+        if (sorts[s].native == RC_REP_ATOMS) {   /* its expression constructor, and its empty one */
+            fputc(' ', o); fput_quoted(o, ctors[sorts[s].rp[3]].name);
+            for (int c = 0; c < nctors; c++) if (ctors[c].sort == s && ctors[c].lit == LIT_EMPTY) { fputc(' ', o); fput_quoted(o, ctors[c].name); break; }
+        }
+        fputs(")\n", o);
+    }
     for (int s = 0; s < nsorts; s++)
         if (sorts[s].source) {
             fprintf(o, "(atoms-source \"%s\"", sorts[s].name);
@@ -914,9 +993,15 @@ void write_block_table(const char *path, const char *mode) {
         write_rule_labels(o, memo_rows[i].ctor);
         fputs(")\n", o);
     }
+    for (int i = 0; i < nregion_rows; i++)
+        fprintf(o, "(region \"%s\" \"%s\" \"%s\" \"%s\")\n", region_rows[i].name, ctors[region_rows[i].ctor].name, region_rows[i].label,
+                region_rows[i].why);
     for (int i = 0; i < ntest_rows; i++)
         fprintf(o, "(test \"%s\" \"%s\" (%s) \"%s\" \"%s\")\n", test_rows[i].name, test_rows[i].relation, test_kind_name[test_rows[i].kind],
                 test_rows[i].label, test_rows[i].why);
+    for (int i = 0; i < nfold_rows; i++)
+        fprintf(o, "(fold \"%s\" \"%s\" (%s) \"%s\" \"%s\")\n", fold_rows[i].name, ctors[fold_rows[i].ctor].name, fold_kind_name[fold_rows[i].kind],
+                fold_rows[i].label, fold_rows[i].why);
     for (int i = 0; i < nlaws; i++) {
         fprintf(o, "(law \"%s\" \"%s\" \"%s\" \"%s\" \"%s\"", laws[i].name ? laws[i].name : "", ctors[laws[i].ctor].name,
                 ctors[laws[i].result].name, laws[i].label ? laws[i].label : "", laws[i].why ? laws[i].why : "");
@@ -929,17 +1014,17 @@ void write_block_table(const char *path, const char *mode) {
 /* ---- test components ----
  * A test answers the queries of a relation whose every argument is bound, on an atoms sort.  The
  * analysis (check.c) knows each test's algebra: term-equal is unification, term-different fails on
- * two identical terms, a test and its complement never both hold on the same arguments, and an
- * integer test on literals is decided. */
-const char *const test_kind_name[TEST_KINDS] = {"term-equal", "term-different", "int-less", "int-not-less", "int-gap", "int-no-gap",
-                                                "unicode-scalar", "non-unicode-scalar"};
+ * two identical terms, ctor-different on two terms of one constructor, a test and its complement
+ * never both hold on the same arguments, and an integer test on literals is decided. */
+const char *const test_kind_name[TEST_KINDS] = {"term-equal", "term-different", "head-apart", "int-less", "int-not-less", "int-gap", "int-no-gap",
+                                                "unicode-scalar", "non-unicode-scalar", "ctor-different"};
 int test_of(const char *relation, int arity) {
     for (int i = 0; i < ntest_rows; i++) if (!strcmp(test_rows[i].relation, relation) && test_rows[i].arity == arity) return i;
     return -1;
 }
 int test_complement(int kind) {
-    static const int comp[TEST_KINDS] = {TEST_DIFFERENT, TEST_EQUAL, TEST_INT_NOT_LESS, TEST_INT_LESS, TEST_INT_NO_GAP, TEST_INT_GAP,
-                                         TEST_NON_SCALAR, TEST_SCALAR};
+    static const int comp[TEST_KINDS] = {TEST_DIFFERENT, TEST_EQUAL, -1, TEST_INT_NOT_LESS, TEST_INT_LESS, TEST_INT_NO_GAP, TEST_INT_GAP,
+                                         TEST_NON_SCALAR, TEST_SCALAR, -1};
     return comp[kind];
 }
 /* an integer test on integers v[0], v[1] (the equality tests are decided by the analysis on terms) */
@@ -955,6 +1040,26 @@ bool test_holds_on(int kind, const int64_t *v) {
     }
 }
 /* every test row names a relation the rules query, of the test's arity, on the module's atoms sort */
+const char *const fold_kind_name[FOLD_KINDS] = {"", "expression", "append", "cons", "boolean true", "boolean false"};
+/* the fold rows: each judgment a block (what runs where its arguments are not ground) of the module's atoms
+ * sort, of the arity its operation takes */
+void apply_folds(void) {
+    int atoms = -1;
+    for (int s = 0; s < nsorts; s++) if (sorts[s].native == RC_REP_ATOMS) atoms = s;
+    for (int i = 0; i < nfold_rows; i++) {
+        const FoldRow *f = &fold_rows[i];
+        Ctor *k = &ctors[f->ctor];
+        if (atoms < 0) die("fold %s: the module has no atoms sort", f->name);
+        if (native_op_of(f->ctor) < 0) die("fold %s: %s has no block (what runs where its arguments are not ground)", f->name, k->name);
+        if (k->fold) die("fold %s: %s has two fold rows", f->name, k->name);
+        if (k->sort != atoms) die("fold %s: %s's value is not of the atoms sort", f->name, k->name);
+        for (int a = 0; a < k->arity; a++) if (k->asort[a] != atoms) die("fold %s: argument %d of %s is not of the atoms sort", f->name, a, k->name);
+        int want = f->kind == FOLD_APPEND || f->kind == FOLD_CONS ? 2 : f->kind == FOLD_EXPRESSION ? -1 : 0;
+        if (want >= 0 ? k->arity != want : k->arity < 1) die("fold %s: %s takes %d arguments, %s takes %s", f->name, k->name, k->arity,
+                                                              fold_kind_name[f->kind], want < 0 ? "one or more" : want ? "two" : "none");
+        k->fold = f->kind;
+    }
+}
 void apply_tests(void) {
     int atoms = -1;
     for (int s = 0; s < nsorts; s++) if (sorts[s].native == RC_REP_ATOMS) atoms = s;

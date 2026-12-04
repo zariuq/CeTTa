@@ -1,3 +1,21 @@
+MM0K_GEN = native/mm0_module/generated
+MM0K_RULEC_OUTPUTS = $(addprefix $(MM0K_GEN)/,mm0k_module.c mm0k_module_ids.h MM0Kernel.dag census.txt)
+$(MM0K_RULEC_OUTPUTS) &: $(MM0K_GEN)/MM0Kernel.wire native/mm0_module/mm0k.bindings native/mm0/build.mk $(RULEC_TRACKED_DEPS) | $(RULEC_BIN) $(RULEC_VALIDATE_BIN)
+	$(call rulec_tracked_module,$(MM0K_GEN),MM0Kernel,mm0k_module.c,mm0k_module_ids.h,--functional --cache-constants --bindings native/mm0_module/mm0k.bindings)
+$(MM0K_GEN)/mm0k_instance_names.h: $(MM0K_RULEC_OUTPUTS) native/mm0/mm0_kernel_instance.c native/mm0_module/mm0k.exports \
+		native/mm0/mm0_compiled_kernel.c native/mm0/mm0_host_views.inc native/rule_module/rc_kernel_instance.inc $(wildcard native/mm0/*.h) $(RULEC_INSTANCE_DEPS)
+	$(call rulec_instance_names,native/mm0/mm0_kernel_instance.c,mmk_,$(shell cat native/mm0_module/mm0k.exports))
+$(foreach variant,o stage0.o runtime-stats.o,native/mm0/mm0_kernel_instance.$(BUILD_OBJ_TAG).$(variant)): $(MM0K_GEN)/mm0k_instance_names.h $(MM0K_RULEC_OUTPUTS)
+
+MM0S_GEN = native/mm0_spec_module/generated
+MM0S_RULEC_OUTPUTS = $(addprefix $(MM0S_GEN)/,mm0s_module.c mm0s_module_ids.h MM0Spec.dag census.txt)
+$(MM0S_RULEC_OUTPUTS) &: $(MM0S_GEN)/MM0Spec.wire native/mm0_spec_module/mm0s.bindings native/mm0/build.mk $(RULEC_TRACKED_DEPS) | $(RULEC_BIN) $(RULEC_VALIDATE_BIN)
+	$(call rulec_tracked_module,$(MM0S_GEN),MM0Spec,mm0s_module.c,mm0s_module_ids.h,--functional --cache-constants --compact --bindings native/mm0_spec_module/mm0s.bindings)
+$(MM0S_GEN)/mm0s_instance_names.h: $(MM0S_RULEC_OUTPUTS) native/mm0/mm0_spec_instance.c native/mm0_spec_module/mm0s.exports \
+		native/mm0/mm0_spec_compiled.c $(wildcard native/mm0/*.h) $(RULEC_INSTANCE_DEPS)
+	$(call rulec_instance_names,native/mm0/mm0_spec_instance.c,mms_,$(shell cat native/mm0_spec_module/mm0s.exports))
+$(foreach variant,o stage0.o runtime-stats.o,native/mm0/mm0_spec_instance.$(BUILD_OBJ_TAG).$(variant)): $(MM0S_GEN)/mm0s_instance_names.h $(MM0S_RULEC_OUTPUTS)
+
 NATIVE_MM0_CORE_SRC = $(addprefix native/mm0/,mm0_base.c mm0_mmb.c mm0_spec.c mm0_semantic.c)
 NATIVE_MM0_COMPILED_SRC = native/mm0/mm0_kernel_instance.c native/mm0/mm0_spec_instance.c native/mmb_reader_module/mrm_instance.c native/rule_module/rc_hole_ledger.c
 SRC += $(NATIVE_MM0_CORE_SRC) native/mm0/mm0_kernel_instance.c native/mm0/mm0_spec_instance.c native/mm0/mm0_cetta_module.c
@@ -137,6 +155,7 @@ test-native-mm0-alloc: $(NATIVE_MM0_TEST_DIR)/test_alloc_failure
 		$(NATIVE_MM0_FIXTURES)/peano.mmb $(NATIVE_MM0_FIXTURES)/peano.mm0 1
 
 # MM0 through CeTTa's public languages: import, stored proofs, handles.
+test-prime-suite: test-native-mm0-host
 test-native-mm0-host: $(BIN) tests/mm0/test_host.py
 	python3 tests/mm0/test_host.py $(abspath $(BIN))
 

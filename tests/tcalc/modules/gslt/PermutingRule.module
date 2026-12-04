@@ -1,0 +1,15 @@
+Module PermutingRule {
+  Theory Scope() {
+    Types { Proc; Name; }
+    Terms {
+      "Start" . p:Proc |- "start" p : Proc;
+      "Result" . p:Proc |- "result" p : Proc;
+      "Nu" . ^body:[Name -> Proc] |- "nu" body : Proc;
+      "Out" . c:Name, d:Name |- c "!" d : Proc;
+    }
+    Rewrites {
+      "Exchange" . p:Proc |- "Start"("Nu"(^x."Nu"(^y.p))) ~> "Result"("Nu"(^y."Nu"(^x.p)));
+    }
+  }
+  theory Scope()
+}

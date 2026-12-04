@@ -275,7 +275,11 @@ def main():
         checks.check(run.returncode == code, f"CLI status for {args}", run)
         checks.check(fragment in run.stdout + run.stderr, f"CLI diagnosis for {args}", run)
 
-    for language in ("he", "petta", "prime"):
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): a binary without it refuses it by name, and its host
+    # checks run in the build with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
+    for language in ("he", "petta") + (("prime",) if prime_built else ()):
         dag_checks(checks, language)
         checks.equals(language, f'let $k (hol:kernel) (hol:sequent (hol:refl $k {x}))', sequent)
         # Retain more than one registry segment, then resolve every genuine

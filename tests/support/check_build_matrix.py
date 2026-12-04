@@ -139,7 +139,11 @@ def run_case(compiler, profile, arguments, directory, run_id):
         source = case / "smoke.metta"
         source.write_text(SMOKE)
         observations = []
-        for language in ["petta", "he", "prime"]:
+        # Prime is opt-in (ENABLE_LANG_PRIME=1): its smoke runs in a binary built with it.
+        prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], cwd=ROOT, env=environment,
+                               capture_output=True, timeout=30)
+        prime_built = b"Prime is not built into this binary" not in prime.stderr
+        for language in ["petta", "he"] + (["prime"] if prime_built else []):
             observed = subprocess.run([str(binary), "--lang", language, str(source)],
                                       cwd=ROOT, env=environment, capture_output=True,
                                       text=True, timeout=60)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise HOTG and Dedukti through MeTTa and their persistent Transform workers."""
+"""Exercise HOTG and Dedukti through MeTTa and their live Transform issuers."""
 import argparse
 import os
 from pathlib import Path
@@ -48,12 +48,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cetta", type=Path, required=True)
     parser.add_argument("--tcalc", type=Path, required=True, help="directory with the guest workers and pinned HOTG fixture")
+    parser.add_argument("--transport", choices=("native", "worker"), default="native")
+    parser.add_argument("--language", choices=("petta", "he", "prime"), action="append")
     args = parser.parse_args()
     binary, tcalc = args.cetta.resolve(), args.tcalc.resolve()
     sealed = dict(os.environ, TCALC_DK_BIN=str(tcalc/"dk_tcalc"), TCALC_MG_BIN=str(tcalc/"mg_tcalc"))
-    sealed.pop("TCALC_MG_MANIFEST", None)
-    sealed.pop("TCALC_MG_MANIFEST_SHA256", None)
-    pinned = dict(sealed, TCALC_MG_BIN=str(tcalc/"mg_manifest.py"),
+    for key in ("TCALC_MG_MANIFEST", "TCALC_MG_MANIFEST_SHA256",
+                "TCALC_DK_MANIFEST", "TCALC_DK_MANIFEST_SHA256", "TCALC_DK_PROFILE",
+                "TCALC_GUEST_TRANSPORT"):
+        sealed.pop(key, None)
+    if args.transport == "worker":
+        sealed["TCALC_GUEST_TRANSPORT"] = "worker"
+    else:
+        sealed.update(TCALC_MG_BIN="/no-such-tcalc-worker/mg", TCALC_DK_BIN="/no-such-tcalc-worker/dk")
+    pinned = dict(sealed, TCALC_MG_BIN=str(tcalc/"mg_manifest.py") if args.transport == "worker" else sealed["TCALC_MG_BIN"],
                   TCALC_MG_MANIFEST=str(tcalc/"mg-controls/live/egal-universe.json"), TCALC_MG_MANIFEST_SHA256=PIN)
     dk = [("s", "dk:tcalc"), ("v", "tcalc:view $s dag"), ("l", "tcalc:view $s flat"), ("f", "tcalc:view $s frames"),
           ("g", "tcalc:node $s EMPTY ()"), ("u", "tcalc:node $s TYPE ()"),
@@ -82,7 +90,7 @@ def main():
         dead = Path(work)/"disconnect"
         dead.write_text('#!/bin/sh\nprintf "READY 1\\n"\nread input\nexit 0\n')
         dead.chmod(0o700)
-        for lang in ("petta", "he", "prime"):
+        for lang in args.language or ("petta", "he", "prime"):
             check(binary, sealed, lang, Path("examples/tcalc_dedukti.metta"),
                   "(dedukti-identity (has-type-A true) (result-register true) (premises true))")
             check(binary, sealed, lang, Path("examples/tcalc_dedukti_conversion.metta"),
@@ -94,9 +102,11 @@ def main():
             check(binary, sealed, lang, query([("s", "mg:tcalc")], f'(tcalc:inspect $s NAMED ("{GRANT}"))'),
                   '(tcalc:refused "NAMED")')
             check(binary, dict(pinned, TCALC_MG_MANIFEST_SHA256="0"*64), lang,
-                  "!(import! &self tcalc)\n!(mg:tcalc)", '(tcalc:unavailable "cannot open Megalodon/HOTG")')
+                  "!(import! &self tcalc)\n!(mg:tcalc)",
+                  '(tcalc:refused "initial guest theory")' if args.transport == "native" else
+                  '(tcalc:unavailable "cannot open Megalodon/HOTG")')
             check(binary, sealed, lang, shared, shared_answer)
-            check(binary, dict(sealed, TCALC_DK_BIN=str(dead)), lang,
+            check(binary, dict(sealed, TCALC_DK_BIN=str(dead), TCALC_GUEST_TRANSPORT="worker"), lang,
                   query([("s", "dk:tcalc"), ("a", "tcalc:node $s EMPTY ()")], "(dropped $a (tcalc:node $s KIND ()))"),
                   '(dropped (tcalc:unavailable "guest worker disconnected") (tcalc:unavailable "guest worker disconnected"))')
             print(f"{lang}: guest sessions, mixed views, scope, sealed handles, declarations, rewrites and authority passed")

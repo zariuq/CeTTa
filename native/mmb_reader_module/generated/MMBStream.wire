@@ -1,3 +1,4 @@
+; source-digest 52c4beed6053b22c81dd6faabde5c2b2aa8c3fdd9bbc276bb15382bbfb5f9bb2
 (wire-module "MMBStream" "Format")
 (TypeDecl "Bit" CarrierAst)
 (TypeDecl "Byte" CarrierAst)

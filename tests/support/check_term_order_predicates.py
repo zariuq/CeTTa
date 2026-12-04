@@ -131,7 +131,10 @@ for profile in ("he", "he-compat", "extended"):
     for canonical in ("0", "1"):
         check("he", profile, case_source, case_expected,
               {"CETTA_HE_CANONICAL_EXECUTION": canonical})
-check("prime", None, """
+# Prime is opt-in (ENABLE_LANG_PRIME=1): its check runs in a binary built with it.
+prime = subprocess.run([binary, "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+if b"Prime is not built into this binary" not in prime.stderr:
+    check("prime", None, """
 !(case ((S K) $z) ((((S K) K) matched) ($other (other $other))))
 """, "[(other ((S K) $z))]\n")
 

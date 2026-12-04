@@ -64,8 +64,11 @@ def main():
             reference, run.stdout, run.stderr)
         checks += len(calls) + 1
     # One small delivery check for each other public result boundary, not a
-    # backend/configuration build matrix.
-    for language in ('he', 'prime'):
+    # backend/configuration build matrix.  Prime is opt-in (ENABLE_LANG_PRIME=1):
+    # its check runs in a binary built with it.
+    prime = subprocess.run([binary, '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
+    prime_built = b'Prime is not built into this binary' not in prime.stderr
+    for language in ('he',) + (('prime',) if prime_built else ()):
         source = '!(import! &self list)\n!(list:factorize ("b" "a" "b"))'
         run = subprocess.run([binary, '--lang', language, '-e', source],
             cwd=ROOT, text=True, capture_output=True, timeout=30)

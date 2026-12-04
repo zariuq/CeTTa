@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from test_parser_artifacts_v1 import run
+from test_parser_artifacts_v1 import run, prime_built
 from test_composable_syntax_v1 import form, lets, text
 from test_lbnf_values_v1 import headed
 from gslt2parse_schema_v1 import StringLiteral, Symbol, parse_sexprs, render
@@ -485,7 +485,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     checks = 0
-    for language in args.language or ("he", "petta", "prime"):
+    for language in args.language or ("he", "petta") + (("prime",) if prime_built(args.cetta.resolve()) else ()):
         bindings = [
             ("$reader", reader_load(args.reader_artifact.resolve() if args.reader_artifact else None)),
             ("$module", form("module:read-file", "$reader", text("recipes"), text(str(ROOT / "tests/module_values/Recipes.module")))),

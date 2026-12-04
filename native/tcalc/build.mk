@@ -12,6 +12,11 @@ TCALC_OWNERSHIP_FLAGS = -- -I. -D_POSIX_C_SOURCE=200809L
 # The MeTTa module, its proof guest sessions, and native CeTTa spaces link into the host.
 SRC += $(TCALC_SRC) native/tcalc/tcalc_cetta_module.c native/tcalc/guest_session.c native/tcalc/guest_manifest.c native/tcalc/tcalc_space.c
 
+# Pinned starting theories use the JSON value reader in every build.
+ifeq ($(ENABLE_JSON_GSLT),0)
+SRC += native/json_direct_v1.c
+endif
+
 TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_surface.h \
 	tcalc_cli.h tcalc_x86.h tcalc_compiled.h tcalc_binder.h tcalc_pool.h tcalc_binary.h x86/ordinary_flat_cesta.h \
 	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
@@ -26,9 +31,18 @@ TCALC_UNIT = native/tcalc/tcalc_core.c native/tcalc/tcalc_store.c native/tcalc/t
 	native/tcalc/tcalc_flat.c native/tcalc/tcalc_kernel.c
 
 ifeq ($(CESTA_BUILD),1)
-$(TCALC_CORE): native/tcalc/tcalc_core.cesta $(TCALC_UNIT) $(TCALC_HEADERS) | $(CESTA)
-	@($(TCALC_OWNERSHIP) -o tcalc_core.export.c.new $(TCALC_OWNERSHIP_FLAGS))
-	@if cmp -s $@.new $@; then rm -f $@.new; touch $@; else mv $@.new $@; fi
+# The export is a tracked generated artifact (tools/generated_artifact.sh): its identity names the core,
+# the unit and its headers and the Cesta tool's own sources, so a fresh checkout uses the export as it is
+# and a change of any of them exports (and checks) the core again.
+TCALC_CORE_INPUTS = native/tcalc/tcalc_core.cesta $(TCALC_UNIT) $(TCALC_HEADERS) \
+	$(sort $(wildcard $(CESTA_SOURCE)/src/*.[ch] $(CESTA_SOURCE)/grammar/* $(CESTA_SOURCE)/presentations/*)) \
+	$(CESTA_SOURCE)/Makefile $(CESTA_SOURCE)/tools/embed.c
+$(TCALC_CORE): $(TCALC_CORE_INPUTS) | $(CESTA)
+	@set -eu; \
+	if sh tools/generated_artifact.sh current $@.identity $@ -- $(TCALC_CORE_INPUTS); then exit 0; fi; \
+	($(TCALC_OWNERSHIP) -o tcalc_core.export.c.new $(TCALC_OWNERSHIP_FLAGS)); \
+	sh tools/generated_artifact.sh publish $@.new $@; \
+	sh tools/generated_artifact.sh record $@.identity -- $(TCALC_CORE_INPUTS)
 endif
 
 # backend x86-flat: the flat_fire runtime image, copied from the compiled tcalc
@@ -310,7 +324,6 @@ tcalc-modules-regenerate: $(BIN)
 	rm -f "$$work/regenerate.metta" "$$work/reading.tcalc"; rmdir "$$work"; \
 	echo "wrote tests/tcalc/modules/megalodon_kernel.tcalc"
 
-# Supply the standalone Tcalc checkout containing the native proof workers.
 # Projects in the shared checkout link the canonical Tcalc issuers into the
 # executable. A separately built archive can be supplied for a source release.
 # Standalone distributions can also install the same versioned provider DSO.
@@ -335,4 +348,4 @@ SRC += native/tcalc/guest_provider_loader.c
 endif
 .PHONY: test-tcalc-live-guests
 test-tcalc-live-guests: $(BIN)
-	python3 tests/tcalc/test_live_guests.py --cetta "$(BIN)" --tcalc "$(TCALC_GUEST_ROOT)"
+	python3 tests/tcalc/test_live_guests.py --cetta "$(BIN)" --tcalc "$(TCALC_GUEST_ROOT)" $(if $(filter 0,$(ENABLE_LANG_PRIME)),--language petta --language he)

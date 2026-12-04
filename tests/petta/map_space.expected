@@ -1,0 +1,67 @@
+true
+true
+true
+(inserted ((apple 1) (pear 2) (plum 3)))
+true
+(held 3)
+(refused DuplicateKey)
+(after-refusal (2))
+(by-key (3))
+(by-value (pear))
+(all-rows ((apple 1) (pear 2) (plum 3)))
+(no-row ())
+true
+(removed ((apple 1) (plum 3)))
+true
+(re-added ((apple 1) (plum 3) (pear 4)))
+false
+(not-held ((apple 1) (plum 3) (pear 4)))
+true
+true
+true
+true
+(replaced ((x 1) (y 20) (z 3)))
+(replaced-key (20))
+true
+(declared-refuse DuplicateKey)
+(unknown-policy UnknownMapPolicy)
+true
+(longer ((a b)))
+(longer-refused DuplicateKey)
+true
+(own-key DuplicateKey)
+true
+true
+(alpha-variant 1)
+(open-key DuplicateKey)
+true
+true
+true
+true
+true
+true
+(shape-keys 2)
+(same-shape true)
+(other-order false)
+true
+(replace-keeps-shape true)
+true
+(shares-after-removal false)
+(removed-keys 1)
+true
+true
+(numbers MapTable)
+(open-keys MapTable)
+(not-a-map (space:map:shape &space(9)))
+true
+true
+true
+(as-ordinary true)
+true
+(ordinary-keeps-both (4 5))
+true
+true
+true
+(strict-rows ((x 10) (y 2)))
+done
+(spaces-held 6000 0)

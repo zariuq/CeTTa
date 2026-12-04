@@ -65,8 +65,8 @@ static void mms_chk_cmp(const char *kind, const char *name, T *a, T *b) {
         abort();
     }
 }
-void rc_native_checked(int op, T *n, T *s) { mms_chk_cmp("native", rc_native_op_name[op], n, s); }
-void rc_law_checked(int law, T *l, T *s) { mms_chk_cmp("law", rc_law_name[law], l, s); }
-void rc_memo_checked(int memo, T *k, T *s) { mms_chk_cmp("memo", rc_memo_name[memo], k, s); }
+void rc_native_checked(int op, T *n, T *s) { mms_chk_cmp("native", rc_native_op_name(op), n, s); }
+void rc_law_checked(int law, T *l, T *s) { mms_chk_cmp("law", rc_law_name(law), l, s); }
+void rc_memo_checked(int memo, T *k, T *s) { mms_chk_cmp("memo", rc_memo_name(memo), k, s); }
 #endif
 #include "native/mm0/mm0_spec_compiled.c"

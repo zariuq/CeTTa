@@ -90,14 +90,22 @@ def main() -> int:
         return 2
 
     source = SOURCE.read_text(encoding="utf-8")
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane and the mutant, read under Prime, run in a
+    # binary built with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
     for lane, args in (
-        ("Prime", ["--lang", "prime"]),
+        (("Prime", ["--lang", "prime"]),) if prime_built else ()
+    ) + (
         ("HE-extended", ["--lang", "he", "--profile", "extended"]),
     ):
         require_exact_positive(run_source(binary, source + PROBES, args), lane)
 
     if source.count(MUTATION_MARKER) != 1:
         raise RuntimeError("default-signature mutation marker drifted")
+    if not prime_built:
+        print("PASS: ABT default declarations have one MeTTa source")
+        return 0
     mutant = source.replace(MUTATION_MARKER, MUTATION_REPLACEMENT)
     mutant_output = run_source(
         binary, mutant + PROBES, ["--lang", "prime"]

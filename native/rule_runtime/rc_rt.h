@@ -40,6 +40,15 @@ enum { RC_SPACE_STATIC = 0, RC_SPACE_YOUNG = 1, RC_SPACE_OLD0 = 2, RC_SPACE_OLD1
 #define RC_FLAG_FWD 1u
 #define RC_FLAG_BYTES 2u
 
+/* Sequence nodes (the atoms representation's expressions, rc_atoms.h): a flat node holds its elements
+ * as its children; a slice (RC_FLAG_SEQ_SLICE) k[1] .. k[1] + k[2] of the flat node k[0]; a cons cell
+ * (RC_FLAG_SEQ_CONS) k[0] before the k[2] - 1 elements of the sequence k[1]; a text (RC_FLAG_SEQ_STR)
+ * the k[2] code points of the string k[0] from its byte k[1] (the numbers immediates). */
+#define RC_FLAG_SEQ_SLICE 32u
+#define RC_FLAG_SEQ_CONS 64u
+#define RC_FLAG_SEQ_STR 128u
+#define RC_FLAG_SEQ (RC_FLAG_SEQ_SLICE | RC_FLAG_SEQ_CONS | RC_FLAG_SEQ_STR)
+
 #define RC_IS_IMM(x) ((((uintptr_t)(x)) & 1u) != 0)
 #define RC_IMM_VAL(x) ((uint64_t)(((uintptr_t)(x)) >> 1))
 #define RC_IMM(v) ((T *)((((uintptr_t)(v)) << 1) | 1u))
@@ -74,6 +83,24 @@ enum { RC_SPACE_STATIC = 0, RC_SPACE_YOUNG = 1, RC_SPACE_OLD0 = 2, RC_SPACE_OLD1
 #endif
 
 /* ---------------------------------------------------------------- allocation */
+/* Under AddressSanitizer, what a region end or a collection at a tail call frees is poisoned (its
+ * survivors go to fresh memory), and allocation unpoisons what it hands out: a reference a collection
+ * did not root faults where it is read.  Without the sanitizer nothing of this is compiled. */
+#if defined(__SANITIZE_ADDRESS__)
+#define RC_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define RC_ASAN 1
+#endif
+#endif
+#ifdef RC_ASAN
+#include <sanitizer/asan_interface.h>
+#define RC_ASAN_UNPOISON(p, n) ASAN_UNPOISON_MEMORY_REGION((p), (n))
+#define RC_ASAN_POISON(p, n) ASAN_POISON_MEMORY_REGION((p), (n))
+#else
+#define RC_ASAN_UNPOISON(p, n) ((void)0)
+#define RC_ASAN_POISON(p, n) ((void)0)
+#endif
 extern RC_HEAP_LOCAL char *rc_hp, *rc_hlim;
 RC_COLD T *rc_alloc_slow(size_t bytes);
 #ifdef RC_PROFILE
@@ -87,10 +114,12 @@ RC_MK_INLINE T *rc_alloc_bytes(size_t b) {
     char *p = rc_hp;
     if (__builtin_expect((size_t)(rc_hlim - p) < b, 0)) return rc_alloc_slow(b);
     rc_hp = p + b;
+    RC_ASAN_UNPOISON(p, b);
     return (T *)p;
 }
+/* a term of N children takes room for one at least: a collector's forwarding pointer goes there */
 RC_MK_INLINE T *rc_mk(uint16_t c, uint32_t n) {
-    T *t = rc_alloc_bytes(sizeof(TH) + (size_t)n * sizeof(T *));
+    T *t = rc_alloc_bytes(sizeof(TH) + (size_t)(n ? n : 1u) * sizeof(T *));
     *(TH *)t = (TH){ c, RC_SPACE_YOUNG, 0, n };
     RC_PROF_OBJ();
     return t;
@@ -103,11 +132,28 @@ static inline T *rc_mk5(uint16_t c, T *a, T *b, T *d, T *e, T *f) { T *t = rc_mk
 static inline T *rc_mk6(uint16_t c, T *a, T *b, T *d, T *e, T *f, T *g) { T *t = rc_mk(c, 6); t->k[0] = a; t->k[1] = b; t->k[2] = d; t->k[3] = e; t->k[4] = f; t->k[5] = g; return t; }
 static inline T *rc_mk7(uint16_t c, T *a, T *b, T *d, T *e, T *f, T *g, T *h) { T *t = rc_mk(c, 7); t->k[0] = a; t->k[1] = b; t->k[2] = d; t->k[3] = e; t->k[4] = f; t->k[5] = g; t->k[6] = h; return t; }
 static inline T *rc_mk8(uint16_t c, T *a, T *b, T *d, T *e, T *f, T *g, T *h, T *i) { T *t = rc_mk(c, 8); t->k[0] = a; t->k[1] = b; t->k[2] = d; t->k[3] = e; t->k[4] = f; t->k[5] = g; t->k[6] = h; t->k[7] = i; return t; }
+static inline T *rc_mk9(uint16_t c, T *k0, T *k1, T *k2, T *k3, T *k4, T *k5, T *k6, T *k7, T *k8) { T *t = rc_mk(c, 9); t->k[0]=k0; t->k[1]=k1; t->k[2]=k2; t->k[3]=k3; t->k[4]=k4; t->k[5]=k5; t->k[6]=k6; t->k[7]=k7; t->k[8]=k8; return t; }
+static inline T *rc_mk10(uint16_t c, T *k0, T *k1, T *k2, T *k3, T *k4, T *k5, T *k6, T *k7, T *k8, T *k9) { T *t = rc_mk(c, 10); t->k[0]=k0; t->k[1]=k1; t->k[2]=k2; t->k[3]=k3; t->k[4]=k4; t->k[5]=k5; t->k[6]=k6; t->k[7]=k7; t->k[8]=k8; t->k[9]=k9; return t; }
+static inline T *rc_mk11(uint16_t c, T *k0, T *k1, T *k2, T *k3, T *k4, T *k5, T *k6, T *k7, T *k8, T *k9, T *k10) { T *t = rc_mk(c, 11); t->k[0]=k0; t->k[1]=k1; t->k[2]=k2; t->k[3]=k3; t->k[4]=k4; t->k[5]=k5; t->k[6]=k6; t->k[7]=k7; t->k[8]=k8; t->k[9]=k9; t->k[10]=k10; return t; }
+static inline T *rc_mk12(uint16_t c, T *k0, T *k1, T *k2, T *k3, T *k4, T *k5, T *k6, T *k7, T *k8, T *k9, T *k10, T *k11) { T *t = rc_mk(c, 12); t->k[0]=k0; t->k[1]=k1; t->k[2]=k2; t->k[3]=k3; t->k[4]=k4; t->k[5]=k5; t->k[6]=k6; t->k[7]=k7; t->k[8]=k8; t->k[9]=k9; t->k[10]=k10; t->k[11]=k11; return t; }
+static inline T *rc_mk13(uint16_t c, T *k0, T *k1, T *k2, T *k3, T *k4, T *k5, T *k6, T *k7, T *k8, T *k9, T *k10, T *k11, T *k12) { T *t = rc_mk(c, 13); t->k[0]=k0; t->k[1]=k1; t->k[2]=k2; t->k[3]=k3; t->k[4]=k4; t->k[5]=k5; t->k[6]=k6; t->k[7]=k7; t->k[8]=k8; t->k[9]=k9; t->k[10]=k10; t->k[11]=k11; t->k[12]=k12; return t; }
+static inline T *rc_mk14(uint16_t c, T *k0, T *k1, T *k2, T *k3, T *k4, T *k5, T *k6, T *k7, T *k8, T *k9, T *k10, T *k11, T *k12, T *k13) { T *t = rc_mk(c, 14); t->k[0]=k0; t->k[1]=k1; t->k[2]=k2; t->k[3]=k3; t->k[4]=k4; t->k[5]=k5; t->k[6]=k6; t->k[7]=k7; t->k[8]=k8; t->k[9]=k9; t->k[10]=k10; t->k[11]=k11; t->k[12]=k12; t->k[13]=k13; return t; }
+static inline T *rc_mk15(uint16_t c, T *k0, T *k1, T *k2, T *k3, T *k4, T *k5, T *k6, T *k7, T *k8, T *k9, T *k10, T *k11, T *k12, T *k13, T *k14) { T *t = rc_mk(c, 15); t->k[0]=k0; t->k[1]=k1; t->k[2]=k2; t->k[3]=k3; t->k[4]=k4; t->k[5]=k5; t->k[6]=k6; t->k[7]=k7; t->k[8]=k8; t->k[9]=k9; t->k[10]=k10; t->k[11]=k11; t->k[12]=k12; t->k[13]=k13; t->k[14]=k14; return t; }
+static inline T *rc_mk16(uint16_t c, T *k0, T *k1, T *k2, T *k3, T *k4, T *k5, T *k6, T *k7, T *k8, T *k9, T *k10, T *k11, T *k12, T *k13, T *k14, T *k15) { T *t = rc_mk(c, 16); t->k[0]=k0; t->k[1]=k1; t->k[2]=k2; t->k[3]=k3; t->k[4]=k4; t->k[5]=k5; t->k[6]=k6; t->k[7]=k7; t->k[8]=k8; t->k[9]=k9; t->k[10]=k10; t->k[11]=k11; t->k[12]=k12; t->k[13]=k13; t->k[14]=k14; t->k[15]=k15; return t; }
 /* any arity, the children in an array */
-static inline T *rc_mkv(uint16_t c, uint32_t n, T *const *k) { T *t = rc_mk(c, n); memcpy(t->k, k, (size_t)n * sizeof(T *)); return t; }
+static inline T *rc_mkv(uint16_t c, uint32_t n, T *const *k) { T *t = rc_mk(c, n); if (n && k) memcpy(t->k, k, (size_t)n * sizeof(T *)); return t; }
 
 /* symbolic representation (the default for every sort) */
 extern const TH rc_nul[];
+/* constructor c's static nullary term rc_nul[c] is its header (c, the static space, no flags, no children):
+ * RC_NULS_<n>(c) are the n of them from c, for the generated table */
+#define RC_NULS_1(c) {(uint16_t)(c), RC_SPACE_STATIC, 0, 0}
+#define RC_NULS_4(c) RC_NULS_1(c), RC_NULS_1((c) + 1), RC_NULS_1((c) + 2), RC_NULS_1((c) + 3)
+#define RC_NULS_16(c) RC_NULS_4(c), RC_NULS_4((c) + 4), RC_NULS_4((c) + 8), RC_NULS_4((c) + 12)
+#define RC_NULS_64(c) RC_NULS_16(c), RC_NULS_16((c) + 16), RC_NULS_16((c) + 32), RC_NULS_16((c) + 48)
+#define RC_NULS_256(c) RC_NULS_64(c), RC_NULS_64((c) + 64), RC_NULS_64((c) + 128), RC_NULS_64((c) + 192)
+#define RC_NULS_1024(c) RC_NULS_256(c), RC_NULS_256((c) + 256), RC_NULS_256((c) + 512), RC_NULS_256((c) + 768)
+#define RC_NULS_4096(c) RC_NULS_1024(c), RC_NULS_1024((c) + 1024), RC_NULS_1024((c) + 2048), RC_NULS_1024((c) + 3072)
 #define RC_TAG_symbolic(x) ((x)->tag)
 #define RC_KID_symbolic(x, i) ((x)->k[(i)])
 #define RC_NUL_symbolic(c) ((T *)&rc_nul[(c)])
@@ -119,6 +165,14 @@ extern const TH rc_nul[];
 #define RC_MK6_symbolic(c, a, b, d, e, f, g) rc_mk6((c), (a), (b), (d), (e), (f), (g))
 #define RC_MK7_symbolic(c, a, b, d, e, f, g, h) rc_mk7((c), (a), (b), (d), (e), (f), (g), (h))
 #define RC_MK8_symbolic(c, a, b, d, e, f, g, h, i) rc_mk8((c), (a), (b), (d), (e), (f), (g), (h), (i))
+#define RC_MK9_symbolic(c, k0, k1, k2, k3, k4, k5, k6, k7, k8) rc_mk9((c), (k0), (k1), (k2), (k3), (k4), (k5), (k6), (k7), (k8))
+#define RC_MK10_symbolic(c, k0, k1, k2, k3, k4, k5, k6, k7, k8, k9) rc_mk10((c), (k0), (k1), (k2), (k3), (k4), (k5), (k6), (k7), (k8), (k9))
+#define RC_MK11_symbolic(c, k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10) rc_mk11((c), (k0), (k1), (k2), (k3), (k4), (k5), (k6), (k7), (k8), (k9), (k10))
+#define RC_MK12_symbolic(c, k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11) rc_mk12((c), (k0), (k1), (k2), (k3), (k4), (k5), (k6), (k7), (k8), (k9), (k10), (k11))
+#define RC_MK13_symbolic(c, k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12) rc_mk13((c), (k0), (k1), (k2), (k3), (k4), (k5), (k6), (k7), (k8), (k9), (k10), (k11), (k12))
+#define RC_MK14_symbolic(c, k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13) rc_mk14((c), (k0), (k1), (k2), (k3), (k4), (k5), (k6), (k7), (k8), (k9), (k10), (k11), (k12), (k13))
+#define RC_MK15_symbolic(c, k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14) rc_mk15((c), (k0), (k1), (k2), (k3), (k4), (k5), (k6), (k7), (k8), (k9), (k10), (k11), (k12), (k13), (k14))
+#define RC_MK16_symbolic(c, k0, k1, k2, k3, k4, k5, k6, k7, k8, k9, k10, k11, k12, k13, k14, k15) rc_mk16((c), (k0), (k1), (k2), (k3), (k4), (k5), (k6), (k7), (k8), (k9), (k10), (k11), (k12), (k13), (k14), (k15))
 #define RC_MKV_symbolic(c, n, k) rc_mkv((c), (n), (k))
 
 /* byte strings on the heap (the atoms representation's strings, symbols and wide integers, told
@@ -150,6 +204,14 @@ static inline T *rc_promised(T *x) { return RC_IS_PROMISE(x) ? rc_promise_force(
 #define RC_MK6_promise RC_MK6_symbolic
 #define RC_MK7_promise RC_MK7_symbolic
 #define RC_MK8_promise RC_MK8_symbolic
+#define RC_MK9_promise RC_MK9_symbolic
+#define RC_MK10_promise RC_MK10_symbolic
+#define RC_MK11_promise RC_MK11_symbolic
+#define RC_MK12_promise RC_MK12_symbolic
+#define RC_MK13_promise RC_MK13_symbolic
+#define RC_MK14_promise RC_MK14_symbolic
+#define RC_MK15_promise RC_MK15_symbolic
+#define RC_MK16_promise RC_MK16_symbolic
 #define RC_MKV_promise RC_MKV_symbolic
 
 /* ------------------------------------------------------------------ failures */
@@ -162,61 +224,77 @@ extern RC_HEAP_LOCAL uint64_t *rc_fail_count;
 
 /* ---------------------------------------------------------------------- trace */
 enum { RC_EV_CONST = 0xE000u, RC_EV_MEMO = 0xE800u, RC_EV_NATIVE = 0xF000u, RC_EV_LAW = 0xF800u, RC_EV_NO_ROW = 0xFFFCu, RC_EV_NO_RULE = 0xFFFDu, RC_EV_TARGET = 0xFFFEu, RC_EV_RECORD = 0xFFFFu };
-extern int rc_trace_on;
-extern uint16_t *rc_trace_buf;
-extern size_t rc_trace_len, rc_trace_cap;
-RC_COLD void rc_trace_flush(void);
-static inline void rc_trace_push(uint16_t e) {
-    if (__builtin_expect(rc_trace_len == rc_trace_cap, 0)) rc_trace_flush();
-    rc_trace_buf[rc_trace_len++] = e;
-}
+/* A run's instrumentation is one word, rc_watch: its byte trace while a trace is on (rc_trace_on), its
+ * budget byte while accounting, a raw limit or an interrupt hook is active.  A rule
+ * tests the word once (RC_RULE), an event the trace's byte, and the work is out of line
+ * (rc_rule_watched, rc_trace_push).  Like the heap, the trace and the budget are one per thread where
+ * the instance defines RC_THREAD_HEAP; there a rule tests a word of the process instead, rc_watching,
+ * how many of the instance's threads have their word on (rc_watch_sync counts a thread in and out when
+ * its word changes): one load without the thread's base, and rc_rule_watched does for the thread
+ * what its own word says, nothing while it is off.  A thread reads the count after its own changes
+ * (they are sequenced before its rules), so a thread that watches always calls; another thread's
+ * change is seen at its next load or later, which changes no thread's charges or events.  The count is
+ * changed and read with relaxed atomic operations.  Both
+ * tests are branches taken seldom (RC_SELDOM): the work's call sits apart from the rule's code, with
+ * no alignment of its own. */
+typedef union { uint32_t any; struct { uint8_t trace, budget; } on; } RcWatch;
+extern RC_HEAP_LOCAL RcWatch rc_watch;
+#define rc_trace_on (rc_watch.on.trace)
+#define RC_SELDOM(c) __builtin_expect_with_probability((c), 1, 0.0001)
+#ifdef RC_THREAD_HEAP
+extern uint32_t rc_watching;
+void rc_watch_sync(void);
+#define RC_WATCHING() (__atomic_load_n(&rc_watching, __ATOMIC_RELAXED) != 0u)
+#else
+#define rc_watch_sync() ((void)0)
+#define RC_WATCHING() (rc_watch.any != 0u)
+#endif
+/* whether this thread's trace is on, for an event's test */
+#define RC_TRACE_ON() RC_SELDOM(rc_trace_on != 0)
+extern RC_HEAP_LOCAL uint16_t *rc_trace_buf;
+extern RC_HEAP_LOCAL size_t rc_trace_len, rc_trace_cap;
+void rc_trace_flush(void);
+/* an event of the trace (a trace is on) */
+__attribute__((noinline)) void rc_trace_push(uint16_t e);
 #ifdef RC_COUNT
 extern RC_HEAP_LOCAL uint64_t *rc_rule_count;
 #define RC_COUNT_RULE(r) (rc_rule_count[(r)]++)
 #else
 #define RC_COUNT_RULE(r) ((void)0)
 #endif
-/* Optional generic rule-step budget (rc_budget.countdown == UINT64_MAX when inactive: a single
- * decrement and predicted-not-taken branch).  When active, interrupt-only and unweighted budgets
- * batch up to 1024 rules per slow-path poll; weighted budgets (rc_budget.weight != NULL) charge
- * rc_budget.weight[r] per rule, failing with "budget exhausted" or "budget interrupted". */
+/* Optional generic rule-step budget.  When active, rule r adds
+ * rc_budget.weight ? rc_budget.weight[r] : 1 to *rc_budget.used; reaching rc_budget.limit (when > 0)
+ * or rc_budget.raw_limit raw rules (when > 0) calls rc_refinement_fail("budget exhausted"), and
+ * interrupt_hook is polled every 1024 rules.  It is set only by rc_budget_set. */
 typedef struct {
-    uint64_t countdown;
     uint64_t *used;
     uint64_t limit;
     const uint8_t *weight;
     uint64_t raw;
     uint64_t raw_limit;
     bool (*interrupt_hook)(void);
-    uint32_t chunk;
-    uint8_t tracing;   /* 1 between rc_trace_start() and rc_trace_stop(); keeps countdown == 1 */
 } RcBudget;
 extern RC_HEAP_LOCAL RcBudget rc_budget;
 extern RC_HEAP_LOCAL uint32_t rc_memo_rec_depth, rc_memo_rec_work;
-_Noreturn RC_COLD void rc_refinement_fail(const char *what);
-_Noreturn RC_COLD void rc_budget_fail_exhausted(void);
-RC_COLD void rc_budget_poll_slow(uint16_t r);
-static inline void rc_budget_flush(void) {
-    if (__builtin_expect(rc_budget.used != (uint64_t *)0 && !rc_budget.weight &&
-                         rc_budget.chunk && rc_budget.countdown < rc_budget.chunk, 0)) {
-        uint64_t done = (uint64_t)rc_budget.chunk - rc_budget.countdown;
-        *rc_budget.used += done;
-        rc_budget.raw += done;
-        rc_budget.chunk = 0u;
-    }
+_Noreturn void rc_refinement_fail(const char *what);
+_Noreturn void rc_budget_fail_exhausted(void);
+void rc_budget_poll_slow(uint64_t raw);
+/* A host may install an interrupt or a raw-rule limit without a work counter. */
+static inline void rc_budget_set(RcBudget b) {
+    rc_budget = b;
+    rc_watch.on.budget = b.used != NULL || b.raw_limit != 0 || b.interrupt_hook != NULL;
+    rc_watch_sync();
 }
-RC_HOT_INLINE void rc_budget_charge(uint16_t r) {
-    if (__builtin_expect(--rc_budget.countdown == 0u, 0))
-        rc_budget_poll_slow(r);
-}
-#define RC_RULE(r) do { RC_COUNT_RULE(r); rc_budget_charge((uint16_t)(r)); } while (0)
-static inline RC_COLD T *rc_no_rule(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_NO_RULE); return (T *)0; }
-static inline RC_COLD T *rc_fail_target(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_TARGET); return (T *)0; }
-static inline RC_COLD T *rc_no_row(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_NO_ROW); return (T *)0; }
+/* rule r's instrumentation while the word is on: the budget charged (as above), then the trace's event */
+__attribute__((noinline)) void rc_rule_watched(uint16_t r);
+#define RC_RULE(r) do { RC_COUNT_RULE(r); if (RC_SELDOM(RC_WATCHING())) rc_rule_watched((uint16_t)(r)); } while (0)
+static inline T *rc_no_rule(int j) { (void)j; RC_COUNT_FAIL(j); if (RC_TRACE_ON()) rc_trace_push(RC_EV_NO_RULE); return (T *)0; }
+static inline T *rc_fail_target(int j) { (void)j; RC_COUNT_FAIL(j); if (RC_TRACE_ON()) rc_trace_push(RC_EV_TARGET); return (T *)0; }
+static inline T *rc_no_row(int j) { (void)j; RC_COUNT_FAIL(j); if (RC_TRACE_ON()) rc_trace_push(RC_EV_NO_ROW); return (T *)0; }
 /* a trial leaf (several pairwise exclusive candidate rules): the rule event is reserved at the start
  * and filled with the rule that applied; while a trial is open the buffer is not flushed (it grows),
  * so the events of a candidate that failed can be dropped */
-extern int rc_trace_hold;
+extern RC_HEAP_LOCAL int rc_trace_hold;
 static inline size_t rc_trial_begin(void) { rc_trace_hold++; size_t m = rc_trace_len; rc_trace_push(0); return m; }
 static inline void rc_trial_end(size_t m, int rule) { rc_trace_buf[m] = (uint16_t)rule; rc_trace_hold--; }
 /* Pending wrappers (tail recursion modulo a wrapper).  A rule whose last two steps are t := J(...)
@@ -244,10 +322,34 @@ static inline __attribute__((always_inline)) T *rc_pend_unwind(size_t mark, T *v
     if (v == RC_STOPPED) return v;   /* a stopped run keeps its frames for rc_resume */
     return rc_pend_depth > mark ? rc_pend_apply(mark, v) : v;
 }
+/* The module's names (its sorts', constructors', rules', layers', native operations', laws', memo tables'
+ * and relations'): each string once in one blob, rc_names (written in pieces of whole names, the members of
+ * one struct, so that no string literal is longer than ISO C asks a compiler to take), and a name table an
+ * offset into it per entry,
+ * so that a name costs no load-time relocation (a pointer in a position-independent binary does);
+ * rc_ctor_name(c) is constructor c's name, and so on */
+struct RcNames;   /* the module's: its names in pieces, one array of bytes */
+extern const struct RcNames rc_names_s;
+#define rc_names ((const char *)(const void *)&rc_names_s)
+extern const uint32_t rc_sort_name_off[], rc_ctor_name_off[], rc_rule_label_off[], rc_layer_name_off[],
+    rc_native_op_name_off[], rc_native_op_block_off[], rc_native_op_label_off[], rc_native_op_justification_off[],
+    rc_law_name_off[], rc_law_label_off[], rc_law_justification_off[], rc_memo_name_off[], rc_relation_name_off[];
+#define rc_sort_name(s) (rc_names + rc_sort_name_off[(s)])
+#define rc_ctor_name(c) (rc_names + rc_ctor_name_off[(c)])
+#define rc_rule_label(r) (rc_names + rc_rule_label_off[(r)])
+#define rc_layer_name(l) (rc_names + rc_layer_name_off[(l)])
+#define rc_native_op_name(i) (rc_names + rc_native_op_name_off[(i)])
+#define rc_native_op_block(i) (rc_names + rc_native_op_block_off[(i)])
+#define rc_native_op_label(i) (rc_names + rc_native_op_label_off[(i)])
+#define rc_native_op_justification(i) (rc_names + rc_native_op_justification_off[(i)])
+#define rc_law_name(i) (rc_names + rc_law_name_off[(i)])
+#define rc_law_label(i) (rc_names + rc_law_label_off[(i)])
+#define rc_law_justification(i) (rc_names + rc_law_justification_off[(i)])
+#define rc_memo_name(i) (rc_names + rc_memo_name_off[(i)])
+#define rc_relation_name(i) (rc_names + rc_relation_name_off[(i)])
 /* relations the rules query: their rows are host data; a query with every argument bound holds when
  * the host has the row (no host: no rows) */
 extern const int rc_nrelations;
-extern const char *const rc_relation_names[];
 extern bool (*rc_relation_hook)(int rel, int n, T *const *args);
 static inline bool rc_relation_holds(int rel, int n, T *const *args) { return rc_relation_hook && rc_relation_hook(rel, n, args); }
 
@@ -298,6 +400,55 @@ extern RC_HEAP_LOCAL size_t rc_root_nslots;
 void rc_major_now(int nroots);
 void rc_walk_live(int nroots, void (*fn)(T *child, void *ctx), void *ctx);
 
+/* Regions.  A call of a pure judgment allocates its value and its garbage in the young space after
+ * the point where it began; nothing allocated before that point points into what it allocates
+ * (terms are immutable and younger than their children), and once the call has returned nothing
+ * but its value does (the pending frames it pushed are applied; its callers hold only older terms).
+ * rc_region_end keeps of that allocation what the value reaches (copied, in the order it reaches
+ * them) and frees the rest: the young space is put back to the region's beginning.  A region whose
+ * allocation is small is left as it is (its garbage joins the enclosing region's).  A host holding
+ * young terms across a call of the module is safe as long as it began the region after making
+ * them. */
+typedef struct { void *chunk; char *hp; } RcRegion;
+RcRegion rc_region_begin(void);
+T *rc_region_end(const RcRegion *region, T *value);
+/* the same for a value returned as its constructor and fields, never allocated: ROOTS (N of them,
+ * each NULL or a value) are its fields, updated */
+void rc_region_end_roots(const RcRegion *region, T **roots, int n);
+/* a host's view of a region's call that has no value (JUDGMENT, its N arguments): a diagnosis */
+extern RC_HEAP_LOCAL void (*rc_no_value_hook)(int judgment, int n, T *const *args);
+
+/* Collection at tail calls, inside regions.  A call that is not a tail call sets a mark, the point of
+ * the young space where it began (RC_TC_CALL), and puts its caller's back when it returns: everything
+ * the callers below it hold is older than the mark.  At a tail call nothing of the caller is live but
+ * the callee's arguments, so what the chain of tail calls since the mark allocated and those arguments
+ * do not reach is garbage: rc_tail_collect keeps what they reach (copied back to the mark) and frees
+ * the rest.  The mark stays where it is, and the next collection is due once the chain has allocated
+ * as much again as survived (and RC_TC_FIRST at least): every byte allocated is copied a bounded
+ * number of times on average, and a loop holds at most about twice what it keeps.  Emitted by rulec in
+ * the judgments regions reach (they reach neither the safepoint nor a memo); a host's slots or a native
+ * store's cells may point into the young space, so then nothing is collected. */
+typedef struct { char *mark, *check; size_t left, due; } RcTailMark;
+extern RC_HEAP_LOCAL RcTailMark rc_tc;
+#define RC_TC_ARGS 64
+extern RC_HEAP_LOCAL T *rc_tc_args[RC_TC_ARGS];
+#ifndef RC_TC_FIRST
+#define RC_TC_FIRST ((size_t)1 << 20)
+#endif
+static inline __attribute__((always_inline)) void rc_tc_enter(void) {
+    rc_tc.mark = rc_tc.check = rc_hp;
+    rc_tc.left = rc_tc.due = RC_TC_FIRST;
+}
+/* (the call's value a term, or a value returned as its constructor and fields) */
+#define RC_TC_CALL(e) ({ RcTailMark rc_tm__ = rc_tc; rc_tc_enter(); __auto_type rc_tv__ = (e); rc_tc = rc_tm__; rc_tv__; })
+/* a call under no mark: nothing its tail calls reach collects until a call sets one */
+#define RC_TC_NONE(e) ({ RcTailMark rc_tm__ = rc_tc; rc_tc = (RcTailMark){0}; __auto_type rc_tv__ = (e); rc_tc = rc_tm__; rc_tv__; })
+/* whether the chain may have allocated enough since its mark (or the last check) to collect */
+static inline __attribute__((always_inline)) bool rc_tc_due(void) { return (size_t)(rc_hp - rc_tc.check) >= rc_tc.left; }
+/* the chain's garbage since the mark freed, rc_tc_args[0 .. n) its roots (updated), when enough has
+ * been allocated since the last collection; else the next check moved on */
+void rc_tail_collect(int n);
+
 /* a zeroed table for a component's lookups (freed with free); a large one is backed by large pages
  * where the system has them (random lookups: fewer translation misses).  NULL when out of memory. */
 void *rc_alloc_table(size_t bytes);
@@ -319,6 +470,8 @@ typedef struct {
     uint64_t young_peak;         /* young space in use at a safepoint, at most */
     uint64_t gc_ns;
     uint64_t trace_events, trace_flushes;
+    uint64_t regions_kept, region_kept_bytes, region_freed_bytes;   /* rc_region_end */
+    uint64_t tail_collections, tail_kept_bytes, tail_freed_bytes;    /* rc_tail_collect */
 } RcStats;
 extern RC_HEAP_LOCAL RcStats rc_stats;
 void rc_runtime_init(size_t young_chunk);
@@ -339,6 +492,7 @@ typedef struct RcHeap {
     size_t pend_depth, pend_cap, stop_mark;
     T **root_slots;
     size_t root_nslots;
+    RcTailMark tc;
 } RcHeap;
 void rc_heap_swap(RcHeap *h);
 void rc_heap_free(RcHeap *h);

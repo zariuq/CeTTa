@@ -1143,6 +1143,48 @@ static void test_fuel_interrupt(void) {
     hol_kernel_free(k);
 }
 
+/* Pin the weighted rule count and interrupt cadence of the hosted-view kernel.
+ * The substitution walks f applied 3000 times. Exactly the indicated fuel
+ * completes it; one unit less interrupts the very same call. The poll count
+ * also observes unweighted rule firings (one poll every 1024 raw firings). */
+static uint64_t g_fuel_polls;
+static bool counting_poll(void *context) {
+    (void)context;
+    g_fuel_polls++;
+    return false;
+}
+static HolStatus fuel_exact_run(uint64_t fuel, uint64_t *polls, HolReason *why) {
+    HolKernel *k = hol_kernel_new(NULL);
+    HolRef env, Ab, x, y, f, t, th, out;
+    hol_env_bare(k, &env);
+    hol_mk_vartype(k, "A", &Ab);
+    hol_mk_var(k, "x", Ab, &x);
+    hol_mk_var(k, "y", Ab, &y);
+    HolRef args[2] = {Ab, Ab}, fty;
+    hol_mk_type(k, env, "fun", args, 2, &fty);
+    hol_mk_var(k, "f", fty, &f);
+    t = x;
+    for (int i = 0; i < 3000; i++) hol_mk_comb(k, f, t, &t);
+    hol_REFL(k, t, &th);
+    HolRef pr[2] = {y, x};
+    hol_set_fuel(k, fuel);
+    hol_set_interrupt_poll(k, counting_poll, NULL);
+    g_fuel_polls = 0;
+    HolStatus s = hol_INST(k, pr, 1, th, &out);
+    *polls = g_fuel_polls;
+    *why = hol_last_reason(k);
+    hol_kernel_free(k);
+    return s;
+}
+
+static void test_fuel_exact(void) {
+    SECTION("fuel-exact");
+    uint64_t polls;
+    HolReason why;
+    CHECK(fuel_exact_run(12007, &polls, &why) == HOL_OK && polls == 30);
+    CHECK(fuel_exact_run(12006, &polls, &why) == HOL_INTERRUPTED && why == HOL_R_FUEL && polls == 30);
+}
+
 static void *deep_thread(void *arg) {
     (void)arg;
     HolConfig cfg;
@@ -1349,6 +1391,7 @@ int main(void) {
     test_fault_injection();
     test_collisions();
     test_fuel_interrupt();
+    test_fuel_exact();
     test_deep();
     setup(NULL);
     test_export_roundtrip();

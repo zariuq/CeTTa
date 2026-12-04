@@ -83,6 +83,11 @@ run_case() {
 }
 
 run_case HE "$he_stdout" "$he_stderr" --lang he --profile extended
-run_case Prime "$prime_stdout" "$prime_stderr" --lang prime
-
-echo "PASS: wide typed-call stack regression width=$width (HE and Prime)"
+# Prime is opt-in (ENABLE_LANG_PRIME=1): its case runs in a binary built with it.
+case $("$cetta" --lang prime -e '!(+ 1 2)' 2>&1 >/dev/null || true) in
+  *'Prime is not built into this binary'*)
+    echo "PASS: wide typed-call stack regression width=$width (HE)" ;;
+  *)
+    run_case Prime "$prime_stdout" "$prime_stderr" --lang prime
+    echo "PASS: wide typed-call stack regression width=$width (HE and Prime)" ;;
+esac

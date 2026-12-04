@@ -38,6 +38,7 @@ int rulec_main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--safepoint") && i + 1 < argc) safepoint_name = argv[++i];
         else if (!strcmp(argv[i], "--no-musttail")) no_musttail = true;
+        else if (!strcmp(argv[i], "--collection-report") && i + 1 < argc) collection_report = argv[++i];
         else if (!strcmp(argv[i], "--census-only")) census_only = true;
         else if (!strcmp(argv[i], "--functional")) functional_only = true;
         else if (!strcmp(argv[i], "--cache-constants")) cache_constants = true;
@@ -71,6 +72,7 @@ int rulec_main(int argc, char **argv) {
     check_reps();
     apply_tests();
     apply_blocks();
+    apply_folds();
     for (int i = 0; i < nos; i++) {
         char *s = xstrdup(native_op_specs[i]), *eq = strchr(s, '='), *colon;
         if (!eq) die("bad --native-op");
@@ -79,8 +81,9 @@ int rulec_main(int argc, char **argv) {
         if (colon) *colon = 0;
         int c = map_get(&ctor_map, s);
         if (c < 0 || !ctors[c].defined) die("--native-op: %s is not a judgment", s);
-        native_ops[nnative_ops++] = (NativeOp){c, eq + 1, colon ? colon + 1 : NULL, xstrdup(s),
+        NativeOp op = {c, eq + 1, colon ? colon + 1 : NULL, xstrdup(s),
             colon && !strncmp(colon + 1, "proved", 6) ? "proved" : colon && !strncmp(colon + 1, "trusted", 7) ? "trusted" : "checked", NULL};
+        VEC_PUSH(native_ops, nnative_ops, native_op_cap, op);
     }
     assign_layers();
     build_dags();
@@ -112,7 +115,9 @@ int rulec_main(int argc, char **argv) {
         if (native_op_of(c) >= 0) die("block: %s may give several results", ctors[c].name);
         if (law_of(c) >= 0) die("law: %s may give several results", ctors[c].name);
         if (c == safepoint_ctor) die("safepoint: %s may give several results", ctors[c].name);
+        if (ctors[c].region) die("region: %s may give several results", ctors[c].name);
     }
+    if (safepoint_ctor >= 0 && ctors[safepoint_ctor].region) die("region: %s is the safepoint", ctors[safepoint_ctor].name);
     if (nerrors) { fprintf(stderr, "rulec: %d check failures; nothing emitted\n", nerrors); rulec_die_jump = NULL; return 1; }
     int nj = 0, nnd = 0;
     for (int c = 0; c < nctors; c++) if (ctors[c].defined) { nj++; if (ctors[c].nondet) nnd++; }

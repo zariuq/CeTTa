@@ -21,4 +21,8 @@ bool cetta_re_v1_compile(CettaReCompilerV1 *, Arena *, Atom *pattern,
 bool cetta_re_v1_compile_named(CettaReCompilerV1 *, Arena *, Atom *, const char *const *names,
     uint32_t group_len, const CettaReRangeV1 *, uint32_t, uint32_t, uint64_t,
     CettaReProgramV1 **, CettaDeterministicEquationStatusV1 *, char *, size_t);
+/* As named, BACKTRACKING the program's selection (CettaReProgramSpecV1.backtracking). */
+bool cetta_re_v1_compile_selected(CettaReCompilerV1 *, Arena *, Atom *, const char *const *names,
+    uint32_t group_len, const CettaReRangeV1 *, uint32_t, uint32_t, uint64_t, bool backtracking,
+    CettaReProgramV1 **, CettaDeterministicEquationStatusV1 *, char *, size_t);
 #endif

@@ -1,0 +1,16 @@
+Module GuardedPermutingRule {
+  Theory Scope() {
+    Types { Proc; Name; }
+    Terms {
+      "Start" . k:Proc, p:Proc |- "start" k p : Proc;
+      "Key" . |- "key" : Proc;
+      "Result" . p:Proc |- "result" p : Proc;
+      "Nu" . ^body:[Name -> Proc] |- "nu" body : Proc;
+      "Out" . c:Name, d:Name |- c "!" d : Proc;
+    }
+    Rewrites {
+      "Exchange" . p:Proc, k:Proc | "Allowed"(k) |- "Start"(k, "Nu"(^x."Nu"(^y.p))) ~> "Result"("Nu"(^y."Nu"(^x.p)));
+    }
+  }
+  theory Scope()
+}

@@ -171,7 +171,10 @@ def main():
         needle = "".join(rng.choice("abiKs.") for _ in range(rng.randrange(0, 9)))
         search_cases.append((text, needle))
 
-    for language in args.language or ("he", "petta", "prime"):
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
+    for language in args.language or ("he", "petta") + (("prime",) if prime_built else ()):
         for name, marker in (
             ("utf8_chunks_positive", b"Utf8Chunks"),
             ("utf8_empty_positive", b"Utf8Empty"),

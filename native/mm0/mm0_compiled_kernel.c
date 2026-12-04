@@ -159,7 +159,7 @@ static void mmk_init_weights(void) {
     for (int r = 0; r < RC_NRULES; ++r) {
         if (rc_rule_head[r] == C_mmb_run_unify ||
             (rc_rule_head[r] == C_mmb_step_proofs_go &&
-             strcmp(rc_rule_label[r], "sp-go-nil") != 0)) {
+             strcmp(rc_rule_label(r), "sp-go-nil") != 0)) {
             g_mmk_weights[r] = 1u;
         }
     }

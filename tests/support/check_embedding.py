@@ -150,7 +150,10 @@ def main():
 (= (tensor:cosine-retrieve ExtensionQuery ExtensionVector 1) ExtendedRetrieval)
 '''
     checks=0
-    for language,profile_mode in [('petta',None),('petta','extended'),('he','extended'),('prime',None)]:
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(args.cetta.resolve()), '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
+    prime_built = b'Prime is not built into this binary' not in prime.stderr
+    for language,profile_mode in [('petta',None),('petta','extended'),('he','extended')]+([('prime',None)] if prime_built else []):
         library='(library embedding)' if language.startswith('petta') else 'embedding'
         source=f'!(import! &self {library})\n'+helpers
         source+=''.join(f'!(let $actual{i} {body} (== $actual{i} {expected}))\n' for i,(body,expected) in enumerate(cases))

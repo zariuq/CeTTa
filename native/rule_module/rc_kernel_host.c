@@ -77,7 +77,7 @@ void rc_kh_dump_profile(FILE *out) {
         }
         if (best < 0)
             break;
-        fprintf(out, "  %-24s %12llu (%5.1f%%)\n", rc_ctor_name[best],
+        fprintf(out, "  %-24s %12llu (%5.1f%%)\n", rc_ctor_name(best),
                 (unsigned long long)by_head[best],
                 total ? (100.0 * (double)by_head[best] / (double)total) : 0.0);
         by_head[best] = 0;
@@ -235,19 +235,11 @@ void rc_kh_unregister_client_locked(RcKhClient *client) {
     }
 }
 
-static inline void kh_budget_disarm(void) {
-    rc_budget_flush();
-    rc_budget.countdown = rc_budget.tracing ? 1u : UINT64_MAX;
-    rc_budget.chunk = 0u;
-    rc_budget.used = NULL;
-    rc_budget.weight = NULL;
-}
-
 void rc_kh_call_begin_locked(void) {
     g_kh_fail_msg = NULL;
     g_kh_jmp_active = false;
-    if (__builtin_expect(rc_budget.chunk != 0u, 0))
-        kh_budget_disarm();
+    if (__builtin_expect(rc_watch.on.budget != 0, 0))
+        rc_budget_set((RcBudget){0});
 }
 
 void rc_kh_jmp_arm_locked(void) {
@@ -263,8 +255,8 @@ const char *rc_kh_fail_msg(void) {
 }
 
 void rc_kh_finish_locked(bool failed) {
-    if (__builtin_expect(rc_budget.chunk != 0u, 0))
-        kh_budget_disarm();
+    if (__builtin_expect(rc_watch.on.budget != 0, 0))
+        rc_budget_set((RcBudget){0});
     g_kh_jmp_active = false;
     if (!g_kh_inited) {
         rc_runtime_reset();
@@ -284,37 +276,12 @@ void rc_kh_finish_locked(bool failed) {
 void rc_kh_budget_setup(uint64_t *used, uint64_t limit, uint64_t raw_limit,
                         const uint8_t *weight, bool (*interrupt_hook)(void)) {
     if (__builtin_expect((limit | raw_limit | (uint64_t)(uintptr_t)interrupt_hook) == 0u, 1)) {
-        if (__builtin_expect(rc_budget.chunk != 0u, 0))
-            kh_budget_disarm();
+        if (__builtin_expect(rc_watch.on.budget != 0, 0))
+            rc_budget_set((RcBudget){0});
         return;
     }
-    rc_budget.limit = limit;
-    rc_budget.weight = weight;
-    rc_budget.raw = 0u;
-    rc_budget.raw_limit = raw_limit;
-    rc_budget.interrupt_hook = interrupt_hook;
-    if (weight) {
-        rc_budget.used = used;
-        rc_budget.chunk = 1u;
-        rc_budget.countdown = 1u;
-    } else if (limit == 0u && raw_limit == 0u) {
-        /* Interrupt-only mode: poll every 1024 rules with zero per-rule fuel overhead. */
-        rc_budget.used = NULL;
-        rc_budget.chunk = rc_budget.tracing ? 1u : 1024u;
-        rc_budget.countdown = rc_budget.chunk;
-    } else {
-        rc_budget.used = used;
-        uint64_t ch = rc_budget.tracing ? 1u : 1024u;
-        if (limit && used) {
-            uint64_t u = *used;
-            uint64_t rem = u < limit ? limit - u : 1u;
-            if (rem < ch) ch = rem;
-        }
-        if (raw_limit && raw_limit + 1u < ch)
-            ch = raw_limit + 1u;
-        rc_budget.chunk = ch ? (uint32_t)ch : 1u;
-        rc_budget.countdown = rc_budget.chunk;
-    }
+    rc_budget_set((RcBudget){.used = (limit || raw_limit || weight) ? used : NULL, .limit = limit, .weight = weight, .raw = 0, .raw_limit = raw_limit,
+                             .interrupt_hook = interrupt_hook});
 }
 
 void rc_kh_init_head_weights(uint8_t *weights, const uint16_t *heads, size_t nheads) {

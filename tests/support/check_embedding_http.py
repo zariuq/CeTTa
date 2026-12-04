@@ -104,9 +104,13 @@ def main():
     server=ThreadingHTTPServer(('127.0.0.1',0),Provider)
     thread=threading.Thread(target=server.serve_forever,daemon=True)
     thread.start()
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(binary), '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
+    prime_built = b'Prime is not built into this binary' not in prime.stderr
+    lanes=('petta',)+(('prime',) if prime_built else ())
     checks=0
     try:
-        for language in ('petta','prime'):
+        for language in lanes:
             url=f'http://127.0.0.1:{server.server_port}'
             profile=f'(EmbeddingProfile "fixture" "fixture" "fixture-v1" 3 "fixture-text-v1" {json.dumps(url+"/indices")})'
             source=f'!(embedding-http:run {profile})\n'
@@ -129,7 +133,7 @@ def main():
                 assert lines[-1:]==[wanted],(language,suffix,lines,stderr)
                 checks+=1
         kinds=[row['kind'] for row in Provider.observations]
-        assert kinds.count('document')==2 and kinds.count('query')==10,kinds
+        assert kinds.count('document')==len(lanes) and kinds.count('query')==5*len(lanes),kinds
         checks+=1
     finally:
         server.shutdown()
@@ -141,7 +145,7 @@ def main():
             parser.error('a live service requires protocol, dimension and configured model identity')
         profile='(EmbeddingProfile '+ ' '.join(json.dumps(v) for v in
             ('live-fixture',args.model,args.protocol))+f' {args.dimension} "synthetic-four-doc-v1" '+json.dumps(args.live_url)+')'
-        for language in ('petta','prime'):
+        for language in lanes:
             lines,stderr=run(binary,language,f'!(embedding-http:run {profile})\n')
             assert lines and 'Embedding:Match 0 france' in lines[-1],(language,lines,stderr)
             assert all(f'Embedding:Match {i} ' in lines[-1] for i in range(4)),(language,lines)

@@ -783,6 +783,14 @@ typedef struct {
     bool (*tabled_relation_admissible)(
         void *context, Space *space,
         SymbolId head, CettaExprLen arity);
+    /* Deep candidate selection (MatchDecision) for a call of a named
+     * relation.  Selection omits only the equations whose left-hand sides
+     * cannot match the call; it binds nothing and runs nothing, so a
+     * relation's effects do not bear on it.  Absence or refusal attempts
+     * every equation in source order. */
+    bool (*selection_relation_admissible)(
+        void *context, Space *space,
+        SymbolId head, CettaExprLen arity);
     /* A table the admission above refuses only because a head of the
      * relation is decided at run time (PETTA_RELATION_SAFETY_GUARDED_DYNAMIC)
      * is kept behind a guard: every generator of its generation runs with

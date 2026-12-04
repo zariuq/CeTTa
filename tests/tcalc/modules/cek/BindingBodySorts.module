@@ -1,0 +1,28 @@
+Module BindingBodySorts {
+  Theory Boxes() {
+    Types { Key; Expr; Object; }
+    Terms {
+      "K" . |- "k" : Key;
+      "Later" . |- "later" : Key;
+      "From" . key:Key |- "from" key : Expr;
+      "Blank" . |- "blank" : Expr;
+      "Box" . ^body:[Key -> Expr] |- "box" body : Object;
+      "Wait" . value:Object |- "wait" value : Object;
+    }
+    Equations {}
+    Rewrites {
+      Unlock : "Later" ~> "K";
+      Pass : "Wait"(x) ~> x;
+    }
+  }
+  Theory Typed() {
+    Boxes()
+    Terms {
+      "Keep" . key:Key, ^body:[Key -> Expr] |- "keep" key body : Object;
+    }
+    Rewrites {
+      "KeepBody" . b:Expr |- "Keep"("K",^.b) ~> "Box"(^.b);
+    }
+  }
+  theory Typed()
+}

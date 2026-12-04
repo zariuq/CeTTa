@@ -15,8 +15,9 @@ rm -rf "$STAGE"
 mkdir -p "$WORK" "$GEN" "$SG"
 CC=${CC:-cc}
 if [ "$1" = "--wire" ]; then
-  cp "$2" "$WORK/MMBStream.wire"
-  DIGEST=$(sha256sum "$WORK/MMBStream.wire" | cut -d' ' -f1)
+  sed '1{/^; source-digest /d;}' "$2" > "$WORK/MMBStream.wire"
+  DIGEST=$(sed -n '1s/^; source-digest //p' "$2")
+  [ -n "$DIGEST" ] || DIGEST=$(sha256sum "$WORK/MMBStream.wire" | cut -d' ' -f1)
 else
   RD=$(cd "$1" && pwd)
   CETTA=${2:-$ROOT/cetta}
@@ -53,7 +54,7 @@ cp -r "$ROOT/native/rule_runtime" "$ROOT/native/rule_components" "$ROOT/native/r
 cp "$ROOT/native/mmb_reader_module/mrm_instance.c" "$STAGE/native/mmb_reader_module/"
 sh "$ROOT/tools/rulec/instance_names.sh" "$STAGE/native/mmb_reader_module/mrm_instance.c" "$SG/mmb_reader_instance_names.h" mrm_ cetta_mmb_reader \
   -std=c11 -pthread -I"$ROOT/src" -I"$ROOT"
-cp "$WORK/MMBStream.wire" "$SG/"
+{ echo "; source-digest $DIGEST"; cat "$WORK/MMBStream.wire"; } > "$SG/MMBStream.wire"
 cp "$SG/mmb_reader.c" "$SG/mmb_reader_ids.h" "$SG/mmb_reader_instance_names.h" "$SG/MMBStream.dag" "$SG/census.txt" "$SG/MMBStream.wire" "$GEN/"
 rm -rf "$STAGE"
 echo "regenerated $GEN from the MMB reader modules' digest $DIGEST"

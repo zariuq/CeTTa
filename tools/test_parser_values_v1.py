@@ -5,7 +5,7 @@ import argparse
 from pathlib import Path
 import subprocess
 
-from test_composable_syntax_v1 import form, lets, parts, rule, text
+from test_composable_syntax_v1 import form, lets, parts, prime_built, rule, text
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -38,7 +38,8 @@ def main():
         "!" + body,
     ]) + "\n"
     total = 0
-    for language_name, dialect_profile in [("prime", None), ("he", "extended"), ("petta", "extended")]:
+    lanes = [("he", "extended"), ("petta", "extended")]
+    for language_name, dialect_profile in ([("prime", None)] if prime_built(binary) else []) + lanes:
         source = args.output / f"{language_name}.metta"
         source.write_text(program)
         command = [str(binary), "--lang", language_name]

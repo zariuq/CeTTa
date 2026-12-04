@@ -13,10 +13,10 @@
     "f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6"
 
 #define CETTA_TPTP_OFFICIAL_SNAPSHOT_PATH_V1 \
-    "runtime/tptp-official-reader/" CETTA_TPTP_OFFICIAL_SYNTAXBNF_DIGEST_V1 \
+    "langdef/tptp/generated/official-reader/" CETTA_TPTP_OFFICIAL_SYNTAXBNF_DIGEST_V1 \
     "/tables.tpp1"
 #define CETTA_TPTP_CORPUS_COMPATIBLE_SNAPSHOT_PATH_V1 \
-    "runtime/tptp-official-reader/" CETTA_TPTP_OFFICIAL_SYNTAXBNF_DIGEST_V1 \
+    "langdef/tptp/generated/official-reader/" CETTA_TPTP_OFFICIAL_SYNTAXBNF_DIGEST_V1 \
     "/corpus-compatible/tables.tpp1"
 
 /* The ordinary table interpreter remains the fast path.  If it reports no

@@ -7,10 +7,10 @@
 #include <string.h>
 
 static int named(const char *name) {
-    for (int c = 0; c < rc_nctors; c++) if (!strcmp(rc_ctor_name[c], name)) return c;
+    for (int c = 0; c < rc_nctors; c++) if (!strcmp(rc_ctor_name(c), name)) return c;
     return -1;
 }
-static void say(const RcK *k, T *answer) { (void)k; puts(rc_ctor_name[answer->tag]); }
+static void say(const RcK *k, T *answer) { (void)k; puts(rc_ctor_name(answer->tag)); }
 
 int main(void) {
     rc_runtime_init(0);

@@ -47,7 +47,10 @@ def main():
         assert result.returncode == status and text in result.stdout, (result.returncode, result.stdout, result.stderr, text)
 
     examples = ROOT / "tests/effects_v1"
-    for language in args.language or ("he", "petta", "prime"):
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
+    for language in args.language or ("he", "petta") + (("prime",) if prime_built else ()):
         if language == "petta":
             require(run(language, "raised-control", script=examples / "outcomes_raised_petta_negative.metta"), b"", status=2)
             raised = run(language, "caught-control", script=examples / "outcomes_caught_petta_positive.metta")

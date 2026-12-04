@@ -1,3 +1,4 @@
+; source-digest c4b96249a7e64293eaa78767b5b21b43e2e321c919013701198b6e11e05cf53e
 (wire-module "Spec" "Spec")
 (TypeDecl "Bool" CarrierAst)
 (TypeDecl "Cmp" CarrierAst)

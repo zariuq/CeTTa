@@ -129,10 +129,13 @@ def main():
         assert 0<results[0]<results[1],results
         print(f'PreparedScalarAllocation fused={results[0]} reference={results[1]}')
         checks+=1
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(args.cetta.resolve()), '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
+    prime_built = b'Prime is not built into this binary' not in prime.stderr
     with tempfile.TemporaryDirectory(prefix='prepared-scalar-tree-',dir=ROOT/'runtime') as work:
         source=Path(work)/'controls.metta'
         for name,text,outputs in programs():
-            for language in ('petta','he','prime'):
+            for language in ('petta','he')+(('prime',) if prime_built else ()):
                 if name=='collection' and not language.startswith('petta'):
                     text_for_language=text.replace('(library list)','list')
                 else: text_for_language=text

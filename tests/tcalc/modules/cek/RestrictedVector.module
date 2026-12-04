@@ -1,0 +1,19 @@
+Module RestrictedVector {
+  Theory Scope() {
+    Types { Proc; Name; }
+    Terms {
+      "Start" . p:Proc |- "start" p : Proc;
+      "Result" . p:Proc |- "result" p : Proc;
+      "Nu" . ^body:[Name -> Proc] |- "nu" body : Proc;
+      "Out" . c:Name, d:Name |- c "!" d : Proc;
+      "Packed" . xs:Vec(Name) |- "packed" xs : Proc;
+      "Join" . a:Name, b:Name |- "join" a b : Name;
+    }
+    Equations {}
+    Rewrites {
+      "Vector" . rest:Vec(Name) |- "Start"("Nu"(^x."Nu"(^y."Packed"([...rest])))) ~>
+          "Result"("Nu"(^x."Nu"(^y."Packed"([...rest]))));
+    }
+  }
+  theory Scope()
+}

@@ -24,9 +24,10 @@ SHA=$(sha256sum "$MODULE" | cut -d' ' -f1)
   --include-rt ../../rule_runtime/rc_rt.h --component-prefix ../../rule_components/ --source-digest "$SHA" \
   --emit "$SG/mm0s_module.c" --emit-h "$SG/mm0s_module_ids.h"
 "$WORK/rulec_validate" "$WORK/MM0Spec.wire" "$SG/MM0Spec.dag" "$SG/mm0s_module.c"
-cp "$SG/mm0s_module.c" "$SG/mm0s_module_ids.h" "$SG/MM0Spec.dag" "$SG/census.txt" "$WORK/MM0Spec.wire" "$GEN/"
+{ echo "; source-digest $SHA"; cat "$WORK/MM0Spec.wire"; } > "$SG/MM0Spec.wire"
+cp "$SG/mm0s_module.c" "$SG/mm0s_module_ids.h" "$SG/MM0Spec.dag" "$SG/census.txt" "$SG/MM0Spec.wire" "$GEN/"
 sh "$ROOT/tools/rulec/instance_names.sh" "$ROOT/native/mm0/mm0_spec_instance.c" "$GEN/mm0s_instance_names.h" mms_ \
-  "mm0_spec_new mm0_spec_free mm0_spec_release mm0_spec_sort mm0_spec_term mm0_spec_thm mm0_spec_finish" \
+  "$(tr '\n' ' ' < "$ROOT/native/mm0_spec_module/mm0s.exports")" \
   -O2 -std=c11 -pthread -I"$ROOT/src" -I"$ROOT" -I"$ROOT/native/mm0"
 rm -rf "$STAGE"
 echo "regenerated $GEN from module SHA-256 $SHA"

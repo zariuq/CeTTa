@@ -1,6 +1,7 @@
 ; The string layer: a string is bytes plus a length.  Byte operations take
-; any bytes; codepoint operations read strict UTF-8 and refuse malformed text
-; at the byte offset of the first invalid sequence.  Every expected value
+; any bytes; codepoint operations read generalized UTF-8 (a lone surrogate in
+; UTF-8's bit pattern is one code point) and refuse malformed text at the byte
+; offset of the first invalid sequence.  Every expected value
 ; below follows from UTF-8 or from an operation's stated domain.
 
 !(import! &self str)
@@ -18,6 +19,11 @@
 !(assertEqual (str:codepoints éa) ["é" "a"])
 !(assertEqual (str:from-codepoints ["a" 233 "€"]) "aé€")
 !(assertEqual (str:from-codepoints []) "")
+; The same text as integers: its scalar values, and its bytes.
+!(assertEqual (str:codepoint-values "aé€") [97 233 8364])
+!(assertEqual (str:codepoint-values "") [])
+!(assertEqual (str:byte-values "aé") [97 195 169])
+!(assertEqual (str:byte-values "") [])
 
 ; ----------------------------------------------------- a string with NUL ----
 !(assertEqual (str:byte-length "a\x00b") 3)
@@ -43,9 +49,30 @@
 !(assertEqual (str:byte-length "ok\xc3") 3)
 !(assertEqual (case (str:codepoint-count "ok\xc3") (((Error $call $detail) $detail))) (StrMalformedUtf8V1 2))
 !(assertEqual (case (str:codepoints "\xff") (((Error $call $detail) $detail))) (StrMalformedUtf8V1 0))
+!(assertEqual (case (str:codepoint-values "\xff") (((Error $call $detail) $detail))) (StrMalformedUtf8V1 0))
+; A byte operation takes the same bytes.
+!(assertEqual (str:byte-values "ok\xc3") [111 107 195])
 !(assertEqual (case (str:is-all-in alpha "ab\xe9") (((Error $call $detail) $detail))) (StrMalformedUtf8V1 2))
 !(assertEqual (case (str:string->symbol "x\xc3") (((Error $call $detail) $detail))) (StrMalformedUtf8V1 1))
 !(assertEqual (case (str:string->symbol "a\x00b") (((Error $call $detail) $detail))) (StrNulInSymbolV1 1))
+
+; ----------------------------------------------------- lone surrogates ----
+; "x\xed\xb3\xbf" is x and U+DCFF in UTF-8's bit pattern (generalized UTF-8):
+; Python's "x\udcff".  Its code point operations read two code points; the
+; hash is CPython's of that str; a symbol's name and a code point list's
+; one-character strings stay strict UTF-8.
+!(assertEqual (str:from-codepoints-generalized (120 56575)) "x\xed\xb3\xbf")
+!(assertEqual (str:codepoint-count "x\xed\xb3\xbf") 2)
+!(assertEqual (str:codepoint-values "x\xed\xb3\xbf") [120 56575])
+!(assertEqual (str:codepoints "x\xed\xb3\xbf") ["x" "\xed\xb3\xbf"])
+!(assertEqual (str:find-index "\xed\xb3\xbf" "ax\xed\xb3\xbf") 2)
+!(assertEqual (str:case-map "upper" "x\xed\xb3\xbf") "X\xed\xb3\xbf")
+!(assertEqual (str:is-all-in ascii "x\xed\xb3\xbf") False)
+!(assertEqual (str:siphash13 0 0 "x\xed\xb3\xbf") 7033472612776869552)
+!(assertEqual (str:siphash13 0 0 "\xed\xa0\x80") 5926611903945376553)
+!(assertEqual (case (str:codepoint-count "x\xed\xb3") (((Error $call $detail) $detail))) (StrMalformedUtf8V1 1))
+!(assertEqual (case (str:string->symbol "x\xed\xb3\xbf") (((Error $call $detail) $detail))) (StrMalformedUtf8V1 1))
+!(assertEqual (case (str:from-codepoints ["\xed\xb3\xbf"]) (((Error $call $detail) $detail))) (StrNotACodepointV1 0))
 
 ; ---------------------------------------------------------- round trips ----
 !(assertEqual (str:symbol->string (str:string->symbol "cat")) "cat")
@@ -89,4 +116,9 @@
 !(assertEqual (case (str:string->number "1e999") (((Error $call $detail) $detail))) (StrNumberOutOfRangeV1 0))
 !(assertEqual (str:number->string 42) "42")
 
-!(println! (StringLayerV1Summary 62 62 0))
+!(assertEqual (str:siphash13 0 0 "a") 4644417185603328019)
+!(assertEqual (str:siphash13 0 0 "é") 6047309291227476195)
+!(assertEqual (str:siphash13 0 0 "€x") 17963348449857282963)
+!(assertEqual (str:siphash13 0 0 "") 0)
+!(assertEqual (case (str:siphash13 -1 0 "a") (((Error $call $why) refused))) refused)
+!(println! (StringLayerV1Summary 85 85 0))

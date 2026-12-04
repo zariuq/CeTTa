@@ -1,0 +1,78 @@
+rule census of AbySearch, theory AbySearch
+
+sorts 22; constructors 160 (data 65, judgments 95); rules 578; premises 374
+mode: every judgment (in, ..., in) -> out; every premise source has its inputs bound (checked)
+judgments det 45 (211 rules), semidet 50 (367 rules); groups covering every input 95 of 95
+share of rules in det judgments: 36.5%; judgments whose determinism is not established (an overlap not shown exclusive): 0 (0 rules)
+premises with a refutable target (a constructor pattern or a bound variable that can fail): 3 of 374
+premise targets that test a variable already bound (an equality test): 0
+overlapping left sides in one judgment: 3 pairs; shown exclusive by their premises: 3 (by lockstep targets 3, by evaluated guards 0); not shown: 0
+relation premises (queries of the module's relations): 0, of which 0 bind a variable; judgments with one that binds (possibly several answers): 0
+rules whose last premise is a tail call: 131; recursive judgments (self or mutual): 70
+rules in functional form (calls nested in a right side or a premise's arguments, read call by value): 0, their calls made premises: 0
+rules whose recursion passes its result to a wrapper (tail recursion modulo the wrapper: the wrapper's frame pushed, no C stack): 0
+
+dispatch-group sizes (rules per judgment): 1:11 2:34 3:23 4-5:4 6-9:4 10-16:13 17-32:4 >32:2
+
+largest dispatch groups:
+  judgment                         rules arity    class  nodes  tests max-test argument sorts
+  tm.eq                              100     2  semidet    111     11        2 Tm,Tm
+  fo.match                            37     5  semidet     41      4        2 Nat,Nat,MetaEnv,Tm,Tm
+  ho.classify                         31     1  semidet     37      6        4 Tm
+  aby.try-all.ho                      28    11  semidet     35      7        4 DefTrie,FactList,Nat,Tp,Tm,TmList,HoSpine,Pf,Tm,Nat,Nat
+  aby.try-imp.eq                      25     9  semidet     30      5        5 DefTrie,FactList,Pf,TmList,Tm,Bool,Tm,Nat,Nat
+  tp.eq                               25     2  semidet     31      6        2 Tp,Tp
+  whnf.peel                           15     4      det     21      6        3 DefTrie,Nat,Tm,Spine
+  aby.prove.wh                        10     5  semidet     11      1        1 DefTrie,FactList,Tm,Nat,Nat
+  aby.try-one                         10     8  semidet     11      1        1 DefTrie,FactList,Nat,Tm,Pf,Tm,Nat,Nat
+  fo.strip                            10     3      det     11      1        1 DefTrie,Nat,Tm
+  imp.split.wh                        10     3      det     11      1        1 DefTrie,TmList,Tm
+  tm.abstract.rec                     10     3  semidet     11      1        1 Tm,Nat,Tm
+  tm.down                             10     2      det     11      1        1 Nat,Tm
+  tm.free                             10     2  semidet     11      1        1 Nat,Tm
+  tm.free-lt                          10     2      det     11      1        1 Nat,Tm
+  tm.inst                             10     3      det     11      1        1 Nat,Tm,Tm
+  tm.shift                            10     3      det     11      1        1 Nat,Nat,Tm
+  tm.tinst                            10     3      det     11      1        1 Nat,Tp,Tm
+  tm.tshift                           10     3      det     11      1        1 Nat,Nat,Tm
+  name.eq                              9     2      det     13      4        2 Name,Name
+  pf.shift                             8     3      det      9      1        1 Nat,Nat,Pf
+  pf.tmshift                           8     3      det      9      1        1 Nat,Nat,Pf
+  dt.put                               6     3      det      9      3        2 DefTrie,Name,DefEntry
+  tp.inst                              5     3      det      6      1        1 Nat,Tp,Tp
+  tp.shift                             5     3      det      6      1        1 Nat,Nat,Tp
+
+premise data flow: 105 later premises read an earlier premise's output, 46 read only the left side; at most 14 premises in a rule
+
+judgments whose arguments are names or numerals only (candidates for native primitives):
+  nat.sub                      numerals    3 rules  (det)
+  nat.add                      numerals    2 rules  (det)
+
+overlapping pairs (left sides that unify) and their class:
+  nat.eq                   NAT-EQ-EQ                  NAT-EQ-LT                  exclusive-by-targets
+  nat.eq                   NAT-EQ-EQ                  NAT-EQ-GT                  exclusive-by-targets
+  nat.eq                   NAT-EQ-LT                  NAT-EQ-GT                  exclusive-by-targets
+
+justified blocks (the judgment's rules are the contract):
+  block                  judgment                   rules  label    implementation                 justification
+  natural order          nat.cmp                        4  proved   (nat-order cmp.lt cmp.eq cmp.gt) natCmp_iff, natCmp_binding (Megalodon/RuleModuleBindings.lean); trusted: uint64_t order
+  natural equality       nat.eq                         3  proved   (equal bool.t bool.f)          natEq_iff, natEq_binding (Megalodon/RuleModuleBindings.lean); trusted: immediate identity
+  natural addition       nat.add                        2  proved   (nat-add)                      natAdd_iff, cNatAdd_binding (Megalodon/RuleModuleBindings.lean); checked at run time: immediate range
+  name equality          name.eq                        9  proved   (equal bool.t bool.f)          nameEq_iff, nameEq_binding (Megalodon/RuleModuleBindings.lean); trusted: interned pointer identity
+  type equality          tp.eq                         25  proved   (equal bool.t bool.f)          tpEq_iff, tpEq_binding (Megalodon/RuleModuleBindings.lean); trusted: interned pointer identity
+  term equality          tm.eq                        100  proved   (equal bool.t bool.f)          tmEq_iff, tmEq_binding (Megalodon/RuleModuleBindings.lean); trusted: interned pointer identity
+  weak head normal form  tm.whnf                        1  proved   (memo)                         memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c
+  term shift             tm.shift                      10  proved   (memo)                         memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c
+  term instantiation     tm.inst                       10  proved   (memo)                         memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c
+sorts with a native representation: 11
+  Nat        unary
+  Name       intern
+  Tp         intern
+  Tm         intern
+  Pf         intern
+  TmList     intern
+  DefEntry   intern
+  DefTrie    intern
+  SpArg      intern
+  Spine      intern
+  FactList   intern

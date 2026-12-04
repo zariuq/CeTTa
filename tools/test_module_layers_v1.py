@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from test_parser_artifacts_v1 import run, run_file
+from test_parser_artifacts_v1 import run, run_file, prime_built
 from test_composable_syntax_v1 import form, lets, text
 from test_lbnf_values_v1 import headed
 from gslt2parse_schema_v1 import Symbol
@@ -173,7 +173,7 @@ def main():
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    for language in args.language or ("he", "petta", "prime"):
+    for language in args.language or ("he", "petta") + (("prime",) if prime_built(args.cetta.resolve()) else ()):
         controls(args.cetta.resolve(), args.reader_artifact.resolve() if args.reader_artifact else None,
                  output, language)
         handoff_example(args.cetta.resolve(), output, language)

@@ -1428,6 +1428,10 @@ static CettaIndex native_candidates(Space *s, Atom *pattern, CettaIndex **out) {
     if (space_is_priority(s) && out &&
         space_priority_candidates(s, pattern, out, &count))
         return count;
+    /* A map finds the one row a pattern with a ground key may match. */
+    if (space_is_map(s) && out &&
+        space_map_candidates(s, pattern, out, &count))
+        return count;
     return native_candidates_rows(s, pattern, out);
 }
 

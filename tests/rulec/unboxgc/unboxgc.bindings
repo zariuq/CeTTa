@@ -1,0 +1,5 @@
+; Regions of the module (rc_rt.h: regions): a call of each frees what it allocates and its value does
+; not reach when it returns, and the judgments they reach collect at their tail calls.
+(region "run" "u:run" "trusted" "the module's rules are pure: what a call allocates and its value does not reach is garbage when it returns")
+(region "pair of copies" "u:rpair" "trusted" "the module's rules are pure: what a call allocates and its value does not reach is garbage when it returns")
+(region "consume" "u:rconsume" "trusted" "the module's rules are pure: what a call allocates and its value does not reach is garbage when it returns")

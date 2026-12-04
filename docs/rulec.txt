@@ -23,6 +23,12 @@ reader.  rulec builds two layers:
   signature   sorts; constructors with argument sorts and a result sort.
   procedures  every symbol that heads a left side, or that a row (Judgment NAME) declares, is a
               judgment; its rules are its dispatch group (a judgment without rules has no result).
+              A row (Entry NAME) states a judgment the host calls by name; a module that states
+              its entries is entered at those only (and at its safepoint, pending wrappers,
+              native operations and laws): the C entry table lists them, and every other
+              judgment is called from its callers alone: one called at one place is written as a
+              block of its caller (section 3), and the C compiler may make the others part of
+              them (a judgment in a cycle of calls keeps its own frame).
               A rule is   "label". vars | premises |- J(patterns) ~> right side ;
               a premise is a call  K(arguments) ~> target, or a query  R(arguments)  of a
               relation whose rows the host supplies, or that the binding table answers by a test
@@ -104,6 +110,82 @@ exclusive) rules tries them in turn, a failure moving on to the next; a first pr
 same call in all of them is made once; only the last may tail call.  A relation query with every
 argument bound calls the host (rc_relation_hook; no host, no rows).
 
+A rule's variables are written as the names that hold their values: a variable bound to an argument,
+to a call's result or to a value a test compares is that name wherever it is used; a child read out of a
+term that the rule's code reads once is written where it is read (a field read of a symbolic or atoms
+term: nothing moves what it reads before the rule's last call, whose roots are names); a local is
+declared only for a child read more than once or a value built.  A collecting tail call roots its
+arguments where they are held; a marked call builds before its mark only what allocates.  A premise's
+call and its failure check are one line (T *t<j> = CALL; if (!t<j>) FAIL); a call of a det judgment (its
+DAG covers every input, its premises are det calls with irrefutable targets) has no failure check.
+
+What the dispatch decided.  Every input reaching a node of a judgment's DAG has passed the switches above
+it: on a case edge the tested occurrence's constructor is the case's, on a default edge none of the
+cases'.  What holds on every path to a node (the meet over its incoming edges) is a fact per occurrence:
+its constructor is one of a set, or none of a set.  A ctor-different test of a left side's variable whose
+outcome these facts decide at every leaf of the rule's code holds there, and is not written (a test that
+holds records nothing in the trace).  rulec_validate checks it (D): it computes, per path, the premises
+the path's tests decide, and every test the C leaves out of a rule's code must be decided on every path
+to that code.
+
+Ground terms as static data.  A ground data term of a rule (no variable, at least one child) of a sort
+held as symbolic terms or atoms, whose children are such terms, nullary constructors, string literals or
+immediate integers, is a static term: written once (equal terms once), its header (constructor, the
+static space, its children's number) and its children, in a read-only array per depth and arity
+(rc_gs<depth>_<arity>[]; a term's children are of smaller depth, so written before it).  Where a rule
+builds it, the static term is its value: built never, held in no local, a root nowhere.  The collector
+never copies, forwards or scans a static term, and a static term points only to static terms and
+immediates: it lies outside the collected heap, older than every mark and region, the case the rooting
+invariant needs no root for (Mettapedia/GSLT/Dynamics/RootedCopyingCollection.lean: a cell older than a
+collection's boundary is kept in place and is covered without being a root).  The table of nullary
+constructors' static terms (rc_nul[c] is c's header) is written as runs of RC_NULS_<n>(c) (rc_rt.h), read
+only, so the C compiler knows the constructor of a term it knows to be rc_nul[c].  The truths, %false and
+%true, are named to it (RC_TRUTH_FALSE, RC_TRUTH_TRUE) where the module has both: truth and same-truth
+answer with their static terms by those numbers (rc_metta_ops.h), so a conditional that reads the answer
+where it is made dispatches by a test of the boolean, and a value one of them gives is, like a static
+term, a root of no collection.
+Premises of the atoms representation's data operations on ground arguments (fold rows, section 6) are
+evaluated first, so the values they make are ground terms too: a ground expression, a space's initial
+rows (a static expression that the space's first use installs row by row), a collapse over ground facts
+with a ground template.
+
+Tables.  A judgment of at least 8 rules whose DAG switches on its arguments only, every leaf one rule,
+each rule's premises tests the dispatch decides at its leaf and its value a constant (a nullary
+constructor's static term, a literal, an immediate, a static term), is its DAG as data: rc_td<J>[] holds
+per switch node (at its offset; "/" "* n<id> *" "/" first on its line) the argument, the number of cases,
+the default, then (tag, target) per case with the tags ascending, a target a node's offset, ~leaf, or
+INT32_MIN for no rule; rc_tl<J>[] per leaf its rule and its value's index; rc_tv<J>[] the values, each
+once.  rc_tab_<rep> (one per representation the tables switch on) walks it: a binary search per node,
+then the leaf's rule event and its value, or no rule's event.  rulec_validate reads a table as it reads
+switch lines and rule blocks, and checks that every premise of a table's leaf is decided (D).
+
+Names.  A module's names (its sorts', constructors', rules', layers', native operations', laws', memo
+tables' and relations') are each string once in one blob, rc_names (written as pieces of whole names of at
+most 4,000 bytes, the char-array members of one struct, its size checked, since ISO C asks a compiler to take
+a string literal of 4,095 characters), and a name table is an offset into it per entry (rc_ctor_name_off[] ...; rc_rt.h: rc_ctor_name(c) ...): a name costs no load-time relocation, as
+a pointer in a position-independent binary does.
+
+Order.  Each procedure's code is written to memory first and the procedures it names read from it; the
+procedures are written callee first (post-order over the names), and a procedure is declared only where it
+is named before its definition: a call within a cycle of calls, its own name in a memo's or a law's rules,
+or the glue's use.  A definition carries the procedure's attributes.
+
+Blocks.  A judgment called at one place only (one premise of one rule), deterministic, not recursive and
+entered by no one else (not the host, a block, a law, a native operation, a memo, a region, a constant or
+the safepoint), whose rules are tried one at a leaf and push no pending wrapper, is written where its
+call is: its DAG and rules inside the caller's rule, its arguments the names the caller holds, its
+locals suffixed by the block's depth, its value given to the caller's local (or returned, where the call
+was the caller's tail call), its failure the label f<judgment>; a marked call's block runs under its own
+mark, a collecting tail call's after the collection.  rulec_validate reads a block as the judgment's
+procedure ("{ /" "* b<J> NAME: a0=X ... *" "/" ... "} /" "* end b<J> *" "/").  A recursive caller keeps
+its frame per level small: a judgment it calls once is written into it only if that keeps nothing across
+a call and sets no mark, else it is a procedure the C compiler does not inline.  A judgment of one rule
+that does work of its own (a call, or a construction it allocates), called at several places, is one
+procedure they call, not inlined: a copy at each place costs the rule's instrumentation and its work
+there, a call costs the call (the C compiler, weighing each place alone, copies a small one into every
+caller).  A judgment of several rules, one called once, or one whose rule does no work (a field read, a
+constant) is left to the C compiler.
+
 Pending wrappers (tail recursion modulo a wrapper).  In the safepoint's own loop (and for a call into
 the safepoint, which must be one), a rule whose last two steps are t := J(...) and then the tail call
 W(..., t, ...), t nowhere else, pushes W's frame (W, the position of t, W's other arguments) and
@@ -151,8 +233,8 @@ its own (rc_roots, rc_safepoint), which keeps what the roots reach.  The stop an
 the host's (per thread with RC_THREAD_HEAP): it sets them before it works in a run.
 
 Constants (--cache-constants): a judgment of no arguments is evaluated once, made static, and so
-is a ground term of a right side or of a call's arguments (no variable, at least one child; only
-sorts whose values never change); both are kept until the interning store is freed.  A constant
+is a ground term of a right side or of a call's arguments that is no static term (no variable, at least
+one child; only sorts whose values never change); both are kept until the interning store is freed.  A constant
 that is itself an interned node is a root of the store.
 
 Values already held are not built again: a subterm of a right side (or of a call's arguments) equal
@@ -221,16 +303,24 @@ id), RC_KID_<rep>(x, i), RC_NUL_<rep>(c), RC_MK<n>_<rep>(c, ...).  Kinds:
                             run's input (an immediate start << 31 | end) or an interned string
                             (rc_slices.h); the input is given with rc_bytes_input; one such sort per
                             module; never compared by identity, never held across calls
-  atoms INT STRING SYMBOL EXPRESSION
+  atoms INT STRING SYMBOL EXPRESSION [EMPTY]
                             MeTTa atoms (rc_atoms.h): constructor applications as heap terms,
                             integers as immediates (beyond 62 bits a tagged byte string), strings and
                             other symbols as tagged byte strings, other expressions as heap terms
                             tagged EXPRESSION; a nullary constructor named by a decimal integer or a
                             quoted string stands for that literal (the view reads an integer or a
-                            string as its literal's constructor), and the four named stand for the
-                            atoms that are none of the sort's constructors; equality is structural;
-                            one atoms sort per module.  (atoms-source SORT CONS CP NIL) makes the
-                            run's source (rc_atoms_set_source) a value: the list (CONS (CP n) ...)
+                            string as its literal's constructor), EMPTY, when given, for the empty
+                            expression (), and the four named stand for the atoms that are none of
+                            the sort's constructors; equality is structural; one atoms sort per
+                            module.  A string literal is a static term, built where it is written
+                            (data: the literals of one padded size in one array, a table from
+                            constructor to its place; a string's literal is found by a perfect hash
+                            of its bytes, then compared);
+                            the CeTTa bridge (rc_cetta_bridge.h) shares the terms of a symbol (one per
+                            symbol, carrying its symbol id), of the booleans, of the strings of one
+                            ASCII character and of the empty string and expression.
+                            (atoms-source SORT CONS CP NIL) makes the run's source
+                            (rc_atoms_set_source) a value: the list (CONS (CP n) ...)
                             ending in NIL of its scalars, read through cursors (position << 3 | 2)
                             decoded as they are read
 
@@ -240,6 +330,8 @@ table rc_sort_rep gives each sort's kind by its constant (RC_REP_INTERN ...), ne
 
 Hosts build and read module data through the generated
   T *rc_construct(int ctor, T *const *kids);   int rc_view(int sort, T *x, T **kids);
+  (rc_construct: a case per constructor, one switch; a symbolic or atoms sort of 16 constructors or more
+  one case by its sort, its constructors built alike)
   bool rc_value_equal(int sort, T *a, T *b);   (equality as module data, through the views)
   bool rc_value_u64(int sort, T *x, uint64_t *v);   (a number of a word or natural sort)
   bool rc_value_bytes(int sort, T *x, const uint8_t **p, size_t *n);   (a byte string's content)
@@ -312,7 +404,9 @@ rulec --bindings FILE.  One row per line, S-expressions:
   (atoms-source SORT CONS CP NIL)
   (block NAME JUDGMENT COMPONENT LABEL JUSTIFICATION)
   (test NAME RELATION COMPONENT LABEL JUSTIFICATION)
+  (fold NAME JUDGMENT (OPERATION) LABEL JUSTIFICATION)
   (memo NAME JUDGMENT LABEL JUSTIFICATION)
+  (region NAME JUDGMENT LABEL JUSTIFICATION)
   (law NAME JUDGMENT RESULT LABEL JUSTIFICATION)
 
 COMPONENT is one of
@@ -375,11 +469,54 @@ glue (rc_bind_<k>).
 test: the relation's queries, every argument bound, are answered by a component on the atoms sort:
 (term-equal), (term-different) (the two values are, are not, the same atom), (int-less) a < b,
 (int-not-less) b <= a, (int-gap) a + 1 < b, (int-no-gap) b <= a + 1 (integers; no other value passes
-either), (unicode-scalar), (non-unicode-scalar) (an integer that is, is not, a Unicode scalar value).
-A test and its complement never both hold on the same arguments, which the overlap analysis uses.
+either), (unicode-scalar), (non-unicode-scalar) (an integer that is, is not, a Unicode scalar value),
+(ctor-different) (the sort's view reads the two values as different constructors: a rule that
+applies where no other rule's pattern has the value's constructor, the default of a first-match
+dispatch).  A test and its complement never both hold on the same arguments, and ctor-different
+never holds of two values of one constructor, which the overlap analysis uses.
+
+fold: the judgment, which has a block (what runs where its arguments are not ground), is one of the
+atoms representation's data operations: (expression) the expression of its arguments, (append) the
+elements of two expressions in order, (cons) an element before an expression's elements, (boolean true),
+(boolean false).  The C back end evaluates a premise calling it on ground arguments, its target a
+variable first bound there and matched by no later premise: the premise is no code, and the value is
+written where the variable is read, as every ground term of a rule (a static term).  The value is the
+runtime operation's in its spelling: an expression whose first element is a symbol S and whose other
+elements are N is the module's constructor (S N) when there is one, else the expression of its elements;
+a cons cell's elements are written flat (the spelling a compaction gives a chain of cells, the same
+sequence).  An operation the runtime refuses (append or cons onto a value that is no expression), or
+whose value needs a term made at run time (a symbol no nullary constructor spells), is left to run.  The
+DAG file carries the fold rows, and the atoms sort's rep row its expression and empty constructors, so
+that rulec_validate accepts such a premise in a table's leaf (D) only where it holds.
 
 memo: the judgment's results are kept per arguments (all arguments and the result of interned,
-immediate or nullary-only sorts; the judgment must not reach the safepoint).  law: J(x, x) gives the
+immediate or nullary-only sorts; the judgment must not reach the safepoint).
+
+region: a call of the
+judgment is a region (rc_rt.h, rc_region_begin / rc_region_end): what the call allocates and its
+value does not reach is freed when it returns, the value's young part copied to where the call
+began; the judgment's rules must be pure (no host relation keeps a term it is given), it reaches
+neither the safepoint nor a memo (rulec refuses either), and a region is left as it is while a host
+holds slots or roots that may point into it.  Inside a region the judgments it reaches also collect
+at their tail calls (rc_rt.h, rc_tail_collect): every call of one of them that is not a tail call
+marks the young space where it began (RC_TC_CALL, after its arguments are built), and at a tail call,
+where nothing of the caller is live but the callee's arguments, what the chain allocated since the
+mark and those arguments do not reach is freed, the survivors copied back; the next collection is
+due once the chain has allocated as much again as survived (1 MiB at least), so a loop of tail calls
+holds about twice what it keeps and copies each byte a bounded number of times on average.  A
+compaction keeps a chain of cons cells as one flat node of its elements (a cell inside the chain
+that something else holds becomes a slice of it when reached), and puts the survivors in what is
+left of the mark's chunk or in one chunk of their own right after it.  A value a call returns
+unboxed (its constructor's tag and fields in locals, never allocated) or hands off to the next call
+keeps its fields as references: where one is live across a collection they are its roots (a
+handoff into a collecting tail call: the fields are among the call's arguments; a region whose value
+is returned unboxed: rc_region_end_roots), and elsewhere they are older than the collection's mark or
+region (an unboxed result or a handoff at a call under its own mark, a region's unboxed argument) or
+read before it (a collecting tail call of a procedure with an unboxed argument).  --collection-report
+FILE appends one line per module counting these sites.  Under AddressSanitizer the runtime poisons
+what a collection frees (tests/rulec/unboxgc).
+
+law: J(x, x) gives the
 nullary constructor RESULT without running J's rules; rulec requires J to cover every input.  The
 form (join-unit UNIT) binds a commutative, idempotent binary judgment with unit UNIT: J(x, x) = x,
 J(x, UNIT) = x, J(UNIT, y) = y, and canonicalizes argument order before any memo lookup.  A law
@@ -407,6 +544,7 @@ rules'.  Calls made while check mode runs some rules are counted apart (nested).
 -----------
 
   rulec WIRE --bindings B --safepoint J --cache-constants --functional --dag D --census C --emit F.c --emit-h F.h
+            [--collection-report R]
   rulec_validate WIRE D F.c
 
 rulec_main (tools/rulec/compiler/main.c) is the same compiler as a library: langdef-compile links it
@@ -510,6 +648,54 @@ its arguments' groundness selects, its outputs the target; a ground relation's g
 binding table answers by a test: different, the ground integer relations), the head's outputs as the
 right side.  A variable met again in a left side, or twice in one target, is a fresh variable tested
 equal to it (gslt:same, term-equal).
+
+MeTTa functions (petta-direct --functions FILE ...).  A capability whose PeTTa realization applies a
+function to its inputs, (let ?x (F ?a0 ..) (quote (NAME ?a0 .. ?x))), is compiled from F's equations
+in those programs (CeTTa's PeTTa lane) instead of called as external C: NAME:BITS(inputs) ~> F#N
+(inputs), each function a judgment F#N, its equations its rules, read call by value.  (if C T E) is a
+judgment of C's truth (%true, %false) with a rule for each; (let P V B) a premise whose target is P
+(a pattern of N elements whatever its head read through (%tuple N)), an expression pattern of a
+value that is no constructor's taken apart by car-atom and cdr-atom (no tuple is built); (case V
+...) a first-match decision tree, a column at a time, a rule per constructor its patterns have there
+and a default whose ctor-different tests exclude them, a column of literals (integers, strings, the
+empty expression) a dispatch on the literal's constructor, each branch's body a judgment of its own;
+(empty) no value.  A case column whose patterns are tuples (expressions whose head is not a
+symbol, () among them the tuple of none) or booleans reads its value through a view first
+(metta:tuple-view as (%tuple N), metta:truth-view as %true or %false; any other value as it is,
+which only the rows with a variable there take).  A name alone of no arguments that no program
+defines, and a call of a constructor some pattern of the programs is made of, are data, as the
+PeTTa lane leaves them.  Each capability compiled from functions is a region (section 6): a call's
+garbage is freed when it returns.
+The programs' effects are blocks of native/rule_components/rc_metta_effects.h: a state a program
+binds, (bind! &NAME (new-state INIT)), read by (get-state &NAME) and set by (change-state! &NAME V)
+(its INIT the function metta:state-init#1 of its name, asked at the first read no write preceded); a
+space a program binds, (bind! &NAME (new-space)), with (add-atom &NAME A) and (collapse (match &NAME
+PATTERN TEMPLATE)) (ground rows matched one way, PATTERN's new variables as placeholders); the
+programs' facts (their top-level expressions that are no equation), read by (collapse (match &self
+PATTERN TEMPLATE)) as a dispatch on the pattern's bound positions over the facts grouped by their
+values there (a relation of no fact is refused: a fact added while the program runs is the host's);
+(collapse (gslt:entry:ENTRY (quote CONFIG))) the module's own entry run in a heap of its own, its
+value answered as ((gslt:result:ENTRY V)); and (__cetta_lib_NAME ...), or a call in a namespace
+--native-namespace NS names, a native operation of CeTTa's libraries or modules by name
+(cetta_library_call_sessionless).  --host-namespace NS (a namespace) or NAME#ARITY (one function)
+makes the undefined functions it names blocks of the host, C functions rc_host_NAME_N.  lib/list's
+take, drop and reverse are blocks too (slices of a flat sequence; a flat reversal).
+The grounded operations they call (the atoms' structure, numbers, booleans, lib/str, lib/float,
+lib/integer and lib/binary by name, and the rest of CeTTa's grounded dispatch) are blocks of the
+binding table, realized by native/rule_components/rc_metta_ops.h on the atoms representation.  An
+expression value there is a flat array, a slice of one, a cons cell, or a text (the code points of a
+string read in place, as str:codepoints gives a text of 64 or more) (rc_atoms.h's sequences), so
+decons-atom and cons-atom take constant time; an expression whose head is a symbol S and whose other
+elements are N is the module's constructor (S N) whenever there is one; a truth value of the PeTTa
+lane read from an atom, whatever its spelling (true, True, false, False), is a boolean.  Each
+capability's functions are tried on their own first: one that reaches a form with no reading here (a
+nondeterministic form) or a function no program defines stays external C, and the compiler names
+it.  --function-entry NAME#ARITY compiles a function for the host to call by its judgment.
+Values a module keeps outside its heap are CeTTa's atoms where a native store keeps atoms
+(rc_metta_lift reads one as a static term, the same term for the same atom; rc_metta_lower writes a
+term back, the atom it was read from when it was read), static terms in its states and spaces.
+native/mutstore/mutstore_metta_ops.h is the heap of native/mutstore as such a host's blocks: the
+operations heap: of langdef/python/host_heap.metta, argument for argument.
 
 Hosts: tests/support/gslt_c_answers_v1.c includes a compiled program with the runtime and runs calls
 (recorded answers, or calls printed as the PeTTa target's entries collapse them); the Megalodon

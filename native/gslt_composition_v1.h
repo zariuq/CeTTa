@@ -47,7 +47,9 @@ typedef struct {
 
 /* Read an ordered collection of authored GSLT presentations without choosing
  * an execution strategy or target language.  Atom storage remains borrowed
- * from the caller; the returned index arrays are owned by the composition. */
+ * from the caller; the returned index arrays are owned by the composition.
+ * Presentation names are unique in a composition, rule names within their
+ * presentation (each rewrite carries its presentation's name). */
 bool cetta_gslt_composition_build_v1(
     Atom *const *presentations,
     size_t presentation_count,
@@ -130,7 +132,8 @@ bool cetta_gslt_composition_validate_term_v1(
 /* Select named authored rewrites and then retain every rewrite defining a
  * relation called from a selected body.  The returned byte mask follows
  * composition rewrite order and is owned by the caller.  An empty entry list
- * selects the complete composition. */
+ * selects the complete composition; a name selects every presentation's rule
+ * of that name. */
 bool cetta_gslt_composition_select_rewrite_closure_v1(
     const CettaGsltCompositionV1 *composition,
     const char *const *entry_rule_names,

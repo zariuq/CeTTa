@@ -116,6 +116,10 @@ static const Case cases[] = {
     {"line assertion", "(re:seq (re:assert line-start) (re:literal 98))", "a\nb", CETTA_RE_V1_SEARCH, 2,3, 0,0,0},
     {"class", "(re:plus (re:class (LCons (re:range 97 122) LNil)) Greedy)", "12abc", CETTA_RE_V1_SEARCH, 2,5, 0,0,0},
     {"boundary", "(re:seq (re:assert word-boundary) (re:literal 97))", " a", CETTA_RE_V1_SEARCH, 1,2, 0,0,0},
+    {"a lone surrogate in a subject is one code point", "(re:capture 1 (re:literal 98))",
+     "a\xed\xa0\x80" "b", CETTA_RE_V1_SEARCH, 4,5, 1,4,5},
+    {"a class of scalars passes a surrogate by", "(re:plus (re:class (LCons (re:range 97 122) LNil)) Greedy)",
+     "\xed\xb3\xbf" "ab", CETTA_RE_V1_SEARCH, 3,5, 0,0,0},
 };
 static void run_cases(CettaReCompilerV1 *c) {
     for (size_t i = 0; i < sizeof(cases)/sizeof(*cases); ++i) {

@@ -57,12 +57,13 @@ test-hol-light-kernel: $(HOL_LIGHT_TEST_BINS)
 	$(HOL_LIGHT_TEST_DIR)/test_stream
 	$(HOL_LIGHT_TEST_DIR)/test_boundaries
 
+test-prime-suite: test-hol-light-host
 test-hol-light-host: $(BIN) tests/hol_light/test_host.py
 	python3 tests/hol_light/test_host.py $(abspath $(BIN))
 
 .PHONY: test-hol-tcalc-graph
 test-hol-tcalc-graph: $(BIN) tests/hol_light/test_tcalc_graph.py
-	python3 tests/hol_light/test_tcalc_graph.py --cetta "$(BIN)" --worker "$(or $(TCALC_HOL_BIN),hol_tcalc)"
+	python3 tests/hol_light/test_tcalc_graph.py --cetta "$(BIN)" --worker "$(or $(TCALC_HOL_BIN),hol_tcalc)" $(if $(filter 0,$(ENABLE_LANG_PRIME)),--language petta --language he)
 
 ifneq ($(strip $(TCALC_HOL_BIN)),)
 test-hol-light-host: test-hol-tcalc-graph
