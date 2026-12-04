@@ -72,13 +72,13 @@ Instantiation does not reserve an occurrence or freeze the store. Every branch
 rechecks its matched atoms when it fires.
 
 The reference implementations also use tf:batch for a candidate footprint
-and its extension rows. It is distinct from the entry candidate tf:cand.
+and its extensions' firings. It is distinct from the entry candidate tf:cand.
 
 Both dialects use the native transform engine. The full PeTTa implementation
 is lib/petta/lib_transform_swi.metta, for SWI-PeTTa and differential tests.
 The full HE reference is tests/reference/lib_transform_he.metta. User-authored
 definitions remain ordinary MeTTa equations; they are not a second built-in
-transform engine. Old private helpers such as tf:valid and tf:row belong to
+transform engine. Old private helpers such as tf:valid and tf:batch belong to
 those reference libraries; defining them does not reprogram the native engine.
 An authored override of the public transform operation is still honored.
 

@@ -1,4 +1,4 @@
-; Several halt rows mean any of them: two counts grow a step at a time under step every, one halted
+; Several halt atoms mean any of them: two counts grow a step at a time under step every, one halted
 ; at three and the other at one, and the run stops at the store that holds the first one reached.
 (store set)
 (step every)

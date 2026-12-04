@@ -983,15 +983,15 @@ struct TmTransaction {
     size_t extension_count;
 };
 
-/* ── Stored rows ──────────────────────────────────────────────────────────
- * A stored row's variables have one of two roles, fixed when the row is
- * built.  A private variable belongs to the row: every read opens all of
+/* ── Stored atoms ─────────────────────────────────────────────────────────
+ * A stored atom's variables have one of two roles, fixed when the atom is
+ * built.  A private variable belongs to the atom: every read opens all of
  * them in one fresh frame, so occurrences of one variable stay one variable
  * within the read, and no read is coupled to another.  A capture keeps its
  * identity: it names a cell of the runtime's capture world, and every read
  * sees the value committed to that cell.  The role is the identity's
  * namespace (the capture epoch), so it survives every representation of the
- * row.  An ordinary write captures nothing; (capture (V ...) ROW) captures
+ * atom.  An ordinary write captures nothing; (capture (V ...) ATOM) captures
  * the unknowns of V ... . */
 
 static bool tm_captured(const struct CettaTmettaRuntime *world, VarId id) {
@@ -1081,7 +1081,8 @@ static BindingsFrameSchema *tm_slot_schema(struct CettaTmettaRuntime *world, uin
 }
 
 /* Captures use the committed substitution, including aliases reached
- * through values of other captures. Private row variables have disjoint ids. */
+ * through values of other captures. Private variables of stored atoms
+ * have disjoint ids. */
 static Atom *tm_resolve_captures(TmMachine *machine, Atom *term) {
     if (!term || !atom_has_vars(term)) return term;
     Bindings *known = &tm_world(machine)->captures;
@@ -1111,7 +1112,7 @@ static Atom *open_variable(Arena *arena, Atom *variable, void *context) {
 
 /* One opening for read and take. The immutable syntax can be lent by a
  * TermUniverse occurrence. Apps with locals use one complete frame. */
-static Atom *open_stored_row(TmMachine *machine, Bindings *bindings, Atom *stored, bool persistent) {
+static Atom *open_stored_atom(TmMachine *machine, Bindings *bindings, Atom *stored, bool persistent) {
     if (!stored) return NULL;
     Atom *source = persistent ? stored : atom_deep_copy(&machine->arena, stored);
     source = tm_resolve_captures(machine, source);
@@ -1156,13 +1157,13 @@ static Atom *canon_variable(Arena *arena, Atom *variable, void *context) {
     return cetta_var_map_get_or_add(&canon->slots, arena, variable, private_slot, NULL);
 }
 
-/* (capture (V ...) ROW) names the identities that ROW keeps. */
-static bool tm_capture_form(Atom *row, Atom **names, Atom **body) {
-    if (!row || row->kind != ATOM_EXPR || row->expr.len != 3 ||
-        !tm_named(row->expr.elems[0], "capture") || row->expr.elems[1]->kind != ATOM_EXPR)
+/* (capture (V ...) ATOM) names the identities that ATOM keeps. */
+static bool tm_capture_form(Atom *atom, Atom **names, Atom **body) {
+    if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != 3 ||
+        !tm_named(atom->expr.elems[0], "capture") || atom->expr.elems[1]->kind != ATOM_EXPR)
         return false;
-    *names = row->expr.elems[1];
-    *body = row->expr.elems[2];
+    *names = atom->expr.elems[1];
+    *body = atom->expr.elems[2];
     return true;
 }
 
@@ -1193,41 +1194,41 @@ static Atom *tm_capture_unknowns(TmMachine *machine, Bindings *bindings, Atom *t
     return bindings_apply_graph(bindings, &machine->arena, resolved);
 }
 
-/* An ordinary row schematizes every unbound variable, even a variable
- * captured by a different row. Only the explicit list chooses captures. */
-static Atom *tm_stored_form(TmMachine *machine, Bindings *bindings, Atom *row, bool adding,
+/* An ordinary atom schematizes every unbound variable, even a variable
+ * captured by a different atom. Only the explicit list chooses captures. */
+static Atom *tm_stored_form(TmMachine *machine, Bindings *bindings, Atom *atom, bool adding,
                             bool *keeps_captures) {
     TmCaptureSet captures = {0};
     Atom *names, *body;
-    if (tm_capture_form(row, &names, &body)) {
+    if (tm_capture_form(atom, &names, &body)) {
         names = adding ? tm_capture_unknowns(machine, bindings, names)
             : bindings_apply_graph(bindings, &machine->arena, names);
         if (!names) return NULL;
         names = tm_resolve_captures(machine, names);
         if (!names) return NULL;
-        row = bindings_apply_graph(bindings, &machine->arena, body);
-        if (!row) return NULL;
+        atom = bindings_apply_graph(bindings, &machine->arena, body);
+        if (!atom) return NULL;
     } else {
         names = NULL;
     }
-    row = tm_resolve_captures(machine, row);
-    if (!row || !atom_has_vars(row)) { *keeps_captures = false; return row; }
+    atom = tm_resolve_captures(machine, atom);
+    if (!atom || !atom_has_vars(atom)) { *keeps_captures = false; return atom; }
     bool ok = capture_dependency(machine, &captures, names, false);
     TmCanon canon = {.captures = &captures};
     cetta_var_map_init(&canon.slots);
     Atom *stored = !ok ? NULL : captures.len
-        ? cetta_atom_rewrite_vars(&machine->arena, row, canon_variable, &canon, true)
-        : cetta_compile_frame_syntax(&machine->arena, row, &canon.slots);
+        ? cetta_atom_rewrite_vars(&machine->arena, atom, canon_variable, &canon, true)
+        : cetta_compile_frame_syntax(&machine->arena, atom, &canon.slots);
     cetta_var_map_free(&canon.slots);
     *keeps_captures = canon.keeps_captures;
     capture_set_free(&captures);
     return stored;
 }
 
-static bool tm_admit_stored(Space *space, Arena *arena, Atom *row, bool keeps_captures) {
-    return (keeps_captures || (space_is_set(space) && atom_has_vars(row)))
-        ? space_admit_scoped_atom(space, arena, row)
-        : space_admit_atom_from_source_arena(space, NULL, arena, row);
+static bool tm_admit_stored(Space *space, Arena *arena, Atom *stored, bool keeps_captures) {
+    return (keeps_captures || (space_is_set(space) && atom_has_vars(stored)))
+        ? space_admit_scoped_atom(space, arena, stored)
+        : space_admit_atom_from_source_arena(space, NULL, arena, stored);
 }
 
 static bool capture_node(const Atom *node, void *context) {
@@ -1235,9 +1236,9 @@ static bool capture_node(const Atom *node, void *context) {
 }
 
 /* A selected footprint is accounted for only at commit preparation. The
- * enumeration and guards may have opened many rejected rows. */
-static bool transaction_selected_row(void *context, Atom *row, size_t extension) {
-    if (!atom_has_vars(row)) return true;
+ * enumeration and guards may have opened many rejected occurrences. */
+static bool transaction_selected_occurrence(void *context, Atom *stored, size_t extension) {
+    if (!atom_has_vars(stored)) return true;
     TmTransaction *transaction = context;
     TmCaptureSet *selected = &transaction->common;
     if (extension != SIZE_MAX) {
@@ -1253,7 +1254,7 @@ static bool transaction_selected_row(void *context, Atom *row, size_t extension)
         }
         selected = &transaction->extensions[extension];
     }
-    return capture_dependency(transaction->machine, selected, row, true);
+    return capture_dependency(transaction->machine, selected, stored, true);
 }
 
 /* Stage a compatible extension of the committed image. The copy session
@@ -1291,17 +1292,17 @@ static void clear_capture_footprint(TmTransaction *transaction) {
     transaction->extension_count = 0;
 }
 
-static int stage_selected_tells(TmTransaction *transaction, Bindings *known, size_t row,
+static int stage_selected_tells(TmTransaction *transaction, Bindings *known, size_t extension,
     Bindings *staged, AtomDeepCopySession *copy, bool *changed) {
     int status = stage_capture_tells(transaction->machine, &transaction->common, known,
         staged, copy, changed);
-    if (status == 1 && row < transaction->extension_count)
-        status = stage_capture_tells(transaction->machine, &transaction->extensions[row], known,
+    if (status == 1 && extension < transaction->extension_count)
+        status = stage_capture_tells(transaction->machine, &transaction->extensions[extension], known,
             staged, copy, changed);
     return status;
 }
 
-static int transaction_compatible_publications(void *context, Atom *const *rows, size_t count) {
+static int transaction_compatible_publications(void *context, Atom *const *publications, size_t count) {
     TmTransaction *transaction = context;
     TmMachine *machine = transaction->machine;
     int status = capture_dependency(machine, &transaction->common, transaction->call, true) ? 1 : -1;
@@ -1313,7 +1314,7 @@ static int transaction_compatible_publications(void *context, Atom *const *rows,
         bindings_init(&probe);
         if (!bindings_clone(&probe, &tm_world(machine)->captures)) status = -1;
         for (size_t i = 0; status == 1 && i < count; ++i) {
-            Atom *packet = rows[i];
+            Atom *packet = publications[i];
             Bindings known;
             bindings_init(&known);
             bool changed = false;
@@ -1334,14 +1335,14 @@ static int transaction_compatible_publications(void *context, Atom *const *rows,
     return status;
 }
 
-static int transaction_open_row(void *context, Arena *arena, BindingsBuilder *builder,
+static int transaction_open_atom(void *context, Arena *arena, BindingsBuilder *builder,
     Atom *stored, Atom **opened) {
     (void)arena;
     TmTransaction *transaction = context;
     Bindings next;
     bindings_init(&next);
     bool copied = bindings_clone(&next, bindings_builder_bindings(builder));
-    *opened = copied ? open_stored_row(transaction->machine, &next, stored, false) : NULL;
+    *opened = copied ? open_stored_atom(transaction->machine, &next, stored, false) : NULL;
     bool ok = *opened && bindings_builder_try_merge(builder, &next);
     bindings_free(&next);
     if (!ok) {
@@ -1547,9 +1548,9 @@ typedef struct {
 } TmCaptureCommit;
 
 static bool prepare_capture_bindings(TmTransaction *transaction, TmCaptureCommit *commit,
-                                     Bindings *known, size_t row) {
+                                     Bindings *known, size_t extension) {
     if (!commit->copy) return true;
-    int status = stage_selected_tells(transaction, known, row, &commit->bindings,
+    int status = stage_selected_tells(transaction, known, extension, &commit->bindings,
         commit->copy, &commit->changed);
     commit->refused = status == 0;
     return status == 1;
@@ -1558,7 +1559,7 @@ static bool prepare_capture_bindings(TmTransaction *transaction, TmCaptureCommit
 /* Solving one extension can bind a variable differently from another.
  * Its normalized makes and saved answer use that extension's image. */
 static bool prepare_transform_outputs(TmTransaction *transaction, Atom *call,
-    Atom *rows, Atom *extension_basis, Bindings *next, AnswerBank *made,
+    Atom *publications, Atom *extension_basis, Bindings *next, AnswerBank *made,
     TmCaptureCommit *commit) {
     TmMachine *machine = transaction->machine;
     Atom **args = call->expr.elems;
@@ -1566,8 +1567,8 @@ static bool prepare_transform_outputs(TmTransaction *transaction, Atom *call,
     bool comma = args[3]->kind == ATOM_EXPR && args[3]->expr.len && tm_named(args[3]->expr.elems[0], ",");
     if (extension_basis && (!bindings_restore_captured_value(extension_basis, next) ||
         !prepare_capture_bindings(transaction, commit, next, SIZE_MAX))) return false;
-    for (CettaExprIndex i = 0; i < rows->expr.len; ++i) {
-        Atom *packet = rows->expr.elems[i];
+    for (CettaExprIndex i = 0; i < publications->expr.len; ++i) {
+        Atom *packet = publications->expr.elems[i];
         Bindings known;
         bindings_init(&known);
         if (packet->kind != ATOM_EXPR || packet->expr.len != 3 ||
@@ -1576,15 +1577,15 @@ static bool prepare_transform_outputs(TmTransaction *transaction, Atom *call,
             return false;
         }
         if (!bindings_restore_captured_value(packet->expr.elems[2], &known)) return false;
-        Atom *row = packet->expr.elems[1];
-        int matched = match_data(machine, &known, call, row->expr.elems[1]);
+        Atom *payload = packet->expr.elems[1];
+        int matched = match_data(machine, &known, call, payload->expr.elems[1]);
         if (matched != 1) {
             bindings_free(&known);
             if (matched == 0) raise_error(machine, call, "TransformBindingMismatch");
             transaction->pending = matched > 1;
             return false;
         }
-        Atom *makes = row->expr.elems[2];
+        Atom *makes = payload->expr.elems[2];
         CettaExprLen count = comma ? makes->expr.len - 1 : 1;
         bool ok = prepare_capture_bindings(transaction, commit, &known, i);
         for (CettaExprIndex j = 0; ok && j < count; ++j) {
@@ -1617,9 +1618,9 @@ static bool transform(TmMachine *machine, TmBranch *branch, Atom *call) {
         raise_error(machine, call, "TransformArity"); return true;
     }
     TmTransaction transaction = {.machine = machine, .branch = branch, .call = call};
-    const CettaTransformLogic logic = {.open_row = transaction_open_row,
+    const CettaTransformLogic logic = {.open_atom = transaction_open_atom,
         .unify = transaction_unify, .capture = transaction_capture,
-        .selected_row = transaction_selected_row,
+        .selected_occurrence = transaction_selected_occurrence,
         .compatible_publications = transaction_compatible_publications, .exact_occurrences = true};
     Atom *extension_basis = NULL;
     CettaTransformHost host = {.context = &transaction, .dialect = CETTA_TRANSFORM_DIALECT_HE,
@@ -2029,11 +2030,11 @@ static bool reflect(TmMachine *machine, TmBranch *branch, Atom *bag) {
     return finish_branch(machine, branch, false);
 }
 
-static bool prepare_match_row(TmMachine *machine, TmBranch *caller,
-                              TmContinuation *frame, Atom *pattern, Atom *row, bool lent) {
+static bool prepare_match_occurrence(TmMachine *machine, TmBranch *caller,
+                                     TmContinuation *frame, Atom *pattern, Atom *stored, bool lent) {
     TmBranch *answer = clone_branch(machine, caller);
     if (!answer) return false;
-    Atom *opened = open_stored_row(machine, &answer->bindings, row, lent);
+    Atom *opened = open_stored_atom(machine, &answer->bindings, stored, lent);
     if (!opened) return false;
     int matched = match_data(machine, &answer->bindings, pattern, opened);
     if (matched < 0) return false;
@@ -2067,15 +2068,15 @@ static bool flat_read_selective(const TmMachine *machine, const Atom *pattern) {
     return false;
 }
 
-/* An already committed scalar can also rule out a row. A retained read
- * records the actual cell it used, including when the row is skipped. */
-static int flat_read_refutes(const TmMachine *machine, const Atom *pattern, const Atom *row,
+/* An already committed scalar can also rule out a stored atom. A retained read
+ * records the actual cell it used, including when the atom is skipped. */
+static int flat_read_refutes(const TmMachine *machine, const Atom *pattern, const Atom *stored,
                              TmCaptureSet *observed) {
-    if (!row || !flat_read_key(machine, row)) return 0;
-    if (pattern->expr.len != row->expr.len) return 1;
+    if (!stored || !flat_read_key(machine, stored)) return 0;
+    if (pattern->expr.len != stored->expr.len) return 1;
     struct CettaTmettaRuntime *world = tm_world(machine);
-    for (CettaExprIndex i = 0; i < row->expr.len; ++i) {
-        Atom *left = pattern->expr.elems[i], *right = row->expr.elems[i];
+    for (CettaExprIndex i = 0; i < stored->expr.len; ++i) {
+        Atom *left = pattern->expr.elems[i], *right = stored->expr.elems[i];
         if (left->kind == ATOM_VAR) continue;
         if (right->kind != ATOM_VAR) {
             if (!atom_eq(left, right)) return 1;
@@ -2095,8 +2096,8 @@ static int flat_read_refutes(const TmMachine *machine, const Atom *pattern, cons
 /* Prepare the complete read before any selected template can run. The
  * scan of the space shares the transform reader on ordinary native bags.
  * Other space kinds keep their public view and existing encounter order.
- * An authored selector can miss a contextual row whose head changes upon
- * opening, so the scan reads every row and the scoped matcher tries each. */
+ * An authored selector can miss a contextual atom whose head changes upon
+ * opening, so the scan reads every atom and the scoped matcher tries each. */
 static bool prepare_match(TmMachine *machine, TmBranch *branch,
                           TmContinuation *frame, Space *space, Atom *pattern) {
     SpaceMatchScan scan;
@@ -2106,7 +2107,7 @@ static bool prepare_match(TmMachine *machine, TmBranch *branch,
     if (space_plan_is_bag(space) && !space_dense_facts(space) && !space->overlay_base &&
         (space->match_backend.kind == SPACE_ENGINE_NATIVE ||
          space->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT)) {
-        Atom *any = atom_var_with_id(&machine->arena, "row", fresh_var_id());
+        Atom *any = atom_var_with_id(&machine->arena, "stored", fresh_var_id());
         borrowed = any &&
             space_match_scan_open(&scan, space, &machine->arena, any,
                                   SPACE_MATCH_SCAN_INDEX_ORDER, NULL) ==
@@ -2118,7 +2119,7 @@ static bool prepare_match(TmMachine *machine, TmBranch *branch,
     bool flat_key = flat_read_selective(machine, pattern);
     CettaCount length = borrowed ? 0 : space_view_length64(space);
     for (CettaIndex index = 0; ok; ++index) {
-        Atom *row = NULL;
+        Atom *stored = NULL;
         if (borrowed) {
             SpaceMatchScanRow read;
             SpaceMatchScanStep next = space_match_scan_next_row(&scan, &read);
@@ -2128,18 +2129,18 @@ static bool prepare_match(TmMachine *machine, TmBranch *branch,
                 ok = false;
                 break;
             }
-            row = space_match_scan_row_stored(&scan, read);
+            stored = space_match_scan_row_stored(&scan, read);
         } else {
             if (index == length) break;
-            row = space_view_get_at64(space, index);
+            stored = space_view_get_at64(space, index);
         }
         if (flat_key) {
-            int refuted = flat_read_refutes(machine, pattern, row, branch->collector->parent ? &captures : NULL);
+            int refuted = flat_read_refutes(machine, pattern, stored, branch->collector->parent ? &captures : NULL);
             if (refuted < 0) { ok = false; break; }
             if (refuted) continue;
         }
-        ok = (!branch->collector->parent || capture_dependency(machine, &captures, row, true)) &&
-            prepare_match_row(machine, branch, frame, pattern, row, borrowed);
+        ok = (!branch->collector->parent || capture_dependency(machine, &captures, stored, true)) &&
+            prepare_match_occurrence(machine, branch, frame, pattern, stored, borrowed);
     }
     space_match_scan_release(&scan);
     if (ok && !space_read_token_matches_live_space(version, space)) {

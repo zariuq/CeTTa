@@ -122,13 +122,13 @@ static bool resolve_region(const TcProgram *program, const Profile *p, uint32_t 
     return true;
 }
 
-/* A row as text, in the notation the program was written in. */
+/* An atom as text, in the notation the program was written in. */
 static char *term_text(const TcTerms *terms, TcTerm term, TcSurface surface) {
     char *buf = NULL;
     size_t len = 0;
     FILE *f = open_memstream(&buf, &len);
     if (!f) return NULL;
-    tc_surface_print_row(surface, terms, term, f);
+    tc_surface_print_atom(surface, terms, term, f);
     fclose(f);
     return buf;
 }
@@ -137,30 +137,30 @@ static int text_order(const void *a, const void *b) {
     return strcmp(*(char *const *)a, *(char *const *)b);
 }
 
-/* A state's rows as text, each after a space, in the order of their text: a
+/* A state's atoms as text, each after a space, in the order of their text: a
  * state is a bag, and this order is for reading only. */
-static char *rows_text(const TcTerms *terms, const TcTerm *rows, size_t n, TcSurface surface) {
-    char **row = calloc(n ? n : 1, sizeof *row);
-    bool ok = row != NULL;
+static char *atoms_text(const TcTerms *terms, const TcTerm *atoms, size_t n, TcSurface surface) {
+    char **atom = calloc(n ? n : 1, sizeof *atom);
+    bool ok = atom != NULL;
     size_t length = 1;
     for (size_t i = 0; ok && i < n; i++) {
-        ok = (row[i] = term_text(terms, rows[i], surface)) != NULL;
-        if (ok) length += strlen(row[i]) + 1;
+        ok = (atom[i] = term_text(terms, atoms[i], surface)) != NULL;
+        if (ok) length += strlen(atom[i]) + 1;
     }
     char *text = ok ? malloc(length) : NULL;
     if (text) {
-        qsort(row, n, sizeof *row, text_order);
+        qsort(atom, n, sizeof *atom, text_order);
         char *at = text;
         for (size_t i = 0; i < n; i++) {
             *at++ = ' ';
-            size_t l = strlen(row[i]);
-            memcpy(at, row[i], l);
+            size_t l = strlen(atom[i]);
+            memcpy(at, atom[i], l);
             at += l;
         }
         *at = 0;
     }
-    for (size_t i = 0; row && i < n; i++) free(row[i]);
-    free(row);
+    for (size_t i = 0; atom && i < n; i++) free(atom[i]);
+    free(atom);
     return text;
 }
 
@@ -183,20 +183,26 @@ static void print_interpretation(const TcProgram *program, const TcInterpretatio
     fprintf(out, " (budget %" PRIu64 ") (backend %s))\n", how->budget, tc_backend_name(how->backend));
 }
 
+/* A host that counts its work (cetta's runtime statistics) learns the atoms
+ * tcalc's own maps of atoms held at the end of an exploration; the standalone
+ * runner has none. */
+void cetta_tcalc_note_stored_atoms(uint64_t atoms) __attribute__((weak));
+
 /* Runs one interpretation and prints it.  Returns false when memory ran out. */
 static bool run_one(TcProgram *program, const TcInterpretation *how, TcSurface surface,
                     FILE *out) {
     print_interpretation(program, how, out);
     TcOutcomes *o = tc_explore(program, how);
     if (!o) return false;
+    if (cetta_tcalc_note_stored_atoms) cetta_tcalc_note_stored_atoms(tc_outcomes_atoms_stored(o));
     const TcTerms *terms = tc_program_terms(program);
     size_t n = tc_outcomes_count(o);
     char **text = calloc(n ? n : 1, sizeof *text);
     bool ok = text != NULL;
     for (size_t i = 0; ok && i < n; i++) {
-        size_t rows;
-        const TcTerm *row = tc_outcome_rows(o, i, &rows);
-        ok = (text[i] = rows_text(terms, row, rows, surface)) != NULL;
+        size_t atoms;
+        const TcTerm *atom = tc_outcome_atoms(o, i, &atoms);
+        ok = (text[i] = atoms_text(terms, atom, atoms, surface)) != NULL;
     }
     if (ok) {
         if (how->observe == TC_OBSERVE_RUN)   /* the run's states, in their order */
@@ -206,9 +212,9 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcSurface s
             for (size_t i = 0; i < n; i++) fprintf(out, "(outcome%s)\n", text[i]);
         }
         for (size_t i = 0; i < tc_outcomes_ambiguous(o); i++) {
-            size_t rows, matches;
-            const TcTerm *row = tc_ambiguous_rows(o, i, &rows, &matches);
-            char *t = rows_text(terms, row, rows, surface);
+            size_t atoms, matches;
+            const TcTerm *atom = tc_ambiguous_atoms(o, i, &atoms, &matches);
+            char *t = atoms_text(terms, atom, atoms, surface);
             if (!t) { ok = false; break; }
             fprintf(out, "(ambiguous (matches %zu)%s)\n", matches, t);
             free(t);
@@ -226,6 +232,40 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcSurface s
     bool complete = tc_outcomes_complete_memory(o) && !tc_outcomes_decider_failed(o);
     tc_outcomes_free(o);
     return ok && complete;
+}
+
+/* Runs one interpretation over another store (TcalcExplorer) and prints it
+ * as run_one does.  1 when the store refused a firing it met (the reason on
+ * err, nothing printed for it), 0 when printed, -1 when memory ran out. */
+static int run_one_with(const TcalcExplorer *explorer, TcProgram *program,
+                        const TcInterpretation *how, TcSurface surface, FILE *out, FILE *err) {
+    TcalcReport r = {0};
+    const char *why = NULL;
+    if (!explorer->explore(explorer->env, program, how, &r, &why)) {
+        if (explorer->report_free) explorer->report_free(explorer->env, &r);
+        if (!why) return -1;
+        fprintf(err, "error: tcalc on a CeTTa space: %s\n", why);
+        return 1;
+    }
+    print_interpretation(program, how, out);
+    const TcTerms *terms = tc_program_terms(program);
+    size_t n = r.outcomes;
+    char **text = calloc(n ? n : 1, sizeof *text);
+    bool ok = text != NULL;
+    for (size_t i = 0; ok && i < n; i++)
+        ok = (text[i] = atoms_text(terms, r.outcome[i], r.atom_count[i], surface)) != NULL;
+    if (ok) {
+        qsort(text, n, sizeof *text, text_order);   /* an order of printing only */
+        for (size_t i = 0; i < n; i++) fprintf(out, "(outcome%s)\n", text[i]);
+        fprintf(out, "(explored (states %" PRIu64 ") (work %" PRIu64 ") (finished %s) (cycle %s)%s)\n",
+                r.states, r.work, r.finished ? "true" : "false", r.cyclic ? "true" : "false",
+                r.memory_ok ? "" : " (memory exhausted)");
+    }
+    for (size_t i = 0; text && i < n; i++) free(text[i]);
+    free(text);
+    bool complete = r.memory_ok;
+    if (explorer->report_free) explorer->report_free(explorer->env, &r);
+    return ok && complete ? 0 : -1;
 }
 
 /* Reads a program in its notation: tcalc's own is read directly; another is
@@ -339,7 +379,7 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
         .store = profile.has_store ? profile.store : d->has_store ? d->store : TC_STORE_MULTISET,
         /* matches up to symmetry, so that every and unique do not read how a
          * rule is presented (with keys, every over a rule that takes two
-         * identical rows has no step at two such rows) */
+         * identical atoms has no step at two such atoms) */
         .matches = profile.has_matches ? profile.matches
                  : d->has_matches ? d->matches : TC_MATCHES_SYMMETRIC,
         .backend = profile.has_backend ? profile.backend
@@ -401,9 +441,37 @@ int tcalc_run_text(const char *text, size_t length, const char *syntax, const ch
     return status;
 }
 
+/* As tcalc_run_text, each interpretation explored by another store: every
+ * interpretation the run prints is first offered to it, and one it does not
+ * run refuses the run before anything is printed. */
+static int tcalc_run_text_with(const char *text, size_t length, const char *syntax,
+                               const char *profile_text, const char *version,
+                               const TcalcExplorer *explorer, FILE *out, FILE *err) {
+    Run run;
+    int status = run_open(&run, text, length, syntax, profile_text, version, err);
+    if (status) return status;
+    int first = run.every_step ? 0 : (int)run.how.step;
+    int last = run.every_step ? TC_STEP_COUNT - 1 : (int)run.how.step;
+    for (int s = first; s <= last && !status; s++) {
+        run.how.step = (TcStep)s;
+        const char *why = explorer->refusal(explorer->env, run.program, &run.how);
+        if (why) {
+            fprintf(err, "error: tcalc on a CeTTa space: %s\n", why);
+            status = 2;
+        }
+    }
+    for (int s = first; s <= last && !status; s++) {
+        run.how.step = (TcStep)s;
+        int done = run_one_with(explorer, run.program, &run.how, run.surface, out, err);
+        status = done < 0 ? 1 : done > 0 ? 2 : 0;
+    }
+    run_close(&run);
+    return status;
+}
+
 /* ---- One step, and a query, from MeTTa (native/tcalc/tcalc_cetta_module.c) -- */
 
-/* Rows read as a state: a text of rows alone, into the run's terms. */
+/* Atoms read as a state: a text of atoms alone, into the run's terms. */
 static TcProgram *read_state(Run *run, const char *text, size_t length, FILE *err, int *status) {
     TcDeclarations d;
     TcSyntaxError e;
@@ -418,7 +486,7 @@ static TcProgram *read_state(Run *run, const char *text, size_t length, FILE *er
                     d.has_backend || d.has_observe || d.has_schedule || d.has_budget || d.has_region;
     free(d.region);
     if (declared || tc_program_rules(state) > 0) {
-        fprintf(err, "error: a state is rows alone, with no rule or declaration\n");
+        fprintf(err, "error: a state is atoms alone, with no rule or declaration\n");
         tc_program_free(state);
         *status = 2;
         return NULL;
@@ -430,24 +498,24 @@ static TcProgram *read_state(Run *run, const char *text, size_t length, FILE *er
 static bool step_action(Run *run, void *env, FILE *out) {
     const TcProgram *state = env;
     size_t n;
-    const TcTerm *rows = tc_program_rows(state, &n);
+    const TcTerm *atoms = tc_program_atoms(state, &n);
     print_interpretation(run->program, &run->how, out);
-    TcOutcomes *o = tc_successors(run->program, &run->how, rows, n);
+    TcOutcomes *o = tc_successors(run->program, &run->how, atoms, n);
     if (!o) return false;
     bool ok = true;
     size_t count = tc_outcomes_count(o);
     for (size_t i = 0; ok && i < count; i++) {
         size_t m;
-        const TcTerm *next = tc_outcome_rows(o, i, &m);
-        char *t = rows_text(run->terms, next, m, run->surface);
+        const TcTerm *next = tc_outcome_atoms(o, i, &m);
+        char *t = atoms_text(run->terms, next, m, run->surface);
         if (!(ok = t != NULL)) break;
         fprintf(out, "(successor%s)\n", t);
         free(t);
     }
     for (size_t i = 0; ok && i < tc_outcomes_ambiguous(o); i++) {
         size_t m, matches;
-        const TcTerm *at = tc_ambiguous_rows(o, i, &m, &matches);
-        char *t = rows_text(run->terms, at, m, run->surface);
+        const TcTerm *at = tc_ambiguous_atoms(o, i, &m, &matches);
+        char *t = atoms_text(run->terms, at, m, run->surface);
         if (!(ok = t != NULL)) break;
         fprintf(out, "(ambiguous (matches %zu)%s)\n", matches, t);
         free(t);
@@ -465,18 +533,18 @@ int tcalc_step_text(const char *program, size_t length, const char *state, size_
     Run run;
     int status = run_open(&run, program, length, "tcalc", profile, NULL, err);
     if (status) return status;
-    TcProgram *rows = read_state(&run, state, state_length, err, &status);
-    if (rows) {
-        status = each_step(&run, step_action, rows, out);
-        tc_program_free(rows);
+    TcProgram *atoms = read_state(&run, state, state_length, err, &status);
+    if (atoms) {
+        status = each_step(&run, step_action, atoms, out);
+        tc_program_free(atoms);
     }
     run_close(&run);
     return status;
 }
 
-/* query: in each outcome, the rows a read of the pattern can select.  A row
+/* query: in each outcome, the atoms a read of the pattern can select.  An atom
  * is selected when the rule (read PATTERN) has a step from the state of that
- * row alone: the pattern and the row unify. */
+ * atom alone: the pattern and the atom unify. */
 static bool query_action(Run *run, void *env, FILE *out) {
     TcProgram *reader = env;
     print_interpretation(run->program, &run->how, out);
@@ -488,20 +556,20 @@ static bool query_action(Run *run, void *env, FILE *out) {
     size_t n = tc_outcomes_count(o);
     char **line = calloc(n ? n : 1, sizeof *line);
     bool ok = line != NULL;
-    for (size_t i = 0; ok && i < n; i++) {   /* each outcome: its rows, then those selected */
+    for (size_t i = 0; ok && i < n; i++) {   /* each outcome: its atoms, then those selected */
         size_t m;
-        const TcTerm *rows = tc_outcome_rows(o, i, &m);
+        const TcTerm *atoms = tc_outcome_atoms(o, i, &m);
         TcTerm *chosen = malloc((m ? m : 1) * sizeof *chosen);
         size_t k = 0;
         ok = chosen != NULL;
         for (size_t j = 0; ok && j < m; j++) {
-            TcOutcomes *s = tc_successors(reader, &one, &rows[j], 1);
+            TcOutcomes *s = tc_successors(reader, &one, &atoms[j], 1);
             ok = s != NULL && tc_outcomes_complete_memory(s);
-            if (ok && tc_outcomes_count(s) > 0) chosen[k++] = rows[j];
+            if (ok && tc_outcomes_count(s) > 0) chosen[k++] = atoms[j];
             tc_outcomes_free(s);
         }
-        char *all = ok ? rows_text(run->terms, rows, m, run->surface) : NULL;
-        char *picked = all ? rows_text(run->terms, chosen, k, run->surface) : NULL;
+        char *all = ok ? atoms_text(run->terms, atoms, m, run->surface) : NULL;
+        char *picked = all ? atoms_text(run->terms, chosen, k, run->surface) : NULL;
         if (picked) {
             size_t size = strlen(all) + strlen(picked) + 32;
             if ((line[i] = malloc(size)))
@@ -578,12 +646,19 @@ static char *read_file(const char *path, size_t *length, int *status) {
 
 int cetta_tcalc_run_file(const char *path, const char *profile, const char *version,
                          const char *syntax) {
+    return cetta_tcalc_run_file_with(path, profile, version, syntax, NULL);
+}
+
+int cetta_tcalc_run_file_with(const char *path, const char *profile, const char *version,
+                              const char *syntax, const TcalcExplorer *explorer) {
     size_t length;
     int status;
     char *text = read_file(path, &length, &status);
     if (!text) return status;
     if (!syntax) syntax = tc_surface_name(tc_surface_of_path(path));
-    status = tcalc_run_text(text, length, syntax, profile, version, stdout, stderr);
+    status = explorer
+        ? tcalc_run_text_with(text, length, syntax, profile, version, explorer, stdout, stderr)
+        : tcalc_run_text(text, length, syntax, profile, version, stdout, stderr);
     free(text);
     return status;
 }
@@ -608,7 +683,7 @@ static void plan_print_probe(const TcTerms *t, const uint32_t *w, uint32_t probe
     if (head == TC_PLAN_OPEN) { fputs(" (open)", out); return; }
     fputc(' ', out);
     plan_print_relation(t, head, w[probe + 2], out);
-    if (index == TC_PLAN_NONE) { fputs(" (rows)", out); return; }
+    if (index == TC_PLAN_NONE) { fputs(" (atoms)", out); return; }
     fprintf(out, " (index %u %u) (keys", index, level);
     for (uint32_t l = 0; l < level; l++) { fputc(' ', out); tc_print(t, w[probe + 5 + l], out); }
     fputc(')', out);

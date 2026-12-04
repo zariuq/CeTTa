@@ -20,7 +20,7 @@ typedef struct {
 
 typedef struct {
     Key key;
-    Occurrences rows;
+    Occurrences occurrences;
     bool occupied;
 } Bucket;
 
@@ -32,7 +32,7 @@ typedef struct {
 typedef struct {
     Placed value;
     size_t position, by_head, by_first;
-} Row;
+} OccurrenceRecord;
 
 enum { WORK_MATCH_GENERAL, WORK_MATCH_ARGUMENTS, WORK_MATCH_NESTED_ARGUMENTS };
 
@@ -94,9 +94,9 @@ struct TcCompiled {
     Occurrences *space;
     Bucket *buckets;
     size_t bucket_count, bucket_capacity;
-    Row *rows;
-    size_t row_count, row_capacity;
-    Occurrences free_rows;
+    OccurrenceRecord *records;
+    size_t occurrence_count, occurrence_capacity;
+    Occurrences free_occurrences;
     Dispatch *dispatch;
     size_t dispatch_count, dispatch_capacity;
     HeadRules *head_rules;
@@ -122,7 +122,7 @@ struct TcCompiled {
     uint32_t flat_length;
     uint32_t pending_flat_length;
     uint32_t flat_residual;
-    TcOccurrence flat_row;
+    TcOccurrence flat_occurrence;
     RecentExpression recent[TC_RECENT_EXPRESSIONS];
     size_t saved;
     uint64_t fresh, saved_fresh;
@@ -145,10 +145,10 @@ static void *grow(void *memory, size_t *capacity, size_t needed, size_t stride) 
     return p;
 }
 
-static bool room(Occurrences *rows, size_t count) {
-    void *p = grow(rows->items, &rows->capacity, count, sizeof *rows->items);
+static bool room(Occurrences *occurrences, size_t count) {
+    void *p = grow(occurrences->items, &occurrences->capacity, count, sizeof *occurrences->items);
     if (!p && count) return false;
-    rows->items = p;
+    occurrences->items = p;
     return true;
 }
 
@@ -176,11 +176,11 @@ void tc_compiled_free(TcCompiled *s) {
     if (!s) return;
     if (s->space)
         for (uint32_t i = 0; i < s->spaces; ++i) free(s->space[i].items);
-    for (size_t i = 0; i < s->bucket_capacity; ++i) free(s->buckets[i].rows.items);
+    for (size_t i = 0; i < s->bucket_capacity; ++i) free(s->buckets[i].occurrences.items);
     free(s->space);
     free(s->buckets);
-    free(s->rows);
-    free(s->free_rows.items);
+    free(s->records);
+    free(s->free_occurrences.items);
     for (size_t i = 0; i < s->dispatch_count; ++i) {
         free(s->dispatch[i].plan.ports);
         free(s->dispatch[i].plan.products);
@@ -280,77 +280,78 @@ static Placed unbox(const TcCompiled *s, TcTerm placed) {
     return (Placed){where(s, placed), contents(s, placed)};
 }
 
-static Key row_key(const TcCompiled *s, Placed value) {
+static Key key_of(const TcCompiled *s, Placed value) {
     return (Key){value.space, head_of(s->terms, value.term), first_of(s->terms, value.term)};
 }
 
 static bool put(TcCompiled *s, Placed value) {
-    Key key = row_key(s, value);
+    Key key = key_of(s, value);
     if (key.space == s->work && !s->work_observed) key.head = key.first = 0;
     Occurrences *space = s->space + key.space;
     if (!room(space, space->count + 1)) return false;
     if (key.head) {
         Bucket *all = bucket(s, (Key){key.space, key.head, 0}, true);
-        if (!all || !room(&all->rows, all->rows.count + 1)) return false;
+        if (!all || !room(&all->occurrences, all->occurrences.count + 1)) return false;
     }
     if (key.head && key.first) {
         Bucket *exact = bucket(s, key, true);
-        if (!exact || !room(&exact->rows, exact->rows.count + 1)) return false;
+        if (!exact || !room(&exact->occurrences, exact->occurrences.count + 1)) return false;
     }
     TcOccurrence id;
-    if (s->free_rows.count) {
-        id = s->free_rows.items[--s->free_rows.count];
+    if (s->free_occurrences.count) {
+        id = s->free_occurrences.items[--s->free_occurrences.count];
     } else {
-        void *rows = grow(s->rows, &s->row_capacity, s->row_count + 1, sizeof *s->rows);
-        if (!rows || !room(&s->free_rows, s->row_count + 1)) {
-            if (rows) s->rows = rows;
+        void *records = grow(s->records, &s->occurrence_capacity, s->occurrence_count + 1,
+                             sizeof *s->records);
+        if (!records || !room(&s->free_occurrences, s->occurrence_count + 1)) {
+            if (records) s->records = records;
             return false;
         }
-        s->rows = rows;
-        id = ++s->row_count;
+        s->records = records;
+        id = ++s->occurrence_count;
     }
-    Row *row = s->rows + id - 1;
-    *row = (Row){.value = value, .position = space->count};
+    OccurrenceRecord *record = s->records + id - 1;
+    *record = (OccurrenceRecord){.value = value, .position = space->count};
     space->items[space->count++] = id;
     if (key.head) {
         Bucket *all = bucket(s, (Key){key.space, key.head, 0}, false);
-        row->by_head = all->rows.count;
-        all->rows.items[all->rows.count++] = id;
+        record->by_head = all->occurrences.count;
+        all->occurrences.items[all->occurrences.count++] = id;
     }
     if (key.head && key.first) {
         Bucket *exact = bucket(s, key, false);
-        row->by_first = exact->rows.count;
-        exact->rows.items[exact->rows.count++] = id;
+        record->by_first = exact->occurrences.count;
+        exact->occurrences.items[exact->occurrences.count++] = id;
     }
     return true;
 }
 
-static Row *drop_index(TcCompiled *s, Occurrences *rows, size_t position) {
-    TcOccurrence tail = rows->items[--rows->count];
-    rows->items[position] = tail;
-    return s->rows + tail - 1;
+static OccurrenceRecord *drop_index(TcCompiled *s, Occurrences *occurrences, size_t position) {
+    TcOccurrence tail = occurrences->items[--occurrences->count];
+    occurrences->items[position] = tail;
+    return s->records + tail - 1;
 }
 
-static void remove_row(TcCompiled *s, TcOccurrence id) {
-    Row *row = s->rows + id - 1;
-    Key key = row_key(s, row->value);
+static void remove_occurrence(TcCompiled *s, TcOccurrence id) {
+    OccurrenceRecord *record = s->records + id - 1;
+    Key key = key_of(s, record->value);
     if (key.space == s->work && !s->work_observed) key.head = key.first = 0;
-    drop_index(s, &s->space[key.space], row->position)->position = row->position;
+    drop_index(s, &s->space[key.space], record->position)->position = record->position;
     if (key.head) {
         Bucket *all = bucket(s, (Key){key.space, key.head, 0}, false);
-        drop_index(s, &all->rows, row->by_head)->by_head = row->by_head;
+        drop_index(s, &all->occurrences, record->by_head)->by_head = record->by_head;
     }
     if (key.head && key.first) {
         Bucket *exact = bucket(s, key, false);
-        drop_index(s, &exact->rows, row->by_first)->by_first = row->by_first;
+        drop_index(s, &exact->occurrences, record->by_first)->by_first = record->by_first;
     }
-    row->value.term = 0;
-    if (id == s->flat_row) {
-        s->flat_row = 0;
+    record->value.term = 0;
+    if (id == s->flat_occurrence) {
+        s->flat_occurrence = 0;
         s->flat_length = 0;
         s->flat_residual = RESIDUAL_INTERPRET;
     }
-    s->free_rows.items[s->free_rows.count++] = id;
+    s->free_occurrences.items[s->free_occurrences.count++] = id;
 }
 
 bool tc_compiled_put(TcCompiled *s, uint32_t space, TcTerm term) {
@@ -370,9 +371,9 @@ bool tc_compiled_begin(TcCompiled *s) {
 void tc_compiled_end(TcCompiled *s, bool accepted) {
     if (!s->active) return;
     for (uint32_t i = 0; i < s->spaces; ++i) {
-        Occurrences *rows = s->space + i;
-        size_t keep = i == s->retained ? (accepted ? rows->count : s->saved) : 0;
-        while (rows->count > keep) remove_row(s, rows->items[rows->count - 1]);
+        Occurrences *space = s->space + i;
+        size_t keep = i == s->retained ? (accepted ? space->count : s->saved) : 0;
+        while (space->count > keep) remove_occurrence(s, space->items[space->count - 1]);
     }
     if (!accepted) s->fresh = s->saved_fresh;
     const TcTerms *t = s->terms;
@@ -397,31 +398,31 @@ size_t tc_compiled_rule_count(const TcCompiled *s) {
 
 uint64_t tc_compiled_epoch(const TcCompiled *s) { return s->epoch; }
 
-static TcTerm row_term(TcCompiled *s, TcOccurrence id) {
-    if (id == s->flat_row) return tc_expression(s->terms, s->flat_items, s->flat_length);
-    return s->rows[id - 1].value.term;
+static TcTerm occurrence_term(TcCompiled *s, TcOccurrence id) {
+    if (id == s->flat_occurrence) return tc_expression(s->terms, s->flat_items, s->flat_length);
+    return s->records[id - 1].value.term;
 }
 
 TcTerm tc_compiled_at(TcCompiled *s, uint32_t space, size_t index) {
     if (index >= tc_compiled_count(s, space)) return 0;
-    return row_term(s, s->space[space].items[index]);
+    return occurrence_term(s, s->space[space].items[index]);
 }
 
 TcTerm tc_compiled_find(TcCompiled *s, uint32_t space, TcTerm head, TcTerm first) {
     Bucket *entry = bucket(s, (Key){space, head, first}, false);
-    if (!entry || !entry->rows.count) return 0;
-    return s->rows[entry->rows.items[0] - 1].value.term;
+    if (!entry || !entry->occurrences.count) return 0;
+    return s->records[entry->occurrences.items[0] - 1].value.term;
 }
 
 size_t tc_compiled_count_head(TcCompiled *s, uint32_t space, TcTerm head) {
     Bucket *entry = bucket(s, (Key){space, head, 0}, false);
-    return entry ? entry->rows.count : 0;
+    return entry ? entry->occurrences.count : 0;
 }
 
 TcTerm tc_compiled_at_head(TcCompiled *s, uint32_t space, TcTerm head, size_t index) {
     Bucket *entry = bucket(s, (Key){space, head, 0}, false);
-    if (!entry || index >= entry->rows.count) return 0;
-    return s->rows[entry->rows.items[index] - 1].value.term;
+    if (!entry || index >= entry->occurrences.count) return 0;
+    return s->records[entry->occurrences.items[index] - 1].value.term;
 }
 
 static bool template_slots(const TcTerms *t, TcTerm term, TcTerm *slots, bool record) {
@@ -542,7 +543,7 @@ bool tc_compiled_rule(TcCompiled *s, const TcRule *rule, TcAsk ask, uint32_t fre
         if (!placement_ok(s, rule->make[i])) return false;
     for (uint32_t i = 0; i < rule->checks; ++i) {
         TcCheck check = rule->check[i];
-        if (check.kind == TC_CHECK_ABSENT || check.kind == TC_CHECK_COUNT || check.kind == TC_CHECK_CENSUS) {
+        if (check.kind == TC_CHECK_ABSENT || check.kind == TC_CHECK_COUNT || check.kind == TC_CHECK_QUERY) {
             if (!placement_ok(s, check.left)) return false;
             if (where(s, check.left) == s->work) s->work_observed = true;
         }
@@ -735,7 +736,7 @@ static uint32_t compile_continuation(const TcCompiled *s, ResidualBuilder *build
         for (uint32_t i = ranges[group].begin; i < ranges[group].end; ++i) {
             const GroundPlan *plan = &s->dispatch[i].plan;
             /* These candidates match this symbolic work head in the pure
-             * first-port matcher without materializing the work row. */
+             * first-port matcher without materializing the work atom. */
             TcTerm pattern = plan->ports ? plan->ports[0].term : 0;
             bool clash = pattern && s->terms->node[pattern].head &&
                 product_clash(s->terms, pattern, product, work);
@@ -837,44 +838,44 @@ bool tc_compiled_write_plan(const TcCompiled *s, FILE *out) {
 }
 
 typedef struct {
-    const Occurrences *rows;
+    const Occurrences *occurrences;
     size_t index;
 } Cursor;
 
-static TcStoreStatus open_rows(void *context, const TcTerms *terms, TcTerm probe, void **out) {
+static TcStoreStatus open_occurrences(void *context, const TcTerms *terms, TcTerm probe, void **out) {
     TcCompiled *s = context;
     if (!placement_ok(s, probe)) return TC_STORE_INVALIDATED;
-    Key key = row_key(s, unbox(s, probe));
+    Key key = key_of(s, unbox(s, probe));
     if (key.space >= s->spaces) return TC_STORE_INVALIDATED;
     Cursor *cursor = calloc(1, sizeof *cursor);
     if (!cursor) return TC_STORE_NO_MEMORY;
     if (!key.head) {
-        cursor->rows = s->space + key.space;
+        cursor->occurrences = s->space + key.space;
     } else {
         if (!tc_ground(terms, key.first)) key.first = 0;
         Bucket *found = bucket(s, key, false);
-        if (found) cursor->rows = &found->rows;
+        if (found) cursor->occurrences = &found->occurrences;
     }
     *out = cursor;
-    return TC_STORE_ROW;
+    return TC_STORE_READY;
 }
 
-static TcStoreStatus next_row(void *context, TcOccurrence *occ) {
+static TcStoreStatus next_occurrence(void *context, TcOccurrence *occ) {
     Cursor *cursor = context;
-    if (!cursor->rows || cursor->index == cursor->rows->count) return TC_STORE_END;
-    *occ = cursor->rows->items[cursor->index++];
-    return TC_STORE_ROW;
+    if (!cursor->occurrences || cursor->index == cursor->occurrences->count) return TC_STORE_END;
+    *occ = cursor->occurrences->items[cursor->index++];
+    return TC_STORE_READY;
 }
 
-static TcStoreStatus import_row(void *context, TcDecideScope *scope, TcTerms *terms,
+static TcStoreStatus import_atom(void *context, TcDecideScope *scope, TcTerms *terms,
                                 TcOccurrence id, TcTerm *out) {
     (void)scope;
     TcCompiled *s = context;
-    if (terms != s->terms || !id || id > s->row_count ||
-        (id != s->flat_row && !s->rows[id - 1].value.term))
+    if (terms != s->terms || !id || id > s->occurrence_count ||
+        (id != s->flat_occurrence && !s->records[id - 1].value.term))
         return TC_STORE_INVALIDATED;
-    *out = tc_compiled_placement(s, s->rows[id - 1].value.space, row_term(s, id));
-    return *out ? TC_STORE_ROW : TC_STORE_NO_MEMORY;
+    *out = tc_compiled_placement(s, s->records[id - 1].value.space, occurrence_term(s, id));
+    return *out ? TC_STORE_READY : TC_STORE_NO_MEMORY;
 }
 
 static TcCommitStatus stage(void *context, const TcTerms *terms, const TcOccurrence *taken,
@@ -898,16 +899,16 @@ static TcCommitStatus stage(void *context, const TcTerms *terms, const TcOccurre
 }
 
 static bool collect(TcCompiled *s) {
-    size_t count = s->row_count - s->free_rows.count + s->flat_length;
+    size_t count = s->occurrence_count - s->free_occurrences.count + s->flat_length;
     TcTerm *roots = malloc((count ? count : 1) * sizeof *roots);
     if (!roots) return false;
     size_t write = 0;
-    for (size_t i = 0; i < s->row_count; ++i)
-        if (s->rows[i].value.term) roots[write++] = s->rows[i].value.term;
+    for (size_t i = 0; i < s->occurrence_count; ++i)
+        if (s->records[i].value.term) roots[write++] = s->records[i].value.term;
     for (uint32_t i = 0; i < s->flat_length; ++i) roots[write++] = s->flat_items[i];
     size_t used = 0, capacity = 128;
     for (size_t i = 0; i < s->bucket_capacity; ++i)
-        if (s->buckets[i].rows.count) ++used;
+        if (s->buckets[i].occurrences.count) ++used;
     while ((used + 1) * 2 >= capacity) capacity *= 2;
     Bucket *table = calloc(capacity, sizeof *table);
     if (!table || !tc_terms_collect(s->terms, s->pinned, roots, write)) {
@@ -918,8 +919,8 @@ static bool collect(TcCompiled *s) {
     free(roots);
     for (size_t i = 0; i < s->bucket_capacity; ++i) {
         Bucket *old = s->buckets + i;
-        if (old->rows.count) *bucket_at(table, capacity, old->key) = *old;
-        else free(old->rows.items);
+        if (old->occurrences.count) *bucket_at(table, capacity, old->key) = *old;
+        else free(old->occurrences.items);
     }
     free(s->buckets);
     s->buckets = table;
@@ -1014,10 +1015,10 @@ static void undo_ground(TcCompiled *s, size_t mark) {
     while (s->trail_count > mark) s->bindings[s->trail[--s->trail_count]] = 0;
 }
 
-static bool probe_ground(TcCompiled *s, Placed value, const Occurrences **rows) {
-    Key key = row_key(s, value);
+static bool probe_ground(TcCompiled *s, Placed value, const Occurrences **occurrences) {
+    Key key = key_of(s, value);
     if (!key.head) {
-        *rows = s->space + key.space;
+        *occurrences = s->space + key.space;
         return true;
     }
     TcTerms *t = s->terms;
@@ -1030,7 +1031,7 @@ static bool probe_ground(TcCompiled *s, Placed value, const Occurrences **rows) 
         } else key.first = 0;
     }
     Bucket *found = bucket(s, key, false);
-    *rows = found ? &found->rows : NULL;
+    *occurrences = found ? &found->occurrences : NULL;
     return true;
 }
 
@@ -1045,11 +1046,11 @@ static TcDecision filters_ground(TcCompiled *s, const GroundPlan *plan) {
             undo_ground(s, undo_to);
             if (meets) return TC_DECIDED_DECLINED;
         } else {
-            const Occurrences *rows = NULL;
+            const Occurrences *occurrences = NULL;
             Placed pattern = unbox(s, check.left);
-            if (!probe_ground(s, pattern, &rows)) return TC_DECIDED_NO_MEMORY;
-            for (size_t j = 0; rows && j < rows->count; ++j) {
-                TcTerm value = s->rows[rows->items[j] - 1].value.term;
+            if (!probe_ground(s, pattern, &occurrences)) return TC_DECIDED_NO_MEMORY;
+            for (size_t j = 0; occurrences && j < occurrences->count; ++j) {
+                TcTerm value = s->records[occurrences->items[j] - 1].value.term;
                 bool meets = match_ground(s, pattern.term, value);
                 undo_ground(s, undo_to);
                 if (meets) return TC_DECIDED_DECLINED;
@@ -1062,16 +1063,16 @@ static TcDecision filters_ground(TcCompiled *s, const GroundPlan *plan) {
 static TcDecision find_ground(TcCompiled *s, const GroundPlan *plan, size_t leg) {
     if (leg == (size_t)plan->takes + plan->reads) return filters_ground(s, plan);
     Placed pattern = plan->ports[leg];
-    const Occurrences *rows = NULL;
-    if (!probe_ground(s, pattern, &rows)) return TC_DECIDED_NO_MEMORY;
-    for (size_t i = 0; rows && i < rows->count; ++i) {
-        TcOccurrence id = rows->items[i];
+    const Occurrences *occurrences = NULL;
+    if (!probe_ground(s, pattern, &occurrences)) return TC_DECIDED_NO_MEMORY;
+    for (size_t i = 0; occurrences && i < occurrences->count; ++i) {
+        TcOccurrence id = occurrences->items[i];
         bool distinct = true;
         for (size_t j = 0; j < leg && j < plan->takes; ++j)
             if (id == s->selection.items[j]) { distinct = false; break; }
         if (!distinct) continue;
         size_t undo_to = s->trail_count;
-        if (match_ground(s, pattern.term, s->rows[id - 1].value.term)) {
+        if (match_ground(s, pattern.term, s->records[id - 1].value.term)) {
             s->selection.items[leg] = id;
             TcDecision result = find_ground(s, plan, leg + 1);
             if (result != TC_DECIDED_DECLINED) return result;
@@ -1085,7 +1086,7 @@ static TcDecision stage_ground(TcCompiled *s, const GroundPlan *plan,
                                TcOccurrence work, uint32_t fresh, uint32_t flat_product) {
     s->trail_count = 0;
     TcTerm pattern = plan->ports[0].term;
-    if (work == s->flat_row && s->terms->node[pattern].head) {
+    if (work == s->flat_occurrence && s->terms->node[pattern].head) {
         const TcTerms *t = s->terms;
         const TcNode p = t->node[pattern];
         if (p.length != s->flat_length || p.head != s->flat_items[0]) return TC_DECIDED_DECLINED;
@@ -1109,7 +1110,7 @@ static TcDecision stage_ground(TcCompiled *s, const GroundPlan *plan,
         }
     } else {
         memset(s->bindings, 0, (size_t)plan->locals * sizeof *s->bindings);
-        TcTerm value = row_term(s, work);
+        TcTerm value = occurrence_term(s, work);
         if (!value) return TC_DECIDED_NO_MEMORY;
         if (!match_ground(s, pattern, value)) return TC_DECIDED_DECLINED;
     }
@@ -1196,14 +1197,14 @@ static TcDecision try_rules(TcCompiled *s, const TcStoreOps *ops, TcOccurrence w
             }
         if (!s->work_observed && s->space[s->work].count == 1 && s->takes.count == 1 &&
             s->nmake == 1 && s->makes[0].space == s->work) {
-            s->rows[work - 1].value = s->makes[0];
-            s->flat_row = 0;
+            s->records[work - 1].value = s->makes[0];
+            s->flat_occurrence = 0;
             s->flat_length = 0;
             s->flat_residual = RESIDUAL_INTERPRET;
             s->fresh += rule->fresh;
             return mark_firing(s, rule);
         }
-        for (size_t j = 0; j < s->takes.count; ++j) remove_row(s, s->takes.items[j]);
+        for (size_t j = 0; j < s->takes.count; ++j) remove_occurrence(s, s->takes.items[j]);
         for (size_t j = 0; j < s->nmake; ++j)
             if (!put(s, s->makes[j])) return TC_DECIDED_HOST_ERROR;
         if (flat_product) {
@@ -1212,9 +1213,9 @@ static TcDecision try_rules(TcCompiled *s, const TcStoreOps *ops, TcOccurrence w
             s->flat_items = s->pending_flat;
             s->pending_flat = old;
             s->flat_length = s->pending_flat_length;
-            s->flat_row = work;
+            s->flat_occurrence = work;
             s->flat_residual = rule->plan.continuation;
-            s->rows[work - 1].value.term = 0;
+            s->records[work - 1].value.term = 0;
         }
         s->fresh += rule->fresh;
         return mark_firing(s, rule);
@@ -1223,15 +1224,15 @@ static TcDecision try_rules(TcCompiled *s, const TcStoreOps *ops, TcOccurrence w
 }
 
 static TcStoreOps store_operations(TcCompiled *s) {
-    return (TcStoreOps){.store = s, .open = open_rows, .next = next_row, .close = free,
-                        .import = import_row, .commit = stage};
+    return (TcStoreOps){.store = s, .open = open_occurrences, .next = next_occurrence, .close = free,
+                        .import = import_atom, .commit = stage};
 }
 
 static TcDecision step_active(TcCompiled *s, const TcStoreOps *ops) {
     const Occurrences *work = s->space + s->work;
     for (size_t i = 0; i < work->count; ++i) {
         TcOccurrence at = work->items[i];
-        if (at == s->flat_row && s->flat_residual != RESIDUAL_INTERPRET) {
+        if (at == s->flat_occurrence && s->flat_residual != RESIDUAL_INTERPRET) {
             for (uint32_t id = s->flat_residual; id != RESIDUAL_DECLINE;) {
                 const Residual *node = s->residuals + (id - 2);
                 RuleRange range = {.begin = node->begin, .end = node->end};
@@ -1241,13 +1242,13 @@ static TcDecision step_active(TcCompiled *s, const TcStoreOps *ops) {
             }
             continue;
         }
-        TcTerm value = s->rows[at - 1].value.term;
-        TcTerm head = at == s->flat_row ? s->flat_items[0] : head_of(s->terms, value);
+        TcTerm value = s->records[at - 1].value.term;
+        TcTerm head = at == s->flat_occurrence ? s->flat_items[0] : head_of(s->terms, value);
         TcDecision result = TC_DECIDED_DECLINED;
         if (head && head < s->head_count) {
             const HeadRules *rules = s->head_rules + head;
             if (rules->keyed) {
-                TcTerm arg = at == s->flat_row ?
+                TcTerm arg = at == s->flat_occurrence ?
                     (s->flat_length > 1 ? s->flat_items[1] : 0) : first_of(s->terms, value);
                 TcTerm first = head_of(s->terms, arg);
                 if (first) result = try_rules(s, ops, at,
@@ -1283,7 +1284,7 @@ bool tc_compiled_write_firing(const TcCompiled *s, FILE *out) {
     size_t takes = ground ? plan->takes : s->takes.count;
     size_t reads = ground ? plan->reads : 0;
     size_t locals = ground ? plan->locals : 0;
-    uint32_t flat = ground && s->flat_row == selected[0] ? plan->flat_product : 0;
+    uint32_t flat = ground && s->flat_occurrence == selected[0] ? plan->flat_product : 0;
     uint32_t length = flat ? s->flat_length : 0;
     size_t witness = ground ? 0 : s->solver_witness_bytes;
     if (!ground && !witness) return false;
@@ -1301,9 +1302,9 @@ bool tc_compiled_write_firing(const TcCompiled *s, FILE *out) {
         size_t later = 0;
         for (size_t j = i + 1; j < s->nmake; ++j)
             if (s->makes[j].space == product.space) ++later;
-        uint64_t row[] = {product.space, space->items[space->count - 1 - later], product.term};
-        if (fwrite(row, sizeof *row, sizeof row / sizeof *row, out) != sizeof row / sizeof *row)
-            return false;
+        uint64_t record[] = {product.space, space->items[space->count - 1 - later], product.term};
+        if (fwrite(record, sizeof *record, sizeof record / sizeof *record, out) !=
+            sizeof record / sizeof *record) return false;
     }
     return true;
 }
@@ -1332,11 +1333,11 @@ static TcProductStatus run_product(TcCompiled *s, size_t budget, size_t *spent) 
     if (work->count != 1) return TC_PRODUCT_ORDINARY;
     TcOccurrence at = work->items[0];
     const TcTerm *args;
-    if (s->flat_row == at) {
+    if (s->flat_occurrence == at) {
         if (s->flat_length != 4) return TC_PRODUCT_ORDINARY;
         args = s->flat_items;
     } else {
-        TcNode node = s->terms->node[s->rows[at - 1].value.term];
+        TcNode node = s->terms->node[s->records[at - 1].value.term];
         if (node.kind != TC_EXPRESSION || node.length != 4) return TC_PRODUCT_ORDINARY;
         args = s->terms->item + node.start;
     }
@@ -1352,9 +1353,9 @@ static TcProductStatus run_product(TcCompiled *s, size_t budget, size_t *spent) 
         s->flat_items[1] = continuation;
         s->flat_items[2] = value;
         s->flat_length = 3;
-        s->flat_row = at;
+        s->flat_occurrence = at;
         s->flat_residual = RESIDUAL_INTERPRET;
-        s->rows[at - 1].value.term = 0;
+        s->records[at - 1].value.term = 0;
         s->last_rule = NULL;
         if (tc_terms_live(s->terms) >= s->collect_at && !collect(s)) return TC_PRODUCT_MEMORY;
         if (s->product_runs < UINT64_MAX) ++s->product_runs;
@@ -1371,7 +1372,7 @@ static bool run_steps(TcCompiled *s, size_t budget, size_t *committed, bool bulk
     TcStoreOps ops = store_operations(s);
     TcTerm product_head = bulk && s->product_count == 1 ? s->products[0].multiply : 0;
     while (*committed < budget && s->space[s->work].count) {
-        if (bulk && (!s->flat_row || !product_head || s->flat_items[0] == product_head)) {
+        if (bulk && (!s->flat_occurrence || !product_head || s->flat_items[0] == product_head)) {
             size_t spent = 0;
             TcProductStatus status = run_product(s, budget - *committed, &spent);
             if (status == TC_PRODUCT_COMPLETE) { *committed += spent; continue; }

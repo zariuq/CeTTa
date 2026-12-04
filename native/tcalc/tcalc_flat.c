@@ -5,19 +5,19 @@
  * machine-code core, not the calculus. */
 
 /* ---- Flat firings decided by another procedure (backend x86-flat) --------
- * A flat rule's firing is a selection of rows and word equalities: a pattern
+ * A flat rule's firing is a selection of atoms and word equalities: a pattern
  * item that is a ground term must equal one of the rule's constants, and a
  * local must equal the word where it first occurs.  C chooses the selection
- * (rows of each pattern's length, takes distinct, reads not taken); the decider
- * decides its equalities and copies out the made rows' words, in the packed
+ * (atoms of each pattern's length, takes distinct, reads not taken); the decider
+ * decides its equalities and copies out the made atoms' words, in the packed
  * form tcalc_core.h describes.  Its output is checked to be terms. */
 
-static uint32_t flat_select(uint32_t row, uint32_t column) { return row | column << 8; }
+static uint32_t flat_select(uint32_t atom, uint32_t item) { return atom | item << 8; }
 
 /* Whether a term is an expression of one to four items. */
 static bool flat_shape(const TcTerms *t, TcTerm term) {
     TcNode n = term_node(t, term);
-    return n.kind == TC_EXPRESSION && n.length >= 1 && n.length <= FLAT_ROW;
+    return n.kind == TC_EXPRESSION && n.length >= 1 && n.length <= FLAT_ITEMS;
 }
 
 /* The constant slot of a ground term in the plan, added if new; FLAT_CONSTANTS
@@ -40,13 +40,13 @@ static bool flat_plan(const TcTerms *t, const ProgramView *view,
         snprintf(why, why_size, "rule %s has no term table", name);
         return false;
     }
-    uint32_t patterns = r->takes + r->reads, place[FLAT_PATTERNS * FLAT_ROW];
+    uint32_t patterns = r->takes + r->reads, place[FLAT_PATTERNS * FLAT_ITEMS];
     memset(plan, 0, sizeof *plan);
     if (r->tells || r->check_count) {
         snprintf(why, why_size, "rule %s tells or checks", name);
         return false;
     }
-    if (patterns > FLAT_PATTERNS || r->locals > FLAT_PATTERNS * FLAT_ROW) {
+    if (patterns > FLAT_PATTERNS || r->locals > FLAT_PATTERNS * FLAT_ITEMS) {
         snprintf(why, why_size, "rule %s has more patterns or locals than a flat firing holds", name);
         return false;
     }
@@ -87,7 +87,7 @@ static bool flat_plan(const TcTerms *t, const ProgramView *view,
     for (uint32_t m = 0; m < r->makes; m++) {
         TcTerm made = make_at(view, r, m);
         if (!flat_shape(t, made)) {
-            snprintf(why, why_size, "a made row of rule %s is not an expression of one to four items", name);
+            snprintf(why, why_size, "a made atom of rule %s is not an expression of one to four items", name);
             return false;
         }
         TcNode n = term_node(t, made);
@@ -109,12 +109,12 @@ static bool flat_plan(const TcTerms *t, const ProgramView *view,
             } else if (in.kind == TC_LOCAL && place[in.value] != UINT32_MAX) {
                 from = place[in.value];
             } else {
-                snprintf(why, why_size, "a made row of rule %s has a local no pattern places", name);
+                snprintf(why, why_size, "a made atom of rule %s has a local no pattern places", name);
                 return false;
             }
             plan->make[plan->makes++] = from;
         }
-        plan->made_length[plan->made_rows++] = n.length;
+        plan->made_length[plan->made_atoms++] = n.length;
     }
     return true;
 }
@@ -122,9 +122,9 @@ static bool flat_plan(const TcTerms *t, const ProgramView *view,
 bool tc_program_flat(const TcProgram *p, char *why, size_t why_size) {
     FlatPlan plan = {0};
     ProgramView view = program_view(p);
-    for (size_t i = 0; i < p->rows; i++)
-        if (!term_node(p->terms, p->row[i]).ground || !flat_shape(p->terms, p->row[i])) {
-            snprintf(why, why_size, "a row of the initial state is not a ground expression of one to four items");
+    for (size_t i = 0; i < p->atoms; i++)
+        if (!term_node(p->terms, p->atom[i]).ground || !flat_shape(p->terms, p->atom[i])) {
+            snprintf(why, why_size, "an atom of the initial state is not a ground expression of one to four items");
             return false;
         }
     for (size_t k = 0; k < p->rules; k++)
@@ -134,21 +134,21 @@ bool tc_program_flat(const TcProgram *p, char *why, size_t why_size) {
 }
 
 /* Decides one full selection (x->pick) through the decider and records the
- * match it admits: the selected rows are packed four words a row, each
- * premise the offset of its row.  False when memory ran out or the decider
+ * match it admits: the selected atoms are packed four words an atom, each
+ * premise the offset of its atom.  False when memory ran out or the decider
  * gave no verdict. */
 static bool flat_decide(Explorer *x, uint32_t rule, const FlatPlan *plan) {
     TcStoredRule r = x->program.rule[rule];
     uint32_t total = r.takes + r.reads, premise[FLAT_PATTERNS] = {0}, out[FLAT_MAKES] = {0};
-    if (!reserve(&x->flat_words, &x->flat_words_cap, (size_t)FLAT_ROW * (total ? total : 1))) return false;
+    if (!reserve(&x->flat_words, &x->flat_words_cap, (size_t)FLAT_ITEMS * (total ? total : 1))) return false;
     if (!x->how.flat || !x->flat_words || !x->pick) { x->flat_failed = true; return false; }
-    for (uint32_t i = 0; i < total; i++) {   /* each selected row's items, then 0 */
-        const TcNode *n = node_of(x->terms, occurrence_row(x->pick[i]));
-        for (uint32_t c = 0; c < FLAT_ROW; c++)
-            x->flat_words[FLAT_ROW * i + c] = c < n->length ? x->terms->item[n->start + c] : 0;
-        premise[i] = FLAT_ROW * i;
+    for (uint32_t i = 0; i < total; i++) {   /* each selected atom's items, then 0 */
+        const TcNode *n = node_of(x->terms, occurrence_atom(x->pick[i]));
+        for (uint32_t c = 0; c < FLAT_ITEMS; c++)
+            x->flat_words[FLAT_ITEMS * i + c] = c < n->length ? x->terms->item[n->start + c] : 0;
+        premise[i] = FLAT_ITEMS * i;
     }
-    uint64_t verdict = x->how.flat(x->flat_words, (size_t)FLAT_ROW * total, premise, total,
+    uint64_t verdict = x->how.flat(x->flat_words, (size_t)FLAT_ITEMS * total, premise, total,
                                    plan->constant, plan->constants, plan->guard, plan->guards,
                                    plan->make, plan->makes, out);
     if (verdict == 0) return true;   /* a guard failed: no match */
@@ -156,7 +156,7 @@ static bool flat_decide(Explorer *x, uint32_t rule, const FlatPlan *plan) {
         if (out[j] == 0 || out[j] >= x->terms->nodes) verdict = 2;   /* not a term */
     if (verdict != 1) { x->flat_failed = true; return false; }
     x->next_len = 0;
-    for (uint32_t m = 0, at = 0; m < plan->made_rows; at += plan->made_length[m], m++) {
+    for (uint32_t m = 0, at = 0; m < plan->made_atoms; at += plan->made_length[m], m++) {
         TcTerm made = tc_expression(x->terms, &out[at], plan->made_length[m]);
         if (!made || !next_push(x, made)) return false;
     }
@@ -164,9 +164,9 @@ static bool flat_decide(Explorer *x, uint32_t rule, const FlatPlan *plan) {
     return succ != UINT32_MAX && record_member(x, rule, total, true, succ, UINT32_MAX);
 }
 
-/* Chooses rows (x->pick) for the patterns of a flat rule from position k on
+/* Chooses atoms (x->pick) for the patterns of a flat rule from position k on
  * and lets the decider decide each full selection.  The backend runs step
- * one, so at each position one copy of each row term is tried, as in
+ * one, so at each position one copy of each atom term is tried, as in
  * match_from. */
 static bool flat_match_from(Explorer *x, uint32_t rule, const FlatPlan *plan, uint32_t k) {
     TcStoredRule r = rule_at(&x->program, rule);
@@ -174,22 +174,23 @@ static bool flat_match_from(Explorer *x, uint32_t rule, const FlatPlan *plan, ui
     bool take = k < r.takes;
     TcTerm pattern = pattern_at(&x->program, &r, k);   /* takes, then reads */
     uint32_t length = term_node(x->terms, pattern).length;
-    /* the decider decides each row of the pattern's head and length: it binds no local */
+    /* the decider decides each atom of the pattern's head and length: it
+     * binds no local */
     Occurrence bound = NO_OCCURRENCE;
     if (x->how.matches == TC_MATCHES_SYMMETRIC) {
         uint32_t twin = identical_before(x, &r, k);
         if (twin != UINT32_MAX) bound = pick_at(x, twin) + (take ? (uint64_t)1 << 32 : 0);
     }
-    Candidates rows;
-    cand_open(x, pattern, 0, bound, &rows);
-    TcTerm tried = 0;   /* the row term last tried at this position */
-    for (Occurrence o; (o = cand_next(x, &rows)) != NO_OCCURRENCE;) {
-        TcTerm row = occurrence_row(o);
-        if (term_node(x->terms, row).length != length) continue;
-        bool clash = false;   /* takes distinct; a read is never a taken row */
+    Candidates atoms;
+    cand_open(x, pattern, 0, bound, &atoms);
+    TcTerm tried = 0;   /* the atom term last tried at this position */
+    for (Occurrence o; (o = cand_next(x, &atoms)) != NO_OCCURRENCE;) {
+        TcTerm atom = occurrence_atom(o);
+        if (term_node(x->terms, atom).length != length) continue;
+        bool clash = false;   /* takes distinct; a read is never a taken occurrence */
         for (uint32_t j = 0; j < (take ? k : r.takes) && !clash; j++) clash = pick_at(x, j) == o;
-        if (clash || row == tried) continue;
-        tried = row;
+        if (clash || atom == tried) continue;
+        tried = atom;
         pick_put(x, k, o);
         if (!flat_match_from(x, rule, plan, k + 1)) return false;
     }
@@ -198,7 +199,7 @@ static bool flat_match_from(Explorer *x, uint32_t rule, const FlatPlan *plan, ui
 
 /* Every match of a flat program at the state, each decided by the decider. */
 static bool flat_collect(Explorer *x) {
-    x->ground = true;   /* a flat program's rows are ground */
+    x->ground = true;   /* a flat program's atoms are ground */
     if (!ensure_pick(x, FLAT_PATTERNS)) return false;
     for (uint32_t rule = 0; rule < x->program.rules; rule++) {
         if (x->program.rule[rule].same != rule) continue;
@@ -267,7 +268,7 @@ static bool resident_record(Explorer *x,uint32_t rule,const FlatPlan *plan,const
     uint32_t derived=derived_successor(x,total),succ=derived;
     if (derived==UINT32_MAX || x->how.shortcuts==TC_SHORTCUTS_CHECKED) {
         x->next_len=0;
-        for (uint32_t m=0,at=0;m<plan->made_rows;at+=plan->made_length[m],++m) {
+        for (uint32_t m=0,at=0;m<plan->made_atoms;at+=plan->made_length[m],++m) {
             TcTerm made=tc_expression(x->terms,record+total+at,plan->made_length[m]);
             if (!made || !next_push(x,made)) return false;
         }
@@ -281,14 +282,14 @@ static bool resident_record(Explorer *x,uint32_t rule,const FlatPlan *plan,const
 }
 
 /* The occurrences of a run of the view, each copy, in canonical order,
- * appended to the batch's rows.  False when memory ran out. */
+ * appended to the batch's atoms.  False when memory ran out. */
 static bool resident_run(Explorer *x,uint32_t run) {
     TrieCursor c;
-    trie_seek(&x->trie,&c,x->view.rows,map_key(run,1),map_key(run,UINT32_MAX));
+    trie_seek(&x->trie,&c,x->view.atoms,map_key(run,1),map_key(run,UINT32_MAX));
     uint64_t key=0;uint32_t copies=0;
     while (trie_next(&x->trie,&c,&key,&copies))
         for (uint32_t k=0;k<copies;++k)
-            if (!tc_push_u32(realloc,&x->batch_row,&x->batch_rows,&x->batch_row_cap,(TcTerm)key) ||
+            if (!tc_push_u32(realloc,&x->batch_atom,&x->batch_atoms,&x->batch_atom_cap,(TcTerm)key) ||
                 !tc_push_u64(realloc,&x->batch_occurrence,&x->batch_occurrences,&x->batch_occurrence_cap,
                              occurrence((TcTerm)key,k)))
                 return false;
@@ -298,15 +299,15 @@ static bool resident_run(Explorer *x,uint32_t run) {
 /* One resident rule circuit over the original term buffers. The native call
  * never allocates, calls C or publishes. Source pointers are borrowed only
  * inside each call: host interning may relocate pools between result blocks.
- * Its rows are the runs of its patterns' heads and lengths, one section a
- * run, each copy of a row once: identical patterns read one section, so the
+ * Its atoms are the runs of its patterns' heads and lengths, one section a
+ * run, each copy of an atom once: identical patterns read one section, so the
  * batch's positions order the occurrences of a run as the matcher does. */
 static bool resident_collect(Explorer *x,uint32_t rule,const FlatPlan *plan) {
     TcStoredRule r=rule_at(&x->program,rule);uint32_t total=r.takes+r.reads;
     const FlatPlan physical=*plan;
     uint32_t stages[TC_BATCH_PATTERNS*TC_BATCH_STAGE_WORDS]={0},guard=0;
     uint32_t section_run[TC_BATCH_PATTERNS],section_lo[TC_BATCH_PATTERNS],section_hi[TC_BATCH_PATTERNS],sections=0;
-    x->batch_rows=0;x->batch_occurrences=0;
+    x->batch_atoms=0;x->batch_occurrences=0;
     for (uint32_t k=0;k<total && k<TC_BATCH_PATTERNS;++k) {
         uint32_t offset=TC_BATCH_STAGE_WORDS*k;
         TcTerm pattern=pattern_at(&x->program,&r,k);
@@ -314,9 +315,9 @@ static bool resident_collect(Explorer *x,uint32_t rule,const FlatPlan *plan) {
         uint32_t run=place_find(&x->places,term_item(x->terms,pn.start),pn.length),at=0;
         while (at<sections && section_run[at]!=run) ++at;
         if (at==sections) {   /* a run not read yet: its section */
-            section_run[at]=run;section_lo[at]=(uint32_t)x->batch_rows;
+            section_run[at]=run;section_lo[at]=(uint32_t)x->batch_atoms;
             if (run!=UINT32_MAX && !resident_run(x,run)) return false;
-            section_hi[at]=(uint32_t)x->batch_rows;++sections;
+            section_hi[at]=(uint32_t)x->batch_atoms;++sections;
         }
         stages[offset+TC_BATCH_LENGTH]=pn.length;
         stages[offset+TC_BATCH_LO0]=section_lo[at];stages[offset+TC_BATCH_HI0]=section_lo[at];
@@ -334,7 +335,7 @@ static bool resident_collect(Explorer *x,uint32_t rule,const FlatPlan *plan) {
         uint64_t status,produced;
         {
             TcBatchInput input={x->terms->node,x->terms->nodes,x->terms->item,x->terms->items,
-                x->batch_row ? x->batch_row : no_items,x->batch_rows,&physical,stages,total,r.takes,TC_BATCH_ONE|
+                x->batch_atom ? x->batch_atom : no_items,x->batch_atoms,&physical,stages,total,r.takes,TC_BATCH_ONE|
                 (x->how.matches==TC_MATCHES_SYMMETRIC ? TC_BATCH_SYMMETRIC : 0),4096,UINT64_MAX};
             TcBatchWork work={x->batch_cursor,x->batch_cursor_cap,x->batch_output,x->batch_output_cap,
                 0,x->batch_used,0,0};

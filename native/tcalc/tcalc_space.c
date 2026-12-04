@@ -1,0 +1,863 @@
+/* tcalc_space.c - a tcalc exploration whose atoms live in a native CeTTa space.
+ *
+ * Each interpretation of the program is explored here instead of in tcalc's
+ * own store (tcalc_store.c, tcalc_trie.c), and printed by tcalc_cli.c as an
+ * exploration of tcalc's own is:
+ *   - an atom is a CeTTa term: an id of the run's term universe;
+ *   - the atoms of the state at hand are the atoms of one native space, a bag
+ *     that keeps every copy, read by tcalc through the space's own scan and
+ *     indexes (the TcStoreOps below, over space_match_scan);
+ *   - tcalc decides every firing of each rule there (tc_find_firings: the
+ *     protocol tc_fire, the checks reading the space too), and each admitted
+ *     firing names the state it reaches: the state's atoms less the taken
+ *     occurrences, with the made atoms;
+ *   - the states met are kept in a visited table by an incremental multiset
+ *     hash (the sum of a mix of each atom's term id, copies counted) and their
+ *     exact canonical forms (the distinct term ids, sorted, each with its
+ *     copies), which settle a collision exactly; the table's term ids are
+ *     roots of the universe while it lives;
+ *   - the exploration is tcalc's own: breadth first from the initial state,
+ *     each state expanded once, so that a budget reaches the same states, and
+ *     the steps kept, so that a cycle is found (src/runner.h).  The space is
+ *     moved to each state it expands: the atoms it lacks are added and the
+ *     atoms it does not hold are removed, through the space's own add and
+ *     remove, and its hash is kept with each.
+ * Run here: step one over a multiset store, its outcomes observed, on the C
+ * backend, from atoms without unknowns whose firings make atoms without
+ * unknowns.  Any other interpretation is refused before anything is printed;
+ * a firing that makes an atom with unknowns refuses the run. */
+#define _POSIX_C_SOURCE 200809L
+
+#include "tcalc_space.h"
+#include "tcalc_cli.h"
+#include "tcalc_core.h"
+#include "tcalc_syntax.h"
+#include "../../src/runner.h"
+#include "../../src/space.h"
+#include "../../src/space_match_scan.h"
+#include "../../src/stats.h"
+#include "../../src/symbol.h"
+#include "../../src/term_universe.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+/* An atom of a canonical form: a term and its copies. */
+typedef struct {
+    AtomId id;
+    uint64_t copies;
+} SpAtomCopies;
+
+/* A change a firing makes: a term's copies, one taken (-1) or made (+1). */
+typedef struct {
+    AtomId id;
+    int64_t delta;
+} SpChange;
+
+/* A state met: its hash and its canonical form, `len` atoms of the pool from
+ * `form`. */
+typedef struct {
+    uint64_t hash;
+    size_t form, len;
+} SpState;
+
+/* An atom a read offered: the atom of the state's canonical form it is (its
+ * occurrence, tcalc's name for it while the state is expanded), and its term
+ * in tcalc's table, which orders atoms structurally. */
+typedef struct {
+    size_t at;
+    TcTerm term;
+} SpCandidate;
+
+/* A read of a pattern: its atoms, a run of the expansion's read atoms. */
+typedef struct SpRun SpRun;
+typedef struct {
+    SpRun *run;
+    size_t first, len, next;
+} SpCursor;
+
+struct SpRun {
+    TcProgram *program;
+    TcTerms *terms;
+    TcInterpretation how;
+    SpaceEngine engine;
+    TermUniverse universe;
+    Arena arena;     /* the universe's persistent arena */
+    Arena scratch;   /* the patterns the space's scans read, one scan's at a time */
+    Space space;
+    bool universe_live, space_live, arena_live, scratch_live, rooted;
+    /* terms both ways: TcTerm -> AtomId + 1 (0: not yet), and AtomId -> TcTerm */
+    AtomId *atom_of; size_t atom_of_cap;
+    AtomId *term_key; TcTerm *term_value; size_t term_slots, term_used;
+    /* the states met */
+    SpState *state; size_t states, state_cap;
+    SpAtomCopies *pool; size_t pool_len, pool_cap;
+    uint32_t *slot; size_t slots, slots_used;   /* state + 1, 0 empty */
+    /* the space: its atoms as a canonical form, which also names the
+     * occurrences tcalc reads (each atom once, with its copies), and their hash */
+    SpAtomCopies *held; size_t held_len, held_cap;
+    uint64_t hash;
+    /* the state expanded and the states its firings reach */
+    uint32_t at;
+    uint32_t *next; size_t nexts, next_cap;
+    SpChange *change; size_t changes, change_cap;
+    SpAtomCopies *built; size_t built_len, built_cap;
+    AtomId *halt; size_t halts;
+    RunBudget budget;
+    uint32_t *outcome; size_t outcomes, outcome_cap;
+    const char *refusal;
+    /* the reads of the state expanded: each pattern read once, its atoms a
+     * run of `read`, found again by the pattern (a term of tcalc's table,
+     * equal patterns one term) */
+    SpCandidate *read; size_t reads, read_cap;
+    TcTerm *read_key; size_t *read_first, *read_len; size_t read_slots, read_used;
+};
+
+static bool sp_grow(void **items, size_t *cap, size_t need, size_t width) {
+    if (need <= *cap) return true;
+    size_t n = *cap ? *cap : 16;
+    while (n < need) {
+        if (n > SIZE_MAX / 2) return false;
+        n *= 2;
+    }
+    if (n > SIZE_MAX / width) return false;
+    void *grown = realloc(*items, n * width);
+    if (!grown) return false;
+    *items = grown;
+    *cap = n;
+    return true;
+}
+
+/* An atom's share of a state's hash. */
+static inline uint64_t sp_mix(AtomId id) {
+    uint64_t z = (uint64_t)id + UINT64_C(0x9E3779B97F4A7C15);
+    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
+    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
+    return z ^ (z >> 31);
+}
+
+/* ---- Terms both ways --------------------------------------------------------
+ * tcalc's fixed terms are symbols, integers, strings and expressions of them,
+ * each a universe term of the same kind: equal tcalc terms are one universe
+ * term, so an atom's identity is its id.  A term with a local or an unknown has
+ * no universe term here. */
+
+static TcTerm sp_term_lookup(const SpRun *r, AtomId id) {
+    if (!r->term_slots) return 0;
+    size_t mask = r->term_slots - 1;
+    for (size_t i = sp_mix(id) & mask; r->term_value[i]; i = (i + 1) & mask)
+        if (r->term_key[i] == id) return r->term_value[i];
+    return 0;
+}
+
+static bool sp_term_note(SpRun *r, AtomId id, TcTerm term) {
+    if ((r->term_used + 1) * 2 > r->term_slots) {
+        size_t slots = r->term_slots ? r->term_slots * 2 : 256;
+        AtomId *key = calloc(slots, sizeof *key);
+        TcTerm *value = calloc(slots, sizeof *value);
+        if (!key || !value) { free(key); free(value); return false; }
+        for (size_t i = 0; i < r->term_slots; i++) {
+            if (!r->term_value[i]) continue;
+            size_t j = sp_mix(r->term_key[i]) & (slots - 1);
+            while (value[j]) j = (j + 1) & (slots - 1);
+            key[j] = r->term_key[i];
+            value[j] = r->term_value[i];
+        }
+        free(r->term_key); free(r->term_value);
+        r->term_key = key; r->term_value = value; r->term_slots = slots;
+    }
+    size_t mask = r->term_slots - 1, i = sp_mix(id) & mask;
+    for (; r->term_value[i]; i = (i + 1) & mask)
+        if (r->term_key[i] == id) return true;
+    r->term_key[i] = id;
+    r->term_value[i] = term;
+    r->term_used++;
+    return true;
+}
+
+static bool sp_note(SpRun *r, TcTerm term, AtomId id) {
+    size_t had = r->atom_of_cap;
+    if (!sp_grow((void **)&r->atom_of, &r->atom_of_cap, (size_t)term + 1, sizeof *r->atom_of))
+        return false;
+    if (r->atom_of_cap > had) memset(r->atom_of + had, 0, (r->atom_of_cap - had) * sizeof *r->atom_of);
+    r->atom_of[term] = id + 1;
+    return sp_term_note(r, id, term);
+}
+
+/* The universe term of a fixed tcalc term; CETTA_ATOM_ID_NONE for a term
+ * with a local or an unknown, or when memory ran out. */
+static AtomId sp_atom(SpRun *r, TcTerm term) {
+    if (term < r->atom_of_cap && r->atom_of[term]) return r->atom_of[term] - 1;
+    AtomId id = CETTA_ATOM_ID_NONE;
+    size_t n = 0;
+    switch (tc_kind(r->terms, term)) {
+    case TC_SYMBOL: {
+        const char *bytes = tc_bytes(r->terms, term, &n);
+        if (n > UINT32_MAX) break;
+        SymbolId sym = symbol_intern_bytes(g_symbols, (const uint8_t *)bytes, (uint32_t)n);
+        if (sym != SYMBOL_ID_NONE) id = tu_intern_symbol(&r->universe, sym);
+        break;
+    }
+    case TC_INTEGER:
+        id = tu_intern_int(&r->universe, tc_value(r->terms, term));
+        break;
+    case TC_STRING: {
+        const char *bytes = tc_bytes(r->terms, term, &n);
+        id = tu_intern_string_n(&r->universe, bytes, n);
+        break;
+    }
+    case TC_EXPRESSION: {
+        uint32_t len = tc_length(r->terms, term);
+        AtomId local[8];
+        AtomId *items = len <= 8 ? local : malloc((size_t)len * sizeof *items);
+        if (!items) break;
+        bool ok = true;
+        for (uint32_t i = 0; ok && i < len; i++)
+            ok = (items[i] = sp_atom(r, tc_item(r->terms, term, i))) != CETTA_ATOM_ID_NONE;
+        if (ok) id = tu_expr_from_ids(&r->universe, items, (CettaExprLen)len);
+        if (items != local) free(items);
+        break;
+    }
+    default:
+        return CETTA_ATOM_ID_NONE;
+    }
+    if (id == CETTA_ATOM_ID_NONE || !sp_note(r, term, id)) return CETTA_ATOM_ID_NONE;
+    return id;
+}
+
+/* The tcalc term of a universe term the space holds; 0 when it is none of
+ * tcalc's fixed terms, or when memory ran out. */
+static TcTerm sp_term(SpRun *r, AtomId id) {
+    TcTerm term = sp_term_lookup(r, id);
+    if (term) return term;
+    TermUniverse *u = &r->universe;
+    switch (tu_kind(u, id)) {
+    case ATOM_SYMBOL: {
+        SymbolId sym = tu_sym(u, id);
+        term = tc_symbol(r->terms, symbol_bytes(g_symbols, sym), symbol_len(g_symbols, sym));
+        break;
+    }
+    case ATOM_GROUNDED:
+        if (tu_ground_kind(u, id) == GV_INT) term = tc_integer(r->terms, tu_int(u, id));
+        else if (tu_ground_kind(u, id) == GV_STRING)
+            term = tc_string(r->terms, tu_string_cstr(u, id), tu_string_len(u, id));
+        break;
+    case ATOM_EXPR: {
+        CettaExprLen len = tu_arity(u, id);
+        TcTerm *items = malloc((len ? len : 1) * sizeof *items);
+        if (!items) return 0;
+        bool ok = true;
+        for (CettaExprLen i = 0; ok && i < len; i++) ok = (items[i] = sp_term(r, tu_child(u, id, i))) != 0;
+        if (ok) term = tc_expression(r->terms, items, (uint32_t)len);
+        free(items);
+        break;
+    }
+    default:
+        break;
+    }
+    if (!term || !sp_note(r, term, id)) return 0;
+    return term;
+}
+
+/* A pattern of tcalc's as an atom the space's scan reads: its locals and
+ * unknowns are variables, each occurrence its own (the scan may offer more
+ * atoms than the pattern meets; tcalc unifies). */
+static Atom *sp_pattern(SpRun *r, TcTerm term) {
+    size_t n = 0;
+    switch (tc_kind(r->terms, term)) {
+    case TC_SYMBOL: {
+        const char *bytes = tc_bytes(r->terms, term, &n);
+        if (n > UINT32_MAX) return NULL;
+        SymbolId sym = symbol_intern_bytes(g_symbols, (const uint8_t *)bytes, (uint32_t)n);
+        return sym == SYMBOL_ID_NONE ? NULL : atom_symbol_id(&r->scratch, sym);
+    }
+    case TC_INTEGER:
+        return atom_int(&r->scratch, tc_value(r->terms, term));
+    case TC_STRING: {
+        const char *bytes = tc_bytes(r->terms, term, &n);
+        return atom_string_n(&r->scratch, bytes, n);
+    }
+    case TC_LOCAL:
+    case TC_UNKNOWN:
+        return atom_var_with_id(&r->scratch, "tcalc", fresh_var_id());
+    case TC_EXPRESSION: {
+        uint32_t len = tc_length(r->terms, term);
+        Atom **items = arena_alloc(&r->scratch, (len ? len : 1) * sizeof *items);
+        if (!items) return NULL;
+        for (uint32_t i = 0; i < len; i++)
+            if (!(items[i] = sp_pattern(r, tc_item(r->terms, term, i)))) return NULL;
+        return atom_expr(&r->scratch, items, (CettaExprLen)len);
+    }
+    }
+    return NULL;
+}
+
+/* ---- The states met ---------------------------------------------------------- */
+
+static int sp_change_order(const void *a, const void *b) {
+    AtomId x = ((const SpChange *)a)->id, y = ((const SpChange *)b)->id;
+    return x < y ? -1 : x > y;
+}
+
+static int sp_id_order(const void *a, const void *b) {
+    AtomId x = *(const AtomId *)a, y = *(const AtomId *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* The state of the canonical form FORM (N atoms) with hash HASH: the one met
+ * before, or a new one.  UINT32_MAX when memory ran out. */
+static uint32_t sp_intern(SpRun *r, uint64_t hash, const SpAtomCopies *form, size_t n) {
+    if (r->slots) {
+        size_t mask = r->slots - 1;
+        for (size_t i = hash & mask; r->slot[i]; i = (i + 1) & mask) {
+            const SpState *s = &r->state[r->slot[i] - 1];
+            if (s->hash == hash && s->len == n &&
+                (n == 0 || memcmp(r->pool + s->form, form, n * sizeof *form) == 0))
+                return r->slot[i] - 1;
+        }
+    }
+    if (r->states >= UINT32_MAX - 1 ||
+        !sp_grow((void **)&r->state, &r->state_cap, r->states + 1, sizeof *r->state) ||
+        !sp_grow((void **)&r->pool, &r->pool_cap, r->pool_len + n, sizeof *r->pool))
+        return UINT32_MAX;
+    if ((r->slots_used + 1) * 2 > r->slots) {
+        size_t slots = r->slots ? r->slots * 2 : 1024;
+        uint32_t *grown = calloc(slots, sizeof *grown);
+        if (!grown) return UINT32_MAX;
+        for (size_t k = 0; k < r->states; k++) {
+            size_t j = r->state[k].hash & (slots - 1);
+            while (grown[j]) j = (j + 1) & (slots - 1);
+            grown[j] = (uint32_t)k + 1;
+        }
+        free(r->slot);
+        r->slot = grown;
+        r->slots = slots;
+    }
+    uint32_t q = (uint32_t)r->states++;
+    r->state[q] = (SpState){.hash = hash, .form = r->pool_len, .len = n};
+    if (n) memcpy(r->pool + r->pool_len, form, n * sizeof *form);
+    r->pool_len += n;
+    size_t mask = r->slots - 1, i = hash & mask;
+    while (r->slot[i]) i = (i + 1) & mask;
+    r->slot[i] = q + 1;
+    r->slots_used++;
+    return q;
+}
+
+/* The visited table's terms are roots of the universe while it lives. */
+static void sp_roots(const TermUniverse *universe, TermUniverseRootVisit visit, void *visit_context,
+                     void *provider_context) {
+    (void)universe;
+    const SpRun *r = provider_context;
+    for (size_t i = 0; i < r->pool_len; i++) visit(visit_context, r->pool[i].id);
+}
+
+/* The state the changes r->change make to the state the space holds: its
+ * canonical form merged with them, its hash moved by them.  UINT32_MAX when
+ * memory ran out. */
+static uint32_t sp_successor(SpRun *r) {
+    qsort(r->change, r->changes, sizeof *r->change, sp_change_order);
+    if (!sp_grow((void **)&r->built, &r->built_cap, r->held_len + r->changes, sizeof *r->built))
+        return UINT32_MAX;
+    uint64_t hash = r->hash;
+    size_t i = 0, j = 0, n = 0;
+    while (i < r->held_len || j < r->changes) {
+        AtomId id;
+        int64_t copies = 0;
+        if (j >= r->changes || (i < r->held_len && r->held[i].id < r->change[j].id)) {
+            id = r->held[i].id;
+            copies = (int64_t)r->held[i++].copies;
+        } else {
+            id = r->change[j].id;
+            if (i < r->held_len && r->held[i].id == id) copies = (int64_t)r->held[i++].copies;
+            for (; j < r->changes && r->change[j].id == id; j++) {
+                copies += r->change[j].delta;
+                hash += r->change[j].delta > 0 ? sp_mix(id) : 0 - sp_mix(id);
+            }
+        }
+        if (copies < 0) return UINT32_MAX;   /* a taken atom the state does not hold */
+        if (copies) r->built[n++] = (SpAtomCopies){id, (uint64_t)copies};
+    }
+    r->built_len = n;
+    return sp_intern(r, hash, r->built, n);
+}
+
+/* ---- The space ----------------------------------------------------------------
+ * The one native space holds the atoms of one state at a time.  Moving it to
+ * another adds the atoms it lacks and removes the atoms it holds beyond them,
+ * through the space's own add and remove; its hash follows each. */
+
+static bool sp_space_add(SpRun *r, AtomId id, uint64_t copies) {
+    for (uint64_t k = 0; k < copies; k++) {
+        space_add_atom_id(&r->space, id);
+        r->hash += sp_mix(id);
+    }
+    cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_TCALC_SPACE_OCCURRENCE_ADD, copies);
+    return true;
+}
+
+static bool sp_space_remove(SpRun *r, AtomId id, uint64_t copies) {
+    for (uint64_t k = 0; k < copies; k++) {
+        if (!space_remove_atom_id(&r->space, id)) return false;
+        r->hash -= sp_mix(id);
+    }
+    cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_TCALC_SPACE_OCCURRENCE_REMOVE, copies);
+    return true;
+}
+
+static bool sp_move(SpRun *r, uint32_t q) {
+    const SpState s = r->state[q];
+    const SpAtomCopies *to = r->pool + s.form;
+    size_t i = 0, j = 0;
+    while (i < r->held_len || j < s.len) {
+        if (j >= s.len || (i < r->held_len && r->held[i].id < to[j].id)) {
+            if (!sp_space_remove(r, r->held[i].id, r->held[i].copies)) return false;
+            i++;
+        } else if (i >= r->held_len || to[j].id < r->held[i].id) {
+            if (!sp_space_add(r, to[j].id, to[j].copies)) return false;
+            j++;
+        } else {
+            if (to[j].copies > r->held[i].copies) {
+                if (!sp_space_add(r, to[j].id, to[j].copies - r->held[i].copies)) return false;
+            } else if (to[j].copies < r->held[i].copies) {
+                if (!sp_space_remove(r, to[j].id, r->held[i].copies - to[j].copies)) return false;
+            }
+            i++;
+            j++;
+        }
+    }
+    if (r->hash != s.hash) return false;
+    if (!sp_grow((void **)&r->held, &r->held_cap, s.len ? s.len : 1, sizeof *r->held)) return false;
+    if (s.len) memcpy(r->held, to, s.len * sizeof *to);
+    r->held_len = s.len;
+    r->at = q;
+    /* The space's scans read stored atoms with their terms: a relation's kept
+     * facts are given back to the stored atoms first. */
+    space_dense_settle(&r->space, SYMBOL_ID_NONE);
+    return true;
+}
+
+/* The atom of the state held whose term is ID: its place in the canonical
+ * form, or SIZE_MAX. */
+static size_t sp_held_find(const SpRun *r, AtomId id) {
+    size_t lo = 0, hi = r->held_len;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (r->held[mid].id < id) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < r->held_len && r->held[lo].id == id ? lo : SIZE_MAX;
+}
+
+/* ---- tcalc's reads of the space (TcStoreOps) ---------------------------------- */
+
+/* The order a read lists its atoms in: the structural order of their terms
+ * (tc_term_order, as tcalc's own store lists a state's steps), so that the
+ * steps of a state come in one order on either store. */
+static const TcTerms *sp_order_terms;
+static int sp_candidate_order(const void *a, const void *b) {
+    const SpCandidate *x = a, *y = b;
+    return x->term == y->term ? 0 : tc_term_order(sp_order_terms, x->term, y->term);
+}
+
+/* The run of `read` that holds the atoms read for PATTERN at the state
+ * expanded, if it was read there already. */
+static bool sp_read_find(const SpRun *r, TcTerm pattern, size_t *first, size_t *len) {
+    if (!r->read_slots) return false;
+    size_t mask = r->read_slots - 1;
+    for (size_t i = sp_mix(pattern) & mask; r->read_key[i]; i = (i + 1) & mask)
+        if (r->read_key[i] == pattern) { *first = r->read_first[i]; *len = r->read_len[i]; return true; }
+    return false;
+}
+
+static bool sp_read_note(SpRun *r, TcTerm pattern, size_t first, size_t len) {
+    if ((r->read_used + 1) * 2 > r->read_slots) {
+        size_t slots = r->read_slots ? r->read_slots * 2 : 256;
+        TcTerm *key = calloc(slots, sizeof *key);
+        size_t *at = calloc(slots, sizeof *at), *n = calloc(slots, sizeof *n);
+        if (!key || !at || !n) { free(key); free(at); free(n); return false; }
+        for (size_t i = 0; i < r->read_slots; i++) {
+            if (!r->read_key[i]) continue;
+            size_t j = sp_mix(r->read_key[i]) & (slots - 1);
+            while (key[j]) j = (j + 1) & (slots - 1);
+            key[j] = r->read_key[i]; at[j] = r->read_first[i]; n[j] = r->read_len[i];
+        }
+        free(r->read_key); free(r->read_first); free(r->read_len);
+        r->read_key = key; r->read_first = at; r->read_len = n; r->read_slots = slots;
+    }
+    size_t mask = r->read_slots - 1, i = sp_mix(pattern) & mask;
+    while (r->read_key[i]) i = (i + 1) & mask;
+    r->read_key[i] = pattern; r->read_first[i] = first; r->read_len[i] = len;
+    r->read_used++;
+    return true;
+}
+
+/* The reads of a new state expanded start afresh: the space moved. */
+static void sp_reads_clear(SpRun *r) {
+    r->reads = 0;
+    if (r->read_used) memset(r->read_key, 0, r->read_slots * sizeof *r->read_key);
+    r->read_used = 0;
+}
+
+static TcStoreStatus sp_open(void *store, const TcTerms *t, TcTerm pattern, void **out) {
+    (void)t;
+    SpRun *r = store;
+    SpCursor *c = calloc(1, sizeof *c);
+    if (!c) return TC_STORE_NO_MEMORY;
+    c->run = r;
+    if (sp_read_find(r, pattern, &c->first, &c->len)) {
+        *out = c;
+        return TC_STORE_READY;
+    }
+    c->first = r->reads;
+    if (tc_ground(r->terms, pattern)) {   /* one term: the space's exact index */
+        AtomId id = sp_atom(r, pattern);
+        size_t at = id == CETTA_ATOM_ID_NONE ? SIZE_MAX : sp_held_find(r, id);
+        bool held = at != SIZE_MAX && space_holds_atom_id_exact(&r->space, id);
+        if (id == CETTA_ATOM_ID_NONE ||
+            (held && !sp_grow((void **)&r->read, &r->read_cap, r->reads + 1, sizeof *r->read)) ||
+            !sp_read_note(r, pattern, c->first, held ? 1 : 0)) {
+            free(c);
+            return TC_STORE_NO_MEMORY;
+        }
+        if (held) r->read[r->reads++] = (SpCandidate){.at = at, .term = pattern};
+        c->len = r->reads - c->first;
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TCALC_SPACE_PROBE);
+        cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_TCALC_SPACE_CANDIDATE, c->len);
+        *out = c;
+        return TC_STORE_READY;
+    }
+    ArenaMark mark = arena_mark(&r->scratch);
+    Atom *p = sp_pattern(r, pattern);
+    SpaceMatchScan scan;
+    space_match_scan_init_empty(&scan);
+    if (!p || space_match_scan_open(&scan, &r->space, &r->scratch, p, SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
+                  SPACE_MATCH_CURSOR_READY) {
+        space_match_scan_release(&scan);
+        arena_reset(&r->scratch, mark);
+        free(c);
+        return TC_STORE_NO_MEMORY;
+    }
+    TcStoreStatus status = TC_STORE_READY;
+    for (;;) {
+        SpaceMatchScanRow offered = {0};
+        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &offered);
+        if (step == SPACE_MATCH_SCAN_END) break;
+        size_t at = step == SPACE_MATCH_SCAN_ROW && offered.id != CETTA_ATOM_ID_NONE
+                        ? sp_held_find(r, offered.id) : SIZE_MAX;
+        if (at == SIZE_MAX) {   /* not an atom of the state the space holds */
+            status = TC_STORE_INVALIDATED;
+            break;
+        }
+        TcTerm term = sp_term(r, offered.id);
+        if (!term || !sp_grow((void **)&r->read, &r->read_cap, r->reads + 1, sizeof *r->read)) {
+            status = TC_STORE_NO_MEMORY;
+            break;
+        }
+        r->read[r->reads++] = (SpCandidate){.at = at, .term = term};
+    }
+    space_match_scan_release(&scan);
+    arena_reset(&r->scratch, mark);
+    c->len = r->reads - c->first;
+    if (status != TC_STORE_READY) {
+        r->reads = c->first;
+        free(c);
+        return status;
+    }
+    /* each atom once (its copies counted, sp_copies), in the structural order */
+    sp_order_terms = r->terms;
+    qsort(r->read + c->first, c->len, sizeof *r->read, sp_candidate_order);
+    size_t kept = 0;
+    for (size_t i = 0; i < c->len; i++)
+        if (!kept || r->read[c->first + kept - 1].at != r->read[c->first + i].at)
+            r->read[c->first + kept++] = r->read[c->first + i];
+    r->reads = c->first + kept;
+    c->len = kept;
+    if (!sp_read_note(r, pattern, c->first, c->len)) {
+        free(c);
+        return TC_STORE_NO_MEMORY;
+    }
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TCALC_SPACE_PROBE);
+    cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_TCALC_SPACE_CANDIDATE, c->len);
+    *out = c;
+    return TC_STORE_READY;
+}
+
+static TcStoreStatus sp_next(void *cursor, TcOccurrence *occurrence) {
+    SpCursor *c = cursor;
+    if (c->next >= c->len) return TC_STORE_END;
+    *occurrence = c->run->read[c->first + c->next++].at;
+    return TC_STORE_READY;
+}
+
+static void sp_close(void *cursor) { free(cursor); }
+
+/* The copies of the atom an occurrence names: the space holds each as an
+ * atom of its own; tcalc reads them as one atom and its count. */
+static uint64_t sp_copies(void *store, TcOccurrence occurrence) {
+    const SpRun *r = store;
+    return occurrence < r->held_len ? r->held[occurrence].copies : 0;
+}
+
+static TcStoreStatus sp_import(void *store, TcDecideScope *scope, TcTerms *t, TcOccurrence occurrence,
+                               TcTerm *out) {
+    (void)scope;
+    (void)t;
+    SpRun *r = store;
+    if (occurrence >= r->held_len) return TC_STORE_INVALIDATED;
+    TcTerm term = sp_term(r, r->held[occurrence].id);
+    if (!term) return TC_STORE_NO_MEMORY;
+    *out = term;
+    return TC_STORE_READY;
+}
+
+/* An admitted firing at the state the space holds: the state it reaches,
+ * met before or new, is one of the expanded state's successors.  The space
+ * is left as it is: the search reads it on. */
+static TcCommitStatus sp_commit(void *store, const TcTerms *t, const TcOccurrence *taken, size_t ntaken,
+                                const TcTerm *made, size_t nmade) {
+    SpRun *r = store;
+    r->changes = 0;
+    if (!sp_grow((void **)&r->change, &r->change_cap, ntaken + nmade ? ntaken + nmade : 1, sizeof *r->change))
+        return TC_COMMIT_NO_MEMORY;
+    for (size_t i = 0; i < ntaken; i++) {   /* an atom once for each copy taken */
+        TcOccurrence at = taken[i];
+        if (at >= r->held_len) return TC_COMMIT_HOST_ERROR;
+        r->change[r->changes++] = (SpChange){r->held[at].id, -1};
+    }
+    for (size_t i = 0; i < nmade; i++) {
+        if (!tc_ground(t, made[i])) {
+            r->refusal = "a firing made an atom with unknowns, which this store does not hold yet";
+            return TC_COMMIT_HOST_ERROR;
+        }
+        AtomId id = sp_atom(r, made[i]);
+        if (id == CETTA_ATOM_ID_NONE) return TC_COMMIT_NO_MEMORY;
+        r->change[r->changes++] = (SpChange){id, 1};
+    }
+    uint32_t q = sp_successor(r);
+    if (q == UINT32_MAX) return TC_COMMIT_NO_MEMORY;
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TCALC_SPACE_FIRING);
+    for (size_t i = 0; i < r->nexts; i++)
+        if (r->next[i] == q) return TC_COMMIT_DONE;   /* each successor once */
+    if (!sp_grow((void **)&r->next, &r->next_cap, r->nexts + 1, sizeof *r->next)) return TC_COMMIT_NO_MEMORY;
+    r->next[r->nexts++] = q;
+    return TC_COMMIT_DONE;
+}
+
+/* ---- The exploration ------------------------------------------------------------ */
+
+static bool sp_halted(const SpRun *r, uint32_t q) {
+    const SpState s = r->state[q];
+    const SpAtomCopies *form = r->pool + s.form;
+    for (size_t h = 0; h < r->halts; h++) {
+        size_t lo = 0, hi = s.len;
+        while (lo < hi) {
+            size_t mid = lo + (hi - lo) / 2;
+            if (form[mid].id < r->halt[h]) lo = mid + 1;
+            else hi = mid;
+        }
+        if (lo < s.len && form[lo].id == r->halt[h]) return true;
+    }
+    return false;
+}
+
+static bool sp_outcome(SpRun *r, uint32_t q) {
+    if (!sp_grow((void **)&r->outcome, &r->outcome_cap, r->outcomes + 1, sizeof *r->outcome)) return false;
+    r->outcome[r->outcomes++] = q;
+    return true;
+}
+
+/* Expands state q (tcalc_core.c, explore_state): a unit of work; a state
+ * holding a halt atom is an outcome with no step; otherwise its steps are the
+ * states its firings reach, and it is an outcome when it has none. */
+static RunExpansion sp_expand(void *lane, uint32_t q, RunGraph *g) {
+    SpRun *r = lane;
+    if (!run_spend(&r->budget)) return RUN_STOP;
+    if (sp_halted(r, q)) return run_steps(g, NULL, 0) && sp_outcome(r, q) ? RUN_EXPANDED : RUN_FAILED;
+    if (!sp_move(r, q)) return RUN_FAILED;
+    sp_reads_clear(r);
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TCALC_SPACE_STATE);
+    r->nexts = 0;
+    TcStoreOps ops = {.store = r, .open = sp_open, .next = sp_next, .close = sp_close,
+                      .import = sp_import, .commit = sp_commit, .copies = sp_copies};
+    for (uint32_t rule = 0; rule < tc_program_rules(r->program); rule++) {
+        uint64_t count = 0;
+        TcDecision d = tc_find_firings(r->program, rule, &r->how, &ops, &count);
+        if (d != TC_DECIDED_ADMITTED && d != TC_DECIDED_DECLINED) return RUN_FAILED;
+    }
+    if (!run_steps(g, r->next, r->nexts)) return RUN_FAILED;
+    if (!r->nexts && !sp_outcome(r, q)) return RUN_FAILED;
+    return RUN_EXPANDED;
+}
+
+static void sp_release(SpRun *r) {
+    if (r->rooted) term_universe_remove_root_provider(&r->universe, sp_roots, r);
+    if (r->space_live) space_free(&r->space);
+    if (r->universe_live) term_universe_free(&r->universe);
+    if (r->arena_live) arena_free(&r->arena);
+    if (r->scratch_live) arena_free(&r->scratch);
+    free(r->atom_of); free(r->term_key); free(r->term_value);
+    free(r->state); free(r->pool); free(r->slot);
+    free(r->held); free(r->next); free(r->change); free(r->built);
+    free(r->halt); free(r->outcome);
+    free(r->read); free(r->read_key); free(r->read_first); free(r->read_len);
+}
+
+/* The initial state: the program's atoms, fixed terms. */
+static uint32_t sp_initial(SpRun *r) {
+    size_t n = 0;
+    const TcTerm *initial = tc_program_atoms(r->program, &n);
+    AtomId *ids = malloc((n ? n : 1) * sizeof *ids);
+    if (!ids) return UINT32_MAX;
+    for (size_t i = 0; i < n; i++)
+        if ((ids[i] = sp_atom(r, initial[i])) == CETTA_ATOM_ID_NONE) { free(ids); return UINT32_MAX; }
+    qsort(ids, n, sizeof *ids, sp_id_order);
+    uint64_t hash = 0;
+    size_t len = 0;
+    if (!sp_grow((void **)&r->built, &r->built_cap, n ? n : 1, sizeof *r->built)) { free(ids); return UINT32_MAX; }
+    for (size_t i = 0; i < n; i++) {
+        hash += sp_mix(ids[i]);
+        if (len && r->built[len - 1].id == ids[i]) r->built[len - 1].copies++;
+        else r->built[len++] = (SpAtomCopies){ids[i], 1};
+    }
+    free(ids);
+    return sp_intern(r, hash, r->built, len);
+}
+
+/* ---- The explorer tcalc_cli.c runs ---------------------------------------------- */
+
+typedef struct {
+    SpaceEngine engine;
+    char why[160];
+} SpEnv;
+
+static const char *sp_refusal(void *env, TcProgram *program, const TcInterpretation *how) {
+    SpEnv *e = env;
+    const char *axis = NULL;
+    if (how->step != TC_STEP_ONE) axis = "step";
+    else if (how->store != TC_STORE_MULTISET) axis = "store";
+    else if (how->observe != TC_OBSERVE_OUTCOMES) axis = "observe";
+    else if (how->backend != TC_BACKEND_C) axis = "backend";
+    if (axis) {
+        snprintf(e->why, sizeof e->why, "(step %s) (store %s) (observe %s) (backend %s): its %s is not yet run here",
+                 tc_step_name(how->step), tc_store_name(how->store), tc_observe_name(how->observe),
+                 tc_backend_name(how->backend), axis);
+        return e->why;
+    }
+    size_t n = 0;
+    const TcTerm *initial = tc_program_atoms(program, &n);
+    for (size_t i = 0; i < n; i++)
+        if (!tc_ground(tc_program_terms(program), initial[i]))
+            return "an initial atom has unknowns, which this store does not hold yet";
+    return NULL;
+}
+
+static void sp_report_free(void *env, TcalcReport *report) {
+    (void)env;
+    TcTerm **outcome = (TcTerm **)report->outcome;
+    for (size_t i = 0; outcome && i < report->outcomes; i++) free(outcome[i]);
+    free(outcome);
+    free((size_t *)report->atom_count);
+    *report = (TcalcReport){0};
+}
+
+static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *how, TcalcReport *report,
+                       const char **why) {
+    SpEnv *e = env;
+    *why = NULL;
+    *report = (TcalcReport){0};
+    SpRun *r = calloc(1, sizeof *r);
+    if (!r) return false;
+    r->program = program;
+    r->terms = tc_program_terms(program);
+    r->how = *how;
+    r->engine = e->engine;
+    r->budget = (RunBudget){.limit = how->budget};
+    arena_init(&r->arena);
+    r->arena_live = true;
+    arena_init(&r->scratch);
+    r->scratch_live = true;
+    term_universe_init(&r->universe);
+    r->universe_live = true;
+    term_universe_set_persistent_arena(&r->universe, &r->arena);
+    space_init_with_universe(&r->space, &r->universe);
+    r->space_live = true;
+    bool ok = space_match_backend_try_set(&r->space, r->engine) &&
+              (r->rooted = term_universe_add_root_provider(&r->universe, sp_roots, r));
+    size_t halts = 0;
+    const TcTerm *halt = tc_program_halts(program, &halts);
+    if (ok && halts) {
+        ok = (r->halt = malloc(halts * sizeof *r->halt)) != NULL;
+        for (size_t i = 0; ok && i < halts; i++) ok = (r->halt[i] = sp_atom(r, halt[i])) != CETTA_ATOM_ID_NONE;
+        r->halts = ok ? halts : 0;
+    }
+    uint32_t initial = ok ? sp_initial(r) : UINT32_MAX;
+    RunGraph graph = {.keep_steps = true};
+    bool finished = false;
+    ok = initial != UINT32_MAX && run_breadth_first(&graph, initial, sp_expand, r, &finished);
+    if (!ok && r->refusal) {
+        *why = r->refusal;
+        run_graph_free(&graph);
+        sp_release(r);
+        free(r);
+        return false;
+    }
+    report->states = graph.len;
+    report->work = r->budget.spent;
+    report->finished = ok && finished;
+    report->cyclic = ok && run_cyclic(&graph);
+    report->memory_ok = ok;
+    run_graph_free(&graph);
+    TcTerm **terms_of = calloc(r->outcomes ? r->outcomes : 1, sizeof *terms_of);
+    size_t *counts = calloc(r->outcomes ? r->outcomes : 1, sizeof *counts);
+    bool listed = terms_of && counts;
+    for (size_t i = 0; listed && i < r->outcomes; i++) {
+        const SpState s = r->state[r->outcome[i]];
+        uint64_t n = 0;
+        for (size_t k = 0; k < s.len; k++) n += r->pool[s.form + k].copies;
+        listed = (terms_of[i] = malloc((n ? n : 1) * sizeof **terms_of)) != NULL;
+        for (size_t k = 0; listed && k < s.len; k++) {
+            TcTerm term = sp_term(r, r->pool[s.form + k].id);
+            listed = term != 0;
+            for (uint64_t c = 0; listed && c < r->pool[s.form + k].copies; c++) terms_of[i][counts[i]++] = term;
+        }
+    }
+    report->outcome = (const TcTerm *const *)terms_of;
+    report->atom_count = counts;
+    report->outcomes = r->outcomes;
+    sp_release(r);
+    free(r);
+    if (!listed) {
+        sp_report_free(env, report);
+        return false;
+    }
+    return true;
+}
+
+/* The work counts of tcalc's own store, for the runtime statistics: the atoms
+ * its maps held when an exploration ended (tcalc_cli.c). */
+void cetta_tcalc_note_stored_atoms(uint64_t atoms) {
+    cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_TCALC_STORE_ATOM, atoms);
+}
+
+int cetta_tcalc_space_run_file(const char *path, const char *profile, const char *version,
+                               const char *syntax, SpaceEngine engine) {
+    /* The run's symbols: the space's terms name theirs (its variables are
+     * made by id, and need no table of their own). */
+    SymbolTable symbols;
+    bool own_symbols = g_symbols == NULL;
+    if (own_symbols) {
+        symbol_table_init(&symbols);
+        symbol_table_init_builtins(&symbols, &g_builtin_syms);
+        g_symbols = &symbols;
+    }
+    SpEnv env = {.engine = engine};
+    TcalcExplorer explorer = {.refusal = sp_refusal, .explore = sp_explore,
+                              .report_free = sp_report_free, .env = &env};
+    int status = cetta_tcalc_run_file_with(path, profile, version, syntax, &explorer);
+    if (own_symbols) {
+        g_symbols = NULL;
+        symbol_table_free(&symbols);
+    }
+    return status;
+}

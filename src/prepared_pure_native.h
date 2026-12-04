@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* A prepared pure program's register code as native code (t-ISA p1 emitted
+/* A prepared pure program's register code as native code (t-ISA emitted
  * by the in-house x86 emitter), for the programs over exact integers, truth
  * values, symbols and expressions built from them, whose calls select their
  * equation by patterns and scalar guards.

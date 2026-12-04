@@ -70,7 +70,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     size_t n = 0;
-    const TcTerm *rows = tc_outcome_rows(o, 0, &n);
+    const TcTerm *rows = tc_outcome_atoms(o, 0, &n);
     TcTerm answer = tc_symbol(terms, "answer", 6);
     size_t agree = 0, differ = 0, outside = 0;
     for (size_t i = 0; i < n; i++) {

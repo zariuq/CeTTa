@@ -5,7 +5,7 @@
 #define TC_BATCH_INPUT_FIELDS(X) \
  X(0,node,const TcNode *) X(1,nodes,uint64_t) \
  X(2,item,const uint32_t *) X(3,items,uint64_t) \
- X(4,row,const uint32_t *) X(5,rows,uint64_t) \
+ X(4,occurrence,const uint32_t *) X(5,occurrences,uint64_t) \
  X(6,plan,const FlatPlan *) X(7,stage,const uint32_t *) \
  X(8,patterns,uint64_t) X(9,takes,uint64_t) X(10,flags,uint64_t) \
  X(11,quantum,uint64_t) X(12,budget,uint64_t)

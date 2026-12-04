@@ -1,6 +1,6 @@
 /* tcalc_store.c - the data the calculus works on, included by tcalc_core.c at
  * its sections 3 and 4: the canonical forms of states, their runs and indexes,
- * the table of states (persistent maps of rows, tcalc_trie.c), the program's
+ * the table of states (persistent maps of atoms, tcalc_trie.c), the program's
  * pools and its view of a rule, the one store of a run by delta, and the
  * record an exploration leaves (its outcomes).  The definitions are in
  * tcalc_core.c's section headings; this file is their representation, in the
@@ -13,11 +13,11 @@
 typedef struct {
     const TcNode *node;
     size_t nodes;
-    const TcTerm *shape;   /* per position: the row with unknowns blanked */
-    const TcTerm *row;
+    const TcTerm *shape;   /* per position: the atom with unknowns blanked */
+    const TcTerm *atom;
     size_t count;
     bool shaped;
-} RowOrder;
+} AtomOrder;
 
 static inline int head_length_order(const TcNode *node, TcTerm a, TcTerm b) {
     const TcNode *x = &node[a], *y = &node[b];
@@ -28,22 +28,23 @@ static inline int head_length_order(const TcNode *node, TcTerm a, TcTerm b) {
     return 0;
 }
 
-static int row_compare(const RowOrder *o, uint32_t a, uint32_t b) {
-    int c = head_length_order(o->node, o->row[a], o->row[b]);
+static int compare_atoms(const AtomOrder *o, uint32_t a, uint32_t b) {
+    int c = head_length_order(o->node, o->atom[a], o->atom[b]);
     if (c) return c;
     if (o->shaped && o->shape[a] != o->shape[b]) return o->shape[a] < o->shape[b] ? -1 : 1;
-    if (o->row[a] != o->row[b]) return o->row[a] < o->row[b] ? -1 : 1;
+    if (o->atom[a] != o->atom[b]) return o->atom[a] < o->atom[b] ? -1 : 1;
     return 0;
 }
 
-/* The order of the rows of a state with no unknowns: row_compare without shapes. */
+/* The order of the atoms of a state with no unknowns: compare_atoms without
+ * shapes. */
 static int ground_order(const TcNode *node, TcTerm a, TcTerm b) {
     int c = head_length_order(node, a, b);
     return c ? c : a == b ? 0 : a < b ? -1 : 1;
 }
 
-/* Sorts positions 0..n-1 by row_compare (merge sort, stable). */
-static bool sort_positions(const RowOrder *o, uint32_t *pos, uint32_t n) {
+/* Sorts positions 0..n-1 by compare_atoms (merge sort, stable). */
+static bool sort_positions(const AtomOrder *o, uint32_t *pos, uint32_t n) {
     uint32_t *tmp = malloc((n ? n : 1) * sizeof *tmp);
     if (!tmp) return false;
     for (uint32_t width = 1; width < n; width *= 2) {
@@ -52,7 +53,7 @@ static bool sort_positions(const RowOrder *o, uint32_t *pos, uint32_t n) {
             uint32_t hi = lo + 2 * width < n ? lo + 2 * width : n;
             uint32_t i = lo, j = mid, k = lo;
             while (i < mid && j < hi)
-                tmp[k++] = row_compare(o, pos[i], pos[j]) <= 0 ? pos[i++] : pos[j++];
+                tmp[k++] = compare_atoms(o, pos[i], pos[j]) <= 0 ? pos[i++] : pos[j++];
             while (i < mid) tmp[k++] = pos[i++];
             while (j < hi) tmp[k++] = pos[j++];
         }
@@ -62,14 +63,14 @@ static bool sort_positions(const RowOrder *o, uint32_t *pos, uint32_t n) {
     return true;
 }
 
-/* The row with every unknown replaced by `blank`. */
-static TcTerm blank_from(TcTerms *t, TcTerm row, TcTerm blank) {
-    const TcNode *n = node_of(t, row);
-    if (n->ground) return row;
+/* The atom with every unknown replaced by `blank`. */
+static TcTerm blank_from(TcTerms *t, TcTerm atom, TcTerm blank) {
+    const TcNode *n = node_of(t, atom);
+    if (n->ground) return atom;
     if (n->kind == TC_UNKNOWN) return blank;
-    if (n->kind != TC_EXPRESSION) return row;
+    if (n->kind != TC_EXPRESSION) return atom;
     TcTerm done;
-    if (walk_seen(t, row, &done)) return done;
+    if (walk_seen(t, atom, &done)) return done;
     uint32_t count = n->length, start = n->start;
     TcTerm *items = malloc((count ? count : 1) * sizeof *items);
     if (!items) return 0;
@@ -77,13 +78,13 @@ static TcTerm blank_from(TcTerms *t, TcTerm row, TcTerm blank) {
         items[i] = blank_from(t, t->item[start + i], blank);
     TcTerm out = tc_expression(t, items, count);
     free(items);
-    if (out) walk_record(t, row, out);
+    if (out) walk_record(t, atom, out);
     return out;
 }
 
-static TcTerm blank_unknowns(TcTerms *t, TcTerm row, TcTerm blank) {
+static TcTerm blank_unknowns(TcTerms *t, TcTerm atom, TcTerm blank) {
     walk_begin(t);
-    return blank_from(t, row, blank);
+    return blank_from(t, atom, blank);
 }
 
 /* Renumbers the variables of one kind (unknowns, or locals) in `term` by `map`
@@ -117,37 +118,37 @@ static TcTerm renumber(TcTerms *t, TcTerm term, TcKind kind, uint32_t *map, uint
     return renumber_from(t, term, kind, map, next);
 }
 
-/* One more than the largest unknown index in row (0 when it has none). */
-static void max_unknown_from(TcTerms *t, TcTerm row, uint32_t *most) {
-    const TcNode *n = node_of(t, row);
+/* One more than the largest unknown index in atom (0 when it has none). */
+static void max_unknown_from(TcTerms *t, TcTerm atom, uint32_t *most) {
+    const TcNode *n = node_of(t, atom);
     if (n->ground) return;
     if (n->kind == TC_UNKNOWN) {
         if ((uint32_t)n->value + 1 > *most) *most = (uint32_t)n->value + 1;
         return;
     }
     TcTerm done;
-    if (n->kind != TC_EXPRESSION || walk_seen(t, row, &done)) return;
+    if (n->kind != TC_EXPRESSION || walk_seen(t, atom, &done)) return;
     uint32_t count = n->length, start = n->start;
-    walk_record(t, row, 0);
+    walk_record(t, atom, 0);
     for (uint32_t i = 0; i < count; i++) max_unknown_from(t, t->item[start + i], most);
 }
 
-static uint32_t max_unknown(TcTerms *t, TcTerm row) {
+static uint32_t max_unknown(TcTerms *t, TcTerm atom) {
     uint32_t most = 0;
     walk_begin(t);
-    max_unknown_from(t, row, &most);
+    max_unknown_from(t, atom, &most);
     return most;
 }
 
-/* Puts rows[0..*n) (closed terms) in canonical form, in place; with a set store
- * equal rows collapse.  *ground: whether the rows mention no unknown; `shapes`
- * (when not null, room for *n) receives each row's shape in the same order.
+/* Puts atoms[0..*n) (closed terms) in canonical form, in place; with a set store
+ * equal atoms collapse.  *ground: whether the atoms mention no unknown; `shapes`
+ * (when not null, room for *n) receives each atom's shape in the same order.
  * Returns false when memory ran out. */
-static bool canonical_form(TcTerms *t, TcTerm *rows, uint32_t *n, TcStore store, bool *ground,
+static bool canonical_form(TcTerms *t, TcTerm *atoms, uint32_t *n, TcStore store, bool *ground,
                            TcTerm *shapes) {
     uint32_t count = *n, unknowns = 0;
     for (uint32_t i = 0; i < count; i++) {
-        uint32_t m = max_unknown(t, rows[i]);
+        uint32_t m = max_unknown(t, atoms[i]);
         if (m > unknowns) unknowns = m;
     }
     *ground = unknowns == 0;
@@ -159,17 +160,17 @@ static bool canonical_form(TcTerms *t, TcTerm *rows, uint32_t *n, TcStore store,
         const TcNode *nodes = t->node;
         if (!nodes) { free(pos); free(sorted); return false; }
         {
-            RowOrder order = {nodes, t->nodes, rows, rows, count, false};
+            AtomOrder order = {nodes, t->nodes, atoms, atoms, count, false};
             if (!sort_positions(&order, pos, count)) { free(pos); free(sorted); return false; }
         }
         uint32_t out = 0;
         for (uint32_t i = 0; i < count; i++) {
-            TcTerm r = rows[pos[i]];
+            TcTerm r = atoms[pos[i]];
             if (store == TC_STORE_SET && out > 0 && sorted[out - 1] == r) continue;
             sorted[out++] = r;
         }
-        if (out) memcpy(rows, sorted, out * sizeof *rows);
-        if (shapes && out) memcpy(shapes, sorted, out * sizeof *shapes);   /* a fixed row is its shape */
+        if (out) memcpy(atoms, sorted, out * sizeof *atoms);
+        if (shapes && out) memcpy(shapes, sorted, out * sizeof *shapes);   /* a fixed atom is its shape */
         *n = out;
         free(pos); free(sorted);
         return true;
@@ -183,27 +184,27 @@ static bool canonical_form(TcTerms *t, TcTerm *rows, uint32_t *n, TcStore store,
             return false;
         }
         bool ok = true;
-        for (uint32_t i = 0; ok && i < count; i++) ok = (shape[i] = blank_unknowns(t, rows[i], blank)) != 0;
+        for (uint32_t i = 0; ok && i < count; i++) ok = (shape[i] = blank_unknowns(t, atoms[i], blank)) != 0;
         if (ok) {
             const TcNode *nodes = t->node;
             if (!nodes) ok = false;
             else {
-                RowOrder order = {nodes, t->nodes, shape, rows, count, true};
+                AtomOrder order = {nodes, t->nodes, shape, atoms, count, true};
                 ok = sort_positions(&order, pos, count);
             }
         }
         uint32_t next = 0;
         for (uint32_t i = 0; ok && i < count; i++)
-            ok = (sorted[i] = renumber(t, rows[pos[i]], TC_UNKNOWN, map, &next)) != 0;
-        if (ok) {   /* the renamed rows in that order, and their shapes with them */
-            for (uint32_t i = 0; i < count; i++) rows[i] = sorted[i];
+            ok = (sorted[i] = renumber(t, atoms[pos[i]], TC_UNKNOWN, map, &next)) != 0;
+        if (ok) {   /* the renamed atoms in that order, and their shapes with them */
+            for (uint32_t i = 0; i < count; i++) atoms[i] = sorted[i];
             for (uint32_t i = 0; i < count; i++) sorted[i] = shape[pos[i]];
             for (uint32_t i = 0; i < count; i++) shape[i] = sorted[i];
             for (uint32_t i = 0; i < count; i++) pos[i] = i;
             const TcNode *nodes = t->node;
             if (!nodes) ok = false;
             else {
-                RowOrder order = {nodes, t->nodes, shape, rows, count, true};
+                AtomOrder order = {nodes, t->nodes, shape, atoms, count, true};
                 ok = sort_positions(&order, pos, count);
             }
         }
@@ -211,12 +212,12 @@ static bool canonical_form(TcTerms *t, TcTerm *rows, uint32_t *n, TcStore store,
         if (!ok) { free(pos); free(shape); free(sorted); return false; }
         uint32_t out = 0;
         for (uint32_t i = 0; i < count; i++) {
-            TcTerm r = rows[pos[i]];
+            TcTerm r = atoms[pos[i]];
             if (store == TC_STORE_SET && out > 0 && sorted[out - 1] == r) continue;
             if (shapes) shapes[out] = shape[pos[i]];
             sorted[out++] = r;
         }
-        if (out) memcpy(rows, sorted, out * sizeof *rows);
+        if (out) memcpy(atoms, sorted, out * sizeof *atoms);
         *n = out;
         free(pos); free(shape); free(sorted);
     }
@@ -224,41 +225,41 @@ static bool canonical_form(TcTerms *t, TcTerm *rows, uint32_t *n, TcStore store,
 }
 
 /* ---- Runs, indexes and key nodes ----------------------------------------------
- * A run is the rows of one head and length, in the order of head_length_order
- * (a row with no symbol at its head has head 0; a row that is no expression,
- * length 0).  Within a run the canonical order of rows of fixed terms is the
- * order of their terms, so a run of a map keyed by (run, row) is read in
- * canonical order, and every run in the order of (head, length) is every row
+ * A run is the atoms of one head and length, in the order of head_length_order
+ * (an atom with no symbol at its head has head 0; an atom that is no expression,
+ * length 0).  Within a run the canonical order of atoms of fixed terms is the
+ * order of their terms, so a run of a map keyed by (run, atom) is read in
+ * canonical order, and every run in the order of (head, length) is every atom
  * in it.  Runs are numbered as an exploration meets them; their order is kept
  * beside.
  *
  * An index is one of the plans' (tcalc_plan.c): it reads one run by the fixed
- * terms at a chain of paths into its rows (path_key), and serves each search
+ * terms at a chain of paths into its atoms (path_key), and serves each search
  * whose paths are a prefix of the chain, at that prefix's level.  Its levels
  * are the prefixes some search reads.  Its keys are a tree of key nodes: its
- * root, and below a node of one level, a node for each key a row holds at the
+ * root, and below a node of one level, a node for each key an atom holds at the
  * paths the next level adds (one term, or the tuple of the terms when it adds
- * several), so that a node names the rows whose keys up to its level are its
- * keys.  A store keeps under each key node the rows below it, and a search
- * reads the rows under the node of its keys.  A row holding no term at a path
+ * several), so that a node names the atoms whose keys up to its level are its
+ * keys.  A store keeps under each key node the atoms below it, and a search
+ * reads the atoms under the node of its keys.  An atom holding no term at a path
  * is keyed 0 there: no probe asks for key 0, which no pattern meets.  An index
- * whose searches all hold one constant at its first path keeps only the rows
+ * whose searches all hold one constant at its first path keeps only the atoms
  * holding it there (its split: the run cut at that path by that key).  Key
- * nodes, tuples and splits are numbered as rows reach them, once for every
+ * nodes, tuples and splits are numbered as atoms reach them, once for every
  * store of an exploration; indexes are met when a probe first asks for them,
- * and each store keeps its own rows of them (section 3, the table of states;
+ * and each store keeps its own entries of them (section 3, the table of states;
  * tcalc_delta.c, the one store). */
 enum { INDEX_PATHS = 8 };   /* the most paths an index orders */
 
 typedef struct {
     uint32_t *run; size_t runs, run_cap;          /* 4 words a run: head, length, its first
-                                                     index of every row + 1, its first cut
+                                                     index of every atom + 1, its first cut
                                                      + 1                                      */
     uint32_t *run_slot; size_t run_slots;         /* hash: run + 1, 0 empty                    */
     uint32_t *order; size_t orders, order_cap;    /* the runs, in order of (head, length)      */
     uint32_t *index; size_t indexes, index_cap;   /* 3 words per index of the plans: its run + 1
                                                      (0: not met yet), the next index of its
-                                                     run's (of every row) or of its split's
+                                                     run's (of every atom) or of its split's
                                                      + 1, its root node                       */
     uint32_t *node; size_t nodes, node_cap;       /* 2 words a key node: its parent, its key;
                                                      node 0 is none                           */
@@ -279,7 +280,7 @@ static size_t place_hash(uint64_t a, uint64_t b) { return hash_mix(hash_mix(0x81
 
 static inline uint32_t run_head(const Places *p, uint32_t run) { return p->run[4 * (size_t)run]; }
 static inline uint32_t run_length(const Places *p, uint32_t run) { return p->run[4 * (size_t)run + 1]; }
-/* The first index of a run that keeps every row + 1 (0: none), and the next
+/* The first index of a run that keeps every atom + 1 (0: none), and the next
  * index of the list an index is in (its run's, or its split's) + 1. */
 static inline uint32_t run_indexes(const Places *p, uint32_t run) { return p->run[4 * (size_t)run + 2]; }
 static inline uint32_t index_next(const Places *p, uint32_t index) { return p->index[3 * (size_t)index + 1]; }
@@ -344,24 +345,24 @@ static uint32_t place_run(Places *p, uint32_t head, uint32_t length, bool make) 
     return r;
 }
 
-/* The head and length a row's run is keyed by. */
-static void row_place(const TcTerms *t, TcTerm row, uint32_t *head, uint32_t *length) {
-    TcNode n = term_node(t, row);
+/* The head and length an atom's run is keyed by. */
+static void place_of_atom(const TcTerms *t, TcTerm atom, uint32_t *head, uint32_t *length) {
+    TcNode n = term_node(t, atom);
     *head = n.head;
     *length = n.kind == TC_EXPRESSION ? n.length : 0;
 }
 
-static uint32_t row_run(Places *p, const TcTerms *t, TcTerm row, bool make) {
+static uint32_t run_of_atom(Places *p, const TcTerms *t, TcTerm atom, bool make) {
     uint32_t head = 0, length = 0;
-    row_place(t, row, &head, &length);
+    place_of_atom(t, atom, &head, &length);
     return place_run(p, head, length, make);
 }
 
-/* Whether the row is of the run, or (with `before`) of a run before it in the
+/* Whether the atom is of the run, or (with `before`) of a run before it in the
  * order of (head, length). */
-static bool row_in_run(const Places *p, const TcTerms *t, TcTerm row, uint32_t run, bool before) {
+static bool in_run(const Places *p, const TcTerms *t, TcTerm atom, uint32_t run, bool before) {
     uint32_t head = 0, length = 0;
-    row_place(t, row, &head, &length);
+    place_of_atom(t, atom, &head, &length);
     if (!before) return head == run_head(p, run) && length == run_length(p, run);
     return head < run_head(p, run) || (head == run_head(p, run) && length < run_length(p, run));
 }
@@ -474,7 +475,7 @@ static uint32_t place_cut(Places *p, uint32_t run, uint32_t path, bool make, boo
     return c + 1;
 }
 
-/* The split of cut `cut` (+ 1) by `key` + 1: the rows holding the key at the
+/* The split of cut `cut` (+ 1) by `key` + 1: the atoms holding the key at the
  * cut's path; with `make`, made when there is none.  0 when there is none, or
  * memory ran out. */
 static uint32_t place_split(Places *p, uint32_t cut, TcTerm key, bool make) {
@@ -509,9 +510,9 @@ static uint32_t place_split(Places *p, uint32_t cut, TcTerm key, bool make) {
 }
 
 /* Meets index `index` of the plans, of the run (head, length), splitting it
- * at `path` by `key` when it keeps only the rows holding key there (path 0:
- * it keeps every row): its run and root, made when it is first met, and the
- * index listed with its run's indexes of every row or with its split's.
+ * at `path` by `key` when it keeps only the atoms holding key there (path 0:
+ * it keeps every atom): its run and root, made when it is first met, and the
+ * index listed with its run's indexes of every atom or with its split's.
  * *cut, the cut it splits at + 1 when that cut is new.  False when memory ran
  * out. */
 static bool place_index(Places *p, uint32_t index, uint32_t head, uint32_t length, uint32_t path, TcTerm key,
@@ -544,15 +545,15 @@ static void places_free(Places *p) {
     free(p->tuple); free(p->tuple_slot); free(p->cut); free(p->split); free(p->split_slot);
 }
 
-/* The fixed term of a row at a path, false when the row has none there (its
+/* The fixed term of an atom at a path, false when the atom has none there (its
  * argument is no expression with that item).  A path is an argument, an item
  * of an argument, or an item of that item, packed as position | (item + 1)
  * << 10 | (item + 1) << 20; path 0 is the run itself, its key 0. */
-static bool path_key(const TcTerms *t, TcTerm row, uint32_t path, TcTerm *key) {
+static bool path_key(const TcTerms *t, TcTerm atom, uint32_t path, TcTerm *key) {
     *key = 0;
     if (!path) return true;
     uint32_t at = path & 1023u, i = (path >> 10) & 1023u, j = path >> 20;
-    TcNode rn = term_node(t, row);
+    TcNode rn = term_node(t, atom);
     if (rn.kind != TC_EXPRESSION || rn.length <= at) return false;
     TcTerm a = term_item(t, rn.start + at);
     if (i) {
@@ -569,26 +570,26 @@ static bool path_key(const TcTerms *t, TcTerm row, uint32_t path, TcTerm *key) {
     return true;
 }
 
-/* ---- Maps of rows ----------------------------------------------------------------
- * A state's rows of fixed terms are a map keyed by (run, row); the value of a
- * row is its copies (a state is a bag: Core.lean's State, the copies of a term
- * counted), and the entry of row 0 under a run counts the copies in it.  An
- * index's rows are a map too: each row under each of its key nodes, with its
- * copies, so that the rows under a node are one range, in canonical order. */
-static inline uint64_t map_key(uint32_t high, TcTerm row) { return (uint64_t)high << 32 | row; }
+/* ---- Maps of atoms ---------------------------------------------------------------
+ * A state's atoms of fixed terms are a map keyed by (run, atom); the value of an
+ * atom is its copies (a state is a bag: Core.lean's State, the copies of a term
+ * counted), and the entry of term 0 under a run counts the copies in it.  An
+ * index's atoms are a map too: each atom under each of its key nodes, with its
+ * copies, so that the atoms under a node are one range, in canonical order. */
+static inline uint64_t map_key(uint32_t high, TcTerm atom) { return (uint64_t)high << 32 | atom; }
 
-/* Adds `value` to the entry of `row` under `high` in the map *root, and
+/* Adds `value` to the entry of `atom` under `high` in the map *root, and
  * `copies` to the count under `high`.  False when memory ran out. */
-static bool map_change(Trie *tr, uint32_t *root, uint32_t high, TcTerm row, uint32_t value, uint32_t copies) {
-    (void)trie_add(tr, root, map_key(high, row), value);
+static bool map_change(Trie *tr, uint32_t *root, uint32_t high, TcTerm atom, uint32_t value, uint32_t copies) {
+    (void)trie_add(tr, root, map_key(high, atom), value);
     (void)trie_add(tr, root, map_key(high, 0), copies);
     return !tr->failed;
 }
 
 /* An index as a store keeps it: its paths; its levels, the l whose first l
  * keys some probe reads it by (bit l - 1; the last, its paths, always one);
- * and its domain, the keys at its first path of the rows it keeps, sorted
- * (none: every row of its run; the plans say why, tcalc_plan.c). */
+ * and its domain, the keys at its first path of the atoms it keeps, sorted
+ * (none: every atom of its run; the plans say why, tcalc_plan.c). */
 typedef struct {
     const uint32_t *path;
     uint32_t paths, levels;
@@ -616,12 +617,12 @@ static inline uint32_t shape_below(const IndexShape *shape, uint32_t level) {
 
 static inline uint32_t domain_at(const IndexShape *shape, uint32_t i) { return shape->domain[i]; }
 
-/* Whether the index keeps the row: it holds a key of the domain at the first
- * path, or the index keeps every row. */
-static bool index_keeps(const TcTerms *t, const IndexShape *shape, TcTerm row) {
+/* Whether the index keeps the atom: it holds a key of the domain at the first
+ * path, or the index keeps every atom. */
+static bool index_keeps(const TcTerms *t, const IndexShape *shape, TcTerm atom) {
     if (!shape->domains) return true;
     TcTerm key = 0;
-    if (!path_key(t, row, shape_path(shape, 0), &key)) return false;
+    if (!path_key(t, atom, shape_path(shape, 0), &key)) return false;
     uint32_t lo = 0, hi = shape->domains;
     while (lo < hi) {   /* the domain is sorted */
         uint32_t mid = lo + (hi - lo) / 2, at = domain_at(shape, mid);
@@ -638,17 +639,17 @@ static TcTerm level_key(Places *p, const TcTerm *keys, uint32_t n, bool make) {
     return n == 1 ? keys[0] : key_tuple(p, keys, n, make);
 }
 
-/* The key nodes of a row in an index of root `root`: node[j] the node of its
+/* The key nodes of an atom in an index of root `root`: node[j] the node of its
  * keys at the j + 1 first kept levels, each below the one before, keyed by
  * the keys of the paths its level adds; made when new.  False when memory
  * ran out. */
-static bool row_nodes(Places *p, const TcTerms *t, uint32_t root, const IndexShape *shape, TcTerm row,
-                      uint32_t *node) {
+static bool nodes_of_atom(Places *p, const TcTerms *t, uint32_t root, const IndexShape *shape, TcTerm atom,
+                          uint32_t *node) {
     TcTerm keys[INDEX_PATHS] = {0};
     uint32_t at = root, from = 0, kept = 0;
     for (uint32_t l = 1; l <= shape->paths; l++) {
         TcTerm key = 0;
-        if (!path_key(t, row, shape_path(shape, l - 1), &key)) key = 0;
+        if (!path_key(t, atom, shape_path(shape, l - 1), &key)) key = 0;
         keys[l - 1 - from] = key;
         if (!shape_level(shape, l)) continue;
         TcTerm step = level_key(p, keys, l - from, true);
@@ -660,7 +661,7 @@ static bool row_nodes(Places *p, const TcTerms *t, uint32_t root, const IndexSha
 }
 
 /* The key node of the keys key[0..level) (level kept) of an index, below its
- * root `root`; 0 when no row has them. */
+ * root `root`; 0 when no atom has them. */
 static uint32_t keys_node(Places *p, uint32_t root, const IndexShape *shape, const TcTerm *key, uint32_t level) {
     uint32_t at = root, from = 0;
     for (uint32_t l = 1; at && l <= level; l++) {
@@ -672,27 +673,27 @@ static uint32_t keys_node(Places *p, uint32_t root, const IndexShape *shape, con
     return at;
 }
 
-/* A row of fixed terms arrives at an index's map with `copies` (UINT32_MAX:
+/* An atom of fixed terms arrives at an index's map with `copies` (UINT32_MAX:
  * a copy leaves), under each of its key nodes node[0..k).  False when memory
  * ran out. */
-static bool index_change(Trie *tr, uint32_t *map, const IndexShape *shape, const uint32_t *node, TcTerm row,
+static bool index_change(Trie *tr, uint32_t *map, const IndexShape *shape, const uint32_t *node, TcTerm atom,
                          uint32_t copies) {
-    for (uint32_t j = shape_below(shape, 0); j > 0; j--) (void)trie_add(tr, map, map_key(node[j - 1], row), copies);
+    for (uint32_t j = shape_below(shape, 0); j > 0; j--) (void)trie_add(tr, map, map_key(node[j - 1], atom), copies);
     return !tr->failed;
 }
 
-/* An index made from the rows of its run in a map of rows: those it keeps.
+/* An index made from the atoms of its run in a map of atoms: those it keeps.
  * UINT32_MAX when memory ran out. */
-static uint32_t index_build(Trie *tr, Places *p, const TcTerms *t, uint32_t rows, uint32_t index,
+static uint32_t index_build(Trie *tr, Places *p, const TcTerms *t, uint32_t atoms, uint32_t index,
                             const IndexShape *shape) {
     uint32_t run = index_run(p, index), root = index_root(p, index), map = 0, node[INDEX_PATHS] = {0};
     TrieCursor c;
-    trie_seek(tr, &c, rows, map_key(run, 1), map_key(run, UINT32_MAX));
+    trie_seek(tr, &c, atoms, map_key(run, 1), map_key(run, UINT32_MAX));
     uint64_t key = 0;
     uint32_t value = 0;
     while (trie_next(tr, &c, &key, &value))
         if (index_keeps(t, shape, (TcTerm)key) &&
-            (!row_nodes(p, t, root, shape, (TcTerm)key, node) ||
+            (!nodes_of_atom(p, t, root, shape, (TcTerm)key, node) ||
              !index_change(tr, &map, shape, node, (TcTerm)key, value))) {
             trie_release(tr, map);
             return UINT32_MAX;
@@ -701,50 +702,50 @@ static uint32_t index_build(Trie *tr, Places *p, const TcTerms *t, uint32_t rows
 }
 
 /* ---- The table of states -------------------------------------------------------
- * A state is its rows of fixed terms, a map shared with the states it was
- * made from and to (path copying), and its rows that mention unknowns, kept
+ * A state is its atoms of fixed terms, a map shared with the states it was
+ * made from and to (path copying), and its atoms that mention unknowns, kept
  * apart in canonical form: the canonical names of its unknowns are given by
- * those rows alone (a fixed row names none), so the state's canonical form is
- * the two together, and an assignment changes only rows of the second kind.
+ * those atoms alone (a fixed atom names none), so the state's canonical form is
+ * the two together, and an assignment changes only atoms of the second kind.
  *
  * A state's identity is decided by an incremental multiset hash (Clarke et
- * al. 2003: the sum of 64-bit row hashes, a copy counted each time), kept as
- * rows leave and arrive, combined with a hash of its rows with unknowns; equal
- * hashes are confirmed by equal rows, the maps compared node by node.  Each
- * state records the state it was made from and the rows of fixed terms that
+ * al. 2003: the sum of 64-bit atom hashes, a copy counted each time), kept as
+ * atoms leave and arrive, combined with a hash of its atoms with unknowns; equal
+ * hashes are confirmed by equal atoms, the maps compared node by node.  Each
+ * state records the state it was made from and the atoms of fixed terms that
  * changed, so that an index it asks for is that state's index changed by
- * those rows, not made again. */
+ * those atoms, not made again. */
 typedef struct {
     TcState *state; size_t states, state_cap;
     uint32_t *slot; size_t slots;                   /* hash: state + 1, 0 empty                 */
-    TcTerm *loose; size_t looses, loose_cap;        /* every state's rows with unknowns         */
-    TcTerm *shape; size_t shapes, shape_cap;        /* each such row's shape (canonical order) */
-    uint32_t *diff; size_t diffs, diff_cap;         /* 2 words a change: a row of fixed terms,
+    TcTerm *loose; size_t looses, loose_cap;        /* every state's atoms with unknowns        */
+    TcTerm *shape; size_t shapes, shape_cap;        /* each such atom's shape (canonical order) */
+    uint32_t *diff; size_t diffs, diff_cap;         /* 2 words a change: an atom of fixed terms,
                                                        the copies added (two's complement)      */
     uint32_t *index; size_t index_slots, index_used;/* 3 words a slot: state + 1 (0 empty),
                                                        index, its map                           */
     uint32_t *chain; size_t chains, chain_cap;      /* scratch: states an index is made for     */
-    uint64_t compared;                              /* rows with unknowns hashed and compared
+    uint64_t compared;                              /* atoms with unknowns hashed and compared
                                                        deciding identity (work counted)         */
 } StateTable;
 
 static inline TcState state_at(const StateTable *st, uint32_t q) { return st->state[q]; }
 
-/* A row's hash: a 64-bit mix of its term (terms are hash-consed: one term,
+/* An atom's hash: a 64-bit mix of its term (terms are hash-consed: one term,
  * one id). */
-static uint64_t row_hash(TcTerm row) {
-    uint64_t z = row + UINT64_C(0x9E3779B97F4A7C15);
+static uint64_t hash_atom(TcTerm atom) {
+    uint64_t z = atom + UINT64_C(0x9E3779B97F4A7C15);
     z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
     z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
     return z ^ (z >> 31);
 }
 
-/* The identity hash of a state: the sum over its rows of fixed terms, and its
- * rows with unknowns in their canonical order. */
+/* The identity hash of a state: the sum over its atoms of fixed terms, and its
+ * atoms with unknowns in their canonical order. */
 static uint64_t state_hash(uint64_t sum, const TcTerm *loose, uint32_t looses) {
     uint64_t h = UINT64_C(1469598103934665603) ^ looses;
     for (uint32_t i = 0; i < looses; i++) { h ^= loose[i]; h *= UINT64_C(1099511628211); }
-    return sum + row_hash((TcTerm)(h ^ (h >> 32)));
+    return sum + hash_atom((TcTerm)(h ^ (h >> 32)));
 }
 
 static bool states_grow(StateTable *st) {
@@ -762,7 +763,7 @@ static bool states_grow(StateTable *st) {
     return true;
 }
 
-/* The state `s` (its rows map held by the caller, its rows with unknowns
+/* The state `s` (its atoms map held by the caller, its atoms with unknowns
  * `loose`, their shapes, and its changes from its parent `diff`, outside the
  * table) entered in the table: the state equal to it when there is one (s's
  * hold on its map is then given up), else s, added.  UINT32_MAX when memory
@@ -771,7 +772,7 @@ static uint32_t state_enter(StateTable *st, Trie *tr, TcState s, const TcTerm *l
                             const uint32_t *diff, uint32_t diffs) {
     s.hash = state_hash(s.sum, loose, s.looses);
     st->compared += s.looses;
-    if ((st->states + 1) * 2 > st->slots && !states_grow(st)) { trie_release(tr, s.rows); return UINT32_MAX; }
+    if ((st->states + 1) * 2 > st->slots && !states_grow(st)) { trie_release(tr, s.atoms); return UINT32_MAX; }
     size_t i = s.hash & (st->slots - 1);
     for (; st->slot[i]; i = (i + 1) & (st->slots - 1)) {
         TcState o = state_at(st, st->slot[i] - 1);
@@ -779,8 +780,8 @@ static uint32_t state_enter(StateTable *st, Trie *tr, TcState s, const TcTerm *l
         bool same = true;
         st->compared += s.looses;
         for (uint32_t k = 0; same && k < s.looses; k++) same = st->loose[o.loose + k] == loose[k];
-        if (same && trie_equal(tr, o.rows, s.rows)) {
-            trie_release(tr, s.rows);
+        if (same && trie_equal(tr, o.atoms, s.atoms)) {
+            trie_release(tr, s.atoms);
             return st->slot[i] - 1;
         }
     }
@@ -790,16 +791,16 @@ static uint32_t state_enter(StateTable *st, Trie *tr, TcState s, const TcTerm *l
     for (uint32_t k = 0; k < s.looses; k++)
         if (!tc_push_u32(realloc, &st->loose, &st->looses, &st->loose_cap, loose[k]) ||
             !tc_push_u32(realloc, &st->shape, &st->shapes, &st->shape_cap, shape[k])) {
-            trie_release(tr, s.rows);
+            trie_release(tr, s.atoms);
             return UINT32_MAX;
         }
     for (uint32_t k = 0; k < 2 * diffs; k++)
         if (!tc_push_u32(realloc, &st->diff, &st->diffs, &st->diff_cap, diff[k])) {
-            trie_release(tr, s.rows);
+            trie_release(tr, s.atoms);
             return UINT32_MAX;
         }
     if (!tc_push_state(realloc, &st->state, &st->states, &st->state_cap, s)) {
-        trie_release(tr, s.rows);
+        trie_release(tr, s.atoms);
         return UINT32_MAX;
     }
     st->slot[i] = (uint32_t)st->states;
@@ -838,7 +839,7 @@ static size_t state_index_slot(StateTable *st, uint32_t q, uint32_t index, bool 
 /* The map of `index` (of that shape) at state q: made when first asked, as
  * the index of the state q was made from (made in turn when it has none),
  * changed by q's own changes; a state made from no other (the first, or one
- * entered from its rows) makes it from its rows.  False when memory ran
+ * entered from its atoms) makes it from its atoms.  False when memory ran
  * out. */
 static bool state_index(StateTable *st, Trie *tr, Places *p, const TcTerms *t, uint32_t q, uint32_t index,
                         const IndexShape *shape, uint32_t *map) {
@@ -857,7 +858,7 @@ static bool state_index(StateTable *st, Trie *tr, Places *p, const TcTerms *t, u
     uint32_t built = 0;
     if ((at = state_index_slot(st, from, index, false)) != SIZE_MAX) built = st->index[at + 2];
     else {
-        built = index_build(tr, p, t, state_at(st, from).rows, index, shape);
+        built = index_build(tr, p, t, state_at(st, from).atoms, index, shape);
         if (built == UINT32_MAX || (at = state_index_slot(st, from, index, true)) == SIZE_MAX) {
             if (built != UINT32_MAX) trie_release(tr, built);
             return false;
@@ -872,10 +873,10 @@ static bool state_index(StateTable *st, Trie *tr, Places *p, const TcTerms *t, u
         uint32_t d = built;
         trie_retain(tr, d);
         for (uint32_t c = 0; c < rec.diffs; c++) {
-            TcTerm row = st->diff[(size_t)rec.diff + 2 * (size_t)c];
+            TcTerm atom = st->diff[(size_t)rec.diff + 2 * (size_t)c];
             uint32_t copies = st->diff[(size_t)rec.diff + 2 * (size_t)c + 1];
-            if (row_in_run(p, t, row, run, false) && index_keeps(t, shape, row) &&
-                (!row_nodes(p, t, root, shape, row, node) || !index_change(tr, &d, shape, node, row, copies))) {
+            if (in_run(p, t, atom, run, false) && index_keeps(t, shape, atom) &&
+                (!nodes_of_atom(p, t, root, shape, atom, node) || !index_change(tr, &d, shape, node, atom, copies))) {
                 trie_release(tr, d);
                 return false;
             }
@@ -893,27 +894,27 @@ static void states_free(StateTable *st) {
     free(st->chain);
 }
 
-/* The canonical order of a row of fixed terms g and a row with unknowns u of
+/* The canonical order of an atom of fixed terms g and an atom with unknowns u of
  * one run: by shape (g is its own), then by term.  Whether u is first. */
 static inline bool loose_first(TcTerm u, TcTerm shape, TcTerm g) { return shape < g || (shape == g && u < g); }
 
-/* Appends the rows of a state, each copy, in canonical order, to the list
- * (*out, *n, *cap): its rows map read run by run, merged with its rows with
+/* Appends the atoms of a state, each copy, in canonical order, to the list
+ * (*out, *n, *cap): its atoms map read run by run, merged with its atoms with
  * unknowns.  False when memory ran out. */
-static bool store_rows(const Trie *tr, const Places *p, const TcTerms *t, uint32_t rows, const TcTerm *loose,
-                       const TcTerm *shape, uint32_t looses, TcTerm **out, size_t *n, size_t *cap) {
+static bool store_atoms(const Trie *tr, const Places *p, const TcTerms *t, uint32_t atoms, const TcTerm *loose,
+                        const TcTerm *shape, uint32_t looses, TcTerm **out, size_t *n, size_t *cap) {
     uint32_t u = 0;
     for (size_t o = 0; o < p->orders; o++) {
         uint32_t run = p->order[o];
-        for (; u < looses && row_in_run(p, t, loose[u], run, true); u++)
+        for (; u < looses && in_run(p, t, loose[u], run, true); u++)
             if (!tc_push_u32(realloc, out, n, cap, loose[u])) return false;
         TrieCursor c;
-        trie_seek(tr, &c, rows, map_key(run, 1), map_key(run, UINT32_MAX));
+        trie_seek(tr, &c, atoms, map_key(run, 1), map_key(run, UINT32_MAX));
         uint64_t key = 0;
         uint32_t value = 0;
         while (trie_next(tr, &c, &key, &value)) {
             TcTerm g = (TcTerm)key;
-            for (; u < looses && row_in_run(p, t, loose[u], run, false) && loose_first(loose[u], shape[u], g); u++)
+            for (; u < looses && in_run(p, t, loose[u], run, false) && loose_first(loose[u], shape[u], g); u++)
                 if (!tc_push_u32(realloc, out, n, cap, loose[u])) return false;
             for (uint32_t k = 0; k < value; k++)
                 if (!tc_push_u32(realloc, out, n, cap, g)) return false;
@@ -932,8 +933,8 @@ struct TcProgram {
     uint32_t *term;     size_t terms_len, term_cap;   /* every rule's terms            */
     uint64_t *check;    size_t checks_len, check_cap; /* 4 words a check: kind, left, right, count */
     char *name;         size_t name_len, name_cap;    /* rule names, NUL-terminated    */
-    uint32_t *row;      size_t rows, row_cap;         /* the initial state            */
-    uint32_t *halt;     size_t halts, halt_cap;       /* rows a state ends at         */
+    uint32_t *atom;     size_t atoms, atom_cap;       /* the initial state            */
+    uint32_t *halt;     size_t halts, halt_cap;       /* atoms a state ends at        */
     FlatPlan *prepared; size_t prepared_count;      /* immutable rule-prefix plans  */
     uint32_t *plan;     size_t plan_len, plan_cap;    /* its rules' join plans (tcalc_plan.c),
                                                          made when first explored     */
@@ -948,7 +949,7 @@ TcProgram *tc_program_new(TcTerms *terms) {
 
 /* Releases the program and its pools; its term table is the caller's. */
 static void program_release(TcProgram *p) {
-    free(p->rule); free(p->term); free(p->check); free(p->name); free(p->row); free(p->halt); free(p->prepared);
+    free(p->rule); free(p->term); free(p->check); free(p->name); free(p->atom); free(p->halt); free(p->prepared);
     free(p->plan);
     free(p);
 }
@@ -957,9 +958,13 @@ void tc_program_free(TcProgram *p) { if (p) program_release(p); }
 
 TcTerms *tc_program_terms(TcProgram *p) { return p->terms; }
 uint32_t tc_program_rules(const TcProgram *p) { return (uint32_t)p->rules; }
-const TcTerm *tc_program_rows(const TcProgram *p, size_t *n) {
-    *n = p->rows;
-    return p->rows ? p->row : no_items;
+const TcTerm *tc_program_atoms(const TcProgram *p, size_t *n) {
+    *n = p->atoms;
+    return p->atoms ? p->atom : no_items;
+}
+const TcTerm *tc_program_halts(const TcProgram *p, size_t *n) {
+    *n = p->halts;
+    return p->halts ? p->halt : no_items;
 }
 const char *tc_program_rule_name(const TcProgram *p, uint32_t r) {
     return p->name + p->rule[r].name;
@@ -1153,31 +1158,31 @@ bool tc_program_add_ordered_rule(TcProgram *p, const TcRule *r) {
     return store_rule(p, r, false);
 }
 
-/* Whether t mentions no local (a row may mention unknowns of the state). */
-static bool row_term_ok(const TcTerms *t, TcTerm term) {
+/* Whether t mentions no local (an atom may mention unknowns of the state). */
+static bool state_term_ok(const TcTerms *t, TcTerm term) {
     if (!term) return false;
     TcNode n = term_node(t, term);
     if (n.ground || n.kind == TC_UNKNOWN) return true;
     if (n.kind == TC_LOCAL) return false;
     for (uint32_t i = 0; i < n.length; i++)
-        if (!row_term_ok(t, term_item(t, n.start + i))) return false;
+        if (!state_term_ok(t, term_item(t, n.start + i))) return false;
     return true;
 }
 
-bool tc_program_add_row(TcProgram *p, TcTerm row) {
-    if (!row_term_ok(p->terms, row)) return false;
-    return tc_push_u32(realloc, &p->row, &p->rows, &p->row_cap, row);
+bool tc_program_add_atom(TcProgram *p, TcTerm atom) {
+    if (!state_term_ok(p->terms, atom)) return false;
+    return tc_push_u32(realloc, &p->atom, &p->atoms, &p->atom_cap, atom);
 }
 
-/* A row whose presence ends a run: a state that holds it is an outcome. */
-bool tc_program_add_halt(TcProgram *p, TcTerm row) {
-    if (!row_term_ok(p->terms, row) || !term_node(p->terms, row).ground) return false;
-    return tc_push_u32(realloc, &p->halt, &p->halts, &p->halt_cap, row);
+/* An atom whose presence ends a run: a state that holds it is an outcome. */
+bool tc_program_add_halt(TcProgram *p, TcTerm atom) {
+    if (!state_term_ok(p->terms, atom) || !term_node(p->terms, atom).ground) return false;
+    return tc_push_u32(realloc, &p->halt, &p->halts, &p->halt_cap, atom);
 }
 
 /* A program as one exploration reads it: its pools, borrowed.  A rule's terms
  * are consecutive: its take patterns, its read patterns, its tells (two terms
- * an equation), its made rows. */
+ * an equation), its made atoms. */
 typedef struct {
     const TcStoredRule *rule; size_t rules;
     const TcTerm *term; size_t terms;
@@ -1211,20 +1216,20 @@ static inline TcCheck check_at(const ProgramView *v, const TcStoredRule *r, uint
 
 /* ---- One store, grown by delta (section 7, tcalc_delta.c) ------------------
  * A run by delta has a line of versions, each holding the one before: the
- * store is kept as a log of its rows in the order they arrive, and a version
+ * store is kept as a log of its atoms in the order they arrive, and a version
  * is a length of the log.  A run's list and each key node of an index list
- * their rows the latest first, so that the rows of an earlier version are
+ * their atoms the latest first, so that the atoms of an earlier version are
  * those below its length. */
 typedef struct {
-    TcTerm *row; size_t rows, row_cap;           /* the store, in arrival order          */
-    uint32_t *member; size_t member_cap;          /* the rows as a set: term ids, 0 empty */
+    TcTerm *atom; size_t atoms, atom_cap;         /* the store, in arrival order          */
+    uint32_t *member; size_t member_cap;          /* the atoms as a set: term ids, 0 empty */
     uint32_t *list; size_t lists, list_cap;       /* 2 words a run: 1 when its list is kept,
                                                      its latest entry + 1                 */
     uint32_t *filled; size_t filleds, filled_cap; /* per index (tcalc_store.c, runs and
-                                                     indexes): 1 when its rows are kept   */
+                                                     indexes): 1 when its atoms are kept  */
     uint32_t *node; size_t node_words, node_cap;  /* per key node (tcalc_store.c): its
                                                      latest entry + 1                     */
-    uint32_t *entry; size_t entries, entry_cap;   /* 2 words an entry: the row's position,
+    uint32_t *entry; size_t entries, entry_cap;   /* 2 words an entry: the atom's position,
                                                      the entry before + 1 (0 none)        */
     uint32_t *post; size_t posts, post_cap;       /* per split (tcalc_store.c): the latest
                                                      entry of its postings + 1           */
@@ -1240,7 +1245,7 @@ typedef struct {
     uint32_t step;                                /* the steps after the first, counted    */
 } DeltaStore;
 
-/* A cursor over the rows of the one store a probe meets (tcalc_delta.c), at
+/* A cursor over the atoms of the one store a probe meets (tcalc_delta.c), at
  * positions lo .. hi-1, the latest first: a run's list or a key node's, or
  * every position. */
 typedef struct {
@@ -1251,15 +1256,15 @@ typedef struct {
 } DeltaCursor;
 
 static void delta_free(DeltaStore *s) {
-    free(s->row); free(s->member); free(s->list); free(s->filled); free(s->node); free(s->entry); free(s->post);
+    free(s->atom); free(s->member); free(s->list); free(s->filled); free(s->node); free(s->entry); free(s->post);
     free(s->place); free(s->join); free(s->stamp); free(s->wild); free(s->todo);
 }
 
 /* ---- What an exploration leaves (section 7) ------------------------------- */
 
 struct TcOutcomes {
-    TcTerm *row; size_t rows, row_cap;          /* the rows of every listed state */
-    uint32_t *start; size_t starts, start_cap;  /* outcome i: rows start[i] .. */
+    TcTerm *atom; size_t atoms, atom_cap;        /* the atoms of every listed state */
+    uint32_t *start; size_t starts, start_cap;  /* outcome i: atoms start[i] .. */
     uint32_t *size;  size_t sizes, size_cap;
     uint32_t *amb_start; size_t ambs, amb_cap;  /* ambiguous states            */
     uint32_t *amb_size;  size_t amb_sizes, amb_size_cap;
@@ -1267,18 +1272,18 @@ struct TcOutcomes {
     size_t outcomes;
     bool finished, memory_ok, cyclic, decider_failed, disagreed;
     uint64_t states, work;
-    uint64_t unifications, rows_met, matches, rows_stored, patterns_tried, identity_work,
+    uint64_t unifications, atoms_met, matches, atoms_stored, patterns_tried, identity_work,
              indexes;   /* work counted */
 };
 
-/* Lists a state's rows (an outcome, a state of a run, or an ambiguous one),
- * in canonical order (store_rows). */
-static bool list_state(TcOutcomes *o, const Trie *tr, const Places *p, const TcTerms *t, uint32_t rows,
+/* Lists a state's atoms (an outcome, a state of a run, or an ambiguous one),
+ * in canonical order (store_atoms). */
+static bool list_state(TcOutcomes *o, const Trie *tr, const Places *p, const TcTerms *t, uint32_t atoms,
                        const TcTerm *loose, const TcTerm *shape, uint32_t looses, bool ambiguous,
                        uint64_t matches) {
-    uint32_t start = (uint32_t)o->rows;
-    if (!store_rows(tr, p, t, rows, loose, shape, looses, &o->row, &o->rows, &o->row_cap)) return false;
-    uint32_t size = (uint32_t)(o->rows - start);
+    uint32_t start = (uint32_t)o->atoms;
+    if (!store_atoms(tr, p, t, atoms, loose, shape, looses, &o->atom, &o->atoms, &o->atom_cap)) return false;
+    uint32_t size = (uint32_t)(o->atoms - start);
     if (ambiguous)
         return tc_push_u32(realloc, &o->amb_start, &o->ambs, &o->amb_cap, start) &&
                tc_push_u32(realloc, &o->amb_size, &o->amb_sizes, &o->amb_size_cap, size) &&
@@ -1310,6 +1315,8 @@ static int term_order(const TcTerms *t, TcTerm a, TcTerm b) {
     return x->length < y->length ? -1 : x->length > y->length;
 }
 
+int tc_term_order(const TcTerms *terms, TcTerm a, TcTerm b) { return term_order(terms, a, b); }
+
 /* Sorts terms by term_order (merge sort, stable); false when memory ran out. */
 static bool sort_terms(const TcTerms *t, TcTerm *items, uint32_t n) {
     TcTerm *tmp = malloc((n ? n : 1) * sizeof *tmp);
@@ -1330,19 +1337,19 @@ static bool sort_terms(const TcTerms *t, TcTerm *items, uint32_t n) {
     return true;
 }
 
-/* The structural order of two lists of rows, rows[0 .. na) and the nb after
+/* The structural order of two lists of atoms, atoms[0 .. na) and the nb after
  * them: each sorted by term_order (in place), then compared in turn, the
  * shorter first when one is the other's prefix.  -2 when memory ran out. */
-static int rows_order(const TcTerms *t, TcTerm *rows, uint32_t na, uint32_t nb) {
-    if (!sort_terms(t, rows, na) || !sort_terms(t, rows + na, nb)) return -2;
+static int atoms_order(const TcTerms *t, TcTerm *atoms, uint32_t na, uint32_t nb) {
+    if (!sort_terms(t, atoms, na) || !sort_terms(t, atoms + na, nb)) return -2;
     int verdict = 0;
-    for (uint32_t i = 0; verdict == 0 && i < na && i < nb; i++) verdict = term_order(t, rows[i], rows[na + i]);
+    for (uint32_t i = 0; verdict == 0 && i < na && i < nb; i++) verdict = term_order(t, atoms[i], atoms[na + i]);
     if (verdict == 0 && na != nb) verdict = na < nb ? -1 : 1;
     return verdict;
 }
 
 static void outcomes_release(TcOutcomes *o) {
-    free(o->row); free(o->start); free(o->size);
+    free(o->atom); free(o->start); free(o->size);
     free(o->amb_start); free(o->amb_size); free(o->amb_matches);
     free(o);
 }
@@ -1350,25 +1357,25 @@ static void outcomes_release(TcOutcomes *o) {
 void tc_outcomes_free(TcOutcomes *o) { if (o) outcomes_release(o); }
 
 size_t tc_outcomes_count(const TcOutcomes *o) { return o->outcomes; }
-/* (Rows of states that are all empty are never stored: the list may be null,
- * and an empty state's rows are then the empty list.) */
-const TcTerm *tc_outcome_rows(const TcOutcomes *o, size_t i, size_t *rows) {
-    *rows = o->size[i];
-    return o->row ? o->row + o->start[i] : no_items;
+/* (Atoms of states that are all empty are never stored: the list may be null,
+ * and an empty state's atoms are then the empty list.) */
+const TcTerm *tc_outcome_atoms(const TcOutcomes *o, size_t i, size_t *atoms) {
+    *atoms = o->size[i];
+    return o->atom ? o->atom + o->start[i] : no_items;
 }
 size_t tc_outcomes_ambiguous(const TcOutcomes *o) { return o->ambs; }
-const TcTerm *tc_ambiguous_rows(const TcOutcomes *o, size_t i, size_t *rows, size_t *matches) {
-    *rows = o->amb_size[i];
+const TcTerm *tc_ambiguous_atoms(const TcOutcomes *o, size_t i, size_t *atoms, size_t *matches) {
+    *atoms = o->amb_size[i];
     *matches = (size_t)o->amb_matches[i];
-    return o->row ? o->row + o->amb_start[i] : no_items;
+    return o->atom ? o->atom + o->amb_start[i] : no_items;
 }
 bool tc_outcomes_finished(const TcOutcomes *o) { return o->finished; }
 uint64_t tc_outcomes_states(const TcOutcomes *o) { return o->states; }
 uint64_t tc_outcomes_work(const TcOutcomes *o) { return o->work; }
 uint64_t tc_outcomes_unifications(const TcOutcomes *o) { return o->unifications; }
-uint64_t tc_outcomes_rows_met(const TcOutcomes *o) { return o->rows_met; }
+uint64_t tc_outcomes_atoms_met(const TcOutcomes *o) { return o->atoms_met; }
 uint64_t tc_outcomes_matches(const TcOutcomes *o) { return o->matches; }
-uint64_t tc_outcomes_rows_stored(const TcOutcomes *o) { return o->rows_stored; }
+uint64_t tc_outcomes_atoms_stored(const TcOutcomes *o) { return o->atoms_stored; }
 uint64_t tc_outcomes_patterns_tried(const TcOutcomes *o) { return o->patterns_tried; }
 uint64_t tc_outcomes_identity_work(const TcOutcomes *o) { return o->identity_work; }
 uint64_t tc_outcomes_indexes(const TcOutcomes *o) { return o->indexes; }

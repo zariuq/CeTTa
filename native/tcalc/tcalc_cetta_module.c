@@ -5,18 +5,18 @@
  *                                          forms in the canonical form
  *   (tcalc:outcomes PROGRAM PROFILE)       a run, as `cetta --lang tcalc` prints it:
  *                                          per interpretation its line, then
- *                                          (outcome ROW ...), (ambiguous ...) and
+ *                                          (outcome ATOM ...), (ambiguous ...) and
  *                                          (explored ...)
  *   (tcalc:step PROGRAM PROFILE STATE)     one step from a state, an expression of
- *                                          rows: (successor ROW ...) per state reached
- *   (tcalc:query PROGRAM PROFILE PATTERN)  in each outcome, the rows a read of
+ *                                          atoms: (successor ATOM ...) per state reached
+ *   (tcalc:query PROGRAM PROFILE PATTERN)  in each outcome, the atoms a read of
  *                                          PATTERN can select:
- *                                          (answers (outcome ROW ...) ROW ...)
+ *                                          (answers (outcome ATOM ...) ATOM ...)
  *
  * PROGRAM is an expression of the program's forms as a .tcalc file writes them,
  * ((step one) (token 1) (rule a ...)), so a program is MeTTa data that MeTTa
  * can build and take apart.  PROFILE is a string of axis settings, "" for none.
- * A variable in a row is an unknown of the state; an unknown in an answer is
+ * A variable in an atom is an unknown of the state; an unknown in an answer is
  * the variable $uN.  A refusal is an Error holding the runner's message.
  *
  * Every operation runs the same runner as the command line, on the canonical
@@ -35,6 +35,7 @@
 #include "relational_plan.h"
 #include "space_theory.h"
 #include "he_type_policy.h"
+#include "term_equality.h"
 
 #include <ctype.h>
 #include <inttypes.h>
@@ -71,16 +72,16 @@ static void print_form(Atom *x, FILE *f) {
 }
 
 /* Text the runner reads: each item of an expression on a line of its own,
- * each written as (put ITEM) when `rows`. */
-static char *lines_of(Atom *items, bool rows, size_t *length) {
+ * each written as (put ITEM) when `state`. */
+static char *lines_of(Atom *items, bool state, size_t *length) {
     char *buf = NULL;
     *length = 0;
     FILE *f = open_memstream(&buf, length);
     if (!f) return NULL;
     for (CettaExprLen i = 0; i < items->expr.len; i++) {
-        if (rows) fputs("(put ", f);
+        if (state) fputs("(put ", f);
         print_form(items->expr.elems[i], f);
-        fputs(rows ? ")\n" : "\n", f);
+        fputs(state ? ")\n" : "\n", f);
     }
     fclose(f);
     return buf;
@@ -97,7 +98,7 @@ static char *text_of(Atom *x, size_t *length) {
 }
 
 /* The runner's output as atoms, one per line.  An unknown, which tcalc prints
- * ?N, is written as the variable $uN, so that rows read back as a state keep
+ * ?N, is written as the variable $uN, so that terms read back as a state keep
  * their unknowns. */
 static Atom *output_atoms(Arena *a, const char *text) {
     size_t n = strlen(text);
@@ -408,6 +409,9 @@ typedef struct {
     TcTerm deriv_sym;
     TcTerm bool_sym;
     TcTerm float_sym;
+    /* The dialect's equality compares numbers by value (HE); else a leaf
+     * is equal to itself alone (cetta_term_equality_of). */
+    bool numbers_by_value;
     TcTerm true_sym_tc;
     TcTerm false_sym_tc;
     TcTerm true_lower_tc;
@@ -687,10 +691,11 @@ static inline bool tcalc_term_as_float(const TcTerms *terms, TcTerm float_sym,
     return false;
 }
 
+/* A float keeps its bits, -0.0 included: the dialect's equality, not the
+ * encoding, decides whether 0.0 and -0.0 are one value. */
 static inline TcTerm tcalc_encode_float(TcTerms *terms, TcTerm float_sym,
                                         double d) {
     if (!isfinite(d) || !float_sym) return 0u;
-    if (d == 0.0) d = 0.0;
     int64_t bits = 0;
     memcpy(&bits, &d, sizeof(bits));
     TcTerm b = tc_integer(terms, bits);
@@ -2838,8 +2843,14 @@ static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
     entry->matched_sym = tc_symbol(terms, "__matched", 9u);
     entry->dedge_sym = tc_symbol(terms, "__dedge", 7u);
     entry->deriv_sym = tc_symbol(terms, "__deriv", 7u);
-    entry->bool_sym = tc_symbol(terms, "__tc_bool", 9u);
-    entry->float_sym = tc_symbol(terms, "__tc_float", 10u);
+    /* A boolean and a float are written (MARK VALUE) under a mark no atom
+     * can spell: a string holding a NUL byte, which the encoding of an atom
+     * refuses (tcalc_ground_atom_to_tc), so no term of the program reads as
+     * an encoded value. */
+    entry->bool_sym = tc_string(terms, "\0bool", 5u);
+    entry->float_sym = tc_string(terms, "\0float", 6u);
+    entry->numbers_by_value =
+        cetta_term_equality_of(language_id)->numbers_by_value;
     entry->true_sym_tc = tc_symbol(terms, "True", 4u);
     entry->false_sym_tc = tc_symbol(terms, "False", 5u);
     entry->true_lower_tc = tc_symbol(terms, "true", 4u);
@@ -3501,13 +3512,52 @@ static bool tcalc_mult_map_add(TcalcMultMap *m, TcTerm call_tc, TcTerm val_tc,
     return true;
 }
 
+typedef struct {
+    uint64_t key;
+    size_t at;
+} TcalcAnswerKey;
+
+static int tcalc_answer_key_order(const void *left, const void *right) {
+    const TcalcAnswerKey *x = left, *y = right;
+    if (x->key != y->key) return x->key < y->key ? -1 : 1;
+    return x->at < y->at ? -1 : x->at > y->at;
+}
+
+/* Whether the answers ATOMS[0..LEN) are pairwise distinct under the
+ * dialect's equality.  Distinct terms of the evaluator can be one atom of
+ * the dialect: 1 and 1.0 in HE, an encoded truth and the symbol `true` in
+ * PeTTa.  Answers whose keys differ are distinct; only answers sharing a key
+ * are compared. */
+static bool tcalc_answers_distinct(CettaLanguageId language_id,
+                                   Atom *const *atoms, size_t len) {
+    if (len < 2u) return true;
+    const CettaTermEquality *eq = cetta_term_equality_of(language_id);
+    TcalcAnswerKey *keys = malloc(len * sizeof(*keys));
+    if (!keys) return false;
+    for (size_t i = 0u; i < len; i++) {
+        keys[i].at = i;
+        if (!eq->key_atom(atoms[i], &keys[i].key)) keys[i].key = 0u;
+    }
+    qsort(keys, len, sizeof(*keys), tcalc_answer_key_order);
+    bool distinct = true;
+    for (size_t i = 0u; distinct && i < len; i++) {
+        for (size_t j = i + 1u; distinct && j < len && keys[j].key == keys[i].key; j++)
+            distinct = !eq->equal_atoms(atoms[keys[i].at], atoms[keys[j].at]);
+    }
+    free(keys);
+    return distinct;
+}
+
 /* Emit decoded answers directly into *OUT as exact MeTTa answers (failure,
- * single completed value, or completed frontier of individual answers). */
+ * single completed value, or completed frontier of individual answers).
+ * DISTINCT: the answers are a set's (presence), so two of them the
+ * dialect's equality relates decline the evaluation, leaving the choice of
+ * the answer to the interpreter. */
 static bool tcalc_emit_answers_outcome(const TcalcSpaceCacheEntry *entry,
                                        CettaLanguageId language_id, Arena *a,
                                        const TcTerm *vals, const uint64_t *counts,
                                        size_t distinct_len, uint64_t total_answers,
-                                       CettaCallOutcome *out) {
+                                       bool distinct, CettaCallOutcome *out) {
     if (total_answers == 0u) {
         *out = cetta_call_failure();
         return true;
@@ -3542,6 +3592,9 @@ static bool tcalc_emit_answers_outcome(const TcalcSpaceCacheEntry *entry,
     }
     frontier = atom_expr_builder_finish(a, frontier);
     if (!frontier) return false;
+    if (distinct && !tcalc_answers_distinct(language_id, frontier->expr.elems,
+                                            frontier->expr.len))
+        return false;
     *out = cetta_call_completed_frontier(frontier);
     return true;
 }
@@ -4503,7 +4556,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
         return true;
     }
     if (op == OP_STEP && args[2]->kind != ATOM_EXPR) {
-        snprintf(message, sizeof message, "tcalc:step takes a state, an expression of rows");
+        snprintf(message, sizeof message, "tcalc:step takes a state, an expression of atoms");
         *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
         return true;
     }

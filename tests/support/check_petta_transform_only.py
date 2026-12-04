@@ -145,16 +145,16 @@ def later_branch_fires_unguarded(binary, work):
     return forms.probe_line(out) != "(probe (1))"
 
 
-ROW_PROBE = (forms.TRANSFORM + "\n!(bind! &r (new-space))\n!(add-atom &r (kept (+ 41 1)))\n"
-             "(= (rows-of $space) (transform $space (read $atom) $atom))\n"
-             "!(probe (collapse (rows-of &r)))\n")
+STORED_ATOM_PROBE = (forms.TRANSFORM + "\n!(bind! &r (new-space))\n!(add-atom &r (kept (+ 41 1)))\n"
+                     "(= (atoms-of $space) (transform $space (read $atom) $atom))\n"
+                     "!(probe (collapse (atoms-of &r)))\n")
 
 
-def stored_row_evaluated_in_a_function(binary, work):
-    """A transform that reads a row answers the row as stored when it is called
+def stored_atom_evaluated_in_a_function(binary, work):
+    """A transform that reads an atom answers the atom as stored when it is called
     at the top level; called in a function's body, the native firing evaluates
-    the row it matched.  A program's own store is read by such functions."""
-    _, out, _ = forms.cetta(binary, ROW_PROBE, work, "probe-row")
+    the atom it matched.  A program's own store is read by such functions."""
+    _, out, _ = forms.cetta(binary, STORED_ATOM_PROBE, work, "probe-stored-atom")
     return forms.probe_line(out) != "(probe ((kept (+ 41 1))))"
 
 
@@ -164,12 +164,12 @@ def stored_row_evaluated_in_a_function(binary, work):
 NATIVE_DEFECTS = {
     "control_and_choice": ("stored code is evaluated in a branch", forms.stored_code_evaluated),
     "cut": ("a later branch fires after its guard stopped holding", later_branch_fires_unguarded),
-    "own_space": ("a row read by a transform in a function's body is evaluated",
-                  stored_row_evaluated_in_a_function),
-    "own_space_whole": ("a row read by a transform in a function's body is evaluated",
-                        stored_row_evaluated_in_a_function),
-    "own_space_later_code": ("a row read by a transform in a function's body is evaluated",
-                             stored_row_evaluated_in_a_function),
+    "own_space": ("an atom read by a transform in a function's body is evaluated",
+                  stored_atom_evaluated_in_a_function),
+    "own_space_whole": ("an atom read by a transform in a function's body is evaluated",
+                        stored_atom_evaluated_in_a_function),
+    "own_space_later_code": ("an atom read by a transform in a function's body is evaluated",
+                             stored_atom_evaluated_in_a_function),
 }
 
 

@@ -2,30 +2,30 @@
  * for the program and kept with it as data.  Included by tcalc_core.c at its
  * section 4, in the Cesta unit tcalc_core.cesta with the rest.
  *
- * A match is a rule and a row for each of its patterns; its information is
- * the equations of each pattern with its row (Core.lean: Firing.information),
+ * A match is a rule and an atom for each of its patterns; its information is
+ * the equations of each pattern with its atom (Core.lean: Firing.information),
  * a conjunction.  The patterns may be met in any order: the information has
  * one most general solution whatever the order it is solved in, and admission
  * is decided there (FirstOrderLicence.admits_iff_checked).  So which pattern
- * is met next, which index finds its rows and where a check is decided are
+ * is met next, which index finds its atoms and where a check is decided are
  * decided here, once, when the program is first explored; no match is planned
  * when it is met.
  *
  * A plan is a list of ops over the rule's patterns (named by position: the
- * takes, then the reads), its checks, its tells and its made rows:
+ * takes, then the reads), its checks, its tells and its made atoms:
  *
- *   probe P R    the rows pattern P can meet, by the probe R: the rows of
+ *   probe P R    the atoms pattern P can meet, by the probe R: the atoms of
  *                its relation whose terms at the first L paths of an index
- *                are the pattern's terms there (L = 0: every row of the
+ *                are the pattern's terms there (L = 0: every atom of the
  *                relation)
- *   unify P      pattern P equal to the row met
+ *   unify P      pattern P equal to the atom met
  *   check C      an equation or a guard, at the first step where every local
  *                of it that some pattern binds is bound
- *   absent C R   an absence, a count or a census, its rows read by the probe
- *                R, placed as a check
+ *   absent C R   an absence, a count or a predicate query, its atoms read by
+ *                the probe R, placed as a check
  *   tell E       the rule's equation E
- *   take P       the row pattern P met leaves
- *   make M       made row M arrives
+ *   take P       the atom pattern P met leaves
+ *   make M       made atom M arrives
  *
  * Each probe is followed by the unify of its pattern, then the checks its
  * bindings complete; the tells, takes and makes end the plan, in the order of
@@ -37,7 +37,7 @@
  * determine every term scoped to their locals).  Otherwise the protocol asks
  * it after the matching, as Core.lean orders it.
  *
- * Plans per rule: one per entry pattern, the pattern the rows of a delta
+ * Plans per rule: one per entry pattern, the pattern the atoms of a delta
  * enter by (the run by delta's semi-naive split, tcalc_delta.c), and one with
  * no entry, for a step that meets every match.  After the entry, the patterns
  * are taken in an order fixed by what the patterns met so far bind:
@@ -47,31 +47,31 @@
  *   - within these, the one after which more checks are decided, then the
  *     one with more keys, then the one written first.
  * A pattern is never taken before an identical pattern of its part written
- * before it, so that the symmetric reading of matches (rows rising along a
- * run of identical patterns) is met in the order it is defined in.
+ * before it, so that the symmetric reading of matches (occurrences rising
+ * along a run of identical patterns) is met in the order it is defined in.
  *
  * Keys and indexes.  A pattern keys its relation at its places: down to the
  * items of its arguments' items, each constant (a fixed term with no items,
  * or any fixed term at the deepest level) and each local, a place named by
  * its path (path_key: an argument, an item of it, an item of that).  A
  * probe's search is the set of places whose terms are fixed when it runs:
- * the constants and the bound locals.  A row of fixed terms meets the pattern
+ * the constants and the bound locals.  An atom of fixed terms meets the pattern
  * only if it holds the pattern's fixed term at every such place: two fixed
  * terms unify only when they are one term.  So two searches holding
- * different constants at their first constant path never read the same row,
+ * different constants at their first constant path never read the same atom,
  * and searches are split by that path and constant: an index serves the
- * searches of one split and keeps only the rows holding its constant there
+ * searches of one split and keeps only the atoms holding its constant there
  * (its domain), as the calls of a demand reading are each a relation of their
  * own.  The searches a program makes on one relation and split are sets of
  * paths; searches each contained in the next are served by one index
- * ordering its paths that way, a lookup by the first k paths reading the rows
+ * ordering its paths that way, a lookup by the first k paths reading the atoms
  * under its keys there.  The indexes kept are a minimum chain cover of the
  * searches, found by bipartite matching (Subotic et al., VLDB 2018, as in
  * Souffle): by Dilworth's theorem the fewest chains are the searches less a
  * largest matching of each search to a strictly larger one.
  *
  * The plans are plain words, in terms of the program's terms and its rules'
- * positions, independent of how a run keeps its rows (their layout and ops
+ * positions, independent of how a run keeps its atoms (their layout and ops
  * are tcalc_core.h's, tc_program_plans): the interpreter of tcalc_core.c runs
  * them over a state's maps and over the one store of a run by delta, and a
  * compiled backend can read the same words. */
@@ -112,7 +112,7 @@ static inline uint32_t index_levels(const ProgramView *v, uint32_t c) {
     return plan_at(v, (size_t)plan_index(v, c) + 4);
 }
 /* Index c's domain: the offset of its keys at its first path, 0 when it
- * keeps every row. */
+ * keeps every atom. */
 static inline uint32_t index_domain(const ProgramView *v, uint32_t c) {
     return plan_at(v, (size_t)plan_index(v, c) + 3);
 }
@@ -126,7 +126,7 @@ static IndexShape index_shape(const ProgramView *v, uint32_t c) {
 }
 
 /* The split of index c: the path its domain's key is at (0: it keeps every
- * row), and that key. */
+ * atom), and that key. */
 static uint32_t index_split(const ProgramView *v, uint32_t c, TcTerm *key) {
     uint32_t domain = index_domain(v, c);
     *key = domain ? plan_at(v, (size_t)domain + 1) : 0;
@@ -139,7 +139,7 @@ static inline uint32_t plan_of(const ProgramView *v, uint32_t rule, uint32_t e) 
     return plan_at(v, (size_t)plan_at(v, 2 + (size_t)rule) + 1 + e);
 }
 /* The probe of check i of rule `rule` (as stored first); 0 when it reads no
- * row. */
+ * atom. */
 static inline uint32_t plan_check_probe(const ProgramView *v, uint32_t rule, uint32_t i) {
     uint32_t at = plan_at(v, 2 + (size_t)rule);
     return plan_at(v, (size_t)at + 1 + plan_at(v, at) + i);
@@ -293,7 +293,7 @@ static void planner_free(Planner *pl) {
 /* A search: its relation (head, length), its first path in `path`, its
  * paths, a bit for each path every pattern making it holds a constant at, and
  * its split: its first constant path and the constant there (0: none).  Two
- * searches of different splits never read each other's rows, and are served
+ * searches of different splits never read each other's atoms, and are served
  * by different indexes. */
 enum { SEARCH = 7, S_HEAD = 0, S_LENGTH, S_FIRST, S_PATHS, S_CONSTANTS, S_SPLIT, S_SPLIT_KEY };
 
@@ -389,7 +389,7 @@ typedef struct {
 } RulePlanning;
 
 /* Places every check not yet placed whose locals that patterns bind are
- * bound: the equations and guards, then the checks that read rows (their
+ * bound: the equations and guards, then the checks that read atoms (their
  * probes written with the rule, `probes[i]`).  Once every pattern is met,
  * every check is placed. */
 static bool planner_checks(Planner *pl, const TcTerms *t, const ProgramView *v, const TcStoredRule *r,
@@ -508,7 +508,7 @@ static uint32_t planner_rule(Planner *pl, const TcTerms *t, const ProgramView *v
     bool ok = true;
     for (uint32_t k = 0; k < total; k++)
         (void)locals_in(t, pattern_at(v, r, k), rp.bound_by, rp.locals, true);
-    for (uint32_t i = 0; ok && i < r->check_count; i++) {   /* the probes of the checks that read rows */
+    for (uint32_t i = 0; ok && i < r->check_count; i++) {   /* the probes of the checks that read atoms */
         TcCheck c = check_at(v, r, i);
         if (check_binary(c.kind)) continue;
         pl->pendings = 0;
@@ -574,7 +574,7 @@ static bool search_has(const Planner *pl, uint32_t s, uint32_t path) {
  * its levels (a bit for each search's size), then the paths in order: the
  * split first, then each search's paths not in the one before it, those
  * every pattern holds a constant at first; then its domain, the split's
- * constant (the index keeps only the rows holding it there: its searches
+ * constant (the index keeps only the atoms holding it there: its searches
  * read no other).  False when memory ran out. */
 static bool planner_write_index(Planner *pl, uint32_t first, uint32_t n) {
     uint32_t last = member_word(pl, (size_t)first + n - 1), levels = 0, split = search_of(pl, last, S_SPLIT);

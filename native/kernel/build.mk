@@ -1,6 +1,8 @@
-# Shared scoped matching and rewrite components. The vendored source package
-# is self-contained; a normal build does not consult another checkout.
-KERNEL_VENDOR = vendor/tcalc-native
+# Shared scoped matching and rewrite components, built from the t-ISA and
+# matching sources in native/tcalc; a normal build does not consult another
+# checkout.
+KERNEL_TISA = native/tcalc/tisa
+KERNEL_MATCHING = native/tcalc/matching
 KERNEL_BUILD = runtime/native-kernel-$(BUILD_OBJ_TAG)$(if $(filter 1,$(ENABLE_SANITIZERS)),-sanitized,)
 KERNEL_LIBRARY = $(KERNEL_BUILD)/libnative_match.a
 KERNEL_COMPONENT_OBJ = $(KERNEL_BUILD)/native_components.o
@@ -12,9 +14,9 @@ KERNEL_PAIR_IMAGE = $(KERNEL_BUILD)/native_pair_image.o
 KERNEL_TCUNIFY_IMAGE = $(KERNEL_BUILD)/native_tcunify_image.o
 KERNEL_TCBUILD_IMAGE = $(KERNEL_BUILD)/native_tcbuild_image.o
 KERNEL_TCALC_IMAGES = $(KERNEL_TCUNIFY_IMAGE) $(KERNEL_TCBUILD_IMAGE)
-KERNEL_INPUTS = $(shell find $(KERNEL_VENDOR) -type f)
+KERNEL_INPUTS = $(shell find $(KERNEL_TISA) $(KERNEL_MATCHING) -type f)
 KERNEL_CFLAGS = -O2 -std=c11 -Wall -Wextra -Werror
-KERNEL_PRIVATE_INCLUDES = -I$(KERNEL_VENDOR)/native/p1 -I$(KERNEL_VENDOR)/tisa
+KERNEL_PRIVATE_INCLUDES = -I$(KERNEL_TISA)/text -I$(KERNEL_TISA)
 native/kernel/pair.%.o native/kernel/observe.%.o native/kernel/constructor.%.o native/kernel/tcalc_native.%.o: private CFLAGS += $(KERNEL_PRIVATE_INCLUDES)
 ifeq ($(ENABLE_SANITIZERS),1)
 KERNEL_CFLAGS = -O1 -g -std=c11 -Wall -Wextra -Werror -fsanitize=$(SANITIZERS) -fno-omit-frame-pointer
@@ -41,8 +43,8 @@ $(KERNEL_FLAGS_RECORD): FORCE | $(KERNEL_BUILD)
 	if ! cmp -s "$$tmp_flags" "$@"; then mv "$$tmp_flags" "$@"; fi
 
 $(KERNEL_LIBRARY): $(KERNEL_INPUTS) $(KERNEL_FLAGS_RECORD)
-	@python3 tools/check_native_kernel_package.py $(KERNEL_VENDOR) --components native/kernel/IMAGES.json
-	@$(MAKE) -B -s -C $(KERNEL_VENDOR)/native/matching CC="$(CESTA_NATIVE_CC)" \
+	@python3 tools/check_native_kernel_components.py native/kernel/IMAGES.json
+	@$(MAKE) -B -s -C $(KERNEL_MATCHING) CC="$(CESTA_NATIVE_CC)" \
 		CFLAGS="$(KERNEL_CFLAGS)" DEVELOPMENT_REFERENCE=0 BUILD="$(abspath $(KERNEL_BUILD))" "$(abspath $@)"
 
 $(KERNEL_COMPONENT_OBJ): $(KERNEL_LIBRARY)
@@ -65,9 +67,9 @@ $(KERNEL_BATCH_IMAGE): native/kernel/native_batch.S native/kernel/batch.h native
 $(KERNEL_BUILD):
 	mkdir -p $@
 
-.PHONY: check-native-kernel-package test-native-kernel-session
-check-native-kernel-package:
-	@python3 tools/check_native_kernel_package.py $(KERNEL_VENDOR) --components native/kernel/IMAGES.json
+.PHONY: check-native-kernel-components test-native-kernel-session
+check-native-kernel-components:
+	@python3 tools/check_native_kernel_components.py native/kernel/IMAGES.json
 
 $(KERNEL_BUILD)/test_session: tests/test_native_kernel_session.c native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/kernel.h native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY)
 	$(CC) $(CPPFLAGS) $(KERNEL_CFLAGS) $(KERNEL_PRIVATE_INCLUDES) -UNDEBUG native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c $< $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) -pthread -o $@
@@ -125,7 +127,7 @@ $(KERNEL_BUILD)/test_reference: tests/test_native_kernel_reference.c native/kern
 test-native-kernel-reference: $(KERNEL_BUILD)/test_reference
 	@$<
 
-$(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE): | check-native-kernel-package
+$(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE): | check-native-kernel-components
 
 $(KERNEL_BUILD)/test_transform_errors: tests/test_kernel_transform_errors.c src/transform_core.c $(KERNEL_MATCH_SRC) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/transform_core.c $(KERNEL_MATCH_SRC) $(LDFLAGS)

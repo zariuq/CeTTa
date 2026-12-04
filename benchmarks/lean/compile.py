@@ -17,7 +17,7 @@ def main():
     parser.add_argument("--cc", required=True)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[2]
-    package = root / "vendor/tcalc-reference"
+    package = root / "native/tcalc/reference"
     with tempfile.TemporaryDirectory(prefix="lean-plan-") as directory:
         output = Path(directory)/"program.c"
         started = time.perf_counter()

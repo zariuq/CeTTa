@@ -1,0 +1,5 @@
+(interpretation (version tcalc@0.1) (step every) (ask after-tells) (store multiset) (region all) (matches symmetric) (solver mgu-first-order) (observe run) (schedule canonical) (budget 100000) (backend c))
+(state (on 1) (on 2) (right 0 1) (right 1 2) (right 2 0))
+(state (on 0) (on 1) (on 2) (right 0 1) (right 1 2) (right 2 0))
+(state (right 0 1) (right 1 2) (right 2 0))
+(explored (states 3) (work 3) (finished true) (cycle false))

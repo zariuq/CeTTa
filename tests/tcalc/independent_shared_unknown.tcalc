@@ -1,5 +1,5 @@
 ; profile: step=one
-; Two firings that select different rows yet do not commute: the rows share
+; Two firings that select different atoms yet do not commute: the atoms share
 ; an unknown, and each rule tells it a different value (the SharedUnknown
 ; control of JointFirings/Independent).  After either, the other is refused,
 ; so each order is an outcome of its own.  Negative example for the lookup of

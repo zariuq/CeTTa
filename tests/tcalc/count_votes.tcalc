@@ -1,4 +1,4 @@
-; A count holds when exactly N rows equal the pattern at every solution.
+; A count holds when exactly N atoms equal the pattern at every solution.
 (step one)
 (vote yes)
 (vote yes)

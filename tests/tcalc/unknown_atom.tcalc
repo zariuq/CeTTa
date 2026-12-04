@@ -1,0 +1,5 @@
+; An atom that is an unknown can be any atom.  A rule that takes (job $j) can
+; take it; the made atom keeps what is still unknown.
+(step one)
+$r
+(rule start (take (job $j)) (make (started $j)))

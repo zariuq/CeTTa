@@ -1115,6 +1115,11 @@ static inline uint64_t space_prefix_epoch(const Space *s) {
     return s ? atomic_load_explicit(&s->prefix_epoch, memory_order_relaxed)
              : 0u;
 }
+/* The process clock prefix epochs are issued from, in increasing order: the
+ * epoch the next prefix rewrite (every removal), new space or dependency
+ * change will be given.  Appends issue none.  A space whose prefix epoch is
+ * below a value read earlier from this clock has lost no atom since. */
+uint64_t space_prefix_epoch_clock(void);
 static inline uint64_t space_module_dependency_epoch(const Space *s) {
     return s ? atomic_load_explicit(&s->module_dependency_epoch,
                                     memory_order_relaxed)

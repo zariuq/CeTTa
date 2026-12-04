@@ -1,0 +1,8 @@
+-- Addition by its rules: one step at the root; the sum under Succ needs a congruence the module does
+-- not have.
+module LabelledRules.module
+sort Nat
+depth 2
+start (Add (Succ (Zero)) (Zero))
+target (Succ (Add (Zero) (Zero)))
+target (Succ (Zero))

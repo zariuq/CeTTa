@@ -1,7 +1,7 @@
 ; Binding declarations read from binder names, and the clauses of equations read under them.
 ; docs/tcalc.md, section 11.  Imported by lib/tcalc_gslt.metta.
 ;
-; A row's binder names give each metavariable its dependencies: the binders around its first
+; An equation's binder names give each metavariable its dependencies: the binders around its first
 ; occurrence on the matched side, by name, and at each occurrence the bound variables of those
 ; names there (CoreReduction.coreAt).  A declaration that gives every occurrence the capture spine
 ; of its dependencies is the capture convention, and an equation carries none
@@ -347,11 +347,11 @@
      (((Rewritten $p $os $n) (gslt:renamed-occurrences $rule (gslt:capture-sites-of (gslt:side-pattern $rule left) LNil) $os)))))
 (= (gslt:numerals LNil) nil)
 (= (gslt:numerals (LCons $i $is)) (cell (gslt:numeral $i) (gslt:numerals $is)))
-(= (gslt:renaming-row (renaming $targets $base)) (, (gslt:numerals $targets) (gslt:numeral $base)))
+(= (gslt:renaming-term (renaming $targets $base)) (, (gslt:numerals $targets) (gslt:numeral $base)))
 (= (gslt:renaming-goal ((renamed $fresh $name $path $depth) $rho))
-   (ask rename (, z (gslt:renaming-row $rho) (var $name)) (var $fresh)))
+   (ask rename (, z (gslt:renaming-term $rho) (var $name)) (var $fresh)))
 (= (gslt:preimage-goal ((renamed $fresh $name $path $depth) $rho))
-   (ask preimage (, z (gslt:renaming-row $rho) (var $fresh)) (var $name)))
+   (ask preimage (, z (gslt:renaming-term $rho) (var $fresh)) (var $name)))
 (= (gslt:map-renaming-goals LNil) LNil)
 (= (gslt:map-renaming-goals (LCons $e $es)) (LCons (gslt:renaming-goal $e) (gslt:map-renaming-goals $es)))
 (= (gslt:map-preimage-goals LNil) LNil)
@@ -411,13 +411,13 @@
               ($premises (gslt:rule-premises $rule))
               ($rests (gslt:vector-rests $left))
               ($sites (gslt:capture-sites-of $left $premises)))
-         (case (gslt:match-row $rests $avoid 0 $left)
+         (case (gslt:match-term $rests $avoid 0 $left)
            (((Found $mt $mg $mn)
              (case (gslt:premise-goals $rests $avoid $sites (gslt:names $left) $mn $premises)
                (((Goals $pg $pn)
                  (case (gslt:produced-occurrences $rule)
                    (((Rewritten $produced $os $k)
-                     (case (gslt:build-row $rests $avoid $sites 0 $pn $produced)
+                     (case (gslt:build-term $rests $avoid $sites 0 $pn $produced)
                        (((Found $bt $bg $bn)
                          (Some (clause $relation $mt $bt
                                  (gslt:append $mg (gslt:append $pg (gslt:append (gslt:map-renaming-goals $renamed) $bg))))))
@@ -438,13 +438,13 @@
               ($sites (gslt:capture-sites-of $left $premises)))
          (case (gslt:produced-occurrences $rule)
            (((Rewritten $produced $os $k)
-             (case (gslt:build-row $rests $avoid $sites 0 0 $produced)
+             (case (gslt:build-term $rests $avoid $sites 0 0 $produced)
                (((Found $bt $bg $bn)
                  (case (gslt:build-converses nosorting $bg)
                    (((Some $converses)
                      (case (gslt:premise-goals $rests $avoid $sites (gslt:names $left) $bn $premises)
                        (((Goals $pg $pn)
-                         (case (gslt:match-row $rests $avoid $pn $left)
+                         (case (gslt:match-term $rests $avoid $pn $left)
                            (((Found $mt $mg $mn)
                              (Some (clause $relation $bt $mt
                                      (gslt:append $converses (gslt:append (gslt:map-preimage-goals $renamed)

@@ -78,7 +78,7 @@
 #
 # Published corpora
 #   TPTP_OFFICIAL_CORPUS_ROOT_V1 The TPTP distribution's Problems directory.  The
-#                                TPTP grammar itself ships in vendor/tptp;
+#                                TPTP grammar itself ships in ext/tptp;
 #                                TPTP_OFFICIAL_SYNTAX_BNF_V1 names another
 #                                release's SyntaxBNF to check the reader against.
 #   METAMATH_SET_MM_V1         The canonical set.mm (the metamath/set.mm

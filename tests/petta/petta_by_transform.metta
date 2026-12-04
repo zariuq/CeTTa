@@ -10,7 +10,7 @@
      (let $b (sort-atom (collapse (eval $by-transform)))
        (if (=alpha $a $b) (holds $name) (FAILS $name $a $b)))))
 
-(= (rows $s) (sort-atom (collapse (match $s $row $row))))
+(= (show $s) (sort-atom (collapse (match $s $a $a))))
 (= (fill $s)
    (let* (($_1 (add-atom $s (p 1))) ($_2 (add-atom $s (p 2))) ($_3 (add-atom $s (p 1)))
           ($_4 (add-atom $s (q 2))) ($_5 (add-atom $s (take 5))) ($_6 (add-atom $s (, x y))))
@@ -33,12 +33,12 @@
 !(law add-unevaluated (add-atom &a (r (+ 1 2))) (pt:add-atom &b (r (+ 1 2))))
 !(law add-comma (add-atom &a (, u v)) (pt:add-atom &b (, u v)))
 !(law add-duplicate (add-atom &a (p 1)) (pt:add-atom &b (p 1)))
-!(law add-store (rows &a) (rows &b))
+!(law add-store (show &a) (show &b))
 !(law remove-one (remove-atom &a (r 5)) (pt:remove-atom &b (r 5)))
 !(law remove-none (remove-atom &a (r 55)) (pt:remove-atom &b (r 55)))
 !(law remove-occurrences (remove-atom &a (p 1)) (pt:remove-atom &b (p 1)))
 !(law remove-by-pattern (remove-atom &a (r $y)) (pt:remove-atom &b (r $y)))
-!(law remove-store (rows &a) (rows &b))
+!(law remove-store (show &a) (show &b))
 !(law remove-bare (catch (remove-atom &a $bare)) (catch (pt:remove-atom &b $bare)))
 !(law remove-unknown-head
       (catch (remove-atom &a (= ($head $arg) $body)))
@@ -46,7 +46,7 @@
 !(law remove-unknown-left
       (catch (remove-atom &a (= $left $right)))
       (catch (pt:remove-atom &b (= $left $right))))
-!(law remove-error-store (rows &a) (rows &b))
+!(law remove-error-store (show &a) (show &b))
 
 ; choice
 !(law superpose (superpose (a b (+ 1 2))) (pt:superpose (a b (+ 1 2))))
@@ -79,7 +79,7 @@
 !(law case-earlier-wins (case 2 (($n (any $n)) (2 two))) (pt:case 2 (($n (any $n)) (2 two))))
 !(law case-binds (case (pair 3 4) (((pair $l $r) (+ $l $r)) ($other none)))
                  (pt:case (pair 3 4) (((pair $l $r) (+ $l $r)) ($other none))))
-!(law case-no-row (case 7 ((1 one) (2 two))) (pt:case 7 ((1 one) (2 two))))
+!(law case-no-arm (case 7 ((1 one) (2 two))) (pt:case 7 ((1 one) (2 two))))
 !(law case-each-answer (case (superpose (1 2 3)) ((1 one) (2 two) ($other many)))
                        (pt:case (superpose (1 2 3)) ((1 one) (2 two) ($other many))))
 
@@ -102,7 +102,7 @@
 !(law call-argument-evaluated (fact (+ 1 2)) (pt:call (fact (+ 1 2))))
 !(law call-each-argument-answer (fact (superpose (1 2 3))) (pt:call (fact (superpose (1 2 3)))))
 
-; a firing hands the caller a row of bindings: the template is ordinary code
+; a firing hands the caller its bindings: the template is ordinary code
 !(bind! &c (new-space))
 !(bind! &d (new-space))
 !(add-atom &c (foo 1))
@@ -121,12 +121,12 @@
                                (let True (pt:read &d (quote (expr $e))) (kept $e)))
 !(law read-then-write (match &c (foo $x) (add-atom &c (bar $x)))
                       (let True (pt:read &d (quote (foo $x))) (pt:add-atom &d (bar $x))))
-!(law read-then-write-store (rows &c) (rows &d))
+!(law read-then-write-store (show &c) (show &d))
 !(law stored-code-read-join (match &c (, (foo $x) (expr $e)) (both $x $e))
                 (let True (pt:read &d (quote (, (foo $x) (expr $e)))) (both $x $e)))
 
 ; A match answers from the store as it is at the call: the code that consumes
-; its answers removes a row not answered yet, or adds one, and the answers stay.
+; its answers removes an atom not answered yet, or adds one, and the answers stay.
 !(bind! &e (new-space))
 !(bind! &f (new-space))
 (= (pt:clear $s $p) (if (remove-atom $s $p) (pt:clear $s $p) ()))
@@ -137,26 +137,26 @@
 (= (add-three $s $x) (let $_made (add-atom $s (n 3)) $x))
 !(refill &e)
 !(refill &f)
-!(law match-answers-a-row-removed-meanwhile
+!(law match-answers-an-atom-removed-meanwhile
       (drop-two &e (match &e (n $x) $x))
       (drop-two &f (pt:match &f (n $x) $x)))
 !(refill &e)
 !(refill &f)
-!(law read-answers-a-row-removed-meanwhile
+!(law read-answers-an-atom-removed-meanwhile
       (drop-two &e (match &e (n $x) $x))
       (drop-two &f (let True (pt:read &f (quote (n $x))) $x)))
 !(refill &e)
 !(refill &f)
-!(law match-does-not-answer-a-row-added-meanwhile
+!(law match-does-not-answer-an-atom-added-meanwhile
       (add-three &e (match &e (n $x) $x))
       (add-three &f (let True (pt:read &f (quote (n $x))) $x)))
 !(refill &e)
 !(refill &f)
-!(law get-atoms-answers-a-row-removed-meanwhile
+!(law get-atoms-answers-an-atom-removed-meanwhile
       (drop-two &e (get-atoms &e))
       (drop-two &f (pt:get-atoms &f)))
 
-; A continuation adds a row between answers. CeTTa's conjunction snapshot
+; A continuation adds an atom between answers. CeTTa's conjunction snapshot
 ; excludes it, while SWI starts its next leg from the changed store. The
 ; selected variant reproduces its host. pt:match always takes one snapshot.
 !(bind! &g (new-space))
@@ -228,7 +228,7 @@
 ; ---- answers in order -----------------------------------------------------------
 ; The laws above compare answers as bags, which is what a read of a space
 ; promises.  Where PeTTa promises an order, the answers are compared in order:
-; the equations of a function, the elements of a superpose, the rows of a case,
+; the equations of a function, the elements of a superpose, the arms of a case,
 ; the first answer once takes, and the effects of evaluating in that order.
 (: law-in-order (-> Atom Atom Atom %Undefined%))
 (= (law-in-order $name $written $by-transform)
@@ -249,7 +249,7 @@
 !(law-in-order ordered-once-equation (once (rank)) (pt:once (pt:apply rank ())))
 !(law-in-order ordered-superpose (superpose (c a b a)) (pt:superpose (c a b a)))
 !(law-in-order ordered-once-superpose (once (superpose (c a b))) (pt:once (pt:superpose (c a b))))
-!(law-in-order ordered-case-first-row (case (superpose (2 1 2)) ((1 one) (2 two) ($n (late $n))))
+!(law-in-order ordered-case-first-arm (case (superpose (2 1 2)) ((1 one) (2 two) ($n (late $n))))
                                       (pt:case (pt:superpose (2 1 2)) ((1 one) (2 two) ($n (late $n)))))
 !(law-in-order ordered-let-nesting (let $x (superpose (b a)) (let $y (superpose (2 1)) (pair $x $y)))
                                    (pt:let $x (pt:superpose (b a)) (pt:let $y (pt:superpose (2 1)) (pair $x $y))))
@@ -306,13 +306,13 @@
 !(law-in-order kernel-let-runs-at-the-call-and-at-the-firing
      (let $_ (collapse (transform &b (let $v (tick-on &let-ticks)) (got $v))) (get-state &let-ticks)) 2)
 
-; ---- case with an Empty row -------------------------------------------------------
-!(law case-empty-row-taken (case (empty) ((1 one) (Empty none))) (pt:case (empty) ((1 one) (Empty none))))
-!(law case-empty-row-not-taken (case (superpose (1 2)) ((1 one) (Empty none)))
+; ---- case with an Empty arm -------------------------------------------------------
+!(law case-empty-arm-taken (case (empty) ((1 one) (Empty none))) (pt:case (empty) ((1 one) (Empty none))))
+!(law case-empty-arm-not-taken (case (superpose (1 2)) ((1 one) (Empty none)))
                                (pt:case (superpose (1 2)) ((1 one) (Empty none))))
-!(law case-empty-row-and-no-match (case (superpose (5 6)) ((1 one) (Empty none)))
+!(law case-empty-arm-and-no-match (case (superpose (5 6)) ((1 one) (Empty none)))
                                   (pt:case (superpose (5 6)) ((1 one) (Empty none))))
-!(law case-empty-row-binds (case (superpose (3 4)) ((Empty none) ($n (seen $n))))
+!(law case-empty-arm-binds (case (superpose (3 4)) ((Empty none) ($n (seen $n))))
                            (pt:case (superpose (3 4)) ((Empty none) ($n (seen $n)))))
 
 ; ---- a mark, stored or not --------------------------------------------------------

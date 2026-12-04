@@ -95,16 +95,16 @@ static void rows(TcTerms *t,Store *store,TcTerm xs) {
     }
 }
 static TcStoreStatus open_rows(void *opaque,const TcTerms *t,TcTerm p,void **cursor) {
-    (void)t;(void)p; Cursor *c=room(1,sizeof *c);c->store=opaque;*cursor=c;return TC_STORE_ROW;
+    (void)t;(void)p; Cursor *c=room(1,sizeof *c);c->store=opaque;*cursor=c;return TC_STORE_READY;
 }
 static TcStoreStatus next_row(void *opaque,TcOccurrence *id) {
     Cursor *c=opaque;if(c->next==c->store->n)return TC_STORE_END;
-    *id=c->store->rows[c->next++].id;return TC_STORE_ROW;
+    *id=c->store->rows[c->next++].id;return TC_STORE_READY;
 }
 static void close_rows(void *c){free(c);}
-static TcStoreStatus import_row(void *opaque,TcDecideScope *scope,TcTerms *t,TcOccurrence id,TcTerm *row){
+static TcStoreStatus import_atom(void *opaque,TcDecideScope *scope,TcTerms *t,TcOccurrence id,TcTerm *row){
     (void)scope;(void)t;Store *s=opaque;
-    for(size_t i=0;i<s->n;i++)if(s->rows[i].id==id){*row=s->rows[i].term;return TC_STORE_ROW;}
+    for(size_t i=0;i<s->n;i++)if(s->rows[i].id==id){*row=s->rows[i].term;return TC_STORE_READY;}
     return TC_STORE_INVALIDATED;
 }
 static TcCommitStatus commit_rows(void *opaque,const TcTerms *t,const TcOccurrence *take,size_t ntake,
@@ -181,7 +181,7 @@ int main(int argc,char **argv){
         fprintf(stderr,"r2-decide: receipt %zu, %zu:%zu %s\n",receipt,err.line,err.column,err.message);
         free(d.region);tc_terms_free(t);free(text);fclose(f);return 2;
       }
-      size_t nrows;const TcTerm *events=tc_program_rows(packet,&nrows);
+      size_t nrows;const TcTerm *events=tc_program_atoms(packet,&nrows);
     for(size_t event=0;event<nrows;event++){
         TcTerm x=events[event];if(!headed(t,x,"R2Receipt"))continue;
         receipt++;
@@ -233,7 +233,7 @@ int main(int argc,char **argv){
         for(size_t i=0;i<ns;i++)selection[i]=integer(t,part(t,ids,(uint32_t)i));
         store.expected_taken=selection;store.expected_ntake=ns>=r.takes?r.takes:SIZE_MAX;
         TcProgram *program=tc_program_new(t);if(!program || !tc_program_add_rule(program,&r))die("selected rule refused");
-        TcStoreOps ops={.store=&store,.open=open_rows,.next=next_row,.close=close_rows,.import=import_row,.commit=commit_rows};
+        TcStoreOps ops={.store=&store,.open=open_rows,.next=next_row,.close=close_rows,.import=import_atom,.commit=commit_rows};
         TcInterpretation how={.step=TC_STEP_ONE,.ask=TC_ASK_AFTER_TELLS,.store=TC_STORE_MULTISET,.matches=TC_MATCHES_SYMMETRIC,.backend=TC_BACKEND_C};
         const TcTerm *made=NULL;size_t nm=0;TcDecision decision=tc_decide(program,0u,&how,&ops,selection,ns,t,&made,&nm);
         if(decision!=TC_DECIDED_ADMITTED && decision!=TC_DECIDED_DECLINED && decision!=TC_DECIDED_INVALIDATED)

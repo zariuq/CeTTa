@@ -1,4 +1,4 @@
-; A halt row ends a run: a count that grows by one a step, under step every, stops at the store that
+; A halt atom ends a run: a count that grows by one a step, under step every, stops at the store that
 ; holds three.
 (store set)
 (step every)

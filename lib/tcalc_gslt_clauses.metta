@@ -1,4 +1,4 @@
-; The fixed clause families of the transform compiler, in the row encoding of docs/tcalc.md,
+; The fixed clause families of the transform compiler, in the term encoding of docs/tcalc.md,
 ; section 11: scopes (numbers, lifting, instantiating), lowering, abstracting, collections
 ; (picking, wrapping, inserting, unwrapping), choice over an instance and a supply, freshness, the moves of a run,
 ; and, for a language with equations or laws, congruence, typing by its policy, the laws of
@@ -184,9 +184,9 @@
             (LCons (ask fresh (, (fv (var 0)) (var 1)) unit) (LCons (ask freshList (, (fv (var 0)) (var 2)) unit) LNil)))
    LNil))))))))))
 
-; the rows a query of a relation gets (QueryPremises.queryRows): the relation's rows, given with the
-; run as (relation NAME ROW), and those of the relation "eq" the source provides, which answers
-; eq(a, b) with the rows [a, a] and [b, b]
+; the facts a query of a relation gets (QueryPremises.queryRows): the relation's facts, given with the
+; run as (relation NAME ARGUMENTS), and those of the relation "eq" the source provides, which answers
+; eq(a, b) with the facts [a, a] and [b, b]
 (= (gslt:builtin-clauses)
    (LCons (clause query (, (var 0) (var 1)) (var 2) (LCons (rel (var 0) (var 1) (var 2)) LNil))
    (LCons (clause query (, "eq" (cell (var 0) (cell (var 1) nil))) (cell (var 0) (cell (var 0) nil)) LNil)
@@ -215,7 +215,7 @@
      (clause equation
        (at (var $arity) (tc $category) (ap $label (gslt:vars-from 0 $arity)))
        (ap $label (gslt:args-replaced 0 $arity $index $repl))
-       (LCons (ask equation (at (var $arity) (gslt:type-row $expected) (var $index)) $repl) LNil))))
+       (LCons (ask equation (at (var $arity) (gslt:type-term $expected) (var $index)) $repl) LNil))))
 (= (gslt:argument-clauses-from $label $category $arity $index LNil) LNil)
 (= (gslt:argument-clauses-from $label $category $arity $index (LCons $p $ps))
    (let $rest (gslt:argument-clauses-from $label $category $arity (+ $index 1) $ps)
@@ -226,7 +226,7 @@
    (clause equation
      (at (var 0) (tc $category) (coll $kind (var 1) (var 2)))
      (coll $kind (var 3) (var 2))
-     (LCons (ask element (at (var 0) (gslt:type-row $element) (var 1)) (var 3)) LNil)))
+     (LCons (ask element (at (var 0) (gslt:type-term $element) (var 1)) (var 3)) LNil)))
 (= (gslt:rule-congruence-clauses (grule $l $c $params $a $r))
    (case (gslt:bare-carrier (grule $l $c $params $a $r))
      (((some ($kind $element)) (LCons (gslt:carrier-clause $kind $element $c) LNil))
@@ -294,11 +294,11 @@
    (clause checkArgs (, (var 0) (cell (, $tag (var 1)) (var 3)) (cell $argument (var 4))) unit
      (LCons (ask check (, (var 0) (var 1) $argument) unit) (LCons (ask checkArgs (, (var 0) (var 3) (var 4)) unit) LNil))))
 (= (gslt:tag-of $p) (case $p (((psimple $n $t) simple) ((pabs $o $n $t) abs) ((pmulti $ns $n $t) multi))))
-; the row of a rule's parameters, each its representation and expected type; none when one has no type
+; the term of a rule's parameters, each its representation and expected type; none when one has no type
 (= (gslt:parameters-term LNil) (some nil))
 (= (gslt:parameters-term (LCons $p $ps))
    (case (gslt:parameter-type $p)
-     (((some $t) (case (gslt:parameters-term $ps) (((some $rest) (some (cell (, (gslt:tag-of $p) (gslt:type-row $t)) $rest))) (none none))))
+     (((some $t) (case (gslt:parameters-term $ps) (((some $rest) (some (cell (, (gslt:tag-of $p) (gslt:type-term $t)) $rest))) (none none))))
       (none none))))
 ; a constructor's terms at its category: its arguments at its parameters' sorts, a bare collection
 ; constructor's elements at its element sort
@@ -310,7 +310,7 @@
    (case (gslt:bare-carrier (grule $l $c $params $a $r))
      (((some ($kind $element))
        (LCons (clause check (, (var 0) (tc $c) (coll $kind (var 1) none)) unit
-                (LCons (ask checkList (, (var 0) (gslt:type-row $element) (var 1)) unit) LNil)) LNil))
+                (LCons (ask checkList (, (var 0) (gslt:type-term $element) (var 1)) unit) LNil)) LNil))
       (none
         (case (gslt:parameters-term $params)
           (((some $pt)
@@ -327,16 +327,16 @@
 ; policy, and its open terms by none.
 (= (gslt:telescope-vars LNil $k) LNil)
 (= (gslt:telescope-vars (LCons $n $ns) $k) (LCons ($n (var $k)) (gslt:telescope-vars $ns (+ $k 1))))
-(= (gslt:data-row $vars $p)
+(= (gslt:data-term $vars $p)
    (case $p
      (((fvar $x) (case (gslt:lookup-type $vars $x) (((some $v) $v) (none (fv $x)))))
-      ((apply $l $ps) (ap $l (gslt:data-rows $vars $ps)))
+      ((apply $l $ps) (ap $l (gslt:data-terms $vars $ps)))
       ($leaf (gslt:encode $p)))))
-(= (gslt:data-rows $vars LNil) nil)
-(= (gslt:data-rows $vars (LCons $p $ps)) (cell (gslt:data-row $vars $p) (gslt:data-rows $vars $ps)))
-(= (gslt:indexed-sort-row $vars $s) (if (== (get-metatype $s) Expression) (tc (gslt:data-row $vars $s)) (tc $s)))
-(= (gslt:argument-rows LNil) nil)
-(= (gslt:argument-rows (LCons ($n $v) $rest)) (cell $v (gslt:argument-rows $rest)))
+(= (gslt:data-terms $vars LNil) nil)
+(= (gslt:data-terms $vars (LCons $p $ps)) (cell (gslt:data-term $vars $p) (gslt:data-terms $vars $ps)))
+(= (gslt:indexed-sort-term $vars $s) (if (== (get-metatype $s) Expression) (tc (gslt:data-term $vars $s)) (tc $s)))
+(= (gslt:argument-terms LNil) nil)
+(= (gslt:argument-terms (LCons ($n $v) $rest)) (cell $v (gslt:argument-terms $rest)))
 ; the goals checking the arguments, the variables of sorts numbered from k: (Goals GOALS)
 (= (gslt:indexed-goals $vars LNil LNil $k) (Goals LNil))
 (= (gslt:indexed-goals $vars (LCons ($n $v) $rest) (LCons $t $ts) $k)
@@ -344,15 +344,15 @@
      (((fvar $y)
        (case (gslt:indexed-goals $vars $rest $ts (+ $k 1))
          (((Goals $more)
-           (Goals (LCons (ask typeSort (gslt:data-row $vars $t) (var $k)) (LCons (ask check (, (var 0) (var $k) $v) unit) $more)))))))
+           (Goals (LCons (ask typeSort (gslt:data-term $vars $t) (var $k)) (LCons (ask check (, (var 0) (var $k) $v) unit) $more)))))))
       ($sort
        (case (gslt:indexed-goals $vars $rest $ts $k)
-         (((Goals $more) (Goals (LCons (ask check (, (var 0) (gslt:indexed-sort-row $vars $t) $v) unit) $more)))))))))
+         (((Goals $more) (Goals (LCons (ask check (, (var 0) (gslt:indexed-sort-term $vars $t) $v) unit) $more)))))))))
 (= (gslt:indexed-check-clause $l $names $types $result)
    (let $vars (gslt:telescope-vars $names 1)
      (case (gslt:indexed-goals $vars $vars $types (+ 1 (gslt:length $names)))
        (((Goals $goals)
-         (clause check (, (var 0) (gslt:indexed-sort-row $vars $result) (ap $l (gslt:argument-rows $vars))) unit $goals))))))
+         (clause check (, (var 0) (gslt:indexed-sort-term $vars $result) (ap $l (gslt:argument-terms $vars))) unit $goals))))))
 ; the sort a type names: a family with no data its name, applied to data its application
 (= (gslt:type-sort-clauses)
    (LCons (clause typeSort (ap (var 0) nil) (tc (var 0)) LNil)
@@ -418,7 +418,7 @@
         (case (gslt:bare-carrier (grule $l $c $params $a $r))
           (((some ($kind $element))
             (LCons (clause infer (, (var 0) (tc $c) (coll $kind (var 1) none) (var 3)) (var 4)
-                     (LCons (ask inferList (, (var 0) (gslt:type-row $element) (var 1) (var 3)) (var 4)) LNil)) LNil))
+                     (LCons (ask inferList (, (var 0) (gslt:type-term $element) (var 1) (var 3)) (var 4)) LNil)) LNil))
            (none
              (case (gslt:parameters-term $params)
                (((some $pt)
@@ -433,32 +433,32 @@
      (((fvar $y)
        (case (gslt:indexed-infer-goals $vars $rest $ts (var (+ $k 1)) (+ $k 2))
          (((Goals $more $last $next)
-           (Goals (LCons (ask typeSort (gslt:data-row $vars $t) (var $k))
+           (Goals (LCons (ask typeSort (gslt:data-term $vars $t) (var $k))
                     (LCons (ask infer (, (var 0) (var $k) $v $open) (var (+ $k 1))) $more))
              $last $next)))))
       ($sort
        (case (gslt:indexed-infer-goals $vars $rest $ts (var $k) (+ $k 1))
          (((Goals $more $last $next)
-           (Goals (LCons (ask infer (, (var 0) (gslt:indexed-sort-row $vars $t) $v $open) (var $k)) $more) $last $next))))))))
+           (Goals (LCons (ask infer (, (var 0) (gslt:indexed-sort-term $vars $t) $v $open) (var $k)) $more) $last $next))))))))
 (= (gslt:indexed-infer-clause $l $names $types $result)
    (let* (($vars (gslt:telescope-vars $names 2))
           ($first (+ 2 (gslt:length $names))))
      (case (gslt:indexed-infer-goals $vars $vars $types (var 1) $first)
        (((Goals $goals $last $next)
-         (clause infer (, (var 0) (gslt:indexed-sort-row $vars $result) (ap $l (gslt:argument-rows $vars)) (var 1)) $last $goals))))))
+         (clause infer (, (var 0) (gslt:indexed-sort-term $vars $result) (ap $l (gslt:argument-terms $vars)) (var 1)) $last $goals))))))
 ; unification: (generate (, TERM TYPE CONTEXT PATH EQS)) adds the term's constraints to EQS, its
 ; unknowns named by the path of the position they stand for; (solve EQS) unifies them
 (= (gslt:node $path $slot) (tv (un $path (gslt:numeral $slot))))
-(= (gslt:arrow-row $d $c) (ta arrow (cell $d (cell $c nil))))
+(= (gslt:arrow-term $d $c) (ta arrow (cell $d (cell $c nil))))
 (= (gslt:generate-clauses)
    (LCons (clause generate (, (bv (var 0)) (var 1) (var 2) (var 3) (var 4)) (cell (, (var 1) (var 5)) (var 4))
             (LCons (ask lookup (, (var 2) (var 0)) (var 5)) LNil))
    (LCons (clause generate (, (fv (var 0)) (var 1) (var 2) (var 3) (var 4)) (cell (, (var 1) (tv (fv (var 0)))) (var 4)) LNil)
    (LCons (clause generate (, (lam (var 0) (var 1)) (var 2) (var 3) (var 4) (var 5))
-            (cell (, (var 2) (gslt:arrow-row (gslt:node (var 4) 0) (gslt:node (var 4) 1))) (var 6))
+            (cell (, (var 2) (gslt:arrow-term (gslt:node (var 4) 0) (gslt:node (var 4) 1))) (var 6))
             (LCons (ask generate (, (var 1) (gslt:node (var 4) 1) (cell (gslt:node (var 4) 0) (var 3)) (cell z (var 4)) (var 5)) (var 6)) LNil))
    (LCons (clause generate (, (mlam (var 0) (var 1) (var 2)) (var 3) (var 4) (var 5) (var 6))
-            (cell (, (var 3) (gslt:arrow-row (ta binder (cell (gslt:node (var 5) 0) nil)) (gslt:node (var 5) 1))) (var 8))
+            (cell (, (var 3) (gslt:arrow-term (ta binder (cell (gslt:node (var 5) 0) nil)) (gslt:node (var 5) 1))) (var 8))
             (LCons (ask replicate (, (var 0) (gslt:node (var 5) 0) (var 4)) (var 7))
               (LCons (ask generate (, (var 2) (gslt:node (var 5) 1) (var 7) (cell z (var 5)) (var 6)) (var 8)) LNil)))
    (LCons (clause generate (, (sub (var 0) (var 1)) (var 2) (var 3) (var 4) (var 5)) (var 7)
@@ -492,7 +492,7 @@
         (case (gslt:bare-carrier (grule $l $c $params $a $r))
           (((some ($kind $element))
             (LCons (clause generate (, (coll $kind (var 0) (var 1)) (var 2) (var 3) (var 4) (var 5)) (cell (, (var 2) (tc $c)) (var 6))
-                     (LCons (ask elements (, (var 0) (gslt:type-row $element) (var 3) (var 4) z (var 5)) (var 6)) LNil)) LNil))
+                     (LCons (ask elements (, (var 0) (gslt:type-term $element) (var 3) (var 4) z (var 5)) (var 6)) LNil)) LNil))
            (none
              (case (gslt:parameters-term $params)
                (((some $pt)
@@ -631,7 +631,7 @@
    (gslt:append (gslt:params-collection-types $params) (gslt:language-collection-types $rs)))
 (= (gslt:guard-clause ($kind $element))
    (clause guard (coll $kind (var 0) none) unit
-     (LCons (ask typed (, nil (coll $kind (var 0) none) (ta $kind (cell (gslt:type-row $element) nil))) unit) LNil)))
+     (LCons (ask typed (, nil (coll $kind (var 0) none) (ta $kind (cell (gslt:type-term $element) nil))) unit) LNil)))
 (= (gslt:guard-clauses-of LNil) LNil)
 (= (gslt:guard-clauses-of (LCons $p $ps)) (LCons (gslt:guard-clause $p) (gslt:guard-clauses-of $ps)))
 (= (gslt:guard-clauses (language $n $types $terms $eqs $rws)) (gslt:guard-clauses-of (gslt:language-collection-types $terms)))
@@ -1190,8 +1190,8 @@
 ; equation ("" for the filling as it stands)
 (= (gslt:cover-peaks $terms $known $named $rws) (gslt:cover-peaks-of $terms $known $named $rws $rws))
 (= (gslt:cover-peaks-of $terms $known $named $all LNil) LNil)
-(= (gslt:cover-peaks-of $terms $known $named $all (LCons (rewrite $n $ctx $ps $l $r $b) $rows))
-   (let $rest (gslt:cover-peaks-of $terms $known $named $all $rows)
+(= (gslt:cover-peaks-of $terms $known $named $all (LCons (rewrite $n $ctx $ps $l $r $b) $rules))
+   (let $rest (gslt:cover-peaks-of $terms $known $named $all $rules)
      (case (gslt:rule-fill $terms $known $all $ctx $ps $l)
        (((some $t)
          (case (gslt:get-or (gslt:root-sorts $terms $ctx $l) LNil)
@@ -1597,8 +1597,8 @@
 (= (gslt:unified-cover-peaks $terms $known $named $rws)
    (gslt:rule-overlaps $terms $known (gslt:oriented-lefts $terms $named) $rws $rws))
 (= (gslt:rule-overlaps $terms $known $lefts $all LNil) LNil)
-(= (gslt:rule-overlaps $terms $known $lefts $all (LCons (rewrite $n $ctx $ps $l $r $b) $rows))
-   (let $rest (gslt:rule-overlaps $terms $known $lefts $all $rows)
+(= (gslt:rule-overlaps $terms $known $lefts $all (LCons (rewrite $n $ctx $ps $l $r $b) $rules))
+   (let $rest (gslt:rule-overlaps $terms $known $lefts $all $rules)
      (case (gslt:get-or (gslt:root-sorts $terms $ctx $l) LNil)
        (((LCons (tbase $s) $more)
          (gslt:append (gslt:vpeaks-of $n "" $s (gslt:rule-instances $terms $known $all $ctx $ps (gslt:acu-rename "a:" $l)))
@@ -1667,7 +1667,7 @@
           ($nil (gslt:nil-unit $b $schemas))
           ($order (if (gslt:has-schema (exchange $b permuting) $schemas) permuting (if $extrudes trace fixed))))
      (if (or $garbage (or (not (== $nil none)) (not (== $order fixed)))) (some (binderPost $garbage $nil $order)) none)))
-; the forms of a row other than an application, with variables numbered from k
+; the forms of a term other than an application, with variables numbered from k
 (= (gslt:other-forms $k)
    (LCons (bv (var $k)) (LCons (fv (var $k)) (LCons (nw (var $k)) (LCons (lam (var $k) (var (+ $k 1)))
    (LCons (mlam (var $k) (var (+ $k 1)) (var (+ $k 2))) (LCons (sub (var $k) (var (+ $k 1))) (LCons (coll (var $k) (var (+ $k 1)) (var (+ $k 2)))
@@ -1723,16 +1723,16 @@
 (= (gslt:lifted-args $n $i $j)
    (if (>= $j $n) (Lifted nil LNil)
        (case (gslt:lifted-args $n $i (+ $j 1))
-         (((Lifted $row $goals)
-           (if (== $j $i) (Lifted (cell (var 100) $row) $goals)
-               (Lifted (cell (var (+ 200 $j)) $row) (LCons (ask lift (, z (s z) (var $j)) (var (+ 200 $j))) $goals))))))))
+         (((Lifted $args $goals)
+           (if (== $j $i) (Lifted (cell (var 100) $args) $goals)
+               (Lifted (cell (var (+ 200 $j)) $args) (LCons (ask lift (, z (s z) (var $j)) (var (+ 200 $j))) $goals))))))))
 (= (gslt:arg-vars $n $j) (if (>= $j $n) nil (cell (var $j) (gslt:arg-vars $n (+ $j 1)))))
 (= (gslt:arg-pattern $n $i $j $x) (if (>= $j $n) nil (cell (if (== $j $i) $x (var $j)) (gslt:arg-pattern $n $i (+ $j 1) $x))))
 (= (gslt:boundary-clauses $d $n $category (LCons ($i $b) LNil))
    (case (gslt:lifted-args $n $i 0)
-     (((Lifted $row $goals)
+     (((Lifted $args $goals)
        (LCons (clause post (, $d (gslt:arg-pattern $n $i 0 (ap $b (cell (lam (var 99) (var 100)) nil)))) (var 300)
-                (gslt:append $goals (LCons (ask canon (, (tc $category) (ap $b (cell (lam none (ap $d $row)) nil))) (var 300)) LNil)))
+                (gslt:append $goals (LCons (ask canon (, (tc $category) (ap $b (cell (lam none (ap $d $args)) nil))) (var 300)) LNil)))
        (LCons (clause post (, $d (gslt:arg-pattern $n $i 0 (ap (var 99) (var 100)))) (ap $d (gslt:arg-pattern $n $i 0 (ap (var 99) (var 100))))
                 (gslt:neq-labels (var 99) (LCons $b LNil)))
          (gslt:boundary-other-clauses $d $n $i (gslt:other-forms 400))))))))
@@ -1743,19 +1743,19 @@
 (= (gslt:rule-pos (srule $k $l $r)) (case $k ((none none) ((some ($i $c)) (some $i)))))
 (= (gslt:same-pos LNil $p) True)
 (= (gslt:same-pos (LCons $rule $rules) $p) (if (== (gslt:rule-pos $rule) $p) (gslt:same-pos $rules $p) False))
-(= (gslt:pattern-row $vars $p)
+(= (gslt:pattern-term $vars $p)
    (case $p
      (((fvar $x) (case (gslt:lookup-type $vars $x) (((some $v) $v) (none (fv $x)))))
-      ((apply $l $ps) (ap $l (gslt:pattern-rows $vars $ps)))
-      ((coll $k $es $rest) (coll $k (gslt:pattern-rows $vars $es) none))
+      ((apply $l $ps) (ap $l (gslt:pattern-terms $vars $ps)))
+      ((coll $k $es $rest) (coll $k (gslt:pattern-terms $vars $es) none))
       ($leaf (gslt:encode $p)))))
-(= (gslt:pattern-rows $vars LNil) nil)
-(= (gslt:pattern-rows $vars (LCons $p $ps)) (cell (gslt:pattern-row $vars $p) (gslt:pattern-rows $vars $ps)))
+(= (gslt:pattern-terms $vars LNil) nil)
+(= (gslt:pattern-terms $vars (LCons $p $ps)) (cell (gslt:pattern-term $vars $p) (gslt:pattern-terms $vars $ps)))
 (= (gslt:numbered-vars $k LNil) LNil)
 (= (gslt:numbered-vars $k (LCons $x $xs)) (LCons ($x (var $k)) (gslt:numbered-vars (+ $k 1) $xs)))
 (= (gslt:simple-rule-clause $category (srule $k (apply $l $args) $r))
    (let $vars (gslt:numbered-vars 0 (gslt:names-of-depths (gslt:var-depths 0 (apply $l $args))))
-     (clause post (, $l (gslt:pattern-rows $vars $args)) (var 500) (LCons (ask canon (, (tc $category) (gslt:pattern-row $vars $r)) (var 500)) LNil))))
+     (clause post (, $l (gslt:pattern-terms $vars $args)) (var 500) (LCons (ask canon (, (tc $category) (gslt:pattern-term $vars $r)) (var 500)) LNil))))
 (= (gslt:simple-rules-clauses $category LNil) LNil)
 (= (gslt:simple-rules-clauses $category (LCons $rule $rules)) (LCons (gslt:simple-rule-clause $category $rule) (gslt:simple-rules-clauses $category $rules)))
 ; no rule matches: the argument at the position is no application of a head and no ground term
@@ -1939,7 +1939,7 @@
 ; element once (the laws at every type), and at a category with a collection algebra the elements
 ; that are collections of its kind spliced, its unit left out, no element its unit and one element
 ; that element (flattening, unit and singleton, as the algebra declares).  The order is the order of
-; rows: by form, then numbers, strings by their rank, lists and arguments in turn.
+; terms: by form, then numbers, strings by their rank, lists and arguments in turn.
 (= (gslt:search-clauses $policies $lang)
    (if (== (gslt:policy search $policies) raw) LNil
        (let* (($terms (gslt:language-terms $lang))
@@ -1960,16 +1960,16 @@
       ($leaf $acc))))
 (= (gslt:apply-labels-list LNil $acc) $acc)
 (= (gslt:apply-labels-list (LCons $p $ps) $acc) (gslt:apply-labels-list $ps (gslt:apply-labels $p $acc)))
-(= (gslt:rows-labels LNil $acc) $acc)
-(= (gslt:rows-labels (LCons $row $rows) $acc)
-   (case $row
-     (((rewrite $n $c $ps $l $r $b) (gslt:rows-labels $rows (gslt:apply-labels $r (gslt:apply-labels $l $acc))))
-      ((equation $n2 $c2 $ps2 $l2 $r2 $b2) (gslt:rows-labels $rows (gslt:apply-labels $r2 (gslt:apply-labels $l2 $acc)))))))
+(= (gslt:rules-labels LNil $acc) $acc)
+(= (gslt:rules-labels (LCons $rule $rules) $acc)
+   (case $rule
+     (((rewrite $n $c $ps $l $r $b) (gslt:rules-labels $rules (gslt:apply-labels $r (gslt:apply-labels $l $acc))))
+      ((equation $n2 $c2 $ps2 $l2 $r2 $b2) (gslt:rules-labels $rules (gslt:apply-labels $r2 (gslt:apply-labels $l2 $acc)))))))
 (= (gslt:undeclared-labels LNil $terms) LNil)
 (= (gslt:undeclared-labels (LCons $l $ls) $terms)
    (case (gslt:find-rule $l $terms) (((some $rule) (gslt:undeclared-labels $ls $terms)) (none (LCons $l (gslt:undeclared-labels $ls $terms))))))
 (= (gslt:operation-canon-clauses (language $n $types $terms $eqs $rws))
-   (gslt:operation-identity (gslt:undeclared-labels (gslt:rows-labels $rws (gslt:rows-labels $eqs LNil)) $terms)))
+   (gslt:operation-identity (gslt:undeclared-labels (gslt:rules-labels $rws (gslt:rules-labels $eqs LNil)) $terms)))
 (= (gslt:operation-identity LNil) LNil)
 (= (gslt:operation-identity (LCons $l $ls)) (LCons (clause canon (, (var 0) (ap $l (var 1))) (ap $l (var 1)) LNil) (gslt:operation-identity $ls)))
 (= (gslt:canon-generic-clauses)
@@ -2024,7 +2024,7 @@
       ($plain
         (case (gslt:bare-carrier (grule $l $c $params $a $r))
           (((some ($kind $element))
-            (gslt:carrier-canon-clauses $c $kind (gslt:type-row $element) (gslt:algebra-of $all (grule $l $c $params $a $r))
+            (gslt:carrier-canon-clauses $c $kind (gslt:type-term $element) (gslt:algebra-of $all (grule $l $c $params $a $r))
               (gslt:extrusions-at $c $schemas)))
            (none
              (case (gslt:parameters-term $params)
@@ -2099,7 +2099,7 @@
          (LCons (clause wrap (, $c (cell (var 0) (cell (var 1) (var 2)))) (coll $kind (cell (var 0) (cell (var 1) (var 2))) none) LNil)
          LNil))
          (LCons (clause wrap (, $c (cell (var 0) (var 1))) (coll $kind (cell (var 0) (var 1)) none) LNil) LNil))))
-; the order of rows: (order (, A B)) is lt, eq or gt
+; the order of terms: (order (, A B)) is lt, eq or gt
 (= (gslt:form-rank-facts)
    (LCons (clause formRank (bv (var 0)) 0 LNil)
    (LCons (clause formRank (fv (var 0)) 1 LNil)

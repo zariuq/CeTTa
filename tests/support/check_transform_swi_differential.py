@@ -17,7 +17,7 @@ statements the program labels.  The fixed programs are tests/petta/transform_*
 with one library import; the seeded programs come in classes:
 
     ground   the generator of check_transform_differential (ground stores)
-    guard    a let guard over the row's bindings
+    guard    a let guard over a match's bindings
     spaces   conjuncts that name a second space
     route    a function destination
     open     stored atoms that hold variables
@@ -28,7 +28,7 @@ only.  Every other class must agree on all four.
 
 SWI-PeTTa runs hyperpose branches in threads.  One more check runs eight
 parallel firings there after (tf:atomic!), with each PeTTa-written library:
-one token is taken once, and a counter stays one row.
+one token is taken once, and a counter stays one atom.
 """
 import argparse
 import glob
@@ -353,7 +353,7 @@ def ground(rng):
 
 
 def with_guard(rng):
-    """Numbers in the store and a let guard over a row's binding."""
+    """Numbers in the store and a let guard over a match's binding."""
     lines = [base.HEADER, "!(bind! &s (new-space))\n"]
     for _ in range(rng.randint(5, 10)):
         lines.append(f"!(add-atom &s (n {rng.choice(base.CONSTANTS)} {rng.randint(0, 6)}))\n")
@@ -621,7 +621,7 @@ def main():
     if not os.access(os.path.join(swi, "run.sh"), os.X_OK):
         print("FAIL: --swi must name a SWI-PeTTa tree with an executable run.sh")
         return 2
-    rows, failed, apart = [], False, []
+    results, failed, apart = [], False, []
     with tempfile.TemporaryDirectory(prefix="cetta-transform-swi-") as work:
         if not control_detected(binary, swi, work):
             print("FAIL: a specification without validation was not told apart")
@@ -629,7 +629,7 @@ def main():
         for stem, source in fixed_programs():
             outputs, problems = four_ways(binary, swi, source, work, stem)
             found = dict(differing(outputs), **problems)
-            rows.append(("fixed", stem, found))
+            results.append(("fixed", stem, found))
             failed = failed or bool(found)
         for name, generator in CLASSES:
             rng = random.Random(f"{args.seed}:{name}")
@@ -644,7 +644,7 @@ def main():
                     # in every class the PeTTa-written lanes must answer alike
                     apart.append(stem)
                     failed = True
-                rows.append((name, stem, found))
+                results.append((name, stem, found))
                 if found and name in EXACT:
                     failed = True
                 if found and args.report:
@@ -657,9 +657,9 @@ def main():
                      f"in {kept} of {PARALLEL_RUNS} runs")
         failed = failed or kept != PARALLEL_RUNS
     for kind in ["fixed"] + [name for name, _ in CLASSES]:
-        mine = [row for row in rows if row[0] == kind]
-        agree = sum(1 for row in mine if not row[2])
-        by_way = {way: sum(1 for row in mine if way in row[2]) for way in WAYS}
+        mine = [result for result in results if result[0] == kind]
+        agree = sum(1 for result in mine if not result[2])
+        by_way = {way: sum(1 for result in mine if way in result[2]) for way in WAYS}
         lines.append(f"{kind:8s} programs {len(mine):3d}  all four agree {agree:3d}  "
                      + "  ".join(f"{way} differs {by_way[way]}" for way in WAYS[1:]))
         for _, stem, found in mine:

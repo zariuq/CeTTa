@@ -7180,6 +7180,33 @@ bool cetta_he_promoted_numbers_equal(const Atom *left, const Atom *right) {
         right->ground.gkind, right->ground.ival, right->ground.fval);
 }
 
+bool cetta_he_numbers_equal(const Atom *left, const Atom *right, bool exact) {
+    if (!left || !right || !atom_is_number(left) || !atom_is_number(right))
+        return false;
+    GroundedKind kl = left->ground.gkind, kr = right->ground.gkind;
+    if (kl == kr) {
+        switch (kl) {
+        case GV_INT:
+            return left->ground.ival == right->ground.ival;
+        case GV_FLOAT:
+            return left->ground.fval == right->ground.fval;
+        case GV_BIGINT:
+            return cetta_bigint_compare_cstr(atom_bigint_cstr(left),
+                                            atom_bigint_cstr(right)) == 0;
+        case GV_RATIONAL:
+            return cetta_rational_compare_cstr(atom_rational_cstr(left),
+                                               atom_rational_cstr(right)) == 0;
+        default:
+            return false;
+        }
+    }
+    if (kl == GV_INT && kr == GV_FLOAT)
+        return float_is_int64(right->ground.fval, left->ground.ival);
+    if (kl == GV_FLOAT && kr == GV_INT)
+        return float_is_int64(left->ground.fval, right->ground.ival);
+    return exact && atom_numbers_value_eq((Atom *)left, (Atom *)right);
+}
+
 bool cetta_he_float_exact_int(double value, int64_t *out) {
     if (!out || !eval_current_language_id ||
         eval_current_language_id() != CETTA_LANGUAGE_HE ||
@@ -7918,10 +7945,7 @@ static uint32_t value_hash_mix(uint32_t h, uint32_t v) {
     return ((h << 5) + h) ^ v;
 }
 
-/* A number hashed by its value as a double, with the two zeros folded.  Two
- * numbers of equal value always convert to the same double, whatever their
- * kinds, so they hash alike; numbers that only round alike merely collide. */
-static uint32_t atom_number_value_hash(const Atom *atom) {
+double cetta_number_value_double(const Atom *atom) {
     double value = 0.0;
     switch (atom->ground.gkind) {
     case GV_INT:
@@ -7956,8 +7980,18 @@ static uint32_t atom_number_value_hash(const Atom *atom) {
         }
         break;
     default:
-        return atom_hash((Atom *)atom);
+        break;
     }
+    return value;
+}
+
+/* A number hashed by its value as a double, with the two zeros folded.  Two
+ * numbers of equal value always convert to the same double, whatever their
+ * kinds, so they hash alike; numbers that only round alike merely collide. */
+static uint32_t atom_number_value_hash(const Atom *atom) {
+    if (!atom_is_number(atom))
+        return atom_hash((Atom *)atom);
+    double value = cetta_number_value_double(atom);
     uint32_t h = value_hash_mix(5381u, (uint32_t)ATOM_GROUNDED);
     if (isnan(value))
         return value_hash_mix(h, 3u);

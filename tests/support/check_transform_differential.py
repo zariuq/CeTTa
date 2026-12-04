@@ -309,7 +309,7 @@ def program(rng):
 
 REFERENCE_HELPERS = [
     ("redefined-operation", "(= (tf:valid $all $todo) True)\n"),
-    ("constructor-equation", "(= (tf:row $f $i) (wrapped $f $i))\n"),
+    ("constructor-equation", "(= (tf:firing $f $i) (wrapped $f $i))\n"),
 ]
 DECLINED_BODY = ("!(bind! &s (new-space))\n!(add-atom &s (job a))\n!(add-atom &s (job a))\n"
                  "!(add-atom &s (worker w))\n"

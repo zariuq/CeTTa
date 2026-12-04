@@ -1,5 +1,5 @@
 ; A network of reactions, each a rule; a bundle of reactions is the set of
-; (enabled R) rows, so one program holds every bundle. The balanced bundle
+; (enabled R) atoms, so one program holds every bundle. The balanced bundle
 ; in the scenario ember, dew, seed, echo: both starters need the one dew, and
 ; which takes it decides the outcome: star-lantern, or moon-veil left with an
 ; ember. An engine that runs one fixed order reports one of the two.

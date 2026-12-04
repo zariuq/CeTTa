@@ -191,6 +191,11 @@ static uint64_t space_fresh_prefix_epoch(void) {
     return epoch;
 }
 
+uint64_t space_prefix_epoch_clock(void) {
+    return atomic_load_explicit(&g_space_next_prefix_epoch,
+                                memory_order_relaxed);
+}
+
 static void space_advance_global_mutation_epoch(void);
 
 void space_global_mutation_epoch_advance(void) {

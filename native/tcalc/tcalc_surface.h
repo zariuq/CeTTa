@@ -9,9 +9,9 @@
  *   rho    for ($x <= token) { passed!($x) }                       .rho
  *   chr    pass @ token(X) <=> passed(X).                          .chr
  *
- * rho is the notation of f1r3lang, the language formerly called Rholang: a row
+ * rho is the notation of f1r3lang, the language formerly called Rholang: an atom
  * is a datum on a channel, a rule a receive.  chr is the notation of Constraint
- * Handling Rules: a row is a constraint, a rule a CHR rule.  docs/tcalc.md
+ * Handling Rules: an atom is a constraint, a rule a CHR rule.  docs/tcalc.md
  * (section 8) gives the correspondence and says where each notation's usual
  * reading differs from tcalc's. */
 #ifndef CETTA_TCALC_SURFACE_H
@@ -53,8 +53,8 @@ void tc_canonical_free(TcCanonical *canonical);
 bool tc_surface_write(TcSurface surface, const char *canonical, size_t length, FILE *out,
                       TcSyntaxError *error);
 
-/* Prints a row in the notation: rho c!(a, f(b)), chr c(a, f(b)), tcalc's own
+/* Prints an atom in the notation: rho c!(a, f(b)), chr c(a, f(b)), tcalc's own
  * (c a (f b)).  Unknowns print as ?N in every notation. */
-void tc_surface_print_row(TcSurface surface, const TcTerms *terms, TcTerm row, FILE *out);
+void tc_surface_print_atom(TcSurface surface, const TcTerms *terms, TcTerm atom, FILE *out);
 
 #endif

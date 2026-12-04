@@ -1,6 +1,6 @@
 /* tcalc_decide_test.c - tc_decide, a firing decided over a host's store, with
- * a store of rows in an array: a match admitted and committed; a pattern that
- * does not meet its row; absence and counts read through the store's cursor;
+ * a store of atoms in an array: a match admitted and committed; a pattern that
+ * does not meet its atom; absence and counts read through the store's cursor;
  * takes that must be distinct occurrences; tells; and each way the host can
  * answer (its policy refuses, it fails after effects, its view is invalidated,
  * it cancels), with the store unchanged wherever the contract says so. */
@@ -18,14 +18,14 @@ static void check(bool ok, const char *what) {
     if (!ok) { printf("FAIL: tc_decide: %s\n", what); failures++; }
 }
 
-/* ---- A store of rows in an array; an occurrence is a row's index ---------- */
+/* ---- A store of atoms in an array; an occurrence is an index of the array ---- */
 
 typedef struct {
-    TcTerm row[32];
+    TcTerm atom[32];
     bool live[32];
     size_t n;
     TcCommitStatus answer;      /* what commit answers when not DONE */
-    long invalidate_after;      /* next fails INVALIDATED after this many rows; -1 never */
+    long invalidate_after;      /* next fails INVALIDATED after this many occurrences; -1 never */
     long budget;                /* spend cancels when it runs out; -1 never */
     int commits;
 } Store;
@@ -33,12 +33,12 @@ typedef struct {
 typedef struct { Store *s; size_t i; long yielded; } Cursor;
 
 static TcStoreStatus s_open(void *store, const TcTerms *t, TcTerm pattern, void **cursor) {
-    (void)t; (void)pattern;   /* every live row: a superset is fine */
+    (void)t; (void)pattern;   /* every live occurrence: a superset is fine */
     Cursor *c = malloc(sizeof *c);
     if (!c) return TC_STORE_NO_MEMORY;
     *c = (Cursor){store, 0, 0};
     *cursor = c;
-    return TC_STORE_ROW;
+    return TC_STORE_READY;
 }
 
 static TcStoreStatus s_next(void *cursor, TcOccurrence *occurrence) {
@@ -48,17 +48,17 @@ static TcStoreStatus s_next(void *cursor, TcOccurrence *occurrence) {
     if (c->i == c->s->n) return TC_STORE_END;
     *occurrence = c->i++;
     c->yielded++;
-    return TC_STORE_ROW;
+    return TC_STORE_READY;
 }
 
 static void s_close(void *cursor) { free(cursor); }
 
-static TcStoreStatus s_import(void *store, TcDecideScope *scope, TcTerms *t, TcOccurrence at, TcTerm *row) {
-    (void)scope; (void)t;   /* ground rows: nothing to open apart */
+static TcStoreStatus s_import(void *store, TcDecideScope *scope, TcTerms *t, TcOccurrence at, TcTerm *atom) {
+    (void)scope; (void)t;   /* ground atoms: nothing to open apart */
     Store *s = store;
     if (at >= s->n || !s->live[at]) return TC_STORE_INVALIDATED;
-    *row = s->row[at];
-    return TC_STORE_ROW;
+    *atom = s->atom[at];
+    return TC_STORE_READY;
 }
 
 static TcCommitStatus s_commit(void *store, const TcTerms *t, const TcOccurrence *taken, size_t ntaken,
@@ -68,7 +68,7 @@ static TcCommitStatus s_commit(void *store, const TcTerms *t, const TcOccurrence
     if (s->answer != TC_COMMIT_DONE) return s->answer;
     if (s->n + nmade > 32) return TC_COMMIT_NO_MEMORY;
     s->commits++;
-    for (size_t i = 0; i < nmade; i++) { s->row[s->n] = made[i]; s->live[s->n++] = true; }
+    for (size_t i = 0; i < nmade; i++) { s->atom[s->n] = made[i]; s->live[s->n++] = true; }
     for (size_t i = 0; i < ntaken; i++) s->live[taken[i]] = false;
     return TC_COMMIT_DONE;
 }
@@ -82,12 +82,12 @@ static int s_spend(void *store, uint64_t units) {
 }
 
 static TcStoreOps ops_of(Store *s) {
-    return (TcStoreOps){s, s_open, s_next, s_close, s_import, s_commit, s_spend};
+    return (TcStoreOps){s, s_open, s_next, s_close, s_import, s_commit, s_spend, NULL};
 }
 
 /* ---- Programs ---------------------------------------------------------------- */
 
-/* The program of TEXT, and its initial rows as the store's rows. */
+/* The program of TEXT, and its initial atoms as the store's atoms. */
 static TcProgram *program_of(const char *text, TcTerms **terms, Store *s) {
     TcDeclarations d;
     TcSyntaxError e;
@@ -100,22 +100,22 @@ static TcProgram *program_of(const char *text, TcTerms **terms, Store *s) {
                             .observe = TC_OBSERVE_RUN};
     TcOutcomes *first = tc_explore(p, &run);
     size_t count = 0;
-    const TcTerm *r = first && tc_outcomes_count(first) ? tc_outcome_rows(first, 0, &count) : NULL;
+    const TcTerm *r = first && tc_outcomes_count(first) ? tc_outcome_atoms(first, 0, &count) : NULL;
     *s = (Store){.answer = TC_COMMIT_DONE, .invalidate_after = -1, .budget = -1};
-    for (size_t i = 0; r && i < count && i < 32; i++) { s->row[i] = r[i]; s->live[i] = true; }
+    for (size_t i = 0; r && i < count && i < 32; i++) { s->atom[i] = r[i]; s->live[i] = true; }
     s->n = count < 32 ? count : 32;
     tc_outcomes_free(first);
     return p;
 }
 
-/* The occurrence of the store's first live row printed as TEXT. */
+/* The occurrence of the store's first live atom printed as TEXT. */
 static TcOccurrence find(const TcTerms *t, const Store *s, const char *text) {
     for (size_t i = 0; i < s->n; i++) {
         if (!s->live[i]) continue;
         char *buf = NULL; size_t len = 0;
         FILE *f = open_memstream(&buf, &len);
         if (!f) continue;
-        tc_print(t, s->row[i], f);
+        tc_print(t, s->atom[i], f);
         fclose(f);
         bool same = buf && strcmp(buf, text) == 0;
         free(buf);
@@ -153,7 +153,7 @@ int main(void) {
     if (p) {
         TcOccurrence sel[1] = {find(t, &s, "(token 1)")};
         check(decide(p, 0, &s, sel, 1, t, &nmade) == TC_DECIDED_ADMITTED && nmade == 1,
-              "a match is admitted and makes one row");
+              "a match is admitted and makes one atom");
         check(s.commits == 1 && live_count(&s, 1) && find(t, &s, "(got 1)") != 999,
               "the host committed: the token taken, (got 1) made");
         tc_program_free(p); tc_terms_free(t);
@@ -163,7 +163,7 @@ int main(void) {
     if (p) {
         TcOccurrence sel[1] = {find(t, &s, "(other 1)")};
         check(decide(p, 0, &s, sel, 1, t, &nmade) == TC_DECIDED_DECLINED && s.commits == 0 && live_count(&s, 1),
-              "a pattern that does not meet its row declines, the store unchanged");
+              "a pattern that does not meet its atom declines, the store unchanged");
         tc_program_free(p); tc_terms_free(t);
     }
 

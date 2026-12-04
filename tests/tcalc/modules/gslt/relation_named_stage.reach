@@ -1,4 +1,4 @@
--- A relation named like a stage of the call reading, r/1: its rows are apart from every clause's.
+-- A relation named like a stage of the call reading, r/1: its atoms are apart from every clause's.
 module ../refused_relation_stage.module
 sort Node
 depth 1

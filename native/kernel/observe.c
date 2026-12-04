@@ -1,5 +1,5 @@
 #include "observe.h"
-#include "../../vendor/tcalc-native/native/matching/native_component.h"
+#include "../tcalc/matching/native_component.h"
 #include <stdlib.h>
 struct CettaKernelObserveProgram { NmComponent component; };
 extern const uint8_t ck_observe_entry[],ck_observe_image[],ck_observe_image_end[],ck_observe_expected[],ck_observe_expected_end[];

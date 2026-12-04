@@ -1,6 +1,6 @@
 #ifndef CETTA_KERNEL_H
 #define CETTA_KERNEL_H
-#include "../../vendor/tcalc-native/native/matching/native_output.h"
+#include "../tcalc/matching/native_output.h"
 
 #ifdef __cplusplus
 extern "C" {

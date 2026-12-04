@@ -5,7 +5,7 @@
 
 static uint64_t rng=UINT64_C(0xe7037ed1a0b428db);
 static uint32_t random_word(void) { rng^=rng<<13;rng^=rng>>7;rng^=rng<<17;return (uint32_t)rng; }
-static uint32_t source(uint32_t row,uint32_t column) { return row|(column<<8); }
+static uint32_t source(uint32_t pattern,uint32_t column) { return pattern|(column<<8); }
 
 /* A C caller may keep all six SysV nonvolatile registers live across a call.
  * This probe supplies distinct values, checks them after execution and then
@@ -56,13 +56,13 @@ int main(void) {
     for (size_t i=1;i<6;++i) nodes[i]=(TcNode){.kind=TC_SYMBOL,.ground=true};
     uint32_t items[]={1,3,1,4,2,3,1,5};
     for (size_t i=6;i<10;++i) nodes[i]=(TcNode){.kind=TC_EXPRESSION,.ground=true,.length=2,.start=(uint32_t)(2*(i-6))};
-    uint32_t rows[]={6,6,7,8,9};
-    FlatPlan plan={.constant={1,5},.constants=2,.guards=1,.makes=2,.made_length={2},.made_rows=1};
+    uint32_t occurrences[]={6,6,7,8,9};
+    FlatPlan plan={.constant={1,5},.constants=2,.guards=1,.makes=2,.made_length={2},.made_atoms=1};
     plan.guard[0]=source(0,0)|(source(1,0)<<16);
     plan.make[0]=source(1,1);plan.make[1]=source(0,1);
     uint32_t stages[TC_BATCH_STAGE_WORDS*TC_BATCH_PATTERNS]={0};
     stages[TC_BATCH_LENGTH]=2;stages[TC_BATCH_HI1]=5;stages[TC_BATCH_TWIN]=UINT32_MAX;stages[TC_BATCH_GUARD_END]=1;
-    TcBatchInput in={nodes,10,items,8,rows,5,&plan,stages,1,1,TC_BATCH_ONE,4096,UINT64_MAX};
+    TcBatchInput in={nodes,10,items,8,occurrences,5,&plan,stages,1,1,TC_BATCH_ONE,4096,UINT64_MAX};
     uint32_t abi_cursor[TC_BATCH_CURSOR_WORDS]={0},abi_output[16]={0};
     TcBatchWork abi={abi_cursor,TC_BATCH_CURSOR_WORDS,abi_output,16,0,0,0,0};
     assert(tc_batch_valid(&in,&abi) && batch_abi_probe(&in,&abi) && abi.status==TC_BATCH_END);

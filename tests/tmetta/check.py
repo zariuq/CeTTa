@@ -374,7 +374,7 @@ def main():
     run(pln, [["()"], ["False"], ["(Error (max 1.5 0) (TypeMismatch Number %Undefined%))"]],
         profile="native")
     for profile in ("native", "eager"):
-        for name in ("transactions.metta", "stored_rows.metta", "imported_stored_rows.metta",
+        for name in ("transactions.metta", "stored_atoms.metta", "imported_stored_atoms.metta",
                      "conflicting_capture_candidate.metta", "module_directives.metta"):
             fixture = fixtures / name
             result = subprocess.run([binary, "--lang", "tmetta", "--profile", profile,

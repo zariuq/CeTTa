@@ -69,25 +69,25 @@ typedef struct {
     uint32_t same;    /* the first rule equal to this one up to renaming      */
 } TcStoredRule;
 
-/* A state: a bag of rows (tcalc_store.c, the table of states). */
+/* A state: a bag of atoms (tcalc_store.c, the table of states). */
 typedef struct {
     uint64_t hash;        /* its identity hash                                      */
-    uint64_t sum;         /* the sum of its rows of fixed terms' hashes, a copy
+    uint64_t sum;         /* the sum of its atoms of fixed terms' hashes, a copy
                              counted each time                                       */
-    uint32_t rows;        /* its rows of fixed terms: a map of (run, row) -> copies */
-    uint32_t size;        /* its rows, copies counted                               */
-    uint32_t loose, looses;  /* its rows with unknowns, canonical: in the loose pool */
+    uint32_t atoms;       /* its atoms of fixed terms: a map (run, atom) -> copies  */
+    uint32_t size;        /* its atoms, copies counted                              */
+    uint32_t loose, looses;  /* its atoms with unknowns, canonical: in the loose pool */
     uint32_t unknowns;    /* the unknowns they mention: 0 .. unknowns-1             */
     uint32_t parent;      /* the state it was made from, UINT32_MAX none            */
-    uint32_t diff, diffs; /* its rows of fixed terms changed from the parent's: the
-                             diffs (row, copies added) pairs from word diff of the
+    uint32_t diff, diffs; /* its atoms of fixed terms changed from the parent's: the
+                             diffs (atom, copies added) pairs from word diff of the
                              diff pool                                              */
 } TcState;
 
-/* A match at a state: a rule and the rows it selects for its take and read
- * patterns; whether it is admitted on its own, and then the state its firing
- * reaches on its own.  Each match is met once, as the interpretation counts
- * matches (TcMatches). */
+/* A match at a state: a rule and the occurrences it selects for its take and
+ * read patterns; whether it is admitted on its own, and then the state its
+ * firing reaches on its own.  Each match is met once, as the interpretation
+ * counts matches (TcMatches). */
 typedef struct {
     uint32_t rule;
     uint32_t start;       /* its selection in the selection pool: takes, then reads */

@@ -14,6 +14,6 @@
   "ordinary_c_sha256": "dbc6fdca406c23ab45a5b1e68dcffcdf771f886c1d66c15f60cf731abd2e87b4",
   "theorem_source_sha256": "a21122e06c5de35b7f18ceb5d5dbaede669067aae6466b1d25483991f753b9ef",
   "theorem_artifact_sha256": "ee20f232bba882c4de77fb4446da72fa7b55eddfce280edff173e494714f48f8",
-  "vendor_cesta_source_sha256": "09511f35d04e7ec92f43bfac8241bd7e564a2c35f99d7f3c232b385bbe136321",
+  "cesta_source_sha256": "09511f35d04e7ec92f43bfac8241bd7e564a2c35f99d7f3c232b385bbe136321",
   "lean_is_a_development_dependency_only": true
 }

@@ -79,7 +79,7 @@ def main():
     engines = {"compiled": args.cetta}
     if args.baseline:
         engines["baseline"] = args.baseline
-    catalogue = ROOT / "vendor/tcalc-reference/lean_rules/lean_kernel.tcalc"
+    catalogue = ROOT / "native/tcalc/reference/lean_rules/lean_kernel.tcalc"
     env = {**os.environ, "CETTA_LEAN_RULES": str(catalogue)}
     for key in ("CETTA_TCALC_POOL_STATS", "CETTA_TCALC_TRACE_FILE", "CETTA_TCALC_MATCHER",
                 "CETTA_TCALC_MATCHER_STATS", "CETTA_TCALC_PLAN_FILE"):

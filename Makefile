@@ -7,7 +7,7 @@ endif
 # Build through the bundled Cesta frontend. Its host compiler is independent
 # of the target compiler, which can also be used directly with CESTA_BUILD=0.
 CESTA_BUILD ?= 1
-CESTA_SOURCE ?= vendor/cesta
+CESTA_SOURCE ?= cesta
 CESTA_BOOTSTRAP_CC ?= gcc
 ifneq ($(origin CESTA_NATIVE_CC),command line)
 ifeq ($(origin CC),command line)
@@ -442,7 +442,7 @@ test-mork-shared-bridge: bridge-shared
 	@./runtime/test_mork_bridge_dynamic_load '$(abspath $(MORK_BRIDGE_LOADABLE_LIB))'
 
 ENABLE_DURABLE ?= 0
-SQLITE_PROVIDER ?= vendored
+SQLITE_PROVIDER ?= bundled
 DURABLE_CFLAGS := -DCETTA_BUILD_WITH_DURABLE=$(ENABLE_DURABLE)
 DURABLE_LDFLAGS :=
 DURABLE_SRC :=
@@ -451,9 +451,9 @@ $(error ENABLE_DURABLE must be 0 or 1)
 endif
 ifeq ($(ENABLE_DURABLE),1)
 DURABLE_SRC += src/durable_store.c src/durable_value.c src/supervisor.c
-ifeq ($(SQLITE_PROVIDER),vendored)
-DURABLE_CFLAGS += -Ivendor/sqlite -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DQS=0 -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_DEFAULT_MEMSTATUS=0
-DURABLE_SRC += vendor/sqlite/sqlite3.c
+ifeq ($(SQLITE_PROVIDER),bundled)
+DURABLE_CFLAGS += -Iext/sqlite -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DQS=0 -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_DEFAULT_MEMSTATUS=0
+DURABLE_SRC += ext/sqlite/sqlite3.c
 else ifeq ($(SQLITE_PROVIDER),system)
 ifeq ($(shell pkg-config --exists sqlite3 && echo yes),)
 $(error SQLITE_PROVIDER=system requires the sqlite3 development package)
@@ -461,7 +461,7 @@ endif
 DURABLE_CFLAGS += $(shell pkg-config --cflags sqlite3)
 DURABLE_LDFLAGS += $(shell pkg-config --libs sqlite3)
 else
-$(error SQLITE_PROVIDER must be vendored or system)
+$(error SQLITE_PROVIDER must be bundled or system)
 endif
 endif
 
@@ -806,6 +806,7 @@ SRC += src/shared_transition.c src/run_report.c src/run_cli.c src/run_observatio
 SRC += src/library_proc.c
 SRC += src/library_fs.c
 SRC += src/transform_tcalc.c
+SRC += src/term_equality.c
 SRC += src/transform_options.c
 SRC += src/tmetta_compile.c src/tmetta_vm.c src/tmetta_answers.c
 SRC += src/petta_priority_heap.c
@@ -2745,14 +2746,14 @@ LIB_TPTP_CONTEXTUAL_STAGE_RECEIPT_TEST_V1 = \
 	tests/langdef/tptp/lib_tptp_contextual_stage_receipt_v1.metta
 TPTP_OFFICIAL_SOURCE_KEYWORD_FIXTURE_V1 = tests/langdef/tptp/official_source_keyword_priority_v9200.p
 TPTP_OFFICIAL_INTERNAL_SOURCE_FIXTURE_V1 = tests/langdef/tptp/official_internal_source_compatibility_v9200.p
-# The TPTP grammar the reader is built from: the copy in vendor/tptp, or
+# The TPTP grammar the reader is built from: the copy in ext/tptp, or
 # another release's SyntaxBNF to check the reader against it.
-TPTP_OFFICIAL_SYNTAX_BNF_V1 ?= vendor/tptp/SyntaxBNF
+TPTP_OFFICIAL_SYNTAX_BNF_V1 ?= ext/tptp/SyntaxBNF
 TPTP_OFFICIAL_READER_PACK_V1 ?= runtime/tptp-official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/pack.sexpr
 TPTP_OFFICIAL_CORPUS_COMPATIBILITY_PACK_V1 ?= runtime/tptp-official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/corpus-compatible/pack.sexpr
 TPTP_OFFICIAL_CORPUS_COMPATIBILITY_SNAPSHOT_V1 ?= runtime/tptp-official-reader/f47940c43c23ed5ed8633a3b74a2847648d5ab794669430c8f0c38f138e61df6/corpus-compatible/tables.tpp1
 # The official reader the tptp module opens: each profile's frozen tables and
-# the compact morphisms checked against them, built from the vendored
+# the compact morphisms checked against them, built from the bundled
 # SyntaxBNF by the build, under the runtime root.
 TPTP_OFFICIAL_COMPACT_MANIFESTS_V1 = $(foreach snapshot,$(TPTP_OFFICIAL_STRICT_SNAPSHOT_V1) $(TPTP_OFFICIAL_CORPUS_COMPATIBILITY_SNAPSHOT_V1),$(dir $(snapshot))compact-v1/manifest $(dir $(snapshot))compact-v1/print-manifest)
 TPTP_OFFICIAL_READER_V1 = $(TPTP_OFFICIAL_STRICT_SNAPSHOT_V1) $(TPTP_OFFICIAL_CORPUS_COMPATIBILITY_SNAPSHOT_V1) $(TPTP_OFFICIAL_COMPACT_MANIFESTS_V1)
@@ -7017,6 +7018,33 @@ test-term-universe-collection-mutants: tests/support/mutate_term_universe_counts
 		fi; \
 	done; \
 	echo "PASS: the counting checks reject the hold, release, cascade and reuse mutants"
+
+# The dialects' equality on interned terms (src/term_equality.h): its laws and
+# each instance's rule over a corpus, the identity fact interning computes, and
+# the two places that disagreed with it, on both transform engines and with the
+# evaluator of unique answers off and forced: transform grouping a footprint's
+# takes by a hash HE's equality did not keep, and that evaluator's own
+# encodings of numbers and truths.
+TERM_EQUALITY_TEST_BIN = runtime/test_term_equality-$(BUILD_OBJ_TAG)
+$(TERM_EQUALITY_TEST_BIN): private CPPFLAGS += -DCETTA_RUNTIME_STATS_IMPL=1
+TERM_EQUALITY_TEST_SRC = tests/test_term_equality.c $(SYMBOL_STANDALONE_SRC) src/atom.c src/binding/frame_identity.c $(MATCH_STANDALONE_SRC) src/subst_tree.c src/term_canon.c src/variant_shape.c src/variant_instance.c src/term_universe.c src/shared_transition.c src/term_equality.c
+$(TERM_EQUALITY_TEST_BIN): $(TERM_EQUALITY_TEST_SRC) $(wildcard src/*.h src/binding/*.h) $(BUILD_CONFIG_HEADER)
+	@mkdir -p runtime
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ $(TERM_EQUALITY_TEST_SRC) $(LDFLAGS)
+
+.PHONY: test-term-equality
+test-term-equality: $(TERM_EQUALITY_TEST_BIN) $(BIN) tests/he/term_equality.metta tests/he/term_equality.expected \
+		tests/petta/term_equality.metta tests/petta/term_equality.expected
+	@$(call cetta_exec,./$(TERM_EQUALITY_TEST_BIN))
+	@set -eu; for engine in direct tcalc; do for evaluate in 0 always; do \
+		for lang in he petta; do \
+			out=runtime/term_equality-$$lang-$$engine-$$evaluate.out; \
+			CETTA_TRANSFORM_ENGINE=$$engine CETTA_TCALC_EVAL=$$evaluate \
+				$(call cetta_exec,./$(BIN)) --lang $$lang --profile extended tests/$$lang/term_equality.metta > $$out; \
+			diff -u tests/$$lang/term_equality.expected $$out; \
+		done; \
+	done; done
+	@echo "PASS: HE's and PeTTa's equality in transform's takes and in unique answers, on both engines, the evaluator off and forced"
 
 test-term-universe-collection: $(TERM_UNIVERSE_COLLECTION_TEST_BIN) $(BIN) \
 		$(foreach t,$(TERM_UNIVERSE_COLLECTION_PROGRAMS),tests/petta/$(t).metta tests/petta/$(t).expected)
@@ -19256,6 +19284,7 @@ NORMAL_TEST_TARGETS := \
 	test-petta-step-rules \
 	test-transform-he \
 	test-transform-profiles \
+	test-term-equality \
 	test-language-versions \
 	test-prime-normal-fixtures \
 	test-prepared-bound-heads \
@@ -49784,12 +49813,12 @@ test-run-guard:
 test-run-cli: test-run-guard
 
 # The SQLite amalgamation is compiled with its own upstream warning policy.
-vendor/sqlite/sqlite3.$(BUILD_OBJ_TAG).o vendor/sqlite/sqlite3.$(BUILD_OBJ_TAG).stage0.o vendor/sqlite/sqlite3.$(BUILD_OBJ_TAG).runtime-stats.o: CFLAGS := $(filter-out -Werror -O3,$(CFLAGS)) -O2
+ext/sqlite/sqlite3.$(BUILD_OBJ_TAG).o ext/sqlite/sqlite3.$(BUILD_OBJ_TAG).stage0.o ext/sqlite/sqlite3.$(BUILD_OBJ_TAG).runtime-stats.o: CFLAGS := $(filter-out -Werror -O3,$(CFLAGS)) -O2
 
 .PHONY: test-supervise
 ifeq ($(ENABLE_DURABLE),1)
-SUPERVISOR_TEST_SQLITE_OBJ = $(if $(filter vendored,$(SQLITE_PROVIDER)),runtime/sqlite-supervisor-test.o,)
-runtime/sqlite-supervisor-test.o: vendor/sqlite/sqlite3.c vendor/sqlite/sqlite3.h
+SUPERVISOR_TEST_SQLITE_OBJ = $(if $(filter bundled,$(SQLITE_PROVIDER)),runtime/sqlite-supervisor-test.o,)
+runtime/sqlite-supervisor-test.o: ext/sqlite/sqlite3.c ext/sqlite/sqlite3.h
 	@mkdir -p runtime
 	$(CC) -O2 -std=c11 -pthread -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DQS=0 -DSQLITE_OMIT_SHARED_CACHE -DSQLITE_DEFAULT_MEMSTATUS=0 -c $< -o $@
 
@@ -51008,6 +51037,59 @@ $(TRANSFORM_FUEL_TEST): tests/support/test_transform_fuel.c $(EMBED_OBJ) $(EMBED
 test-transform-fuel: $(TRANSFORM_FUEL_TEST)
 	@$(call cetta_exec,./$(TRANSFORM_FUEL_TEST))
 test-petta-transform test-all: test-transform-fuel
+
+# A firing commits against the store it is validated on: every atom it reads
+# is stored at its commit, every condition it asked (absent, unique,
+# collect) answers there as it did, a prepared take is refused as remove-atom
+# is, and its takes and the atoms it makes in a destination space commit
+# together or not at all.  The fixtures answer alike on both engines, with
+# and without match receipts and the reference cursor, PeTTa in both
+# profiles, and with the authored libraries (tests/reference's HE library,
+# lib_transform_swi and lib_transform_specs); a host refusal at each removal
+# call a commit makes, and at each addition a firing into a space makes,
+# leaves the store as it was.
+TRANSFORM_COMMIT_FAULT_TEST = runtime/test_transform_commit_faults-$(EMBED_TAG)
+$(TRANSFORM_COMMIT_FAULT_TEST): tests/support/test_transform_commit_faults.c src/embedding.c $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS)
+	@set -eu; \
+	tmp_out=$$(mktemp "runtime/.cetta-transform-commit-faults.XXXXXX"); \
+	trap 'rm -f "$$tmp_out"' EXIT INT TERM; \
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -o "$$tmp_out" $< $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(LDFLAGS); \
+	mv "$$tmp_out" "$@"
+.PHONY: test-transform-commit
+test-transform-commit: $(BIN) $(TRANSFORM_COMMIT_FAULT_TEST) \
+		tests/he/transform_commit.metta tests/he/transform_commit.expected \
+		tests/petta/transform_commit.metta tests/petta/transform_commit.expected \
+		tests/reference/lib_transform_he.metta lib/petta/lib_transform_swi.metta \
+		lib/petta/lib_transform_specs.metta
+	@$(call cetta_exec,./$(TRANSFORM_COMMIT_FAULT_TEST))
+	@set -eu; for engine in direct tcalc; do for receipts in 0 1; do for reference in 0 1; do \
+		run="CETTA_TRANSFORM_ENGINE=$$engine CETTA_TRANSFORM_TCALC_RECEIPTS=$$receipts CETTA_TRANSFORM_CURSOR_REFERENCE=$$reference"; \
+		out=runtime/transform_commit-he-$$engine-$$receipts-$$reference.out; \
+		env $$run $(CETTA_BIN_INVOKE) --lang he --profile extended tests/he/transform_commit.metta > $$out 2>&1; \
+		diff -u tests/he/transform_commit.expected $$out; \
+		for profile in stable extended; do \
+			if [ $$profile = extended ]; then flag="--profile extended"; else flag=; fi; \
+			out=runtime/transform_commit-petta-$$profile-$$engine-$$receipts-$$reference.out; \
+			env $$run $(CETTA_BIN_INVOKE) --lang petta $$flag tests/petta/transform_commit.metta > $$out 2>&1; \
+			diff -u tests/petta/transform_commit.expected $$out; \
+		done; \
+	done; done; done
+	@set -eu; \
+	{ echo '!(import! &self ../tests/reference/lib_transform_he.metta)'; cat tests/he/transform_commit.metta; } \
+		> runtime/transform_commit.reference.metta; \
+	CETTA_TRANSFORM_TRACE=1 $(CETTA_BIN_INVOKE) --lang he runtime/transform_commit.reference.metta \
+		> runtime/transform_commit-he-reference.out 2> runtime/transform_commit-he-reference.trace; \
+	tail -n +2 runtime/transform_commit-he-reference.out | diff -u tests/he/transform_commit.expected -; \
+	! grep -q '^\[transform\]' runtime/transform_commit-he-reference.trace; \
+	for library in lib_transform_swi lib_transform_specs; do \
+		sed -e "s#(library lib_transform)#(library $$library)#" tests/petta/transform_commit.metta \
+			> runtime/transform_commit.$$library.metta; \
+		$(CETTA_BIN_INVOKE) --lang petta runtime/transform_commit.$$library.metta \
+			> runtime/transform_commit-petta-$$library.out 2>&1; \
+		diff -u tests/petta/transform_commit.expected runtime/transform_commit-petta-$$library.out; \
+	done
+	@echo "PASS: reads and conditions are checked at the commit, and takes and makes commit together, in HE and PeTTa, on both engines and in the authored libraries"
+test-transform-he test-petta-transform: test-transform-commit
 
 .PHONY: test-mm0-textual-corpus-manifest-v1
 test-mm0-textual-corpus-manifest-v1:

@@ -1,5 +1,5 @@
 #include "pair.h"
-#include "../../vendor/tcalc-native/native/matching/native_component.h"
+#include "../tcalc/matching/native_component.h"
 #include <stdlib.h>
 
 struct CettaKernelPairProgram { NmComponent component,word; };

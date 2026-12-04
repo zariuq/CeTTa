@@ -76,12 +76,12 @@ static void load(Fixture *fixture, const char *text) {
  * payload. Numeric equality alone cannot establish retained ownership. */
 static void check(Fixture *fixture, const char *name, Atom *value, void *resource) {
     assert(disposed == 0u);
-    Atom *row = atom_expr2(&fixture->persistent,
-        atom_symbol(&fixture->persistent, "HandleProbeRow"), value);
-    space_add(&fixture->runtime.space, row);
-    assert(ask(fixture, "(match &self (HandleProbeRow $x) found)"));
+    Atom *stored = atom_expr2(&fixture->persistent,
+        atom_symbol(&fixture->persistent, "HandleProbeStored"), value);
+    space_add(&fixture->runtime.space, stored);
+    assert(ask(fixture, "(match &self (HandleProbeStored $x) found)"));
     Atom *fired = ask(fixture,
-        "(transform &self (take (HandleProbeRow $x)) (HandleProbeNext $x) &self)");
+        "(transform &self (take (HandleProbeStored $x)) (HandleProbeNext $x) &self)");
     if (!fired) fprintf(stderr, "transform failed at %s\n", name);
     assert(fired);
     Atom *made = ask(fixture,
@@ -94,7 +94,7 @@ static void check(Fixture *fixture, const char *name, Atom *value, void *resourc
     if (payload->kind == ATOM_EXPR && atom_is_symbol(payload->expr.elems[0], "NativeHandle"))
         assert(cetta_native_handle_get_owned(&fixture->runtime.libraries, payload,
             "probe.handle") == resource);
-    assert(!ask(fixture, "(match &self (HandleProbeRow $x) remained)"));
+    assert(!ask(fixture, "(match &self (HandleProbeStored $x) remained)"));
     assert(ask(fixture, "(remove-atom &self (HandleProbeNext $x))"));
 }
 

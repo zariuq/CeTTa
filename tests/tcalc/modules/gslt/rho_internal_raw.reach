@@ -1,5 +1,5 @@
 -- {0, 0} has only moves within its class (the laws of the bag and its unit): under raw search, whether a
--- path of one move exists (marker moves: a row reached with no move left).
+-- path of one move exists (marker moves: a term reached with no move left).
 module Rho.module
 sort Proc
 depth 1

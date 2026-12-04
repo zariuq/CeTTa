@@ -1,4 +1,4 @@
-; The same, but the first row is read as (p b): the unknown is b, the row is
+; The same, but the first atom is read as (p b): the unknown is b, the atom is
 ; (q b), and the guard never fires.
 (step one)
 (p $u)

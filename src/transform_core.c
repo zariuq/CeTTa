@@ -9,6 +9,7 @@
 #include "space_match_scan.h"
 #include "stats.h"
 #include "symbol.h"
+#include "term_equality.h"
 #include "term_universe.h"
 #include "generated/transform_engine_names.generated.h"
 
@@ -579,13 +580,30 @@ static bool tf_plan_select(const TfPlanner *planner, TfPlan *plan,
 
 /* ── Proposal ──────────────────────────────────────────────────────────── */
 
+/* A footprint entry: an atom the firing reads or takes (or, proposing, a let's
+ * answer), or a condition its walk asked (absent, unique, collect), which the
+ * commit asks again where its space has changed since (tf_conditions_hold). */
 typedef struct {
     TfKind access;
-    uint32_t receipt; /* one-based ephemeral match witness, zero when absent */
-    Atom *space_ref;
+    union {
+        uint32_t receipt;  /* a read or take: one-based ephemeral match
+                            * witness, zero when absent */
+        uint32_t conjunct; /* a condition: its position in the firing's plan */
+    };
+    union {
+        Atom *space_ref;   /* the space as the conjunct names it */
+        uint64_t revision; /* a condition: its space's revision when asked;
+                            * the plan's conjunct names the space */
+    };
     Space *space;
-    Atom *atom;
+    Atom *atom;            /* a condition: the pattern it asked, under the
+                            * firing's bindings; a collect's
+                            * (PATTERN COLLECTION) */
 } TfEntry;
+
+static inline bool tf_condition_kind(TfKind kind) {
+    return kind == TF_ABSENT || kind == TF_UNIQUE || kind == TF_COLLECT;
+}
 
 typedef struct {
     TfEntry *items;
@@ -595,12 +613,12 @@ typedef struct {
 typedef struct {
     TfEntries entries;
     Atom *instance;
-} TfRow;
+} TfFiring;
 
 typedef struct {
     TfEntries kernel;
-    TfRow *rows;
-    size_t row_len;
+    TfFiring *firings;
+    size_t firing_len;
     Atom *extension_basis;
 } TfCandidate;
 
@@ -612,11 +630,7 @@ typedef enum {
     TF_INTERRUPTED, /* the host records fuel/cancellation separately */
 } TfStatus;
 
-typedef struct {
-    Atom *space_ref;
-    Atom *count;
-    bool split;
-} TfDestination;
+typedef struct TfDestination TfDestination;
 
 typedef struct {
     const CettaTransformHost *host;
@@ -626,7 +640,7 @@ typedef struct {
     Atom *template_atom;
     BindingsBuilder builder;
     CettaFrameIdentityScope *scope;
-    TfEntries entries;      /* the footprint of the row being proposed */
+    TfEntries entries;      /* the footprint of the firing being proposed */
     Atom **met_parts;       /* the stored atoms a joint match's parts met,
                              * during its visit: NULL for a ground one */
     size_t met_len;
@@ -634,14 +648,24 @@ typedef struct {
                              * when it has variables: what a read or take of
                              * it reads or takes, whatever the pattern made
                              * of its variables */
-    bool extension;         /* proposing the rows of an `all` */
+    bool extension;         /* proposing the firings of an `all` */
+    bool bag;               /* the consumer takes every answer as a bag: the
+                             * order of the matches is free */
+    bool conditions_asked_again; /* code runs between the walk and the
+                             * commit (a let): the conditions the walk asks
+                             * are kept in the footprint for the commit */
+    bool conditions_kept;   /* some candidate's footprint keeps one */
     size_t extension_start; /* entries before the extension */
-    TfRow *rows;            /* the extension rows of the current kernel match */
-    size_t row_len, row_cap;
+    TfFiring *firings;      /* the extension firings of the current kernel match */
+    size_t firing_len, firing_cap;
     TfCandidate *candidates;/* kept when a let may run code: validated after;
                              * otherwise the first that validates, committed
                              * after the proposal has released its readers */
     size_t candidate_len, candidate_cap;
+    uint64_t read_clock;    /* the prefix-epoch clock when the firing's walk
+                             * began: no atom has left a space whose prefix
+                             * epoch is older, so every atom the walk read
+                             * there is still stored */
     bool effects;           /* code ran: a decline is no longer possible */
     bool interrupted;
     bool committing;        /* the atomic transition was paid before its writes */
@@ -656,8 +680,6 @@ typedef struct {
     struct TfReadyReceipt *ready;
     TfDestination *destination;
     struct TfAnswers *reads_answers; /* reads only: each kernel match's instance */
-    bool bag;               /* the consumer takes every answer as a bag: the
-                             * order of the matches is free */
     Atom **proposals;       /* (tf:cand GUIDE), in the answer arena */
     size_t proposal_len, proposal_cap;
     Atom *answer;
@@ -679,11 +701,11 @@ static bool tf_spend(TfFire *f) {
     return true;
 }
 
-/* A PeTTa read or take meets a stored row as PeTTa's match does: a cell of
+/* A PeTTa read or take meets a stored atom as PeTTa's match does: a cell of
  * a list whose rest is not yet known (PeTTa's [H|T]) is the list it spells,
  * and meets a flat list there, binding its rest; a `cons` written in a
- * pattern or a row is data.  Until a process has built a cell no value holds
- * one, and the match is structural.  HE matches structurally. */
+ * pattern or a stored atom is data.  Until a process has built a cell no
+ * value holds one, and the match is structural.  HE matches structurally. */
 static bool tf_match_in(TfFire *f, Arena *arena, Atom *left, Atom *right) {
     if (f->host->dialect == CETTA_TRANSFORM_DIALECT_PETTA &&
         petta_semantics_open_cons_built())
@@ -721,23 +743,37 @@ static Atom *tf_apply(TfFire *f, Atom *atom) {
     return bindings_apply(tf_bindings(f), f->scratch, atom);
 }
 
+/* The condition at plan position AT held when the walk asked ASKED of its
+ * space at REVISION: kept in the footprint, so the commit asks it again
+ * where that space has changed since (tf_conditions_hold). */
+static bool tf_keep_condition(TfFire *f, size_t at, const TfConjunct *c,
+                              Atom *asked, uint64_t revision) {
+    if (!asked || at > UINT32_MAX ||
+        !tf_entries_push(&f->entries, (TfEntry){
+            .access = c->kind, .conjunct = (uint32_t)at,
+            .revision = revision, .space = c->space, .atom = asked}))
+        return false;
+    f->conditions_kept = true;
+    return true;
+}
+
 typedef TfStatus (*TfVisit)(TfFire *f, void *data);
 
-/* ── A leg's rows tested before they are matched ───────────────────────── */
+/* ── A leg's atoms tested before they are matched ──────────────────────── */
 
 /* The lets that follow a read or take and are tests of integers (the host's
- * guard_filter) can be put to a row of the leg as the row is stored: the
- * integers they compare are known before the leg or stand in the row's own
- * elements.  A row a test certainly refuses is passed over with nothing
- * decoded, matched or bound; every other row (one the tests pass, or one
- * they cannot read: a row with variables, a value that is no integer, a
+ * guard_filter) can be put to an atom of the leg as the atom is stored: the
+ * integers they compare are known before the leg or stand in the atom's own
+ * elements.  An atom a test certainly refuses is passed over with nothing
+ * decoded, matched or bound; every other atom (one the tests pass, or one
+ * they cannot read: an atom with variables, a value that is no integer, a
  * result outside the 64-bit integers, a division the dialect rounds or
  * refuses in its own way) is matched and its lets evaluated as always, so
  * the tests only ever skip what the lets would refuse. */
 typedef struct {
     bool known;      /* fixed before the leg */
     int64_t value;
-    uint32_t element;/* else the row's element at this place */
+    uint32_t element;/* else the atom's element at this place */
 } TfPretestValue;
 
 typedef struct {
@@ -753,13 +789,13 @@ typedef struct {
 } TfPretest;
 
 static bool tf_pretest_read(const TfPretestValue *value,
-                            const TermUniverse *universe, AtomId row,
+                            const TermUniverse *universe, AtomId stored,
                             int64_t *out) {
     if (value->known) {
         *out = value->value;
         return true;
     }
-    AtomId id = tu_child(universe, row, value->element);
+    AtomId id = tu_child(universe, stored, value->element);
     if (id == CETTA_ATOM_ID_NONE || tu_kind(universe, id) != ATOM_GROUNDED ||
         tu_ground_kind(universe, id) != GV_INT)
         return false;
@@ -768,16 +804,16 @@ static bool tf_pretest_read(const TfPretestValue *value,
 }
 
 static bool tf_pretest_side(const TfPretestTest *test, unsigned side,
-                            const TermUniverse *universe, AtomId row,
+                            const TermUniverse *universe, AtomId stored,
                             int64_t *out) {
     int64_t a = 0, b = 0;
-    if (!tf_pretest_read(&test->value[side][0], universe, row, &a))
+    if (!tf_pretest_read(&test->value[side][0], universe, stored, &a))
         return false;
     if (test->as[side] == CETTA_NATIVE_INT_VALUE) {
         *out = a;
         return true;
     }
-    if (!tf_pretest_read(&test->value[side][1], universe, row, &b))
+    if (!tf_pretest_read(&test->value[side][1], universe, stored, &b))
         return false;
     switch (test->as[side]) {
     case CETTA_NATIVE_INT_SUM:
@@ -798,21 +834,21 @@ static bool tf_pretest_side(const TfPretestTest *test, unsigned side,
     return false;
 }
 
-/* Whether a test certainly refuses the stored row. */
+/* Whether a test certainly refuses the stored atom. */
 static bool tf_pretest_refuses(const TfPretest *pretest,
-                               const TermUniverse *universe, AtomId row) {
-    if (!universe || row == CETTA_ATOM_ID_NONE || !tu_hdr(universe, row) ||
-        tu_kind(universe, row) != ATOM_EXPR || tu_has_vars(universe, row) ||
-        tu_petta_value_representation(universe, row) != PETTA_VALUE_ORDINARY ||
-        tu_arity(universe, row) != pretest->arity)
+                               const TermUniverse *universe, AtomId stored) {
+    if (!universe || stored == CETTA_ATOM_ID_NONE || !tu_hdr(universe, stored) ||
+        tu_kind(universe, stored) != ATOM_EXPR || tu_has_vars(universe, stored) ||
+        tu_petta_value_representation(universe, stored) != PETTA_VALUE_ORDINARY ||
+        tu_arity(universe, stored) != pretest->arity)
         return false;
     for (size_t i = 0u; i < pretest->len; i++) {
         const TfPretestTest *test = &pretest->tests[i];
         int64_t left = 0, right = 0;
         /* A test that cannot be read decides nothing, and neither does any
          * after it: the lets are evaluated in their order. */
-        if (!tf_pretest_side(test, 0u, universe, row, &left) ||
-            !tf_pretest_side(test, 1u, universe, row, &right))
+        if (!tf_pretest_side(test, 0u, universe, stored, &left) ||
+            !tf_pretest_side(test, 1u, universe, stored, &right))
             return false;
         bool met = test->op == CETTA_NATIVE_FILTER_LESS ? left < right
             : test->op == CETTA_NATIVE_FILTER_NOT_LESS ? !(left < right)
@@ -834,7 +870,7 @@ static bool tf_pretest_refuses(const TfPretest *pretest,
  * in declaration order, as `match` reads them; `visit` sees the bindings the
  * match adds, which are undone after it.  EXACT: only the stored atoms that
  * are the pattern, the same atom or the same but for the names of its
- * variables.  PRETEST, when given: the rows it certainly refuses are passed
+ * variables.  PRETEST, when given: the atoms it certainly refuses are passed
  * over unmatched (tf_pretest_refuses). */
 static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
                               bool exact, const TfPretest *pretest,
@@ -842,10 +878,10 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
     if (!space)
         return TF_CONTINUE; /* an empty location */
     Atom *resolved = atom_has_vars(pattern) ? tf_apply(f, pattern) : pattern;
-    /* A contextual row can refine its stored skeleton when opened, so its
-     * scan reads every row. */
-    Atom *selected = f->host->logic && f->host->logic->open_row
-        ? atom_var_with_id(f->scratch, "row", fresh_var_id())
+    /* A contextual atom can refine its stored skeleton when opened, so its
+     * scan reads every atom. */
+    Atom *selected = f->host->logic && f->host->logic->open_atom
+        ? atom_var_with_id(f->scratch, "stored", fresh_var_id())
         : resolved;
     SpaceMatchScan scan;
     if (!selected ||
@@ -858,28 +894,28 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
     bool lends_kept = f->borrow_match && space_match_scan_lends_kept(&scan);
     for (;;) {
         if (!tf_spend(f)) { status = TF_INTERRUPTED; break; }
-        SpaceMatchScanRow row;
-        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &row);
+        SpaceMatchScanRow occurrence;
+        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &occurrence);
         if (step == SPACE_MATCH_SCAN_END)
             break;
         if (step != SPACE_MATCH_SCAN_ROW) {
             status = f->effects ? TF_ERROR : TF_FAIL;
             break;
         }
-        /* The row as stored first: a row the tests refuse is not lent. */
+        /* The atom as stored first: an atom the tests refuse is not lent. */
         if (pretest && !f->host->logic &&
             tf_pretest_refuses(pretest, space_match_scan_universe(&scan),
-                               row.id))
+                               occurrence.id))
             continue;
-        Atom *candidate = space_match_scan_row_stored(&scan, row);
-        CettaIndex position = f->borrow_match ? row.index : 0u;
+        Atom *candidate = space_match_scan_row_stored(&scan, occurrence);
+        CettaIndex position = f->borrow_match ? occurrence.index : 0u;
         if (!candidate || (exact && !atom_alpha_eq(candidate, resolved)))
             continue;
         Atom *open = NULL;
         uint32_t mark = bindings_builder_save(&f->builder);
-        if (f->host->logic && f->host->logic->open_row) {
+        if (f->host->logic && f->host->logic->open_atom) {
             open = candidate;
-            int opened = f->host->logic->open_row(f->host->context, f->scratch, &f->builder, candidate, &candidate);
+            int opened = f->host->logic->open_atom(f->host->context, f->scratch, &f->builder, candidate, &candidate);
             if (opened != 1) {
                 bindings_builder_rollback(&f->builder, mark);
                 if (opened != 0) { f->interrupted = true; status = TF_INTERRUPTED; break; }
@@ -974,8 +1010,8 @@ static TfStatus tf_each_query(TfFire *f, const TfConjunct *c, TfVisit visit,
 
 static TfStatus tf_walk(TfFire *f, size_t at);
 static bool tf_pretest_build(TfFire *f, size_t at, TfPretest *pretest);
-static TfStatus tf_candidate(TfFire *f, TfEntries *kernel, TfRow *rows,
-                             size_t row_len);
+static TfStatus tf_candidate(TfFire *f, TfEntries *kernel, TfFiring *firings,
+                             size_t firing_len);
 
 /* ── Reads by the native query engine ──────────────────────────────────────
  * The step's reads are the native query engine's joins (native_query.h): a
@@ -985,7 +1021,7 @@ static TfStatus tf_candidate(TfFire *f, TfEntries *kernel, TfRow *rows,
  * every answer as a bag, with no first match selected, and the conditions
  * whose verdict no order changes.  Proposals, firings and collections read in
  * the occurrence order, which decides which branch takes an atom first and
- * what a collection holds.  The engine declines rows it cannot read by ids,
+ * what a collection holds.  The engine declines atoms it cannot read by ids,
  * which the occurrence cursors then read. */
 
 enum { TF_NATIVE_LEGS = 16u };
@@ -999,9 +1035,9 @@ static size_t tf_phase_end(const TfFire *f) {
     return f->plan.len;
 }
 
-/* One integer of a test, as the rows of the leg at PATTERN give it: known
+/* One integer of a test, as the atoms of the leg at PATTERN give it: known
  * already (an integer written in the test, or a variable an earlier
- * conjunct bound to one), or the row's element where PATTERN has the
+ * conjunct bound to one), or the atom's element where PATTERN has the
  * variable.  False for anything else. */
 static bool tf_pretest_value(TfFire *f, Atom *pattern, Atom *operand,
                              TfPretestValue *value) {
@@ -1036,8 +1072,8 @@ static bool tf_pretest_operand(TfFire *f, Atom *pattern, Atom *operand,
         tf_pretest_value(f, pattern, operand->expr.elems[2], &value[1]);
 }
 
-/* The tests the rows of the leg at AT can be put to: the lets right after
- * it, in order, up to the first that is no test of integers the rows give.
+/* The tests the atoms of the leg at AT can be put to: the lets right after
+ * it, in order, up to the first that is no test of integers the atoms give.
  * False when there is none. */
 static bool tf_pretest_build(TfFire *f, size_t at, TfPretest *pretest) {
     const TfConjunct *c = &f->plan.items[at];
@@ -1236,7 +1272,7 @@ static TfStatus tf_native_legs(TfFire *f, size_t at, bool *handled) {
                 tf_entries_push(&f->entries, (TfEntry){
                     .access = c->access, .space_ref = c->space_ref, .space = c->space, .atom = atom});
         }
-        /* The engine and match agree on ground rows; a disagreement is a
+        /* The engine and match agree on ground atoms; a disagreement is a
          * failure of the realization, which declines while nothing ran. */
         status = bound ? tf_walk(f, after) : (f->effects ? TF_ERROR : TF_FAIL);
         f->entries.len = entries_before;
@@ -1631,7 +1667,8 @@ static bool tf_candidate_cursor_open(
         space_match_scan_init_empty(&cursor->levels[i].active);
         /* Capture every level's frontier before the first publication.  The
          * unstarted scan is never advanced; each entry clones its pinned
-         * rows and selection state, including after the space detaches. */
+         * occurrences and selection state, including after the space
+         * detaches. */
         if (c->space && space_match_scan_open(&cursor->levels[i].unstarted,
                 c->space, &cursor->scratch, c->pattern,
                 SPACE_MATCH_SCAN_INDEX_ORDER, NULL) != SPACE_MATCH_CURSOR_READY) {
@@ -1753,9 +1790,9 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
             failure = TF_INTERRUPTED;
             break;
         }
-        SpaceMatchScanRow row;
+        SpaceMatchScanRow occurrence;
         SpaceMatchScanStep step = c->space
-            ? space_match_scan_next_row(&level->active, &row)
+            ? space_match_scan_next_row(&level->active, &occurrence)
             : SPACE_MATCH_SCAN_END;
         if (step != SPACE_MATCH_SCAN_ROW && step != SPACE_MATCH_SCAN_END) {
             failure = TF_FAIL;
@@ -1778,10 +1815,10 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
             continue;
         }
         cetta_runtime_stats_add(
-            CETTA_RUNTIME_COUNTER_TRANSFORM_CURSOR_SCAN_ROW, 1u);
-        Atom *candidate = space_match_scan_row_stored(&level->active, row);
+            CETTA_RUNTIME_COUNTER_TRANSFORM_CURSOR_SCAN_OCCURRENCE, 1u);
+        Atom *candidate = space_match_scan_row_stored(&level->active, occurrence);
         if (transform_trace()) {
-            fprintf(stderr, "[transform] candidate cursor row %zu ", at);
+            fprintf(stderr, "[transform] candidate cursor occurrence %zu ", at);
             atom_print(candidate, stderr);
             fprintf(stderr, "\n");
         }
@@ -1908,51 +1945,51 @@ static TfStatus tf_finish(TfFire *f) {
     }
     if (!f->extension) {
         TfEntries kernel = f->entries;
-        TfRow row = {{NULL, 0u, 0u}, instance};
-        return tf_candidate(f, &kernel, &row, 1u);
+        TfFiring firing = {{NULL, 0u, 0u}, instance};
+        return tf_candidate(f, &kernel, &firing, 1u);
     }
-    if (f->row_len == f->row_cap) {
-        size_t cap = f->row_cap ? f->row_cap * 2u : 8u;
-        TfRow *rows = cetta_realloc(f->rows, cap * sizeof(*rows));
-        if (!rows)
+    if (f->firing_len == f->firing_cap) {
+        size_t cap = f->firing_cap ? f->firing_cap * 2u : 8u;
+        TfFiring *firings = cetta_realloc(f->firings, cap * sizeof(*firings));
+        if (!firings)
             return f->effects ? TF_ERROR : TF_FAIL;
-        f->rows = rows;
-        f->row_cap = cap;
+        f->firings = firings;
+        f->firing_cap = cap;
     }
     size_t own = f->entries.len - f->extension_start;
-    TfRow row = {{NULL, 0u, 0u}, instance};
+    TfFiring firing = {{NULL, 0u, 0u}, instance};
     for (size_t i = 0u; i < own; i++)
-        if (!tf_entries_push(&row.entries,
+        if (!tf_entries_push(&firing.entries,
                              f->entries.items[f->extension_start + i]))
             return f->effects ? TF_ERROR : TF_FAIL;
-    f->rows[f->row_len++] = row;
+    f->firings[f->firing_len++] = firing;
     return TF_CONTINUE;
 }
 
-static void tf_rows_free(TfRow *rows, size_t len) {
+static void tf_firings_free(TfFiring *firings, size_t len) {
     for (size_t i = 0u; i < len; i++)
-        free(rows[i].entries.items);
+        free(firings[i].entries.items);
 }
 
 /* The kernel match is complete: every extension of it forms one candidate. */
 static TfStatus tf_extend(TfFire *f, size_t at) {
-    TfRow *saved_rows = f->rows;
-    size_t saved_len = f->row_len, saved_cap = f->row_cap;
-    f->rows = NULL;
-    f->row_len = f->row_cap = 0u;
+    TfFiring *saved_firings = f->firings;
+    size_t saved_len = f->firing_len, saved_cap = f->firing_cap;
+    f->firings = NULL;
+    f->firing_len = f->firing_cap = 0u;
     f->extension = true;
     f->extension_start = f->entries.len;
     TfStatus status = tf_walk(f, at);
     f->extension = false;
     if (status == TF_CONTINUE) {
         TfEntries kernel = f->entries;
-        status = tf_candidate(f, &kernel, f->rows, f->row_len);
+        status = tf_candidate(f, &kernel, f->firings, f->firing_len);
     }
-    tf_rows_free(f->rows, f->row_len);
-    free(f->rows);
-    f->rows = saved_rows;
-    f->row_len = saved_len;
-    f->row_cap = saved_cap;
+    tf_firings_free(f->firings, f->firing_len);
+    free(f->firings);
+    f->firings = saved_firings;
+    f->firing_len = saved_len;
+    f->firing_cap = saved_cap;
     return status;
 }
 
@@ -2098,17 +2135,25 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
                              tf_after_match, &step);
     }
     case TF_ABSENT: {
+        uint64_t revision = space_revision(c->space);
         TfFound found = {.limit = 1u, .conjunct = c};
         TfStatus status = tf_condition(f, c, &found);
         bool any = found.len != 0u;
         tf_found_free(&found);
         if (status != TF_CONTINUE || any)
             return status;
-        return tf_walk(f, at + 1u);
+        if (!f->conditions_asked_again)
+            return tf_walk(f, at + 1u);
+        size_t entries_before = f->entries.len;
+        status = tf_keep_condition(f, at, c, tf_apply(f, c->pattern), revision)
+            ? tf_walk(f, at + 1u) : (f->effects ? TF_ERROR : TF_FAIL);
+        f->entries.len = entries_before;
+        return status;
     }
     case TF_UNIQUE: {
         /* A joint unique counts tuples; its one tuple's parts are its
          * footprint entries, in order. */
+        uint64_t revision = space_revision(c->space);
         TfFound found = {.limit = 2u, .conjunct = c};
         TfStatus status = tf_condition(f, c, &found);
         if (status == TF_CONTINUE && found.len == 1u) {
@@ -2116,8 +2161,13 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
             /* Its entries are the stored atoms the one match met. */
             Atom *met = tf_found_met(&found, 0u);
             size_t entries_before = f->entries.len;
+            /* The pattern as asked, before the one match binds it. */
+            Atom *asked = f->conditions_asked_again ? tf_apply(f, c->pattern) : NULL;
             uint32_t mark = bindings_builder_save(&f->builder);
-            if (tf_unify(f, c->pattern, one)) {
+            if (f->conditions_asked_again &&
+                !tf_keep_condition(f, at, c, asked, revision)) {
+                status = f->effects ? TF_ERROR : TF_FAIL;
+            } else if (tf_unify(f, c->pattern, one)) {
                 bool pushed = true;
                 if (c->joint) {
                     for (CettaExprLen i = 1u; pushed && i < met->expr.len; i++)
@@ -2138,6 +2188,7 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
         return status;
     }
     case TF_COLLECT: {
+        uint64_t revision = space_revision(c->space);
         TfFound found = {.limit = 0u, .conjunct = c};
         TfStatus status = tf_condition(f, c, &found);
         bool joint_take = c->joint && c->access == TF_TAKE;
@@ -2150,9 +2201,18 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
         Atom *collection = atom_expr(f->scratch, found.items,
                                      (CettaExprLen)found.len);
         size_t entries_before = f->entries.len;
+        bool kept = true;
+        if (collection && f->conditions_asked_again) {
+            Atom *asked[2] = {tf_apply(f, c->pattern), collection};
+            kept = asked[0] &&
+                tf_keep_condition(f, at, c, atom_expr(f->scratch, asked, 2u),
+                                  revision);
+        }
         uint32_t mark = bindings_builder_save(&f->builder);
-        if (collection &&
-            tf_unify(f, c->collection, collection)) {
+        if (!kept) {
+            status = f->effects ? TF_ERROR : TF_FAIL;
+        } else if (collection &&
+                   tf_unify(f, c->collection, collection)) {
             /* A proposal keeps no collected take (tf:collect in the propose
              * phase): the branch takes them when it fires. */
             if (joint_take && !f->propose)
@@ -2294,64 +2354,31 @@ static bool tf_entry_eq(const TfEntry *left, TfKind access, const TfEntry *right
 
 typedef struct {
     const TfEntries *kernel;
-    const TfRow *rows;
-    size_t row_len;
+    const TfFiring *firings;
+    size_t firing_len;
     Atom *extension_basis;
 } TfFootprint;
 
 static size_t tf_footprint_len(const TfFootprint *fp) {
     size_t len = fp->kernel->len;
-    for (size_t r = 0u; r < fp->row_len; r++)
-        len += fp->rows[r].entries.len;
+    for (size_t r = 0u; r < fp->firing_len; r++)
+        len += fp->firings[r].entries.len;
     return len;
 }
 
 static bool tf_note_selected(const TfFire *f, const TfFootprint *fp) {
     const CettaTransformLogic *logic = f->host->logic;
-    if (!logic || !logic->selected_row) return true;
-    for (size_t part = 0; part <= fp->row_len; ++part) {
-        const TfEntries *entries = part ? &fp->rows[part - 1u].entries : fp->kernel;
+    if (!logic || !logic->selected_occurrence) return true;
+    for (size_t part = 0; part <= fp->firing_len; ++part) {
+        const TfEntries *entries = part ? &fp->firings[part - 1u].entries : fp->kernel;
         for (size_t i = 0; i < entries->len; ++i) {
             const TfEntry *entry = &entries->items[i];
             if ((entry->access == TF_READ || entry->access == TF_TAKE) &&
-                !logic->selected_row(f->host->context, entry->atom, part ? part - 1u : SIZE_MAX))
+                !logic->selected_occurrence(f->host->context, entry->atom, part ? part - 1u : SIZE_MAX))
                 return false;
         }
     }
     return true;
-}
-
-/* A hash of an atom that alpha-equivalent atoms share: variables hash alike. */
-static uint64_t tf_hash(const Atom *a) {
-    uint64_t h;
-    switch (a->kind) {
-    case ATOM_SYMBOL:
-        return 0x9e3779b97f4a7c15ull ^ ((uint64_t)a->sym_id * 0xff51afd7ed558ccdull);
-    case ATOM_VAR:
-        return 0xc4ceb9fe1a85ec53ull;
-    case ATOM_EXPR:
-        h = 0x2545f4914f6cdd1dull ^ a->expr.len;
-        for (CettaExprLen i = 0u; i < a->expr.len; i++)
-            h = (h ^ tf_hash(a->expr.elems[i])) * 0x100000001b3ull;
-        return h;
-    case ATOM_GROUNDED:
-        switch (a->ground.gkind) {
-        case GV_INT:
-            return 0x6a09e667f3bcc909ull ^ ((uint64_t)a->ground.ival * 0x9e3779b97f4a7c15ull);
-        case GV_BOOL:
-            return 0xbb67ae8584caa73bull ^ (uint64_t)a->ground.bval;
-        case GV_STRING: {
-            h = 0x3c6ef372fe94f82bull;
-            for (const char *c = a->ground.sval; c && *c; c++)
-                h = (h ^ (unsigned char)*c) * 0x100000001b3ull;
-            return h;
-        }
-        default:
-            return 0xa54ff53a5f1d36f1ull ^ (uint64_t)a->ground.gkind;
-        }
-    default:
-        return 0x510e527fade682d1ull;
-    }
 }
 
 /* The footprint grouped by equal entries, in the order each first occurs:
@@ -2384,10 +2411,37 @@ typedef struct TfReadyReceipt {
     bool protocol;
 } TfReadyReceipt;
 
+/* COPIES copies of ATOM the commit took from SPACE_REF. */
+typedef struct {
+    Atom *space_ref;
+    Atom *atom;
+    size_t copies;
+} TfTaken;
+
+#define TF_TAKEN_INLINE 8u
+
+/* A firing into a space.  Should a make be refused after the takes
+ * (tf_unmake), TAKEN says what to add back: the copies the commit took, in
+ * the order they left, kept in place for a few groups so that the commit
+ * allocates nothing more. */
+struct TfDestination {
+    Atom *space_ref;
+    Atom *count;
+    TfTaken *taken;
+    size_t taken_len;
+    TfTaken taken_inline[TF_TAKEN_INLINE];
+    bool split;
+};
+
+/* The hash a group of equal entries shares.  Up to renaming, entries are
+ * grouped by the dialect's equality (tf_entry_eq), so they are hashed by its
+ * key (term_equality.h), which HE's and PeTTa's equality share: numbers by
+ * value, so 1 and 1.0 meet in HE, and every variable alike. */
 static uint64_t tf_entry_hash(TfKind access, const TfEntry *e, bool exact) {
     if (exact)
         return (space_instance_id(e->space) * UINT64_C(31) + atom_hash(e->atom)) * 2u + (uint64_t)access;
-    return (tf_hash(e->space_ref) * 31u + tf_hash(e->atom)) * 2u + (uint64_t)access;
+    return (cetta_term_key_of_atom(e->space_ref) * 31u +
+            cetta_term_key_of_atom(e->atom)) * 2u + (uint64_t)access;
 }
 
 static TfGroup *tf_group_find(TfGroups *g, TfKind access, const TfEntry *e,
@@ -2418,10 +2472,12 @@ static bool tf_groups_build(const TfFootprint *fp, TfGroups *g, bool exact) {
     if (!g->groups || !g->slots)
         return false;
     const TfEntries *parts_kernel = fp->kernel;
-    for (size_t part = 0u; part <= fp->row_len; part++) {
-        const TfEntries *entries = part == 0u ? parts_kernel : &fp->rows[part - 1u].entries;
+    for (size_t part = 0u; part <= fp->firing_len; part++) {
+        const TfEntries *entries = part == 0u ? parts_kernel : &fp->firings[part - 1u].entries;
         for (size_t i = 0u; i < entries->len; i++) {
             const TfEntry *e = &entries->items[i];
+            if (tf_condition_kind(e->access))
+                continue; /* asked again by tf_conditions_hold */
             uint64_t hash = tf_entry_hash(e->access, e, exact);
             size_t *slot = NULL;
             TfGroup *group = tf_group_find(g, e->access, e, hash, &slot);
@@ -2468,11 +2524,31 @@ static void tf_ready_free(TfFire *f) {
     f->ready = NULL;
 }
 
-static bool tf_ready_current(const TfReadyReceipt *ready) {
+/* Every atom the firing's walk read in SPACE is still stored: no atom has
+ * left the space since the walk began, its prefix epoch being older than
+ * the walk.  A view over a base space answers no: its reads are counted. */
+static bool tf_reads_kept(const TfFire *f, const Space *space) {
+    return space && !space->overlay_base &&
+           space_prefix_epoch(space) < f->read_clock;
+}
+
+/* A take of the atom READ reads counts, with its own copies, the copy the
+ * read needs (tf_valid). */
+static bool tf_read_taken(TfGroups *g, const TfEntry *read) {
+    size_t *slot = NULL;
+    return tf_group_find(g, TF_TAKE, read,
+                         tf_entry_hash(TF_TAKE, read, g->exact), &slot) != NULL;
+}
+
+/* A retained decision still holds when nothing it read has changed: the
+ * witnessed occurrences of a protocol decision, or the spaces of the takes
+ * tf_valid validated, with no atom gone from any space since the walk read
+ * the others; otherwise the firing is validated again. */
+static bool tf_ready_current(const TfFire *f, const TfReadyReceipt *ready) {
     for (size_t i = 0u; i < ready->count; i++)
         if (!space_read_token_matches_live_space(ready->witnesses[i].view,
                                                   ready->witnesses[i].space)) return false;
-    if (!ready->protocol)
+    if (!ready->protocol) {
         for (size_t i = 0u; i < ready->groups.len; i++) {
             const TfGroup *group = &ready->groups.groups[i];
             if (group->entry->access == TF_TAKE &&
@@ -2480,12 +2556,15 @@ static bool tf_ready_current(const TfReadyReceipt *ready) {
                     group->validated, group->entry->space))
                 return false;
         }
+        if (space_prefix_epoch_clock() != f->read_clock)
+            return false;
+    }
     return true;
 }
 
 static bool tf_footprint_takes(const TfFootprint *fp) {
-    for (size_t part = 0u; part <= fp->row_len; part++) {
-        const TfEntries *entries = part == 0u ? fp->kernel : &fp->rows[part - 1u].entries;
+    for (size_t part = 0u; part <= fp->firing_len; part++) {
+        const TfEntries *entries = part == 0u ? fp->kernel : &fp->firings[part - 1u].entries;
         for (size_t i = 0u; i < entries->len; i++)
             if (entries->items[i].access == TF_TAKE) return true;
     }
@@ -2507,8 +2586,8 @@ static TfStatus tf_each_copy(TfFire *f, Space *space, Atom *atom,
     if (!space)
         return TF_CONTINUE; /* an empty location */
     /* The atom as stored: its variables are its own, whatever the firing's
-     * bindings made of them.  The scan offers the rows the atom may meet,
-     * and a row is a copy when it is the atom. */
+     * bindings made of them.  The scan offers the stored atoms the atom may
+     * meet, and a stored atom is a copy when it is the atom. */
     SpaceMatchScan scan;
     if (space_match_scan_open(&scan, space, f->scratch, atom,
                               SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
@@ -2517,15 +2596,15 @@ static TfStatus tf_each_copy(TfFire *f, Space *space, Atom *atom,
     TfStatus status = TF_CONTINUE;
     for (;;) {
         if (!tf_spend(f)) { status = TF_INTERRUPTED; break; }
-        SpaceMatchScanRow row;
-        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &row);
+        SpaceMatchScanRow occurrence;
+        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &occurrence);
         if (step == SPACE_MATCH_SCAN_END)
             break;
         if (step != SPACE_MATCH_SCAN_ROW) {
             status = f->effects ? TF_ERROR : TF_FAIL;
             break;
         }
-        Atom *candidate = space_match_scan_row_stored(&scan, row);
+        Atom *candidate = space_match_scan_row_stored(&scan, occurrence);
         if (candidate && (tf_exact_occurrences(f) ?
                 atom_eq(candidate, atom) : atom_alpha_eq(candidate, atom)) &&
             ++(*count) == limit)
@@ -2551,14 +2630,30 @@ static bool tf_stored(TfFire *f, const TfEntry *entry, size_t limit,
 }
 
 /* tf:valid: each taken atom is stored with the multiplicity the firing takes,
- * plus one more copy when the firing also reads it. */
+ * plus one more copy when the firing also reads it, and each atom it only
+ * reads is stored: the step reads and takes only stored occurrences
+ * (ConstraintMultisetRewriting.OccurrenceStep, Valid.occurrences).  The walk
+ * found each read stored, and an atom leaves a space only with a new prefix
+ * epoch: while the clock of prefix epochs stands where it stood when the walk
+ * began, or the space a read was made in holds an older epoch, the read is
+ * still stored and is not counted again. */
 static TfStatus tf_valid(TfFire *f, TfGroups *g, bool retain, bool *valid) {
     *valid = true;
     bool first_take = true;
+    bool reads_kept = space_prefix_epoch_clock() == f->read_clock;
     for (size_t i = 0u; i < g->len && *valid; i++) {
-        TfGroup *take = &g->groups[i];
-        if (take->entry->access != TF_TAKE)
+        TfGroup *group = &g->groups[i];
+        if (group->entry->access != TF_TAKE) {
+            if (group->entry->access == TF_READ && !reads_kept &&
+                !tf_reads_kept(f, group->entry->space) &&
+                !tf_read_taken(g, group->entry)) {
+                if (!tf_stored(f, group->entry, 1u, &group->stored))
+                    return f->effects ? TF_ERROR : TF_FAIL;
+                *valid = group->stored != 0u;
+            }
             continue;
+        }
+        TfGroup *take = group;
         if (first_take && f->host->prepare_take && f->host->commit_take &&
             f->host->discard_take) {
             if (take->prepared) {
@@ -2584,11 +2679,126 @@ static TfStatus tf_valid(TfFire *f, TfGroups *g, bool retain, bool *valid) {
     return TF_CONTINUE;
 }
 
+/* Condition entry E asked again of its space now: *HOLD whether it answers
+ * as it did when the walk asked it. */
+static TfStatus tf_condition_again(TfFire *f, const TfEntry *e, bool *hold) {
+    TfConjunct asked = f->plan.items[e->conjunct];
+    asked.space = e->space;
+    asked.exact = false;
+    Atom *expected = NULL;
+    asked.pattern = e->atom;
+    if (e->access == TF_COLLECT) {
+        asked.pattern = e->atom->expr.elems[0];
+        expected = e->atom->expr.elems[1];
+    }
+    TfFound found = {
+        .limit = e->access == TF_ABSENT ? 1u : e->access == TF_UNIQUE ? 2u : 0u,
+        .conjunct = &asked};
+    uint32_t mark = bindings_builder_save(&f->builder);
+    TfStatus status = tf_condition(f, &asked, &found);
+    if (status == TF_CONTINUE && e->access == TF_COLLECT && asked.joint &&
+        asked.access == TF_TAKE)
+        status = tf_distinct_tuples(f, &asked, &found);
+    if (status == TF_CONTINUE) {
+        if (e->access == TF_ABSENT) {
+            *hold = found.len == 0u;
+        } else if (e->access == TF_UNIQUE) {
+            *hold = found.len == 1u;
+        } else {
+            Atom *now = atom_expr(f->scratch, found.items,
+                                  (CettaExprLen)found.len);
+            if (now)
+                *hold = atom_alpha_eq(now, expected);
+            else
+                status = f->effects ? TF_ERROR : TF_FAIL;
+        }
+    }
+    bindings_builder_rollback(&f->builder, mark);
+    tf_found_free(&found);
+    return status;
+}
+
+/* tf:conditions-hold: each condition the walk asked answers at the commit as
+ * it answered the walk (an absence is still absent, a unique still has one
+ * match, a collection still collects the same atoms), as the step asks
+ * every condition of the state it happens at.  A condition is asked again
+ * only where its space has changed since the walk asked it: a space at the
+ * same revision answers the same.  A view over a base space is asked again.
+ * The walk keeps conditions only where code runs between it and the commit
+ * (conditions_asked_again); otherwise each was asked of the store the
+ * commit meets. */
+static TfStatus tf_conditions_hold(TfFire *f, const TfFootprint *fp,
+                                   bool *hold) {
+    *hold = true;
+    if (!f->conditions_kept)
+        return TF_CONTINUE;
+    for (size_t part = 0u; *hold && part <= fp->firing_len; part++) {
+        const TfEntries *entries = part == 0u ? fp->kernel : &fp->firings[part - 1u].entries;
+        for (size_t i = 0u; *hold && i < entries->len; i++) {
+            const TfEntry *e = &entries->items[i];
+            if (!tf_condition_kind(e->access) || !e->space ||
+                (!e->space->overlay_base &&
+                 space_revision(e->space) == e->revision))
+                continue;
+            TfStatus status = tf_condition_again(f, e, hold);
+            if (status != TF_CONTINUE)
+                return status;
+        }
+    }
+    return TF_CONTINUE;
+}
+
+/* The copies this commit has taken, added back in the order they left
+ * through the host's add-atom contract: every copy of the take groups before
+ * group LAST, then DONE copies of LAST. */
+static void tf_restore_taken(TfFire *f, const TfGroups *g, Atom **taken,
+                             size_t last, size_t done) {
+    size_t copies = 0u, restored = 0u;
+    for (size_t i = 0u; i <= last; i++) {
+        const TfGroup *take = &g->groups[i];
+        if (take->entry->access != TF_TAKE)
+            continue;
+        size_t n = i < last ? take->count : done;
+        for (size_t k = 0u; k < n; k++, copies++)
+            if (!f->host->add_atom(f->host->context, take->entry->space_ref, taken[i]))
+                restored++;
+    }
+    if (transform_trace())
+        fprintf(stderr, "[transform] commit refused: %zu of %zu taken copies restored\n",
+                restored, copies);
+}
+
+/* The atoms instance INSTANCE makes in a firing's destination: tf:split's
+ * parts where SPLIT (a comma template), the instance itself otherwise. */
+static size_t tf_make_count(Atom *instance, bool split) {
+    return split ? (size_t)instance->expr.len - 1u : 1u;
+}
+
+static Atom *tf_make_part(Atom *instance, bool split, size_t k) {
+    return split ? instance->expr.elems[k + 1u] : instance;
+}
+
 /* tf:apply-takes: each distinct taken atom, in footprint order.  The PeTTa
  * library takes the copies the firing takes, stored atoms that are the taken
- * atom, and no atom it only unifies with (the host's take_atom); the HE
- * library removes the copies it takes, one by one, and goes on from an error
- * a removal answers, which it binds as a value. */
+ * atom, and no atom it only unifies with (the host's take_atom, or the first
+ * take's selection that tf_valid prepared); the HE library removes the copies
+ * it takes, one by one.
+ *
+ * The takes commit together or not at all, as the step's commit does
+ * (MeTTaCalculus.OccurrenceCommits.Commits, fire):
+ *  - Every take group, with every read, was validated against the current
+ *    store with nothing run since (tf_valid just before, or a retained
+ *    decision tf_ready_current finds current), and every allocation the
+ *    publication needs is made before the first removal.
+ *  - A prepared selection is complete before any removal and only publishes
+ *    here; one that found too few copies failed validation and was discarded
+ *    with its groups, so nothing left the store.
+ *  - A removal the host still refuses or fails (a sealed head, a guard of the
+ *    space, an allocation) adds back the copies the commit took before it,
+ *    in the order they left, and the firing answers the error: the store
+ *    holds the same atoms, the restored copies after the atoms that stayed.
+ *    A restoration the host refuses in turn is left out, and the firing's
+ *    own error stands. */
 static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool publications_owned) {
     if (!tf_spend(f))
         return TF_INTERRUPTED;
@@ -2599,7 +2809,7 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
     }
     f->committing = true;
     Atom **instances = arena_alloc(f->answer_arena,
-                                   sizeof(Atom *) * (fp->row_len ? fp->row_len : 1u));
+                                   sizeof(Atom *) * (fp->firing_len ? fp->firing_len : 1u));
     if (!instances)
         return f->effects ? TF_ERROR : TF_FAIL;
     /* Copy the publication roots together before any removal can release
@@ -2612,9 +2822,9 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
     if (!copy)
         return f->effects ? TF_ERROR : TF_FAIL;
     bool copied = true;
-    for (size_t r = 0u; copied && r < fp->row_len; r++) {
-        instances[r] = publications_owned ? fp->rows[r].instance
-            : atom_deep_copy_session_copy(copy, fp->rows[r].instance);
+    for (size_t r = 0u; copied && r < fp->firing_len; r++) {
+        instances[r] = publications_owned ? fp->firings[r].instance
+            : atom_deep_copy_session_copy(copy, fp->firings[r].instance);
         copied = instances[r] != NULL;
     }
     for (size_t i = 0u; copied && i < g->len; i++) {
@@ -2626,7 +2836,7 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
     atom_deep_copy_session_free(copy);
     if (!copied)
         return f->effects ? TF_ERROR : TF_FAIL;
-    Atom *fired = atom_expr(f->answer_arena, instances, (CettaExprLen)fp->row_len);
+    Atom *fired = atom_expr(f->answer_arena, instances, (CettaExprLen)fp->firing_len);
     if (fired && f->host->dialect == CETTA_TRANSFORM_DIALECT_PETTA && atom_has_vars(fired)) {
         /* One namespace for the whole firing, including every all-extension;
          * separate firings never publish the same unbound template variable. */
@@ -2641,17 +2851,18 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
         return TF_ERROR;
     /* An into firing needs its final count even if the host stops after the
      * very first answer. Prepare it with the other publication roots before
-     * taking or making any rows. */
+     * taking or making any atoms: tf:split, the atoms it makes (a comma
+     * template's parts, by the template's own syntax), and their count. */
     if (f->destination) {
         uint64_t count = fired->expr.len;
         if (f->destination->split) {
             count = 0u;
             for (CettaExprLen r = 0u; r < fired->expr.len; r++) {
-                Atom *row = fired->expr.elems[r];
-                if (row->kind != ATOM_EXPR || row->expr.len == 0u ||
-                    row->expr.len - 1u > (uint64_t)INT64_MAX - count)
+                Atom *instance = fired->expr.elems[r];
+                if (instance->kind != ATOM_EXPR || instance->expr.len == 0u ||
+                    instance->expr.len - 1u > (uint64_t)INT64_MAX - count)
                     return TF_ERROR;
-                count += row->expr.len - 1u;
+                count += instance->expr.len - 1u;
             }
         }
         if (count > (uint64_t)INT64_MAX)
@@ -2659,6 +2870,23 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
         f->destination->count = atom_int(f->answer_arena, (int64_t)count);
         if (!f->destination->count)
             return f->effects ? TF_ERROR : TF_FAIL;
+        /* The makes commit with the takes: each is admitted before anything
+         * is taken, so a make the destination refuses (a sealed head, a name
+         * an import gave) leaves the store as it was, and the firing answers
+         * that refusal as add-atom answers it. */
+        bool split = f->destination->split;
+        for (CettaExprLen r = 0u; f->host->admit_add && r < fired->expr.len; r++) {
+            Atom *instance = fired->expr.elems[r];
+            for (size_t k = 0u; k < tf_make_count(instance, split); k++) {
+                Atom *refusal = f->host->admit_add(
+                    f->host->context, f->destination->space_ref,
+                    tf_make_part(instance, split, k));
+                if (refusal) {
+                    f->error = refusal;
+                    return TF_ERROR;
+                }
+            }
+        }
     }
     if (!tf_note_selected(f, fp)) return TF_ERROR;
     f->effects = true;
@@ -2666,35 +2894,84 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
         TfGroup *take = &g->groups[i];
         if (take->entry->access != TF_TAKE)
             continue;
-        TfEntry now = *take->entry;
-        now.atom = taken[i];
-        if (f->host->dialect == CETTA_TRANSFORM_DIALECT_HE) {
-            for (size_t k = 0u; k < take->count; k++) {
-                Atom *error = f->host->remove_atom(f->host->context, now.space_ref,
-                                                  now.atom);
-                if (error) { f->error = error; return TF_ERROR; }
-            }
-            continue;
-        }
+        Atom *space_ref = take->entry->space_ref;
         Atom *error = NULL;
-        if (take->prepared) {
+        size_t done = 0u; /* copies of this group removed one by one */
+        bool refused = false;
+        if (f->host->dialect == CETTA_TRANSFORM_DIALECT_HE) {
+            while (done < take->count &&
+                   !(error = f->host->remove_atom(f->host->context, space_ref, taken[i])))
+                done++;
+        } else if (take->prepared) {
             void *prepared = take->prepared;
             take->prepared = NULL; /* commit consumes it, including on error */
             error = f->host->commit_take(f->host->context, prepared);
         } else if (f->host->take_atom) {
-            error = f->host->take_atom(f->host->context, now.space_ref,
-                                       now.atom, take->count);
+            error = f->host->take_atom(f->host->context, space_ref,
+                                       taken[i], take->count);
         } else {
-            return TF_ERROR; /* a host whose programs take supplies take_atom */
+            refused = true; /* a host whose programs take supplies take_atom */
         }
-        if (error) {
-            f->error = error;
+        if (error || refused) {
+            tf_restore_taken(f, g, taken, i, done);
+            if (error)
+                f->error = error;
             return TF_ERROR;
         }
+    }
+    /* What was taken, should a make still fail after the takes (tf_unmake). */
+    if (f->destination && g->len) {
+        TfDestination *d = f->destination;
+        size_t groups = 0u;
+        for (size_t i = 0u; i < g->len; i++)
+            groups += g->groups[i].entry->access == TF_TAKE ? 1u : 0u;
+        d->taken = groups <= TF_TAKEN_INLINE ? d->taken_inline
+            : arena_alloc(f->answer_arena, groups * sizeof(*d->taken));
+        for (size_t i = 0u; d->taken && i < g->len; i++)
+            if (g->groups[i].entry->access == TF_TAKE)
+                d->taken[d->taken_len++] = (TfTaken){
+                    g->groups[i].entry->space_ref, taken[i], g->groups[i].count};
     }
     f->answer = answer;
     f->extension_basis = basis;
     return TF_STOP;
+}
+
+/* A make the host refuses after admitting it, once the takes are done (an
+ * allocation, a compiled plan; a refusal the destination decides is found
+ * by the admission, before anything is taken): the firing commits nothing.
+ * The MADE atoms it made leave the destination again, newest first, each
+ * one copy that is that atom, and the copies it took are added back in the
+ * order they left: the store holds the atoms it held, the restored copies
+ * after the atoms that stayed.  A step the host refuses in turn is left out,
+ * and the firing's own error stands. */
+static void tf_unmake(TfFire *f, Atom *fired, size_t made) {
+    const CettaTransformHost *host = f->host;
+    Atom *destination = f->destination->space_ref;
+    bool split = f->destination->split;
+    size_t unmade = 0u, restored = 0u, copies = 0u, at = 0u;
+    for (CettaExprLen r = 0u; r < fired->expr.len; r++)
+        at += tf_make_count(fired->expr.elems[r], split);
+    for (CettaExprLen r = fired->expr.len; r-- > 0u;) {
+        Atom *instance = fired->expr.elems[r];
+        for (size_t k = tf_make_count(instance, split); k-- > 0u;) {
+            if (--at >= made)
+                continue;
+            Atom *atom = tf_make_part(instance, split, k);
+            Atom *error = host->dialect == CETTA_TRANSFORM_DIALECT_HE || !host->take_atom
+                ? host->remove_atom(host->context, destination, atom)
+                : host->take_atom(host->context, destination, atom, 1u);
+            unmade += error ? 0u : 1u;
+        }
+    }
+    const TfDestination *d = f->destination;
+    for (size_t i = 0u; i < d->taken_len; i++)
+        for (size_t k = 0u; k < d->taken[i].copies; k++, copies++)
+            restored += host->add_atom(host->context, d->taken[i].space_ref,
+                                       d->taken[i].atom) ? 0u : 1u;
+    if (transform_trace())
+        fprintf(stderr, "[transform] make refused: %zu of %zu made atoms removed, "
+                "%zu of %zu taken copies restored\n", unmade, made, restored, copies);
 }
 
 /* A decision backend can charge work but cannot publish its candidate. */
@@ -2751,7 +3028,7 @@ static bool tf_protocol_try(TfFire *f, const TfFootprint *fp, TfGroups *groups,
                              TfStatus *status, bool preparing, bool publish_read) {
     if (cetta_transform_engine() != CETTA_TRANSFORM_ENGINE_TCALC ||
         !f->host->decide_firing || (f->host->spend && !f->host->spend_poll_only) ||
-        f->plan.has_all || fp->row_len != 1u)
+        f->plan.has_all || fp->firing_len != 1u)
         return false;
     size_t capacity = f->plan.len ? f->plan.len : 1u;
     CettaTransformPort small_ports[8];
@@ -2768,7 +3045,7 @@ static bool tf_protocol_try(TfFire *f, const TfFootprint *fp, TfGroups *groups,
     }
     size_t used = 0u, told = 0u, checked = 0u;
     bool matching_tells = true;
-    bool eligible = fp->rows[0].entries.len == 0u;
+    bool eligible = fp->firings[0].entries.len == 0u;
     for (size_t i = 0u; eligible && i < f->plan.len; i++) {
         const TfConjunct *c = &f->plan.items[i];
         if (c->kind == TF_READ || c->kind == TF_TAKE) {
@@ -2820,7 +3097,7 @@ static bool tf_protocol_try(TfFire *f, const TfFootprint *fp, TfGroups *groups,
     }
     CettaTransformOutcome outcome = CETTA_TRANSFORM_DECLINED;
     if (eligible) {
-        Atom *expected = fp->rows[0].instance;
+        Atom *expected = fp->firings[0].instance;
         CettaTransformFiring firing = {.dialect = f->host->dialect,
             .checks_before_tells = checked != 0u && matching_tells,
             .ports = ports, .port_count = used,
@@ -2854,6 +3131,8 @@ static bool tf_protocol_try(TfFire *f, const TfFootprint *fp, TfGroups *groups,
         bool valid = false;
         bool current = tf_protocol_current(ports, used);
         if (current)
+            *status = tf_conditions_hold(f, fp, &valid);
+        if (current && *status == TF_CONTINUE && valid)
             *status = tf_valid(f, groups, false, &valid);
         CettaGuardSection publish __attribute__((cleanup(cetta_guard_section_close))) = {0};
         if (current && !tf_protocol_publish_cut(&publish, ports, used)) {
@@ -2876,9 +3155,12 @@ static bool tf_protocol_try(TfFire *f, const TfFootprint *fp, TfGroups *groups,
 }
 
 static TfStatus tf_try_commit(TfFire *f, const TfFootprint *fp) {
-    bool groups_needed = tf_footprint_takes(fp);
-    /* Read groups are used only by a take's multiplicity check. A read-only
-     * firing has no such obligation and publishes the same rows with none. */
+    /* Groups serve a take's multiplicity check, and the check that each atom
+     * a firing reads is still stored, which an atom gone from some space
+     * since the walk began calls for.  A read-only firing with no atom gone
+     * has neither obligation and publishes with none. */
+    bool groups_needed = tf_footprint_takes(fp) ||
+        space_prefix_epoch_clock() != f->read_clock;
     TfGroups g = {0};
     if (groups_needed && !tf_groups_build(fp, &g, tf_exact_occurrences(f))) {
         tf_groups_free(f, &g);
@@ -2890,7 +3172,9 @@ static TfStatus tf_try_commit(TfFire *f, const TfFootprint *fp) {
         if (cetta_transform_engine() == CETTA_TRANSFORM_ENGINE_TCALC)
             cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_FALLBACK);
         bool valid = false;
-        status = tf_valid(f, &g, false, &valid);
+        status = tf_conditions_hold(f, fp, &valid);
+        if (status == TF_CONTINUE && valid)
+            status = tf_valid(f, &g, false, &valid);
         if (status == TF_CONTINUE && valid)
             status = tf_commit(f, fp, &g, false);
         if (status == TF_STOP)
@@ -2904,7 +3188,8 @@ static bool tf_entries_copy(AtomDeepCopySession *copy, const TfEntries *src, TfE
     *dst = (TfEntries){NULL, 0u, 0u};
     for (size_t i = 0u; i < src->len; i++) {
         TfEntry e = src->items[i];
-        e.receipt = 0u; /* its synchronous witness ends when the walk unwinds */
+        if (!tf_condition_kind(e.access))
+            e.receipt = 0u; /* its synchronous witness ends when the walk unwinds */
         e.atom = atom_deep_copy_session_copy(copy, e.atom);
         if (!e.atom || !tf_entries_push(dst, e))
             return false;
@@ -2912,10 +3197,10 @@ static bool tf_entries_copy(AtomDeepCopySession *copy, const TfEntries *src, TfE
     return true;
 }
 
-/* Keep a candidate past its proposal, its syntax copied out of the rows the
+/* Keep a candidate past its proposal, its syntax copied out of the atoms the
  * proposal reads. */
-static TfStatus tf_keep_candidate(TfFire *f, TfEntries *kernel, TfRow *rows,
-                                  size_t row_len) {
+static TfStatus tf_keep_candidate(TfFire *f, TfEntries *kernel, TfFiring *firings,
+                                  size_t firing_len) {
     if (f->candidate_len == f->candidate_cap) {
         size_t cap = f->candidate_cap ? f->candidate_cap * 2u : 8u;
         TfCandidate *items = cetta_realloc(f->candidates, cap * sizeof(*items));
@@ -2936,20 +3221,20 @@ static TfStatus tf_keep_candidate(TfFire *f, TfEntries *kernel, TfRow *rows,
         return TF_ERROR;
     bool copied = tf_entries_copy(copy, kernel, &kept.kernel);
     if (copied) {
-        kept.rows = calloc(row_len ? row_len : 1u, sizeof(TfRow));
-        copied = kept.rows != NULL;
+        kept.firings = calloc(firing_len ? firing_len : 1u, sizeof(TfFiring));
+        copied = kept.firings != NULL;
     }
-    for (size_t r = 0u; copied && r < row_len; r++) {
-        kept.row_len = r + 1u;
-        kept.rows[r].instance = atom_deep_copy_session_copy(copy, rows[r].instance);
-        copied = kept.rows[r].instance &&
-            tf_entries_copy(copy, &rows[r].entries, &kept.rows[r].entries);
+    for (size_t r = 0u; copied && r < firing_len; r++) {
+        kept.firing_len = r + 1u;
+        kept.firings[r].instance = atom_deep_copy_session_copy(copy, firings[r].instance);
+        copied = kept.firings[r].instance &&
+            tf_entries_copy(copy, &firings[r].entries, &kept.firings[r].entries);
     }
     atom_deep_copy_session_free(copy);
     if (!copied) {
         free(kept.kernel.items);
-        tf_rows_free(kept.rows, kept.row_len);
-        free(kept.rows);
+        tf_firings_free(kept.firings, kept.firing_len);
+        free(kept.firings);
         return TF_ERROR;
     }
     f->candidates[f->candidate_len++] = kept;
@@ -2958,10 +3243,10 @@ static TfStatus tf_keep_candidate(TfFire *f, TfEntries *kernel, TfRow *rows,
 
 /* All of these groups point into the kernel. Retain the admitted footprint
  * and move the groups onto its owned copy before the search unwinds. */
-static TfStatus tf_hold_kernel(TfFire *f, TfEntries *kernel, TfRow *rows,
+static TfStatus tf_hold_kernel(TfFire *f, TfEntries *kernel, TfFiring *firings,
                                TfGroups *groups, TfReadyReceipt *ready) {
     f->ready = ready;
-    TfStatus status = tf_keep_candidate(f, kernel, rows, 1u);
+    TfStatus status = tf_keep_candidate(f, kernel, firings, 1u);
     if (status != TF_CONTINUE) {
         f->ready = NULL;
         return status;
@@ -2975,23 +3260,23 @@ static TfStatus tf_hold_kernel(TfFire *f, TfEntries *kernel, TfRow *rows,
     return TF_STOP;
 }
 
-static TfStatus tf_candidate(TfFire *f, TfEntries *kernel, TfRow *rows,
-                             size_t row_len) {
-    TfFootprint fp = {.kernel = kernel, .rows = rows, .row_len = row_len};
-    if (row_len > 1u && f->host->logic && f->host->logic->compatible_publications) {
+static TfStatus tf_candidate(TfFire *f, TfEntries *kernel, TfFiring *firings,
+                             size_t firing_len) {
+    TfFootprint fp = {.kernel = kernel, .firings = firings, .firing_len = firing_len};
+    if (firing_len > 1u && f->host->logic && f->host->logic->compatible_publications) {
         Atom *small[8];
-        if (!tf_note_selected(f, &fp) || row_len > SIZE_MAX / sizeof(Atom *)) return TF_ERROR;
-        Atom **publications = row_len <= 8u ? small : cetta_malloc(row_len * sizeof *publications);
+        if (!tf_note_selected(f, &fp) || firing_len > SIZE_MAX / sizeof(Atom *)) return TF_ERROR;
+        Atom **publications = firing_len <= 8u ? small : cetta_malloc(firing_len * sizeof *publications);
         if (!publications) return TF_ERROR;
-        for (size_t i = 0; i < row_len; ++i) publications[i] = rows[i].instance;
-        int compatible = f->host->logic->compatible_publications(f->host->context, publications, row_len);
+        for (size_t i = 0; i < firing_len; ++i) publications[i] = firings[i].instance;
+        int compatible = f->host->logic->compatible_publications(f->host->context, publications, firing_len);
         if (publications != small) free(publications);
         if (compatible <= 0) return compatible < 0 ? TF_ERROR : TF_CONTINUE;
     }
     /* Code may have run between proposals: keep the candidate and validate
      * every one after the proposal, as the library does. */
     if (f->plan.has_let)
-        return tf_keep_candidate(f, kernel, rows, row_len);
+        return tf_keep_candidate(f, kernel, firings, firing_len);
     /* The first candidate that validates stops the proposal; it commits
      * once the proposal has unwound, as the library commits after its
      * search, so no removal meets a reader the proposal still holds. */
@@ -3011,7 +3296,7 @@ static TfStatus tf_candidate(TfFire *f, TfEntries *kernel, TfRow *rows,
         return f->effects ? TF_ERROR : TF_FAIL;
     }
     bool valid = false;
-    /* Open-row selection also prepares the host's exact removal, which the
+    /* Open-atom selection also prepares the host's exact removal, which the
      * commit reuses. Preserve that preparation rather than merely avoiding
      * its admission recount. */
     bool host_validated = !f->borrow_match || cetta_transform_tcalc_checking();
@@ -3022,7 +3307,7 @@ static TfStatus tf_candidate(TfFire *f, TfEntries *kernel, TfRow *rows,
                 break;
             }
     bool retain = direct && !f->host->spend && !f->host->logic && takes &&
-        row_len == 1u && rows[0].entries.len == 0u &&
+        firing_len == 1u && firings[0].entries.len == 0u &&
         !cetta_shared_transition_scope_active();
     TfStatus status = host_validated ? tf_valid(f, &g, retain, &valid)
                                     : TF_CONTINUE;
@@ -3031,7 +3316,7 @@ static TfStatus tf_candidate(TfFire *f, TfEntries *kernel, TfRow *rows,
         if (ready) {
             *ready = (TfReadyReceipt){.decision = CETTA_TRANSFORM_FIRED,
                 .publications_owned = true};
-            status = tf_hold_kernel(f, kernel, rows, &g, ready);
+            status = tf_hold_kernel(f, kernel, firings, &g, ready);
             if (status == TF_STOP)
                 return status;
             free(ready);
@@ -3044,7 +3329,7 @@ static TfStatus tf_candidate(TfFire *f, TfEntries *kernel, TfRow *rows,
      * evaluation happens until after the readers unwind. There is no need
      * to serialize this candidate and reopen the same frame to publish it. */
     if (status == TF_CONTINUE && (!host_validated || valid) && f->borrow_match && !takes &&
-        row_len == 1u && rows[0].entries.len == 0u) {
+        firing_len == 1u && firings[0].entries.len == 0u) {
         TfStatus decided = TF_CONTINUE;
         if (tf_protocol_try(f, &fp, &g, &decided, true, true)) {
             if (decided == TF_STOP)
@@ -3058,8 +3343,8 @@ static TfStatus tf_candidate(TfFire *f, TfEntries *kernel, TfRow *rows,
      * recounting equal payloads. Checked runs retain that independent host
      * recount; a declined protocol attempt must still take the ordinary
      * validation path below. */
-    if (status == TF_CONTINUE && (!host_validated || valid) && f->borrow_match && row_len == 1u &&
-        rows[0].entries.len == 0u && !f->ready) {
+    if (status == TF_CONTINUE && (!host_validated || valid) && f->borrow_match && firing_len == 1u &&
+        firings[0].entries.len == 0u && !f->ready) {
         bool witnessed = true;
         for (size_t i = 0u; witnessed && i < kernel->len; i++)
             witnessed = kernel->items[i].receipt && kernel->items[i].receipt <= f->witness_len;
@@ -3080,10 +3365,10 @@ static TfStatus tf_candidate(TfFire *f, TfEntries *kernel, TfRow *rows,
             *ready = (TfReadyReceipt){.witnesses = witnesses, .count = kernel->len,
                 .publications_owned = true, .protocol = true};
             TfStatus decided = TF_CONTINUE;
-            if (tf_ready_current(ready) && tf_protocol_try(f, &fp, &g, &decided, true, false)) {
+            if (tf_ready_current(f, ready) && tf_protocol_try(f, &fp, &g, &decided, true, false)) {
                 if (decided == TF_STOP || decided == TF_CONTINUE) {
                     ready->decision = decided == TF_STOP ? CETTA_TRANSFORM_FIRED : CETTA_TRANSFORM_NONE;
-                    status = tf_hold_kernel(f, kernel, rows, &g, ready);
+                    status = tf_hold_kernel(f, kernel, firings, &g, ready);
                     if (status == TF_STOP)
                         return TF_STOP;
                 } else {
@@ -3100,7 +3385,7 @@ static TfStatus tf_candidate(TfFire *f, TfEntries *kernel, TfRow *rows,
     tf_groups_free(f, &g);
     if (status != TF_CONTINUE || !valid)
         return status;
-    status = tf_keep_candidate(f, kernel, rows, row_len);
+    status = tf_keep_candidate(f, kernel, firings, firing_len);
     return status == TF_CONTINUE ? TF_STOP : status;
 }
 
@@ -3164,16 +3449,20 @@ static CettaTransformOutcome tf_fire_execute(
         f.borrow_match = !f.plan.items[i].joint &&
             (f.plan.items[i].kind == TF_READ || f.plan.items[i].kind == TF_TAKE ||
              f.plan.items[i].kind == TF_AS);
+    /* A let's code runs between a condition and the commit: keep the
+     * conditions the walk asks, for the commit to ask again. */
+    f.conditions_asked_again = f.plan.has_let;
+    f.read_clock = space_prefix_epoch_clock();
     TfStatus status = tf_walk(&f, 0u);
     /* A let can have changed earlier matches. Check those saved candidates
      * in order. Otherwise reuse the selected footprint at its live revision. */
     if (!f.answer && (f.plan.has_let ? status == TF_CONTINUE : status == TF_STOP)) {
         status = TF_CONTINUE;
         for (size_t i = 0u; i < f.candidate_len && status == TF_CONTINUE; i++) {
-            TfFootprint fp = {&f.candidates[i].kernel, f.candidates[i].rows,
-                              f.candidates[i].row_len, f.candidates[i].extension_basis};
+            TfFootprint fp = {&f.candidates[i].kernel, f.candidates[i].firings,
+                              f.candidates[i].firing_len, f.candidates[i].extension_basis};
             if (i == 0u && f.ready) {
-                if (tf_ready_current(f.ready)) {
+                if (tf_ready_current(&f, f.ready)) {
                     f.tcalc = f.ready->protocol;
                     f.used_match_receipt = f.ready->protocol;
                     status = f.ready->decision == CETTA_TRANSFORM_FIRED
@@ -3190,17 +3479,22 @@ static CettaTransformOutcome tf_fire_execute(
         }
     }
     if (status == TF_STOP && target) {
-        /* tf:split, then tf:add-all: a comma template gives its parts; the
-         * template's own syntax decides, never an instantiated value. */
+        /* tf:split, then tf:add-all of the atoms the commit admitted
+         * (tf_commit), once the readers are released: a comma template gives
+         * its parts, the template's own syntax deciding, never an
+         * instantiated value.  A make the host still refuses undoes the
+         * firing (tf_unmake). */
         Atom *fired = f.answer->expr.elems[1];
+        size_t made = 0u;
         for (CettaExprLen r = 0u; r < fired->expr.len && status == TF_STOP; r++) {
             Atom *instance = fired->expr.elems[r];
             CettaExprLen first = destination.split ? 1u : 0u;
             CettaExprLen last = destination.split ? instance->expr.len : 1u;
-            for (CettaExprLen k = first; k < last && status == TF_STOP; k++) {
+            for (CettaExprLen k = first; k < last && status == TF_STOP; k++, made++) {
                 Atom *part = destination.split ? instance->expr.elems[k] : instance;
                 Atom *error = host->add_atom(host->context, destination.space_ref, part);
                 if (error) {
+                    tf_unmake(&f, fired, made);
                     f.error = error;
                     status = TF_ERROR;
                 }
@@ -3237,8 +3531,8 @@ static CettaTransformOutcome tf_fire_execute(
     tf_ready_free(&f);
     for (size_t i = 0u; i < f.candidate_len; i++) {
         free(f.candidates[i].kernel.items);
-        tf_rows_free(f.candidates[i].rows, f.candidates[i].row_len);
-        free(f.candidates[i].rows);
+        tf_firings_free(f.candidates[i].firings, f.candidates[i].firing_len);
+        free(f.candidates[i].firings);
     }
     free(f.witnesses);
     free(f.candidates);
@@ -3829,7 +4123,7 @@ static CettaTransformOutcome tf_reads_only_collect(
     if (reads && !guarded && mode != CETTA_STEP_READS_ENGINE &&
         bindings_builder_init(&f.builder, host->environment)) {
         TfStatus status = tf_walk(&f, 0u);
-        /* A row holding variables is renamed in this step's frame: an answer
+        /* An atom holding variables is renamed in this step's frame: an answer
          * holding one would outlive its names, so the caller reads it. */
         if (answers.open_result && status == TF_CONTINUE)
             status = TF_FAIL;
@@ -3929,8 +4223,8 @@ struct CettaTransformRun {
     TfPlan plan;
     Atom *matches;
     CettaTransformCandidateCursor *cursor;
-    Atom *rows;
-    CettaExprIndex proposal_position, row, part;
+    Atom *fired;          /* the instances of the firing being answered */
+    CettaExprIndex proposal_position, fired_at, part;
     CettaTransformDemand demand;
     bool split, initialized, streaming, release_before_fire;
     bool skip_proposal_errors, finished, published, first_firing;
@@ -4051,21 +4345,21 @@ CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **va
             return started;
     }
     for (;;) {
-        while (run->rows && run->row < run->rows->expr.len) {
-            Atom *row = run->rows->expr.elems[run->row];
+        while (run->fired && run->fired_at < run->fired->expr.len) {
+            Atom *instance = run->fired->expr.elems[run->fired_at];
             if (!run->split) {
-                run->row++;
-                *value = row;
+                run->fired_at++;
+                *value = instance;
                 return CETTA_TRANSFORM_FIRED;
             }
-            if (run->part < row->expr.len) {
-                *value = row->expr.elems[run->part++];
+            if (run->part < instance->expr.len) {
+                *value = instance->expr.elems[run->part++];
                 return CETTA_TRANSFORM_FIRED;
             }
-            run->row++;
+            run->fired_at++;
             run->part = 1u;
         }
-        run->rows = NULL;
+        run->fired = NULL;
         /* The selected firing can have no instances, or every instance
          * can fail in the caller. Its commit still closes this search. */
         if (run->first_firing && run->published)
@@ -4106,8 +4400,8 @@ CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **va
             *value = fired;
             return outcome;
         }
-        run->rows = fired->expr.elems[1];
-        run->row = 0u;
+        run->fired = fired->expr.elems[1];
+        run->fired_at = 0u;
         run->part = 1u;
     }
 }

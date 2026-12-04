@@ -1,6 +1,6 @@
 ; profile: store=set
-; bag_rules_take_one_of_two under the set store: one row (tok), one firing,
-; and the made rows are one row (spent).
+; bag_rules_take_one_of_two under the set store: (tok) occurs once, so one
+; firing makes one (spent).
 (step one)
 (tok)
 (tok)

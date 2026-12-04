@@ -1,4 +1,4 @@
-/* A prepared pure program's register code lowered to t-ISA p1 and emitted by
+/* A prepared pure program's register code lowered to t-ISA and emitted by
  * the in-house x86 emitter (prepared_pure_native.h).
  *
  * The native program keeps each activation's registers as words in the
@@ -15,7 +15,7 @@
  * selecting its equation as the register code does: the one equation whose
  * patterns and scalar guard admit the arguments, or none, where the register
  * code declines.  Integers are words; an operation whose exact result is not
- * a word declines, and the register code computes it.  p1 has no divide: a
+ * a word declines, and the register code computes it.  t-ISA has no divide: a
  * remainder by a literal multiplies by the divisor's invariant reciprocal;
  * one by a computed divisor stays on the register code.  A register keeps
  * the representation of its type, an integer or truth value as such or a
@@ -28,8 +28,8 @@
  * likewise. */
 #include "prepared_pure_native.h"
 
-#include "../vendor/tcalc-native/tisa/tisa_ref.h"
-#include "../vendor/tcalc-native/tisa/tisa_x86.h"
+#include "../native/tcalc/tisa/tisa_ref.h"
+#include "../native/tcalc/tisa/tisa_x86.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,7 +56,7 @@ enum {
 enum { PPN_CODE_ANSWER = 0, PPN_CODE_EMPTY, PPN_CODE_DECLINE, PPN_CODE_ROOM,
        PPN_CODE_YIELD, PPN_CODE_HEAP };
 
-/* p1 registers. */
+/* t-ISA registers. */
 enum { R1 = 1, R2, R3, R4, R_PC, R_GO, R_I, R_N, R_FRAME, R_STATE, R_FRAMES };
 
 struct PpnImage {
@@ -786,7 +786,7 @@ static const TcIsaStmt *binary(Gen *g, uint8_t op, PpnOperand a, PpnOperand b2,
     }
     if (op == PPN_REM || op == PPN_FMOD) {
         if (!b2.literal || b2.literal_type != PPN_TYPE_INT) {
-            /* p1 has no divide: a computed divisor stays on the register
+            /* t-ISA has no divide: a computed divisor stays on the register
              * code. */
             b->failed = true;
             return NULL;

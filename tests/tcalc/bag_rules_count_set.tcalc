@@ -1,5 +1,5 @@
 ; profile: store=set
-; bag_rules_count under the set store: one row (v), so (count 2 (v)) fails.
+; bag_rules_count under the set store: (v) occurs once, so (count 2 (v)) fails.
 (step one)
 (v)
 (v)

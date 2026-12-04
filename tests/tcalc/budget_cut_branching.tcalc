@@ -1,0 +1,13 @@
+; A branching exploration cut by its budget: which states five expansions
+; reach depends on the order a state's steps are listed in.  That order is
+; structural (atoms compared as terms, never by the order their terms were
+; made in), so every store of atoms reaches the same states: (states N) and
+; the outcomes listed are the same whichever store holds the atoms.
+(step one)
+(budget 5)
+(a 3)
+(a 1)
+(a 2)
+(b z)
+(b y)
+(rule ab (take (a $x) (b $y)) (make (c $x $y)))

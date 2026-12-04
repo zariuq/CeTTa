@@ -1133,7 +1133,7 @@ static const char *const CETTA_RUNTIME_COUNTER_NAMES[CETTA_RUNTIME_COUNTER_COUNT
   [CETTA_RUNTIME_COUNTER_TRANSFORM_CURSOR_OPEN] = "transform-cursor-open",
   [CETTA_RUNTIME_COUNTER_TRANSFORM_CURSOR_CLOSE] = "transform-cursor-close",
   [CETTA_RUNTIME_COUNTER_TRANSFORM_CURSOR_CANDIDATE] = "transform-cursor-candidate",
-  [CETTA_RUNTIME_COUNTER_TRANSFORM_CURSOR_SCAN_ROW] = "transform-cursor-scan-row",
+  [CETTA_RUNTIME_COUNTER_TRANSFORM_CURSOR_SCAN_OCCURRENCE] = "transform-cursor-scan-occurrence",
   [CETTA_RUNTIME_COUNTER_TRANSFORM_CURSOR_PROPOSAL_ALLOC] = "transform-cursor-proposal-alloc",
   [CETTA_RUNTIME_COUNTER_TRANSFORM_CURSOR_ACCOUNTED_BYTES_PEAK] = "transform-cursor-accounted-bytes-peak",
   [CETTA_RUNTIME_COUNTER_TRANSFORM_CURSOR_OWNED_BYTES_PEAK] = "transform-cursor-owned-bytes-peak",
@@ -1158,8 +1158,8 @@ static const char *const CETTA_RUNTIME_COUNTER_NAMES[CETTA_RUNTIME_COUNTER_COUNT
   [CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_FIRING] = "transform-tcalc-firing",
   [CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_FALLBACK] = "transform-tcalc-fallback",
   [CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_REJECTED] = "transform-tcalc-rejected",
-  [CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_SCAN_ROW] = "transform-tcalc-scan-row",
-  [CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_IMPORT_ROW] = "transform-tcalc-import-row",
+  [CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_SCAN_OCCURRENCE] = "transform-tcalc-scan-occurrence",
+  [CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_IMPORT_ATOM] = "transform-tcalc-import-atom",
   [CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_LOWERED_NODE] = "transform-tcalc-lowered-node",
   [CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_CODE_HIT] = "transform-tcalc-code-hit",
   [CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_CODE_MISS] = "transform-tcalc-code-miss",
@@ -1171,6 +1171,13 @@ static const char *const CETTA_RUNTIME_COUNTER_NAMES[CETTA_RUNTIME_COUNTER_COUNT
   [CETTA_RUNTIME_COUNTER_OPEN_EQUATION_TERM_ADMISSION_NODE] = "open-equation-term-admission-node",
   [CETTA_RUNTIME_COUNTER_MATCH_NATIVE_SUBST_TREE_ROW] = "match-native-subst-tree-row",
   [CETTA_RUNTIME_COUNTER_MATCH_NATIVE_ROW_REMATCH] = "match-native-row-rematch",
+  [CETTA_RUNTIME_COUNTER_TCALC_SPACE_STATE] = "tcalc-space-state",
+  [CETTA_RUNTIME_COUNTER_TCALC_SPACE_OCCURRENCE_ADD] = "tcalc-space-occurrence-add",
+  [CETTA_RUNTIME_COUNTER_TCALC_SPACE_OCCURRENCE_REMOVE] = "tcalc-space-occurrence-remove",
+  [CETTA_RUNTIME_COUNTER_TCALC_SPACE_PROBE] = "tcalc-space-probe",
+  [CETTA_RUNTIME_COUNTER_TCALC_SPACE_CANDIDATE] = "tcalc-space-candidate",
+  [CETTA_RUNTIME_COUNTER_TCALC_SPACE_FIRING] = "tcalc-space-firing",
+  [CETTA_RUNTIME_COUNTER_TCALC_STORE_ATOM] = "tcalc-store-atom",
 };
 
 #endif

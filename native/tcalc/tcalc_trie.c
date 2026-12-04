@@ -50,7 +50,7 @@ typedef struct {
     uint32_t free[TRIE_CLASSES];              /* per capacity / 4 - 1: the first free
                                                  node of that capacity, 0 none          */
     uint64_t held;                            /* entries of live nodes whose key's low
-                                                 word is not 0: the rows held          */
+                                                 word is not 0: the atoms held         */
     uint64_t compared;                        /* node pairs read deciding equality    */
     bool failed;                              /* memory ran out                        */
 } Trie;
@@ -147,16 +147,16 @@ static uint32_t node_alloc(Trie *t, uint32_t words) {
     return n;
 }
 
-/* The rows a node holds, counted into t->held. */
-static uint32_t node_rows(const Trie *t, uint32_t n) {
-    uint32_t rows = 0, entries = node_entries(t, n);
-    for (uint32_t i = 0; i < entries; i++) rows += key_held(entry_key(t, node_entry(n, i))) ? 1u : 0u;
-    return rows;
+/* The atoms a node holds, counted into t->held. */
+static uint32_t node_atoms(const Trie *t, uint32_t n) {
+    uint32_t atoms = 0, entries = node_entries(t, n);
+    for (uint32_t i = 0; i < entries; i++) atoms += key_held(entry_key(t, node_entry(n, i))) ? 1u : 0u;
+    return atoms;
 }
 
 static void node_free(Trie *t, uint32_t n) {
     uint32_t class = node_capacity(t, n) / 4 - 2;
-    t->held -= node_rows(t, n);
+    t->held -= node_atoms(t, n);
     t->word[n] = 0;
     t->word[n + 2] = t->free[class];
     t->free[class] = n;
@@ -196,7 +196,7 @@ static uint32_t node_own(Trie *t, uint32_t n, uint32_t extra) {
     }
     uint32_t children = node_children(t, m);
     for (uint32_t j = 0; j < children; j++) trie_retain(t, t->word[node_child_at(t, m, j)]);
-    t->held += node_rows(t, m);
+    t->held += node_atoms(t, m);
     t->word[n]--;
     return m;
 }

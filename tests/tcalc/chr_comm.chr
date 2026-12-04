@@ -1,5 +1,5 @@
 % profile: step=one
-% rho_comm.tcalc in CHR notation: the body tells X = M and makes the row the
+% rho_comm.tcalc in CHR notation: the body tells X = M and makes the atom the
 % variable Body stands for.  Two messages race for one receiver.
 out(c, hello). out(c, world).
 in(c, Name, print(Name)).

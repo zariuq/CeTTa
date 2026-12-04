@@ -1,4 +1,4 @@
-; A halt row ends a run under step one too: the state that holds the third count is an outcome.
+; A halt atom ends a run under step one too: the state that holds the third count is an outcome.
 (step one)
 (halt (n (s (s (s z)))))
 (n z)

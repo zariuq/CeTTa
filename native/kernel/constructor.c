@@ -2,7 +2,7 @@
 #include "constructor_layout.generated.h"
 #include "kernel_private.h"
 #include "reference.h"
-#include "../../vendor/tcalc-native/native/matching/native_component.h"
+#include "../tcalc/matching/native_component.h"
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
