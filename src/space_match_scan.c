@@ -123,6 +123,21 @@ SpaceMatchCursorStatus space_match_scan_open(
     return SPACE_MATCH_CURSOR_READY;
 }
 
+SpaceMatchCursorStatus space_match_scan_open_positions(
+    SpaceMatchScan *scan, Space *space, CettaIndex *positions,
+    CettaCount count) {
+    space_match_scan_init_empty(scan);
+    if (!space_occurrence_cursor_init_positions(space, positions, count,
+                                                &scan->rows)) {
+        space_occurrence_cursor_release(&scan->rows);
+        return SPACE_MATCH_CURSOR_DECLINED;
+    }
+    scan->universe = space_occurrence_cursor_universe(&scan->rows);
+    scan->reads_evidence = space_reads_type_evidence(space);
+    scan->open = true;
+    return SPACE_MATCH_CURSOR_READY;
+}
+
 static bool space_match_scan_copy(const SpaceMatchScan *src,
                                   SpaceMatchScan *dst, bool unstarted) {
     space_match_scan_init_empty(dst);

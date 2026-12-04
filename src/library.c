@@ -202,6 +202,7 @@ static const CettaLibrarySpec CETTA_LIBRARIES[] = {
     {"str", CETTA_LIBRARY_STR, NULL},
     {"float", CETTA_LIBRARY_FLOAT, NULL},
     {"integer", CETTA_LIBRARY_INTEGER, NULL},
+    {"part", CETTA_LIBRARY_PART, NULL},
     {"re", CETTA_LIBRARY_RE, NULL},
     {"postings", CETTA_LIBRARY_POSTINGS, NULL},
     {"tensor", CETTA_LIBRARY_TENSOR, NULL},
@@ -14097,6 +14098,9 @@ static bool library_call_native(CettaLibraryContext *ctx, Space *space,
     }
     if (ctx && cetta_native_module_call_active(ctx, space, a, head, args, nargs,
                                                ctx->active_mask, out))
+        return true;
+    if (ctx && (ctx->active_mask & CETTA_LIBRARY_PART) &&
+        cetta_eval_part_call(space, a, head, args, nargs, out))
         return true;
     /* Whether a write is admitted is asked of the evaluator, whose contract
      * it is, in every session: no import turns it on. */

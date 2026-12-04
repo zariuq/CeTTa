@@ -41,8 +41,10 @@ SpaceReplaceResult space_edit_occurrence(Space *s, CettaIndex position,
  * The answer is by identity of interned terms, and exact.  It reads through
  * an index of the space, built by the first query and kept with the space:
  * for each node an occurrence's atom reaches, the expressions holding it
- * directly.  A query walks from PART toward the atoms, visiting each
- * ancestor once however many paths there are, and never enumerates a path.
+ * directly.  The index reads the imported prefix's occurrences too, for
+ * reads of parts (space_parts_candidates), and leaves them out here.  A
+ * query walks from PART toward the atoms, visiting each ancestor once
+ * however many paths there are, and never enumerates a path.
  * Only parts a path may enter are entered (term_parts.h): an atom holding an
  * opaque value is one node, and so is a carrier.
  *
@@ -72,6 +74,20 @@ bool space_containing(Space *s, AtomId part, CettaIndex **positions_out,
 bool space_containing_equal(Space *s, const CettaTermEquality *equality,
                             AtomId part, CettaIndex **positions_out,
                             CettaCount *count_out);
+
+/* The occurrences of S a read of parts may meet (transform_core.h, parts),
+ * for a pattern every part it meets is, or holds, the node KEY (HEADED
+ * false), or is an expression headed by the term KEY (HEADED true): those
+ * that reach KEY, or an expression headed by KEY, and those that reach a
+ * node the index does not enter, an atom kept whole or a carrier, whose
+ * parts a match may meet by what the index does not know.  KEY
+ * CETTA_ATOM_ID_NONE names a term no stored atom holds.  By identity of
+ * interned terms, so a caller asks it only for a key the dialect's
+ * equality holds equal to itself alone.  The occurrences of the imported
+ * prefix are among them, as every read reads them.  Their logical
+ * positions ascending; false when memory ran out. */
+bool space_parts_candidates(Space *s, AtomId key, bool headed,
+                            CettaIndex **positions_out, CettaCount *count_out);
 
 /* What the space's containment index holds, for measurement: zeros while
  * the space keeps none. */

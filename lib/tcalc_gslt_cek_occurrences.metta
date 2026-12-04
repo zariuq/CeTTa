@@ -4,12 +4,12 @@
 ; transitions to their decision states. Answers are encoded object terms
 ; in breadth-first order. Only CekDone reports a value.
 ;
-; An optional final argument (closed ROWS) supplies the entire ordered table
-; of a static external provider. Each row has the ordinary (NAME TERMS) shape.
+; An optional final argument (closed FACTS) supplies the entire ordered table
+; of a static external provider. Each fact has the ordinary (NAME TERMS) shape.
 ; A contraction reads one indexed fact per positive query. Its edge carries
 ; the rule ordinal and the sequence of fact ordinals, including repeated uses
 ; of the same fact. Source order is recovered from these keys at each seed.
-; (open ROWS) stops at the first queried contraction frontier with a still-open request.
+; (open FACTS) stops at the first queried contraction frontier with a still-open request.
 ;
 !(import! &self "tcalc_gslt_cek.metta")
 
@@ -61,18 +61,18 @@
 (= (occ:reads LNil $used $bound $i) (Ok (join LNil LNil $bound)))
 (= (occ:reads (LCons $g $gs) $used $bound $i)
    (case $g
-     (((ask query (, $rel $request) $row)
+     (((ask query (, $rel $request) $terms)
        (if (== $rel "eq") (tcalc:occurrence-refused builtin-query $rel)
          (let $index (occ:fresh-origin 0 $used)
-           (case (occ:reads $gs (LCons $index $used) (gslt:term-vars $row $bound) $i)
+           (case (occ:reads $gs (LCons $index $used) (gslt:term-vars $terms $bound) $i)
              (((Ok (join $reads $indices $after))
-               (Ok (join (LCons (occ-fact $rel $index $row) $reads)
+               (Ok (join (LCons (occ-fact $rel $index $terms) $reads)
                          (LCons $index $indices) $after)))
               ($err $err))))))
       ($other (tcalc:occurrence-refused auxiliary-witnesses $i)))))
 ; An open provider can only affect the next contraction if a query-bearing
 ; input schema matches this settled seed. Record this before attempting the
-; join; even a currently empty matching table could later acquire a row.
+; join; even a currently empty matching table could later acquire a fact.
 (= (occ:open-clause $sealed $facts $i $origin $in)
    (if (or $sealed (== $facts LNil)) ""
        (gslt:rule-text (tcrule (str:string->symbol (format-args "occurrence.open.{}" ($i)))
@@ -119,9 +119,9 @@
           ($outcomes (tcalc:outcomes $forms "")))
      (case $outcomes
        (((Error $source $why) (tcalc:occurrence-refused native-table $why))
-        ($rows (gslt:obs-ran (gslt:tuple-list $rows)))))))
+        ($ran (gslt:obs-ran (gslt:tuple-list $ran)))))))
 ; The set store may enumerate matches in any order. Numeric lexicographic
-; order is the nested traversal of provider rows in authored premise order.
+; order is the nested traversal of provider facts in authored premise order.
 (= (occ:before LNil $right) (not (== $right LNil)))
 (= (occ:before (LCons $x $xs) LNil) False)
 (= (occ:before (LCons $x $xs) (LCons $y $ys))
@@ -132,29 +132,29 @@
        (LCons (found $indices $y) (LCons (found $js $v) $more))
        (LCons (found $js $v) (occ:insert $indices $y $more))))
 (= (occ:lookup $s $i LNil) LNil)
-(= (occ:lookup $s $i (LCons $r $rows))
-   (let $tail (occ:lookup $s $i $rows)
+(= (occ:lookup $s $i (LCons $r $atoms))
+   (let $tail (occ:lookup $s $i $atoms)
      (case $r
        (((occ-edge $j $ids $x $y)
          (if (and (== $i $j) (== $x $s)) (occ:insert $ids $y $tail) $tail))
         ($other $tail)))))
 (= (occ:targets LNil) LNil)
 (= (occ:targets (LCons (found $ids $y) $more)) (LCons $y (occ:targets $more)))
-(= (occ:successors $s $i $count $rows)
+(= (occ:successors $s $i $count $atoms)
    (if (>= $i $count) LNil
-       (gslt:append (occ:targets (occ:lookup $s $i $rows)) (occ:successors $s (+ $i 1) $count $rows))))
-(= (occ:expand LNil $count $rows) LNil)
-(= (occ:expand (LCons $s $ss) $count $rows)
-   (gslt:append (occ:successors $s 0 $count $rows) (occ:expand $ss $count $rows)))
+       (gslt:append (occ:targets (occ:lookup $s $i $atoms)) (occ:successors $s (+ $i 1) $count $atoms))))
+(= (occ:expand LNil $count $atoms) LNil)
+(= (occ:expand (LCons $s $ss) $count $atoms)
+   (gslt:append (occ:successors $s 0 $count $atoms) (occ:expand $ss $count $atoms)))
 
 (= (occ:value $x LNil) LNil)
 (= (occ:value $x (LCons $r $rs))
    (case $r
      (((occ-value $s $v) (if (== $s $x) (LCons $v LNil) (occ:value $x $rs)))
       ($other (occ:value $x $rs)))))
-(= (occ:values LNil $rows) LNil)
-(= (occ:values (LCons $s $ss) $rows)
-   (gslt:append (occ:value $s $rows) (occ:values $ss $rows)))
+(= (occ:values LNil $atoms) LNil)
+(= (occ:values (LCons $s $ss) $atoms)
+   (gslt:append (occ:value $s $atoms) (occ:values $ss $atoms)))
 (= (occ:take $k $xs)
    (if (<= $k 0) LNil
        (case $xs ((LNil LNil) ((LCons $x $ys) (LCons $x (occ:take (- $k 1) $ys)))))))
@@ -171,14 +171,14 @@
    (if (== $front LNil) (tcalc:answers LNil exhausted)
    (if (== $fuel 0) (tcalc:answers LNil pending)
        (case (occ:table $done $rules $facts $front)
-         (((Ran $rows True $halt)
-           (let* (($here (occ:values $front $rows)) ($n (gslt:length $here)))
+         (((Ran $atoms True $halt)
+           (let* (($here (occ:values $front $atoms)) ($n (gslt:length $here)))
              (if (occ:enough $q $n)
                  (let (take $k) $q (tcalc:answers (occ:take $k $here) satisfied))
-                 (if (not (== (gslt:obs-atoms-of occ-open $rows) LNil)) (tcalc:answers $here pending)
+                 (if (not (== (gslt:obs-atoms-of occ-open $atoms) LNil)) (tcalc:answers $here pending)
                      (occ:prefix $here (occ:visit $done $rules $facts $count (occ:consume $q $n) (- $fuel 1)
-                                    (occ:expand $front $count $rows)))))))
-          ((Ran $rows False $halt) (tcalc:answers LNil pending))
+                                    (occ:expand $front $count $atoms)))))))
+          ((Ran $atoms False $halt) (tcalc:answers LNil pending))
           ($bad $bad)))))))
 (= (occ:prepare $g $sourceNames $sort $input $sealed)
    (case $g
@@ -200,8 +200,8 @@
      (((Ok (plan $done $rules $count $start))
        (occ:visit $done $rules $facts $count $q $fuel (LCons $start LNil)))
       ($bad $bad))))
-(= (occ:list? $rows)
-   (case $rows ((LNil True) ((LCons $r $rest) (occ:list? $rest)) ($invalid False))))
+(= (occ:list? $items)
+   (case $items ((LNil True) ((LCons $r $rest) (occ:list? $rest)) ($invalid False))))
 (= (occ:tuple $reader $lang $grammar $known $rel $arity $i LNil) (Ok nil))
 (= (occ:tuple $reader $lang $grammar $known $rel $arity $i (LCons $text $rest))
    (if (not (== (get-type $text) String)) (tcalc:occurrence-refused provider-spelling (at $rel $i $text))
@@ -214,28 +214,28 @@
              (tcalc:occurrence-refused provider-argument (at $rel $i $sort $v)))))
       ($other (tcalc:occurrence-refused provider-sort (at $rel $arity $i)))))))
 (= (occ:facts $reader $lang $grammar $known $calls $i LNil) (Ok ""))
-(= (occ:facts $reader $lang $grammar $known $calls $i (LCons $fact $rows))
+(= (occ:facts $reader $lang $grammar $known $calls $i (LCons $fact $more))
    (case $fact
      ((($name $args)
-       (if (not (occ:list? $args)) (tcalc:occurrence-refused provider-row $fact)
+       (if (not (occ:list? $args)) (tcalc:occurrence-refused provider-fact $fact)
        (let $arity (gslt:length $args)
          (if (not (gslt:member (call $name $arity) $calls)) (tcalc:occurrence-refused provider-signature (at $name $arity))
            (case (occ:tuple $reader $lang $grammar $known $name $arity 0 $args)
              (((Ok $values)
-               (case (occ:facts $reader $lang $grammar $known $calls (+ $i 1) $rows)
+               (case (occ:facts $reader $lang $grammar $known $calls (+ $i 1) $more)
                  (((Ok $tail) (Ok (format-args "{}\n{}" ((repr (occ-fact $name $i $values)) $tail))))
                   ($bad $bad))))
               ($bad $bad)))))))
-      ($bad (tcalc:occurrence-refused provider-row $bad)))))
+      ($bad (tcalc:occurrence-refused provider-fact $bad)))))
 (= (occ:snapshot $reader $lang $grammar $rules LNil) (Ok ""))
 (= (occ:snapshot $reader $lang $grammar $rules (LCons $first $more))
    (case (gslt:infer-signatures $grammar $rules)
      (((Ok $known) (occ:facts $reader $lang $grammar $known (gslt:all-calls (gslt:language-schemas $grammar $rules))
                        0 (LCons $first $more)))
       ($bad (tcalc:occurrence-refused provider-signatures $bad)))))
-(= (occ:provider $reader $lang $grammar $rules $status $rows $strategy $sort $input $q $budget)
-   (if (not (occ:list? $rows)) (tcalc:occurrence-refused provider-list $rows)
-     (case (occ:snapshot $reader $lang $grammar $rules $rows)
+(= (occ:provider $reader $lang $grammar $rules $status $given $strategy $sort $input $q $budget)
+   (if (not (occ:list? $given)) (tcalc:occurrence-refused provider-list $given)
+     (case (occ:snapshot $reader $lang $grammar $rules $given)
      (((Ok $facts) (occ:installed (cek:install (cek:generate $lang $strategy)) (cek:rule-names $rules)
                      $sort $input $q $budget $facts $status))
       ($bad $bad)))))
@@ -253,8 +253,8 @@
                      (if (gslt:equation-free $lang)
                          (if (occ:closed-at $grammar $sort $input)
                              (case $snapshot
-                               (((closed $rows) (occ:provider (gslt:pattern-reader) $lang $grammar $rules True $rows $strategy $sort $input $q $budget))
-                                ((open $rows) (occ:provider (gslt:pattern-reader) $lang $grammar $rules False $rows $strategy $sort $input $q $budget))
+                               (((closed $given) (occ:provider (gslt:pattern-reader) $lang $grammar $rules True $given $strategy $sort $input $q $budget))
+                                ((open $given) (occ:provider (gslt:pattern-reader) $lang $grammar $rules False $given $strategy $sort $input $q $budget))
                                 ($bad (tcalc:occurrence-refused snapshot $bad))))
                              (tcalc:occurrence-refused start-at-sort (at $sort $input)))
                          (tcalc:occurrence-refused equations $name)))))))

@@ -24,4 +24,4 @@
 ; Both ground rule occurrences survive the public Transform store as ordinal-labelled edges.
 !(let $p (parse "((store set) (step every) (need x) (rule a (read (need x)) (make (occ-edge 0 LNil x y))) (rule b (read (need x)) (make (occ-edge 1 LNil x y))))")
   (case (gslt:obs-ran (gslt:tuple-list (tcalc:outcomes $p "")))
-    (((Ran $rows True $halt) (occ:successors x 0 2 $rows)))))
+    (((Ran $atoms True $halt) (occ:successors x 0 2 $atoms)))))

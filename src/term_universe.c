@@ -3699,9 +3699,14 @@ static bool term_universe_record_payload_len(const TermUniverse *universe,
 }
 
 /*
- * These helpers must stay exactly compatible with atom_hash_compute() in
- * atom.c so direct constructors and legacy Atom*-based interning converge on
- * the same canonical ids.
+ * A record's hash32 is its atom's structural hash: these helpers compute
+ * exactly what atom_hash_compute() in atom.c computes for the atom, for every
+ * kind of term, a float included (its low 32 bits, as atom.c mixes them; the
+ * record's slot hash and its comparison read all its bits).  Lookups by atom
+ * compare atom_hash() with a record's hash32, and an atom decoded or viewed
+ * from a record takes the record's hash32 as its own (atom_hash_cache_adopt),
+ * which atom.c's hash-consing and comparisons then meet: a hash that
+ * differed would part equal terms.
  */
 static inline uint32_t term_universe_hash_mix(uint32_t h, uint32_t piece) {
     return ((h << 5) + h) ^ piece;
@@ -3855,13 +3860,9 @@ static uint64_t term_universe_record_payload_hash(
             }
             break;
         case GV_FLOAT:
-            if (payload_len >= sizeof(double)) {
-                double value = term_universe_load_double(payload);
-                uint64_t bits = 0;
-                if (value != 0.0)
-                    memcpy(&bits, &value, sizeof(bits));
-                h = term_universe_index_mix(h, bits);
-            }
+            /* A float by its bits, as interning compares it. */
+            if (payload_len >= sizeof(double))
+                h = term_universe_index_mix(h, term_universe_load_u64(payload));
             break;
         case GV_BOOL:
             h = term_universe_index_mix(
@@ -4097,7 +4098,6 @@ static uint32_t term_universe_hash_float_value(double value) {
     h = term_universe_hash_mix(h, (uint32_t)ATOM_GROUNDED);
     h = term_universe_hash_mix(h, (uint32_t)GV_FLOAT);
     h = term_universe_hash_mix(h, (uint32_t)(conv.u & 0xffffffffu));
-    h = term_universe_hash_mix(h, (uint32_t)(conv.u >> 32));
     return ATOM_HASH_SPELL(h);
 }
 
@@ -4193,9 +4193,12 @@ static bool term_universe_entry_eq_record(const TermUniverse *universe, AtomId i
                    term_universe_load_i64(have_payload) ==
                        term_universe_load_i64(want_payload);
         case GV_FLOAT:
+            /* A record is one term: a float by its bits, as it hashes, so
+             * a NaN is found again and 0.0 and -0.0 stay two terms.  The
+             * dialects' equality of floats is term_equality.h's. */
             return have_payload && want_payload &&
-                   term_universe_load_double(have_payload) ==
-                       term_universe_load_double(want_payload);
+                   term_universe_load_u64(have_payload) ==
+                       term_universe_load_u64(want_payload);
         case GV_BOOL:
             return term_universe_aux_data(have_hdr) ==
                    term_universe_aux_data(want_hdr);

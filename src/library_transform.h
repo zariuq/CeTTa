@@ -5,6 +5,9 @@
 #include "library.h"
 
 #define CETTA_NATIVE_IMPORT_TRANSFORM (1ull << 43)
+/* The library module part (lib/part.metta): its bit in the session's import
+ * mask, which turns on its native and transform's part:match. */
+#define CETTA_LIBRARY_PART (1u << 28)
 
 bool cetta_eval_transform_module_call(
     CettaLibraryContext *ctx, Space *space, Arena *a,
@@ -19,11 +22,24 @@ bool cetta_eval_transform_module_call(
  * (PeTTa).  It is what the native transform asks of every write of a firing
  * before the first (transform_core.h, admit_add and admit_take), given to
  * the transform libraries written in MeTTa, which have only the writes
- * themselves to ask.  No import turns it on: a write can be refused in any
- * session.  False for any other call. */
+ * themselves to ask.  (__cetta_lib_transform_admit add-atoms SPACE (ATOMS
+ * TAKES)) asks it of a firing's makes together (admit_makes): ATOMS the atoms
+ * it makes into SPACE, in order, and TAKES its takes, each (FROM ATOM), as
+ * SPACE will hold them when each is made.  No import turns it on: a write can
+ * be refused in any session.  False for any other call. */
 bool cetta_eval_transform_admit_call(Space *space, Arena *a, Atom *head,
                                      Atom **args, uint32_t nargs,
                                      CettaCallOutcome *out);
+
+/* (__cetta_lib_part OP ARGS...): the operations of the module part, for a
+ * session that imported it: at, replace, count and containing, which its
+ * equations name part:at and so on; and for the transform libraries written
+ * in MeTTa, on (True: the module is imported), parts (a term's parts with
+ * their paths), edit-all (a firing's takes of parts written) and refuse (a
+ * firing's error, raised in PeTTa).  Every other answer is a value, a
+ * refused path's an error value.  False for any other call. */
+bool cetta_eval_part_call(Space *space, Arena *a, Atom *head, Atom **args,
+                          uint32_t nargs, CettaCallOutcome *out);
 
 /* Read one answer, optionally limiting an effectful transform to one firing. */
 bool cetta_eval_transform_first(Space *space, Arena *a, Atom *call,

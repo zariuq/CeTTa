@@ -110,10 +110,44 @@ static void test_identity_fact(void) {
     Atom *numeric_copy = atom_deep_copy(&scratch, term_universe_get_atom(&universe, numeric));
     assert(term_universe_store_atom_id(&universe, &persistent, numeric_copy) == numeric);
     arena_free(&scratch);
-    /* A NaN is interned anew each time: never merged. */
-    assert(tu_intern_float(&universe, NAN) != tu_intern_float(&universe, NAN));
     printf("PASS: the identity fact: set for symbols, strings, booleans and "
            "variables, unset under a number or a carrier; one id per term\n");
+}
+
+/* Interning keeps a float by its bits, as its hash reads it: one bit pattern
+ * is one id, whatever IEEE comparison says of it.  Positive: a NaN, 1.0 and
+ * -0.0 interned again, through the atom route, looked up, and inside a term,
+ * are the ids first given.  Negative: 0.0 and -0.0, and two NaNs of other
+ * bits, are two ids each. */
+static void test_float_interning(void) {
+    double negative_nan = -NAN;
+    assert(isnan(negative_nan) && signbit(negative_nan) && !signbit(NAN));
+    AtomId nan = tu_intern_float(&universe, NAN);
+    assert(tu_intern_float(&universe, NAN) == nan);
+    AtomId one = tu_intern_float(&universe, 1.0);
+    assert(tu_intern_float(&universe, 1.0) == one);
+    AtomId zero = tu_intern_float(&universe, 0.0), negzero = tu_intern_float(&universe, -0.0);
+    assert(zero != negzero);
+    assert(tu_intern_float(&universe, 0.0) == zero && tu_intern_float(&universe, -0.0) == negzero);
+    AtomId other_nan = tu_intern_float(&universe, negative_nan);
+    assert(other_nan != nan && tu_intern_float(&universe, negative_nan) == other_nan);
+
+    Arena scratch;
+    arena_init(&scratch);
+    double values[] = {NAN, negative_nan, 1.0, 0.0, -0.0};
+    AtomId ids[] = {nan, other_nan, one, zero, negzero};
+    for (size_t i = 0u; i < sizeof(values) / sizeof(values[0]); i++) {
+        Atom *atom = atom_float(&scratch, values[i]);
+        assert(term_universe_lookup_atom_id(&universe, atom) == ids[i]);
+        assert(term_universe_store_atom_id(&universe, &persistent, atom) == ids[i]);
+        AtomId term = app1("p", ids[i]);
+        Atom *copy = atom_deep_copy(&scratch, term_universe_get_atom(&universe, term));
+        assert(term_universe_lookup_atom_id(&universe, copy) == term);
+        assert(term_universe_store_atom_id(&universe, &persistent, copy) == term);
+    }
+    arena_free(&scratch);
+    printf("PASS: a float interns by its bits: a NaN, 1.0 and -0.0 again are "
+           "one id each; 0.0 and -0.0, and NaNs of other bits, are two\n");
 }
 
 static Corpus corpus_build(void) {
@@ -162,10 +196,9 @@ static void test_laws(const CettaTermEquality *eq, const Corpus *c) {
             bool equal = eq->equal(&universe, t, u);
             assert(equal == eq->equal(&universe, u, t));
             Atom *au = term_universe_get_atom(&universe, u);
-            /* tcalc's identity holds a NaN equal to its own id, while two
-             * atoms of it intern to two ids: only the pair differs. */
-            if (t != u || eq != &cetta_term_equality_tcalc)
-                assert(eq->equal_atoms(at, au) == equal);
+            /* Every pair, a NaN with itself included: tcalc's form on atoms
+             * compares a float by its bits, as interning does. */
+            assert(eq->equal_atoms(at, au) == equal);
             uint64_t ku = 0u;
             assert(eq->key(&universe, u, &ku));
             if (equal) {
@@ -214,14 +247,27 @@ static void test_instance_rules(void) {
     assert(petta->equal(&universe, nan, nan) && petta->equal(&universe, nan, nan2));
     assert(petta->equal(&universe, app1("p", nan), app1("p", nan2)));
     assert(petta->equal(&universe, app1("p", one), app1("p", one)));
-    /* tcalc: identity. */
+    /* tcalc: identity; a NaN interned twice is one term, and its form on
+     * atoms agrees, a float compared by its bits.  Negative: a NaN of other
+     * bits, and the two zeros, are two. */
     assert(!tcalc->equal(&universe, one, one_f) && tcalc->equal(&universe, nan, nan));
-    assert(!tcalc->equal(&universe, nan, nan2) && tcalc->identity(&universe, one_f));
+    assert(nan == nan2 && tcalc->equal(&universe, nan, nan2) && tcalc->identity(&universe, one_f));
+    AtomId other_nan = tu_intern_float(&universe, -NAN);
+    Atom *nan_atom = term_universe_get_atom(&universe, nan);
+    Atom *other_nan_atom = term_universe_get_atom(&universe, other_nan);
+    assert(nan_atom && other_nan_atom && other_nan != nan);
+    assert(tcalc->equal_atoms(nan_atom, nan_atom));
+    assert(tcalc->equal_atoms(nan_atom, term_universe_get_atom(&universe, nan2)));
+    assert(!tcalc->equal_atoms(nan_atom, other_nan_atom) &&
+           !tcalc->equal(&universe, nan, other_nan));
+    assert(!tcalc->equal_atoms(term_universe_get_atom(&universe, zero),
+                               term_universe_get_atom(&universe, negzero)));
     /* HE's and PeTTa's True and true: a boolean and a symbol, never one. */
     AtomId truth = tu_intern_bool(&universe, true), true_sym = sym("true");
     assert(!he->equal(&universe, truth, true_sym) && !petta->equal(&universe, truth, true_sym));
     printf("PASS: HE relates 1 and 1.0, 0.0 and -0.0, 2^64 and its float, and "
-           "no NaN; PeTTa keeps kinds apart and a NaN is itself; tcalc is identity\n");
+           "no NaN; PeTTa keeps kinds apart and a NaN is itself; tcalc is identity, "
+           "its form on atoms comparing a float by its bits\n");
 }
 
 int main(void) {
@@ -238,6 +284,7 @@ int main(void) {
     term_universe_set_persistent_arena(&universe, &persistent);
 
     test_identity_fact();
+    test_float_interning();
     Corpus corpus = corpus_build();
     test_laws(&cetta_term_equality_he, &corpus);
     test_laws(&cetta_term_equality_petta, &corpus);

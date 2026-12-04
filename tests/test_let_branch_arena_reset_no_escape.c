@@ -81,6 +81,10 @@ void space_match_backend_note_native_shadow_add(Space *s, AtomId atom_id,
     (void)atom_idx;
 }
 void space_match_backend_note_remove(Space *s) { (void)s; }
+void space_match_backend_note_replace(Space *s, CettaIndex raw,
+                                      AtomId old_id, AtomId new_id) {
+    (void)s; (void)raw; (void)old_id; (void)new_id;
+}
 void space_match_backend_note_swap_remove(Space *s, CettaIndex removed_row,
                                           AtomId removed_id,
                                           CettaIndex moved_from,

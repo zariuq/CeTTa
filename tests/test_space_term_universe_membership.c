@@ -75,6 +75,14 @@ void space_match_backend_note_remove(Space *s) {
     (void)s;
 }
 
+void space_match_backend_note_replace(Space *s, CettaIndex raw,
+                                      AtomId old_id, AtomId new_id) {
+    (void)s;
+    (void)raw;
+    (void)old_id;
+    (void)new_id;
+}
+
 void space_match_backend_note_swap_remove(Space *s, CettaIndex removed_row,
                                           AtomId removed_id,
                                           CettaIndex moved_from,
@@ -3643,7 +3651,7 @@ int main(void) {
         SpaceReadToken before_rebase = space_read_token(&nested_own);
         assert(space_read_token_matches_live_space(before_rebase, &nested_own));
         assert(space_module_own_view_select(&own, inner_work));
-        /* The two clones still hold the same rows. The ancestry changed
+        /* The two clones still hold the same atoms. The ancestry changed
          * below the pinned outer space. */
         assert(space_read_token(&nested_own).base_dependency_epoch >
                before_rebase.base_dependency_epoch);

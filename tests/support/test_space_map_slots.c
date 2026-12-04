@@ -1,10 +1,10 @@
 /* The keyed engine of map spaces (src/space_map.h, the slots) and the
  * Python heap's containers over it (native/mutstore): the laws of a map
  * read by key and by position, the shapes the slots share, the holes a
- * table leaves and closes up, and the map observed as a space, whose rows
+ * table leaves and closes up, and the map observed as a space, whose atoms
  * every space read answers in the slots' order, before and after writes
  * made through the heap.  A snapshot written and read back keeps every
- * container's rows in order.
+ * container's atoms in order.
  *
  *   test_space_map_slots SNAPSHOT-PATH */
 
@@ -45,7 +45,7 @@ static bool same(Atom *a, Atom *b) { return a && b && atom_eq(a, b); }
 static Atom *str(const char *s) { return atom_string(&g_arena, s); }
 static Atom *num(int64_t v) { return atom_int(&g_arena, v); }
 
-/* Part k of KEY's row, or NULL. */
+/* Part k of KEY's atom, or NULL. */
 static Atom *slot_part(SpaceMapSlots *m, Atom *key, uint32_t k) {
     uint32_t pos = 0u;
     if (!space_map_slots_find(m, space_map_slots_lookup_key(m, key), &pos))
@@ -104,7 +104,7 @@ static void test_slots(void) {
     put(&c, str("x"), num(0));
     CHECK(space_map_slots_shape_id(&c) != space_map_slots_shape_id(&a));
 
-    /* A held key's row is replaced in its place: the order stays. */
+    /* A held key's atom is replaced in its place: the order stays. */
     put(&a, str("x"), num(100));
     CHECK(same(slot_part(&a, str("x"), 0u), num(100)));
     CHECK(same(keys_in_order(&a, &u), read_one("(\"x\" \"y\")")));
@@ -128,8 +128,8 @@ static void test_slots(void) {
     put(&a, str("x"), num(1));
     CHECK(same(keys_in_order(&a, &u), read_one("(\"y\" 7 \"x\")")));
 
-    /* A shape's first removal makes it a table; the last row removed
-     * leaves no hole after the rows. */
+    /* A shape's first removal makes it a table; the last atom removed
+     * leaves no hole after the atoms. */
     CHECK(del(&b, str("y")));
     CHECK(space_map_slots_shape_id(&b) == 0u);
     CHECK(b.count == 1u && b.extent == 1u);
@@ -137,7 +137,7 @@ static void test_slots(void) {
     CHECK(space_map_slots_last(&b, &last) && last == 0u);
 
     /* Many removals: the holes are closed up when the positions fill, and
-     * the rows keep their order. */
+     * the atoms keep their order. */
     SpaceMapSlots t;
     space_map_slots_init(&t, &u, 1u);
     for (int64_t i = 0; i < 40; i++)
@@ -194,12 +194,12 @@ static void test_slots(void) {
     term_universe_free(&u);
 }
 
-/* Row i of space S as an atom. */
-static Atom *row_at(Space *s, CettaIndex i) {
+/* The atom at place i of space S. */
+static Atom *atom_at(Space *s, CettaIndex i) {
     return space_get_at64(s, i);
 }
 
-/* The rows S answers a pattern with, as one expression in their order. */
+/* The atoms S answers a pattern with, as one expression in their order. */
 static Atom *matches(Space *s, const char *pattern_text) {
     Atom *pattern = read_one(pattern_text);
     SubstMatchSet set;
@@ -211,7 +211,7 @@ static Atom *matches(Space *s, const char *pattern_text) {
         Bindings b;
         bindings_init(&b);
         if (space_subst_match_with_seed(s, pattern, &set.items[i], NULL, &g_arena, &b))
-            items[n++] = row_at(s, set.items[i].atom_idx);
+            items[n++] = atom_at(s, set.items[i].atom_idx);
         bindings_free(&b);
     }
     smset_free(&set);
@@ -262,7 +262,7 @@ static void test_heap(const char *snapshot_path) {
         CHECK(mutstore_omap_put(st, wide, str(name), str(name), num(i)));
     }
 
-    /* Saved and read back: the rows in order, read by key again. */
+    /* Saved and read back: the atoms in order, read by key again. */
     char err[256] = {0};
     CHECK(mutstore_save_file(st, snapshot_path, err, sizeof err));
     CettaMutStore *back = mutstore_load_file(snapshot_path, err, sizeof err);
@@ -285,7 +285,7 @@ static void test_heap(const char *snapshot_path) {
         mutstore_free(back);
     }
 
-    /* Observed as a space: its rows, in the order the keys came. */
+    /* Observed as a space: its atoms, in the order the keys came. */
     Space *s = mutstore_container_space(st, d);
     CHECK(s != NULL && space_is_map(s));
     if (!s) {
@@ -294,8 +294,8 @@ static void test_heap(const char *snapshot_path) {
     }
     CHECK(mutstore_container_space(st, d) == s);
     CHECK(space_length64(s) == 3u);
-    CHECK(same(row_at(s, 0u), read_one("(\"a\" \"a\" 11)")));
-    CHECK(same(row_at(s, 2u), read_one("(3 3 \"three\")")));
+    CHECK(same(atom_at(s, 0u), read_one("(\"a\" \"a\" 11)")));
+    CHECK(same(atom_at(s, 2u), read_one("(3 3 \"three\")")));
     CHECK(same(matches(s, "(\"b\" $o $v)"), read_one("((\"b\" \"b\" 2))")));
     CHECK(same(matches(s, "($k $o $v)"),
                   read_one("((\"a\" \"a\" 11) (\"b\" \"b\" 2) (3 3 \"three\"))")));

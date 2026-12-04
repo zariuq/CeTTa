@@ -1598,7 +1598,7 @@ static void nh_register_fn(NativeVM *vm, Atom *code_atom, NativeFn fn, Atom *con
  * objects the last collection left (16384 at least), and never while the compiled host runs below.
  * Its roots: the heap's named roots, the frames of lowered code (their locals and slots, globals,
  * namespaces, codes), the for loops' cursors, the withs' managers, and what the compiled host keeps between calls (its
- * states and its spaces' rows); a reference is a value (HEAD ID ...) or a record's field as the
+ * states and its spaces' atoms); a reference is a value (HEAD ID ...) or a record's field as the
  * declaration's references say.  A collection reuses ids: the plans made before it are forgotten,
  * and the host forgets the caches it keeps by id (its after-collection). */
 static void nh_root_atom(Atom ***as, size_t *n, size_t *cap, Atom *a) {
@@ -1645,7 +1645,7 @@ static void nh_collect(NativeVM *vm) {
         nh_root_atom(&as, &na, &ca, rc_metta_lower(vm->A, rc_metta_states[i].value));
     for (size_t i = 0; i < rc_metta_nspaces; i++)
         for (size_t r = 0; r < rc_metta_spaces[i].n; r++)
-            nh_root_atom(&as, &na, &ca, rc_metta_lower(vm->A, rc_metta_spaces[i].rows[r]));
+            nh_root_atom(&as, &na, &ca, rc_metta_lower(vm->A, rc_metta_spaces[i].atoms[r]));
     (void)mutstore_gc_collect_ex(vm->st, ids, ni, as, na, heads, sizeof heads / sizeof heads[0],
                                  fields, sizeof fields / sizeof fields[0]);
     free(as);
@@ -2167,8 +2167,8 @@ static void nh_heap_code_atoms(CettaMutStore *st, NhAtomSet *live) {
     RcPtrMap seen = {0}, inner = {0};
     const Atom **codes = NULL;
     size_t nc = 0, cc = 0;
-    Atom *rows = mutstore_rows(&nh_stage_arena, st);
-    if (rows) nh_atoms_into(rows, &seen, false, &codes, &nc, &cc);
+    Atom *heap = mutstore_atoms(&nh_stage_arena, st);
+    if (heap) nh_atoms_into(heap, &seen, false, &codes, &nc, &cc);
     for (size_t i = 0; i < nc; i++) nh_atoms_into(codes[i], &inner, true, NULL, NULL, NULL);
     for (size_t i = 0; i < inner.cap; i++)
         if (inner.slots[i].key) nh_set_put(live, (Atom *)inner.slots[i].key);

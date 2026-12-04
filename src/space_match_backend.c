@@ -12417,7 +12417,9 @@ static inline __attribute__((always_inline)) void space_subst_query_member(
     if (use_exact_shortcut &&
         !he_number_query_needs_promoted_candidates(query)) {
         CettaIndex *exact = NULL;
-        CettaIndex nexact = space_exact_match_indices64(s, query, &exact);
+        /* Only a ground query the exact index files can be answered by
+         * its literal occurrences alone. */
+        CettaIndex nexact = space_exact_match_indices_filed64(s, query, &exact);
         bool exact_frontier = false;
         if (nexact > 0) {
             exact_frontier = space_contains_only_exact_atoms(s);

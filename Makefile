@@ -1131,8 +1131,6 @@ include native/holr_reader_module/build.mk
 include native/mmb_reader_module/build.mk
 include native/megalodon_module/build.mk
 include native/lean/build.mk
-# The MM0 host tests link the Lean bridge objects added above.
-include native/mm0/build.mk
 include native/python/build.mk
 # The build's compiled languages (native/compiled_languages.h, tools/compiled_languages.sh): the
 # languages a compiled pipeline runs and the stage modules their programs ask, one generic pipeline
@@ -1205,6 +1203,10 @@ $(COMPILED_LANGUAGES_STAGE0_H) $(COMPILED_STAGE_OPS_STAGE0_INC) &: tools/compile
 $(foreach o,$(COMPILED_LANGUAGES_REGISTRY_SRC:.c=),$(o).$(BUILD_OBJ_TAG).stage0.o): \
 		$(COMPILED_LANGUAGES_STAGE0_H) $(COMPILED_STAGE_OPS_STAGE0_INC) native/compiled_languages.h
 SRC += native/compiled_stage_module.c native/compiled_pipeline.c
+# MM0's fault binary links every object of the binary, $(OBJ), and a rule's prerequisites are read
+# where the rule is read: its build declaration comes after the last unit joins SRC (the Lean bridge
+# and the compiled pipeline among them).
+include native/mm0/build.mk
 # What the binary links: the default build's objects, but the language registry's units and the
 # languages' own units of this build's languages in place of the default registry's units.
 CONFIG_BIN_OBJ = $(if $(COMPILED_LANGUAGES_TAG),$(filter-out \
@@ -12329,7 +12331,8 @@ test-metamath-cogslt-occurrence-stream-v1: \
 		> "$$work/source-mutated.mm"; \
 	$(METAMATH_CURSOR_FOLD_TEST_BIN_V1) "$$work/source-mutated.mm" \
 		--occurrence-answers > "$$work/source-mutated.answers"; \
-	! cmp -s "$$work/positive.answers" "$$work/source-mutated.answers"; \
+	! cmp -s "$$work/positive.answers" "$$work/source-mutated.answers" || \
+		{ echo 'FAIL: a mutated Metamath source answered the occurrence stream of the original' >&2; exit 1; }; \
 	rg -q 'SourceBytesHexV1 hex-7769' "$$work/source-mutated.answers"; \
 	if $(METAMATH_CURSOR_FOLD_TEST_BIN_V1) \
 		tests/langdef/metamath/invalid_missing_terminator.mm \
@@ -12448,10 +12451,12 @@ test-cogslt-source-resolution-control-v1: \
 		'(SourceResolutionObservationV1 FreshResourceV1 (SourceExpandFreshV1 SourceIdA) SourceResourceOutcomeV1)' \
 		$(SOURCE_RESOLUTION_CONTROL_ANSWERS_V1); \
 	! rg -q 'InvalidPolicyV1' \
-		$(SOURCE_RESOLUTION_CONTROL_ANSWERS_V1); \
+		$(SOURCE_RESOLUTION_CONTROL_ANSWERS_V1) || \
+		{ echo 'FAIL: the source-resolution control answers hold InvalidPolicyV1' >&2; exit 1; }; \
 	! rg -q 'StateResolveSourceV1|state-resolve-source|mm-resolve-include' \
 		$(SOURCE_RESOLUTION_CONTROL_CORE_V1) \
-		$(SOURCE_RESOLUTION_CONTROL_CANARY_V1); \
+		$(SOURCE_RESOLUTION_CONTROL_CANARY_V1) || \
+		{ echo 'FAIL: the source-resolution control core or canary names Metamath source resolution' >&2; exit 1; }; \
 	work=$$(mktemp -d runtime/source-resolution-control.XXXXXX); \
 	trap 'rm -rf "$$work"' EXIT INT TERM; \
 	$(RELATIONAL_STATE_TRANSITION_MUTATOR_CORE_V1) mutate \
@@ -12465,7 +12470,8 @@ test-cogslt-source-resolution-control-v1: \
 		--query '(SourceResolutionObservationV1 ?name ?decision ?outcome)' \
 		--out "$$work/deleted-active-reject.answers" >/dev/null; \
 	test "$$(wc -l <"$$work/deleted-active-reject.answers")" -eq 10; \
-	! rg -q 'ActiveRejectV1' "$$work/deleted-active-reject.answers"; \
+	! rg -q 'ActiveRejectV1' "$$work/deleted-active-reject.answers" || \
+		{ echo 'FAIL: with source-resolve-active-reject-v1 deleted, the answers still hold ActiveRejectV1' >&2; exit 1; }; \
 	$(RELATIONAL_STATE_TRANSITION_LANGDEF_CORE_V1) answers \
 		--chart $(RELATIONAL_STATE_TRANSITION_CHART_CORE_V1) \
 		--source "$$work/deleted-active-reject.metta" \
@@ -12502,7 +12508,8 @@ test-cogslt-source-resolution-control-v1: \
 		--query '(SourceResolutionObservationV1 ?name ?decision ?outcome)' \
 		--out "$$work/deleted-fresh-resource.answers" >/dev/null; \
 	test "$$(wc -l <"$$work/deleted-fresh-resource.answers")" -eq 10; \
-	! rg -q 'FreshResourceV1' "$$work/deleted-fresh-resource.answers"; \
+	! rg -q 'FreshResourceV1' "$$work/deleted-fresh-resource.answers" || \
+		{ echo 'FAIL: with source-finish-fresh-resource-v1 deleted, the answers still hold FreshResourceV1' >&2; exit 1; }; \
 	printf '%s\n' '(SourceResolutionControlV1Summary 12 11 2 1 0)'
 
 $(RELATIONAL_STATE_TRANSITION_COVERAGE_ANSWERS_V1): \
@@ -13691,11 +13698,14 @@ test-gslt-rhometta-ground-relations-v1: \
 	printf '%s\n' "$$result" | rg -F -q \
 		'QueryDirectGroundDifferentTwiceAcceptedRhoCliV1'; \
 	! printf '%s\n' "$$result" | rg -F -q \
-		'QueryDirectGroundDifferentRefusedRhoCliV1'; \
+		'QueryDirectGroundDifferentRefusedRhoCliV1' || \
+		{ echo 'FAIL: the ground relations answered QueryDirectGroundDifferentRefusedRhoCliV1' >&2; exit 1; }; \
 	! printf '%s\n' "$$result" | rg -F -q \
-		'QueryDirectGroundDifferentStructuredRefusedRhoCliV1'; \
+		'QueryDirectGroundDifferentStructuredRefusedRhoCliV1' || \
+		{ echo 'FAIL: the ground relations answered QueryDirectGroundDifferentStructuredRefusedRhoCliV1' >&2; exit 1; }; \
 	! printf '%s\n' "$$result" | rg -F -q \
-		'QueryDirectGroundDifferentTwiceRefusedRhoCliV1'; \
+		'QueryDirectGroundDifferentTwiceRefusedRhoCliV1' || \
+		{ echo 'FAIL: the ground relations answered QueryDirectGroundDifferentTwiceRefusedRhoCliV1' >&2; exit 1; }; \
 	printf '%s\n' "$$result" | rg -F -q \
 		'(gslt-rho:capability-evidence-v1 different'; \
 	printf '%s\n' '(GSLTDirectRhoMettaGroundRelationsV1Summary 2 3 3 1 0)'
@@ -13725,7 +13735,8 @@ test-gslt-rhometta-constructor-recursion-v1: \
 	printf '%s\n' "$$output" | rg -F -q \
 		'(gslt-rho:evidence-cons-v1 (gslt-rho:derivation-v1 direct-build-list-cons-v1'; \
 	! printf '%s\n' "$$output" | rg -F -q \
-		'QueryDirectBuildListImpossibleV1'; \
+		'QueryDirectBuildListImpossibleV1' || \
+		{ echo 'FAIL: the constructor recursion answered QueryDirectBuildListImpossibleV1' >&2; exit 1; }; \
 	test "$$(printf '%s\n' "$$output" | rg -F -x -c '[()]')" -eq 2; \
 	rg -F -q 'fresh request instance for DirectRhoMettaConstructorRecursionV1 / direct-build-list-cons-v1' \
 		$(GSLT_DIRECT_RHOMETTA_CONSTRUCTOR_RECURSION_PROGRAM_V1); \
@@ -13761,7 +13772,8 @@ test-gslt-rhometta-direct-v1: \
 		"$$work/explicit-program.metta"; \
 	! rg -q \
 		'[(]gslt-rho:path-token-v1 ([(]gslt-rho:path-token-v1|[$$]__gslt_rho_(instance|relation|query)_token_)' \
-		"$$work/explicit-program.metta"; \
+		"$$work/explicit-program.metta" || \
+		{ echo 'FAIL: the explicit program nests a path token, or tokens an instance, relation or query' >&2; exit 1; }; \
 	rg -F -q \
 		'; target-package-sha256 ba510c06a983e9c921325da27a8abaee41d023a98f76aec0506e0641b04cad29' \
 		$(GSLT_DIRECT_RHOMETTA_PROGRAM_V1); \
@@ -13775,13 +13787,15 @@ test-gslt-rhometta-direct-v1: \
 		--source $(GSLT_DIRECT_PETTA_PARENT_V1) \
 		--source $(GSLT_DIRECT_PETTA_ANCESTOR_V1) \
 		--out "$$work/mutated-target-program.metta" \
-		>/dev/null 2>"$$work/mutated-target.err"; \
+		>/dev/null 2>"$$work/mutated-target.err" || \
+		{ echo 'FAIL: rhometta-direct accepted a target package whose digest does not match' >&2; exit 1; }; \
 	rg -F -q 'rhometta-direct target package digest mismatch' \
 		"$$work/mutated-target.err"; \
 	! $(RHOMETTA_DIRECT_COMPILER_V1) \
 		--source $(GSLT_DIRECT_IDENTITY_TARGET_EQUATION_V1) \
 		--out "$$work/identity-target-equation.metta" \
-		>/dev/null 2>"$$work/identity-target-equation.err"; \
+		>/dev/null 2>"$$work/identity-target-equation.err" || \
+		{ echo 'FAIL: direct Rhometta accepted a structurally identical target equation' >&2; exit 1; }; \
 	rg -F -q \
 		'direct Rhometta rejects a structurally identical target equation' \
 		"$$work/identity-target-equation.err"; \
@@ -13800,7 +13814,8 @@ test-gslt-rhometta-direct-v1: \
 		'(DirectAncestorV1 DirectAliceV1 DirectDaraV1)'; \
 	test "$$(printf '%s\n' "$$output" | rg -F -x -c '[()]')" -eq 2; \
 	! printf '%s\n' "$$output" | rg -F -q \
-		'(gslt-rho:observed-v1 QueryMissingParentV1'; \
+		'(gslt-rho:observed-v1 QueryMissingParentV1' || \
+		{ echo 'FAIL: the ancestor query observed QueryMissingParentV1' >&2; exit 1; }; \
 	$(GSLT_RULE_MUTATOR_V1_BIN) mutate \
 		--source $(GSLT_DIRECT_PETTA_ANCESTOR_V1) \
 		--out "$$work/severed-source.metta" \
@@ -13815,7 +13830,8 @@ test-gslt-rhometta-direct-v1: \
 		rg -o -F '(gslt-rho:observed-v1' | wc -l)" -eq 1; \
 	printf '%s\n' "$$severed" | rg -F -q \
 		'(DirectAncestorV1 DirectAliceV1 DirectBobV1)'; \
-	! printf '%s\n' "$$severed" | rg -q 'Direct(Cara|Dara)V1'; \
+	! printf '%s\n' "$$severed" | rg -q 'Direct(Cara|Dara)V1' || \
+		{ echo 'FAIL: with direct-ancestor-step-v1 deleted, the ancestor query still reaches Cara or Dara' >&2; exit 1; }; \
 	if rg -qi 'HornClause|horn:prove|horn_prove|worklist' \
 		$(GSLT_DIRECT_RHOMETTA_PROGRAM_V1); then \
 		echo 'direct Rhometta artifact contains an interpreter representation' >&2; \
@@ -13936,7 +13952,8 @@ test-metamath-proof-trace-compressed-rhometta-compile-v1: \
 	! $(RHOMETTA_DIRECT_COMPILER_V1) \
 		$(foreach source,$(METAMATH_PROOF_TRACE_DIRECT_SOURCES_V1),--source $(if $(filter $(CERTIFICATE_GSLT_TRACE_COMPILER_V1),$(source)),$$work/severed-source.metta,$(source))) \
 		--entry-rule proof-trace-compile-compressed-v1 \
-		--out "$$work/severed-program.metta" >/dev/null 2>&1; \
+		--out "$$work/severed-program.metta" >/dev/null 2>&1 || \
+		{ echo 'FAIL: the compiler accepted a trace compiler without proof-trace-compile-compressed-v1 as that entry rule' >&2; exit 1; }; \
 	if rg -qi 'HornClause|horn:prove|horn_prove|worklist' \
 		$(METAMATH_PROOF_TRACE_COMPILE_COMPRESSED_RHOMETTA_PROGRAM_V1); then \
 		echo 'direct RhoMetta compressed proof compiler contains an interpreter representation' >&2; \
@@ -13982,14 +13999,16 @@ test-metamath-require-depth-rhometta-v1: \
 	rg -F -q 'RelationalStateTransitionCoreV1 / state-step-require-depth-v1' \
 		$(METAMATH_REQUIRE_DEPTH_RHOMETTA_PROGRAM_V1); \
 	! rg -F -q 'RelationalStateTransitionCoreV1 / state-step-push-scope-v1' \
-		$(METAMATH_REQUIRE_DEPTH_RHOMETTA_PROGRAM_V1); \
+		$(METAMATH_REQUIRE_DEPTH_RHOMETTA_PROGRAM_V1) || \
+		{ echo 'FAIL: the require-depth program holds state-step-push-scope-v1, which its entry rule does not reach' >&2; exit 1; }; \
 	rg -F -q 'mm-declare-constants 0 (state-require-depth-v1 0)' \
 		langdef/metamath/state_v1.metta; \
 	! $(RHOMETTA_DIRECT_COMPILER_V1) \
 		--source $(RELATIONAL_STATE_TRANSITION_CORE_V1) \
 		--source $(METAMATH_STATE_TRANSITION_EXECUTION_CANARY_V1) \
 		--entry-rule state-step-not-authored-v1 \
-		--out "$$work/missing-entry.metta" >/dev/null 2>&1; \
+		--out "$$work/missing-entry.metta" >/dev/null 2>&1 || \
+		{ echo 'FAIL: the compiler accepted an entry rule no source authors' >&2; exit 1; }; \
 	$(RHOMETTA_DIRECT_COMPILER_V1) \
 		--source $(RELATIONAL_STATE_TRANSITION_CORE_V1) \
 		--source $(METAMATH_STATE_TRANSITION_EXECUTION_CANARY_V1) \
@@ -14021,7 +14040,8 @@ test-metamath-require-depth-rhometta-v1: \
 	test "$$(printf '%s\n' "$$severed" | \
 		rg -o -F '(gslt-rho:observed-v1' | wc -l)" -eq 1; \
 	printf '%s\n' "$$severed" | rg -F -q 'AcceptedV1'; \
-	! printf '%s\n' "$$severed" | rg -F -q 'RefusedDepthMismatchV1'; \
+	! printf '%s\n' "$$severed" | rg -F -q 'RefusedDepthMismatchV1' || \
+		{ echo 'FAIL: with state-require-depth-compared-greater-v1 deleted, the run still answered RefusedDepthMismatchV1' >&2; exit 1; }; \
 	printf '%s\n' '(MetamathRequireDepthRhoMettaV1Summary 10 4 1 1 1)'
 
 .PHONY: test-metamath-require-depth-rhocalc-profile-v1
@@ -14131,7 +14151,8 @@ test-metamath-scope-control-rhometta-v1: \
 		--source $(METAMATH_STATE_TRANSITION_EXECUTION_CANARY_V1) \
 		--source $(METAMATH_STATE_TRANSITION_EXEC_IR_FACTS_DIRECT_V1) \
 		--entry-rule state-step-push-scope-v1 \
-		--out "$$work/severed.metta" >/dev/null 2>&1; \
+		--out "$$work/severed.metta" >/dev/null 2>&1 || \
+		{ echo 'FAIL: the compiler accepted a core without state-step-push-scope-v1 as that entry rule' >&2; exit 1; }; \
 	printf '%s\n' '(MetamathScopeControlRhoMettaV1Summary 4 3 1 1 0)'
 
 .PHONY: test-metamath-scope-control-rhocalc-profile-v1
@@ -14211,9 +14232,11 @@ test-metamath-require-each-rhometta-compile-v1: \
 		--entry-rule state-step-require-each-v1 \
 		--out "$$work/severed.metta" >/dev/null; \
 	! cmp -s "$$work/severed.metta" \
-		$(METAMATH_REQUIRE_EACH_RHOMETTA_PROGRAM_V1); \
+		$(METAMATH_REQUIRE_EACH_RHOMETTA_PROGRAM_V1) || \
+		{ echo 'FAIL: deleting require-each-by-membership-missing-v1 left the compiled program unchanged' >&2; exit 1; }; \
 	! rg -F -q 'require-each-by-membership-missing-v1' \
-		"$$work/severed.metta"; \
+		"$$work/severed.metta" || \
+		{ echo 'FAIL: the program compiled without require-each-by-membership-missing-v1 still holds it' >&2; exit 1; }; \
 	printf '%s\n' '(MetamathRequireEachRhoMettaCompileV1Summary 57 24 1 1 0)'
 
 .PHONY: prepare-metamath-require-each-rhometta-benchmark-v1
@@ -14460,9 +14483,11 @@ test-metamath-row-actions-rhometta-compile-v1: \
 		--entry-rule state-step-insert-row-v1 \
 		--out "$$work/severed.metta" >/dev/null; \
 	! cmp -s "$$work/severed.metta" \
-		$(METAMATH_ROW_ACTIONS_RHOMETTA_PROGRAM_V1); \
+		$(METAMATH_ROW_ACTIONS_RHOMETTA_PROGRAM_V1) || \
+		{ echo 'FAIL: deleting insert-row-by-table-result-refused-present-v1 left the compiled program unchanged' >&2; exit 1; }; \
 	! rg -F -q 'insert-row-by-table-result-refused-present-v1' \
-		"$$work/severed.metta"; \
+		"$$work/severed.metta" || \
+		{ echo 'FAIL: the program compiled without insert-row-by-table-result-refused-present-v1 still holds it' >&2; exit 1; }; \
 	printf '%s\n' '(MetamathRowActionsRhoMettaCompileV1Summary 93 40 3 1 1 0)'
 
 .PHONY: prepare-metamath-row-actions-rhocalc-profile-benchmark-v1
@@ -14611,9 +14636,11 @@ test-metamath-row-conditions-core-rhocalc-profile-v1: \
 			--entry-rule require-row-key-absent-v1 \
 			--out "$$work/severed-$$rule.metta" >/dev/null; \
 		! cmp -s "$$work/severed-$$rule.metta" \
-			$(METAMATH_ROW_CONDITIONS_CORE_RHOMETTA_PROGRAM_V1); \
+			$(METAMATH_ROW_CONDITIONS_CORE_RHOMETTA_PROGRAM_V1) || \
+			{ echo "FAIL: deleting $$rule left the compiled program unchanged" >&2; exit 1; }; \
 		! rg -F -q "; fresh request instance for RelationalStateTransitionCoreV1 / $$rule" \
-			"$$work/severed-$$rule.metta"; \
+			"$$work/severed-$$rule.metta" || \
+			{ echo "FAIL: the program compiled without $$rule still holds its request instance" >&2; exit 1; }; \
 	done; \
 	printf '%s\n' '(MetamathRowConditionsCoreRhoCalcProfileV1Summary 29 15 4 2 300 0)'
 
@@ -14679,9 +14706,11 @@ test-metamath-require-each-key-absent-core-rhocalc-profile-v1: \
 		--entry-rule require-each-key-absent-cons-v1 \
 		--out "$$work/severed.metta" >/dev/null; \
 	! cmp -s "$$work/severed.metta" \
-		$(METAMATH_REQUIRE_EACH_KEY_ABSENT_CORE_RHOMETTA_PROGRAM_V1); \
+		$(METAMATH_REQUIRE_EACH_KEY_ABSENT_CORE_RHOMETTA_PROGRAM_V1) || \
+		{ echo 'FAIL: deleting require-each-key-absent-after-step-refused-v1 left the compiled program unchanged' >&2; exit 1; }; \
 	! rg -F -q 'require-each-key-absent-after-step-refused-v1' \
-		"$$work/severed.metta"; \
+		"$$work/severed.metta" || \
+		{ echo 'FAIL: the program compiled without require-each-key-absent-after-step-refused-v1 still holds it' >&2; exit 1; }; \
 	printf '%s\n' '(MetamathRequireEachKeyAbsentCoreRhoCalcProfileV1Summary 63 23 3 1 450 0)'
 
 .PHONY: prepare-metamath-require-each-key-absent-depth-two-rhocalc-profile-benchmark-v1
@@ -14766,9 +14795,11 @@ test-metamath-insert-each-core-rhocalc-profile-v1: \
 		--entry-rule insert-each-cons-v1 \
 		--out "$$work/severed.metta" >/dev/null; \
 	! cmp -s "$$work/severed.metta" \
-		$(METAMATH_INSERT_EACH_CORE_RHOMETTA_PROGRAM_V1); \
+		$(METAMATH_INSERT_EACH_CORE_RHOMETTA_PROGRAM_V1) || \
+		{ echo 'FAIL: deleting insert-each-after-step-refused-v1 left the compiled program unchanged' >&2; exit 1; }; \
 	! rg -F -q 'insert-each-after-step-refused-v1' \
-		"$$work/severed.metta"; \
+		"$$work/severed.metta" || \
+		{ echo 'FAIL: the program compiled without insert-each-after-step-refused-v1 still holds it' >&2; exit 1; }; \
 	printf '%s\n' '(MetamathInsertEachCoreRhoCalcProfileV1Summary 76 30 3 1 650 0)'
 
 $(METAMATH_INSERT_EACH_MATCHING_CORE_RHOMETTA_PROGRAM_V1): \
@@ -14825,9 +14856,11 @@ test-metamath-insert-each-matching-core-rhometta-compile-v1: \
 		--entry-rule insert-each-matching-cons-v1 \
 		--out "$$work/severed.metta" >/dev/null; \
 	! cmp -s "$$work/severed.metta" \
-		$(METAMATH_INSERT_EACH_MATCHING_CORE_RHOMETTA_PROGRAM_V1); \
+		$(METAMATH_INSERT_EACH_MATCHING_CORE_RHOMETTA_PROGRAM_V1) || \
+		{ echo 'FAIL: deleting insert-each-matching-after-insert-refused-v1 left the compiled program unchanged' >&2; exit 1; }; \
 	! rg -F -q 'insert-each-matching-after-insert-refused-v1' \
-		"$$work/severed.metta"; \
+		"$$work/severed.metta" || \
+		{ echo 'FAIL: the program compiled without insert-each-matching-after-insert-refused-v1 still holds it' >&2; exit 1; }; \
 	printf '%s\n' '(MetamathInsertEachMatchingCoreRhoMettaCompileV1Summary 85 35 2 1 0)'
 
 .PHONY: prepare-metamath-insert-each-matching-core-rhocalc-profile-benchmark-v1
@@ -14908,9 +14941,11 @@ test-metamath-copy-actions-core-rhometta-compile-v1: \
 		--entry-rule copy-each-row-matching-cons-v1 \
 		--out "$$work/severed.metta" >/dev/null; \
 	! cmp -s "$$work/severed.metta" \
-		$(METAMATH_COPY_ACTIONS_CORE_RHOMETTA_PROGRAM_V1); \
+		$(METAMATH_COPY_ACTIONS_CORE_RHOMETTA_PROGRAM_V1) || \
+		{ echo 'FAIL: deleting copy-each-row-matching-after-insert-refused-v1 left the compiled program unchanged' >&2; exit 1; }; \
 	! rg -F -q 'copy-each-row-matching-after-insert-refused-v1' \
-		"$$work/severed.metta"; \
+		"$$work/severed.metta" || \
+		{ echo 'FAIL: the program compiled without copy-each-row-matching-after-insert-refused-v1 still holds it' >&2; exit 1; }; \
 	printf '%s\n' '(MetamathCopyActionsCoreRhoMettaCompileV1Summary 89 37 4 1 0)'
 
 $(METAMATH_INSERT_EACH_STATE_STEP_RHOMETTA_PROGRAM_V1): \
@@ -15371,7 +15406,8 @@ test-metamath-row-actions-direct-petta-v1: \
 	cmp -s "$$work/regenerated.metta" \
 		$(METAMATH_ROW_ACTIONS_DIRECT_PETTA_PROGRAM_V1); \
 	! rg -F -q '(= (gslt:StateStepV1 ' \
-		$(METAMATH_ROW_ACTIONS_DIRECT_PETTA_PROGRAM_V1); \
+		$(METAMATH_ROW_ACTIONS_DIRECT_PETTA_PROGRAM_V1) || \
+		{ echo 'FAIL: the closed direct PeTTa row-actions program defines gslt:StateStepV1 by an equation' >&2; exit 1; }; \
 	awk '1' $(METAMATH_ROW_ACTIONS_DIRECT_PETTA_PROGRAM_V1) \
 		$(METAMATH_ROW_ACTIONS_DIRECT_PETTA_QUERY_V1) \
 		> "$$work/run.metta"; \
@@ -15402,9 +15438,11 @@ test-metamath-row-actions-direct-petta-v1: \
 		--closed-entry-mode StateStepV1:1111000 \
 		--out "$$work/severed.metta" >/dev/null; \
 	! cmp -s "$$work/severed.metta" \
-		$(METAMATH_ROW_ACTIONS_DIRECT_PETTA_PROGRAM_V1); \
+		$(METAMATH_ROW_ACTIONS_DIRECT_PETTA_PROGRAM_V1) || \
+		{ echo 'FAIL: deleting insert-row-by-table-result-refused-present-v1 left the direct PeTTa program unchanged' >&2; exit 1; }; \
 	! rg -F -q 'insert-row-by-table-result-refused-present-v1' \
-		"$$work/severed.metta"; \
+		"$$work/severed.metta" || \
+		{ echo 'FAIL: the direct PeTTa program without insert-row-by-table-result-refused-present-v1 still holds it' >&2; exit 1; }; \
 	awk '1' "$$work/severed.metta" \
 		$(METAMATH_ROW_ACTIONS_DIRECT_PETTA_QUERY_V1) \
 		> "$$work/severed-run.metta"; \
@@ -15413,7 +15451,8 @@ test-metamath-row-actions-direct-petta-v1: \
 	printf '%s\n' "$$severed" | rg -F -q \
 		'MetamathInsertRowAcceptedPeTTaV1'; \
 	! printf '%s\n' "$$severed" | rg -F -q \
-		'MetamathInsertRowRefusedPeTTaV1'; \
+		'MetamathInsertRowRefusedPeTTaV1' || \
+		{ echo 'FAIL: without insert-row-by-table-result-refused-present-v1 the run still answered MetamathInsertRowRefusedPeTTaV1' >&2; exit 1; }; \
 	printf '%s\n' '(MetamathRowActionsDirectPeTTaV1Summary 252 6 1 1 0)'
 
 .PHONY: test-metamath-insert-each-matching-direct-petta-v1
@@ -15457,9 +15496,11 @@ test-metamath-insert-each-matching-direct-petta-v1: \
 		--closed-entry-mode StateStepV1:1111000 \
 		--out "$$work/severed.metta" >/dev/null; \
 	! cmp -s "$$work/severed.metta" \
-		$(METAMATH_ROW_ACTIONS_DIRECT_PETTA_PROGRAM_V1); \
+		$(METAMATH_ROW_ACTIONS_DIRECT_PETTA_PROGRAM_V1) || \
+		{ echo 'FAIL: deleting insert-each-matching-after-insert-refused-v1 left the direct PeTTa program unchanged' >&2; exit 1; }; \
 	! rg -F -q 'insert-each-matching-after-insert-refused-v1' \
-		"$$work/severed.metta"; \
+		"$$work/severed.metta" || \
+		{ echo 'FAIL: the direct PeTTa program without insert-each-matching-after-insert-refused-v1 still holds it' >&2; exit 1; }; \
 	awk '1' "$$work/severed.metta" \
 		$(METAMATH_INSERT_EACH_MATCHING_DIRECT_PETTA_QUERY_V1) \
 		> "$$work/severed-run.metta"; \
@@ -15470,7 +15511,8 @@ test-metamath-insert-each-matching-direct-petta-v1: \
 	printf '%s\n' "$$severed" | rg -F -q \
 		MetamathInsertEachMatchingMissedPeTTaV1; \
 	! printf '%s\n' "$$severed" | rg -F -q \
-		MetamathInsertEachMatchingRefusedPeTTaV1; \
+		MetamathInsertEachMatchingRefusedPeTTaV1 || \
+		{ echo 'FAIL: without insert-each-matching-after-insert-refused-v1 the run still answered MetamathInsertEachMatchingRefusedPeTTaV1' >&2; exit 1; }; \
 	printf '%s\n' '(MetamathInsertEachMatchingDirectPeTTaV1Summary 3 1 1 0)'
 
 .PHONY: test-metamath-copy-actions-direct-petta-v1
@@ -15527,9 +15569,11 @@ test-metamath-copy-actions-direct-petta-v1: \
 		--closed-entry-mode StateStepV1:1111000 \
 		--out "$$work/severed.metta" >/dev/null; \
 	! cmp -s "$$work/severed.metta" \
-		$(METAMATH_ROW_ACTIONS_DIRECT_PETTA_PROGRAM_V1); \
+		$(METAMATH_ROW_ACTIONS_DIRECT_PETTA_PROGRAM_V1) || \
+		{ echo 'FAIL: deleting copy-each-row-matching-after-insert-refused-v1 left the direct PeTTa program unchanged' >&2; exit 1; }; \
 	! rg -F -q 'copy-each-row-matching-after-insert-refused-v1' \
-		"$$work/severed.metta"; \
+		"$$work/severed.metta" || \
+		{ echo 'FAIL: the direct PeTTa program without copy-each-row-matching-after-insert-refused-v1 still holds it' >&2; exit 1; }; \
 	awk '1' "$$work/severed.metta" > "$$work/severed-run.metta"; \
 	sed -n '70,121p' $(METAMATH_COPY_ACTIONS_DIRECT_PETTA_QUERY_V1) \
 		>> "$$work/severed-run.metta"; \
@@ -15543,7 +15587,8 @@ test-metamath-copy-actions-direct-petta-v1: \
 	severed=$$(timeout 30 $(CETTA_PETTA_DIRECT_RUN_V1) \
 		"$$work/severed-run.metta" 2>&1); \
 	! printf '%s\n' "$$severed" | rg -F -q \
-		MetamathCopyEachRowMatchingRefusedPeTTaV1; \
+		MetamathCopyEachRowMatchingRefusedPeTTaV1 || \
+		{ echo 'FAIL: without copy-each-row-matching-after-insert-refused-v1 the run still answered MetamathCopyEachRowMatchingRefusedPeTTaV1' >&2; exit 1; }; \
 	printf '%s\n' '(MetamathCopyActionsDirectPeTTaV1Summary 5 1 1 0)'
 
 
@@ -15615,7 +15660,8 @@ test-metamath-cogslt-petta-state-transition-direct-v1: \
 		--source $(METAMATH_STATE_TRANSITION_EXEC_IR_FACTS_DIRECT_V1) \
 		--out "$$work/severed-program.metta" >/dev/null; \
 	! cmp -s "$$work/severed-program.metta" \
-		$(METAMATH_STATE_TRANSITION_DIRECT_PROGRAM_V1); \
+		$(METAMATH_STATE_TRANSITION_DIRECT_PROGRAM_V1) || \
+		{ echo 'FAIL: deleting state-step-insert-each-v1 left the direct state-transition program unchanged' >&2; exit 1; }; \
 	$(LANGDEF_COMPILER_V1_BIN) petta-direct \
 		--source $(GSLT_GROUND_RELATIONS_V1) \
 		--source $(CETTA_PETTA_GROUND_RELATIONS_V1) \
@@ -15697,7 +15743,8 @@ test-metamath-state-proof-bridge-rhometta-compile-v1: \
 		--source "$$work/deleted-entry.metta" \
 		--entry-rule state-step-check-proof-normal-v1 \
 		--entry-rule state-step-check-proof-compressed-v1 \
-		--out "$$work/deleted-entry-program.metta" >/dev/null 2>&1; \
+		--out "$$work/deleted-entry-program.metta" >/dev/null 2>&1 || \
+		{ echo 'FAIL: the compiler accepted a proof bridge without state-step-check-proof-normal-v1 as that entry rule' >&2; exit 1; }; \
 	$(GSLT_RULE_MUTATOR_V1_BIN) mutate \
 		--source $(RELATIONAL_STATE_PROOF_BRIDGE_V1) \
 		--out "$$work/deleted-internal.metta" \
@@ -15709,9 +15756,11 @@ test-metamath-state-proof-bridge-rhometta-compile-v1: \
 		--entry-rule state-step-check-proof-compressed-v1 \
 		--out "$$work/deleted-internal-program.metta" >/dev/null; \
 	! cmp -s "$$work/deleted-internal-program.metta" \
-		$(METAMATH_STATE_PROOF_BRIDGE_RHOMETTA_PROGRAM_V1); \
+		$(METAMATH_STATE_PROOF_BRIDGE_RHOMETTA_PROGRAM_V1) || \
+		{ echo 'FAIL: deleting state-proof-apply-owned-assertion-result-v1 left the compiled proof bridge unchanged' >&2; exit 1; }; \
 	! rg -F -q 'state-proof-apply-owned-assertion-result-v1' \
-		"$$work/deleted-internal-program.metta"; \
+		"$$work/deleted-internal-program.metta" || \
+		{ echo 'FAIL: the proof bridge compiled without state-proof-apply-owned-assertion-result-v1 still holds it' >&2; exit 1; }; \
 	printf '%s\n' '(MetamathStateProofBridgeRhoMettaCompileV1Summary 400 165 2 2 0)'
 
 .PHONY: test-metamath-state-proof-runtime-rhometta-v1 \
@@ -15750,7 +15799,8 @@ test-metamath-state-proof-runtime-rhometta-core-v1: \
 	rg -F -q '; selected-entry-rule state-start-occurrence-stream-v1' \
 		$(METAMATH_STATE_PROOF_RUNTIME_RHOMETTA_PROGRAM_V1); \
 	! rg -q 'ParserOccurrenceV[0-9]|Metamath(Normal|Compressed).*Occurrence' \
-		$(METAMATH_STATE_PROOF_RUNTIME_RHOMETTA_PROGRAM_V1); \
+		$(METAMATH_STATE_PROOF_RUNTIME_RHOMETTA_PROGRAM_V1) || \
+		{ echo 'FAIL: the state-proof runtime program holds parser occurrences' >&2; exit 1; }; \
 	if rg -qi 'HornClause|horn:prove|horn_prove|worklist' \
 		$(METAMATH_STATE_PROOF_RUNTIME_RHOMETTA_PROGRAM_V1); then \
 		echo 'runtime-input RhoMetta artifact contains an interpreter representation' >&2; \
@@ -15815,7 +15865,8 @@ test-metamath-source-resolution-phase-boundary-v1: \
 		$(METAMATH_STATE_TRANSITION_EXEC_IR_DIRECT_V1) \
 		$(METAMATH_STATE_PROOF_BRIDGE_DIRECT_PROGRAM_V1); do \
 		! rg -q 'StateResolveSourceV1|state-resolve-source-v1|mm-resolve-include' \
-			"$$residual"; \
+			"$$residual" || \
+			{ echo "FAIL: $$residual names Metamath source resolution" >&2; exit 1; }; \
 	done; \
 	test "$$(wc -l <$(METAMATH_STATE_RUNTIME_IDENTITIES_DIRECT_V1))" \
 		-eq 19; \
@@ -15858,9 +15909,11 @@ test-metamath-cogslt-petta-direct-outcome-driver-core-v1 showcase-metamath-proof
 		'^[(]RuntimeSourceValueIdentityAcceptedV1[)]$$'; \
 	test "$$(printf '%s\n' "$$identity_output" | rg -c '^[(][)]$$')" -eq 1; \
 	! printf '%s\n' "$$identity_output" | \
-		rg -q 'RuntimeSourceValueIdentityUnsoundV1'; \
+		rg -q 'RuntimeSourceValueIdentityUnsoundV1' || \
+		{ echo 'FAIL: the runtime source-value identity query answered RuntimeSourceValueIdentityUnsoundV1' >&2; exit 1; }; \
 	! rg -q 'RuntimeOccurrenceRoleV1:0011' \
-		$(METAMATH_STATE_PROOF_BRIDGE_DIRECT_PROGRAM_V1); \
+		$(METAMATH_STATE_PROOF_BRIDGE_DIRECT_PROGRAM_V1) || \
+		{ echo 'FAIL: the direct proof-bridge program holds RuntimeOccurrenceRoleV1:0011' >&2; exit 1; }; \
 	printf '%s\n' \
 		'(MetamathRuntimeSourceValueIdentityV1Summary 2 1 1 0)'
 	@set -euo pipefail; \
@@ -16004,7 +16057,8 @@ test-metamath-cogslt-source-occurrence-projection-oracle-core-v1: \
 		rg -q '^[(]ParserOccurrenceStreamV4 sha256-[0-9a-f]{64} sha256-[0-9a-f]{64} sha256-[0-9a-f]{64} 5 14 6 2[)]$$'; \
 	test "$$(rg -c '^[(]ParserOccurrenceV4 [0-9]+ 1 ' "$$work/basic-a")" -eq 4; \
 	test "$$(rg -c '^[(]ParserOccurrenceV4 [0-9]+ 0 ' "$$work/basic-a")" -eq 1; \
-	! rg -q 'mm-resolve-include|statement_include' "$$work/basic-a"; \
+	! rg -q 'mm-resolve-include|statement_include' "$$work/basic-a" || \
+		{ echo 'FAIL: the occurrences of the basic include root hold an include statement' >&2; exit 1; }; \
 	emit tests/langdef/metamath/include/nested_root.mm "$$work/nested"; \
 	head -1 "$$work/nested" | \
 		rg -q '^[(]ParserOccurrenceStreamV4 sha256-[0-9a-f]{64} sha256-[0-9a-f]{64} sha256-[0-9a-f]{64} 6 19 7 3[)]$$'; \
@@ -16020,9 +16074,11 @@ test-metamath-cogslt-source-occurrence-projection-oracle-core-v1: \
 	rg -q '^[(]ParserOccurrenceV4 5 0 ParserOccurrenceReduceV1 mm-check-theorem-compressed .*[(]ParserOccurrenceEmptyRolesConsV1 mm-proof-step ParserOccurrenceEmptyRolesNilV1[)][)]$$' \
 		"$$work/empty-header"; \
 	! emit tests/langdef/metamath/include/missing_child_root.mm \
-		"$$work/missing" 2>"$$work/missing.stderr"; \
+		"$$work/missing" 2>"$$work/missing.stderr" || \
+		{ echo 'FAIL: a root whose included file is missing was emitted' >&2; exit 1; }; \
 	! emit tests/langdef/metamath/include/incomplete_child_root.mm \
-		"$$work/incomplete" 2>"$$work/incomplete.stderr"; \
+		"$$work/incomplete" 2>"$$work/incomplete.stderr" || \
+		{ echo 'FAIL: a root whose included file is incomplete was emitted' >&2; exit 1; }; \
 	for lane in basic-a nested duplicate self invalid empty-header; do \
 		$(LANGDEF_COMPILER_V1_BIN) state-occurrence-projection-oracle \
 			--occurrences "$$work/$$lane" \
@@ -16040,7 +16096,8 @@ test-metamath-cogslt-source-occurrence-projection-oracle-core-v1: \
 		--state-program $(METAMATH_STATE_TRANSITION_INPUT_DIRECT_V1) \
 		--out "$$work/empty-header-overlap.state" \
 		>"$$work/empty-header-overlap.stdout" \
-		2>"$$work/empty-header-overlap.stderr"; \
+		2>"$$work/empty-header-overlap.stderr" || \
+		{ echo 'FAIL: the projection oracle accepted a role both empty and populated' >&2; exit 1; }; \
 	rg -q 'parser occurrence role is both empty and populated' \
 		"$$work/empty-header-overlap.stderr"; \
 	basic_dag=$$(awk 'NR == 1 { print $$4 }' "$$work/basic-a"); \
@@ -16052,7 +16109,8 @@ test-metamath-cogslt-source-occurrence-projection-oracle-core-v1: \
 		--occurrences "$$work/program-drift" \
 		--state-program $(METAMATH_STATE_TRANSITION_INPUT_DIRECT_V1) \
 		--out "$$work/program-drift.state" \
-		>"$$work/program-drift.stdout" 2>"$$work/program-drift.stderr"; \
+		>"$$work/program-drift.stdout" 2>"$$work/program-drift.stderr" || \
+		{ echo 'FAIL: the projection oracle accepted occurrences whose program digest disagrees' >&2; exit 1; }; \
 	rg -q 'source composition and state program digests disagree' \
 		"$$work/program-drift.stderr"; \
 	mkdir "$$work/mutated"; \
@@ -16063,7 +16121,8 @@ test-metamath-cogslt-source-occurrence-projection-oracle-core-v1: \
 	emit "$$work/mutated/basic_root.mm" "$$work/basic-mutated"; \
 	mutated_dag=$$(awk 'NR == 1 { print $$4 }' "$$work/basic-mutated"); \
 	test "$$basic_dag" != "$$mutated_dag"; \
-	! cmp -s "$$work/basic-a" "$$work/basic-mutated"; \
+	! cmp -s "$$work/basic-a" "$$work/basic-mutated" || \
+		{ echo 'FAIL: a mutated included file left the occurrences of its root unchanged' >&2; exit 1; }; \
 	printf '%s\n' '(MetamathSourceOccurrenceProjectionOracleV1Summary 11 6 2 1 2 1 0)'
 
 .PHONY: test-metamath-cogslt-petta-direct-source-severance-v1 \
@@ -16300,7 +16359,8 @@ test-metamath-cogslt-petta-proof-trace-direct-v1: \
 		--source $(CERTIFICATE_GSLT_TRACE_EVIDENCE_CANARY_V1) \
 		--out "$$work/severed-program.metta" >/dev/null; \
 	! cmp -s "$$work/severed-program.metta" \
-		$(METAMATH_PROOF_TRACE_DIRECT_PROGRAM_V1); \
+		$(METAMATH_PROOF_TRACE_DIRECT_PROGRAM_V1) || \
+		{ echo 'FAIL: deleting proof-trace-exec-state-result-apply-v1 left the direct proof-trace program unchanged' >&2; exit 1; }; \
 	awk '1' "$$work/severed-program.metta" \
 		$(METAMATH_PROOF_TRACE_DIRECT_QUERY_V1) > "$$work/severed-run.metta"; \
 	severed=$$(timeout 60 $(CETTA_PETTA_DIRECT_RUN_V1) \
@@ -18962,7 +19022,8 @@ test-compact-resolution-vertical-mutations-v1-body: test-compact-resolution-vert
 	sed "s#\"langdef/logic/first_order_resolution_input_v1.metta\"#\"$$(realpath "$$work/input-language-mutated.metta")\"#" \
 		$(COMPACT_RESOLUTION_VERTICAL_TEST_V1) | \
 		sed 's#../../../#$(CURDIR)/#g' >"$$work/input-language-test.metta"; \
-	! cmp -s "$$work/input-language-test.metta" $(COMPACT_RESOLUTION_VERTICAL_TEST_V1); \
+	! cmp -s "$$work/input-language-test.metta" $(COMPACT_RESOLUTION_VERTICAL_TEST_V1) || \
+		{ echo 'FAIL: the mutated input language left the vertical test unchanged' >&2; exit 1; }; \
 	result=$$($(CETTA_BIN_INVOKE) --quiet --fuel 20000000 --lang he --profile extended \
 		"$$work/input-language-test.metta" 2>&1 || true); \
 	if ! printf '%s\n' "$$result" | rg -Fq '(Error'; then \
@@ -19698,6 +19759,9 @@ NORMAL_TEST_TARGETS := \
 	test-transform-profiles \
 	test-term-equality \
 	test-store-addresses \
+	test-exact-membership \
+	test-part-module \
+	test-part-reads-narrowed \
 	test-language-versions \
 	test-prepared-bound-heads \
 	test-seal \
@@ -21062,7 +21126,8 @@ test-tptp-compact-print-v1-body: $(BIN) $(TPTP_OFFICIAL_READER_V1) \
 			sed -n -e 's/^\[\(.*\)\]$$/\1/' -e '/^(TptpCompactPrint/p'); \
 		test "$$got" = "$$(cat $$expected)" || \
 			{ echo "compact printing differs in the $$lane lane" >&2; exit 1; }; \
-		! printf '%s\n' "$$got" | grep -q PrintMismatch; \
+		! printf '%s\n' "$$got" | grep -q PrintMismatch || \
+			{ echo "FAIL: compact printing reported a PrintMismatch in the $$lane lane" >&2; exit 1; }; \
 	done; \
 	echo '(TptpCompactPrintV1Summary 3 2 2)'
 
@@ -26965,7 +27030,8 @@ test-petta-machine-trace-config: $(BIN)
 		./$(BIN) --lang petta "$$fixture" 2>&1 >/dev/null); \
 	test "$$(printf '%s\n' "$$query_trace" | \
 		grep -c '^\[petta-query\]')" -eq 1; \
-	! printf '%s\n' "$$query_trace" | grep -q ' resolved='; \
+	! printf '%s\n' "$$query_trace" | grep -q ' resolved=' || \
+		{ echo 'FAIL: a trace of every query head printed resolved=' >&2; exit 1; }; \
 	named_trace=$$(CETTA_PETTA_QUERY_TRACE=later \
 		CETTA_PETTA_QUERY_TRACE_START=0 \
 		CETTA_PETTA_QUERY_TRACE_LIMIT=1 \
@@ -26976,7 +27042,8 @@ test-petta-machine-trace-config: $(BIN)
 		-u CETTA_PETTA_QUERY_TRACE_START \
 		-u CETTA_PETTA_QUERY_TRACE_LIMIT \
 		./$(BIN) --lang petta "$$fixture" 2>&1 >/dev/null); \
-	! printf '%s\n' "$$quiet_query" | grep -q '^\[petta-query\]'; \
+	! printf '%s\n' "$$quiet_query" | grep -q '^\[petta-query\]' || \
+		{ echo 'FAIL: a run without a query trace printed a [petta-query] line' >&2; exit 1; }; \
 	choice_kind=$$(CETTA_PETTA_CHOICE_KIND_TRACE=1 \
 		./$(BIN) --lang petta "$$fixture" 2>&1 >/dev/null); \
 	printf '%s\n' "$$choice_kind" | \
@@ -31453,10 +31520,10 @@ test-priority-space: $(BIN) tests/petta/priority_space.metta tests/petta/priorit
 test-all: test-priority-space
 
 .PHONY: test-map-space
-# A map space holds at most one row for each key (an expression's first
+# A map space holds at most one atom for each key (an expression's first
 # element, another atom itself, open keys up to variable names): the same
-# row again changes nothing, a row whose key another holds is refused with
-# DuplicateKey under refuse and replaces it in place under replace; rows read
+# atom again changes nothing, an atom whose key another holds is refused with
+# DuplicateKey under refuse and replaces it in place under replace; atoms read
 # in the order their keys came, a removal closing them up; maps of the same
 # named keys in the same order share a shape; where every key is held once a
 # map answers as an ordinary space does.  PeTTa and HE.
@@ -31475,9 +31542,24 @@ test-map-space: $(BIN) $(SPACE_MAP_SLOTS_TEST_BIN) tests/petta/map_space.metta t
 		diff -u tests/$$lang/map_space.expected runtime/map-space-$$lang.out; \
 	done
 	@$(SPACE_MAP_SLOTS_TEST_BIN) runtime/map-space-slots.snapshot
-	@echo "PASS: a map space keeps one row for each key, refuses or replaces a held key as declared, reads its rows in the order their keys came, and shares shapes, in PeTTa and HE"
+	@echo "PASS: a map space keeps one atom for each key, refuses or replaces a held key as declared, reads its atoms in the order their keys came, and shares shapes, in PeTTa and HE"
 
 test-all: test-map-space
+
+.PHONY: test-exact-membership
+# Exact membership answers as the occurrences do: whether an occurrence is a
+# stored term (space_holds_atom_id_exact) or an atom (space_contains_exact,
+# space_exact_match_indices64), for the terms the exact index files and for
+# those it does not -- open atoms, bare variables, variants, space values --
+# in each kind of space on each engine that carries it, the index current,
+# deferred and kept by no strict space.
+EXACT_MEMBERSHIP_TEST_BIN = runtime/test_exact_membership-$(BUILD_OBJ_TAG)
+$(EXACT_MEMBERSHIP_TEST_BIN): tests/support/test_exact_membership.c $(filter-out src/main.%,$(OBJ)) $(BUILD_CONFIG_HEADER)
+	@mkdir -p runtime
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ tests/support/test_exact_membership.c $(filter-out src/main.%,$(OBJ)) $(LDFLAGS)
+
+test-exact-membership: $(EXACT_MEMBERSHIP_TEST_BIN)
+	@$(EXACT_MEMBERSHIP_TEST_BIN)
 
 # --lang python against CPython, program by program (stdout, the last line of
 # stderr, the exit status; tests/support/check_python_run.py): on the native
@@ -34280,7 +34362,8 @@ test-transform-set-frontier: $(BIN) tests/transform_set_frontier.metta tests/tra
 			test "$$(grep -c '(engine direct) (fast-path none)' runtime/transform_set_frontier-$$language-$$engine-$$reference.trace)" = 5; \
 			grep -q '(cold-rules 2)' runtime/transform_set_frontier-$$language-$$engine-$$reference.trace; \
 		else \
-			! grep -q '(fast-path bulk-set semi-naive)' runtime/transform_set_frontier-$$language-$$engine-$$reference.trace; \
+			! grep -q '(fast-path bulk-set semi-naive)' runtime/transform_set_frontier-$$language-$$engine-$$reference.trace || \
+				{ echo "FAIL: $$language $$engine $$reference took the bulk-set fast path"; exit 1; }; \
 		fi; \
 	done; done; done
 	@echo "PASS: set frontier matches authored rounds in both dialects; empty premises retained and unsupported contracts decline"
@@ -34329,7 +34412,8 @@ test-transform-read-batch: $(BIN) tests/petta/transform_read_batch.metta tests/p
 			grep '(cross ' runtime/transform_read_batch-$$engine-$$checked.trace | grep -q '(engine direct)'; \
 			grep '(effect ' runtime/transform_read_batch-$$engine-$$checked.trace | grep -q '(engine direct)'; \
 		else \
-			! grep -q '(fast-path ground-read-batch)' runtime/transform_read_batch-$$engine-$$checked.trace; \
+			! grep -q '(fast-path ground-read-batch)' runtime/transform_read_batch-$$engine-$$checked.trace || \
+				{ echo "FAIL: $$engine $$checked took the ground read batch"; exit 1; }; \
 		fi; \
 	done; done
 	@echo "PASS: read batches retain duplicate witnesses, repeated legs and the empty bag; open, cross-space and effectful contracts keep their realization"
@@ -34370,7 +34454,8 @@ test-transform-tcalc: $(BIN) tests/he/transform_tcalc.metta tests/he/transform_t
 			grep -q '(engine direct)' runtime/transform_tcalc_receipts-$$engine-$$receipts.trace; \
 			grep -q '(engine tcalc).* (fast-path none)' runtime/transform_tcalc_receipts-$$engine-$$receipts.trace; \
 		else \
-			! grep -q '(fast-path retained-match)' runtime/transform_tcalc_receipts-$$engine-$$receipts.trace; \
+			! grep -q '(fast-path retained-match)' runtime/transform_tcalc_receipts-$$engine-$$receipts.trace || \
+				{ echo "FAIL: $$engine $$receipts took the retained match"; exit 1; }; \
 		fi; \
 	done; done
 	@# Facts a relation keeps are named by each cursor among the facts its
@@ -34384,7 +34469,7 @@ test-transform-tcalc: $(BIN) tests/he/transform_tcalc.metta tests/he/transform_t
 			$(call cetta_exec,./$(BIN)) --lang he --profile extended tests/he/transform_tcalc_kept_facts.metta \
 			> $$out.out 2> $$out.trace; \
 		diff -u tests/he/transform_tcalc_kept_facts.expected $$out.out; \
-		! grep -q '^\[transform\] error' $$out.trace; \
+		! grep -q '^\[transform\] error' $$out.trace || { echo "FAIL: $$out answered a transform error"; exit 1; }; \
 		if test "$$engine" = tcalc; then \
 			test "$$(grep -c '(engine direct) (requested-engine tcalc)' $$out.trace)" = 3; \
 			grep -q '(took2 $$y $$x)) (engine tcalc)' $$out.trace; \
@@ -34440,7 +34525,8 @@ test-transform-profiles: test-builtin-policy-lookup $(BIN) lib/lib_transform.met
 		sed -E 's/<space [0-9]+>/<space>/g' runtime/transform-profile-$$lang.plain.raw \
 			> runtime/transform-profile-$$lang.plain.out; \
 		diff -u tests/$$lang/transform_profile.plain.expected runtime/transform-profile-$$lang.plain.out; \
-		! grep -q '^\[transform\] fired' runtime/transform-profile-$$lang.plain.trace; \
+		! grep -q '^\[transform\] fired' runtime/transform-profile-$$lang.plain.trace || \
+			{ echo "FAIL: the plain $$lang profile fired a native transform"; exit 1; }; \
 		CETTA_TRANSFORM_TRACE=1 $(CETTA_BIN_INVOKE) --lang $$lang tests/$$lang/transform_imports.metta \
 			> runtime/transform-imports-$$lang.out 2> runtime/transform-imports-$$lang.trace; \
 		diff -u tests/$$lang/transform_imports.expected runtime/transform-imports-$$lang.out; \
@@ -35164,7 +35250,8 @@ test-petta-semantic-oracles: $(BIN)
 		$(METAMATH_STATE_RUNTIME_IDENTITIES_DIRECT_V1) \
 		$(METAMATH_STATE_RUNTIME_IDENTITY_FACTS_DIRECT_V1) \
 		$(METAMATH_STATE_RUNTIME_PROOF_MACHINES_DIRECT_V1) \
-		$(METAMATH_STATE_RUNTIME_PROOF_MACHINE_FACTS_DIRECT_V1); \
+		$(METAMATH_STATE_RUNTIME_PROOF_MACHINE_FACTS_DIRECT_V1) || \
+		{ echo 'FAIL: the direct Metamath state runtime names a state action or source resolution' >&2; exit 1; }; \
 	status=0; \
 	CETTA_PETTA_SEARCH_MACHINE=1 ./$(BIN) --lang petta tests/petta/assert_failure_exit.metta \
 		>runtime/test-petta-assert-failure-exit.out 2>&1 || status=$$?; \
@@ -36175,7 +36262,8 @@ test-he-typed-calls-prepared: $(BIN) tests/he/typed_calls_prepared.metta \
 	trace=$$(CETTA_PREPARED_PURE_DEBUG=1 $(CETTA_BIN_INVOKE) --lang he \
 		tests/he/typed_calls_prepared.metta 2>&1 >/dev/null); \
 	grep -q 'bodies lowered to register code' <<<"$$trace"; \
-	! grep -F -q 'atom=(inc $$acc)' <<<"$$trace"; \
+	! grep -F -q 'atom=(inc $$acc)' <<<"$$trace" || \
+		{ echo 'FAIL: the prepared machine declined to compile (inc $$acc)' >&2; exit 1; }; \
 	echo 'PASS: typed heads run in the prepared machine with HE casts, type errors and arity, in every HE profile'
 
 # `not` is a prepared intrinsic: the prepared machine negates a truth value,
@@ -36219,7 +36307,8 @@ test-prepared-pure-not: $(BIN) tests/petta/prepared_not.metta \
 		trace=$$(CETTA_PREPARED_PURE_DEBUG=1 $(CETTA_BIN_INVOKE) \
 			--lang $$language tests/$$language/prepared_not.metta 2>&1 >/dev/null); \
 		grep -q 'bodies lowered to register code' <<<"$$trace"; \
-		! grep -q 'outside the pure machine fragment' <<<"$$trace"; \
+		! grep -q 'outside the pure machine fragment' <<<"$$trace" || \
+			{ echo "FAIL: $$language: prepared not left the pure machine fragment"; exit 1; }; \
 	done; \
 	echo 'PASS: prepared not preserves PeTTa failure and HE type errors across execution routes'
 
@@ -36258,7 +36347,8 @@ test-he-macro-definitions-prepared: $(BIN) \
 		tests/he/macro_definitions_prepared.metta 2>&1 >/dev/null); \
 	grep -q 'macro expansion is too deep' <<<"$$trace"; \
 	grep -F -q 'bodies lowered to register code' <<<"$$trace"; \
-	! grep -E -q 'precheck decline: .* call=\(loop ' <<<"$$trace"; \
+	! grep -E -q 'precheck decline: .* call=\(loop ' <<<"$$trace" || \
+		{ echo 'FAIL: a call of loop declined the prepared machine at its precheck' >&2; exit 1; }; \
 	echo 'PASS: macro definitions expand in the prepared machine as HE runs them, in every HE profile'
 
 # Definitions written in HE's minimal instructions (chain, unify,
@@ -36284,7 +36374,8 @@ test-he-instruction-definitions-prepared: $(BIN) \
 	trace=$$(CETTA_PREPARED_PURE_DEBUG=1 $(CETTA_BIN_INVOKE) --lang he \
 		tests/he/instruction_definitions_prepared.metta 2>&1 >/dev/null); \
 	grep -F -q 'bodies lowered to register code' <<<"$$trace"; \
-	! grep -E -q 'precheck decline: .* call=\((loop|sum-list) ' <<<"$$trace"; \
+	! grep -E -q 'precheck decline: .* call=\((loop|sum-list) ' <<<"$$trace" || \
+		{ echo 'FAIL: a call of loop or sum-list declined the prepared machine at its precheck' >&2; exit 1; }; \
 	echo 'PASS: definitions in HE minimal instructions run in the prepared machine as HE runs them, in every HE profile'
 
 # Definitions written as HE functions (function, chain, eval, unify,
@@ -36367,7 +36458,8 @@ test-he-effect-classification: $(BIN) tests/he/effect_classification.metta \
 			"effect=2 defined=1 call=(switch-writes b)"; do \
 		grep -F -q "$$row" <<<"$$trace"; \
 	done; \
-	! grep -E -q 'effect=[0-9]+ defined=1 call=\((names-a-query|pure|cases)[ )]' <<<"$$trace"; \
+	! grep -E -q 'effect=[0-9]+ defined=1 call=\((names-a-query|pure|cases)[ )]' <<<"$$trace" || \
+		{ echo 'FAIL: names-a-query, pure or cases declined the prepared machine as an effect' >&2; exit 1; }; \
 	echo 'PASS: effects of writes, queries, constructor elements, case branches and unquoted code are classified'
 
 # A value of constructors is its own, and is evaluated once per distinct
@@ -36640,7 +36732,8 @@ test-petta-typed-calls-prepared: $(BIN) \
 	done; \
 	trace=$$(CETTA_PREPARED_PURE_DEBUG=1 $(CETTA_BIN_INVOKE) --lang petta \
 		tests/petta/typed_calls_prepared.metta 2>&1 >/dev/null); \
-	! grep -E -q 'precheck decline: .* call=\((loop|fact|flips) ' <<<"$$trace"; \
+	! grep -E -q 'precheck decline: .* call=\((loop|fact|flips) ' <<<"$$trace" || \
+		{ echo 'FAIL: a call of loop, fact or flips declined the prepared machine at its precheck' >&2; exit 1; }; \
 	echo 'PASS: PeTTa typed calls run in the prepared machine with their class checks, as SWI-PeTTa answers them'
 
 # PeTTa's eval runs the term written in it, so a variable holding an
@@ -36662,7 +36755,8 @@ test-petta-eval-over-values-prepared: $(BIN) \
 	done; \
 	trace=$$(CETTA_PREPARED_PURE_DEBUG=1 $(CETTA_BIN_INVOKE) --lang petta \
 		tests/petta/eval_over_values_prepared.metta 2>&1 >/dev/null); \
-	! grep -E -q 'compile decline: .*atom=\(eval ' <<<"$$trace"; \
+	! grep -E -q 'compile decline: .*atom=\(eval ' <<<"$$trace" || \
+		{ echo 'FAIL: the prepared machine declined to compile an eval' >&2; exit 1; }; \
 	grep -F -q 'runtime decline: the program answers nothing here' <<<"$$trace"; \
 	echo 'PASS: PeTTa eval over values runs in the prepared machine, and an expression value runs as code where PeTTa runs it'
 
@@ -45363,12 +45457,14 @@ test-walters-zantema-da-to-radix-digit-emitted-c-v1: \
 		langdef/arithmetic/walters_zantema_da_radix2_v1.metta \
 		> "$$scratch/carry-dropped.metta"; \
 	! cmp -s langdef/arithmetic/walters_zantema_da_radix2_v1.metta \
-		"$$scratch/carry-dropped.metta"; \
+		"$$scratch/carry-dropped.metta" || \
+		{ echo 'FAIL: dropping the carry left the Walters--Zantema program unchanged' >&2; exit 1; }; \
 	"$(WALTERS_ZANTEMA_DA_TO_RADIX_DIGIT_V1_EMIT_BIN)" \
 		"$$scratch/carry-dropped.metta" \
 		langdef/machines/radix_digit_machine_v1.metta add \
 		> "$$scratch/add-carry-dropped.c"; \
-	! cmp -s "$$scratch/add.c" "$$scratch/add-carry-dropped.c"; \
+	! cmp -s "$$scratch/add.c" "$$scratch/add-carry-dropped.c" || \
+		{ echo 'FAIL: dropping the carry left the emitted C unchanged' >&2; exit 1; }; \
 	$(CC) -I. -O2 -Wall -Wextra -Werror -std=c11 \
 		$(if $(filter 1,$(ENABLE_SANITIZERS)),-fsanitize=$(SANITIZERS) -fno-sanitize-recover=all,) \
 		-o "$$scratch/add" "$$scratch/add.c"; \
@@ -45414,12 +45510,18 @@ test-walters-zantema-da-to-radix-digit-emitted-c-v1: \
 			test "$$multiply_emitted" = "$$multiply_reference"; \
 		done; \
 	done; \
-	! "$$scratch/add" 01 1 >/dev/null 2>&1; \
-	! "$$scratch/multiply" 2 1 >/dev/null 2>&1; \
-	! nm "$$scratch/add" | grep -q 'cetta_walters_zantema_da_radix_digit_v1_transform'; \
-	! nm "$$scratch/add" | grep -q 'cetta_radix_digit_v1_execute'; \
-	! grep -Eq 'cetta_radix_digit_v1_execute|target_term_index|CettaWaltersZantemaDaRadixDigitV1Cell|\\.kind[[:space:]]*=' "$$scratch/add.c"; \
-	! ldd "$$scratch/add" | grep -Eq 'libpython|libswipl|libgmp'; \
+	! "$$scratch/add" 01 1 >/dev/null 2>&1 || \
+		{ echo 'FAIL: the emitted add accepted 01, a numeral with a leading zero' >&2; exit 1; }; \
+	! "$$scratch/multiply" 2 1 >/dev/null 2>&1 || \
+		{ echo 'FAIL: the emitted multiply accepted 2, which is no binary numeral' >&2; exit 1; }; \
+	! nm "$$scratch/add" | grep -q 'cetta_walters_zantema_da_radix_digit_v1_transform' || \
+		{ echo 'FAIL: the emitted add links the GSLT transform' >&2; exit 1; }; \
+	! nm "$$scratch/add" | grep -q 'cetta_radix_digit_v1_execute' || \
+		{ echo 'FAIL: the emitted add links the radix-digit machine' >&2; exit 1; }; \
+	! grep -Eq 'cetta_radix_digit_v1_execute|target_term_index|CettaWaltersZantemaDaRadixDigitV1Cell|\\.kind[[:space:]]*=' "$$scratch/add.c" || \
+		{ echo 'FAIL: the emitted C holds the radix-digit machine or its terms' >&2; exit 1; }; \
+	! ldd "$$scratch/add" | grep -Eq 'libpython|libswipl|libgmp' || \
+		{ echo 'FAIL: the emitted add links Python, SWI-Prolog or GMP' >&2; exit 1; }; \
 	echo "PASS: Walters--Zantema digit-arithmetic GSLT -> target-owned RadixDigitMachine program -> standalone C with exact reference receipts"
 
 PHONY_WIRE_PROVENANCE_V1 = \
@@ -45674,7 +45776,8 @@ test-decl-langdef-mutations-v1-body: $(BIN) $(LANGDEF_COMPILER_V1_BIN) $(DECL_LA
 	fresh; \
 	sed '/(rule eq-adds-cons/,/(body))/s/(decl:add ?sum (decl:app-of ?app))/(decl:add (decl:app-of ?app) ?sum)/' \
 		$(DECL_LANGDEF_DIR_V1)/program_bridge_v1.metta >"$$dir/program_bridge_v1.metta"; \
-	! cmp -s "$$dir/program_bridge_v1.metta" $(DECL_LANGDEF_DIR_V1)/program_bridge_v1.metta; \
+	! cmp -s "$$dir/program_bridge_v1.metta" $(DECL_LANGDEF_DIR_V1)/program_bridge_v1.metta || \
+		{ echo 'FAIL: the bridge mutation left program_bridge_v1.metta unchanged' >&2; exit 1; }; \
 	compile; \
 	output=$$(import tests/langdef/decl/two_decls.decl); \
 	printf '%s\n' "$$output" | rg -Fq '(decl:add (decl:num "2") (decl:num "1"))' || \
@@ -45682,7 +45785,8 @@ test-decl-langdef-mutations-v1-body: $(BIN) $(LANGDEF_COMPILER_V1_BIN) $(DECL_LA
 	fresh; \
 	sed '/^    (rule eq-ref$$/,/^      (body))$$/d' \
 		$(DECL_LANGDEF_DIR_V1)/program_bridge_v1.metta >"$$dir/program_bridge_v1.metta"; \
-	! rg -q 'rule eq-ref$$' "$$dir/program_bridge_v1.metta"; \
+	! rg -q 'rule eq-ref$$' "$$dir/program_bridge_v1.metta" || \
+		{ echo 'FAIL: the mutated bridge still holds rule eq-ref' >&2; exit 1; }; \
 	compile; \
 	output=$$(import tests/langdef/decl/two_decls.decl); \
 	! printf '%s\n' "$$output" | rg -q 'LangDef:Imported' || \
@@ -45704,7 +45808,8 @@ test-decl-langdef-mutations-v1-body: $(BIN) $(LANGDEF_COMPILER_V1_BIN) $(DECL_LA
 	output=$$(import tests/langdef/decl/two_decls.decl); \
 	printf '%s\n' "$$output" | rg -qi 'unknown_constructor|unknown constructor' || \
 		{ printf '%s\n' "$$output"; echo 'FAIL: a result outside the result LanguageDef was not refused'; exit 1; }; \
-	! printf '%s\n' "$$output" | rg -q 'LangDef:Imported'; \
+	! printf '%s\n' "$$output" | rg -q 'LangDef:Imported' || \
+		{ echo 'FAIL: a result outside the result LanguageDef was imported' >&2; exit 1; }; \
 	fresh; \
 	sed 's/decl-cst:label-call/decl-cst:label-call-removed/g' \
 		$(DECL_LANGDEF_DIR_V1)/syntax_tree_v1.metta >"$$dir/syntax_tree_v1.metta"; \
@@ -45712,7 +45817,8 @@ test-decl-langdef-mutations-v1-body: $(BIN) $(LANGDEF_COMPILER_V1_BIN) $(DECL_LA
 	output=$$(import tests/langdef/decl/two_decls.decl); \
 	printf '%s\n' "$$output" | rg -qi 'generated transform source does not inhabit.*unknown_constructor' || \
 		{ printf '%s\n' "$$output"; echo 'FAIL: a syntax tree outside the source LanguageDef was not refused'; exit 1; }; \
-	! printf '%s\n' "$$output" | rg -q 'LangDef:Imported'; \
+	! printf '%s\n' "$$output" | rg -q 'LangDef:Imported' || \
+		{ echo 'FAIL: a syntax tree outside the source LanguageDef was imported' >&2; exit 1; }; \
 	fresh; \
 	sed '/(rule def-k-eq /s/(cp 61)/(cp 58)/' $(DECL_LANGDEF_DIR_V1)/syntax_v1.metta \
 		>"$$dir/syntax_v1.metta"; \
@@ -48338,7 +48444,7 @@ LIBRARY_SPELLING_TOOL_V1 = tools/library_spelling.py
 PETTA_REFERENCE_VOCABULARY_V1 = tests/support/petta_reference_vocabulary_v1.txt
 # The libraries that run on real PeTTa; the remaining native libraries run
 # on the CeTTa host's PeTTa lane, over natives real PeTTa does not have.
-LIBRARY_PETTA_PORTABLE_SOURCES_V1 = langdef lib_bnf lib_lbnf lib_module lib_tptp json str float integer
+LIBRARY_PETTA_PORTABLE_SOURCES_V1 = langdef lib_bnf lib_lbnf lib_module lib_tptp json str float integer part
 LIBRARY_PETTA_SPELLING_SOURCES_V1 = $(LIBRARY_PETTA_PORTABLE_SOURCES_V1) lang list system fs io re postings postings_descriptors tensor tensor_descriptors embedding holkernel mm0kernel tcalc
 LIBRARY_PRIME_SPELLING_SOURCES_V1 = json re holkernel mm0kernel
 .PHONY: test-library-spellings-v1 test-list-prefix-search test-tensor-support
@@ -48919,7 +49025,8 @@ test-tptp-official-compact-resolution-input-mutation-v1-body: $(BIN) \
 		name=$$1; expression=$$2; \
 		mutant="$$evidence/$$name.gslt-source"; \
 		sed -e "$$expression" "$$reference" > "$$mutant"; \
-		! cmp -s "$$reference" "$$mutant"; \
+		! cmp -s "$$reference" "$$mutant" || \
+			{ echo "FAIL: resolution-input mutation $$name left the input unchanged" >&2; exit 1; }; \
 		test "$$(compare "$$reference" "$$mutant")" = \
 			'(TptpCompactResolutionInputMutationV1 false Expression)' || \
 			{ echo "resolution-input mutation $$name survived" >&2; exit 1; }; \
@@ -48935,7 +49042,8 @@ test-tptp-official-compact-resolution-input-mutation-v1-body: $(BIN) \
 	renamed="$$evidence/renamed.gslt-source"; \
 	sed -e 's|(rule items-cons (head|(rule items-cons-renamed (head|' \
 		"$$reference" > "$$renamed"; \
-	! cmp -s "$$reference" "$$renamed"; \
+	! cmp -s "$$reference" "$$renamed" || \
+		{ echo 'FAIL: renaming a resolution-input rule left the input unchanged' >&2; exit 1; }; \
 	test "$$(compare "$$reference" "$$renamed")" = \
 		'(TptpCompactResolutionInputMutationV1 true Expression)' || \
 		{ echo 'renaming a resolution-input rule changed its values' >&2; exit 1; }; \
@@ -49469,7 +49577,8 @@ $(EXACT_ARITHMETIC_EXTERNAL_CALL_GENERATED_V1_C): \
 		langdef/arithmetic/exact_arithmetic_v1.metta \
 		langdef/machines/external_call_machine_v1.metta \
 		langdef/structured-c/structured_c_v1.metta > "$$tmp_out"; \
-	! grep -Eq '\bgoto\b|cetta_radix_digit|cetta_exact_arithmetic_to_external_call' "$$tmp_out"; \
+	! grep -Eq '\bgoto\b|cetta_radix_digit|cetta_exact_arithmetic_to_external_call' "$$tmp_out" || \
+		{ echo 'FAIL: the generated StructuredC holds a goto, the radix-digit machine or the compiler' >&2; exit 1; }; \
 	mv "$$tmp_out" $@
 
 $(EXACT_ARITHMETIC_EXTERNAL_CALL_GENERATED_V1_OBJ): \
@@ -51750,7 +51859,10 @@ test-petta-transform test-all: test-transform-fuel
 # profiles, and with the authored libraries (tests/reference's HE library,
 # lib_transform_swi and lib_transform_specs); a host refusal at each removal
 # call a commit makes, and at each addition a firing into a space makes,
-# leaves the store holding the atoms it held.
+# leaves the store holding the atoms it held.  The libraries' routes run
+# with the native transform declined (CETTA_TRANSFORM_NATIVE=0), so the map
+# fixture, which needs the extended profile's map spaces, runs the library
+# too, and a library route that reaches the native transform fails.
 # A take that remove-atom's contract refuses, or a make that add-atom's
 # refuses (the transform_commit_refusal fixtures: a sealed head in the store
 # and in the destination), is refused before the first removal and changes
@@ -51775,12 +51887,77 @@ test-transform-commit: $(BIN) $(TRANSFORM_COMMIT_FAULT_TEST) \
 		tests/petta/transform_commit.metta tests/petta/transform_commit.expected \
 		tests/he/transform_commit_refusal.metta tests/he/transform_commit_refusal.expected \
 		tests/petta/transform_commit_refusal.metta tests/petta/transform_commit_refusal.expected \
+		tests/he/transform_commit_map.metta tests/he/transform_commit_map.expected \
+		tests/petta/transform_commit_map.metta tests/petta/transform_commit_map.expected \
 		tests/reference/lib_transform_he.metta lib/petta/lib_transform_swi.metta \
 		lib/petta/lib_transform_specs.metta
 	@$(call cetta_exec,./$(TRANSFORM_COMMIT_FAULT_TEST))
 	@set -eu; for engine in direct tcalc; do for receipts in 0 1; do for reference in 0 1; do \
 		run="CETTA_TRANSFORM_ENGINE=$$engine CETTA_TRANSFORM_TCALC_RECEIPTS=$$receipts CETTA_TRANSFORM_CURSOR_REFERENCE=$$reference"; \
-		for fixture in transform_commit transform_commit_refusal; do \
+		for fixture in transform_commit transform_commit_refusal transform_commit_map; do \
+			out=runtime/$$fixture-he-$$engine-$$receipts-$$reference.out; \
+			env $$run $(CETTA_BIN_INVOKE) --lang he --profile extended tests/he/$$fixture.metta > $$out 2>&1; \
+			diff -u tests/he/$$fixture.expected $$out; \
+			for profile in stable extended; do \
+				if [ $$profile = stable ] && [ $$fixture = transform_commit_map ]; then continue; fi; \
+				if [ $$profile = extended ]; then flag="--profile extended"; else flag=; fi; \
+				out=runtime/$$fixture-petta-$$profile-$$engine-$$receipts-$$reference.out; \
+				env $$run $(CETTA_BIN_INVOKE) --lang petta $$flag tests/petta/$$fixture.metta > $$out 2>&1; \
+				diff -u tests/petta/$$fixture.expected $$out; \
+			done; \
+		done; \
+	done; done; done
+	@set -eu; for fixture in transform_commit transform_commit_refusal transform_commit_map; do \
+		if [ $$fixture = transform_commit_map ]; then flag="--profile extended"; else flag=; fi; \
+		{ echo '!(import! &self ../tests/reference/lib_transform_he.metta)'; cat tests/he/$$fixture.metta; } \
+			> runtime/$$fixture.reference.metta; \
+		CETTA_TRANSFORM_NATIVE=0 CETTA_TRANSFORM_TRACE=1 $(CETTA_BIN_INVOKE) --lang he $$flag \
+			runtime/$$fixture.reference.metta \
+			> runtime/$$fixture-he-reference.out 2> runtime/$$fixture-he-reference.trace; \
+		tail -n +2 runtime/$$fixture-he-reference.out | diff -u tests/he/$$fixture.expected -; \
+		if grep -q '^\[transform\]' runtime/$$fixture-he-reference.trace; then \
+			echo "FAIL: the HE reference route of $$fixture ran the native transform"; exit 1; fi; \
+		for library in lib_transform_swi lib_transform_specs; do \
+			sed -e "s#(library lib_transform)#(library $$library)#" tests/petta/$$fixture.metta \
+				> runtime/$$fixture.$$library.metta; \
+			grep -q "(library $$library)" runtime/$$fixture.$$library.metta; \
+			CETTA_TRANSFORM_NATIVE=0 CETTA_TRANSFORM_TRACE=1 $(CETTA_BIN_INVOKE) --lang petta $$flag \
+				runtime/$$fixture.$$library.metta \
+				> runtime/$$fixture-petta-$$library.out 2> runtime/$$fixture-petta-$$library.trace; \
+			diff -u tests/petta/$$fixture.expected runtime/$$fixture-petta-$$library.out; \
+			if grep -q '^\[transform\]' runtime/$$fixture-petta-$$library.trace; then \
+				echo "FAIL: the $$library route of $$fixture ran the native transform"; exit 1; fi; \
+		done; \
+	done
+	@echo "PASS: reads and conditions are checked at the commit, and takes and makes commit together, in HE and PeTTa, on both engines and in the authored libraries; a refused take or make changes nothing, positions and the next once included, on every route, a make a map space refuses for a held key included; an undo the host refuses is named in the firing's error"
+test-transform-he test-petta-transform: test-transform-commit
+
+# The module part (lib/part.metta, lib/petta/part.metta): parts of atoms read,
+# replaced, counted and found in a space, a missing path an error value and
+# nothing defined before the import; and transform's reads and takes of
+# (part:match P), in HE and PeTTa, on both engines and every route of
+# test-transform-commit, and in the transform libraries written in MeTTa,
+# which must not reach the native transform.  The match is one way on every
+# route: a part that holds a variable is not met, nor any part of an atom
+# that holds one where the address is asked, so equations are read and
+# taken where their parts are values, never through their variables.
+# part_module_self takes parts of the program's own equations on &self, the
+# module's among them; it runs natively, since the written libraries hand
+# the atoms they read to code their dialect evaluates (HE evaluates a
+# firing's footprint, so an equation's head is reduced there, and PeTTa
+# evaluates the control forms an equation holds where the atom is passed to
+# the host).
+.PHONY: test-part-module
+test-part-module: $(BIN) lib/part.metta lib/petta/part.metta \
+		tests/he/part_module.metta tests/he/part_module.expected \
+		tests/petta/part_module.metta tests/petta/part_module.expected \
+		tests/he/part_module_self.metta tests/he/part_module_self.expected \
+		tests/petta/part_module_self.metta tests/petta/part_module_self.expected \
+		tests/reference/lib_transform_he.metta lib/petta/lib_transform_swi.metta \
+		lib/petta/lib_transform_specs.metta
+	@set -eu; for engine in direct tcalc; do for receipts in 0 1; do for reference in 0 1; do \
+		run="CETTA_TRANSFORM_ENGINE=$$engine CETTA_TRANSFORM_TCALC_RECEIPTS=$$receipts CETTA_TRANSFORM_CURSOR_REFERENCE=$$reference"; \
+		for fixture in part_module part_module_self; do \
 			out=runtime/$$fixture-he-$$engine-$$receipts-$$reference.out; \
 			env $$run $(CETTA_BIN_INVOKE) --lang he --profile extended tests/he/$$fixture.metta > $$out 2>&1; \
 			diff -u tests/he/$$fixture.expected $$out; \
@@ -51792,24 +51969,57 @@ test-transform-commit: $(BIN) $(TRANSFORM_COMMIT_FAULT_TEST) \
 			done; \
 		done; \
 	done; done; done
-	@set -eu; for fixture in transform_commit transform_commit_refusal; do \
-		{ echo '!(import! &self ../tests/reference/lib_transform_he.metta)'; cat tests/he/$$fixture.metta; } \
-			> runtime/$$fixture.reference.metta; \
-		CETTA_TRANSFORM_TRACE=1 $(CETTA_BIN_INVOKE) --lang he runtime/$$fixture.reference.metta \
-			> runtime/$$fixture-he-reference.out 2> runtime/$$fixture-he-reference.trace; \
-		tail -n +2 runtime/$$fixture-he-reference.out | diff -u tests/he/$$fixture.expected -; \
-		! grep -q '^\[transform\]' runtime/$$fixture-he-reference.trace; \
-		for library in lib_transform_swi lib_transform_specs; do \
-			sed -e "s#(library lib_transform)#(library $$library)#" tests/petta/$$fixture.metta \
-				> runtime/$$fixture.$$library.metta; \
-			grep -q "(library $$library)" runtime/$$fixture.$$library.metta; \
-			$(CETTA_BIN_INVOKE) --lang petta runtime/$$fixture.$$library.metta \
-				> runtime/$$fixture-petta-$$library.out 2>&1; \
-			diff -u tests/petta/$$fixture.expected runtime/$$fixture-petta-$$library.out; \
-		done; \
+	@set -eu; { echo '!(import! &self ../tests/reference/lib_transform_he.metta)'; cat tests/he/part_module.metta; } \
+		> runtime/part_module.reference.metta; \
+	CETTA_TRANSFORM_NATIVE=0 CETTA_TRANSFORM_TRACE=1 $(CETTA_BIN_INVOKE) --lang he \
+		runtime/part_module.reference.metta \
+		> runtime/part_module-he-reference.out 2> runtime/part_module-he-reference.trace; \
+	tail -n +2 runtime/part_module-he-reference.out | diff -u tests/he/part_module.expected -; \
+	if grep -q '^\[transform\]' runtime/part_module-he-reference.trace; then \
+		echo 'FAIL: the HE reference route ran the native transform'; exit 1; fi; \
+	for library in lib_transform_swi lib_transform_specs; do \
+		sed -e "s#(library lib_transform)#(library $$library)#" tests/petta/part_module.metta \
+			> runtime/part_module.$$library.metta; \
+		grep -q "(library $$library)" runtime/part_module.$$library.metta; \
+		CETTA_TRANSFORM_NATIVE=0 CETTA_TRANSFORM_TRACE=1 $(CETTA_BIN_INVOKE) --lang petta \
+			runtime/part_module.$$library.metta \
+			> runtime/part_module-petta-$$library.out 2> runtime/part_module-petta-$$library.trace; \
+		diff -u tests/petta/part_module.expected runtime/part_module-petta-$$library.out; \
+		if grep -q '^\[transform\]' runtime/part_module-petta-$$library.trace; then \
+			echo "FAIL: the $$library route ran the native transform"; exit 1; fi; \
 	done
-	@echo "PASS: reads and conditions are checked at the commit, and takes and makes commit together, in HE and PeTTa, on both engines and in the authored libraries; a refused take or make changes nothing, positions and the next once included, on every route; an undo the host refuses is named in the firing's error"
-test-transform-he test-petta-transform: test-transform-commit
+	@echo "PASS: the module part reads, replaces, counts and finds parts, a missing path an error value and its names undefined before the import; transform reads and takes parts one way in HE and PeTTa, on both engines and in the libraries written in MeTTa, never through a stored variable, the program's equations included: one part at two paths and equal but distinct parts by each dialect's equality, (pair seed seed) to (pair blue red) in one firing where it stands, a refused take changing nothing, containment exact after adds, removes and edits, and a diamond of depth 40 counted without enumeration"
+
+# Reads of parts narrowed by the containment index (transform_core.c,
+# space_parts_candidates): a read or take of (part:match P [A]) whose
+# pattern fixes a key (the pattern where it is ground, a ground term at a
+# port, or its head) reads only the stored atoms that reach it, and those
+# the index keeps whole, and answers as a read of every stored atom does:
+# the same selections in the same order with the same multiplicities, and
+# the same edits.  The part fixtures run with the index at any size
+# (CETTA_TRANSFORM_PARTS_NARROW=1) and without it (=0), and generated
+# programs in HE and PeTTa's two profiles answer alike both ways, each
+# run with the index having narrowed reads.
+.PHONY: test-part-reads-narrowed
+test-part-reads-narrowed: $(BIN) tests/support/check_part_reads_narrowed.py \
+		tests/he/part_module.metta tests/he/part_module.expected \
+		tests/petta/part_module.metta tests/petta/part_module.expected \
+		tests/he/part_module_self.metta tests/he/part_module_self.expected \
+		tests/petta/part_module_self.metta tests/petta/part_module_self.expected
+	@set -eu; for narrow in 0 1; do for fixture in part_module part_module_self; do \
+		out=runtime/$$fixture-he-narrow-$$narrow.out; \
+		CETTA_TRANSFORM_PARTS_NARROW=$$narrow $(CETTA_BIN_INVOKE) --lang he --profile extended \
+			tests/he/$$fixture.metta > $$out 2>&1; \
+		diff -u tests/he/$$fixture.expected $$out; \
+		for profile in stable extended; do \
+			if [ $$profile = extended ]; then flag="--profile extended"; else flag=; fi; \
+			out=runtime/$$fixture-petta-$$profile-narrow-$$narrow.out; \
+			CETTA_TRANSFORM_PARTS_NARROW=$$narrow $(CETTA_BIN_INVOKE) --lang petta $$flag \
+				tests/petta/$$fixture.metta > $$out 2>&1; \
+			diff -u tests/petta/$$fixture.expected $$out; \
+		done; \
+	done; done
+	@python3 tests/support/check_part_reads_narrowed.py 12 40 $(CETTA_BIN_INVOKE)
 
 # Addresses in the store (src/term_parts.h, src/space_parts.h,
 # space_replace_occurrence): a part of an atom read and replaced at a path,

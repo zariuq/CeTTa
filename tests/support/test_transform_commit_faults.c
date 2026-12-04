@@ -14,7 +14,10 @@
  * then answers (Error TEMPLATE (TransformUndoIncomplete CAUSE (lost ...)
  * (left ...))), and the store it leaves is the store it found less exactly
  * the copies the error lists as lost, plus exactly the atoms it lists as
- * left. */
+ * left.  Into a map or a set space, whose admission foresees what each make
+ * does, the undo takes away only what a make added: a make the space held
+ * already is passed over, and the atom a make displaced (a map's replace) is
+ * put back in its place. */
 #include "../../src/embedding.c"
 #include "transform_core.h"
 #ifdef NDEBUG
@@ -111,6 +114,37 @@ static Atom *admit_take(void *context, Atom *reference, Atom *atom) {
         space_add(store->space, store->admission_adds);
     return store->deny && atom_alpha_eq(atom, store->deny)
         ? refusal(store, atom) : NULL;
+}
+
+/* The makes into the store's map or set, foreseen as the space admits them
+ * (space_admits_firing): a refused one is the firing's answer, and the
+ * space's holds and displacements are the makes' effects. */
+static Atom *admit_makes(void *context, Atom *reference, Atom *const *made,
+                         size_t made_count, const CettaTransformTake *takes,
+                         size_t take_count, CettaTransformMake *effects) {
+    (void)reference;
+    Store *store = context;
+    Atom **gone = calloc(take_count ? take_count : 1u, sizeof(*gone));
+    SpaceMake *foreseen = calloc(made_count ? made_count : 1u, sizeof(*foreseen));
+    assert(gone && foreseen);
+    size_t gone_count = 0u, refused = 0u;
+    for (size_t j = 0u; j < take_count; j++)
+        if (takes[j].space == store->space)
+            gone[gone_count++] = takes[j].atom;
+    bool admitted = space_admits_firing(store->space, gone, gone_count, made,
+                                        made_count, foreseen, &refused);
+    Atom *answer = admitted ? NULL : refusal(store, made[refused]);
+    for (size_t i = 0u; admitted && i < made_count; i++) {
+        if (foreseen[i].effect == SPACE_MAKE_HOLDS)
+            effects[i] = (CettaTransformMake){CETTA_TRANSFORM_MAKE_HOLDS, NULL};
+        else if (foreseen[i].effect == SPACE_MAKE_DISPLACES)
+            effects[i] = (CettaTransformMake){CETTA_TRANSFORM_MAKE_DISPLACES,
+                atom_deep_copy(store->errors, term_universe_get_atom(
+                    store->space->native.universe, foreseen[i].displaced))};
+    }
+    free(gone);
+    free(foreseen);
+    return answer;
 }
 
 static size_t stored(Space *space, Atom *atom) {
@@ -380,6 +414,97 @@ static void into_trial(CettaTransformDialect dialect, size_t add_fail_at, bool r
     trial_close(&t);
 }
 
+/* A firing into a map space of policy POLICY that is also its source: (a 1),
+ * (b 2) and (k 0) held, (a 1) taken, and (k 9), (b 2) and (m 5) made.  (k 9)
+ * displaces (k 0) in its place under replace and is refused before anything
+ * is taken under refuse; (b 2) the map holds already.  ADD_FAIL_AT refuses
+ * that write, 0 none: the undo puts (k 0) back where (k 9) stood, passes
+ * over (b 2), and adds (a 1) back after the atoms that stayed. */
+static void map_trial(CettaTransformDialect dialect, SpaceMapPolicy policy,
+                      size_t add_fail_at) {
+    Trial t;
+    trial_open(&t, dialect, "(session)");
+    Space *map = calloc(1u, sizeof(*map));
+    assert(map);
+    space_init_with_universe(map, t.store.space->native.universe);
+    map->kind = SPACE_KIND_MAP;
+    space_set_map_policy(map, policy);
+    t.store.space = map;
+    const char *held[] = {"(a 1)", "(b 2)", "(k 0)"};
+    for (size_t i = 0u; i < 3u; i++)
+        space_add(map, parse_one(&t.engine->persistent, held[i]));
+    t.host.admit_makes = admit_makes;
+    t.store.add_fail_at = add_fail_at;
+    Atom *answer = NULL;
+    CettaTransformOutcome outcome = trial_fire(&t,
+        "(tf:fire-into &self ((take (a 1))) (, (k 9) (b 2) (m 5)) &self)", &answer);
+    const char *after[3] = {"(b 2)", "(k 9)", "(m 5)"};
+    if (policy == SPACE_MAP_REFUSE) {
+        /* Refused before anything is taken: each place holds what it held. */
+        assert(outcome == CETTA_TRANSFORM_ERROR && answer && atom_is_error(answer));
+        assert(t.store.calls == 0u && t.store.add_calls == 0u);
+        for (size_t i = 0u; i < 3u; i++)
+            after[i] = held[i];
+    } else if (add_fail_at == 0u) {
+        assert(outcome == CETTA_TRANSFORM_FIRED && answer);
+    } else {
+        assert(outcome == CETTA_TRANSFORM_ERROR && answer && atom_is_error(answer));
+        assert(atom_is_symbol(answer->expr.elems[2], "TestRefusal"));
+        assert(!cetta_transform_error_undo_incomplete(answer));
+        after[0] = "(b 2)";
+        after[1] = "(k 0)";
+        after[2] = "(a 1)";
+    }
+    assert(space_length64(map) == 3u);
+    for (CettaIndex i = 0u; i < 3u; i++)
+        assert(atom_alpha_eq(space_get_at64(map, i),
+                             parse_one(&t.request, after[i])));
+    space_free(map);
+    free(map);
+    trial_close(&t);
+}
+
+/* A firing into a set space that is also its source: (a 1) and (b 2) held,
+ * (a 1) taken, and (c 3), (b 2), (d 4) and (a 1) made.  The set holds (b 2)
+ * already, so its make adds nothing, and (a 1), gone with the take, comes
+ * back with its make.  ADD_FAIL_AT refuses that write, 0 none: the undo
+ * takes away only what the makes before it added, keeps (b 2), and puts
+ * (a 1) back. */
+static void set_trial(CettaTransformDialect dialect, size_t add_fail_at) {
+    Trial t;
+    trial_open(&t, dialect, "(session)");
+    Space *set = calloc(1u, sizeof(*set));
+    assert(set);
+    space_init_with_universe(set, t.store.space->native.universe);
+    set->kind = SPACE_KIND_SET;
+    t.store.space = set;
+    const char *held[] = {"(a 1)", "(b 2)"};
+    for (size_t i = 0u; i < 2u; i++)
+        space_add(set, parse_one(&t.engine->persistent, held[i]));
+    t.host.admit_makes = admit_makes;
+    t.store.add_fail_at = add_fail_at;
+    Atom *answer = NULL;
+    CettaTransformOutcome outcome = trial_fire(&t,
+        "(tf:fire-into &self ((take (a 1))) (, (c 3) (b 2) (d 4) (a 1)) &self)", &answer);
+    if (add_fail_at == 0u) {
+        assert(outcome == CETTA_TRANSFORM_FIRED && answer);
+        assert(trial_count(&t, "(a 1)") == 1u && trial_count(&t, "(b 2)") == 1u &&
+               trial_count(&t, "(c 3)") == 1u && trial_count(&t, "(d 4)") == 1u);
+        assert(space_length64(set) == 4u);
+    } else {
+        assert(outcome == CETTA_TRANSFORM_ERROR && answer && atom_is_error(answer));
+        assert(atom_is_symbol(answer->expr.elems[2], "TestRefusal"));
+        assert(!cetta_transform_error_undo_incomplete(answer));
+        /* The set holds what it held: (b 2) kept, (a 1) back. */
+        assert(trial_count(&t, "(a 1)") == 1u && trial_count(&t, "(b 2)") == 1u);
+        assert(trial_count(&t, "(c 3)") == 0u && trial_count(&t, "(d 4)") == 0u);
+        assert(space_length64(set) == 2u);
+    }
+    space_free(set);
+    free(set);
+    trial_close(&t);
+}
+
 /* The copies of ATOM the firing's error lists under NAME (`lost` or `left`),
  * each entry (SPACE ATOM COPIES) naming the space the call named. */
 static size_t undone(Trial *t, Atom *answer, const char *name, const char *atom) {
@@ -539,6 +664,21 @@ int main(void) {
             into_trial(dialect, fail_at, false);
     }
     puts("PASS: a firing into a space commits its takes and its makes together, in HE and PeTTa: a make the admission refuses takes nothing, and one refused at each of 3 writes is undone with the takes");
+    for (int d = 0; d < 2; d++) {
+        CettaTransformDialect dialect = d ? CETTA_TRANSFORM_DIALECT_PETTA
+                                          : CETTA_TRANSFORM_DIALECT_HE;
+        map_trial(dialect, SPACE_MAP_REFUSE, 0u);
+        for (size_t fail_at = 0u; fail_at <= 3u; fail_at++)
+            map_trial(dialect, SPACE_MAP_REPLACE, fail_at);
+    }
+    puts("PASS: a firing into a map space that is also its source, in HE and PeTTa: a make whose key another atom holds is refused before anything is taken; under replace, one refused at each of 3 writes is undone exactly, the displaced atom back in its place and an atom the map held already kept");
+    for (int d = 0; d < 2; d++) {
+        CettaTransformDialect dialect = d ? CETTA_TRANSFORM_DIALECT_PETTA
+                                          : CETTA_TRANSFORM_DIALECT_HE;
+        for (size_t fail_at = 0u; fail_at <= 4u; fail_at++)
+            set_trial(dialect, fail_at);
+    }
+    puts("PASS: a firing into a set space that is also its source, in HE and PeTTa: one refused at each of 4 writes is undone exactly, an atom the set held already kept and the taken atom back");
     for (size_t r = 0u; r < sizeof(routes) / sizeof(routes[0]); r++) {
         lost_trial(routes[r].dialect, routes[r].prepare, 0u, 0u);
         for (size_t refuse = 1u; refuse <= 3u; refuse++) {

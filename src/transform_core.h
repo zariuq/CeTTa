@@ -189,9 +189,62 @@ typedef struct {
     bool exact_occurrences;
 } CettaTransformLogic;
 
+/* A take of a firing, as the admission of its makes reads it: COPIES of
+ * ATOM leave SPACE. */
+typedef struct {
+    Space *space;
+    Atom *atom;
+    size_t copies;
+} CettaTransformTake;
+
+/* What the destination does with a make, as its admission foresees it: add
+ * the atom; add nothing, holding it (or a variant of it) already; or put it
+ * in DISPLACED's place (a map's replace policy).  An undo of the make takes
+ * away what it added, nothing, or puts DISPLACED back in that place. */
+typedef enum {
+    CETTA_TRANSFORM_MAKE_ADDS = 0,
+    CETTA_TRANSFORM_MAKE_HOLDS,
+    CETTA_TRANSFORM_MAKE_DISPLACES,
+} CettaTransformMakeEffect;
+typedef struct {
+    CettaTransformMakeEffect effect;
+    Atom *displaced;
+} CettaTransformMake;
+
 typedef struct {
     void *context;
     CettaTransformDialect dialect;
+    /* The session imported the module part (lib/part.metta): a read or a
+     * take of (part:match P) or (part:match P A) reads parts.  Such a
+     * conjunct meets every part of every stored atom of its space, at every
+     * path a path may enter (term_parts.h), the atom itself first, in
+     * preorder; P is matched against the part, and A against its address
+     * (ATOM PATH), PATH the list of its positions counted as index-atom
+     * counts them.  The match is one way: a variable of P or A binds only
+     * to a value, and a stored variable is never bound.  A part that holds
+     * a variable is not met, since meeting it would narrow an unknown
+     * (narrowing is a choice of its own, never this match's default); its
+     * own parts that hold none are met.  Where A is given, the address
+     * binds the stored atom, so an atom that holds a variable is not met at
+     * any part.  A part that holds none meets P as a read matches a stored
+     * atom, by the dialect's equality: under HE 1 meets 1.0.  The stored
+     * atoms are those the space's containment index says may hold a part
+     * P meets, where P fixes a key (transform_core.c), in the order every
+     * atom is read.  A read of a part reads its atom.  A take of a part
+     * replaces it where it stands, by the atom the firing makes for it: a
+     * firing's takes of parts, in the order its footprint holds them, are
+     * filled one each by the atoms its template makes, and a firing whose
+     * numbers differ, or that names a destination, answers an error.  The
+     * parts it takes from equal atoms are parts of as few occurrences as
+     * their paths allow, each joining the first whose parts are all apart
+     * from it; each occurrence is one take of its atom (with the takes and
+     * reads of that atom, it needs as many copies), edited at the commit,
+     * after the takes, by one batch (space_edit_occurrence) in an occurrence
+     * of the space's own; its refusals are asked first, with the firing's
+     * other writes, as a take of the atom and a make of its new version, and
+     * its occurrence is found then too.  Without the module, (part:match P)
+     * is an ordinary pattern. */
+    bool parts;
     /* Optional persistent caller knowledge. Candidate-local extensions are
      * still isolated by the common trail and never mutate this loan. */
     const Bindings *environment;
@@ -224,6 +277,19 @@ typedef struct {
      * add_atom; a copy add_atom then refuses is named in the firing's error
      * (cetta_transform_error_undo_incomplete). */
     Atom *(*admit_take)(void *context, Atom *space_ref, Atom *atom);
+    /* Optional.  The refusal the atoms a firing makes into SPACE answer
+     * together, decided before anything is taken, as add-atom's contract
+     * decides each make for what SPACE will hold when it is made: once the
+     * firing's TAKES have left their spaces and the atoms it makes before
+     * that one have come (a map space refuses a key another atom holds,
+     * space_admits_firing).  Asked once admit_add has admitted every
+     * make; NULL where the makes are admitted as far as can be known
+     * unwritten.  EFFECTS, one for each make and each
+     * CETTA_TRANSFORM_MAKE_ADDS when asked, says what an admitted make will
+     * do, so that an undo restores exactly what it changed. */
+    Atom *(*admit_makes)(void *context, Atom *space_ref, Atom *const *made,
+                         size_t made_count, const CettaTransformTake *takes,
+                         size_t take_count, CettaTransformMake *effects);
     /* A firing's exact take, independent of the public pattern selector:
      * COPIES stored atoms that are ATOM
      * leave SPACE, the first by position.  A stored atom is ATOM when it is
@@ -334,6 +400,13 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
     CettaTransformCandidateCursor *cursor, Atom **proposal_out);
 void cetta_transform_candidate_cursor_close(
     CettaTransformCandidateCursor *cursor);
+
+/* Whether SOURCES take a part, (take [S] (part:match P [A])), read as the
+ * planner reads them where the module part is imported (CettaTransformHost
+ * parts).  A firing of such a transform makes its template's instances as
+ * data into the parts it takes, as a destination receives its atoms, so its
+ * template is not protected for the caller (cetta_transform_prepare). */
+bool cetta_transform_sources_take_parts(const Atom *sources);
 
 /* Prepare a public transform for the native step.  `work` owns the returned
  * conjuncts and template. PeTTa protects caller templates and syntax-only

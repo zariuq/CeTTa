@@ -515,13 +515,13 @@ run_prog "cp_aba_grant_withdrawal_regrant_stale_proposal" \
         (\$_withdraw (remove-atom &consent (consent ari yes g1)))
         (\$_g2 (add-atom &consent (consent ari yes g2)))
         (\$stale-fire
-          (let (tf:cand ((\$u \$w \$row))) (superpose \$old-cands)
-            (collapse (tf:fire &consent ((\$u \$w \$row)) (grant-live g1)))))
+          (let (tf:cand ((\$u \$w \$atom))) (superpose \$old-cands)
+            (collapse (tf:fire &consent ((\$u \$w \$atom)) (grant-live g1)))))
         (\$slot-after-stale (collapse (get-atoms &slot)))
         (\$new-cands (tf:propose &consent ((read (consent ari yes \$gid2))) (grant-live \$gid2)))
         (\$fresh-fire
-          (let (tf:cand ((\$u2 \$w2 \$row2))) (superpose \$new-cands)
-            (collapse (tf:fire &consent ((\$u2 \$w2 \$row2)) (grant-live g2)))))
+          (let (tf:cand ((\$u2 \$w2 \$atom2))) (superpose \$new-cands)
+            (collapse (tf:fire &consent ((\$u2 \$w2 \$atom2)) (grant-live g2)))))
         (\$commit-g2
           (tcalc:resolve (profile (valuation tropical-max) (resolver argmax) (effects speculative-commit))
             ((cand visit-ari-g2 (verdict (observed yes)) (Score 1)

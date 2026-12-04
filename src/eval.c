@@ -65,6 +65,7 @@
 #include "native/native_modules.h"
 #include "native/tcalc/tcalc_cetta_module.h"
 #include "library_transform.h"
+#include "space_parts.h"
 #include "space_match_scan.h"
 /* Standalone evaluator clients need not link optional library modules. */
 extern bool cetta_native_module_builtin_enabled(struct CettaLibraryContext *,
@@ -4716,6 +4717,11 @@ static bool grounded_dispatch_accepts_data_arg(Atom *head, uint32_t arg_index) {
     if (name && arg_index != 1u && name[0] == '_' &&
         strcmp(name, "__cetta_lib_transform_admit") == 0)
         return true;
+    /* The module part's operands are atoms and paths, read as data; a space
+     * operand is resolved by the operation. */
+    if (name && arg_index >= 1u && name[0] == '_' &&
+        strcmp(name, "__cetta_lib_part") == 0)
+        return true;
     if (name && name[0] == '_' && cetta_syntax_gslt_data_arg_v1 &&
         cetta_syntax_gslt_data_arg_v1(name, arg_index))
         return true;
@@ -8738,7 +8744,13 @@ static EvalSpaceMutationEffect eval_apply_space_removal(
         return effect;
     }
 
-    AtomId remove_id = target && target->native.universe
+    /* The very term, found by its id, is equal to itself, but under HE not
+     * when it may hold a NaN, which equals nothing (interning keeps one id
+     * for one NaN's bits): there HE's own comparison in space_remove
+     * decides. */
+    AtomId remove_id = target && target->native.universe &&
+            !(language_id == CETTA_LANGUAGE_HE &&
+              atom_structural_may_have_nan(comparison))
         ? term_universe_lookup_atom_id(target->native.universe, comparison)
         : CETTA_ATOM_ID_NONE;
     for (CettaCount copy = 0u; copy < (take_copies ? take_copies : 1u);
@@ -23866,12 +23878,12 @@ static __attribute__((noinline, cold)) Atom *runtime_stats_inventory_atom(
 static bool is_function_type(Atom *a) {
     /* HE uses (-> (->)) for zero-argument functions, so a valid function type
        can have just the arrow head plus a return type.
-       Determinism-annotated arrows (`-[mode]->`) are
-       deliberately NOT function types here: in the reference, runtime
-       callability is decided by a head's equations, and a mode arrow on a
-       equationless head declares a CONSTRUCTOR's field types (the chainer
-       types `:` and its record heads this way).  The relational machine
-       recognizes mode arrows itself, gated on live equations. */
+       Determinism-annotated arrows (`-[mode]->`) are not function types: in
+       every PeTTa profile they are ordinary data that type no call and hold
+       no argument (tests/petta/typing_forms_stay_data.metta), so a head's
+       calls are typed by its plain arrows alone (petta_type_call_plan), and
+       its equations decide whether it is callable.  Upstream's typed line,
+       which gives mode arrows meaning, is not a contract CeTTa runs. */
     return he_type_call_open(a, NULL);
 }
 
@@ -28020,8 +28032,24 @@ static bool eval_transform_head(SymbolId head, CettaExprLen arity) {
         cetta_transform_native_call_head(head, arity);
 }
 
+/* CETTA_TRANSFORM_NATIVE=0: the native transform declines every call, so a
+ * transform runs as the program's own equations write it.  The routes that
+ * run the transform libraries written in MeTTa set it: under an extended
+ * profile, whose signature runs transform natively, the libraries' calls
+ * would otherwise be the native's. */
+static bool eval_transform_native_declined(void) {
+    static _Thread_local int declined = -1;
+    if (declined < 0) {
+        const char *setting = getenv("CETTA_TRANSFORM_NATIVE");
+        declined = setting && strcmp(setting, "0") == 0;
+    }
+    return declined != 0;
+}
+
 static bool eval_transform_native_admitted(Space *s,
                                            CettaTransformDialect dialect) {
+    if (eval_transform_native_declined())
+        return false;
     if (eval_transform_in_profile_signature(dialect))
         return true;
     if (!g_library_context)
@@ -28379,6 +28407,107 @@ static Atom *eval_transform_admit_take(void *context, Atom *space_ref,
         (refusal = eval_check_head_seal_slow(target, a, call, payload)))
         return refusal;
     return petta_static_rows_refusal(a, target, payload, "retract");
+}
+
+/* The refusal the atoms a firing makes into SPACE answer together, decided
+ * before anything is taken (transform_core.h, admit_makes): a map space
+ * holds one atom for each key, so under its refuse policy a make is refused
+ * where another atom holds its key once the firing's takes from the map
+ * have left it and the atoms made before it have come (space_admits_firing).
+ * The refusal is the one add-atom answers for that make, (Error (add-atom
+ * SPACE ATOM) DuplicateKey).  NULL where every make is admitted, and where
+ * SPACE is not the space the name holds as it is (a view, MORK's namespace),
+ * whose writes decide.  EFFECTS receives what a map or a set does with each
+ * admitted make: holds it already, or (a map's replace) puts it in the place
+ * of the atom that held its key. */
+static Atom *eval_transform_admit_makes(void *context, Atom *space_ref,
+                                        Atom *const *made, size_t made_count,
+                                        const CettaTransformTake *takes,
+                                        size_t take_count,
+                                        CettaTransformMake *effects) {
+    EvalLibraryHost *host = context;
+    Arena *a = host->arena;
+    bool petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+    Space *named = NULL;
+    if (made_count == 0u ||
+        !(petta ? eval_transform_resolve_space(context, space_ref, &named)
+                : eval_transform_resolve_space_he(context, space_ref, &named)) ||
+        !named || named->renamed_view || eval_space_links_import_as_views(named) ||
+        named->match_backend.kind == SPACE_ENGINE_MORK)
+        return NULL;
+    Space *map = space_mutation_target(named);
+    if (!map || !(space_is_map(map) || space_is_set(map)) || !map->native.universe)
+        return NULL;
+    /* Each make as the write stores it, and the atoms taken from the space. */
+    Atom **stored = arena_alloc(a, sizeof(*stored) * made_count);
+    Atom **gone = arena_alloc(a, sizeof(*gone) * (take_count ? take_count : 1u));
+    SpaceMake *foreseen = arena_alloc(a, sizeof(*foreseen) * made_count);
+    if (!stored || !gone || !foreseen)
+        return NULL;
+    Bindings empty;
+    bindings_init(&empty);
+    for (size_t i = 0u; i < made_count; i++) {
+        Atom *payload = prime_need_persist_data(a, made[i], &empty);
+        stored[i] = payload ? petta_flatten_closed_open_cons(a, payload) : NULL;
+        if (!stored[i])
+            return NULL;
+    }
+    size_t gone_count = 0u;
+    for (size_t j = 0u; j < take_count; j++)
+        if (takes[j].space && takes[j].atom &&
+            space_mutation_target(takes[j].space) == map)
+            gone[gone_count++] = takes[j].atom;
+    size_t refused = 0u;
+    if (!space_admits_firing(map, gone, gone_count, stored, made_count,
+                             foreseen, &refused)) {
+        Atom *call = atom_expr3(a, atom_symbol_id(a, g_builtin_syms.add_atom),
+                                space_ref, made[refused]);
+        return call ? space_backend_or_symbol_error(a, call, "DuplicateKey") : NULL;
+    }
+    for (size_t i = 0u; effects && i < made_count; i++) {
+        if (foreseen[i].effect == SPACE_MAKE_HOLDS) {
+            effects[i] = (CettaTransformMake){CETTA_TRANSFORM_MAKE_HOLDS, NULL};
+        } else if (foreseen[i].effect == SPACE_MAKE_DISPLACES) {
+            Atom *held = term_universe_get_atom(map->native.universe,
+                                                foreseen[i].displaced);
+            Atom *displaced = held ? atom_deep_copy(a, held) : NULL;
+            if (displaced)
+                effects[i] = (CettaTransformMake){CETTA_TRANSFORM_MAKE_DISPLACES,
+                                                  displaced};
+        }
+    }
+    return NULL;
+}
+
+/* (__cetta_lib_transform_admit add-atoms SPACE (ATOMS TAKES)): the same
+ * question asked by a transform library written in MeTTa, ATOMS the atoms its
+ * firing makes into SPACE in their order and TAKES its takes, each (FROM
+ * ATOM) with FROM the space it leaves.  NULL for a question of another
+ * shape, which asks nothing. */
+static Atom *eval_transform_admit_makes_listed(EvalLibraryHost *host,
+                                               Atom *space_ref, Atom *question) {
+    if (!question || question->kind != ATOM_EXPR || question->expr.len != 2u ||
+        question->expr.elems[0]->kind != ATOM_EXPR ||
+        question->expr.elems[1]->kind != ATOM_EXPR)
+        return NULL;
+    Atom *atoms = question->expr.elems[0], *listed = question->expr.elems[1];
+    bool petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+    CettaTransformTake *takes = arena_alloc(
+        host->arena, sizeof(*takes) * (listed->expr.len ? listed->expr.len : 1u));
+    if (!takes)
+        return NULL;
+    size_t take_count = 0u;
+    for (CettaExprLen i = 0u; i < listed->expr.len; i++) {
+        Atom *take = listed->expr.elems[i];
+        Space *from = NULL;
+        if (take->kind != ATOM_EXPR || take->expr.len != 2u)
+            return NULL;
+        if (petta ? eval_transform_resolve_space(host, take->expr.elems[0], &from)
+                  : eval_transform_resolve_space_he(host, take->expr.elems[0], &from))
+            takes[take_count++] = (CettaTransformTake){from, take->expr.elems[1], 1u};
+    }
+    return eval_transform_admit_makes(host, space_ref, atoms->expr.elems,
+                                      atoms->expr.len, takes, take_count, NULL);
 }
 
 /* Run CALL under ENVIRONMENT in the relational machine and list its results.
@@ -28927,12 +29056,17 @@ static CettaTransformHost eval_transform_host(
     return (CettaTransformHost){
         .context = context,
         .dialect = dialect,
+        /* A read or take of (part:match P) reads parts where the session
+         * imported the module part. */
+        .parts = g_library_context &&
+            (g_library_context->active_mask & CETTA_LIBRARY_PART) != 0u,
         .resolve_space = he ? eval_transform_resolve_space_he
                             : eval_transform_resolve_space,
         .remove_atom = eval_transform_remove,
         .add_atom = eval_transform_add,
         .admit_add = eval_transform_admit_add,
         .admit_take = eval_transform_admit_take,
+        .admit_makes = eval_transform_admit_makes,
         .take_atom = eval_transform_take,
         .prepare_take = eval_transform_prepare_take,
         .commit_take = eval_transform_commit_take,
@@ -29028,19 +29162,497 @@ bool cetta_eval_transform_admit_call(Space *space, Arena *a, Atom *head,
     if (!name || strcmp(name, "__cetta_lib_transform_admit") != 0)
         return false;
     bool add = atom_is_symbol_id(args[0], g_builtin_syms.add_atom);
-    if (!add && !atom_is_symbol_id(args[0], g_builtin_syms.remove_atom))
+    const char *op = args[0]->kind == ATOM_SYMBOL
+        ? symbol_bytes(g_symbols, args[0]->sym_id) : NULL;
+    bool adds = !add && op && strcmp(op, "add-atoms") == 0;
+    if (!add && !adds && !atom_is_symbol_id(args[0], g_builtin_syms.remove_atom))
         return false;
     EvalLibraryHost host = {.root = space, .arena = a, .fuel = -1,
                             .refusal = "TransformMutationRefused"};
-    Atom *refusal = add ? eval_transform_admit_add(&host, args[1], args[2])
-                        : eval_transform_admit_take(&host, args[1], args[2]);
+    Atom *refusal = adds ? eval_transform_admit_makes_listed(&host, args[1], args[2])
+        : add ? eval_transform_admit_add(&host, args[1], args[2])
+              : eval_transform_admit_take(&host, args[1], args[2]);
     /* A refusal PeTTa raises is raised by the call; one it answers, and
-     * every refusal in HE, is the call's value. */
+     * every refusal in HE, is the call's value.  PeTTa's add-atom raises a
+     * key a map holds already, so the question of a firing's makes raises
+     * it as the write would. */
     Atom *raised = petta_eval_take_raise();
+    if (!raised && adds && refusal &&
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA)
+        raised = refusal;
     if (raised)
         *out = cetta_call_raised(raised);
     else
         *out = cetta_call_completed_value(refusal ? refusal : atom_unit(a));
+    return true;
+}
+
+/* ── The module part (lib/part.metta) ──────────────────────────────────────
+ * (__cetta_lib_part OP ARGS...) is the part: operation OP of a session that
+ * imported the module.  Terms are read in the term universe of the space
+ * that evaluates the call, by the primitives of term_parts.h and
+ * space_parts.h; answers are copies in the call's arena.
+ *
+ * A path is a list of positions counted as index-atom counts an
+ * expression's elements: 1 is the first element after the head, and the
+ * head, at 0, is no part.  term_parts.h numbers ports, the elements after
+ * the head, from 0: position K is port K - 1.  A path that does not exist,
+ * or that steps into a part the universe keeps whole, answers an error
+ * value. */
+
+typedef struct {
+    Space *space;
+    Arena *arena;
+    TermUniverse *universe;
+    const char *op;
+    Atom **args;            /* the operands, after the operation's name */
+    uint32_t nargs;
+} EvalPartCall;
+
+/* (Error (part:OP OPERANDS...) REASON). */
+static Atom *eval_part_error(const EvalPartCall *call, const char *reason) {
+    Arena *a = call->arena;
+    size_t len = strlen(call->op) + 6u;
+    char *name = arena_alloc(a, len);
+    Atom **elems = arena_alloc(a, sizeof(*elems) * ((size_t)call->nargs + 1u));
+    if (!name || !elems)
+        return NULL;
+    snprintf(name, len, "part:%s", call->op);
+    elems[0] = atom_symbol(a, name);
+    for (uint32_t i = 0u; i < call->nargs; i++)
+        elems[i + 1u] = call->args[i];
+    Atom *called = atom_expr(a, elems, (CettaExprLen)call->nargs + 1u);
+    return called ? atom_error(a, called, atom_string(a, reason)) : NULL;
+}
+
+typedef enum {
+    EVAL_PART_PATH_READ = 0,
+    EVAL_PART_PATH_MALFORMED, /* no list of integers */
+    EVAL_PART_PATH_NONE,      /* a position below 1: a head, or nothing */
+    EVAL_PART_PATH_STORAGE,
+} EvalPartPathRead;
+
+/* PATH, a list of positions, as the ports term_parts.h reads. */
+static EvalPartPathRead eval_part_path_read(Arena *a, Atom *path,
+                                            CettaPartPath *out) {
+    *out = (CettaPartPath){NULL, 0u};
+    if (!path || path->kind != ATOM_EXPR)
+        return EVAL_PART_PATH_MALFORMED;
+    CettaExprLen len = path->expr.len;
+    CettaExprIndex *ports = len ? arena_alloc(a, sizeof(*ports) * len) : NULL;
+    if (len && !ports)
+        return EVAL_PART_PATH_STORAGE;
+    EvalPartPathRead read = EVAL_PART_PATH_READ;
+    for (CettaExprLen i = 0u; i < len; i++) {
+        Atom *position = path->expr.elems[i];
+        if (!position || position->kind != ATOM_GROUNDED ||
+            position->ground.gkind != GV_INT)
+            return EVAL_PART_PATH_MALFORMED;
+        if (position->ground.ival < 1)
+            read = EVAL_PART_PATH_NONE;
+        else
+            ports[i] = (CettaExprIndex)(position->ground.ival - 1);
+    }
+    *out = (CettaPartPath){ports, (size_t)len};
+    return read;
+}
+
+/* The answer a refused read or edit gives. */
+static Atom *eval_part_refused(const EvalPartCall *call, EvalPartPathRead read,
+                               CettaPartStatus status) {
+    if (read == EVAL_PART_PATH_MALFORMED)
+        return eval_part_error(call, "a path is a list of positions");
+    if (read == EVAL_PART_PATH_NONE || status == CETTA_PART_ABSENT)
+        return eval_part_error(call, "no part at the path");
+    if (status == CETTA_PART_WHOLE)
+        return eval_part_error(call, strcmp(call->op, "at") == 0
+            ? "the path steps into a part kept whole"
+            : "the path steps into a part kept whole, or the edit would make one");
+    return eval_part_error(call, "the part could not be stored");
+}
+
+static Atom *eval_part_copy(const EvalPartCall *call, AtomId id) {
+    Atom *answer = term_universe_copy_atom(call->universe, call->arena, id);
+    return answer ? answer : eval_part_error(call, "the part could not be read");
+}
+
+/* (part:at A PATH): the part of A at PATH. */
+static Atom *eval_part_at(const EvalPartCall *call) {
+    if (call->nargs != 2u)
+        return eval_part_error(call, "wrong number of arguments");
+    CettaPartPath path;
+    EvalPartPathRead read = eval_part_path_read(call->arena, call->args[1], &path);
+    if (read != EVAL_PART_PATH_READ)
+        return eval_part_refused(call, read, CETTA_PART_OK);
+    AtomId term = term_universe_store_atom_id(call->universe, NULL, call->args[0]);
+    AtomId part = CETTA_ATOM_ID_NONE;
+    CettaPartStatus status = term == CETTA_ATOM_ID_NONE ? CETTA_PART_STORAGE
+        : cetta_part_at(call->universe, term, path, &part);
+    return status == CETTA_PART_OK ? eval_part_copy(call, part)
+                                   : eval_part_refused(call, read, status);
+}
+
+/* (part:replace A PATH X): A with X at PATH, everything else shared. */
+static Atom *eval_part_replace(const EvalPartCall *call) {
+    if (call->nargs != 3u)
+        return eval_part_error(call, "wrong number of arguments");
+    CettaPartPath path;
+    EvalPartPathRead read = eval_part_path_read(call->arena, call->args[1], &path);
+    if (read != EVAL_PART_PATH_READ)
+        return eval_part_refused(call, read, CETTA_PART_OK);
+    AtomId term = term_universe_store_atom_id(call->universe, NULL, call->args[0]);
+    AtomId replacement =
+        term_universe_store_atom_id(call->universe, NULL, call->args[2]);
+    AtomId version = CETTA_ATOM_ID_NONE;
+    CettaPartStatus status =
+        term == CETTA_ATOM_ID_NONE || replacement == CETTA_ATOM_ID_NONE
+        ? CETTA_PART_STORAGE
+        : cetta_part_edit(call->universe, term, path, replacement, &version);
+    return status == CETTA_PART_OK ? eval_part_copy(call, version)
+                                   : eval_part_refused(call, read, status);
+}
+
+/* (part:count A X): how many paths lead from A to a part the dialect's
+ * equality holds equal to X, counted over shared parts, never enumerated. */
+static Atom *eval_part_count(const EvalPartCall *call) {
+    if (call->nargs != 2u)
+        return eval_part_error(call, "wrong number of arguments");
+    AtomId term = term_universe_store_atom_id(call->universe, NULL, call->args[0]);
+    AtomId part = term_universe_store_atom_id(call->universe, NULL, call->args[1]);
+    CettaPartPathCount count = {0u, false};
+    if (term == CETTA_ATOM_ID_NONE || part == CETTA_ATOM_ID_NONE ||
+        !cetta_part_path_count_equal(
+            call->universe, cetta_term_equality_of(eval_current_language_id()),
+            term, part, &count))
+        return eval_part_error(call, "the paths could not be counted");
+    if (count.overflow)
+        return eval_part_error(call, "more paths than 64 bits count");
+    if (count.paths <= (uint64_t)INT64_MAX)
+        return atom_int(call->arena, (int64_t)count.paths);
+    char digits[24];
+    snprintf(digits, sizeof(digits), "%" PRIu64, count.paths);
+    return atom_bigint(call->arena, digits);
+}
+
+/* (part:containing SPACE X): the atoms of SPACE's own occurrences that
+ * reach a part the dialect's equality holds equal to X, X itself included,
+ * one for each occurrence, in the occurrences' order (space_parts.h). */
+static Atom *eval_part_containing(const EvalPartCall *call) {
+    if (call->nargs != 2u)
+        return eval_part_error(call, "wrong number of arguments");
+    EvalLibraryHost host = {.root = call->space, .arena = call->arena,
+                            .fuel = -1, .refusal = "PartRefused"};
+    Space *target = NULL;
+    bool petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+    if (!(petta ? eval_transform_resolve_space(&host, call->args[0], &target)
+                : eval_transform_resolve_space_he(&host, call->args[0], &target)))
+        return eval_part_error(call, "expects a space");
+    TermUniverse *universe = target ? target->native.universe : NULL;
+    if (!universe)
+        return atom_unit(call->arena); /* an empty location holds nothing */
+    term_universe_collection_inhibit_enter(universe);
+    AtomId part = term_universe_store_atom_id(universe, NULL, call->args[1]);
+    CettaIndex *positions = NULL;
+    CettaCount count = 0u;
+    bool found = part != CETTA_ATOM_ID_NONE &&
+        space_containing_equal(
+            target, cetta_term_equality_of(eval_current_language_id()), part,
+            &positions, &count);
+    Atom *answer = NULL;
+    if (found) {
+        Atom **atoms = arena_alloc(call->arena, sizeof(*atoms) * (count ? count : 1u));
+        bool copied = atoms != NULL;
+        for (CettaCount i = 0u; copied && i < count; i++) {
+            Atom *stored = space_get_at64(target, positions[i]);
+            atoms[i] = stored ? atom_deep_copy(call->arena, stored) : NULL;
+            copied = atoms[i] != NULL;
+        }
+        answer = !copied ? NULL
+            : count ? atom_expr(call->arena, atoms, (CettaExprLen)count)
+                    : atom_unit(call->arena);
+    }
+    free(positions);
+    term_universe_collection_inhibit_leave(universe);
+    return answer ? answer
+                  : eval_part_error(call, "the occurrences could not be read");
+}
+
+/* (__cetta_lib_part parts A): every part of A with its path, (PATH PART),
+ * in preorder: A itself at the empty path first, then each element after
+ * the head, its parts in turn.  A part held at several paths is listed at
+ * each.  (__cetta_lib_part parts A HEAD) lists each as (HEAD PATH PART): a
+ * library whose dialect evaluates the values superpose gives (HE's) names
+ * a constructor that keeps them data, since a part may be a call.  The
+ * written transform libraries read parts by it, and meet only those of
+ * which (__cetta_lib_part ground PART) is True: the parts that hold no
+ * variable, all a one-way match may meet (transform_core.h, parts).  The
+ * answer is the part's flag, where a walk of the part written in HE would
+ * take a subterm headed by Error for an error and answer that. */
+typedef struct {
+    AtomId node;
+    const CettaTermHdr *header;
+    CettaExprLen ports;
+    CettaExprIndex next;
+} EvalPartFrame;
+
+static Atom *eval_part_parts(const EvalPartCall *call) {
+    if (call->nargs != 1u && call->nargs != 2u)
+        return eval_part_error(call, "wrong number of arguments");
+    Atom *head = call->nargs == 2u ? call->args[1] : NULL;
+    TermUniverse *u = call->universe;
+    Arena *a = call->arena;
+    AtomId root = term_universe_store_atom_id(u, NULL, call->args[0]);
+    if (root == CETTA_ATOM_ID_NONE)
+        return eval_part_error(call, "the parts could not be read");
+    Atom **items = NULL;
+    size_t len = 0u, cap = 0u;
+    EvalPartFrame *stack = NULL;
+    Atom **positions = NULL;
+    size_t depth = 0u, stack_cap = 0u;
+    bool ok = true;
+    AtomId node = root;
+    for (;;) {
+        /* Emit NODE at the path of the frames above it. */
+        Atom *path = depth ? atom_expr(a, positions, (CettaExprLen)depth)
+                           : atom_unit(a);
+        Atom *part = path ? term_universe_copy_atom(u, a, node) : NULL;
+        Atom *pair = !part ? NULL
+            : head ? atom_expr3(a, head, path, part) : atom_expr2(a, path, part);
+        if (!pair) { ok = false; break; }
+        if (len == cap) {
+            size_t next = cap ? cap * 2u : 16u;
+            Atom **grown = realloc(items, next * sizeof(*grown));
+            if (!grown) { ok = false; break; }
+            items = grown;
+            cap = next;
+        }
+        items[len++] = pair;
+        const CettaTermHdr *header = NULL;
+        CettaExprLen ports = 0u;
+        if (cetta_part_node_ports(u, node, &header, &ports) && ports != 0u) {
+            if (depth == stack_cap) {
+                size_t next = stack_cap ? stack_cap * 2u : 16u;
+                EvalPartFrame *grown = realloc(stack, next * sizeof(*grown));
+                Atom **grown_positions = grown
+                    ? realloc(positions, next * sizeof(*grown_positions)) : NULL;
+                if (grown)
+                    stack = grown;
+                if (!grown || !grown_positions) { ok = false; break; }
+                positions = grown_positions;
+                stack_cap = next;
+            }
+            stack[depth] = (EvalPartFrame){node, header, ports, 0u};
+            positions[depth] = NULL;
+            depth++;
+        }
+        /* The next port of the deepest frame with one left. */
+        while (depth > 0u && stack[depth - 1u].next == stack[depth - 1u].ports)
+            depth--;
+        if (depth == 0u)
+            break;
+        EvalPartFrame *frame = &stack[depth - 1u];
+        CettaExprIndex port = frame->next++;
+        positions[depth - 1u] = atom_int(a, (int64_t)port + 1);
+        node = cetta_part_port_child(u, frame->header, port);
+        if (!positions[depth - 1u] || node == CETTA_ATOM_ID_NONE) { ok = false; break; }
+    }
+    Atom *answer = !ok ? NULL : len ? atom_expr(a, items, (CettaExprLen)len)
+                                    : atom_unit(a);
+    free(items);
+    free(stack);
+    free(positions);
+    return answer ? answer : eval_part_error(call, "the parts could not be read");
+}
+
+/* (__cetta_lib_part edit-all EDITS): the takes of parts a firing of a
+ * transform library written in MeTTa writes, after its admissions and its
+ * other takes.  Each of EDITS is (SPACE ATOM SKIP ((PATH MADE) ...)): the
+ * occurrence of SPACE's own (not read from a module it imports) that is, by
+ * position, the first to hold ATOM after SKIP others is edited where it
+ * stands, each PATH filled by its MADE, in one batch (space_edit_occurrence),
+ * as the native transform writes them.  One the space refuses at its write
+ * undoes the edits before it, newest first, and the answer is
+ * (PartEditRefused WHY); otherwise ().  (__cetta_lib_part admit-edits EDITS)
+ * asks it first, writing nothing: each edit has an occurrence of its own,
+ * the K-th edit of an atom in a space the K-th, and its batch applies. */
+typedef struct {
+    Space *target;
+    Atom *space_ref, *atom, *version;
+    CettaIndex position;
+    AtomId held, written;
+    SpaceReplaceResult result;
+} EvalPartEdit;
+
+static Atom *eval_part_edit_refused(Arena *a, const char *why) {
+    Atom *reason[2] = {atom_symbol(a, "PartEditRefused"), atom_symbol(a, why)};
+    return reason[0] && reason[1] ? atom_expr(a, reason, 2u) : NULL;
+}
+
+static Atom *eval_part_edit_all(const EvalPartCall *call, bool write) {
+    if (call->nargs != 1u || call->args[0]->kind != ATOM_EXPR)
+        return eval_part_error(call, "wrong number of arguments");
+    Arena *a = call->arena;
+    Atom *listed = call->args[0];
+    EvalLibraryHost host = {.root = call->space, .arena = a, .fuel = -1,
+                            .refusal = "TransformMutationRefused"};
+    bool petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+    EvalPartEdit *done = arena_alloc(a, sizeof(*done) * (listed->expr.len + 1u));
+    if (!done)
+        return NULL;
+    const char *why = NULL;
+    size_t count = 0u;
+    for (CettaExprLen e = 0u; !why && e < listed->expr.len; e++) {
+        Atom *edit = listed->expr.elems[e];
+        Space *space = NULL;
+        if (edit->kind != ATOM_EXPR || edit->expr.len != 4u ||
+            edit->expr.elems[2]->kind != ATOM_GROUNDED ||
+            edit->expr.elems[2]->ground.gkind != GV_INT ||
+            edit->expr.elems[3]->kind != ATOM_EXPR ||
+            !(petta ? eval_transform_resolve_space(&host, edit->expr.elems[0], &space)
+                    : eval_transform_resolve_space_he(&host, edit->expr.elems[0], &space)) ||
+            !space) {
+            why = "absent";
+            break;
+        }
+        EvalPartEdit *it = &done[count];
+        *it = (EvalPartEdit){.target = space_mutation_target(space),
+                             .space_ref = edit->expr.elems[0],
+                             .atom = edit->expr.elems[1],
+                             .result = SPACE_REPLACE_ERROR};
+        TermUniverse *u = it->target ? it->target->native.universe : NULL;
+        int64_t skip = edit->expr.elems[2]->ground.ival;
+        if (!write) {
+            /* Nothing written yet: the K-th edit of an atom in a space needs
+             * its K-th occurrence. */
+            skip = 0;
+            for (CettaExprLen d = 0u; d < e; d++) {
+                Atom *before = listed->expr.elems[d];
+                skip += before->kind == ATOM_EXPR && before->expr.len == 4u &&
+                    atom_eq(before->expr.elems[0], edit->expr.elems[0]) &&
+                    atom_alpha_eq(before->expr.elems[1], it->atom) ? 1 : 0;
+            }
+        }
+        bool found = false;
+        SpaceMatchScan scan;
+        CettaIndex own = it->target ? space_imported_length(it->target) : 0u;
+        if (u && space_match_scan_open(&scan, it->target, a, it->atom,
+                                       SPACE_MATCH_SCAN_INDEX_ORDER, NULL) ==
+                     SPACE_MATCH_CURSOR_READY) {
+            SpaceMatchScanRow occurrence;
+            while (!found && space_match_scan_next_row(&scan, &occurrence) ==
+                                 SPACE_MATCH_SCAN_ROW) {
+                Atom *stored = space_match_scan_row_stored(&scan, occurrence);
+                if (occurrence.index < own || !stored ||
+                    !atom_alpha_eq(stored, it->atom) || skip-- > 0)
+                    continue;
+                it->position = occurrence.index;
+                it->held = occurrence.id != CETTA_ATOM_ID_NONE ? occurrence.id
+                    : space_get_atom_id_at64(it->target, occurrence.index);
+                found = true;
+            }
+            space_match_scan_release(&scan);
+        }
+        Atom *parts = edit->expr.elems[3];
+        CettaPartEdit *batch = parts->expr.len
+            ? arena_alloc(a, sizeof(*batch) * parts->expr.len) : NULL;
+        CettaPartStatus status = found && (batch || !parts->expr.len)
+            ? CETTA_PART_OK : CETTA_PART_ABSENT;
+        if (u)
+            term_universe_collection_inhibit_enter(u);
+        for (CettaExprLen k = 0u; status == CETTA_PART_OK && k < parts->expr.len; k++) {
+            Atom *pair = parts->expr.elems[k];
+            if (pair->kind != ATOM_EXPR || pair->expr.len != 2u ||
+                eval_part_path_read(a, pair->expr.elems[0], &batch[k].path) !=
+                    EVAL_PART_PATH_READ ||
+                (batch[k].replacement = term_universe_store_atom_id(
+                     u, NULL, pair->expr.elems[1])) == CETTA_ATOM_ID_NONE)
+                status = CETTA_PART_ABSENT;
+        }
+        if (!write) {
+            /* Asked only: the batch built, nothing written. */
+            AtomId version = CETTA_ATOM_ID_NONE;
+            if (status == CETTA_PART_OK)
+                status = cetta_part_edit_batch(u, it->held, batch,
+                                               parts->expr.len, &version);
+            if (status != CETTA_PART_OK)
+                why = cetta_part_status_name(status);
+        } else {
+            if (status == CETTA_PART_OK)
+                it->result = space_edit_occurrence(it->target, it->position,
+                                                   it->held, batch,
+                                                   parts->expr.len, &status,
+                                                   &it->written);
+            if (it->result == SPACE_REPLACE_IN_PLACE ||
+                it->result == SPACE_REPLACE_MOVED ||
+                it->result == SPACE_REPLACE_UNCHANGED) {
+                it->version = term_universe_copy_atom(u, a, it->written);
+                count++;
+            } else {
+                why = status != CETTA_PART_OK ? cetta_part_status_name(status)
+                    : it->result == SPACE_REPLACE_STALE ? "stale" : "refused";
+            }
+        }
+        if (u)
+            term_universe_collection_inhibit_leave(u);
+    }
+    if (!why)
+        return atom_unit(a);
+    /* Undone, newest first: where it stands, or as a take and a make. */
+    for (size_t e = count; e-- > 0u;) {
+        EvalPartEdit *it = &done[e];
+        if (it->result == SPACE_REPLACE_UNCHANGED ||
+            (it->result == SPACE_REPLACE_IN_PLACE &&
+             space_replace_occurrence(it->target, it->position, it->written,
+                                      it->held) == SPACE_REPLACE_IN_PLACE))
+            continue;
+        if (it->version)
+            (void)eval_transform_remove(&host, it->space_ref, it->version);
+        (void)eval_transform_add(&host, it->space_ref, it->atom);
+    }
+    return eval_part_edit_refused(a, why);
+}
+
+bool cetta_eval_part_call(Space *space, Arena *a, Atom *head, Atom **args,
+                          uint32_t nargs, CettaCallOutcome *out) {
+    if (!head || head->kind != ATOM_SYMBOL || !a || !out || (nargs && !args))
+        return false;
+    const char *name = symbol_bytes(g_symbols, head->sym_id);
+    if (!name || name[0] != '_' || strcmp(name, "__cetta_lib_part") != 0)
+        return false;
+    const char *op = nargs && args[0] && args[0]->kind == ATOM_SYMBOL
+        ? symbol_bytes(g_symbols, args[0]->sym_id) : NULL;
+    EvalPartCall call = {space, a, space ? space->native.universe : NULL,
+                         op ? op : "unknown", nargs ? args + 1 : NULL,
+                         nargs ? nargs - 1u : 0u};
+    Atom *answer = NULL;
+    if (!call.universe) {
+        answer = eval_part_error(&call, "no term universe");
+    } else {
+        term_universe_collection_inhibit_enter(call.universe);
+        answer = !op ? eval_part_error(&call, "unknown part operation")
+            : strcmp(op, "at") == 0 ? eval_part_at(&call)
+            : strcmp(op, "replace") == 0 ? eval_part_replace(&call)
+            : strcmp(op, "count") == 0 ? eval_part_count(&call)
+            : strcmp(op, "containing") == 0 ? eval_part_containing(&call)
+            : strcmp(op, "parts") == 0 ? eval_part_parts(&call)
+            : strcmp(op, "ground") == 0 && call.nargs == 1u
+                ? atom_bool(a, !atom_has_vars(call.args[0]))
+            : strcmp(op, "edit-all") == 0 ? eval_part_edit_all(&call, true)
+            : strcmp(op, "admit-edits") == 0 ? eval_part_edit_all(&call, false)
+            : strcmp(op, "on") == 0 && call.nargs == 0u ? atom_bool(a, true)
+            : strcmp(op, "refuse") == 0 && call.nargs == 2u
+                ? atom_error(a, call.args[0], call.args[1])
+            : eval_part_error(&call, "unknown part operation");
+        term_universe_collection_inhibit_leave(call.universe);
+    }
+    /* (__cetta_lib_part refuse TEMPLATE REASON): a library's firing refused
+     * as the native transform refuses it, (Error TEMPLATE REASON) answered in
+     * HE and raised in PeTTa. */
+    if (answer && op && strcmp(op, "refuse") == 0 && call.nargs == 2u &&
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA)
+        *out = cetta_call_raised(answer);
+    else
+        *out = answer ? cetta_call_completed_value(answer) : cetta_call_interrupted();
     return true;
 }
 
@@ -29112,8 +29724,12 @@ static EvalTransformProducer *eval_transform_producer_open(
         ((target->kind == ATOM_GROUNDED && (he || target->ground.gkind == GV_SPACE)) ||
          (!he && target->kind == ATOM_SYMBOL && atom_name_cstr(target)[0] == '&'));
     Atom *sources = NULL, *instance = NULL;
+    /* A transform that takes parts makes its instances, as data, into the
+     * parts it takes: its template is not protected for the caller. */
+    bool protect = producer->caller &&
+        !(producer->host.parts && cetta_transform_sources_take_parts(args[2]));
     if (!cetta_transform_prepare(&producer->source, args[2], args[3], dialect,
-            producer->caller, producer->host.evaluate_bound != NULL,
+            protect, producer->host.evaluate_bound != NULL,
             &sources, &instance, &producer->error)) {
         if (producer->error)
             return producer;
@@ -53904,11 +54520,14 @@ static CettaNativeQueryStatus petta_eval_transform_collect(
     CettaTransformHost host = {
         .context = &context,
         .dialect = CETTA_TRANSFORM_DIALECT_PETTA,
+        .parts = g_library_context &&
+            (g_library_context->active_mask & CETTA_LIBRARY_PART) != 0u,
         .resolve_space = eval_transform_resolve_space,
         .remove_atom = eval_transform_remove,
         .add_atom = eval_transform_add,
         .admit_add = eval_transform_admit_add,
         .admit_take = eval_transform_admit_take,
+        .admit_makes = eval_transform_admit_makes,
         .take_atom = eval_transform_take,
         .prepare_take = eval_transform_prepare_take,
         .commit_take = eval_transform_commit_take,

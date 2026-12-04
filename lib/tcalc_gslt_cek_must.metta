@@ -58,16 +58,16 @@
    (case (gslt:obs-path $edges $next $pivot)
      (((some $back) (some (gslt:list-to-tuple (must:show (LCons $pivot $back)))))
       (none (must:return-path $pivot $edges $rest)))))
-(= (must:closed $done $goal $rows)
-   (let* (($origins (gslt:obs-firsts (gslt:obs-atoms-of origin $rows)))
-          ($seen (gslt:obs-firsts (gslt:obs-atoms-of seen $rows)))
+(= (must:closed $done $goal $atoms)
+   (let* (($origins (gslt:obs-firsts (gslt:obs-atoms-of origin $atoms)))
+          ($seen (gslt:obs-firsts (gslt:obs-atoms-of seen $atoms)))
           ($goals (must:goals $done $goal $seen))
-          ($edges (gslt:obs-edges (gslt:obs-atoms-of edge $rows))))
+          ($edges (gslt:obs-edges (gslt:obs-atoms-of edge $atoms))))
      (case $origins
        (((LCons $start LNil)
          (let* (($avoid (gslt:obs-avoiding $edges $start $goals =>*))
                 ($before (must:inside-edges $edges $avoid))
-                ($dead (gslt:obs-first-in $avoid (gslt:obs-normal-forms raw $rows))))
+                ($dead (gslt:obs-first-in $avoid (gslt:obs-normal-forms raw $atoms))))
            (case $dead
              (((some $z) (must:failure $before $start $z terminal))
               (none
@@ -92,8 +92,8 @@
              (case $out
                (((Error $source $why) (tcalc:must-refused native-table $why))
                 ($result (case (gslt:obs-ran (gslt:tuple-list $result))
-                           (((Ran $rows True $marks) (must:closed $done $goal $rows))
-                            ((Ran $rows False $marks) (tcalc:must pending))))))))))
+                           (((Ran $atoms True $marks) (must:closed $done $goal $atoms))
+                            ((Ran $atoms False $marks) (tcalc:must pending))))))))))
         ($bad $bad)))))
 (= (must:installed $g $fuel $lang $stem $sort $start)
    (case $lang

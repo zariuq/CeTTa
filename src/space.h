@@ -223,18 +223,18 @@ typedef enum {
     SPACE_KIND_HASH = 3,
     SPACE_KIND_SET = 4,
     SPACE_KIND_PRIORITY = 5,
-    /* At most one row for each key, the rows in the order their keys were
-     * first added (space.c, "Map spaces"): an add whose key another row
-     * holds is refused or replaces that row in place, by the space's
+    /* At most one atom for each key, the atoms in the order their keys were
+     * first added (space.c, "Map spaces"): an add whose key another atom
+     * holds is refused or replaces that atom in place, by the space's
      * declared policy. */
     SPACE_KIND_MAP = 6,
     SPACE_KIND_COUNT
 } SpaceKind;
 
-/* What a map space does with an atom whose key another row holds. */
+/* What a map space does with an atom whose key another atom holds. */
 typedef enum {
     SPACE_MAP_REFUSE = 0,  /* the space stays as it was: DuplicateKey */
-    SPACE_MAP_REPLACE = 1, /* the atom takes the other row's place */
+    SPACE_MAP_REPLACE = 1, /* the atom takes the other atom's place */
 } SpaceMapPolicy;
 
 /* The sequence a kind's own operations (peek, pop, get, truncate) address:
@@ -256,10 +256,10 @@ typedef struct {
     /* An add of an atom it holds, or of an alpha-variant of one, changes
      * nothing (`setPlan`). */
     bool once;
-    /* At most one row for each key, an expression's first element when it
+    /* At most one atom for each key, an expression's first element when it
      * has two or more, else the atom itself, up to variables' names
-     * (`mapPlan`): an add whose key another row holds is resolved by the
-     * space's policy (SpaceMapPolicy), refused or put in that row's place;
+     * (`mapPlan`): an add whose key another atom holds is resolved by the
+     * space's policy (SpaceMapPolicy), refused or put in that atom's place;
      * an add of the held atom, or of an alpha-variant of it, changes
      * nothing. */
     bool keyed;
@@ -490,7 +490,7 @@ typedef struct Space {
      * the space first reads it. */
     struct SpaceMapIndex *map_index;
     uint8_t map_policy;
-    /* A replacement in place, whose leaving row keeps its key. */
+    /* A replacement in place, whose leaving atom keeps its key. */
     bool map_replacing;
     /* The atoms added and removed while a reader reads the space as it
        stood when it began (space.c, "Entry reads"); NULL while none does. */
@@ -1093,22 +1093,54 @@ static inline bool space_plan_is_bag(const Space *s) {
     return space_plan_plain_bag(s) && !space_plan(s)->once &&
            !space_plan(s)->exact_index;
 }
-/* Whether the plan keeps one row for each key: the map. */
+/* Whether the plan keeps one atom for each key: the map. */
 static inline bool space_is_map(const Space *s) {
     return space_plan(s)->keyed;
 }
-/* A map space's policy for an atom whose key another row holds, declared
+/* A map space's policy for an atom whose key another atom holds, declared
  * when it is made. */
 void space_set_map_policy(Space *s, SpaceMapPolicy policy);
 SpaceMapPolicy space_map_policy(const Space *s);
 const char *space_map_policy_name(SpaceMapPolicy policy);
 bool space_map_policy_from_name(const char *name, SpaceMapPolicy *out);
-/* The row of map space S holding KEY, an id of its universe, or
- * CETTA_ATOM_ID_NONE; by an atom, the row's atom or NULL. */
-AtomId space_map_row_of_key(Space *s, AtomId key);
-/* The row of map space S holding KEY and the row's logical position. */
-bool space_map_find(Space *s, AtomId key, AtomId *row_out, CettaIndex *pos_out);
-/* The logical position of the row a PATTERN may match, read by the map's
+/* What an add does with a firing's make (space_admits_firing): add it, add
+ * nothing (a set or a map holds it, or an alpha-variant of it, already), or
+ * put it in the place of DISPLACED, the atom that held its key (a map's
+ * replace). */
+typedef enum {
+    SPACE_MAKE_ADDS = 0,
+    SPACE_MAKE_HOLDS,
+    SPACE_MAKE_DISPLACES,
+} SpaceMakeEffect;
+typedef struct {
+    SpaceMakeEffect effect;
+    AtomId displaced;
+} SpaceMake;
+/* Whether S admits the atoms a firing makes in it, MADE in their order,
+ * once the atoms the firing takes from it, TAKEN, have left, and what each
+ * make will do.
+ *  - A map admits each as its add does: a key no atom then holds is added,
+ *    a key held by the very atom (or an alpha-variant of it) adds nothing,
+ *    and a key another atom holds takes that atom's place under the replace
+ *    policy.  Under refuse such a make is refused before anything is taken
+ *    or made: false, its index in *REFUSED_OUT and the backend's DuplicateKey
+ *    set, as add-atom's write would be refused.
+ *  - A set admits every make: one of an atom it then holds (or an
+ *    alpha-variant of it), held before the firing and not taken, or made
+ *    before it by the same firing, adds nothing.
+ * EFFECTS, when given, receives what each make admitted will do, up to the
+ * first that cannot be known unwritten (SPACE_MAKE_ADDS from there on: the
+ * write decides it), so that an undo restores exactly what was changed.
+ * True, every make adding its atom, for a space of any other kind. */
+bool space_admits_firing(Space *s, Atom *const *taken, size_t taken_count,
+                         Atom *const *made, size_t made_count,
+                         SpaceMake *effects, size_t *refused_out);
+/* The atom of map space S holding KEY, an id of its universe, or
+ * CETTA_ATOM_ID_NONE; space_map_lookup reads it by an atom, NULL for none. */
+AtomId space_map_atom_of_key(Space *s, AtomId key);
+/* The atom of map space S holding KEY and its logical position. */
+bool space_map_find(Space *s, AtomId key, AtomId *atom_out, CettaIndex *pos_out);
+/* The logical position of the atom a PATTERN may match, read by the map's
  * index when the pattern's key is ground (one position or none).  False
  * where the index cannot answer; *OUT is the caller's to free. */
 bool space_map_candidates(Space *s, Atom *pattern, CettaIndex **out,
@@ -1118,8 +1150,8 @@ Atom *space_map_lookup(Space *s, Atom *key);
  * number from 1 and its keys, or 0 while S keeps a table of its own. */
 uint32_t space_map_shape_id(Space *s);
 uint32_t space_map_shape_arity(Space *s);
-/* The map space whose rows are the rows SLOTS keeps (space_map.h), in
- * their order: S is made, the rows made as terms, and SLOTS left empty.
+/* The map space whose atoms are the atoms SLOTS keeps (space_map.h), in
+ * their order: S is made, the atoms made as terms, and SLOTS left empty.
  * This is how a map kept by key is first observed as a space; false when
  * memory runs out (S is made then, SLOTS kept). */
 bool space_map_init_from_slots(Space *s, SpaceMapSlots *slots,
@@ -1522,6 +1554,15 @@ bool space_occurrence_cursor_init(Space *s, Atom *pattern,
  * relation the pattern names gives its facts back to the rows first. */
 bool space_occurrence_cursor_init_in_row_order(Space *s, Atom *pattern,
                                                SpaceOccurrenceCursor *cursor);
+/* A cursor over the occurrences of S at the logical POSITIONS, ascending,
+ * which it takes (and frees): read in the order and with the pin a cursor
+ * of every row reads them (a stack's newest first), a row removed since
+ * still read.  Only for a space read as its rows alone (no overlay and no
+ * dependency) and no priority space, whose order is its index's; false
+ * otherwise, and when the rows could not be pinned. */
+bool space_occurrence_cursor_init_positions(Space *s, CettaIndex *positions,
+                                            CettaCount count,
+                                            SpaceOccurrenceCursor *cursor);
 /* The index the cursor gives the first own row of the space's first
  * dependency: every index below it names a row or a kept fact of the space
  * itself.  UINT64_MAX for a space without dependencies. */
@@ -1689,6 +1730,9 @@ bool space_entry_removed_each(const SpaceEntry *entry, Atom *pattern,
 bool space_entry_candidates(const SpaceEntry *entry, Atom *pattern,
                             Atom ***out, CettaCount *out_len);
 
+/* Whether an occurrence of the space is ATOM, equal to it variables by name:
+ * for any atom, the terms the exact index files and the others alike (an
+ * atom holding a variable, a value the index keeps no key of). */
 bool space_contains_exact(Space *s, Atom *atom);
 /* Exact membership for `(head argument...)`, presented as a borrowed term
  * view.  `out_applicable` is false when the active backend cannot answer from
@@ -1711,7 +1755,15 @@ bool space_contains_canonical(Space *s, Atom *atom, bool *out_applicable);
  * structural identity, exact identity for ground atoms, and alpha identity
  * for variable-bearing atoms. */
 bool space_contains_for_add_nodup(Space *s, Atom *atom);
+/* The positions of the occurrences equal to ATOM, as space_contains_exact
+ * reads them, ascending, in an array the caller frees. */
 CettaIndex space_exact_match_indices64(Space *s, Atom *atom, CettaIndex **out);
+/* space_exact_match_indices64 for an atom the exact index files: ground, of
+ * the kinds it keys (space_atom_is_exact_indexable).  Any other atom answers
+ * no positions here, without reading the occurrences: a caller asks this
+ * only of the atoms whose occurrences it reads no other way. */
+CettaIndex space_exact_match_indices_filed64(Space *s, Atom *atom,
+                                             CettaIndex **out);
 uint32_t space_exact_match_indices(Space *s, Atom *atom, uint32_t **out);
 bool space_contains_only_exact_atoms(Space *s);
 bool space_atom_is_exact_indexable(Atom *atom);
@@ -1758,10 +1810,14 @@ bool space_take_exact_id(Space *s, SymbolId head, AtomId id, Atom *dense_atom,
                          CettaCount copies, CettaCount *out_removed,
                          CettaCount *out_rows);
 /* The rows holding a ground pattern, ascending, read from a current exact
- * index without settling marks: physical rows while rows are marked. */
+ * index without settling marks: physical rows while rows are marked.  The
+ * pattern is one the index files (space_atom_is_exact_indexable): the index
+ * holds no other, so another pattern answers none whatever the space holds,
+ * and each caller admits only those (space_match_native_exact_occurrences). */
 CettaIndex space_exact_index_rows64(Space *s, Atom *pattern, CettaIndex **out);
 /* space_exact_index_rows64 for the ground expression whose LEN elements are
- * the ids IDS, headed by the symbol HEAD. */
+ * the ids IDS, headed by the symbol HEAD: ids of symbols and of the scalars
+ * the index keys, as its one caller admits. */
 CettaIndex space_exact_index_rows_ids64(Space *s, SymbolId head,
                                         const AtomId *ids, CettaExprLen len,
                                         CettaIndex **out);
@@ -2044,8 +2100,12 @@ Space *resolve_space(Registry *r, Atom *ref);
 /* Remove an atom from a space (by structural equality). Returns true if found. */
 bool space_remove(Space *s, Atom *atom);
 bool space_contains_atom_id(const Space *s, AtomId atom_id);
-/* Whether a row of the space is the stored atom `atom_id`: by the exact
- * index while it is current, one probe rather than a scan of the rows. */
+/* Whether an occurrence of the space is the stored term ATOM_ID, as a
+ * reading of every occurrence answers (space_contains_atom_id): one probe of
+ * the exact index while it is current for a term it files; for any other
+ * term (open, a variable, a value the index keeps no key of), none where the
+ * index counts no occurrence the term could be, else the occurrences read
+ * in turn. */
 bool space_holds_atom_id_exact(Space *s, AtomId atom_id);
 bool space_remove_atom_id(Space *s, AtomId atom_id);
 bool space_remove_atom_ids_batch(Space *s, const AtomId *atom_ids,

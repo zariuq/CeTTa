@@ -95,6 +95,14 @@ void space_match_scan_init_empty(SpaceMatchScan *scan);
 SpaceMatchCursorStatus space_match_scan_open(
     SpaceMatchScan *scan, Space *space, Arena *arena, Atom *pattern,
     SpaceMatchScanOrder order, Atom **selector_out);
+/* Open SCAN over SPACE's occurrences at the logical POSITIONS, ascending,
+ * which it takes: read as a scan in index order reads them, in the order
+ * of the space's kind, with the same pin (space_occurrence_cursor_init_
+ * positions).  Declined for a space whose rows a cursor of positions does
+ * not read as every row's would. */
+SpaceMatchCursorStatus space_match_scan_open_positions(
+    SpaceMatchScan *scan, Space *space, CettaIndex *positions,
+    CettaCount count);
 /* A new scan of the same rows from the start, sharing the opening's pin
  * and index frontier.  False when SRC cannot be read again from the start
  * (it has been read, or the space was written since it opened). */

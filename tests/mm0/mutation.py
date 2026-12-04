@@ -170,13 +170,16 @@ MUTANTS = [
     ("spec-notation-unused", SPEC, 'if (!used[i]) good = fail(s, MM0_REFUSED, "notation does not use every variable");',
      "(void)i;"),
     ("spec-prefix-twice", SPEC, 'ENSURE(s->tokens[token].prefix == NO_INDEX, "token already has a prefix notation");\n'
-     "        Literal", "Literal"),
+     "        ENSURE(s->tokens[token].infix", "ENSURE(s->tokens[token].infix"),
     ("spec-infix-twice", SPEC, 'ENSURE(s->tokens[token].infix == NO_INDEX, "token already has an infix notation");', "(void)0;"),
     ("spec-infix-binary", SPEC, 'ENSURE(nargs == 2, "expected a binary operator");', "(void)0;"),
     ("spec-precedence-mismatch", SPEC, 'ENSURE(t->prec == p, "precedence mismatch");', "(void)0;"),
     ("spec-associativity", SPEC, 'ENSURE(s->prec_assoc[i].rassoc == rassoc, "precedence level is both left and right assoc");',
      "(void)0;"),
-    ("spec-coercion-type", SPEC, "ENSURE(term_arg_sort(tables, term, 0) == s1 &&", "ENSURE(1 || term_arg_sort(tables, term, 0) == s1 &&"),
+    ("spec-coercion-type", SPEC, "term_arg_sort(tables, term, 0) == s1 &&\n"
+     "           (term_sortbyte(tables, term) & 0x7Fu) == s2,",
+     "(1 || (term_arg_sort(tables, term, 0) == s1 &&\n"
+     "           (term_sortbyte(tables, term) & 0x7Fu) == s2)),"),
     ("spec-coercion-cycle", SPEC, 'ENSURE(coe[(size_t)s2 * n + s1].tag == COE_EMPTY, "coercion cycle detected");', "(void)0;"),
     ("spec-coercion-diamond", SPEC, 'ENSURE(find(s->component, s1) != find(s->component, s2), "coercion diamond detected");',
      "(void)0;"),

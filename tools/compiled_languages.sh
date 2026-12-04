@@ -14,7 +14,7 @@
 #   op=OP,linked,ARITY,FN,FUNCTION   an operation of the stage module before it, the head PREFIX OP
 #                                    of ARITY arguments: the function FUNCTION#ARITY of the linked
 #                                    module FN (RC_LINKED_PROVIDE), its answer as it gives it
-#   op=OP,image,1                    the rows of the heap snapshot at the path
+#   op=OP,image,1                    the atoms of the heap snapshot at the path
 #   op=OP,setting,0,NAME,DEFAULT     a setting's directories: the environment's NAME, else the
 #                                    build's DEFAULT, each a list separated by colons
 #   op=OP,constant,0,VALUE           the build's string VALUE

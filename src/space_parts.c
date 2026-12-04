@@ -103,7 +103,8 @@ struct SpaceContainment {
     uint32_t *done;
     uint32_t done_len, done_cap;
     /* The occurrences' positions, as read at roots_revision: those of
-     * [imported, roots_synced), under the prefix stamped. */
+     * [0, roots_synced), the imported prefix of roots_imported atoms
+     * among them, under the prefix stamped. */
     ContRoot *roots;
     uint32_t root_len, root_cap;
     uint32_t roots_generation;
@@ -111,6 +112,7 @@ struct SpaceContainment {
     uint64_t roots_revision;
     uint64_t roots_prefix_epoch;
     CettaCount roots_synced;
+    CettaIndex roots_imported;
     uint32_t query;
     /* Keys, once a query by equality asked for them: of the nodes
      * done[0 .. keyed), by the key function recorded, and those nodes in
@@ -122,6 +124,15 @@ struct SpaceContainment {
     bool keys_refused;
     ContKeyed *by_key;
     uint32_t by_key_len, by_key_cap;
+    /* Heads, once a read of parts asked for them: of the nodes
+     * done[0 .. headed), the expressions a path may enter by their heads'
+     * ids, in the order of their heads, and the nodes a path does not enter
+     * that a match may still meet (cont_sealed). */
+    uint32_t headed;
+    ContKeyed *by_head;
+    uint32_t by_head_len, by_head_cap;
+    uint32_t *sealed;
+    uint32_t sealed_len, sealed_cap;
     ContFrame *stack;
     size_t stack_cap;
     uint64_t builds, extensions, position_reads;
@@ -137,6 +148,8 @@ void space_containment_free(struct SpaceContainment *index) {
     free(index->roots);
     free(index->keys);
     free(index->by_key);
+    free(index->by_head);
+    free(index->sealed);
     free(index->stack);
     free(index);
 }
@@ -337,6 +350,9 @@ static void cont_reset(struct SpaceContainment *index, const Space *s) {
     index->keyed = 0u;
     index->by_key_len = 0u;
     index->keys_refused = false;
+    index->headed = 0u;
+    index->by_head_len = 0u;
+    index->sealed_len = 0u;
     index->builds++;
     cont_stamp(index, s);
 }
@@ -394,10 +410,13 @@ static struct SpaceContainment *cont_ensure(Space *s) {
         return index;
     else if (index->roots_valid)
         index->extensions++;
-    CettaIndex from = imported;
+    /* Every occurrence, the imported prefix's too: a read of parts meets
+     * them (space_parts_candidates), where the containment queries answer
+     * the space's own. */
+    CettaIndex from = 0u;
     if (index->roots_valid && !s->overlay_base &&
         index->roots_prefix_epoch == prefix_epoch &&
-        index->roots_synced <= length && index->roots_synced >= imported) {
+        index->roots_imported == imported && index->roots_synced <= length) {
         /* Appends alone: the positions read stand, and the new occurrences
          * follow them. */
         from = index->roots_synced;
@@ -419,6 +438,7 @@ static struct SpaceContainment *cont_ensure(Space *s) {
     index->roots_revision = revision;
     index->roots_prefix_epoch = prefix_epoch;
     index->roots_synced = length;
+    index->roots_imported = imported;
     return index;
 }
 
@@ -512,6 +532,26 @@ static bool cont_collect(struct SpaceContainment *index, uint32_t *starts,
     return true;
 }
 
+/* POSITIONS, ascending, without those of the imported prefix: the space's
+ * own occurrences, which the containment queries answer. */
+static void cont_own_only(const Space *s, CettaIndex *positions,
+                          CettaCount *count) {
+    CettaIndex imported = space_imported_length(s);
+    CettaCount low = 0u, high = *count;
+    if (imported == 0u || high == 0u || positions[0] >= imported)
+        return;
+    while (low < high) {
+        CettaCount middle = low + (high - low) / 2u;
+        if (positions[middle] < imported)
+            low = middle + 1u;
+        else
+            high = middle;
+    }
+    memmove(positions, positions + low,
+            (size_t)(*count - low) * sizeof(*positions));
+    *count -= low;
+}
+
 bool space_containing(Space *s, AtomId part, CettaIndex **positions_out,
                       CettaCount *count_out) {
     if (positions_out)
@@ -534,7 +574,10 @@ bool space_containing(Space *s, AtomId part, CettaIndex **positions_out,
     uint32_t start = cont_find(index, part);
     if (start == CONT_NONE)
         return true;
-    return cont_collect(index, &start, 1u, positions_out, count_out);
+    if (!cont_collect(index, &start, 1u, positions_out, count_out))
+        return false;
+    cont_own_only(s, *positions_out, count_out);
+    return true;
 }
 
 /* ── Keys, for a query by equality ───────────────────────────────────────── */
@@ -710,8 +753,109 @@ bool space_containing_equal(Space *s, const CettaTermEquality *equality,
         }
         starts[start_len++] = node;
     }
-    if (ok && start_len != 0u)
+    if (ok && start_len != 0u) {
         ok = cont_collect(index, starts, start_len, positions_out, count_out);
+        if (ok)
+            cont_own_only(s, *positions_out, count_out);
+    }
+    free(starts);
+    return ok;
+}
+
+/* ── Candidates of a read of parts ───────────────────────────────────────── */
+
+/* Whether a match may meet the node ID by what the index does not know of
+ * it: a term a path does not enter though it is no leaf, an atom kept whole
+ * (no record: an opaque value or an atom holding one) or a carrier, whose
+ * logical shape is not its encoding. */
+static bool cont_sealed(const TermUniverse *universe, AtomId id) {
+    const CettaTermHdr *header = tu_hdr(universe, id);
+    if (!header)
+        return true;
+    if (header->tag != ATOM_EXPR ||
+        (header->aux32 & CETTA_TERM_HDR_DATA_MASK) == 0u)
+        return false;
+    return !cetta_part_node_ports(universe, id, NULL, NULL);
+}
+
+/* Take in the heads and the sealed nodes of the nodes met since. */
+static bool cont_heads_ensure(struct SpaceContainment *index) {
+    if (index->headed == index->done_len)
+        return true;
+    const TermUniverse *universe = index->universe;
+    uint32_t sorted = index->by_head_len;
+    for (; index->headed < index->done_len; index->headed++) {
+        uint32_t node = index->done[index->headed];
+        AtomId id = index->nodes[node].id;
+        const CettaTermHdr *header = NULL;
+        if (cetta_part_node_ports(universe, id, &header, NULL)) {
+            if (!cont_room(&index->by_head, index->by_head_len,
+                           &index->by_head_cap, sizeof(*index->by_head)))
+                return false;
+            index->by_head[index->by_head_len++] = (ContKeyed){
+                tu_child_from_header(universe, header, 0u), node};
+        } else if (cont_sealed(universe, id)) {
+            if (!cont_room(&index->sealed, index->sealed_len,
+                           &index->sealed_cap, sizeof(*index->sealed)))
+                return false;
+            index->sealed[index->sealed_len++] = node;
+        }
+    }
+    if (index->by_head_len != sorted)
+        qsort(index->by_head, index->by_head_len, sizeof(*index->by_head),
+              cont_keyed_compare);
+    return true;
+}
+
+bool space_parts_candidates(Space *s, AtomId key, bool headed,
+                            CettaIndex **positions_out, CettaCount *count_out) {
+    if (positions_out)
+        *positions_out = NULL;
+    if (count_out)
+        *count_out = 0u;
+    if (!positions_out || !count_out)
+        return false;
+    if (!s || !s->native.universe)
+        return true;
+    space_dense_settle(s, SYMBOL_ID_NONE);
+    CETTA_SCOPED_SPACE_OBSERVE(shared_read, s);
+    SPACE_MAINTAIN(maintenance, s);
+    struct SpaceContainment *index = cont_ensure(s);
+    if (!index || !cont_heads_ensure(index))
+        return false;
+    /* The starts: the key's node, or the expressions headed by the key,
+     * and the sealed nodes. */
+    uint32_t first = 0u, last = 0u;
+    if (key != CETTA_ATOM_ID_NONE && headed) {
+        uint32_t low = 0u, high = index->by_head_len;
+        while (low < high) {
+            uint32_t middle = low + (high - low) / 2u;
+            if (index->by_head[middle].key < key)
+                low = middle + 1u;
+            else
+                high = middle;
+        }
+        first = last = low;
+        while (last < index->by_head_len && index->by_head[last].key == key)
+            last++;
+    }
+    uint32_t node = key == CETTA_ATOM_ID_NONE || headed
+        ? CONT_NONE : cont_find(index, key);
+    size_t count = (size_t)(last - first) + (node != CONT_NONE ? 1u : 0u) +
+                   index->sealed_len;
+    if (count == 0u)
+        return true;
+    uint32_t *starts = malloc(count * sizeof(*starts));
+    if (!starts)
+        return false;
+    size_t len = 0u;
+    for (uint32_t at = first; at < last; at++)
+        starts[len++] = index->by_head[at].node;
+    if (node != CONT_NONE)
+        starts[len++] = node;
+    for (uint32_t at = 0u; at < index->sealed_len; at++)
+        starts[len++] = index->sealed[at];
+    bool ok = cont_collect(index, starts, len, positions_out, count_out);
     free(starts);
     return ok;
 }
@@ -734,6 +878,8 @@ void space_containment_info(const Space *s, SpaceContainmentInfo *info) {
         (uint64_t)index->root_cap * sizeof(*index->roots) +
         (uint64_t)index->key_cap * sizeof(*index->keys) +
         (uint64_t)index->by_key_cap * sizeof(*index->by_key) +
+        (uint64_t)index->by_head_cap * sizeof(*index->by_head) +
+        (uint64_t)index->sealed_cap * sizeof(*index->sealed) +
         (uint64_t)index->stack_cap * sizeof(*index->stack);
     info->builds = index->builds;
     info->extensions = index->extensions;

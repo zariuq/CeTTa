@@ -4150,6 +4150,40 @@ bool space_occurrence_cursor_init_in_row_order(Space *s, Atom *pattern,
     return space_occurrence_cursor_open(s, pattern, cursor, true);
 }
 
+static void space_occurrence_cursor_flat_in_row_order(
+        const Space *s, SpaceOccurrenceCursor *cursor);
+
+bool space_occurrence_cursor_init_positions(Space *s, CettaIndex *positions,
+                                            CettaCount count,
+                                            SpaceOccurrenceCursor *cursor) {
+    space_occurrence_cursor_init_empty(cursor);
+    if (!s || !cursor || s->overlay_base || space_has_dependencies(s) ||
+        space_is_priority(s) ||
+        (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
+         s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT)) {
+        free(positions);
+        return false;
+    }
+    CETTA_SCOPED_SPACE_OBSERVE(cursor_view, s);
+    CETTA_SCOPED_SPACE_OBSERVE(transition, s);
+    SPACE_MAINTAIN(registration, s);
+    space_linearize(s);
+    cursor->space = s;
+    cursor->descending = space_reads_newest_first(s);
+    for (CettaCount i = 0u; positions && i < count && space_has_marks(s); i++)
+        positions[i] = space_marks_select(s, positions[i]);
+    if (!positions)
+        positions = cetta_malloc(sizeof(*positions));
+    cursor->flat = positions;
+    cursor->flat_len = positions ? count : 0u;
+    cursor->flat_mode = true;
+    space_occurrence_cursor_flat_in_row_order(s, cursor);
+    if (!space_occurrence_cursor_capture(s, cursor))
+        return false;
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_OCCURRENCE_CURSOR_OPEN);
+    return true;
+}
+
 CettaIndex space_occurrence_cursor_dependency_base(
     const SpaceOccurrenceCursor *cursor) {
     return cursor && cursor->composition
@@ -4338,7 +4372,7 @@ static bool space_occurrence_cursor_init_rows(Space *s, Atom *pattern,
         return space_occurrence_cursor_capture(s, cursor);
     }
     if (cetta_native_memory_failed && cetta_native_memory_failed()) return false;
-    /* A map reads the one row a pattern with a ground key may match from
+    /* A map reads the one atom a pattern with a ground key may match from
      * its key index. */
     if (space_is_map(s) && !space_has_marks(s) &&
         space_map_candidates(s, pattern, &cursor->flat, &cursor->flat_len)) {
@@ -7183,6 +7217,19 @@ static bool exact_index_forget_row(Space *s, AtomId atom_id, CettaIndex row) {
     return true;
 }
 
+/* Whether the current exact index counts an occurrence it does not file
+ * where the term ATOM_ID, which it does not file either, would be counted:
+ * under the term's head symbol, or among the occurrences without one
+ * (exact_index_note_row).  None, and no occurrence is ATOM_ID. */
+static bool exact_index_counts_unfiled(Space *s, AtomId atom_id) {
+    ExactAtomIndex *idx = &s->native.exact_idx;
+    SymbolId head = tu_head_sym(s->native.universe, atom_id);
+    if (head == SYMBOL_ID_NONE)
+        return idx->inexact_unheaded != 0u;
+    ExactIndexInexactHead *entry = exact_index_inexact_head(idx, head, false);
+    return entry && entry->rows != 0u;
+}
+
 static void eq_index_rebuild(Space *s);
 static void ty_ann_index_rebuild(Space *s);
 static void exact_index_rebuild(Space *s);
@@ -7421,7 +7468,7 @@ static void space_term_universe_counted_roots(const TermUniverse *universe,
 }
 
 /* The other ids a space keeps between calls, listed at each collection: a
- * backend's projected rows and flat tokens, the ids its equation and
+ * backend's projected atoms and flat tokens, the ids its equation and
  * declaration indexes captured, and a map's keys. */
 static void space_term_universe_roots(const TermUniverse *universe,
                                       TermUniverseRootVisit visit,
@@ -7451,7 +7498,7 @@ static void space_term_universe_roots(const TermUniverse *universe,
     space_visit_head_chain_ids(&eq->head_rows, visit, visit_context);
     space_visit_head_chain_ids(&space->native.ty_idx.rows, visit,
                                visit_context);
-    /* A map's keys: some are entries no row holds (space_map.h). */
+    /* A map's keys: some are entries no atom holds (space_map.h). */
     if (space->map_index)
         space_map_index_visit_keys(space->map_index, visit, visit_context);
 }
@@ -7539,7 +7586,7 @@ static void space_mark_indexes_dirty(Space *s);
 static void space_note_released(Space *s, CettaCount rows);
 static void space_release_row(Space *s, AtomId atom_id);
 static void space_release_rows(Space *s, CettaIndex from, CettaIndex to);
-static void space_map_note_row_left(Space *s, AtomId row);
+static void space_map_note_atom_left(Space *s, AtomId atom);
 static AtomId space_rows_erase(Space *s, CettaIndex raw,
                                SpaceMutationEquationProjection projection,
                                AtomId *removed_out, CettaIndex *moved_from);
@@ -8288,7 +8335,7 @@ static inline void space_hold_row(Space *s, AtomId atom_id) {
 /* A row removed drops its reference. */
 static void space_release_row(Space *s, AtomId atom_id) {
     if (__builtin_expect(s->map_index != NULL, 0))
-        space_map_note_row_left(s, atom_id);
+        space_map_note_atom_left(s, atom_id);
     space_journal_note(s, atom_id, -1);
     space_note_released(s, 1u);
     space_resource_release(&s->native, atom_id);
@@ -8370,7 +8417,7 @@ static void space_rows_erase_front(Space *s, CettaIndex k,
  * dropped its own when it was marked. */
 static void space_release_rows(Space *s, CettaIndex from, CettaIndex to) {
     TermUniverse *universe = s->native.universe;
-    /* A map's rows leave in a range: its index is made again from the rows
+    /* A map's atoms leave in a range: its index is made again from the atoms
      * that stay, at its next use. */
     if (__builtin_expect(s->map_index != NULL, 0) && from < to) {
         space_map_index_free(s->map_index);
@@ -11027,7 +11074,7 @@ static void space_logical_positions_publish(
                 s, s, atom_id, NULL, CETTA_ATOM_ID_NONE,
                 SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY);
         if (__builtin_expect(s->map_index != NULL, 0))
-            space_map_note_row_left(s, atom_id);
+            space_map_note_atom_left(s, atom_id);
         space_journal_note(s, atom_id, -1);
         term_universe_release(s->native.universe, atom_id);
         if (native_state->match_trie && !native_state->match_trie_dirty)
@@ -16522,7 +16569,7 @@ static void space_publish_mutation(
 }
 
 void space_note_write_authority_change(Space *s) {
-    /* Permissions affect future firings while leaving the stored rows and
+    /* Permissions affect future firings while leaving the stored atoms and
      * their journal intact. Invalidate retained snapshots and importers. */
     space_publish_mutation(s, SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE,
                            SPACE_MUTATION_PREFIX_REWRITTEN);
@@ -16604,31 +16651,31 @@ static void space_add_stored_id(Space *s, AtomId atom_id, Atom *backend_atom) {
  * the atom's own presence key (its alpha key). */
 /* ── Map spaces ──────────────────────────────────────────────────────────
  *
- * A map space holds at most one row for each key: the key of an expression
+ * A map space holds at most one atom for each key: the key of an expression
  * of two elements or more is its first element, and the key of any other
  * atom is the atom itself; keys that differ only in the names of their
- * variables are one key.  An add whose key is held by the same row (or an
+ * variables are one key.  An add whose key is held by the same atom (or an
  * alpha-variant of it) changes nothing, as in a set.  An add whose key is
- * held by another row follows the space's declared policy: `refuse` leaves
- * the space as it was and answers DuplicateKey; `replace` puts the new row
- * in the old one's place.  Rows stand in the order their keys were first
+ * held by another atom follows the space's declared policy: `refuse` leaves
+ * the space as it was and answers DuplicateKey; `replace` puts the new atom
+ * in the old one's place.  Atoms stand in the order their keys were first
  * added, which a replacement keeps and a removal closes up (space_map.h has
  * the key index and its two forms). */
 
-/* The key of ROW. */
-static AtomId space_map_row_key(Space *s, AtomId row) {
+/* The key of ATOM. */
+static AtomId space_map_atom_key(Space *s, AtomId atom) {
     TermUniverse *u = s->native.universe;
-    AtomId key = row;
-    const CettaTermHdr *hdr = tu_hdr(u, row);
+    AtomId key = atom;
+    const CettaTermHdr *hdr = tu_hdr(u, atom);
     if (hdr) {
         if (hdr->tag == ATOM_EXPR &&
             (hdr->aux32 & CETTA_TERM_HDR_DATA_MASK) >= 2u)
             key = tu_child_from_header(u, hdr, 0u);
-    } else if (tu_kind(u, row) == ATOM_EXPR && tu_arity(u, row) >= 2u) {
+    } else if (tu_kind(u, atom) == ATOM_EXPR && tu_arity(u, atom) >= 2u) {
         /* An entry without a record: its key is read from its atom. */
-        Atom *atom = term_universe_get_atom(u, row);
-        key = atom && atom->kind == ATOM_EXPR && atom->expr.len >= 2u
-            ? term_universe_store_atom_id(u, NULL, atom->expr.elems[0])
+        Atom *term = term_universe_get_atom(u, atom);
+        key = term && term->kind == ATOM_EXPR && term->expr.len >= 2u
+            ? term_universe_store_atom_id(u, NULL, term->expr.elems[0])
             : CETTA_ATOM_ID_NONE;
     }
     if (key != CETTA_ATOM_ID_NONE && tu_has_vars(u, key))
@@ -16644,17 +16691,17 @@ static bool space_map_key_named(Space *s, AtomId key) {
            (kind == ATOM_GROUNDED && tu_ground_kind(u, key) == GV_STRING);
 }
 
-/* The rows a map space holds: its own, none marked. */
-static CettaCount space_map_rows(const Space *s) {
+/* How many atoms a map space holds: its own, none marked. */
+static CettaCount space_map_atom_count(const Space *s) {
     return s->native.len - s->native.marked;
 }
 
-/* The key index rebuilt from the rows, in their order: a shape while the
+/* The key index rebuilt from the atoms, in their order: a shape while the
  * keys are names a shape can take, else a table. */
 static bool space_map_rebuild(Space *s) {
     SpaceMapIndex *m = s->map_index;
     space_map_index_reset(m);
-    /* A shape's keys stand at their rows' places: only rows none marked. */
+    /* A shape's keys stand at their atoms' places: only atoms none marked. */
     bool shaped = s->native.marked == 0u && s->native.start == 0u;
     for (int pass = 0; pass < 2; pass++) {
         if (!shaped)
@@ -16663,16 +16710,16 @@ static bool space_map_rebuild(Space *s) {
         for (CettaIndex at = 0u; ok && at < s->native.len; at++) {
             if (s->native.marked != 0u && space_marks_row_marked(&s->native, at))
                 continue;
-            AtomId row = space_atom_id_storage_load_at(
+            AtomId atom = space_atom_id_storage_load_at(
                 s->native.atom_ids, s->native.atom_id_width_bits,
                 s->native.start + at);
-            AtomId key = space_map_row_key(s, row);
+            AtomId key = space_map_atom_key(s, atom);
             if (key == CETTA_ATOM_ID_NONE)
                 return false;
             ok = shaped
                 ? space_map_index_append(m, key, space_map_key_named(s, key),
-                                         row, at)
-                : space_map_index_put(m, key, row, at);
+                                         atom, at)
+                : space_map_index_put(m, key, atom, at);
         }
         if (ok)
             return true;
@@ -16684,31 +16731,31 @@ static bool space_map_rebuild(Space *s) {
 }
 
 /* The space's key index, current: made at the first use, rebuilt when the
- * rows it counts are not the space's (a path that moved rows without it). */
+ * atoms it counts are not the space's (a path that moved atoms without it). */
 static SpaceMapIndex *space_map_index_current(Space *s) {
     if (!s->map_index) {
         s->map_index = space_map_index_new(s->native.universe
             ? s->native.universe->instance_id : 0u);
         if (!s->map_index)
             return NULL;
-        if (space_map_rows(s) != 0u && !space_map_rebuild(s))
+        if (space_map_atom_count(s) != 0u && !space_map_rebuild(s))
             return NULL;
         return s->map_index;
     }
-    if (space_map_index_count(s->map_index) != space_map_rows(s) &&
+    if (space_map_index_count(s->map_index) != space_map_atom_count(s) &&
         !space_map_rebuild(s))
         return NULL;
     return s->map_index;
 }
 
-/* The place of ROW, KEY's, among the rows: the index's hint when it holds,
- * else the places noted again from the rows. */
-static bool space_map_place(Space *s, SpaceMapIndex *m, AtomId key, AtomId row,
+/* The place of ATOM, KEY's, among the atoms: the index's hint when it holds,
+ * else the places noted again from the atoms. */
+static bool space_map_place(Space *s, SpaceMapIndex *m, AtomId key, AtomId atom,
                             CettaIndex hint, CettaIndex *out) {
     if (space_map_index_places_current(m) && hint < s->native.len &&
         space_atom_id_storage_load_at(s->native.atom_ids,
                                       s->native.atom_id_width_bits,
-                                      s->native.start + hint) == row) {
+                                      s->native.start + hint) == atom) {
         *out = hint;
         return true;
     }
@@ -16719,8 +16766,8 @@ static bool space_map_place(Space *s, SpaceMapIndex *m, AtomId key, AtomId row,
         AtomId r = space_atom_id_storage_load_at(
             s->native.atom_ids, s->native.atom_id_width_bits,
             s->native.start + at);
-        space_map_index_note_place(m, space_map_row_key(s, r), at);
-        if (r == row) {
+        space_map_index_note_place(m, space_map_atom_key(s, r), at);
+        if (r == atom) {
             *out = at;
             found = true;
         }
@@ -16730,9 +16777,9 @@ static bool space_map_place(Space *s, SpaceMapIndex *m, AtomId key, AtomId row,
     return found;
 }
 
-/* Put NEW in the place of OLD, at row `at`: the order stays, and every
+/* Put NEW in the place of OLD, at place `at`: the order stays, and every
  * observer sees OLD leave and NEW arrive. */
-static bool space_map_replace_row(Space *s, CettaIndex at, AtomId old_id,
+static bool space_map_replace_atom(Space *s, CettaIndex at, AtomId old_id,
                                   AtomId new_id, Atom *new_atom) {
     SpaceMutationEquationProjection projection =
         space_atom_equation_projection(s, old_id, NULL) |
@@ -16758,19 +16805,28 @@ static bool space_map_replace_row(Space *s, CettaIndex at, AtomId old_id,
 }
 
 typedef enum {
-    SPACE_MAP_ADMIT_NEW,      /* the key is free: append the row */
-    SPACE_MAP_ADMIT_HELD,     /* the same row holds the key: nothing changes */
+    SPACE_MAP_ADMIT_NEW,      /* the key is free: append the atom */
+    SPACE_MAP_ADMIT_HELD,     /* the same atom holds the key: nothing changes */
     SPACE_MAP_ADMIT_REPLACED, /* replaced in place */
-    SPACE_MAP_ADMIT_REFUSED,  /* another row holds the key */
+    SPACE_MAP_ADMIT_REFUSED,  /* another atom holds the key */
     SPACE_MAP_ADMIT_FAILED,
 } SpaceMapAdmit;
 
-static SpaceMapAdmit space_map_admit(Space *s, AtomId row, Atom *row_atom,
+/* Whether ATOM is HELD or an alpha-variant of it: an add of ATOM whose key
+ * HELD holds changes nothing, as in a set. */
+static bool space_map_same_atom(TermUniverse *u, AtomId atom, AtomId held) {
+    return held == atom ||
+           (tu_has_vars(u, atom) && tu_has_vars(u, held) &&
+            term_universe_alpha_key_id(u, atom) ==
+                term_universe_alpha_key_id(u, held));
+}
+
+static SpaceMapAdmit space_map_admit(Space *s, AtomId atom, Atom *atom_term,
                                      AtomId *key_out) {
     SpaceMapIndex *m = space_map_index_current(s);
     if (!m)
         return SPACE_MAP_ADMIT_FAILED;
-    AtomId key = space_map_row_key(s, row);
+    AtomId key = space_map_atom_key(s, atom);
     if (key == CETTA_ATOM_ID_NONE)
         return SPACE_MAP_ADMIT_FAILED;
     *key_out = key;
@@ -16778,14 +16834,11 @@ static SpaceMapAdmit space_map_admit(Space *s, AtomId row, Atom *row_atom,
     CettaIndex hint = 0u;
     if (!space_map_index_find(m, key, &held, &hint))
         return SPACE_MAP_ADMIT_NEW;
-    if (held == CETTA_ATOM_ID_NONE) /* a shape: the row is at its slot */
+    if (held == CETTA_ATOM_ID_NONE) /* a shape: the atom is at its slot */
         held = space_atom_id_storage_load_at(s->native.atom_ids,
                                              s->native.atom_id_width_bits,
                                              s->native.start + hint);
-    TermUniverse *u = s->native.universe;
-    if (held == row ||
-        (tu_has_vars(u, row) && tu_has_vars(u, held) &&
-         term_universe_alpha_key_id(u, row) == term_universe_alpha_key_id(u, held)))
+    if (space_map_same_atom(s->native.universe, atom, held))
         return SPACE_MAP_ADMIT_HELD;
     if ((SpaceMapPolicy)s->map_policy != SPACE_MAP_REPLACE) {
         space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_DUPLICATE_KEY);
@@ -16793,33 +16846,185 @@ static SpaceMapAdmit space_map_admit(Space *s, AtomId row, Atom *row_atom,
     }
     CettaIndex at = 0u;
     if (!space_map_place(s, m, key, held, hint, &at) ||
-        !space_map_replace_row(s, at, held, row, row_atom))
+        !space_map_replace_atom(s, at, held, atom, atom_term))
         return SPACE_MAP_ADMIT_FAILED;
-    space_map_index_replace(m, key, row);
+    space_map_index_replace(m, key, atom);
     return SPACE_MAP_ADMIT_REPLACED;
 }
 
-/* ROW, KEY's, was appended at `at`. */
-static void space_map_note_appended(Space *s, AtomId key, AtomId row,
+/* What a firing does to a map's keys before it is made: KEY freed by a take
+ * (ATOM CETTA_ATOM_ID_NONE), or come to be held by ATOM through a make. */
+typedef struct {
+    AtomId key;
+    AtomId atom;
+} SpaceMapChange;
+
+/* The atom that holds KEY in the map S, whose key index is M, once the
+ * CHANGES before it are made: CETTA_ATOM_ID_NONE for a free key. */
+static AtomId space_map_holder_after(Space *s, SpaceMapIndex *m,
+                                     const SpaceMapChange *changes, size_t n,
+                                     AtomId key) {
+    for (size_t i = n; i-- > 0u;)
+        if (changes[i].key == key)
+            return changes[i].atom;
+    AtomId held = CETTA_ATOM_ID_NONE;
+    CettaIndex hint = 0u;
+    if (!space_map_index_find(m, key, &held, &hint))
+        return CETTA_ATOM_ID_NONE;
+    if (held == CETTA_ATOM_ID_NONE) /* a shape: the atom is at its place */
+        held = space_atom_id_storage_load_at(s->native.atom_ids,
+                                             s->native.atom_id_width_bits,
+                                             s->native.start + hint);
+    return held;
+}
+
+/* A set's makes: each adds nothing where the set then holds its atom, or an
+ * alpha-variant of it: held before the firing and not taken by it, or made
+ * by it before.  An atom is named by its presence key, as the set keeps it:
+ * its id, or its alpha key's where it holds variables. */
+static AtomId space_set_presence_key(TermUniverse *u, AtomId atom) {
+    return atom != CETTA_ATOM_ID_NONE && tu_has_vars(u, atom)
+        ? term_universe_alpha_key_id(u, atom) : atom;
+}
+
+static bool space_set_keys_hold(const AtomId *keys, size_t n, AtomId key) {
+    for (size_t i = 0u; i < n; i++)
+        if (keys[i] == key)
+            return true;
+    return false;
+}
+
+static void space_set_admits_firing(Space *s, Atom *const *taken,
+                                    size_t taken_count, Atom *const *made,
+                                    size_t made_count, SpaceMake *effects) {
+    TermUniverse *u = s->native.universe;
+    if (!u || !effects)
+        return;
+    AtomId inline_keys[32];
+    size_t cap = taken_count + made_count;
+    AtomId *keys = cap <= 32u ? inline_keys : cetta_malloc(cap * sizeof(*keys));
+    /* GONE: the keys the takes free, held before; CAME: the keys the makes
+     * bring, held from then on. */
+    AtomId *gone = keys, *came = keys + taken_count;
+    size_t gone_len = 0u, came_len = 0u;
+    for (size_t i = 0u; i < taken_count; i++) {
+        AtomId atom = taken[i] ? term_universe_lookup_atom_id(u, taken[i])
+                               : CETTA_ATOM_ID_NONE;
+        if (atom != CETTA_ATOM_ID_NONE && space_set_holds(s, atom, NULL))
+            gone[gone_len++] = space_set_presence_key(u, atom);
+    }
+    for (size_t i = 0u; i < made_count; i++) {
+        AtomId atom = made[i] ? term_universe_store_atom_id(u, NULL, made[i])
+                              : CETTA_ATOM_ID_NONE;
+        if (atom == CETTA_ATOM_ID_NONE)
+            break; /* the write decides it, and the makes after it */
+        AtomId key = space_set_presence_key(u, atom);
+        bool held = space_set_keys_hold(came, came_len, key) ||
+            (!space_set_keys_hold(gone, gone_len, key) &&
+             space_set_holds(s, atom, NULL));
+        if (held)
+            effects[i] = (SpaceMake){SPACE_MAKE_HOLDS, CETTA_ATOM_ID_NONE};
+        else
+            came[came_len++] = key;
+    }
+    if (keys != inline_keys)
+        free(keys);
+}
+
+bool space_admits_firing(Space *s, Atom *const *taken, size_t taken_count,
+                         Atom *const *made, size_t made_count,
+                         SpaceMake *effects, size_t *refused_out) {
+    for (size_t i = 0u; effects && i < made_count; i++)
+        effects[i] = (SpaceMake){SPACE_MAKE_ADDS, CETTA_ATOM_ID_NONE};
+    s = space_mutation_target(s);
+    if (!s || made_count == 0u)
+        return true;
+    if (space_is_set(s) && !space_is_map(s)) {
+        space_set_admits_firing(s, taken, taken_count, made, made_count, effects);
+        return true;
+    }
+    if (!space_is_map(s))
+        return true;
+    bool replace = (SpaceMapPolicy)s->map_policy == SPACE_MAP_REPLACE;
+    if (replace && !effects)
+        return true;
+    TermUniverse *u = s->native.universe;
+    SpaceMapIndex *m = u ? space_map_index_current(s) : NULL;
+    if (!m)
+        return true;
+    SpaceMapChange inline_changes[16];
+    size_t cap = taken_count + made_count;
+    SpaceMapChange *changes = cap <= 16u ? inline_changes
+        : cetta_malloc(cap * sizeof(*changes));
+    size_t n = 0u;
+    /* A take frees its atom's key, where that atom holds it. */
+    for (size_t i = 0u; i < taken_count; i++) {
+        AtomId atom = taken[i] ? term_universe_lookup_atom_id(u, taken[i])
+                               : CETTA_ATOM_ID_NONE;
+        AtomId key = atom != CETTA_ATOM_ID_NONE ? space_map_atom_key(s, atom)
+                                                : CETTA_ATOM_ID_NONE;
+        if (key == CETTA_ATOM_ID_NONE)
+            continue;
+        AtomId holder = space_map_holder_after(s, m, changes, n, key);
+        if (holder != CETTA_ATOM_ID_NONE && space_map_same_atom(u, atom, holder))
+            changes[n++] = (SpaceMapChange){key, CETTA_ATOM_ID_NONE};
+    }
+    /* Each make, in order, as the map's add admits it. */
+    bool admitted = true;
+    for (size_t i = 0u; i < made_count; i++) {
+        AtomId atom = made[i] ? term_universe_store_atom_id(u, NULL, made[i])
+                              : CETTA_ATOM_ID_NONE;
+        AtomId key = atom != CETTA_ATOM_ID_NONE ? space_map_atom_key(s, atom)
+                                                : CETTA_ATOM_ID_NONE;
+        if (key == CETTA_ATOM_ID_NONE)
+            break; /* the write decides it, and the makes after it */
+        AtomId holder = space_map_holder_after(s, m, changes, n, key);
+        if (holder == CETTA_ATOM_ID_NONE) {
+            changes[n++] = (SpaceMapChange){key, atom};
+            continue;
+        }
+        if (space_map_same_atom(u, atom, holder)) {
+            if (effects)
+                effects[i] = (SpaceMake){SPACE_MAKE_HOLDS, CETTA_ATOM_ID_NONE};
+            continue;
+        }
+        if (replace) {
+            if (effects)
+                effects[i] = (SpaceMake){SPACE_MAKE_DISPLACES, holder};
+            changes[n++] = (SpaceMapChange){key, atom};
+            continue;
+        }
+        *refused_out = i;
+        space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_DUPLICATE_KEY);
+        admitted = false;
+        break;
+    }
+    if (changes != inline_changes)
+        free(changes);
+    return admitted;
+}
+
+/* ATOM, KEY's, was appended at `at`. */
+static void space_map_note_appended(Space *s, AtomId key, AtomId atom,
                                     CettaIndex at) {
     SpaceMapIndex *m = s->map_index;
     if (!m)
         return;
-    if (!space_map_index_append(m, key, space_map_key_named(s, key), row, at))
+    if (!space_map_index_append(m, key, space_map_key_named(s, key), atom, at))
         (void)space_map_rebuild(s);
 }
 
-/* ROW left the space by any path: the index follows, or is rebuilt from
- * the rows that remain when it was a shape. */
-static void space_map_note_row_left(Space *s, AtomId row) {
+/* ATOM left the space by any path: the index follows, or is rebuilt from
+ * the atoms that remain when it was a shape. */
+static void space_map_note_atom_left(Space *s, AtomId atom) {
     SpaceMapIndex *m = s->map_index;
     if (!m || s->map_replacing)
         return;
-    AtomId key = space_map_row_key(s, row);
+    AtomId key = space_map_atom_key(s, atom);
     if (key == CETTA_ATOM_ID_NONE ||
-        !space_map_index_remove(m, key, row)) {
+        !space_map_index_remove(m, key, atom)) {
         /* A shape cannot lose a key: the index is made again from the
-         * rows, which no longer hold this one, at its next use. */
+         * atoms, which no longer hold this one, at its next use. */
         space_map_index_free(m);
         s->map_index = NULL;
     }
@@ -16852,7 +17057,7 @@ bool space_map_policy_from_name(const char *name, SpaceMapPolicy *out) {
     return false;
 }
 
-AtomId space_map_row_of_key(Space *s, AtomId key) {
+AtomId space_map_atom_of_key(Space *s, AtomId key) {
     s = space_mutation_target(s);
     if (!space_is_map(s) || key == CETTA_ATOM_ID_NONE || !s->native.universe)
         return CETTA_ATOM_ID_NONE;
@@ -16863,51 +17068,51 @@ AtomId space_map_row_of_key(Space *s, AtomId key) {
         return CETTA_ATOM_ID_NONE;
     if (tu_has_vars(s->native.universe, key))
         key = term_universe_alpha_key_id(s->native.universe, key);
-    AtomId row = CETTA_ATOM_ID_NONE;
+    AtomId atom = CETTA_ATOM_ID_NONE;
     CettaIndex at = 0u;
-    if (!space_map_index_find(m, key, &row, &at))
+    if (!space_map_index_find(m, key, &atom, &at))
         return CETTA_ATOM_ID_NONE;
-    return row != CETTA_ATOM_ID_NONE
-        ? row
+    return atom != CETTA_ATOM_ID_NONE
+        ? atom
         : space_atom_id_storage_load_at(s->native.atom_ids,
                                         s->native.atom_id_width_bits,
                                         s->native.start + at);
 }
 
 /* As space_map_find, under the caller's guard. */
-static bool space_map_find_held(Space *s, AtomId key, AtomId *row_out,
+static bool space_map_find_held(Space *s, AtomId key, AtomId *atom_out,
                                 CettaIndex *pos_out) {
     SpaceMapIndex *m = space_map_index_current(s);
     if (!m)
         return false;
     if (tu_has_vars(s->native.universe, key))
         key = term_universe_alpha_key_id(s->native.universe, key);
-    AtomId row = CETTA_ATOM_ID_NONE;
+    AtomId atom = CETTA_ATOM_ID_NONE;
     CettaIndex hint = 0u;
-    if (!space_map_index_find(m, key, &row, &hint))
+    if (!space_map_index_find(m, key, &atom, &hint))
         return false;
     CettaIndex at = hint;
-    if (row == CETTA_ATOM_ID_NONE) /* a shape: its slot is the row's place */
-        row = space_atom_id_storage_load_at(s->native.atom_ids,
+    if (atom == CETTA_ATOM_ID_NONE) /* a shape: its slot is the atom's place */
+        atom = space_atom_id_storage_load_at(s->native.atom_ids,
                                             s->native.atom_id_width_bits,
                                             s->native.start + hint);
-    else if (!space_map_place(s, m, key, row, hint, &at))
+    else if (!space_map_place(s, m, key, atom, hint, &at))
         return false;
     if (s->native.marked != 0u)
         (void)space_marks_physical_to_logical(s, &at, 1u);
-    if (row_out)
-        *row_out = row;
+    if (atom_out)
+        *atom_out = atom;
     if (pos_out)
         *pos_out = at;
     return true;
 }
 
-bool space_map_find(Space *s, AtomId key, AtomId *row_out, CettaIndex *pos_out) {
+bool space_map_find(Space *s, AtomId key, AtomId *atom_out, CettaIndex *pos_out) {
     s = space_mutation_target(s);
     if (!space_is_map(s) || key == CETTA_ATOM_ID_NONE || !s->native.universe)
         return false;
     CETTA_SCOPED_SPACE_WRITE(guard, s);
-    return space_map_find_held(s, key, row_out, pos_out);
+    return space_map_find_held(s, key, atom_out, pos_out);
 }
 
 /* The key a pattern reads by, when the map's index can answer it: the
@@ -16933,9 +17138,9 @@ bool space_map_candidates(Space *s, Atom *pattern, CettaIndex **out,
     if (!*out)
         return false;
     *count_out = 0u;
-    AtomId row = CETTA_ATOM_ID_NONE;
+    AtomId atom = CETTA_ATOM_ID_NONE;
     CettaIndex at = 0u;
-    if (key != CETTA_ATOM_ID_NONE && space_map_find_held(s, key, &row, &at))
+    if (key != CETTA_ATOM_ID_NONE && space_map_find_held(s, key, &atom, &at))
         (*out)[(*count_out)++] = at;
     return true;
 }
@@ -16947,9 +17152,9 @@ Atom *space_map_lookup(Space *s, Atom *key) {
     AtomId key_id = term_universe_lookup_atom_id(t->native.universe, key);
     if (key_id == CETTA_ATOM_ID_NONE)
         return NULL;
-    AtomId row = space_map_row_of_key(t, key_id);
-    return row == CETTA_ATOM_ID_NONE
-        ? NULL : term_universe_get_atom(t->native.universe, row);
+    AtomId atom = space_map_atom_of_key(t, key_id);
+    return atom == CETTA_ATOM_ID_NONE
+        ? NULL : term_universe_get_atom(t->native.universe, atom);
 }
 
 uint32_t space_map_shape_id(Space *s) {
@@ -16973,13 +17178,13 @@ bool space_map_init_from_slots(Space *s, SpaceMapSlots *slots,
     s->kind = SPACE_KIND_MAP;
     space_set_map_policy(s, policy);
     space_set_strict(s, strict);
-    /* Each row (KEY P1 ... Pw) made once, in the slots' order; the keys
+    /* Each atom (KEY P1 ... Pw) made once, in the slots' order; the keys
      * are distinct, so every add appends. */
     CettaExprLen width = slots->width;
-    AtomId *rows = slots->count
-        ? malloc((size_t)slots->count * sizeof(*rows)) : NULL;
+    AtomId *atoms = slots->count
+        ? malloc((size_t)slots->count * sizeof(*atoms)) : NULL;
     AtomId *ids = malloc(((size_t)width + 1u) * sizeof(*ids));
-    bool ok = ids && (slots->count == 0u || rows);
+    bool ok = ids && (slots->count == 0u || atoms);
     CettaCount n = 0u;
     for (uint32_t pos = 0; ok && pos < slots->extent; pos++) {
         Atom *const *parts = space_map_slots_parts_at(slots, pos);
@@ -16990,16 +17195,16 @@ bool space_map_init_from_slots(Space *s, SpaceMapSlots *slots,
             ids[k + 1u] = term_universe_store_atom_id(u, NULL, parts[k]);
             ok = ids[k + 1u] != CETTA_ATOM_ID_NONE;
         }
-        AtomId row = ok ? tu_expr_from_ids(u, ids, width + 1u)
+        AtomId atom = ok ? tu_expr_from_ids(u, ids, width + 1u)
                         : CETTA_ATOM_ID_NONE;
-        ok = row != CETTA_ATOM_ID_NONE;
+        ok = atom != CETTA_ATOM_ID_NONE;
         if (ok)
-            rows[n++] = row;
+            atoms[n++] = atom;
     }
     if (ok && n)
-        ok = space_add_atom_ids_batch(s, rows, n);
+        ok = space_add_atom_ids_batch(s, atoms, n);
     free(ids);
-    free(rows);
+    free(atoms);
     if (ok)
         space_map_slots_free(slots);
     return ok;
@@ -17481,7 +17686,7 @@ static bool space_add_atom_ids_batch_bag(Space *s, const AtomId *atom_ids,
                                          CettaCount atom_count,
                                          bool set_checked) {
     Space *target = space_mutation_target(s);
-    /* A map decides each atom by its key, against the rows the batch's
+    /* A map decides each atom by its key, against the atoms the batch's
      * earlier atoms left. */
     if (target && space_is_map(target)) {
         for (CettaCount i = 0u; i < atom_count; i++)
@@ -19435,11 +19640,17 @@ static __attribute__((nonnull(1))) void space_rows_erase_noted(
 bool space_remove(Space *s, Atom *atom) {
     if (!space_proof_prepare_storage(space_mutation_target(s))) return false;
     SpaceScopedReads reads __attribute__((cleanup(space_scoped_reads_close))) = {0};
+    /* The shortcuts that find the very term by its ids take it for an equal
+     * one, but under HE not a term that may hold a NaN, which equals nothing
+     * though it interns to one id: there HE's comparison below decides. */
+    bool by_identity = !atom || !atom_structural_may_have_nan(atom) ||
+        space_effect_language() != CETTA_LANGUAGE_HE;
     bool removed = false;
     if (space_priority_remove_ground(space_mutation_target(s), atom, true,
                                      &removed))
         return removed;
-    if (space_priority_remove_open(space_mutation_target(s), atom, &removed))
+    if (by_identity &&
+        space_priority_remove_open(space_mutation_target(s), atom, &removed))
         return removed;
     /* A log keeps its marks: its removal below is one more (its occurrences
      * are read by logical position until then).  A queue's front its pops
@@ -19451,7 +19662,7 @@ bool space_remove(Space *s, Atom *atom) {
     s = space_mutation_target(s);
     if (!s)
         return false;
-    if (space_dense_remove_ground(s, atom) != 0u)
+    if (by_identity && space_dense_remove_ground(s, atom) != 0u)
         return true;
     if (space_has_overlay_base(s)) {
         CettaCount base_visible = space_overlay_visible_base_count(s);
@@ -19537,7 +19748,7 @@ bool space_remove(Space *s, Atom *atom) {
         }
         return space_overlay_remove_local_raw_index(s, alpha_index);
     }
-    if (s->native.universe && atom) {
+    if (by_identity && s->native.universe && atom) {
         AtomId atom_id = term_universe_lookup_atom_id(s->native.universe, atom);
         if (atom_id != CETTA_ATOM_ID_NONE &&
             !space_atom_id_imported_only(s, atom_id) &&
@@ -19569,10 +19780,10 @@ bool space_remove(Space *s, Atom *atom) {
     CettaIndex own_end = s->native.len - s->native.marked;
     AtomId map_key = CETTA_ATOM_ID_NONE;
     if (space_is_map(s) && space_map_pattern_key(s, atom, &map_key)) {
-        /* A map holds one row that could be the atom: its key's. */
-        AtomId row = CETTA_ATOM_ID_NONE;
+        /* A map holds one atom that could be it: its key's. */
+        AtomId held = CETTA_ATOM_ID_NONE;
         if (map_key == CETTA_ATOM_ID_NONE ||
-            !space_map_find_held(s, map_key, &row, &remove_idx))
+            !space_map_find_held(s, map_key, &held, &remove_idx))
             return false;
         Atom *candidate = space_scoped_read_at(&reads, s, remove_idx);
         if (!candidate || (!atom_eq(candidate, atom) &&
@@ -19645,8 +19856,8 @@ static bool space_replace_in_place_admitted(Space *s, AtomId held,
         !s->native.atom_ids)
         return false;
     if (space_is_map(s)) {
-        AtomId key = space_map_row_key(s, version);
-        return key != CETTA_ATOM_ID_NONE && key == space_map_row_key(s, held);
+        AtomId key = space_map_atom_key(s, version);
+        return key != CETTA_ATOM_ID_NONE && key == space_map_atom_key(s, held);
     }
     return !space_is_set(s) || !space_set_holds(s, version, NULL);
 }
@@ -19659,7 +19870,7 @@ static bool space_replace_in_place_admitted(Space *s, AtomId held,
  * atom's place).  Under refuse another atom of VERSION's key refuses it, with
  * the backend's DuplicateKey, as add-atom's write would be refused. */
 static bool space_replace_map_admits(Space *s, AtomId held, AtomId version) {
-    AtomId key = space_map_row_key(s, version);
+    AtomId key = space_map_atom_key(s, version);
     SpaceMapIndex *m =
         key != CETTA_ATOM_ID_NONE ? space_map_index_current(s) : NULL;
     if (!m)
@@ -19672,11 +19883,7 @@ static bool space_replace_map_admits(Space *s, AtomId held, AtomId version) {
         other = space_atom_id_storage_load_at(s->native.atom_ids,
                                               s->native.atom_id_width_bits,
                                               s->native.start + hint);
-    TermUniverse *u = s->native.universe;
-    if (other == held || other == version ||
-        (tu_has_vars(u, version) && tu_has_vars(u, other) &&
-         term_universe_alpha_key_id(u, version) ==
-             term_universe_alpha_key_id(u, other)) ||
+    if (other == held || space_map_same_atom(s->native.universe, version, other) ||
         (SpaceMapPolicy)s->map_policy == SPACE_MAP_REPLACE)
         return true;
     space_match_backend_set_error(SPACE_MATCH_BACKEND_ERROR_DUPLICATE_KEY);
@@ -19712,13 +19919,13 @@ static void space_replace_in_place(Space *s, CettaIndex raw, AtomId old,
     space_journal_note(s, version, 1);
     /* A map's key index keeps the key, VERSION's as it was OLD's: OLD leaves
      * without taking the key along, which VERSION then holds
-     * (space_map_replace_row). */
+     * (space_map_replace_atom). */
     bool map = space_is_map(s);
     s->map_replacing = map;
     space_release_row(s, old);
     s->map_replacing = false;
     if (map && s->map_index)
-        space_map_index_replace(s->map_index, space_map_row_key(s, version),
+        space_map_index_replace(s->map_index, space_map_atom_key(s, version),
                                 version);
     space_dense_note_row(s, version);
     /* The presence keys are recomputed by their next reader, as after any
@@ -19865,11 +20072,14 @@ bool space_holds_atom_id_exact(Space *s, AtomId atom_id) {
         (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
          s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT))
         return space_contains_atom_id(s, atom_id);
-    /* A set answers from its presence index, kept current by the rows
-     * added since; another space from its exact index, rebuilt here when
-     * stale and a rebuild is allowed, as exact_index_head_exact does. */
-    if (space_is_set(s))
+    /* A set answers a term its exact index files from its presence index,
+     * kept current by the occurrences added since.  The presence key of an
+     * open term forgets its variables' names, and a value without a key of
+     * its own is not keyed, so a set answers any other term as a bag does. */
+    if (space_is_set(s) && atom_id_is_exact_indexable(s, atom_id))
         return space_set_holds(s, atom_id, NULL);
+    /* The exact index, rebuilt here when stale and a rebuild is allowed, as
+     * exact_index_head_exact does. */
     if (s->native.exact_idx_dirty && space_keeps_exact_index(s) &&
         s->native.secondary_index_deferral_depth == 0u &&
         s->native.marked == 0u) {
@@ -19877,9 +20087,17 @@ bool space_holds_atom_id_exact(Space *s, AtomId atom_id) {
         if (s->native.exact_idx_dirty)
             exact_index_rebuild(s);
     }
-    return s->native.exact_idx_dirty
-        ? space_contains_atom_id(s, atom_id)
-        : exact_index_holds_id(&s->native.exact_idx, atom_id);
+    if (s->native.exact_idx_dirty)
+        return space_contains_atom_id(s, atom_id);
+    if (exact_index_holds_id(&s->native.exact_idx, atom_id))
+        return true;
+    /* A miss is the answer for a term the index files.  Any other term the
+     * index counts, by head, among the occurrences it does not file: where
+     * it counts none the term could be, none is; where it counts some, the
+     * occurrences are read in turn. */
+    return !atom_id_is_exact_indexable(s, atom_id) &&
+        exact_index_counts_unfiled(s, atom_id) &&
+        space_contains_atom_id(s, atom_id);
 }
 
 static bool space_remove_atom_id_rows(Space *s, AtomId atom_id);
@@ -21215,7 +21433,70 @@ bool space_length_u32_checked(const Space *s, uint32_t *out_len) {
         out_len);
 }
 
+/* The logical positions of the occurrences equal to ATOM, an atom the
+ * exact index does not file (one holding a variable, or a value it keeps no
+ * key of), ascending, in a fresh array.  Every occurrence holds a term of
+ * the space's universe, so a stable atom the universe has no term for is no
+ * occurrence; one it has is found by the term's id, the occurrences read in
+ * turn only where the current exact index counts, by head, one it does not
+ * file that the term could be.  A value the universe keeps by identity is
+ * compared with each occurrence, as an overlay's occurrences are. */
+static CettaIndex space_unfiled_equal_positions(Space *s, Atom *atom,
+                                                CettaIndex **out) {
+    bool by_id = !space_has_overlay_base(s) && space_tracks_atom_ids(s) &&
+        s->native.universe && term_universe_atom_is_stable(atom);
+    AtomId id = CETTA_ATOM_ID_NONE;
+    if (by_id) {
+        id = term_universe_lookup_atom_id(s->native.universe, atom);
+        if (id == CETTA_ATOM_ID_NONE ||
+            (!s->native.exact_idx_dirty &&
+             (s->match_backend.kind == SPACE_ENGINE_NATIVE ||
+              s->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) &&
+             !exact_index_counts_unfiled(s, id)))
+            return 0u;
+    }
+    /* The facts relations keep, listed last, are ground terms the index
+     * files. */
+    CettaCount length = space_length64(s) - space_dense_facts(s);
+    if (length == 0u)
+        return 0u;
+    CettaIndex *matches = cetta_malloc(sizeof(CettaIndex) * (size_t)length);
+    CettaIndex n = 0u;
+    for (CettaIndex i = 0u; i < length; i++) {
+        if (by_id) {
+            if (space_get_atom_id_at64(s, i) == id)
+                matches[n++] = i;
+        } else {
+            Atom *occurrence = space_get_at64(s, i);
+            if (occurrence && atom_eq(occurrence, atom))
+                matches[n++] = i;
+        }
+    }
+    if (n == 0u) {
+        free(matches);
+        return 0u;
+    }
+    if (out)
+        *out = matches;
+    else
+        free(matches);
+    return n;
+}
+
 CettaIndex space_exact_match_indices64(Space *s, Atom *atom, CettaIndex **out) {
+    if (out)
+        *out = NULL;
+    if (s && atom && (atom_has_variables(atom) || !atom_is_exact_indexable(atom))) {
+        if (!space_prepare_proof_read(s, atom))
+            return 0u;
+        CETTA_SCOPED_SPACE_OBSERVE(exact_match_indices, s);
+        return space_unfiled_equal_positions(s, atom, out);
+    }
+    return space_exact_match_indices_filed64(s, atom, out);
+}
+
+CettaIndex space_exact_match_indices_filed64(Space *s, Atom *atom,
+                                             CettaIndex **out) {
     if (!space_prepare_proof_read(s, atom)) { if (out) *out = NULL; return 0u; }
     space_dense_settle_for_pattern(s, atom);
     /* Settling marks and building the index are physical transitions. */
@@ -21237,8 +21518,9 @@ CettaIndex space_exact_match_indices64(Space *s, Atom *atom, CettaIndex **out) {
             return n;
         }
     }
-    /* An atom no row can equal settles nothing: the rows are read by
-     * position only to find the rows equal to it. */
+    /* An atom the exact index does not file answers nothing here, and
+     * settles nothing: space_exact_match_indices64 reads the occurrences
+     * equal to it. */
     if (!s || !atom || atom_has_variables(atom) || !atom_is_exact_indexable(atom))
         return 0;
     space_settle_marks(s);

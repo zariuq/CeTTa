@@ -54,10 +54,10 @@ typedef struct {
     size_t cap;
 } MutVec;
 
-/* A keyed container: its rows in a map's slots, or, once it is observed as
+/* A keyed container: its atoms in a map's slots, or, once it is observed as
  * a space, in that map space; and the count of the writes it has seen.  A
- * container loaded from a snapshot keeps its rows as it read them
- * (`pending`: each row's key and parts, in order) until it is first read by
+ * container loaded from a snapshot keeps its atoms as it read them
+ * (`pending`: each atom's key and parts, in order) until it is first read by
  * key or written, so a program pays only for the containers it uses. */
 typedef struct {
     SpaceMapSlots slots;
@@ -111,7 +111,7 @@ static uint8_t keyed_width(CettaMutStoreObjKind kind);
 
 struct CettaMutStore {
     MutStoreArena *atoms;
-    /* The universe of the keyed containers' rows. */
+    /* The universe of the keyed containers' atoms. */
     TermUniverse universe;
     uint32_t store_gen;
     MutObj *objs;
@@ -371,15 +371,15 @@ bool mutstore_root_set_sym(CettaMutStore *st, SymbolId name_sym, Atom *val) {
 
 /* ── Keyed containers: map spaces kept by key ─────────────────────────────
  *
- * A dict's entry is the row (KEY ORIGINAL VALUE), a record's field the row
- * (FIELD VALUE), of a map of policy replace: one row for each key, in the
- * order the keys came, a held key's row replaced in its place.  The heap
- * reads and writes a container by key, so it keeps the rows in the map's
+ * A dict's entry is the atom (KEY ORIGINAL VALUE), a record's field the atom
+ * (FIELD VALUE), of a map of policy replace: one atom for each key, in the
+ * order the keys came, a held key's atom replaced in its place.  The heap
+ * reads and writes a container by key, so it keeps the atoms in the map's
  * slots (space_map.h), the parts after the key at the key's position.  A
  * container observed as a space (mutstore_container_space) is a map space
- * from then on, whose rows the heap reads and writes through the space. */
+ * from then on, whose atoms the heap reads and writes through the space. */
 
-/* The parts of a row after its key: a dict's (ORIGINAL VALUE), a record's
+/* The parts of an atom after its key: a dict's (ORIGINAL VALUE), a record's
  * (VALUE). */
 static uint8_t keyed_width(CettaMutStoreObjKind kind) {
     return kind == MUTSTORE_OBJ_OMAP ? 2u : 1u;
@@ -389,7 +389,7 @@ static TermUniverse *store_universe(const CettaMutStore *st) {
     return (TermUniverse *)&st->universe;
 }
 
-/* The pending rows of a loaded container into its slots, in order. */
+/* The pending atoms of a loaded container into its slots, in order. */
 static bool keyed_materialize(CettaMutStore *st, MutObj *o) {
     Atom **pending = o->u.keyed.pending;
     uint32_t n = o->u.keyed.pending_len;
@@ -399,9 +399,9 @@ static bool keyed_materialize(CettaMutStore *st, MutObj *o) {
     size_t stride = (size_t)m->width + 1u;
     bool ok = space_map_slots_expect(m, n);
     for (uint32_t j = 0; ok && j < n; j++) {
-        Atom *const *row = pending + (size_t)j * stride;
-        AtomId key = space_map_slots_store_key(m, row[0]);
-        ok = space_map_slots_append(m, key, row + 1, NULL);
+        Atom *const *elems = pending + (size_t)j * stride;
+        AtomId key = space_map_slots_store_key(m, elems[0]);
+        ok = space_map_slots_append(m, key, elems + 1, NULL);
     }
     free(pending);
     (void)st;
@@ -414,24 +414,24 @@ static inline bool keyed_ready(const CettaMutStore *st, const MutObj *o) {
 
 /* ── the observed form: a map space ── */
 
-static AtomId keyed_space_row(const CettaMutStore *st, const MutObj *o, Atom *key,
+static AtomId keyed_space_atom(const CettaMutStore *st, const MutObj *o, Atom *key,
                               AtomId *key_id_out) {
     AtomId key_id = key ? term_universe_lookup_atom_id(store_universe(st), key)
                         : CETTA_ATOM_ID_NONE;
     if (key_id_out) *key_id_out = key_id;
     return key_id == CETTA_ATOM_ID_NONE ? CETTA_ATOM_ID_NONE
-                                        : space_map_row_of_key(o->u.keyed.space, key_id);
+                                        : space_map_atom_of_key(o->u.keyed.space, key_id);
 }
 
-/* Element k of the row ROW: the universe's atom of that child. */
-static Atom *keyed_space_part(const CettaMutStore *st, AtomId row, CettaExprIndex k) {
+/* Element k of the atom ATOM: the universe's atom of that child. */
+static Atom *keyed_space_part(const CettaMutStore *st, AtomId atom, CettaExprIndex k) {
     TermUniverse *u = store_universe(st);
-    AtomId child = row == CETTA_ATOM_ID_NONE ? CETTA_ATOM_ID_NONE : tu_child(u, row, k);
+    AtomId child = atom == CETTA_ATOM_ID_NONE ? CETTA_ATOM_ID_NONE : tu_child(u, atom, k);
     return child == CETTA_ATOM_ID_NONE ? NULL : term_universe_get_atom(u, child);
 }
 
-/* The row of the elements IDS, n of them: the space replaces a held key's
- * row in its place. */
+/* The atom of the elements IDS, n of them: the space replaces a held key's
+ * atom in its place. */
 static bool keyed_space_put_ids(CettaMutStore *st, MutObj *o, const AtomId *ids, CettaExprLen n) {
     for (CettaExprLen k = 0; k < n; k++)
         if (ids[k] == CETTA_ATOM_ID_NONE) return false;
@@ -443,11 +443,11 @@ static bool keyed_space_put_ids(CettaMutStore *st, MutObj *o, const AtomId *ids,
 
 /* ── both forms ── */
 
-/* Part k (after the key) of the row of KEY, NULL when no row has KEY. */
+/* Part k (after the key) of the atom of KEY, NULL when no atom has KEY. */
 static Atom *keyed_get(const CettaMutStore *st, const MutObj *o, Atom *key, uint32_t k) {
     if (!keyed_ready(st, o) || !key) return NULL;
     if (o->u.keyed.space)
-        return keyed_space_part(st, keyed_space_row(st, o, key, NULL), k + 1u);
+        return keyed_space_part(st, keyed_space_atom(st, o, key, NULL), k + 1u);
     const SpaceMapSlots *m = &o->u.keyed.slots;
     uint32_t pos = 0u;
     if (!space_map_slots_find(m, space_map_slots_lookup_key(m, key), &pos)) return NULL;
@@ -458,14 +458,14 @@ static Atom *keyed_get(const CettaMutStore *st, const MutObj *o, Atom *key, uint
 static Atom *keyed_get_id(const CettaMutStore *st, const MutObj *o, AtomId key, uint32_t k) {
     if (!keyed_ready(st, o)) return NULL;
     if (o->u.keyed.space)
-        return keyed_space_part(st, space_map_row_of_key(o->u.keyed.space, key), k + 1u);
+        return keyed_space_part(st, space_map_atom_of_key(o->u.keyed.space, key), k + 1u);
     const SpaceMapSlots *m = &o->u.keyed.slots;
     uint32_t pos = 0u;
     if (!space_map_slots_find(m, key, &pos)) return NULL;
     return space_map_slots_parts_at(m, pos)[k];
 }
 
-/* The row (KEY PARTS...) put by key: a held key's row keeps its place and,
+/* The atom (KEY PARTS...) put by key: a held key's atom keeps its place and,
  * when `keep_first` (a dict's original key), its first part. */
 static bool keyed_put(CettaMutStore *st, MutObj *o, Atom *key, AtomId key_id,
                       Atom *const *parts, bool keep_first) {
@@ -474,8 +474,8 @@ static bool keyed_put(CettaMutStore *st, MutObj *o, Atom *key, AtomId key_id,
     SpaceMapSlots *m = &o->u.keyed.slots;
     if (o->u.keyed.space) {
         AtomId held = key_id != CETTA_ATOM_ID_NONE
-            ? space_map_row_of_key(o->u.keyed.space, key_id)
-            : keyed_space_row(st, o, key, &key_id);
+            ? space_map_atom_of_key(o->u.keyed.space, key_id)
+            : keyed_space_atom(st, o, key, &key_id);
         AtomId ids[3];
         ids[0] = key_id != CETTA_ATOM_ID_NONE ? key_id : space_map_slots_store_key(m, key);
         for (uint32_t k = 0; k < m->width; k++)
@@ -503,10 +503,10 @@ static bool keyed_remove(CettaMutStore *st, MutObj *o, Atom *key, AtomId key_id,
     if (!keyed_ready(st, o)) return false;
     bool removed = false;
     if (o->u.keyed.space) {
-        AtomId row = key_id != CETTA_ATOM_ID_NONE
-            ? space_map_row_of_key(o->u.keyed.space, key_id)
-            : keyed_space_row(st, o, key, NULL);
-        removed = row != CETTA_ATOM_ID_NONE && space_remove_atom_id(o->u.keyed.space, row);
+        AtomId held = key_id != CETTA_ATOM_ID_NONE
+            ? space_map_atom_of_key(o->u.keyed.space, key_id)
+            : keyed_space_atom(st, o, key, NULL);
+        removed = held != CETTA_ATOM_ID_NONE && space_remove_atom_id(o->u.keyed.space, held);
     } else {
         SpaceMapSlots *m = &o->u.keyed.slots;
         uint32_t pos = 0u;
@@ -519,7 +519,7 @@ static bool keyed_remove(CettaMutStore *st, MutObj *o, Atom *key, AtomId key_id,
     return true;
 }
 
-/* The rows, and the positions they stand in (holes included). */
+/* The atoms, and the positions they stand in (holes included). */
 static CettaCount keyed_len(const MutObj *o) {
     if (o->u.keyed.pending) return o->u.keyed.pending_len;
     if (o->u.keyed.space) return space_length64(o->u.keyed.space);
@@ -532,11 +532,11 @@ static CettaCount keyed_extent(const MutObj *o) {
     return o->u.keyed.slots.extent;
 }
 
-/* The row at position idx: its key (when asked) and parts; false for a
- * hole.  A pending row is read as it stands. */
+/* The atom at position idx: its key (when asked) and parts; false for a
+ * hole.  A pending atom is read as it stands. */
 static bool keyed_at(const CettaMutStore *st, const MutObj *o, size_t idx,
                      Atom **key_out, Atom *const **parts_out) {
-    Atom *row = NULL;
+    Atom *term = NULL;
     if (o->u.keyed.pending) {
         if (idx >= o->u.keyed.pending_len) return false;
         Atom *const *at = o->u.keyed.pending + idx * ((size_t)keyed_width(o->kind) + 1u);
@@ -546,7 +546,7 @@ static bool keyed_at(const CettaMutStore *st, const MutObj *o, size_t idx,
     } else if (o->u.keyed.space) {
         AtomId id = idx < keyed_len(o)
             ? space_get_atom_id_at64(o->u.keyed.space, (CettaIndex)idx) : CETTA_ATOM_ID_NONE;
-        row = id == CETTA_ATOM_ID_NONE ? NULL : term_universe_get_atom(store_universe(st), id);
+        term = id == CETTA_ATOM_ID_NONE ? NULL : term_universe_get_atom(store_universe(st), id);
     } else {
         const SpaceMapSlots *m = &o->u.keyed.slots;
         Atom *const *parts = idx < m->extent ? space_map_slots_parts_at(m, (uint32_t)idx) : NULL;
@@ -558,9 +558,9 @@ static bool keyed_at(const CettaMutStore *st, const MutObj *o, size_t idx,
         return !key_out || *key_out;
     }
     uint32_t width = keyed_width(o->kind);
-    if (!row || row->kind != ATOM_EXPR || row->expr.len != width + 1u) return false;
-    if (key_out) *key_out = row->expr.elems[0];
-    *parts_out = row->expr.elems + 1;
+    if (!term || term->kind != ATOM_EXPR || term->expr.len != width + 1u) return false;
+    if (key_out) *key_out = term->expr.elems[0];
+    *parts_out = term->expr.elems + 1;
     return true;
 }
 
@@ -569,7 +569,7 @@ struct Space *mutstore_container_space(CettaMutStore *st, uint64_t id) {
     MutObj *o = &st->objs[id];
     if (o->kind != MUTSTORE_OBJ_OMAP && o->kind != MUTSTORE_OBJ_REC) return NULL;
     if (o->u.keyed.space || !keyed_ready(st, o)) return o->u.keyed.space;
-    /* Observed: the rows made from the slots, a map space from now on. */
+    /* Observed: the atoms made from the slots, a map space from now on. */
     Space *s = calloc(1, sizeof *s);
     if (!s) return NULL;
     if (!space_map_init_from_slots(s, &o->u.keyed.slots, SPACE_MAP_REPLACE, true)) {
@@ -660,12 +660,12 @@ bool mutstore_omap_pop_last(CettaMutStore *st, uint64_t id, Atom **orig_out, Ato
     if (!o || !keyed_ready(st, o) || keyed_len(o) == 0u) return false;
     if (o->u.keyed.space) {
         Space *s = o->u.keyed.space;
-        AtomId row_id = space_get_atom_id_at64(s, space_length64(s) - 1u);
-        Atom *row = term_universe_get_atom(&st->universe, row_id);
-        if (!row || row->kind != ATOM_EXPR || row->expr.len != 3u) return false;
-        if (orig_out) *orig_out = row->expr.elems[1];
-        if (val_out) *val_out = row->expr.elems[2];
-        if (!space_remove_atom_id(s, row_id)) return false;
+        AtomId last_id = space_get_atom_id_at64(s, space_length64(s) - 1u);
+        Atom *last = term_universe_get_atom(&st->universe, last_id);
+        if (!last || last->kind != ATOM_EXPR || last->expr.len != 3u) return false;
+        if (orig_out) *orig_out = last->expr.elems[1];
+        if (val_out) *val_out = last->expr.elems[2];
+        if (!space_remove_atom_id(s, last_id)) return false;
     } else {
         SpaceMapSlots *m = &o->u.keyed.slots;
         uint32_t pos = 0u;
@@ -1379,11 +1379,11 @@ size_t mutstore_gc_collect_ex(CettaMutStore *st,
     return reclaimed;
 }
 
-/* ── The heap as rows ─────────────────────────────────────────────────────── */
+/* ── The heap as atoms ─────────────────────────────────────────────────────── */
 
-/* Built in the heap's own arena, whose atoms the rows share, then copied
+/* Built in the heap's own arena, whose atoms the atoms share, then copied
  * into DST in one episode, which keeps the sharing. */
-Atom *mutstore_rows(Arena *dst, CettaMutStore *st) {
+Atom *mutstore_atoms(Arena *dst, CettaMutStore *st) {
     if (!dst || !st) return NULL;
     if (lazy_any_root(st)) (void)lazy_read(st, UINT32_MAX, NULL);
     Arena *a = &st->atoms->arena;
@@ -1424,8 +1424,8 @@ Atom *mutstore_rows(Arena *dst, CettaMutStore *st) {
                 Atom *key = NULL;
                 Atom *const *parts = NULL;
                 if (!keyed_at(st, o, j, &key, &parts)) continue;
-                Atom *row[3] = {key, parts[0], width > 1u ? parts[1] : NULL};
-                items[w] = atom_expr(a, row, (CettaExprLen)width + 1u);
+                Atom *elems[3] = {key, parts[0], width > 1u ? parts[1] : NULL};
+                items[w] = atom_expr(a, elems, (CettaExprLen)width + 1u);
                 ok = items[w++] != NULL;
             }
         }
@@ -1439,8 +1439,8 @@ Atom *mutstore_rows(Arena *dst, CettaMutStore *st) {
         Atom *whole[4] = {atom_symbol(a, "heap"), atom_int(a, (int64_t)st->next_id),
                           atom_expr(a, roots, (CettaExprLen)st->roots_len),
                           atom_expr(a, objs, (CettaExprLen)nobj)};
-        Atom *rows = atom_expr(a, whole, 4u);
-        out = rows ? atom_deep_copy(dst, rows) : NULL;
+        Atom *heap = atom_expr(a, whole, 4u);
+        out = heap ? atom_deep_copy(dst, heap) : NULL;
     }
     free(roots);
     free(objs);
@@ -1804,7 +1804,7 @@ bool mutstore_save_file(const CettaMutStore *st, const char *path, char *err, si
             break;
         case MUTSTORE_OBJ_OMAP:
         case MUTSTORE_OBJ_REC: {
-            /* A container is its rows in order: (KEY ORIGINAL VALUE) or
+            /* A container is its atoms in order: (KEY ORIGINAL VALUE) or
              * (FIELD VALUE). */
             uint32_t width = keyed_width(o->kind);
             CettaCount n = keyed_len(o), extent = keyed_extent(o), written = 0u;
@@ -1820,7 +1820,7 @@ bool mutstore_save_file(const CettaMutStore *st, const char *path, char *err, si
                 written++;
             }
             if (written != n && !w.failed) {
-                if (err && err_cap) snprintf(err, err_cap, "malformed container row in snapshot");
+                if (err && err_cap) snprintf(err, err_cap, "malformed container atom in snapshot");
                 w.failed = true;
             }
             break;
@@ -2189,7 +2189,7 @@ CettaMutStore *mutstore_load_file(const char *path, char *err, size_t err_cap) {
         }
         case MUTSTORE_OBJ_OMAP:
         case MUTSTORE_OBJ_REC: {
-            /* The rows in order, each its key and parts as read, until the
+            /* The atoms in order, each its key and parts as read, until the
              * container is first read by key or written: its slots are
              * filled then. */
             uint32_t n = 0;

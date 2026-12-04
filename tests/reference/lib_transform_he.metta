@@ -67,6 +67,21 @@
 ;
 ; HE's `remove-atom` removes one copy of an atom, so a firing removes exactly the copies
 ; it takes.
+;
+; Parts.  Where the module part is imported (lib/part.metta), a read or take of
+; (part:match P) or (part:match P A) reads parts: P matched at every part of each
+; stored atom, at every path, the atom itself first, in preorder, and A with the
+; address (ATOM PATH).  The match is one way: a stored variable is never bound, so a
+; part that holds a variable is not met, and with A given no part of an atom that
+; holds one is.  Its footprint entry is (tf:part-read S (ATOM PATH)) or
+; (tf:part-take S (ATOM PATH)).  A read of a part reads its atom.  A take of a part
+; replaces it where it stands by an atom the firing makes: the atoms the firing makes
+; fill its takes of parts one each, in footprint order, and a firing whose numbers
+; differ, or that has a destination, answers an Error.  The parts taken from equal
+; atoms are parts of as few occurrences as their paths allow, each joining the first
+; whose parts are all apart from it; each occurrence is one take of its atom, and is
+; edited at the commit, after the takes, its write asked first as a take of the atom
+; and a make of its new version.
 
 ;; ---- the operation ----------------------------------------------------------------
 
@@ -137,7 +152,7 @@
 (: tf:absent (-> Atom Atom Atom Atom Atom Atom %Undefined%))
 (: tf:into (-> Atom Atom TfData))
 (: tf:select (-> Atom Atom Atom %Undefined%))
-(: tf:commit (-> Atom Atom %Undefined%))
+(: tf:commit (-> Atom Atom Atom %Undefined%))
 (: tf:asked (-> Atom Atom Atom Atom Atom %Undefined%))
 (: tf:collected (-> Atom Atom Atom %Undefined%))
 (: tf:valid-now (-> Atom Atom %Undefined%))
@@ -148,12 +163,43 @@
 (: tf:admit (-> Atom Atom Atom %Undefined%))
 (: tf:admit-makes (-> Atom Atom %Undefined%))
 (: tf:admit-takes (-> Atom %Undefined%))
+(: tf:admit-together (-> Atom Atom Atom %Undefined%))
+(: tf:taken-from (-> Atom %Undefined%))
 (: __cetta_lib_transform_admit (-> Atom Atom Atom Atom))
 (: tf:take-all (-> Atom Atom %Undefined%))
 (: tf:add-each (-> Atom %Undefined%))
 (: tf:make-all (-> Atom Atom Atom Atom %Undefined%))
 (: tf:remove-each (-> Atom Atom %Undefined%))
 (: tf:match (-> Atom Atom Atom Atom Atom Atom %Undefined%))
+(: tf:part-pattern (-> Atom %Undefined%))
+(: tf:part-operands (-> Atom %Undefined%))
+(: tf:part-value (-> Atom Bool))
+(: tf:addressable (-> Atom Atom Bool))
+; A part listed with its path, (tf:pp PATH PART): parts are data, which superpose would
+; evaluate, and a part of an equation may be a call.
+(: tf:pp (-> Atom Atom TfData))
+(: tf:part-access (-> Atom Atom Atom Atom Atom Atom Atom Atom %Undefined%))
+(: tf:part-walk (-> Atom Atom Atom Atom Atom Atom Atom Atom %Undefined%))
+(: tf:part-guided (-> Atom Atom Atom Atom Atom Atom Atom Atom %Undefined%))
+(: tf:part-step (-> Atom Atom Atom Atom Atom Atom Atom Atom Atom %Undefined%))
+(: tf:inst-part (-> Atom Atom Atom Atom %Undefined%))
+(: tf:copies-valid (-> Atom Atom Atom %Undefined%))
+(: tf:edit-paths (-> Atom Atom Atom Atom %Undefined%))
+(: tf:occurrences-of (-> Atom Atom %Undefined%))
+(: tf:part-reads (-> Atom Atom Atom %Undefined%))
+(: tf:apart (-> Atom Atom %Undefined%))
+(: tf:all-apart (-> Atom Atom %Undefined%))
+(: tf:edits (-> Atom Atom Atom Atom %Undefined%))
+(: tf:part-takes (-> Atom %Undefined%))
+(: tf:edit-groups (-> Atom Atom Atom %Undefined%))
+(: tf:edit-join (-> Atom Atom Atom Atom Atom %Undefined%))
+(: tf:edited (-> Atom Atom %Undefined%))
+(: tf:admit-edits (-> Atom Atom %Undefined%))
+(: tf:admit-each-edit (-> Atom %Undefined%))
+(: tf:edit-list (-> Atom Atom %Undefined%))
+(: tf:unchanged-before (-> Atom Atom Atom %Undefined%))
+(: tf:edit-all (-> Atom Atom Atom %Undefined%))
+(: tf:pair (-> Atom Atom %Undefined%))
 
 (= (tf:run $space $sources $template $destination)
    (let (tf:cs $raw) (tf:conjuncts $sources)
@@ -192,6 +238,8 @@
                (let (tf:cs $more) (tf:inst $rest $guide)
                  (let $cs2 (cons-atom $c $more) (tf:cs $cs2)))
                (let (tf:at $_m $_s $p) (tf:locate-in $c)
+                 (if (if (== $mode tf:m-unique) False (tf:part-pattern $p))
+                     (tf:inst-part $c $p $rest $guide)
                  (if (if (== $mode tf:m-unique) (tf:comma $p) False)
                      ; a unique joint match: one guide entry per part, bound as the tuple
                      (let $n (- (size-atom $p) 1)
@@ -209,7 +257,22 @@
                                (if (== $mode tf:m-unique)
                                    (let $cs2 (cons-atom $c $tail) (tf:cs $cs2))
                                    (let $access (tf:triple $use $s $a)
-                                     (let $cs2 (cons-atom $access $tail) (tf:cs $cs2)))))))))))))))))
+                                     (let $cs2 (cons-atom $access $tail) (tf:cs $cs2))))))))))))))))))
+
+; A branch's read or take of a part: the stored atom and the path its proposal
+; met, (MODE S (tf:part-at ATOM PATH (part:match P [A]))), matched again there.
+(= (tf:inst-part $c $p $rest $guide)
+   (let ($e $guide2) (decons-atom $guide)
+     (let ($use $s $at) $e
+       (let ($w $path) $at
+         (let $word (if (== $use tf:part-take) take read)
+           (let $t1 (cons-atom $p ())
+             (let $t2 (cons-atom $path $t1)
+               (let $t3 (cons-atom $w $t2)
+                 (let $guided (cons-atom tf:part-at $t3)
+                   (let $access (tf:triple $word $s $guided)
+                     (let (tf:cs $more) (tf:inst $rest $guide2)
+                       (let $cs2 (cons-atom $access $more) (tf:cs $cs2)))))))))))))
 
 ; The atoms of the next N guide entries, and the guide after them.
 (= (tf:take-guide $n $guide $acc)
@@ -237,7 +300,7 @@
 ; validates; the Error a refused take answers, with nothing taken.
 (= (tf:fire $space $conjuncts $template)
    (let $ok (tf:select $space $conjuncts $template)
-     (tf:commit $ok tf:caller)))
+     (tf:commit $ok tf:caller $template)))
 
 ; The same firing into a destination space: its instances are added in the commit
 ; and the answer is how many, or the Error of a refused take or addition, with
@@ -245,7 +308,7 @@
 (= (tf:fire-into $space $conjuncts $template $destination)
    (let $comma (tf:comma $template)
      (let $ok (tf:select $space $conjuncts $template)
-       (let $into (tf:into $comma $destination) (tf:commit $ok $into)))))
+       (let $into (tf:into $comma $destination) (tf:commit $ok $into $template)))))
 
 ; (tf:ok DISTINCT FOOTPRINT FIRINGS) of the candidate the firing commits.  Without a
 ; `let`, nothing runs between the walk and the commit, and the first candidate that
@@ -599,6 +662,8 @@
 ; accesses exactly, which is data: matched as ($h a1 ... an) with $h then ','.
 (= (tf:match $space $c $rest $fp $template $phase)
    (let (tf:at $mode $s $p) (tf:locate $space $c)
+     (if (tf:part-pattern $p)
+         (tf:part-access $space $mode $s $p $rest $fp $template $phase)
      (if (tf:comma $p)
          (let ($_comma $args) (decons-atom $p)
            (let $q (cons-atom $h $args)
@@ -611,7 +676,93 @@
          (match $s $p
            (let $entry (tf:triple $mode $s $p)
              (let $fp2 (cons-atom $entry $fp)
-               (tf:walk $space $rest $fp2 $template $phase)))))))
+               (tf:walk $space $rest $fp2 $template $phase))))))))
+
+;; ---- parts ------------------------------------------------------------------------
+
+; A pattern of parts: (part:match P) or (part:match P A) where the module part is
+; imported, or a branch's (tf:part-at ATOM PATH M).
+(= (tf:part-pattern $p)
+   (if (== (get-metatype $p) Expression)
+       (if (tf:nil $p) False
+         (let ($head $_args) (decons-atom $p)
+           (if (=alpha $head part:match)
+               (if (if (== (size-atom $p) 2) True (== (size-atom $p) 3))
+                   (== (__cetta_lib_part on) True)
+                   False)
+               (=alpha $head tf:part-at))))
+       False))
+
+; (tf:p3 P A ADDRESSED) of (part:match P [A]): A, where it is not given, a variable of
+; its own, and whether it is given.
+(= (tf:part-operands $m)
+   (let ($_h $args) (decons-atom $m)
+     (let ($p $rest) (decons-atom $args)
+       (if (tf:nil $rest)
+           (tf:p3 $p $_address False)
+           (let ($a $_none) (decons-atom $rest) (tf:p3 $p $a True))))))
+
+; Whether a part holds no variable, asked of the host: a walk of the part here would
+; take a subterm headed by Error for an error.
+(= (tf:part-value $x) (__cetta_lib_part ground $x))
+
+; Where A is given, the address binds the stored atom, which then holds no variable.
+(= (tf:addressable $addressed $w) (if $addressed (tf:part-value $w) True))
+
+(= (tf:part-access $space $mode $s $p $rest $fp $template $phase)
+   (let ($head $_args) (decons-atom $p)
+     (if (=alpha $head tf:part-at)
+         (tf:part-guided $space $mode $s $p $rest $fp $template $phase)
+         (tf:part-walk $space $mode $s $p $rest $fp $template $phase))))
+
+; Each part of each stored atom of S: P matched against the part, A against its
+; address, one way: a part that holds a variable is not met (matching it would bind
+; the variable), its own parts that hold none are, and with A given no part of an
+; atom that holds one is.
+(= (tf:part-walk $space $mode $s $m $rest $fp $template $phase)
+   (let (tf:p3 $p $a $addressed) (tf:part-operands $m)
+     (match $s $w
+       (if (tf:addressable $addressed $w)
+           (let $parts (__cetta_lib_part parts $w tf:pp)
+             (let (tf:pp $path $part) (superpose $parts)
+               (if (tf:part-value $part)
+                   (unify $p $part
+                     (unify $a ($w $path)
+                       (tf:part-step $space $mode $s $w $path $rest $fp $template $phase)
+                       (empty))
+                     (empty))
+                   (empty))))
+           (empty)))))
+
+; The part its proposal met, in each stored atom that is that atom: alpha-equal to it,
+; never one the atom would narrow by binding a variable it holds.
+(= (tf:part-guided $space $mode $s $g $rest $fp $template $phase)
+   (let ($_h $args) (decons-atom $g)
+     (let ($w0 $args2) (decons-atom $args)
+       (let ($path $args3) (decons-atom $args2)
+         (let ($m $_none) (decons-atom $args3)
+           (let (tf:p3 $p $a $addressed) (tf:part-operands $m)
+             (match $s $w
+               (if (if (=alpha $w $w0) (tf:addressable $addressed $w0) False)
+                   (let $part (__cetta_lib_part at $w0 $path)
+                     (if (tf:part-value $part)
+                         (unify $p $part
+                           (unify $a ($w0 $path)
+                             (tf:part-step $space $mode $s $w0 $path $rest $fp $template $phase)
+                             (empty))
+                           (empty))
+                         (empty)))
+                   (empty)))))))))
+
+(= (tf:part-step $space $mode $s $w $path $rest $fp $template $phase)
+   (let $use (if (== $mode take) tf:part-take tf:part-read)
+     (let $at (tf:pair $w $path)
+       (let $entry (tf:triple $use $s $at)
+         (let $fp2 (cons-atom $entry $fp)
+           (tf:walk $space $rest $fp2 $template $phase))))))
+
+(= (tf:pair $a $b)
+   (let $t (cons-atom $b ()) (cons-atom $a $t)))
 
 ;; ---- validation -------------------------------------------------------------------
 ; The footprint of a candidate is its kernel's, then each firing's in firing order.
@@ -680,11 +831,64 @@
 (= (tf:entry-valid $e $all)
    (let ($mode $s $a) $e
      (if (== $mode take)
-         (let $need (tf:count $e $all)
-           (let $readentry (tf:triple read $s $a)
-             (let $read (tf:count $readentry $all)
-               (>= (tf:stored $s $a) (+ $need (if (> $read 0) 1 0))))))
-         True)))
+         (tf:copies-valid $s $a $all)
+         (if (== $mode tf:part-take)
+             (let ($w $_path) $a (tf:copies-valid $s $w $all))
+             True))))
+
+; W is stored in S with the copies ALL takes of it, whole and in the occurrences
+; whose parts it takes, plus one where ALL also reads it, whole or a part of it.
+(= (tf:copies-valid $s $w $all)
+   (let $take (tf:triple take $s $w)
+     (let $takes (tf:count $take $all)
+       (let $paths (tf:edit-paths $s $w $all ())
+         (let $edits (tf:occurrences-of $paths ())
+           (let $read (tf:triple read $s $w)
+             (let $reads (+ (tf:count $read $all) (tf:part-reads $s $w $all))
+               (>= (tf:stored $s $w) (+ (+ $takes $edits) (if (> $reads 0) 1 0))))))))))
+
+; The paths of ALL's takes of parts of W in S, in footprint order.
+(= (tf:edit-paths $s $w $all $acc)
+   (if (tf:nil $all) (tf:rev-onto $acc ())
+     (let ($e $more) (decons-atom $all)
+       (let ($mode $es $at) $e
+         (if (if (== $mode tf:part-take) (=alpha $es $s) False)
+             (let ($ew $path) $at
+               (if (=alpha $ew $w)
+                   (let $acc2 (cons-atom $path $acc) (tf:edit-paths $s $w $more $acc2))
+                   (tf:edit-paths $s $w $more $acc)))
+             (tf:edit-paths $s $w $more $acc))))))
+
+; How many occurrences the PATHS are parts of: each joins the first group whose
+; paths are all apart from it, GROUPS so far.
+(= (tf:occurrences-of $paths $groups)
+   (if (tf:nil $paths) (size-atom $groups)
+     (let ($path $more) (decons-atom $paths)
+       (let $pairs-of (tf:edit-join $groups none none $path none)
+         (tf:occurrences-of $more $pairs-of)))))
+
+(= (tf:part-reads $s $w $all)
+   (if (tf:nil $all) 0
+     (let ($e $more) (decons-atom $all)
+       (let ($mode $es $at) $e
+         (let $n (tf:part-reads $s $w $more)
+           (if (if (== $mode tf:part-read) (=alpha $es $s) False)
+               (let ($ew $_path) $at (if (=alpha $ew $w) (+ $n 1) $n))
+               $n))))))
+
+; Whether two paths are apart: neither begins the other.
+(= (tf:apart $p $q)
+   (if (tf:nil $p) False
+     (if (tf:nil $q) False
+       (let ($x $ps) (decons-atom $p)
+         (let ($y $qs) (decons-atom $q)
+           (if (== $x $y) (tf:apart $ps $qs) True))))))
+
+(= (tf:all-apart $pairs $path)
+   (if (tf:nil $pairs) True
+     (let ($pair $more) (decons-atom $pairs)
+       (let ($p $_m) $pair
+         (if (tf:apart $p $path) (tf:all-apart $more $path) False)))))
 
 (= (tf:valid-now $all $todo)
    (if (tf:nil $todo) True
@@ -695,7 +899,9 @@
    (let ($mode $s $a) $e
      (case $mode
        ((take (tf:entry-valid $e $all))
+        (tf:part-take (tf:entry-valid $e $all))
         (read (> (tf:stored $s $a) 0))
+        (tf:part-read (let ($w $_path) $a (> (tf:stored $s $w) 0)))
         (tf:asked-absent (let $found (collapse (match $s $a found)) (tf:nil $found)))
         (tf:asked-unique (let $found (collapse (match $s $a found)) (== (size-atom $found) 1)))
         (tf:asked-collect
@@ -713,31 +919,174 @@
 ; in the order they left, removes every atom it made, newest first, and the firing
 ; answers that Error.  HE's remove-atom removes one copy, so a firing removes
 ; exactly the copies it takes.
-(= (tf:commit $ok $into)
+(= (tf:commit $ok $into $template)
    (let (tf:ok $distinct $fp $firings) $ok
      (let $takes (if $distinct (tf:takes-of $fp) (tf:copies-taken $fp $fp ()))
        (let $instances (tf:firing-instances $firings)
-         (let $refusal (tf:admit $takes $instances $into)
-           (if-error $refusal $refusal
-             (let $taken (tf:take-all $takes ())
-               (if-error $taken $taken
-                 (if (== $into tf:caller) (tf:fired $instances)
-                   (let (tf:into $comma $destination) $into
-                     (let $made (tf:split $comma $instances)
-                       (tf:make-all $destination $made () $takes))))))))))))
+         (let $edits (tf:edits $fp $instances $into $template)
+           (if-error $edits $edits
+             (let $edit-refusal (tf:admit-edits $edits $template)
+               (if-error $edit-refusal $edit-refusal
+                 (let $refusal (tf:admit $takes $instances $into)
+                   (if-error $refusal $refusal
+                     (let $taken (tf:take-all $takes ())
+                       (if-error $taken $taken
+                         (let $edited (tf:edit-all $edits $takes $template)
+                           (if-error $edited $edited
+                             (if (== $into tf:caller) (tf:fired $instances)
+                               (let (tf:into $comma $destination) $into
+                                 (let $made (tf:split $comma $instances)
+                                   (tf:make-all $destination $made () $takes))))))))))))))))))
+
+; The firing's edits, (S W PAIRS) each: its takes of parts, in footprint order, filled
+; one each by the atoms it makes, PAIRS each part's (PATH MADE), grouped into the
+; occurrences they are in.  An Error where the atoms it makes do not fill them, or it
+; has a destination.
+(= (tf:edits $fp $instances $into $template)
+   (let $parts (tf:part-takes $fp)
+     (if (tf:nil $parts) ()
+       (if (== $into tf:caller)
+           (let $comma (tf:comma $template)
+             (let $made (tf:split $comma $instances)
+               (let $k (size-atom $parts)
+                 (let $n (size-atom $made)
+                   (if (== $n $k)
+                       (tf:edit-groups $parts $made ())
+                       (Error $template (PartTakesMakes $k $n)))))))
+           (Error $template PartTakeIntoDestination)))))
+
+(= (tf:part-takes $fp)
+   (if (tf:nil $fp) ()
+     (let ($e $more) (decons-atom $fp)
+       (let ($mode $_s $_a) $e
+         (let $tail (tf:part-takes $more)
+           (if (== $mode tf:part-take) (cons-atom $e $tail) $tail))))))
+
+; PARTS, each (tf:part-take S (W PATH)), paired in order with MADE and joined to
+; GROUPS.
+(= (tf:edit-groups $parts $made $groups)
+   (if (tf:nil $parts) $groups
+     (let ($e $more) (decons-atom $parts)
+       (let ($m $made2) (decons-atom $made)
+         (let ($_use $s $at) $e
+           (let ($w $path) $at
+             (let $groups2 (tf:edit-join $groups $s $w $path $m)
+               (tf:edit-groups $more $made2 $groups2))))))))
+
+; GROUPS, each (S W PAIRS), with (PATH M) joined to the first group of W in S whose
+; paths are all apart from PATH, or to a new group last.
+(= (tf:edit-join $groups $s $w $path $m)
+   (let $pair (tf:pair $path $m)
+     (if (tf:nil $groups)
+         (let $pairs (cons-atom $pair ())
+           (let $g (tf:triple $s $w $pairs) (cons-atom $g ())))
+         (let ($g $rest) (decons-atom $groups)
+           (let ($gs $gw $pairs) $g
+             (if (if (=alpha $gs $s) (if (=alpha $gw $w) (tf:all-apart $pairs $path) False) False)
+                 (let $last (cons-atom $pair ())
+                   (let $pairs2 (tf:append $pairs $last)
+                     (let $g2 (tf:triple $gs $gw $pairs2) (cons-atom $g2 $rest))))
+                 (let $rest2 (tf:edit-join $rest $s $w $path $m) (cons-atom $g $rest2))))))))
+
+; W with each (PATH MADE) of PAIRS made, the paths being apart.
+(= (tf:edited $w $pairs)
+   (if (tf:nil $pairs) $w
+     (let ($pair $more) (decons-atom $pairs)
+       (let ($path $m) $pair
+         (let $w2 (__cetta_lib_part replace $w $path $m)
+           (tf:edited $w2 $more))))))
+
+; Each edit's writes asked first: the take of its atom and the make of its version,
+; alone and as the space will hold it; then whether each has an occurrence of its
+; own space to be written in, and its batch applies there.
+(= (tf:admit-edits $groups $template)
+   (let $each (tf:admit-each-edit $groups)
+     (if-error $each $each
+       (if (tf:nil $groups) tf:admitted
+         (let $listed (tf:edit-list $groups ())
+           (let ($where) (collapse (__cetta_lib_part admit-edits $listed))
+             (if (tf:nil $where) tf:admitted (Error $template $where))))))))
+
+(= (tf:admit-each-edit $groups)
+   (if (tf:nil $groups) tf:admitted
+     (let ($g $more) (decons-atom $groups)
+       (let ($s $w $pairs) $g
+         (let $v (tf:edited $w $pairs)
+           (let ($taken) (collapse (__cetta_lib_transform_admit remove-atom $s $w))
+             (if-error $taken $taken
+               (let ($made) (collapse (__cetta_lib_transform_admit add-atom $s $v))
+                 (if-error $made $made
+                   (let $take (tf:pair $s $w)
+                     (let $takes (cons-atom $take ())
+                       (let $versions (cons-atom $v ())
+                         (let $question (tf:pair $versions $takes)
+                           (let ($together) (collapse (__cetta_lib_transform_admit add-atoms $s $question))
+                             (if-error $together $together (tf:admit-each-edit $more))))))))))))))))
+
+; The edits written, after the takes: each (S W SKIP PAIRS), SKIP the edits of W in S
+; before it that left W as it was, whose occurrences the write passes over.  One the
+; space refuses undoes the edits before it and puts back what the takes took.
+(= (tf:edit-all $groups $takes $template)
+   (if (tf:nil $groups) tf:edited-all
+     (let $listed (tf:edit-list $groups ())
+       (let ($answer) (collapse (__cetta_lib_part edit-all $listed))
+         (if (tf:nil $answer) tf:edited-all
+           (let $_back (tf:add-each $takes) (Error $template $answer)))))))
+
+(= (tf:edit-list $groups $done)
+   (if (tf:nil $groups) ()
+     (let ($g $more) (decons-atom $groups)
+       (let ($s $w $pairs) $g
+         (let $v (tf:edited $w $pairs)
+           (let $skip (tf:unchanged-before $done $s $w)
+             (let $t1 (cons-atom $pairs ())
+               (let $t2 (cons-atom $skip $t1)
+                 (let $t3 (cons-atom $w $t2)
+                   (let $item (cons-atom $s $t3)
+                     (let $seen (tf:triple $s $w $v)
+                       (let $done2 (cons-atom $seen $done)
+                         (let $tail (tf:edit-list $more $done2) (cons-atom $item $tail))))))))))))))
+
+(= (tf:unchanged-before $done $s $w)
+   (if (tf:nil $done) 0
+     (let ($d $more) (decons-atom $done)
+       (let ($ds $dw $dv) $d
+         (let $n (tf:unchanged-before $more $s $w)
+           (if (if (=alpha $ds $s) (if (=alpha $dw $w) (=alpha $dv $w) False) False)
+               (+ $n 1) $n))))))
 
 ; The first Error among the commit's writes, asked before any is made: each atom it
-; makes in a destination space, in the order it makes them, then each copy it
-; takes, in the order it takes them; tf:admitted when the host refuses none.  The
-; host answers () for a write it admits and the Error the write would answer for
-; one it refuses; a host without the question leaves the call as it is, which is no
-; Error.  Each answer is collected, so an Error is a value here.
+; makes in a destination space, in the order it makes them, then those atoms
+; together, as the destination will hold them when each is made (a map refuses a key
+; another atom then holds), then each copy it takes, in the order it takes them;
+; tf:admitted when the host refuses none.  The host answers () for a write it admits
+; and the Error the write would answer for one it refuses; a host without the
+; question leaves the call as it is, which is no Error.  Each answer is collected,
+; so an Error is a value here.
 (= (tf:admit $takes $instances $into)
    (if (== $into tf:caller) (tf:admit-takes $takes)
      (let (tf:into $comma $destination) $into
        (let $made (tf:split $comma $instances)
          (let $refusal (tf:admit-makes $destination $made)
-           (if-error $refusal $refusal (tf:admit-takes $takes)))))))
+           (if-error $refusal $refusal
+             (let $together (tf:admit-together $destination $made $takes)
+               (if-error $together $together (tf:admit-takes $takes)))))))))
+
+; The makes together, the takes' atoms with the spaces they leave, each (FROM ATOM).
+(= (tf:admit-together $d $made $takes)
+   (let $taken (tf:taken-from $takes)
+     (let $tail (cons-atom $taken ())
+       (let $question (cons-atom $made $tail)
+         (let ($answer) (collapse (__cetta_lib_transform_admit add-atoms $d $question))
+           (if-error $answer $answer tf:admitted))))))
+
+(= (tf:taken-from $takes)
+   (if (tf:nil $takes) ()
+     (let ($e $more) (decons-atom $takes)
+       (let ($_m $s $a) $e
+         (let $last (cons-atom $a ())
+           (let $pair (cons-atom $s $last)
+             (let $tail (tf:taken-from $more) (cons-atom $pair $tail))))))))
 
 (= (tf:admit-makes $d $atoms)
    (if (tf:nil $atoms) tf:admitted

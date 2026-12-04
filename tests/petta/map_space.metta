@@ -1,11 +1,11 @@
-; A map space holds at most one row for each key (PeTTa: a refused add raises
+; A map space holds at most one atom for each key (PeTTa: a refused add raises
 ; its Error, caught here).  The key of an expression
 ; of two elements or more is its first element; the key of any other atom
 ; is the atom itself; keys that differ only in variable names are one key.
-; Adding a row the map holds already, or an alpha-variant of it, changes
-; nothing.  A row whose key another row holds is refused (DuplicateKey)
-; under the policy refuse, the default, and replaces that row in its place
-; under replace.  Rows stand in the order their keys were first added; a
+; Adding an atom the map holds already, or an alpha-variant of it, changes
+; nothing.  An atom whose key another atom holds is refused (DuplicateKey)
+; under the policy refuse, the default, and replaces that atom in its place
+; under replace.  Atoms stand in the order their keys were first added; a
 ; read answers in that order, oldest first.
 
 ; Insert: fresh keys append, in order.
@@ -15,21 +15,21 @@
 !(add-atom &m (plum 3))
 !(inserted (collapse (get-atoms &m)))
 
-; The same row again changes nothing, as in a set.
+; The same atom again changes nothing, as in a set.
 !(add-atom &m (pear 2))
-!(held (let $rows (collapse (get-atoms &m)) (size-atom $rows)))
+!(held (let $atoms (collapse (get-atoms &m)) (size-atom $atoms)))
 
-; Refusal: another row holds the key; the map stays as it was.
+; Refusal: another atom holds the key; the map stays as it was.
 !(refused (case (catch (add-atom &m (pear 20))) (((Error $call $why) $why) ($ok added))))
 !(after-refusal (collapse (match &m (pear $v) $v)))
 
-; A match reads the rows in order: by key, by value, all of them.
+; A match reads the atoms in order: by key, by value, all of them.
 !(by-key (collapse (match &m (plum $v) $v)))
 !(by-value (collapse (match &m ($k 2) $k)))
-!(all-rows (collapse (match &m ($k $v) ($k $v))))
-!(no-row (collapse (match &m (fig $v) $v)))
+!(all-atoms (collapse (match &m ($k $v) ($k $v))))
+!(no-atom (collapse (match &m (fig $v) $v)))
 
-; remove-atom takes the row away and frees its key; the rows close up and
+; remove-atom takes the atom away and frees its key; the atoms close up and
 ; the key added again stands last.
 !(remove-atom &m (pear 2))
 !(removed (collapse (get-atoms &m)))
@@ -38,7 +38,7 @@
 !(remove-atom &m (apple 99))
 !(not-held (collapse (get-atoms &m)))
 
-; Replace: the row whose key is held takes its place in the order.
+; Replace: the atom whose key is held takes its place in the order.
 !(bind! &r (new-space map replace))
 !(add-atom &r (x 1))
 !(add-atom &r (y 2))
@@ -51,7 +51,7 @@
 !(declared-refuse (case (catch (add-atom &d (x 2))) (((Error $call $why) $why) ($ok added))))
 !(unknown-policy (case (catch (new-space map keep)) (((Error $call $why) $why) ($ok made))))
 
-; Keys: a longer row is keyed by its first element; an atom that is no such
+; Keys: a longer atom is keyed by its first element; an atom that is no such
 ; expression is its own key; open keys are one key up to variable names.
 !(bind! &k (new-space map))
 !(add-atom &k (edge a b))
@@ -61,7 +61,7 @@
 !(own-key (case (catch (add-atom &k (lone 5))) (((Error $call $why) $why) ($ok added))))
 !(add-atom &k ($x seven))
 !(add-atom &k ($y seven))
-!(alpha-variant (let $rows (collapse (match &k ($v seven) $v)) (size-atom $rows)))
+!(alpha-variant (let $atoms (collapse (match &k ($v seven) $v)) (size-atom $atoms)))
 !(open-key (case (catch (add-atom &k ($z eight))) (((Error $call $why) $why) ($ok added))))
 
 ; Shapes: maps whose keys are names added in the same order share one
@@ -110,10 +110,10 @@
 !(add-atom &s (x 1))
 !(add-atom &s (y 2))
 !(add-atom &s (x 10))
-!(strict-rows (collapse (match &s ($k $v) ($k $v))))
+!(strict-atoms (collapse (match &s ($k $v) ($k $v))))
 
-; A map whose rows hold spaces made as it fills (rows the term universe keeps
-; no record of, whose keys are entries of their own) keeps every row and
+; A map whose atoms hold spaces made as it fills (atoms the term universe keeps
+; no record of, whose keys are entries of their own) keeps every atom and
 ; finds every key through the universe's collections.
 !(bind! &spaces (new-space map replace))
 (= (fill-spaces $i $n)

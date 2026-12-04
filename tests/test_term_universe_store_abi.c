@@ -753,6 +753,14 @@ void space_match_backend_note_remove(Space *s) {
     (void)s;
 }
 
+void space_match_backend_note_replace(Space *s, CettaIndex raw,
+                                      AtomId old_id, AtomId new_id) {
+    (void)s;
+    (void)raw;
+    (void)old_id;
+    (void)new_id;
+}
+
 void space_match_backend_note_swap_remove(Space *s, CettaIndex removed_row,
                                           AtomId removed_id,
                                           CettaIndex moved_from,
@@ -2124,7 +2132,9 @@ static void test_variable_record_holds_epoch_once(void) {
 
 /* A universe record's hash32 is its atom's structural hash, a computed zero
  * spelled alike: a leaf and an expression whose hashes fold to zero, a
- * string and a nested expression are each found again by their atoms. */
+ * string, floats (a NaN, the two zeros, floats whose low halves agree) and
+ * nested expressions are each found again by their atoms, and a view of a
+ * record, which takes the record's hash as its own, hashes as the atom. */
 static uint32_t test_integer_hashing_to(uint32_t target) {
     uint32_t h = 5381u;
     h = (h * 33u) ^ (uint32_t)ATOM_GROUNDED;
@@ -2162,12 +2172,20 @@ static void test_record_hash_is_atom_hash(void) {
         zero, zero_expr,
         atom_expr2(&arena, atom_symbol(&arena, "g"), zero_expr),
         atom_string(&arena, "a message"),
+        atom_float(&arena, 1.5), atom_float(&arena, 0.5),
+        atom_float(&arena, 0.0), atom_float(&arena, -0.0),
+        atom_float(&arena, NAN), atom_float(&arena, 1e-300),
+        atom_expr2(&arena, f, atom_float(&arena, 1.5)),
+        atom_expr2(&arena, atom_symbol(&arena, "g"),
+                   atom_expr2(&arena, f, atom_float(&arena, -0.0))),
     };
     for (size_t i = 0u; i < sizeof(atoms) / sizeof(atoms[0]); i++) {
         AtomId id = term_universe_store_atom_id(&universe, NULL, atoms[i]);
         assert(id != CETTA_ATOM_ID_NONE);
         assert(tu_hash32(&universe, id) == atom_hash(atoms[i]));
         assert(term_universe_lookup_atom_id(&universe, atoms[i]) == id);
+        Atom *view = term_universe_view_atom(&universe, &arena, id);
+        assert(view && atom_hash(view) == atom_hash(atoms[i]));
     }
     term_universe_free(&universe);
     arena_free(&persistent);

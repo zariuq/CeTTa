@@ -10,6 +10,8 @@
 #include "stats.h"
 #include "symbol.h"
 #include "term_equality.h"
+#include "term_parts.h"
+#include "space_parts.h"
 #include "term_universe.h"
 #include "generated/transform_engine_names.generated.h"
 
@@ -187,6 +189,9 @@ typedef enum {
     TF_COLLECT,
     TF_LET,
     TF_AS,             /* a branch's pattern unified with the atom its proposal matched */
+    TF_EDIT,           /* a footprint's take of a part: the stored atom it is
+                        * in is edited where it stands (transform_core.h,
+                        * parts) */
 } TfKind;
 
 typedef struct {
@@ -199,11 +204,17 @@ typedef struct {
     bool exact;        /* a branch's read or take of the atom its proposal
                         * matched: it meets the stored atoms that are that
                         * atom, not those the atom unifies with */
+    /* A read or take of (part:match P [A]) (PART): PATTERN is P, matched at
+     * any part of a stored atom, EXPRESSION is A, or NULL, and, guided
+     * (exact), GUIDE is (tf:part ATOM PATH), the stored atom and the path its
+     * proposal met. */
+    bool part;
     union {
         Atom *collection; /* collect: the collection pattern */
         Atom *preferred;  /* guided let: proposal answer tried first */
+        Atom *guide;      /* guided part: (tf:part ATOM PATH) */
     };
-    Atom *expression;  /* let: the code */
+    Atom *expression;  /* let: the code; a part: its address pattern */
 } TfConjunct;
 
 typedef struct {
@@ -215,6 +226,7 @@ typedef struct {
     bool has_bound;    /* an `all` or a `once` met: propose_len is set */
     bool has_let;
     bool held_lets;
+    bool has_parts;    /* a read or take of parts */
     Atom *default_space; /* the space a conjunct that names none reads */
 } TfPlan;
 
@@ -339,6 +351,38 @@ static bool tf_joint_readable(TfConjunct *conjunct) {
     return true;
 }
 
+/* (part:match P) or (part:match P A): the module part's pattern of a read
+ * or a take of parts. */
+static bool tf_part_match_pattern(const Atom *p) {
+    return p && p->kind == ATOM_EXPR &&
+           (p->expr.len == 2u || p->expr.len == 3u) &&
+           atom_is_symbol(p->expr.elems[0], "part:match");
+}
+
+/* CONJUNCT's pattern read as one of parts, where the session imported the
+ * module part. */
+static bool tf_part_pattern(const TfPlanner *planner, TfConjunct *conjunct) {
+    Atom *p = conjunct->pattern;
+    if (!planner->host->parts || !tf_part_match_pattern(p))
+        return false;
+    conjunct->part = true;
+    conjunct->pattern = p->expr.elems[1];
+    conjunct->expression = p->expr.len == 3u ? p->expr.elems[2] : NULL;
+    return true;
+}
+
+/* (tf:part ATOM PATH): a guide's entry for a part, the stored atom it is
+ * in and its path. */
+static bool tf_part_guide(Atom *where, Atom **whole_out, Atom **path_out) {
+    if (!where || where->kind != ATOM_EXPR || where->expr.len != 3u ||
+        !atom_is_symbol(where->expr.elems[0], "tf:part") ||
+        where->expr.elems[2]->kind != ATOM_EXPR)
+        return false;
+    *whole_out = where->expr.elems[1];
+    *path_out = where->expr.elems[2];
+    return true;
+}
+
 static bool tf_resolve(const TfPlanner *planner, TfConjunct *conjunct) {
     conjunct->space = NULL;
     /* Cache a pure lookup only. A space may be supplied or rebound by an
@@ -457,6 +501,12 @@ static bool tf_plan_list(const TfPlanner *planner, TfPlan *plan,
                 !tf_resolve(planner, &conjunct))
                 return false;
             conjunct.kind = conjunct.access;
+            if (tf_part_pattern(planner, &conjunct)) {
+                /* A binding theory of its own reads whole atoms only. */
+                if (planner->host->logic)
+                    return false;
+                plan->has_parts = true;
+            }
             break;
         }
         if (!tf_plan_push(plan, conjunct))
@@ -545,6 +595,19 @@ static bool tf_plan_select(const TfPlanner *planner, TfPlan *plan,
                 if (!entry || !atom_is_symbol_id(entry->expr.elems[0], g_builtin_syms.let))
                     return false;
                 c.preferred = entry->expr.elems[2];
+            } else if (c.part) {
+                /* The part its proposal met: that stored atom, at that
+                 * path, its pattern and address matched again there. */
+                Atom *entry = tf_guide_entry(&guide), *where = NULL;
+                Atom *whole = NULL, *path = NULL;
+                TfMode mode = entry ? tf_mode(entry) : TF_MODE_PLAIN;
+                if ((mode != TF_MODE_READ && mode != TF_MODE_TAKE) ||
+                    !tf_locate(planner, entry, &c.access, &c.space_ref, &where) ||
+                    !tf_part_guide(where, &whole, &path))
+                    return false;
+                c.guide = where;
+                c.kind = c.access;
+                c.exact = true;
             } else if (c.kind == TF_READ || c.kind == TF_TAKE || c.kind == TF_AS) {
                 bind = c.kind == TF_AS ? c.expression : c.pattern;
                 Atom *entry = tf_guide_entry(&guide);
@@ -599,6 +662,9 @@ typedef struct {
     Atom *atom;            /* a condition: the pattern it asked, under the
                             * firing's bindings; a collect's
                             * (PATTERN COLLECTION) */
+    Atom *path;            /* a read of a part, or a take of one (TF_EDIT):
+                            * its path in ATOM, a list of positions; NULL
+                            * for a whole atom */
 } TfEntry;
 
 static inline bool tf_condition_kind(TfKind kind) {
@@ -647,7 +713,9 @@ typedef struct {
     Atom *stored;           /* the stored atom the match being visited met,
                              * when it has variables: what a read or take of
                              * it reads or takes, whatever the pattern made
-                             * of its variables */
+                             * of its variables; for a part, always */
+    Atom *part_path;        /* the path of the part the match being visited
+                             * met, a list of positions */
     bool extension;         /* proposing the firings of an `all` */
     bool bag;               /* the consumer takes every answer as a bag: the
                              * order of the matches is free */
@@ -954,6 +1022,300 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
     return status;
 }
 
+/* The parts of CANDIDATE, a stored atom whose record in UNIVERSE is ROOT,
+ * that conjunct C's pattern matches, each visited (tf_each_part). */
+typedef struct {
+    CettaExprIndex ports;
+    CettaExprIndex next;
+    AtomId node;
+    const CettaTermHdr *header;
+    Atom *atom;
+} TfPartFrame;
+
+static TfStatus tf_part_visit(TfFire *f, const TfConjunct *c, Atom *candidate,
+                              Atom *part, Atom *path, TfVisit visit,
+                              void *data) {
+    Atom *whole = NULL, *guided = NULL;
+    if (c->exact && tf_part_guide(c->guide, &whole, &guided) &&
+        !atom_eq(path, guided))
+        return TF_CONTINUE;
+    uint32_t mark = bindings_builder_save(&f->builder);
+    TfStatus status = TF_CONTINUE;
+    Atom *address = c->expression ? atom_expr2(f->scratch, candidate, path) : NULL;
+    if (c->expression && !address) {
+        status = f->effects ? TF_ERROR : TF_FAIL;
+    } else if (tf_unify(f, c->pattern, part) &&
+               (!c->expression || tf_unify(f, c->expression, address))) {
+        Atom *outer = f->stored, *outer_path = f->part_path;
+        f->stored = candidate;
+        f->part_path = path;
+        status = visit(f, data);
+        f->stored = outer;
+        f->part_path = outer_path;
+    }
+    bindings_builder_rollback(&f->builder, mark);
+    return status;
+}
+
+static TfStatus tf_each_part_of(TfFire *f, const TfConjunct *c, Atom *candidate,
+                                const TermUniverse *universe, AtomId root,
+                                TfVisit visit, void *data) {
+    TfPartFrame inline_frames[16];
+    TfPartFrame *frames = inline_frames;
+    size_t depth = 0u, cap = 16u;
+    Atom *inline_positions[16];
+    Atom **positions = inline_positions;
+    TfStatus status = TF_CONTINUE;
+    AtomId node = root;
+    Atom *atom = candidate;
+    for (;;) {
+        /* A part that holds a variable is not met: the match is one way
+         * (transform_core.h, parts).  Its own parts may be. */
+        if (!atom_has_vars(atom)) {
+            Atom *path = depth ? atom_expr(f->scratch, positions, (CettaExprLen)depth)
+                               : atom_unit(f->scratch);
+            if (!path) { status = f->effects ? TF_ERROR : TF_FAIL; break; }
+            status = tf_part_visit(f, c, candidate, atom, path, visit, data);
+            if (status != TF_CONTINUE)
+                break;
+        }
+        /* Its ports, where a path may enter it (term_parts.h), the atom
+         * read beside the record it mirrors. */
+        const CettaTermHdr *header = NULL;
+        CettaExprLen ports = 0u;
+        if (universe && node != CETTA_ATOM_ID_NONE &&
+            cetta_part_node_ports(universe, node, &header, &ports) && ports &&
+            atom->kind == ATOM_EXPR && atom->expr.len == ports + 1u) {
+            if (depth == cap) {
+                size_t next = cap * 2u;
+                TfPartFrame *grown = frames == inline_frames
+                    ? cetta_malloc(next * sizeof(*grown))
+                    : cetta_realloc(frames, next * sizeof(*grown));
+                Atom **grown_positions = grown ? (positions == inline_positions
+                    ? cetta_malloc(next * sizeof(*grown_positions))
+                    : cetta_realloc(positions, next * sizeof(*grown_positions))) : NULL;
+                if (grown && frames == inline_frames)
+                    memcpy(grown, inline_frames, depth * sizeof(*grown));
+                if (grown)
+                    frames = grown;
+                if (grown_positions && positions == inline_positions)
+                    memcpy(grown_positions, inline_positions, depth * sizeof(*grown_positions));
+                if (grown_positions)
+                    positions = grown_positions;
+                if (!grown || !grown_positions) { status = f->effects ? TF_ERROR : TF_FAIL; break; }
+                cap = next;
+            }
+            frames[depth++] = (TfPartFrame){ports, 0u, node, header, atom};
+        }
+        while (depth && frames[depth - 1u].next == frames[depth - 1u].ports)
+            depth--;
+        if (!depth)
+            break;
+        if (!tf_spend(f)) { status = TF_INTERRUPTED; break; }
+        TfPartFrame *frame = &frames[depth - 1u];
+        CettaExprIndex port = frame->next++;
+        positions[depth - 1u] = atom_int(f->scratch, (int64_t)port + 1);
+        node = cetta_part_port_child(universe, frame->header, port);
+        atom = frame->atom->expr.elems[port + 1u];
+        if (!positions[depth - 1u]) { status = f->effects ? TF_ERROR : TF_FAIL; break; }
+    }
+    if (frames != inline_frames)
+        free(frames);
+    if (positions != inline_positions)
+        free(positions);
+    return status;
+}
+
+/* ── Reads of parts narrowed by the containment index ──────────────────────
+ * A read or take of parts meets a part only where the pattern matches it,
+ * and a part that holds no variable (the match being one way) matches the
+ * pattern only if it holds, as a part, each ground term of the pattern at a
+ * port the pattern fixes, or is itself the pattern where the pattern is
+ * ground, and has the pattern's head.  So the stored atoms a read may meet
+ * reach such a term in the space's containment index (space_parts.h):
+ * those are read, in the order every atom is read, and no other.  A term is
+ * a key only where identity decides the dialect's equality with it and a
+ * match meets it only where it stands: a symbol, or a plain expression of
+ * such terms; and the index adds the atoms that hold a term it does not
+ * enter, whose parts a match may meet by what the index does not know.
+ *
+ * CETTA_TRANSFORM_PARTS_NARROW=0 reads every stored atom, the reference
+ * the tests compare with; =1 narrows a space of any size; otherwise a space
+ * of TF_PARTS_NARROW_MIN atoms or more is narrowed, a smaller one read
+ * whole, where the index would cost more than it saves. */
+enum { TF_PARTS_NARROW_MIN = 64u };
+
+static int tf_parts_narrow_policy(void) {
+    static _Thread_local int policy = -1;
+    if (policy < 0) {
+        const char *setting = getenv("CETTA_TRANSFORM_PARTS_NARROW");
+        policy = setting && strcmp(setting, "0") == 0 ? 0
+               : setting && strcmp(setting, "1") == 0 ? 1 : 2;
+    }
+    return policy;
+}
+
+/* An expression a match meets only in an expression of its head and length
+ * whose elements its own meet: one a path may enter, headed by a symbol. */
+static bool tf_parts_plain(const Atom *p) {
+    return p && p->kind == ATOM_EXPR && p->expr.len != 0u &&
+        p->expr.elems[0]->kind == ATOM_SYMBOL && !atom_is_carrier(p) &&
+        atom_petta_value_representation(p) == PETTA_VALUE_ORDINARY;
+}
+
+/* A ground term equal to itself alone that a match meets only where it
+ * stands: a symbol, or a plain expression of such terms. */
+static bool tf_parts_exact(const Atom *t, unsigned depth) {
+    if (t->kind == ATOM_SYMBOL)
+        return true;
+    if (depth >= 64u || atom_has_vars(t) || !tf_parts_plain(t))
+        return false;
+    for (CettaExprLen i = 0u; i < t->expr.len; i++)
+        if (!tf_parts_exact(t->expr.elems[i], depth + 1u))
+            return false;
+    return true;
+}
+
+/* The first exact term at a port of P, in preorder, through plain
+ * expressions: every part P meets holds it at the same path. */
+static const Atom *tf_parts_port_key(const Atom *p, unsigned depth) {
+    if (depth >= 64u || !tf_parts_plain(p))
+        return NULL;
+    for (CettaExprLen i = 1u; i < p->expr.len; i++) {
+        const Atom *e = p->expr.elems[i];
+        const Atom *key = !atom_has_vars(e)
+            ? (tf_parts_exact(e, depth + 1u) ? e : NULL)
+            : tf_parts_port_key(e, depth + 1u);
+        if (key)
+            return key;
+    }
+    return NULL;
+}
+
+/* PATTERN's key in UNIVERSE: the pattern itself where it is exact, else a
+ * term at a port, else its head (*HEADED_OUT).  False when it has none. */
+static bool tf_parts_key(const TermUniverse *universe, const Atom *pattern,
+                         AtomId *key_out, bool *headed_out) {
+    const Atom *key = NULL;
+    bool headed = false;
+    if (!atom_has_vars(pattern) && tf_parts_exact(pattern, 0u))
+        key = pattern;
+    else if (!(key = tf_parts_port_key(pattern, 0u)) &&
+             tf_parts_plain(pattern)) {
+        key = pattern->expr.elems[0];
+        headed = true;
+    }
+    if (!key)
+        return false;
+    *key_out = term_universe_lookup_atom_id(universe, (Atom *)key);
+    *headed_out = headed;
+    return true;
+}
+
+/* SCAN opened over the stored atoms of SPACE that C's parts may meet, in
+ * the order every atom is read; false where the read is not narrowed. */
+static bool tf_parts_narrowed(TfFire *f, const TfConjunct *c, Space *space,
+                              SpaceMatchScan *scan) {
+    int policy = tf_parts_narrow_policy();
+    if (policy == 0 || !space->native.universe || space->overlay_base ||
+        space_has_dependencies(space) || space_is_priority(space) ||
+        atomic_load_explicit(&space->native.has_proof_image,
+                             memory_order_acquire) ||
+        (policy == 2 && space_length64(space) < TF_PARTS_NARROW_MIN))
+        return false;
+    Atom *pattern = atom_has_vars(c->pattern) ? tf_apply(f, c->pattern)
+                                              : c->pattern;
+    AtomId key = CETTA_ATOM_ID_NONE;
+    bool headed = false;
+    if (!pattern ||
+        !tf_parts_key(space->native.universe, pattern, &key, &headed))
+        return false;
+    /* The positions stand while the space is not written: one written
+     * between the question and the pin is read whole. */
+    uint64_t revision = space_revision(space);
+    CettaIndex *positions = NULL;
+    CettaCount count = 0u;
+    if (!space_parts_candidates(space, key, headed, &positions, &count))
+        return false;
+    if (space_match_scan_open_positions(scan, space, positions, count) !=
+        SPACE_MATCH_CURSOR_READY)
+        return false;
+    if (space_revision(space) != revision) {
+        space_match_scan_release(scan);
+        return false;
+    }
+    if (transform_trace())
+        fprintf(stderr, "[transform] parts narrowed: %llu of %llu atoms read\n",
+                (unsigned long long)count,
+                (unsigned long long)space_length64(space));
+    return true;
+}
+
+/* Each part of each stored atom of C's space that C's pattern matches, as a
+ * read or a take of (part:match P [A]) meets them (transform_core.h,
+ * parts): the stored atoms in the order `match` reads them and, in each,
+ * the parts at every path a path may enter, in preorder, the atom itself
+ * first, one way: a part that holds a variable is not met, nor, where C
+ * has an address pattern, any part of an atom that holds one.  VISIT sees
+ * the bindings the part's match adds, f->stored the stored atom and
+ * f->part_path the path.  Guided (exact), only the stored atoms that are
+ * C's atom, at C's path. */
+static TfStatus tf_each_part(TfFire *f, const TfConjunct *c, TfVisit visit,
+                             void *data) {
+    Space *space = c->space;
+    if (!space)
+        return TF_CONTINUE; /* an empty location */
+    Atom *whole = NULL, *guided = NULL;
+    if (c->exact && !tf_part_guide(c->guide, &whole, &guided))
+        return f->effects ? TF_ERROR : TF_FAIL;
+    SpaceMatchScan scan;
+    if (whole || !tf_parts_narrowed(f, c, space, &scan)) {
+        Atom *selected = whole ? whole
+            : atom_var_with_id(f->scratch, "stored", fresh_var_id());
+        if (!selected ||
+            space_match_scan_open(&scan, space, f->scratch, selected,
+                                  SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
+                SPACE_MATCH_CURSOR_READY)
+            return f->effects ? TF_ERROR : TF_FAIL;
+    }
+    const TermUniverse *universe = space_match_scan_universe(&scan);
+    TfStatus status = TF_CONTINUE;
+    for (;;) {
+        if (!tf_spend(f)) { status = TF_INTERRUPTED; break; }
+        SpaceMatchScanRow occurrence;
+        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &occurrence);
+        if (step == SPACE_MATCH_SCAN_END)
+            break;
+        if (step != SPACE_MATCH_SCAN_ROW) {
+            status = f->effects ? TF_ERROR : TF_FAIL;
+            break;
+        }
+        Atom *candidate = space_match_scan_row_stored(&scan, occurrence);
+        if (!candidate || (whole && !atom_alpha_eq(candidate, whole)))
+            continue;
+        /* An address binds the stored atom: one that holds a variable has
+         * no address a one-way match may bind. */
+        if (c->expression && atom_has_vars(candidate))
+            continue;
+        AtomId root = occurrence.id != CETTA_ATOM_ID_NONE ? occurrence.id
+            : universe ? term_universe_lookup_atom_id(universe, candidate)
+                       : CETTA_ATOM_ID_NONE;
+        if (atom_has_vars(candidate)) {
+            CettaFrameIdentity epoch = CETTA_FRAME_IDENTITY_NONE;
+            if (!cetta_frame_identity_scope_try(f->scope, &epoch) ||
+                !(candidate = atom_freshen_epoch(f->scratch, candidate, epoch))) {
+                status = f->effects ? TF_ERROR : TF_FAIL;
+                break;
+            }
+        }
+        status = tf_each_part_of(f, c, candidate, universe, root, visit, data);
+        if (status != TF_CONTINUE)
+            break;
+    }
+    space_match_scan_release(&scan);
+    return status;
+}
+
 typedef struct {
     Space *space;
     Atom **parts;
@@ -1206,7 +1568,7 @@ static TfStatus tf_native_legs(TfFire *f, size_t at, bool *handled) {
     for (size_t j = at; j < end && k < TF_NATIVE_LEGS; j++) {
         const TfConjunct *c = &f->plan.items[j];
         if ((c->kind != TF_READ && c->kind != TF_TAKE) || !c->space ||
-            c->exact || atom_has_vars(c->space_ref))
+            c->exact || c->part || atom_has_vars(c->space_ref))
             break;
         Atom *p = atom_has_vars(c->pattern) ? tf_apply(f, c->pattern) : c->pattern;
         if (!tf_native_leg_pattern(p))
@@ -1391,6 +1753,12 @@ static TfStatus tf_after_match(TfFire *f, void *data) {
     TfStep *step = data;
     Atom *matched = !step->conjunct->joint && f->stored
         ? f->stored : tf_apply(f, step->conjunct->pattern);
+    /* A part's entry is its stored atom and its path: a read reads the
+     * atom, a take edits it (TF_EDIT). */
+    TfKind access = step->conjunct->access;
+    Atom *path = step->conjunct->part ? f->part_path : NULL;
+    if (path && access == TF_TAKE)
+        access = TF_EDIT;
     size_t witness_origin = f->witness_len;
     uint32_t receipt = 0u;
     if (f->borrow_match && f->current_witness && f->witness_len < UINT32_MAX) {
@@ -1405,9 +1773,9 @@ static TfStatus tf_after_match(TfFire *f, void *data) {
     }
     if (!matched ||
         !tf_entries_push(&f->entries, (TfEntry){
-            .access = step->conjunct->access, .receipt = receipt,
+            .access = access, .receipt = receipt,
             .space_ref = step->conjunct->space_ref,
-            .space = step->conjunct->space, .atom = matched}))
+            .space = step->conjunct->space, .atom = matched, .path = path}))
         return f->effects ? TF_ERROR : TF_FAIL;
     TfStatus status = tf_walk(f, step->at + 1u);
     f->entries.len--;
@@ -1526,8 +1894,15 @@ static Atom *tf_proposal_atom(TfFire *f) {
             space_ref = atom_deep_copy(a, e->space_ref);
         }
         Atom *mode = e->access == TF_LET ? atom_symbol(a, "let")
-            : e->access == TF_TAKE ? take : read;
-        Atom *triple[3] = {mode, space_ref, atom_deep_copy(a, e->atom)};
+            : e->access == TF_TAKE || e->access == TF_EDIT ? take : read;
+        Atom *atom = atom_deep_copy(a, e->atom);
+        /* A part's: (tf:part ATOM PATH), the stored atom and the path. */
+        if (atom && e->path) {
+            Atom *where[3] = {atom_symbol(a, "tf:part"), atom,
+                              atom_deep_copy(a, e->path)};
+            atom = where[0] && where[2] ? atom_expr(a, where, 3u) : NULL;
+        }
+        Atom *triple[3] = {mode, space_ref, atom};
         guide[i] = atom_expr(a, triple, 3u);
         if (!guide[i])
             return NULL;
@@ -1653,7 +2028,7 @@ static bool tf_candidate_cursor_open(
         memset(cursor->levels, 0, count * sizeof(*cursor->levels));
     for (size_t i = 0u; ok && i < count; i++) {
         TfConjunct *c = &cursor->fire.plan.items[i];
-        if ((c->kind != TF_READ && c->kind != TF_TAKE) || c->joint ||
+        if ((c->kind != TF_READ && c->kind != TF_TAKE) || c->joint || c->part ||
             atom_has_vars(c->space_ref)) {
             ok = false;
             break;
@@ -2124,6 +2499,8 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
     switch (c->kind) {
     case TF_READ:
     case TF_TAKE: {
+        if (c->part)
+            return tf_each_part(f, c, tf_after_match, &step);
         bool handled = false;
         TfStatus status = tf_native_legs(f, at, &handled);
         if (handled)
@@ -2334,6 +2711,8 @@ static TfStatus tf_walk(TfFire *f, size_t at) {
         free(givens);
         return status;
     }
+    case TF_EDIT:
+        break; /* an entry's access, never a conjunct's */
     }
     return f->effects ? TF_ERROR : TF_FAIL;
 }
@@ -2373,7 +2752,8 @@ static bool tf_note_selected(const TfFire *f, const TfFootprint *fp) {
         const TfEntries *entries = part ? &fp->firings[part - 1u].entries : fp->kernel;
         for (size_t i = 0; i < entries->len; ++i) {
             const TfEntry *entry = &entries->items[i];
-            if ((entry->access == TF_READ || entry->access == TF_TAKE) &&
+            if ((entry->access == TF_READ || entry->access == TF_TAKE ||
+                 entry->access == TF_EDIT) &&
                 !logic->selected_occurrence(f->host->context, entry->atom, part ? part - 1u : SIZE_MAX))
                 return false;
         }
@@ -2388,7 +2768,9 @@ typedef struct {
     const TfEntry *entry; /* the first occurrence */
     uint64_t hash;
     size_t count;
-    size_t reads;         /* take groups: read entries of the same atom */
+    size_t reads;         /* take and edit groups: read entries of the same atom */
+    size_t edits;         /* edit groups: the occurrences their parts are in;
+                           * take groups: those of the same atom */
     size_t stored;
     void *prepared;       /* first take only: retained live selection */
     SpaceReadToken validated; /* the read justifying this take's capacity */
@@ -2423,7 +2805,10 @@ typedef struct {
 /* A firing into a space.  Should a make be refused after the takes
  * (tf_unmake), TAKEN says what to add back: the copies the commit took, in
  * the order they left, kept in place for a few groups so that the commit
- * allocates nothing more. */
+ * allocates nothing more.  EFFECTS, one for each make when the host foresees
+ * them (admit_makes), says what each did, so that the undo takes away an
+ * atom a make added, nothing where it added nothing, and puts back the atom
+ * a make displaced. */
 struct TfDestination {
     Atom *space_ref;
     Atom *count;
@@ -2431,6 +2816,8 @@ struct TfDestination {
     size_t taken_len;
     TfTaken taken_inline[TF_TAKEN_INLINE];
     bool split;
+    CettaTransformMake *effects;
+    size_t effect_count;
 };
 
 /* The hash a group of equal entries shares.  Up to renaming, entries are
@@ -2458,6 +2845,70 @@ static TfGroup *tf_group_find(TfGroups *g, TfKind access, const TfEntry *e,
             return group;
         at = (at + 1u) & g->mask;
     }
+}
+
+/* Whether two paths, lists of positions, are apart: neither begins the
+ * other (term_parts.h, cetta_part_paths_apart). */
+static bool tf_paths_apart(const Atom *left, const Atom *right) {
+    CettaExprLen common = left->expr.len < right->expr.len ? left->expr.len
+                                                           : right->expr.len;
+    for (CettaExprLen i = 0u; i < common; i++)
+        if (!atom_eq(left->expr.elems[i], right->expr.elems[i]))
+            return true;
+    return false;
+}
+
+/* The occurrence each of the N parts PATHS name, taken from equal atoms, is
+ * in: the first whose parts so far are all apart from it, or a new one, in
+ * order (transform_core.h, parts).  OCCURRENCE_OF[i] receives it; the
+ * answer is how many. */
+static size_t tf_part_occurrences(Atom *const *paths, size_t n,
+                                  size_t *occurrence_of) {
+    size_t occurrences = 0u;
+    for (size_t i = 0u; i < n; i++) {
+        size_t joined = occurrences;
+        for (size_t o = 0u; o < occurrences && joined == occurrences; o++) {
+            bool apart = true;
+            for (size_t j = 0u; apart && j < i; j++)
+                if (occurrence_of[j] == o)
+                    apart = tf_paths_apart(paths[i], paths[j]);
+            if (apart)
+                joined = o;
+        }
+        occurrence_of[i] = joined;
+        if (joined == occurrences)
+            occurrences++;
+    }
+    return occurrences;
+}
+
+/* How many occurrences of ENTRY's atom the footprint's takes of its parts
+ * edit (tf_part_occurrences): 0 when memory ran out. */
+static size_t tf_edit_occurrences(const TfFootprint *fp, const TfEntry *entry,
+                                  bool exact) {
+    size_t n = 0u;
+    for (size_t part = 0u; part <= fp->firing_len; part++) {
+        const TfEntries *entries = part == 0u ? fp->kernel : &fp->firings[part - 1u].entries;
+        for (size_t i = 0u; i < entries->len; i++)
+            n += entries->items[i].access == TF_EDIT &&
+                 tf_entry_eq(entry, TF_EDIT, &entries->items[i], exact) ? 1u : 0u;
+    }
+    Atom **paths = cetta_malloc((n ? n : 1u) * sizeof(*paths));
+    size_t *occurrence_of = cetta_malloc((n ? n : 1u) * sizeof(*occurrence_of));
+    size_t k = 0u, occurrences = 0u;
+    if (paths && occurrence_of) {
+        for (size_t part = 0u; part <= fp->firing_len; part++) {
+            const TfEntries *entries = part == 0u ? fp->kernel : &fp->firings[part - 1u].entries;
+            for (size_t i = 0u; i < entries->len; i++)
+                if (entries->items[i].access == TF_EDIT &&
+                    tf_entry_eq(entry, TF_EDIT, &entries->items[i], exact))
+                    paths[k++] = entries->items[i].path;
+        }
+        occurrences = tf_part_occurrences(paths, k, occurrence_of);
+    }
+    free(paths);
+    free(occurrence_of);
+    return occurrences;
 }
 
 static bool tf_groups_build(const TfFootprint *fp, TfGroups *g, bool exact) {
@@ -2493,12 +2944,27 @@ static bool tf_groups_build(const TfFootprint *fp, TfGroups *g, bool exact) {
     }
     for (size_t i = 0u; i < g->len; i++) {
         TfGroup *take = &g->groups[i];
-        if (take->entry->access != TF_TAKE)
+        if (take->entry->access != TF_TAKE && take->entry->access != TF_EDIT)
             continue;
         size_t *slot = NULL;
         TfGroup *read = tf_group_find(g, TF_READ, take->entry,
                                       tf_entry_hash(TF_READ, take->entry, exact), &slot);
         take->reads = read ? read->count : 0u;
+    }
+    /* An atom whose parts the firing takes: each occurrence they are in is
+     * one take of it. */
+    for (size_t i = 0u; i < g->len; i++) {
+        TfGroup *edit = &g->groups[i];
+        if (edit->entry->access != TF_EDIT)
+            continue;
+        edit->edits = tf_edit_occurrences(fp, edit->entry, exact);
+        if (!edit->edits)
+            return false;
+        size_t *slot = NULL;
+        TfGroup *take = tf_group_find(g, TF_TAKE, edit->entry,
+                                      tf_entry_hash(TF_TAKE, edit->entry, exact), &slot);
+        if (take)
+            take->edits = edit->edits;
     }
     return true;
 }
@@ -2537,7 +3003,9 @@ static bool tf_reads_kept(const TfFire *f, const Space *space) {
 static bool tf_read_taken(TfGroups *g, const TfEntry *read) {
     size_t *slot = NULL;
     return tf_group_find(g, TF_TAKE, read,
-                         tf_entry_hash(TF_TAKE, read, g->exact), &slot) != NULL;
+                         tf_entry_hash(TF_TAKE, read, g->exact), &slot) != NULL ||
+           tf_group_find(g, TF_EDIT, read,
+                         tf_entry_hash(TF_EDIT, read, g->exact), &slot) != NULL;
 }
 
 /* A retained decision still holds when nothing it read has changed: the
@@ -2551,7 +3019,7 @@ static bool tf_ready_current(const TfFire *f, const TfReadyReceipt *ready) {
     if (!ready->protocol) {
         for (size_t i = 0u; i < ready->groups.len; i++) {
             const TfGroup *group = &ready->groups.groups[i];
-            if (group->entry->access == TF_TAKE &&
+            if ((group->entry->access == TF_TAKE || group->entry->access == TF_EDIT) &&
                 !space_read_token_matches_live_space(
                     group->validated, group->entry->space))
                 return false;
@@ -2566,7 +3034,8 @@ static bool tf_footprint_takes(const TfFootprint *fp) {
     for (size_t part = 0u; part <= fp->firing_len; part++) {
         const TfEntries *entries = part == 0u ? fp->kernel : &fp->firings[part - 1u].entries;
         for (size_t i = 0u; i < entries->len; i++)
-            if (entries->items[i].access == TF_TAKE) return true;
+            if (entries->items[i].access == TF_TAKE ||
+                entries->items[i].access == TF_EDIT) return true;
     }
     return false;
 }
@@ -2643,6 +3112,20 @@ static TfStatus tf_valid(TfFire *f, TfGroups *g, bool retain, bool *valid) {
     bool reads_kept = space_prefix_epoch_clock() == f->read_clock;
     for (size_t i = 0u; i < g->len && *valid; i++) {
         TfGroup *group = &g->groups[i];
+        if (group->entry->access == TF_EDIT) {
+            /* An atom also taken whole is validated with its takes. */
+            size_t *slot = NULL;
+            if (tf_group_find(g, TF_TAKE, group->entry,
+                              tf_entry_hash(TF_TAKE, group->entry, g->exact), &slot))
+                continue;
+            size_t needed = group->edits + (group->reads > 0u ? 1u : 0u);
+            if (!tf_stored(f, group->entry, needed, &group->stored))
+                return f->effects ? TF_ERROR : TF_FAIL;
+            *valid = group->stored >= needed;
+            if (retain && *valid)
+                group->validated = space_read_token(group->entry->space);
+            continue;
+        }
         if (group->entry->access != TF_TAKE) {
             if (group->entry->access == TF_READ && !reads_kept &&
                 !tf_reads_kept(f, group->entry->space) &&
@@ -2668,7 +3151,7 @@ static TfStatus tf_valid(TfFire *f, TfGroups *g, bool retain, bool *valid) {
                     CETTA_RUNTIME_COUNTER_TRANSFORM_TAKE_PREPARATION_DECLINED);
         }
         first_take = false;
-        size_t needed = take->count + (take->reads > 0u ? 1u : 0u);
+        size_t needed = take->count + take->edits + (take->reads > 0u ? 1u : 0u);
         if (!take->prepared &&
             !tf_stored(f, take->entry, needed, &take->stored))
             return f->effects ? TF_ERROR : TF_FAIL;
@@ -2851,6 +3334,376 @@ static Atom *tf_make_part(Atom *instance, bool split, size_t k) {
     return split ? instance->expr.elems[k + 1u] : instance;
 }
 
+/* ── Takes of parts ─────────────────────────────────────────────────────
+ * A firing's takes of parts (TF_EDIT entries) edit the occurrences they are
+ * in, each where it stands (transform_core.h, parts): the atoms the firing
+ * makes fill them, one each, in footprint order; the parts taken from
+ * equal atoms are grouped into occurrences (tf_part_occurrences), and each
+ * occurrence's version is built and admitted, as a take of the atom and a
+ * make of the version, before the firing writes anything. */
+typedef struct {
+    Space *space;          /* as the conjunct names it */
+    Atom *space_ref;
+    Atom *atom;            /* the occurrence's atom */
+    Atom *version;         /* its new version */
+    Atom **paths;          /* the parts taken, and what fills each */
+    Atom **made;
+    size_t count;
+    CettaTransformMake effect;
+    /* The write: the occurrence's position, what it held and holds. */
+    SpaceReplaceResult result;
+    CettaIndex position;
+    AtomId held, written;
+} TfEdit;
+
+typedef struct {
+    TfEdit *items;
+    size_t len;
+} TfEdits;
+
+static TfStatus tf_edit_refused(TfFire *f, const char *why) {
+    Arena *a = f->answer_arena;
+    Atom *reason[2] = {atom_symbol(a, "PartEditRefused"), atom_symbol(a, why)};
+    Atom *expr = reason[0] && reason[1] ? atom_expr(a, reason, 2u) : NULL;
+    f->error = expr ? atom_error(a, f->template_atom, expr) : NULL;
+    return TF_ERROR;
+}
+
+/* PATH, a list of positions, as the ports term_parts.h reads, in A. */
+static bool tf_part_ports(Arena *a, const Atom *path, CettaPartPath *out) {
+    CettaExprLen len = path->expr.len;
+    CettaExprIndex *ports = len ? arena_alloc(a, sizeof(*ports) * len) : NULL;
+    if (len && !ports)
+        return false;
+    for (CettaExprLen i = 0u; i < len; i++) {
+        const Atom *position = path->expr.elems[i];
+        if (position->kind != ATOM_GROUNDED || position->ground.gkind != GV_INT ||
+            position->ground.ival < 1)
+            return false;
+        ports[i] = (CettaExprIndex)(position->ground.ival - 1);
+    }
+    *out = (CettaPartPath){ports, (size_t)len};
+    return true;
+}
+
+/* EDIT's batch in its space's universe U: each part's ports and the id of
+ * what fills it. */
+static bool tf_edit_batch(Arena *a, TermUniverse *u, const TfEdit *edit,
+                          CettaPartEdit **batch_out) {
+    CettaPartEdit *batch = arena_alloc(a, sizeof(*batch) * edit->count);
+    if (!batch)
+        return false;
+    for (size_t k = 0u; k < edit->count; k++) {
+        batch[k].replacement = term_universe_store_atom_id(u, NULL, edit->made[k]);
+        if (batch[k].replacement == CETTA_ATOM_ID_NONE ||
+            !tf_part_ports(a, edit->paths[k], &batch[k].path))
+            return false;
+    }
+    *batch_out = batch;
+    return true;
+}
+
+/* The occurrence of TARGET that is, by position, the first of its own (not
+ * read from a module it imports) to hold ATOM after SKIP others, and that
+ * none of the EDITS before E wrote where it stands: its position and the id
+ * it holds.  False where there is none. */
+static bool tf_edit_occurrence(TfFire *f, Space *target, Atom *atom,
+                               size_t skip, const TfEdits *edits, size_t e,
+                               Space *space, CettaIndex *position_out,
+                               AtomId *held_out) {
+    SpaceMatchScan scan;
+    if (!target || !target->native.universe ||
+        space_match_scan_open(&scan, target, f->scratch, atom,
+                              SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
+            SPACE_MATCH_CURSOR_READY)
+        return false;
+    CettaIndex own = space_imported_length(target);
+    bool found = false;
+    SpaceMatchScanRow occurrence;
+    while (!found &&
+           space_match_scan_next_row(&scan, &occurrence) == SPACE_MATCH_SCAN_ROW) {
+        if (occurrence.index < own)
+            continue;
+        Atom *stored = space_match_scan_row_stored(&scan, occurrence);
+        if (!stored || !(tf_exact_occurrences(f) ? atom_eq(stored, atom)
+                                                 : atom_alpha_eq(stored, atom)))
+            continue;
+        bool written = false;
+        for (size_t d = 0u; !written && edits && d < e; d++)
+            written = edits->items[d].space == space &&
+                edits->items[d].result != SPACE_REPLACE_MOVED &&
+                edits->items[d].position == occurrence.index;
+        if (written || skip-- > 0u)
+            continue;
+        *position_out = occurrence.index;
+        *held_out = occurrence.id != CETTA_ATOM_ID_NONE ? occurrence.id
+            : space_get_atom_id_at64(target, occurrence.index);
+        found = true;
+    }
+    space_match_scan_release(&scan);
+    return found;
+}
+
+/* The firing's edits, their versions built and every write they make
+ * admitted, with TAKEN, the copies of its take groups G, as the takes the
+ * makes are foreseen after.  FIRED holds its instances. */
+static TfStatus tf_edits_prepare(TfFire *f, const TfFootprint *fp,
+                                 const TfGroups *g, Atom **taken, Atom *fired,
+                                 TfEdits *out) {
+    *out = (TfEdits){NULL, 0u};
+    Arena *a = f->answer_arena;
+    size_t n = 0u;
+    for (size_t part = 0u; part <= fp->firing_len; part++) {
+        const TfEntries *entries = part == 0u ? fp->kernel : &fp->firings[part - 1u].entries;
+        for (size_t i = 0u; i < entries->len; i++)
+            n += entries->items[i].access == TF_EDIT ? 1u : 0u;
+    }
+    if (n == 0u)
+        return TF_CONTINUE;
+    /* The atoms the firing makes fill the parts it takes, and go nowhere
+     * else. */
+    if (f->destination) {
+        f->error = atom_error(a, f->template_atom,
+                              atom_symbol(a, "PartTakeIntoDestination"));
+        return TF_ERROR;
+    }
+    bool split = tf_is_comma(f->template_atom);
+    size_t made_count = 0u;
+    for (CettaExprLen r = 0u; r < fired->expr.len; r++) {
+        Atom *instance = fired->expr.elems[r];
+        if (split && (instance->kind != ATOM_EXPR || instance->expr.len == 0u))
+            return TF_ERROR;
+        made_count += tf_make_count(instance, split);
+    }
+    if (made_count != n) {
+        Atom *counts[3] = {atom_symbol(a, "PartTakesMakes"),
+                           atom_int(a, (int64_t)n), atom_int(a, (int64_t)made_count)};
+        Atom *reason = counts[0] && counts[1] && counts[2] ? atom_expr(a, counts, 3u) : NULL;
+        f->error = reason ? atom_error(a, f->template_atom, reason) : NULL;
+        return TF_ERROR;
+    }
+    const TfEntry **parts = arena_alloc(a, sizeof(*parts) * n);
+    Atom **made = arena_alloc(a, sizeof(*made) * n);
+    size_t *edit_of = arena_alloc(a, sizeof(*edit_of) * n);
+    TfEdit *edits = arena_alloc(a, sizeof(*edits) * n);
+    if (!parts || !made || !edit_of || !edits)
+        return f->effects ? TF_ERROR : TF_FAIL;
+    size_t k = 0u;
+    for (size_t part = 0u; part <= fp->firing_len; part++) {
+        const TfEntries *entries = part == 0u ? fp->kernel : &fp->firings[part - 1u].entries;
+        for (size_t i = 0u; i < entries->len; i++)
+            if (entries->items[i].access == TF_EDIT)
+                parts[k++] = &entries->items[i];
+    }
+    k = 0u;
+    for (CettaExprLen r = 0u; r < fired->expr.len; r++)
+        for (size_t m = 0u; m < tf_make_count(fired->expr.elems[r], split); m++)
+            made[k++] = tf_make_part(fired->expr.elems[r], split, m);
+    /* Each part joins the first edit of its atom, in its space, whose parts
+     * are all apart from it. */
+    bool exact = tf_exact_occurrences(f);
+    size_t len = 0u;
+    for (size_t i = 0u; i < n; i++) {
+        size_t joined = len;
+        for (size_t e = 0u; e < len && joined == len; e++) {
+            bool same = edits[e].space == parts[i]->space &&
+                (exact ? atom_eq(edits[e].atom, parts[i]->atom)
+                       : atom_alpha_eq(edits[e].space_ref, parts[i]->space_ref) &&
+                         atom_alpha_eq(edits[e].atom, parts[i]->atom));
+            bool apart = same;
+            for (size_t j = 0u; apart && j < edits[e].count; j++)
+                apart = tf_paths_apart(edits[e].paths[j], parts[i]->path);
+            if (apart)
+                joined = e;
+        }
+        if (joined == len) {
+            edits[len] = (TfEdit){.space = parts[i]->space,
+                .space_ref = parts[i]->space_ref, .atom = parts[i]->atom,
+                .paths = arena_alloc(a, sizeof(Atom *) * n),
+                .made = arena_alloc(a, sizeof(Atom *) * n),
+                .effect = {CETTA_TRANSFORM_MAKE_ADDS, NULL}};
+            if (!edits[len].paths || !edits[len].made)
+                return f->effects ? TF_ERROR : TF_FAIL;
+            len++;
+        }
+        edit_of[i] = joined;
+        TfEdit *edit = &edits[joined];
+        edit->paths[edit->count] = parts[i]->path;
+        edit->made[edit->count++] = made[i];
+    }
+    /* Each version, built in its space's universe as its write builds it. */
+    for (size_t e = 0u; e < len; e++) {
+        TfEdit *edit = &edits[e];
+        Space *target = space_mutation_target(edit->space);
+        TermUniverse *u = target ? target->native.universe : NULL;
+        if (!u)
+            return tf_edit_refused(f, "absent");
+        term_universe_collection_inhibit_enter(u);
+        AtomId atom = term_universe_store_atom_id(u, NULL, edit->atom);
+        CettaPartEdit *batch = NULL;
+        AtomId version = CETTA_ATOM_ID_NONE;
+        CettaPartStatus status = atom == CETTA_ATOM_ID_NONE ||
+                !tf_edit_batch(a, u, edit, &batch)
+            ? CETTA_PART_STORAGE
+            : cetta_part_edit_batch(u, atom, batch, edit->count, &version);
+        edit->version = status == CETTA_PART_OK
+            ? term_universe_copy_atom(u, a, version) : NULL;
+        term_universe_collection_inhibit_leave(u);
+        if (status != CETTA_PART_OK)
+            return tf_edit_refused(f, cetta_part_status_name(status));
+        if (!edit->version)
+            return tf_edit_refused(f, "storage");
+    }
+    /* Every write admitted before the first: the take of each occurrence's
+     * atom and the make of its version, then the versions made into each
+     * space together, after the firing's takes. */
+    for (size_t e = 0u; e < len; e++) {
+        Atom *refusal = f->host->admit_take
+            ? f->host->admit_take(f->host->context, edits[e].space_ref, edits[e].atom) : NULL;
+        if (!refusal && f->host->admit_add)
+            refusal = f->host->admit_add(f->host->context, edits[e].space_ref,
+                                         edits[e].version);
+        if (refusal) {
+            f->error = refusal;
+            return TF_ERROR;
+        }
+    }
+    for (size_t e = 0u; f->host->admit_makes && e < len; e++) {
+        bool first = true;
+        for (size_t d = 0u; first && d < e; d++)
+            first = edits[d].space != edits[e].space;
+        if (!first)
+            continue;
+        Atom **versions = arena_alloc(a, sizeof(*versions) * len);
+        CettaTransformMake *effects = arena_alloc(a, sizeof(*effects) * len);
+        CettaTransformTake *takes = arena_alloc(a, sizeof(*takes) * (g->len + len + 1u));
+        size_t *index = arena_alloc(a, sizeof(*index) * len);
+        if (!versions || !effects || !takes || !index)
+            return f->effects ? TF_ERROR : TF_FAIL;
+        size_t count = 0u, take_count = 0u;
+        for (size_t i = 0u; i < g->len; i++)
+            if (g->groups[i].entry->access == TF_TAKE)
+                takes[take_count++] = (CettaTransformTake){
+                    g->groups[i].entry->space, taken[i], g->groups[i].count};
+        for (size_t d = e; d < len; d++) {
+            if (edits[d].space != edits[e].space)
+                continue;
+            takes[take_count++] = (CettaTransformTake){edits[d].space, edits[d].atom, 1u};
+            effects[count] = (CettaTransformMake){CETTA_TRANSFORM_MAKE_ADDS, NULL};
+            index[count] = d;
+            versions[count++] = edits[d].version;
+        }
+        Atom *refusal = f->host->admit_makes(f->host->context, edits[e].space_ref,
+                                             versions, count, takes, take_count,
+                                             effects);
+        if (refusal) {
+            f->error = refusal;
+            return TF_ERROR;
+        }
+        for (size_t i = 0u; i < count; i++)
+            edits[index[i]].effect = effects[i];
+    }
+    /* And each has an occurrence of its own space to be written in: an
+     * occurrence read from a module the space imports is not its own. */
+    for (size_t e = 0u; e < len; e++) {
+        size_t before = 0u;
+        for (size_t d = 0u; d < e; d++)
+            before += edits[d].space == edits[e].space &&
+                atom_alpha_eq(edits[d].atom, edits[e].atom) ? 1u : 0u;
+        CettaIndex position = 0u;
+        AtomId held = CETTA_ATOM_ID_NONE;
+        if (!tf_edit_occurrence(f, space_mutation_target(edits[e].space),
+                                edits[e].atom, before, NULL, 0u, edits[e].space,
+                                &position, &held))
+            return tf_edit_refused(f, "absent");
+    }
+    *out = (TfEdits){edits, len};
+    return TF_CONTINUE;
+}
+
+/* The DONE edits made undone, newest first: an occurrence edited where it
+ * stands holds its atom again there; one the space moved (a take of it and
+ * a make of its version) loses the version, unless the space held it
+ * already, gets back the atom the version displaced, and gets its atom
+ * back.  What a space refuses is noted, as the firing's other undoes note
+ * it (tf_undo_incomplete). */
+static void tf_edits_undo(TfFire *f, TfEdits *edits, size_t done,
+                          TfUndone *lost, TfUndone *left) {
+    const CettaTransformHost *host = f->host;
+    for (size_t e = done; e-- > 0u;) {
+        TfEdit *edit = &edits->items[e];
+        if (edit->result == SPACE_REPLACE_UNCHANGED)
+            continue;
+        if (edit->result == SPACE_REPLACE_IN_PLACE &&
+            space_replace_occurrence(space_mutation_target(edit->space),
+                                     edit->position, edit->written,
+                                     edit->held) == SPACE_REPLACE_IN_PLACE)
+            continue;
+        if (edit->effect.effect != CETTA_TRANSFORM_MAKE_HOLDS) {
+            Atom *error = host->dialect == CETTA_TRANSFORM_DIALECT_HE || !host->take_atom
+                ? host->remove_atom(host->context, edit->space_ref, edit->version)
+                : host->take_atom(host->context, edit->space_ref, edit->version, 1u);
+            if (error)
+                tf_undone_note(f, left, edits->len, edit->space_ref, edit->version, 1u);
+        }
+        if (edit->effect.effect == CETTA_TRANSFORM_MAKE_DISPLACES &&
+            host->add_atom(host->context, edit->space_ref, edit->effect.displaced))
+            tf_undone_note(f, lost, 2u * edits->len, edit->space_ref,
+                           edit->effect.displaced, 1u);
+        if (host->add_atom(host->context, edit->space_ref, edit->atom))
+            tf_undone_note(f, lost, 2u * edits->len, edit->space_ref, edit->atom, 1u);
+    }
+}
+
+/* The edits written, after the firing's takes: each occurrence is the
+ * first, by position, that holds its atom and that no edit before it wrote,
+ * and is edited where it stands (space_edit_occurrence).  One the space
+ * refuses undoes the edits before it and puts back what the takes took, G
+ * and TAKEN; the firing then answers the refusal. */
+static TfStatus tf_edits_write(TfFire *f, const TfGroups *g, Atom **taken,
+                               TfEdits *edits) {
+    for (size_t e = 0u; e < edits->len; e++) {
+        TfEdit *edit = &edits->items[e];
+        Space *target = space_mutation_target(edit->space);
+        TermUniverse *u = target ? target->native.universe : NULL;
+        const char *why = "absent";
+        bool found = u && tf_edit_occurrence(f, target, edit->atom, 0u, edits, e,
+                                             edit->space, &edit->position,
+                                             &edit->held);
+        edit->result = SPACE_REPLACE_ERROR;
+        if (found) {
+            term_universe_collection_inhibit_enter(u);
+            CettaPartEdit *batch = NULL;
+            CettaPartStatus part = CETTA_PART_STORAGE;
+            if (tf_edit_batch(f->scratch, u, edit, &batch))
+                edit->result = space_edit_occurrence(target, edit->position,
+                    edit->held, batch, edit->count, &part, &edit->written);
+            term_universe_collection_inhibit_leave(u);
+            why = part != CETTA_PART_OK ? cetta_part_status_name(part)
+                : edit->result == SPACE_REPLACE_ABSENT ? "absent"
+                : edit->result == SPACE_REPLACE_STALE ? "stale" : "refused";
+        }
+
+        if (edit->result == SPACE_REPLACE_IN_PLACE ||
+            edit->result == SPACE_REPLACE_MOVED ||
+            edit->result == SPACE_REPLACE_UNCHANGED)
+            continue;
+        /* Refused: everything the commit did is undone. */
+        TfUndone lost = {0}, left = {0};
+        tf_edits_undo(f, edits, e, &lost, &left);
+        size_t last = g->len ? g->len - 1u : 0u;
+        if (g->len)
+            tf_restore_taken(f, g, taken, last,
+                             g->groups[last].entry->access == TF_TAKE
+                                 ? g->groups[last].count : 0u, &lost);
+        TfStatus status = tf_edit_refused(f, why);
+        if (lost.len || left.len)
+            f->error = tf_undo_incomplete(f, f->error, &lost, &left);
+        return status;
+    }
+    return TF_CONTINUE;
+}
+
 /* tf:apply-takes: each distinct taken atom, in footprint order.  The PeTTa
  * library takes the copies the firing takes, stored atoms that are the taken
  * atom, and no atom it only unifies with (the host's take_atom, or the first
@@ -2953,6 +3806,13 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
     Atom *answer = tag ? atom_expr(f->answer_arena, parts, 2u) : NULL;
     if (!answer)
         return TF_ERROR;
+    /* The takes of parts: the occurrences they are in, their versions built
+     * and every write they make admitted before anything is written. */
+    TfEdits edits = {NULL, 0u};
+    TfStatus edits_prepared = f->plan.has_parts
+        ? tf_edits_prepare(f, fp, g, taken, fired, &edits) : TF_CONTINUE;
+    if (edits_prepared != TF_CONTINUE)
+        return edits_prepared;
     /* An into firing needs its final count even if the host stops after the
      * very first answer. Prepare it with the other publication roots before
      * taking or making any atoms: tf:split, the atoms it makes (a comma
@@ -2990,6 +3850,43 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
                     return TF_ERROR;
                 }
             }
+        }
+        /* And together, for what the destination will hold as each is made:
+         * a map refuses a key another atom then holds, the atoms the firing
+         * takes from it gone and the atoms it makes before come. */
+        if (f->host->admit_makes) {
+            size_t made_count = 0u, take_count = 0u;
+            for (CettaExprLen r = 0u; r < fired->expr.len; r++)
+                made_count += tf_make_count(fired->expr.elems[r], split);
+            Atom **made = arena_alloc(f->answer_arena,
+                                      sizeof(*made) * (made_count ? made_count : 1u));
+            CettaTransformTake *takes = arena_alloc(
+                f->answer_arena, sizeof(*takes) * (g->len ? g->len : 1u));
+            CettaTransformMake *effects = arena_alloc(
+                f->answer_arena, sizeof(*effects) * (made_count ? made_count : 1u));
+            if (!made || !takes || !effects)
+                return f->effects ? TF_ERROR : TF_FAIL;
+            for (size_t i = 0u; i < made_count; i++)
+                effects[i] = (CettaTransformMake){CETTA_TRANSFORM_MAKE_ADDS, NULL};
+            made_count = 0u;
+            for (CettaExprLen r = 0u; r < fired->expr.len; r++) {
+                Atom *instance = fired->expr.elems[r];
+                for (size_t k = 0u; k < tf_make_count(instance, split); k++)
+                    made[made_count++] = tf_make_part(instance, split, k);
+            }
+            for (size_t i = 0u; i < g->len; i++)
+                if (g->groups[i].entry->access == TF_TAKE)
+                    takes[take_count++] = (CettaTransformTake){
+                        g->groups[i].entry->space, taken[i], g->groups[i].count};
+            Atom *refusal = f->host->admit_makes(
+                f->host->context, f->destination->space_ref, made, made_count,
+                takes, take_count, effects);
+            if (refusal) {
+                f->error = refusal;
+                return TF_ERROR;
+            }
+            f->destination->effects = effects;
+            f->destination->effect_count = made_count;
         }
     }
     /* The takes commit together: each is admitted before any is removed, so
@@ -3052,6 +3949,11 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
             return TF_ERROR;
         }
     }
+    /* Then each occurrence whose parts the firing takes, edited where it
+     * stands. */
+    TfStatus edited = edits.len ? tf_edits_write(f, g, taken, &edits) : TF_CONTINUE;
+    if (edited != TF_CONTINUE)
+        return edited;
     /* What was taken, should a make still fail after the takes (tf_unmake). */
     if (f->destination && g->len) {
         TfDestination *d = f->destination;
@@ -3074,12 +3976,15 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
  * allocation, a compiled plan; a refusal the destination decides is found
  * by the admission, before anything is taken): the firing commits nothing.
  * The MADE atoms it made leave the destination again, newest first, each
- * one copy that is that atom, and the copies it took are added back in the
- * order they left: the store holds the atoms it held, the restored copies
- * after the atoms that stayed.  A step the host refuses in turn cannot be
- * forced: a made atom the destination does not give up is noted in LEFT, a
- * copy its space does not take back in LOST, and the firing's error then
- * names them (tf_undo_incomplete). */
+ * one copy that is that atom, save that a make that added nothing (the
+ * destination held its atom already) is passed over and one that displaced
+ * an atom puts that atom back in its place (a map's replace, which adding
+ * it again restores); the copies it took are added back in the order they
+ * left: the store holds the atoms it held, the restored copies after the
+ * atoms that stayed.  A step the host refuses in turn cannot be forced: a
+ * made atom the destination does not give up is noted in LEFT, a copy or a
+ * displaced atom its space does not take back in LOST, and the firing's
+ * error then names them (tf_undo_incomplete). */
 static void tf_unmake(TfFire *f, Atom *fired, size_t made, TfUndone *lost,
                       TfUndone *left) {
     const CettaTransformHost *host = f->host;
@@ -3094,6 +3999,22 @@ static void tf_unmake(TfFire *f, Atom *fired, size_t made, TfUndone *lost,
             if (--at >= made)
                 continue;
             Atom *atom = tf_make_part(instance, split, k);
+            const CettaTransformMake *effect = at < f->destination->effect_count
+                ? &f->destination->effects[at] : NULL;
+            if (effect && effect->effect == CETTA_TRANSFORM_MAKE_HOLDS) {
+                unmade++;
+                continue;
+            }
+            if (effect && effect->effect == CETTA_TRANSFORM_MAKE_DISPLACES) {
+                if (host->add_atom(host->context, destination, effect->displaced)) {
+                    tf_undone_note(f, left, made, destination, atom, 1u);
+                    tf_undone_note(f, lost, made + f->destination->taken_len,
+                                   destination, effect->displaced, 1u);
+                } else {
+                    unmade++;
+                }
+                continue;
+            }
             Atom *error = host->dialect == CETTA_TRANSFORM_DIALECT_HE || !host->take_atom
                 ? host->remove_atom(host->context, destination, atom)
                 : host->take_atom(host->context, destination, atom, 1u);
@@ -3112,7 +4033,7 @@ static void tf_unmake(TfFire *f, Atom *fired, size_t made, TfUndone *lost,
         copies += d->taken[i].copies;
         restored += back;
         if (back < d->taken[i].copies)
-            tf_undone_note(f, lost, d->taken_len, d->taken[i].space_ref,
+            tf_undone_note(f, lost, made + d->taken_len, d->taken[i].space_ref,
                            d->taken[i].atom, d->taken[i].copies - back);
     }
     if (transform_trace())
@@ -3195,7 +4116,8 @@ static bool tf_protocol_try(TfFire *f, const TfFootprint *fp, TfGroups *groups,
     for (size_t i = 0u; eligible && i < f->plan.len; i++) {
         const TfConjunct *c = &f->plan.items[i];
         if (c->kind == TF_READ || c->kind == TF_TAKE) {
-            if (c->joint || used >= fp->kernel->len) { eligible = false; break; }
+            /* A part is no port of the protocol's: the direct route decides it. */
+            if (c->joint || c->part || used >= fp->kernel->len) { eligible = false; break; }
             const TfEntry *entry = &fp->kernel->items[used];
             ports[used++] = (CettaTransformPort){.space = entry->space,
                 .view = space_read_token(entry->space), .space_ref = entry->space_ref,
@@ -3337,7 +4259,9 @@ static bool tf_entries_copy(AtomDeepCopySession *copy, const TfEntries *src, TfE
         if (!tf_condition_kind(e.access))
             e.receipt = 0u; /* its synchronous witness ends when the walk unwinds */
         e.atom = atom_deep_copy_session_copy(copy, e.atom);
-        if (!e.atom || !tf_entries_push(dst, e))
+        if (e.path)
+            e.path = atom_deep_copy_session_copy(copy, e.path);
+        if (!e.atom || (src->items[i].path && !e.path) || !tf_entries_push(dst, e))
             return false;
     }
     return true;
@@ -3592,7 +4516,7 @@ static CettaTransformOutcome tf_fire_execute(
         host->decide_firing &&
         cetta_transform_tcalc_receipts() && !host->spend && !f.plan.has_let && !f.plan.has_all;
     for (size_t i = 0u; f.borrow_match && i < f.plan.len; i++)
-        f.borrow_match = !f.plan.items[i].joint &&
+        f.borrow_match = !f.plan.items[i].joint && !f.plan.items[i].part &&
             (f.plan.items[i].kind == TF_READ || f.plan.items[i].kind == TF_TAKE ||
              f.plan.items[i].kind == TF_AS);
     /* A let's code runs between a condition and the commit: keep the
@@ -4234,6 +5158,7 @@ static CettaTransformOutcome tf_reads_only_collect(
     Atom *patterns[TF_NATIVE_LEGS];
     for (size_t i = 0u; legs && i < read_len; i++) {
         legs = f.plan.items[i].kind == TF_READ && f.plan.items[i].space &&
+               !f.plan.items[i].part &&
                tf_native_leg_pattern(f.plan.items[i].pattern);
         if (legs) {
             spaces[i] = f.plan.items[i].space;
@@ -4311,6 +5236,30 @@ CettaTransformOutcome cetta_transform_reads(
         fprintf(stderr, "[step] match reads: %llu answers\n",
                 (unsigned long long)*count_out);
     return outcome;
+}
+
+bool cetta_transform_sources_take_parts(const Atom *sources) {
+    if (!sources || sources->kind != ATOM_EXPR || sources->expr.len == 0u)
+        return false;
+    if (tf_is_comma((Atom *)sources)) {
+        for (CettaExprLen i = 1u; i < sources->expr.len; i++)
+            if (cetta_transform_sources_take_parts(sources->expr.elems[i]))
+                return true;
+        return false;
+    }
+    TfMode mode = tf_mode((Atom *)sources);
+    if (mode == TF_MODE_ONCE || mode == TF_MODE_ALL)
+        return sources->expr.len == 2u &&
+               cetta_transform_sources_take_parts(sources->expr.elems[1]);
+    if (mode != TF_MODE_TAKE || sources->expr.len < 2u || sources->expr.len > 3u)
+        return false;
+    const Atom *p = sources->expr.elems[sources->expr.len - 1u];
+    if (!tf_is_comma((Atom *)p))
+        return tf_part_match_pattern(p);
+    for (CettaExprLen i = 1u; i < p->expr.len; i++)
+        if (tf_part_match_pattern(p->expr.elems[i]))
+            return true;
+    return false;
 }
 
 bool cetta_transform_prepare(Arena *work, Atom *sources, Atom *template_atom,

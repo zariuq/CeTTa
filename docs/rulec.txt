@@ -146,7 +146,7 @@ where it is made dispatches by a test of the boolean, and a value one of them gi
 term, a root of no collection.
 Premises of the atoms representation's data operations on ground arguments (fold rows, section 6) are
 evaluated first, so the values they make are ground terms too: a ground expression, a space's initial
-rows (a static expression that the space's first use installs row by row), a collapse over ground facts
+atoms (a static expression that the space's first use installs atom by atom), a collapse over ground facts
 with a ground template.
 
 Tables.  A judgment of at least 8 rules whose DAG switches on its arguments only, every leaf one rule,
@@ -670,7 +670,7 @@ The programs' effects are blocks of native/rule_components/rc_metta_effects.h: a
 binds, (bind! &NAME (new-state INIT)), read by (get-state &NAME) and set by (change-state! &NAME V)
 (its INIT the function metta:state-init#1 of its name, asked at the first read no write preceded); a
 space a program binds, (bind! &NAME (new-space)), with (add-atom &NAME A) and (collapse (match &NAME
-PATTERN TEMPLATE)) (ground rows matched one way, PATTERN's new variables as placeholders); the
+PATTERN TEMPLATE)) (ground atoms matched one way, PATTERN's new variables as placeholders); the
 programs' facts (their top-level expressions that are no equation), read by (collapse (match &self
 PATTERN TEMPLATE)) as a dispatch on the pattern's bound positions over the facts grouped by their
 values there (a relation of no fact is refused: a fact added while the program runs is the host's);

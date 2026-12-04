@@ -5,7 +5,7 @@
  * that begin with its prefix, and each operation OP of ARITY arguments:
  *   linked   the function FUNCTION#ARITY of a compiled module that answers its functions by name
  *            (rc_linked.h's RC_LINKED_PROVIDE), its answer as it gives it, else (NONE)
- *   image    the rows of the heap snapshot at the path (mutstore_rows): a lane that keeps its heap
+ *   image    the atoms of the heap snapshot at the path (mutstore_atoms): a lane that keeps its heap
  *            in spaces builds it from them, as a lane with a heap loads the snapshot itself
  *   setting  a setting's directories, an expression of strings: the environment's variable FUNCTION
  *            when it is set and not empty, else the build's VALUE, each a list separated by colons
@@ -51,8 +51,8 @@ static bool stage_is_path(const Atom *arg) {
     return arg->kind == ATOM_GROUNDED && arg->ground.gkind == GV_STRING;
 }
 
-/* the rows of the heap snapshot at the path ARG, or an (Error HEAD WHY) */
-static Atom *stage_image_rows(Arena *a, Atom *head, const Atom *arg) {
+/* the atoms of the heap snapshot at the path ARG, or an (Error HEAD WHY) */
+static Atom *stage_image_atoms(Arena *a, Atom *head, const Atom *arg) {
     char err[256] = {0};
     size_t len = arg->ground.slen;
     char *path = malloc(len + 1u);
@@ -62,9 +62,9 @@ static Atom *stage_image_rows(Arena *a, Atom *head, const Atom *arg) {
     }
     CettaMutStore *st = path ? mutstore_load_file(path, err, sizeof err) : NULL;
     free(path);
-    Atom *rows = st ? mutstore_rows(a, st) : NULL;
+    Atom *heap = st ? mutstore_atoms(a, st) : NULL;
     mutstore_free(st);
-    return rows ? rows : atom_error(a, head, atom_string(a, err[0] ? err : "out of memory reading the image"));
+    return heap ? heap : atom_error(a, head, atom_string(a, err[0] ? err : "out of memory reading the image"));
 }
 
 /* (unused in a build whose registry has no stage module) */
@@ -89,7 +89,7 @@ static __attribute__((unused)) bool stage_module_call(const char *prefix, const 
         }
         Atom *value = NULL;
         if (image) {
-            value = stage_image_rows(arena, head, args[0]);
+            value = stage_image_atoms(arena, head, args[0]);
         } else if (o->result == CETTA_STAGE_SETTING) {
             const char *set = getenv(o->function);
             value = stage_directories(arena, set && set[0] ? set : o->value);

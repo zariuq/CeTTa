@@ -128,8 +128,8 @@ void cetta_test_transaction_registry_publication(Space *root, Arena *arena) {
 #include "proof_row.h"
 #include "seal.h"
 
-extern bool cetta_test_refuse_transaction_proof_row;
-extern unsigned cetta_test_refused_transaction_rows;
+extern bool cetta_test_refuse_proof_materialization;
+extern unsigned cetta_test_refused_proof_materializations;
 
 void cetta_test_transaction_space_publication(Space *root, Arena *arena) {
     TermUniverse *u = root->native.universe;
@@ -155,20 +155,20 @@ void cetta_test_transaction_space_publication(Space *root, Arena *arena) {
     Atom *old = atom_int(arena, 31), *next = atom_int(arena, 37);
     registry_bind_id(&outer, binding->sym_id, old);
     Atom *p = atom_symbol(arena, "retained-authority"), *q = atom_symbol(arena, "new-authority");
-    Atom *old_row = atom_expr2(arena, p, old), *new_row = atom_expr2(arena, q, next);
+    Atom *old_atom = atom_expr2(arena, p, old), *new_atom = atom_expr2(arena, q, next);
     CettaSealStatus status;
     CettaSealObject *a = cetta_seal_brand_new("original", &status);
     CettaSealObject *b = cetta_seal_brand_new("transaction", &status);
     assert(a && b && space_theory_head_attach_write_seal(root, p->sym_id, a, NULL));
     SpaceReadToken version = space_read_token(root), proof_version = space_read_token(&proof);
-    CettaCount rows = space_length64(root);
+    CettaCount held = space_length64(root);
     for (unsigned retry = 0; retry < 2; ++retry) {
         PettaEvalMachineContext context = {.fuel = -1};
         void *handle = NULL;
         Space *work = NULL;
         assert(petta_eval_machine_transaction_begin(&context, root, arena, &handle, &work));
-        assert(!space_theory_atom_check_head_seal(work, old_row, b, NULL));
-        assert(space_theory_atom_check_head_seal(work, old_row, a, NULL));
+        assert(!space_theory_atom_check_head_seal(work, old_atom, b, NULL));
+        assert(space_theory_atom_check_head_seal(work, old_atom, a, NULL));
         Space *pending_proof = petta_eval_transaction_clone_space(handle, &proof);
         Space *pending_dep = petta_eval_transaction_clone_space(handle, &dependency);
         assert(pending_proof && pending_dep);
@@ -177,22 +177,22 @@ void cetta_test_transaction_space_publication(Space *root, Arena *arena) {
         assert(space_add_dependency(work, pending_dep));
         assert(space_attach_proof_image(pending_proof, head->sym_id, &layout, image) == SPACE_PROOF_IMAGE_READY);
         registry_bind_id(&((PettaEvalTransaction *)handle)->registry, binding->sym_id, next);
-        cetta_test_refuse_transaction_proof_row = !retry;
+        cetta_test_refuse_proof_materialization = !retry;
         bool committed = petta_eval_machine_transaction_commit(&context, handle);
-        cetta_test_refuse_transaction_proof_row = false;
+        cetta_test_refuse_proof_materialization = false;
         assert(committed == (retry != 0));
         if (!committed) petta_eval_machine_transaction_rollback(&context, handle);
-        assert(cetta_test_refused_transaction_rows == 1);
+        assert(cetta_test_refused_proof_materializations == 1);
         assert(space_read_token_matches_live_space(version, root) == !retry);
         assert(space_read_token_matches_live_space(proof_version, &proof) == !retry);
-        assert(space_length64(root) == rows + retry && space_length64(&proof) == retry);
+        assert(space_length64(root) == held + retry && space_length64(&proof) == retry);
         assert(atom_eq(registry_lookup_id(&outer, binding->sym_id), retry ? next : old));
         assert(space_dependency_count(root) == retry);
         if (retry) assert(space_dependency_at(root, 0) == &dependency);
-        assert(!space_theory_atom_check_head_seal(root, old_row, b, NULL));
-        assert(space_theory_atom_check_head_seal(root, old_row, a, NULL));
-        assert(space_theory_atom_check_head_seal(root, new_row, a, NULL) == !retry);
-        assert(space_theory_atom_check_head_seal(root, new_row, b, NULL));
+        assert(!space_theory_atom_check_head_seal(root, old_atom, b, NULL));
+        assert(space_theory_atom_check_head_seal(root, old_atom, a, NULL));
+        assert(space_theory_atom_check_head_seal(root, new_atom, a, NULL) == !retry);
+        assert(space_theory_atom_check_head_seal(root, new_atom, b, NULL));
     }
     /* Attaching a seal alone is a dirty semantic change; a repeated attachment
      * with the same brand leaves a live snapshot current. */
@@ -232,7 +232,7 @@ void cetta_test_transaction_dependency_reservation(TermUniverse *u, Arena *arena
     registry_init(&bindings);
     Registry *saved = g_registry;
     g_registry = &bindings;
-    Atom *key = atom_symbol(arena, "published-with-imports"), *row = atom_int(arena, 44);
+    Atom *key = atom_symbol(arena, "published-with-imports"), *atom = atom_int(arena, 44);
     for (unsigned retry = 0; retry < 2; ++retry) {
         PettaEvalMachineContext context = {.fuel = -1};
         Space *a = NULL;
@@ -241,9 +241,9 @@ void cetta_test_transaction_dependency_reservation(TermUniverse *u, Arena *arena
         Space *b = petta_eval_transaction_clone_space(handle, &right);
         Space *dep = petta_eval_transaction_clone_space(handle, &dependency);
         assert(b && dep && space_add_dependency(a, dep) && space_add_dependency(b, dep));
-        space_add(a, row);
-        space_add(b, row);
-        registry_bind_id(&((PettaEvalTransaction *)handle)->registry, key->sym_id, row);
+        space_add(a, atom);
+        space_add(b, atom);
+        registry_bind_id(&((PettaEvalTransaction *)handle)->registry, key->sym_id, atom);
         cetta_test_refuse_realloc_target = retry ? NULL : dependency.importers;
         bool committed = petta_eval_machine_transaction_commit(&context, handle);
         cetta_test_refuse_realloc_target = NULL;

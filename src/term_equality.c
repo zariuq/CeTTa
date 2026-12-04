@@ -112,10 +112,11 @@ static bool eq_grounded_atoms(EqDialect dialect, const Atom *a, const Atom *b) {
     case GV_INT:
         return a->ground.ival == b->ground.ival;
     case GV_FLOAT:
-        /* PeTTa compares a float's bits, so a NaN is itself; interning never
-         * merges a NaN, so under tcalc's identity none is equal. */
-        return eq_same_bits(a->ground.fval, b->ground.fval) &&
-               (dialect == EQ_PETTA || !isnan(a->ground.fval));
+        /* PeTTa compares a float's bits, so a NaN is itself, and so does
+         * tcalc's identity: interning compares floats by their bits, so a
+         * NaN interned twice is one id, equal to itself, and 0.0 and -0.0
+         * are two.  (HE's numbers are decided above.) */
+        return eq_same_bits(a->ground.fval, b->ground.fval);
     case GV_BOOL:
         return a->ground.bval == b->ground.bval;
     case GV_STRING:
@@ -226,8 +227,7 @@ static bool eq_grounded_ids(EqDialect dialect, const TermUniverse *universe,
         return tu_int(universe, a) == tu_int(universe, b);
     if (ka == kb && ka == GV_FLOAT) {
         double x = tu_float(universe, a), y = tu_float(universe, b);
-        return dialect == EQ_HE ? x == y
-            : eq_same_bits(x, y) && (dialect == EQ_PETTA || !isnan(x));
+        return dialect == EQ_HE ? x == y : eq_same_bits(x, y);
     }
     const Atom *left = term_universe_peek_atom(universe, a);
     const Atom *right = term_universe_peek_atom(universe, b);
