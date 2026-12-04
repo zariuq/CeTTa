@@ -80,7 +80,23 @@ typedef struct {
 typedef struct {
     Atom *name;
     Atom *val;
+    bool lazy;      /* written in the snapshot's lazy section (mutstore_root_set_lazy_sym) */
 } MutRoot;
+
+/* A loaded snapshot's lazy section, read when one of its roots is first wanted: the encodings of
+ * the atoms only its roots hold, the snapshot's atoms and symbols they name, and its roots */
+typedef struct {
+    uint8_t *bytes;
+    size_t len;
+    Atom **pool;
+    uint32_t natoms, nlazy;
+    Atom **syms;
+    uint32_t nsyms;
+    uint32_t nroots;
+    SymbolId *names;
+    uint32_t *vals;     /* each root's value, an atom of the pool; UINT32_MAX when set since */
+    uint8_t *taken;     /* each root taken by its reader (mutstore_root_take_lazy_sym): no root now */
+} MutLazy;
 
 /* A record field's symbol and its key's id in the heap's universe. */
 #define MUTSTORE_FIELD_KEYS 256u
@@ -113,7 +129,25 @@ struct CettaMutStore {
     /* the writes to watched containers so far: while it holds, every watched container keeps its
      * version (mutstore_watch_epoch) */
     uint64_t watch_epoch;
+    /* the collector's memo (mutstore_gc_collect_ex): expressions of the heap's arena a walk found to
+     * hold no reference, for the reference heads NOREF_HEADS it was made under */
+    const Atom **noref;
+    size_t noref_cap, noref_len;
+    SymbolId *noref_heads;
+    size_t n_noref_heads;
+    /* the lazy section of the snapshot the heap was loaded from, not read yet (NULL: none) */
+    MutLazy *lazy;
 };
+
+static void mutstore_lazy_free(CettaMutStore *st);
+static bool lazy_read(CettaMutStore *st, uint32_t want, Atom **want_val);
+/* whether the heap has a lazy root not read yet (one taken by its reader is no root) */
+static bool lazy_any_root(const CettaMutStore *st) {
+    if (!st->lazy) return false;
+    for (uint32_t i = 0; i < st->lazy->nroots; i++)
+        if (st->lazy->vals[i] != UINT32_MAX && !st->lazy->taken[i]) return true;
+    return false;
+}
 
 /* a keyed container written: its version moves, and the store's watch epoch when it is watched */
 static inline void keyed_bump(CettaMutStore *st, MutObj *o) {
@@ -227,6 +261,9 @@ void mutstore_free(CettaMutStore *st) {
     free(st->free_ids);
     free(st->roots);
     free(st->bucket);
+    free(st->noref);
+    free(st->noref_heads);
+    mutstore_lazy_free(st);
     term_universe_free(&st->universe);
     mutstore_arena_release(st->atoms);
     free(st);
@@ -238,13 +275,25 @@ uint64_t mutstore_next_id(CettaMutStore *st) {
 
 /* ── Roots ───────────────────────────────────────────────────────────────── */
 
+/* the lazy root NAME not read yet: its index among the lazy section's roots, else -1 */
+static int lazy_root_index(const CettaMutStore *st, const Atom *name) {
+    if (!st->lazy || !name || name->kind != ATOM_SYMBOL) return -1;
+    for (uint32_t i = 0; i < st->lazy->nroots; i++)
+        if (st->lazy->names[i] == name->sym_id && st->lazy->vals[i] != UINT32_MAX && !st->lazy->taken[i]) return (int)i;
+    return -1;
+}
+
 static bool root_set(CettaMutStore *st, Atom *name, Atom *val) {
     Atom *pv = persist_atom(st, val);
     Atom *pn = persist_atom(st, name);
     if (!pv || !pn) return false;
+    /* a lazy root set before it is read: the value set now is its value */
+    int li = lazy_root_index(st, pn);
+    if (li >= 0) st->lazy->vals[li] = UINT32_MAX;
     for (size_t i = 0; i < st->roots_len; i++)
         if (atom_eq(st->roots[i].name, pn)) {
             st->roots[i].val = pv;
+            st->roots[i].lazy = false;
             return true;
         }
     if (st->roots_len == st->roots_cap) {
@@ -254,16 +303,64 @@ static bool root_set(CettaMutStore *st, Atom *name, Atom *val) {
         st->roots = nr;
         st->roots_cap = nc;
     }
-    st->roots[st->roots_len++] = (MutRoot){pn, pv};
+    st->roots[st->roots_len++] = (MutRoot){pn, pv, false};
     return true;
 }
 
-Atom *mutstore_root_get_sym(const CettaMutStore *st, SymbolId name_sym) {
-    if (!st) return NULL;
+static Atom *root_get_eager(const CettaMutStore *st, SymbolId name_sym) {
     for (size_t i = 0; i < st->roots_len; i++)
         if (st->roots[i].name->kind == ATOM_SYMBOL && st->roots[i].name->sym_id == name_sym)
             return st->roots[i].val;
     return NULL;
+}
+static bool lazy_has(const CettaMutStore *st, SymbolId name_sym) {
+    if (!st->lazy) return false;
+    for (uint32_t i = 0; i < st->lazy->nroots; i++)
+        if (st->lazy->names[i] == name_sym && st->lazy->vals[i] != UINT32_MAX && !st->lazy->taken[i]) return true;
+    return false;
+}
+
+/* a root's value; a lazy root's is read from the snapshot's lazy section now */
+Atom *mutstore_root_get_sym(const CettaMutStore *st, SymbolId name_sym) {
+    if (!st) return NULL;
+    Atom *v = root_get_eager(st, name_sym);
+    if (v || !lazy_has(st, name_sym)) return v;
+    if (!lazy_read((CettaMutStore *)st, UINT32_MAX, NULL)) return NULL;
+    return root_get_eager(st, name_sym);
+}
+
+/* the lazy root NAME taken by its reader, unread: no root of the heap from now on (so a collection
+ * neither reads nor walks it: its reader answers for its value holding no reference), its value
+ * read when the reader wants it (mutstore_lazy_take); 0 when the heap has no such root */
+uint32_t mutstore_root_take_lazy_sym(CettaMutStore *st, SymbolId name_sym) {
+    if (!st || !st->lazy) return 0u;
+    for (uint32_t i = 0; i < st->lazy->nroots; i++)
+        if (st->lazy->names[i] == name_sym && st->lazy->vals[i] != UINT32_MAX && !st->lazy->taken[i]) {
+            st->lazy->taken[i] = 1u;
+            return i + 1u;
+        }
+    return 0u;
+}
+Atom *mutstore_lazy_take(CettaMutStore *st, uint32_t token) {
+    if (!st || !st->lazy || token == 0u || token > st->lazy->nroots) return NULL;
+    Atom *v = NULL;
+    return lazy_read(st, token - 1u, &v) ? v : NULL;
+}
+
+/* whether the heap has the root NAME, its value not read */
+bool mutstore_root_has_sym(const CettaMutStore *st, SymbolId name_sym) {
+    return st && (root_get_eager(st, name_sym) || lazy_has(st, name_sym));
+}
+
+/* the root NAME given VAL, written in a snapshot's lazy section: a heap loaded from it reads the
+ * value when it is first wanted (mutstore_root_get_sym, a collection, a snapshot written), so a
+ * run that never wants it never builds its atoms */
+bool mutstore_root_set_lazy_sym(CettaMutStore *st, SymbolId name_sym, Atom *val) {
+    if (!mutstore_root_set_sym(st, name_sym, val)) return false;
+    for (size_t i = 0; i < st->roots_len; i++)
+        if (st->roots[i].name->kind == ATOM_SYMBOL && st->roots[i].name->sym_id == name_sym)
+            st->roots[i].lazy = true;
+    return true;
 }
 
 bool mutstore_root_set_sym(CettaMutStore *st, SymbolId name_sym, Atom *val) {
@@ -1011,9 +1108,65 @@ typedef struct {
     size_t id_len, id_cap;
     Atom **atom_work;
     size_t atom_len, atom_cap;
+    Atom **inner;                   /* the walk of one atom's subterms */
+    size_t inner_cap;
     const SymbolId *ref_heads;
     size_t n_ref_heads;
+    CettaMutStore *st;              /* its memo, NULL when the walk keeps none */
+    uint32_t arena_id;
 } MutGcCtx;
+
+/* The collector's memo.  A reference is a value (HEAD ID ...) whose HEAD is a reference head; an
+ * atom none of whose subterms is one holds no reference, and an atom never changes, so a walk that
+ * found none in an atom the heap's arena owns (which keeps it while the heap lives) remembers it,
+ * and later walks skip it at once: a function's code, held by every function object made of it,
+ * is walked once, not at each collection by each of them.  The memo holds for one set of reference
+ * heads; a collection under another set starts it again. */
+static inline size_t noref_slot(const Atom *a, size_t cap) {
+    uint64_t h = (uint64_t)(uintptr_t)a * UINT64_C(0x9e3779b97f4a7c15);
+    return (size_t)(h ^ (h >> 29)) & (cap - 1u);
+}
+static bool noref_has(const CettaMutStore *st, const Atom *a) {
+    if (!st->noref_cap) return false;
+    for (size_t i = noref_slot(a, st->noref_cap);; i = (i + 1u) & (st->noref_cap - 1u)) {
+        if (!st->noref[i]) return false;
+        if (st->noref[i] == a) return true;
+    }
+}
+static void noref_add(CettaMutStore *st, const Atom *a) {
+    if (2u * (st->noref_len + 1u) > st->noref_cap) {
+        size_t cap = st->noref_cap ? 2u * st->noref_cap : 1024u;
+        const Atom **t = calloc(cap, sizeof *t);
+        if (!t) return;
+        for (size_t i = 0; i < st->noref_cap; i++) {
+            if (!st->noref[i]) continue;
+            size_t j = noref_slot(st->noref[i], cap);
+            while (t[j]) j = (j + 1u) & (cap - 1u);
+            t[j] = st->noref[i];
+        }
+        free(st->noref);
+        st->noref = t;
+        st->noref_cap = cap;
+    }
+    size_t i = noref_slot(a, st->noref_cap);
+    while (st->noref[i] && st->noref[i] != a) i = (i + 1u) & (st->noref_cap - 1u);
+    if (!st->noref[i]) { st->noref[i] = a; st->noref_len++; }
+}
+/* the memo for the reference heads HEADS: kept when it was made under them, else begun again */
+static bool noref_for_heads(CettaMutStore *st, const SymbolId *heads, size_t n) {
+    if (st->noref_heads && st->n_noref_heads == n && memcmp(st->noref_heads, heads, n * sizeof *heads) == 0)
+        return true;
+    SymbolId *h = malloc((n ? n : 1u) * sizeof *h);
+    if (!h) return false;
+    if (n) memcpy(h, heads, n * sizeof *heads);
+    free(st->noref_heads);
+    st->noref_heads = h;
+    st->n_noref_heads = n;
+    free(st->noref);
+    st->noref = NULL;
+    st->noref_cap = st->noref_len = 0u;
+    return true;
+}
 
 static inline void gc_mark_id(MutGcCtx *g, uint64_t id) {
     if (id >= g->obj_cap || g->marked[id]) return;
@@ -1038,26 +1191,44 @@ static inline void gc_push_atom(MutGcCtx *g, Atom *a) {
     g->atom_work[g->atom_len++] = a;
 }
 
+/* each atom held (a root's, an object's part) walked: the objects its references name marked;
+ * an atom of the heap's arena found to hold none remembered (the memo, above) */
 static void gc_drain_atoms(MutGcCtx *g) {
     while (g->atom_len > 0u) {
-        Atom *a = g->atom_work[--g->atom_len];
-        if (a->expr.len >= 2u && a->expr.elems[0]->kind == ATOM_SYMBOL &&
-            a->expr.elems[1]->kind == ATOM_GROUNDED && a->expr.elems[1]->ground.gkind == GV_INT) {
-            SymbolId hs = a->expr.elems[0]->sym_id;
-            for (size_t i = 0; i < g->n_ref_heads; i++) {
-                if (g->ref_heads[i] == hs) {
-                    int64_t raw = a->expr.elems[1]->ground.ival;
-                    if (raw >= 0) gc_mark_id(g, (uint64_t)raw);
-                    if (a->expr.len == 2u) goto next_atom;
-                    break;
+        Atom *held = g->atom_work[--g->atom_len];
+        if (g->st && noref_has(g->st, held)) continue;
+        bool refers = false;
+        size_t sp = 0u;
+        g->inner[sp++] = held;
+        while (sp > 0u) {
+            Atom *a = g->inner[--sp];
+            if (a->expr.len >= 2u && a->expr.elems[0]->kind == ATOM_SYMBOL &&
+                a->expr.elems[1]->kind == ATOM_GROUNDED && a->expr.elems[1]->ground.gkind == GV_INT) {
+                SymbolId hs = a->expr.elems[0]->sym_id;
+                for (size_t i = 0; i < g->n_ref_heads; i++) {
+                    if (g->ref_heads[i] == hs) {
+                        int64_t raw = a->expr.elems[1]->ground.ival;
+                        refers = true;
+                        if (raw >= 0) gc_mark_id(g, (uint64_t)raw);
+                        if (a->expr.len == 2u) goto next_atom;
+                        break;
+                    }
                 }
             }
+            if (sp + a->expr.len > g->inner_cap) {
+                size_t nc = g->inner_cap ? g->inner_cap : 256u;
+                while (nc < sp + a->expr.len) nc *= 2u;
+                Atom **nw = realloc(g->inner, nc * sizeof *nw);
+                if (!nw) abort();
+                g->inner = nw; g->inner_cap = nc;
+            }
+            for (CettaExprIndex i = 0; i < a->expr.len; i++) {
+                Atom *ch = a->expr.elems[i];
+                if (ch && ch->kind == ATOM_EXPR && ch->expr.len > 0u) g->inner[sp++] = ch;
+            }
+        next_atom:;
         }
-        for (CettaExprIndex i = 0; i < a->expr.len; i++) {
-            Atom *ch = a->expr.elems[i];
-            if (ch && ch->kind == ATOM_EXPR) gc_push_atom(g, ch);
-        }
-    next_atom:;
+        if (!refers && g->st && held->arena_id == g->arena_id) noref_add(g->st, held);
     }
 }
 
@@ -1077,12 +1248,19 @@ size_t mutstore_gc_collect_ex(CettaMutStore *st,
                               const SymbolId *ref_heads, size_t n_ref_heads,
                               const SymbolId *ref_rec_fields, size_t n_ref_rec_fields) {
     if (!st || st->obj_cap == 0u) return 0u;
+    /* a lazy root's value may hold references: read before the roots are walked */
+    if (lazy_any_root(st)) (void)lazy_read(st, UINT32_MAX, NULL);
     MutGcCtx g = {0};
     g.obj_cap = st->obj_cap;
     g.marked = calloc(st->obj_cap, 1u);
     if (!g.marked) return 0u;
     g.ref_heads = ref_heads;
     g.n_ref_heads = n_ref_heads;
+    g.st = noref_for_heads(st, ref_heads, n_ref_heads) ? st : NULL;
+    g.arena_id = st->atoms->arena.identity;
+    g.inner_cap = 256u;
+    g.inner = malloc(g.inner_cap * sizeof *g.inner);
+    if (!g.inner) abort();
 
     for (size_t i = 0; i < st->roots_len; i++) {
         Atom *v = st->roots[i].val;
@@ -1098,6 +1276,7 @@ size_t mutstore_gc_collect_ex(CettaMutStore *st,
         : malloc(n_ref_rec_fields * sizeof *ref_field_ids);
     if (!ref_field_ids) {
         free(g.marked);
+        free(g.inner);
         return 0u;
     }
     for (size_t r = 0; r < n_ref_rec_fields; r++)
@@ -1195,6 +1374,7 @@ size_t mutstore_gc_collect_ex(CettaMutStore *st,
     free(g.marked);
     free(g.id_work);
     free(g.atom_work);
+    free(g.inner);
     if (ref_field_ids != ref_field_small) free(ref_field_ids);
     return reclaimed;
 }
@@ -1205,6 +1385,7 @@ size_t mutstore_gc_collect_ex(CettaMutStore *st,
  * into DST in one episode, which keeps the sharing. */
 Atom *mutstore_rows(Arena *dst, CettaMutStore *st) {
     if (!dst || !st) return NULL;
+    if (lazy_any_root(st)) (void)lazy_read(st, UINT32_MAX, NULL);
     Arena *a = &st->atoms->arena;
     Atom *sym_vec = atom_symbol(a, "vec"), *sym_omap = atom_symbol(a, "omap");
     Atom *sym_rec = atom_symbol(a, "rec"), *sym_cell = atom_symbol(a, "cell");
@@ -1585,11 +1766,21 @@ bool mutstore_save_file(const CettaMutStore *st, const char *path, char *err, si
     w.err = err;
     w.err_cap = err_cap;
     SnapBuf body = {0};
+    if (lazy_any_root(st)) (void)lazy_read((CettaMutStore *)st, UINT32_MAX, NULL);
 
-    /* Roots */
+    /* Roots: each eager one; a lazy one's name (its value is written after the objects) */
     sb_u64(&body, st->next_id);
-    sb_u32(&body, (uint32_t)st->roots_len);
+    uint32_t n_eager_roots = 0u, n_lazy_roots = 0u;
+    for (size_t i = 0; i < st->roots_len; i++) {
+        if (st->roots[i].lazy) n_lazy_roots++;
+        else n_eager_roots++;
+    }
+    sb_u32(&body, n_eager_roots);
     for (size_t i = 0; i < st->roots_len && !w.failed; i++) {
+        if (st->roots[i].lazy) {
+            (void)sw_encode_atom(&w, st->roots[i].name);
+            continue;
+        }
         sb_u32(&body, sw_encode_atom(&w, st->roots[i].name));
         sb_u32(&body, sw_encode_atom(&w, st->roots[i].val));
     }
@@ -1642,6 +1833,23 @@ bool mutstore_save_file(const CettaMutStore *st, const char *path, char *err, si
         }
     }
 
+    /* The lazy section: its roots, then the atoms only they hold, encoded after every other atom
+     * (so a reader builds the others without them): (NROOTS (NAME VALUE) ... NATOMS BYTES ENCODINGS) */
+    uint32_t n_eager_atoms = w.natoms;
+    size_t eager_len = w.atom_buf.len;
+    SnapBuf lazy = {0};
+    if (n_lazy_roots) {
+        sb_u32(&lazy, n_lazy_roots);
+        for (size_t i = 0; i < st->roots_len && !w.failed; i++) {
+            if (!st->roots[i].lazy) continue;
+            sb_u32(&lazy, sw_encode_atom(&w, st->roots[i].name));
+            sb_u32(&lazy, sw_encode_atom(&w, st->roots[i].val));
+        }
+        sb_u32(&lazy, w.natoms - n_eager_atoms);
+        sb_u64(&lazy, (uint64_t)(w.atom_buf.len - eager_len));
+        sb_bytes(&lazy, w.atom_buf.data + eager_len, w.atom_buf.len - eager_len);
+    }
+
     bool ok = false;
     if (!w.failed && !body.oom && !w.atom_buf.oom) {
         SnapBuf hdr = {0};
@@ -1652,15 +1860,16 @@ bool mutstore_save_file(const CettaMutStore *st, const char *path, char *err, si
             sb_u32(&hdr, (uint32_t)sl);
             sb_bytes(&hdr, w.syms[i], sl);
         }
-        sb_u32(&hdr, w.natoms);
-        if (!hdr.oom) {
+        sb_u32(&hdr, n_eager_atoms);
+        if (!hdr.oom && !lazy.oom) {
             FILE *f = fopen(path, "wb");
             if (!f) {
                 if (err && err_cap) snprintf(err, err_cap, "cannot open snapshot for write: %s", path);
             } else {
                 ok = fwrite(hdr.data, 1, hdr.len, f) == hdr.len &&
-                     (w.atom_buf.len == 0 || fwrite(w.atom_buf.data, 1, w.atom_buf.len, f) == w.atom_buf.len) &&
-                     (body.len == 0 || fwrite(body.data, 1, body.len, f) == body.len);
+                     (eager_len == 0 || fwrite(w.atom_buf.data, 1, eager_len, f) == eager_len) &&
+                     (body.len == 0 || fwrite(body.data, 1, body.len, f) == body.len) &&
+                     (lazy.len == 0 || fwrite(lazy.data, 1, lazy.len, f) == lazy.len);
                 if (fclose(f) != 0) ok = false;
                 if (!ok && err && err_cap) snprintf(err, err_cap, "write error on snapshot: %s", path);
             }
@@ -1673,6 +1882,7 @@ bool mutstore_save_file(const CettaMutStore *st, const char *path, char *err, si
     }
 
     free(body.data);
+    free(lazy.data);
     free(w.atom_buf.data);
     free(w.by_form);
     free(w.syms);
@@ -1718,6 +1928,153 @@ static bool sr_slice(SnapReader *r, size_t n, const uint8_t **out) {
     return true;
 }
 
+
+/* The atoms FIRST..END-1 of a snapshot's pool read from R into OUT (atom I at OUT[I - FIRST]), each
+ * naming atoms before it (those before FIRST in POOL): 0, else 1 when the encoding is corrupt, 2 when
+ * memory runs out */
+static inline __attribute__((always_inline)) int snap_read_pool_at(SnapReader *r, Arena *pa, Atom **syms, uint32_t nsyms,
+                                                                Atom *const *pool, Atom **out, uint32_t first,
+                                                                uint32_t end, Atom ***expr_tmp, size_t *expr_tmp_cap) {
+    Atom *expr_stack[32];
+    for (uint32_t i = first; i < end; i++) {
+        uint8_t kind = 0;
+        if (!sr_u8(r, &kind)) return 1;
+        switch (kind) {
+        case SNAP_ATOM_SYMBOL: {
+            uint32_t si = 0;
+            if (!sr_u32(r, &si) || si >= nsyms) return 1;
+            out[i - first] = syms[si];
+            break;
+        }
+        case SNAP_ATOM_INT: {
+            uint64_t u = 0;
+            if (!sr_u64(r, &u)) return 1;
+            out[i - first] = atom_int(pa, (int64_t)u);
+            break;
+        }
+        case SNAP_ATOM_FLOAT: {
+            uint64_t bits = 0;
+            double d = 0.0;
+            if (!sr_u64(r, &bits)) return 1;
+            memcpy(&d, &bits, sizeof d);
+            out[i - first] = atom_float(pa, d);
+            break;
+        }
+        case SNAP_ATOM_BOOL: {
+            uint8_t bv = 0;
+            if (!sr_u8(r, &bv)) return 1;
+            out[i - first] = atom_bool(pa, bv != 0u);
+            break;
+        }
+        case SNAP_ATOM_STRING: {
+            uint32_t sl = 0;
+            const uint8_t *bytes = NULL;
+            if (!sr_u32(r, &sl) || !sr_slice(r, sl, &bytes)) return 1;
+            out[i - first] = atom_string_n(pa, sl ? (const char *)bytes : "", sl);
+            break;
+        }
+        case SNAP_ATOM_BIGINT: {
+            uint32_t sl = 0;
+            const uint8_t *bytes = NULL;
+            if (!sr_u32(r, &sl) || !sr_slice(r, sl, &bytes)) return 1;
+            char bigint_stack[128];
+            char *tmp = sl < sizeof bigint_stack ? bigint_stack : malloc((size_t)sl + 1u);
+            if (!tmp) return 2;
+            if (sl) memcpy(tmp, bytes, sl);
+            tmp[sl] = '\0';
+            out[i - first] = atom_bigint(pa, tmp);
+            if (tmp != bigint_stack) free(tmp);
+            break;
+        }
+        case SNAP_ATOM_EXPR: {
+            uint32_t n = 0;
+            if (!sr_u32(r, &n)) return 1;
+            Atom **elems = NULL;
+            if (n > 0u) {
+                if (n <= sizeof expr_stack / sizeof expr_stack[0]) {
+                    elems = expr_stack;
+                } else {
+                    if (n > *expr_tmp_cap) {
+                        Atom **nt = realloc(*expr_tmp, (size_t)n * sizeof(Atom *));
+                        if (!nt) return 2;
+                        *expr_tmp = nt;
+                        *expr_tmp_cap = n;
+                    }
+                    elems = *expr_tmp;
+                }
+                for (uint32_t j = 0; j < n; j++) {
+                    uint32_t ci = 0;
+                    if (!sr_u32(r, &ci) || ci >= i) return 1;
+                    elems[j] = ci < first ? pool[ci] : out[ci - first];
+                }
+            }
+            out[i - first] = atom_expr(pa, elems, (CettaExprLen)n);
+            break;
+        }
+        default:
+            return 1;
+        }
+    }
+    return 0;
+}
+/* (lazy_read's: the reader a local of its own while the atoms are read) */
+static int snap_read_pool(SnapReader *r_out, Arena *pa, Atom **syms, uint32_t nsyms, Atom *const *pool, Atom **out,
+                          uint32_t first, uint32_t end, Atom ***expr_tmp, size_t *expr_tmp_cap) {
+    SnapReader r = *r_out;
+    int rc = snap_read_pool_at(&r, pa, syms, nsyms, pool, out, first, end, expr_tmp, expr_tmp_cap);
+    *r_out = r;
+    return rc;
+}
+
+static void mutstore_lazy_free(CettaMutStore *st) {
+    MutLazy *z = st->lazy;
+    if (!z) return;
+    st->lazy = NULL;
+    free(z->bytes);
+    free(z->pool);
+    free(z->syms);
+    free(z->names);
+    free(z->vals);
+    free(z->taken);
+    free(z);
+}
+
+/* The lazy section read: its atoms built in the heap's arena after the snapshot's, its roots set
+ * (each but one set since; they stay lazy when the heap is written again).  False when it is
+ * corrupt or memory runs out (its roots are then absent). */
+static bool lazy_read(CettaMutStore *st, uint32_t want, Atom **want_val) {
+    MutLazy *z = st->lazy;
+    if (!z) return true;
+    Atom **lazy = malloc(((size_t)z->nlazy + 1u) * sizeof *lazy);
+    if (!lazy) { mutstore_lazy_free(st); return false; }
+    SnapReader r = {z->bytes, z->len, 0u};
+    Arena *pa = &st->atoms->arena;
+    HashConsTable *saved_hc = pa->hashcons;
+    arena_set_hashcons(pa, NULL);
+    Atom **expr_tmp = NULL;
+    size_t expr_tmp_cap = 0;
+    int rc = snap_read_pool(&r, pa, z->syms, z->nsyms, z->pool, lazy, z->natoms, z->natoms + z->nlazy, &expr_tmp,
+                            &expr_tmp_cap);
+    arena_set_hashcons(pa, saved_hc);
+    free(expr_tmp);
+    bool ok = rc == 0 && r.pos == r.len;
+    st->lazy = NULL;
+    for (uint32_t i = 0; ok && i < z->nroots; i++) {
+        if (z->vals[i] == UINT32_MAX) continue;
+        uint32_t v = z->vals[i];
+        Atom *val = v < z->natoms ? z->pool[v] : lazy[v - z->natoms];
+        if (i == want && want_val) *want_val = val;
+        if (z->taken[i]) continue;
+        Atom *name = atom_symbol_id(pa, z->names[i]);
+        ok = name && root_set(st, name, val);
+        for (size_t j = 0; ok && j < st->roots_len; j++)
+            if (st->roots[j].name == name || atom_eq(st->roots[j].name, name)) st->roots[j].lazy = true;
+    }
+    free(lazy);
+    st->lazy = z;
+    mutstore_lazy_free(st);
+    return ok;
+}
 
 CettaMutStore *mutstore_load_file(const char *path, char *err, size_t err_cap) {
     if (!path) return NULL;
@@ -1766,7 +2123,6 @@ CettaMutStore *mutstore_load_file(const char *path, char *err, size_t err_cap) {
      * sharing; detach hash-consing for the pool load and restore it after. */
     HashConsTable *saved_hc = pa->hashcons;
     arena_set_hashcons(pa, NULL);
-    Atom *expr_stack[32];
     if (!sr_u32(&r, &nsyms)) goto corrupt;
     if (nsyms > 0u) {
         syms = malloc((size_t)nsyms * sizeof(Atom *));
@@ -1784,85 +2140,9 @@ CettaMutStore *mutstore_load_file(const char *path, char *err, size_t err_cap) {
     if (natoms > 0u) {
         pool = malloc((size_t)natoms * sizeof(Atom *));
         if (!pool) goto fail;
-        for (uint32_t i = 0; i < natoms; i++) {
-            uint8_t kind = 0;
-            if (!sr_u8(&r, &kind)) goto corrupt;
-            switch (kind) {
-            case SNAP_ATOM_SYMBOL: {
-                uint32_t si = 0;
-                if (!sr_u32(&r, &si) || si >= nsyms) goto corrupt;
-                pool[i] = syms[si];
-                break;
-            }
-            case SNAP_ATOM_INT: {
-                uint64_t u = 0;
-                if (!sr_u64(&r, &u)) goto corrupt;
-                pool[i] = atom_int(pa, (int64_t)u);
-                break;
-            }
-            case SNAP_ATOM_FLOAT: {
-                uint64_t bits = 0;
-                double d = 0.0;
-                if (!sr_u64(&r, &bits)) goto corrupt;
-                memcpy(&d, &bits, sizeof d);
-                pool[i] = atom_float(pa, d);
-                break;
-            }
-            case SNAP_ATOM_BOOL: {
-                uint8_t bv = 0;
-                if (!sr_u8(&r, &bv)) goto corrupt;
-                pool[i] = atom_bool(pa, bv != 0u);
-                break;
-            }
-            case SNAP_ATOM_STRING: {
-                uint32_t sl = 0;
-                const uint8_t *bytes = NULL;
-                if (!sr_u32(&r, &sl) || !sr_slice(&r, sl, &bytes)) goto corrupt;
-                pool[i] = atom_string_n(pa, sl ? (const char *)bytes : "", sl);
-                break;
-            }
-            case SNAP_ATOM_BIGINT: {
-                uint32_t sl = 0;
-                const uint8_t *bytes = NULL;
-                if (!sr_u32(&r, &sl) || !sr_slice(&r, sl, &bytes)) goto corrupt;
-                char bigint_stack[128];
-                char *tmp = sl < sizeof bigint_stack ? bigint_stack : malloc((size_t)sl + 1u);
-                if (!tmp) goto fail;
-                if (sl) memcpy(tmp, bytes, sl);
-                tmp[sl] = '\0';
-                pool[i] = atom_bigint(pa, tmp);
-                if (tmp != bigint_stack) free(tmp);
-                break;
-            }
-            case SNAP_ATOM_EXPR: {
-                uint32_t n = 0;
-                if (!sr_u32(&r, &n)) goto corrupt;
-                Atom **elems = NULL;
-                if (n > 0u) {
-                    if (n <= sizeof expr_stack / sizeof expr_stack[0]) {
-                        elems = expr_stack;
-                    } else {
-                        if (n > expr_tmp_cap) {
-                            Atom **nt = realloc(expr_tmp, (size_t)n * sizeof(Atom *));
-                            if (!nt) goto fail;
-                            expr_tmp = nt;
-                            expr_tmp_cap = n;
-                        }
-                        elems = expr_tmp;
-                    }
-                    for (uint32_t j = 0; j < n; j++) {
-                        uint32_t ci = 0;
-                        if (!sr_u32(&r, &ci) || ci >= i) goto corrupt;
-                        elems[j] = pool[ci];
-                    }
-                }
-                pool[i] = atom_expr(pa, elems, (CettaExprLen)n);
-                break;
-            }
-            default:
-                goto corrupt;
-            }
-        }
+        int prc = snap_read_pool_at(&r, pa, syms, nsyms, pool, pool, 0u, natoms, &expr_tmp, &expr_tmp_cap);
+        if (prc == 1) goto corrupt;
+        if (prc == 2) goto fail;
     }
     arena_set_hashcons(pa, saved_hc);
 
@@ -1941,6 +2221,44 @@ CettaMutStore *mutstore_load_file(const char *path, char *err, size_t err_cap) {
         }
     }
 
+    /* the lazy section, when the snapshot has one: its roots (each a name of the pool and its value),
+     * then its atoms' encodings, kept to be read when one of its roots is first wanted (lazy_read),
+     * with the pool and the symbols they name */
+    if (r.pos != r.len) {
+        uint32_t nlr = 0, nlazy = 0;
+        uint64_t blen = 0;
+        if (!sr_u32(&r, &nlr) || nlr == 0u || nlr > (r.len - r.pos) / 8u) goto corrupt;
+        MutLazy *z = calloc(1u, sizeof *z);
+        if (!z) goto fail;
+        st->lazy = z;
+        z->names = malloc((size_t)nlr * sizeof *z->names);
+        z->vals = malloc((size_t)nlr * sizeof *z->vals);
+        z->taken = calloc((size_t)nlr, 1u);
+        if (!z->names || !z->vals || !z->taken) goto fail;
+        z->nroots = nlr;
+        for (uint32_t i = 0; i < nlr; i++) {
+            uint32_t ki = 0, vi = 0;
+            if (!sr_u32(&r, &ki) || !sr_u32(&r, &vi) || ki >= natoms || pool[ki]->kind != ATOM_SYMBOL) goto corrupt;
+            z->names[i] = pool[ki]->sym_id;
+            z->vals[i] = vi;
+        }
+        const uint8_t *lb = NULL;
+        if (!sr_u32(&r, &nlazy) || !sr_u64(&r, &blen) || blen > r.len - r.pos || !sr_slice(&r, (size_t)blen, &lb))
+            goto corrupt;
+        for (uint32_t i = 0; i < nlr; i++)
+            if (z->vals[i] >= natoms + nlazy) goto corrupt;
+        z->bytes = malloc(blen ? (size_t)blen : 1u);
+        if (!z->bytes) goto fail;
+        if (blen) memcpy(z->bytes, lb, (size_t)blen);
+        z->len = (size_t)blen;
+        z->nlazy = nlazy;
+        z->pool = pool;
+        z->natoms = natoms;
+        z->syms = syms;
+        z->nsyms = nsyms;
+        pool = NULL;
+        syms = NULL;
+    }
     if (r.pos != r.len) goto corrupt;
     free(expr_tmp);
     free(pool);

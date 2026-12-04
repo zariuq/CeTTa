@@ -67,7 +67,8 @@ static Atom *stage_image_rows(Arena *a, Atom *head, const Atom *arg) {
     return rows ? rows : atom_error(a, head, atom_string(a, err[0] ? err : "out of memory reading the image"));
 }
 
-static bool stage_module_call(const char *prefix, const char *none, const CettaStageOp *ops, Arena *arena,
+/* (unused in a build whose registry has no stage module) */
+static __attribute__((unused)) bool stage_module_call(const char *prefix, const char *none, const CettaStageOp *ops, Arena *arena,
                               Atom *head, Atom **args, uint32_t nargs, CettaCallOutcome *out) {
     if (!head || head->kind != ATOM_SYMBOL) return false;
     const char *name = atom_name_cstr(head);
@@ -112,4 +113,11 @@ static bool stage_module_call(const char *prefix, const char *none, const CettaS
         (void)space;                                                                                    \
         return stage_module_call(PREFIX, NONE, OPS, arena, head, args, nargs, out);                     \
     }
-#include "runtime/generated/compiled_stage_ops.inc"
+#ifdef CETTA_STAGE0
+#include "runtime/generated/compiled_stage_ops_stage0.inc"
+#else
+#ifndef CETTA_COMPILED_STAGE_OPS_REGISTRY
+#define CETTA_COMPILED_STAGE_OPS_REGISTRY "runtime/generated/compiled_stage_ops.inc"
+#endif
+#include CETTA_COMPILED_STAGE_OPS_REGISTRY
+#endif

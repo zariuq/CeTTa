@@ -42,6 +42,7 @@
  *         (nat-order LT EQ GT)           rc_nat_cmp
  *         (nat-succ)                     rc_nat_succ (rc_bn_succ for a binary sort)
  *         (nat-add)                      rc_nat_add (rc_bn_add for a binary sort)
+ *         (nat-max)                      rc_nat_max (rc_bn_cmp for a binary sort)
  *       components of a binary sort (rc_bignat.h), a word sort and a slices sort (rc_slices.h):
  *         (nat-push-bit)                 J(b, n) = 2n + b
  *         (nat-pred)                     J(n) = n - 1, no result for 0
@@ -97,6 +98,7 @@ int byte_nib[16];               /* the sixteen nibble constructors of a byte str
 int table_ctor[4];            /* TABLE LEAF NODE NONE */
 Law laws[64]; int nlaws;
 TestRow test_rows[64]; int ntest_rows;
+FoldRow *fold_rows; int nfold_rows; static int fold_row_cap;
 bool functional_only;
 NativeOp *native_ops; int nnative_ops, native_op_cap;
 MemoRow memo_rows[64]; int nmemo_rows;
@@ -339,11 +341,14 @@ void read_blocks(const char *path) {
             continue;
         }
         if (sx_head(x, "memo")) {
-            if (x->n != 5) die("%s: (memo NAME JUDGMENT LABEL WHY)", path);
+            bool dag = false;
+            if (x->n == 6 && sx_is_sym(x->v[3], "dag")) dag = true;
+            else if (x->n != 5) die("%s: (memo NAME JUDGMENT [dag] LABEL WHY)", path);
             const char *jn = sx_str(x->v[2], "judgment");
             int c = map_get(&ctor_map, jn);
             if (c < 0 || !ctors[c].defined) die("%s: memo: %s is not a judgment", path, jn);
-            MemoRow m = {c, xstrdup(sx_str(x->v[1], "name")), xstrdup(sx_str(x->v[3], "label")), xstrdup(sx_str(x->v[4], "justification"))};
+            int off = dag ? 1 : 0;
+            MemoRow m = {c, xstrdup(sx_str(x->v[1], "name")), xstrdup(sx_str(x->v[3 + off], "label")), xstrdup(sx_str(x->v[4 + off], "justification")), dag};
             check_label(path, m.name, m.label);
             if (nmemo_rows == 64) die("%s: too many memo rows", path);
             memo_rows[nmemo_rows++] = m;
@@ -354,7 +359,7 @@ void read_blocks(const char *path) {
             const char *jn = sx_str(x->v[2], "judgment");
             int c = map_get(&ctor_map, jn);
             if (c < 0 || !ctors[c].defined) die("%s: region: %s is not a judgment", path, jn);
-            RegionRow m = {c, xstrdup(sx_str(x->v[1], "name")), xstrdup(sx_str(x->v[3], "label")), xstrdup(sx_str(x->v[4], "justification"))};
+            RegionRow m = {c, xstrdup(sx_str(x->v[1], "name")), xstrdup(sx_str(x->v[3], "label")), xstrdup(sx_str(x->v[4], "justification")), false};
             check_label(path, m.name, m.label);
             VEC_PUSH(region_rows, nregion_rows, region_row_cap, m);
             continue;
@@ -390,12 +395,31 @@ void read_blocks(const char *path) {
             test_rows[ntest_rows++] = t;
             continue;
         }
+        if (sx_head(x, "fold")) {
+            if (x->n != 6 || x->v[3]->k != SX_LIST || x->v[3]->n < 1) die("%s: (fold NAME JUDGMENT (OPERATION) LABEL WHY)", path);
+            const char *jn = sx_str(x->v[2], "judgment");
+            int c = map_get(&ctor_map, jn);
+            if (c < 0 || !ctors[c].defined) die("%s: fold: %s is not a judgment", path, jn);
+            const Sx *op = x->v[3];
+            const char *kn = sx_atom(op->v[0], "operation");
+            int kind = FOLD_NONE;
+            if (!strcmp(kn, "expression") && op->n == 1) kind = FOLD_EXPRESSION;
+            else if (!strcmp(kn, "append") && op->n == 1) kind = FOLD_APPEND;
+            else if (!strcmp(kn, "cons") && op->n == 1) kind = FOLD_CONS;
+            else if (!strcmp(kn, "boolean") && op->n == 2 && sx_is_sym(op->v[1], "true")) kind = FOLD_TRUE;
+            else if (!strcmp(kn, "boolean") && op->n == 2 && sx_is_sym(op->v[1], "false")) kind = FOLD_FALSE;
+            else die("%s: fold: unknown operation %s (expression, append, cons, boolean true, boolean false)", path, kn);
+            FoldRow fr = {c, kind, xstrdup(sx_str(x->v[1], "name")), xstrdup(sx_str(x->v[4], "label")), xstrdup(sx_str(x->v[5], "justification"))};
+            check_label(path, fr.name, fr.label);
+            VEC_PUSH(fold_rows, nfold_rows, fold_row_cap, fr);
+            continue;
+        }
         bool law = sx_head(x, "law");
         if (!law && !sx_head(x, "block")) die("%s: unknown row", path);
         if (x->n != 6) die("%s: a %s row has NAME JUDGMENT %s LABEL WHY", path, law ? "law" : "block", law ? "RESULT" : "IMPLEMENTATION");
         BlockRow r = {law, xstrdup(sx_str(x->v[1], "block name")), xstrdup(sx_str(x->v[2], "judgment")), NULL,
                       xstrdup(sx_str(x->v[4], "label")), xstrdup(sx_str(x->v[5], "justification")), NULL};
-        if (!law && x->v[3]->k == SX_LIST) { r.comp = x->v[3]; r.fn = sx_text(x->v[3]); }
+        if (x->v[3]->k == SX_LIST) { r.comp = x->v[3]; r.fn = sx_text(x->v[3]); }
         else r.fn = xstrdup(sx_str(x->v[3], law ? "result" : "implementation"));
         check_label(path, r.name, r.label);
         VEC_PUSH(block_rows, nblock_rows, block_row_cap, r);
@@ -446,7 +470,7 @@ void check_component(NativeOp *b) {
         NEED(strlen(hex) % 2 == 0 && strspn(hex, "0123456789abcdefABCDEF") == strlen(hex), "bytes as hex digits");
     } else if (!strcmp(kind, "nat-succ")) {
         NEED(k->arity == 1 && k->asort[0] == r && (REP_IMMNAT(sorts[r].native) || sorts[r].native == RC_REP_BINARY), "a natural to a natural");
-    } else if (!strcmp(kind, "nat-add")) {
+    } else if (!strcmp(kind, "nat-add") || !strcmp(kind, "nat-max")) {
         NEED(k->arity == 2 && k->asort[0] == r && k->asort[1] == r && (REP_IMMNAT(sorts[r].native) || sorts[r].native == RC_REP_BINARY),
              "two naturals to a natural");
     } else if (!strcmp(kind, "nat-pred")) {
@@ -546,6 +570,7 @@ void apply_blocks(void) {
             if (!identity_sort(k->asort[a])) die("memo %s: argument %d of %s is not interned, immediate or nullary", memo_rows[i].name, a, k->name);
         if (!identity_sort(k->sort)) die("memo %s: the result sort of %s is not interned, immediate or nullary", memo_rows[i].name, k->name);
         ctors[c].memo = true;
+        ctors[c].memo_dag = memo_rows[i].dag;
         /* one interned argument: the result is kept in a slot of the argument's node */
         if (k->arity == 1 && sorts[k->asort[0]].native == RC_REP_INTERN) ctors[c].memo_slot = slots_of_sort[k->asort[0]]++;
     }
@@ -559,19 +584,58 @@ void apply_blocks(void) {
         ctors[c].region = true;
     }
 }
+static bool is_pair_list_sort(int s) {
+    int nnil = 0, ncons = 0;
+    for (int c = 0; c < nctors; c++) {
+        if (ctors[c].defined || ctors[c].sort != s) continue;
+        if (ctors[c].arity == 0) nnil++;
+        else if (ctors[c].arity == 3 && ctors[c].asort[0] == ctors[c].asort[1] && ctors[c].asort[2] == s) ncons++;
+        else return false;
+    }
+    return nnil == 1 && ncons == 1;
+}
 void apply_laws(void) {
+    int next_bit = 0;
     for (int i = 0; i < nblock_rows; i++) {
         BlockRow *b = &block_rows[i];
         if (!b->law) continue;
-        int c = map_get(&ctor_map, b->judgment), r = map_get(&ctor_map, b->fn);
-        if (c < 0 || !ctors[c].defined || ctors[c].arity != 2 || ctors[c].asort[0] != ctors[c].asort[1])
-            die("law %s: %s is not a judgment of two arguments of one sort", b->name, b->judgment);
+        int c = map_get(&ctor_map, b->judgment);
+        int kind = LAW_REFL, bit = -1;
+        const char *rname = b->fn;
+        if (b->comp) {
+            if (b->comp->n != 2 || b->comp->v[0]->k != SX_SYM)
+                die("law %s: expected RESULT, (refl-intern RESULT) or (diag-refl RESULT)", b->name);
+            if (!strcmp(b->comp->v[0]->s, "refl-intern")) kind = LAW_REFL_INTERN;
+            else if (!strcmp(b->comp->v[0]->s, "diag-refl")) kind = LAW_DIAG_REFL;
+            else die("law %s: unknown law form %s", b->name, b->comp->v[0]->s);
+            rname = sx_str(b->comp->v[1], "law result");
+        }
+        int r = map_get(&ctor_map, rname);
+        if (c < 0 || !ctors[c].defined) die("law %s: %s is not a judgment", b->name, b->judgment);
+        if (kind == LAW_REFL) {
+            if (ctors[c].arity != 2 || ctors[c].asort[0] != ctors[c].asort[1])
+                die("law %s: %s is not a judgment of two arguments of one sort", b->name, b->judgment);
+            if (!ctors[c].complete) die("law %s: %s does not cover every input", b->name, b->judgment);
+        } else if (kind == LAW_REFL_INTERN) {
+            if (ctors[c].arity != 2 || ctors[c].asort[0] != ctors[c].asort[1] ||
+                sorts[ctors[c].asort[0]].native != RC_REP_INTERN)
+                die("law %s: refl-intern requires two arguments of one interned sort", b->name);
+            if (next_bit >= 5) die("law %s: more than 5 cached interned-reflexive laws", b->name);
+            bit = next_bit++;
+        } else {
+            if (ctors[c].arity != 3 || ctors[c].asort[1] != ctors[c].asort[2] ||
+                sorts[ctors[c].asort[0]].native != RC_REP_INTERN ||
+                sorts[ctors[c].asort[1]].native != RC_REP_INTERN ||
+                !is_pair_list_sort(ctors[c].asort[0]))
+                die("law %s: diag-refl requires (pair-list, interned, interned) arguments", b->name);
+            if (next_bit >= 5) die("law %s: more than 5 cached interned-reflexive laws", b->name);
+            bit = next_bit++;
+        }
         if (r < 0 || ctors[r].defined || ctors[r].arity != 0 || ctors[r].sort != ctors[c].sort)
-            die("law %s: %s is not a nullary constructor of %s's sort", b->name, b->fn, b->judgment);
-        if (!ctors[c].complete) die("law %s: %s does not cover every input", b->name, b->judgment);
+            die("law %s: %s is not a nullary constructor of %s's sort", b->name, rname, b->judgment);
         for (int j = 0; j < nnative_ops; j++) if (native_ops[j].ctor == c) die("law %s: %s already has a block", b->name, b->judgment);
         if (ctors[c].memo && ctors[c].memo_slot >= 0) die("law %s: %s keeps its results in its argument's node", b->name, b->judgment);
-        laws[nlaws++] = (Law){c, r, b->why, b->name, b->label};
+        laws[nlaws++] = (Law){c, r, b->why, b->name, b->label, kind, bit};
     }
 }
 /* a memoised judgment is called, not tail-called: it must not reach the safepoint */
@@ -642,8 +706,15 @@ void write_census_blocks(const char *path) {
 void write_block_table(const char *path, const char *mode) {
     FILE *o = fopen(path, mode);
     if (!o) die("cannot write %s", path);
-    for (int s = 0; s < nsorts; s++)
-        if (sorts[s].native) fprintf(o, "(rep \"%s\" \"%s\")\n", sorts[s].name, sort_rep(s));
+    for (int s = 0; s < nsorts; s++) {
+        if (!sorts[s].native) continue;
+        fprintf(o, "(rep \"%s\" \"%s\"", sorts[s].name, sort_rep(s));
+        if (sorts[s].native == RC_REP_ATOMS) {   /* its expression constructor, and its empty one */
+            fputc(' ', o); fput_quoted(o, ctors[sorts[s].rp[3]].name);
+            for (int c = 0; c < nctors; c++) if (ctors[c].sort == s && ctors[c].lit == LIT_EMPTY) { fputc(' ', o); fput_quoted(o, ctors[c].name); break; }
+        }
+        fputs(")\n", o);
+    }
     for (int s = 0; s < nsorts; s++)
         if (sorts[s].source) {
             fprintf(o, "(atoms-source \"%s\"", sorts[s].name);
@@ -670,6 +741,9 @@ void write_block_table(const char *path, const char *mode) {
     for (int i = 0; i < ntest_rows; i++)
         fprintf(o, "(test \"%s\" \"%s\" (%s) \"%s\" \"%s\")\n", test_rows[i].name, test_rows[i].relation, test_kind_name[test_rows[i].kind],
                 test_rows[i].label, test_rows[i].why);
+    for (int i = 0; i < nfold_rows; i++)
+        fprintf(o, "(fold \"%s\" \"%s\" (%s) \"%s\" \"%s\")\n", fold_rows[i].name, ctors[fold_rows[i].ctor].name, fold_kind_name[fold_rows[i].kind],
+                fold_rows[i].label, fold_rows[i].why);
     for (int i = 0; i < nlaws; i++) {
         fprintf(o, "(law \"%s\" \"%s\" \"%s\" \"%s\" \"%s\"", laws[i].name ? laws[i].name : "", ctors[laws[i].ctor].name,
                 ctors[laws[i].result].name, laws[i].label ? laws[i].label : "", laws[i].why ? laws[i].why : "");
@@ -708,6 +782,26 @@ bool test_holds_on(int kind, const int64_t *v) {
     }
 }
 /* every test row names a relation the rules query, of the test's arity, on the module's atoms sort */
+const char *const fold_kind_name[FOLD_KINDS] = {"", "expression", "append", "cons", "boolean true", "boolean false"};
+/* the fold rows: each judgment a block (what runs where its arguments are not ground) of the module's atoms
+ * sort, of the arity its operation takes */
+void apply_folds(void) {
+    int atoms = -1;
+    for (int s = 0; s < nsorts; s++) if (sorts[s].native == RC_REP_ATOMS) atoms = s;
+    for (int i = 0; i < nfold_rows; i++) {
+        const FoldRow *f = &fold_rows[i];
+        Ctor *k = &ctors[f->ctor];
+        if (atoms < 0) die("fold %s: the module has no atoms sort", f->name);
+        if (native_op_of(f->ctor) < 0) die("fold %s: %s has no block (what runs where its arguments are not ground)", f->name, k->name);
+        if (k->fold) die("fold %s: %s has two fold rows", f->name, k->name);
+        if (k->sort != atoms) die("fold %s: %s's value is not of the atoms sort", f->name, k->name);
+        for (int a = 0; a < k->arity; a++) if (k->asort[a] != atoms) die("fold %s: argument %d of %s is not of the atoms sort", f->name, a, k->name);
+        int want = f->kind == FOLD_APPEND || f->kind == FOLD_CONS ? 2 : f->kind == FOLD_EXPRESSION ? -1 : 0;
+        if (want >= 0 ? k->arity != want : k->arity < 1) die("fold %s: %s takes %d arguments, %s takes %s", f->name, k->name, k->arity,
+                                                              fold_kind_name[f->kind], want < 0 ? "one or more" : want ? "two" : "none");
+        k->fold = f->kind;
+    }
+}
 void apply_tests(void) {
     int atoms = -1;
     for (int s = 0; s < nsorts; s++) if (sorts[s].native == RC_REP_ATOMS) atoms = s;

@@ -1,0 +1,5 @@
+-- =>!: the clock's normal form is four.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Four\"")) (arrow =>!))

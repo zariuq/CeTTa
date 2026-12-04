@@ -1,0 +1,1 @@
+(tcalc:gslt-refused "the variables of an equation have no unique sort" (row "Swap" (illSorted "y" (tbase "B") (tbase "A"))))

@@ -40,10 +40,18 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* the operations, the instance's own (rc_metta_ops_decls.h declared them before the module's C); the
- * ones a module's rules call most in line at their calls */
+/* the operations, the instance's own (rc_metta_ops_decls.h declared them before the module's C): each a
+ * call (RC_METTA_OP), but those a module's rules call most in line at their calls (RC_METTA_HOT).  Of
+ * those, car-atom, cdr-atom and size-atom are in line for the cases a module's rules meet most and call
+ * their rest (RC_METTA_REST, the operation whole) for every other: on the Python host's core stage, a
+ * slice's or an application's first element (99% of car-atom's calls), the rest of a slice or an
+ * application (98% of cdr-atom's: in line when it is empty, else one call that makes it) and an
+ * expression's length (all of size-atom's).  truth and same-truth are in line whole, reading the truths
+ * the bridge found when it started.  cons-atom is one call: in line, even its choice of a cons cell (the
+ * cell made by a call) took 68 KB of the Python host's code */
 #define RC_METTA_HOT static inline __attribute__((always_inline))
-#define RC_METTA_OP static __attribute__((unused))
+#define RC_METTA_OP static __attribute__((noinline, unused))
+#define RC_METTA_REST static __attribute__((noinline, unused))
 
 /* ---- the module's own constructors of these operations ---- */
 
@@ -203,7 +211,7 @@ static inline __attribute__((always_inline)) T *rc_metta_rest(T *x) {
     return rc_metta_slice(x->k[0], (uint32_t)RC_ATOMS_INT(x->k[1]) + 1u, (uint32_t)RC_ATOMS_INT(x->k[2]) - 1u);
 }
 
-RC_METTA_HOT T *rc_metta_cons_atom(T *h, T *t) {
+RC_METTA_OP T *rc_metta_cons_atom(T *h, T *t) {
     int64_t n = rc_metta_len(t);
     if (n < 0) return NULL;
     /* a cons cell's rest is an expression node; onto a constructor application (a few elements) the
@@ -226,14 +234,54 @@ RC_METTA_HOT T *rc_metta_cons_atom(T *h, T *t) {
     return c;
 }
 
-RC_METTA_HOT T *rc_metta_car_atom(T *e) {
+RC_METTA_REST T *rc_metta_car_atom_rest(T *e) {
     if (rc_metta_len(e) <= 0) return NULL;
     return rc_metta_at(e, 0u);
 }
+/* in line: a slice's first element, an application's head (its symbol's term, once made for the
+ * session's symbol table) */
+RC_METTA_HOT T *rc_metta_car_atom(T *e) {
+    if (RC_IS_HEAP(e) && !(e->flags & RC_FLAG_BYTES)) {
+        if (e->tag == (uint16_t)rc_bridge_c_expression) {
+            if ((e->flags & RC_FLAG_SEQ) == RC_FLAG_SEQ_SLICE && RC_ATOMS_INT(e->k[2]) > 0)
+                return e->k[0]->k[RC_ATOMS_INT(e->k[1])];
+        } else if (rc_bridge_ctor_is_expr[e->tag] && rc_metta_heads_table == g_symbols) {
+            T *h = rc_metta_heads[e->tag];
+            if (h) return h;
+        }
+    }
+    return rc_metta_car_atom_rest(e);
+}
 
-RC_METTA_HOT T *rc_metta_cdr_atom(T *e) {
+RC_METTA_REST T *rc_metta_cdr_atom_rest(T *e) {
     if (rc_metta_len(e) <= 0) return NULL;
     return rc_metta_rest(e);
+}
+/* the LEN > 0 elements of BASE from OFF, as rc_metta_slice spells them */
+RC_METTA_REST T *rc_metta_slice_of(T *base, uint32_t off, uint32_t len) { return rc_metta_slice(base, off, len); }
+/* in line: the rest of a slice or an application (the empty expression, or the slice made by a call) */
+RC_METTA_HOT T *rc_metta_cdr_atom(T *e) {
+    if (RC_IS_HEAP(e) && !(e->flags & RC_FLAG_BYTES)) {
+        T *base;
+        uint32_t off;
+        int64_t len;
+        if (e->tag == (uint16_t)rc_bridge_c_expression) {
+            if ((e->flags & RC_FLAG_SEQ) != RC_FLAG_SEQ_SLICE) goto rest;
+            base = e->k[0];
+            off = (uint32_t)RC_ATOMS_INT(e->k[1]) + 1u;
+            len = RC_ATOMS_INT(e->k[2]) - 1;
+        } else if (rc_bridge_ctor_is_expr[e->tag]) {
+            base = e;
+            off = 0u;
+            len = (int64_t)e->n;
+        } else {
+            goto rest;
+        }
+        if (len == 0) return rc_bridge_empty_expr();
+        if (len > 0) return rc_metta_slice_of(base, off, (uint32_t)len);
+    }
+rest:
+    return rc_metta_cdr_atom_rest(e);
 }
 
 /* (decons-atom E): (HEAD TAIL), an expression of two elements */
@@ -299,9 +347,18 @@ static inline T *rc_metta_list_part(T *n, T *xs, bool take) {
 RC_METTA_OP T *rc_metta_list_take(T *n, T *xs) { return rc_metta_list_part(n, xs, true); }
 RC_METTA_OP T *rc_metta_list_drop(T *n, T *xs) { return rc_metta_list_part(n, xs, false); }
 
-RC_METTA_HOT T *rc_metta_size_atom(T *e) {
+RC_METTA_REST T *rc_metta_size_atom_rest(T *e) {
     int64_t n = rc_metta_len(e);
     return n < 0 ? NULL : rc_bridge_mk_int(n);
+}
+/* in line: an expression's length, an immediate (a sequence node's is its third child) */
+RC_METTA_HOT T *rc_metta_size_atom(T *e) {
+    if (RC_IS_HEAP(e) && !(e->flags & RC_FLAG_BYTES)) {
+        if (e->tag == (uint16_t)rc_bridge_c_expression)
+            return (e->flags & RC_FLAG_SEQ) ? e->k[2] : RC_ATOMS_IMM((int64_t)e->n);
+        if (rc_bridge_ctor_is_expr[e->tag]) return RC_ATOMS_IMM((int64_t)e->n + 1);
+    }
+    return rc_metta_size_atom_rest(e);
 }
 
 RC_METTA_OP T *rc_metta_index_atom(T *e, T *i) {
@@ -358,21 +415,23 @@ RC_METTA_HOT T *rc_metta_false(void) { return rc_bridge_mk_bool(false); }
 
 static inline T *rc_metta_bool(bool v) { return rc_bridge_mk_bool(v); }
 
-/* a boolean's truth, the constructor a conditional's rules dispatch on */
+/* a boolean's truth, the constructor a conditional's rules dispatch on: the truths' static terms, by the
+ * constructors rulec names (RC_TRUTH_FALSE, RC_TRUTH_TRUE: then the C compiler knows which a conditional
+ * reads, and its dispatch is a test of the boolean), else rc_bridge_truths (the bridge starts before any rule
+ * runs, as every operation here reads its constructors) */
+#ifdef RC_TRUTH_TRUE
+#define RC_METTA_TRUTH(v) RC_NUL_symbolic((v) ? RC_TRUTH_TRUE : RC_TRUTH_FALSE)
+#else
+#define RC_METTA_TRUTH(v) rc_bridge_truths[(v) ? 1 : 0]
+#endif
 RC_METTA_HOT T *rc_metta_truth(T *x) {
-    rc_metta_init();
     bool v;
-    if (!rc_atoms_bool_of(x, &v) || rc_metta_c_true < 0 || rc_metta_c_false < 0) return NULL;
-    return RC_NUL_symbolic(v ? rc_metta_c_true : rc_metta_c_false);
+    return rc_atoms_bool_of(x, &v) ? RC_METTA_TRUTH(v) : NULL;
 }
 
 /* (== A B): whether A and B are the same atom; and as a truth */
 RC_METTA_HOT T *rc_metta_same(T *a, T *b) { return rc_metta_bool(rc_atoms_equal(a, b)); }
-RC_METTA_HOT T *rc_metta_same_truth(T *a, T *b) {
-    rc_metta_init();
-    if (rc_metta_c_true < 0 || rc_metta_c_false < 0) return NULL;
-    return RC_NUL_symbolic(rc_atoms_equal(a, b) ? rc_metta_c_true : rc_metta_c_false);
-}
+RC_METTA_HOT T *rc_metta_same_truth(T *a, T *b) { return RC_METTA_TRUTH(rc_atoms_equal(a, b)); }
 
 /* ---- metatypes ---- */
 

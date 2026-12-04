@@ -1,0 +1,8 @@
+-- {0, 0} has only moves within its class (the laws of the bag and its unit): under canonical search, whether a
+-- path of one move exists (marker moves: a row reached with no move left).
+module Rho.module
+sort Proc
+depth 1
+start {"PZero", "PZero"}
+search canonical
+marker moves (reach z $p)

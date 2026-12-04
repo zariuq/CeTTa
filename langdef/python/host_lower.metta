@@ -567,25 +567,31 @@
     " = pend_l; pend_k = NATIVE_PEND_NONE;\n    if (_fk_" $id " == NATIVE_PEND_RAISE) rt->handle_pop(vm);\n"
     (pyhost:low-redispatch $h ("_ak_" $id) ("_av_" $id) ("_al_" $id)) "  }\n}\neh_fin_done_" $id ": ; }\n"))
 
-; with: the manager's __enter__ value stored in the target TV
+; with: the manager M evaluated, entered by its site's cache (with_enter: the
+; plan made for its class, or the host's), its __enter__ value stored in the
+; target TV; left as it was entered (with_leave)
 (= (pyhost:low-with-begin $m $tv $h $st)
    (let $id (pyhost:low-lbl $st)
-     (let (low:out $ts $st1) (pyhost:low-store $tv ("_wr_" $id ".nv") $h (pyhost:low-next-lbl $st))
-       (low:out-id ((low:pre $m) "{ int32_t _wsp_" $id " = nf.cur_span; Atom *_wex_" $id " = NULL;\n  NativeRet _wr_" $id
-                    " = rt->before_with(vm, &nf, consts[" (low:const $m) "], &_wex_" $id ");\n  if (!native_is_ok(_wr_" $id ")) "
-                    (pyhost:low-raise-fresh $h ("_wr_" $id ".outcome.term")) $ts)
-                   $id $st1))))
+    (let $ic (pyhost:low-ic $st)
+     (let (low:out $tm $st1) (pyhost:low-eval $m ("_wm_" $id) $h (pyhost:low-next-ic (pyhost:low-next-lbl $st)))
+       (let (low:out $ts $st2) (pyhost:low-store $tv ("_wr_" $id ".nv") $h $st1)
+         (low:out-id ("{ static NativeAttrIC _wic_" $ic " = {0}; int32_t _wsp_" $id " = nf.cur_span; NativeWord _wm_" $id
+                      " = NW_NONE; Atom *_wex_" $id " = NULL; void *_wpl_" $id " = NULL;\n" $tm
+                      "  NativeRet _wr_" $id " = rt->with_enter(vm, &nf, _wm_" $id ", &_wic_" $ic ", &_wex_" $id ", &_wpl_" $id
+                      ");\n  if (!native_is_ok(_wr_" $id ")) " (pyhost:low-raise-fresh $h ("_wr_" $id ".outcome.term")) $ts)
+                     $id $st2))))))
 (= (pyhost:low-with-end $id $h)
    ("  pend_k = NATIVE_PEND_NONE;\neh_with_" $id ":\n  { int _wk_" $id " = pend_k; NativeWord _wv_" $id " = pend_v; int _wl_" $id
     " = pend_l; pend_k = NATIVE_PEND_NONE;\n    nf.cur_span = _wsp_" $id ";\n    bool _wsup_" $id " = false;\n    Atom *_wexc_" $id
-    " = (_wk_" $id " == NATIVE_PEND_RAISE) ? nw_atom_ptr(_wv_" $id ") : NULL;\n    NativeRet _wxr_" $id " = rt->with_exit(vm, _wex_" $id
-    ", _wexc_" $id ", &_wsup_" $id ");\n    if (!native_is_ok(_wxr_" $id ")) " (pyhost:low-raise-fresh $h ("_wxr_" $id ".outcome.term"))
+    " = (_wk_" $id " == NATIVE_PEND_RAISE) ? nw_atom_ptr(_wv_" $id ") : NULL;\n    NativeRet _wxr_" $id " = rt->with_leave(vm, &nf, _wm_" $id
+    ", _wex_" $id ", _wpl_" $id ", _wexc_" $id ", &_wsup_" $id ");\n    if (!native_is_ok(_wxr_" $id ")) "
+    (pyhost:low-raise-fresh $h ("_wxr_" $id ".outcome.term"))
     "    if (!(_wk_" $id " == NATIVE_PEND_RAISE && _wsup_" $id ")) {\n" (pyhost:low-redispatch $h ("_wk_" $id) ("_wv_" $id) ("_wl_" $id))
     "    }\n  }\n}\n"))
 
 ; ---------------------------------------------------------------- functions and the module
 (= (pyhost:low-fn-params)
-   "(NativeVM *vm, const NativeRuntime *rt, Atom *const *consts, Atom *const *spans, Atom *g, Atom *ns, Atom *code_atom, int npos, const NativeWord *pos_args, uint64_t existing_locals_id)")
+   "(NativeVM *vm, const NativeRuntime *rt, Atom *const *consts, Atom *const *spans, Atom *g, Atom *ns, Atom *code_atom, int npos, const NativeWord *pos_args, Atom *const *frees, uint64_t existing_locals_id)")
 
 ; a function's head, given its code object and its analysis (core-info KIND
 ; CELLS EH LOOP YIELD FAST); its number the state's next: (low:out-id TEXT FID STATE)
@@ -599,26 +605,57 @@
                ((low:pre $code) (low:fn $fid $code $call (== $kind (k-mod)))
                 (low:decl ("static NativeRet py_fn_" $fid (pyhost:low-fn-params) ";\n"))
                 "static NativeRet py_fn_" $fid (pyhost:low-fn-params) " {\n"
-                "  (void)consts; (void)spans; (void)g; (void)ns; (void)npos; (void)pos_args;\n"
-                "  uint32_t gc_tick = 0u; (void)gc_tick;\n"
-                "  Atom *eh_exc = NULL; (void)eh_exc;\n"
-                "  int pend_k = NATIVE_PEND_NONE; NativeWord pend_v = NW_NONE; int pend_l = 0;\n"
-                "  (void)pend_k; (void)pend_v; (void)pend_l;\n"
-                (if $fast (pyhost:low-fast-frame $nslots) (pyhost:low-vec-frame $nslots))
+                "  NATIVE_FN_BEGIN\n"
+                (if $fast (pyhost:low-fast-frame $nslots (pyhost:low-cells-made $cs $fs "L[" "]" "L[" "] = "))
+                    (pyhost:low-vec-frame $nslots (+ (+ $npo $np) (if (== $star (py:True)) 1 0))
+                      (if $call (pyhost:low-cells-made $cs $fs "rt->load_vec_tmp(vm, &nf, " ").nv" "rt->store_vec_slot(vm, &nf, " ", ")
+                                (low:nil))))
                 "  rt->frame_push(vm, &nf);\n")
                $fid (low:st $t $ic $l (+ $fid 1) $fast (pyhost:private-iters $body)))))))))
-(= (pyhost:low-fast-frame $n)
+(= (pyhost:low-fast-frame $n $cells)
    ("  NativeWord L[" (pyhost:low-at-least-one $n) "];\n"
     (if (< 0 $n)
         ("  if (existing_locals_id != 0u) {\n    for (int _i = 0; _i < " $n "; _i++) L[_i] = NW_UNBOUND;\n  } else {\n"
          "    for (int _i = 0; _i < npos && _i < " $n "; _i++) L[_i] = pos_args[_i];\n    for (int _i = npos; _i < " $n
-         "; _i++) L[_i] = NW_UNBOUND;\n  }\n")
+         "; _i++) L[_i] = NW_UNBOUND;\n" $cells "  }\n")
         (low:nil))
     "  NativeFrame nf = { NULL, code_atom, g, ns, L, " $n "u, existing_locals_id, spans, -1, 0u };\n"
     "  if (existing_locals_id != 0u) rt->frame_sync_from_vec(vm, &nf);\n"))
-(= (pyhost:low-vec-frame $n)
+; a frame whose locals are the heap's vector: the caller's (the host bound the
+; arguments), or a new one given the positional arguments of a direct call (a
+; code of NPARAMS positional parameters and its *args slot; a module's has
+; none), then its CELLS
+; made (pyhost:low-cells-made)
+(= (pyhost:low-vec-frame $n $nparams $cells)
    ("  NativeFrame nf = { NULL, code_atom, g, ns, NULL, " $n "u, existing_locals_id, spans, -1, 0u };\n"
-    "  if (nf.locals_id == 0u) nf.locals_id = rt->frame_materialize(vm, &nf);\n"))
+    (if (if (< 0 $nparams) true (!= $cells (low:nil)))
+        ("  if (nf.locals_id == 0u) {\n    nf.locals_id = rt->frame_materialize(vm, &nf);\n"
+         (if (< 0 $nparams)
+             ("    for (int _i = 0; _i < npos && _i < " $nparams "; _i++) rt->store_vec_slot(vm, &nf, _i, pos_args[_i]);\n")
+             (low:nil))
+         $cells "  }\n")
+        "  if (nf.locals_id == 0u) nf.locals_id = rt->frame_materialize(vm, &nf);\n")))
+; a direct call's cells (CPython's MAKE_CELL and COPY_FREE_VARS): each slot of
+; CELLS (the captured locals) given a new cell of its value (read as GET-PRE
+; SLOT GET-POST), each slot of FREES the closure's cell in that order (written
+; as PUT-PRE SLOT PUT-POST VALUE)
+(= (pyhost:low-cells-made $cells $frees $gpre $gpost $ppre $ppost)
+   (if (if (== $cells (LNil)) (== $frees (LNil)) false) (low:nil)
+     ((pyhost:low-make-cells $cells $gpre $gpost $ppre $ppost) (pyhost:low-copy-frees $frees 0 $ppre $ppost))))
+(= (pyhost:low-make-cells $cells $gpre $gpost $ppre $ppost)
+   (case $cells
+     (((LCons $i $rest)
+       (("    " $ppre $i $ppost "rt->make_cell(vm, " $gpre $i $gpost ")" (pyhost:low-close $ppre) ";\n")
+        (pyhost:low-make-cells $rest $gpre $gpost $ppre $ppost)))
+      ($other (low:nil)))))
+(= (pyhost:low-copy-frees $frees $k $ppre $ppost)
+   (case $frees
+     (((LCons $i $rest)
+       (("    " $ppre $i $ppost "nw_from_atom_ptr(frees[" $k "])" (pyhost:low-close $ppre) ";\n")
+        (pyhost:low-copy-frees $rest (+ $k 1) $ppre $ppost)))
+      ($other (low:nil)))))
+; the call's closing parenthesis when a value is put by a call, none when by an assignment
+(= (pyhost:low-close $ppre) (if (== $ppre "L[") "" ")"))
 (= (pyhost:low-fn-end)
    ("  rt->frame_pop(vm, &nf);\n  return native_ok(NW_NONE);\nfn_raise:\n  eh_exc = rt->traceback_leave(vm, &nf, eh_exc);\n"
     "  rt->frame_pop(vm, &nf);\n  return native_err(eh_exc);\n}\n\n"))
@@ -633,7 +670,7 @@
     "NativeRet native_module_entry(NativeVM *vm, const NativeRuntime *rt, Atom *const *consts, Atom *const *spans, "
     "Atom *g, Atom *ns, Atom *code_atom, uint64_t locals_id) {\n"
     (if (pyhost:low-module-first $fns)
-        "  return py_fn_0(vm, rt, consts, spans, g, ns, code_atom, 0, NULL, locals_id);\n"
+        "  return py_fn_0(vm, rt, consts, spans, g, ns, code_atom, 0, NULL, NULL, locals_id);\n"
         ("  (void)vm; (void)rt; (void)consts; (void)spans; (void)g; (void)ns; (void)code_atom; (void)locals_id;\n"
          "  return native_ok(NW_NONE);\n"))
     "}\n"))

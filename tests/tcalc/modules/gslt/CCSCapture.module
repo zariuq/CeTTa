@@ -1,0 +1,33 @@
+-- CCS with its exchange read by the capture convention: two restrictions keep their order, except where
+-- extrusion reorders them because no component uses both.
+Module CCSCapture {
+  Theory CCS() {
+    Types {
+      Proc;
+      Name;
+      Guard;
+    }
+    Terms {
+      "CNil" .  |- "0" : Proc;
+      "CPar" . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc ![bare, flatten, unit "CNil"];
+      "CSum" . gs:HashBag(Guard) |- "[" gs sep("+") "]" : Proc ![wrapped];
+      "CNu" . ^body:[Name -> Proc] |- "ν" body : Proc;
+      "CAct" . a:Name, p:Proc |- a "." p : Guard;
+      "CCoAct" . a:Name, p:Proc |- "~" a "." p : Guard;
+      "CTau" . p:Proc |- "τ" "." p : Guard;
+    }
+    Equations {
+      "RestrictionNil" .  |- "CNu"(^."CNil") = "CNil";
+      "RestrictionExchange" . P:Proc |- "CNu"(^."CNu"(^.P)) = "CNu"(^."CNu"(^.P));
+      "ScopeExtrusion" . P:Proc, rest:HashBag(Proc) |- {"CNu"(^x0.P), ...rest} = "CNu"(^x0. {P, ...rest});
+      "EmptyUnit" .  |- "CSum"({}) = "CNu"(^y0."CNil");
+    }
+    Rewrites {
+      "React" . a:Name, p:Proc, q:Proc |- {"CSum"({"CAct"(a, p), ...m}), "CSum"({"CCoAct"(a, q), ...n}), ...rest} ~> {p, q, ...rest};
+      "Tau" . p:Proc |- "CSum"({"CTau"(p), ...m}) ~> p;
+      ParCong : if S ~> T then {S, ...rest} ~> {T, ...rest};
+      ResCong : if S ~> T then "CNu"(^.S) ~> "CNu"(^.T);
+    }
+  }
+  theory CCS()
+}

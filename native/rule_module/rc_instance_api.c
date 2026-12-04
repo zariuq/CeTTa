@@ -17,11 +17,11 @@ static void rci_init(void) {
     rci_ready = true;
 }
 static int rci_ctor_named(const char *name) {
-    for (int c = 0; c < rc_nctors; c++) if (!strcmp(rc_ctor_name[c], name)) return c;
+    for (int c = 0; c < rc_nctors; c++) if (!strcmp(rc_ctor_name(c), name)) return c;
     return -1;
 }
 static int rci_sort_named(const char *name) {
-    for (int s = 0; s < rc_nsorts; s++) if (!strcmp(rc_sort_name[s], name)) return s;
+    for (int s = 0; s < rc_nsorts; s++) if (!strcmp(rc_sort_name(s), name)) return s;
     return -1;
 }
 static int rci_ctor_arity(int c) { return c >= 0 && c < rc_nctors ? rc_ctor_arity[c] : -1; }

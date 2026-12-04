@@ -38,6 +38,7 @@ int rulec_main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--safepoint") && i + 1 < argc) safepoint_name = argv[++i];
         else if (!strcmp(argv[i], "--no-musttail")) no_musttail = true;
+        else if (!strcmp(argv[i], "--collection-report") && i + 1 < argc) collection_report = argv[++i];
         else if (!strcmp(argv[i], "--census-only")) census_only = true;
         else if (!strcmp(argv[i], "--functional")) functional_only = true;
         else if (!strcmp(argv[i], "--cache-constants")) cache_constants = true;
@@ -70,6 +71,7 @@ int rulec_main(int argc, char **argv) {
     check_reps();
     apply_tests();
     apply_blocks();
+    apply_folds();
     for (int i = 0; i < nos; i++) {
         char *s = xstrdup(native_op_specs[i]), *eq = strchr(s, '='), *colon;
         if (!eq) die("bad --native-op");
@@ -103,7 +105,7 @@ int rulec_main(int argc, char **argv) {
             die("--refl-law: %s is not a nullary constructor of %s's sort", eq + 1, s);
         if (native_op_of(c) >= 0) die("--refl-law: %s already has a native operation", s);
         if (!ctors[c].complete) die("--refl-law: %s does not cover every input, so it cannot be reflexive on every input", s);
-        laws[nlaws++] = (Law){c, r, colon ? colon + 1 : NULL, xstrdup(s), colon && !strncmp(colon + 1, "proved", 6) ? "proved" : "checked"};
+        laws[nlaws++] = (Law){c, r, colon ? colon + 1 : NULL, xstrdup(s), colon && !strncmp(colon + 1, "proved", 6) ? "proved" : "checked", LAW_REFL, -1};
     }
     /* answers kept, blocks, laws and the safepoint are for judgments of at most one result */
     for (int c = 0; c < nctors; c++) {

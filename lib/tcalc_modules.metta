@@ -4,9 +4,9 @@
 ;   !(tcalc:module-write "Lambda.module" "Calc" "lambda.tcalc")   ; (tcalc:module-written "lambda.tcalc")
 ;   !(tcalc:module-text "Lambda.module" "Calc")                    ; the program as a string
 ;
-; CeTTa's own module reader reads the module and assembles the theory, as rulec's front end does
-; (tools/rulec/dump_wire.metta); this file only reads the theory's core (LanguageDefV2).  A judgment
-; is a constructor heading a left side.  A rule
+; The module is read by the GSLT module reader (lib/tcalc_gslt_read.metta, docs/tcalc.md section 11),
+; the theory named applied to no arguments; this file reads the language's rules.  A judgment is a
+; constructor heading a left side.  A rule
 ;     L: P1 .. Pn |- J(p) ~> r
 ; is read call by value, as rulec reads it: a call nested in a premise's arguments, a relation's
 ; arguments or the right side becomes a premise of its own with a fresh variable as target,
@@ -28,7 +28,7 @@
 ; than those above, and a rule that uses a variable before any read binds it (in tcalc a variable only
 ; a make mentions is a fresh unknown, which no module rule means).
 
-!(import! &self "lib_module.metta")
+!(import! &self "tcalc_gslt_read.metta")
 !(import! &self fs)
 
 ; ---- lists ----
@@ -41,7 +41,7 @@
 (= (tcalc-module:judgments LNil $acc) $acc)
 (= (tcalc-module:judgments (LCons $rule $rest) $acc)
    (case $rule
-     (((ScopedRewriteRuleV1 $l $b $p (PApp $j $a) $r $rb)
+     (((rewrite $l $c $p (apply $j $a) $r $rb)
        (if (tcalc-module:member $j $acc)
            (tcalc-module:judgments $rest $acc)
            (tcalc-module:judgments $rest (LCons $j $acc))))
@@ -52,13 +52,13 @@
 (= (tcalc-module:relations LNil $acc) $acc)
 (= (tcalc-module:relations (LCons $rule $rest) $acc)
    (case $rule
-     (((ScopedRewriteRuleV1 $l $b $ps $lhs $rhs $rb)
+     (((rewrite $l $c $ps $lhs $rhs $rb)
        (let $acc2 (tcalc-module:premise-relations $ps $acc) (tcalc-module:relations $rest $acc2)))
       ($other (tcalc-module:relations $rest $acc)))))
 (= (tcalc-module:premise-relations LNil $acc) $acc)
 (= (tcalc-module:premise-relations (LCons $p $rest) $acc)
    (case $p
-     (((RelationQuery $rel $args)
+     (((query $rel $args)
        (if (tcalc-module:member $rel $acc)
            (tcalc-module:premise-relations $rest $acc)
            (tcalc-module:premise-relations $rest (LCons $rel $acc))))
@@ -75,9 +75,9 @@
 ; ---- terms as tcalc text; anything else is refused ----
 (= (tcalc-module:text $t)
    (case $t
-     (((FVar $x) (format-args "${}" ($x)))
-      ((PApp $c LNil) (format-args "({})" ($c)))
-      ((PApp $c (LCons $a $as)) (let $ts (tcalc-module:texts (LCons $a $as)) (format-args "({} {})" ($c $ts))))
+     (((fvar $x) (format-args "${}" ($x)))
+      ((apply $c LNil) (format-args "({})" ($c)))
+      ((apply $c (LCons $a $as)) (let $ts (tcalc-module:texts (LCons $a $as)) (format-args "({} {})" ($c $ts))))
       ($other (Error $other "tcalc modules: a term form other than a variable or a constructor application")))))
 (= (tcalc-module:texts LNil) "")
 (= (tcalc-module:texts (LCons $a LNil)) (tcalc-module:text $a))
@@ -87,15 +87,15 @@
 ; ---- call by value: nested calls become premises, (Flat TERM PREMISES NEXT) ----
 (= (tcalc-module:flat $t $js $n)
    (case $t
-     (((FVar $x) (Flat (FVar $x) LNil $n))
-      ((PApp $c $args)
+     (((fvar $x) (Flat (fvar $x) LNil $n))
+      ((apply $c $args)
        (let (Flat $args2 $ps $n2) (tcalc-module:flats $args $js $n)
          (if (tcalc-module:member $c $js)
              (let* (($v (format-args "call.{}" ($n2)))
                     ($n3 (+ $n2 1))
-                    ($all (tcalc-module:append $ps (LCons (Call (PApp $c $args2) (FVar $v)) LNil))))
-               (Flat (FVar $v) $all $n3))
-             (Flat (PApp $c $args2) $ps $n2))))
+                    ($all (tcalc-module:append $ps (LCons (Call (apply $c $args2) (fvar $v)) LNil))))
+               (Flat (fvar $v) $all $n3))
+             (Flat (apply $c $args2) $ps $n2))))
       ($other (Flat (Unread $other) LNil $n)))))
 (= (tcalc-module:flats LNil $js $n) (Flat LNil LNil $n))
 (= (tcalc-module:flats (LCons $a $as) $js $n)
@@ -107,22 +107,22 @@
 (= (tcalc-module:prems LNil $js $n) (Prems LNil $n))
 (= (tcalc-module:prems (LCons $p $rest) $js $n)
    (case $p
-     (((Congruence (PApp $k $args) $tgt)
+     (((step (apply $k $args) $tgt)
        (let (Flat $args2 $ps $n1) (tcalc-module:flats $args $js $n)
          (let (Prems $more $n2) (tcalc-module:prems $rest $js $n1)
-           (let $all (tcalc-module:append $ps (LCons (Call (PApp $k $args2) $tgt) $more)) (Prems $all $n2)))))
-      ((RelationQuery $rel $args)
+           (let $all (tcalc-module:append $ps (LCons (Call (apply $k $args2) $tgt) $more)) (Prems $all $n2)))))
+      ((query $rel $args)
        (let (Flat $args2 $ps $n1) (tcalc-module:flats $args $js $n)
          (let (Prems $more $n2) (tcalc-module:prems $rest $js $n1)
-           (let $all (tcalc-module:append $ps (LCons (Query (PApp $rel $args2)) $more)) (Prems $all $n2)))))
+           (let $all (tcalc-module:append $ps (LCons (Query (apply $rel $args2)) $more)) (Prems $all $n2)))))
       ($other (Prems (LCons (Unread $other) LNil) $n)))))
 
 ; ---- every variable a rule makes is bound by what it reads ----
 (= (tcalc-module:vars $t $acc)
    (case $t
-     (((FVar $x) (if (tcalc-module:member $x $acc) $acc (LCons $x $acc)))
-      ((PApp $c LNil) $acc)
-      ((PApp $c (LCons $a $as)) (let $a2 (tcalc-module:vars $a $acc) (tcalc-module:vars (PApp $c $as) $a2)))
+     (((fvar $x) (if (tcalc-module:member $x $acc) $acc (LCons $x $acc)))
+      ((apply $c LNil) $acc)
+      ((apply $c (LCons $a $as)) (let $a2 (tcalc-module:vars $a $acc) (tcalc-module:vars (apply $c $as) $a2)))
       ($other $acc))))
 (= (tcalc-module:within LNil $bound) True)
 (= (tcalc-module:within (LCons $x $xs) $bound)
@@ -141,8 +141,8 @@
 (= (tcalc-module:unread-term $t)
    (case $t
      (((Unread $x) True)
-      ((PApp $c LNil) False)
-      ((PApp $c (LCons $a $as)) (if (tcalc-module:unread-term $a) True (tcalc-module:unread-term (PApp $c $as))))
+      ((apply $c LNil) False)
+      ((apply $c (LCons $a $as)) (if (tcalc-module:unread-term $a) True (tcalc-module:unread-term (apply $c $as))))
       ($other False))))
 (= (tcalc-module:unread LNil $r) (tcalc-module:unread-term $r))
 (= (tcalc-module:unread (LCons $p $rest) $r)
@@ -184,7 +184,7 @@
 ; one rule: (Read TEXT) or (Refused LABEL REASON)
 (= (tcalc-module:rule $js $rels $x)
    (case $x
-     (((ScopedRewriteRuleV1 $l $b $ps $lhs $rhs RuleBindingNone)
+     (((rewrite $l $c $ps $lhs $rhs none)
        (let* (((Prems $prems $n1) (tcalc-module:prems $ps $js 0))
               ((Flat $r $rprems $n2) (tcalc-module:flat $rhs $js $n1))
               ($all (tcalc-module:append $prems $rprems))
@@ -197,7 +197,7 @@
                      (let* (($d (tcalc-module:text $lhs)) ($first (format-args "(demand {})" ($d))))
                        (Read (tcalc-module:steps $l 1 $d $all $first "" $r)))
                      (Refused $l "a variable used before any read binds it"))))))
-      ((ScopedRewriteRuleV1 $l $b $ps $lhs $rhs $other) (Refused $l "a binding annotation"))
+      ((rewrite $l $c $ps $lhs $rhs $other) (Refused $l "a binding annotation"))
       ($other (Refused "?" "a row other than a rewrite rule")))))
 
 ; (Rules TEXT REFUSED): the program's rules, and (LABEL REASON) per rule refused
@@ -210,13 +210,8 @@
 
 ; The program as a string, or (tcalc:module-refused REASON DETAIL).
 (= (tcalc:module-text $path $theory)
-   (let* (($reader (langdef:load-baked-parser "module-core-reader"))
-          ($module (module:read-file $reader "module" $path))
-          ($closed (langdef:close-parser $reader))
-          ($assembled (module:assemble $module $theory LNil LNil OriginViewV1 "tcalc:module"))
-          ($core (module:core $assembled $theory)))
-     (case $core
-       (((LanguageDefV2 $name $types $terms LNil $rws)
+   (case (gslt:read-module-theory $path $theory)
+       (((gslt:language (language $name $types $terms LNil $rws))
          (let* (($js (tcalc-module:judgments $rws LNil))
                 ($rels (tcalc-module:relations $rws LNil))
                 ((Rules $body $refused) (tcalc-module:rules $js $rels $rws)))
@@ -225,8 +220,8 @@
            (case $refused
              ((LNil (format-args "; module {}, theory {}, read by demand\n(store set)\n(step every)\n{}" ($name $theory $body)))
               ($some (tcalc:module-refused "rules the reading does not have" $some)))))))
-        ((LanguageDefV2 $name $types $terms $eqs $rws) (tcalc:module-refused "the core has equations" $eqs))
-        ($other (tcalc:module-refused "the module reader gave no theory core" $theory))))))
+        ((gslt:language (language $name $types $terms $eqs $rws)) (tcalc:module-refused "the core has equations" $eqs))
+        ((gslt:refused $why $what) (tcalc:module-refused $why $what)))))
 
 ; The program written to OUT: (tcalc:module-written OUT), or the refusal.
 (= (tcalc:module-write $path $theory $out)

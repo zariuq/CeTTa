@@ -13,7 +13,10 @@
 ;     - HAS-YIELD in {yes, no}  (the code suspends: a generator, a coroutine or an
 ;                                 async generator, or its body contains yield /
 ;                                 yield-from / await / send-loop)
-;     - FAST-CALL in {yes, no}  (plain function with nk=0, no */**, no cells/frees)
+;     - FAST-CALL in {yes, no}  (plain function with nk=0, no **: called with its
+;                                 positional arguments (and its *args tuple
+;                                 after them), its cells made and its closure's
+;                                 cells given by the call)
 
 (gslt-presentation-v1 CoreAnalysis
   (signature
@@ -22,7 +25,7 @@
     (operator ca:list-nonempty 2)
     (operator ca:or 3)
     (operator ca:is-zero 2)
-    (operator ca:fast-call 6)
+    (operator ca:fast-call 5)
     (operator ca:stmt-info 2)
     (operator ca:suspends 3)
     (operator ca:list-info 2)
@@ -97,7 +100,7 @@
             (ca:stmt-info ?body (stmt-info ?eh ?loop ?y))
             (ca:suspends ?kind ?y ?yld)
             (ca:is-zero ?nk ?nk0)
-            (ca:fast-call ?kind ?nk0 ?star ?dstar ?has_cells ?fast)))
+            (ca:fast-call ?kind ?nk0 ?star ?dstar ?fast)))
 
     ; Code kind classification
     (rule CA-KIND-FN     (head (ca:kind (c:function ?doc) (k-fn))) (body))
@@ -128,24 +131,22 @@
 
     ; Fast positional-call eligibility
     (rule CA-FAST-YES
-      (head (ca:fast-call (k-fn) (yes) (py:False) (py:False) (no) (yes)))
+      (head (ca:fast-call (k-fn) (yes) (py:False) (py:False) (yes)))
       (body))
-    (rule CA-FAST-GEN    (head (ca:fast-call (k-gen) ?nk0 ?s ?ds ?hc (no))) (body))
-    (rule CA-FAST-CORO   (head (ca:fast-call (k-coro) ?nk0 ?s ?ds ?hc (no))) (body))
-    (rule CA-FAST-AGEN   (head (ca:fast-call (k-agen) ?nk0 ?s ?ds ?hc (no))) (body))
-    (rule CA-FAST-MOD    (head (ca:fast-call (k-mod) ?nk0 ?s ?ds ?hc (no))) (body))
-    (rule CA-FAST-CLS    (head (ca:fast-call (k-cls) ?nk0 ?s ?ds ?hc (no))) (body))
+    (rule CA-FAST-GEN    (head (ca:fast-call (k-gen) ?nk0 ?s ?ds (no))) (body))
+    (rule CA-FAST-CORO   (head (ca:fast-call (k-coro) ?nk0 ?s ?ds (no))) (body))
+    (rule CA-FAST-AGEN   (head (ca:fast-call (k-agen) ?nk0 ?s ?ds (no))) (body))
+    (rule CA-FAST-MOD    (head (ca:fast-call (k-mod) ?nk0 ?s ?ds (no))) (body))
+    (rule CA-FAST-CLS    (head (ca:fast-call (k-cls) ?nk0 ?s ?ds (no))) (body))
     (rule CA-FAST-KWONLY
-      (head (ca:fast-call (k-fn) (no) ?s ?ds ?hc (no)))
+      (head (ca:fast-call (k-fn) (no) ?s ?ds (no)))
       (body))
+    ; *args: its tuple the argument after the parameters (the caller packs it)
     (rule CA-FAST-STAR
-      (head (ca:fast-call (k-fn) (yes) (py:True) ?ds ?hc (no)))
+      (head (ca:fast-call (k-fn) (yes) (py:True) (py:False) (yes)))
       (body))
     (rule CA-FAST-DSTAR
-      (head (ca:fast-call (k-fn) (yes) (py:False) (py:True) ?hc (no)))
-      (body))
-    (rule CA-FAST-CELLS
-      (head (ca:fast-call (k-fn) (yes) (py:False) (py:False) (yes) (no)))
+      (head (ca:fast-call (k-fn) (yes) ?s (py:True) (no)))
       (body))
 
     ; Info join over 3 booleans

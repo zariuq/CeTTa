@@ -141,6 +141,7 @@ lean-alignment-store-demand-contracts: $(BIN)
 	python3 "$$fixtures/replay.py" --binary "$(abspath $(BIN))"; \
 	python3 "$$fixtures/replay.py" --binary "$(abspath $(BIN))" --petta-reference
 
+test-prime-suite: lean-alignment-abt
 lean-alignment-abt: $(BIN)
 	@$(CETTA_SCRIPT_RUN_ENV) python3 scripts/check_abt_differential.py "$(CETTA_SCRIPT_BIN)"
 
@@ -241,7 +242,7 @@ lean-alignment-plain-bnf-semantic-generated-artifact-current-v1:
 		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 \
 		CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
 		ENABLE_PRIME_RECEIPT_PRIMARY_INDEX=0 \
-		ENABLE_PRIME_NEED_HEAP_INDEX=0 \
+		ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 \
 		ENABLE_PRIME_NEED_CLOSURE_CAPTURE=0 \
 		ENABLE_PRIME_EVAL_STACK=0 \
 		lean-alignment-plain-bnf-semantic-generated-artifact-current-v1-body
@@ -264,7 +265,7 @@ lean-alignment-plain-bnf-typed-admission-v1:
 		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 JSON_BACKEND=gslt \
 		CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
 		ENABLE_PRIME_RECEIPT_PRIMARY_INDEX=0 \
-		ENABLE_PRIME_NEED_HEAP_INDEX=0 \
+		ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 \
 		ENABLE_PRIME_NEED_CLOSURE_CAPTURE=0 \
 		ENABLE_PRIME_EVAL_STACK=0 lean-alignment-plain-bnf-typed-admission-v1-body
 

@@ -27,6 +27,9 @@ typedef struct {
 } RcBridgeSlot;
 
 static bool rc_bridge_ready;
+/* the truths' terms, %false and %true, the constructors a conditional's rules dispatch on (NULL when the
+ * module has not both) */
+static T *rc_bridge_truths[2];
 /* a boolean written as CeTTa's boolean atom even where the PeTTa lane writes it as its symbol: a
  * value crossing between compiled modules (rc_linked.h) reads back as itself */
 static RC_HEAP_LOCAL bool rc_bridge_exact;
@@ -83,7 +86,7 @@ static inline int rc_ctor_by_name_of(const char *name, int judgment) {
          i = (i + 1u) & rc_ctor_index_mask) {
         int c = rc_ctor_index[i] - 1;
         if ((best < 0 || c < best) && (judgment < 0 || (rc_ctor_judgment[c] != 0) == (judgment == 1)) &&
-            strcmp(rc_ctor_name[c], name) == 0)
+            strcmp(rc_ctor_name(c), name) == 0)
             best = c;
     }
     return best;
@@ -98,7 +101,7 @@ static inline bool rc_bridge_term_ctor(int c) {
     if (rc_ctor_judgment[c] || rc_ctor_sort[c] != rc_bridge_s_term) return false;
     if (c == rc_bridge_c_int || c == rc_bridge_c_string || c == rc_bridge_c_symbol || c == rc_bridge_c_expression)
         return false;
-    const char *nm = rc_ctor_name[c];
+    const char *nm = rc_ctor_name(c);
     size_t n = strlen(nm);
     if (n >= 2 && nm[0] == '"' && nm[n - 1] == '"') return false; /* string literal */
     if (n >= 1 && ((nm[0] >= '0' && nm[0] <= '9') || (nm[0] == '-' && n >= 2 && nm[1] >= '0' && nm[1] <= '9'))) {
@@ -115,7 +118,7 @@ static inline SymbolId rc_bridge_ctor_symbol(int c) {
     if (__atomic_load_n(&rc_bridge_ctor_sym_known[c], __ATOMIC_ACQUIRE)) return rc_bridge_ctor_sym[c];
     SymbolId sym = SYMBOL_ID_NONE;
     if (rc_bridge_term_ctor(c)) {
-        const char *nm = rc_ctor_name[c];
+        const char *nm = rc_ctor_name(c);
         if (nm[0] == '(') {
             const char *sp = strrchr(nm, ' ');
             if (sp && sp > nm + 1) sym = symbol_intern_bytes(g_symbols, (const uint8_t *)(nm + 1), (uint32_t)(sp - (nm + 1)));
@@ -161,7 +164,7 @@ static int rc_bridge_find(SymbolId sym, uint32_t arity, uint8_t is_expr) {
          i = (i + 1u) & rc_ctor_index_mask) {
         int c = rc_ctor_index[i] - 1;
         if ((best < 0 || c < best) && (uint32_t)rc_ctor_arity[c] == (is_expr ? arity : 0u) &&
-            strcmp(rc_ctor_name[c], name) == 0 && rc_bridge_term_ctor(c))
+            strcmp(rc_ctor_name(c), name) == 0 && rc_bridge_term_ctor(c))
             best = c;
     }
     if (name != stack_name) free(name);
@@ -218,8 +221,8 @@ static int rc_bridge_ctor_of_sort(const char *name, const char *sort) {
     for (uint32_t i = (uint32_t)rc_bridge_name_hash(name) & rc_ctor_index_mask; rc_ctor_index[i];
          i = (i + 1u) & rc_ctor_index_mask) {
         int c = rc_ctor_index[i] - 1;
-        if ((best < 0 || c < best) && !rc_ctor_judgment[c] && strcmp(rc_ctor_name[c], name) == 0 &&
-            (!sort || strcmp(rc_sort_name[rc_ctor_sort[c]], sort) == 0))
+        if ((best < 0 || c < best) && !rc_ctor_judgment[c] && strcmp(rc_ctor_name(c), name) == 0 &&
+            (!sort || strcmp(rc_sort_name(rc_ctor_sort[c]), sort) == 0))
             best = c;
     }
     return best;
@@ -255,12 +258,15 @@ static void rc_bridge_init(void) {
     if (!rc_bridge_ctor_sym || !rc_bridge_ctor_sym_known || !rc_bridge_ctor_is_expr) abort();
     /* an expression constructor's form is its name's, (SYM N): nothing is interned until it is read */
     for (int c = 0; c < rc_nctors; c++) {
-        const char *nm = rc_ctor_name[c];
+        const char *nm = rc_ctor_name(c);
         if (nm[0] != '(' || rc_ctor_judgment[c] || rc_ctor_sort[c] != rc_bridge_s_term || c == rc_bridge_c_expression)
             continue;
         const char *sp = strrchr(nm, ' ');
         if (sp && sp > nm + 1) rc_bridge_ctor_is_expr[c] = 1u;
     }
+    int c_true = rc_ctor_by_name_of("%true", 0), c_false = rc_ctor_by_name_of("%false", 0);
+    rc_bridge_truths[0] = c_true >= 0 && c_false >= 0 ? RC_NUL_symbolic(c_false) : NULL;
+    rc_bridge_truths[1] = c_true >= 0 && c_false >= 0 ? RC_NUL_symbolic(c_true) : NULL;
     rc_bridge_ready = true;
 }
 
@@ -693,7 +699,7 @@ static inline Atom *rc_bridge_to_atom(Arena *arena, const T *x) {
     }
     if (rc_bridge_ctor_symbol(x->tag) != SYMBOL_ID_NONE)
         return atom_symbol_id(arena, rc_bridge_ctor_symbol(x->tag));
-    return atom_symbol(arena, rc_ctor_name[x->tag]);
+    return atom_symbol(arena, rc_ctor_name(x->tag));
 }
 
 #endif /* RC_CETTA_BRIDGE_H */

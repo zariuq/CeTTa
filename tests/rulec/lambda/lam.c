@@ -25,9 +25,9 @@ static void compare(const char *what, T *a, T *b) {
     checked++;
     if (!(a == b || (a && b && rc_term_equal(a, b)))) { differed++; fprintf(stderr, "lam: %s differs from its rules\n", what); }
 }
-void rc_native_checked(int op, T *n, T *s) { compare(rc_native_op_name[op], n, s); }
-void rc_law_checked(int law, T *l, T *s) { compare(rc_law_name[law], l, s); }
-void rc_memo_checked(int memo, T *k, T *s) { compare(rc_memo_name[memo], k, s); }
+void rc_native_checked(int op, T *n, T *s) { compare(rc_native_op_name(op), n, s); }
+void rc_law_checked(int law, T *l, T *s) { compare(rc_law_name(law), l, s); }
+void rc_memo_checked(int memo, T *k, T *s) { compare(rc_memo_name(memo), k, s); }
 #endif
 
 static const int nib[16] = {C_lc_x0, C_lc_x1, C_lc_x2, C_lc_x3, C_lc_x4, C_lc_x5, C_lc_x6, C_lc_x7,

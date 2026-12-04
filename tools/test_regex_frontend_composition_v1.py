@@ -15,7 +15,7 @@ from pathlib import Path
 
 from gslt2parse_schema_v1 import Symbol
 from test_lbnf_values_v1 import headed
-from test_parser_artifacts_v1 import run
+from test_parser_artifacts_v1 import run, prime_built
 
 ROOT = Path(__file__).resolve().parents[1]
 SELECTION = ('(ParserSelectionV1 (LCons (ParserRejectFollowingClassV1 '
@@ -104,7 +104,7 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     corpus = patterns(args.count, args.seed)
     checks = programs = failures = 0
-    for host in ("he", "petta", "petta-1.1.c", "prime"):
+    for host in ("he", "petta", "petta-1.1.c") + (("prime",) if prime_built(args.cetta.resolve()) else ()):
         program = "!(import! &self re)\n" + STAGED
         for index, pattern in enumerate(corpus):
             literal = json.dumps(pattern, ensure_ascii=False)

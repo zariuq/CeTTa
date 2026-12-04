@@ -109,7 +109,7 @@ static void rf_child(RbRow *w, int i, int s) {
     }
     if (w->nil[i] < 0 || w->cons[i] < 0) {
         fprintf(stderr, "rc_feed: child %d of %s, of sort %s, holds no operand (a number, a byte string or a list of numbers)\n",
-                i, rc_ctor_name[w->ctor], rc_sort_name[s]);
+                i, rc_ctor_name(w->ctor), rc_sort_name(s));
         exit(3);
     }
     w->how[i] = rc_ctor_arity[w->cons[i]] == 2 ? RB_LIST1 : RB_LIST2;
@@ -132,7 +132,7 @@ static void rf_setup(const RcFeed *f) {
     rf.k_wcons = rf_reader_ctor("WordsCons"); rf.k_wnil = rf_reader_ctor("WordsNil"); rf.k_pairs = rf_reader_ctor("BPairs");
     rf.k_pcons = rf_reader_ctor("PairsCons"); rf.k_pnil = rf_reader_ctor("PairsNil"); rf.k_pair = rf_reader_ctor("BPair");
     rf.stream_sort = -1;
-    for (int s = 0; s < rc_nsorts; s++) if (!strcmp(rc_sort_name[s], f->stream_sort)) rf.stream_sort = s;
+    for (int s = 0; s < rc_nsorts; s++) if (!strcmp(rc_sort_name(s), f->stream_sort)) rf.stream_sort = s;
     if (rf.stream_sort < 0) { fprintf(stderr, "rc_feed: no sort %s\n", f->stream_sort); exit(3); }
     for (size_t i = 0; i < sizeof rf.row_of / sizeof rf.row_of[0]; i++) rf.row_of[i] = -1;
     free(rf.rows);
@@ -158,33 +158,108 @@ static void rf_setup(const RcFeed *f) {
 
 /* ---------------------------------------------------------------- taking records */
 static _Noreturn void rf_bad(const char *what) { rc_refinement_fail(what); }
-/* one record from the items at *pi (the byte-record library's shape) */
-static void rf_take_record(const RcItem *it, size_t n, size_t *pi) {
+#define RF_IMM_MAX (UINT64_MAX >> 3)
+static T *rf_build_list(const RbRow *w, int j, const uint64_t *p, size_t m) {
+    uint32_t per = w->how[j] == RB_LIST1 ? 1 : 2;
+    T *list = rc_construct(w->nil[j], NULL);
+    if (w->imm[j] && m) {
+        /* a symbolic list of immediates: its cells in one allocation, the last one first */
+        size_t cell = sizeof(TH) + (per + 1) * sizeof(T *);
+        char *mem = (char *)rc_alloc_bytes(cell * m);
+        for (size_t e = m; e-- > 0;) {
+            T *t = (T *)(mem + e * cell);
+            t->tag = (uint16_t)w->cons[j]; t->space = RC_SPACE_YOUNG; t->flags = 0; t->n = per + 1;
+            for (uint32_t q = 0; q < per; q++) {
+                uint64_t v = p[e * per + q];
+                if (v > RF_IMM_MAX) rf_bad("a number of a list operand that its sort cannot hold");
+                t->k[q] = RC_IMM(v);
+            }
+            t->k[per] = list;
+            list = t;
+        }
+    } else {
+        const uint16_t *as = &rc_ctor_asort[rc_ctor_asort_off[w->cons[j]]];
+        for (size_t e = m; e-- > 0;) {
+            T *ck[3];
+            for (uint32_t q = 0; q < per; q++)
+                if (!(ck[q] = rc_value_of_u64(as[q], p[e * per + q]))) rf_bad("a number of a list operand that its sort cannot hold");
+            ck[per] = list;
+            list = rc_construct(w->cons[j], ck);
+        }
+    }
+    return list;
+}
+static T *rf_finish_term(const RbRow *w, T *const *kids) {
+    T *t;
+    uint16_t c = (uint16_t)w->ctor;
+    if (!w->symbolic || !w->n) t = rc_construct(w->ctor, kids);
+    else switch (w->n) {
+        case 1: t = rc_mk1(c, kids[0]); break;
+        case 2: t = rc_mk2(c, kids[0], kids[1]); break;
+        case 3: t = rc_mk3(c, kids[0], kids[1], kids[2]); break;
+        case 4: t = rc_mk4(c, kids[0], kids[1], kids[2], kids[3]); break;
+        default: t = rc_mkv(c, (uint32_t)w->n, kids); break;
+    }
+    if (!t) rf_bad("a record's constructor the representation cannot build");
+    return t;
+}
+/* one record from the items at *pi (the byte-record library's shape); when out_term is non-NULL,
+ * fuses term construction into the same single pass while keeping rf.recs/ops/pool for replay */
+static void rf_take_record(const RcItem *it, size_t n, size_t *pi, T **out_term) {
     size_t i = *pi;
     #define ITEM(c) (i < n && it[i].ctor == (c))
     if (!ITEM(rf.k_record)) rf_bad("the reader's record is not a BRecord");
     i++;
     if (!ITEM(-1) || it[i].v >= sizeof rf.row_of / sizeof rf.row_of[0]) rf_bad("the reader's record has no opcode");
-    rf.recs = rf_grow(rf.recs, &rf.reccap, rf.nrecs + 1, sizeof *rf.recs, 1024);
+    if (rf.nrecs + 1 > rf.reccap) rf.recs = rf_grow_to(rf.recs, &rf.reccap, rf.nrecs + 1, sizeof *rf.recs, 4096);
+    if (rf.nops + 8 > rf.opcap) rf.ops = rf_grow_to(rf.ops, &rf.opcap, rf.nops + 8, sizeof *rf.ops, 16384);
     RfRec *x = &rf.recs[rf.nrecs];
-    x->op = (uint16_t)it[i++].v;
+    uint16_t op = (uint16_t)it[i++].v;
+    x->op = op;
     x->n = 0;
     x->at = (uint32_t)rf.nops;
+    const RbRow *w = NULL;
+    T *kids[8];
+    if (out_term) {
+        int r = rf.row_of[op];
+        if (r < 0) rf_bad("a record whose opcode the record table does not name");
+        w = &rf.rows[r];
+    }
     if (rf.nops > UINT32_MAX - 64) rf_bad("too many operands in one stream");
     while (!ITEM(rf.k_onil)) {
         if (!ITEM(rf.k_ocons)) rf_bad("the reader's operands are not a list");
         i++;
-        rf.ops = rf_grow(rf.ops, &rf.opcap, rf.nops + 1, sizeof *rf.ops, 4096);
+        int j = x->n;
+        if (__builtin_expect(rf.nops + 1 > rf.opcap, 0))
+            rf.ops = rf_grow_to(rf.ops, &rf.opcap, rf.nops + 1, sizeof *rf.ops, 16384);
         RfOp *o = &rf.ops[rf.nops];
         if (ITEM(rf.k_word)) {
             i++;
             if (!ITEM(-1)) rf_bad("a BWord operand is not a number");
-            *o = (RfOp){RF_WORD, 0, it[i++].v};
+            uint64_t v = it[i++].v;
+            *o = (RfOp){RF_WORD, 0, v};
+            if (w) {
+                if (j >= w->n) rf_bad("a record whose operands are not its constructor's children");
+                T *k = NULL;
+                if (w->how[j] == RB_IMM) { if (v <= RF_IMM_MAX) k = RC_IMM(v); }
+                else if (w->how[j] == RB_NUMBER) k = rc_value_of_u64(w->sort[j], v);
+                if (!k) rf_bad("an operand that does not fit its constructor's child");
+                kids[j] = k;
+            }
         } else if (ITEM(rf.k_bytes)) {
             i++;
             if (!ITEM(-2)) rf_bad("a BBytes operand is not a byte string");
-            *o = (RfOp){RF_BYTES, it[i].n, rf_pool_add(it[i].p, it[i].n)};
+            const uint8_t *bp = it[i].p;
+            uint32_t bn = it[i].n;
+            *o = (RfOp){RF_BYTES, bn, rf_pool_add(bp, bn)};
             i++;
+            if (w) {
+                if (j >= w->n) rf_bad("a record whose operands are not its constructor's children");
+                if (w->how[j] != RB_IBYTES) rf_bad("an operand that does not fit its constructor's child");
+                T *k = rc_intern_bytes(bp, bn);
+                if (!k) rf_bad("an operand that does not fit its constructor's child");
+                kids[j] = k;
+            }
         } else if (ITEM(rf.k_words) || ITEM(rf.k_pairs)) {
             bool pairs = ITEM(rf.k_pairs);
             i++;
@@ -205,6 +280,12 @@ static void rf_take_record(const RcItem *it, size_t n, size_t *pi) {
             rf.pool_len = at + m * sizeof(uint64_t);
             if (m > UINT32_MAX) rf_bad("a list operand too long");
             *o = (RfOp){pairs ? RF_PAIRS : RF_WORDS, (uint32_t)m, at};
+            if (w) {
+                if (j >= w->n) rf_bad("a record whose operands are not its constructor's children");
+                uint32_t per = w->how[j] == RB_LIST1 ? 1u : w->how[j] == RB_LIST2 ? 2u : 0u;
+                if (!per || (per == 2u) != pairs || m % per) rf_bad("an operand that does not fit its constructor's child");
+                kids[j] = rf_build_list(w, j, (const uint64_t *)(rf.pool + at), m / per);
+            }
         } else rf_bad("an operand of an unknown kind");
         rf.nops++;
         x->n++;
@@ -213,12 +294,22 @@ static void rf_take_record(const RcItem *it, size_t n, size_t *pi) {
     #undef ITEM
     rf.nrecs++;
     *pi = i;
+    if (out_term) {
+        if (x->n != w->n) rf_bad("a record whose operands are not its constructor's children");
+        *out_term = rf_finish_term(w, kids);
+    }
 }
 static T *rf_build(uint64_t i);
 /* the records waiting in the reader's frames above rf.base, the oldest first; their frames dropped */
 static void rf_take(void) {
     size_t depth = *rf.R->depth;
     const RcPend *frames = *rf.R->frames;
+    size_t taken = depth - rf.base;
+    bool fuse = taken <= RC_FEED_BATCH;
+    rf.bn = 0;
+    rf.bbase = rf.nrecs;
+    rc_root_slots = rf.bterm;
+    rc_root_nslots = 0;
     for (size_t fr = rf.base; fr < depth; fr++) {
         const RcPend *pf = &frames[fr];
         if (pf->w != rf.k_wrapper || pf->k == rf.f->element || rf.f->element >= pf->n)
@@ -226,7 +317,14 @@ static void rf_take(void) {
         T *rec = pf->a[rf.f->element];
         for (;;) {
             size_t n = rf.R->value_items(rf.s_record, rec, rf.items, rf.items_cap);
-            if (n != (size_t)-1) { size_t i = 0; rf_take_record(rf.items, n, &i); if (i != n) rf_bad("a record with items after it"); break; }
+            if (n != (size_t)-1) {
+                size_t i = 0;
+                T *term = NULL;
+                rf_take_record(rf.items, n, &i, fuse ? &term : NULL);
+                if (i != n) rf_bad("a record with items after it");
+                if (fuse) { rf.bterm[rf.bn++] = term; rc_root_nslots = rf.bn; }
+                break;
+            }
             if (rf.items_cap >= ((size_t)1 << 24)) rf_bad("a record too large to read");
             rf.items = rf_grow(rf.items, &rf.items_cap, rf.items_cap ? 2 * rf.items_cap : 256, sizeof *rf.items, 256);
         }
@@ -234,14 +332,6 @@ static void rf_take(void) {
     rf.R->pend_drop(rf.base);
     rf.stats.records = rf.nrecs;
     rc_record_count = rf.nrecs;
-    /* this batch's terms (the operands just written are at hand); the last batch's are dropped */
-    size_t taken = depth - rf.base;
-    rf.bn = 0;
-    rf.bbase = rf.nrecs - taken;
-    rc_root_slots = rf.bterm;
-    rc_root_nslots = 0;
-    if (taken > RC_FEED_BATCH) return;   /* more than a stop takes: built when reached */
-    for (uint64_t i = rf.bbase; i < rf.nrecs; i++) { rf.bterm[rf.bn] = rf_build(i); rf.bn++; rc_root_nslots = rf.bn; }
 }
 
 /* the reader stops at its safepoint once a batch of records waits in frames */
@@ -283,7 +373,6 @@ bool rc_record_more(uint64_t i) {
 }
 
 /* record i as this module's term */
-#define RF_IMM_MAX (UINT64_MAX >> 3)
 static T *rf_build(uint64_t i) {
     const RfRec *x = &rf.recs[i];
     int r = rf.row_of[x->op];
@@ -307,52 +396,13 @@ static T *rf_build(uint64_t i) {
         default: {
             uint32_t per = w->how[j] == RB_LIST1 ? 1 : 2;
             if (o->kind != (per == 1 ? RF_WORDS : RF_PAIRS) || o->n % per) break;
-            const uint64_t *p = (const uint64_t *)(rf.pool + o->v);
-            size_t m = o->n / per;
-            T *list = rc_construct(w->nil[j], NULL);
-            if (w->imm[j] && m) {
-                /* a symbolic list of immediates: its cells in one allocation, the last one first */
-                size_t cell = sizeof(TH) + (per + 1) * sizeof(T *);
-                char *mem = (char *)rc_alloc_bytes(cell * m);
-                for (size_t e = m; e-- > 0;) {
-                    T *t = (T *)(mem + e * cell);
-                    t->tag = (uint16_t)w->cons[j]; t->space = RC_SPACE_YOUNG; t->flags = 0; t->n = per + 1;
-                    for (uint32_t q = 0; q < per; q++) {
-                        uint64_t v = p[e * per + q];
-                        if (v > RF_IMM_MAX) rf_bad("a number of a list operand that its sort cannot hold");
-                        t->k[q] = RC_IMM(v);
-                    }
-                    t->k[per] = list;
-                    list = t;
-                }
-            } else {
-                const uint16_t *as = &rc_ctor_asort[rc_ctor_asort_off[w->cons[j]]];
-                for (size_t e = m; e-- > 0;) {
-                    T *ck[3];
-                    for (uint32_t q = 0; q < per; q++)
-                        if (!(ck[q] = rc_value_of_u64(as[q], p[e * per + q]))) rf_bad("a number of a list operand that its sort cannot hold");
-                    ck[per] = list;
-                    list = rc_construct(w->cons[j], ck);
-                }
-            }
-            k = list;
+            k = rf_build_list(w, j, (const uint64_t *)(rf.pool + o->v), o->n / per);
         }
         }
         if (!k) rf_bad("an operand that does not fit its constructor's child");
         kids[j] = k;
     }
-    T *t;
-    uint16_t c = (uint16_t)w->ctor;
-    if (!w->symbolic || !w->n) t = rc_construct(w->ctor, kids);
-    else switch (w->n) {
-        case 1: t = rc_mk1(c, kids[0]); break;
-        case 2: t = rc_mk2(c, kids[0], kids[1]); break;
-        case 3: t = rc_mk3(c, kids[0], kids[1], kids[2]); break;
-        case 4: t = rc_mk4(c, kids[0], kids[1], kids[2], kids[3]); break;
-        default: t = rc_mkv(c, (uint32_t)w->n, kids); break;
-    }
-    if (!t) rf_bad("a record's constructor the representation cannot build");
-    return t;
+    return rf_finish_term(w, kids);
 }
 T *rc_record_term(uint64_t i) {
     if (i >= rf.nrecs) rf_bad("a record the cursor has not reached");

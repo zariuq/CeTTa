@@ -1,10 +1,16 @@
-Native HOL Light service
-=======================
+HOL Light service
+=================
 
 Status and reference
 --------------------
 
-This is an experimental native kernel and checked proof-stream frontend.
+This is a HOL Light kernel and checked proof-stream frontend backed by the
+rulec-compiled HOLLightKernel.module by default (hosted through the generic
+compiled-kernel component in native/rule_module/). The hand-written C
+implementation is retained strictly as a test-only oracle, selected only via
+HOL_KERNEL=diff (differential comparison against the compiled default) or
+HOL_KERNEL=native-oracle (oracle benchmarking); any other HOL_KERNEL value is
+rejected.
 The logical reference is HOL Light fusion.ml at revision
 924faf0c3471a04174ffdeb8576ce7cabcb92d64, byte-identical to fusion.ml at
 233b83c3202370e03c54de2bd090e4d34f677e91. Its SHA-256 is

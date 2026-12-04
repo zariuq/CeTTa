@@ -40,6 +40,8 @@ cp -r "$ROOT/native/rule_runtime" "$ROOT/native/rule_components" "$ROOT/native/r
 cp "$ROOT/native/megalodon_module/mgm_instance.c" "$ROOT/native/megalodon_module/mgm_instance.h" "$STAGE/native/megalodon_module/"
 sh "$ROOT/tools/rulec/instance_names.sh" "$STAGE/native/megalodon_module/mgm_instance.c" "$SG/mgk_instance_names.h" mgk_ cetta_mgm_dispatch \
   -std=c11 -pthread -I"$ROOT/src" -I"$ROOT"
-cp "$SG/mgk_module.c" "$SG/mgk_module_ids.h" "$SG/mgk_instance_names.h" "$SG/MegalodonKernel.dag" "$SG/census.txt" "$GEN/"
+# the core rows with the module's digest: the build regenerates the rulec outputs from them (build.mk)
+{ echo "; source-digest $SHA"; cat "$WORK/MegalodonKernel.wire"; } > "$SG/MegalodonKernel.wire"
+cp "$SG/mgk_module.c" "$SG/mgk_module_ids.h" "$SG/mgk_instance_names.h" "$SG/MegalodonKernel.dag" "$SG/census.txt" "$SG/MegalodonKernel.wire" "$GEN/"
 rm -rf "$STAGE"
 echo "regenerated $GEN from module SHA-256 $SHA"

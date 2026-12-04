@@ -8,6 +8,13 @@
 # "python_stages" (native/compiled_stage_module.c, declared below by tools/compiled_languages.sh).  The
 # lowering (Lower.module, a text stage) is an instance of its own.  Each instance's translation unit is
 # written by tools/rulec/instance_unit.sh, its names by tools/rulec/instance_names.sh.
+#
+# Python is experimental and opt-in (ENABLE_LANG_PYTHON=1): only then are its instances compiled and
+# linked into the binary and its registry entries declared (the registry's units and its own see the
+# setting; no other unit does, so a build with Python reuses every other object of the build without
+# it); otherwise the registry says the build leaves it out, so --lang python is refused with that
+# reason.  Its tracked generated headers (the lowering's signature,
+# the native interface) are rules of every build, so check-generated compares them in every build.
 
 PYTHON_GEN_C_DIR = runtime/generated/python
 PYTHON_HOST_NATIVE_C = $(PYTHON_GEN_C_DIR)/host_v1.generated.c
@@ -62,6 +69,7 @@ $(PYTHON_LOWER_SIGNATURE): $(PYTHON_SIGNATURE_GENERATOR) langdef/python/generate
 		langdef/python/LowerHost.metta
 	$(call python_stage_signature,python-lower:rewrite:10,none)
 
+ifeq ($(ENABLE_LANG_PYTHON),1)
 # The instances' declarations: the components each uses and its entries (tools/rulec/instance_unit.sh).
 # Lower is a text stage (Lower.module's C text); the host carries the effects, the heap, the native lane,
 # the pipeline, and answers every function by name (the compiled pipeline's and the stage module's).
@@ -90,37 +98,29 @@ $(PYTHON_STDLIB_SETTING): FORCE
 	@printf '%s\n' '$(PYTHON_STDLIB)' > $@.new
 	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
 
-# The build's compiled languages (native/compiled_languages.h, tools/compiled_languages.sh): Python's
-# manifest (name PythonV1) is answered by the host's instance, and the PeTTa lane's stage operations
-# (lib/python_stages.metta, __cetta_lib_pystage_*) by the host's own (langdef/python/stage_entries.metta);
-# image-rows reads a heap snapshot as rows, for a lane that keeps its heap in spaces; library-paths is
-# the standard library's directories (above), compiler the identity of the stages that compile a
-# module (the host program's source composition, its digest), which keys the compiled modules'
-# cache.
-COMPILED_LANGUAGES_H = runtime/generated/compiled_languages.h
-COMPILED_STAGE_OPS_INC = runtime/generated/compiled_stage_ops.inc
-$(COMPILED_LANGUAGES_H) $(COMPILED_STAGE_OPS_INC) &: tools/compiled_languages.sh native/python/build.mk \
-		$(PYTHON_STDLIB_SETTING) $(PYTHON_HOST_NATIVE_C)
-	@mkdir -p $(dir $(COMPILED_LANGUAGES_H))
-	@set -eu; \
-	compiler=$$(sed -n 's/^; source-composition-sha256 //p' $(PYTHON_HOST_NATIVE_C).wire); \
-	test -n "$$compiler"; \
-	sh tools/compiled_languages.sh $(COMPILED_LANGUAGES_H) $(COMPILED_STAGE_OPS_INC) \
-		language=PythonV1,cetta_py_host_linked \
-		stages=python_stages,__cetta_lib_pystage_,py-stage:none \
-		op=ast-rewrite,linked,1,cetta_py_host_linked,pystage:ast-rewrite \
-		op=scope-rewrite,linked,1,cetta_py_host_linked,pystage:scope-rewrite \
-		op=finally-warnings,linked,1,cetta_py_host_linked,pystage:finally-warnings \
-		op=core-of,linked,3,cetta_py_host_linked,pystage:core-of op=image-rows,image,1 \
-		"op=library-paths,setting,0,CETTA_PY_STDLIB,$$(cat $(PYTHON_STDLIB_SETTING))" \
-		"op=compiler,constant,0,$$compiler"
-$(foreach o,native/native_modules native/compiled_pipeline native/compiled_stage_module,$(foreach variant,o stage0.o runtime-stats.o,$(o).$(BUILD_OBJ_TAG).$(variant))): \
-		$(COMPILED_LANGUAGES_H) $(COMPILED_STAGE_OPS_INC) native/compiled_languages.h
+# Python's entries in the build's compiled languages (the Makefile's registry rule,
+# tools/compiled_languages.sh): Python's manifest (name PythonV1) is answered by the host's instance, and
+# the PeTTa lane's stage operations (lib/python_stages.metta, __cetta_lib_pystage_*) by the host's own
+# (langdef/python/stage_entries.metta); image-rows reads a heap snapshot as rows, for a lane that keeps
+# its heap in spaces; library-paths is the standard library's directories (above), compiler the
+# identity of the compiled host that compiles a module (PYTHON_HOST_IDENTITY), which keys the compiled
+# modules' cache.
+COMPILED_LANGUAGE_DEPS += native/python/build.mk $(PYTHON_STDLIB_SETTING) $(PYTHON_HOST_IDENTITY)
+COMPILED_LANGUAGE_PREPARE += py_compiler=$$(cat $(PYTHON_HOST_IDENTITY)); \
+	test -n "$$py_compiler";
+COMPILED_LANGUAGE_SPECS += \
+	language=PythonV1,cetta_py_host_linked \
+	stages=python_stages,__cetta_lib_pystage_,py-stage:none \
+	op=ast-rewrite,linked,1,cetta_py_host_linked,pystage:ast-rewrite \
+	op=scope-rewrite,linked,1,cetta_py_host_linked,pystage:scope-rewrite \
+	op=finally-warnings,linked,1,cetta_py_host_linked,pystage:finally-warnings \
+	op=core-of,linked,3,cetta_py_host_linked,pystage:core-of op=image-rows,image,1 \
+	"op=library-paths,setting,0,CETTA_PY_STDLIB,$$(cat $(PYTHON_STDLIB_SETTING))" \
+	"op=compiler,constant,0,$$py_compiler"
 PYTHON_STAGES_SRC = $(PYTHON_HOST_UNIT) \
-	$(PYTHON_LOWER_UNIT) \
-	native/compiled_stage_module.c \
-	native/compiled_pipeline.c
+	$(PYTHON_LOWER_UNIT)
 SRC += $(PYTHON_STAGES_SRC)
+COMPILED_LANGUAGE_INSTANCE_SRC += $(PYTHON_STAGES_SRC)
 
 .PRECIOUS: $(PYTHON_LOWER_NATIVE_C) $(PYTHON_LOWER_NATIVE_NAMES) \
 	$(PYTHON_HOST_NATIVE_C) $(PYTHON_HOST_NATIVE_NAMES)
@@ -193,9 +193,9 @@ PYTHON_HOST_COMMON_DEPS = $(PYTHON_STAGE_COMMON_DEPS) \
 # the machine host's functions the native lane calls (langdef/python/NativeAbi.metta's abi:host)
 PYTHON_HOST_NATIVE_ENTRIES = pyrt:eval\#2 pyrt:atom\#2 pyrt:store\#3 pyrt:delete\#2 pyrt:truth\#2 \
 	pyrt:native-raise\#3 pyrt:propagating\#1 pyrt:tb-here-again\#3 pyrt:handle\#1 pyrt:unhandle\#0 \
-	pyrt:handled-now\#0 pyrt:before-with\#2 pyrt:with-exit\#2 pyrt:module-frame\#1 pyrt:report\#1 \
+	pyrt:handled-now\#0 pyrt:enter-manager\#1 pyrt:with-exit\#2 pyrt:with-exit-method\#3 pyrt:module-frame\#1 pyrt:report\#1 \
 	pyrt:local-value\#3 pyrt:run-to-value\#2 pyrt:frame-at\#3 pyrt:warn-at\#4 pyrt:exc\#2 \
-	pyrt:plan-getattr\#2 pyrt:plan-setattr\#2 pyrt:plan-method\#2 pyrt:plan-call\#2 pyrt:init-result-error\#1 \
+	pyrt:plan-getattr\#2 pyrt:plan-setattr\#2 pyrt:plan-method\#2 pyrt:plan-call\#2 pyrt:call\#2 pyrt:plan-with\#2 pyrt:isinstance-fixed\#2 pyrt:init-result-error\#1 \
 	pyrt:after-collection\#0
 # the stages' entries and the refusal the compiled pipeline asks (langdef/python/langdef.metta), and
 # the stage operations the PeTTa lane asks through the stage module (lib/python_stages.metta)
@@ -224,6 +224,20 @@ $(PYTHON_HOST_NATIVE_C): $(PYTHON_HOST_SOURCES) $(PYTHON_HOST_FUNCTIONS) langdef
 	for f in wire dag census bindings; do mv -- "$$out.$$f" "$@.$$f"; done; \
 	mv -- "$$out" "$@"
 
+# The compiled host's identity: the SHA-256 of its C (the rules as rulec lowered them), of the runtime
+# it is compiled with, and of the lowering's C and the headers a lowered module includes (the native
+# interface's, and the layouts it shares with the runtime: an entry keeps the module's lowered tables
+# beside its code).  It keys the compiled modules' cache (pystage:compiler), so a host whose rules,
+# their C, its runtime or its lowering changed never reads a module an earlier host compiled
+# (test-python-cache-identity).
+PYTHON_HOST_IDENTITY = $(PYTHON_GEN_C_DIR)/host_identity.txt
+PYTHON_LOWERED_HEADERS = $(PYTHON_NATIVE_ABI_H) src/generated/cetta_layout_words.generated.h src/call_outcome_record.h \
+	native/mutstore/mutstore_caches.h
+$(PYTHON_HOST_IDENTITY): $(PYTHON_HOST_NATIVE_C) $(PYTHON_HOST_COMMON_DEPS) $(PYTHON_LOWER_NATIVE_C) $(PYTHON_LOWERED_HEADERS)
+	@mkdir -p $(dir $@)
+	@cat $^ | sha256sum | cut -c1-64 > $@.new
+	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
+
 $(PYTHON_HOST_NATIVE_NAMES): $(PYTHON_HOST_UNIT) $(PYTHON_HOST_NATIVE_C) \
 		$(PYTHON_HOST_COMMON_DEPS) tools/rulec/instance_names.sh native/python/build.mk
 	@mkdir -p $(dir $@)
@@ -242,3 +256,10 @@ $(foreach variant,o stage0.o runtime-stats.o,$(PYTHON_GEN_C_DIR)/host_instance.$
 $(foreach variant,o stage0.o runtime-stats.o,$(PYTHON_GEN_C_DIR)/lower_instance.$(BUILD_OBJ_TAG).$(variant)): \
 		$(PYTHON_LOWER_NATIVE_C) $(PYTHON_LOWER_NATIVE_NAMES) $(PYTHON_LOWER_SIGNATURE) \
 		native/rule_components/rc_text_stage.h native/rule_components/rc_lowered_module.h $(PYTHON_NATIVE_ABI_H) $(PYTHON_STAGE_COMMON_DEPS)
+else
+# a build without Python: its manifest is refused, the setting that builds it named
+COMPILED_LANGUAGE_ABSENT_SPECS += absent=PythonV1,Python,ENABLE_LANG_PYTHON=1
+endif
+# The default build's registry (the one every link but a build's binary reads) leaves Python out.
+COMPILED_LANGUAGE_DEFAULT_SPECS += absent=PythonV1,Python,ENABLE_LANG_PYTHON=1
+COMPILED_LANGUAGE_KEYS += python=$(ENABLE_LANG_PYTHON)

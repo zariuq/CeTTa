@@ -1,0 +1,1 @@
+(tcalc:gslt-refused "the variables of an equation have no unique sort" (row "Bad" (undetermined "x")))

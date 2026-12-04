@@ -1,0 +1,14 @@
+-- After an export renames Elem to Proc, a rule that declares Elem for a variable at a Proc position
+-- gives the variable two sorts.
+Module Exporting {
+  Theory Toggle() {
+    Types { Elem; }
+    Terms { "On" .  |- "on" : Elem; }
+    Exports { Elem => Proc; }
+  }
+  Theory Machine(t: Toggle) {
+    t Terms { "Box" . p:Proc |- "[" p "]" : Proc; }
+      Rewrites { "Open" . x:Elem |- "Box"(x) ~> x; }
+  }
+  theory Machine(Toggle())
+}

@@ -5157,6 +5157,44 @@ static int term_variable_base_id_compare(const void *left,
     return (a > b) - (a < b);
 }
 
+static size_t term_variable_support_slot(
+    const AtomId *seen, size_t cap, AtomId key) {
+    size_t mask = cap - 1u;
+    size_t slot = (size_t)term_universe_index_mix(0u, key) & mask;
+    while (seen[slot] != 0u && seen[slot] != key)
+        slot = (slot + 1u) & mask;
+    return slot;
+}
+
+static bool term_variable_support_visit(
+    AtomId **seen, size_t *cap, size_t *len, AtomId id, bool *first) {
+    AtomId key = id + 1u;
+    size_t slot = term_variable_support_slot(*seen, *cap, key);
+    *first = (*seen)[slot] == 0u;
+    if (!*first)
+        return true;
+    if (*len >= *cap / 2u) {
+        if (*cap > SIZE_MAX / 2u / sizeof(**seen))
+            return false;
+        size_t next_cap = *cap * 2u;
+        AtomId *next = calloc(next_cap, sizeof(*next));
+        if (!next)
+            return false;
+        for (size_t i = 0u; i < *cap; i++) {
+            AtomId previous = (*seen)[i];
+            if (previous != 0u)
+                next[term_variable_support_slot(next, next_cap, previous)] = previous;
+        }
+        free(*seen);
+        *seen = next;
+        *cap = next_cap;
+        slot = term_variable_support_slot(*seen, *cap, key);
+    }
+    (*seen)[slot] = key;
+    (*len)++;
+    return true;
+}
+
 static bool term_universe_variable_support_build(
     const TermUniverse *universe, AtomId root,
     CettaTermVariableSupport **out) {
@@ -5166,7 +5204,11 @@ static bool term_universe_variable_support_build(
     uint64_t *base_ids = NULL;
     size_t base_len = 0u;
     size_t base_cap = 0u;
+    size_t seen_len = 0u, seen_cap = 64u;
+    AtomId *seen = calloc(seen_cap, sizeof(*seen));
     *out = NULL;
+    if (!seen)
+        return false;
 
 #define PUSH_VARIABLE_SUPPORT_ATOM(atom_id_)                                \
     do {                                                                    \
@@ -5190,6 +5232,13 @@ static bool term_universe_variable_support_build(
         const CettaTermHdr *hdr = tu_hdr(universe, id);
         if (!hdr)
             goto fail;
+        /* Support is a set. Read each open DAG node once, even when it
+         * occurs under several paths from the stored root. */
+        bool first;
+        if (!term_variable_support_visit(&seen, &seen_cap, &seen_len, id, &first))
+            goto fail;
+        if (!first)
+            continue;
         switch ((AtomKind)hdr->tag) {
         case ATOM_VAR:
             if (base_len == base_cap) {
@@ -5224,6 +5273,8 @@ static bool term_universe_variable_support_build(
     }
     free(work);
     work = NULL;
+    free(seen);
+    seen = NULL;
     if (base_len == 0u) {
         free(base_ids);
         return true;
@@ -5268,6 +5319,7 @@ static bool term_universe_variable_support_build(
     return true;
 
 fail:
+    free(seen);
     free(work);
     free(base_ids);
     return false;
@@ -7237,6 +7289,40 @@ AtomId term_universe_view_origin(const TermUniverse *universe,
                                  const Atom *atom) {
     TU_SECTION(universe);
     return term_universe_view_origin_held(universe, atom);
+}
+
+bool term_universe_copy_decoded_source_ids(
+    TermUniverse *universe, AtomId id, const Atom *view,
+    VarId *inline_ids, uint32_t inline_cap, VarId **ids_out,
+    uint32_t *count_out) {
+    if (!ids_out || !count_out)
+        return false;
+    *ids_out = NULL;
+    *count_out = 0u;
+    if (!universe || !view || id == CETTA_ATOM_ID_NONE)
+        return false;
+    TU_SECTION(universe);
+    if (term_universe_decoded_atom_at_held(universe, id) != view ||
+        !tu_hdr(universe, id))
+        return false;
+    const CettaTermVariableSupport *support = NULL;
+    if (!term_universe_variable_support(universe, id, &support) ||
+        !support || support->count == 0u ||
+        (size_t)support->count > SIZE_MAX / sizeof(VarId))
+        return false;
+    VarId *ids = support->count <= inline_cap
+        ? inline_ids : cetta_malloc((size_t)support->count * sizeof(*ids));
+    if (!ids)
+        return false;
+    CettaTermVariableSupportIterator iterator;
+    cetta_term_variable_support_iterator_init(&iterator, support);
+    uint64_t base;
+    uint32_t count = 0u;
+    while (cetta_term_variable_support_iterator_next(&iterator, &base))
+        ids[count++] = var_id_from_base(base);
+    *ids_out = ids;
+    *count_out = count;
+    return true;
 }
 
 static AtomId term_universe_lookup_ptr_id(const TermUniverse *universe,

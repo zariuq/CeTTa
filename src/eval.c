@@ -7810,12 +7810,12 @@ uint32_t space_session_grounded_symbol_types(SymbolId symbol,
                                              Atom *const **types) {
     if (types)
         *types = NULL;
+    if (active_language_id() != CETTA_LANGUAGE_HE)
+        return 0u;
     if (grounded_op_is_term_order(symbol) &&
         !eval_current_builtin_allowed(symbol_bytes(g_symbols, symbol)))
         return 0u;
-    return active_language_id() == CETTA_LANGUAGE_HE
-        ? he_grounded_symbol_types(symbol, g_active_he_grounded_tier, types)
-        : 0u;
+    return he_grounded_symbol_types(symbol, g_active_he_grounded_tier, types);
 }
 
 static bool active_profile_uses_rust_he_compat_semantics(void) {

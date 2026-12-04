@@ -111,6 +111,8 @@ const char *tc_rule_refusal(const TcTerms *terms, const TcRule *rule, uint32_t *
                             uint32_t *local);
 /* A row of the initial state.  It may mention unknowns, never locals. */
 bool tc_program_add_row(TcProgram *program, TcTerm row);
+/* A halt row, a fixed term: a state that holds it is an outcome, with no step. */
+bool tc_program_add_halt(TcProgram *program, TcTerm row);
 uint32_t tc_program_rules(const TcProgram *program);
 /* The program's rows: its initial state, as added. */
 const TcTerm *tc_program_rows(const TcProgram *program, size_t *n);

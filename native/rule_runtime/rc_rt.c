@@ -11,6 +11,38 @@
 
 RC_HEAP_LOCAL char *rc_hp, *rc_hlim;
 RC_HEAP_LOCAL RcStats rc_stats;
+RC_HEAP_LOCAL RcBudget rc_budget;
+RC_HEAP_LOCAL uint32_t rc_memo_rec_depth, rc_memo_rec_work;
+
+_Noreturn void rc_budget_fail_exhausted(void) {
+    *rc_budget.used = rc_budget.limit;
+    rc_refinement_fail("budget exhausted");
+}
+void rc_budget_poll_slow(uint64_t raw) {
+    if (rc_budget.raw_limit && raw > rc_budget.raw_limit)
+        rc_refinement_fail("budget exhausted");
+    if ((raw & 1023u) == 0u && rc_budget.interrupt_hook != NULL) {
+        if (rc_budget.interrupt_hook())
+            rc_refinement_fail("budget interrupted");
+    }
+}
+__attribute__((noinline)) void rc_rule_watched(uint16_t r) {
+    uint64_t *used = rc_budget.used;
+    if (used != (uint64_t *)0) {
+        uint64_t w = rc_budget.weight ? (uint64_t)rc_budget.weight[r] : UINT64_C(1);
+        if (w) {
+            uint64_t u = *used;
+            uint64_t lim = rc_budget.limit;
+            if (__builtin_expect(lim && (u >= lim || w > lim - u), 0))
+                rc_budget_fail_exhausted();
+            *used = u + w;
+        }
+        uint64_t raw = ++rc_budget.raw;
+        if (__builtin_expect((raw & 1023u) == 0u || (rc_budget.raw_limit && raw > rc_budget.raw_limit), 0))
+            rc_budget_poll_slow(raw);
+    }
+    if (rc_trace_on) rc_trace_push(r);
+}
 RC_HEAP_LOCAL T *rc_roots[8];
 TH rc_empty_bytes = {0, RC_SPACE_STATIC, RC_FLAG_BYTES, 0};
 #ifdef RC_PROFILE
@@ -30,7 +62,9 @@ static Chunk *chunk_new(size_t bytes) {
     c->next = NULL;
     return c;
 }
-static void chunks_free(Chunk *c) { while (c) { Chunk *n = c->next; free(c->start); free(c); c = n; } }
+static void chunks_free(Chunk *c) {
+    while (c) { Chunk *n = c->next; RC_ASAN_UNPOISON(c->start, (size_t)(c->end - c->start)); free(c->start); free(c); c = n; }
+}
 
 static size_t young_chunk_bytes = (size_t)8 << 20;
 static RC_HEAP_LOCAL Chunk *young_first, *young_cur;
@@ -123,6 +157,7 @@ T *rc_alloc_slow(size_t b) {
     young_cur->top = young_cur->start;
     rc_hp = young_cur->start + b;
     rc_hlim = young_cur->end;
+    RC_ASAN_UNPOISON(young_cur->start, b);
     return (T *)young_cur->start;
 }
 
@@ -285,18 +320,22 @@ void (*rc_foreign_hook)(int nroots);
 
 RC_HEAP_LOCAL bool (*rc_stop_hook)(void);
 RC_HEAP_LOCAL size_t rc_stop_mark;
+static __attribute__((noinline)) void safepoint_gc(int nroots, uint64_t used) {
+    uint64_t t0 = now_ns();
+    rc_stats.young_bytes += used;
+    if (used > rc_stats.young_peak) rc_stats.young_peak = used;
+    minor(nroots);
+    if (old_bytes_in_use > rc_stats.old_live_peak) rc_stats.old_live_peak = old_bytes_in_use;
+    if (old_bytes_in_use > major_threshold) major(nroots);
+    rc_stats.gc_ns += now_ns() - t0;
+}
+
 bool rc_safepoint(int nroots) {
-    if (rc_trace_on) rc_trace_push(RC_EV_RECORD);
-    uint64_t used = rc_young_in_use();
-    if (used >= young_gc_threshold) {
-        uint64_t t0 = now_ns();
-        rc_stats.young_bytes += used;
-        if (used > rc_stats.young_peak) rc_stats.young_peak = used;
-        minor(nroots);
-        if (old_bytes_in_use > rc_stats.old_live_peak) rc_stats.old_live_peak = old_bytes_in_use;
-        if (old_bytes_in_use > major_threshold) major(nroots);
-        rc_stats.gc_ns += now_ns() - t0;
-    }
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push(RC_EV_RECORD);
+    uint64_t used = __builtin_expect(young_first != NULL && young_cur == young_first, 1)
+        ? (uint64_t)(rc_hp - young_first->start)
+        : rc_young_in_use();
+    if (__builtin_expect(used >= young_gc_threshold, 0)) safepoint_gc(nroots, used);
     if (rc_foreign_hook) rc_foreign_hook(nroots);
     return rc_stop_hook && rc_stop_hook();
 }
@@ -581,14 +620,26 @@ static long rg_compact(Chunk *first, char *start, size_t used, T **roots, int n)
     rc_hp = start;
     rc_hlim = first->end;
     rc_stats.young_bytes += used - rg_used;
+#ifdef RC_ASAN
+    /* what the collection read is free now: poisoned, and the survivors go to a chunk of their own */
+    for (size_t i = 0; i < rg_nranges; i++) RC_ASAN_POISON(rg_ranges[i].lo, (size_t)(rg_ranges[i].hi - rg_ranges[i].lo));
+    bool fits = false;
+#else
+    bool fits = (size_t)(first->end - start) >= rg_used;
+#endif
     if (!rg_used) return 0;
-    if ((size_t)(first->end - start) < rg_used) {
+    if (!fits) {
         first->top = start;
         Chunk *prev = first, *c = first->next, *fit = NULL, *fit_prev = NULL;
+#ifndef RC_ASAN
         for (; c; prev = c, c = c->next)
             if ((size_t)(c->end - c->start) >= rg_used) { fit = c; fit_prev = prev; break; }
         if (fit) fit_prev->next = fit->next;
         else fit = chunk_new(rg_used > young_chunk_bytes ? rg_used : young_chunk_bytes);
+#else
+        (void)prev; (void)c; (void)fit_prev;
+        fit = chunk_new(rg_used);
+#endif
         fit->next = first->next;
         first->next = fit;
         fit->top = fit->start;
@@ -623,22 +674,32 @@ static long rg_compact(Chunk *first, char *start, size_t used, T **roots, int n)
     return (long)rg_used;
 }
 
+/* the region's allocation, ROOTS (N of them) what is kept of it (updated) */
+static void rg_region_end(const RcRegion *region, T **roots, int n) {
+    Chunk *first = region->chunk ? (Chunk *)region->chunk : young_first;
+    char *start = region->chunk ? region->hp : young_first->start;
+    if (first == young_cur && start == rc_hp) return;   /* nothing allocated */
+    size_t used = rg_ranges_from(first, start);
+    if (!used) return;
+    long kept = rg_compact(first, start, used, roots, n);
+    if (kept < 0) return;   /* out of memory: the garbage stays */
+    rc_stats.regions_kept++;
+    rc_stats.region_kept_bytes += (uint64_t)kept;
+    rc_stats.region_freed_bytes += used - (size_t)kept;
+}
 T *rc_region_end(const RcRegion *region, T *value) {
     /* a stopped run keeps its state in the region; a host's slots or a native store's cells may
      * point into it: the region is left as it is */
     if (value == RC_STOPPED || !young_cur || rc_root_nslots || rc_extra_roots_hook) return value;
-    Chunk *first = region->chunk ? (Chunk *)region->chunk : young_first;
-    char *start = region->chunk ? region->hp : young_first->start;
-    if (first == young_cur && start == rc_hp) return value;   /* nothing allocated */
-    size_t used = rg_ranges_from(first, start);
-    if (!used) return value;
     T *roots[1] = {value};
-    long kept = rg_compact(first, start, used, roots, 1);
-    if (kept < 0) return value;   /* out of memory: the garbage stays */
-    rc_stats.regions_kept++;
-    rc_stats.region_kept_bytes += (uint64_t)kept;
-    rc_stats.region_freed_bytes += used - (size_t)kept;
+    rg_region_end(region, roots, 1);
     return roots[0];
+}
+void rc_region_end_roots(const RcRegion *region, T **roots, int n) {
+    /* (a judgment whose value is returned as fields reaches no safepoint, so the run never stops in
+     * it) */
+    if (!young_cur || rc_root_nslots || rc_extra_roots_hook) return;
+    rg_region_end(region, roots, n);
 }
 
 RC_HEAP_LOCAL RcTailMark rc_tc;
@@ -731,6 +792,17 @@ void rc_walk_live(int nroots, void (*fn)(T *child, void *ctx), void *ctx) {
 }
 
 void rc_runtime_reset(void) {
+    rc_memo_rec_depth = 0;
+    rc_memo_rec_work = 0;
+    if (__builtin_expect(!rc_pend_depth && !old_first && young_first && young_cur == young_first && !young_first->next, 1)) {
+        uint64_t used = (uint64_t)(rc_hp - young_first->start);
+        rc_stats.young_bytes += used;
+        if (used > rc_stats.young_peak) rc_stats.young_peak = used;
+        rc_hp = young_first->start;
+        return;
+    }
+    if (!rc_pend_depth && !old_first && !young_first)
+        return;
     rc_pend_depth = 0;   /* a stopped run may leave frames */
     rc_tc = (RcTailMark){0};
     uint64_t used = rc_young_in_use();
@@ -746,14 +818,25 @@ void rc_runtime_reset(void) {
 }
 
 /* ----------------------------------------------------------------------- trace */
-int rc_trace_on;
-uint16_t *rc_trace_buf;
-size_t rc_trace_len, rc_trace_cap;
-static RcTraceSink trace_sink;
-static void *trace_ctx;
+RC_HEAP_LOCAL RcWatch rc_watch;
+#ifdef RC_THREAD_HEAP
+uint32_t rc_watching;
+static RC_HEAP_LOCAL bool rc_watch_counted;
+void rc_watch_sync(void) {
+    bool on = rc_watch.any != 0u;
+    if (on == rc_watch_counted) return;
+    rc_watch_counted = on;
+    if (on) __atomic_add_fetch(&rc_watching, 1u, __ATOMIC_RELAXED);
+    else __atomic_sub_fetch(&rc_watching, 1u, __ATOMIC_RELAXED);
+}
+#endif
+RC_HEAP_LOCAL uint16_t *rc_trace_buf;
+RC_HEAP_LOCAL size_t rc_trace_len, rc_trace_cap;
+static RC_HEAP_LOCAL RcTraceSink trace_sink;
+static RC_HEAP_LOCAL void *trace_ctx;
 
 void rc_trace_set_sink(RcTraceSink sink, void *ctx) { trace_sink = sink; trace_ctx = ctx; }
-int rc_trace_hold;
+RC_HEAP_LOCAL int rc_trace_hold;
 bool (*rc_relation_hook)(int rel, int n, T *const *args);
 void rc_trace_flush(void) {
     if (rc_trace_hold) {
@@ -769,6 +852,10 @@ void rc_trace_flush(void) {
     rc_stats.trace_flushes++;
     rc_trace_len = 0;
 }
+__attribute__((noinline)) void rc_trace_push(uint16_t e) {
+    if (rc_trace_len == rc_trace_cap) rc_trace_flush();
+    rc_trace_buf[rc_trace_len++] = e;
+}
 void rc_trace_start(size_t buffer_events) {
     if (rc_trace_cap != buffer_events) {
         free(rc_trace_buf);
@@ -779,10 +866,12 @@ void rc_trace_start(size_t buffer_events) {
     rc_trace_len = 0;
     rc_trace_hold = 0;
     rc_trace_on = 1;
+    rc_watch_sync();
 }
 void rc_trace_stop(void) {
     if (rc_trace_on && rc_trace_len) rc_trace_flush();
     rc_trace_on = 0;
+    rc_watch_sync();
 }
 
 /* ------------------------------------------------------------------ promises */

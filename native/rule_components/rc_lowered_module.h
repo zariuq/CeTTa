@@ -18,6 +18,7 @@ typedef struct {
     Atom **spans;
     size_t spans_len;
     bool ok;
+    bool spans_in_object;   /* the spans' positions appended to the text (the native lane's) */
 } RcLoweredModule;
 
 #endif /* RC_LOWERED_MODULE_H */

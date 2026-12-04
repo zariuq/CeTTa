@@ -1,0 +1,6 @@
+-- Two readings of one label, given as a language value (the module format refuses a label declared twice):
+-- Inj of a B is typed by the second reading, after the first fails (check-open).
+typing check-open
+sort C
+language (language "Ambiguous" (LCons "A" (LCons "B" (LCons "C" LNil))) (LCons (grule "Zero" "A" LNil none bare) (LCons (grule "Unit" "B" LNil none bare) (LCons (grule "Inj" "C" (LCons (psimple "a" (tbase "A")) LNil) none bare) (LCons (grule "Inj" "C" (LCons (psimple "b" (tbase "B")) LNil) none bare) LNil)))) LNil LNil)
+term (apply "Inj" (LCons (apply "Unit" LNil) LNil))

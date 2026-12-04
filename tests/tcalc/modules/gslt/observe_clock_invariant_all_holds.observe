@@ -1,0 +1,5 @@
+-- an invariant over two targets each: from two no run meets both one and four.
+module Clock.module
+sort Time
+start "Two"
+observe (observe (target (term "\"One\"")) (target (term "\"Four\"")) (modality invariant))

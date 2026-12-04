@@ -6,14 +6,14 @@
 #define CETTA_PY_NATIVE_ABI_V1_H
 
 #include "src/generated/cetta_layout_words.generated.h"
-#include "src/call_outcome.h"
-#include "native/mutstore/mutstore.h"
+#include "src/call_outcome_record.h"
+#include "native/mutstore/mutstore_caches.h"
 
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
-#define NATIVE_ABI_VERSION 7u
+#define NATIVE_ABI_VERSION 9u
 
 typedef struct NativeVM NativeVM;
 typedef struct NativeRuntime NativeRuntime;
@@ -92,8 +92,9 @@ typedef struct NativeFrame {
 /* a global's inline cache */
 typedef struct NativeGlobalIC {
     MutReadCache rcache;   /* where the name was last found in the globals */
-    uint64_t dict_id;   /* the globals it was last read from */
+    uint64_t dict_id;   /* the globals it was last read from (marked when it was read from the builtins) */
     uint64_t dict_ver;   /* their version then */
+    uint64_t builtins_ver;   /* and the builtins' version then, when it was read from them */
     NativeWord val;   /* the value read */
 } NativeGlobalIC;
 
@@ -134,9 +135,18 @@ enum {
     NATIVE_PEND_CONTINUE = 4
 };
 
-typedef NativeRet (*NativeFn)(NativeVM *vm, const NativeRuntime *rt, Atom *const *consts, Atom *const *spans, Atom *g, Atom *ns, Atom *code_atom, int npos, const NativeWord *pos_args, uint64_t existing_locals_id);
+typedef NativeRet (*NativeFn)(NativeVM *vm, const NativeRuntime *rt, Atom *const *consts, Atom *const *spans, Atom *g, Atom *ns, Atom *code_atom, int npos, const NativeWord *pos_args, Atom *const *frees, uint64_t existing_locals_id);
 typedef void (*NativeBindFn)(NativeVM *vm, const NativeRuntime *rt, Atom *const *consts, Atom *const *spans);
 typedef NativeRet (*NativeEntryFn)(NativeVM *vm, const NativeRuntime *rt, Atom *const *consts, Atom *const *spans, Atom *g, Atom *ns, Atom *code_atom, uint64_t locals_id);
+
+/* what each lowered function begins with */
+#define NATIVE_FN_BEGIN \
+    (void)vm; (void)rt; (void)consts; (void)spans; (void)g; (void)ns; (void)code_atom; (void)npos; (void)pos_args; (void)frees; (void)existing_locals_id; \
+    uint32_t gc_tick = 0u; (void)gc_tick; \
+    Atom *eh_exc = NULL; (void)eh_exc; \
+    int pend_k = NATIVE_PEND_NONE; (void)pend_k; \
+    NativeWord pend_v = NW_NONE; (void)pend_v; \
+    int pend_l = 0; (void)pend_l;
 
 enum {
     NATIVE_BOP_ADD = 0,
@@ -191,6 +201,7 @@ struct NativeRuntime {
     NativeRet (*load_cell)(NativeVM *vm, NativeFrame *nf, int64_t slot);
     NativeRet (*load_cellref)(NativeVM *vm, NativeFrame *nf, int64_t slot);
     void (*store_cell)(NativeVM *vm, NativeFrame *nf, int64_t slot, NativeWord v);
+    NativeWord (*make_cell)(NativeVM *vm, NativeWord v);
     NativeRet (*load_global)(NativeVM *vm, NativeFrame *nf, Atom *name, NativeGlobalIC *ic);
     void (*store_global)(NativeVM *vm, NativeFrame *nf, Atom *name, NativeWord v);
     NativeRet (*load_name)(NativeVM *vm, NativeFrame *nf, Atom *name, MutReadCache *rc);
@@ -229,8 +240,8 @@ struct NativeRuntime {
     NativeRet (*handled_now)(NativeVM *vm);
     void (*handle_push)(NativeVM *vm, Atom *exc);
     void (*handle_pop)(NativeVM *vm);
-    NativeRet (*before_with)(NativeVM *vm, NativeFrame *nf, Atom *m_atom, Atom **exit_out);
-    NativeRet (*with_exit)(NativeVM *vm, Atom *exit_fn, Atom *exc_or_null, bool *suppress_out);
+    NativeRet (*with_enter)(NativeVM *vm, NativeFrame *nf, NativeWord mgr, NativeAttrIC *ic, Atom **exit_out, void **plan_out);
+    NativeRet (*with_leave)(NativeVM *vm, NativeFrame *nf, NativeWord mgr, Atom *exit_fn, void *plan, Atom *exc_or_null, bool *suppress_out);
     void (*register_fn)(NativeVM *vm, Atom *code_atom, NativeFn fn, Atom *const *consts, Atom *const *spans, uint8_t fast_call);
     void (*gc_safepoint)(NativeVM *vm);
 };

@@ -116,12 +116,12 @@ static void index_ctors(void) {
     while (ctor_slots < 4u * (size_t)rc_nctors) ctor_slots *= 2;
     ctor_slot = xalloc(ctor_slots * sizeof *ctor_slot);
     for (int c = 0; c < rc_nctors; c++)
-        for (size_t i = hash_name(rc_ctor_name[c]) & (ctor_slots - 1);; i = (i + 1) & (ctor_slots - 1))
+        for (size_t i = hash_name(rc_ctor_name(c)) & (ctor_slots - 1);; i = (i + 1) & (ctor_slots - 1))
             if (!ctor_slot[i]) { ctor_slot[i] = c + 1; break; }
 }
 static int ctor_named(const char *name) {
     for (size_t i = hash_name(name) & (ctor_slots - 1); ctor_slot[i]; i = (i + 1) & (ctor_slots - 1))
-        if (!strcmp(rc_ctor_name[ctor_slot[i] - 1], name)) return ctor_slot[i] - 1;
+        if (!strcmp(rc_ctor_name(ctor_slot[i] - 1), name)) return ctor_slot[i] - 1;
     return -1;
 }
 static int c_int, c_string, c_symbol, c_expression, s_term;
@@ -170,7 +170,7 @@ static void print_term(FILE *o, T *x, int depth) {
         else fprintf(o, "%.*s", (int)x->n, (const char *)rc_bytes(x));
         return;
     }
-    const char *name = rc_ctor_name[x->tag];
+    const char *name = rc_ctor_name(x->tag);
     if (x->tag == c_expression) {
         fputc('(', o);
         for (uint32_t i = 0; i < x->n; i++) { if (i) fputc(' ', o); print_term(o, x->k[i], depth + 1); }
@@ -207,7 +207,7 @@ static void collect(const RcK *k, T *a) {
 
 /* the outputs of an answer of judgment J: its one output, a tuple's children, or none */
 static size_t outputs_of(int j, T *a, T **out, size_t cap) {
-    const char *sort = rc_sort_name[rc_ctor_sort[j]];
+    const char *sort = rc_sort_name(rc_ctor_sort[j]);
     if (!strcmp(sort, "Term")) { out[0] = a; return 1; }
     if (!strcmp(sort, "Unit")) return 0;
     for (uint32_t i = 0; i < a->n && i < cap; i++) out[i] = a->k[i];

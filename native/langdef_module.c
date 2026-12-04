@@ -7483,6 +7483,116 @@ static Atom *langdef_admit_transform_source(CettaLangDefV1 *resource,
     return atom_bool(arena, true);
 }
 
+#ifndef CETTA_LANGDEF_ARTIFACT_ONLY
+#define MODULE_PROGRAM_KIND "cetta.lang-program.v1"
+typedef struct { CettaLibraryContext *ctx; Atom *input; } ModuleCompileInput;
+static _Thread_local ModuleCompileInput current_compile_input;
+/* A module owns only its qualified declarations. Source-byte evidence is
+ * needed to close imports, but is not part of the root value. */
+static bool collect_module_occurrence(ModuleWorkV1 *work, ModuleValuesV1 *records,
+        Atom *row, SymbolId requested, bool linking) {
+    if (!row) return false;
+    bool qualified = row->kind == ATOM_EXPR && row->expr.len >= 2u &&
+        row->expr.elems[0]->kind == ATOM_SYMBOL &&
+        (linking || row->expr.elems[0]->sym_id == requested) &&
+        row->expr.elems[1]->kind == ATOM_EXPR && row->expr.elems[1]->expr.len &&
+        atom_is_symbol(row->expr.elems[1]->expr.elems[0], "module:at");
+    if (!qualified && !(linking && module_form_v1(row, "SourceTextV1", 2u))) return true;
+    Atom *copy = atom_deep_copy(work->arena, row);
+    return copy && module_push_v1(work, records, copy);
+}
+typedef struct {
+    Arena storage;
+    Atom *owner, *residual;
+    SpaceTheoryToken context, compiler;
+    SpaceReadToken compiler_read;
+} ModuleProgram;
+
+static void release_module_program(void *raw) {
+    ModuleProgram *p = raw;
+    arena_free(&p->storage);
+    free(p);
+}
+
+static Space *module_program_compiler_space(Atom *owner) {
+    if (!module_form_v1(owner, "LangDefinitionV1", 1u)) return NULL;
+    Atom *binding = owner->expr.elems[1];
+    if (!module_form_v1(binding, "LangMettaV1", 1u)) return NULL;
+    Atom *parts = binding->expr.elems[1];
+    if (!module_form_v1(parts, "LangComponentsV1", 5u)) return NULL;
+    Atom *compiler = parts->expr.elems[3];
+    if (!module_form_v1(compiler, "LangMettaCompilerV1", 1u)) return NULL;
+    Atom *s = compiler->expr.elems[1];
+    return s && s->kind == ATOM_GROUNDED && s->ground.gkind == GV_SPACE ? s->ground.ptr : NULL;
+}
+
+static Atom *module_compile_program(CettaLibraryContext *ctx, Space *space, Arena *a,
+                                     Atom *head, Atom *owner, Atom *source) {
+    if (!space || !module_form_v1(owner, "LangDefinitionV1", 1u) ||
+        !((source && source->kind == ATOM_GROUNDED && source->ground.gkind == GV_STRING) ||
+          (module_form_v1(source, "SourceFile", 1u) && module_string_v1(source->expr.elems[1])) ||
+          (module_form_v1(source, "SourceTextV1", 2u) && source->expr.elems[2]->kind == ATOM_GROUNDED &&
+           source->expr.elems[2]->ground.gkind == GV_STRING)))
+        return langdef_error(a, head, "expected a bound language and program source");
+    /* No constructor accepts a purported compiler reply. Obtain it from
+     * the same reader and selection protocol used by ordinary execution. */
+    Space *compiler = module_program_compiler_space(owner);
+    SpaceTheoryToken before = space_theory_token(space);
+    SpaceTheoryToken comp = compiler ? space_theory_token(compiler) : (SpaceTheoryToken){0};
+    SpaceReadToken compiler_read = compiler ? space_read_token(compiler) : (SpaceReadToken){0};
+    /* Pass already evaluated package data by a short-lived request. Putting
+     * a package value back into program syntax would evaluate its fields. */
+    Atom *input = module_make_v1(a, "LangCompileRequestV1", (Atom *[]){owner, source}, 2u);
+    if (!input)
+        return langdef_error(a, head, "program request allocation failed");
+    Atom *request = atom_symbol(a, "LangCompileReadV1");
+    Atom *call = request ? module_make_v1(a, "lang-internal:compile-request", &request, 1u) : NULL;
+    if (!call) {
+        return langdef_error(a, head, "program read allocation failed");
+    }
+    EvalOutcome eo;
+    eval_outcome_init(&eo);
+    Arena *persistent = eval_current_persistent_arena();
+    ModuleCompileInput saved_input = current_compile_input;
+    current_compile_input = (ModuleCompileInput){ctx, input};
+    eval_top_with_registry_outcome(space, a, persistent ? persistent : a,
+        eval_current_registry ? eval_current_registry() : NULL, call, &eo, NULL, NULL);
+    current_compile_input = saved_input;
+    Atom *answer = eo.completion == CETTA_EVAL_COMPLETE && eo.results.len == 1u ?
+        eo.results.items[0] : NULL;
+    eval_outcome_free(&eo);
+    if (!answer) return langdef_error(a, head, "program read did not return one completed result");
+    bool metta = module_form_v1(answer, "LangStaticMettaV1", 4u);
+    if (!metta && !module_form_v1(answer, "LangStaticNativeV1", 3u)) return answer;
+    if (!module_form_v1(answer->expr.elems[1], "SourceTextV1", 2u) ||
+        (metta != (compiler != NULL)) || (metta &&
+          (answer->expr.elems[2]->kind != ATOM_GROUNDED ||
+           answer->expr.elems[2]->ground.gkind != GV_SPACE ||
+           answer->expr.elems[2]->ground.ptr != compiler)))
+        return langdef_error(a, head, "program read belongs to another compiler");
+    if (!space_theory_token_matches_live_space(before, space) ||
+        (compiler && (!space_theory_token_matches_live_space(comp, compiler) ||
+                      !space_read_token_matches_live_space(compiler_read, compiler))))
+        return langdef_error(a, head, "language changed during program read");
+    ModuleProgram *p = calloc(1u, sizeof(*p));
+    if (!p) return langdef_error(a, head, "program allocation failed");
+    arena_init(&p->storage);
+    p->owner = atom_deep_copy(&p->storage, owner);
+    p->residual = atom_deep_copy(&p->storage, answer);
+    p->context = before; p->compiler = comp; p->compiler_read = compiler_read;
+    uint64_t id;
+    if (!p->owner || !p->residual || !cetta_native_handle_alloc(ctx, MODULE_PROGRAM_KIND, p, release_module_program, &id)) {
+        release_module_program(p); return langdef_error(a, head, "program retention failed");
+    }
+    Atom *handle = cetta_native_handle_owned_atom(ctx, a, MODULE_PROGRAM_KIND, id);
+    if (!handle) {
+        cetta_native_handle_close(ctx, MODULE_PROGRAM_KIND, id);
+        return langdef_error(a, head, "program ownership failed");
+    }
+    return module_make_v1(a, "LangProgramV1", &handle, 1u);
+}
+#endif
+
 Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
                                     Space *space, Arena *arena,
                                     Atom *head, Atom **args,
@@ -9356,6 +9466,127 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
             policy, syntax_gslt_admission_v1);
     }
 
+#ifndef CETTA_LANGDEF_ARTIFACT_ONLY
+    if (atom_is_symbol(head, "__cetta_lib_module_program_request_v1") && nargs == 1u) {
+        Atom *input = current_compile_input.ctx == ctx && atom_is_symbol(args[0], "LangCompileReadV1")
+            ? current_compile_input.input : NULL;
+        return input ? atom_deep_copy(arena, input) : langdef_error(arena, head, "inactive program request");
+    }
+    if (atom_is_symbol(head, "__cetta_lib_module_declarations_v1") && nargs == 1u)
+        return module_declarations_v1(arena, args[0], 1000000u);
+    if (atom_is_symbol(head, "__cetta_lib_module_compile_language_v1") && nargs == 2u)
+        return module_compile_program(ctx, space, arena, head, args[0], args[1]);
+    if (atom_is_symbol(head, "__cetta_lib_module_program_data_v1") && nargs == 2u) {
+        ModuleProgram *p = cetta_native_handle_get_owned(ctx, args[1], MODULE_PROGRAM_KIND);
+        if (!p || !atom_eq(args[0], p->owner)) return langdef_error(arena, head, "program belongs to a different language");
+        Space *compiler = module_program_compiler_space(p->owner);
+        if (!space_theory_token_matches_live_space(p->context, space) ||
+            (compiler && (!space_theory_token_matches_live_space(p->compiler, compiler) ||
+                          !space_read_token_matches_live_space(p->compiler_read, compiler)))) {
+            Atom *source = atom_deep_copy(arena, p->residual->expr.elems[1]);
+            return module_make_v1(arena, "LangRecompileSourceV1", &source, 1u);
+        }
+        return atom_deep_copy(arena, p->residual);
+    }
+    if (atom_is_symbol(head, "__cetta_lib_module_populate_v1") ||
+        atom_is_symbol(head, "__cetta_lib_module_from_space_v1") ||
+        atom_is_symbol(head, "__cetta_lib_module_link_space_v1")) {
+        if (nargs != 2u || !args[0] || args[0]->kind != ATOM_GROUNDED ||
+            args[0]->ground.gkind != GV_SPACE || !args[0]->ground.ptr)
+            return atom_error(arena, head, atom_string(arena, "expected a module space"));
+        Space *space = args[0]->ground.ptr;
+        Atom *result = NULL, *reason = NULL;
+        const uint32_t limit = 1000000u;
+        if (atom_is_symbol(head, "__cetta_lib_module_populate_v1")) {
+            Atom *value=args[1],*witness=NULL;
+            if(module_form_v1(value,"SourceTextV1",2u)) {
+                witness=value;
+                Atom *origin=witness->expr.elems[1],*bytes=witness->expr.elems[2],*doc=NULL;
+                if(!module_string_v1(origin)||!bytes||bytes->kind!=ATOM_GROUNDED||bytes->ground.gkind!=GV_STRING||
+                   !fh_ground_term_v1_read_source(arena,(const uint8_t *)bytes->ground.sval,atom_string_len(bytes),
+                       &doc,error,sizeof(error)) ||
+                   !cetta_module_portable_v1_read(arena,origin,doc,limit,&value,&reason))
+                    return reason?reason:langdef_error(arena,head,"invalid portable module source");
+            }
+            if (!module_occurrences_v1(arena, value, limit, &result, &reason))
+                return reason ? reason : atom_error(arena, head, atom_string(arena, "module expansion failed"));
+            CETTA_SCOPED_SPACE_WRITE(publication, space);
+            if (!space->native.universe || space_mutation_target(space) != space)
+                return atom_error(arena, head, atom_string(arena, "expected a writable module space"));
+            CettaCount count = (CettaCount)result->expr.len + (witness ? 1u : 0u);
+            AtomId *ids = calloc(count, sizeof(*ids));
+            if (!ids) return atom_error(arena, head, atom_string(arena, "module allocation failed"));
+            for (CettaCount i = 0; i < count; ++i) {
+                Atom *record = i < result->expr.len ? result->expr.elems[i] : witness;
+                const char *why = NULL;
+                if (!space_theory_atom_check_head_seal(space, record, NULL, &why)) {
+                    free(ids);
+                    return atom_error(arena, record, atom_expr2(arena, atom_symbol(arena, "SealFault"),
+                        atom_symbol(arena, why ? why : "head-sealed")));
+                }
+                ids[i] = term_universe_store_atom_id(space->native.universe, eval_current_persistent_arena(), record);
+                if (ids[i] == CETTA_ATOM_ID_NONE) {
+                    free(ids);
+                    return atom_error(arena, head, atom_string(arena, "module occurrence cannot be stored"));
+                }
+            }
+            bool added = space_add_atom_ids_batch(space, ids, count);
+            free(ids);
+            return added ? atom_bool(arena, true) :
+                atom_error(arena, head, atom_string(arena, "module publication failed"));
+        }
+        const char *name = NULL;
+        if (!cetta_langdef_text_arg(args[1], &name))
+            return atom_error(arena, head, atom_string(arena, "expected a module name"));
+        CETTA_SCOPED_SPACE_OBSERVE(observation, space);
+        SpaceTheoryView theory = space_theory_view_open(space);
+        bool linking=atom_is_symbol(head,"__cetta_lib_module_link_space_v1");
+        SpaceHeadSnapshot snapshot;
+        ModuleWorkV1 work = {.arena = arena, .remaining = limit};
+        ModuleValuesV1 records = {0};
+        SymbolId requested = atom_symbol(arena, name)->sym_id;
+        bool ok = true;
+        SpaceReadToken version = space_read_token(theory.space);
+        if (space_head_snapshot_init(theory.space, &snapshot)) {
+            SpaceOccurrenceCursor cursor;
+            ok = linking ? space_occurrence_cursor_clone(&snapshot.rows, &cursor) :
+                space_head_snapshot_select(&snapshot, &requested, 1u, &cursor);
+            if (ok) {
+                Atom *row;
+                SpaceOccurrenceCursorStep step;
+                while ((step = space_occurrence_cursor_next(&cursor, NULL, &row)) == SPACE_OCCURRENCE_CURSOR_ITEM)
+                    if (!collect_module_occurrence(&work, &records, row, requested, linking)) break;
+                ok = step == SPACE_OCCURRENCE_CURSOR_END;
+                space_occurrence_cursor_release(&cursor);
+            }
+            space_head_snapshot_release(&snapshot);
+        } else {
+            /* A stack has no head index. Copy its visible occurrences under
+             * this observation, with the same selection as the indexed path. */
+            CettaCount count = space_view_length64(theory.space);
+            for (CettaIndex i = 0; ok && i < count; ++i)
+                ok = collect_module_occurrence(&work, &records,
+                    space_view_get_at64(theory.space, i), requested, linking);
+        }
+        ok = ok && space_read_token_matches_live_space(version, theory.space);
+        if (ok) ok = module_from_occurrences_v1(arena, atom_string(arena, name), records.items,
+            records.len, limit, &result, &reason);
+        if (ok && linking) {
+            char owner[32],revision[128];
+            snprintf(owner,sizeof(owner),"%llu",(unsigned long long)version.instance_id);
+            snprintf(revision,sizeof(revision),"%llu/%llu/%llu/%llu",
+                (unsigned long long)version.revision,(unsigned long long)version.prefix_epoch,
+                (unsigned long long)version.base_prefix_epoch,(unsigned long long)version.base_dependency_epoch);
+            Atom *stamp=module_make_v1(arena,"ModuleSnapshotV1",(Atom *[]){atom_string(arena,owner),
+                atom_string(arena,revision)},2u);
+            Atom *catalog=module_make_v1(arena,"ModuleCatalogV1",records.items,records.len);
+            ok=stamp && catalog && (result=module_package_close_in_v1(arena,result,catalog,stamp));
+        }
+        module_clear_v1(&records);
+        return ok ? result : reason ? reason :
+            atom_error(arena, head, atom_string(arena, "module snapshot read did not complete"));
+    }
+#endif
     return NULL;
 }
 #endif

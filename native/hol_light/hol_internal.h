@@ -23,6 +23,7 @@
 #define HOL_INTERNAL_H
 
 #include "hol_kernel.h"
+#include "../rule_module/rc_kernel_mode.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,7 @@ typedef struct HolThm HolThm;
 typedef struct HolDecl HolDecl;
 typedef struct HolDeps HolDeps;
 typedef struct HolBranch HolBranch;
+typedef struct HolCkState HolCkState;
 
 enum { HOL_TY_VAR = 0, HOL_TY_APP = 1 };
 /* Term kinds follow the constructor order of fusion.ml, which is also the
@@ -276,6 +278,11 @@ struct HolKernel {
     size_t nmark, capmark;
     bool mark_failed;
     uint64_t gc_runs;
+    uint64_t gc_epoch;
+
+    /* compiled HOLLightKernel.module backend (default) and test-only oracle mode */
+    RcKernelMode kernel_mode;
+    HolCkState *ck;
 
     /* proof journal (optional; hol_journal_enable) */
     bool journal_on;
@@ -346,8 +353,10 @@ HolType *hk_type_subst(HolKernel *k, const HolTySubst *s, HolType *ty);
 /* ---- terms ---------------------------------------------------------------- */
 HolTerm *hk_tm_var(HolKernel *k, HolName name, HolType *ty);
 HolTerm *hk_tm_const(HolKernel *k, HolDecl *decl, HolType *ty);
+HolTerm *hk_tm_node(HolKernel *k, int kind, HolTerm *l, HolTerm *r, HolType *type);
 HolTerm *hk_tm_comb(HolKernel *k, HolTerm *f, HolTerm *x);   /* checked */
 HolTerm *hk_tm_abs(HolKernel *k, HolTerm *v, HolTerm *body); /* checked */
+HolType *hk_type_of(HolKernel *k, HolTerm *tm);
 HolTerm *hk_tm_eq(HolKernel *k, HolTerm *l, HolTerm *r);     /* safe_mk_eq */
 static inline bool hk_tm_is_eq(const HolKernel *k, const HolTerm *t) {
     return t->kind == HOL_TM_COMB && t->u.node.l->kind == HOL_TM_COMB &&

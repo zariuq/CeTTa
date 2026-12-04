@@ -183,7 +183,7 @@ static inline T *rc_seq_first(const T *x) {
 /* equality as atoms */
 bool rc_atoms_equal(const T *a, const T *b);
 /* head-apart: two expressions headed by different symbols (lib/host_terms.metta) */
-bool rc_atoms_head_apart(const T *a, const T *b, const char *const *ctor_names, uint16_t symc, uint16_t exprc);
+bool rc_atoms_head_apart(const T *a, const T *b, const char *names, const uint32_t *ctor_name_off, uint16_t symc, uint16_t exprc);
 
 /* ---- the run's source ---- */
 typedef struct { const uint8_t *bytes; size_t len; } RcAtomsSource;

@@ -24,6 +24,10 @@
 !(bind! &py-vid (new-state -1))
 !(bind! &py-cset (new-state -1))
 !(bind! &py-libcache (new-state -1))
+; the builtins module's namespace, which a name no globals have is read from
+; (a program's code; the prelude's reads the runtime's own: pyrt:builtin-of),
+; once the prelude has filled it; (m:none) before
+!(bind! &py-builtins (new-state (m:none)))
 !(bind! &py-langdef-dir (new-state "langdef/python/"))
 ; the exceptions being handled, innermost first (CPython's exc_info stack)
 !(bind! &py-handled (new-state ()))
@@ -57,6 +61,7 @@
           ($cs (heap:root-get $st cset -1))
           ($lc (heap:root-get $st libcache -1))
           ($pr (heap:root-get $st prelude (m:none)))
+          ($bt (heap:root-get $st builtins (m:none)))
           ($_1 (change-state! &py-store $st))
           ($_2 (change-state! &py-tdict $td))
           ($_3 (change-state! &py-bimpl $bi))
@@ -64,6 +69,7 @@
           ($_5 (change-state! &py-cset $cs))
           ($_6 (change-state! &py-libcache $lc))
           ($_7 (change-state! &py-prelude $pr))
+          ($_9 (change-state! &py-builtins $bt))
           ($_8 (pyrt:tcache-reset)))
      $st))
 (= (pyrt:new-id) (heap:next-id (pyrt:st)))
@@ -93,12 +99,19 @@
 ; of the compiler's identity (pystage:compiler), the file's path and its text,
 ; and read back from there instead of compiled again; one that warns is
 ; compiled at each import, so its warnings show each time as a fresh
-; compilation's do
+; compilation's do.  The import runs the module's code right after.  A run
+; with the native lane runs it lowered when the cache holds its object (the
+; entry keeps its lowered tables beside its code: native:bind binds the object
+; to them); else on the machine, the module tiered (native:note): it is
+; lowered and its object compiled in the background once its machine cost has
+; passed its compile cost (rc_native_lane.h), its entry then kept again with
+; its tables
 (= (pyrt:compile-file $path)
    (let $entry (pyrt:code-entry $path)
-     (let $hit (pyrt:cached-code $entry)
-       (if (== $hit (m:missing)) (pyrt:compile-file-fresh $path $entry)
-         (m:val (py:tuple "ok" $hit (py:tuple)))))))
+     (case (pyrt:cached-code $entry)
+       (((m:missing) (pyrt:compile-file-fresh $path $entry))
+        ((pyrt:kept $code $tables)
+         (let $_ (pyrt:native-kept $entry $code $tables) (m:val (py:tuple "ok" $code (py:tuple)))))))))
 (= (pyrt:compile-file-fresh $path $entry)
    (case (python:parse-file $path)
      (((Error $where $why) (m:val (py:tuple "error" (pyrt:text-of-why $why) (py:tuple))))
@@ -108,8 +121,16 @@
            (let $ws (pyrt:warnings-tuple (python:append-flat $pw $cw))
              (case $r
                (((Error $w $y) (m:val (py:tuple "error" (pyrt:text-of-why $y) $ws)))
-                ($code (let $kept (if (== $ws (py:tuple)) (pyrt:keep-code $entry $code) ())
+                ($code (let $kept (if (== $ws (py:tuple))
+                                      (let $k (pyrt:keep-code $entry $code (m:none)) (native:note $entry $code))
+                                      ())
                          (m:val (py:tuple "ok" $code $ws))))))))))))))
+; a kept module's object bound to its kept tables; when the entry keeps none
+; or its object is not there (not compiled yet, or gone), the module runs on
+; the machine, tiered
+(= (pyrt:native-kept $entry $code $tables)
+   (if (case $tables (((m:lowered $consts $spans $object) (native:bind $code $tables)) ($none false))) ()
+     (native:note $entry $code)))
 ; the cache's directory: the environment's CETTA_PY_CACHE_DIR (the native
 ; lane's), else runtime/cache/python under the tree the language's directory
 ; is in
@@ -122,20 +143,26 @@
       ($text (str:concat (pyrt:code-cache-dir)
                (str:concat "/" (str:concat (str:sha256 (str:concat (pystage:compiler) (str:concat "\n" (str:concat $path (str:concat "\n" $text)))))
                                            ".code")))))))
-; the code an entry holds, else missing
+; the code an entry holds and its lowered tables ((m:none) when it keeps
+; none), (pyrt:kept CODE TABLES), else missing
 (= (pyrt:cached-code $entry)
    (if (== $entry (m:missing)) (m:missing)
      (if (fs:exists $entry)
          (case (heap:load $entry)
            (((Error $call $why) (m:missing))
-            ($h (let* (($code (heap:root-get $h code (m:missing))) ($_ (heap:close $h))) $code))))
+            ($h (let* (($code (heap:root-get $h code (m:missing)))
+                       ($tables (heap:root-get $h native (m:none)))
+                       ($_ (heap:close $h)))
+                  (if (== $code (m:missing)) (m:missing) (pyrt:kept $code $tables))))))
          (m:missing))))
-; a compilation kept: its image written beside the entry, then renamed to it,
-; so a reader sees a whole image or none
-(= (pyrt:keep-code $entry $code)
+; a compilation kept, with its lowered tables when it has them: its image
+; written beside the entry, then renamed to it, so a reader sees a whole
+; image or none
+(= (pyrt:keep-code $entry $code $tables)
    (if (== $entry (m:missing)) ()
      (let* (($h (heap:new))
             ($_1 (heap:root-set $h code $code))
+            ($_t (if (== $tables (m:none)) () (heap:root-set $h native $tables)))
             ($dir (pyrt:code-cache-dir))
             ($_2 (if (fs:exists $dir) () (fs:make-directory $dir 493)))
             ($tmp (str:concat $entry (str:concat "." (str:concat (repr (system:getpid)) ".tmp"))))
@@ -199,8 +226,20 @@
 ; as eval_input (eval): ("ok", CODE), or the refusal for the prelude to raise:
 ; ("read", WHY) the reader's, ("error", MESSAGE, LINE, COLUMN, END LINE, END
 ; COLUMN) a stage's (columns 0-based); each with the compilation's
-; SyntaxWarnings last, for the prelude to show first
+; SyntaxWarnings last, for the prelude to show first.  A text compiled without
+; warnings is tiered as an imported module is (native:note-text): once its
+; machine cost has passed its compile cost it is lowered and its entry kept
+; (pyrt:text-entry), from which a later run's compile() of the same text reads
+; its code and binds its object
 (= (pyrt:compile-source $text $file $mode)
+   (let $entry (pyrt:text-entry $text $file $mode)
+     (case (pyrt:cached-code $entry)
+       (((pyrt:kept $code $tables)
+         (let $_ (if (case $tables (((m:lowered $consts $spans $object) (native:bind $code $tables)) ($none false))) ()
+                     (native:note-text $entry $code (str:byte-length $text)))
+           (m:val (py:tuple "ok" (pyrt:code-object $code $file) (py:tuple)))))
+        ($missing (pyrt:compile-source-fresh $text $file $mode $entry))))))
+(= (pyrt:compile-source-fresh $text $file $mode $entry)
    (case (if (== $mode "eval") (python:parse-eval-text $text) (python:parse-text $text))
      (((Error $where $why) (m:val (pyrt:with-warnings (pyrt:compile-failure $where $why) (py:tuple))))
       ((python:parsed $a $pw)
@@ -209,7 +248,20 @@
            (let $ws (pyrt:warnings-tuple (python:append-flat $pw $cw))
              (case $r
                (((Error $w $y) (m:val (pyrt:with-warnings (pyrt:compile-failure $w $y) $ws)))
-                ($code (m:val (py:tuple "ok" (pyrt:code-object $code $file) $ws)))))))))))))
+                ($code (let $_ (if (if (== $ws (py:tuple)) (!= $entry (m:missing)) false)
+                                   (native:note-text $entry $code (str:byte-length $text)) ())
+                         (m:val (py:tuple "ok" (pyrt:code-object $code $file) $ws))))))))))))))
+; an exec'd or eval'd text's entry in the cache: the SHA-256 of the compiler's
+; identity, an empty line (where a file's entry names its path:
+; pyrt:code-entry), the mode, the name it is compiled as and the text; missing
+; when the text or the name is no str
+(= (pyrt:text-entry $text $file $mode)
+   (if (if (pyrt:is-str $text) (pyrt:is-str $file) false)
+       (str:concat (pyrt:code-cache-dir)
+         (str:concat "/" (str:concat (str:sha256 (str:concat (pystage:compiler)
+                                                  (str:concat "\n" (str:concat "\n" (str:concat $mode (str:concat "\n" (str:concat $file (str:concat "\n" $text))))))))
+                                     ".code")))
+       (m:missing)))
 ; compile(..., PyCF_ONLY_AST) and ast.parse: the ast stage's data for a
 ; text, as values the held _ast makes nodes of (the same refusals as
 ; compile-source)
@@ -385,7 +437,7 @@
      (((py:dict $di)
        (let $v (pyrt:dict-get $ns $n)
          (if (== $v (m:missing))
-             (if (== $ns $g) (pyrt:builtin-value $n) (pyrt:global-value $n $g))
+             (if (== $ns $g) (pyrt:builtin-value $n $g) (pyrt:global-value $n $g))
              (pyrt:read-value $v $n $ns))))
       ($other
        (case (pyrt:mapping-lookup $ns $n)
@@ -394,7 +446,7 @@
           ($me $me)))))))
 (= (pyrt:global-value $n $g)
    (let $v (pyrt:dict-get $g $n)
-     (if (== $v (m:missing)) (pyrt:builtin-value $n) (pyrt:read-value $v $n $g))))
+     (if (== $v (m:missing)) (pyrt:builtin-value $n $g) (pyrt:read-value $v $n $g))))
 ; a value read by name from NAMESPACE: a lazy import's placeholder is
 ; resolved and put in its place (_PyLazyImport_Reify), the import run to its
 ; end as the read's own work
@@ -402,8 +454,12 @@
    (case $v
      (((py:obj (lazy $k)) (pyrt:prelude-sync "_lazy_reify" (cons-atom $v (cons-atom $n (cons-atom $d ())))))
       ($o (m:val $o)))))
-(= (pyrt:builtin-value $n)
-   (let $b (pyrt:builtin $n)
+; a name no globals G have: the builtins module's (LOAD_GLOBAL's builtins,
+; which a program may change), the runtime's own intrinsics for the modules
+; written in Python it holds; the prelude's own code (G its globals) reads the
+; runtime's builtins, which no program changes (they stand for C code)
+(= (pyrt:builtin-value $n $g)
+   (let $b (pyrt:builtins-get $n $g)
      (if (== $b (m:missing))
          (m:err (pyrt:name-error $n (str:concat (str:concat "name " (pyrt:quoted $n)) " is not defined")))
          (m:val $b))))
@@ -412,6 +468,35 @@
 (= (pyrt:name-error $n $msg)
    (let $e (pyrt:exc-new (py:type NameError) (cons-atom $msg ())) (let $u (pyrt:set-field $e name $n) $e)))
 (= (pyrt:builtin $n) (pyrt:builtin-of $n))
+; the builtins module's namespace D, filled by the prelude: what a program's
+; code reads (pyrt:builtins-get), kept as the heap's root; the prelude's own
+; globals are given each of its builtins they lack (not its module's
+; attributes), which the prelude's code then reads as its globals
+; int.to_bytes's K bytes of the non-negative X (its two's complement), the
+; least significant first when LITTLE, and int.from_bytes's int of the bytes
+; BS, the most significant first
+(= (pyrt:int-bytes $x $k $little $acc)
+   (if (== $k 0) (if $little (pyrt:reverse $acc) $acc)
+     (pyrt:int-bytes (pyrt:floor-div $x 256) (- $k 1) $little (cons-atom (% $x 256) $acc))))
+(= (pyrt:bytes-int $bs $acc)
+   (if (== $bs ()) $acc (pyrt:bytes-int (cdr-atom $bs) (+ (* $acc 256) (car-atom $bs)))))
+(= (pyrt:install-builtins $d)
+   (let* (($u1 (change-state! &py-builtins $d))
+          ($u2 (heap:root-set (pyrt:st) builtins $d))
+          ($u3 (pyrt:prelude-take-builtins (get-state &py-prelude) (pyrt:dict-entries $d))))
+     (py:None)))
+(= (pyrt:prelude-take-builtins $p $es)
+   (if (== $es ()) ()
+     (let ((py:pair $k $v) $rest) (decons-atom $es)
+       (let $u (if (if (str:starts-with $k "__") true (!= (pyrt:dict-get $p $k) (m:missing))) () (pyrt:dict-set $p $k $v))
+         (pyrt:prelude-take-builtins $p $rest)))))
+(= (pyrt:builtins-get $n $g)
+   (let $bd (get-state &py-builtins)
+     (if (if (== $bd (m:none)) true (== $g (get-state &py-prelude))) (pyrt:builtin-of $n)
+       (let $v (pyrt:dict-get $bd $n)
+         (if (== $v (m:missing))
+             (if (str:starts-with $n "_cetta_") (py:builtin (str:string->symbol $n)) (m:missing))
+             $v)))))
 
 ; ---------------------------------------------------------------- types
 
@@ -972,7 +1057,11 @@
 (pyrt:lib-module "_ast" "_ast" builtin)
 (pyrt:lib-module "_sre" "_sre" builtin)
 ; a held module's code and whether it is a package, else None (loaded lazily
-; from its binary store snapshot generated/lib_<file>_v1.bin on first import)
+; from its binary store snapshot generated/lib_<file>_v1.bin on first import,
+; its code as it runs: a module standing for a C one given the file
+; (c:builtin) when the image was written, python:lib-image).  The image keeps
+; the module's lowered tables beside its code: a run with the native lane
+; binds the object the build compiled to them, else lowers the code then
 (= (pyrt:load-lib-code $file)
    (let* (($st (pyrt:st))
           ($lc (get-state &py-libcache))
@@ -981,16 +1070,22 @@
        (let* (($path (str:concat (pyrt:langdef-dir) (str:concat "generated/lib_" (str:concat $file "_v1.bin"))))
               ($ls (heap:load $path))
               ($code (heap:root-get $ls code (py:None)))
+              ($tables (heap:root-get $ls native (m:none)))
               ($_1 (heap:omap-set $st $lc $file $code))
-              ($_2 (heap:close $ls)))
+              ($_2 (heap:close $ls))
+              ($_3 (if (native:bind $code $tables) () (native:lower $code))))
          $code))))
 (= (pyrt:lib-module-code $n)
    (let $rows (collapse (match &self (pyrt:lib-module $n $file $kind) (held $file $kind)))
      (if (== $rows ()) (py:None)
        (let (held $file $kind) (car-atom $rows)
-         (let $code (pyrt:load-lib-code $file)
-           (py:tuple (if (== $kind builtin) (pyrt:refile $code (c:builtin)) $code)
-                     (if (== $kind package) True False)))))))
+         (py:tuple (pyrt:load-lib-code $file) (if (== $kind package) True False))))))
+; the held module's code as it runs, by its file under lib/ (FILE): a module
+; standing for a C one given the file (c:builtin), each other as compiled
+(= (pyrt:held-code $file $code)
+   (let $kinds (collapse (match &self (pyrt:lib-module $n $file $kind) $kind))
+     (if (== $kinds ()) $code
+       (if (== (car-atom $kinds) builtin) (pyrt:refile $code (c:builtin)) $code))))
 ; the same code given another file: (c:builtin) for the prelude and the
 ; modules standing for CPython's C ones
 (= (pyrt:refile $t $file)
@@ -1817,7 +1912,7 @@
       ((py:method $o $name) (pyrt:call-bound-kw $o $name $xs $ks))
       ((py:bmeth $bt $bn) (pyrt:call-bmeth $bt $bn $xs $ks))
       ((py:bmeth-bound $bt $bn $bs) (pyrt:call-bmeth $bt $bn (cons-atom $bs $xs) $ks))
-      ((py:func $fid) (pyrt:call-function (pyrt:field $fn code) (pyrt:field $fn globals) (pyrt:field $fn defaults)
+      ((py:func $fid) (pyrt:call-function $fid (pyrt:field $fn code) (pyrt:field $fn globals) (pyrt:field $fn defaults)
                                           (pyrt:field $fn kwdefaults) (pyrt:field $fn closure) $xs $ks))
       ((py:type $t) (if (pyrt:builtin-class $t) (pyrt:call-type $t $xs $ks) (pyrt:call-class $fn $xs $ks)))
       ((py:bound $id $f $s) (pyrt:call-kw $f (cons-atom $s $xs) $ks))
@@ -1847,9 +1942,98 @@
 ; are an error, missing positional ones too, else the defaults fill the last
 ; positional parameters; then the keyword-only defaults, and what is still
 ; missing is an error.  Then the cells: a captured local's slot holds a cell,
-; a free name's slot its closure's cell
-(= (pyrt:call-function $code $g $dflts $kwd $clo $xs $ks)
-   (pyrt:start-call (pyrt:bind-function $code $g $dflts $kwd $clo $xs $ks)))
+; a free name's slot its closure's cell.  The call of the function FID is
+; counted against its module's tier when the module runs on the machine
+; (native:tick)
+(= (pyrt:call-function $fid $code $g $dflts $kwd $clo $xs $ks)
+   (let $_ (native:tick $code $fid)
+     (case (pyrt:bind-function $code $g $dflts $kwd $clo $xs $ks)
+       (((m:err $e) (pyrt:member-bind-error (py:func $fid) $code $dflts $kwd $e $xs $ks))
+        ($r (pyrt:start-call $r))))))
+; a builtin's implementation the prelude writes in Python, refusing its
+; arguments: CPython's words for the member it implements (the one in the
+; receiver's type's order), by the member's parser (pyrt:bsig); its keyword
+; parser's by the prelude's _clinic_args (_PyArg_UnpackKeywords) over the
+; function's parameters; a method's and a class method's arguments are
+; counted after the receiver (a static method's: pyrt:static-refusal).
+(= (pyrt:member-bind-error $f $code $dflts $kwd $e $xs $ks)
+   (let $ms (pyrt:field-or $f bmembers ())
+     (if (== $ms ()) (m:err $e)
+       (let (py:pair $t $n) (pyrt:member-of-receiver $ms $xs)
+         (let $args (if (== (pyrt:bmember-kind $t $n) static) $xs (if (== $xs ()) () (cdr-atom $xs)))
+           (if (if (== $xs ()) true (== (pyrt:bmember-kind $t $n) static)) (m:err $e)
+             (case (pyrt:bsig-of $t $n)
+               (((sig kw $lo $hi $a $k $all) (pyrt:clinic-refusal $a $code $dflts $kwd $args $ks $e))
+                ((sig $c $lo $hi $a $k $all)
+                 (let $msg (pyrt:bsig-refusal $c $lo $hi $a $k $all (size-atom $args) $ks)
+                   (if (== $msg (m:none)) (m:err $e) (m:err (pyrt:exc "TypeError" $msg)))))
+                ($none (m:err $e))))))))))
+; the member of MS whose type is in the order of the receiver (the first of
+; XS: a class's own, an instance's type's), else the first
+(= (pyrt:member-of-receiver $ms $xs)
+   (if (== $xs ()) (car-atom $ms)
+     (pyrt:member-in-order $ms (case (car-atom $xs) (((py:type $c) (pyrt:mro-of (car-atom $xs))) ($o (pyrt:mro-of (pyrt:type-of $o))))))))
+(= (pyrt:member-in-order $ms $mro)
+   (let ($m $rest) (decons-atom $ms)
+     (if (== $rest ()) $m
+       (let (py:pair $t $n) $m (if (pyrt:in-flat (py:type $t) $mro) $m (pyrt:member-in-order $rest $mro))))))
+(= (pyrt:bsig-of $t $n)
+   (let $rows (collapse (match &self (pyrt:bsig $t $n $c $lo $hi $a $k $all) (sig $c $lo $hi $a $k $all)))
+     (if (== $rows ()) (m:none) (car-atom $rows))))
+; CPython's refusal of N positional arguments and the keywords KS by a member
+; of parser C (pyrt:bsig), or (m:none) when it takes them
+(= (pyrt:bsig-refusal $c $lo $hi $a $k $all $n $ks)
+   (if (!= $ks ()) (if (== $c kw) (m:none) $k)
+     (if (== $c kw) (pyrt:kw-count-refusal $lo $hi $a $all $n)
+       (if (if (< $n $lo) true (if (>= $hi 0) (> $n $hi) false))
+           (if (if (== $c slot) (!= $lo $hi) false)
+               (str:concat (str:concat (str:concat (str:concat "expected " (str:number->string $lo)) " or ")
+                                       (str:number->string $hi)) (str:concat " arguments, got " (str:number->string $n)))
+               (pyrt:bsig-count-refusal $c (if (< $n $lo) $lo $hi) (if (== $lo $hi) exact (if (< $n $lo) least most)) $a $n))
+           (m:none)))))
+; _PyArg_UnpackKeywords's refusal of N positional arguments alone (its
+; parameters' names are not needed for these)
+(= (pyrt:kw-count-refusal $lo $hi $a $all $n)
+   (let $given (str:concat (str:concat " (" (str:number->string $n)) " given)")
+     (if (> $n $all) (str:concat (str:concat (str:concat $a "() takes at most ") (pyrt:bsig-count exact $all)) $given)
+       (if (> $n $hi)
+           (if (== $hi 0) (str:concat $a "() takes no positional arguments")
+             (str:concat (str:concat (str:concat (str:concat $a "() takes ") (if (< $lo $hi) "at most " "exactly "))
+                                     (str:concat (str:number->string $hi) (if (== $hi 1) " positional argument" " positional arguments"))) $given))
+           (if (< $n $lo)
+               (str:concat (str:concat (str:concat $a "() takes at least ") (str:concat (str:number->string $lo) (if (== $lo 1) " positional argument" " positional arguments"))) $given)
+               (m:none))))))
+(= (pyrt:bsig-count-refusal $c $want $how $a $n)
+   (let $given (str:number->string $n)
+     (case $c
+       ((noargs (str:concat (str:concat (str:concat $a "() takes no arguments (") $given) " given)"))
+        (o (str:concat (str:concat (str:concat $a "() takes exactly one argument (") $given) " given)"))
+        (pos (str:concat (str:concat (str:concat $a " expected ") (pyrt:bsig-count $how $want)) (str:concat ", got " $given)))
+        (slot (str:concat (str:concat "expected " (pyrt:bsig-count $how $want)) (str:concat ", got " $given)))
+        ($other (m:none))))))
+(= (pyrt:bsig-count $how $k)
+   (str:concat (str:concat (case $how ((least "at least ") (most "at most ") ($e ""))) (str:number->string $k))
+               (if (== $k 1) " argument" " arguments")))
+; Argument Clinic's keyword parser's refusal (the prelude's _clinic_args) of
+; ARGS and KS by the parameters of CODE after its first: E when it takes them
+(= (pyrt:clinic-refusal $a $code $dflts $kwd $args $ks $e)
+   (let (c:code $nm $q (c:args $npo $np $nk $star $dstar $names) $ns $cs $fs $fl $body $cofile) $code
+     (let* (($npos (+ $npo $np))
+            ($params (cons-atom py:tuple (pyrt:names-between $names 1 (+ $npos $nk))))
+            ($minkw (pyrt:count-required-kwonly $names $kwd $npos (+ $npos $nk)))
+            ($kw (pyrt:dict-new))
+            ($u (pyrt:dict-of-pairs $kw $ks)))
+       (case (pyrt:prelude-sync "_clinic_args"
+               (cons-atom $a (cons-atom $params (cons-atom (- (- $npos 1) (size-atom $dflts)) (cons-atom (- $npos 1)
+                 (cons-atom (cons-atom py:tuple $args) (cons-atom $kw (cons-atom (if (> $npo 0) (- $npo 1) 0) (cons-atom $minkw ())))))))))
+         (((m:err $e2) (m:err $e2)) ($ok (m:err $e)))))))
+(= (pyrt:count-required-kwonly $names $kwd $i $to)
+   (if (>= $i $to) 0
+     (+ (if (== (pyrt:kwdefault-get $kwd (pyrt:nth-name $names $i)) (m:unbound)) 1 0)
+        (pyrt:count-required-kwonly $names $kwd (+ $i 1) $to))))
+(= (pyrt:dict-of-pairs $d $ks)
+   (if (== $ks ()) ()
+     (let ((py:pair $n $v) $rest) (decons-atom $ks) (let $u (pyrt:dict-set $d $n $v) (pyrt:dict-of-pairs $d $rest)))))
 ; a call's frame made: a generator function's call makes its generator, its
 ; body not yet run; any other call runs its body
 (= (pyrt:start-call $r)
@@ -2858,9 +3042,9 @@
     "_cetta_compile_file" "_cetta_exec_module" "_cetta_file_exists" "_cetta_builtin_type" "_cetta_builtin"
     "_cetta_handled" "_cetta_directory_of" "_cetta_attribute_error_text"
     "_cetta_complex" "_cetta_libm" "_cetta_libm2" "_cetta_libm3" "_cetta_frexp" "_cetta_ldexp" "_cetta_modf" "_cetta_lib_module" "_cetta_code_info" "_cetta_frame" "_cetta_suggestion" "_cetta_new_lazy" "_cetta_prelude" "_cetta_repr_enter" "_cetta_repr_leave" "_cetta_parse" "_cetta_compile_ast" "_cetta_has_field" "_cetta_structseq_layouts"
-    "_cetta_isinstance" "_cetta_issubclass" "_cetta_static_base" "_cetta_library_paths"
+    "_cetta_isinstance" "_cetta_issubclass" "_cetta_static_base" "_cetta_library_paths" "_cetta_install_builtins"
     "_cetta_props_ranges" "_cetta_case_firsts" "_cetta_re_compile" "_cetta_re_find"
-    "_cetta_int_bit_length" "_cetta_int_bit_count" "_cetta_int_pow_mod" "_cetta_int_digits"
+    "_cetta_int_bit_length" "_cetta_int_bit_count" "_cetta_int_to_bytes" "_cetta_int_from_bytes" "_cetta_int_pow_mod" "_cetta_int_digits"
     "_cetta_frozenset_of" "_cetta_set_add" "_cetta_set_discard" "_cetta_set_contains" "_cetta_set_merge"
     "_cetta_set_update" "_cetta_set_pop" "_cetta_set_clear" "_cetta_set_table" "_cetta_set_resize"
     "_cetta_set_swap_bodies" "_cetta_is_iterator" "_cetta_gen_step" "_cetta_gen_finished" "_cetta_callable" "_cetta_id" "_cetta_exc_line" "_cetta_exc_type_display"))
@@ -2940,6 +3124,7 @@
       ((intr _cetta_file_exists ($path)) (m:val (if (fs:exists $path) True False)))
       ((intr _cetta_builtin_type ($n)) (m:val (py:type (str:string->symbol $n))))
       ((intr _cetta_builtin ($n)) (let $bv (pyrt:builtin-of $n) (if (== $bv (m:missing)) (m:val (py:null)) (m:val $bv))))
+      ((intr _cetta_install_builtins ($d)) (m:val (pyrt:install-builtins $d)))
       ((intr _cetta_handled ()) (let $h (pyrt:handled-top) (m:val (if (== $h (m:none)) (py:None) $h))))
       ((intr _cetta_directory_of ($path)) (m:val (pyrt:directory-of $path)))
       ((intr _cetta_attribute_error_text ($m $o $n)) (m:val (pyrt:attribute-error-text $m $o $n)))
@@ -2974,6 +3159,10 @@
          (((py:type $n) (pyrt:class-check $c $t "issubclass() arg 2 must be a class, a tuple of classes, or a union"))
           ($other (m:err (pyrt:exc "TypeError" "issubclass() arg 1 must be a class"))))))
       ((intr _cetta_int_bit_length ($x)) (m:val (integer:bit-length (pyrt:int-of $x))))
+      ((intr _cetta_int_to_bytes ($x $k $little))
+       (m:val (py:Bytes (str:from-codepoints (pyrt:int-bytes (pyrt:int-of $x) (pyrt:int-of $k) (== $little 1) ())))))
+      ((intr _cetta_int_from_bytes ($v $little))
+       (m:val (pyrt:bytes-int (if (== $little 1) (pyrt:reverse (str:codepoint-values $v)) (str:codepoint-values $v)) 0)))
       ((intr _cetta_int_bit_count ($x)) (m:val (integer:bit-count (pyrt:int-of $x))))
       ((intr _cetta_int_pow_mod ($base $ex $mo)) (pyrt:pow-mod (pyrt:int-of $base) (pyrt:int-of $ex) (pyrt:int-of $mo)))
       ((intr _cetta_int_digits ($x $base)) (m:val (integer:digits (pyrt:int-of $x) $base)))
@@ -3165,20 +3354,75 @@
              (let $n2 (pyrt:new-id) (let $_ (heap:omap-set $st $vi $x $n2) (+ 139637976727552 (* 64 $n2))))
              (+ 139637976727552 (* 64 $known)))))))
 (= (pyrt:hex $n) (if (< $n 16) (pyrt:hex-digit $n) (str:concat (pyrt:hex (pyrt:floor-div $n 16)) (pyrt:hex-digit (% $n 16)))))
-; a getset descriptor's value for an object, and setting it
+; a getset descriptor's value for an object, and setting it.  A getset of one
+; of a few shapes is read by its shape (pyrt:getset-shape): a field the object
+; may have (and its value when it has none), a field it has, a constant, a
+; generator's, a coroutine's or an async generator's state, what one of them
+; awaits, a class's own value or else the object's field, a syntax error's
+; field; any other name not read here names the object's field (None when it
+; has none)
+(= (pyrt:getset-shape $n)
+   (case $n
+     (("__name__" (class-or-field name))
+      ("__qualname__" (class-or-field qualname))
+      ("__module__" (class-or-field module))
+      ("__weakref__" (constant (py:None)))
+      ("denominator" (constant 1))
+      ("gi_running" (state running))
+      ("gi_suspended" (state suspended))
+      ("gi_yieldfrom" awaited)
+      ("cr_running" (state running))
+      ("cr_suspended" (state suspended))
+      ("ag_suspended" (state suspended))
+      ("ag_await" awaited)
+      ("cr_await" awaited)
+      ; a traceback's entry (tb_frame, tb_lineno, tb_next; no instruction offsets
+      ; here: tb_lasti -1) and a frame's view (PyFrameObject's getters)
+      ("tb_frame" (slot frame))
+      ("tb_lineno" (slot lineno))
+      ("tb_next" (field next (py:None)))
+      ("tb_lasti" (constant -1))
+      ("f_lineno" (slot lineno))
+      ("f_back" (field back (py:None)))
+      ("f_lasti" (constant -1))
+      ("f_trace" (constant (py:None)))
+      ("f_generator" (constant (py:None)))
+      ("__globals__" (slot globals))
+      ("args" (field args (py:tuple)))
+      ("__context__" (field context (py:None)))
+      ("__cause__" (field cause (py:None)))
+      ("__suppress_context__" (field suppress False))
+      ("__traceback__" (field tb (py:None)))
+      ("msg" (syntax msg 0))
+      ("filename" (syntax filename 1))
+      ("lineno" (syntax lineno 2))
+      ("offset" (syntax offset 3))
+      ("text" (syntax text 4))
+      ("end_lineno" (syntax end_lineno 5))
+      ("end_offset" (syntax end_offset 6))
+      ("print_file_and_line" (syntax print_file_and_line 7))
+      ($other (field (str:string->symbol $n) (py:None))))))
+(= (pyrt:getset-read (field $f $d) $o) (m:val (pyrt:field-or $o $f $d)))
+(= (pyrt:getset-read (slot $f) $o) (m:val (pyrt:field $o $f)))
+(= (pyrt:getset-read (constant $c) $o) (m:val $c))
+(= (pyrt:getset-read (state $s) $o) (m:val (if (== (pyrt:field $o state) $s) True False)))
+(= (pyrt:getset-read awaited $o)
+   (m:val (if (== (pyrt:field $o state) suspended) (case (pyrt:field $o where) (((c:yf $i $t) $i) ($w (py:None)))) (py:None))))
+(= (pyrt:getset-read (class-or-field $f) $o)
+   (m:val (case $o (((py:type $t) (pyrt:class-own $f $o)) ($other (pyrt:field-or $o $f (py:None)))))))
+(= (pyrt:getset-read (syntax $f $i) $o) (pyrt:syntax-field $o $f $i))
+(= (pyrt:class-own name $c) (pyrt:type-name-of $c))
+(= (pyrt:class-own qualname $c) (pyrt:qualname-of $c))
+(= (pyrt:class-own module $c) (pyrt:module-of-type $c))
 (= (pyrt:getset-get (py:getset $n) $o)
    (case $n
      (("__dict__" (case $o (((py:type $t) (m:val (pyrt:mappingproxy-of (pyrt:type-dict $o)))) ($other (m:val (pyrt:object-dict $o))))))
       ("__class__" (m:val (pyrt:type-of $o)))
-      ("__name__" (m:val (case $o (((py:type $t) (pyrt:type-name-of $o)) ($other (pyrt:field-or $o name (py:None)))))))
-      ("__qualname__" (m:val (case $o (((py:type $t) (pyrt:qualname-of $o)) ($other (pyrt:field-or $o qualname (py:None)))))))
-      ("__module__" (m:val (case $o (((py:type $t) (pyrt:module-of-type $o)) ($other (pyrt:field-or $o module (py:None)))))))
       ("__mro__" (m:val (cons-atom py:tuple (pyrt:mro-of $o))))
       ("__bases__" (m:val (cons-atom py:tuple (pyrt:bases-of $o))))
       ("__base__" (m:val (pyrt:type-base $o)))
       ("__doc__" (m:val (case $o (((py:type $t) (if (pyrt:builtin-class $t) (py:None) (let $v (pyrt:dict-get (pyrt:type-dict $o) "__doc__") (if (== $v (m:missing)) (py:None) $v))))
                                   ($other (pyrt:field-or $o doc (py:None)))))))
-      ("__weakref__" (m:val (py:None)))
       ; a class's from its namespace (type_get_type_params), a function's its own
       ("__type_params__" (m:val (case $o (((py:type $t) (if (pyrt:builtin-class $t) (py:tuple)
                                                             (let $v (pyrt:dict-get (pyrt:type-dict $o) "__type_params__")
@@ -3188,75 +3432,40 @@
       ("real" (m:val (pyrt:real-part (pyrt:base-of $o))))
       ("imag" (m:val (pyrt:imag-part (pyrt:base-of $o))))
       ("numerator" (m:val (pyrt:int-of $o)))
-      ("denominator" (m:val 1))
-      ("gi_running" (m:val (if (== (pyrt:field $o state) running) True False)))
-      ("gi_suspended" (m:val (if (== (pyrt:field $o state) suspended) True False)))
-      ("gi_yieldfrom" (m:val (if (== (pyrt:field $o state) suspended) (case (pyrt:field $o where) (((c:yf $i $t) $i) ($w (py:None)))) (py:None))))
-      ("cr_running" (m:val (if (== (pyrt:field $o state) running) True False)))
-      ("cr_suspended" (m:val (if (== (pyrt:field $o state) suspended) True False)))
       ("ag_running" (m:val (if (== (pyrt:field-or $o agrun False) True) True False)))
-      ("ag_suspended" (m:val (if (== (pyrt:field $o state) suspended) True False)))
-      ("ag_await" (m:val (if (== (pyrt:field $o state) suspended) (case (pyrt:field $o where) (((c:yf $i $t) $i) ($w (py:None)))) (py:None))))
-      ("cr_await" (m:val (if (== (pyrt:field $o state) suspended) (case (pyrt:field $o where) (((c:yf $i $t) $i) ($w (py:None)))) (py:None))))
       ("__annotations__" (case $o (((py:type $t) (pyrt:type-annotations $o)) ((py:obj $i) (pyrt:module-annotations $o)) ($other (pyrt:function-annotations $o)))))
       ("__annotate__" (case $o (((py:type $t) (pyrt:type-annotate $o)) ((py:obj $i) (pyrt:module-annotate $o)) ($other (pyrt:function-annotate $o)))))
       ("cell_contents" (pyrt:cell-contents $o))
-      ; a traceback's entry (tb_frame, tb_lineno, tb_next; no instruction offsets
-      ; here: tb_lasti -1) and a frame's view (PyFrameObject's getters)
-      ("tb_frame" (m:val (pyrt:field $o frame)))
-      ("tb_lineno" (m:val (pyrt:field $o lineno)))
-      ("tb_next" (m:val (pyrt:field-or $o next (py:None))))
-      ("tb_lasti" (m:val -1))
-      ("f_lineno" (m:val (pyrt:field $o lineno)))
-      ("f_back" (m:val (pyrt:field-or $o back (py:None))))
       ("f_code" (case (pyrt:field $o mframe) (((m:frame $l $g $ns $c) (m:val (pyrt:code-object-of $c))))))
       ("f_globals" (case (pyrt:field $o mframe) (((m:frame $l $g $ns $c) (m:val $g)))))
       ("f_locals" (pyrt:frame-locals (pyrt:field $o mframe)))
       ("f_builtins" (case (pyrt:field $o mframe) (((m:frame $l $g $ns $c) (pyrt:frame-builtins $g)))))
-      ("f_lasti" (m:val -1))
-      ("f_trace" (m:val (py:None)))
-      ("f_generator" (m:val (py:None)))
       ("__code__" (m:val (pyrt:code-object-of (pyrt:field $o code))))
       ("__defaults__" (m:val (let $dob (pyrt:field-or $o defaults_obj (py:None))
                                (if (== $dob (py:None))
                                    (let $ds (pyrt:field $o defaults) (if (== (size-atom $ds) 0) (py:None) (cons-atom py:tuple $ds)))
                                    $dob))))
       ("__kwdefaults__" (pyrt:function-kwdefaults $o))
-      ("__globals__" (m:val (pyrt:field $o globals)))
       ("__closure__" (m:val (let $cl (pyrt:field $o closure) (if (== (size-atom $cl) 0) (py:None) (cons-atom py:tuple $cl)))))
-      ("args" (m:val (pyrt:field-or $o args (py:tuple))))
-      ("__context__" (m:val (pyrt:field-or $o context (py:None))))
-      ("__cause__" (m:val (pyrt:field-or $o cause (py:None))))
-      ("__suppress_context__" (m:val (pyrt:field-or $o suppress False)))
-      ("__traceback__" (m:val (pyrt:field-or $o tb (py:None))))
       ("value" (m:val (let $args (cdr-atom (pyrt:field-or $o args (py:tuple))) (if (== (size-atom $args) 0) (py:None) (car-atom $args)))))
       ("code" (m:val (pyrt:exit-code $o)))
-      ("name" (m:val (pyrt:field-or $o name (py:None))))
-      ("obj" (m:val (pyrt:field-or $o obj (py:None))))
-      ("msg" (pyrt:syntax-field $o msg 0))
-      ("filename" (pyrt:syntax-field $o filename 1))
-      ("lineno" (pyrt:syntax-field $o lineno 2))
-      ("offset" (pyrt:syntax-field $o offset 3))
-      ("text" (pyrt:syntax-field $o text 4))
-      ("end_lineno" (pyrt:syntax-field $o end_lineno 5))
-      ("end_offset" (pyrt:syntax-field $o end_offset 6))
-      ("print_file_and_line" (pyrt:syntax-field $o print_file_and_line 7))
-      ($other (m:val (pyrt:field-or $o (str:string->symbol $n) (py:None)))))))
+      ($other (pyrt:getset-read (pyrt:getset-shape $n) $o)))))
+; a setter that only sets a field: the field (pyrt:getset-field), that of the
+; getset's name but for a few
+(= (pyrt:getset-field $n)
+   (case $n (("__context__" context) ("__name__" name) ("__qualname__" qualname) ($other (str:string->symbol $n)))))
 (= (pyrt:getset-set (py:getset $n) $o $v)
    (case $n
      (("__dict__" (case (pyrt:base-of $v)
                      (((py:dict $i) (let $u (pyrt:set-field $o dict $v) (m:val (py:None))))
                       ($other (m:err (pyrt:exc "TypeError" (str:concat "__dict__ must be set to a dictionary, not a " (pyrt:quoted (pyrt:type-name $v)))))))))
       ("args" (let $u (pyrt:set-field $o args (if (pyrt:is-tuple $v) $v (case (pyrt:elements $v) (((m:val $es) (cons-atom py:tuple $es)))))) (m:val (py:None))))
-      ("__context__" (let $u (pyrt:set-field $o context $v) (m:val (py:None))))
       ; BaseException_set_tb: a traceback or None
       ("__traceback__" (if (if (== $v (py:None)) true (== (pyrt:type-of $v) (py:type traceback)))
                            (let $u (pyrt:set-field $o tb $v) (m:val (py:None)))
                            (m:err (pyrt:exc "TypeError" "__traceback__ must be a traceback or None"))))
       ("__cause__" (let $u (pyrt:set-field $o cause $v) (let $u2 (pyrt:set-field $o suppress True) (m:val (py:None)))))
       ("__suppress_context__" (let $u (pyrt:set-field $o suppress (pyrt:truthy $v)) (m:val (py:None))))
-      ("__name__" (let $u (pyrt:set-field $o name $v) (m:val (py:None))))
-      ("__qualname__" (let $u (pyrt:set-field $o qualname $v) (m:val (py:None))))
       ("__module__" (case $o (((py:type $t) (pyrt:set-type-special $o "__module__" $v)) ($other (let $u (pyrt:set-field $o module $v) (m:val (py:None)))))))
       ("__doc__" (case $o (((py:type $t) (pyrt:set-type-special $o "__doc__" $v)) ($other (let $u (pyrt:set-field $o doc $v) (m:val (py:None)))))))
       ("__annotations__" (case $o (((py:type $t) (pyrt:set-type-annotations $o $v)) ((py:obj $i) (pyrt:set-module-annotations $o $v)) ($other (pyrt:set-function-annotations $o $v)))))
@@ -3281,7 +3490,7 @@
                             (case (pyrt:base-of $v)
                               (((py:dict $kdi) (let $u (pyrt:set-field $o kwdefaults $v) (m:val (py:None))))
                                ($kdo (m:err (pyrt:exc "TypeError" "__kwdefaults__ must be set to a dict object")))))))
-      ($other (let $u (pyrt:set-field $o (str:string->symbol $n) $v) (m:val (py:None)))))))
+      ($other (let $u (pyrt:set-field $o (pyrt:getset-field $n) $v) (m:val (py:None)))))))
 ; a function's __kwdefaults__ (func_get_kwdefaults): None while it has none;
 ; else one dict, made from the pairs the definition gave when first asked for
 ; and kept, so that changing it changes the calls, as CPython's does
@@ -3446,15 +3655,19 @@
 ; (PyObject_GenericSetAttr), here when the class's attribute of that name has
 ; no __set__ (none, a builtin type's value, a function, a builtin member's
 ; descriptor) and the object's __dict__ is a dict: the entry set
+; (a __slots__ member's field set here too)
 (= (pyrt:object-setattr $o $name $v)
    (let $tp (pyrt:type-of $o)
-     (if (if (== (pyrt:mro-lookup $tp "__setattr__") (py:bmeth object "__setattr__"))
-             (!= (pyrt:plain-descriptor-kind (pyrt:mro-lookup $tp $name)) other)
-             false)
-         (let $d (pyrt:object-dict $o)
-           (case $d
-             (((py:dict $did) (let $u (pyrt:dict-set $d $name $v) (m:val (py:None))))
-              ($nd (pyrt:prelude-call "_setattr" (cons-atom $o (cons-atom $name (cons-atom $v ()))))))))
+     (if (== (pyrt:mro-lookup $tp "__setattr__") (py:bmeth object "__setattr__"))
+         (let $descr (pyrt:mro-lookup $tp $name)
+           (if (!= (pyrt:plain-descriptor-kind $descr) other)
+             (let $d (pyrt:object-dict $o)
+               (case $d
+                 (((py:dict $did) (let $u (pyrt:dict-set $d $name $v) (m:val (py:None))))
+                  ($nd (pyrt:prelude-call "_setattr" (cons-atom $o (cons-atom $name (cons-atom $v ()))))))))
+             (case (pyrt:data-descriptor $tp $descr)
+               (((slot $pid $f) (let $u (pyrt:set-field $o $f $v) (m:val (py:None))))
+                ($none (pyrt:prelude-call "_setattr" (cons-atom $o (cons-atom $name (cons-atom $v ())))))))))
          (pyrt:prelude-call "_setattr" (cons-atom $o (cons-atom $name (cons-atom $v ())))))))
 (= (pyrt:delattr $o $name) (pyrt:prelude-call "_delattr" (cons-atom $o (cons-atom $name ()))))
 
@@ -3465,15 +3678,14 @@
 ; descriptors), then __enter__ called; a missing one named, and the async
 ; protocol suggested when the type has it (_PyEval_SpecialMethodCanSuggest)
 (= (pyrt:before-with $a $f)
-   (case (pyrt:atom $a $f)
-     (((m:val $m)
-       (case (pyrt:lookup-special $m "__exit__")
-         (((m:val (py:null)) (pyrt:missed-special $m "__exit__"))
-          ((m:val $exit)
-           (case (pyrt:lookup-special $m "__enter__")
-             (((m:val (py:null)) (pyrt:missed-special $m "__enter__"))
-              ((m:val $enter) (case (pyrt:call-sync $enter () ()) (((m:val $v) (m:val (c:entered $exit $v))) ($e $e))))
-              ($e $e))))
+   (case (pyrt:atom $a $f) (((m:val $m) (pyrt:enter-manager $m)) ($e $e))))
+(= (pyrt:enter-manager $m)
+   (case (pyrt:lookup-special $m "__exit__")
+     (((m:val (py:null)) (pyrt:missed-special $m "__exit__"))
+      ((m:val $exit)
+       (case (pyrt:lookup-special $m "__enter__")
+         (((m:val (py:null)) (pyrt:missed-special $m "__enter__"))
+          ((m:val $enter) (case (pyrt:call-sync $enter () ()) (((m:val $v) (m:val (c:entered $exit $v))) ($e $e))))
           ($e $e))))
       ($e $e))))
 (= (pyrt:missed-special $m $name)
@@ -3483,17 +3695,27 @@
                           (if (if (!= (pyrt:mro-lookup $t "__aenter__") (m:missing)) (!= (pyrt:mro-lookup $t "__aexit__") (m:missing)) false)
                               " but it supports the asynchronous context manager protocol. Did you mean to use 'async with'?"
                               ""))))))
-(= (pyrt:lookup-special $m $name) (pyrt:prelude-sync "_lookup_special" (cons-atom $m (cons-atom $name ()))))
+; (the prelude's _lookup_special; a function the type finds bound here, as
+; there)
+(= (pyrt:lookup-special $m $name)
+   (let $d (pyrt:mro-lookup (pyrt:type-of $m) $name)
+     (case $d
+       (((m:missing) (m:val (py:null)))
+        ((py:func $fid) (m:val (py:bound (pyrt:new-id) $d $m)))
+        ($other (pyrt:prelude-sync "_lookup_special" (cons-atom $m (cons-atom $name ()))))))))
 ; __exit__ called: without an exception its result is dropped; with one,
 ; which is being handled while __exit__ runs and its result is tested, the
 ; result's truth says whether it is suppressed
-(= (pyrt:with-exit $exit $how)
+(= (pyrt:with-exit $exit $how) (pyrt:with-exit-args $exit () $how))
+; and the function F the type found, called with the manager M first
+(= (pyrt:with-exit-method $f $m $how) (pyrt:with-exit-args $f (cons-atom $m ()) $how))
+(= (pyrt:with-exit-args $exit $pre $how)
    (case $how
-     (((c:no-exc) (case (pyrt:call-sync $exit (cons-atom (py:None) (cons-atom (py:None) (cons-atom (py:None) ()))) ())
+     (((c:no-exc) (case (pyrt:call-sync $exit (pyrt:append $pre (cons-atom (py:None) (cons-atom (py:None) (cons-atom (py:None) ())))) ())
                     (((m:val $r) (m:val (py:False))) ($e $e))))
       ((c:exc $e)
        (let $u1 (pyrt:handle $e)
-         (let $r (case (pyrt:call-sync $exit (cons-atom (pyrt:type-of $e) (cons-atom $e (cons-atom (py:None) ()))) ())
+         (let $r (case (pyrt:call-sync $exit (pyrt:append $pre (cons-atom (pyrt:type-of $e) (cons-atom $e (cons-atom (py:None) ())))) ())
                    (((m:val $x) (case (pyrt:truth-of $x) (((m:val $b) (m:val (if $b (py:True) (py:False)))) ($e2 $e2))))
                     ($e2 $e2)))
            (let $u2 (pyrt:unhandle) $r)))))))
@@ -3777,9 +3999,10 @@
 ; only the runtime's own operation answers).  GUARD says which operands the
 ; plan is for:
 ; (guard:field HEAD FIELD V), a receiver (HEAD ID) whose record ID holds V in
-; FIELD, or (guard:is V), the operand V itself; DEPS are the heap's
-; containers (dicts and records, by id) whose contents decided the plan, which
-; keep it valid while they do not change.  The actions:
+; FIELD, (guard:is V), the operand V itself, or (guard:form), every operand of
+; the operand's form, one whose form decides its type (pyrt:form-type); DEPS
+; are the heap's containers (dicts and records, by id) whose contents decided
+; the plan, which keep it valid while they do not change.  The actions:
 ;   (act:own FIELD HEAD NAME FALLBACK)  the receiver's own attribute NAME, the
 ;       entry of the dict (HEAD ID) its record keeps in FIELD; without one,
 ;       FALLBACK: (fb:value V) the class's plain value V, (fb:host) the
@@ -3787,8 +4010,23 @@
 ;   (act:method FIELD HEAD NAME F)  the receiver's own attribute NAME, else the
 ;       class's function F, called with the receiver first
 ;   (act:put-own FIELD HEAD NAME)  NAME set in that dict
-;   (act:call CODE TOTAL DEFAULTS GLOBALS)  the lowered function of CODE called
-;       with the positional arguments, DEFAULTS after them up to TOTAL
+;   (act:unbound F)  the class's function F, called with the operand first
+;   (act:getter CALL)  a property's getter, CALL (an act:call), called with
+;       the receiver
+;   (act:slot FIELD)  a __slots__ member: the receiver's record's FIELD
+;   (act:put-slot FIELD)  that field set
+;   (act:with ENTER EXIT EXIT-CALL)  a context manager whose type's __enter__
+;       and __exit__ are functions: ENTER (an act:call) called with the
+;       manager, and on leaving the function EXIT, by EXIT-CALL
+;   (act:call CODE TOTAL DEFAULTS GLOBALS CLOSURE)  the lowered function of CODE
+;       called with the positional arguments, DEFAULTS after them up to TOTAL,
+;       those past TOTAL its *args tuple when its code has one, and CLOSURE,
+;       its free names' cells, in the slots of its free names
+;   (act:builtin NAME)  the builtin function NAME, which the runtime's
+;       native lane does itself for the operands it reads (else the host,
+;       as act:host-call)
+;   (act:host-call)  the callee called by the host on the values alone
+;       (pyrt:call), the caller's frame not read
 ;   (act:none)  the runtime's own operation, for these operands
 ;   (act:construct HEAD FIELDS DICT INIT)  a new instance (object.__new__): a
 ;       record with the (FIELD VALUE) of FIELDS, (dict FIELD DHEAD) a new dict
@@ -3805,26 +4043,78 @@
          (let $withdict (case (pyrt:type-dict $c) (((py:dict $did) (cons-atom $did $more)) ($nd $more)))
            (case $c (((py:type $t) (if (pyrt:builtin-class $t) $withdict (cons-atom $t $withdict))))))))))
 ; obj.name for a program's object: when its class reads attributes as object
-; does (pyrt:object-getattr), its own attribute first, as no class attribute
-; here is a data descriptor
+; does (pyrt:object-getattr), its own attribute first when the class's is no
+; data descriptor; a property whose getter is a function (CPython's
+; LOAD_ATTR_PROPERTY) and a __slots__ member (LOAD_ATTR_SLOT) read by the plan
+; itself, their records joining the dependencies (a property's __init__ run
+; again changes its getter)
 (= (pyrt:plan-getattr $o $name)
    (case $o
-     (((py:obj $id) (let $tp (pyrt:type-of $o) (plan (guard:field py:obj class $tp) (pyrt:plan-deps $tp) (pyrt:getattr-action $tp $name))))
+     (((py:obj $id) (pyrt:getattr-plan (pyrt:type-of $o) $name))
       ($other (plan:none)))))
-(= (pyrt:getattr-action $tp $name)
-   (if (pyrt:generic-getattr-class $tp)
-     (let $descr (pyrt:mro-lookup $tp $name)
-       (case (pyrt:plain-descriptor-kind $descr)
-         ((other (act:none))
-          (value (act:own dict py:dict $name (fb:value $descr)))
-          ($kind (act:own dict py:dict $name (fb:host))))))
-     (act:none)))
+(= (pyrt:getattr-plan $tp $name)
+   (let $deps (pyrt:plan-deps $tp)
+     (if (pyrt:generic-getattr-class $tp)
+       (let $descr (pyrt:mro-lookup $tp $name)
+         (case (pyrt:plain-descriptor-kind $descr)
+           ((other
+             (case (pyrt:data-descriptor $tp $descr)
+               (((slot $pid $f) (plan (guard:field py:obj class $tp) (cons-atom $pid $deps) (act:slot $f)))
+                ((property $pid (py:func $fid))
+                 (plan (guard:field py:obj class $tp) (cons-atom $fid (cons-atom $pid $deps))
+                   (act:getter (pyrt:plan-function (py:func $fid) 1))))
+                ($none (plan (guard:field py:obj class $tp) $deps (act:none))))))
+            (value (plan (guard:field py:obj class $tp) $deps (act:own dict py:dict $name (fb:value $descr))))
+            ($kind (plan (guard:field py:obj class $tp) $deps (act:own dict py:dict $name (fb:host)))))))
+       (plan (guard:field py:obj class $tp) $deps
+         (if (if (pyrt:module-getattr-class $tp) (!= (pyrt:plain-descriptor-kind (pyrt:mro-lookup $tp $name)) other) false)
+             (act:own dict py:dict $name (fb:host))
+             (act:none))))))
+; a module's attribute (CPython's LOAD_ATTR_MODULE): its namespace's entry,
+; when its type reads attributes as module does (the prelude's
+; _module_getattribute: the generic lookup first, a module's own __getattr__
+; and its lazy imports only when the namespace lacks the name) and the
+; type's attribute of that name is no data descriptor
+(= (pyrt:module-getattr-class $tp)
+   (if (== (pyrt:mro-lookup $tp "__getattribute__") (pyrt:mro-lookup (py:type module) "__getattribute__"))
+       (== (pyrt:mro-lookup $tp "__getattr__") (m:missing))
+       false))
+; a class's data descriptor the runtime reads itself: (slot ID FIELD), a
+; __slots__ member (a member descriptor of an owner in TP's order, its field a
+; slot's: _slot_member); (property ID FGET), a property (exactly); else (none)
+(= (pyrt:data-descriptor $tp $d)
+   (case $d
+     (((py:obj $pid)
+       (let $dt (pyrt:type-of $d)
+         (if (== $dt (py:type property)) (property $pid (pyrt:field $d fget))
+           (if (== $dt (py:type member_descriptor))
+               (let $f (pyrt:field $d field)
+                 (if (if (pyrt:is-str $f) (str:starts-with $f "slot:") false)
+                     (if (pyrt:in-flat (pyrt:field $d owner) (pyrt:mro-of $tp)) (slot $pid (str:string->symbol $f)) (none))
+                     (none)))
+               (none)))))
+      ($o (none)))))
 ; obj.name(...): its own attribute, else the class's function called with the
-; object first (LOAD_ATTR's method form)
+; object first (LOAD_ATTR's method form); a builtin value's, the function its
+; type finds (pyrt:value-method), or the prelude's implementation of the
+; builtin member it finds, for every value of its form, while the namespaces
+; along its type's order and the members' implementations keep their contents
+; (CPython's LOAD_ATTR_METHOD_NO_DICT, kept by the type's version); a method
+; the host takes itself (pyrt:host-method) stays the host's
 (= (pyrt:plan-method $o $name)
    (case $o
      (((py:obj $id) (let $tp (pyrt:type-of $o) (plan (guard:field py:obj class $tp) (pyrt:plan-deps $tp) (pyrt:method-action $tp $name))))
-      ($other (plan:none)))))
+      ($other
+       (if (pyrt:host-method $o $name) (plan:none)
+         (case (pyrt:value-method $o $name)
+           (((py:func $fid) (plan (guard:form) (pyrt:plan-deps (pyrt:form-type $o)) (act:unbound (py:func $fid))))
+            ((py:bmeth $t $n)
+             (case (pyrt:bmeth-impl $t $n)
+               (((py:func $fid)
+                 (plan (guard:form) (cons-atom (get-state &py-bimpl) (pyrt:plan-deps (pyrt:form-type $o)))
+                   (act:unbound (py:func $fid))))
+                ($none (plan:none)))))
+            ($none (plan:none)))))))))
 (= (pyrt:method-action $tp $name)
    (if (pyrt:generic-getattr-class $tp)
      (case (pyrt:mro-lookup $tp $name)
@@ -3832,32 +4122,85 @@
         ($other (act:none))))
      (act:none)))
 ; obj.name = v for a program's object whose class keeps object's __setattr__
-; and has no data descriptor NAME (pyrt:object-setattr)
+; and has no data descriptor NAME (pyrt:object-setattr), or a __slots__
+; member's (STORE_ATTR_SLOT)
 (= (pyrt:plan-setattr $o $name)
    (case $o
-     (((py:obj $id) (let $tp (pyrt:type-of $o) (plan (guard:field py:obj class $tp) (pyrt:plan-deps $tp) (pyrt:setattr-action $tp $name))))
+     (((py:obj $id) (pyrt:setattr-plan (pyrt:type-of $o) $name))
       ($other (plan:none)))))
-(= (pyrt:setattr-action $tp $name)
-   (if (== (pyrt:mro-lookup $tp "__setattr__") (py:bmeth object "__setattr__"))
-     (if (== (pyrt:plain-descriptor-kind (pyrt:mro-lookup $tp $name)) other) (act:none) (act:put-own dict py:dict $name))
-     (act:none)))
-; F called with N positional arguments and no keywords
+(= (pyrt:setattr-plan $tp $name)
+   (let $deps (pyrt:plan-deps $tp)
+     (if (== (pyrt:mro-lookup $tp "__setattr__") (py:bmeth object "__setattr__"))
+       (let $descr (pyrt:mro-lookup $tp $name)
+         (if (== (pyrt:plain-descriptor-kind $descr) other)
+           (case (pyrt:data-descriptor $tp $descr)
+             (((slot $pid $f) (plan (guard:field py:obj class $tp) (cons-atom $pid $deps) (act:put-slot $f)))
+              ($none (plan (guard:field py:obj class $tp) $deps (act:none)))))
+           (plan (guard:field py:obj class $tp) $deps (act:put-own dict py:dict $name))))
+       (plan (guard:field py:obj class $tp) $deps (act:none)))))
+; with M (CPython's LOAD_SPECIAL of __exit__ and __enter__ on the type, then
+; __enter__ called): a program's object whose type finds both as functions;
+; the functions join the dependencies
+(= (pyrt:plan-with $o $unused)
+   (case $o
+     (((py:obj $id)
+       (let* (($tp (pyrt:type-of $o))
+              ($deps (pyrt:plan-deps $tp))
+              ($x (pyrt:mro-lookup $tp "__exit__"))
+              ($e (pyrt:mro-lookup $tp "__enter__")))
+         (case ($x $e)
+           ((((py:func $xid) (py:func $eid))
+             (plan (guard:field py:obj class $tp) (cons-atom $xid (cons-atom $eid $deps))
+               (act:with (pyrt:plan-function $e 1) $x (pyrt:plan-function $x 4))))
+            ($other (plan (guard:field py:obj class $tp) $deps (act:none)))))))
+      ($other (plan:none)))))
+; F called with N positional arguments and no keywords; a builtin function
+; the native lane does itself for the operands it reads (CPython's CALL_LEN,
+; CALL_ISINSTANCE): len, isinstance (and the prelude's _cetta_isinstance,
+; which differs from it only where it leaves the operands to the host); any
+; other builtin that does not read its caller's frame, and a builtin type's
+; bound method (any of its form), called by the host without it
+; (CALL_BUILTIN_FAST, CALL_METHOD_DESCRIPTOR_FAST: pyrt:call on the values)
 (= (pyrt:plan-call $f $n)
    (case $f
      (((py:func $id) (plan (guard:is $f) (cons-atom $id ()) (pyrt:plan-function $f $n)))
       ((py:type $t) (if (pyrt:builtin-class $t) (plan (guard:is $f) () (act:none)) (pyrt:plan-construct $f $n)))
+      ((py:builtin $b)
+       (plan (guard:is $f) () (if (pyrt:lane-builtin $b) (act:builtin $b) (if (pyrt:reads-frame $b) (act:none) (act:host-call)))))
+      ((py:method $mo $mn) (plan (guard:form) () (act:host-call)))
+      ((py:bmeth-bound $bt $bn $bo) (plan (guard:form) () (act:host-call)))
       ($other (plan:none)))))
-; a function called exactly (CALL_PY_EXACT_ARGS): no keyword-only parameters,
-; no *args or **kwargs, the arguments the first slots, the defaults the rest
-; (its code and defaults are fields of its record)
+(= (pyrt:lane-builtin $b) (case $b ((len true) (isinstance true) (_cetta_isinstance true) ($o false))))
+; isinstance(X, T) when it is the same for every value of X's form (its form
+; decides its type, whose order is fixed) and T is a builtin type, or a tuple
+; of them (their metaclass is type, which has no __instancecheck__ of a
+; program's): True or False; else (m:none)
+(= (pyrt:isinstance-fixed $x $t)
+   (let $ft (if (== $x (py:None)) (py:type NoneType) (pyrt:form-type $x))
+     (if (== $ft (m:none)) (m:none) (pyrt:in-builtin-types (pyrt:mro-of $ft) $t))))
+(= (pyrt:in-builtin-types $mro $t)
+   (case $t
+     (((py:type $s) (if (pyrt:builtin-class $s) (if (pyrt:in-flat $t $mro) True False) (m:none)))
+      ($other
+       (if (pyrt:is-tuple $t) (pyrt:in-any-builtin-type $mro (cdr-atom $t) False) (m:none))))))
+(= (pyrt:in-any-builtin-type $mro $ts $acc)
+   (if (== $ts ()) $acc
+     (let $r (pyrt:in-builtin-types $mro (car-atom $ts))
+       (if (== $r (m:none)) (m:none)
+         (pyrt:in-any-builtin-type $mro (cdr-atom $ts) (if (== $r True) True $acc))))))
+; a function called exactly (CALL_PY_EXACT_ARGS): no keyword-only parameters
+; or **kwargs, the arguments the first slots, the defaults the rest, those
+; past its parameters its *args tuple (CALL_PY_GENERAL's binding),
+; its closure's cells in its free names' slots (its code, defaults and closure
+; are fields of its record)
 (= (pyrt:plan-function $f $n)
    (case (pyrt:field $f code)
      (((c:code $nm $q (c:args $npo $np $nk $star $dstar $names) $ns $cs $fs $fl $body $cofile)
        (let* (($total (+ $npo $np))
               ($ds (pyrt:field $f defaults)))
-         (if (if (== $nk 0) (if (== $star (py:False)) (if (== $dstar (py:False))
-                 (if (<= $n $total) (>= $n (- $total (size-atom $ds))) false) false) false) false)
-             (act:call (pyrt:field $f code) $total $ds (pyrt:field $f globals))
+         (if (if (== $nk 0) (if (== $dstar (py:False))
+                 (if (if (== $star (py:False)) (<= $n $total) true) (>= $n (- $total (size-atom $ds))) false) false) false)
+             (act:call (pyrt:field $f code) $total $ds (pyrt:field $f globals) (pyrt:field $f closure))
              (act:none))))
       ($other (act:none)))))
 ; a class the program made, called (type.__call__): object.__new__ makes the

@@ -8,7 +8,7 @@ import unicodedata
 from gslt2parse_schema_v1 import StringLiteral, Symbol, parse_sexprs
 from test_composable_syntax_v1 import form, lets, parts, rule, text
 from test_lbnf_values_v1 import headed
-from test_parser_artifacts_v1 import run, run_file
+from test_parser_artifacts_v1 import run, run_file, prime_built
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,7 +41,7 @@ def main():
     output = arguments.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     checks = 0
-    for host in ("he", "petta", "petta-1.1.c", "prime"):
+    for host in ("he", "petta", "petta-1.1.c") + (("prime",) if prime_built(arguments.cetta.resolve()) else ()):
         queries = []
         cases = [("single", r"\12", declaration(), "numeric"),
                  ("product", r"\12\34\56\78", declaration(), "numeric"),

@@ -26,9 +26,18 @@ TCALC_UNIT = native/tcalc/tcalc_core.c native/tcalc/tcalc_store.c native/tcalc/t
 	native/tcalc/tcalc_flat.c native/tcalc/tcalc_kernel.c
 
 ifeq ($(CESTA_BUILD),1)
-$(TCALC_CORE): native/tcalc/tcalc_core.cesta $(TCALC_UNIT) $(TCALC_HEADERS) | $(CESTA)
-	@($(TCALC_OWNERSHIP) -o tcalc_core.export.c.new $(TCALC_OWNERSHIP_FLAGS))
-	@if cmp -s $@.new $@; then rm -f $@.new; touch $@; else mv $@.new $@; fi
+# The export is a tracked generated artifact (tools/generated_artifact.sh): its identity names the core,
+# the unit and its headers and the Cesta tool's own sources, so a fresh checkout uses the export as it is
+# and a change of any of them exports (and checks) the core again.
+TCALC_CORE_INPUTS = native/tcalc/tcalc_core.cesta $(TCALC_UNIT) $(TCALC_HEADERS) \
+	$(sort $(wildcard $(CESTA_SOURCE)/src/*.[ch] $(CESTA_SOURCE)/grammar/* $(CESTA_SOURCE)/presentations/*)) \
+	$(CESTA_SOURCE)/Makefile $(CESTA_SOURCE)/tools/embed.c
+$(TCALC_CORE): $(TCALC_CORE_INPUTS) | $(CESTA)
+	@set -eu; \
+	if sh tools/generated_artifact.sh current $@.identity $@ -- $(TCALC_CORE_INPUTS); then exit 0; fi; \
+	($(TCALC_OWNERSHIP) -o tcalc_core.export.c.new $(TCALC_OWNERSHIP_FLAGS)); \
+	sh tools/generated_artifact.sh publish $@.new $@; \
+	sh tools/generated_artifact.sh record $@.identity -- $(TCALC_CORE_INPUTS)
 endif
 
 # backend x86-flat: the flat_fire runtime image, copied from the compiled tcalc
@@ -233,10 +242,30 @@ check-tcalc-generated: $(CESTA)
 
 # Rule modules read as tcalc programs by demand (lib/tcalc_modules.metta, docs/tcalc.md section
 # 10): readings, refusals, and rulec's compiled modules against the reading (the lambda client on
-# its cases, the Megalodon kernel on calls captured from mgmodule).  The reading of the Megalodon
+# its cases, the Megalodon kernel on calls captured from mgmodule); and GSLT modules compiled to
+# transform programs by their steps modulo their equations (lib/tcalc_gslt.metta, section 11):
+# the runs of tests/tcalc/modules/gslt and its refusals.  The reading of the Megalodon
 # kernel is checked in (tests/tcalc/modules/megalodon_kernel.tcalc), since its module lives in
 # Mettapedia; tcalc-modules-regenerate MEGALODON_MODULE=<path to MegalodonKernel.module> makes it
 # again, and its first line names the module's SHA-256, which is mgmodule's too.
+# Instance selection and speculative publication on live PeTTa spaces.
+.PHONY: test-tcalc-control-effects test-tcalc-control-schemas
+test-tcalc: test-tcalc-control-effects
+test-tcalc-control-effects: $(BIN)
+	@set -eu; mkdir -p "$(TCALC_TEST_DIR)"; for workers in 1 4; do \
+		out="$(TCALC_TEST_DIR)/control-effects-$$workers.out"; \
+		$(abspath $(BIN)) --num-threads $$workers --lang petta tests/petta/tcalc_control_effects.metta > "$$out"; \
+		diff -u tests/petta/tcalc_control_effects.expected "$$out"; \
+	done
+	@python3 tests/support/check_tcalc_control_effects.py $(abspath $(BIN))
+
+test-tcalc-modules: test-tcalc-control-schemas
+test-tcalc-control-schemas: $(BIN)
+	@sh tests/tcalc/modules/control/run.sh $(abspath $(BIN))
+	@mkdir -p "$(TCALC_TEST_DIR)"
+	@$(abspath $(BIN)) --lang petta tests/tcalc/control_publication.metta > "$(TCALC_TEST_DIR)/control-publication.out"
+	@diff -u tests/tcalc/control_publication.expected "$(TCALC_TEST_DIR)/control-publication.out"
+
 .PHONY: test-tcalc-modules tcalc-modules-regenerate
 test-tcalc-modules: $(BIN)
 	@sh tests/tcalc/modules/run.sh $(abspath $(BIN)) $(abspath $(TCALC_TEST_DIR))/modules

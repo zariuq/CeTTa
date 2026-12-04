@@ -177,6 +177,25 @@
        (let* ((($t $rest) (decons-atom $ts)) ((abi:function-type $name $result $params) $t))
          (g:cat ("typedef " $result " (*" $name ")(" (g:params $params) ");\n" (g:function-types $rest))))))
 
+; the beginnings of the functions of a type, (abi:function-begin MACRO TYPE DOC
+; LOCALS): MACRO what each begins with, its parameters marked read, then its
+; LOCALS, each (NAME TYPE FIRST) declared with its first value and marked read
+(= (g:function-begins $space $bs)
+   (if (== (size-atom $bs) 0) ""
+       (let* ((($b $rest) (decons-atom $bs)) ((abi:function-begin $macro $type $doc $locals) $b)
+              ($params (car-atom (collapse (match $space (abi:function-type $type $r $ps) $ps)))))
+         (g:cat ("/* " $doc " */\n#define " $macro " \\\n    " (g:param-voids $params) " \\\n" (g:begin-locals $locals)
+                 "\n" (g:function-begins $space $rest))))))
+(= (g:param-voids $ps)
+   (if (== (size-atom $ps) 0) ""
+       (let* ((($p $rest) (decons-atom $ps)) (($name $type) $p))
+         (g:cat ("(void)" $name ";" (if (== (size-atom $rest) 0) "" " ") (g:param-voids $rest))))))
+(= (g:begin-locals $ls)
+   (if (== (size-atom $ls) 0) ""
+       (let* ((($l $rest) (decons-atom $ls)) (($name $type $first) $l))
+         (g:cat ("    " (g:declare $type $name) " = " $first "; (void)" $name ";" (if (== (size-atom $rest) 0) "\n" " \\\n")
+                 (g:begin-locals $rest))))))
+
 (= (g:operator-enums $space $os)
    (if (== (size-atom $os) 0) ""
        (let* ((($o $rest) (decons-atom $os)) ((abi:operators $kind $fn $prefix) $o))
@@ -270,8 +289,8 @@
              " * integers. */\n"
              "#ifndef " $guard "\n#define " $guard "\n\n"
              "#include \"src/generated/cetta_layout_words.generated.h\"\n"
-             "#include \"src/call_outcome.h\"\n"
-             "#include \"native/mutstore/mutstore.h\"\n\n"
+             "#include \"src/call_outcome_record.h\"\n"
+             "#include \"native/mutstore/mutstore_caches.h\"\n\n"
              "#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n\n"
              "#define NATIVE_ABI_VERSION " $version "u\n\n"
              "typedef struct NativeVM NativeVM;\ntypedef struct NativeRuntime NativeRuntime;\n\n"
@@ -287,6 +306,7 @@
              "static inline bool native_is_ok(NativeRet r) {\n    return r.outcome.kind == CETTA_CALL_VALUE;\n}\n\n"
              (g:code-sets $codes)
              (g:function-types $types) "\n"
+             (g:function-begins $space (g:declared $space abi:function-begin))
              (g:operator-enums $space (g:operator-kinds $space))
              "struct NativeRuntime {\n    uint32_t abi_version;\n"
              (g:table-fields (g:operations $space))
@@ -551,6 +571,8 @@
    (let* (((abi:fault $type $fatal) (car-atom (collapse (match $space (abi:fault $t $f) (abi:fault $t $f)))))
           ($lower (car-atom (collapse (match $space (abi:lowering $l) $l))))
           ($cache (car-atom (collapse (match $space (abi:cache $c) $c))))
+          ($build-cache (car-atom (collapse (match $space (abi:build-cache $bc) $bc))))
+          ($image-root (car-atom (collapse (match $space (abi:image-root $ir) $ir))))
           ($env (car-atom (collapse (match $space (abi:environment $e) $e))))
           ($heap (car-atom (collapse (match $space (abi:heap-state $hs) $hs)))))
      (g:cat ("/* the runtime's fault: its exception type, and the words a fatal one is reported with */\n"
@@ -562,6 +584,8 @@
              "bool " $lower "(Atom *core_code, RcLoweredModule *out);\n"
              "#define NH_LOWER " $lower "\n"
              "#define NH_CACHE \"" $cache "\"\n"
+             "#define NH_BUILD_CACHE \"" $build-cache "\"\n"
+             "#define NH_IMAGE_ROOT \"" $image-root "\"\n"
              "#define NH_ENV_CACHE_DIR \"" $env "_CACHE_DIR\"\n"
              "#define NH_ENV_KEEP_C \"" $env "_KEEP_C\"\n"
              "#define NH_ENV_CC \"" $env "_CC\"\n"

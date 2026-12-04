@@ -1,0 +1,13 @@
+-- An equation whose variable y stands at two sorts: swapping the arguments of a pair of two sorts.
+Module IllSorted {
+  Theory IllSorted() {
+    Types { A; B; }
+    Terms {
+      "Pair" . x:A, y:B |- "pair" x y : A;
+    }
+    Equations {
+      "Swap" . x:A, y:B |- "Pair"(x, y) = "Pair"(y, x);
+    }
+  }
+  theory IllSorted()
+}

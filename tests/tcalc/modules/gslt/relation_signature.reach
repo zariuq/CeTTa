@@ -1,0 +1,9 @@
+-- One edge or two in one move, the second through a node only the queries sort.
+module Queried.module
+sort State
+depth 1
+start (At (N1))
+relation edge (N1) ; (N2)
+relation edge (N2) ; (N3)
+target (At (N3))
+target (At (N2))

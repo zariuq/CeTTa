@@ -59,7 +59,7 @@ static void text(Text *b, int sort, T *x) {
     if (!k) { perror("lam_tcalc"); exit(3); }
     int c = rc_view(sort, x, k);
     int n = rc_ctor_arity[c];
-    puts_text(b, "("); puts_text(b, rc_ctor_name[c]);
+    puts_text(b, "("); puts_text(b, rc_ctor_name(c));
     for (int i = 0; i < n; i++) { puts_text(b, " "); text(b, rc_ctor_asort[rc_ctor_asort_off[c] + i], k[i]); }
     puts_text(b, ")");
     free(k);
@@ -149,7 +149,7 @@ int main(int argc, char **argv) {
         } else continue;
         cases++;
         Text call = {0};
-        puts_text(&call, "("); puts_text(&call, rc_ctor_name[j]);
+        puts_text(&call, "("); puts_text(&call, rc_ctor_name(j));
         for (int i = 0; i < rc_ctor_arity[j]; i++) {
             puts_text(&call, " ");
             text(&call, rc_ctor_asort[rc_ctor_asort_off[j] + i], a[i]);

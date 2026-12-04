@@ -52,8 +52,11 @@ def main():
           (and $before (not $after)))''',
     ]
     checks = 0
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(binary), '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
+    prime_built = b'Prime is not built into this binary' not in prime.stderr
     for language, profile in (('petta', None), ('petta', 'extended'),
-                              ('he', 'extended'), ('prime', None)):
+                              ('he', 'extended')) + ((('prime', None),) if prime_built else ()):
         petta = language.startswith('petta')
         module = '(library postings)' if petta else 'postings'
         prefix = (f'!(import! &self {module})\n'

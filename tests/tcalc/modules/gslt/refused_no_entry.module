@@ -1,0 +1,5 @@
+-- A library: several theories and no entry, so no one language; a theory is read by its name.
+Module Library {
+  Theory First() { Types { A; } }
+  Theory Second() { Types { B; } }
+}

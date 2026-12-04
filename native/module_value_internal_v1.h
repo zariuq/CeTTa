@@ -34,6 +34,7 @@ Atom *module_core_v1(ModuleWorkV1 *, Atom *, Atom *);
 Atom *cetta_module_portable_v1_core(ModuleWorkV1 *, Atom *, Atom *);
 bool cetta_module_portable_v1_read(Arena *, Atom *, Atom *, uint32_t, Atom **, Atom **);
 bool cetta_module_portable_v1_write(Arena *, Atom *, uint32_t, Atom **, Atom **);
+bool module_portable_check_decoded_v1(Arena *, Atom *source, Atom *record, uint32_t, Atom **, Atom **);
 Atom *module_interpret_v1(ModuleWorkV1 *, Atom *, Atom *, Atom *);
 
 #endif

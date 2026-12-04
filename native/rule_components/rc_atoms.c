@@ -159,7 +159,7 @@ bool rc_atoms_equal(const T *a, const T *b) {
     }
 }
 
-static bool rc_atoms_expr_head(const T *x, const char *const *ctor_names, uint16_t symc, uint16_t exprc,
+static bool rc_atoms_expr_head(const T *x, const char *names, const uint32_t *ctor_name_off, uint16_t symc, uint16_t exprc,
                                const char **name, size_t *len) {
     if (rc_atoms_is_cursor(x)) { *name = "cons"; *len = 4; return true; }
     if (!RC_IS_HEAP(x) || (x->flags & RC_FLAG_BYTES)) return false;
@@ -174,14 +174,14 @@ static bool rc_atoms_expr_head(const T *x, const char *const *ctor_names, uint16
             return true;
         }
         if (h->n != 0) return false;
-        const char *hn = ctor_names[h->tag];
-        if (!hn || hn[0] == '(') return false;
+        const char *hn = names + ctor_name_off[h->tag];
+        if (hn[0] == '(') return false;
         *name = hn;
         *len = strlen(hn);
         return true;
     }
-    const char *cn = ctor_names[x->tag];
-    if (!cn || cn[0] != '(') return false;
+    const char *cn = names + ctor_name_off[x->tag];
+    if (cn[0] != '(') return false;
     const char *sp = strrchr(cn, ' ');
     if (!sp) return false;
     *name = cn + 1;
@@ -189,10 +189,10 @@ static bool rc_atoms_expr_head(const T *x, const char *const *ctor_names, uint16
     return true;
 }
 
-bool rc_atoms_head_apart(const T *a, const T *b, const char *const *ctor_names, uint16_t symc, uint16_t exprc) {
+bool rc_atoms_head_apart(const T *a, const T *b, const char *names, const uint32_t *ctor_name_off, uint16_t symc, uint16_t exprc) {
     const char *ha, *hb;
     size_t la, lb;
-    if (!rc_atoms_expr_head(a, ctor_names, symc, exprc, &ha, &la)) return false;
-    if (!rc_atoms_expr_head(b, ctor_names, symc, exprc, &hb, &lb)) return false;
+    if (!rc_atoms_expr_head(a, names, ctor_name_off, symc, exprc, &ha, &la)) return false;
+    if (!rc_atoms_expr_head(b, names, ctor_name_off, symc, exprc, &hb, &lb)) return false;
     return la != lb || memcmp(ha, hb, la) != 0;
 }

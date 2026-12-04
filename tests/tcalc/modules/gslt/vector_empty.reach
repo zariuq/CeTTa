@@ -1,0 +1,6 @@
+-- drop([]) matches no first element.
+module Vectors.module
+sort Seq
+depth 1
+start "Drop"([])
+target []

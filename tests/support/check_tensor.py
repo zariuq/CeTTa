@@ -121,8 +121,11 @@ def main():
         (f'(tensor:reshape {dense} (7))', '(Tensor:Fault shape-mismatch)'),
     ]
     checks = 0
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(args.cetta.resolve()), '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
+    prime_built = b'Prime is not built into this binary' not in prime.stderr
     for language, profile in [('petta', None), ('petta', 'extended'),
-                              ('he', 'extended'), ('prime', None)]:
+                              ('he', 'extended')] + ([('prime', None)] if prime_built else []):
         library = '(library tensor)' if language.startswith('petta') else 'tensor'
         prefix = f'!(import! &self {library})\n(= (tensor-test:square $x) (* $x $x))\n(= (tensor-test:subtract $x $y) (- $x $y))\n(= (tensor:sum Custom) 23)\n'
         source = prefix + ''.join(f'!(let $actual {body} (== $actual {expected}))\n' for body, expected in cases)

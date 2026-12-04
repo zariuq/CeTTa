@@ -157,6 +157,12 @@ def main() -> int:
         parser.error(f"CeTTa binary not found: {binary}")
 
     cases = manifest_cases() + nil_petta_cases() + prime_frontier_cases()
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its cases and receipt oracle run in a binary built
+    # with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
+    if not prime_built:
+        cases = [case for case in cases if case.lane != "prime"]
     if arguments.lane != "all":
         cases = [case for case in cases if case.lane == arguments.lane]
     seen: set[tuple[str, ...]] = set()
@@ -202,7 +208,7 @@ def main() -> int:
             passed += 1
 
     receipt_passed = 0
-    if arguments.lane in {"all", "prime"}:
+    if prime_built and arguments.lane in {"all", "prime"}:
         try:
             receipt_code, receipt_oracle = run_receipt_oracle(
                 binary, "linear", arguments.timeout)

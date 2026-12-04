@@ -1,0 +1,5 @@
+-- an invariant over two targets each: the run that meets two and then four is the violation.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Two\"")) (target (term "\"Four\"")) (modality invariant) (returned path))

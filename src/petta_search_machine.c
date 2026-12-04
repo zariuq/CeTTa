@@ -11692,11 +11692,11 @@ static bool petta_machine_match_candidate_by_structure(
            !atom_structural_has_rational(candidate);
 }
 
-/* Standardize a stored match candidate lazily against the live trail instead
- * of materializing a fully freshened term first. */
+/* Match a stored candidate in a fresh lexical frame against current bindings. */
 static bool petta_machine_match_epoch_candidate(
     PettaMachineImpl *machine, Atom *pattern,
-    Atom *candidate, CettaFrameIdentity epoch) {
+    Atom *candidate, CettaFrameIdentity epoch,
+    TermUniverse *universe, AtomId candidate_id) {
     if (!machine || !pattern || !candidate)
         return false;
     BindingsBuilder *builder =
@@ -11708,8 +11708,12 @@ static bool petta_machine_match_epoch_candidate(
     size_t heap_before =
         arena_accounted_live_bytes(&machine->heap);
     uint32_t mark = bindings_builder_save(builder);
-    bool matched = match_atoms_epoch_builder(
-        pattern, candidate, builder, &machine->heap, epoch);
+    bool matched = universe
+        ? match_atoms_epoch_builder_stored(
+              pattern, candidate, universe, candidate_id,
+              builder, &machine->heap, epoch)
+        : match_atoms_epoch_builder(
+              pattern, candidate, builder, &machine->heap, epoch);
     if (!matched)
         bindings_builder_rollback(builder, mark);
     return petta_machine_finish_unification(
@@ -11754,7 +11758,7 @@ static SpaceMatchRowVerdict petta_machine_match_row(
             return SPACE_MATCH_ROW_FAILED;
         }
         matched = petta_machine_match_epoch_candidate(
-            machine, match_pattern, candidate, epoch);
+            machine, match_pattern, candidate, epoch, scan->universe, row.id);
     } else {
         CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
         Atom *fresh = atom_has_vars(candidate)
@@ -22500,7 +22504,7 @@ static bool petta_machine_advance_choice(
                 return false;
             }
             matched = petta_machine_match_epoch_candidate(
-                machine, match_pattern, candidate, epoch);
+                machine, match_pattern, candidate, epoch, NULL, CETTA_ATOM_ID_NONE);
         } else {
             CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
             Atom *fresh = atom_has_vars(candidate)

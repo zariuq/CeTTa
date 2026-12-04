@@ -1,5 +1,5 @@
 ; Lean 4.33.1 / 4.34.1 kernel as pure tcalc rules (single source: TCalcSpec.LeanRules)
-(tcalc-rules 1 2913)
+(tcalc-rules 1 2925)
 
 (rule bn_mk0_z (locals 1) (fresh 0)
   (take 0 (bn_mk0 bn_z $0))
@@ -12401,7 +12401,7 @@
 
 (rule k_via_2_ok_empty (locals 8) (fresh 0)
   (take 0 (ret (k_via_2 $0 $1 nil $3 $4 $5 $6) (ok $7)))
-  (make 0 (admit_ind_block $0 $1 $6 $3 $5)))
+  (make 0 (ind_type_names $0 (k_synth_tn $1 $6 (admit_ind_block $0 $1 $6 $3 $5)))))
 
 (rule k_via_2_ok_recs (locals 9) (fresh 0)
   (take 0 (ret (k_via_2 $0 $1 (cons $2 $3) $4 $5 $6 $7) (ok $8)))
@@ -12571,7 +12571,8 @@
   (make 1 (env_tag $0 tag_ind))
   (make 1 (env_sig $0 $1 $2 $10))
   (make 1 (env_ind $0 $1 $2 $3 $4 $5 $6 $7 $8))
-  (make 0 (admit_types $9 $10 $11)))
+  (make 0 (admit_types $9 $10 $11))
+  (check none 1 (env_name $0)))
 
 (rule ac_nil (locals 2) (fresh 0)
   (take 0 (admit_ctors nil $0 $1))
@@ -12583,7 +12584,8 @@
   (make 1 (env_tag $0 tag_ctor))
   (make 1 (env_sig $0 $1 $2 $9))
   (make 1 (env_ctor $0 $1 $2 $3 $4 $5 $6 $7))
-  (make 0 (admit_ctors $8 $9 $10)))
+  (make 0 (admit_ctors $8 $9 $10))
+  (check none 1 (env_name $0)))
 
 (rule ar_nil (locals 2) (fresh 0)
   (take 0 (admit_recs nil $0 $1))
@@ -12595,4 +12597,56 @@
   (make 1 (env_tag $0 tag_rec))
   (make 1 (env_sig $0 $1 $2 $12))
   (make 1 (env_rec $0 $1 $2 $3 $4 $5 $6 $7 $8 $9 $10))
-  (make 0 (admit_recs $11 $12 $13)))
+  (make 0 (admit_recs $11 $12 $13))
+  (check none 1 (env_name $0)))
+
+(rule k_synth_tn (locals 4) (fresh 0)
+  (take 0 (ret (k_synth_tn $0 $1 $2) $3))
+  (make 0 (ind_ctor_names $0 (k_synth_cn $3 $1 $2))))
+
+(rule k_synth_cn (locals 4) (fresh 0)
+  (take 0 (ret (k_synth_cn $0 $1 $2) $3))
+  (make 0 (ind_rec_names $1 (k_synth_rn $0 $3 $2))))
+
+(rule k_synth_rn (locals 4) (fresh 0)
+  (take 0 (ret (k_synth_rn $0 $1 $2) $3))
+  (make 0 (list_app $0 $1 (k_synth_prefix $3 $2))))
+
+(rule k_synth_prefix (locals 3) (fresh 0)
+  (take 0 (ret (k_synth_prefix $0 $1) $2))
+  (make 0 (list_app $2 $0 (k_synth_names $1))))
+
+(rule k_synth_names (locals 2) (fresh 0)
+  (take 0 (ret (k_synth_names $0) $1))
+  (make 0 (nm_distinct $1 (k_synth_distinct $1 $0))))
+
+(rule k_synth_distinct_f (locals 2) (fresh 0)
+  (take 0 (ret (k_synth_distinct $0 $1) b_false))
+  (make 0 (decl_reject "duplicate constant name inside inductive block")))
+
+(rule k_synth_distinct_t (locals 2) (fresh 0)
+  (take 0 (ret (k_synth_distinct $0 $1) b_true))
+  (make 0 (nms_all_fresh $0 (k_synth_fresh $1))))
+
+(rule k_synth_fresh_f (locals 1) (fresh 0)
+  (take 0 (ret (k_synth_fresh $0) b_false))
+  (make 0 (decl_reject "inductive block redeclares existing constant")))
+
+(rule k_synth_fresh_t (locals 5) (fresh 0)
+  (take 0 (ret (k_synth_fresh (admit_ind_block $0 $1 $2 $3 $4)) b_true))
+  (make 0 (admit_ind_block $0 $1 $2 $3 $4)))
+
+(rule at_name_taken (locals 12) (fresh 0)
+  (take 0 (admit_types (cons (ind_type $0 $1 $2 $3 $4 $5 $6 $7 $8) $9) $10 $11))
+  (read 1 (env_name $0))
+  (make 0 (decl_reject "inductive block redeclares existing constant")))
+
+(rule ac_name_taken (locals 11) (fresh 0)
+  (take 0 (admit_ctors (cons (ind_ctor $0 $1 $2 $3 $4 $5 $6 $7) $8) $9 $10))
+  (read 1 (env_name $0))
+  (make 0 (decl_reject "inductive block redeclares existing constant")))
+
+(rule ar_name_taken (locals 14) (fresh 0)
+  (take 0 (admit_recs (cons (ind_rec $0 $1 $2 $3 $4 $5 $6 $7 $8 $9 $10) $11) $12 $13))
+  (read 1 (env_name $0))
+  (make 0 (decl_reject "inductive block redeclares existing constant")))

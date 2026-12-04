@@ -1,0 +1,13 @@
+true
+(not-verified (entries (theorem "Small" 1 verified) (theorem "Large" 4 out-of-budget) (theorem "UsesLarge" 8 (dependent "Large")) (theorem "Independent" 11 verified)))
+(verified (entries (theorem "Small" 1 verified) (theorem "Large" 4 verified) (theorem "UsesLarge" 8 verified) (theorem "Independent" 11 verified)))
+true
+(Megalodon.declared "A")
+true
+true
+(Megalodon.session-report finished (checked 2) (pending) (attempted 2) (work 7))
+(Megalodon.declared "AA")
+true
+true
+(Megalodon.session-report finished (checked 2) (pending) (attempted 2) (work 8))
+(Megalodon.session-report finished (checked 2) (pending) (attempted 2) (work 6))

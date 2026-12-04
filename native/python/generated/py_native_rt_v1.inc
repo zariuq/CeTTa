@@ -23,8 +23,9 @@ enum {
     NH_H_HANDLE,
     NH_H_UNHANDLE,
     NH_H_HANDLED_NOW,
-    NH_H_BEFORE_WITH,
+    NH_H_ENTER_MANAGER,
     NH_H_WITH_EXIT,
+    NH_H_WITH_EXIT_METHOD,
     NH_H_MODULE_FRAME,
     NH_H_REPORT,
     NH_H_LOCAL_VALUE,
@@ -36,6 +37,9 @@ enum {
     NH_H_PLAN_SETATTR,
     NH_H_PLAN_METHOD,
     NH_H_PLAN_CALL,
+    NH_H_CALL,
+    NH_H_PLAN_WITH,
+    NH_H_ISINSTANCE_FIXED,
     NH_H_INIT_RESULT_ERROR,
     NH_H_AFTER_COLLECTION,
     NH_HOSTS
@@ -52,8 +56,9 @@ static const char *const nh_host_name[NH_HOSTS] = {
     "pyrt:handle#1",
     "pyrt:unhandle#0",
     "pyrt:handled-now#0",
-    "pyrt:before-with#2",
+    "pyrt:enter-manager#1",
     "pyrt:with-exit#2",
+    "pyrt:with-exit-method#3",
     "pyrt:module-frame#1",
     "pyrt:report#1",
     "pyrt:local-value#3",
@@ -65,6 +70,9 @@ static const char *const nh_host_name[NH_HOSTS] = {
     "pyrt:plan-setattr#2",
     "pyrt:plan-method#2",
     "pyrt:plan-call#2",
+    "pyrt:call#2",
+    "pyrt:plan-with#2",
+    "pyrt:isinstance-fixed#2",
     "pyrt:init-result-error#1",
     "pyrt:after-collection#0",
 };
@@ -84,6 +92,7 @@ enum {
     NH_T_FALSE,
     NH_T_NO_CODE,
     NH_T_EXIT,
+    NH_T_LOWERED,
     NH_T_VIA,
     NH_T_ENTERED,
     NH_T_NO_EXC,
@@ -94,8 +103,8 @@ enum {
     NH_T_CODE,
     NH_TERMS
 };
-static const char *const nh_term_name[NH_TERMS] = {"m:frame", "k:at", "k:native", "c:no-span", "c:fr", "m:val", "m:err", "m:call", "m:want-frame", "m:warn", "m:true", "m:false", "m:none", "m:exit", "m:via", "c:entered", "c:no-exc", "c:exc", "c:const", "LCons", "LNil", "c:code"};
-static const uint8_t nh_term_arity[NH_TERMS] = {4, 2, 1, 0, 2, 1, 1, 2, 1, 3, 0, 0, 0, 1, 2, 2, 0, 1, 1, 2, 0, 9};
+static const char *const nh_term_name[NH_TERMS] = {"m:frame", "k:at", "k:native", "c:no-span", "c:fr", "m:val", "m:err", "m:call", "m:want-frame", "m:warn", "m:true", "m:false", "m:none", "m:exit", "m:lowered", "m:via", "c:entered", "c:no-exc", "c:exc", "c:const", "LCons", "LNil", "c:code"};
+static const uint8_t nh_term_arity[NH_TERMS] = {4, 2, 1, 0, 2, 1, 1, 2, 1, 3, 0, 0, 0, 1, 3, 2, 2, 0, 1, 1, 2, 0, 9};
 /* the body's position among a code's parts */
 #define NH_CODE_BODY 7
 
@@ -109,6 +118,14 @@ static const uint8_t nh_term_arity[NH_TERMS] = {4, 2, 1, 0, 2, 1, 1, 2, 1, 3, 0,
 #define NH_REP_RANGE "py:range"
 /* a tuple, (py:tuple ITEM...): a value, not in the heap */
 #define NH_REP_TUPLE "py:tuple"
+/* bytes, (py:Bytes VIEW): VIEW a string of one code point 0..255 per byte */
+#define NH_REP_BYTES "py:Bytes"
+/* a program's object, (py:obj ID): ID the heap's record */
+#define NH_REP_OBJECT "py:obj"
+/* the field of an object's record that holds its type */
+#define NH_REP_OBJECT_CLASS "class"
+/* a cell, (py:cell ID): ID the heap's cell of its content */
+#define NH_REP_CELL "py:cell"
 /* a loop's own iterator over a range or a list, (native:iter K): the runtime keeps it while only the loop's temporary holds it */
 #define NH_REP_LOOP_ITERATOR "native:iter"
 /* the heads of the values that refer to the heap's objects */
@@ -126,6 +143,8 @@ static const uint8_t nh_term_arity[NH_TERMS] = {4, 2, 1, 0, 2, 1, 1, 2, 1, 3, 0,
 bool cetta_py_lower_module(Atom *core_code, RcLoweredModule *out);
 #define NH_LOWER cetta_py_lower_module
 #define NH_CACHE "runtime/cache/python"
+#define NH_BUILD_CACHE "runtime/generated/python/native"
+#define NH_IMAGE_ROOT "native"
 #define NH_ENV_CACHE_DIR "CETTA_PY_CACHE_DIR"
 #define NH_ENV_KEEP_C "CETTA_PY_KEEP_C"
 #define NH_ENV_CC "CETTA_PY_CC"
@@ -193,6 +212,7 @@ static void nh_store_vec_slot(NativeVM *vm, NativeFrame *nf, int64_t slot, Nativ
 static NativeRet nh_load_cell(NativeVM *vm, NativeFrame *nf, int64_t slot);
 static NativeRet nh_load_cellref(NativeVM *vm, NativeFrame *nf, int64_t slot);
 static void nh_store_cell(NativeVM *vm, NativeFrame *nf, int64_t slot, NativeWord v);
+static NativeWord nh_make_cell(NativeVM *vm, NativeWord v);
 static NativeRet nh_load_global(NativeVM *vm, NativeFrame *nf, Atom *name, NativeGlobalIC *ic);
 static void nh_store_global(NativeVM *vm, NativeFrame *nf, Atom *name, NativeWord v);
 static NativeRet nh_load_name(NativeVM *vm, NativeFrame *nf, Atom *name, MutReadCache *rc);
@@ -231,8 +251,8 @@ static NativeRet nh_with_cause(NativeVM *vm, NativeFrame *nf, Atom *ta, Atom *aa
 static NativeRet nh_handled_now(NativeVM *vm);
 static void nh_handle_push(NativeVM *vm, Atom *exc);
 static void nh_handle_pop(NativeVM *vm);
-static NativeRet nh_before_with(NativeVM *vm, NativeFrame *nf, Atom *m_atom, Atom **exit_out);
-static NativeRet nh_with_exit(NativeVM *vm, Atom *exit_fn, Atom *exc_or_null, bool *suppress_out);
+static NativeRet nh_with_enter(NativeVM *vm, NativeFrame *nf, NativeWord mgr, NativeAttrIC *ic, Atom **exit_out, void **plan_out);
+static NativeRet nh_with_leave(NativeVM *vm, NativeFrame *nf, NativeWord mgr, Atom *exit_fn, void *plan, Atom *exc_or_null, bool *suppress_out);
 static void nh_register_fn(NativeVM *vm, Atom *code_atom, NativeFn fn, Atom *const *consts, Atom *const *spans, uint8_t fast_call);
 static void nh_gc_safepoint(NativeVM *vm);
 
@@ -252,12 +272,14 @@ static NativeRet nh_unbound_local(NativeVM *vm, Atom *code_atom, int64_t slot) {
 }
 static NativeRet nh_load_cell(NativeVM *vm, NativeFrame *nf, int64_t slot) {
     (void)nf; (void)slot; (void)vm;
+    { NativeRet nh_f_; if (nh_fast_cell_get(vm, nf, slot, &nh_f_)) return nh_f_; }
     NH_BEGIN;
     T *nh_o_ = rc_mk1((uint16_t)nh_ctor[1], rc_bridge_mk_int((int64_t)(slot)));
     NH_END(nh_atom_in(vm, nf, nh_o_, true));
 }
 static void nh_store_cell(NativeVM *vm, NativeFrame *nf, int64_t slot, NativeWord v) {
     (void)nf; (void)slot; (void)v; (void)vm;
+    if (nh_fast_cell_put(vm, nf, slot, v)) return;
     NH_BEGIN;
     T *nh_o_ = rc_mk1((uint16_t)nh_ctor[1], rc_bridge_mk_int((int64_t)(slot)));
     (void)nh_store_in(vm, nf, nh_o_, nh_t(vm, v), true);
@@ -266,6 +288,7 @@ static void nh_store_cell(NativeVM *vm, NativeFrame *nf, int64_t slot, NativeWor
 static NativeRet nh_load_global(NativeVM *vm, NativeFrame *nf, Atom *name, NativeGlobalIC *ic) {
     (void)nf; (void)name; (void)ic; (void)vm;
     { NativeRet nh_f_; if (nh_fast_global_get(vm, nf, name, ic, &nh_f_)) return nh_f_; }
+    { NativeRet nh_f_; if (nh_fast_global_builtin(vm, nf, name, ic, &nh_f_)) return nh_f_; }
     NH_BEGIN;
     T *nh_o_ = rc_mk1((uint16_t)nh_ctor[2], rc_metta_lift(name));
     NH_END(nh_atom_in(vm, nf, nh_o_, false));
@@ -281,6 +304,7 @@ static void nh_store_global(NativeVM *vm, NativeFrame *nf, Atom *name, NativeWor
 static NativeRet nh_load_name(NativeVM *vm, NativeFrame *nf, Atom *name, MutReadCache *rc) {
     (void)nf; (void)name; (void)rc; (void)vm;
     { NativeRet nh_f_; if (nh_fast_name_get(vm, nf, name, rc, &nh_f_)) return nh_f_; }
+    { NativeRet nh_f_; if (nh_fast_name_builtin(vm, nf, name, rc, &nh_f_)) return nh_f_; }
     NH_BEGIN;
     T *nh_o_ = rc_mk1((uint16_t)nh_ctor[3], rc_metta_lift(name));
     NH_END(nh_atom_in(vm, nf, nh_o_, false));
@@ -503,18 +527,6 @@ static void nh_handle_pop(NativeVM *vm) {
     (void)nh_call(nh_host[NH_H_UNHANDLE], nh_a_);
     (void)rc_region_end(&nh_rg_, NULL);
 }
-static NativeRet nh_before_with(NativeVM *vm, NativeFrame *nf, Atom *m_atom, Atom **exit_out) {
-    (void)nf; (void)m_atom; (void)exit_out; (void)vm;
-    NH_BEGIN;
-    T *nh_a_[2] = {rc_metta_lift(m_atom), nh_frame_of(vm, nf, true)};
-    NH_END(nh_enter_ask(vm, nf, NH_H_BEFORE_WITH, nh_a_, exit_out));
-}
-static NativeRet nh_with_exit(NativeVM *vm, Atom *exit_fn, Atom *exc_or_null, bool *suppress_out) {
-    (void)exit_fn; (void)exc_or_null; (void)suppress_out; (void)vm;
-    NH_BEGIN;
-    T *nh_a_[2] = {rc_metta_lift(exit_fn), (exc_or_null ? rc_mk1((uint16_t)nh_term[NH_T_EXC], rc_metta_lift(exc_or_null)) : nh_nul(nh_term[NH_T_NO_EXC]))};
-    NH_END(nh_leave_ask(vm, NULL, NH_H_WITH_EXIT, nh_a_, exc_or_null, suppress_out));
-}
 
 static const NativeRuntime nh_rt = {
     .abi_version = NATIVE_ABI_VERSION,
@@ -533,6 +545,7 @@ static const NativeRuntime nh_rt = {
     .load_cell = nh_load_cell,
     .load_cellref = nh_load_cellref,
     .store_cell = nh_store_cell,
+    .make_cell = nh_make_cell,
     .load_global = nh_load_global,
     .store_global = nh_store_global,
     .load_name = nh_load_name,
@@ -571,8 +584,8 @@ static const NativeRuntime nh_rt = {
     .handled_now = nh_handled_now,
     .handle_push = nh_handle_push,
     .handle_pop = nh_handle_pop,
-    .before_with = nh_before_with,
-    .with_exit = nh_with_exit,
+    .with_enter = nh_with_enter,
+    .with_leave = nh_with_leave,
     .register_fn = nh_register_fn,
     .gc_safepoint = nh_gc_safepoint,
 };

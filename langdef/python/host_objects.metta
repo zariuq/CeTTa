@@ -489,10 +489,13 @@
         ((py:dict $id) (m:val (pyrt:dict-len $x)))
         ((py:set $id) (m:val (pyrt:set-len $x)))
         ((py:frozenset $id) (m:val (pyrt:set-len $x)))
-        ((py:range $a $b $s) (m:val (pyrt:range-len $a $b $s)))
+        ((py:range $a $b $s) (pyrt:ssize (pyrt:range-len $a $b $s)))
         ((py:view $kind $d) (m:val (pyrt:dict-len $d)))
         ($other (if (pyrt:is-tuple $x) (m:val (- (size-atom $x) 1))
                   (m:err (pyrt:exc "TypeError" (str:concat (str:concat "object of type " (pyrt:quoted (pyrt:type-name $x))) " has no len()")))))))))
+; a length as a C ssize_t (range_length's PyLong_AsSsize_t): past it, OverflowError
+(= (pyrt:ssize $n)
+   (if (> $n 9223372036854775807) (m:err (pyrt:exc "OverflowError" "Python int too large to convert to C ssize_t")) (m:val $n)))
 (= (pyrt:is-tuple $x) (if (== (get-metatype $x) Expression) (if (== $x ()) false (== (car-atom $x) py:tuple)) false))
 ; how many values a range gives: (b - a - 1) // s + 1 going up, likewise down
 (= (pyrt:range-len $a $b $s)
@@ -1330,7 +1333,7 @@
               ($e $e))))))))
 ; list.sort(*, key=None, reverse=False), in place
 (= (pyrt:list-sort $l $xs $ks)
-   (if (> (size-atom $xs) 0) (m:err (pyrt:exc "TypeError" "sort() takes no positional arguments"))
+   (if (> (size-atom $xs) 0) (pyrt:member-refusal (py:bmeth list "sort") "list" "sort" (+ (size-atom $xs) (size-atom $ks)) ())
      (case (pyrt:sort-options $ks (so (py:None) False))
        (((so $key $rev) (case (pyrt:sort-values (pyrt:list-items $l) $key $rev)
                           (((m:val $s) (let $r (pyrt:list-reset $l $s) (m:val (py:None)))) ($e $e))))
@@ -1663,19 +1666,37 @@
 ; attributes whose descriptor needs no Python: none, a plain value of a
 ; builtin type, a function (bound to the object), a builtin member's
 ; descriptor (bound through its own get).  None of these is a data
-; descriptor, so the object's own attribute comes first.  Any other
-; descriptor (a property, a classmethod, a program's descriptor), any other
+; descriptor, so the object's own attribute comes first.  Two data
+; descriptors are read here too: a __slots__ member's field, and a property
+; whose getter is a function, called with the object (pyrt:data-descriptor).
+; Any other descriptor (a classmethod, a program's descriptor), any other
 ; class, and a __dict__ that is not a dict take the prelude's protocol.
 (= (pyrt:object-getattr $o $name)
    (let $tp (pyrt:type-of $o)
      (if (pyrt:generic-getattr-class $tp)
          (let $descr (pyrt:mro-lookup $tp $name)
            (let $k (pyrt:plain-descriptor-kind $descr)
-             (if (== $k other) (pyrt:prelude-call "_object_getattribute" (cons-atom $o (cons-atom $name ())))
+             (if (== $k other)
+               (case (pyrt:data-descriptor $tp $descr)
+                 (((slot $pid $f) (let $v (pyrt:field $o $f)
+                                    (if (== $v (m:missing)) (pyrt:prelude-call "_object_getattribute" (cons-atom $o (cons-atom $name ())))
+                                      (m:val $v))))
+                  ((property $pid (py:func $fid)) (pyrt:call-kw (py:func $fid) (cons-atom $o ()) ()))
+                  ($none (pyrt:prelude-call "_object_getattribute" (cons-atom $o (cons-atom $name ()))))))
                (let $own (pyrt:own-attribute $o $name)
                  (if (== $own (m:unknown)) (pyrt:prelude-call "_object_getattribute" (cons-atom $o (cons-atom $name ())))
                    (if (== $own (m:missing)) (pyrt:class-attribute-for $k $descr $o $tp $name) (m:val $own)))))))
-         (pyrt:prelude-call "_getattr" (cons-atom $o (cons-atom $name ()))))))
+         (if (pyrt:module-getattr-class $tp) (pyrt:module-getattr $o $tp $name)
+           (pyrt:prelude-call "_getattr" (cons-atom $o (cons-atom $name ())))))))
+; a module's attribute: its namespace's entry (not a lazy import's
+; placeholder) when the type's is no data descriptor; else the prelude's
+(= (pyrt:module-getattr $o $tp $name)
+   (let $own (if (== (pyrt:plain-descriptor-kind (pyrt:mro-lookup $tp $name)) other) (m:unknown) (pyrt:own-attribute $o $name))
+     (case $own
+       (((py:obj (lazy $k)) (pyrt:prelude-call "_getattr" (cons-atom $o (cons-atom $name ()))))
+        ((m:unknown) (pyrt:prelude-call "_getattr" (cons-atom $o (cons-atom $name ()))))
+        ((m:missing) (pyrt:prelude-call "_getattr" (cons-atom $o (cons-atom $name ()))))
+        ($v (m:val $v))))))
 (= (pyrt:generic-getattr-class $tp)
    (if (== (pyrt:mro-lookup $tp "__getattribute__") (py:bmeth object "__getattribute__"))
        (== (pyrt:mro-lookup $tp "__getattr__") (m:missing))
@@ -1726,12 +1747,50 @@
      (("__self__" (m:val $s)) ("__func__" (m:val $f))
       ($other (pyrt:getattr $f $name)))))
 ; a builtin value's attribute: its type's method the host implements, else
-; what the data model finds (methods the prelude gives builtin types too)
+; what the data model finds (methods the prelude gives builtin types too): a
+; method its type finds bound to it here (pyrt:value-method), any other
+; attribute by the prelude's protocol
 (= (pyrt:getattr-native $x $name)
-   (let $k (pyrt:kind-of $x)
-     (if (if (== $k none) false (pyrt:has-method $k $name))
-         (m:val (py:method $x $name))
-         (pyrt:prelude-call "_getattr" (cons-atom $x (cons-atom $name ()))))))
+   (if (pyrt:host-method $x $name) (m:val (py:method $x $name))
+     (case (pyrt:value-method $x $name)
+       (((py:func $fid) (m:val (py:bound (pyrt:new-id) (py:func $fid) $x)))
+        ((py:bmeth $t $n) (m:val (py:bmeth-bound $t $n $x)))
+        ($other (pyrt:prelude-call "_getattr" (cons-atom $x (cons-atom $name ()))))))))
+; whether the host takes the method NAME of the builtin value X itself
+(= (pyrt:host-method $x $name)
+   (let $k (pyrt:kind-of $x) (if (== $k none) false (pyrt:has-method $k $name))))
+; the type of a value whose form decides it: every value of its form is of that
+; type (a subclass's instance is a program's object, (py:obj ID)), and none
+; of them has a __dict__ (pyrt:object-dict); (m:none) for any other value
+(= (pyrt:form-type $x)
+   (if (pyrt:is-str $x) (py:type str)
+     (if (pyrt:is-bool $x) (py:type bool)
+       (if (pyrt:is-int $x) (py:type int)
+         (if (pyrt:is-float $x) (py:type float)
+           (if (pyrt:is-tuple $x) (py:type tuple)
+             (case $x
+               (((py:Bytes $b) (py:type bytes)) ((py:list $i) (py:type list)) ((py:dict $i) (py:type dict))
+                ((py:set $i) (py:type set)) ((py:frozenset $i) (py:type frozenset))
+                ((py:Complex $r $i) (py:type complex)) ((py:range $a $b $c) (py:type range))
+                ((py:slice $a $b $c) (py:type slice))
+                ($o (m:none))))))))))
+; the method NAME of a value whose form decides its type, as
+; PyObject_GenericGetAttr finds it when the type keeps object's
+; __getattribute__ and has no __getattr__ (no instance dict comes first, and no
+; method is a data descriptor): what the type's order finds, a function or a
+; builtin member called with the instance first (a method descriptor or a slot
+; wrapper, (py:bmeth T NAME), which binds a value of a type whose order has T);
+; (m:none) for any other value, type or attribute
+(= (pyrt:value-method $x $name)
+   (let $tp (pyrt:form-type $x)
+     (if (== $tp (m:none)) (m:none)
+       (if (pyrt:generic-getattr-class $tp)
+         (let $d (pyrt:mro-lookup $tp $name)
+           (case $d
+             (((py:func $fid) $d)
+              ((py:bmeth $t $n) (case (pyrt:bmember-kind $t $n) ((method $d) (slot $d) ($k (m:none)))))
+              ($other (m:none)))))
+         (m:none)))))
 (= (pyrt:call-method $x $name $xs $kws)
    (case (pyrt:getattr-now $x $name) (((m:val $m) (pyrt:call-kw $m $xs $kws)) ($e $e))))
 ; the arguments a builtin method reads as data: a str method's (but join's
@@ -1811,35 +1870,20 @@
    (let $f (pyrt:mro-lookup (pyrt:type-of $x) $name)
      (case (pyrt:method-implementation $f)
        (((py:func $id) (pyrt:call-kw (py:func $id) (cons-atom $x $xs) $ks))
-        ($other (if (== $ks ())
-                    (pyrt:method-arity-error (pyrt:kind-of $x) (pyrt:type-name $x) $name (size-atom $xs))
-                    (m:err (pyrt:exc "TypeError" (str:concat (str:concat (str:concat (pyrt:type-name $x) ".") $name) "() takes no keyword arguments")))))))))
-(= (pyrt:method-arity-error $k $tname $name $given)
-   (let $q (str:concat (str:concat $tname ".") $name)
-     (case ($k $name)
-       (((list "append") (pyrt:takes-msg $q "() takes exactly one argument (" $given))
-        ((list "extend") (pyrt:takes-msg $q "() takes exactly one argument (" $given))
-        ((list "remove") (pyrt:takes-msg $q "() takes exactly one argument (" $given))
-        ((str "join") (pyrt:takes-msg $q "() takes exactly one argument (" $given))
-        ((set "add") (pyrt:takes-msg $q "() takes exactly one argument (" $given))
-        ((list "reverse") (pyrt:takes-msg $q "() takes no arguments (" $given))
-        ((list "copy") (pyrt:takes-msg $q "() takes no arguments (" $given))
-        ((list "clear") (pyrt:takes-msg $q "() takes no arguments (" $given))
-        ((dict "keys") (pyrt:takes-msg $q "() takes no arguments (" $given))
-        ((dict "values") (pyrt:takes-msg $q "() takes no arguments (" $given))
-        ((dict "items") (pyrt:takes-msg $q "() takes no arguments (" $given))
-        ((dict "popitem") (pyrt:takes-msg $q "() takes no arguments (" $given))
-        ((dict "copy") (pyrt:takes-msg $q "() takes no arguments (" $given))
-        ((dict "clear") (pyrt:takes-msg $q "() takes no arguments (" $given))
-        ((list "pop") (pyrt:expected-msg $name " expected at most 1 argument, got " $given))
-        ((list "insert") (pyrt:expected-msg $name " expected 2 arguments, got " $given))
-        ((dict "get") (if (< $given 1) (pyrt:expected-msg $name " expected at least 1 argument, got " $given)
-                        (pyrt:expected-msg $name " expected at most 2 arguments, got " $given)))
-        ((dict "setdefault") (if (< $given 1) (pyrt:expected-msg $name " expected at least 1 argument, got " $given)
-                               (pyrt:expected-msg $name " expected at most 2 arguments, got " $given)))
-        ((dict "pop") (if (< $given 1) (pyrt:expected-msg $name " expected at least 1 argument, got " $given)
-                        (pyrt:expected-msg $name " expected at most 2 arguments, got " $given)))
-        ($other (pyrt:takes-msg $q "() takes no arguments (" $given))))))
+        ($other (pyrt:member-refusal $f (pyrt:type-name $x) $name (size-atom $xs) $ks))))))
+; a builtin method's call no form of which the host takes: CPython's refusal
+; of its arguments (pyrt:bsig-refusal), else that it takes none
+(= (pyrt:member-refusal $f $tname $name $n $ks)
+   (let $msg (case $f
+               (((py:bmeth $t $nm) (case (pyrt:bsig-of $t $nm)
+                                     (((sig $c $lo $hi $a $k $all) (pyrt:bsig-refusal $c $lo $hi $a $k $all $n $ks)) ($none (m:none)))))
+                ($o (m:none))))
+     (m:err (pyrt:exc "TypeError"
+              (if (== $msg (m:none))
+                  (str:concat (str:concat (str:concat $tname ".") $name)
+                              (if (== $ks ()) (str:concat (str:concat "() takes no arguments (" (str:number->string $n)) " given)")
+                                  "() takes no keyword arguments"))
+                  $msg)))))
 ; a type's member as a function to call: a function, or the prelude's
 ; implementation of a builtin member
 (= (pyrt:method-implementation $f)

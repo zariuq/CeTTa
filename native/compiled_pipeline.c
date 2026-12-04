@@ -42,7 +42,14 @@ static const struct { const char *name; CettaCompiledFn call; CettaCompiledChain
 #define X(NAME, FN) {NAME, FN, FN##_chain},
     CETTA_COMPILED_LANGUAGES
 #undef X
-};
+    {NULL, NULL, NULL}};
+/* the languages the build leaves out (a build setting builds each): a manifest naming one is refused,
+ * since its programs' stage operations are its compiled module's */
+static const struct { const char *name, *language, *setting; } cp_absent[] = {
+#define X(NAME, LANGUAGE, SETTING) {NAME, LANGUAGE, SETTING},
+    CETTA_ABSENT_LANGUAGES
+#undef X
+    {NULL, NULL, NULL}};
 
 /* whether a call between compiled modules is in progress (rc_linked.h) */
 _Thread_local bool cetta_linked_crossing;
@@ -129,8 +136,15 @@ int cetta_compiled_pipeline_run(const char *manifest_path, const char *source_pa
     }
     CettaCompiledFn call = NULL;
     CettaCompiledChainFn chain = NULL;
-    for (size_t i = 0; name && i < sizeof cp_languages / sizeof cp_languages[0]; i++)
+    for (size_t i = 0; name && cp_languages[i].name; i++)
         if (strcmp(cp_languages[i].name, name) == 0) call = cp_languages[i].call, chain = cp_languages[i].chain;
+    for (size_t i = 0; name && !call && cp_absent[i].name; i++)
+        if (strcmp(cp_absent[i].name, name) == 0) {
+            fprintf(stderr, "error: %s is not built into this binary (it is built with %s)\n", cp_absent[i].language,
+                    cp_absent[i].setting);
+            rc = 2;
+            goto cleanup;
+        }
     if (!call || !presentation || !nrun) goto cleanup;   /* no compiled language: the PeTTa lane's */
 
     /* the stage to stop at, and the stages it needs */

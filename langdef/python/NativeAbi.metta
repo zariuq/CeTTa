@@ -15,7 +15,7 @@
 ;       table;
 ; the lowering's templates (host_lower.metta) read the operator codes.
 
-(abi:version 7)
+(abi:version 9)
 
 ; ---------------------------------------------------------------- the value word
 ; NativeValueWord (langdef/layouts/runtime_words.module): its tag says which
@@ -57,8 +57,9 @@
 
 (abi:record NativeGlobalIC "a global's inline cache"
   (rcache "MutReadCache" "where the name was last found in the globals")
-  (dict_id "uint64_t" "the globals it was last read from")
+  (dict_id "uint64_t" "the globals it was last read from (marked when it was read from the builtins)")
   (dict_ver "uint64_t" "their version then")
+  (builtins_ver "uint64_t" "and the builtins' version then, when it was read from them")
   (val "NativeWord" "the value read"))
 
 (abi:record NativeAttrIC "an attribute's inline cache"
@@ -71,11 +72,22 @@
 
 ; The functions lowered code is: each one lowered function, and the module's
 ; two entry points (native_module_bind registers its functions,
-; native_module_entry runs it).
+; native_module_entry runs it).  A function is called with the frame the host
+; made (EXISTING_LOCALS_ID, its locals in the heap, its cells made), or
+; directly: its NPOS positional arguments POS_ARGS and, for a closure, FREES,
+; the cells of its closure in its free names' order.
 (abi:function-type NativeFn "NativeRet"
   ((vm "NativeVM *") (rt "const NativeRuntime *") (consts "Atom *const *") (spans "Atom *const *")
    (g "Atom *") (ns "Atom *") (code_atom "Atom *") (npos "int") (pos_args "const NativeWord *")
-   (existing_locals_id "uint64_t")))
+   (frees "Atom *const *") (existing_locals_id "uint64_t")))
+; What each lowered function begins with, NATIVE_FN_BEGIN: its parameters
+; marked read (a function need not read them all), then what it keeps itself,
+; each a name, a C type and its first value: its loops' turns (a safepoint every
+; 4096), the exception in flight, and the pending completion of a try-finally
+; or a with (NATIVE_PEND_*, its value, its label).
+(abi:function-begin NATIVE_FN_BEGIN NativeFn "what each lowered function begins with"
+  ((gc_tick "uint32_t" "0u") (eh_exc "Atom *" "NULL") (pend_k "int" "NATIVE_PEND_NONE") (pend_v "NativeWord" "NW_NONE")
+   (pend_l "int" "0")))
 (abi:function-type NativeBindFn "void"
   ((vm "NativeVM *") (rt "const NativeRuntime *") (consts "Atom *const *") (spans "Atom *const *")))
 (abi:function-type NativeEntryFn "NativeRet"
@@ -128,8 +140,9 @@
 (abi:host handle pyrt:handle 1)                 ; an exception being handled
 (abi:host unhandle pyrt:unhandle 0)             ; and no longer
 (abi:host handled-now pyrt:handled-now 0)       ; the exception being handled
-(abi:host before-with pyrt:before-with 2)       ; a context manager entered
-(abi:host with-exit pyrt:with-exit 2)           ; and left
+(abi:host enter-manager pyrt:enter-manager 1)  ; a context manager entered
+(abi:host with-exit pyrt:with-exit 2)           ; and left by its bound __exit__
+(abi:host with-exit-method pyrt:with-exit-method 3) ; or by the function its type found
 (abi:host module-frame pyrt:module-frame 1)     ; the module's frame
 (abi:host report pyrt:report 1)                 ; an uncaught exception reported: the status
 (abi:host local-value pyrt:local-value 3)       ; a local's value, or its error
@@ -141,6 +154,9 @@
 (abi:host plan-setattr pyrt:plan-setattr 2)
 (abi:host plan-method pyrt:plan-method 2)
 (abi:host plan-call pyrt:plan-call 2)
+(abi:host call pyrt:call 2)                     ; a callee called on its arguments' values
+(abi:host plan-with pyrt:plan-with 2)
+(abi:host isinstance-fixed pyrt:isinstance-fixed 2)  ; isinstance(X, T) for every value of X's form, or (m:none)
 (abi:host init-result-error pyrt:init-result-error 1)  ; an __init__ that answered other than None
 (abi:host after-collection pyrt:after-collection 0)    ; the heap collected: the host's caches by id forgotten
 
@@ -149,12 +165,18 @@
 (abi:fault "SystemError" "Fatal Python error")
 ; Lowered modules: the lowering's entry (a module's code to its C text and
 ; tables, native/rule_components/rc_lowered_module.h), the directory under the
-; tree its compiled shared objects are kept in, and the environment's
-; settings, PREFIX_CACHE_DIR (another directory for them), PREFIX_KEEP_C (the
-; C text kept beside them), PREFIX_CC (the C compiler) and PREFIX_MODE
-; ("machine": no module run natively).
+; tree its compiled shared objects are kept in, the directory under the tree
+; the build keeps the objects of the images it writes in (the prelude's and
+; the held modules'), the root under which an image keeps a module's lowered
+; tables (the term lowered, below), and the environment's settings,
+; PREFIX_CACHE_DIR (another directory for them), PREFIX_KEEP_C (the C text
+; kept beside them), PREFIX_CC (the C compiler) and PREFIX_MODE ("machine": no
+; module run natively; "eager": every imported module lowered and compiled at
+; its import, as the main module is, instead of when it has paid for it).
 (abi:lowering cetta_py_lower_module)
 (abi:cache "runtime/cache/python")
+(abi:build-cache "runtime/generated/python/native")
+(abi:image-root "native")
 (abi:environment CETTA_PY)
 ; The host's state that holds its heap (a heap number of heap:load / heap:new).
 (abi:heap-state &py-store)
@@ -175,6 +197,7 @@
 (abi:term false m:false 0)
 (abi:term no-code m:none 0)         ; no lowered function
 (abi:term exit m:exit 1)            ; a module run to its end: its status
+(abi:term lowered m:lowered 3) ; a module's lowered tables: (m:lowered CONSTS SPANS OBJECT-NAME)
 (abi:term via m:via 2)              ; a store that is an operation: (m:via OPERATION FRAME)
 (abi:term entered c:entered 2)      ; a context manager entered: (c:entered EXIT VALUE)
 (abi:term no-exc c:no-exc 0)        ; a with left without an exception
@@ -193,6 +216,10 @@
 (abi:representation host-only lazy "a lazy import's placeholder, (py:obj (lazy ID)): only the runtime reads it")
 (abi:representation range py:range "a range, (py:range START STOP STEP)")
 (abi:representation tuple py:tuple "a tuple, (py:tuple ITEM...): a value, not in the heap")
+(abi:representation bytes py:Bytes "bytes, (py:Bytes VIEW): VIEW a string of one code point 0..255 per byte")
+(abi:representation object py:obj "a program's object, (py:obj ID): ID the heap's record")
+(abi:representation object-class class "the field of an object's record that holds its type")
+(abi:representation cell py:cell "a cell, (py:cell ID): ID the heap's cell of its content")
 (abi:representation loop-iterator native:iter "a loop's own iterator over a range or a list, (native:iter K): the runtime keeps it while only the loop's temporary holds it")
 ; The heap's references, for its collector: a value (HEAD ID ...) whose HEAD is
 ; one of these refers to the heap's object ID, and so does the number a record
@@ -207,7 +234,8 @@
 ; the table's order.  Each takes the runtime's state (NativeVM *vm) first, then
 ; its PARAMETERS, each a name and a C type.  A REALIZATION is
 ;   (lane)                 the native lane's own (rc_native_lane.h: nh_NAME)
-;   (fast F R)             the native lane's fast path nh_fast_F first, then R
+;   (fast F R)             the native lane's fast path nh_fast_F first, then R (which
+;                          may be another fast path)
 ;   (evaluate FORM [locals]) the core operation FORM evaluated (host eval) in
 ;                          the operation's frame NF, or the innermost when it
 ;                          has none; locals: the frame's locals put in the heap
@@ -241,16 +269,19 @@
 (abi:operation load_vec_local "NativeRet" ((nf "NativeFrame *") (slot "int64_t")) (lane))
 (abi:operation load_vec_tmp "NativeRet" ((nf "NativeFrame *") (slot "int64_t")) (lane))
 (abi:operation store_vec_slot "void" ((nf "NativeFrame *") (slot "int64_t") (v "NativeWord")) (lane))
-(abi:operation load_cell "NativeRet" ((nf "NativeFrame *") (slot "int64_t")) (atom (c:cell (int slot)) locals))
+(abi:operation load_cell "NativeRet" ((nf "NativeFrame *") (slot "int64_t"))
+  (fast cell-get (atom (c:cell (int slot)) locals)))
 (abi:operation load_cellref "NativeRet" ((nf "NativeFrame *") (slot "int64_t")) (lane))
 (abi:operation store_cell "void" ((nf "NativeFrame *") (slot "int64_t") (v "NativeWord"))
-  (store (c:cell (int slot)) (word v) locals))
+  (fast cell-put (store (c:cell (int slot)) (word v) locals)))
+; a new cell holding V (a direct call's cell of a captured local: MAKE_CELL)
+(abi:operation make_cell "NativeWord" ((v "NativeWord")) (lane))
 (abi:operation load_global "NativeRet" ((nf "NativeFrame *") (name "Atom *") (ic "NativeGlobalIC *"))
-  (fast global-get (atom (c:global (atom name)))))
+  (fast global-get (fast global-builtin (atom (c:global (atom name))))))
 (abi:operation store_global "void" ((nf "NativeFrame *") (name "Atom *") (v "NativeWord"))
   (fast global-put (store (c:global (atom name)) (word v))))
 (abi:operation load_name "NativeRet" ((nf "NativeFrame *") (name "Atom *") (rc "MutReadCache *"))
-  (fast name-get (atom (c:name (atom name)))))
+  (fast name-get (fast name-builtin (atom (c:name (atom name))))))
 (abi:operation store_name "NativeRet" ((nf "NativeFrame *") (name "Atom *") (v "NativeWord") (ac "MutAddCache *"))
   (fast name-put (store (c:name (atom name)) (word v))))
 (abi:operation load_dict_or_cell "NativeRet" ((nf "NativeFrame *") (slot "int64_t") (name "Atom *"))
@@ -318,10 +349,16 @@
 (abi:operation handled_now "NativeRet" () (ask handled-now))
 (abi:operation handle_push "void" ((exc "Atom *")) (do handle (atom exc)))
 (abi:operation handle_pop "void" () (do unhandle))
-(abi:operation before_with "NativeRet" ((nf "NativeFrame *") (m_atom "Atom *") (exit_out "Atom **"))
-  (enter before-with exit_out (atom m_atom) (frame locals)))
-(abi:operation with_exit "NativeRet" ((exit_fn "Atom *") (exc_or_null "Atom *") (suppress_out "bool *"))
-  (leave with-exit suppress_out exc_or_null (atom exit_fn) (exc-or-none exc_or_null)))
+; with M: entered by the plan made for M's class (its __enter__ called; *PLAN_OUT
+; the plan, which leaves it), else by the host (*EXIT_OUT its bound __exit__);
+; left by that plan's __exit__ (with the manager first) or that bound one
+(abi:operation with_enter "NativeRet"
+  ((nf "NativeFrame *") (mgr "NativeWord") (ic "NativeAttrIC *") (exit_out "Atom **") (plan_out "void **"))
+  (lane))
+(abi:operation with_leave "NativeRet"
+  ((nf "NativeFrame *") (mgr "NativeWord") (exit_fn "Atom *") (plan "void *") (exc_or_null "Atom *")
+   (suppress_out "bool *"))
+  (lane))
 
 (abi:operation register_fn "void"
   ((code_atom "Atom *") (fn "NativeFn") (consts "Atom *const *") (spans "Atom *const *") (fast_call "uint8_t")) (lane))

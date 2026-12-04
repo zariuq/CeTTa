@@ -1,0 +1,6 @@
+-- The assembled calculus: an output and an input on one channel react.
+module Assembled.module
+sort Proc
+depth 1
+start {"Out"("A"), "In"("A", "Zero")}
+target {"Zero"}

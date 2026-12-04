@@ -1,0 +1,2 @@
+-- a rule that fires on a restriction in a bag, which no representative holds: the samples miss a class.
+case ccs_scope_forget

@@ -10,10 +10,34 @@ static Slot *slot;              /* open addressing, power-of-two capacity; the h
 static size_t cap, count;
 static uint64_t bytes_live, bytes_since, ncollect, nfreed;
 static bool fresh, active;
-static T **nullary;             /* nullary[c]: the node of constructor c, made at first use */
-static size_t nnullary;
+T **rc_intern_nullary_tab;      /* nullary[c]: the node of constructor c, made at first use */
+size_t rc_intern_nnullary;
 static void (*on_collect[8])(void);
 static int non_collect;
+
+/* Slab bump allocator for small interned nodes (payload <= 64 bytes, 8-byte aligned):
+ * eliminates per-node malloc/free overhead and packs co-created nodes onto contiguous
+ * cache lines.  Dead slab nodes returned by rc_intern_collect go onto per-size-class
+ * freelists; rc_intern_free releases all slabs in O(#slabs). */
+#define RC_SLAB_MAX_PAYLOAD 64u
+#define RC_SLAB_NCLS ((RC_SLAB_MAX_PAYLOAD >> 3) + 1u)
+#define RC_SLAB_INIT_BYTES ((size_t)64 << 10)
+#define RC_SLAB_MAX_BYTES ((size_t)1 << 20)
+typedef struct RcISlab {
+    struct RcISlab *next;
+    size_t cap;
+    uint8_t data[];
+} RcISlab;
+static RcISlab *slabs;
+static uint8_t *slab_cur, *slab_end;
+static size_t slab_next_cap;
+static void *slab_free[RC_SLAB_NCLS];
+
+static inline size_t node_payload(const RcINode *x) {
+    return x->ctor == RC_INTERN_BYTES
+        ? ((size_t)x->n + 7u) & ~(size_t)7u
+        : ((size_t)x->n + (size_t)x->nslots) * sizeof(T *);
+}
 
 #define KEEP_BYTES ((uint64_t)64 << 20)
 
@@ -53,13 +77,46 @@ static void grow(void) {
     cap = ncap;
 }
 
-static RcINode *new_node(size_t payload) {
+static RcINode *new_node_slow(size_t payload) {
     size_t sz = sizeof(RcINode) + payload;
-    RcINode *x = malloc(sz);
-    if (!x) oom();
+    if (payload > RC_SLAB_MAX_PAYLOAD) {
+        RcINode *x = malloc(sz);
+        if (!x) oom();
+        return x;
+    }
+    size_t scap = slab_next_cap ? slab_next_cap : RC_SLAB_INIT_BYTES;
+    if (scap < sz) scap = sz;
+    RcISlab *s = malloc(sizeof(RcISlab) + scap);
+    if (!s) oom();
+    s->next = slabs;
+    s->cap = scap;
+    slabs = s;
+    slab_next_cap = scap < RC_SLAB_MAX_BYTES ? scap * 2u : RC_SLAB_MAX_BYTES;
+    slab_cur = s->data + sz;
+    slab_end = s->data + scap;
+    return (RcINode *)s->data;
+}
+
+static inline RcINode *new_node(size_t payload) {
+    size_t sz = sizeof(RcINode) + payload;
     bytes_live += sz;
     bytes_since += sz;
-    return x;
+    if (__builtin_expect(payload <= RC_SLAB_MAX_PAYLOAD, 1)) {
+        size_t cls = payload >> 3;
+        void *p = slab_free[cls];
+        if (__builtin_expect(p != NULL, 0)) {
+            void *next;
+            memcpy(&next, p, sizeof next);
+            slab_free[cls] = next;
+            return (RcINode *)p;
+        }
+        if (__builtin_expect(slab_cur != NULL && (size_t)(slab_end - slab_cur) >= sz, 1)) {
+            RcINode *x = (RcINode *)slab_cur;
+            slab_cur += sz;
+            return x;
+        }
+    }
+    return new_node_slow(payload);
 }
 
 static inline bool same_kids(T *const *a, T *const *b, uint32_t n) {
@@ -72,31 +129,138 @@ static inline bool same_kids(T *const *a, T *const *b, uint32_t n) {
 #ifndef RC_INTERN_FRONT_BITS
 #define RC_INTERN_FRONT_BITS 12
 #endif
-typedef struct { uint16_t c; uint16_t n; uint32_t h; T *k[3]; RcINode *x; } FrontEntry;
+#ifndef RC_INTERN_FRONT2_BITS
+#define RC_INTERN_FRONT2_BITS 14
+#endif
+typedef struct { uint16_t c; uint8_t n; uint8_t shared; uint32_t h; T *k[3]; RcINode *x; } FrontEntry;
+typedef struct { uint32_t h; uint16_t c; uint16_t shared; T *k0; T *k1; RcINode *x; } Front2;
 static FrontEntry front[(size_t)1 << RC_INTERN_FRONT_BITS];
-static void front_clear(void) { memset(front, 0, sizeof front); }
+static Front2 front2[(size_t)1 << RC_INTERN_FRONT2_BITS];
+static void front_clear(void) { memset(front, 0, sizeof front); memset(front2, 0, sizeof front2); }
+static inline uint32_t hash_node2(uint16_t c, T *k0, T *k1) {
+    uint64_t a = ((uint64_t)(uintptr_t)k0 ^ ((uint64_t)c * 0x9e3779b97f4a7c15ull)) * 0xff51afd7ed558ccdull;
+    uint64_t b = ((uint64_t)(uintptr_t)k1 ^ 0x517cc1b727220a95ull) * 0xc4ceb9fe1a85ec53ull;
+    uint64_t h = a ^ (b >> 27) ^ (b << 37);
+    h ^= h >> 33;
+    h *= 0x94d049bb133111ebull;
+    return (uint32_t)(h ^ (h >> 32));
+}
+#ifndef RC_INTERN_TRACK_DAG
+#define RC_INTERN_TRACK_DAG 1
+#endif
+T *rc_intern_node2(uint16_t c, T *k0, T *k1) {
+    if (__builtin_expect(!active, 0)) rc_intern_begin();
+    uint32_t h = hash_node2(c, k0, k1);
+    Front2 *f = &front2[h >> (32 - RC_INTERN_FRONT2_BITS)];
+    if (__builtin_expect(f->x != NULL && f->h == h && f->c == c && f->k0 == k0 && f->k1 == k1, 1)) {
+#if RC_INTERN_TRACK_DAG
+        if (__builtin_expect(!f->shared, 0)) { f->x->meta |= RC_INODE_SHARED; f->shared = 1; }
+#endif
+        return RC_IVAL(f->x);
+    }
+    if (__builtin_expect(2 * (count + 1) > cap, 0)) grow();
+    size_t mask = cap - 1;
+    size_t j = h & mask;
+    for (; slot[j].node; j = (j + 1) & mask) {
+        if (slot[j].hash == h) {
+            RcINode *x = slot[j].node;
+            if (x->ctor == c && x->n == 2u && x->kid[0] == k0 && x->kid[1] == k1) {
+#if RC_INTERN_TRACK_DAG
+                if (__builtin_expect(!(x->meta & RC_INODE_SHARED), 0)) x->meta |= RC_INODE_SHARED;
+                f->shared = 1;
+#endif
+                f->h = h; f->c = c; f->k0 = k0; f->k1 = k1; f->x = x;
+                return RC_IVAL(x);
+            }
+        }
+    }
+    uint8_t ns = rc_ctor_slots[c];
+    RcINode *x = new_node((2u + ns) * sizeof(T *));
+#if RC_INTERN_TRACK_DAG
+    uint32_t max_h = 0;
+    if (RC_IS_INODE(k0)) {
+        RcINode *ch = RC_INODE(k0);
+        uint32_t m = ch->meta;
+        max_h = m & RC_INODE_H_MASK;
+        if (!(m & RC_INODE_SHARED))
+            ch->meta = (m & RC_INODE_USED1) ? (m | RC_INODE_SHARED) : (m | RC_INODE_USED1);
+    }
+    if (RC_IS_INODE(k1)) {
+        RcINode *ch = RC_INODE(k1);
+        uint32_t m = ch->meta;
+        uint32_t ch_h = m & RC_INODE_H_MASK;
+        if (ch_h > max_h) max_h = ch_h;
+        if (!(m & RC_INODE_SHARED))
+            ch->meta = (m & RC_INODE_USED1) ? (m | RC_INODE_SHARED) : (m | RC_INODE_USED1);
+    }
+    x->meta = max_h < RC_INODE_H_MASK ? max_h + 1u : RC_INODE_H_MASK;
+#else
+    x->meta = 0;
+#endif
+    x->hash = h; x->ctor = c; x->mark = 0; x->nslots = ns; x->n = 2u;
+    x->kid[0] = k0; x->kid[1] = k1;
+    for (uint32_t i = 0; i < ns; i++) x->kid[2u + i] = NULL;
+    slot[j].hash = h; slot[j].node = x;
+    count++;
+    f->h = h; f->c = c; f->shared = 0; f->k0 = k0; f->k1 = k1; f->x = x;
+    return RC_IVAL(x);
+}
 T *rc_intern_node(uint16_t c, uint32_t n, T *const *kids) {
+    if (n == 2u) return rc_intern_node2(c, kids[0], kids[1]);
     if (!active) rc_intern_begin();
     uint32_t h = hash_node(c, n, kids);
     FrontEntry *f = &front[h >> (32 - RC_INTERN_FRONT_BITS)];
-    if (n <= 3 && f->x && f->h == h && f->c == c && f->n == n && same_kids(f->k, kids, n)) return RC_IVAL(f->x);
+    if (n <= 3 && f->x && f->h == h && f->c == c && f->n == n && same_kids(f->k, kids, n)) {
+#if RC_INTERN_TRACK_DAG
+        if (__builtin_expect(!f->shared, 0)) { f->x->meta |= RC_INODE_SHARED; f->shared = 1; }
+#endif
+        return RC_IVAL(f->x);
+    }
     if (2 * (count + 1) > cap) grow();
     size_t j = h & (cap - 1);
     for (; slot[j].node; j = (j + 1) & (cap - 1)) {
-        RcINode *x = slot[j].node;
-        if (slot[j].hash == h && x->ctor == c && x->n == n && same_kids(x->kid, kids, n)) {
-            if (n <= 3) { f->c = c; f->n = (uint16_t)n; f->h = h; for (uint32_t i = 0; i < n; i++) f->k[i] = kids[i]; f->x = x; }
-            return RC_IVAL(x);
+        if (slot[j].hash == h) {
+            RcINode *x = slot[j].node;
+            if (x->ctor == c && x->n == n && same_kids(x->kid, kids, n)) {
+#if RC_INTERN_TRACK_DAG
+                if (!(x->meta & RC_INODE_SHARED)) x->meta |= RC_INODE_SHARED;
+                if (n <= 3) f->shared = 1;
+#endif
+                if (n <= 3) { f->c = c; f->n = (uint8_t)n; f->h = h; for (uint32_t i = 0; i < n; i++) f->k[i] = kids[i]; f->x = x; }
+                return RC_IVAL(x);
+            }
         }
     }
     uint8_t ns = rc_ctor_slots[c];
     RcINode *x = new_node((n + ns) * sizeof(T *));
-    x->hash = h; x->ctor = c; x->mark = 0; x->nslots = ns; x->n = n; x->pad2 = 0;
+#if RC_INTERN_TRACK_DAG
+    uint32_t max_h = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        if (RC_IS_INODE(kids[i])) {
+            RcINode *ch = RC_INODE(kids[i]);
+            uint32_t m = ch->meta;
+            uint32_t ch_h = m & RC_INODE_H_MASK;
+            if (ch_h > max_h) max_h = ch_h;
+            if (!(m & RC_INODE_SHARED))
+                ch->meta = (m & RC_INODE_USED1) ? (m | RC_INODE_SHARED) : (m | RC_INODE_USED1);
+        }
+    }
+#endif
+    x->hash = h; x->ctor = c; x->mark = 0; x->nslots = ns; x->n = n;
+    uint32_t diag = 0u;
+    if (n == 0u) diag = RC_INODE_DIAG;
+    else if (n == 3u && kids[0] == kids[1] && RC_IS_INODE(kids[2]) && (RC_INODE(kids[2])->meta & RC_INODE_DIAG))
+        diag = RC_INODE_DIAG;
+#if RC_INTERN_TRACK_DAG
+    x->meta = (n ? (max_h < RC_INODE_H_MASK ? max_h + 1u : RC_INODE_H_MASK) : 0u) | diag;
+#else
+    x->meta = diag;
+#endif
     if (n) memcpy(x->kid, kids, n * sizeof(T *));
     for (uint32_t i = 0; i < ns; i++) x->kid[n + i] = NULL;
     slot[j].hash = h; slot[j].node = x;
     count++;
-    if (n <= 3) { f->c = c; f->n = (uint16_t)n; f->h = h; for (uint32_t i = 0; i < n; i++) f->k[i] = kids[i]; f->x = x; }
+    if (n <= 3) { f->c = c; f->n = (uint8_t)n; f->shared = 0; f->h = h; for (uint32_t i = 0; i < n; i++) f->k[i] = kids[i]; f->x = x; }
     return RC_IVAL(x);
 }
 
@@ -111,7 +275,7 @@ T *rc_intern_bytes(const uint8_t *b, size_t n) {
         if (slot[j].hash == h && x->ctor == RC_INTERN_BYTES && x->n == n && (n == 0 || !memcmp(x->kid, b, n))) return RC_IVAL(x);
     }
     RcINode *x = new_node((n + 7) & ~(size_t)7);
-    x->hash = h; x->ctor = RC_INTERN_BYTES; x->mark = 0; x->nslots = 0; x->n = (uint32_t)n; x->pad2 = 0;
+    x->hash = h; x->ctor = RC_INTERN_BYTES; x->mark = 0; x->nslots = 0; x->n = (uint32_t)n; x->meta = 0;
     if (n) memcpy(x->kid, b, n);
     slot[j].hash = h; slot[j].node = x;
     count++;
@@ -119,16 +283,16 @@ T *rc_intern_bytes(const uint8_t *b, size_t n) {
 }
 
 T *rc_intern_nullary(uint16_t c) {
-    if (c < nnullary && nullary[c]) return nullary[c];
-    if (c >= nnullary) {
+    if (c < rc_intern_nnullary && rc_intern_nullary_tab[c]) return rc_intern_nullary_tab[c];
+    if (c >= rc_intern_nnullary) {
         size_t nn = (size_t)c + 64;
-        T **a = realloc(nullary, nn * sizeof *a);
+        T **a = realloc(rc_intern_nullary_tab, nn * sizeof *a);
         if (!a) oom();
-        memset(a + nnullary, 0, (nn - nnullary) * sizeof *a);
-        nullary = a;
-        nnullary = nn;
+        memset(a + rc_intern_nnullary, 0, (nn - rc_intern_nnullary) * sizeof *a);
+        rc_intern_nullary_tab = a;
+        rc_intern_nnullary = nn;
     }
-    return nullary[c] = rc_intern_node(c, 0, NULL);
+    return rc_intern_nullary_tab[c] = rc_intern_node(c, 0, NULL);
 }
 
 /* ---- collection ---- */
@@ -174,7 +338,7 @@ void rc_intern_collect(int nroots) {
     front_clear();
     for (int i = 0; i < non_collect; i++) on_collect[i]();
     rc_walk_live(nroots, mark_value, NULL);
-    for (size_t c = 0; c < nnullary; c++) if (nullary[c]) mark_value(nullary[c], NULL);
+    for (size_t c = 0; c < rc_intern_nnullary; c++) if (rc_intern_nullary_tab[c]) mark_value(rc_intern_nullary_tab[c], NULL);
     if (rc_intern_held_hook) rc_intern_held_hook(mark_held);
     size_t live = 0;
     for (size_t i = 0; i < cap; i++) if (slot[i].node && slot[i].node->mark) live++;
@@ -186,13 +350,22 @@ void rc_intern_collect(int nroots) {
         RcINode *x = slot[i].node;
         if (!x) continue;
         if (!x->mark) {
-            size_t sz = sizeof(RcINode) + (x->ctor == RC_INTERN_BYTES ? ((x->n + 7) & ~(size_t)7) : (x->n + x->nslots) * sizeof(T *));
+            size_t payload = node_payload(x);
+            size_t sz = sizeof(RcINode) + payload;
             bytes_live -= sz;
             nfreed++;
-            free(x);
+            if (payload <= RC_SLAB_MAX_PAYLOAD) {
+                size_t cls = payload >> 3;
+                void *next = slab_free[cls];
+                memcpy(x, &next, sizeof next);
+                slab_free[cls] = x;
+            } else {
+                free(x);
+            }
             continue;
         }
         x->mark = 0;
+        x->meta &= ~RC_INODE_LAW_MASK;
         for (uint32_t k = 0; k < x->nslots; k++) x->kid[x->n + k] = NULL;   /* the memo slots are caches */
         size_t j = x->hash & (ncap - 1);
         while (ns[j].node) j = (j + 1) & (ncap - 1);
@@ -220,13 +393,25 @@ void rc_intern_free(void) {
     if (!active) return;
     front_clear();
     for (int i = 0; i < non_collect; i++) on_collect[i]();
-    for (size_t i = 0; i < cap; i++) free(slot[i].node);
+    for (size_t i = 0; i < cap; i++) {
+        RcINode *x = slot[i].node;
+        if (x && node_payload(x) > RC_SLAB_MAX_PAYLOAD) free(x);
+    }
+    for (RcISlab *s = slabs; s; ) {
+        RcISlab *next = s->next;
+        free(s);
+        s = next;
+    }
+    slabs = NULL;
+    slab_cur = slab_end = NULL;
+    slab_next_cap = 0;
+    memset(slab_free, 0, sizeof slab_free);
     free(slot);
     slot = NULL;
     cap = count = 0;
-    free(nullary);
-    nullary = NULL;
-    nnullary = 0;
+    free(rc_intern_nullary_tab);
+    rc_intern_nullary_tab = NULL;
+    rc_intern_nnullary = 0;
     bytes_live = bytes_since = 0;
     active = false;
     epoch++;

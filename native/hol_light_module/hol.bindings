@@ -19,6 +19,12 @@
 (rep "Tms" intern)
 (rep "TyPairs" intern)
 (rep "TmPairs" intern)
+(rep "Strs" intern)
+(rep "Std" intern)
+(rep "TyCons" intern)
+(rep "Cons" intern)
+(rep "OptNat" intern)
+(rep "OptTy" intern)
 (rep "Table" array-table "hl:table" "hl:tleaf" "hl:tnode" "hl:c-none")
 
 ; names: interned byte strings
@@ -46,9 +52,12 @@
 ; memoised judgments: compiled from the module's rules, results kept per interned arguments
 (memo "type_of" "hl:type-of" "proved" "type-of is a function of an interned term: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection")
 (memo "alphaorder" "hl:alphaorder" "proved" "alphaorder is a function of two interned terms: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection")
+(memo "orda" "hl:orda" dag "proved" "orda is a function of an interned binder environment and two interned terms: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection")
 (memo "inst" "hl:inst" "proved" "inst is a function of an interned instantiation and an interned term: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection")
-(memo "vsubst recursion" "hl:vsubst-rec" "proved" "vsubst-rec is a function of an interned substitution and an interned term: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection")
+(memo "vsubst recursion" "hl:vsubst-rec" dag "proved" "vsubst-rec is a function of an interned substitution and an interned term: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection")
 (memo "type_subst" "hl:type-subst" "proved" "type_subst is a function of an interned instantiation and an interned type: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection")
 
 ; laws
 (law "term list equality, reflexive" "hl:tms-eq" "hl:yes" "proved" "tmsEq_refl, fastPath_sound")
+(law "alphaorder, reflexive" "hl:alphaorder" (refl-intern "hl:eq") "checked" "cached per-node reflexivity on interned Term: set only after hl:alphaorder(a,a) returns hl:eq, preserving failure on malformed Abs; model: RuleModuleAlphaOrder.compiledOrder_exact, order_eq_iff")
+(law "orda, diagonal reflexive" "hl:orda" (diag-refl "hl:eq") "checked" "cached per-node reflexivity under diagonal binder env (forall (x,y) in env, x = y): set only after hl:orda(env,a,a) returns hl:eq, preserving failure on malformed Abs; model: RuleModuleAlphaOrder.compiledOrder_exact, order_eq_iff")

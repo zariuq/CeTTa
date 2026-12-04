@@ -1,0 +1,5 @@
+-- must over two targets each: from two, the run meets four and never one; no, where it ends.
+module Clock.module
+sort Time
+start "Two"
+observe (observe (target (term "\"One\"")) (target (term "\"Four\"")) (modality must) (returned witness))

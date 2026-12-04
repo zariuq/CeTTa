@@ -1,0 +1,5 @@
+-- any of two targets along =>+: two is.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Two\"")) (target (term "\"One\"")) (combine any) (arrow =>+))

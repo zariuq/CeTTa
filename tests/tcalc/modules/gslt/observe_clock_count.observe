@@ -1,0 +1,5 @@
+-- the count of terms the clock reaches: three, once the run is explored.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (pattern "$t")) (returned count))

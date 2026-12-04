@@ -2712,6 +2712,21 @@ static bool nth_least_state(Explorer *x, uint32_t *states, size_t n, size_t k, u
     return true;
 }
 
+/* Whether state q holds a halt row, its rows listed in x->listed: 1, 0, or
+ * -1 when memory ran out. */
+static int state_halted(Explorer *x, uint32_t q) {
+    if (!x->program.halts) return 0;
+    TcState s = state_at(&x->states, q);
+    x->listed_len = 0;
+    if (!store_rows(&x->trie, &x->places, x->terms, s.rows, x->states.loose + s.loose,
+                    x->states.shape + s.loose, s.looses, &x->listed, &x->listed_len, &x->listed_cap))
+        return -1;
+    int halted = 0;
+    for (size_t i = 0; !halted && i < x->listed_len; i++)
+        for (size_t h = 0; !halted && h < x->program.halts; h++) halted = x->listed[i] == x->program.halt[h];
+    return halted;
+}
+
 /* observe run: from state q, each step to the successor the schedule picks of
  * those in the structural order (the runner's: canonical, the first; rotating,
  * the n-th at the n-th step), listing each state of the run in turn.  The run
@@ -2735,6 +2750,12 @@ static bool run_path(Explorer *x, TcOutcomes *o, uint32_t q, bool *finished) {
     if (!list_table_state(o, x, q, false, 0)) {
         run_visits_free(&visits);
         return false;
+    }
+    int halted = state_halted(x, q);
+    if (halted) {   /* a halt row: the run ends here */
+        *finished = halted > 0;
+        run_visits_free(&visits);
+        return halted > 0;
     }
     ok = expand(x, q, &next);
     if (!ok || next.budget_out) {
@@ -2764,6 +2785,8 @@ static bool run_path(Explorer *x, TcOutcomes *o, uint32_t q, bool *finished) {
         if (again < 0) { ok = false; break; }
         if (again) { o->cyclic = true; *finished = true; break; }
         if (!(ok = list_table_state(o, x, q, false, 0))) break;
+        int stop = state_halted(x, q);
+        if (stop) { ok = stop > 0; *finished = ok; break; }   /* a halt row: the run ends here */
         if (!(ok = expand(x, q, &next)) || next.budget_out) break;
     }
     run_visits_free(&visits);
@@ -2808,12 +2831,16 @@ typedef struct {
 } Exploration;
 
 /* Expands state q: its successors are its steps, and q is listed when it has
- * none (an outcome) or when it is ambiguous (unique). */
+ * none (an outcome), when it holds a halt row (an outcome, not expanded) or
+ * when it is ambiguous (unique). */
 static RunExpansion explore_state(void *lane, uint32_t q, RunGraph *g) {
     Exploration *e = lane;
     Explorer *x = e->x;
     Successors *next = &e->next;
     if (!spend(x)) return RUN_STOP;
+    int halted = state_halted(x, q);
+    if (halted < 0) return RUN_FAILED;
+    if (halted) return run_steps(g, NULL, 0) && list_table_state(e->o, x, q, false, 0) ? RUN_EXPANDED : RUN_FAILED;
     if (!expand(x, q, next)) return RUN_FAILED;
     if (next->budget_out) return RUN_STOP;   /* partly expanded: neither outcome nor steps */
     if (x->how.store == TC_STORE_SET && next->len) {   /* a firing that changes nothing is no step */

@@ -1,0 +1,5 @@
+-- #0 in an empty supplied context is outside the agreement (an index beyond the context), so it is unified.
+module Rho.module
+term #0
+sort Name
+typing check-when-scoped

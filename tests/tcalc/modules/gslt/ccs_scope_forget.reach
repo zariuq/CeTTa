@@ -1,0 +1,6 @@
+-- CCS with a rule that forgets a restriction standing in a bag: it fires here, beside a tau.
+module CCSScopeRule.module
+sort Proc
+depth 1
+start {"CNu"(^."CSum"({"CAct"(#0, "CNil")})), "CSum"({"CTau"("CNil")})}
+target {"CNil", "CSum"({"CTau"("CNil")})}

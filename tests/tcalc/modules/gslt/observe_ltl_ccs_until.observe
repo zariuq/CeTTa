@@ -1,0 +1,5 @@
+-- by classes: every run holds the start's class until 0.
+module CCS.module
+sort Proc
+start "CNu"(^.{"CNu"(^."CSum"({"CAct"(#1, "CNil")})), "CSum"({"CCoAct"(#0, "CNil")})})
+observe (observe (ltl (until (term "\"CNu\"(^.{\"CNu\"(^.\"CSum\"({\"CAct\"(#1, \"CNil\")})), \"CSum\"({\"CCoAct\"(#0, \"CNil\")})})") (term "\"CNil\""))) (modality must))

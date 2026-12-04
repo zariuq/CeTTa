@@ -1,0 +1,5 @@
+-- invariant: four is a violation the clock reaches, with the path to it.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Four\"")) (modality invariant) (returned path))

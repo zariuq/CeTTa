@@ -1,0 +1,5 @@
+-- a formula within one move: one and then two, a good prefix one move long.
+module Clock.module
+sort Time
+start "One"
+observe (observe (ltl (then (term "\"One\"") (term "\"Two\""))) (modality (bounded 1)))

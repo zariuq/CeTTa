@@ -3402,6 +3402,92 @@ def _int_getnewargs(self):
     return (int(_cetta_base(self)),)
 
 
+_bytes_type = bytes
+
+
+def _byteorder_little(fname, byteorder):
+    # int_to_bytes_impl, int_from_bytes_impl: "little" or "big", a str
+    if type(byteorder) is not str and not isinstance(byteorder, str):
+        raise TypeError(fname + "() argument 'byteorder' must be str, not " + _type_name(type(byteorder)))
+    if byteorder == "little":
+        return True
+    if byteorder == "big":
+        return False
+    raise ValueError("byteorder must be either 'little' or 'big'")
+
+
+def _int_to_bytes(self, length=1, byteorder="big", *, signed=False):
+    # int_to_bytes_impl: LENGTH bytes (a Py_ssize_t), two's complement when
+    # SIGNED (_PyLong_AsByteArray's overflow errors)
+    n = int(_cetta_base(self))
+    length = _index(length)
+    if length > 9223372036854775807 or length < -9223372036854775808:
+        raise OverflowError("Python int too large to convert to C ssize_t")
+    little = _byteorder_little("to_bytes", byteorder)
+    if length < 0:
+        raise ValueError("length cannot be negative")
+    signed = bool(signed)
+    if n < 0 and not signed:
+        raise OverflowError("can't convert negative int to unsigned")
+    bits = 8 * length
+    if signed:
+        fits = -(1 << (bits - 1)) <= n < (1 << (bits - 1)) if bits else n == 0
+    else:
+        fits = n < (1 << bits)
+    if not fits:
+        raise OverflowError("int too big to convert")
+    if n < 0:
+        n += 1 << bits
+    return _cetta_int_to_bytes(n, length, 1 if little else 0)
+
+
+def _int_from_bytes(cls, bytes, byteorder="big", *, signed=False):
+    # int_from_bytes_impl: the bytes (PyObject_Bytes) read in BYTEORDER, two's
+    # complement when SIGNED; a subclass's instance made from the int
+    little = _byteorder_little("from_bytes", byteorder)
+    if type(bytes) is _bytes_type:
+        data = bytes
+    elif _mro_lookup(type(bytes), "__bytes__") is _NULL and _bview(bytes) is _NULL and (
+            isinstance(bytes, (str, int)) or _mro_lookup(type(bytes), "__index__") is not _NULL):
+        # PyObject_Bytes: neither a str nor a number is read as bytes
+        raise TypeError("cannot convert '" + _type_name(type(bytes)) + "' object to bytes")
+    else:
+        data = _bytes_type(bytes)
+    n = _cetta_int_from_bytes(_cetta_bytes_view(data), 1 if little else 0)
+    if signed and data and (data[-1] if little else data[0]) & 128:
+        n -= 1 << (8 * len(data))
+    if cls is not int:
+        return cls(n)
+    return n
+
+
+def _range_count(self, value, /):
+    # range_count: an int (exactly, or a bool) by the range's arithmetic; any
+    # other value by iterating (_PySequence_IterSearch, PY_ITERSEARCH_COUNT)
+    if type(value) is int or type(value) is bool:
+        return 1 if value in self else 0
+    n = 0
+    for x in self:
+        if x is value or x == value:
+            n += 1
+    return n
+
+
+def _range_index(self, value, /):
+    # range_index: an int's position by the arithmetic; any other value's by
+    # iterating (PY_ITERSEARCH_INDEX)
+    if type(value) is int or type(value) is bool:
+        if value in self:
+            return (value - self.start) // self.step
+        raise ValueError("range.index(x): x not in range")
+    i = 0
+    for x in self:
+        if x is value or x == value:
+            return i
+        i += 1
+    raise ValueError("sequence.index(x): x not in sequence")
+
+
 def _float_conjugate(self):
     return _cetta_base(self)
 
@@ -4219,54 +4305,9 @@ _U_NUMERIC = (1 << 36) | (1 << 37) | (1 << 38)
 _U_SPACE = (1 << 22) | (1 << 39) | (1 << 40) | (1 << 41)
 
 
-def _str_arg(x):
-    if not isinstance(x, str):
-        raise TypeError("must be str, not " + _type_name(type(x)))
-    return _cetta_base(x)
-
-
-def _str_named_arg(x, fname, n):
-    # an Argument Clinic str argument
-    if not isinstance(x, str):
-        raise TypeError(fname + "() argument " + str(n) + " must be str, not " + _type_name(type(x)))
-    return _cetta_base(x)
-
-
-def _str_rfind_text(s, sub):
-    # the last place SUB begins in S, else -1
-    return _cetta_str_rfind(sub, s)
-
-
-def _slice_bounds(start, end, length):
-    # ADJUST_INDICES: start and end (None, or by __index__) within the string
-    start = 0 if start is None else _index(start)
-    end = length if end is None else _index(end)
-    if end > length:
-        end = length
-    elif end < 0:
-        end += length
-        if end < 0:
-            end = 0
-    if start < 0:
-        start += length
-        if start < 0:
-            start = 0
-    return start, end
-
-
-def _str_isalpha(self):
-    s = _cetta_base(self)
-    return s != "" and _cetta_str_props_all(_U_LETTER, s)
-
-
 def _str_isdecimal(self):
     s = _cetta_base(self)
     return s != "" and _cetta_str_props_all(_U_DECIMAL, s)
-
-
-def _str_isdigit(self):
-    s = _cetta_base(self)
-    return s != "" and _cetta_str_props_all(_U_DIGIT, s)
 
 
 def _str_isnumeric(self):
@@ -4274,56 +4315,9 @@ def _str_isnumeric(self):
     return s != "" and _cetta_str_props_all(_U_NUMERIC, s)
 
 
-def _str_isalnum(self):
-    s = _cetta_base(self)
-    return s != "" and _cetta_str_props_all(_U_LETTER | _U_NUMERIC, s)
-
-
-def _str_isspace(self):
-    s = _cetta_base(self)
-    return s != "" and _cetta_str_props_all(_U_SPACE, s)
-
-
 def _str_isprintable(self):
     # an empty string is printable; so is a space, no other separator
     return not _cetta_str_props_any(_U_NOT_PRINTABLE, _cetta_base(self).replace(" ", ""))
-
-
-def _str_isascii(self):
-    return _cetta_str_is_ascii(_cetta_base(self))
-
-
-def _str_islower(self):
-    # a lowercase letter, and no uppercase or titlecase one
-    s = _cetta_base(self)
-    return _cetta_str_props_any(_U_LOWER, s) and not _cetta_str_props_any(_U_UPPER | _U_LT, s)
-
-
-def _str_isupper(self):
-    s = _cetta_base(self)
-    return _cetta_str_props_any(_U_UPPER, s) and not _cetta_str_props_any(_U_LOWER | _U_LT, s)
-
-
-def _str_istitle(self):
-    # an uppercase or titlecase letter only after an uncased character, a
-    # lowercase one only after a cased one; at least one cased
-    cased = False
-    previous_is_cased = False
-    for c in _cetta_base(self):
-        p = _cetta_code_props(ord(c))
-        if p & (_U_UPPER | _U_LT):
-            if previous_is_cased:
-                return False
-            previous_is_cased = True
-            cased = True
-        elif p & _U_LOWER:
-            if not previous_is_cased:
-                return False
-            previous_is_cased = True
-            cased = True
-        else:
-            previous_is_cased = False
-    return cased
 
 
 def _str_isidentifier(self):
@@ -4336,338 +4330,8 @@ def _str_isidentifier(self):
     return _cetta_str_props_all(_U_XID_CONTINUE, s[1:])
 
 
-def _str_upper(self):
-    return _cetta_str_case("upper", _cetta_base(self))
-
-
-def _str_lower(self):
-    return _cetta_str_case("lower", _cetta_base(self))
-
-
 def _str_casefold(self):
     return _cetta_str_case("fold", _cetta_base(self))
-
-
-def _final_sigma(s, i):
-    # handle_capital_sigma: a cased letter before it, past case-ignorable
-    # ones, and none after it
-    j = i - 1
-    while j >= 0 and _cetta_code_props(ord(s[j])) & _U_CASE_IGNORABLE:
-        j -= 1
-    if j < 0 or not (_cetta_code_props(ord(s[j])) & _U_CASED):
-        return False
-    j = i + 1
-    n = len(s)
-    while j < n and _cetta_code_props(ord(s[j])) & _U_CASE_IGNORABLE:
-        j += 1
-    return j == n or not (_cetta_code_props(ord(s[j])) & _U_CASED)
-
-
-def _lower_at(s, i):
-    # the lowercase of S[I], a capital sigma by its context
-    c = s[i]
-    if c == "Σ":
-        return "ς" if _final_sigma(s, i) else "σ"
-    return _cetta_str_case("lower", c)
-
-
-def _str_swapcase(self):
-    # do_swapcase: an uppercase letter lowered, a lowercase one raised
-    s = _cetta_base(self)
-    out = []
-    i = 0
-    for c in s:
-        p = _cetta_code_props(ord(c))
-        if p & _U_UPPER:
-            out.append(_lower_at(s, i))
-        elif p & _U_LOWER:
-            out.append(_cetta_str_case("upper", c))
-        else:
-            out.append(c)
-        i += 1
-    return "".join(out)
-
-
-def _str_title(self):
-    # do_title: a letter after an uncased character titled, after a cased
-    # one lowered
-    s = _cetta_base(self)
-    out = []
-    previous_is_cased = False
-    i = 0
-    for c in s:
-        out.append(_lower_at(s, i) if previous_is_cased else _cetta_str_case("title", c))
-        previous_is_cased = bool(_cetta_code_props(ord(c)) & _U_CASED)
-        i += 1
-    return "".join(out)
-
-
-def _str_capitalize(self):
-    # do_capitalize: the first character titled, the others lowered
-    s = _cetta_base(self)
-    if s == "":
-        return ""
-    if "Σ" not in s:
-        return _cetta_str_case("title", s[0]) + _cetta_str_case("lower", s[1:])
-    out = [_cetta_str_case("title", s[0])]
-    i = 1
-    while i < len(s):
-        out.append(_lower_at(s, i))
-        i += 1
-    return "".join(out)
-
-
-def _fill_char(fillchar):
-    # convert_uc
-    if not isinstance(fillchar, str):
-        raise TypeError("The fill character must be a unicode character, not " + _type_name(type(fillchar)))
-    fillchar = _cetta_base(fillchar)
-    if len(fillchar) != 1:
-        raise TypeError("The fill character must be exactly one character long")
-    return fillchar
-
-
-def _str_center(self, width, fillchar=" ", /):
-    s = _cetta_base(self)
-    width = _index(width)
-    fill = _fill_char(fillchar)
-    marg = width - len(s)
-    if marg <= 0:
-        return s
-    left = marg // 2 + (marg & width & 1)
-    return fill * left + s + fill * (marg - left)
-
-
-def _str_ljust(self, width, fillchar=" ", /):
-    s = _cetta_base(self)
-    width = _index(width)
-    fill = _fill_char(fillchar)
-    return s if len(s) >= width else s + fill * (width - len(s))
-
-
-def _str_rjust(self, width, fillchar=" ", /):
-    s = _cetta_base(self)
-    width = _index(width)
-    fill = _fill_char(fillchar)
-    return s if len(s) >= width else fill * (width - len(s)) + s
-
-
-def _str_zfill(self, width, /):
-    # zeros on the left, after a leading sign
-    s = _cetta_base(self)
-    width = _index(width)
-    if len(s) >= width:
-        return s
-    fill = width - len(s)
-    if s and (s[0] == "+" or s[0] == "-"):
-        return s[0] + "0" * fill + s[1:]
-    return "0" * fill + s
-
-
-def _str_strip_by(self, chars, side, name):
-    s = _cetta_base(self)
-    if chars is None:
-        return _cetta_str_trim_props(_U_SPACE, side, s)
-    if not isinstance(chars, str):
-        raise TypeError(name + " arg must be None or str")
-    return _cetta_str_trim_chars(_cetta_base(chars), side, s)
-
-
-def _str_strip(self, chars=None, /):
-    return _str_strip_by(self, chars, "both", "strip")
-
-
-def _str_lstrip(self, chars=None, /):
-    return _str_strip_by(self, chars, "left", "lstrip")
-
-
-def _str_rstrip(self, chars=None, /):
-    return _str_strip_by(self, chars, "right", "rstrip")
-
-
-def _str_split(self, sep=None, maxsplit=-1):
-    # on runs of whitespace without SEP; else on SEP, which may not be empty;
-    # at most MAXSPLIT splits from the left
-    s = _cetta_base(self)
-    maxsplit = _index(maxsplit)
-    if sep is None:
-        return _cetta_str_split_ws(maxsplit, s)
-    if not isinstance(sep, str):
-        raise TypeError("must be str or None, not " + _type_name(type(sep)))
-    sep = _cetta_base(sep)
-    if sep == "":
-        raise ValueError("empty separator")
-    parts = _cetta_str_split(sep, s)
-    if maxsplit < 0 or len(parts) <= maxsplit + 1:
-        return parts
-    return parts[:maxsplit] + [sep.join(parts[maxsplit:])]
-
-
-def _str_rsplit(self, sep=None, maxsplit=-1):
-    # as split, the splits from the right
-    s = _cetta_base(self)
-    maxsplit = _index(maxsplit)
-    if sep is None:
-        return _cetta_str_rsplit_ws(maxsplit, s)
-    if not isinstance(sep, str):
-        raise TypeError("must be str or None, not " + _type_name(type(sep)))
-    sep = _cetta_base(sep)
-    if sep == "":
-        raise ValueError("empty separator")
-    parts = _cetta_str_split(sep, s)
-    if maxsplit < 0 or len(parts) <= maxsplit + 1:
-        return parts
-    keep = len(parts) - maxsplit
-    return [sep.join(parts[:keep])] + parts[keep:]
-
-
-def _str_find_in(s, sub, start, end):
-    # any_find_slice: the first place within [start, end), else -1
-    start, end = _slice_bounds(start, end, len(s))
-    if end - start < len(sub):
-        return -1
-    if sub == "":
-        return start
-    i = _cetta_str_find(sub, s[start:end])
-    return -1 if i < 0 else start + i
-
-
-def _str_rfind_in(s, sub, start, end):
-    start, end = _slice_bounds(start, end, len(s))
-    if end - start < len(sub):
-        return -1
-    if sub == "":
-        return end
-    i = _cetta_str_rfind(sub, s[start:end])
-    return -1 if i < 0 else start + i
-
-
-def _str_find(self, sub, start=None, end=None, /):
-    return _str_find_in(_cetta_base(self), _str_arg(sub), start, end)
-
-
-def _str_rfind(self, sub, start=None, end=None, /):
-    return _str_rfind_in(_cetta_base(self), _str_arg(sub), start, end)
-
-
-def _str_index(self, sub, start=None, end=None, /):
-    i = _str_find_in(_cetta_base(self), _str_arg(sub), start, end)
-    if i < 0:
-        raise ValueError("substring not found")
-    return i
-
-
-def _str_rindex(self, sub, start=None, end=None, /):
-    i = _str_rfind_in(_cetta_base(self), _str_arg(sub), start, end)
-    if i < 0:
-        raise ValueError("substring not found")
-    return i
-
-
-def _str_count(self, sub, start=None, end=None, /):
-    # the occurrences that do not overlap, within [start, end)
-    s = _cetta_base(self)
-    sub = _str_arg(sub)
-    start, end = _slice_bounds(start, end, len(s))
-    if end - start < len(sub):
-        return 0
-    if sub == "":
-        return end - start + 1
-    return len(_cetta_str_split(sub, s[start:end])) - 1
-
-
-def _str_replace(self, old, new, /, count=-1):
-    # at most COUNT occurrences of OLD, from the left; an empty OLD stands
-    # before each character and at the end
-    s = _cetta_base(self)
-    old = _str_named_arg(old, "replace", 1)
-    new = _str_named_arg(new, "replace", 2)
-    count = _index(count)
-    if old == "":
-        out = []
-        for c in s:
-            if count != 0:
-                out.append(new)
-                count -= 1
-            out.append(c)
-        if count != 0:
-            out.append(new)
-        return "".join(out)
-    parts = _cetta_str_split(old, s)
-    if count < 0 or count >= len(parts) - 1:
-        return new.join(parts)
-    return new.join(parts[:count + 1]) + old + old.join(parts[count + 1:])
-
-
-def _tailmatch(s, sub, start, end, at_end):
-    # tailmatch: SUB at the start (or the end) of [start, end)
-    start, end = _slice_bounds(start, end, len(s))
-    end -= len(sub)
-    if end < start:
-        return False
-    if sub == "":
-        return True
-    offset = end if at_end else start
-    return s[offset:offset + len(sub)] == sub
-
-
-def _str_tailmatch(self, affix, start, end, at_end, name):
-    s = _cetta_base(self)
-    if isinstance(affix, tuple):
-        for a in affix:
-            if not isinstance(a, str):
-                raise TypeError("tuple for " + name + " must only contain str, not " + _type_name(type(a)))
-            if _tailmatch(s, _cetta_base(a), start, end, at_end):
-                return True
-        return False
-    if not isinstance(affix, str):
-        raise TypeError(name + " first arg must be str or a tuple of str, not " + _type_name(type(affix)))
-    return _tailmatch(s, _cetta_base(affix), start, end, at_end)
-
-
-def _str_startswith(self, prefix, start=None, end=None, /):
-    return _str_tailmatch(self, prefix, start, end, False, "startswith")
-
-
-def _str_endswith(self, suffix, start=None, end=None, /):
-    return _str_tailmatch(self, suffix, start, end, True, "endswith")
-
-
-def _str_removeprefix(self, prefix, /):
-    s = _cetta_base(self)
-    if not isinstance(prefix, str):
-        raise TypeError("removeprefix() argument must be str, not " + _type_name(type(prefix)))
-    prefix = _cetta_base(prefix)
-    return s[len(prefix):] if s.startswith(prefix) else s
-
-
-def _str_removesuffix(self, suffix, /):
-    s = _cetta_base(self)
-    if not isinstance(suffix, str):
-        raise TypeError("removesuffix() argument must be str, not " + _type_name(type(suffix)))
-    suffix = _cetta_base(suffix)
-    return s[:len(s) - len(suffix)] if suffix and s.endswith(suffix) else s
-
-
-def _str_expandtabs(self, tabsize=8):
-    # a tab to the next column that is a multiple of TABSIZE; a line break
-    # starts the column count again
-    s = _cetta_base(self)
-    tabsize = _index(tabsize)
-    if "\t" not in s:
-        return s
-    out = []
-    column = 0
-    for c in s:
-        if c == "\t":
-            if tabsize > 0:
-                n = tabsize - column % tabsize
-                out.append(" " * n)
-                column += n
-        else:
-            out.append(c)
-            column = 0 if c == "\n" or c == "\r" else column + 1
-    return "".join(out)
 
 
 def _str_translate(self, table, /):
@@ -4729,50 +4393,30 @@ def _str_maketrans(x, y=_NULL, z=_NULL, /):
 _LINE_BREAKS = "\n\r\x0b\x0c\x1c\x1d\x1e\x85  "
 
 
-def _str_splitlines(self, keepends=False):
-    # at each line boundary, \r\n one boundary; the boundaries kept when
-    # keepends is true
-    s = _cetta_base(self)
-    lines = []
-    i = 0
-    n = len(s)
-    start = 0
-    while i < n:
-        c = s[i]
-        if c in _LINE_BREAKS:
-            end = i + 1
-            if c == "\r" and end < n and s[end] == "\n":
-                end += 1
-            lines.append(s[start:end] if keepends else s[start:i])
-            i = end
-            start = end
-        else:
-            i += 1
-    if start < n:
-        lines.append(s[start:])
-    return lines
+# str's family of the stringlib: a code point's classes and case mappings
+# from the Unicode data
+
+_STR_ARGS = {None: "must be str, not %T", "sub": "%F() argument 1 must be str, not %T",
+             "sep": "must be str or None, not %T", "chars": "%F arg must be None or str",
+             1: "%F() argument 1 must be str, not %T", 2: "%F() argument 2 must be str, not %T",
+             "affix": "%F() argument must be str, not %T", "tuple": "tuple for %F must only contain str, not %T",
+             "first": "%F first arg must be str or a tuple of str, not %T"}
 
 
-def _str_partition(self, sep, /):
-    s = _cetta_base(self)
-    sep = _str_arg(sep)
-    if sep == "":
-        raise ValueError("empty separator")
-    i = _cetta_str_find(sep, s)
-    if i < 0:
-        return (s, "", "")
-    return (s[:i], sep, s[i + len(sep):])
+def _str_text_arg(x, role, fname):
+    if not isinstance(x, str):
+        raise _arg_refused(_STR_ARGS, role, fname, x)
+    return _cetta_base(x)
 
 
-def _str_rpartition(self, sep, /):
-    s = _cetta_base(self)
-    sep = _str_arg(sep)
-    if sep == "":
-        raise ValueError("empty separator")
-    i = _cetta_str_rfind(sep, s)
-    if i < 0:
-        return ("", "", s)
-    return (s[:i], sep, s[i + len(sep):])
+def _str_fill(fillchar, fname):
+    # convert_uc
+    if not isinstance(fillchar, str):
+        raise TypeError("The fill character must be a unicode character, not " + _type_name(type(fillchar)))
+    fillchar = _cetta_base(fillchar)
+    if len(fillchar) != 1:
+        raise TypeError("The fill character must be exactly one character long")
+    return fillchar
 
 
 # ---------------------------------------------------------------- bytes
@@ -4790,7 +4434,7 @@ def _bview(x):
     return _cetta_buffer_view(x)
 
 
-def _bytes_like(x, fname):
+def _bytes_like(x, fname=None):
     v = _bview(x)
     if v is _NULL:
         raise TypeError("a bytes-like object is required, not '" + _type_name(type(x)) + "'")
@@ -5153,161 +4797,6 @@ def _bytearray_fromhex(cls, string, /):
     return r if cls is bytearray else cls(r)
 
 
-_BYTES_SPACE = " \t\n\r\x0b\x0c"
-
-
-def _ascii_view(v):
-    # the ASCII part of a bytes text: other bytes stand as uncased NULs
-    return v if _cetta_str_is_ascii(v) else "".join(c if c < "\x80" else chr(0) for c in v)
-
-
-def _bytes_method(name, kinds):
-    # a bytes method that is the str method on the text: KINDS gives each
-    # argument's kind, "b" bytes-like, "f" one fill byte, "o" as it is; a str
-    # result is made bytes again
-    def method(self, *args):
-        v = _bytes_like(self, name)
-        conv = []
-        for i in range(len(args)):
-            a = args[i]
-            k = kinds[i] if i < len(kinds) else "o"
-            if k == "b":
-                conv.append(_bytes_like(a, name))
-            elif k == "f":
-                f = _bview(a)
-                if f is _NULL or len(f) != 1:
-                    raise TypeError(name + "() argument " + str(i + 1) + " must be a byte string of length 1, not "
-                                    + _type_name(type(a)))
-                conv.append(f)
-            else:
-                conv.append(a)
-        r = getattr(str, name)(v, *conv)
-        if isinstance(r, str):
-            return _bytes_wrap(self, r)
-        if isinstance(r, tuple):
-            return tuple(_bytes_wrap(self, x) for x in r)
-        return r
-    method.__name__ = name
-    return method
-
-
-def _bytes_arg_or_int(x):
-    # a byte argument of find, count, index: bytes-like or an int 0..255
-    v = _bview(x)
-    if v is not _NULL:
-        return v
-    if isinstance(x, int):
-        if x < 0 or x > 255:
-            raise ValueError("byte must be in range(0, 256)")
-        return chr(x)
-    raise TypeError("argument should be integer or bytes-like object, not '" + _type_name(type(x)) + "'")
-
-
-def _bytes_search(name):
-    def method(self, sub, *args):
-        v = _bytes_like(self, name)
-        try:
-            return getattr(str, name)(v, _bytes_arg_or_int(sub), *args)
-        except ValueError as e:
-            if name in ("index", "rindex") and str(e) == "substring not found":
-                raise ValueError("subsection not found") from None
-            raise
-    method.__name__ = name
-    return method
-
-
-def _bytes_tailmatch(name):
-    def method(self, affix, *args):
-        v = _bytes_like(self, name)
-        if isinstance(affix, tuple):
-            affix = tuple(_bytes_like(a, name) for a in affix)
-        else:
-            if _bview(affix) is _NULL:
-                raise TypeError(name + " first arg must be bytes or a tuple of bytes, not " + _type_name(type(affix)))
-            affix = _bview(affix)
-        return getattr(str, name)(v, affix, *args)
-    method.__name__ = name
-    return method
-
-
-def _bytes_strip_by(self, chars, side):
-    v = _bytes_like(self, "strip")
-    if chars is None:
-        return _bytes_wrap(self, _cetta_str_trim_chars(_BYTES_SPACE, side, v))
-    return _bytes_wrap(self, _cetta_str_trim_chars(_bytes_like(chars, "strip"), side, v))
-
-
-def _bytes_strip(self, bytes=None, /):
-    return _bytes_strip_by(self, bytes, "both")
-
-
-def _bytes_lstrip(self, bytes=None, /):
-    return _bytes_strip_by(self, bytes, "left")
-
-
-def _bytes_rstrip(self, bytes=None, /):
-    return _bytes_strip_by(self, bytes, "right")
-
-
-def _bytes_split_ws(v, maxsplit, from_right):
-    # split on runs of ASCII whitespace
-    words = []
-    i = 0
-    n = len(v)
-    while i < n:
-        while i < n and v[i] in _BYTES_SPACE:
-            i += 1
-        if i == n:
-            break
-        j = i
-        while j < n and v[j] not in _BYTES_SPACE:
-            j += 1
-        words.append((i, j))
-        i = j
-    if maxsplit < 0 or len(words) <= maxsplit + 1:
-        return [v[a:b] for a, b in words]
-    if not from_right:
-        return [v[a:b] for a, b in words[:maxsplit]] + [v[words[maxsplit][0]:]]
-    keep = len(words) - maxsplit
-    return [v[:words[keep - 1][1]]] + [v[a:b] for a, b in words[keep:]]
-
-
-def _bytes_split(self, sep=None, maxsplit=-1):
-    v = _bytes_like(self, "split")
-    if sep is None:
-        return [_bytes_wrap(self, x) for x in _bytes_split_ws(v, _index(maxsplit), False)]
-    return [_bytes_wrap(self, x) for x in str.split(v, _bytes_like(sep, "split"), maxsplit)]
-
-
-def _bytes_rsplit(self, sep=None, maxsplit=-1):
-    v = _bytes_like(self, "rsplit")
-    if sep is None:
-        return [_bytes_wrap(self, x) for x in _bytes_split_ws(v, _index(maxsplit), True)]
-    return [_bytes_wrap(self, x) for x in str.rsplit(v, _bytes_like(sep, "rsplit"), maxsplit)]
-
-
-def _bytes_splitlines(self, keepends=False):
-    # lines end at \n, \r or \r\n only
-    v = _bytes_like(self, "splitlines")
-    lines = []
-    i = 0
-    start = 0
-    n = len(v)
-    while i < n:
-        c = v[i]
-        if c == "\n" or c == "\r":
-            end = i + 1
-            if c == "\r" and end < n and v[end] == "\n":
-                end += 1
-            lines.append(v[start:end] if keepends else v[start:i])
-            i = start = end
-        else:
-            i += 1
-    if start < n:
-        lines.append(v[start:])
-    return [_bytes_wrap(self, x) for x in lines]
-
-
 def _bytes_join(self, iterable, /):
     v = _bytes_like(self, "join")
     parts = []
@@ -5319,48 +4808,6 @@ def _bytes_join(self, iterable, /):
         parts.append(p)
         i += 1
     return _bytes_wrap(self, v.join(parts))
-
-
-def _bytes_case(how):
-    def method(self):
-        v = _bytes_like(self, how)
-        if how == "upper" or how == "lower":
-            return _bytes_wrap(self, _cetta_ascii_case(v, how))
-        out = []
-        prev_cased = False
-        first = True
-        for c in v:
-            if how == "swapcase":
-                out.append(c.lower() if "A" <= c <= "Z" else c.upper() if "a" <= c <= "z" else c)
-            elif how == "capitalize":
-                out.append(c.upper() if first and "a" <= c <= "z" else c.lower() if not first and "A" <= c <= "Z" else c)
-            else:
-                cased = "a" <= c <= "z" or "A" <= c <= "Z"
-                if cased:
-                    out.append(c.lower() if prev_cased else c.upper())
-                else:
-                    out.append(c)
-                prev_cased = cased
-            first = False
-        return _bytes_wrap(self, "".join(out))
-    method.__name__ = how
-    return method
-
-
-def _bytes_test(name):
-    # the ASCII is- tests (Py_ISALPHA and its kin)
-    def method(self):
-        v = _bytes_like(self, name)
-        if name == "isascii":
-            return _cetta_str_is_ascii(v)
-        if name == "isspace":
-            return v != "" and all(c in _BYTES_SPACE for c in v)
-        a = _ascii_view(v)
-        if name in ("islower", "isupper", "istitle"):
-            return getattr(str, name)(a)
-        return v != "" and _cetta_str_is_ascii(v) and getattr(str, name)(v)
-    method.__name__ = name
-    return method
 
 
 def _bytes_translate(self, table, /, delete=b""):
@@ -5400,16 +4847,620 @@ def _bytes_mod(self, args):
     return _bytes_wrap(self, v.replace("%b", "%s") % items)
 
 
-def _bytes_removefix(name):
-    def method(self, affix, /):
-        v = _bytes_like(self, name)
-        return _bytes_wrap(self, getattr(str, name)(v, _bytes_like(affix, name)))
-    method.__name__ = name
+def _bytes_getnewargs(self):
+    return (_cetta_bytes(_bytes_like(self, "__getnewargs__")),)
+
+
+# bytes' and bytearray's family of the stringlib: a byte's classes and case
+# mappings ASCII's (Py_ISSPACE, Py_ISALPHA, Py_TOUPPER and their kin)
+
+_BYTES_SPACE = " \t\n\r\x0b\x0c"
+_BYTES_ARGS = {None: "a bytes-like object is required, not '%T'",
+               "sub": "argument should be integer or bytes-like object, not '%T'",
+               "first": "%F first arg must be bytes or a tuple of bytes, not %T"}
+
+
+def _bytes_text_arg(x, role, fname):
+    # a bytes-like argument's text; find's, count's and index's may be a byte's int
+    v = _bview(x)
+    if v is not _NULL:
+        return v
+    if role == "sub" and isinstance(x, int):
+        if x < 0 or x > 255:
+            raise ValueError("byte must be in range(0, 256)")
+        return chr(x)
+    raise _arg_refused(_BYTES_ARGS, role, fname, x)
+
+
+def _bytes_fill(x, fname):
+    f = _bview(x)
+    if f is _NULL:
+        raise TypeError(fname + "() argument 2 must be a byte string of length 1, not " + _type_name(type(x)))
+    if len(f) != 1:
+        raise TypeError(fname + "(): argument 2 must be a byte string of length 1, not a " + _type_name(type(x))
+                        + " object of length " + str(len(f)))
+    return f
+
+
+def _bytes_split_ws(maxsplit, v):
+    return _sl_split_class(_BYTES_SPACE, maxsplit, v, False)
+
+
+def _bytes_rsplit_ws(maxsplit, v):
+    return _sl_split_class(_BYTES_SPACE, maxsplit, v, True)
+
+
+def _ascii_case(kind, v):
+    return _cetta_ascii_case(v, "lower" if kind == "lower" else "upper")
+
+
+def _ascii_props(c):
+    return _cetta_code_props(c) if c < 128 else 0
+
+
+def _ascii_view(v):
+    # the ASCII part of a bytes text: other bytes stand as NULs, of no class
+    return v if _cetta_str_is_ascii(v) else "".join(c if c < "\x80" else chr(0) for c in v)
+
+
+# the stringlib's families: str's, and bytes' and bytearray's
+_STR = {"text": _cetta_base, "wrap": None, "arg": _str_text_arg, "fill": _str_fill, "missing": "substring not found",
+        "trim_ws": (_cetta_str_trim_props, _U_SPACE), "split_ws": _cetta_str_split_ws,
+        "rsplit_ws": _cetta_str_rsplit_ws, "linebreaks": _LINE_BREAKS, "case": _cetta_str_case,
+        "props": _cetta_code_props, "cased": None, "unit": str, "view": _cetta_base}
+_BYTES = {"text": _bytes_like, "wrap": _bytes_wrap, "arg": _bytes_text_arg, "fill": _bytes_fill,
+          "missing": "subsection not found", "trim_ws": (_cetta_str_trim_chars, _BYTES_SPACE),
+          "split_ws": _bytes_split_ws, "rsplit_ws": _bytes_rsplit_ws, "linebreaks": "\n\r", "case": _ascii_case,
+          "props": _ascii_props, "cased": _ascii_view, "unit": (bytes, bytearray, memoryview),
+          "view": _bview}
+
+
+# ---------------------------------------------------------------- stringlib
+
+# Objects/stringlib: the methods str, bytes and bytearray share, each written
+# once over the sequence's unit, a code point or a byte.  A method reads its
+# object as a text of units (a str's code points; a bytes-like object's bytes,
+# each the code point of its Latin-1 reading).  Each is made for each family,
+# str's and bytes' (bytearray's is bytes', its results its own), a dict of
+# what differs:
+#   text(self): the object's text;
+#   unit, view: an argument of these types read as its text by view; arg(x,
+#     role, name) reads any other (bytes': a byte's int where find takes one)
+#     or refuses it with the family's message for its role;
+#   fill(x, name): a fill character's unit;
+#   wrap(self, text): a result text made the object's value (None: the text
+#     is the value);
+#   missing: index's ValueError;
+#   trim_ws = (trim, class), split_ws, rsplit_ws, linebreaks: the whitespace
+#     units (trim(class, side, text)) and the units that end a line;
+#   case(kind, text), props(code point), cased: the case mappings and the
+#     classes, Unicode's for a code point, ASCII's for a byte (a byte past 127
+#     has none: the class tests read cased(text) when cased is not None).
+
+def _arg_refused(messages, role, fname, x):
+    # a family's TypeError for an argument of ROLE: %F the method's name, %T
+    # the argument's type's
+    m = messages.get(role, messages[None])
+    return TypeError(m.replace("%F", fname).replace("%T", _type_name(type(x))))
+
+
+def _stringlib(*names):
+    # a method maker of the stringlib, made into each NAME's method of str
+    # (str's family) and of bytes and bytearray (theirs; one function); the
+    # maker itself is not kept
+    def install(make):
+        for name in names:
+            _cetta_set_type_attr(str, name, make(_STR, name))
+            f = make(_BYTES, name)
+            _cetta_set_type_attr(bytes, name, f)
+            _cetta_set_type_attr(bytearray, name, f)
+    return install
+
+
+def _slice_bounds(start, end, length):
+    # ADJUST_INDICES: start and end (None, or by __index__) within the text
+    start = 0 if start is None else _index(start)
+    end = length if end is None else _index(end)
+    if end > length:
+        end = length
+    elif end < 0:
+        end += length
+        if end < 0:
+            end = 0
+    if start < 0:
+        start += length
+        if start < 0:
+            start = 0
+    return start, end
+
+
+def _tailmatch(s, sub, start, end, at_end):
+    # tailmatch: SUB at the start (or the end) of [start, end)
+    start, end = _slice_bounds(start, end, len(s))
+    end -= len(sub)
+    if end < start:
+        return False
+    if sub == "":
+        return True
+    offset = end if at_end else start
+    return s[offset:offset + len(sub)] == sub
+
+
+def _final_sigma(s, i):
+    # handle_capital_sigma: a cased letter before it, past case-ignorable
+    # ones, and none after it
+    j = i - 1
+    while j >= 0 and _cetta_code_props(ord(s[j])) & _U_CASE_IGNORABLE:
+        j -= 1
+    if j < 0 or not (_cetta_code_props(ord(s[j])) & _U_CASED):
+        return False
+    j = i + 1
+    n = len(s)
+    while j < n and _cetta_code_props(ord(s[j])) & _U_CASE_IGNORABLE:
+        j += 1
+    return j == n or not (_cetta_code_props(ord(s[j])) & _U_CASED)
+
+
+def _lower_at(case, s, i):
+    # the lowercase of S[I], a capital sigma (a code point only) by its context
+    c = s[i]
+    if c == "Σ":
+        return "ς" if _final_sigma(s, i) else "σ"
+    return case("lower", c)
+
+
+@_stringlib("find", "rfind", "index", "rindex")
+def _sl_find(F, name):
+    # find, rfind, index, rindex: where SUB first (last) begins within
+    # [start, end), else -1 (index: ValueError)
+    text, arg, unit, view, missing = F["text"], F["arg"], F["unit"], F["view"], F["missing"]
+    right = name[0] == "r"
+    search = _cetta_str_rfind if right else _cetta_str_find
+    raises = name.endswith("index")
+
+    def method(self, sub, start=None, end=None, /):
+        s = text(self)
+        sub = view(sub) if isinstance(sub, unit) else arg(sub, "sub", name)
+        start, end = _slice_bounds(start, end, len(s))
+        if end - start < len(sub):
+            i = -1
+        elif sub == "":
+            i = end if right else start
+        else:
+            i = search(sub, s[start:end])
+            if i >= 0:
+                i += start
+        if i < 0 and raises:
+            raise ValueError(missing)
+        return i
     return method
 
 
-def _bytes_getnewargs(self):
-    return (_cetta_bytes(_bytes_like(self, "__getnewargs__")),)
+@_stringlib("count")
+def _sl_count(F, name):
+    # the occurrences of SUB that do not overlap, within [start, end)
+    text, arg, unit, view = F["text"], F["arg"], F["unit"], F["view"]
+
+    def method(self, sub, start=None, end=None, /):
+        s = text(self)
+        sub = view(sub) if isinstance(sub, unit) else arg(sub, "sub", name)
+        start, end = _slice_bounds(start, end, len(s))
+        if end - start < len(sub):
+            return 0
+        if sub == "":
+            return end - start + 1
+        return len(_cetta_str_split(sub, s[start:end])) - 1
+    return method
+
+
+@_stringlib("partition", "rpartition")
+def _sl_partition(F, name):
+    # partition, rpartition: around SEP's first (last) occurrence
+    text, arg, unit, view, wrap = F["text"], F["arg"], F["unit"], F["view"], F["wrap"]
+    right = name == "rpartition"
+    search = _cetta_str_rfind if right else _cetta_str_find
+
+    def method(self, sep, /):
+        s = text(self)
+        sep = view(sep) if isinstance(sep, unit) else arg(sep, None, name)
+        if sep == "":
+            raise ValueError("empty separator")
+        i = search(sep, s)
+        if i >= 0:
+            r = (s[:i], sep, s[i + len(sep):])
+        else:
+            r = ("", "", s) if right else (s, "", "")
+        if wrap is None:
+            return r
+        return (wrap(self, r[0]), wrap(self, r[1]), wrap(self, r[2]))
+    return method
+
+
+@_stringlib("split", "rsplit")
+def _sl_split(F, name):
+    # split, rsplit: on runs of whitespace without SEP; else on SEP, which may
+    # not be empty; at most MAXSPLIT splits from the left (the right)
+    text, arg, unit, view, wrap = F["text"], F["arg"], F["unit"], F["view"], F["wrap"]
+    right = name == "rsplit"
+    split_ws = F["rsplit_ws"] if right else F["split_ws"]
+
+    def method(self, sep=None, maxsplit=-1):
+        s = text(self)
+        maxsplit = _index(maxsplit)
+        if sep is None:
+            parts = split_ws(maxsplit, s)
+        else:
+            sep = view(sep) if isinstance(sep, unit) else arg(sep, "sep", name)
+            if sep == "":
+                raise ValueError("empty separator")
+            parts = _cetta_str_split(sep, s)
+            if maxsplit >= 0 and len(parts) > maxsplit + 1:
+                if right:
+                    keep = len(parts) - maxsplit
+                    parts = [sep.join(parts[:keep])] + parts[keep:]
+                else:
+                    parts = parts[:maxsplit] + [sep.join(parts[maxsplit:])]
+        if wrap is None:
+            return parts
+        return [wrap(self, x) for x in parts]
+    return method
+
+
+def _sl_split_class(units, maxsplit, s, right):
+    # split_whitespace over a class given by its units: the words, at most
+    # MAXSPLIT splits from the left (the right)
+    words = []
+    i = 0
+    n = len(s)
+    while i < n:
+        while i < n and s[i] in units:
+            i += 1
+        if i == n:
+            break
+        j = i
+        while j < n and s[j] not in units:
+            j += 1
+        words.append((i, j))
+        i = j
+    if maxsplit < 0 or len(words) <= maxsplit + 1:
+        return [s[a:b] for a, b in words]
+    if not right:
+        return [s[a:b] for a, b in words[:maxsplit]] + [s[words[maxsplit][0]:]]
+    keep = len(words) - maxsplit
+    return [s[:words[keep - 1][1]]] + [s[a:b] for a, b in words[keep:]]
+
+
+@_stringlib("splitlines")
+def _sl_splitlines(F, name):
+    # at each line end, \r\n one end; the ends kept when keepends is true
+    text, wrap, breaks = F["text"], F["wrap"], F["linebreaks"]
+
+    def method(self, keepends=False):
+        s = text(self)
+        lines = []
+        i = 0
+        n = len(s)
+        start = 0
+        while i < n:
+            c = s[i]
+            if c in breaks:
+                end = i + 1
+                if c == "\r" and end < n and s[end] == "\n":
+                    end += 1
+                lines.append(s[start:end] if keepends else s[start:i])
+                i = start = end
+            else:
+                i += 1
+        if start < n:
+            lines.append(s[start:])
+        if wrap is None:
+            return lines
+        return [wrap(self, x) for x in lines]
+    return method
+
+
+@_stringlib("strip", "lstrip", "rstrip")
+def _sl_strip(F, name):
+    # strip, lstrip, rstrip: without the whitespace units, or CHARS's, at
+    # both ends (the left, the right)
+    text, arg, unit, view, wrap = F["text"], F["arg"], F["unit"], F["view"], F["wrap"]
+    trim, ws = F["trim_ws"]
+    side = "both" if name == "strip" else "left" if name == "lstrip" else "right"
+
+    def method(self, chars=None, /):
+        s = text(self)
+        if chars is None:
+            r = trim(ws, side, s)
+        else:
+            chars = view(chars) if isinstance(chars, unit) else arg(chars, "chars", name)
+            r = _cetta_str_trim_chars(chars, side, s)
+        return r if wrap is None else wrap(self, r)
+    return method
+
+
+@_stringlib("replace")
+def _sl_replace(F, name):
+    # at most COUNT occurrences of OLD, from the left; an empty OLD stands
+    # before each unit and at the end
+    text, arg, unit, view, wrap = F["text"], F["arg"], F["unit"], F["view"], F["wrap"]
+
+    def method(self, old, new, /, count=-1):
+        s = text(self)
+        old = view(old) if isinstance(old, unit) else arg(old, 1, name)
+        new = view(new) if isinstance(new, unit) else arg(new, 2, name)
+        count = _index(count)
+        if old == "":
+            out = []
+            for c in s:
+                if count != 0:
+                    out.append(new)
+                    count -= 1
+                out.append(c)
+            if count != 0:
+                out.append(new)
+            r = "".join(out)
+        else:
+            parts = _cetta_str_split(old, s)
+            if count < 0 or count >= len(parts) - 1:
+                r = new.join(parts)
+            else:
+                r = new.join(parts[:count + 1]) + old + old.join(parts[count + 1:])
+        return r if wrap is None else wrap(self, r)
+    return method
+
+
+@_stringlib("startswith", "endswith")
+def _sl_tailmatch(F, name):
+    # startswith, endswith: the affix, or any of a tuple's, at the start
+    # (the end) of [start, end)
+    text, arg = F["text"], F["arg"]
+    at_end = name == "endswith"
+
+    def method(self, affix, start=None, end=None, /):
+        s = text(self)
+        if isinstance(affix, tuple):
+            for a in affix:
+                if _tailmatch(s, arg(a, "tuple", name), start, end, at_end):
+                    return True
+            return False
+        return _tailmatch(s, arg(affix, "first", name), start, end, at_end)
+    return method
+
+
+@_stringlib("removeprefix", "removesuffix")
+def _sl_removefix(F, name):
+    # removeprefix, removesuffix
+    text, arg, unit, view, wrap = F["text"], F["arg"], F["unit"], F["view"], F["wrap"]
+    prefix = name == "removeprefix"
+
+    def method(self, affix, /):
+        s = text(self)
+        a = view(affix) if isinstance(affix, unit) else arg(affix, "affix", name)
+        if prefix:
+            r = s[len(a):] if s.startswith(a) else s
+        else:
+            r = s[:len(s) - len(a)] if a and s.endswith(a) else s
+        return r if wrap is None else wrap(self, r)
+    return method
+
+
+@_stringlib("center", "ljust", "rjust")
+def _sl_pad(F, name):
+    # center, ljust, rjust: to WIDTH units with the fill unit (a space)
+    text, fill_of, wrap = F["text"], F["fill"], F["wrap"]
+
+    def method(self, width, fillchar=_NULL, /):
+        s = text(self)
+        width = _index(width)
+        fill = " " if fillchar is _NULL else fill_of(fillchar, name)
+        marg = width - len(s)
+        if marg <= 0:
+            r = s
+        elif name == "center":
+            left = marg // 2 + (marg & width & 1)
+            r = fill * left + s + fill * (marg - left)
+        elif name == "ljust":
+            r = s + fill * marg
+        else:
+            r = fill * marg + s
+        return r if wrap is None else wrap(self, r)
+    return method
+
+
+@_stringlib("zfill")
+def _sl_zfill(F, name):
+    # zeros on the left to WIDTH units, after a leading sign
+    text, wrap = F["text"], F["wrap"]
+
+    def method(self, width, /):
+        s = text(self)
+        width = _index(width)
+        if len(s) >= width:
+            r = s
+        elif s and (s[0] == "+" or s[0] == "-"):
+            r = s[0] + "0" * (width - len(s)) + s[1:]
+        else:
+            r = "0" * (width - len(s)) + s
+        return r if wrap is None else wrap(self, r)
+    return method
+
+
+@_stringlib("expandtabs")
+def _sl_expandtabs(F, name):
+    # a tab to the next column that is a multiple of TABSIZE; a line end
+    # starts the column count again
+    text, wrap = F["text"], F["wrap"]
+
+    def method(self, tabsize=8):
+        s = text(self)
+        tabsize = _index(tabsize)
+        if "\t" not in s:
+            r = s
+        else:
+            out = []
+            column = 0
+            for c in s:
+                if c == "\t":
+                    if tabsize > 0:
+                        n = tabsize - column % tabsize
+                        out.append(" " * n)
+                        column += n
+                else:
+                    out.append(c)
+                    column = 0 if c == "\n" or c == "\r" else column + 1
+            r = "".join(out)
+        return r if wrap is None else wrap(self, r)
+    return method
+
+
+@_stringlib("upper", "lower")
+def _sl_case(F, name):
+    # upper, lower: each unit's mapping
+    text, case, wrap = F["text"], F["case"], F["wrap"]
+
+    def method(self):
+        r = case(name, text(self))
+        return r if wrap is None else wrap(self, r)
+    return method
+
+
+@_stringlib("swapcase")
+def _sl_swapcase(F, name):
+    # do_swapcase: an uppercase unit lowered, a lowercase one raised
+    text, case, props, wrap = F["text"], F["case"], F["props"], F["wrap"]
+
+    def method(self):
+        s = text(self)
+        out = []
+        i = 0
+        for c in s:
+            p = props(ord(c))
+            if p & _U_UPPER:
+                out.append(_lower_at(case, s, i))
+            elif p & _U_LOWER:
+                out.append(case("upper", c))
+            else:
+                out.append(c)
+            i += 1
+        r = "".join(out)
+        return r if wrap is None else wrap(self, r)
+    return method
+
+
+@_stringlib("title")
+def _sl_title(F, name):
+    # do_title: a unit after an uncased one titled, after a cased one lowered
+    text, case, props, wrap = F["text"], F["case"], F["props"], F["wrap"]
+
+    def method(self):
+        s = text(self)
+        out = []
+        previous_is_cased = False
+        i = 0
+        for c in s:
+            out.append(_lower_at(case, s, i) if previous_is_cased else case("title", c))
+            previous_is_cased = bool(props(ord(c)) & _U_CASED)
+            i += 1
+        r = "".join(out)
+        return r if wrap is None else wrap(self, r)
+    return method
+
+
+@_stringlib("capitalize")
+def _sl_capitalize(F, name):
+    # do_capitalize: the first unit titled, the others lowered
+    text, case, wrap = F["text"], F["case"], F["wrap"]
+
+    def method(self):
+        s = text(self)
+        if s == "":
+            r = s
+        elif "Σ" not in s:
+            r = case("title", s[0]) + case("lower", s[1:])
+        else:
+            out = [case("title", s[0])]
+            i = 1
+            while i < len(s):
+                out.append(_lower_at(case, s, i))
+                i += 1
+            r = "".join(out)
+        return r if wrap is None else wrap(self, r)
+    return method
+
+
+@_stringlib("isalpha", "isalnum", "isdigit")
+def _sl_class_test(F, name):
+    # not empty, every unit of the class
+    text, view = F["text"], F["cased"]
+    mask = _U_LETTER if name == "isalpha" else _U_LETTER | _U_NUMERIC if name == "isalnum" else _U_DIGIT
+
+    def method(self):
+        s = text(self)
+        return s != "" and _cetta_str_props_all(mask, s if view is None else view(s))
+    return method
+
+
+@_stringlib("islower", "isupper")
+def _sl_cased_test(F, name):
+    # a unit of the case asked, none of the others
+    text, view = F["text"], F["cased"]
+    yes, no = (_U_LOWER, _U_UPPER | _U_LT) if name == "islower" else (_U_UPPER, _U_LOWER | _U_LT)
+
+    def method(self):
+        s = text(self)
+        if view is not None:
+            s = view(s)
+        return _cetta_str_props_any(yes, s) and not _cetta_str_props_any(no, s)
+    return method
+
+
+@_stringlib("istitle")
+def _sl_istitle(F, name):
+    # an uppercase or titlecase unit only after an uncased one, a lowercase
+    # one only after a cased one; at least one cased
+    text, view = F["text"], F["cased"]
+
+    def method(self):
+        s = text(self)
+        cased = False
+        previous_is_cased = False
+        for c in (s if view is None else view(s)):
+            p = _cetta_code_props(ord(c))
+            if p & (_U_UPPER | _U_LT):
+                if previous_is_cased:
+                    return False
+                previous_is_cased = True
+                cased = True
+            elif p & _U_LOWER:
+                if not previous_is_cased:
+                    return False
+                previous_is_cased = True
+                cased = True
+            else:
+                previous_is_cased = False
+        return cased
+    return method
+
+
+@_stringlib("isspace")
+def _sl_isspace(F, name):
+    # not empty, every unit whitespace
+    text = F["text"]
+    trim, ws = F["trim_ws"]
+
+    def method(self):
+        s = text(self)
+        return s != "" and trim(ws, "both", s) == ""
+    return method
+
+
+@_stringlib("isascii")
+def _sl_isascii(F, name):
+    text = F["text"]
+
+    def method(self):
+        return _cetta_str_is_ascii(text(self))
+    return method
 
 
 # ---------------------------------------------------------------- bytearray
@@ -5629,6 +5680,15 @@ def _bytearray_iadd(self, other):
         raise TypeError("can't concat " + _type_name(type(other)) + " to " + _type_name(type(self)))
     _bytearray_data(self).extend(_cetta_items_of_view(v))
     return self
+
+
+def _bytearray_str(self):
+    # its own slot's function (each member's refusals name it)
+    return _bytearray_repr(self)
+
+
+def _bytearray_rmul(self, count):
+    return _bytearray_mul(self, count)
 
 
 def _bytearray_mul(self, count):
@@ -7616,23 +7676,8 @@ for _t, _tn in ((staticmethod, "staticmethod"), (classmethod, "classmethod")):
 _cetta_set_type_attr(staticmethod, "__call__", _staticmethod_call)
 _cetta_set_type_attr(int, "bit_length", _int_bit_length)
 _cetta_set_type_attr(int, "bit_count", _int_bit_count)
-_cetta_set_type_attr(str, "partition", _str_partition)
-_cetta_set_type_attr(str, "splitlines", _str_splitlines)
-_cetta_set_type_attr(str, "rpartition", _str_rpartition)
-_cetta_set_type_attr(str, "rsplit", _str_rsplit)
-for _name, _f in (("isalpha", _str_isalpha), ("isdecimal", _str_isdecimal), ("isdigit", _str_isdigit),
-                  ("isnumeric", _str_isnumeric), ("isalnum", _str_isalnum), ("isspace", _str_isspace),
-                  ("isprintable", _str_isprintable), ("isascii", _str_isascii), ("islower", _str_islower),
-                  ("isupper", _str_isupper), ("istitle", _str_istitle), ("isidentifier", _str_isidentifier),
-                  ("upper", _str_upper), ("lower", _str_lower), ("casefold", _str_casefold),
-                  ("swapcase", _str_swapcase), ("title", _str_title), ("capitalize", _str_capitalize),
-                  ("center", _str_center), ("ljust", _str_ljust), ("rjust", _str_rjust), ("zfill", _str_zfill),
-                  ("strip", _str_strip), ("lstrip", _str_lstrip), ("rstrip", _str_rstrip), ("split", _str_split),
-                  ("find", _str_find), ("rfind", _str_rfind), ("index", _str_index), ("rindex", _str_rindex),
-                  ("count", _str_count), ("replace", _str_replace), ("startswith", _str_startswith),
-                  ("endswith", _str_endswith), ("removeprefix", _str_removeprefix),
-                  ("removesuffix", _str_removesuffix), ("expandtabs", _str_expandtabs),
-                  ("translate", _str_translate)):
+for _name, _f in (("isdecimal", _str_isdecimal), ("isnumeric", _str_isnumeric), ("isprintable", _str_isprintable),
+                  ("isidentifier", _str_isidentifier), ("casefold", _str_casefold), ("translate", _str_translate)):
     _cetta_set_type_attr(str, _name, _f)
 _cetta_set_type_attr(str, "maketrans", staticmethod(_str_maketrans))
 _cetta_set_type_attr(str, "encode", _str_encode)
@@ -7640,36 +7685,20 @@ _cetta_set_type_attr(bytes, "__new__", staticmethod(_bytes_new))
 _cetta_set_type_attr(bytes, "fromhex", classmethod(_bytes_fromhex))
 _cetta_set_type_attr(bytes, "__getnewargs__", _bytes_getnewargs)
 _cetta_set_type_attr(bytearray, "fromhex", classmethod(_bytearray_fromhex))
-# the methods bytes and bytearray share (bytes_methods.c), each one function
-_shared = [("decode", _bytes_decode), ("hex", _bytes_hex), ("maketrans", staticmethod(_bytes_maketrans)),
-           ("__mod__", _bytes_mod)]
-for _name, _kinds in (("replace", "bbo"), ("partition", "b"), ("rpartition", "b"), ("center", "of"),
-                     ("ljust", "of"), ("rjust", "of"), ("zfill", "o"), ("expandtabs", "o")):
-    _shared.append((_name, _bytes_method(_name, _kinds)))
-for _name in ("find", "rfind", "index", "rindex", "count"):
-    _shared.append((_name, _bytes_search(_name)))
-for _name in ("startswith", "endswith"):
-    _shared.append((_name, _bytes_tailmatch(_name)))
-for _name in ("removeprefix", "removesuffix"):
-    _shared.append((_name, _bytes_removefix(_name)))
-for _name in ("upper", "lower", "swapcase", "capitalize", "title"):
-    _shared.append((_name, _bytes_case(_name)))
-for _name in ("isalpha", "isalnum", "isdigit", "isspace", "islower", "isupper", "istitle", "isascii"):
-    _shared.append((_name, _bytes_test(_name)))
-_shared.extend((("strip", _bytes_strip), ("lstrip", _bytes_lstrip), ("rstrip", _bytes_rstrip),
-                ("split", _bytes_split), ("rsplit", _bytes_rsplit), ("splitlines", _bytes_splitlines),
-                ("join", _bytes_join), ("translate", _bytes_translate)))
+# the methods bytes and bytearray share beyond the stringlib's (bytes_methods.c), each one function
+_shared = (("decode", _bytes_decode), ("hex", _bytes_hex), ("maketrans", staticmethod(_bytes_maketrans)),
+           ("__mod__", _bytes_mod), ("join", _bytes_join), ("translate", _bytes_translate))
 for _name, _f in _shared:
     _cetta_set_type_attr(bytes, _name, _f)
     _cetta_set_type_attr(bytearray, _name, _f)
 # bytearray's own (bytearrayobject.c)
 _cetta_set_type_attr(bytearray, "__new__", staticmethod(_bytearray_new))
-for _name, _f in (("__init__", _bytearray_init), ("__repr__", _bytearray_repr), ("__str__", _bytearray_repr),
+for _name, _f in (("__init__", _bytearray_init), ("__repr__", _bytearray_repr), ("__str__", _bytearray_str),
                   ("__len__", _bytearray_len), ("__getitem__", _bytearray_getitem),
                   ("__setitem__", _bytearray_setitem), ("__delitem__", _bytearray_delitem),
                   ("__iter__", _bytearray_iter), ("__contains__", _bytearray_contains),
                   ("__add__", _bytearray_add), ("__iadd__", _bytearray_iadd), ("__mul__", _bytearray_mul),
-                  ("__rmul__", _bytearray_mul), ("__imul__", _bytearray_imul), ("__rmod__", _bytearray_rmod),
+                  ("__rmul__", _bytearray_rmul), ("__imul__", _bytearray_imul), ("__rmod__", _bytearray_rmod),
                   ("append", _bytearray_append), ("extend", _bytearray_extend), ("pop", _bytearray_pop),
                   ("remove", _bytearray_remove), ("insert", _bytearray_insert), ("clear", _bytearray_clear),
                   ("copy", _bytearray_copy), ("reverse", _bytearray_reverse), ("__alloc__", _bytearray_alloc),
@@ -7750,8 +7779,12 @@ _cetta_set_type_attr(complex, "from_number", classmethod(_complex_from_number))
 for _name in ("real", "imag"):
     _cetta_set_type_attr(complex, _name, _cetta_getset(_name))
 for _name, _f in (("conjugate", _int_conjugate), ("is_integer", _int_is_integer),
-                  ("as_integer_ratio", _int_as_integer_ratio), ("__getnewargs__", _int_getnewargs)):
+                  ("as_integer_ratio", _int_as_integer_ratio), ("__getnewargs__", _int_getnewargs),
+                  ("to_bytes", _int_to_bytes)):
     _cetta_set_type_attr(int, _name, _f)
+_cetta_set_type_attr(int, "from_bytes", classmethod(_int_from_bytes))
+_cetta_set_type_attr(range, "count", _range_count)
+_cetta_set_type_attr(range, "index", _range_index)
 for _name, _f in (("conjugate", _float_conjugate), ("is_integer", _float_is_integer),
                   ("as_integer_ratio", _float_as_integer_ratio), ("__getnewargs__", _float_getnewargs),
                   ("hex", _float_hex)):
@@ -11638,6 +11671,8 @@ def _fill_builtins():
         v = _cetta_builtin(name)
         if v is not _NULL:
             d[name] = v
+    # from here on a name no module's globals have is read from it
+    _cetta_install_builtins(d)
 
 
 _fill_builtins()

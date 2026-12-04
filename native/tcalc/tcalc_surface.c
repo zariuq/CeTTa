@@ -1464,7 +1464,7 @@ static bool write_rule(Writer *w, const Sexp *rule) {
 }
 
 static const char *const declaration_words[] = {
-    "tcalc", "step", "ask", "store", "matches", "backend", "observe", "schedule", "budget", "region",
+    "tcalc", "step", "ask", "store", "matches", "backend", "observe", "schedule", "budget", "region", "halt",
     NULL};
 
 static bool is_declaration(const Sexp *form) {
@@ -1534,6 +1534,10 @@ bool tc_surface_write(TcSurface surface, const char *text, size_t length, FILE *
             if (!is_declaration(f) || sexp_is(sexp_item(f, 0), "tcalc")) continue;
             if (sexp_is(sexp_item(f, 0), "region")) {
                 fail(&r, f->line, 1, "a region names rules, and f1r3lang receives have no names");
+                break;
+            }
+            if (sexp_is(sexp_item(f, 0), "halt")) {
+                fail(&r, f->line, 1, "a halt row ends a run, and an f1r3lang profile has no such setting");
                 break;
             }
             const Sexp *v = sexp_item(f, 1);

@@ -2623,7 +2623,15 @@ def main() -> int:
             language: render_fold_expected(spec, language)
             for language in ("he", "prime", "petta")
         }
-        for language, expected_output in fold_expected.items():
+        # Prime is opt-in (ENABLE_LANG_PRIME=1): its oracles run in a binary built with it; the
+        # artifacts are rendered from the spec either way.
+        prime = subprocess.run([str(args.cetta.resolve()), "--lang", "prime", "-e", "!(+ 1 2)"],
+                               capture_output=True)
+        prime_built = b"Prime is not built into this binary" not in prime.stderr
+        oracle_languages = [language for language in fold_expected
+                            if prime_built or language != "prime"]
+        for language in oracle_languages:
+            expected_output = fold_expected[language]
             actual_output = fold_oracle_expected(
                 args.cetta.resolve(), fold_fixture, language)
             if actual_output != expected_output:
@@ -2633,7 +2641,7 @@ def main() -> int:
         prime_fold_fixture = render_prime_fold_fixture(spec)
         prime_fold_expected = render_prime_fold_expected(spec)
         prime_fold_oracle = fold_oracle_expected(
-            args.cetta.resolve(), prime_fold_fixture, "prime")
+            args.cetta.resolve(), prime_fold_fixture, "prime") if prime_built else prime_fold_expected
         if prime_fold_oracle != prime_fold_expected:
             raise RuntimeError(
                 "Prime canonical demand fold disagrees with the spec\n"
@@ -2663,7 +2671,8 @@ def main() -> int:
         write_or_check(PETTA_FOLD_FIXTURE, petta_fold_fixture, args.check)
         write_or_check(PETTA_FOLD_EXPECTED, petta_fold_expected, args.check)
         if args.check_fold_runtime:
-            for language, expected_output in fold_expected.items():
+            for language in oracle_languages:
+                expected_output = fold_expected[language]
                 verify_prepared_fold_runtime(
                     args.cetta.resolve(), fold_fixture, language,
                     expected_output, spec.fold_expected_admissions,
@@ -2671,11 +2680,12 @@ def main() -> int:
                     spec.fold_expected_pure_admissions,
                     spec.fold_expected_pure_steps,
                     spec.fold_expected_pure_declines)
-            verify_prepared_fold_runtime(
-                args.cetta.resolve(), prime_fold_fixture, "prime",
-                prime_fold_expected, spec.prime_fold_expected_admissions,
-                spec.prime_fold_expected_steps,
-                spec.prime_fold_expected_commits)
+            if prime_built:
+                verify_prepared_fold_runtime(
+                    args.cetta.resolve(), prime_fold_fixture, "prime",
+                    prime_fold_expected, spec.prime_fold_expected_admissions,
+                    spec.prime_fold_expected_steps,
+                    spec.prime_fold_expected_commits)
             verify_prepared_fold_runtime(
                 args.cetta.resolve(), petta_fold_fixture, "petta",
                 petta_fold_expected, spec.petta_fold_expected_admissions,

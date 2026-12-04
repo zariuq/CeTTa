@@ -295,7 +295,10 @@ def main() -> int:
         args.root, args.nil_root, sumo, curried, runtime_generated
     )
     check_rule_program_generation(args.root, core, rule_program, rule_program_generated)
-    check_cetta_golden(args.cetta, runtime_generated)
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): the golden run reads under Prime, in a binary built with it.
+    prime = subprocess.run([str(args.cetta), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    if b"Prime is not built into this binary" not in prime.stderr:
+        check_cetta_golden(args.cetta, runtime_generated)
     for guest in (curried, bfc, synthesis, sumo):
         sx.admit([core, guest])
     sx.admit([core, rule_program, bfc])

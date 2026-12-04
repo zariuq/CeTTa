@@ -1,0 +1,5 @@
+-- a sequence that holds: some run meets two and then four; the run halts at the good prefix.
+module Clock.module
+sort Time
+start "One"
+observe (observe (ltl (then (term "\"Two\"") (term "\"Four\""))))

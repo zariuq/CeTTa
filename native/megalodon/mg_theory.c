@@ -2,10 +2,12 @@
 #define _GNU_SOURCE
 #endif
 #include "mg_core.h"
+#include "mg_compiled_kernel.h"
 #include "mg_profiles.h"
 #include "mg_library.h"
 #include "mg_hash.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -74,6 +76,8 @@ bool mg_decl_also_named(const MgDecl *d, const char *source_name) {
 }
 
 static void theory_free(MgTheory *t) {
+    mg_ck_free(t->ck);
+    t->ck = NULL;
     for (uint64_t i = 0; i < t->decl_len; ++i)
         decl_free(t->decls[i]);
     mg_sys_free(t->decls);
@@ -336,7 +340,11 @@ static bool item_safe(const MgItem *item) {
     return false;
 }
 
-MgStatus mg_check_theorem_proof(MgCheck *c, MgTm *claim, MgPf *proof) {
+static MgCkState *theory_ck(MgTheory *t) {
+    return mg_ck_for_theory(t);
+}
+
+static MgStatus check_theorem_proof_native(MgCheck *c, MgTm *claim, MgPf *proof) {
     MgStore *s = &c->env.theory->store;
     if (c->env.theory->reference_conversion) {
         MgTm *normal = mg_tm_normalize(c, claim);
@@ -365,7 +373,36 @@ MgStatus mg_check_theorem_proof(MgCheck *c, MgTm *claim, MgPf *proof) {
     return MG_OK;
 }
 
-MgStatus mg_item_check(MgCheck *c, const MgItem *item) {
+MgStatus mg_check_theorem_proof(MgCheck *c, MgTm *claim, MgPf *proof) {
+    MgTheory *t = c->env.theory;
+    if (t->kernel_mode == MG_KERNEL_COMPILED) {
+        MgCkState *ck = theory_ck(t);
+        if (!ck)
+            return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
+        return mg_ck_check_theorem_proof(ck, c, claim, proof);
+    }
+    if (t->kernel_mode == MG_KERNEL_DIFF) {
+        MgCkState *ck = theory_ck(t);
+        if (!ck)
+            return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
+        MgCheck c_ck = *c;
+        MgBudget b_ck;
+        mg_budget_init(&b_ck, 0);
+        c_ck.budget = &b_ck;
+        MgStatus st_ck = mg_ck_check_theorem_proof(ck, &c_ck, claim, proof);
+        MgStatus st_nat = check_theorem_proof_native(c, claim, proof);
+        if ((st_ck == MG_OK) != (st_nat == MG_OK) && st_nat != MG_EXHAUSTED) {
+            fprintf(stderr, "DIFF MISMATCH thm_check: compiled=%s (%s) native=%s (%s)\n",
+                    mg_status_name(st_ck), c_ck.reason ? c_ck.reason : "",
+                    mg_status_name(st_nat), c->reason ? c->reason : "");
+            return mg_fail(c, MG_REFUSED, "compiled/native kernel disagreement"), MG_REFUSED;
+        }
+        return st_nat;
+    }
+    return check_theorem_proof_native(c, claim, proof);
+}
+
+static MgStatus item_check_native(MgCheck *c, const MgItem *item) {
     MgTheory *t = c->env.theory;
     MgStore *s = &t->store;
     if (!item)
@@ -476,6 +513,37 @@ MgStatus mg_item_check(MgCheck *c, const MgItem *item) {
         return MG_OK;
     }
     return MG_MALFORMED;
+}
+
+MgStatus mg_item_check(MgCheck *c, const MgItem *item) {
+    MgTheory *t = c->env.theory;
+    if (t->kernel_mode == MG_KERNEL_COMPILED) {
+        MgCkState *ck = theory_ck(t);
+        if (!ck)
+            return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
+        return mg_ck_item_check(ck, c, item);
+    }
+    if (t->kernel_mode == MG_KERNEL_DIFF) {
+        MgCkState *ck = theory_ck(t);
+        if (!ck)
+            return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
+        MgCheck c_ck = *c;
+        MgBudget b_ck;
+        mg_budget_init(&b_ck, 0);
+        c_ck.budget = &b_ck;
+        MgStatus st_ck = mg_ck_item_check(ck, &c_ck, item);
+        MgStatus st_nat = item_check_native(c, item);
+        if ((st_ck == MG_OK) != (st_nat == MG_OK) && st_nat != MG_EXHAUSTED) {
+            const MgName *nm = item ? mg_name_get(&t->store, item->name) : NULL;
+            fprintf(stderr, "DIFF MISMATCH item kind=%d name=%s: compiled=%s (%s) native=%s (%s)\n",
+                    item ? (int)item->kind : -1, nm ? nm->text : "",
+                    mg_status_name(st_ck), c_ck.reason ? c_ck.reason : "",
+                    mg_status_name(st_nat), c->reason ? c->reason : "");
+            return mg_fail(c, MG_REFUSED, "compiled/native kernel disagreement"), MG_REFUSED;
+        }
+        return st_nat;
+    }
+    return item_check_native(c, item);
 }
 
 /* ── commits ──────────────────────────────────────────────────────────── */

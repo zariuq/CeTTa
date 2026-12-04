@@ -58,7 +58,7 @@ int node_intern(Node *n) {
     return id;
 }
 
-Pat wildcard = {-2, -1, 0, NULL, -1, 0};
+Pat wildcard = {-2, -1, 0, NULL, -1, 0, 0};
 
 /* the constructors tested on the path from the root to the node being compiled */
 static int dag_judgment, path_occ[512], path_ctor[512], npath;

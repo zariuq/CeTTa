@@ -1098,6 +1098,10 @@ bool match_atoms_epoch(Atom *left, Atom *right, Bindings *b, Arena *a, CettaFram
 bool match_atoms_epoch_builder(Atom *left, Atom *right,
                                BindingsBuilder *bb, Arena *a,
                                CettaFrameIdentity epoch);
+/* Reuse the exact inventory of a stored candidate view where available. */
+bool match_atoms_epoch_builder_stored(
+    Atom *left, Atom *right, TermUniverse *universe, AtomId id,
+    BindingsBuilder *builder, Arena *arena, CettaFrameIdentity epoch);
 /* Ordered ordinary matching over an exact published source plan. Missing or
  * source-mismatched metadata falls back to the authoritative matcher. This
  * does not grant private-frame refutation or alter variable orientation. */

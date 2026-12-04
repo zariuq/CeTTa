@@ -1,0 +1,19 @@
+Module RefusedEvalNonValueStrict {
+  Theory NonValueStrict() {
+    Types {
+      Exp;
+    }
+    Terms {
+      "Done" .  |- "done" : Exp;
+      "Redex" . x:Exp |- "redex" x : Exp;
+      "F" . x:Exp |- "f" x : Exp;
+    }
+    Equations {
+    }
+    Rewrites {
+      StepRedex : "Redex"(x) ~> "Done";
+      Bypass : "F"("Redex"(x)) ~> "Done";
+    }
+  }
+  theory NonValueStrict()
+}

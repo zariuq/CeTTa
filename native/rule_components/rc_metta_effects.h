@@ -155,10 +155,15 @@ static RcMettaState *rc_metta_states;
 static size_t rc_metta_nstates, rc_metta_capstates;
 static int rc_metta_state_init_judgment = -2;
 
+/* the state found last: a program asks one state (a host's heap) far more often than the others */
+static size_t rc_metta_state_last;
 static RcMettaState *rc_metta_state(T *name) {
     SymbolId sym;
     if (!rc_bridge_sym_of(name, &sym)) return NULL;
-    for (size_t i = 0; i < rc_metta_nstates; i++) if (rc_metta_states[i].sym == sym) return &rc_metta_states[i];
+    if (rc_metta_state_last < rc_metta_nstates && rc_metta_states[rc_metta_state_last].sym == sym)
+        return &rc_metta_states[rc_metta_state_last];
+    for (size_t i = 0; i < rc_metta_nstates; i++)
+        if (rc_metta_states[i].sym == sym) return &rc_metta_states[rc_metta_state_last = i];
     if (rc_metta_nstates == rc_metta_capstates) {
         size_t cap = rc_metta_capstates ? 2u * rc_metta_capstates : 16u;
         RcMettaState *g = (RcMettaState *)realloc(rc_metta_states, cap * sizeof *g);
@@ -574,7 +579,7 @@ RC_METTA_OP T *rc_metta_native_library_3(T *head, T *a, T *b, T *c) { T *k[3] = 
 static void rc_metta_diagnose_no_value(int judgment, int n, T *const *args) {
     ArenaMark mk;
     Arena *sa = rc_metta_scratch(&mk);
-    fprintf(stderr, "no value: %s", rc_ctor_name[judgment]);
+    fprintf(stderr, "no value: %s", rc_ctor_name(judgment));
     for (int i = 0; i < n; i++) {
         char *txt = atom_to_string(sa, rc_bridge_to_atom(sa, args[i]));
         fprintf(stderr, " | %.400s", txt ? txt : "?");

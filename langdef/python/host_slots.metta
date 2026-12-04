@@ -30,9 +30,14 @@
            (pyrt:install-members $rest))))))
 ; a member the prelude writes in Python: the namespace holds the member's
 ; descriptor, as CPython's does, the prelude's function its implementation
+; (the function keeps the members it implements, for its refusals' words:
+; pyrt:member-bind-error)
 (= (pyrt:adopt-member $t $n $k $v)
    (case (pyrt:implementation-of $k $v)
-     (((m:val $f) (let $_ (heap:omap-set (pyrt:st) (get-state &py-bimpl) (py:pair $t $n) $f) (pyrt:type-dict-set (py:type $t) $n (py:bmeth $t $n))))
+     (((m:val $f)
+       (let* (($_ (heap:omap-set (pyrt:st) (get-state &py-bimpl) (py:pair $t $n) $f))
+              ($_2 (pyrt:set-field $f bmembers (cons-atom (py:pair $t $n) (pyrt:field-or $f bmembers ())))))
+         (pyrt:type-dict-set (py:type $t) $n (py:bmeth $t $n))))
       ($none ()))))
 (= (pyrt:implementation-of $k $v)
    (case $k
@@ -107,7 +112,9 @@
        (case $k
          ((new (if (== $impl (m:missing)) (pyrt:builtin-new $t $xs $ks) (pyrt:call-kw $impl $xs $ks)))
           (classmethod (pyrt:bmeth-classmethod $t $n $xs $ks))
-          (static (if (== $impl (m:missing)) (pyrt:call-bound-kw (py:type $t) $n $xs $ks) (pyrt:call-kw $impl $xs $ks)))
+          (static (if (== $impl (m:missing)) (pyrt:call-bound-kw (py:type $t) $n $xs $ks)
+                    (case (pyrt:call-kw $impl $xs $ks)
+                      (((m:err $e) (pyrt:static-refusal $t $n $impl $e $xs $ks)) ($r $r)))))
           ($other
            (if (== $xs ())
                (m:err (pyrt:exc "TypeError" (pyrt:needs-argument $k $t $n)))
@@ -115,6 +122,15 @@
                  (if (pyrt:instance-of-builtin $self $t)
                      (if (== $impl (m:missing)) (pyrt:bmeth-apply $t $n $self $rest $ks) (pyrt:call-kw $impl $xs $ks))
                      (m:err (pyrt:exc "TypeError" (pyrt:descriptor-mismatch $k $t $n $self))))))))))))
+; a static method's refusal of its arguments, as its type's member (one
+; function may implement it for two types: bytes and bytearray)
+(= (pyrt:static-refusal $t $n $impl $e $xs $ks)
+   (case (pyrt:bsig-of $t $n)
+     (((sig $c $lo $hi $a $k $all)
+       (if (== $c kw) (m:err $e)
+         (let $msg (pyrt:bsig-refusal $c $lo $hi $a $k $all (size-atom $xs) $ks)
+           (if (== $msg (m:none)) (m:err $e) (m:err (pyrt:exc "TypeError" $msg))))))
+      ($none (m:err $e)))))
 ; the prelude's implementation of a member it writes in Python, else missing
 (= (pyrt:bmeth-impl $t $n)
    (heap:omap-get (pyrt:st) (get-state &py-bimpl) (py:pair $t $n) (m:missing)))
@@ -141,7 +157,7 @@
    (if (== $n "__init__") (pyrt:builtin-init $t (pyrt:base-of $o) $xs $ks)
      (if (str:starts-with $n "__")
          (if (== $ks ()) (pyrt:slot-call $t $n $o (pyrt:base-of $o) $xs)
-           (m:err (pyrt:exc "TypeError" (str:concat (str:concat (pyrt:type-name-of (py:type $t)) ".") (str:concat $n "() takes no keyword arguments")))))
+           (pyrt:member-refusal (py:bmeth $t $n) (pyrt:type-name-of (py:type $t)) $n (size-atom $xs) $ks))
          (pyrt:call-bound-kw (pyrt:base-of $o) $n $xs $ks))))
 
 ; ---------------------------------------------------------------- slots

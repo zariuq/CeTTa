@@ -1,0 +1,9 @@
+-- Append over vectors indexed by their length: the sorts carry the index as data. A step at the root
+-- unfolds Append on a cons; the module states no congruence, so the Add and Append it leaves inside
+-- the vector take no step, and the appended vector is not reached.
+module IndexedNatVecAppend.module
+sort Vec
+depth 2
+start "Append"("Nat", "Succ"("Zero"), "Zero", "Cons"("Nat", "Zero", "Zero", "Nil"("Nat")), "Nil"("Nat"))
+target "Cons"("Nat", "Add"("Zero", "Zero"), "Zero", "Append"("Nat", "Zero", "Zero", "Nil"("Nat"), "Nil"("Nat")))
+target "Cons"("Nat", "Zero", "Zero", "Nil"("Nat"))

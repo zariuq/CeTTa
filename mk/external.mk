@@ -701,15 +701,15 @@ showcase-metamath-set-mm-core: test-metamath-cogslt-langdef-v1
 		echo "Metamath corpus digest mismatch: $$actual_digest"; \
 		exit 1; \
 	fi; \
-	import_output=$$($(CETTA_BIN_INVOKE) --lang prime \
+	$(PRIME_ONLY) import_output=$$($(CETTA_BIN_INVOKE) --lang prime \
 		-e '!(import! &self langdef)' \
 		-e '!(bind! &metamath-langdef (langdef:load "$(METAMATH_LANGDEF_MANIFEST_V1)"))' \
 		-e "!(println! (langdef:import-file &metamath-langdef \"$$corpus\"))"); \
-	if printf '%s\n' "$$import_output" | rg -q '\(Error '; then \
+	$(PRIME_ONLY) if printf '%s\n' "$$import_output" | rg -q '\(Error '; then \
 		printf '%s\n' "$$import_output" >&2; \
 		exit 1; \
 	fi; \
-	printf '%s\n' "$$import_output" | rg -q \
+	$(PRIME_ONLY) printf '%s\n' "$$import_output" | rg -q \
 		'^\(LangDef:Imported MetamathV1 "[0-9a-f]{64}" $(METAMATH_SET_MM_IMPORT_COUNT_V1)\)$$'; \
 	cli_output=$$($(CETTA_BIN_INVOKE) --lang metamath "$$corpus"); \
 	printf '%s\n' "$$cli_output" | rg -q \
@@ -784,6 +784,7 @@ showcase-metamath-corpus-differential-core: \
 	fi; \
 	total=0; ours_checked=0; oracle_checked=0; agreement=0; \
 	failures=0; harness_failures=0; \
+	ours_expected=0; $(PRIME_ONLY) ours_expected=$(METAMATH_TEST_CASE_COUNT_V1); \
 	while IFS=$$'\t' read -r suite_expected relative; do \
 		total=$$((total + 1)); \
 		file="$$tests_root/$$relative"; \
@@ -792,7 +793,8 @@ showcase-metamath-corpus-differential-core: \
 			failures=$$((failures + 1)); \
 			continue; \
 		fi; \
-		if CETTA_LANGDEF_ROOT="$$runtime_root" \
+		ours=; \
+		$(PRIME_ONLY) if CETTA_LANGDEF_ROOT="$$runtime_root" \
 			CETTA_LANGDEF_BIN="$$runtime_bin" \
 			CETTA_LANGDEF_MANIFEST="$$manifest" \
 			"$$driver" "$$file" >/dev/null 2>&1; then \
@@ -822,7 +824,7 @@ showcase-metamath-corpus-differential-core: \
 			harness_failures=$$((harness_failures + 1)); \
 			continue; \
 		fi; \
-		if [[ "$$ours" == "$$suite_expected" ]]; then \
+		$(PRIME_ONLY) if [[ "$$ours" == "$$suite_expected" ]]; then \
 			ours_checked=$$((ours_checked + 1)); \
 		else \
 			printf 'spec mismatch: %s (expected=%s generated=%s)\n' \
@@ -836,7 +838,7 @@ showcase-metamath-corpus-differential-core: \
 				"$$relative" "$$suite_expected" "$$oracle" >&2; \
 			failures=$$((failures + 1)); \
 		fi; \
-		if [[ "$$ours" == "$$oracle" ]]; then \
+		$(PRIME_ONLY) if [[ "$$ours" == "$$oracle" ]]; then \
 			agreement=$$((agreement + 1)); \
 		else \
 			printf 'unexplained differential: %s (generated=%s oracle=%s)\n' \
@@ -847,9 +849,9 @@ showcase-metamath-corpus-differential-core: \
 		gsub(/\\/, "", $$2); print $$1 "\t" $$2 \
 	}' "$$suite"); \
 	if [[ "$$total" -ne $(METAMATH_TEST_CASE_COUNT_V1) || \
-		"$$ours_checked" -ne $(METAMATH_TEST_CASE_COUNT_V1) || \
+		"$$ours_checked" -ne "$$ours_expected" || \
 		"$$oracle_checked" -ne $(METAMATH_TEST_CASE_COUNT_V1) || \
-		"$$agreement" -ne $(METAMATH_TEST_CASE_COUNT_V1) || \
+		"$$agreement" -ne "$$ours_expected" || \
 		"$$failures" -ne 0 || \
 		"$$harness_failures" -ne 0 ]]; then \
 		exit 1; \
@@ -930,7 +932,7 @@ test-compact-resolution-include-v1:
 		BUILD=core ENABLE_GMP=0 ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 \
 		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 JSON_BACKEND=gslt \
 		CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
-		ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
+		ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
 		TPTP_OFFICIAL_CORPUS_ROOT_V1="$(TPTP_OFFICIAL_CORPUS_ROOT_V1)" \
 		test-compact-resolution-include-v1-body
 
@@ -939,7 +941,7 @@ test-compact-resolution-clausification-v1:
 		BUILD=core ENABLE_GMP=0 ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 \
 		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 JSON_BACKEND=gslt \
 		CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
-		ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
+		ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
 		TPTP_OFFICIAL_CORPUS_ROOT_V1="$(TPTP_OFFICIAL_CORPUS_ROOT_V1)" \
 		test-compact-resolution-clausification-v1-body
 
@@ -948,7 +950,7 @@ test-tptp-compact-policy-peak-v1:
 		BUILD=core ENABLE_GMP=0 ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 \
 		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 JSON_BACKEND=gslt \
 		CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
-		ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
+		ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
 		TPTP_OFFICIAL_CORPUS_ROOT_V1="$(TPTP_OFFICIAL_CORPUS_ROOT_V1)" \
 		test-tptp-compact-policy-peak-v1-body
 
@@ -988,7 +990,7 @@ benchmark-tptp-frozen-size-ladder-v1:
 		BUILD=core ENABLE_GMP=0 ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 \
 		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 \
 		JSON_BACKEND=gslt CETTA_PROVENANCE_ASSERT=0 \
-		RHOCOST_COMMIT_AUDIT=0 ENABLE_PRIME_NEED_HEAP_INDEX=0 \
+		RHOCOST_COMMIT_AUDIT=0 ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 \
 		ENABLE_PRIME_EVAL_STACK=0 \
 		TPTP_OFFICIAL_SYNTAX_BNF_V1="$(TPTP_OFFICIAL_SYNTAX_BNF_V1)" \
 		TPTP_OFFICIAL_CORPUS_ROOT_V1="$(TPTP_OFFICIAL_CORPUS_ROOT_V1)" \
@@ -1053,7 +1055,7 @@ qualify-tptp-frozen-full-corpus-v1:
 		BUILD=core ENABLE_GMP=0 ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 \
 		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 \
 		JSON_BACKEND=gslt CETTA_PROVENANCE_ASSERT=0 \
-		RHOCOST_COMMIT_AUDIT=0 ENABLE_PRIME_NEED_HEAP_INDEX=0 \
+		RHOCOST_COMMIT_AUDIT=0 ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 \
 		ENABLE_PRIME_EVAL_STACK=0 \
 		TPTP_OFFICIAL_SYNTAX_BNF_V1="$(TPTP_OFFICIAL_SYNTAX_BNF_V1)" \
 		TPTP_OFFICIAL_CORPUS_ROOT_V1="$(TPTP_OFFICIAL_CORPUS_ROOT_V1)" \
@@ -1064,7 +1066,7 @@ qualify-tptp-frozen-corpus-compatible-v1:
 		BUILD=core ENABLE_GMP=0 ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 \
 		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 \
 		JSON_BACKEND=gslt CETTA_PROVENANCE_ASSERT=0 \
-		RHOCOST_COMMIT_AUDIT=0 ENABLE_PRIME_NEED_HEAP_INDEX=0 \
+		RHOCOST_COMMIT_AUDIT=0 ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 \
 		ENABLE_PRIME_EVAL_STACK=0 \
 		TPTP_OFFICIAL_SYNTAX_BNF_V1="$(TPTP_OFFICIAL_SYNTAX_BNF_V1)" \
 		TPTP_OFFICIAL_CORPUS_ROOT_V1="$(TPTP_OFFICIAL_CORPUS_ROOT_V1)" \
@@ -1795,7 +1797,7 @@ test-gslt2parse-petta-ffi-v1:
 		BUILD=core ENABLE_GMP=1 ENABLE_SANITIZERS=0 ENABLE_PIC=0 \
 		CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
 		ENABLE_PRIME_RECEIPT_PRIMARY_INDEX=0 \
-		ENABLE_PRIME_NEED_HEAP_INDEX=0 \
+		ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 \
 		ENABLE_PRIME_NEED_CLOSURE_CAPTURE=0 ENABLE_PRIME_EVAL_STACK=0 \
 		ENABLE_LIB_PROLOG=0 \
 		GSLT2PARSE_PETTA_ROOT="$(GSLT2PARSE_PETTA_ROOT)" \
@@ -1806,7 +1808,7 @@ test-gslt2parse-petta-document-pipeline-v1:
 		BUILD=core ENABLE_GMP=1 ENABLE_SANITIZERS=0 ENABLE_PIC=0 \
 		CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
 		ENABLE_PRIME_RECEIPT_PRIMARY_INDEX=0 \
-		ENABLE_PRIME_NEED_HEAP_INDEX=0 \
+		ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 \
 		ENABLE_PRIME_NEED_CLOSURE_CAPTURE=0 ENABLE_PRIME_EVAL_STACK=0 \
 		ENABLE_LIB_PROLOG=0 \
 		GSLT2PARSE_PETTA_ROOT="$(GSLT2PARSE_PETTA_ROOT)" \
@@ -2117,7 +2119,7 @@ test-tptp-official-reusable-reader-v1:
 		BUILD=core ENABLE_GMP=0 ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 \
 		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 JSON_BACKEND=gslt \
 		CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
-		ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
+		ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
 		TPTP_OFFICIAL_SYNTAX_BNF_V1="$(TPTP_OFFICIAL_SYNTAX_BNF_V1)" \
 		TPTP_OFFICIAL_CORPUS_ROOT_V1="$(TPTP_OFFICIAL_CORPUS_ROOT_V1)" \
 		test-tptp-official-reusable-reader-v1-body
@@ -2127,7 +2129,7 @@ test-tptp-official-reader-utilities-real-v1:
 		BUILD=core ENABLE_GMP=0 ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 \
 		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 JSON_BACKEND=gslt \
 		CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
-		ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
+		ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
 		TPTP_OFFICIAL_CORPUS_ROOT_V1="$(TPTP_OFFICIAL_CORPUS_ROOT_V1)" \
 		test-tptp-official-reader-utilities-real-v1-body
 
@@ -2192,7 +2194,7 @@ test-tptp-official-reader-canonical-print-real-v1:
 		BUILD=core ENABLE_GMP=0 ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 \
 		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 JSON_BACKEND=gslt \
 		CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
-		ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
+		ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
 		TPTP_OFFICIAL_CORPUS_ROOT_V1="$(TPTP_OFFICIAL_CORPUS_ROOT_V1)" \
 		test-tptp-official-reader-canonical-print-real-v1-body
 
@@ -2201,7 +2203,7 @@ test-tptp-official-compact-include-resolution-real-v1:
 		BUILD=core ENABLE_GMP=0 ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 \
 		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 JSON_BACKEND=gslt \
 		CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
-		ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
+		ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
 		TPTP_OFFICIAL_CORPUS_ROOT_V1="$(TPTP_OFFICIAL_CORPUS_ROOT_V1)" \
 		test-tptp-official-compact-include-resolution-real-v1-body
 
@@ -2210,7 +2212,7 @@ test-tptp-official-compact-resolution-consumer-v1:
 		BUILD=core ENABLE_GMP=0 ENABLE_LIB_PROLOG=0 ENABLE_HTTP=0 \
 		ENABLE_SANITIZERS=0 ENABLE_PIC=0 CETTA_TEST_ISOLATED=1 JSON_BACKEND=gslt \
 		CETTA_PROVENANCE_ASSERT=0 RHOCOST_COMMIT_AUDIT=0 \
-		ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
+		ENABLE_LANG_PRIME=1 ENABLE_PRIME_NEED_HEAP_INDEX=0 ENABLE_PRIME_EVAL_STACK=0 \
 		TPTP_OFFICIAL_CORPUS_ROOT_V1="$(TPTP_OFFICIAL_CORPUS_ROOT_V1)" \
 		test-tptp-official-compact-resolution-consumer-v1-body
 

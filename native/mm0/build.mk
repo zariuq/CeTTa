@@ -71,6 +71,7 @@ test-native-mm0-alloc: $(NATIVE_MM0_TEST_DIR)/test_alloc_failure
 		$(NATIVE_MM0_FIXTURES)/peano.mmb $(NATIVE_MM0_FIXTURES)/peano.mm0 1
 
 # MM0 through CeTTa's public languages: import, stored proofs, handles.
+test-prime-suite: test-native-mm0-host
 test-native-mm0-host: $(BIN) tests/mm0/test_host.py
 	python3 tests/mm0/test_host.py $(abspath $(BIN))
 

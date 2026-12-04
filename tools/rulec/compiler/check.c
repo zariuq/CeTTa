@@ -42,6 +42,7 @@ bool pat_equal(const Pat *a, const Pat *b) {
  * Terms of the analysis live in one store (UT) with one variable space; each rule taken into the
  * analysis gets fresh variables.  Bindings are recorded on a trail so that a trial can be undone. */
 bool census_only;
+bool *entry_judgment;
 int n_overlaps, n_overlaps_exclusive, n_overlaps_unresolved;
 int n_overlaps_class[OV_COUNT];
 OverlapPair *overlap_pairs; int noverlap_pairs, overlap_pair_cap;
@@ -369,6 +370,14 @@ int ut_var(void) {
 /* judgments (the heads of left sides) and the data constructors of each sort; the binding table is
  * read after this and before check_rules (its tests take part in the overlap analysis) */
 void check_heads(void) {
+    if (ndeclared_entries) {
+        entry_judgment = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
+        for (int i = 0; i < ndeclared_entries; i++) {
+            int c = map_get(&ctor_map, declared_entries[i]);
+            if (c < 0) die("(Entry %s): no such constructor", declared_entries[i]);
+            entry_judgment[c] = true;
+        }
+    }
     for (int i = 0; i < ndeclared_judgments; i++) {
         int c = map_get(&ctor_map, declared_judgments[i]);
         if (c < 0) die("(Judgment %s): no such constructor", declared_judgments[i]);

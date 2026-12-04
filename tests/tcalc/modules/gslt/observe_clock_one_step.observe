@@ -1,0 +1,5 @@
+-- =>1: two is one step from one.
+module Clock.module
+sort Time
+start "One"
+observe (observe (target (term "\"Two\"")) (arrow =>1))

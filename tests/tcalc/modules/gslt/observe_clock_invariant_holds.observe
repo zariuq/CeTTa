@@ -1,0 +1,5 @@
+-- invariant: from two the clock never reaches one: yes, once the run is explored.
+module Clock.module
+sort Time
+start "Two"
+observe (observe (target (term "\"One\"")) (modality invariant))

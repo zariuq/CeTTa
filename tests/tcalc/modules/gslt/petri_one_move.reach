@@ -1,0 +1,7 @@
+-- Petri: ConsumeAB takes A and B from the marking and makes C and D; RecycleC needs a second move.
+module Petri.module
+sort Marking
+depth 1
+start {"A", "B"}
+target {"C", "D"}
+target {"A", "D"}

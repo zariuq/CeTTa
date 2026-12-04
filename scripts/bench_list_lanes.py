@@ -69,10 +69,13 @@ def main() -> int:
         print("sizes must be non-negative", file=sys.stderr)
         return 2
 
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(cetta), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
     WORK.mkdir(parents=True, exist_ok=True)
     print("kind    lane   kernel          n       trial   seconds")
     for size in args.sizes:
-        for lane in ("he", "prime"):
+        for lane in ("he",) + (("prime",) if prime_built else ()):
             for kernel in KERNELS:
                 expected = expected_value(kernel, size)
                 driver = WORK / f"{lane}_{kernel}_{size}.metta"

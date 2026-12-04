@@ -420,6 +420,15 @@ typedef struct {
     bool admitted;
 } MgAssociation;
 
+#include "../rule_module/rc_kernel_mode.h"
+
+typedef RcKernelMode MgKernelMode;
+#define MG_KERNEL_COMPILED RC_KERNEL_COMPILED
+#define MG_KERNEL_NATIVE_ORACLE RC_KERNEL_NATIVE_ORACLE
+#define MG_KERNEL_DIFF RC_KERNEL_DIFF
+
+typedef struct MgCkState MgCkState;
+
 typedef struct MgTheory MgTheory;
 struct MgTheory {
     atomic_size_t holders;
@@ -451,6 +460,10 @@ struct MgTheory {
     /* Decide theorem items by full normal forms (the reference algorithm)
      * instead of lazy conversion; both give the same verdicts. */
     bool reference_conversion;
+    /* Active checking backend: compiled MegalodonKernel.module, native oracle,
+     * or differential (both, refusing on any disagreement). */
+    MgKernelMode kernel_mode;
+    MgCkState *ck;
     /* Teardown: no operation may use the theory once closed. */
     bool closed;
 };

@@ -252,31 +252,29 @@ done:
     --w->depth; module_clear_v1(&values); return out;
 }
 
-bool cetta_module_portable_v1_read(Arena *arena, Atom *source, Atom *document,
-        uint32_t limit, Atom **out, Atom **refusal) {
-    ModuleWorkV1 w = {.arena = arena, .remaining = limit};
+static bool checked_value(ModuleWorkV1 *work, Atom *source, Atom *value,
+                          Atom **out, Atom **refusal) {
+    Arena *arena = work->arena;
     static const char *keys[] = {"dependencies", "exports", "mettail", "name"};
-    if (!module_form_v1(document, "module:document", 1u)) goto malformed;
-    Atom *value = unescape(&w, document->expr.elems[1]);
     if (!value) goto malformed;
     /* Text is a finite data carrier, not a closed list of executable formats.
      * Retain unknown payloads for other checked interpretations. A module/1
      * envelope additionally asks for its explicit structural schema checks. */
     if (!sequence(value, "Record") || !declares_envelope(value)) goto retained;
-    if (!value_valid(&w, value) || !record_keys(value, keys, 4u) || !string_is(field(value, "mettail"), "module/1") ||
+    if (!value_valid(work, value) || !record_keys(value, keys, 4u) || !string_is(field(value, "mettail"), "module/1") ||
         !identifier(field(value, "name")) || !sequence(field(value, "dependencies"), "List") ||
         !sequence(field(value, "exports"), "List")) goto malformed;
     Atom *dependencies = field(value, "dependencies");
     static const char *dependency_keys[] = {"commitment", "uri"};
     for (CettaExprIndex i = 1; i < dependencies->expr.len; ++i) {
         Atom *entry = dependencies->expr.elems[i]; bool registry = false;
-        if (!module_spend_v1(&w) || !record_keys(entry, dependency_keys, 2u)) goto malformed;
+        if (!module_spend_v1(work) || !record_keys(entry, dependency_keys, 2u)) goto malformed;
         size_t path_len = 0;
         const char *path = reference_path(field(entry, "uri"), &registry, &path_len);
         Atom *commitment = field(entry, "commitment");
         if (!path || !path_len || !sequence(commitment, "Bytes") || commitment->expr.len != 33u) goto malformed;
         for (CettaExprIndex j = 1; j < i; ++j) {
-            if (!module_spend_v1(&w)) goto malformed;
+            if (!module_spend_v1(work)) goto malformed;
             bool previous_registry = false;
             size_t previous_len = 0;
             const char *previous = reference_path(field(dependencies->expr.elems[j], "uri"), &previous_registry, &previous_len);
@@ -287,20 +285,149 @@ bool cetta_module_portable_v1_read(Arena *arena, Atom *source, Atom *document,
     if (exports->expr.len < 2u) goto malformed;
     static const char *export_keys[] = {"name", "spec"};
     for (CettaExprIndex i = 1; i < exports->expr.len; ++i) {
-        if (!module_spend_v1(&w) || !record_keys(exports->expr.elems[i], export_keys, 2u) ||
+        if (!module_spend_v1(work) || !record_keys(exports->expr.elems[i], export_keys, 2u) ||
             !identifier(field(exports->expr.elems[i], "name"))) goto malformed;
         for (CettaExprIndex j = 1; j < i; ++j) {
-            if (!module_spend_v1(&w)) goto malformed;
+            if (!module_spend_v1(work)) goto malformed;
             if (atom_eq(field(exports->expr.elems[i], "name"), field(exports->expr.elems[j], "name"))) goto malformed;
         }
     }
 retained: ;
+    if (!out) return true;
     Atom *fields[] = {source, value};
     *out = atom_deep_copy(arena, module_make_v1(arena, "ModulePortableValueV1", fields, 2u));
     return *out != NULL;
 malformed:
-    module_fail_v1(&w, "malformed-portable-module", "Expected one inert module/1 document with unique exports.");
-    *refusal = w.refusal; return false;
+    module_fail_v1(work, "malformed-portable-module", "Expected one inert module/1 document with unique exports.");
+    *refusal = work->refusal; return false;
+}
+
+bool cetta_module_portable_v1_read(Arena *arena, Atom *source, Atom *document,
+        uint32_t limit, Atom **out, Atom **refusal) {
+    ModuleWorkV1 w = {.arena = arena, .remaining = limit};
+    Atom *value = module_form_v1(document, "module:document", 1u)
+        ? unescape(&w, document->expr.elems[1]) : NULL;
+    return checked_value(&w, source, value, out, refusal);
+}
+
+bool module_portable_check_decoded_v1(Arena *a, Atom *source, Atom *record, uint32_t limit,
+                                      Atom **out, Atom **refusal) {
+    ModuleWorkV1 w={.arena=a,.remaining=limit};
+    return checked_value(&w,source,record,out,refusal);
+}
+
+/* A root retains source identity and field order, but neither declaration
+ * list. Declarations are ordinary, independently inspectable payloads.
+ * The outer head is the module name, so its space authority is unchanged. */
+static Atom *envelope_lists(Arena *a, Atom *record, Atom *deps, Atom *exports) {
+    static const char *keys[] = {"dependencies", "exports", "mettail", "name"};
+    if (!record_keys(record, keys, 4u)) return NULL;
+    Atom *fields[4];
+    for (size_t i = 0; i < 4u; ++i) {
+        Atom *f = record->expr.elems[i + 1u];
+        Atom *key = f->expr.elems[1];
+        Atom *v = string_is(key, "dependencies") ? deps :
+                  string_is(key, "exports") ? exports : f->expr.elems[2];
+        fields[i] = module_make_v1(a, "Field", (Atom *[]){key, v}, 2u);
+    }
+    return module_make_v1(a, "Record", fields, 4u);
+}
+
+bool module_portable_occurrences_v1(Arena *a, Atom *m, uint32_t limit,
+                                    Atom **out, Atom **refusal) {
+    ModuleWorkV1 w = {.arena = a, .remaining = limit};
+    ModuleValuesV1 rows = {0};
+    *out = NULL; *refusal = NULL;
+    if (!module_form_v1(m, "ModulePortableValueV1", 2u) || !text(m->expr.elems[1])) goto bad;
+    Atom *record = m->expr.elems[2], *owner = field(record, "name");
+    if (!identifier(owner) || !string_is(field(record, "mettail"), "module/1")) goto bad;
+    if (!checked_value(&w, m->expr.elems[1], record, NULL, refusal)) goto bad;
+    Atom *empty = module_make_v1(a, "List", NULL, 0u);
+    Atom *shape = envelope_lists(a, record, empty, empty);
+    Atom *header = module_make_v1(a, "ModulePortableValueV1", (Atom *[]){m->expr.elems[1], shape}, 2u);
+    Atom *at = module_make_v1(a, "module:at", NULL, 0u);
+    if (!module_push_v1(&w, &rows, module_make_v1(a, owner->ground.sval, (Atom *[]){at, header}, 2u))) goto bad;
+    const char *keys[] = {"dependencies", "exports"};
+    for (size_t k = 0; k < 2; ++k) {
+        Atom *list = field(record, keys[k]);
+        for (CettaExprIndex i = 1u; i < list->expr.len; ++i) {
+            Atom *coord = module_make_v1(a, "module:at",
+                (Atom *[]){atom_string(a, keys[k]), atom_int(a, i - 1u)}, 2u);
+            if (!module_push_v1(&w, &rows, module_make_v1(a, owner->ground.sval,
+                    (Atom *[]){coord, list->expr.elems[i]}, 2u))) goto bad;
+        }
+    }
+    *out = atom_expr(a, rows.items, (CettaExprLen)rows.len);
+    module_clear_v1(&rows);
+    return *out != NULL;
+bad:
+    module_clear_v1(&rows);
+    module_fail_v1(&w, "module-declarations", "Expected a named portable module envelope.");
+    *refusal = w.refusal;
+    return false;
+}
+
+bool module_portable_from_occurrences_v1(Arena *a, Atom *owner, Atom *const *atoms,
+                                         size_t count, uint32_t limit,
+                                         Atom **out, Atom **refusal) {
+    ModuleWorkV1 w = {.arena = a, .remaining = limit};
+    ModuleValuesV1 groups[2] = {{0}, {0}};
+    Atom *lists[2], *root = NULL;
+    *out = NULL; *refusal = NULL;
+    if (!identifier(owner)) goto bad;
+    for (size_t i = 0; i < count; ++i) {
+        Atom *row = atoms[i];
+        if (!sequence(row, owner->ground.sval) || row->expr.len < 2u) continue;
+        Atom *coord = row->expr.elems[1];
+        if (!sequence(coord, "module:at")) continue;
+        if (row->expr.len != 3u || !module_spend_v1(&w)) goto bad;
+        if (coord->expr.len == 1u) {
+            if (root && !atom_eq(root, row->expr.elems[2])) goto bad;
+            root = row->expr.elems[2];
+        } else {
+            if (coord->expr.len != 3u) goto bad;
+            size_t k = string_is(coord->expr.elems[1], "dependencies") ? 0u :
+                       string_is(coord->expr.elems[1], "exports") ? 1u : 2u;
+            if (k == 2u || !module_push_v1(&w, &groups[k], row)) goto bad;
+        }
+    }
+    if (!module_form_v1(root, "ModulePortableValueV1", 2u) || !text(root->expr.elems[1])) goto bad;
+    Atom *shape = root->expr.elems[2];
+    if (!string_is(field(shape, "mettail"), "module/1") ||
+        !string_is(field(shape, "name"), owner->ground.sval) ||
+        !module_form_v1(field(shape, "dependencies"), "List", 0u) ||
+        !module_form_v1(field(shape, "exports"), "List", 0u)) goto bad;
+    for (size_t k = 0; k < 2; ++k) {
+        size_t n = groups[k].len;
+        if (n >= UINT32_MAX || n > SIZE_MAX / sizeof(Atom *)) goto bad;
+        Atom **items = n ? calloc(n, sizeof(*items)) : NULL;
+        if (n && !items) goto bad;
+        size_t width = 0u;
+        for (size_t i = 0; i < n; ++i) {
+            Atom *row = groups[k].items[i], *index = row->expr.elems[1]->expr.elems[2];
+            if (index->kind != ATOM_GROUNDED || index->ground.gkind != GV_INT ||
+                index->ground.ival < 0 || (uint64_t)index->ground.ival >= n) { free(items); goto bad; }
+            size_t pos = (size_t)index->ground.ival;
+            Atom *value = row->expr.elems[2];
+            if (items[pos] && !atom_eq(items[pos], value)) { free(items); goto bad; }
+            items[pos] = value;
+            if (pos >= width) width = pos + 1u;
+        }
+        /* Dense authored positions, independently of enumeration order.
+         * module_make_v1 rejects a hole; the envelope checks key uniqueness. */
+        lists[k] = module_make_v1(a, "List", items, width);
+        free(items);
+        if (!lists[k]) goto bad;
+    }
+    Atom *record = envelope_lists(a, shape, lists[0], lists[1]);
+    if (!record || !checked_value(&w, root->expr.elems[1], record, out, refusal)) goto bad;
+    for (size_t k = 0; k < 2; ++k) module_clear_v1(&groups[k]);
+    return true;
+bad:
+    for (size_t k = 0; k < 2; ++k) module_clear_v1(&groups[k]);
+    module_fail_v1(&w, "module-declarations", "Expected one named root and complete nonconflicting declaration positions.");
+    *refusal = w.refusal;
+    return false;
 }
 
 Atom *cetta_module_portable_v1_core(ModuleWorkV1 *w, Atom *module, Atom *name) {

@@ -1,0 +1,17 @@
+Module RefusedEvalBareVar {
+  Theory BareVar() {
+    Types {
+      Exp;
+    }
+    Terms {
+      "Done" .  |- "done" : Exp;
+      "F" . x:Exp |- "f" x : Exp;
+    }
+    Equations {
+    }
+    Rewrites {
+      "Any" . x:Exp |- x ~> "Done";
+    }
+  }
+  theory BareVar()
+}

@@ -1,0 +1,8 @@
+-- The equation F(x) = x, x of the sort its position gives it: f(0) is 0 in one equation move, and no
+-- rule steps.
+module Inferred.module
+sort T
+depth 1
+start "F"("Zero")
+target "Zero"
+target "F"("F"("Zero"))

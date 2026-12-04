@@ -1,0 +1,5 @@
+-- by classes: channels equal modulo QuoteDrop react at once, to 0.
+module Rho.module
+sort Proc
+start {"PInput"("NQuote"("PDrop"("NQuote"("PZero"))), ^."PZero"), "POutput"("NQuote"("PZero"), "PZero")}
+observe (observe (target (term "\"PZero\"")) (search canonical) (arrow =>1))

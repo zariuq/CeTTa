@@ -38,26 +38,9 @@ typedef enum {
     MUTSTORE_OBJ_CELL = 4
 } CettaMutStoreObjKind;
 
-/* A read site's cache over a container's shape: while the container keeps
- * the shape it saw, the key is at the slot it found, or (slot -1) absent. */
-typedef struct {
-    uint32_t store_gen;
-    uint32_t shape;
-    int32_t slot;
-} MutReadCache;
-
-/* A write site's cache: the step its last write took from the shape it saw,
- * `from` (NULL for no key yet).  `to` NULL: the key held at `slot`, its
- * value replaced; else the key appended, the shape becoming `to`, the row
- * holding `orig`, the key as the heap keeps it. */
-struct SpaceMapShape;
-typedef struct {
-    uint32_t store_gen;
-    int32_t slot;
-    const struct SpaceMapShape *from;
-    const struct SpaceMapShape *to;
-    Atom *orig;
-} MutAddCache;
+/* The site caches, a read site's (MutReadCache) and a write site's
+ * (MutAddCache), in a header of their own for the code that keeps them. */
+#include "mutstore_caches.h"
 
 CettaMutStore *mutstore_new(void);
 void mutstore_free(CettaMutStore *st);
@@ -72,6 +55,16 @@ struct Space *mutstore_container_space(CettaMutStore *st, uint64_t id);
 /* Named roots: atoms the collector keeps. */
 Atom *mutstore_root_get_sym(const CettaMutStore *st, SymbolId name_sym);
 bool mutstore_root_set_sym(CettaMutStore *st, SymbolId name_sym, Atom *val);
+/* a root whose value a snapshot keeps in its lazy section, read when first wanted: a loaded heap
+ * builds it at its first read (mutstore_root_get_sym), a collection or a snapshot written */
+bool mutstore_root_set_lazy_sym(CettaMutStore *st, SymbolId name_sym, Atom *val);
+/* whether the heap has the root NAME (a lazy one not read counts) */
+bool mutstore_root_has_sym(const CettaMutStore *st, SymbolId name_sym);
+/* a lazy root taken by its reader before it is read: no root of the heap from then on (a collection
+ * neither reads nor walks it; its reader answers for its value holding no reference); its value
+ * read when the reader wants it.  The token is 0 when the heap has no such root. */
+uint32_t mutstore_root_take_lazy_sym(CettaMutStore *st, SymbolId name_sym);
+Atom *mutstore_lazy_take(CettaMutStore *st, uint32_t token);
 uint64_t mutstore_next_id(CettaMutStore *st);
 
 /* Vectors. */
@@ -161,7 +154,9 @@ size_t mutstore_gc_collect_ex(CettaMutStore *st,
 Atom *mutstore_rows(Arena *dst, CettaMutStore *st);
 
 /* The binary snapshot (CMST v1): the atoms as a DAG, the roots, the
- * objects; a keyed container as its entries in order. */
+ * objects; a keyed container as its entries in order; then, when the heap
+ * has lazy roots, their section: their names and values, and the atoms only
+ * they hold, which a loaded heap builds when one of them is first wanted. */
 bool mutstore_save_file(const CettaMutStore *st, const char *path, char *err, size_t err_cap);
 CettaMutStore *mutstore_load_file(const char *path, char *err, size_t err_cap);
 

@@ -4254,23 +4254,31 @@ static void space_occurrence_cursor_flat_in_row_order(
  * In particular, a take that chose from such a read need not retire and
  * rebuild the space's entire trie. A clean leaf has one entry per physical
  * occurrence; preserve leaf order for bags and row order for stack/queue.
- * Broad or stale frontiers retain the lazy walk. */
-static bool space_occurrence_cursor_copy_small_frontier(
+ * For a bag, copy also when its coordinates fit in the storage the lazy
+ * cursor would spend on node pointers and leaf positions. */
+static bool space_occurrence_cursor_copy_frontier(
         Space *space, const DiscNodeSet *frontier,
         SpaceOccurrenceCursor *cursor) {
     enum { SMALL_FRONTIER = 16 };
     const SpaceMatchNativeState *state = &space->match_backend.native;
-    if (state->match_trie_dirty || state->match_trie_stale_occurrences != 0u ||
-        frontier->n > SMALL_FRONTIER)
+    if (state->match_trie_dirty || state->match_trie_stale_occurrences != 0u)
+        return false;
+    CettaCount limit = SMALL_FRONTIER;
+    if (!cursor->row_order && frontier->n > SMALL_FRONTIER) {
+        CettaCount lazy_bytes = (CettaCount)frontier->n *
+            (sizeof(*cursor->nodes) + sizeof(*cursor->leaf_pos));
+        limit = lazy_bytes / sizeof(*cursor->flat);
+    }
+    if (frontier->n > limit)
         return false;
     CettaCount count = 0u;
     for (uint32_t node = 0u; node < frontier->n; node++) {
         CettaCount leaves = frontier->nodes[node]->leaf_count;
-        if (leaves > SMALL_FRONTIER - count)
+        if (leaves > limit - count)
             return false;
         count += leaves;
     }
-    if (count == 0u)
+    if (count == 0u || count > SIZE_MAX / sizeof(*cursor->flat))
         return false;
     CettaIndex *rows = cetta_fallible_malloc((size_t)count * sizeof(*rows));
     if (!rows)
@@ -4369,7 +4377,7 @@ static bool space_occurrence_cursor_init_rows(Space *s, Atom *pattern,
         cursor->full_scan = true;
         return space_occurrence_cursor_capture(s, cursor);
     }
-    if (space_occurrence_cursor_copy_small_frontier(s, &final, cursor)) {
+    if (space_occurrence_cursor_copy_frontier(s, &final, cursor)) {
         dns_free(&final);
         return space_occurrence_cursor_capture(s, cursor);
     }
@@ -25645,11 +25653,8 @@ static bool space_member_has_arrow_signature(Space *s, SymbolId head,
     return false;
 }
 
-bool space_head_has_declared_arrow_result(Space *s, SymbolId head,
-                                          CettaExprLen arity, SymbolId result) {
-    if (!s || head == SYMBOL_ID_NONE || result == SYMBOL_ID_NONE)
-        return false;
-    CETTA_SCOPED_SPACE_OBSERVE(observation, s);
+static bool space_has_declared_arrow(Space *s, SymbolId head,
+                                     CettaExprLen arity, SymbolId result) {
     if (space_member_has_arrow_signature(s, head, arity, false, result))
         return true;
     for (uint32_t d = 0u; d < space_dependency_count(s); d++)
@@ -25659,61 +25664,79 @@ bool space_head_has_declared_arrow_result(Space *s, SymbolId head,
     return false;
 }
 
-/* A declared arrow signature at the call arity hands the head to the
- * typed-demand discipline; the prepared ground-call lane may not evaluate
- * arguments whose declared parameter types keep them syntax. */
-bool space_head_has_arrow_signature(Space *s, SymbolId head,
-                                    CettaExprLen arity) {
-    if (!s || head == SYMBOL_ID_NONE)
-        return false;
-    Atom *const *grounded = NULL;
-    uint32_t grounded_count = space_grounded_types(head, &grounded);
-    if (grounded_count != 0u) {
-        for (uint32_t i = 0u; i < grounded_count; i++) {
-            Atom *type = grounded[i];
-            if (type->kind == ATOM_EXPR &&
-                type->expr.len == (CettaExprLen)(arity + 2u) &&
-                atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.arrow))
-                return true;
-        }
-        return false;
+static bool space_grounded_arrow_accepts_arity(Atom *const *types,
+        uint32_t count, CettaExprLen arity) {
+    for (uint32_t i = 0u; i < count; i++) {
+        Atom *type = types[i];
+        if (type->kind == ATOM_EXPR &&
+            type->expr.len == (CettaExprLen)(arity + 2u) &&
+            atom_is_symbol_id(type->expr.elems[0], g_builtin_syms.arrow))
+            return true;
     }
-    /* The consult runs on hot accelerator admissions (eager closed-call
-     * compiles ask once per call), so the indexed annotation consult is memoized
-     * per (theory declarations, head, arity).  Data-only and equation-only
-     * mutations leave declaration_revision intact, while overlay/dependency
-     * changes advance base_dependency_epoch. */
+    return false;
+}
+
+static inline __attribute__((always_inline)) bool space_memoized_declared_arrow(
+    Space *s, SymbolId head, CettaExprLen arity, SymbolId result) {
+    /* A range read through a composed view also depends on the ownership of
+     * each member's prefix. Read those ranges directly from the live view. */
+    if (result != SYMBOL_ID_NONE && (s->overlay_base || s->dep_count != 0u))
+        return space_has_declared_arrow(s, head, arity, result);
     typedef struct {
         SpaceTheoryToken theory;
         SymbolId head;
         CettaExprLen arity;
-        bool shadowed;
+        SymbolId result;
+        bool found;
         bool valid;
     } ArrowSignatureMemo;
-    static _Thread_local ArrowSignatureMemo memo[64];
+    static _Thread_local ArrowSignatureMemo memo[2][64];
     size_t slot = ((size_t)head * 31u + (size_t)arity +
                    (size_t)space_declaration_revision(s)) & 63u;
-    ArrowSignatureMemo *entry = &memo[slot];
+    ArrowSignatureMemo *entry = &memo[result != SYMBOL_ID_NONE][slot];
     if (entry->valid && entry->head == head && entry->arity == arity &&
+        entry->result == result &&
         space_theory_token_declarations_current(entry->theory, s)) {
-        return entry->shadowed;
+        return entry->found;
     }
     SpaceTheoryToken theory = space_theory_token(s);
-    bool shadowed = space_member_has_arrow_signature(s, head, arity, false,
-                                                       SYMBOL_ID_NONE);
-    for (uint32_t d = 0u; !shadowed && d < space_dependency_count(s); d++)
-        shadowed = space_member_has_arrow_signature(
-            space_dependency_at(s, d), head, arity, true, SYMBOL_ID_NONE);
+    bool found = space_has_declared_arrow(s, head, arity, result);
     if (space_theory_token_cacheable(theory)) {
         *entry = (ArrowSignatureMemo){
             .theory = theory,
             .head = head,
             .arity = arity,
-            .shadowed = shadowed,
+            .result = result,
+            .found = found,
             .valid = true,
         };
     }
-    return shadowed;
+    return found;
+}
+
+bool space_head_has_declared_arrow_result(Space *s, SymbolId head,
+                                          CettaExprLen arity, SymbolId result) {
+    if (!s || head == SYMBOL_ID_NONE || result == SYMBOL_ID_NONE)
+        return false;
+    CETTA_SCOPED_SPACE_OBSERVE(observation, s);
+    Atom *const *grounded = NULL;
+    uint32_t count = space_grounded_types(head, &grounded);
+    return (count == 0u ||
+            space_grounded_arrow_accepts_arity(grounded, count, arity)) &&
+        space_memoized_declared_arrow(s, head, arity, result);
+}
+
+/* A signature at the call arity hands its arguments to the typed-demand
+ * discipline, which may keep some of them as syntax. */
+bool space_head_has_arrow_signature(Space *s, SymbolId head,
+                                    CettaExprLen arity) {
+    if (!s || head == SYMBOL_ID_NONE)
+        return false;
+    Atom *const *grounded = NULL;
+    uint32_t count = space_grounded_types(head, &grounded);
+    return count != 0u
+        ? space_grounded_arrow_accepts_arity(grounded, count, arity)
+        : space_memoized_declared_arrow(s, head, arity, SYMBOL_ID_NONE);
 }
 
 /* Whether one member of a composed read declares a type for `head`. */

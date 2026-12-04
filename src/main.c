@@ -1541,6 +1541,14 @@ static bool endpoint_resolve(CettaCliEndpoint *endpoint, const char *role,
     }
     if (!endpoint_resolve_version(endpoint, role))
         return false;
+#if !CETTA_BUILD_WITH_LANG_PRIME
+    /* Prime is opt-in: a build without it (ENABLE_LANG_PRIME=0) refuses each spelling of it that
+     * names a version and profile it has. */
+    if (endpoint->lang->id == CETTA_LANGUAGE_PRIME) {
+        fprintf(stderr, "error: Prime is not built into this binary (it is built with ENABLE_LANG_PRIME=1)\n");
+        return false;
+    }
+#endif
     if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_PRIME)
         endpoint->profile = cetta_profile_prime_default();
     if (!endpoint->profile && endpoint->lang->id == CETTA_LANGUAGE_HOL_LIGHT)

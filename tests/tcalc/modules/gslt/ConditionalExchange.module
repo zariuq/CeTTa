@@ -1,0 +1,18 @@
+-- An exchange of two restrictions under a premise: read under its declaration, the premise asked at
+-- the names the left side binds.
+Module ConditionalExchange {
+  Theory ConditionalExchange() {
+    Types { Proc; Name; }
+    Terms {
+      "Nil" .  |- "0" : Proc;
+      "Stop" .  |- "stop" : Proc;
+      "Out" . c:Name, d:Name |- c "!" d : Proc;
+      "Par" . ps:HashBag(Proc) |- "{" ps sep("|") "}" : Proc;
+      "Nu" . ^body:[Name -> Proc] |- "nu" body : Proc;
+    }
+    Equations {
+      "Exchange" . P:Proc, Q:Proc | allowed(Q) |- {"Nu"(^x0."Nu"(^x1.P)), Q} = {"Nu"(^x1."Nu"(^x0.P)), Q};
+    }
+  }
+  theory ConditionalExchange()
+}

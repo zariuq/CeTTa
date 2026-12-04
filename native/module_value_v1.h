@@ -9,6 +9,18 @@
 Atom *cetta_module_portable_export_v1(Arena *, Atom *, Atom *);
 Atom *cetta_module_portable_field_v1(Arena *, Atom *, Atom *);
 
+/* A named portable envelope as a finite bag of positioned declarations.
+ * The input enumeration may be in any order. Ordinary facts are ignored. */
+bool module_portable_occurrences_v1(Arena *, Atom *module, uint32_t limit,
+                                    Atom **occurrences, Atom **refusal);
+bool module_portable_from_occurrences_v1(Arena *, Atom *name, Atom *const *atoms,
+                                         size_t count, uint32_t limit,
+                                         Atom **module, Atom **refusal);
+bool module_occurrences_v1(Arena *, Atom *module, uint32_t limit, Atom **out, Atom **refusal);
+Atom *module_declarations_v1(Arena *, Atom *presentation, uint32_t limit);
+bool module_from_occurrences_v1(Arena *, Atom *name, Atom *const *atoms, size_t count,
+                                uint32_t limit, Atom **out, Atom **refusal);
+
 /* Historical module declarations are ordinary immutable data. This
  * frontend consumes the existing parser's labelled trees and introduces no
  * text parser. Source locations are held in a separate ordered source map. */

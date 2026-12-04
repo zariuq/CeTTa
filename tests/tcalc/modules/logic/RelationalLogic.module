@@ -1,0 +1,78 @@
+Module RelationalLogic {
+  Theory Rel() {
+    Types {
+      Node;
+      Prop;
+    }
+    Terms {
+      "A" . |- "a" : Node;
+      "B" . |- "b" : Node;
+      "C" . |- "c" : Node;
+      "D" . |- "d" : Node;
+      "E" . |- "e" : Node;
+      "X" . |- "x" : Node;
+      "Y" . |- "y" : Node;
+      "Wrap" . n:Node |- "wrap" n : Node;
+      "Yes" . |- "yes" : Prop;
+      "Edge" . src:Node, dst:Node |- "edge" src dst : Prop;
+      "Path" . src:Node, dst:Node |- "path" src dst : Prop;
+      "Good" . n:Node |- "good" n : Prop;
+      "DeepCheck" . n:Node |- "deep" n : Prop;
+      "MakeWrap" . inner:Node, outer:Node |- "mkwrap" inner outer : Prop;
+      "Fill" . n:Node |- "fill" n : Prop;
+      "Same" . a:Node, b:Node |- "same" a b : Prop;
+      "BadOccurs" . n:Node |- "badoccurs" n : Prop;
+      "Forall" . ^a.body:[Node -> Prop] |- "forall" a body : Prop;
+      "ExistsSame" . a:Node |- "exsame" a : Prop;
+      "GoodScope" . |- "goodscope" : Prop;
+      "BadScopeDirect" . |- "badscopedirect" : Prop;
+      "IndirectInner" . outerX:Node, a:Node |- "indinner" outerX a : Prop;
+      "BadScopeIndirect" . |- "badscopeindirect" : Prop;
+      "ConstUnderForall" . |- "constforall" : Prop;
+      "NestedMidGood" . a:Node |- "nestedmidgood" a : Prop;
+      "NestedMidBad" . a:Node |- "nestedmidbad" a : Prop;
+      "NestedScopeGood" . |- "nestedscopegood" : Prop;
+      "NestedScopeBad" . |- "nestedscopebad" : Prop;
+    }
+    Equations {
+    }
+    Rewrites {
+      EdgeAB : "Edge"("A", "B") ~> "Yes";
+      EdgeBC : "Edge"("B", "C") ~> "Yes";
+      EdgeCE : "Edge"("C", "E") ~> "Yes";
+      EdgeAD : "Edge"("A", "D") ~> "Yes";
+      EdgeXY : "Edge"("X", "Y") ~> "Yes";
+      EdgeYX : "Edge"("Y", "X") ~> "Yes";
+
+      GoodC : "Good"("C") ~> "Yes";
+      DeepWrapC : "DeepCheck"("Wrap"("C")) ~> "Yes";
+      MkWrap : "MakeWrap"(x, "Wrap"(x)) ~> "Yes";
+      FillB : "Fill"("B") ~> "Yes";
+      FillC : "Fill"("C") ~> "Yes";
+
+      PathBase : if "Edge"(x, y) ~> "Yes" then "Path"(x, y) ~> "Yes";
+      PathStep : if "Edge"(x, y) ~> "Yes", "Path"(y, z) ~> "Yes" then "Path"(x, z) ~> "Yes";
+
+      SameRefl : "Same"(x, x) ~> "Yes";
+      BadOccursRule : if "Same"(x, "Wrap"(x)) ~> "Yes" then "BadOccurs"(x) ~> "Yes";
+
+      ExistsSameRule : if "Same"(a, y) ~> "Yes" then "ExistsSame"(a) ~> "Yes";
+      GoodScopeRule : if "Forall"(^a. "ExistsSame"(a)) ~> "Yes" then "GoodScope" ~> "Yes";
+      BadScopeDirectRule : if "Forall"(^a. "Same"(a, x)) ~> "Yes" then "BadScopeDirect" ~> "Yes";
+
+      IndirectInnerRule : if "Same"(outerX, "Wrap"(y)) ~> "Yes", "Same"(y, a) ~> "Yes"
+        then "IndirectInner"(outerX, a) ~> "Yes";
+      BadScopeIndirectRule : if "Forall"(^a. "IndirectInner"(x, a)) ~> "Yes"
+        then "BadScopeIndirect" ~> "Yes";
+
+      ConstUnderForallRule : if "Forall"(^a. "Same"(x, "C")) ~> "Yes", "Same"(x, "C") ~> "Yes"
+        then "ConstUnderForall" ~> "Yes";
+
+      NestedMidGoodRule : if "Forall"(^b. "Same"(x, a)) ~> "Yes" then "NestedMidGood"(a) ~> "Yes";
+      NestedMidBadRule : if "Forall"(^b. "Same"(x, b)) ~> "Yes" then "NestedMidBad"(a) ~> "Yes";
+      NestedScopeGoodRule : if "Forall"(^a. "NestedMidGood"(a)) ~> "Yes" then "NestedScopeGood" ~> "Yes";
+      NestedScopeBadRule : if "Forall"(^a. "NestedMidBad"(a)) ~> "Yes" then "NestedScopeBad" ~> "Yes";
+    }
+  }
+  theory Rel()
+}

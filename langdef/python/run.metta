@@ -7,7 +7,10 @@
 
 ; Load the prelude's heap from its image (the image stage writes it) into map
 ; spaces (host_heap.metta), and point lazy stdlib loading at the manifest's
-; directory.
+; directory; the prelude's functions then run by the object the build
+; compiled from its lowered code (native:bind-image: the tables the image
+; keeps, read when lowered code first calls the prelude), when the run has
+; the native lane.
 (= (pyrt:but-last $xs)
    (let ($head $tail) (decons-atom $xs)
      (if (== $tail ()) () (cons-atom $head (pyrt:but-last $tail)))))
@@ -27,7 +30,7 @@
      (case $st
        (((Error $call $msg)
          (m:err (pyrt:exc "SystemError" (str:concat "failed to load prelude image: " $msg))))
-        ($ok (let $_ (pyrt:attach-store $st) (m:val (py:None))))))))
+        ($ok (let* (($_ (pyrt:attach-store $st)) ($n (native:bind-image))) (m:val (py:None))))))))
 
 ; the module's code run natively when it is lowered (native:run-module, the
 ; native lane's: (m:exit STATUS)), else by the machine from (MRun CODE) to
@@ -59,16 +62,34 @@
 ; and lib-image of langdef.metta): the prelude's heap, lib/prelude.py's code
 ; run once in a fresh heap as pyrt:start-prelude runs it, keeping only what the
 ; run keeps (the heap collected from the runtime's roots, native:collect); and
-; a held standard-library module's code in a heap of its own, its root code.
+; a held standard-library module's code in a heap of its own, its root code,
+; as it runs (pyrt:held-code).  Each keeps the module's lowered tables under
+; its root native (native:lower: its object compiled into the cache, which
+; the build points at its own directory), so a run binds the object to them;
+; the prelude's code is lowered after it ran (on the machine) in its heap and
+; the heap was collected, its tables keeping what the codes the heap holds
+; read, as the heap's lazy root native, which a run reads only when it binds
+; the object (native:lower-kept).
 (= (python:image $code)
    (let $d (pyrt:resolve-langdef-dir)
      (case (pyrt:start-prelude $code)
-       (((m:val $v) (let $c (native:collect) (python:image-saved (heap:save (get-state &py-store) "/dev/stdout") "prelude image")))
+       (((m:val $v) (let* (($c (native:collect))
+                           ($t (native:lower-kept (pyrt:refile $code (c:builtin)))))
+                      (python:image-saved (heap:save (get-state &py-store) "/dev/stdout") "prelude image")))
         ((m:err $e) (let $s (pyrt:report $e) (system:exit 70)))
         ($other (let $w (system:write stderr "Fatal Python error: the prelude did not finish\n") (system:exit 70)))))))
 (= (python:lib-image $code)
-   (let $h (heap:new)
-     (let $r (heap:root-set $h code $code) (python:image-saved (heap:save $h "/dev/stdout") "module's image"))))
+   (let* (($h (heap:new))
+          ($held (pyrt:held-code (python:lib-file $code) $code))
+          ($t (native:lower $held))
+          ($r (heap:root-set $h code $held))
+          ($k (if (== $t (m:none)) () (heap:root-set $h native $t))))
+     (python:image-saved (heap:save $h "/dev/stdout") "module's image")))
+; a held module's file under lib/, by its code's source path (.../lib/FILE.py)
+(= (python:lib-file (c:code $nm $q $a $ns $cs $fs $fl $body (c:src $path $first)))
+   (let $tail (python:last (str:split "/lib/" $path))
+     (str:byte-slice $tail 0 (- (str:byte-length $tail) 3))))
+(= (python:last $xs) (if (== (cdr-atom $xs) ()) (car-atom $xs) (python:last (cdr-atom $xs))))
 (= (python:image-saved $saved $what)
    (case $saved
      (((Error $call $msg)

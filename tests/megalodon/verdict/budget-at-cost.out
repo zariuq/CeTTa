@@ -1,0 +1,11 @@
+mg-check: budget-at-cost.mg (theory egal, 0 signatures)
+theorem Small line 1: verified (id 5867641425602c707eaecd5be95229f6fd709c9b58d50af108dfe27cb49ac069, 2 conversions, 7 work units)
+theorem Large line 4: verified (id 689569d0563aee55b0749bfe75bd2b44df17d282a2efc5d64e82b458a763df15, 12 conversions, 23 work units)
+theorem UsesLarge line 8: verified (id 2986600f8562c43bc4357b35ac6c60363db28338f351e9e158be2e3d2a6cb6a3, 6 conversions, 14 work units)
+theorem Independent line 11: verified (id 28ea8e5717b771a6a5d3c63ac386b531bfbf117f4aa53cd05ffd4692dbd8e1d1, 2 conversions, 11 work units)
+summary: 4 theorems: 4 checked (4 verified), 0 admitted, 0 aby, 0 dependent, 0 unfinished, 0 out of budget; 0 document axioms (0 approved)
+(MegalodonKernel ok prims=0 params=0 defs=0 axioms=0 thms=4 unproved=0 repeated=0 realized=0 identities=4 unchecked_tactics=0)
+work: the costliest theorem took 23 units (budget 23)
+reading: 6290 work units
+elaboration: 22 conversions
+verdict: verified

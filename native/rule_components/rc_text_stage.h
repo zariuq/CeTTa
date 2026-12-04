@@ -60,12 +60,17 @@ static bool rc_text_words(RcTextWords *w) {
     }
     w->state = v->k[15];
     /* CAT's name, the constructors (NAME N) of every arity */
-    const char *cat = rc_ctor_name[v->k[13]->tag];
+    const char *cat = rc_ctor_name(v->k[13]->tag);
     const char *sp = strrchr(cat, ' ');
     size_t plen = sp ? (size_t)(sp - cat) + 1u : strlen(cat);
     w->cat = (bool *)calloc((size_t)rc_nctors + 1u, sizeof(bool));
     if (!w->cat) abort();
-    for (int k = 0; k < rc_nctors; k++) w->cat[k] = strncmp(rc_ctor_name[k], cat, plen) == 0;
+    for (int k = 0; k < rc_nctors; k++) {   /* a name starting with CAT's PLEN bytes (most differ at the first) */
+        const char *n = rc_ctor_name(k);
+        size_t i = 0;
+        while (i < plen && n[i] == cat[i]) i++;
+        w->cat[k] = i == plen;
+    }
     return true;
 }
 

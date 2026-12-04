@@ -1,0 +1,7 @@
+; A halt row ends a run: a count that grows by one a step, under step every, stops at the store that
+; holds three.
+(store set)
+(step every)
+(halt (n (s (s (s z)))))
+(n z)
+(rule up (read (n $k)) (make (n (s $k))))

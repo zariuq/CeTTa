@@ -936,6 +936,7 @@ static void test_failed_vectors(void) {
             between += k->nslots == k->capslots; /* the first result was made, then dropped */
         } else if (st == HOL_OK) {
             for (size_t i = 0; i < cnt; i++) hol_ref_release(k, buf[i]);
+            break; /* past the last allocation site; further rounds only double capslots */
         }
     }
     CHECK(between > 0 && clean == failed);
@@ -1101,6 +1102,48 @@ static void test_fuel_interrupt(void) {
     CHECK(hol_vsubst(k, pr, 1, t, &out) == HOL_OK);
     hol_set_interrupt_poll(k, NULL, NULL);
     hol_kernel_free(k);
+}
+
+/* Fuel is counted rule by rule.  On a fresh kernel, instantiating x in the REFL of f (f ... x), f
+ * applied 3000 times, takes exactly 6134 units of fuel (its weighted rules), and the host is polled 7
+ * times (when the call starts, then once every 1024 rules); with one unit less the call runs out of
+ * fuel at the same rule, polled as often.  The kernel's rules decide these numbers. */
+static uint64_t g_fuel_polls;
+static bool counting_poll(void *context) {
+    (void)context;
+    g_fuel_polls++;
+    return false;
+}
+static HolStatus fuel_exact_run(uint64_t fuel, uint64_t *polls, HolReason *why) {
+    HolKernel *k = hol_kernel_new(NULL);
+    HolRef env, Ab, x, y, f, t, th, out;
+    hol_env_bare(k, &env);
+    hol_mk_vartype(k, "A", &Ab);
+    hol_mk_var(k, "x", Ab, &x);
+    hol_mk_var(k, "y", Ab, &y);
+    HolRef args[2] = {Ab, Ab}, fty;
+    hol_mk_type(k, env, "fun", args, 2, &fty);
+    hol_mk_var(k, "f", fty, &f);
+    t = x;
+    for (int i = 0; i < 3000; i++) hol_mk_comb(k, f, t, &t);
+    hol_REFL(k, t, &th);
+    HolRef pr[2] = {y, x};
+    hol_set_fuel(k, fuel);
+    hol_set_interrupt_poll(k, counting_poll, NULL);
+    g_fuel_polls = 0;
+    HolStatus s = hol_INST(k, pr, 1, th, &out);
+    *polls = g_fuel_polls;
+    *why = hol_last_reason(k);
+    hol_kernel_free(k);
+    return s;
+}
+
+static void test_fuel_exact(void) {
+    SECTION("fuel-exact");
+    uint64_t polls;
+    HolReason why;
+    CHECK(fuel_exact_run(6134, &polls, &why) == HOL_OK && polls == 7);
+    CHECK(fuel_exact_run(6133, &polls, &why) == HOL_INTERRUPTED && why == HOL_R_FUEL && polls == 7);
 }
 
 static void *deep_thread(void *arg) {
@@ -1309,6 +1352,7 @@ int main(void) {
     test_fault_injection();
     test_collisions();
     test_fuel_interrupt();
+    test_fuel_exact();
     test_deep();
     setup(NULL);
     test_export_roundtrip();

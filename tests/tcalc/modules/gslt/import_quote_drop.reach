@@ -1,0 +1,8 @@
+-- The rho calculus read through an import: the channels equal modulo QuoteDrop react, as in
+-- rho_quote_drop.
+module ImportingRho.module
+sort Proc
+depth 2
+start {"PInput"("NQuote"("PDrop"("NQuote"("PZero"))), ^."PZero"), "POutput"("NQuote"("PZero"), "PZero")}
+target {"PInput"("NQuote"("PZero"), ^."PZero"), "POutput"("NQuote"("PZero"), "PZero")}
+target {"PZero"}

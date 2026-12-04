@@ -2,15 +2,18 @@
  * mg-check [-hf|-mizar|-hoas|-setmm] [-I SIGNATURE]... [--theorem NAME]...
  *          [--allow-axiom NAME]... [--allow-document-axioms] [--theorem-work UNITS]
  *          [--prove-aby [--aby-steps N] [--aby-depth N]] [--verbose]
- *          [--reference-conversion] FILE
+ *          [--reference-conversion] [--kernel=diff|--kernel=native-oracle] FILE
  * mg-check --help
  *
- * Checks a Megalodon document with the native kernel and says what is
- * verified.  A theorem is verified when the kernel checked its proof and
- * every axiom of the document that the proof rests on, directly or through
- * the theorems it cites, is approved.  The signatures (-I) are the theory:
- * their axioms need no approval.  A document axiom is approved by
- * --allow-axiom (its name or identity) or --allow-document-axioms.
+ * Checks a Megalodon document with the rulec-compiled MegalodonKernel.module
+ * kernel and says what is verified.  A theorem is verified when the kernel
+ * checked its proof and every axiom of the document that the proof rests on,
+ * directly or through the theorems it cites, is approved.  The signatures (-I)
+ * are the theory: their axioms need no approval.  A document axiom is approved
+ * by --allow-axiom (its name or identity) or --allow-document-axioms.
+ *
+ * The hand-written C kernel is retained only as a test-only differential oracle,
+ * selected by --kernel=diff or --kernel=native-oracle (or MG_KERNEL=diff|native-oracle).
  *
  * With --prove-aby, each aby step is first proved by search from its
  * goal's context and the facts it names (native/megalodon/mg_aby.c); a
@@ -36,6 +39,7 @@
 
 #include "mg_gslt_reader.h"
 #include "mg_core.h"
+#include "mg_compiled_kernel.h"
 #include "mg_elab.h"
 #include "mg_library.h"
 #include "mg_run.h"
@@ -44,19 +48,20 @@
     "usage: mg-check [-hf|-mizar|-hoas|-setmm] [-I SIGNATURE]... [--theorem NAME]...\n" \
     "                [--allow-axiom NAME]... [--allow-document-axioms] [--theorem-work UNITS]\n" \
     "                [--prove-aby [--aby-steps N] [--aby-depth N]] [--verbose]\n" \
-    "                [--reference-conversion] FILE\n"
+    "                [--reference-conversion] [--kernel=diff|--kernel=native-oracle] FILE\n"
 
 #define HELP \
-    "mg-check: check a Megalodon document with a native kernel and say what is verified.\n" \
+    "mg-check: check a Megalodon document with the compiled MegalodonKernel.module kernel.\n" \
     "\n" \
     USAGE \
     "\n" \
-    "The document is read, evaluated and proved as Megalodon does it (its items,\n" \
-    "notations, tactics and megaauto), and the kernel admits every declaration and\n" \
-    "checks every proof.  A theorem is verified when the kernel checked its proof\n" \
-    "and every axiom of the document that the proof rests on, directly or through\n" \
-    "the theorems it cites, is approved.  The signatures are the theory: their\n" \
-    "axioms need no approval.\n" \
+    "The document is read by the compiled Megalodon syntax GSLT, evaluated and proved\n" \
+    "as Megalodon does it (its items, notations, tactics and megaauto), and the\n" \
+    "rulec-compiled MegalodonKernel.module kernel admits every declaration and checks\n" \
+    "every proof.  A theorem is verified when the kernel checked its proof and every\n" \
+    "axiom of the document that the proof rests on, directly or through the theorems\n" \
+    "it cites, is approved.  The signatures are the theory: their axioms need no\n" \
+    "approval.\n" \
     "\n" \
     "Theory (as Megalodon's flags; Egal without one): -hf, -mizar, -hoas, -setmm.\n" \
     "\n" \
@@ -81,6 +86,12 @@
     "  --reference-conversion   run the tactic engine's conversion as Megalodon\n" \
     "                           does, remembering nothing: the same answers, and\n" \
     "                           the conversions counted are what Megalodon pays\n" \
+    "  --kernel=diff            test-only differential oracle mode: run both the\n" \
+    "                           compiled MegalodonKernel.module kernel and the\n" \
+    "                           hand-written C oracle, refusing on any disagreement\n" \
+    "  --kernel=native-oracle   test-only oracle mode: run the hand-written C\n" \
+    "                           oracle directly for differential testing\n" \
+    "                           (MG_KERNEL=diff|native-oracle sets the same modes)\n" \
     "  --help                   print this help\n" \
     "\n" \
     "The report lists every theorem that is not verified, with its verdict:\n" \
@@ -205,14 +216,18 @@ int main(int argc, char **argv) {
     int nfiles = 0, nsig = 0;
     const char *wanted_v[256], *allowed_v[256];
     Names wanted = {wanted_v, 0}, allowed = {allowed_v, 0};
-    bool allow_all = false, verbose = false;
+    bool allow_all = false, verbose = false, kernel_stats = false;
     options.theorem_work = MG_CHECK_THEOREM_WORK;
+    if (!rc_kernel_mode_parse_env("MG_KERNEL", "mg-check", &options.kernel_mode))
+        return 64;
     for (int i = 1; i < argc; ++i) {
         const char *a = argv[i];
         if (strcmp(a, "-hf") == 0) options.theory = MG_PROFILE_HF;
         else if (strcmp(a, "-mizar") == 0) options.theory = MG_PROFILE_MIZAR;
         else if (strcmp(a, "-hoas") == 0) options.theory = MG_PROFILE_HOAS;
         else if (strcmp(a, "-setmm") == 0) options.theory = MG_PROFILE_SETMM;
+        else if (rc_kernel_mode_parse_flag(a, &options.kernel_mode)) {}
+        else if (strcmp(a, "--kernel-stats") == 0) { kernel_stats = true; mg_ck_set_timing(true); }
         else if (strcmp(a, "-I") == 0 && i + 1 < argc && nfiles < 255) {
             files[nfiles++] = (MgRunFile){argv[++i], true};
             ++nsig;
@@ -346,6 +361,17 @@ int main(int argc, char **argv) {
                (unsigned long long)most_work, (unsigned long long)options.theorem_work);
         printf("reading: %llu work units\n", (unsigned long long)mg_gslt_reader_work());
         printf("elaboration: %llu conversions\n", (unsigned long long)mg_elab_conversion_steps(e));
+    }
+    if (kernel_stats && c.theory->ck) {
+        MgCkStats st = mg_ck_stats(c.theory->ck);
+        fprintf(stderr,
+                "kernel-stats: calls=%llu rule_apps=%llu sync=%.2fms encode=%.2fms module=%.2fms decode=%.2fms total=%.2fms\n",
+                (unsigned long long)st.calls, (unsigned long long)st.rule_apps,
+                (double)st.sync_ns / 1e6, (double)st.encode_ns / 1e6,
+                (double)st.module_ns / 1e6, (double)st.decode_ns / 1e6,
+                (double)(st.sync_ns + st.encode_ns + st.module_ns + st.decode_ns) / 1e6);
+        if (verbose)
+            mg_ck_dump_profile(stderr);
     }
     int status;
     if (run != MG_RUN_OK) {
