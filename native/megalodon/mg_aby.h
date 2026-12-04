@@ -14,24 +14,8 @@
  *   - MG_ABY_ERROR:           non-fatal search raise or error.
  */
 
+#include "mg_aby_compiled.h"
 #include "mg_elab_internal.h"
-
-typedef enum {
-    MG_ABY_PROVED = 0,
-    MG_ABY_EXHAUSTED_STEPS = 1,
-    MG_ABY_EXHAUSTED_DEPTH = 2,
-    MG_ABY_ERROR = 3
-} MgAbyOutcome;
-
-static inline const char *mg_aby_outcome_reason(MgAbyOutcome outcome) {
-    switch (outcome) {
-    case MG_ABY_PROVED: return "proved";
-    case MG_ABY_EXHAUSTED_STEPS: return "aby-exhausted-steps";
-    case MG_ABY_EXHAUSTED_DEPTH: return "aby-exhausted-depth";
-    case MG_ABY_ERROR: return "aby-error";
-    }
-    return "aby-error";
-}
 
 typedef struct {
     MgAbyOutcome outcome;      /* exact graded-check outcome (never a refutation) */

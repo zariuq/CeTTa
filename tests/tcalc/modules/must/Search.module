@@ -1,0 +1,21 @@
+Module FiniteSearch {
+  Theory Search() {
+    Types { Goal; }
+    Terms {
+      "Start" . |- "start" : Goal;
+      "Spin" . |- "spin" : Goal;
+      "Answer" . |- "answer" : Goal;
+      "Finish" . |- "finish" : Goal;
+      "Other" . |- "other" : Goal;
+    }
+    Equations {}
+    Rewrites {
+      Forever : "Spin" ~> "Spin";
+      Return : "Finish" ~> "Answer";
+      Wait : "Start" ~> "Spin";
+      AnswerOnce : "Start" ~> "Answer";
+      AnswerAgain : "Start" ~> "Answer";
+    }
+  }
+  theory Search()
+}

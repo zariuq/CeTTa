@@ -87,9 +87,9 @@ A row names the form and the test that holds it, or says why there is none.
   a value that is no atom (a partial       class values
   application) in a pattern or template
 
-  a row that holds a variable: what a      tests/petta/transform_open_rows.metta, compared four ways
-  rule makes from it keeps the variable    (plain-made, computed-made, apart-made): also when the rule
-  where the row had it                     computes a value from the row in a let conjunct.  The
+  a stored atom that holds a variable:     tests/petta/transform_open_atoms.metta, compared four ways
+  what a rule makes from it keeps the      (plain-made, computed-made, apart-made): also when the rule
+  variable where the atom had it           computes a value from the atom in a let conjunct.  The
                                            PeTTa-written libraries collect a branch's let answers,
                                            and a collected answer is a copy; each is kept beside the
                                            instance of the expression that gave it and met with the
@@ -113,22 +113,22 @@ A row names the form and the test that holds it, or says why there is none.
 -------------------------------------------------------------------------------------------------------
 
   PeTTa form                 by transform                                    laws
-  match                      pt:match, pt:read (a row of bindings): one      match-one, match-join, match-none,
+  match                      pt:match, pt:read (a match's bindings): one     match-one, match-join, match-none,
                              firing at the call reads every match            match-source-word, match-anything,
                                                                              read-binds, read-held-position,
                                                                              read-quoted-position, read-then-write
-  match, while its consumer  the answers are those of the store at the call  match-answers-a-row-removed-meanwhile,
-  writes                                                                     read-answers-a-row-removed-meanwhile,
-                                                                             match-does-not-answer-a-row-added-meanwhile
+  match, while its consumer  the answers are those of the store at the call  match-answers-an-atom-removed-meanwhile,
+  writes                                                                     read-answers-an-atom-removed-meanwhile,
+                                                                             match-does-not-answer-an-atom-added-meanwhile
   match on a conjunction,    PeTTa reads it part by part, each part when it  conjunction-written-is-read-part-by-part,
   while its consumer writes  is reached; pt:read does (it is what            conjunction-read-is-part-by-part,
                              transform_only writes); one transform over the  conjunction-by-one-transform-is-in-one-state
                              conjunction (pt:match) reads the joint matches
                              in the one state at the call
   get-atoms                  pt:get-atoms: one firing reads every atom       get-atoms,
-                                                                             get-atoms-answers-a-row-removed-meanwhile
-  add-atom                   pt:add-atom: an empty row that makes the atom   add-answer, add-unevaluated, add-comma,
-                                                                             add-duplicate, add-store, add-under-a-name
+                                                                             get-atoms-answers-an-atom-removed-meanwhile
+  add-atom                   pt:add-atom: one firing of no conjunct makes    add-answer, add-unevaluated, add-comma,
+                             the atom                                        add-duplicate, add-store, add-under-a-name
   remove-atom                pt:remove-atom: one firing takes every match    remove-one, remove-none, remove-every-copy,
                                                                              remove-by-pattern, remove-store
   superpose, empty           pt:superpose, pt:empty                          superpose, superpose-none, empty,
@@ -142,17 +142,17 @@ A row names the form and the test that holds it, or says why there is none.
   if (2 and 3 branches)      pt:if, pt:when                                  if-then, if-else, if-each-answer,
                                                                              when-true, when-false
   case                       pt:case                                         case-first, case-earlier-wins, case-binds,
-                                                                             case-no-row, case-each-answer,
-                                                                             ordered-case-first-row
-  case with an Empty row     pt:case: the answers collected by one firing,   case-empty-row-taken, case-empty-row-not-taken,
-                             the Empty row taken when there is none          case-empty-row-and-no-match, case-empty-row-binds
+                                                                             case-no-arm, case-each-answer,
+                                                                             ordered-case-first-arm
+  case with an Empty arm     pt:case: the answers collected by one firing,   case-empty-arm-taken, case-empty-arm-not-taken,
+                             the Empty arm taken when there is none          case-empty-arm-and-no-match, case-empty-arm-binds
   an equation, a call        pt:rule!, pt:apply: a read of the rule heads    apply-one, apply-every-head,
                              that meet the arguments, each body an           apply-binds-the-caller,
                              equation of pt:body                             apply-list-view-in-the-head,
                                                                              apply-function-in-the-head,
                                                                              apply-partial-application, apply-lambda,
                                                                              ordered-equations, ordered-effects
-  code held as data          rows of bindings, never substitution            stored-code-read, stored-code-read-join,
+  code held as data          each match's bindings, never substitution       stored-code-read, stored-code-read-join,
                                                                              stored-code-apply, stored-code-add-under-a-name
   cut                        pt:apply-cut: a mark per call; the later rule   tests/petta/transform_only/cut.metta
                              heads fire only while the mark is absent
@@ -185,9 +185,9 @@ A row names the form and the test that holds it, or says why there is none.
                              part of let, let*, if, case and superpose that is code an equation of a
                              generated function (to:k SITE V ... ARGUMENT) and the form a call of it,
                              and a call is a firing: a let is the read of one rule head met with the
-                             value, an if two heads True and False, a case one head for each row with
-                             every row but the last cutting, a superpose one head for each element; a
-                             case with an Empty row is a mark and two alternatives; collapse runs a
+                             value, an if two heads True and False, a case one head for each arm with
+                             every arm but the last cutting, a superpose one head for each element; a
+                             case with an Empty arm is a mark and two alternatives; collapse runs a
                              thunk with quoted arguments.  A value reaches a generated function as an
                              argument and is never evaluated again.  Fixtures held_values,
                              streamed_case, nested_control (tests/petta/transform_only); of the 150
@@ -201,23 +201,23 @@ A row names the form and the test that holds it, or says why there is none.
                              callquoteevalreduce and definition_order, one test each.
   the evaluator itself       lib/petta/petta_machine.metta: PeTTa's evaluation as a table of transform
                              rules (pm:rule KEY SOURCES TEMPLATE).  The machine's state is one stored
-                             atom; a let binds by a take, clause choice is a read of the clause row, a
-                             choice point is a row of its own, backtracking takes the newest.  once
+                             atom; a let binds by a take, clause choice is a read of the stored clause, a
+                             choice point is an atom of its own, backtracking takes the newest.  once
                              keeps the depth it was entered at and its first answer takes the choice
-                             points above it; collapse keeps its answers in a row of its own, which
-                             outlives backtracking; case offers its value to the rows in order; cut
+                             points above it; collapse keeps its answers in an atom of its own, which
+                             outlives backtracking; case offers its value to the arms in order; cut
                              takes the choice points made since the clause was entered.  Checks of
                              showcase/petta/self_interpretation_cases.metta and seeded expressions answer as
                              the host, in order (the optional self-interpretation comparison). It
                              covers literals, if (with or without an else), let, let*, chain,
                              superpose and hyperpose (of a written list, or of a variable), empty,
                              quote, eval, data, calls of the program's equations, patterns with
-                             PeTTa's list view (cons H T) in heads, lets and case rows, applied
+                             PeTTa's list view (cons H T) in heads, lets and case arms, applied
                              values, lambdas, partial and over-application of the program's names,
                              declarations that hold an argument or the answer as written, equations
                              added or removed while the program runs, foldall, maplist, prog1, the
                              stream forms, add-atom, remove-atom, match, once, collapse, case (with
-                             or without an Empty row), progn and cut.  A head that is no equation of
+                             or without an Empty arm), progn and cut.  A head that is no equation of
                              the program is the host's: the machine evaluates its arguments and the
                              host applies it to the values (a request between rules; every answer an
                              alternative; data comes back as it went).  A value may hold a variable:
@@ -234,12 +234,12 @@ A row names the form and the test that holds it, or says why there is none.
                              Symbol for a library's native operations too).  A pattern is read as an
                              expression, as on the hosts: a call of a function of the program or of
                              an operation of the host in an equation's head, a let's pattern or a
-                             case's row says that what stands there is an answer of the call, which
-                             runs toward that value (in a case's row: before the rows are offered);
+                             case's arm says that what stands there is an answer of the call, which
+                             runs toward that value (in a case's arm: before the arms are offered);
                              an operation of the host toward a value is handed the value with the
                              application, so (append ($x) $y) toward (1 2 3) has one answer; in a
                              let's pattern (quote P) stands for P and a form is evaluated.  A case
-                             row with a list view is taken only if the view opens.  Declared types
+                             arm with a list view is taken only if the view opens.  Declared types
                              (conformance spec 4.7): each declaration that describes a call is an
                              alternative with arguments of its own, held as written (Atom),
                              evaluated (%Undefined%, _) or evaluated and checked (any other type, a
@@ -286,9 +286,9 @@ A row names the form and the test that holds it, or says why there is none.
                              gone.  Fixtures own_space, own_space_whole, own_space_later_code (code
                              held as data and run later; definitions in parallel branches).  An
                              equation or a
-                             declaration is kept as (pt:own ATOM): SWI-PeTTa takes an equation row
+                             declaration is kept as (pt:own ATOM): SWI-PeTTa takes an equation atom
                              added to any space for a definition (CeTTa takes it for data), so a
-                             bare row would define the function a second time.
+                             bare atom would define the function a second time.
   a function whose body is   SWI-PeTTa widens (= (add-to $x) (+ $x)) into a function of two arguments
   a partial application      when it is defined, and it widens the stored equation of the function's
                              key in the same way.  A call with more arguments than every arity the
@@ -313,7 +313,7 @@ A row names the form and the test that holds it, or says why there is none.
                              parallel), which the checks pass on that host, the commit of a firing,
                              the taking of a fresh name and a definition made while the program runs
                              are critical sections of the host.  Fixtures parallel_claims (of eight
-                             branches removing one row exactly one is told True) and
+                             branches removing one atom exactly one is told True) and
                              own_space_later_code (definitions in parallel branches); the check of
                              eight parallel firings in make test-transform-swi-differential, for
                              both libraries.  In lib_transform_specs the conditions of a firing
@@ -321,18 +321,18 @@ A row names the form and the test that holds it, or says why there is none.
                              critical section; in lib_transform_swi a firing without a let is a
                              critical section as a whole.  A let that starts parallel branches
                              which fire would wait for itself.
-  reads while the consumer   fixture reads_at_the_call: a match whose consumer removes or adds rows, a
-  writes                     conjunction whose consumer adds the row that gives the next answer, and
+  reads while the consumer   fixture reads_at_the_call: a match whose consumer removes or adds atoms, a
+  writes                     conjunction whose consumer adds the atom that gives the next answer, and
                              the same on the program's own space.
   an equation removed while  as written a running call still tries an equation that an earlier
   its call runs              equation's body removed (both hosts); rewritten, the removal takes the
                              rule head and the stored equation at once and the call skips it.  The
-                             repair is to retire them and collect them later (versions of rows).
+                             repair is to retire them and collect them later (versions of atoms).
                              Not written.
   not written
   a library as written       a library imported as written is loaded into the host's &self and sees
   and the own space          that; handed the program's store, a function as written sees the kept
-                             rows.  Its own atoms are no atoms of the program's store, though PeTTa
+                             atoms.  Its own atoms are no atoms of the program's store, though PeTTa
                              lists them in &self (examples corpus: spaces_removeallatoms).
   imported libraries         transform_only rewrites the program it is given; a library the program
                              imports runs as written.  With --imports the check rewrites the libraries
@@ -383,29 +383,29 @@ the machine of transform rules, measured on a ledger of HE and PeTTa differences
                              a-wide-removal-*, an-equation-is-an-atom-*.  A program and its
                              libraries share &self, so the program has no space apart from the
                              host's (a design that gave it one was measured and withdrawn).
-  declared rows              each distinct row is an alternative, in the order declared, and delivers
-                             each argument by its own parameter.  Checks each-distinct-row-answers,
-                             each-row-delivers-*, rows-answer-in-the-order-declared,
-                             an-argument-of-another-type-*.
+  declarations               each distinct declaration is an alternative, in the order declared, and
+                             delivers each argument by its own parameter.  Checks
+                             each-distinct-declaration-answers, each-declaration-delivers-*,
+                             declarations-answer-in-the-order-declared, an-argument-of-another-type-*.
   host answers in turn       an application by the host is asked once and its answers are taken one at
                              a time, the host's enumeration the alternative; the operand of once is
                              asked for its first answer.  Checks once-asks-the-host-*,
                              an-endless-host-relation-*, host-answers-come-in-order,
                              host-enumerations-nest, a-failed-alternative-*, the-host's-error-*,
                              once-inside-an-enumeration, a-cut-drops-*.
-  the arity of a call        an equation of exactly this many arguments is a row (pm:arity NAME
+  the arity of a call        an equation of exactly this many arguments is an atom (pm:arity NAME
                              COUNT).  The two rules that call read it; the two rules for any other
                              number of values (a partial application, a call with more values than
                              any equation takes) state its absence.  "No equation takes this many"
                              is so a condition of those two rules only, and an equation added later
                              overturns it.  The hosts differ after such an addition: CeTTa calls the
                              exact arity alone, SWI-PeTTa also the widened equation; the machine
-                             reads the row and follows CeTTa.
+                             reads the atom and follows CeTTa.
   the driver's step limit    none by default.  (pm:limit! STEPS) sets one and (pm:limit! none)
                              removes it; a run that reaches it stops with pm:out-of-fuel, which is a
                              stop and never an answer or the lack of one.  Checks
                              a-set-limit-stops-the-run, a-removed-limit-lets-the-run-finish.
-  clause selection           a call reads the head rows (pm:heads F INDEX HEAD) that meet its
+  clause selection           a call reads the head atoms (pm:heads F INDEX HEAD) that meet its
                              arguments.  Exactly one (a `unique` source): its body is entered by
                              that one rule and no choice point is made.  None, or several (a
                              `collect` source): no answer, or each in its order with the later ones
@@ -425,14 +425,14 @@ the machine of transform rules, measured on a ledger of HE and PeTTa differences
                              stopped run), a call with work after it keeps its frames (the negative
                              check), and a cut in a clause called that way stays in that clause.
   the continuation in parts  the state keeps the newest frames; when twelve are there the others
-                             move to a row (pm:below ID LINK FRAMES) and the kept ones end in
+                             move to an atom (pm:below ID LINK FRAMES) and the kept ones end in
                              (pm:top ID LINK), LINK the variables the two parts share.  A value
-                             returning there reads the row with the same LINK.  Checks: the state
-                             keeps fewer than 19 frames of a recursion 60 deep and rows below
+                             returning there reads the atom with the same LINK.  Checks: the state
+                             keeps fewer than 19 frames of a recursion 60 deep and atoms below
                              exist; a loop moves none out; a binding made above reaches the frames
                              below; each alternative reads them afresh; a cut and a caught error
                              find their frame among them.
-  the answers so far         a row of their own, (pm:given ANSWERS), taken only by the rule that
+  the answers so far         an atom of their own, (pm:given ANSWERS), taken only by the rule that
                              adds an answer and by the rule that ends the run; the state does not
                              carry them (both checked on a stopped run).
   how a rule is fired        by (transform &pm SOURCES TEMPLATE &pm), or after (pm:lane! direct) by

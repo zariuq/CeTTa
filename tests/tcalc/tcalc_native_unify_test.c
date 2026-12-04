@@ -12,7 +12,7 @@
  * the walk epochs.
  *
  * Term making: from the same solvers, a term resolved, a term closed, and
- * several closed in one walk (as append_made closes a rule's made rows). Both
+ * several closed in one walk (as append_made closes a rule's made atoms). Both
  * must give the same terms, the same fresh unknowns, and the same trail.
  *
  *   tcalc_native_unify_test [EQUATIONS] [SEED] */

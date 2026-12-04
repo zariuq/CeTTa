@@ -2,7 +2,7 @@
  * For each case of the cases file (the grammar of tests/rulec/lambda/lam.c):
  *   - the call is built as module data and run through the module rulec compiled (rules as written);
  *   - PROGRAM (the module read by demand), with (demand CALL), runs under `CETTA --lang tcalc`, and
- *     every row (value CALL V) of its outcome is collected;
+ *     every atom (value CALL V) of its outcome is collected;
  *   - rulec's result, or none, must be tcalc's one value, or none.
  * A case with two values or more, or whose run did not finish, is reported as such.
  *   lam_tcalc CETTA PROGRAM.tcalc CASES WORKDIR

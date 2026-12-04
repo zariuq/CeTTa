@@ -1,0 +1,34 @@
+true
+true
+(truth-takes ((both)))
+(truth-left ())
+true
+true
+(two-takes ())
+(one-take ((one)))
+(numbers-left ((p 1)))
+true
+true
+true
+(nested-takes ((both)))
+(nested-left ((q (r 2.0) s)))
+true
+(nan-take ((took)))
+(nan-left ())
+true
+true
+true
+true
+true
+(state-reads ((cell 5) (cell 1)))
+(state-left 2)
+(unique-truth (true))
+(unique-nested-truth ((n true)))
+(unique-number 2)
+(unique-zero 2)
+(unique-negative-zero (-0.0))
+(unique-marked 2)
+(unique-at-one-float ())
+(unique-at-one (yes))
+(unique-lookup-float ())
+(unique-lookup (found))

@@ -30,9 +30,9 @@ static NmViewStatus child(void *context,NmHostValue v,uint64_t at,NmHostValue *n
 static size_t batch_boundaries(CettaKernelMode mode) {
     TcNode nodes[3]={{0},{.kind=TC_SYMBOL,.ground=true},
         {.kind=TC_EXPRESSION,.ground=true,.length=1,.start=0}};
-    uint32_t items[]={1},rows[]={2},stages[TC_BATCH_STAGE_WORDS]={1,0,0,0,1,UINT32_MAX,0,0};
+    uint32_t items[]={1},occurrences[]={2},stages[TC_BATCH_STAGE_WORDS]={1,0,0,0,1,UINT32_MAX,0,0};
     FlatPlan plan={0};uint32_t cursor[TC_BATCH_CURSOR_WORDS]={0},output[1]={0xd3d3d3d3};
-    TcBatchInput in={nodes,3,items,1,rows,1,&plan,stages,1,1,0,1,0};
+    TcBatchInput in={nodes,3,items,1,occurrences,1,&plan,stages,1,1,0,1,0};
     TcBatchWork w={cursor,TC_BATCH_CURSOR_WORDS-1,output,1,0,0,0,0},before=w;
     assert(cetta_kernel_batch(mode,&in,&w)==TC_BATCH_RESOURCE && !memcmp(&w,&before,sizeof w));
     w.cursor_words=TC_BATCH_CURSOR_WORDS;w.output_words=0;before=w;

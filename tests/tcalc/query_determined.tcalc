@@ -1,0 +1,9 @@
+; A predicate query asks that the atoms a pattern sees be the same atoms at
+; every solution.  While the atom (item $v) may or may not be (item a), the
+; query of (item a) is undetermined and the rule waits.  Once a rule reads that
+; atom as (item b), the query sees exactly one atom, and the rule fires.
+(step one)
+(item a) (item $v)
+(token)
+(rule tally (query (item a)) (absent (tallied)) (make (tallied)))
+(rule fix (take (token)) (read (item b)) (make (fixed)))

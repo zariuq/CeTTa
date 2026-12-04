@@ -4,7 +4,7 @@
 (index 3 (relation A 2) (paths 1))
 (plans join
   (enter 0
-    (probe 0 (relation A 2) (rows))
+    (probe 0 (relation A 2) (atoms))
     (unify 0)
     (probe 2 (relation B 3) (index 0 1) (keys $0))
     (unify 2)
@@ -12,7 +12,7 @@
     (unify 1)
     (make 0))
   (enter 1
-    (probe 1 (relation C 2) (rows))
+    (probe 1 (relation C 2) (atoms))
     (unify 1)
     (probe 2 (relation B 3) (index 1 1) (keys $1))
     (unify 2)
@@ -20,7 +20,7 @@
     (unify 0)
     (make 0))
   (enter 2
-    (probe 2 (relation B 3) (rows))
+    (probe 2 (relation B 3) (atoms))
     (unify 2)
     (probe 0 (relation A 2) (index 3 1) (keys $0))
     (unify 0)
@@ -28,7 +28,7 @@
     (unify 1)
     (make 0))
   (every
-    (probe 0 (relation A 2) (rows))
+    (probe 0 (relation A 2) (atoms))
     (unify 0)
     (probe 2 (relation B 3) (index 0 1) (keys $0))
     (unify 2)

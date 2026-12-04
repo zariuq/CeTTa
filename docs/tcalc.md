@@ -1013,6 +1013,29 @@ not typed at the redex sorts give a row-specific `declaredBinding` refusal.
 An ordinary scoped variable-to-variable step carries the original binder
 context into its output when checking the capture convention.
 
+A forward rewrite may declare a metavariable to depend on any distinct subset of its
+capture binders. Before discharging the premises, the step clause strengthens the matched
+value by one `lower` goal for each omitted binder, starting with the highest index. These
+goals also check variables that the right side drops. For example, at capture depth two,
+`Out(#0,#0)` is admitted with dependency `[#0]` and has no match with empty dependencies.
+A body containing only its own inner binders or references to the ambient context can satisfy
+an empty declaration. At repeated input occurrences the declared index list and the capture
+depth must agree.
+
+Each produced occurrence supplies typed indices or constructor expressions in its use context.
+For example, the images `[Join(#0,#1), #0]` for the full input spine send `Out(#0,#1)`
+to `Out(Join(#0,#1),#0)`. The scope clauses lift the strengthened term into the use
+context and instantiate its retained binders. Inner binders protect their own indices.
+An index-only use takes the renaming path. A full input spine adds zero strengthening goals.
+The two orientations of a declared equation still require full input permutations and index renamings.
+
+In authored module text the same computation can be expressed with two ordinary applications:
+`(subst (subst ^x.^y.p b) "Join"(b,a))`, beneath the new binders `a` and `b`.
+The forward checker types each substitution body under an additional declared base sort
+and its argument in the surrounding context. The explicit declaration representation carries
+the computed arguments on the use of `p` itself. The CEK evaluator preserves
+a supplied declaration when it wraps the source rule with its fresh continuation.
+
 **Choice.** A converse reads an instance back to the other side of an equation, and some of that
 side's values the instance leaves open: a variable the orientation drops (Chaos absorbing a process,
 `{Chaos, P} = Chaos`, read backwards), or the value of an explicit substitution (a let's unfolding
@@ -1533,6 +1556,27 @@ corresponding contextual steps and value guards. The resulting program uses the
 ordinary GSLT-to-tcalc compiler. The control fixtures include the same lambda
 rules under different argument orders and different observations of one branching
 proof search.
+
+A binding field may give its domain and body sort explicitly. For example,
+`^body:[Key -> Expr]` binds a `Key` in a body of sort `Expr`. The control and
+CEK generators keep this body under its binder while evaluating a strict
+sibling. In `BindingBodySorts.module`, forcing the key of
+`Keep(Later, ^.From(#0))` leaves `^.From(#0)` in the resulting box.
+Both generators accept a single binder with this annotation. Requesting
+strict evaluation of the binding field itself, a deeper arrow telescope,
+or several names in that field yields a generation refusal.
+
+### Reading a guest operand in the compiled term
+
+`(gslt:operand-at WIRE PATH)` reads a path of zero-based application operands
+in a term produced by `gslt:encode`. It returns `(some (at-port PORTS PART))`
+with the native operand path and the selected encoded term. Both paths use
+`LNil` and `LCons`. For example, on `And(False, And(True, Boom))` the guest
+path `[1]` selects `And(True, Boom)`. Its encoded address is `[1, 1, 0]`:
+enter the argument list, follow one tail and take its head. An absent operand,
+an invalid index or a descent through the body of an abstraction returns
+`none`. The caller's evaluation strategy determines whether it may contract
+the term at a successful address.
 
 ### Eventual values on every maximal evaluation path
 

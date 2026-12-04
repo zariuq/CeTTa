@@ -21,10 +21,10 @@
 ; are typed with their converses, congruence at typed places, the laws of bags, sets and
 ; collection algebras, typing by its policy, object terms and renamings.  The clauses are
 ; read by the demand transformation (DemandTransformation.runRules): an entry, two rules per
-; question and an exit per clause, over the rows (demand R x), (answer R x y) and the stage rows
+; question and an exit per clause, over the atoms (demand R x), (answer R x y) and the stage atoms
 ; of each clause; every rule only reads and makes, so over a set store under step every a run
 ; from given demands reaches one store.  A run moves along `move` from (current x); the commit
-; takes the current row.  For reachability the commit reads instead, with a count of moves left:
+; takes the current atom.  For reachability the commit reads instead, with a count of moves left:
 ; (reach N x) holds for every term within N moves of the start, or under a representative search
 ; for the representatives of their classes.
 ;
@@ -176,7 +176,7 @@
 
 ; ---- equations as clauses at typed places ----
 (= (gslt:at-sort $type (clause $rel $in $out $goals) $guards)
-   (clause $rel (at (var place) (gslt:type-row $type) $in) $out (gslt:append $goals $guards)))
+   (clause $rel (at (var place) (gslt:type-term $type) $in) $out (gslt:append $goals $guards)))
 (= (gslt:compatible-goal $redex $contractum) (ask compatible (, $redex $contractum) unit))
 (= (gslt:sorted-triple $type (clause $rel $in $out $goals))
    (gslt:at-sort $type (clause $rel $in $out $goals) (LCons (gslt:compatible-goal $in $out) LNil)))
@@ -184,7 +184,7 @@
    (gslt:at-sort $type (clause $rel $in $out $goals)
      (LCons (gslt:compatible-goal $out $in)
        (LCons (ask object (, (var place) $out) unit)
-         (LCons (ask typed (, (var place) $out (gslt:type-row $type)) unit) LNil)))))
+         (LCons (ask typed (, (var place) $out (gslt:type-term $type)) unit) LNil)))))
 (= (gslt:sorted-pair LNil $triple $converse) LNil)
 (= (gslt:sorted-pair (LCons $t $ts) $triple $converse)
    (LCons (gslt:sorted-triple $t $triple) (LCons (gslt:sorted-converse $t $converse) (gslt:sorted-pair $ts $triple $converse))))
@@ -299,7 +299,7 @@
 ; representative (Knuth-Bendix modulo the laws: with termination, local confluence, so one normal
 ; form per class); and every overlap of a rule with an oriented equation covered: each class a step
 ; of the overlap reaches is reached by a step of its representative.  The checks run as a program:
-; the language with its skolem constructors, compiled for a canonical search, with the rows
+; the language with its skolem constructors, compiled for a canonical search, with the atoms
 ; (peak K PLACE) and (coverPeak K PLACE) and the rules below; (unjoined K MOVE R0 R1),
 ; (stepClass K CLASS STEP) and (repClass K CLASS) are read back.
 (= (gslt:check-rules)
@@ -325,22 +325,22 @@
                                           (answer canonPlace (at (var 2) (var 3) (var 5)) (var 6)))
                                (LCons (make (repClass (var 0) (var 6))) LNil)))
    LNil))))))))))))
-(= (gslt:peak-rows $head $i LNil) LNil)
-(= (gslt:peak-rows $head $i (LCons $peak $rest))
-   (let $row (case $peak (((cpeak $n1 $n2 $s $p) (gslt:place-row LNil (tbase $s) $p)) ((vpeak $n $e $s2 $t) (gslt:place-row LNil (tbase $s2) $t))))
-     (LCons ($head $i $row) (gslt:peak-rows $head (+ $i 1) $rest))))
+(= (gslt:peak-atoms $head $i LNil) LNil)
+(= (gslt:peak-atoms $head $i (LCons $peak $rest))
+   (let $place (case $peak (((cpeak $n1 $n2 $s $p) (gslt:place-term LNil (tbase $s) $p)) ((vpeak $n $e $s2 $t) (gslt:place-term LNil (tbase $s2) $t))))
+     (LCons ($head $i $place) (gslt:peak-atoms $head (+ $i 1) $rest))))
 (= (gslt:check-text $policies $lang $cpeaks $vpeaks)
    (case (gslt:compile-unchecked (LCons (search canonical) (LCons (typing (gslt:policy typing $policies)) LNil)) (gslt:skolem-language $lang) LNil)
      (((Ok $clauses)
        (case (gslt:demand-rules 0 $clauses LNil)
          (((Rules $rules)
-           (let* (($rows (gslt:append (gslt:peak-rows peak 0 $cpeaks) (gslt:peak-rows coverPeak 0 $vpeaks)))
-                  ($ranks (gslt:rank-rows canonical (gslt:append $clauses $rows)))
+           (let* (($atoms (gslt:append (gslt:peak-atoms peak 0 $cpeaks) (gslt:peak-atoms coverPeak 0 $vpeaks)))
+                  ($ranks (gslt:rank-facts canonical (gslt:append $clauses $atoms)))
                   ($lines (gslt:rules-text-onto (gslt:append (gslt:reverse $rules) (gslt:check-rules)) LNil)))
              (some (format-args "((store set)\n(step every)\n{}\n{})"
-                     ((gslt:join-lines (gslt:reverse $lines)) (gslt:lines-text (gslt:append (gslt:repr-lines $rows) $ranks)))))))
+                     ((gslt:join-lines (gslt:reverse $lines)) (gslt:lines-text (gslt:append (gslt:repr-lines $atoms) $ranks)))))))
           ((Unmoded $key) (refused-check "a clause that is not moded" $key)))))
-      ((Refusal $class $name) (refused-check (gslt:refusal-reason $class) (row $class $name))))))
+      ((Refusal $class $name) (refused-check (gslt:refusal-reason $class) (refusal $class $name))))))
 ; the answers of a query, a list, or (check-failed RESULT) when the run gives none
 (= (gslt:query-answers $result)
    (if (== (size-atom $result) 3)
@@ -428,34 +428,34 @@
 (= (gslt:goal-vars $g $acc)
    (case $g
      (((ask $r $in $out) (gslt:term-vars $out (gslt:term-vars $in $acc)))
-      ((rel $n $req $row) (gslt:term-vars $row (gslt:term-vars $req $acc)))
+      ((rel $n $req $args) (gslt:term-vars $args (gslt:term-vars $req $acc)))
       ((neq $a $b) (gslt:term-vars $b (gslt:term-vars $a $acc)))
       ((smaller $c $d) (gslt:term-vars $d (gslt:term-vars $c $acc))))))
 (= (gslt:goal-input-vars $g)
    (case $g
      (((ask $r $in $out) (gslt:term-vars $in LNil))
-      ((rel $n $req $row) (gslt:term-vars $req LNil))
+      ((rel $n $req $args) (gslt:term-vars $req LNil))
       ((neq $a $b) (gslt:term-vars $b (gslt:term-vars $a LNil)))
       ((smaller $c $d) (gslt:term-vars $d (gslt:term-vars $c LNil))))))
-; the values row of the unknowns bound so far (the reversed accumulator, read in order)
+; the values of a stage atom: the unknowns bound so far (the reversed accumulator, read in order)
 (= (gslt:values $acc) (gslt:list-to-tuple (gslt:reverse $acc)))
 (= (gslt:list-to-tuple LNil) ())
 (= (gslt:list-to-tuple (LCons $x $xs)) (cons-atom $x (gslt:list-to-tuple $xs)))
-(= (gslt:stage-row $key $j $acc)
+(= (gslt:stage-atom $key $j $acc)
    (cons-atom (str:string->symbol (format-args "{}/{}" ($key $j))) (gslt:values $acc)))
 ; the rules of one clause: (Rules RULES) or (Unmoded KEY)
 (= (gslt:goal-rules $key $j $acc LNil $rel $in $out $rules)
    (if (gslt:all-member (gslt:term-vars $out LNil) $acc)
        (Rules (gslt:reverse (LCons (tcrule (str:string->symbol (format-args "{}.out" ($key)))
-                                     (LCons (read (gslt:stage-row $key $j $acc)) (LCons (make (answer $rel $in $out)) LNil))) $rules)))
+                                     (LCons (read (gslt:stage-atom $key $j $acc)) (LCons (make (answer $rel $in $out)) LNil))) $rules)))
        (Unmoded $key)))
 (= (gslt:goal-rules $key $j $acc (LCons $g $gs) $rel $in $out $rules)
    (if (not (gslt:all-member (gslt:goal-input-vars $g) $acc))
        (Unmoded $key)
        (let* (($next (gslt:goal-vars $g $acc))
               ($j2 (+ $j 1))
-              ($here (gslt:stage-row $key $j $acc))
-              ($there (gslt:stage-row $key $j2 $next))
+              ($here (gslt:stage-atom $key $j $acc))
+              ($there (gslt:stage-atom $key $j2 $next))
               ($name (str:string->symbol (format-args "{}/{}" ($key $j2)))))
          (case $g
            (((ask $r $gin $gout)
@@ -463,9 +463,9 @@
                (LCons (tcrule $name (LCons (read $here (answer $r $gin $gout)) (LCons (make $there) LNil)))
                  (LCons (tcrule (str:string->symbol (format-args "{}/{}.ask" ($key $j2)))
                           (LCons (read $here) (LCons (make (demand $r $gin)) LNil))) $rules))))
-            ((rel $n $req $row)
+            ((rel $n $req $args)
              (gslt:goal-rules $key $j2 $next $gs $rel $in $out
-               (LCons (tcrule $name (LCons (read $here (relation $n $row)) (LCons (make $there) LNil))) $rules)))
+               (LCons (tcrule $name (LCons (read $here (relation $n $args)) (LCons (make $there) LNil))) $rules)))
             ((neq $a $b)
              (gslt:goal-rules $key $j2 $next $gs $rel $in $out
                (LCons (tcrule $name (LCons (read $here) (LCons (check (/= $a $b)) (LCons (make $there) LNil)))) $rules)))
@@ -476,7 +476,7 @@
    (let $acc (gslt:term-vars $in LNil)
      (gslt:goal-rules $key 0 $acc $goals $rel $in $out
        (LCons (tcrule (str:string->symbol (format-args "{}.in" ($key)))
-                (LCons (read (demand $rel $in)) (LCons (make (gslt:stage-row $key 0 $acc)) LNil))) LNil))))
+                (LCons (read (demand $rel $in)) (LCons (make (gslt:stage-atom $key 0 $acc)) LNil))) LNil))))
 (= (gslt:clause-rel (clause $rel $in $out $goals)) $rel)
 (= (gslt:demand-rules $i LNil $acc) (Rules $acc))
 (= (gslt:demand-rules $i (LCons $c $cs) $acc)
@@ -509,17 +509,17 @@
 (= (gslt:join-lines LNil) "")
 (= (gslt:join-lines (LCons $l $ls)) (str:join "\n" (gslt:list-to-tuple (LCons $l $ls))))
 
-; the run (DemandTransformation.runRules): the seed asks the moves of the current row, the commit
+; the run (DemandTransformation.runRules): the seed asks the moves of the current atom, the commit
 ; replaces it by an answer
 (= (gslt:run-rules)
    (LCons (tcrule seed/move (LCons (read (current (var 0))) (LCons (make (demand move (var 0))) LNil)))
    (LCons (tcrule commit/move (LCons (take (current (var 0))) (LCons (read (answer move (var 0) (var 1))) (LCons (make (current (var 1))) LNil))))
    LNil)))
 ; reachability: the commit reads, with the count of moves left.  The search policy says what a
-; reached row holds (RepresentativeSearch):
+; reached atom holds (RepresentativeSearch):
 ;   raw            every successor: (reach M y) for each y a path of N-M moves reaches
 ;                  (mem_atDepth_raw);
-;   raw-classes    the same, each reached row also read at its class: (class M r), r the
+;   raw-classes    the same, each reached atom also read at its class: (class M r), r the
 ;                  representative of y (the observation canonical search is compared with);
 ;   canonical      each successor's representative modulo the collection laws, a move within a class
 ;                  kept as a move from the representative to itself: (reach M r) for each class r a
@@ -576,7 +576,7 @@
    LNil)))))
 
 ; ---- the compiled program ----
-; a refusal by its class (DemandRules.Refusal), with the reason and the name of the row
+; a refusal by its class (DemandRules.Refusal), with the reason and the name of the declaration
 (= (gslt:refusal-reason premises) "premises of a shape the clauses do not read")
 (= (gslt:refusal-reason binderNames) "a right side with binder names")
 (= (gslt:refusal-reason restOfResult) "a rest of a right side that cannot be spliced")
@@ -589,7 +589,7 @@
 (= (gslt:refusal-reason unjoinable) "a search by representatives with a critical pair of the oriented equations they do not join")
 (= (gslt:refusal-reason uncovered) "a search by representatives where a rule's step from an overlap reaches a class no step of its representative reaches")
 (= (gslt:refusal-reason unchecked) "a search by representatives whose checks did not run to an end")
-(= (gslt:refusal $class $name) (tcalc:gslt-refused (gslt:refusal-reason $class) (row $class $name)))
+(= (gslt:refusal $class $name) (tcalc:gslt-refused (gslt:refusal-reason $class) (refusal $class $name)))
 ; (tcalc:gslt-clauses CLAUSES) or (tcalc:gslt-refused CLASS DETAIL); each operation below takes the
 ; default policies, and its -with form a list of policies first, (typing T) and (search S)
 (= (tcalc:gslt-clauses $path $theory $supply) (tcalc:gslt-clauses-with LNil $path $theory $supply))
@@ -601,7 +601,7 @@
           ((Refusal $class $name) (gslt:refusal $class $name)))))
       ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
 ; the program text: the demand rules of the clauses and the rules of RUN (run, reach or none)
-; a program that stops halts at the row (found)
+; a program that stops halts at the atom (found)
 (= (gslt:program-text $policies $clauses $run) (gslt:program-text-in $policies exhaustive $clauses $run))
 (= (gslt:halt-line exhaustive) "")
 (= (gslt:halt-line stopping) "(halt (found))\n")
@@ -653,10 +653,10 @@
                (gslt:represent-term $terms (gslt:resolve (gslt:nullaries $terms) LNil (gslt:pattern LNil $tree)))))))
           ($rejected (gslt:refused "the term does not parse" $text)))))
       ($refused $refused))))
-; a row read back as a term in the module's notation
+; a tcalc term read back as a term in the module's notation
 (= (gslt:numeral-value $n) (case $n ((z 0) ((s $m) (+ 1 (gslt:numeral-value $m))))))
-(= (gslt:decode $row)
-   (case $row
+(= (gslt:decode $term)
+   (case $term
      (((bv $n) (bvar (gslt:numeral-value $n)))
       ((fv $x) (fvar $x))
       ((ap $l $args) (apply $l (gslt:decode-list $args)))
@@ -683,28 +683,28 @@
 (= (gslt:show-list (LCons $p LNil)) (gslt:show $p))
 (= (gslt:show-list (LCons $p (LCons $q $qs))) (format-args "{}, {}" ((gslt:show $p) (gslt:show-list (LCons $q $qs)))))
 
-; ---- programs with their rows: a run, or the terms within N moves of a start ----
-; the rows of relations: (NAME (TERM ...)) as (relation NAME ROW), the terms in module notation
+; ---- programs with their atoms: a run, or the terms within N moves of a start ----
+; the facts of relations: (NAME (TERM ...)) as (relation NAME ARGUMENTS), the terms in module notation
 (= (gslt:read-terms $reader $lang LNil) nil)
 (= (gslt:read-terms $reader $lang (LCons $t $ts))
    (cell (gslt:encode (gslt:read-term $reader $lang $t)) (gslt:read-terms $reader $lang $ts)))
 ; an entry (allocate NAME) declares the relation NAME allocated (lib/tcalc_gslt_clauses.metta) and
-; has no rows
-(= (gslt:relation-rows $reader $lang LNil) LNil)
-(= (gslt:relation-rows $reader $lang (LCons $entry $rest))
+; has no facts
+(= (gslt:relation-facts $reader $lang LNil) LNil)
+(= (gslt:relation-facts $reader $lang (LCons $entry $rest))
    (case $entry
-     (((allocate $r) (gslt:relation-rows $reader $lang $rest))
-      (($name $terms) (LCons (relation $name (gslt:read-terms $reader $lang $terms)) (gslt:relation-rows $reader $lang $rest))))))
+     (((allocate $r) (gslt:relation-facts $reader $lang $rest))
+      (($name $terms) (LCons (relation $name (gslt:read-terms $reader $lang $terms)) (gslt:relation-facts $reader $lang $rest))))))
 (= (gslt:allocation-policies LNil) LNil)
 (= (gslt:allocation-policies (LCons $entry $rest))
-   (case $entry (((allocate $r) (LCons (allocate $r) (gslt:allocation-policies $rest))) ($row (gslt:allocation-policies $rest)))))
+   (case $entry (((allocate $r) (LCons (allocate $r) (gslt:allocation-policies $rest))) ($fact (gslt:allocation-policies $rest)))))
 (= (gslt:repr-lines LNil) LNil)
 (= (gslt:repr-lines (LCons $x $xs)) (LCons (repr $x) (gslt:repr-lines $xs)))
 ; a marker per target: (reached I) once the target, or under a representative search its class, is
 ; within the moves counted
 (= (gslt:target-places $reader $lang $sort LNil) LNil)
 (= (gslt:target-places $reader $lang $sort (LCons $t $ts))
-   (LCons (gslt:place-row LNil (tbase $sort) (gslt:read-term $reader $lang $t)) (gslt:target-places $reader $lang $sort $ts)))
+   (LCons (gslt:place-term LNil (tbase $sort) (gslt:read-term $reader $lang $t)) (gslt:target-places $reader $lang $sort $ts)))
 (= (gslt:target-rules $search $i LNil) LNil)
 (= (gslt:target-rules $search $i (LCons $place $rest))
    (LCons (gslt:rule-text (tcrule (str:string->symbol (format-args "target.{}" ($i)))
@@ -721,32 +721,32 @@
        (LCons (repr (reach $n $place)) LNil)
        (LCons (repr (start $n $place)) (gslt:demand-lines (LCons $place $places)))))
 ; the order of the strings a representative search compares: (relation rank (cell S (cell N nil)))
-; for each string of the program's clauses and rows, numbered in order
+; for each string of the program's clauses and atoms, numbered in order
 (= (gslt:collect-strings $x $acc)
    (if (== (get-metatype $x) Expression)
        (if (== $x ()) $acc (let ($h $t) (decons-atom $x) (gslt:collect-strings $t (gslt:collect-strings $h $acc))))
        (if (== (get-type $x) String) (if (gslt:member $x $acc) $acc (LCons $x $acc)) $acc)))
 (= (gslt:numbered-ranks $i LNil) LNil)
 (= (gslt:numbered-ranks $i (LCons $x $xs)) (LCons (repr (relation rank (cell $x (cell $i nil)))) (gslt:numbered-ranks (+ $i 1) $xs)))
-(= (gslt:rank-rows $search $atoms)
+(= (gslt:rank-facts $search $atoms)
    (if (== $search raw) LNil (gslt:numbered-ranks 0 (gslt:reverse (gslt:collect-strings $atoms LNil)))))
 ; (stepped) once a term with a move left takes a step
 (= (gslt:stepped-rule)
    (gslt:rule-text (tcrule stepped (LCons (read (reach (s (var 0)) (at (var 1) (var 2) (var 3))) (answer step (var 3) (var 4)))
                                      (LCons (make (stepped)) LNil)))))
 ; a query stops once every target is reached: (found) is made then, and the run halts at it
-(= (gslt:reached-rows $i LNil) LNil)
-(= (gslt:reached-rows $i (LCons $t $ts)) (LCons (reached $i) (gslt:reached-rows (+ $i 1) $ts)))
+(= (gslt:reached-atoms $i LNil) LNil)
+(= (gslt:reached-atoms $i (LCons $t $ts)) (LCons (reached $i) (gslt:reached-atoms (+ $i 1) $ts)))
 (= (gslt:found-rule exhaustive $targets) LNil)
 (= (gslt:found-rule stopping $targets)
-   (LCons (gslt:rule-text (tcrule found (LCons (cons-atom read (gslt:list-to-tuple (gslt:reached-rows 1 $targets)))
+   (LCons (gslt:rule-text (tcrule found (LCons (cons-atom read (gslt:list-to-tuple (gslt:reached-atoms 1 $targets)))
                                           (LCons (make (found)) LNil))))
      LNil))
 (= (gslt:lines-text LNil) "")
 (= (gslt:lines-text (LCons $l $ls)) (str:concat $l (str:concat "\n" (gslt:lines-text $ls))))
 ; A program whose run reaches every term within DEPTH moves of START, a term of SORT in module
 ; notation, with a marker (reached I) for each of TARGETS reached, (stepped) when a step fires,
-; and the rows of RELATIONS: (tcalc:gslt-written OUT) or the refusal.
+; and the facts of RELATIONS: (tcalc:gslt-written OUT) or the refusal.
 (= (tcalc:gslt-reach-write $path $theory $supply $sort $start $depth $targets $relations $out)
    (gslt:reach-program-write LNil exhaustive $path $theory $supply $sort $start $depth $targets $relations $out))
 (= (tcalc:gslt-reach-write-with $policies $path $theory $supply $sort $start $depth $targets $relations $out)
@@ -768,16 +768,16 @@
                (((tcalc:gslt-refused $why $what) $program)
                 ($text
                   (let* (($reader (gslt:pattern-reader))
-                         ($place (gslt:place-row LNil (tbase $sort) (gslt:read-term $reader $lang $start)))
+                         ($place (gslt:place-term LNil (tbase $sort) (gslt:read-term $reader $lang $start)))
                          ($search (gslt:policy search $resolved))
                          ($places (gslt:target-places $reader $lang $sort $targets))
                          ($markers (gslt:target-rules $search 1 $places))
-                         ($rows (gslt:relation-rows $reader $lang $relations))
-                         ($ranks (gslt:rank-rows $search (gslt:append $clauses (LCons $place (gslt:append $places $rows)))))
+                         ($facts (gslt:relation-facts $reader $lang $relations))
+                         ($ranks (gslt:rank-facts $search (gslt:append $clauses (LCons $place (gslt:append $places $facts)))))
                          ($tail (gslt:lines-text (gslt:append $markers
                                   (gslt:append (gslt:found-rule $mode $targets)
                                   (gslt:append (LCons (gslt:stepped-rule) LNil)
-                                  (gslt:append (gslt:repr-lines $rows)
+                                  (gslt:append (gslt:repr-lines $facts)
                                   (gslt:append $ranks (gslt:start-lines $search (gslt:numeral $depth) $place $places))))))))
                          ($w (fs:write $out (str:concat $text $tail))))
                     (tcalc:gslt-written $out)))))))
@@ -798,9 +798,9 @@
                (((tcalc:gslt-refused $why $what) $program)
                 ($text
                   (let* (($reader (gslt:pattern-reader))
-                         ($place (gslt:place-row LNil (tbase $sort) (gslt:read-term $reader $lang $start)))
-                         ($rows (gslt:relation-rows $reader $lang $relations))
-                         ($w (fs:write $out (str:concat $text (gslt:lines-text (gslt:append (gslt:repr-lines $rows) (LCons (repr (current $place)) LNil)))))))
+                         ($place (gslt:place-term LNil (tbase $sort) (gslt:read-term $reader $lang $start)))
+                         ($facts (gslt:relation-facts $reader $lang $relations))
+                         ($w (fs:write $out (str:concat $text (gslt:lines-text (gslt:append (gslt:repr-lines $facts) (LCons (repr (current $place)) LNil)))))))
                     (tcalc:gslt-written $out)))))))
           ((Refusal $class $name) (gslt:refusal $class $name))))))
       ((gslt:refused $why $what) (tcalc:gslt-refused $why $what))))))
@@ -828,15 +828,15 @@
                   ($w (fs:write $out (str:concat $text $tail))))
              (tcalc:gslt-written $out)))
           ((Unmoded $key) (tcalc:gslt-refused "a clause that is not moded" $key))))))
-; The row of a term of SORT, in module notation, at the empty binder context, as tcalc writes it.
+; The place of a term of SORT, in module notation, at the empty binder context, as tcalc writes it.
 (= (tcalc:gslt-place-text $path $theory $sort $term)
    (case (gslt:read-module-theory $path $theory)
-     (((gslt:language $lang) (repr (gslt:place-row LNil (tbase $sort) (gslt:read-term (gslt:pattern-reader) $lang $term))))
+     (((gslt:language $lang) (repr (gslt:place-term LNil (tbase $sort) (gslt:read-term (gslt:pattern-reader) $lang $term))))
       ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
 
 ; ---- a smoke program: each rule's left side with its variables filled by closed terms ----
 ; the least closed term of each sort, by rounds of the constructors whose arguments have one:
-; (SORT TERM) rows
+; (SORT TERM) pairs
 (= (gslt:least-at $known $type)
    (case $type
      (((tbase $b) (gslt:lookup-type $known $b))
@@ -892,8 +892,8 @@
 (= (gslt:smoke-seeds $terms $known LNil) LNil)
 ; (an operation's left side, in a language of indexed families, has no sort the module states: it
 ; is placed at the sort unsorted, which the moves of a language without equations do not read)
-(= (gslt:smoke-seeds $terms $known (LCons (rewrite $n $ctx $ps $l $r $b) $rows))
-   (let $rest (gslt:smoke-seeds $terms $known $rows)
+(= (gslt:smoke-seeds $terms $known (LCons (rewrite $n $ctx $ps $l $r $b) $rules))
+   (let $rest (gslt:smoke-seeds $terms $known $rules)
      (case (gslt:indexed-candidates $terms (gslt:get-or (gslt:root-sorts $terms $ctx $l) LNil))
        (((LCons $sort $more)
          (case (gslt:seed-fill $terms $known $ctx $l)
@@ -921,10 +921,10 @@
 (= (gslt:step-sources (LCons $p $ps))
    (case $p (((step (fvar $src) $tgt) (LCons $src (gslt:step-sources $ps))) ($other (gslt:step-sources $ps)))))
 (= (gslt:redex-of $terms $known $sort LNil) none)
-(= (gslt:redex-of $terms $known $sort (LCons (rewrite $n $ctx $ps $l $r $b) $rows))
+(= (gslt:redex-of $terms $known $sort (LCons (rewrite $n $ctx $ps $l $r $b) $rules))
    (if (and (== $ps LNil) (gslt:member $sort (gslt:get-or (gslt:root-sorts $terms $ctx $l) LNil)))
-       (case (gslt:fill $known $ctx $l) (((some $t) (some $t)) (none (gslt:redex-of $terms $known $sort $rows))))
-       (gslt:redex-of $terms $known $sort $rows)))
+       (case (gslt:fill $known $ctx $l) (((some $t) (some $t)) (none (gslt:redex-of $terms $known $sort $rules))))
+       (gslt:redex-of $terms $known $sort $rules)))
 (= (gslt:fill-with $known $ctx $name $value $p)
    (case $p
      (((fvar $x) (if (== $x $name) (some $value) (gslt:fill $known $ctx $p)))
@@ -940,8 +940,8 @@
      (((some $t) (case (gslt:fill-with-list $known $ctx $name $value $ps) (((some $ts) (some (LCons $t $ts))) (none none))))
       (none none))))
 (= (gslt:congruence-seeds $terms $known $all LNil) LNil)
-(= (gslt:congruence-seeds $terms $known $all (LCons (rewrite $n $ctx $ps $l $r $b) $rows))
-   (let $later (gslt:congruence-seeds $terms $known $all $rows)
+(= (gslt:congruence-seeds $terms $known $all (LCons (rewrite $n $ctx $ps $l $r $b) $rules))
+   (let $later (gslt:congruence-seeds $terms $known $all $rules)
      (case (gslt:step-sources $ps)
        (((LCons $src $more)
          (case (Pt (gslt:lookup-type $ctx $src) (gslt:get-or (gslt:root-sorts $terms $ctx $l) LNil))
@@ -957,7 +957,7 @@
 (= (gslt:smoke-lines $marker $i (LCons ($sort $t) $rest))
    (LCons (gslt:rule-text (tcrule (str:string->symbol (format-args "{}.{}" ($marker $i)))
                             (LCons (read (answer step (gslt:encode $t) (var 0))) (LCons (make ($marker $i)) LNil))))
-     (LCons (repr (reach (s z) (gslt:place-row LNil $sort $t)))
+     (LCons (repr (reach (s z) (gslt:place-term LNil $sort $t)))
        (gslt:smoke-lines $marker (+ $i 1) $rest))))
 ; A program asking one move from each rule's left side, its variables filled by the least closed
 ; terms of their sorts (a variable of a sort with none by a free name), with a marker (fired I) for
@@ -980,35 +980,35 @@
                              ($ruled (gslt:smoke-seeds $terms $known $rws))
                              ($seeds (if (== $rws LNil) (gslt:smoke-default $known) $ruled))
                              ($deep (gslt:congruence-seeds $terms $known $rws $rws))
-                             ($rows (gslt:dedup (gslt:smoke-relation-rows $terms $known $rws)))
+                             ($facts (gslt:dedup (gslt:smoke-relation-facts $terms $known $rws)))
                              ($w (fs:write $out (str:concat $text (gslt:lines-text
-                                   (gslt:append (gslt:repr-lines $rows)
+                                   (gslt:append (gslt:repr-lines $facts)
                                    (gslt:append (gslt:smoke-lines fired 1 $seeds) (gslt:smoke-lines congruence 1 $deep))))))))
                         (tcalc:gslt-smoke-written $out (gslt:length $rws) (gslt:length $seeds) (gslt:length $deep)))))))))))
           ((Refusal $class $name) (gslt:refusal $class $name)))))
       ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
 
-; the rows a seed's relation queries ask: each query premise of a rule, its arguments filled as the
-; rule's left side is, given as a row of its relation, so a rule that queries a relation fires on
+; the facts a seed's relation queries ask: each query premise of a rule, its arguments filled as the
+; rule's left side is, given as a fact of its relation, so a rule that queries a relation fires on
 ; its seed when the relation holds there
-(= (gslt:filled-row $terms $known $ctx LNil) (some nil))
-(= (gslt:filled-row $terms $known $ctx (LCons $a $as))
+(= (gslt:filled-arguments $terms $known $ctx LNil) (some nil))
+(= (gslt:filled-arguments $terms $known $ctx (LCons $a $as))
    (case (gslt:seed-fill $terms $known $ctx $a)
-     (((some $t) (case (gslt:filled-row $terms $known $ctx $as) (((some $rest) (some (cell (gslt:encode $t) $rest))) (none none))))
+     (((some $t) (case (gslt:filled-arguments $terms $known $ctx $as) (((some $rest) (some (cell (gslt:encode $t) $rest))) (none none))))
       (none none))))
-(= (gslt:premise-rows $terms $known $ctx LNil) LNil)
-(= (gslt:premise-rows $terms $known $ctx (LCons $pr $prs))
-   (let $rest (gslt:premise-rows $terms $known $ctx $prs)
+(= (gslt:premise-facts $terms $known $ctx LNil) LNil)
+(= (gslt:premise-facts $terms $known $ctx (LCons $pr $prs))
+   (let $rest (gslt:premise-facts $terms $known $ctx $prs)
      (case $pr
        (((query $r $args)
-         (case (gslt:filled-row $terms $known $ctx $args) (((some $row) (LCons (relation $r $row) $rest)) (none $rest))))
+         (case (gslt:filled-arguments $terms $known $ctx $args) (((some $filled) (LCons (relation $r $filled) $rest)) (none $rest))))
         ($other $rest)))))
-(= (gslt:smoke-relation-rows $terms $known LNil) LNil)
-(= (gslt:smoke-relation-rows $terms $known (LCons (rewrite $n $ctx $ps $l $r $b) $rows))
-   (gslt:append (gslt:premise-rows $terms $known $ctx $ps) (gslt:smoke-relation-rows $terms $known $rows)))
+(= (gslt:smoke-relation-facts $terms $known LNil) LNil)
+(= (gslt:smoke-relation-facts $terms $known (LCons (rewrite $n $ctx $ps $l $r $b) $rules))
+   (gslt:append (gslt:premise-facts $terms $known $ctx $ps) (gslt:smoke-relation-facts $terms $known $rules)))
 
 ; ---- the static program of a language: term formation and well-formedness, no steps ----
-; The language's abstract syntax, as labelled BNF derives it: a constructor per row, a list category
+; The language's abstract syntax, as labelled BNF derives it: a constructor per rule, a list category
 ; [C] a vector of C, the levels coercions declare one category, and a sort no constructor forms (a
 ; token category, a literal category) a sort of atoms, a free name standing for one.  Its clauses
 ; check a term against a sort (check, typed).  Each constructor applied to the least terms of its
@@ -1018,9 +1018,9 @@
 (= (gslt:static-clauses $policies $lang) (gslt:typing-program-clauses (gslt:policy typing $policies) $lang))
 (= (gslt:formed-sorts LNil) LNil)
 (= (gslt:formed-sorts (LCons $r $rs)) (LCons (gslt:rule-category $r) (gslt:formed-sorts $rs)))
-(= (gslt:atom-rows LNil $formed) LNil)
-(= (gslt:atom-rows (LCons $s $ss) $formed)
-   (if (gslt:member $s $formed) (gslt:atom-rows $ss $formed) (LCons ($s (fvar $s)) (gslt:atom-rows $ss $formed))))
+(= (gslt:atom-terms LNil $formed) LNil)
+(= (gslt:atom-terms (LCons $s $ss) $formed)
+   (if (gslt:member $s $formed) (gslt:atom-terms $ss $formed) (LCons ($s (fvar $s)) (gslt:atom-terms $ss $formed))))
 (= (gslt:static-positives $known LNil) LNil)
 (= (gslt:static-positives $known (LCons $r $rs))
    (let* (($rest (gslt:static-positives $known $rs)) ($c (gslt:rule-category $r)))
@@ -1131,9 +1131,9 @@
         ($plain $rest)))))
 (= (gslt:typed-ask $marker $i $term $sort)
    (LCons (gslt:rule-text (tcrule (str:string->symbol (format-args "{}.{}" ($marker $i)))
-                            (LCons (read (answer typed (, nil (gslt:encode $term) (gslt:type-row (tbase $sort))) unit))
+                            (LCons (read (answer typed (, nil (gslt:encode $term) (gslt:type-term (tbase $sort))) unit))
                               (LCons (make ($marker $i)) LNil))))
-     (LCons (repr (demand typed (, nil (gslt:encode $term) (gslt:type-row (tbase $sort))))) LNil)))
+     (LCons (repr (demand typed (, nil (gslt:encode $term) (gslt:type-term (tbase $sort))))) LNil)))
 (= (gslt:typed-lines $marker $i LNil) LNil)
 (= (gslt:typed-lines $marker $i (LCons ($sort $t) $rest))
    (gslt:append (gslt:typed-ask $marker $i $t $sort) (gslt:typed-lines $marker (+ $i 1) $rest)))
@@ -1153,7 +1153,7 @@
          (((Rules $rules)
            (case $lang
              (((language $name $types $terms $eqs $rws)
-               (let* (($atoms (gslt:atom-rows $types (gslt:formed-sorts $terms)))
+               (let* (($atoms (gslt:atom-terms $types (gslt:formed-sorts $terms)))
                       ($known (gslt:least-terms $atoms $terms))
                       ($indexed (gslt:indexed-positives $terms $terms))
                       ($formed (gslt:append (gslt:static-positives $known $terms) $indexed))

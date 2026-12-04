@@ -1,6 +1,6 @@
 ; profile: store=set
-; bag_rules_take_two_copies under the set store: the two copies are one row,
-; and two take patterns, which need two distinct occurrences, find no match.
+; bag_rules_take_two_copies under the set store: (tok) occurs once, and two
+; take patterns, which need two distinct occurrences, find no match.
 (step one)
 (tok)
 (tok)

@@ -5,41 +5,41 @@
  * A program propagates when its rules only read and make (section 7).  Run
  * under step every over a set store from a state of fixed terms, each step
  * fires every match at the state, and the state it reaches holds the state's
- * rows and the rows the matches make: every state of the run holds the one
- * before, and every row is a fixed term.  Such a run is kept as one store,
+ * atoms and the atoms the matches make: every state of the run holds the one
+ * before, and every atom is a fixed term.  Such a run is kept as one store,
  * growing, not as a chain of states.  Its versions form a line, so the store
  * is a log (tcalc_store.c, one store): a version is a length of the log, and
  * a state's maps, which serve versions that branch, are not needed.  Its rules
  * run by their plans (tcalc_plan.c), as over a state's view (section 5):
  *
- *   - the store's rows in the order they arrive, each once (a set);
- *   - a run's list and the rows of each index of the plans, made when a probe
- *     first asks and kept as rows arrive, never made again: under each key
- *     node of an index (tcalc_store.c), the positions of the rows below it,
- *     the latest first, so that the rows of a window of positions are read
+ *   - the store's atoms in the order they arrive, each once (a set);
+ *   - a run's list and the atoms of each index of the plans, made when a probe
+ *     first asks and kept as atoms arrive, never made again: under each key
+ *     node of an index (tcalc_store.c), the positions of the atoms below it,
+ *     the latest first, so that the atoms of a window of positions are read
  *     without reading older ones; an index split by a key (its domain) is
- *     reached only by the rows holding that key, posted under the key's
+ *     reached only by the atoms holding that key, posted under the key's
  *     split as they arrive;
- *   - the delta: the rows the step before added, the last of the store;
+ *   - the delta: the atoms the step before added, the last of the store;
  *   - the joins: each rule pattern, waiting on the most particular place it
  *     fixes, its first argument when that is a fixed term, else that
- *     argument's head when that is a fixed symbol (a call's head: a value row
+ *     argument's head when that is a fixed symbol (a call's head: a value atom
  *     wakes only the rules waiting on its call), else its run (a pattern of no
- *     fixed head waits on every row), so that a step meets only the patterns
- *     some delta row can meet, as a datum meets the continuations waiting on
+ *     fixed head waits on every atom), so that a step meets only the patterns
+ *     some delta atom can meet, as a datum meets the continuations waiting on
  *     its channel.
  *
  * A step from the store S, which the step before grew from S0 by the delta
- * D = S - S0, meets only the matches that read a row of D, each once, by the
+ * D = S - S0, meets only the matches that read an atom of D, each once, by the
  * first pattern that reads one: for each pattern d, the plan entering by d
- * meets a row of D for d first, so the other patterns are asked with its
- * bindings, rows of S0 for the patterns before d, rows of S for those after.
- * A match at S whose rows all are rows of S0 was a match at S0, fired by the
- * step before, and makes only rows S holds (RuleSyntax/SetStoreFamilies:
+ * meets an atom of D for d first, so the other patterns are asked with its
+ * bindings, atoms of S0 for the patterns before d, atoms of S for those after.
+ * A match at S whose atoms all are atoms of S0 was a match at S0, fired by the
+ * step before, and makes only atoms S holds (RuleSyntax/SetStoreFamilies:
  * Propagates, and completed_outcomes_agree).  The first step meets every
- * match, by each rule's plan of no entry.  The step adds the rows its matches
+ * match, by each rule's plan of no entry.  The step adds the atoms its matches
  * make that the store lacks; none: the store is the outcome.  With shortcuts
- * none every step meets every match; with them checked, both, and the rows
+ * none every step meets every match; with them checked, both, and the atoms
  * they add compared.
  *
  * The states of the run are the stores after each step, as in the chain: the
@@ -48,7 +48,7 @@
  * states the other path explores (a state with no step is the last).  Under
  * observe run, each store expanded is listed, as a run lists its states. */
 
-/* ---- The rows as a set ------------------------------------------------------ */
+/* ---- The atoms as a set ----------------------------------------------------- */
 
 static bool delta_has(const DeltaStore *s, TcTerm t) {
     if (!s->member_cap) return false;
@@ -58,16 +58,16 @@ static bool delta_has(const DeltaStore *s, TcTerm t) {
     return false;
 }
 
-/* Room for one more member: the set rebuilt from the rows when half full. */
+/* Room for one more member: the set rebuilt from the atoms when half full. */
 static bool delta_member_room(DeltaStore *s) {
-    if ((s->rows + 1) * 2 <= s->member_cap) return true;
+    if ((s->atoms + 1) * 2 <= s->member_cap) return true;
     size_t cap = s->member_cap ? s->member_cap * 2 : 1024;
     uint32_t *m = calloc(cap, sizeof *m);
     if (!m) return false;
-    for (size_t i = 0; i < s->rows; i++) {
-        size_t h = place_hash(delta_row(s, i), 0) & (cap - 1);
+    for (size_t i = 0; i < s->atoms; i++) {
+        size_t h = place_hash(delta_atom(s, i), 0) & (cap - 1);
         while (m[h]) h = (h + 1) & (cap - 1);
-        m[h] = delta_row(s, i);
+        m[h] = delta_atom(s, i);
     }
     free(s->member);
     s->member = m;
@@ -76,9 +76,9 @@ static bool delta_member_room(DeltaStore *s) {
 }
 
 /* ---- Lists and indexes ------------------------------------------------------------
- * A run's list: its rows' positions, the latest first, made when a probe first
- * reads the run.  An index's rows: under each of its key nodes, the positions
- * of the rows below it, the latest first. */
+ * A run's list: its atoms' positions, the latest first, made when a probe first
+ * reads the run.  An index's atoms: under each of its key nodes, the positions
+ * of the atoms below it, the latest first. */
 
 static inline uint32_t dnode(const DeltaStore *s, uint32_t node) {
     return node < s->node_words ? s->node[node] : 0;
@@ -103,12 +103,12 @@ static uint32_t delta_entry(DeltaStore *s, uint32_t position, uint32_t before) {
     return entry + 1;
 }
 
-/* The row at `position`, one the index keeps, enters index `index` (of that
+/* The atom at `position`, one the index keeps, enters index `index` (of that
  * shape): listed the latest under each of its key nodes.  False when memory
  * ran out. */
-static bool delta_index_enter(Explorer *x, uint32_t index, const IndexShape *shape, TcTerm row, uint32_t position) {
+static bool delta_index_enter(Explorer *x, uint32_t index, const IndexShape *shape, TcTerm atom, uint32_t position) {
     uint32_t node[INDEX_PATHS] = {0};
-    if (!row_nodes(&x->places, x->terms, index_root(&x->places, index), shape, row, node)) return false;
+    if (!nodes_of_atom(&x->places, x->terms, index_root(&x->places, index), shape, atom, node)) return false;
     DeltaStore *s = &x->delta_store;
     for (uint32_t j = 0; j < shape_below(shape, 0); j++) {
         if (!delta_node_room(s, node[j])) return false;
@@ -119,19 +119,19 @@ static bool delta_index_enter(Explorer *x, uint32_t index, const IndexShape *sha
     return true;
 }
 
-/* Whether the row is of the run (head, length): a row of a symbol head. */
-static bool delta_in_run(const TcTerms *t, TcTerm row, uint32_t head, uint32_t length) {
-    TcNode rn = term_node(t, row);
+/* Whether the atom is of the run (head, length): an atom of a symbol head. */
+static bool delta_in_run(const TcTerms *t, TcTerm atom, uint32_t head, uint32_t length) {
+    TcNode rn = term_node(t, atom);
     return rn.head && rn.head == head && rn.kind == TC_EXPRESSION && rn.length == length;
 }
 
-/* The postings of split `split` (+ 1): the positions of the rows holding its
+/* The postings of split `split` (+ 1): the positions of the atoms holding its
  * key at its cut's path, the latest first; its first entry + 1. */
 static inline uint32_t delta_postings(const DeltaStore *s, uint32_t split) {
     return split - 1 < s->posts ? s->post[split - 1] : 0;
 }
 
-/* Posts the row at `position` under split `split` (+ 1).  False when memory
+/* Posts the atom at `position` under split `split` (+ 1).  False when memory
  * ran out. */
 static bool delta_post(DeltaStore *s, uint32_t split, uint32_t position) {
     while (s->posts < split)
@@ -144,7 +144,7 @@ static bool delta_post(DeltaStore *s, uint32_t split, uint32_t position) {
 
 /* A new cut of a run at a path (+ 1, `cut`): the splits of every index of the
  * plans on the run (head, length) at that path, each by its key, then each
- * row of the run holding one of those keys there posted under it, in the
+ * atom of the run holding one of those keys there posted under it, in the
  * order of the store.  False when memory ran out. */
 static bool delta_cut(Explorer *x, uint32_t cut, uint32_t head, uint32_t length) {
     const ProgramView *v = &x->program;
@@ -155,18 +155,18 @@ static bool delta_cut(Explorer *x, uint32_t cut, uint32_t head, uint32_t length)
             !place_split(&x->places, cut, key, true))
             return false;
     }
-    for (size_t i = 0; i < x->delta_store.rows; i++) {
-        TcTerm row = delta_row(&x->delta_store, i), key = 0;
-        if (!delta_in_run(x->terms, row, head, length) || !path_key(x->terms, row, path, &key)) continue;
+    for (size_t i = 0; i < x->delta_store.atoms; i++) {
+        TcTerm atom = delta_atom(&x->delta_store, i), key = 0;
+        if (!delta_in_run(x->terms, atom, head, length) || !path_key(x->terms, atom, path, &key)) continue;
         uint32_t split = place_split(&x->places, cut, key, false);
         if (split && !delta_post(&x->delta_store, split, (uint32_t)i)) return false;
     }
     return true;
 }
 
-/* The rows of index `index` kept, entered when it is first asked for, in the
+/* The atoms of index `index` kept, entered when it is first asked for, in the
  * order of the store: those of its split's postings, or (an index of every
- * row) those of its run.  False when memory ran out. */
+ * atom) those of its run.  False when memory ran out. */
 static bool delta_fill(Explorer *x, uint32_t index) {
     while (x->delta_store.filleds <= index)
         if (!tc_push_u32(realloc, &x->delta_store.filled, &x->delta_store.filleds, &x->delta_store.filled_cap, 0))
@@ -179,9 +179,9 @@ static bool delta_fill(Explorer *x, uint32_t index) {
     TcTerm key = 0;
     uint32_t path = index_split(&x->program, index, &key);
     if (!path) {
-        for (size_t i = 0; i < x->delta_store.rows; i++) {
-            TcTerm row = delta_row(&x->delta_store, i);
-            if (delta_in_run(x->terms, row, head, length) && !delta_index_enter(x, index, &shape, row, (uint32_t)i))
+        for (size_t i = 0; i < x->delta_store.atoms; i++) {
+            TcTerm atom = delta_atom(&x->delta_store, i);
+            if (delta_in_run(x->terms, atom, head, length) && !delta_index_enter(x, index, &shape, atom, (uint32_t)i))
                 return false;
         }
         return true;
@@ -199,7 +199,7 @@ static bool delta_fill(Explorer *x, uint32_t index) {
         position[--k] = entry_position(&x->delta_store, e - 1);
     bool ok = true;
     for (size_t i = 0; ok && i < n; i++)
-        ok = delta_index_enter(x, index, &shape, delta_row(&x->delta_store, position[i]), position[i]);
+        ok = delta_index_enter(x, index, &shape, delta_atom(&x->delta_store, position[i]), position[i]);
     free(position);
     return ok;
 }
@@ -213,8 +213,8 @@ static bool delta_run_list(Explorer *x, uint32_t run, uint32_t *first) {
     if (!s->list[2 * (size_t)run]) {
         s->list[2 * (size_t)run] = 1;
         uint32_t head = run_head(&x->places, run), length = run_length(&x->places, run);
-        for (size_t i = 0; i < s->rows; i++) {
-            if (!delta_in_run(x->terms, delta_row(s, i), head, length)) continue;
+        for (size_t i = 0; i < s->atoms; i++) {
+            if (!delta_in_run(x->terms, delta_atom(s, i), head, length)) continue;
             uint32_t entry = delta_entry(s, (uint32_t)i, s->list[2 * (size_t)run + 1]);
             if (!entry) return false;
             s->list[2 * (size_t)run + 1] = entry;
@@ -224,53 +224,53 @@ static bool delta_run_list(Explorer *x, uint32_t run, uint32_t *first) {
     return true;
 }
 
-/* The row at `position` enters every index kept of its run that keeps it:
- * those of every row, and, at each cut of the run, those of the split of
+/* The atom at `position` enters every index kept of its run that keeps it:
+ * those of every atom, and, at each cut of the run, those of the split of
  * the key it holds there, after it is posted under that split. */
-static bool delta_add_indexes(Explorer *x, uint32_t run, TcTerm row, uint32_t position) {
+static bool delta_add_indexes(Explorer *x, uint32_t run, TcTerm atom, uint32_t position) {
     for (uint32_t i = run_indexes(&x->places, run); i; i = index_next(&x->places, i - 1)) {
         if (i - 1 >= x->delta_store.filleds || !x->delta_store.filled[i - 1]) continue;
         IndexShape shape = index_shape(&x->program, i - 1);
-        if (!delta_index_enter(x, i - 1, &shape, row, position)) return false;
+        if (!delta_index_enter(x, i - 1, &shape, atom, position)) return false;
     }
     for (uint32_t c = run_cuts(&x->places, run); c; c = cut_next(&x->places, c - 1)) {
         TcTerm key = 0;
-        if (!path_key(x->terms, row, cut_path(&x->places, c - 1), &key)) continue;
+        if (!path_key(x->terms, atom, cut_path(&x->places, c - 1), &key)) continue;
         uint32_t split = place_split(&x->places, c, key, false);
-        if (!split) continue;   /* no index keeps rows of that key */
+        if (!split) continue;   /* no index keeps atoms of that key */
         if (!delta_post(&x->delta_store, split, position)) return false;
         for (uint32_t i = split_indexes(&x->places, split - 1); i; i = index_next(&x->places, i - 1)) {
             if (i - 1 >= x->delta_store.filleds || !x->delta_store.filled[i - 1]) continue;
             IndexShape shape = index_shape(&x->program, i - 1);
-            if (!delta_index_enter(x, i - 1, &shape, row, position)) return false;
+            if (!delta_index_enter(x, i - 1, &shape, atom, position)) return false;
         }
     }
     return true;
 }
 
-/* A row arrives: it joins the set, its run's list when it is kept, and every
+/* An atom arrives: it joins the set, its run's list when it is kept, and every
  * index kept of its run. */
-static bool delta_add(Explorer *x, TcTerm row) {
+static bool delta_add(Explorer *x, TcTerm atom) {
     DeltaStore *s = &x->delta_store;
     if (!delta_member_room(s)) return false;
-    uint32_t position = (uint32_t)s->rows;
-    if (!tc_push_u32(realloc, &s->row, &s->rows, &s->row_cap, row)) return false;
-    size_t mask = s->member_cap - 1, h = place_hash(row, 0) & mask;
+    uint32_t position = (uint32_t)s->atoms;
+    if (!tc_push_u32(realloc, &s->atom, &s->atoms, &s->atom_cap, atom)) return false;
+    size_t mask = s->member_cap - 1, h = place_hash(atom, 0) & mask;
     while (s->member[h]) h = (h + 1) & mask;
-    s->member[h] = row;
-    TcNode rn = term_node(x->terms, row);
+    s->member[h] = atom;
+    TcNode rn = term_node(x->terms, atom);
     if (!rn.head || rn.kind != TC_EXPRESSION) return true;
-    uint32_t run = row_run(&x->places, x->terms, row, true);
+    uint32_t run = run_of_atom(&x->places, x->terms, atom, true);
     if (run == UINT32_MAX) return false;
     if (2 * (size_t)run < s->lists && s->list[2 * (size_t)run]) {
         uint32_t entry = delta_entry(s, position, s->list[2 * (size_t)run + 1]);
         if (!entry) return false;
         s->list[2 * (size_t)run + 1] = entry;
     }
-    return delta_add_indexes(x, run, row, position);
+    return delta_add_indexes(x, run, atom, position);
 }
 
-/* ---- The rows a probe meets ----------------------------------------------------
+/* ---- The atoms a probe meets ---------------------------------------------------
  * A probe (section 5) over the one store: its relation's list, or the list of
  * its index's key node of its keys, at positions lo .. hi-1, the latest
  * first; every position when its relation has no symbol head. */
@@ -294,7 +294,7 @@ static bool delta_probe(Explorer *x, uint32_t probe, uint32_t base, uint32_t lo,
         return true;
     }
     uint32_t run = place_find(&x->places, head, length);
-    if (run == UINT32_MAX) return true;   /* no row of the relation */
+    if (run == UINT32_MAX) return true;   /* no atom of the relation */
     if (!keys) return delta_run_list(x, run, &c->entry);
     uint32_t index = probe_index(v, probe), cut = 0;   /* its keys are in its domain */
     IndexShape shape = index_shape(v, index);
@@ -396,26 +396,26 @@ static bool delta_sort(uint32_t *a, size_t n) {
     return true;
 }
 
-/* The rows a step adds: the matches of the step (from the delta at delta_lo;
- * every match when delta_lo is 0) decided, and the rows they make that the
+/* The atoms a step adds: the matches of the step (from the delta at delta_lo;
+ * every match when delta_lo is 0) decided, and the atoms they make that the
  * store lacks, each once, ordered by term id, left in x->next.  False when
  * memory ran out. */
 static bool delta_step(Explorer *x, uint32_t delta_lo) {
-    uint32_t size = (uint32_t)x->delta_store.rows;
+    uint32_t size = (uint32_t)x->delta_store.atoms;
     x->next_len = 0;
-    if (delta_lo == 0) {   /* every match: each rule's plan of no entry over every row */
+    if (delta_lo == 0) {   /* every match: each rule's plan of no entry over every atom */
         for (uint32_t rule = 0; rule < x->program.rules; rule++) {
             TcStoredRule r = rule_at(&x->program, rule);
             if (r.same != rule || !in_region(x, rule)) continue;   /* that rule again; out of the region */
             if (!ensure_pick(x, (size_t)r.reads + 1) || !frame(x, 0, &r) || !plan_run(x, rule, UINT32_MAX, 0, size))
                 return false;
         }
-    } else {   /* the patterns waiting on the delta rows' places, each once, in rule order */
+    } else {   /* the patterns waiting on the delta atoms' places, each once, in rule order */
         DeltaStore *s = &x->delta_store;
         uint32_t stamp = ++s->step;
         s->todos = 0;
         for (size_t i = delta_lo; i < size; i++) {
-            TcNode rn = term_node(x->terms, delta_row(s, i));
+            TcNode rn = term_node(x->terms, delta_atom(s, i));
             if (!rn.head || rn.kind != TC_EXPRESSION) continue;
             /* the joins on the run, on its fixed first argument, and on that argument's head */
             uint32_t paths[3] = {0, 1, 1u | 1u << 10}, keys[3] = {0, 0, 0}, probes = 1;
@@ -434,7 +434,7 @@ static bool delta_step(Explorer *x, uint32_t delta_lo) {
                     }
             }
         }
-        for (size_t w = 0; w < s->wilds; w += 2)   /* patterns of no fixed head meet any row */
+        for (size_t w = 0; w < s->wilds; w += 2)   /* patterns of no fixed head meet any atom */
             if (!tc_push_u32(realloc, &s->todo, &s->todos, &s->todo_cap, (uint32_t)(w / 2) | UINT32_C(1) << 31))
                 return false;
         if (!delta_sort(s->todo, s->todos)) return false;
@@ -464,7 +464,7 @@ static bool delta_step(Explorer *x, uint32_t delta_lo) {
 
 /* The joins: each pattern of each rule the run fires, waiting on the most
  * particular place it fixes (above), or, when its head is no fixed symbol,
- * on every row. */
+ * on every atom. */
 static bool delta_joins(Explorer *x) {
     DeltaStore *s = &x->delta_store;
     for (uint32_t rule = 0; rule < x->program.rules; rule++) {
@@ -501,27 +501,27 @@ static bool delta_joins(Explorer *x) {
     return true;
 }
 
-/* Lists the store as a state, its rows (all fixed) in canonical order: an
+/* Lists the store as a state, its atoms (all fixed) in canonical order: an
  * outcome, or under observe run the run's next state. */
 static bool delta_list(Explorer *x, TcOutcomes *o) {
     const DeltaStore *s = &x->delta_store;
-    uint32_t start = (uint32_t)o->rows;
-    for (size_t i = 0; i < s->rows; i++)
-        if (!tc_push_u32(realloc, &o->row, &o->rows, &o->row_cap, delta_row(s, i))) return false;
-    uint32_t n = (uint32_t)(o->rows - start);
+    uint32_t start = (uint32_t)o->atoms;
+    for (size_t i = 0; i < s->atoms; i++)
+        if (!tc_push_u32(realloc, &o->atom, &o->atoms, &o->atom_cap, delta_atom(s, i))) return false;
+    uint32_t n = (uint32_t)(o->atoms - start);
     if (n) {
         uint32_t *pos = malloc(n * sizeof *pos);
         TcTerm *sorted = malloc(n * sizeof *sorted);
         const TcNode *nodes = x->terms->node;
-        if (!pos || !sorted || !nodes || !o->row) { free(pos); free(sorted); return false; }
+        if (!pos || !sorted || !nodes || !o->atom) { free(pos); free(sorted); return false; }
         for (uint32_t i = 0; i < n; i++) pos[i] = i;
         bool ok;
         {
-            RowOrder order = {nodes, x->terms->nodes, o->row + start, o->row + start, n, false};
+            AtomOrder order = {nodes, x->terms->nodes, o->atom + start, o->atom + start, n, false};
             ok = sort_positions(&order, pos, n);
         }
-        for (uint32_t i = 0; ok && i < n; i++) sorted[i] = o->row[start + pos[i]];
-        if (ok) memcpy(o->row + start, sorted, n * sizeof *sorted);
+        for (uint32_t i = 0; ok && i < n; i++) sorted[i] = o->atom[start + pos[i]];
+        if (ok) memcpy(o->atom + start, sorted, n * sizeof *sorted);
         free(pos); free(sorted);
         if (!ok) return false;
     }
@@ -530,7 +530,7 @@ static bool delta_list(Explorer *x, TcOutcomes *o) {
            tc_push_u32(realloc, &o->size, &o->sizes, &o->size_cap, n);
 }
 
-/* Whether the store holds a halt row: then it is the outcome, with no step. */
+/* Whether the store holds a halt atom: then it is the outcome, with no step. */
 static bool delta_halted(const Explorer *x) {
     for (size_t i = 0; i < x->program.halts; i++)
         if (delta_has(&x->delta_store, x->program.halt[i])) return true;
@@ -539,7 +539,7 @@ static bool delta_halted(const Explorer *x) {
 
 /* The run of a program that propagates, from a state of fixed terms, under
  * step every over a set store (above).  *finished: it reached a store with no
- * step, or one that holds a halt row.  False when memory ran out. */
+ * step, or one that holds a halt atom.  False when memory ran out. */
 static bool delta_loop(Explorer *x, const TcTerm *initial, size_t initials, TcOutcomes *o,
                        bool *finished) {
     bool run = x->how.observe == TC_OBSERVE_RUN;
@@ -556,7 +556,7 @@ static bool delta_loop(Explorer *x, const TcTerm *initial, size_t initials, TcOu
     for (;;) {
         if (!spend(x)) break;
         if (run && !delta_list(x, o)) return false;
-        if (delta_halted(x)) {   /* a halt row: the store is the outcome */
+        if (delta_halted(x)) {   /* a halt atom: the store is the outcome */
             if (!run && !delta_list(x, o)) return false;
             *finished = true;
             break;
@@ -579,7 +579,7 @@ static bool delta_loop(Explorer *x, const TcTerm *initial, size_t initials, TcOu
             *finished = true;
             break;
         }
-        delta_lo = (uint32_t)x->delta_store.rows;
+        delta_lo = (uint32_t)x->delta_store.atoms;
         for (size_t i = 0; i < x->next_len; i++)
             if (!delta_add(x, x->next[i])) return false;
         states++;
@@ -591,7 +591,7 @@ static bool delta_loop(Explorer *x, const TcTerm *initial, size_t initials, TcOu
 static bool delta_run(Explorer *x, const TcTerm *initial, size_t initials, TcOutcomes *o,
                       bool *finished) {
     x->delta = true;
-    x->ground = true;           /* its rows are fixed terms */
+    x->ground = true;           /* its atoms are fixed terms */
     x->view.state = VIEW_ONE;   /* the one store is the store matched; no hook of a match reads it besides */
     return delta_loop(x, initial, initials, o, finished);
 }

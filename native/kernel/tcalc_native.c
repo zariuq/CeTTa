@@ -1,9 +1,9 @@
 /* tcalc's x86 kernel: its unifier (tcunify.metta) and its term builder
- * (tcbuild.metta), each a p1 program over tcalc's own term store, called with
+ * (tcbuild.metta), each a t-ISA program over tcalc's own term store, called with
  * the store's tables as its regions (tcalc_bridge.h). */
 #include "tcalc_native.h"
 #include "tcalc_bridge.h"
-#include "../../vendor/tcalc-native/native/matching/native_component.h"
+#include "../tcalc/matching/native_component.h"
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>

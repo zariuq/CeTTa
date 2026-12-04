@@ -1,0 +1,16 @@
+-- Labelled BNF rules: each category of a rule is a parameter, argument:0, argument:1, ...
+Module LabelledRules {
+  Theory Counter() {
+    Types { Nat; }
+    Terms {
+      Zero . Nat ::= "zero" ;
+      Succ . Nat ::= "succ" "(" Nat ")" ;
+      Add . Nat ::= Nat "+" Nat ;
+    }
+    Rewrites {
+      AddZero : (Add (Zero) n) ~> n;
+      AddSucc : (Add (Succ m) n) ~> (Succ (Add m n));
+    }
+  }
+  theory Counter()
+}

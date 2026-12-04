@@ -243,7 +243,8 @@ static uint32_t scope_index(Scope *s, const char *name, size_t length) {
 
 static void scope_free(Scope *s) { free(s->name); free(s->length); }
 
-/* The term of a form; variables become locals (in a rule) or unknowns (in a row). */
+/* The term of a form; variables become locals (in a rule) or unknowns (in an
+ * atom). */
 static TcTerm term_of(Reader *r, TcTerms *t, const Form *f, Scope *scope, bool in_rule) {
     switch (f->kind) {
     case F_SYMBOL:   return tc_symbol(t, f->text, f->length);
@@ -323,7 +324,7 @@ static bool relation(Reader *r, const Form *f, TcCheckKind *kind, const Form **a
 }
 
 #define CLAUSE_FORMS \
-    "a clause is (take ...), (read ...), (make ...), (tell ...), (check ...), (absent P), (count N P) or (census P)"
+    "a clause is (take ...), (read ...), (make ...), (tell ...), (check ...), (absent P), (count N P) or (query P)"
 
 static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f) {
     if (f->count < 2 || item_of(r, f, 1)->kind != F_SYMBOL)
@@ -367,15 +368,15 @@ static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f) {
                     ok = ta && tb && push_check(&parts, (TcCheck){kind, ta, tb, 0}, item_of(r, clause, k));
                 if (!ok) no_memory(r);
             }
-        } else if (is_word(r, head, "absent") || is_word(r, head, "census")) {
+        } else if (is_word(r, head, "absent") || is_word(r, head, "query")) {
             bool absent = is_word(r, head, "absent");
             if (clause->count != 2) {
                 ok = fail(r, clause->line, clause->column,
-                          absent ? "absence is written (absent P)" : "a census is written (census P)");
+                          absent ? "absence is written (absent P)" : "a predicate query is written (query P)");
                 break;
             }
             TcTerm pattern = term_of(r, t, item_of(r, clause, 1), &scope, true);
-            ok = pattern && push_check(&parts, (TcCheck){absent ? TC_CHECK_ABSENT : TC_CHECK_CENSUS,
+            ok = pattern && push_check(&parts, (TcCheck){absent ? TC_CHECK_ABSENT : TC_CHECK_QUERY,
                                                          pattern, 0, 0}, clause);
             if (!ok) no_memory(r);
         } else if (is_word(r, head, "count")) {
@@ -464,8 +465,8 @@ TcProgram *tc_read_program(TcTerms *t, const char *text, size_t length,
         uint32_t f;
         ok = read_form(&r, &f) && tc_push_u32(realloc, &top, &tops, &top_cap, f);
     }
-    /* rows share their unknowns across the whole program */
-    Scope rows = {0};
+    /* atoms share their unknowns across the whole program */
+    Scope atoms = {0};
     /* region names refer to rules, so they are resolved after the rules */
     const Form *region = NULL;
     for (size_t k = 0; ok && k < tops; k++) {
@@ -522,20 +523,20 @@ TcProgram *tc_read_program(TcTerms *t, const char *text, size_t length,
         } else if (head && is_word(&r, head, "halt")) {
             ok = f->count == 2 || fail(&r, f->line, f->column, "a halt is written (halt T)");
             if (ok) {
-                TcTerm row = term_of(&r, t, item_of(&r, f, 1), &rows, false);
-                ok = row && (tc_program_add_halt(p, row) ||
-                             fail(&r, f->line, f->column, "a halt row is a fixed term"));
+                TcTerm atom = term_of(&r, t, item_of(&r, f, 1), &atoms, false);
+                ok = atom && (tc_program_add_halt(p, atom) ||
+                              fail(&r, f->line, f->column, "a halt atom is a fixed term"));
             }
         } else if (head && is_word(&r, head, "put")) {
-            ok = f->count == 2 || fail(&r, f->line, f->column, "a row is put as (put T)");
+            ok = f->count == 2 || fail(&r, f->line, f->column, "an atom is put as (put T)");
             if (ok) {
-                TcTerm row = term_of(&r, t, item_of(&r, f, 1), &rows, false);
-                ok = row && tc_program_add_row(p, row);
+                TcTerm atom = term_of(&r, t, item_of(&r, f, 1), &atoms, false);
+                ok = atom && tc_program_add_atom(p, atom);
                 if (!ok) no_memory(&r);
             }
         } else {
-            TcTerm row = term_of(&r, t, f, &rows, false);
-            ok = row && tc_program_add_row(p, row);
+            TcTerm atom = term_of(&r, t, f, &atoms, false);
+            ok = atom && tc_program_add_atom(p, atom);
             if (!ok) no_memory(&r);
         }
     }
@@ -554,7 +555,7 @@ TcProgram *tc_read_program(TcTerms *t, const char *text, size_t length,
             d->region[d->regions++] = found;
         }
     }
-    scope_free(&rows);
+    scope_free(&atoms);
     free(top); free(r.form); free(r.item); free(r.bytes);
     if (!ok) {
         tc_program_free(p);

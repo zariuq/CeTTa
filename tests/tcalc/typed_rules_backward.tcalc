@@ -1,7 +1,7 @@
-; Backward chaining.  A goal is a row whose proof is an unknown of the state.
+; Backward chaining.  A goal is an atom whose proof is an unknown of the state.
 ; A rule's conclusion meets the goal and tells the proof's shape; its
 ; premises become goals, sharing the unknowns they have in common.  The
-; answer row shares the goal's unknown, so an outcome shows the proof found.
+; answer atom shares the goal's unknown, so an outcome shows the proof found.
 
 (answer $proof)
 (goal (S (S Z)) (: $proof C))

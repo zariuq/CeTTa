@@ -18,6 +18,9 @@ typedef enum {
     CETTA_TRANSFORM_NAME_FIRE,
     CETTA_TRANSFORM_NAME_FIRE_INTO,
     CETTA_TRANSFORM_NAME_RUN,
+    CETTA_TRANSFORM_NAME_SATURATE,
+    CETTA_TRANSFORM_NAME_POSITIVE_CLOSURE,
+    CETTA_TRANSFORM_NAME_PREPARE_VIEW,
 } CettaTransformName;
 
 /* Symbol ids are cached per thread and per symbol-table incarnation.  Builtin
@@ -103,7 +106,7 @@ bool cetta_transform_tcalc_checking(void);
 bool cetta_transform_tcalc_terms(void);
 
 /* A finite selected interface to a Space, not a materialized store.
- * POSITION names the row among the scan's; KEPT: that scan lends facts a
+ * POSITION names the occurrence among the scan's; KEPT: that scan lends facts a
  * relation kept, whose positions are that scan's own
  * (space_match_scan_lends_kept). */
 typedef struct {
@@ -163,17 +166,17 @@ typedef struct {
  * Match results are 1 (solved), 0 (refuted), 2 (residual), -1 (interrupted).
  * Residual and interrupted results must record their cause in the host. */
 typedef struct {
-    int (*open_row)(void *, Arena *, BindingsBuilder *, Atom *, Atom **);
+    int (*open_atom)(void *, Arena *, BindingsBuilder *, Atom *, Atom **);
     int (*unify)(void *, Arena *, BindingsBuilder *, Atom *, Atom *);
     Atom *(*capture)(void *, Arena *, Atom *, const Bindings *);
     /* Borrow each stored read/take occurrence of the selected firing before
      * its effects. SIZE_MAX denotes the common kernel, otherwise the index
      * is that of the retained extension in the publication. */
-    bool (*selected_row)(void *, Atom *, size_t);
+    bool (*selected_occurrence)(void *, Atom *, size_t);
     /* A pure admission check on several publications and their borrowed
      * footprint. It discards its observations on every outcome. */
     int (*compatible_publications)(void *, Atom *const *, size_t);
-    /* Resource accounting uses live space identity and exact stored rows. */
+    /* Resource accounting uses live space identity and exact stored atoms. */
     bool exact_occurrences;
 } CettaTransformLogic;
 
@@ -185,7 +188,7 @@ typedef struct {
     const Bindings *environment;
     const CettaTransformLogic *logic;
     /* Optional owned image of the winning kernel of an all-firing.
-     * Its extension rows each carry their own full binding image. */
+     * Its extension firings each carry their own full binding image. */
     Atom **extension_basis_out;
     /* Pure lookup of the space named by a conjunct. It may be queried during
      * planning and again after earlier bindings/effects. False for an operand
@@ -196,6 +199,12 @@ typedef struct {
      * contracts: NULL, or the error the builtin answers. */
     Atom *(*remove_atom)(void *context, Atom *space_ref, Atom *atom);
     Atom *(*add_atom)(void *context, Atom *space_ref, Atom *atom);
+    /* Optional.  The refusal (add-atom SPACE ATOM) would answer, decided as
+     * its contract decides it but before anything is written: NULL where
+     * the contract admits the write as far as it can be known unwritten.  A
+     * firing into a space admits every atom it makes before it takes any;
+     * a make refused after its admission undoes the firing. */
+    Atom *(*admit_add)(void *context, Atom *space_ref, Atom *atom);
     /* A firing's exact take, independent of the public pattern selector:
      * COPIES stored atoms that are ATOM
      * leave SPACE, the first by position.  A stored atom is ATOM when it is
@@ -354,7 +363,7 @@ CettaTransformOutcome cetta_transform_collect(
 typedef enum {
     /* Occurrence order: a caller that continues each answer before the next. */
     CETTA_STEP_READS_ORDERED = 0,
-    /* A bag: the caller takes every answer, so their order is free; rows the
+    /* A bag: the caller takes every answer, so their order is free; atoms the
      * native query engine declines are read by the occurrence cursors. */
     CETTA_STEP_READS_BAG,
     /* A bag the native query engine answers alone: anything it declines,

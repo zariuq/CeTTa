@@ -984,6 +984,170 @@ static void test_holes(void) {
     mg_ledger_free(ledger);
 }
 
+static void test_aby_policy_and_gslt(void) {
+    /* 1. Engine mode selector rejects plain "native" (oracle is test-only). */
+    MgAbyMode m = MG_ABY_NATIVE_ORACLE;
+    EXPECT(!mg_aby_mode_parse_value("native", &m), "aby mode rejects plain 'native'");
+    EXPECT(!mg_aby_mode_parse_value("compiled", &m), "aby mode rejects 'compiled'");
+    EXPECT(mg_aby_mode_parse_value("gslt", &m) && m == MG_ABY_GSLT, "aby mode accepts 'gslt'");
+    EXPECT(mg_aby_mode_parse_value("diff", &m) && m == MG_ABY_DIFF, "aby mode accepts 'diff'");
+    EXPECT(mg_aby_mode_parse_value("native-oracle", &m) && m == MG_ABY_NATIVE_ORACLE,
+           "aby mode accepts 'native-oracle'");
+
+    /* 2. Compiled GSLT aby vs native oracle in --aby=diff + --kernel=diff:
+     *    proves and_comm, records aby-exhausted-depth on peirce, and
+     *    records aby-exhausted-steps when step budget is 5. */
+    {
+        MgLedger *l = mg_ledger_new();
+        MgElabOptions opt = {
+            .theory = MG_PROFILE_EGAL, .kernel = true, .ledger = l,
+            .prove_aby = true, .aby_mode = MG_ABY_DIFF, .kernel_mode = MG_KERNEL_DIFF
+        };
+        MgElab *e = mg_elab_new(&opt);
+        const char *doc =
+            "Definition and : prop -> prop -> prop := fun A B:prop => forall p:prop, (A -> B -> p) -> p.\n"
+            "Infix /\\ 780 left := and.\n"
+            "Theorem and_comm : forall A B:prop, A /\\ B -> B /\\ A.\n"
+            "aby.\n"
+            "Qed.\n"
+            "Theorem peirce : forall A B:prop, ((A -> B) -> A) -> A.\n"
+            "aby.\n"
+            "Qed.\n";
+        EXPECT(e && elab_string_doc(e, doc), "aby=diff kernel=diff elaborates and_comm + peirce");
+        char sum[256];
+        EXPECT(mg_elab_finish(e, sum, sizeof sum) == MG_OK && mg_ledger_complete(l),
+               "aby=diff finishes cleanly");
+        MgLedgerEntry e0, e1;
+        mg_ledger_get(l, 0u, &e0);
+        mg_ledger_get(l, 1u, &e1);
+        EXPECT(e0.verdict == MG_VERDICT_CHECKED && e0.hole_count == 0u,
+               "and_comm verified with 0 holes by compiled GSLT aby");
+        EXPECT(e1.verdict == MG_VERDICT_ABY && e1.hole_count == 1u,
+               "peirce receives MG_VERDICT_ABY with 1 hole");
+        RcHoleView hv;
+        EXPECT(rc_hole_ledger_get(mg_ledger_holes(l), e1.holes[0], &hv) &&
+               strcmp(hv.kind, "aby-exhausted-depth") == 0,
+               "peirce hole kind is 'aby-exhausted-depth'");
+        mg_elab_free(e);
+        mg_ledger_free(l);
+    }
+
+    /* 3. Deterministic step exhaustion (--aby-steps 5) -> aby-exhausted-steps. */
+    {
+        MgLedger *l = mg_ledger_new();
+        MgElabOptions opt = {
+            .theory = MG_PROFILE_EGAL, .kernel = true, .ledger = l,
+            .prove_aby = true, .aby_mode = MG_ABY_DIFF, .aby_max_steps = 5u
+        };
+        MgElab *e = mg_elab_new(&opt);
+        const char *doc =
+            "Definition and : prop -> prop -> prop := fun A B:prop => forall p:prop, (A -> B -> p) -> p.\n"
+            "Infix /\\ 780 left := and.\n"
+            "Theorem and_comm : forall A B:prop, A /\\ B -> B /\\ A.\n"
+            "aby.\n"
+            "Qed.\n";
+        EXPECT(e && elab_string_doc(e, doc), "aby-steps=5 elaborates and_comm as hole");
+        char sum[256];
+        EXPECT(mg_elab_finish(e, sum, sizeof sum) == MG_OK, "aby-steps=5 finishes");
+        MgLedgerEntry e0;
+        mg_ledger_get(l, 0u, &e0);
+        RcHoleView hv;
+        EXPECT(e0.verdict == MG_VERDICT_ABY && e0.hole_count == 1u &&
+               rc_hole_ledger_get(mg_ledger_holes(l), e0.holes[0], &hv) &&
+               strcmp(hv.kind, "aby-exhausted-steps") == 0,
+               "step-budget cutoff records kind 'aby-exhausted-steps'");
+        mg_elab_free(e);
+        mg_ledger_free(l);
+    }
+
+    /* 4. Strict refusal flags (--strict-aby and --forbid-holes) refuse immediately
+     *    without admitting any hole. */
+    {
+        MgLedger *l = mg_ledger_new();
+        MgElabOptions opt = {
+            .theory = MG_PROFILE_EGAL, .kernel = true, .ledger = l,
+            .prove_aby = true, .aby_mode = MG_ABY_GSLT, .strict_aby = true
+        };
+        MgElab *e = mg_elab_new(&opt);
+        const char *doc =
+            "Theorem peirce : forall A B:prop, ((A -> B) -> A) -> A.\n"
+            "aby.\n"
+            "Qed.\n";
+        EXPECT(e && !elab_string_doc(e, doc), "strict_aby refuses unproved peirce");
+        EXPECT(rc_hole_ledger_len(mg_ledger_holes(l)) == 0u,
+               "strict_aby admits 0 holes on refusal");
+        mg_elab_free(e);
+        mg_ledger_free(l);
+    }
+    {
+        MgLedger *l = mg_ledger_new();
+        MgElabOptions opt = {
+            .theory = MG_PROFILE_EGAL, .kernel = true, .ledger = l,
+            .forbid_holes = true
+        };
+        MgElab *e = mg_elab_new(&opt);
+        const char *doc =
+            "Theorem T : forall P:prop, P -> P.\n"
+            "admit.\n"
+            "Qed.\n";
+        EXPECT(e && !elab_string_doc(e, doc), "forbid_holes refuses admit");
+        EXPECT(rc_hole_ledger_len(mg_ledger_holes(l)) == 0u,
+               "forbid_holes admits 0 holes on refusal");
+        mg_elab_free(e);
+        mg_ledger_free(l);
+    }
+
+    /* 5. Discharging an aby-exhausted-steps hole via mg_ledger_fill_hole upgrades
+     *    dependent theorem with exactly 1 kernel call (0 rechecks) and refuses cycles. */
+    {
+        MgLedger *l = mg_ledger_new();
+        MgElabOptions opt = {
+            .theory = MG_PROFILE_EGAL, .kernel = true, .ledger = l,
+            .prove_aby = true, .aby_mode = MG_ABY_GSLT, .aby_max_steps = 1u
+        };
+        MgElab *e = mg_elab_new(&opt);
+        const char *doc =
+            "Theorem A1 : forall P:prop, P -> P.\n"
+            "aby.\n"
+            "Qed.\n"
+            "Theorem A2 : forall P Q:prop, P -> Q -> P.\n"
+            "let P Q. assume HP HQ. exact A1 P HP.\n"
+            "Qed.\n";
+        EXPECT(e && elab_string_doc(e, doc), "elaborate aby-exhausted-steps chain");
+        char sum[256];
+        EXPECT(mg_elab_finish(e, sum, sizeof sum) == MG_OK && mg_ledger_complete(l),
+               "finish aby chain");
+        MgLedgerEntry a1, a2;
+        mg_ledger_get(l, 0u, &a1);
+        mg_ledger_get(l, 1u, &a2);
+        RcHoleView hv;
+        EXPECT(a1.verdict == MG_VERDICT_ABY && a2.verdict == MG_VERDICT_DEPENDENT &&
+               rc_hole_ledger_get(mg_ledger_holes(l), a1.holes[0], &hv) &&
+               strcmp(hv.kind, "aby-exhausted-steps") == 0,
+               "A1 has aby-exhausted-steps hole and A2 is dependent");
+        MgTheory *et = mg_elab_theory(e);
+        MgBudget b = {0};
+        MgPf *cyc = mg_pf_known(&et->store, a1.id);
+        EXPECT(mg_ledger_fill_hole(et, l, &b, "A1.hole.0", cyc) == MG_REFUSED,
+               "mg_ledger_fill_hole refuses cyclic fill of aby hole");
+        MgPf *fill = mg_pf_tlam(&et->store, mg_tp_prop(&et->store),
+                                mg_pf_plam(&et->store, mg_tm_db(&et->store, 0u),
+                                           mg_pf_hyp(&et->store, 0u)));
+        uint64_t c0 = et->ck ? mg_ck_stats(et->ck).calls : 0u;
+        EXPECT(mg_ledger_fill_hole(et, l, &b, "A1.hole.0", fill) == MG_OK,
+               "mg_ledger_fill_hole fills aby-exhausted-steps hole");
+        uint64_t c1 = et->ck ? mg_ck_stats(et->ck).calls : 0u;
+        EXPECT(c1 == c0 + 1u, "aby hole fill made exactly 1 kernel call (0 dependent rechecks)");
+        mg_ledger_get(l, 0u, &a1);
+        mg_ledger_get(l, 1u, &a2);
+        EXPECT(a1.verdict == MG_VERDICT_CHECKED && a2.verdict == MG_VERDICT_CHECKED &&
+               rc_hole_ledger_open_count(mg_ledger_holes(l)) == 0u,
+               "A1 and A2 upgraded to CHECKED with 0 open holes");
+        mg_elab_free(e);
+        mg_ledger_free(l);
+    }
+}
+
 int main(void) {
     A = mg_sx_arena_new();
     test_identities();
@@ -995,6 +1159,7 @@ int main(void) {
     test_budget();
     test_theorems();
     test_holes();
+    test_aby_policy_and_gslt();
     mg_theory_release(T);
     mg_sx_arena_free(A);
     printf("(MgCoreSummary %d %d)\n", g_pass, g_fail);

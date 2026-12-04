@@ -20,7 +20,7 @@ assert coverage["format"] == "CestaTcalcOwnershipCoverageV1"
 assert coverage["ownership_plan_version"] in plan
 assert coverage["plan_sha256"] == digest(plan_path)
 assert coverage["ordinary_c_sha256"] == digest(export_path)
-assert coverage["vendor_cesta_source_sha256"] == cesta_source["source_sha256"]
+assert coverage["cesta_source_sha256"] == cesta_source["source_sha256"]
 assert coverage["functions"] == len(re.findall(r"\n \(function ", plan))
 assert coverage["foreign_obligations"] == len(re.findall(r"\n \(foreign ", plan))
 assert coverage["unchecked_functions"] == len(re.findall(r"\n \(unchecked ", plan)) == 0

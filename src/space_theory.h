@@ -485,6 +485,26 @@ bool space_theory_head_set_clock_current(
     const Space *s, const SymbolId *heads, uint32_t head_count,
     const SpaceHeadSetStamp *stamp);
 
+/* A short list of named reads made while inspecting a presentation. Overflow
+ * loses precision, never a dependency. Hold a space observation across the
+ * inspection and capture; no borrowed atom is retained in this receipt. */
+typedef struct {
+    SpaceTheoryView source;
+    SpaceHeadSetStamp stamp;
+    SymbolId heads[32];
+    struct {
+        uint64_t instance;
+        CettaIndex imported;
+    } modules[8];
+    CettaIndex imported;
+    uint32_t count, module_count;
+    bool broad, flat;
+} SpaceTheoryReads;
+
+void space_theory_reads_note(SpaceTheoryReads *reads, SymbolId head);
+void space_theory_reads_capture(SpaceTheoryReads *reads, SpaceTheoryView view);
+bool space_theory_reads_current(const SpaceTheoryReads *reads, Space *space);
+
 /* True iff `importer` imports `module`, `module` seals `head` for all
  * requested `roles`, and neither `importer`'s own atoms nor any sibling import
  * extends/shadows `(head, roles)` (including open atoms and, when

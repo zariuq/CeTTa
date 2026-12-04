@@ -1,7 +1,7 @@
 ; Forward chaining from a source, as the DTL chainer's fc chains
 ; (trueagi-io/chaining, dtl/forward): each step applies a rule to the
 ; conclusion reached and one proof of the knowledge base.  The source is the
-; focus, a row taken and made again as the chain moves on; the knowledge base
+; focus, an atom taken and made again as the chain moves on; the knowledge base
 ; is only read, so it is never spent.  A rule continues the chain with the
 ; focus as either of its premises.  Stopping is a step too, so every
 ; conclusion along every chain is an outcome: the five fc answers from ab.

@@ -746,6 +746,10 @@ bool space_add_atom_ids_batch(Space *s, const AtomId *atom_ids,
  * the ones it holds by their ids. */
 bool space_add_alpha_keys_batch(Space *s, const AtomId *keys,
                                 CettaCount count);
+
+/* Publish preflighted distinct, absent ground data keys in one append. The
+ * caller holds the writer through membership tests and authorization. */
+bool space_publish_fresh_data(Space *s, const AtomId *keys, CettaCount count);
 bool space_admit_atom(Space *s, Arena *fallback, Atom *atom);
 bool space_admit_atom_from_source_arena(
     Space *s, Arena *fallback, const Arena *source_arena, Atom *atom);
@@ -1125,6 +1129,11 @@ static inline uint64_t space_prefix_epoch(const Space *s) {
     return s ? atomic_load_explicit(&s->prefix_epoch, memory_order_relaxed)
              : 0u;
 }
+/* The process clock prefix epochs are issued from, in increasing order: the
+ * epoch the next prefix rewrite (every removal), new space or dependency
+ * change will be given.  Appends issue none.  A space whose prefix epoch is
+ * below a value read earlier from this clock has lost no atom since. */
+uint64_t space_prefix_epoch_clock(void);
 static inline uint64_t space_module_dependency_epoch(const Space *s) {
     return s ? atomic_load_explicit(&s->module_dependency_epoch,
                                     memory_order_relaxed)
@@ -2434,9 +2443,17 @@ static inline bool space_theory_view_type_annotations_symbol_only(
            space_type_annotations_have_only_symbol_subjects(view->space);
 }
 
-static inline bool space_theory_view_declares_subtypes(
-        const SpaceTheoryView *view) {
-    return view && view->space && view->space->declares_subtypes;
+/* Visible declarations, with the dialect's usual subject matching and
+ * occurrence order. The caller owns the pointer arrays. As for other
+ * borrowed reads, finish the observation or copy its atoms before yielding. */
+static inline uint32_t space_theory_view_declared_types(
+        const SpaceTheoryView *view, Arena *a, Atom *subject, Atom ***out) {
+    return space_get_declared_types(view ? view->space : NULL, a, subject, out);
 }
+/* Presence is conservative (an open declaration may match). The value
+ * query reads the actual (:< type super) rows, including imports. */
+bool space_theory_view_declares_subtypes(const SpaceTheoryView *view);
+uint32_t space_theory_view_direct_supertypes(
+    const SpaceTheoryView *view, Arena *a, Atom *type, Atom ***out);
 
 #endif /* CETTA_SPACE_H */

@@ -82,7 +82,7 @@ static TfTcCache *tftc_cache_take(void) {
 }
 typedef struct {
     TfTc *owner;
-    SpaceMatchScan rows;
+    SpaceMatchScan scan;
     Space *space;
     uint32_t location;
     bool closed;
@@ -99,7 +99,7 @@ typedef struct {
     CettaIndex position;
     Atom *atom;
     uint32_t location;
-} TfTcRow;
+} TfTcOccurrence;
 
 typedef struct {
     Atom *atom;
@@ -128,12 +128,12 @@ struct TfTc {
     size_t location_length, location_capacity;
     TfTcCursor **cursors;
     size_t cursor_length, cursor_capacity;
-    TfTcRow *rows;
-    size_t row_length, row_capacity;
+    TfTcOccurrence *occurrences;
+    size_t occurrence_length, occurrence_capacity;
     TcOccurrence *selected;
     size_t takes;
     bool unsupported;
-    /* A cursor lent facts a relation kept.  Rows are told apart by their
+    /* A cursor lent facts a relation kept.  Occurrences are told apart by their
      * positions, and a kept fact's position is its cursor's own, so the
      * decision is declined and the direct engine decides the firing; I4
      * gives every occurrence one name and removes this. */
@@ -496,7 +496,7 @@ fail:
 static void tftc_close(void *raw) {
     TfTcCursor *cursor = raw;
     if (cursor && !cursor->closed) {
-        space_match_scan_release(&cursor->rows);
+        space_match_scan_release(&cursor->scan);
         cursor->closed = true;
     }
 }
@@ -511,50 +511,50 @@ static TcStoreStatus tftc_cursor(TfTc *ctx, uint32_t location, Atom *pattern, vo
                               ctx->cursor_length + 1u, sizeof(*ctx->cursors)))
         return TC_STORE_NO_MEMORY;
     *cursor = (TfTcCursor){.owner = ctx, .space = ctx->locations[location].space, .location = location};
-    if (space_match_scan_open(&cursor->rows, cursor->space, ctx->arena, pattern,
+    if (space_match_scan_open(&cursor->scan, cursor->space, ctx->arena, pattern,
                               SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
         SPACE_MATCH_CURSOR_READY) {
-        space_match_scan_release(&cursor->rows);
+        space_match_scan_release(&cursor->scan);
         return TC_STORE_NO_MEMORY;
     }
-    if (space_match_scan_lends_kept(&cursor->rows))
+    if (space_match_scan_lends_kept(&cursor->scan))
         ctx->kept = true;
     ctx->cursors[ctx->cursor_length++] = cursor;
     *out = cursor;
-    return TC_STORE_ROW;
+    return TC_STORE_READY;
 }
 
 static TcStoreStatus tftc_next(void *raw, TcOccurrence *out) {
     TfTcCursor *cursor = raw;
     TfTc *ctx = cursor->owner;
-    /* No row is named once positions may confuse two of them. */
+    /* No occurrence is named once positions may confuse two of them. */
     if (ctx->kept)
         return TC_STORE_END;
     if (ctx->firing->spend && !ctx->firing->spend(ctx->firing->context, 1u))
         return TC_STORE_INTERRUPTED;
     SpaceMatchScanRow read;
-    SpaceMatchScanStep step = space_match_scan_next_row(&cursor->rows, &read);
+    SpaceMatchScanStep step = space_match_scan_next_row(&cursor->scan, &read);
     if (step == SPACE_MATCH_SCAN_END) return TC_STORE_END;
     if (step != SPACE_MATCH_SCAN_ROW) return TC_STORE_INVALIDATED;
-    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_SCAN_ROW);
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_SCAN_OCCURRENCE);
     CettaIndex position = read.index;
-    SpaceReadToken token = space_match_scan_read(&cursor->rows);
-    for (size_t i = 0u; i < ctx->row_length; i++) {
-        TfTcRow *row = &ctx->rows[i];
-        if (row->space == cursor->space && row->position == position &&
-            row->token.instance_id == token.instance_id &&
-            row->token.prefix_epoch == token.prefix_epoch) {
+    SpaceReadToken token = space_match_scan_read(&cursor->scan);
+    for (size_t i = 0u; i < ctx->occurrence_length; i++) {
+        TfTcOccurrence *held = &ctx->occurrences[i];
+        if (held->space == cursor->space && held->position == position &&
+            held->token.instance_id == token.instance_id &&
+            held->token.prefix_epoch == token.prefix_epoch) {
             *out = (TcOccurrence)i + 1u;
-            return TC_STORE_ROW;
+            return TC_STORE_READY;
         }
     }
-    Atom *atom = space_match_scan_row_stored(&cursor->rows, read);
-    if (!atom || !tftc_grow((void **)&ctx->rows, &ctx->row_capacity,
-                             ctx->row_length + 1u, sizeof(*ctx->rows)))
+    Atom *atom = space_match_scan_row_stored(&cursor->scan, read);
+    if (!atom || !tftc_grow((void **)&ctx->occurrences, &ctx->occurrence_capacity,
+                             ctx->occurrence_length + 1u, sizeof(*ctx->occurrences)))
         return TC_STORE_NO_MEMORY;
-    ctx->rows[ctx->row_length] = (TfTcRow){cursor->space, token, position, atom, cursor->location};
-    *out = (TcOccurrence)++ctx->row_length;
-    return TC_STORE_ROW;
+    ctx->occurrences[ctx->occurrence_length] = (TfTcOccurrence){cursor->space, token, position, atom, cursor->location};
+    *out = (TcOccurrence)++ctx->occurrence_length;
+    return TC_STORE_READY;
 }
 
 static TcTerm tftc_located(TfTc *ctx, uint32_t location, TcTerm term) {
@@ -583,17 +583,17 @@ static TcStoreStatus tftc_import(void *raw, TcDecideScope *scope, TcTerms *terms
                                  TcOccurrence occurrence, TcTerm *out) {
     TfTc *ctx = raw;
     ctx->terms = terms;
-    if (!occurrence || occurrence > ctx->row_length)
+    if (!occurrence || occurrence > ctx->occurrence_length)
         return TC_STORE_INVALIDATED;
-    TfTcRow *row = &ctx->rows[occurrence - 1u];
+    TfTcOccurrence *held = &ctx->occurrences[occurrence - 1u];
     TfTcVariables variables = {0};
     TfTcFold fold = {.owner = ctx, .encode = true, .variables = &variables, .scope = scope};
-    TcTerm term = (TcTerm)tftc_fold(&fold, (uint64_t)(uintptr_t)row->atom);
-    *out = tftc_located(ctx, row->location, term);
+    TcTerm term = (TcTerm)tftc_fold(&fold, (uint64_t)(uintptr_t)held->atom);
+    *out = tftc_located(ctx, held->location, term);
     tftc_fold_free(&fold);
     tftc_variables_free(&variables);
-    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_IMPORT_ROW);
-    return *out ? TC_STORE_ROW : TC_STORE_NO_MEMORY;
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_IMPORT_ATOM);
+    return *out ? TC_STORE_READY : TC_STORE_NO_MEMORY;
 }
 
 static int tftc_spend(void *raw, uint64_t units) {
@@ -723,22 +723,22 @@ static TcStoreStatus tftc_select(TfTc *ctx, const CettaTransformPort *port,
                                  uint32_t location, TcOccurrence *out) {
     void *raw = NULL;
     TcStoreStatus status = tftc_cursor(ctx, location, port->receipt, &raw);
-    if (status != TC_STORE_ROW) return status;
-    while ((status = tftc_next(raw, out)) == TC_STORE_ROW) {
-        TfTcRow *row = &ctx->rows[*out - 1u];
+    if (status != TC_STORE_READY) return status;
+    while ((status = tftc_next(raw, out)) == TC_STORE_READY) {
+        TfTcOccurrence *held = &ctx->occurrences[*out - 1u];
         if (tftc_used(ctx, *out)) continue;
         bool matched = false;
-        if (!port->exact || atom_alpha_eq(row->atom, port->receipt)) {
-            Atom *opened = atom_has_vars(row->atom)
-                ? cetta_instantiate_frame_syntax(ctx->arena, row->atom) : row->atom;
+        if (!port->exact || atom_alpha_eq(held->atom, port->receipt)) {
+            Atom *opened = atom_has_vars(held->atom)
+                ? cetta_instantiate_frame_syntax(ctx->arena, held->atom) : held->atom;
             BindingsBuilder bindings;
             if (!opened || !bindings_builder_init(&bindings, NULL)) return TC_STORE_NO_MEMORY;
             matched = match_atoms_builder(port->receipt, opened, &bindings, ctx->arena);
             bindings_builder_free(&bindings);
         }
         if (matched) {
-            if (!tftc_port_supported(ctx, row->atom)) return TC_STORE_NO_MEMORY;
-            return TC_STORE_ROW;
+            if (!tftc_port_supported(ctx, held->atom)) return TC_STORE_NO_MEMORY;
+            return TC_STORE_READY;
         }
     }
     return status;
@@ -778,7 +778,7 @@ static CettaTransformOutcome tftc_terms_decide(void *unused, Arena *arena,
             if (!pattern) goto done;
             TcOccurrence selected = 0u;
             TcStoreStatus found = tftc_select(&ctx, port, location, &selected);
-            if (found != TC_STORE_ROW) {
+            if (found != TC_STORE_READY) {
                 if (found == TC_STORE_END) result = CETTA_TRANSFORM_NONE;
                 else if (found == TC_STORE_INTERRUPTED) result = CETTA_TRANSFORM_INTERRUPTED;
                 else if (found == TC_STORE_INVALIDATED) ctx.error = atom_symbol(arena, "TransformReadViewInvalidated");
@@ -815,7 +815,7 @@ static CettaTransformOutcome tftc_terms_decide(void *unused, Arena *arena,
         .ask = firing->checks_before_tells ? TC_ASK_BEFORE_TELLS : TC_ASK_AFTER_TELLS,
         .store = TC_STORE_MULTISET, .matches = TC_MATCHES_KEYS, .budget = UINT64_MAX};
     TcStoreOps ops = {&ctx, tftc_open, tftc_next, tftc_close, tftc_import,
-        tftc_check_publication, tftc_spend};
+        tftc_check_publication, tftc_spend, NULL};
     const TcTerm *made = NULL;
     size_t count = 0u;
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_DECISION);
@@ -851,7 +851,7 @@ done:
     tftc_fold_free(&fold);
     tftc_variables_free(&variables);
     cetta_u64_index_free(&ctx.constant_hashes); cetta_u64_index_free(&ctx.constant_terms);
-    free(ctx.constants); free(ctx.locations); free(ctx.cursors); free(ctx.rows); free(ctx.selected);
+    free(ctx.constants); free(ctx.locations); free(ctx.cursors); free(ctx.occurrences); free(ctx.selected);
     free(take); free(read); free(tell); free(checks);
     if (ctx.cache) {
         if (ctx.maximum_term > ctx.cache->maximum_term) ctx.cache->maximum_term = ctx.maximum_term;
@@ -1148,7 +1148,7 @@ static bool tftc_witnesses_current(const CettaTransformFiring *firing) {
 
 static bool tftc_witnesses_enabled(const CettaTransformFiring *firing) {
     if (!tftc_witnesses_current(firing)) return false;
-    /* A witness whose cursor lends kept facts names its row by that
+    /* A witness whose cursor lends kept facts names its occurrence by that
      * cursor's position (TfTc.kept). */
     for (size_t i = 0u; i < firing->port_count; i++)
         if (firing->ports[i].witness->kept) return false;
@@ -1191,9 +1191,9 @@ CettaTransformOutcome cetta_transform_tcalc_decide(void *unused, Arena *arena,
              * agreement are still checked on both routes. */
             if (compare_carriers) {
                 Atom *pattern = bindings_apply_if_vars(x.borrowed, arena, port->pattern);
-                Atom *row = bindings_apply_if_vars(x.borrowed, arena, port->witness->opened);
-                if (!pattern || !row) goto done;
-                if (!tftc_atoms_agree(&x.store, pattern, row, false)) {
+                Atom *opened = bindings_apply_if_vars(x.borrowed, arena, port->witness->opened);
+                if (!pattern || !opened) goto done;
+                if (!tftc_atoms_agree(&x.store, pattern, opened, false)) {
                     if (x.store.no_memory) goto done;
                     return CETTA_TRANSFORM_DECLINED;
                 }
@@ -1222,7 +1222,7 @@ CettaTransformOutcome cetta_transform_tcalc_decide(void *unused, Arena *arena,
             }
             TcOccurrence selected = 0u;
             TcStoreStatus found = tftc_select(&x.store, port, location, &selected);
-            if (found != TC_STORE_ROW) {
+            if (found != TC_STORE_READY) {
                 if (found == TC_STORE_END) result = CETTA_TRANSFORM_NONE;
                 else if (found == TC_STORE_INTERRUPTED) result = CETTA_TRANSFORM_INTERRUPTED;
                 else if (found == TC_STORE_INVALIDATED) x.store.error = atom_symbol(arena, "TransformReadViewInvalidated");
@@ -1231,10 +1231,10 @@ CettaTransformOutcome cetta_transform_tcalc_decide(void *unused, Arena *arena,
             if (firing->spend && !firing->spend(firing->context, 1u)) {
                 result = CETTA_TRANSFORM_INTERRUPTED; goto done;
             }
-            Atom *row = x.store.rows[selected - 1u].atom;
-            if (atom_has_vars(row)) row = cetta_instantiate_frame_syntax(arena, row);
-            if (!row) goto done;
-            if (!match_atoms_builder(port->pattern, row, &x.matching, arena)) {
+            Atom *stored = x.store.occurrences[selected - 1u].atom;
+            if (atom_has_vars(stored)) stored = cetta_instantiate_frame_syntax(arena, stored);
+            if (!stored) goto done;
+            if (!match_atoms_builder(port->pattern, stored, &x.matching, arena)) {
                 result = CETTA_TRANSFORM_NONE; goto done;
             }
             if (port->take) {
@@ -1273,6 +1273,6 @@ done:
             : atom_error(arena, firing->publication,
                 x.store.error ? x.store.error : atom_symbol(arena, "OutOfMemory"));
     if (initialized) bindings_builder_free(&x.matching);
-    free(x.store.locations); free(x.store.cursors); free(x.store.rows); free(x.store.selected);
+    free(x.store.locations); free(x.store.cursors); free(x.store.occurrences); free(x.store.selected);
     return result;
 }

@@ -1,5 +1,5 @@
 ; A guard reads only values the rule's patterns bind: $y is mentioned by no
-; take or read pattern (a made row does not bind it), so the rule is refused
+; take or read pattern (a made atom does not bind it), so the rule is refused
 ; when it is loaded, at the guard.
 (step one)
 (a 1)

@@ -4,7 +4,7 @@
 ;   (transform SPACE SOURCES TEMPLATE)              instances go to the caller
 ;   (transform SPACE SOURCES TEMPLATE DESTINATION)  instances are routed at the commit
 ;
-; SOURCES is one conjunct, a conjunction (, c1 ... cn), or () for one empty row.
+; SOURCES is one conjunct, a conjunction (, c1 ... cn), or () for one empty match.
 ;
 ;   p                      read a stored atom matching p (one branch per match)
 ;   (read [S] p)           the same, explicitly; it also matches atoms headed by a mode word
@@ -15,7 +15,7 @@
 ;   (collect c C)          every match of c, collected as one value matched against C;
 ;                          a take-mode c takes every member
 ;   (let P E)              E is evaluated before the commit and matched against P;
-;                          no result means no row
+;                          no result means no match
 ;   (all c)                from here on every match: all of them fire in this one commit
 ;   (once c)               from here on the first match that holds: it alone fires
 ;
@@ -36,7 +36,13 @@
 ; firing also reads that atom.  A read-mode `collect` is a condition on the store before
 ; the commit and keeps nothing, so a rule may take what its condition counted.  The
 ; commit removes the takes and then routes the instances.  Nothing runs between
-; validation and the commit.
+; validation and the commit.  Where a `let` runs code before the commit, the firing is
+; validated against the store the code left: every atom it reads is still stored, and
+; every absence, unique and collection it asked answers as it did.
+;
+; A firing commits its takes, and the atoms it makes in a destination space, together
+; or not at all: a removal or addition that answers an Error puts back what the commit
+; took and removes what it made, and the firing answers that Error.
 ;
 ; `,` is conjunction where a query is read and a constructor where data is.  A read
 ; or take of a pattern headed by `,` reads or takes each part, and absent, unique and
@@ -45,8 +51,8 @@
 ; patterns and stored atoms are data, so a stored atom headed by `,` is reached by a
 ; pattern that is not (a variable, say), as `match` reaches it.
 ;
-; TEMPLATE is instantiated by each fired row; a template (, t1 ... tn) gives n
-; instances per row.  DESTINATION is a space, which receives the instances and the
+; TEMPLATE is instantiated by each firing; a template (, t1 ... tn) gives n
+; instances per firing.  DESTINATION is a space, which receives the instances and the
 ; transform answers how many it routed, or a function, applied to each instance after
 ; the commit.  Without one, each instance is the answer, evaluated as `match`
 ; evaluates its template: the values the sources bound are evaluated as HE evaluates
@@ -67,7 +73,7 @@
 ; Sources, templates and the conjuncts taken from them are syntax: HE evaluates the
 ; arguments of a function without a declaration, so the functions they pass through
 ; take them as atoms.
-; The library's own data: proposals, candidates, rows, footprint entries and fired
+; The library's own data: proposals, candidates, firings, footprint entries and fired
 ; instances hold syntax and instances that run only once routed.
 (: tf:cand (-> Atom TfData))
 (: tf:inst (-> Atom Atom %Undefined%))
@@ -76,7 +82,7 @@
 (: tf:split (-> Atom Atom %Undefined%))
 (: tf:route (-> Atom Atom Atom %Undefined%))
 (: tf:batch (-> Atom Atom TfData))
-(: tf:row (-> Atom Atom TfData))
+(: tf:firing (-> Atom Atom TfData))
 (: tf:ok (-> Atom Atom Atom TfData))
 (: tf:fired (-> Atom TfData))
 (: tf:at (-> Atom Atom Atom TfData))
@@ -123,6 +129,20 @@
 (: tf:unique (-> Atom Atom Atom Atom Atom Atom %Undefined%))
 (: tf:collect (-> Atom Atom Atom Atom Atom Atom %Undefined%))
 (: tf:absent (-> Atom Atom Atom Atom Atom Atom %Undefined%))
+(: tf:into (-> Atom Atom TfData))
+(: tf:select (-> Atom Atom Atom %Undefined%))
+(: tf:commit (-> Atom Atom %Undefined%))
+(: tf:asked (-> Atom Atom Atom Atom Atom %Undefined%))
+(: tf:collected (-> Atom Atom Atom %Undefined%))
+(: tf:valid-now (-> Atom Atom %Undefined%))
+(: tf:entry-valid-now (-> Atom Atom %Undefined%))
+(: tf:takes-of (-> Atom %Undefined%))
+(: tf:copies-taken (-> Atom Atom Atom %Undefined%))
+(: tf:repeat-onto (-> Atom Atom Atom %Undefined%))
+(: tf:take-all (-> Atom Atom %Undefined%))
+(: tf:add-each (-> Atom %Undefined%))
+(: tf:make-all (-> Atom Atom Atom Atom %Undefined%))
+(: tf:remove-each (-> Atom Atom %Undefined%))
 (: tf:match (-> Atom Atom Atom Atom Atom Atom %Undefined%))
 
 (= (tf:run $space $sources $template $destination)
@@ -134,8 +154,10 @@
            (if (tf:is-space $destination)
                (tf:fire-into $space $kc $template $destination)
                (let $comma (tf:comma $template)
-                 (let (tf:fired $instances) (tf:fire $space $kc $template)
-                   (tf:route $comma $instances $destination))))))))))
+                 (let $fired (tf:fire $space $kc $template)
+                   (case $fired
+                     (((tf:fired $instances) (tf:route $comma $instances $destination))
+                      ($refusal $refusal))))))))))))
 
 ; The kernel's matches against the store as it is when the transform is called, each
 ; as (tf:cand GUIDE): the atoms its read, take and unique conjuncts matched, in
@@ -201,23 +223,30 @@
                    (let ($p $_none) (decons-atom $args) (tf:at $mode none $p)))))))))
 
 ; One firing: commit the first candidate whose footprint validates and answer
-; (tf:fired INSTANCES), one instance per fired row, in row order; nothing when none
-; validates.
+; (tf:fired INSTANCES), one instance per firing, in firing order; nothing when none
+; validates; the Error a refused take answers, with nothing taken.
 (= (tf:fire $space $conjuncts $template)
-   (let (tf:ok $distinct $fp $rows)
-        (if (tf:has-let $conjuncts)
-            (let $candidates (collapse (tf:walk $space $conjuncts () $template tf:kernel))
-              (tf:first-ok $candidates))
-            (tf:first (collapse (tf:try (tf:walk $space $conjuncts () $template tf:kernel)))))
-     (let $_taken (if $distinct (tf:take-each $fp) (tf:apply-takes $fp $fp ()))
-       (let $instances (tf:row-instances $rows) (tf:fired $instances)))))
+   (let $ok (tf:select $space $conjuncts $template)
+     (tf:commit $ok tf:caller)))
 
-; The same firing into a destination space: its instances are added after the commit
-; and the answer is how many.
+; The same firing into a destination space: its instances are added in the commit
+; and the answer is how many, or the Error of a refused take or addition, with
+; nothing taken and nothing added.
 (= (tf:fire-into $space $conjuncts $template $destination)
    (let $comma (tf:comma $template)
-     (let (tf:fired $instances) (tf:fire $space $conjuncts $template)
-       (let $split (tf:split $comma $instances) (tf:add-all $destination $split 0)))))
+     (let $ok (tf:select $space $conjuncts $template)
+       (let $into (tf:into $comma $destination) (tf:commit $ok $into)))))
+
+; (tf:ok DISTINCT FOOTPRINT FIRINGS) of the candidate the firing commits.  Without a
+; `let`, nothing runs between the walk and the commit, and the first candidate that
+; validates is taken as the walk finds it.  With one, every candidate is proposed
+; first, its code running, and the first that validates against the store the code
+; left is committed.
+(= (tf:select $space $conjuncts $template)
+   (if (tf:has-let $conjuncts)
+       (let $candidates (collapse (tf:walk $space $conjuncts () $template tf:kernel))
+         (tf:first-ok $candidates))
+       (tf:first (collapse (tf:try (tf:walk $space $conjuncts () $template tf:kernel))))))
 
 (= (tf:has-let $cs)
    (if (tf:nil $cs) False
@@ -380,10 +409,10 @@
      (let ($x $more) (decons-atom $xs)
        (let $acc2 (cons-atom $x $acc) (tf:rev-onto $more $acc2)))))
 
-;; ---- proposing rows ---------------------------------------------------------------
-; Footprints are kept newest first while a row is proposed.  The kernel phase yields
-; candidates (tf:batch KERNEL-FOOTPRINT ROWS) and an extension yields rows
-; (tf:row FOOTPRINT INSTANCE).
+;; ---- proposing firings ------------------------------------------------------------
+; Footprints are kept newest first while a firing is proposed.  The kernel phase yields
+; candidates (tf:batch KERNEL-FOOTPRINT FIRINGS) and an extension yields firings
+; (tf:firing FOOTPRINT INSTANCE).
 
 (= (tf:walk $space $cs $fp $template $phase)
    (if (tf:nil $cs)
@@ -394,9 +423,9 @@
 (= (tf:finish $fp $template $phase)
    (if (== $phase tf:propose) (tf:proposal $fp)
      (if (== $phase tf:kernel)
-         (let $row (tf:row () $template)
-           (let $rows (cons-atom $row ()) (tf:batch $fp $rows)))
-         (tf:row $fp $template))))
+         (let $firing (tf:firing () $template)
+           (let $firings (cons-atom $firing ()) (tf:batch $fp $firings)))
+         (tf:firing $fp $template))))
 
 (= (tf:conjunct $space $c $rest $fp $template $phase)
    (let $mode (tf:mode $c)
@@ -424,8 +453,8 @@
      (let (tf:cs $inner) (tf:inner $c)
        (let (tf:cs $cs) (tf:splice $inner $rest)
          (if (== $phase tf:kernel)
-             (let $rows (collapse (tf:walk $space $cs () $template tf:extension))
-               (tf:batch $fp $rows))
+             (let $firings (collapse (tf:walk $space $cs () $template tf:extension))
+               (tf:batch $fp $firings))
              (tf:walk $space $cs $fp $template $phase))))))
 
 ; (tf:as P A): the branch's pattern P is the atom A its proposal matched.
@@ -447,11 +476,27 @@
          (let $joint (tf:comma $p)
            (let $found (collapse (match $s $p $p))
              (if (== (size-atom $found) 1)
-                 (let ($one $_none) (decons-atom $found)
-                   (let $p $one
-                     (let $fp2 (tf:entries-onto $mode $s $one $joint $fp)
-                       (tf:walk $space $rest $fp2 $template $phase))))
+                 (let $asked (tf:asked tf:asked-unique $s $p $phase $fp)
+                   (let ($one $_none) (decons-atom $found)
+                     (let $p $one
+                       (let $fp2 (tf:entries-onto $mode $s $one $joint $asked)
+                         (tf:walk $space $rest $fp2 $template $phase)))))
                  (empty))))))))
+
+; The footprint FP, with the condition KIND (tf:asked-absent, tf:asked-unique,
+; tf:asked-collect) asked of S as A, for a firing validated later than its walk
+; (tf:valid-now): A with variables of its own, which nothing the walk binds after it
+; reaches.  A proposal keeps no condition.
+(= (tf:asked $kind $s $a $phase $fp)
+   (if (== $phase tf:propose) $fp
+     (let $own (sealed () $a)
+       (let $entry (tf:triple $kind $s $own) (cons-atom $entry $fp)))))
+
+; The matches a collect of P in S collects: a take-mode joint one keeps the tuples
+; whose take positions are distinct occurrences.
+(= (tf:collected $s $p $mode)
+   (let $all (collapse (match $s $p $p))
+     (if (if (== $mode take) (tf:comma $p) False) (tf:distinct-tuples $s $all) $all)))
 
 ; A match of a pattern headed by ',' is a joint match: its footprint is each atom of
 ; the tuple, pushed in order onto the (newest-first) footprint.
@@ -470,12 +515,13 @@
    (let (tf:p3 $_a $inner $collection) (tf:parts $c)
      (let (tf:at $mode $s $p) (tf:locate $space $inner)
        (let $joint (tf:comma $p)
-         (let $all (collapse (match $s $p $p))
-           (let $found (if (if (== $mode take) $joint False) (tf:distinct-tuples $s $all) $all)
-             (let $collection $found
-               (let $fp2 (if (if (== $mode take) (not (== $phase tf:propose)) False)
-                             (tf:takes-onto $s $found $joint $fp) $fp)
-                 (tf:walk $space $rest $fp2 $template $phase)))))))))
+         (let $found (tf:collected $s $p $mode)
+           (let $question (tf:p3 $p $mode $found)
+             (let $asked (tf:asked tf:asked-collect $s $question $phase $fp)
+               (let $collection $found
+                 (let $fp2 (if (if (== $mode take) (not (== $phase tf:propose)) False)
+                               (tf:takes-onto $s $found $joint $asked) $asked)
+                   (tf:walk $space $rest $fp2 $template $phase))))))))))
 
 ; A take-mode collect's footprint: for one pattern, each matched occurrence; over a
 ; conjunction, the occurrences that take part in some joint match, each taken once,
@@ -535,7 +581,8 @@
    (let (tf:at $_m $s $p) (tf:locate $space $c)
      (let $found (collapse (match $s $p found))
        (if (tf:nil $found)
-           (tf:walk $space $rest $fp $template $phase)
+           (let $asked (tf:asked tf:asked-absent $s $p $phase $fp)
+             (tf:walk $space $rest $asked $template $phase))
            (empty)))))
 
 ; Read sources hold no pattern headed by ',' here, so one is an atom a branch
@@ -557,26 +604,34 @@
                (tf:walk $space $rest $fp2 $template $phase)))))))
 
 ;; ---- validation -------------------------------------------------------------------
-; The footprint of a candidate is its kernel's, then each row's in row order.
+; The footprint of a candidate is its kernel's, then each firing's in firing order.
 
-(= (tf:footprint $rows $acc)
-   (if (tf:nil $rows) (tf:rev-onto $acc ())
-     (let ($row $more) (decons-atom $rows)
-       (let (tf:row $fp $_i) $row
+(= (tf:footprint $firings $acc)
+   (if (tf:nil $firings) (tf:rev-onto $acc ())
+     (let ($firing $more) (decons-atom $firings)
+       (let (tf:firing $fp $_i) $firing
          (let $acc2 (tf:append $fp $acc) (tf:footprint $more $acc2))))))
 
-; (tf:ok DISTINCT FOOTPRINT ROWS) when the candidate's footprint validates.
+; (tf:ok DISTINCT FOOTPRINT FIRINGS) when the candidate's footprint validates.
 (= (tf:try $candidate)
-   (let (tf:batch $kernel $rows) $candidate
-     (let $fp (tf:footprint $rows $kernel)
+   (let (tf:batch $kernel $firings) $candidate
+     (let $fp (tf:footprint $firings $kernel)
        (if (tf:distinct-ground $fp)
-           (tf:ok True $fp $rows)
-           (if (tf:valid $fp $fp) (tf:ok False $fp $rows) (empty))))))
+           (tf:ok True $fp $firings)
+           (if (tf:valid $fp $fp) (tf:ok False $fp $firings) (empty))))))
+
+; A candidate validated against the store as it is now, code having run since its
+; walk: every atom it reads is still stored, each taken atom is stored with the
+; multiplicity the firing takes, and every condition it asked answers as it did.
+(= (tf:try-now $candidate)
+   (let (tf:batch $kernel $firings) $candidate
+     (let $fp (tf:footprint $firings $kernel)
+       (if (tf:valid-now $fp $fp) (tf:ok False $fp $firings) (empty)))))
 
 (= (tf:first-ok $candidates)
    (if (tf:nil $candidates) (empty)
      (let ($candidate $more) (decons-atom $candidates)
-       (let $ok (collapse (tf:try $candidate))
+       (let $ok (collapse (tf:try-now $candidate))
          (if (tf:nil $ok) (tf:first-ok $more) (let ($first $_none) (decons-atom $ok) $first))))))
 
 ; Ground footprint atoms that are pairwise distinct, each in its space.
@@ -621,40 +676,109 @@
                (>= (tf:stored $s $a) (+ $need (if (> $read 0) 1 0))))))
          True)))
 
+(= (tf:valid-now $all $todo)
+   (if (tf:nil $todo) True
+     (let ($e $more) (decons-atom $todo)
+       (if (tf:entry-valid-now $e $all) (tf:valid-now $all $more) False))))
+
+(= (tf:entry-valid-now $e $all)
+   (let ($mode $s $a) $e
+     (case $mode
+       ((take (tf:entry-valid $e $all))
+        (read (> (tf:stored $s $a) 0))
+        (tf:asked-absent (let $found (collapse (match $s $a found)) (tf:nil $found)))
+        (tf:asked-unique (let $found (collapse (match $s $a found)) (== (size-atom $found) 1)))
+        (tf:asked-collect
+          (let (tf:p3 $p $m $found) $a
+            (let $now (tf:collected $s $p $m) (=alpha $now $found))))
+        ($_other True)))))
+
 ;; ---- the commit -------------------------------------------------------------------
 
-; Each taken atom of a distinct footprint, in footprint order, removed once: HE's
-; remove-atom removes one copy.
-(= (tf:take-each $fp)
+; The commit: the takes, then, for a firing into a space, the atoms it makes there.
+; INTO is tf:caller or (tf:into COMMA DESTINATION).  The takes and the makes commit
+; together or not at all: a removal or an addition that answers an Error puts back
+; every copy the commit took, in the order they left, removes every atom it made,
+; newest first, and the firing answers that Error.  HE's remove-atom removes one
+; copy, so a firing removes exactly the copies it takes.
+(= (tf:commit $ok $into)
+   (let (tf:ok $distinct $fp $firings) $ok
+     (let $takes (if $distinct (tf:takes-of $fp) (tf:copies-taken $fp $fp ()))
+       (let $taken (tf:take-all $takes ())
+         (if-error $taken $taken
+           (let $instances (tf:firing-instances $firings)
+             (if (== $into tf:caller) (tf:fired $instances)
+               (let (tf:into $comma $destination) $into
+                 (let $made (tf:split $comma $instances)
+                   (tf:make-all $destination $made () $takes))))))))))
+
+; The take entries of a distinct footprint, in footprint order: one copy each.
+(= (tf:takes-of $fp)
    (if (tf:nil $fp) ()
      (let ($e $more) (decons-atom $fp)
        (let ($mode $s $a) $e
-         (if (== $mode take)
-             (let $_r (remove-atom $s $a) (tf:take-each $more))
-             (tf:take-each $more))))))
+         (let $tail (tf:takes-of $more)
+           (if (== $mode take) (cons-atom $e $tail) $tail))))))
 
-; The commit of any other footprint: each distinct taken atom, in footprint order.
-(= (tf:apply-takes $all $todo $done)
-   (if (tf:nil $todo) $done
+; The copies any other footprint takes: each distinct take entry, in footprint
+; order, as many times as the footprint holds it.
+(= (tf:copies-taken $all $todo $done)
+   (if (tf:nil $todo) ()
      (let ($e $more) (decons-atom $todo)
        (let ($mode $s $a) $e
          (if (and (== $mode take) (not (tf:alpha-member $e $done)))
              (let* (($n (tf:count $e $all))
-                    ($_r (tf:remove-n $s $a $n))
-                    ($done2 (cons-atom $e $done)))
-               (tf:apply-takes $all $more $done2))
-             (tf:apply-takes $all $more $done))))))
+                    ($done2 (cons-atom $e $done))
+                    ($tail (tf:copies-taken $all $more $done2)))
+               (tf:repeat-onto $e $n $tail))
+             (tf:copies-taken $all $more $done))))))
 
-; $n copies of $a removed, one by one.
-(= (tf:remove-n $s $a $n)
-   (if (<= $n 0) ()
-     (let $_x (remove-atom $s $a) (tf:remove-n $s $a (- $n 1)))))
+(= (tf:repeat-onto $e $n $tail)
+   (if (<= $n 0) $tail
+     (let $tail2 (tf:repeat-onto $e (- $n 1) $tail) (cons-atom $e $tail2))))
 
-(= (tf:row-instances $rows)
-   (if (tf:nil $rows) ()
-     (let ($row $more) (decons-atom $rows)
-       (let (tf:row $_f $instance) $row
-         (let $tail (tf:row-instances $more) (cons-atom $instance $tail))))))
+; Each copy of TAKES removed in turn; DONE the copies removed, newest first.  A
+; removal that answers an Error puts them back and answers the Error.  The answer
+; is collected, so an Error is a value here rather than the answer of the let.
+(= (tf:take-all $takes $done)
+   (if (tf:nil $takes) tf:took
+     (let ($e $more) (decons-atom $takes)
+       (let ($_m $s $a) $e
+         (let ($removed) (collapse (remove-atom $s $a))
+           (if-error $removed
+             (let $order (tf:rev-onto $done ())
+               (let $_back (tf:add-each $order) $removed))
+             (let $done2 (cons-atom $e $done) (tf:take-all $more $done2))))))))
+
+; Each entry's atom added back to its space, in order.
+(= (tf:add-each $entries)
+   (if (tf:nil $entries) ()
+     (let ($e $more) (decons-atom $entries)
+       (let ($_m $s $a) $e
+         (let $_x (add-atom $s $a) (tf:add-each $more))))))
+
+; Each of ATOMS added to D in turn; MADE those added, newest first.  An addition
+; that answers an Error removes them again, puts back the copies TAKES took, and
+; answers the Error; otherwise the answer is how many were added.
+(= (tf:make-all $d $atoms $made $takes)
+   (if (tf:nil $atoms) (size-atom $made)
+     (let ($i $more) (decons-atom $atoms)
+       (let ($added) (collapse (add-atom $d $i))
+         (if-error $added
+           (let $_unmade (tf:remove-each $d $made)
+             (let $_back (tf:add-each $takes) $added))
+           (let $made2 (cons-atom $i $made) (tf:make-all $d $more $made2 $takes)))))))
+
+(= (tf:remove-each $d $atoms)
+   (if (tf:nil $atoms) ()
+     (let ($i $more) (decons-atom $atoms)
+       (let $_x (remove-atom $d $i) (tf:remove-each $d $more)))))
+
+(= (tf:firing-instances $firings)
+   (if (tf:nil $firings) ()
+     (let ($firing $more) (decons-atom $firings)
+       (let (tf:firing $_f $instance) $firing
+         (let $tail (tf:firing-instances $more) (cons-atom $instance $tail))))))
 
 ;; ---- routing ----------------------------------------------------------------------
 
@@ -675,8 +799,3 @@
      (if (== $destination tf:caller)
          (let $instance (superpose $all) $instance)
          (let $instance (superpose $all) ($destination $instance)))))
-
-(= (tf:add-all $s $instances $n)
-   (if (tf:nil $instances) $n
-     (let ($i $more) (decons-atom $instances)
-       (let $_x (add-atom $s $i) (tf:add-all $s $more (+ $n 1))))))

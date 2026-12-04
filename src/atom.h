@@ -1892,6 +1892,14 @@ bool cetta_he_promoted_kind_equal(int left_kind, int64_t left_int,
                                   double left_float, int right_kind,
                                   int64_t right_int, double right_float);
 bool cetta_he_promoted_numbers_equal(const Atom *left, const Atom *right);
+/* HE's equality of two numbers, of any kinds, whatever the current lane:
+ * the exact values when EXACT (every HE profile but he-compat), and
+ * he-compat's rule otherwise, which relates integers and floats alone.  A
+ * NaN equals nothing.  False when either is no number. */
+bool cetta_he_numbers_equal(const Atom *left, const Atom *right, bool exact);
+/* A number's value as a double: two numbers of equal value, whatever their
+ * kinds, give the same double.  0.0 for an atom that is no number. */
+double cetta_number_value_double(const Atom *atom);
 /* When value is an HE float that is an exact int64, *out receives it.
  * Candidate lookup uses this to visit the integer branch too. */
 bool cetta_he_float_exact_int(double value, int64_t *out);

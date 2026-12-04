@@ -8,19 +8,20 @@
  * ProcessCalculi/ConstraintMultisetRewriting), at one frame, with first-order
  * terms and equations as knowledge:
  *
- *   state   a bag of rows, each row an occurrence with an identity of its own,
+ *   state   a bag of atoms, each occurrence with an identity of its own,
  *           and the knowledge, a set of equations          (Core.lean: State)
  *   rule    take patterns, read patterns, tells (equations), checks (an
- *           equation, an absence, a count) and made rows   (Core.lean: Rule)
+ *           equation, an absence, a count) and made atoms  (Core.lean: Rule)
  *   firing  the rule opened apart from the state (its unknowns renamed fresh)
- *           and a selection of rows for its take and read patterns
- *   admits  the selection is enabled: the taken rows are present and distinct,
- *           the read rows are present and none is taken; the information (the
- *           knowledge, each pattern equal to its row, the tells) is solvable;
- *           every check holds at every solution of the information
- *                                                        (Core.lean: Firing.Admits)
- *   result  the taken rows leave, the made rows arrive with new identities, and
- *           the information becomes the knowledge         (Core.lean: Firing.result)
+ *           and a selection of occurrences for its take and read patterns
+ *   admits  the selection is enabled: the taken occurrences are present and
+ *           distinct, the read occurrences are present and none is taken; the
+ *           information (the knowledge, each pattern equal to its atom, the
+ *           tells) is solvable; every check holds at every solution of the
+ *           information                                  (Core.lean: Firing.Admits)
+ *   result  the taken occurrences leave, the made atoms arrive with new
+ *           identities, and the information becomes the knowledge
+ *                                                         (Core.lean: Firing.result)
  *
  * What one step commits is a discipline over bags of such matches
  * (RuleSyntax/JointFirings); see section 6.  Which discipline runs, whether the
@@ -29,20 +30,20 @@
  *
  * Two facts of this frame keep the code small.
  *  - Knowledge made only of equations, when solvable, is its most general
- *    unifier.  A state keeps its rows with that unifier applied and no other
- *    record of the knowledge: an unknown no row mentions can never matter again,
+ *    unifier.  A state keeps its atoms with that unifier applied and no other
+ *    record of the knowledge: an unknown no atom mentions can never matter again,
  *    since rules mention only their own unknowns.
  *  - "At every solution" is decided at the most general solution (the solver
  *    licence of the first-order frame): an equation holds everywhere when both
- *    sides are equal under it; a row can match a pattern at some solution
+ *    sides are equal under it; an atom can match a pattern at some solution
  *    exactly when the two still unify under it.  So an absence holds when no
- *    present row unifies with the pattern, and a count of N holds when exactly N
- *    rows equal the pattern and no other row unifies with it.
+ *    present atom unifies with the pattern, and a count of N holds when exactly N
+ *    atoms equal the pattern and no other atom unifies with it.
  *
- * States are taken up to the identities of their rows and the names of their
- * unknowns; a canonical form (section 3) decides when two states are one.  No
- * size is capped: the caller's budget bounds the work, and running out of it is
- * reported, never mistaken for an answer. */
+ * States are taken up to the identities of their occurrences and the names of
+ * their unknowns; a canonical form (section 3) decides when two states are
+ * one.  No size is capped: the caller's budget bounds the work, and running
+ * out of it is reported, never mistaken for an answer. */
 
 #include "tcalc_core.h"
 #include "tcalc_records.h"
@@ -599,18 +600,18 @@ static void solver_free(Solver *s) {
 /* ======================================================================
  * 3. States up to identities
  *
- * A state is a bag of rows.  Its canonical form lists the rows sorted by head
- * and length (so the rows a pattern can meet are one run of the list), with its
- * unknowns renamed 0, 1, ... in order of first appearance.  Two states with
- * one canonical form are one state: the identities of rows and the names of
- * unknowns carry no meaning.  The renaming is decided by the rows' shapes with
- * unknowns blanked out, which identifies every pair of equal states except
- * some whose rows differ only in how their unknowns are shared; those are kept
- * apart (counted twice, never merged wrongly).
+ * A state is a bag of atoms.  Its canonical form lists the atoms sorted by head
+ * and length (so the atoms a pattern can meet are one run of the list), with
+ * its unknowns renamed 0, 1, ... in order of first appearance.  Two states with
+ * one canonical form are one state: the identities of occurrences and the
+ * names of unknowns carry no meaning.  The renaming is decided by the atoms'
+ * shapes with unknowns blanked out, which identifies every pair of equal
+ * states except some whose atoms differ only in how their unknowns are shared;
+ * those are kept apart (counted twice, never merged wrongly).
  *
- * A state is kept as its rows of fixed terms, a persistent map that shares
+ * A state is kept as its atoms of fixed terms, a persistent map that shares
  * every node off the paths a step changed with the state it was made from
- * (tcalc_trie.c), and its rows with unknowns in canonical form; its identity is
+ * (tcalc_trie.c), and its atoms with unknowns in canonical form; its identity is
  * an incremental multiset hash, confirmed by comparing the maps.  The
  * representation, the canonical forms and the table of states, is
  * tcalc_store.c, included below with that of section 4.
@@ -620,7 +621,7 @@ static void solver_free(Solver *s) {
  * 4. Rules and programs
  *
  * A program is a set of rules, each with its take and read patterns, its
- * tells, its checks and its made rows, the rule's unknowns numbered by first
+ * tells, its checks and its made atoms, the rule's unknowns numbered by first
  * appearance (RuleSyntax/Core.lean: Rule, Program).  A rule equal to another
  * up to the names of its unknowns is that rule again.  The program's pools and
  * a firing's view of a rule are in tcalc_store.c.
@@ -634,43 +635,43 @@ static void solver_free(Solver *s) {
  * ====================================================================== */
 
 /* The firings met by an exploration under step one, each by its state, its
- * rule and the row terms it selects (section 7, "Independent firings"). */
+ * rule and the atom terms it selects (section 7, "Independent firings"). */
 typedef struct {
     uint32_t *firing; size_t firings, firing_cap;   /* four words each: state, rule,
                                                        first term, successor */
-    TcTerm *term; size_t terms, term_cap;            /* the row terms each selects */
+    TcTerm *term; size_t terms, term_cap;            /* the atom terms each selects */
     uint32_t *slot; size_t slots;                    /* hash index: firing + 1, 0 empty */
     uint32_t *first; size_t firsts;                  /* state -> 1 + the firing that
                                                         first reached it, 0 none */
 } Fired;
 
 /* The store being matched (the view): a state of the table, the one store of
- * a run by delta (VIEW_ONE), or a store of no state (VIEW_BARE: the rows
+ * a run by delta (VIEW_ONE), or a store of no state (VIEW_BARE: the atoms
  * present partway through a round, section 6), whose indexes are not made.
- * Its rows with unknowns are copied out of the table, which may grow while
+ * Its atoms with unknowns are copied out of the table, which may grow while
  * the view is matched. */
 enum { VIEW_ONE = UINT32_MAX - 1, VIEW_BARE = UINT32_MAX };
 
 typedef struct {
-    uint32_t rows;        /* its rows of fixed terms: a map (tcalc_store.c)        */
+    uint32_t atoms;       /* its atoms of fixed terms: a map (tcalc_store.c)       */
     uint32_t state;       /* its state, VIEW_ONE or VIEW_BARE                       */
-    uint64_t sum;         /* the hash sum of its rows of fixed terms               */
-    uint32_t size;        /* its rows, copies counted                              */
-    uint32_t unknowns;    /* the unknowns its rows mention: 0 .. unknowns-1        */
-    TcTerm *loose; size_t looses, loose_cap;   /* its rows with unknowns, canonical */
-    TcTerm *shape; size_t shape_cap;           /* their shapes                      */
+    uint64_t sum;         /* the hash sum of its atoms of fixed terms              */
+    uint32_t size;        /* its atoms, copies counted                             */
+    uint32_t unknowns;    /* the unknowns its atoms mention: 0 .. unknowns-1       */
+    TcTerm *loose; size_t looses, loose_cap;   /* its atoms with unknowns, canonical */
+    TcTerm *shape; size_t shape_cap;           /* their shapes                       */
 } View;
 
-/* An occurrence of a row: the row's term and which of its copies, packed as
- * copy << 32 | term.  Distinct occurrences are distinct rows of the state,
- * whatever their terms (Core.lean: a row is an occurrence with an identity of
- * its own). */
+/* An occurrence of an atom: the atom's term and which of its copies, packed as
+ * copy << 32 | term.  Distinct occurrences are distinct presences in the
+ * state, whatever their terms (Core.lean: an occurrence has an identity of its
+ * own). */
 typedef uint64_t Occurrence;
 #define NO_OCCURRENCE UINT64_MAX
-static inline Occurrence occurrence(TcTerm row, uint32_t copy) { return (uint64_t)copy << 32 | row; }
-static inline TcTerm occurrence_row(Occurrence o) { return (TcTerm)o; }
+static inline Occurrence occurrence(TcTerm atom, uint32_t copy) { return (uint64_t)copy << 32 | atom; }
+static inline TcTerm occurrence_atom(Occurrence o) { return (TcTerm)o; }
 
-/* Occurrences counted: an open-addressing table, key 0 empty (no row is term
+/* Occurrences counted: an open-addressing table, key 0 empty (no atom is term
  * 0).  A key whose count falls to 0 stays, counted 0. */
 typedef struct {
     Occurrence *key; size_t key_cap;
@@ -681,7 +682,7 @@ typedef struct {
 static inline uint32_t occurrences_count(const Occurrences *s, Occurrence o) {
     if (!s->key_cap) return 0;
     size_t mask = s->key_cap - 1;
-    for (size_t h = row_hash((TcTerm)(o ^ (o >> 29))) & mask; s->key[h]; h = (h + 1) & mask)
+    for (size_t h = hash_atom((TcTerm)(o ^ (o >> 29))) & mask; s->key[h]; h = (h + 1) & mask)
         if (s->key[h] == o) return s->count[h];
     return 0;
 }
@@ -695,7 +696,7 @@ static bool occurrences_add(Occurrences *s, Occurrence o, uint32_t delta) {
         if (!key || !count) { free(key); free(count); return false; }
         for (size_t i = 0; i < s->key_cap; i++) {
             if (!s->key[i]) continue;
-            size_t h = row_hash((TcTerm)(s->key[i] ^ (s->key[i] >> 29))) & (cap - 1);
+            size_t h = hash_atom((TcTerm)(s->key[i] ^ (s->key[i] >> 29))) & (cap - 1);
             while (key[h]) h = (h + 1) & (cap - 1);
             key[h] = s->key[i];
             count[h] = s->count[i];
@@ -705,7 +706,7 @@ static bool occurrences_add(Occurrences *s, Occurrence o, uint32_t delta) {
         s->count = count;
         s->key_cap = s->count_cap = cap;
     }
-    size_t mask = s->key_cap - 1, h = row_hash((TcTerm)(o ^ (o >> 29))) & mask;
+    size_t mask = s->key_cap - 1, h = hash_atom((TcTerm)(o ^ (o >> 29))) & mask;
     for (; s->key[h]; h = (h + 1) & mask)
         if (s->key[h] == o) { s->count[h] += delta; return true; }
     s->key[h] = o;
@@ -733,12 +734,12 @@ typedef struct {
     ProgramView program;
     TcInterpretation how;
     Solver solver;
-    Trie trie;             /* the nodes of every map of rows the exploration holds */
-    Places places;         /* the runs and indexes met                             */
+    Trie trie;             /* the nodes of every map of atoms the exploration holds */
+    Places places;         /* the runs and indexes met                              */
     StateTable states;
-    /* the store being matched; whether its rows mention no unknown; its state's
+    /* the store being matched; whether its atoms mention no unknown; its state's
      * index (UINT32_MAX outside the exploration); the entry view kept while a
-     * round's check reads the rows present partway through (section 6) */
+     * round's check reads the atoms present partway through (section 6) */
     View view;
     bool ground;
     uint32_t at;
@@ -750,14 +751,14 @@ typedef struct {
      * shortcut, checked, ever found another successor than the full one */
     Fired fired;
     bool derive, disagreed;
-    TcTerm *key; size_t key_cap;   /* scratch: the row terms of the match decided */
+    TcTerm *key; size_t key_cap;   /* scratch: the atom terms of the match decided */
     /* the matches at it the discipline can use (match_from) */
     TcMember *member; size_t members, member_cap;
     Occurrence *selection; size_t selections, selection_cap;
-    /* those matches by their rule and the row terms they select: member index
+    /* those matches by their rule and the atom terms they select: member index
      * + 1 per slot, 0 empty (see known_selection) */
     uint32_t *known; size_t known_cap, known_used;
-    /* scratch: the rows of a successor under construction */
+    /* scratch: the atoms of a successor under construction */
     TcTerm *next; size_t next_len, next_cap;
     /* the selection being chosen: an occurrence for each pattern */
     Occurrence *pick; size_t pick_cap;
@@ -766,29 +767,29 @@ typedef struct {
     TcStoredRule fire; uint32_t fire_rule; Mark fire_mark;
     RunBudget budget;   /* units of work: states expanded, bags examined, orders tried */
     bool out_of_memory;
-    /* backend x86-flat: each rule's packed plan, the selected rows packed four
-     * words a row, and whether the decider ever gave no verdict */
+    /* backend x86-flat: each rule's packed plan, the selected atoms packed four
+     * words an atom, and whether the decider ever gave no verdict */
     struct FlatPlan *plans; size_t plans_len;
     uint32_t *flat_words; size_t flat_words_cap;
     bool flat_failed;
     uint32_t *batch_cursor; size_t batch_cursor_cap;
     uint32_t *batch_output; size_t batch_output_cap;
     uint64_t batch_used;
-    /* the resident batch's rows: the runs its rule meets, each copy, and each
+    /* the resident batch's atoms: the runs its rule meets, each copy, and each
      * one's occurrence */
-    uint32_t *batch_row; size_t batch_rows, batch_row_cap;
+    uint32_t *batch_atom; size_t batch_atoms, batch_atom_cap;
     Occurrence *batch_occurrence; size_t batch_occurrences, batch_occurrence_cap;
     /* tc_decide: the host's store the match is decided over (0 for the
-     * explorer's own states), the selection, how the store answered (ROW
+     * explorer's own states), the selection, how the store answered (READY
      * until a cursor or an import fails) and how the host's commit went */
     TcStoreOps store;
     bool has_store;
     const TcOccurrence *selected;
     TcStoreStatus store_status;
     TcCommitStatus commit;
-    /* scratch of a successor: its rows with unknowns, their shapes, the
-     * changes of its rows of fixed terms (row, copies added), the
-     * occurrences gone, and rows listed */
+    /* scratch of a successor: its atoms with unknowns, their shapes, the
+     * changes of its atoms of fixed terms (atom, copies added), the
+     * occurrences gone, and atoms listed */
     TcTerm *loose_next; size_t loose_nexts, loose_next_cap;
     TcTerm *shape_next; size_t shape_next_cap;
     uint32_t *change; size_t changes, change_cap;
@@ -796,14 +797,14 @@ typedef struct {
     TcTerm *listed; size_t listed_len, listed_cap;
     /* step every over a set store, of a program that propagates, from a
      * state of fixed terms (section 7, tcalc_delta.c): whether the run is
-     * kept in one store, and the store; an admitted match then adds the rows
+     * kept in one store, and the store; an admitted match then adds the atoms
      * it makes to `next` */
     bool delta;
     DeltaStore delta_store;
     /* while a rule's plan runs: whether its steps decide its checks (the
      * protocol then asks none) */
     bool plan_checked;
-    /* work counted, for growth gates (tcalc_core.h): rows a pattern was
+    /* work counted, for growth gates (tcalc_core.h): atoms a pattern was
      * unified with while matching, matches decided, and the rule patterns a
      * matching started from */
     uint64_t met, decided, tried;
@@ -826,8 +827,8 @@ static bool ensure_pick(Explorer *x, size_t count) {
     return true;
 }
 
-static bool next_push(Explorer *x, TcTerm row) {
-    return tc_push_u32(realloc, &x->next, &x->next_len, &x->next_cap, row);
+static bool next_push(Explorer *x, TcTerm atom) {
+    return tc_push_u32(realloc, &x->next, &x->next_len, &x->next_cap, atom);
 }
 
 /* Room for the state's unknowns, 0 .. count-1, unassigned. */
@@ -839,12 +840,12 @@ static bool reserve_unknowns(Solver *s, uint32_t count) {
 /* One unit of work, if the budget has one left. */
 static bool spend(Explorer *x) { return run_spend(&x->budget); }
 
-/* Room for `count` rows with unknowns in a view. */
+/* Room for `count` atoms with unknowns in a view. */
 static bool view_room(View *v, size_t count) {
     return reserve(&v->loose, &v->loose_cap, count) && reserve(&v->shape, &v->shape_cap, count);
 }
 
-/* The view of state q: its map, and its rows with unknowns copied out. */
+/* The view of state q: its map, and its atoms with unknowns copied out. */
 static bool view_state(Explorer *x, uint32_t q) {
     TcState s = state_at(&x->states, q);
     View *v = &x->view;
@@ -854,7 +855,7 @@ static bool view_state(Explorer *x, uint32_t q) {
         v->shape[i] = x->states.shape[(size_t)s.loose + i];
     }
     v->looses = s.looses;
-    v->rows = s.rows;
+    v->atoms = s.atoms;
     v->state = q;
     v->sum = s.sum;
     v->size = s.size;
@@ -864,37 +865,37 @@ static bool view_state(Explorer *x, uint32_t q) {
     return true;
 }
 
-/* ---- The rows a probe meets --------------------------------------------------
- * A plan's probe (tcalc_plan.c) meets the rows of its relation whose keys at
- * its index's first L paths are the probed term's terms there, walked: a row
+/* ---- The atoms a probe meets -------------------------------------------------
+ * A plan's probe (tcalc_plan.c) meets the atoms of its relation whose keys at
+ * its index's first L paths are the probed term's terms there, walked: an atom
  * of fixed terms holds a fixed term at such a place only when it is that
- * term, and a row with no item there meets no term that has one.  A key that
+ * term, and an atom with no item there meets no term that has one.  A key that
  * is not fixed when the probe runs (a local bound to a term with unknowns)
  * ends the keys at the level before it.  Over a state's view a probe reads,
  * in turn:
- *   - the rows with unknowns of its relation, and those with no symbol at
+ *   - the atoms with unknowns of its relation, and those with no symbol at
  *     their head (an unknown, or an expression headed by one, can meet a
  *     term of any head), less those holding another fixed term at a key's
  *     path;
- *   - the rows of fixed terms: its run's (level 0), or its index's rows under
+ *   - the atoms of fixed terms: its run's (level 0), or its index's atoms under
  *     the key node of its keys.
  * A probe of no fixed relation reads, at level 0, the relation its term walks
- * to when it runs; a term walking to a variable meets every row.  Over the
+ * to when it runs; a term walking to a variable meets every atom.  Over the
  * one store of a run by delta a probe reads the store's own lists
- * (tcalc_delta.c); a store of no state (VIEW_BARE: the rows present partway
+ * (tcalc_delta.c); a store of no state (VIEW_BARE: the atoms present partway
  * through a round) keeps no index, and its probes read their runs.  Each
- * copy of a row is an occurrence, its copies met one after another. */
+ * copy of an atom is an occurrence, its copies met one after another. */
 typedef struct {
-    TrieCursor ground;            /* the rows of fixed terms: one range of a map,
-                                     or (every) the runs of the rows map in order   */
+    TrieCursor ground;            /* the atoms of fixed terms: one range of a map,
+                                     or (every) the runs of the atoms map in order  */
     bool open;                    /* the range is open                              */
-    bool every;                   /* every run of the rows map, in order            */
+    bool every;                   /* every run of the atoms map, in order           */
     uint32_t order_at;            /* every: the next run in the order of runs       */
-    TcTerm g;                     /* the row of fixed terms next (0: none left)     */
+    TcTerm g;                     /* the atom of fixed terms next (0: none left)    */
     uint32_t g_copies, g_copy;
-    uint32_t lo[2], hi[2];        /* the rows with unknowns met: two ranges of the
+    uint32_t lo[2], hi[2];        /* the atoms with unknowns met: two ranges of the
                                      view's, in canonical order                     */
-    uint32_t keys;                /* the keys met, for passing rows with unknowns   */
+    uint32_t keys;                /* the keys met, for passing atoms with unknowns  */
     uint32_t path[INDEX_PATHS];
     TcTerm key[INDEX_PATHS];
     Occurrence bound;             /* only the occurrences from it on, in canonical
@@ -902,7 +903,7 @@ typedef struct {
     TcTerm bound_shape;
 } Candidates;
 
-/* The next row of fixed terms of the cursor, in c->g (0 when none is left). */
+/* The next atom of fixed terms of the cursor, in c->g (0 when none is left). */
 static void cand_ground(const Explorer *x, Candidates *c) {
     uint64_t key = 0;
     uint32_t value = 0;
@@ -916,12 +917,12 @@ static void cand_ground(const Explorer *x, Candidates *c) {
         c->open = false;
         if (!c->every || c->order_at >= x->places.orders) { c->g = 0; return; }
         uint32_t run = x->places.order[c->order_at++];
-        trie_seek(&x->trie, &c->ground, x->view.rows, map_key(run, 1), map_key(run, UINT32_MAX));
+        trie_seek(&x->trie, &c->ground, x->view.atoms, map_key(run, 1), map_key(run, UINT32_MAX));
         c->open = true;
     }
 }
 
-/* Whether the row with unknowns at position i is passed: it holds another
+/* Whether the atom with unknowns at position i is passed: it holds another
  * fixed term at a key's path. */
 static bool cand_passed(const Explorer *x, const Candidates *c, uint32_t i) {
     for (uint32_t l = 0; l < c->keys; l++) {
@@ -933,38 +934,38 @@ static bool cand_passed(const Explorer *x, const Candidates *c, uint32_t i) {
     return false;
 }
 
-/* The canonical order of two rows of the view (by head and length, shape,
+/* The canonical order of two atoms of the view (by head and length, shape,
  * term): whether a (shape sa) comes before b (shape sb). */
-static bool row_before(const TcTerms *t, TcTerm a, TcTerm sa, TcTerm b, TcTerm sb) {
+static bool before_by_shape(const TcTerms *t, TcTerm a, TcTerm sa, TcTerm b, TcTerm sb) {
     int c = head_length_order(t->node, a, b);
     if (c) return c < 0;
     return sa != sb ? sa < sb : a < b;
 }
 
-/* The copies of the row at position i that come before it. */
+/* The copies of the atom at position i that come before it. */
 static uint32_t loose_copy(const View *v, uint32_t i) {
     uint32_t copy = 0;
     while (copy < i && loose_at(v, i - copy - 1) == loose_at(v, i)) copy++;
     return copy;
 }
 
-/* The shape of a row of the view: itself when it is fixed. */
-static TcTerm view_shape(const Explorer *x, TcTerm row) {
-    if (term_node(x->terms, row).ground) return row;
+/* The shape of an atom of the view: itself when it is fixed. */
+static TcTerm view_shape(const Explorer *x, TcTerm atom) {
+    if (term_node(x->terms, atom).ground) return atom;
     for (size_t i = 0; i < x->view.looses; i++)
-        if (loose_at(&x->view, i) == row) return shape_at(&x->view, i);
-    return row;
+        if (loose_at(&x->view, i) == atom) return shape_at(&x->view, i);
+    return atom;
 }
 
 /* The canonical order of two occurrences of the view (section 3): -1, 0 or 1. */
 static int occurrence_order(const Explorer *x, Occurrence a, Occurrence b, TcTerm shape_a, TcTerm shape_b) {
     if (a == b) return 0;
-    TcTerm ra = occurrence_row(a), rb = occurrence_row(b);
+    TcTerm ra = occurrence_atom(a), rb = occurrence_atom(b);
     if (ra == rb) return (a >> 32) < (b >> 32) ? -1 : 1;
-    return row_before(x->terms, ra, shape_a, rb, shape_b) ? -1 : 1;
+    return before_by_shape(x->terms, ra, shape_a, rb, shape_b) ? -1 : 1;
 }
 
-/* Whether the occurrence (its row's shape `shape`) comes before the cursor's
+/* Whether the occurrence (its atom's shape `shape`) comes before the cursor's
  * bound. */
 static bool cand_before(const Explorer *x, const Candidates *c, Occurrence o, TcTerm shape) {
     return c->bound != NO_OCCURRENCE && occurrence_order(x, o, c->bound, shape, c->bound_shape) < 0;
@@ -989,17 +990,17 @@ static Occurrence cand_next(const Explorer *x, Candidates *c) {
 
 /* The shape of the cursor's bound. */
 static void cand_bound_shape(const Explorer *x, Candidates *c) {
-    if (c->bound != NO_OCCURRENCE) c->bound_shape = view_shape(x, occurrence_row(c->bound));
+    if (c->bound != NO_OCCURRENCE) c->bound_shape = view_shape(x, occurrence_atom(c->bound));
 }
 
-/* The rows of the relation (head, length): its rows with unknowns, those with
- * no symbol at their head, and its run's rows of fixed terms.  Its run, or
+/* The atoms of the relation (head, length): its atoms with unknowns, those with
+ * no symbol at their head, and its run's atoms of fixed terms.  Its run, or
  * UINT32_MAX when it has none. */
 static uint32_t cand_relation(const Explorer *x, Candidates *c, uint32_t head, uint32_t length) {
     uint32_t looses = (uint32_t)x->view.looses;
-    for (uint32_t i = 0; i < looses; i++) {   /* the rows with unknowns met, by head and length */
+    for (uint32_t i = 0; i < looses; i++) {   /* the atoms with unknowns met, by head and length */
         uint32_t h = 0, l = 0;
-        row_place(x->terms, loose_at(&x->view, i), &h, &l);
+        place_of_atom(x->terms, loose_at(&x->view, i), &h, &l);
         if (head && h == 0) c->hi[0] = i + 1;
         if (h == head && l == length) {
             if (c->lo[1] == c->hi[1]) c->lo[1] = i;
@@ -1009,12 +1010,12 @@ static uint32_t cand_relation(const Explorer *x, Candidates *c, uint32_t head, u
     uint32_t run = place_find(&x->places, head, length);
     if (run == UINT32_MAX) return run;
     c->open = true;
-    trie_seek(&x->trie, &c->ground, x->view.rows, map_key(run, 1), map_key(run, UINT32_MAX));
+    trie_seek(&x->trie, &c->ground, x->view.atoms, map_key(run, 1), map_key(run, UINT32_MAX));
     return run;
 }
 
-/* The rows `term` (at base) can meet at level 0: those of the relation it
- * walks to, or every row when it walks to a variable or to an expression
+/* The atoms `term` (at base) can meet at level 0: those of the relation it
+ * walks to, or every atom when it walks to a variable or to an expression
  * headed by no symbol. */
 static void cand_open(const Explorer *x, TcTerm term, uint32_t base, Occurrence bound, Candidates *c) {
     const TcTerms *t = x->terms;
@@ -1037,7 +1038,7 @@ static void cand_open(const Explorer *x, TcTerm term, uint32_t base, Occurrence 
     (void)cand_relation(x, c, head, length);
 }
 
-/* The rows probe `probe` meets over the view, its terms walked at base.
+/* The atoms probe `probe` meets over the view, its terms walked at base.
  * False when memory ran out. */
 static bool cand_probe(Explorer *x, uint32_t probe, uint32_t base, Occurrence bound, Candidates *c) {
     const ProgramView *v = &x->program;
@@ -1053,32 +1054,32 @@ static bool cand_probe(Explorer *x, uint32_t probe, uint32_t base, Occurrence bo
         c->key[l] = key;
         c->keys++;
     }
-    if (run == UINT32_MAX || !c->keys || x->view.state == VIEW_BARE) return true;   /* the run's rows */
+    if (run == UINT32_MAX || !c->keys || x->view.state == VIEW_BARE) return true;   /* the run's atoms */
     IndexShape shape = index_shape(v, index);
     uint32_t map = 0, level = shape_kept(&shape, c->keys);   /* a level the index keeps */
-    if (!level) return true;   /* the run's rows */
+    if (!level) return true;   /* the run's atoms */
     TcTerm split_key = 0;
     uint32_t split = index_split(v, index, &split_key), cut = 0;
     if (!place_index(&x->places, index, head, length, split, split_key, &cut) ||
         !state_index(&x->states, &x->trie, &x->places, x->terms, x->view.state, index, &shape, &map))
         return false;
     uint32_t node = keys_node(&x->places, index_root(&x->places, index), &shape, c->key, level);
-    c->open = node != 0;   /* none: no row of fixed terms has these keys */
+    c->open = node != 0;   /* none: no atom of fixed terms has these keys */
     if (node) trie_seek(&x->trie, &c->ground, map, map_key(node, 1), map_key(node, UINT32_MAX));
     return true;
 }
 
-/* The rows a probe meets over the one store of a run by delta, at positions
+/* The atoms a probe meets over the one store of a run by delta, at positions
  * lo .. hi-1 (tcalc_delta.c). */
 static bool delta_probe(Explorer *x, uint32_t probe, uint32_t base, uint32_t lo, uint32_t hi, DeltaCursor *c);
 static uint32_t delta_next(const Explorer *x, DeltaCursor *c);
-static inline TcTerm delta_row(const DeltaStore *s, size_t i) { return s->row[i]; }
+static inline TcTerm delta_atom(const DeltaStore *s, size_t i) { return s->atom[i]; }
 
 /* Whether a check holds at every solution of what the solver now holds, over
- * the rows present (the entry state of the step).  At the most general
- * solution: a row equal to the pattern there matches it at every solution; a
- * row that only unifies with it matches at some solutions and not at others,
- * which no absence, count or census allows. */
+ * the atoms present (the entry state of the step).  At the most general
+ * solution: an atom equal to the pattern there matches it at every solution;
+ * an atom that only unifies with it matches at some solutions and not at
+ * others, which no absence, count or predicate query allows. */
 struct TcDecideScope { Explorer *x; };
 
 TcTerm tc_decide_unknown(TcDecideScope *scope) {
@@ -1094,7 +1095,7 @@ static bool store_spend(Explorer *x) {
     return false;
 }
 
-/* check_holds over the host's store: the rows a cursor yields for the
+/* check_holds over the host's store: the occurrences a cursor yields for the
  * pattern, each imported.  A failure of the store is recorded and fails the
  * check, so the protocol declines and tc_decide reports the failure. */
 static bool store_check_holds(Explorer *x, TcCheck c, uint32_t base, TcTerm pattern) {
@@ -1104,7 +1105,7 @@ static bool store_check_holds(Explorer *x, TcCheck c, uint32_t base, TcTerm patt
     }
     void *cursor = NULL;
     TcStoreStatus s = x->store.open(x->store.store, x->terms, pattern, &cursor);
-    if (s != TC_STORE_ROW) {
+    if (s != TC_STORE_READY) {
         x->store_status = s == TC_STORE_END ? TC_STORE_INVALIDATED : s;
         return false;
     }
@@ -1115,25 +1116,28 @@ static bool store_check_holds(Explorer *x, TcCheck c, uint32_t base, TcTerm patt
         TcOccurrence at = 0;
         if ((s = scope.x->store.next(cursor, &at)) == TC_STORE_END) break;
         TcTerm imported = 0;
-        if (s != TC_STORE_ROW || !store_spend(scope.x) ||
-            (s = scope.x->store.import(scope.x->store.store, &scope, scope.x->terms, at, &imported)) != TC_STORE_ROW) {
-            if (s != TC_STORE_ROW) scope.x->store_status = s;
+        if (s != TC_STORE_READY || !store_spend(scope.x) ||
+            (s = scope.x->store.import(scope.x->store.store, &scope, scope.x->terms, at, &imported)) != TC_STORE_READY) {
+            if (s != TC_STORE_READY) scope.x->store_status = s;
             holds = false;
             break;
         }
-        TcTerm row = resolve(scope.x->terms, &scope.x->solver, imported, 0);
-        if (c.kind != TC_CHECK_ABSENT && row == pattern) { equal++; continue; }
+        TcTerm atom = resolve(scope.x->terms, &scope.x->solver, imported, 0);
+        if (c.kind != TC_CHECK_ABSENT && atom == pattern) {   /* each copy of a counted atom */
+            equal += scope.x->store.copies ? scope.x->store.copies(scope.x->store.store, at) : 1;
+            continue;
+        }
         Mark m = mark(&scope.x->solver);
-        bool meets = unify(scope.x->terms, &scope.x->solver, c.left, base, row, 0);
+        bool meets = unify(scope.x->terms, &scope.x->solver, c.left, base, atom, 0);
         undo(&scope.x->solver, m);
-        if (meets) { holds = false; break; }   /* some solution makes this row match */
+        if (meets) { holds = false; break; }   /* some solution makes this atom match */
     }
     scope.x->store.close(cursor);
     return holds && (c.kind != TC_CHECK_COUNT || equal == c.count);
 }
 
 /* ---- Guards --------------------------------------------------------------
- * A guard reads no row: it is decided on the match's values alone, at the
+ * A guard reads no atom: it is decided on the match's values alone, at the
  * most general solution, which is the decision at every solution.  /= holds
  * when the two sides do not unify (two ground terms: when they are two
  * terms).  < and <= hold when both sides are integers in that order; a side
@@ -1183,20 +1187,21 @@ static bool guard_holds(Explorer *x, TcCheck c, uint32_t base) {
     return c.kind == TC_CHECK_LESS ? order < 0 : order <= 0;
 }
 
-/* A row an absence, a count or a census meets (pattern: its term resolved):
- * counted when it equals the pattern, the check failed (false) when it only
- * unifies with it, which some solution makes a match and another not. */
-static bool check_row(Explorer *x, TcCheck c, uint32_t base, TcTerm pattern, TcTerm at, uint64_t *equal) {
-    TcTerm row = resolve(x->terms, &x->solver, at, 0);
-    if (c.kind != TC_CHECK_ABSENT && row == pattern) { (*equal)++; return true; }
+/* An atom an absence, a count or a predicate query meets (pattern: its term
+ * resolved): counted when it equals the pattern, the check failed (false)
+ * when it only unifies with it, which some solution makes a match and
+ * another not. */
+static bool check_atom(Explorer *x, TcCheck c, uint32_t base, TcTerm pattern, TcTerm at, uint64_t *equal) {
+    TcTerm atom = resolve(x->terms, &x->solver, at, 0);
+    if (c.kind != TC_CHECK_ABSENT && atom == pattern) { (*equal)++; return true; }
     Mark m = mark(&x->solver);
-    bool meets = unify(x->terms, &x->solver, c.left, base, row, 0);
+    bool meets = unify(x->terms, &x->solver, c.left, base, atom, 0);
     undo(&x->solver, m);
     return !meets;
 }
 
 /* Check i of rule r (at base): a guard or an equation on the match's values,
- * or the rows of the store matched that its pattern meets, read by the probe
+ * or the atoms of the store matched that its pattern meets, read by the probe
  * its rule's plans give it (tcalc_plan.c). */
 static bool check_holds(Explorer *x, const TcStoredRule *r, uint32_t i, uint32_t base) {
     TcCheck c = check_at(&x->program, r, i);
@@ -1212,22 +1217,22 @@ static bool check_holds(Explorer *x, const TcStoredRule *r, uint32_t i, uint32_t
     if (x->has_store) return store_check_holds(x, c, base, pattern);
     uint64_t equal = 0;
     uint32_t probe = plan_check_probe(&x->program, r->same, i);
-    if (x->view.state == VIEW_ONE) {   /* the one store's rows */
-        DeltaCursor rows;
-        if (!delta_probe(x, probe, base, 0, (uint32_t)x->delta_store.rows, &rows)) {
+    if (x->view.state == VIEW_ONE) {   /* the one store's atoms */
+        DeltaCursor atoms;
+        if (!delta_probe(x, probe, base, 0, (uint32_t)x->delta_store.atoms, &atoms)) {
             x->solver.failed = true;
             return false;
         }
-        for (uint32_t at; (at = delta_next(x, &rows)) != UINT32_MAX;)
-            if (!check_row(x, c, base, pattern, delta_row(&x->delta_store, at), &equal)) return false;
+        for (uint32_t at; (at = delta_next(x, &atoms)) != UINT32_MAX;)
+            if (!check_atom(x, c, base, pattern, delta_atom(&x->delta_store, at), &equal)) return false;
     } else {
-        Candidates rows;
-        if (!cand_probe(x, probe, base, NO_OCCURRENCE, &rows)) {
+        Candidates atoms;
+        if (!cand_probe(x, probe, base, NO_OCCURRENCE, &atoms)) {
             x->solver.failed = true;
             return false;
         }
-        for (Occurrence o; (o = cand_next(x, &rows)) != NO_OCCURRENCE;)
-            if (!check_row(x, c, base, pattern, occurrence_row(o), &equal)) return false;
+        for (Occurrence o; (o = cand_next(x, &atoms)) != NO_OCCURRENCE;)
+            if (!check_atom(x, c, base, pattern, occurrence_atom(o), &equal)) return false;
     }
     return c.kind != TC_CHECK_COUNT || equal == c.count;
 }
@@ -1253,7 +1258,7 @@ static bool admitted(Explorer *x, const TcStoredRule *r, uint32_t base) {
     return checks_hold(x, r, base) && tells_hold(x, r, base);
 }
 
-/* Appends the made rows of a match (at base) to x->next, closed. */
+/* Appends the made atoms of a match (at base) to x->next, closed. */
 static bool append_made(Explorer *x, const TcStoredRule *r, uint32_t base) {
     CettaKernelMode mode=cetta_kernel_requested();
     if (mode==CETTA_KERNEL_X86) {
@@ -1277,37 +1282,37 @@ static bool append_made(Explorer *x, const TcStoredRule *r, uint32_t base) {
 }
 
 /* ---- The state a firing reaches ---------------------------------------------
- * The view's rows without the occurrences gone, with the made rows x->next,
+ * The view's atoms without the occurrences gone, with the made atoms x->next,
  * all under the solver's present assignments (Core.lean: Firing.result: the
- * taken rows leave, the made rows arrive with new identities, and the
- * information becomes the knowledge).  The rows of fixed terms are the view's
- * map, changed along the paths of the rows that left and arrived (path
- * copying: every other node is shared), its hash sum by their hashes; the rows
+ * taken occurrences leave, the made atoms arrive with new identities, and the
+ * information becomes the knowledge).  The atoms of fixed terms are the view's
+ * map, changed along the paths of the atoms that left and arrived (path
+ * copying: every other node is shared), its hash sum by their hashes; the atoms
  * with unknowns are resolved, those now fixed join the map, the rest are put
  * in canonical form.  With shortcuts checked the state is also computed in
- * full, every row listed, resolved and put in canonical form and a map made of
+ * full, every atom listed, resolved and put in canonical form and a map made of
  * them, and the two compared. */
 
-/* A row of fixed terms leaves (copies UINT32_MAX) or arrives (1) at the state
- * under construction; in a set store a row present arrives as no change.
+/* An atom of fixed terms leaves (copies UINT32_MAX) or arrives (1) at the state
+ * under construction; in a set store an atom present arrives as no change.
  * False when memory ran out. */
-static bool state_change(Explorer *x, TcState *s, TcTerm row, uint32_t copies) {
-    uint32_t run = row_run(&x->places, x->terms, row, true);
+static bool state_change(Explorer *x, TcState *s, TcTerm atom, uint32_t copies) {
+    uint32_t run = run_of_atom(&x->places, x->terms, atom, true);
     if (run == UINT32_MAX) return false;
-    if (copies == 1 && x->how.store == TC_STORE_SET && trie_get(&x->trie, s->rows, map_key(run, row)))
+    if (copies == 1 && x->how.store == TC_STORE_SET && trie_get(&x->trie, s->atoms, map_key(run, atom)))
         return true;
-    if (!map_change(&x->trie, &s->rows, run, row, copies, copies)) return false;
-    s->sum += copies == 1 ? row_hash(row) : 0 - row_hash(row);
+    if (!map_change(&x->trie, &s->atoms, run, atom, copies, copies)) return false;
+    s->sum += copies == 1 ? hash_atom(atom) : 0 - hash_atom(atom);
     s->size += copies;
-    return tc_push_u32(realloc, &x->change, &x->changes, &x->change_cap, row) &&
+    return tc_push_u32(realloc, &x->change, &x->changes, &x->change_cap, atom) &&
            tc_push_u32(realloc, &x->change, &x->changes, &x->change_cap, copies);
 }
 
-/* The changes, each row once with its copies added (none of 0 kept),
- * sorted by row.  False when memory ran out. */
+/* The changes, each atom once with its copies added (none of 0 kept),
+ * sorted by atom.  False when memory ran out. */
 static bool changes_merge(Explorer *x) {
     size_t n = x->changes / 2;
-    for (size_t i = 1; i < n; i++)   /* insertion sort: a firing changes a few rows */
+    for (size_t i = 1; i < n; i++)   /* insertion sort: a firing changes a few atoms */
         for (size_t j = i; j > 0 && x->change[2 * (j - 1)] > x->change[2 * j]; j--)
             for (size_t w = 0; w < 2; w++) {
                 uint32_t tmp = x->change[2 * j + w];
@@ -1335,15 +1340,15 @@ static bool occurrence_gone(const Occurrence *gone, size_t n, Occurrence o) {
     return false;
 }
 
-/* A resolved row arrives: a fixed one at the map, one with unknowns among
+/* A resolved atom arrives: a fixed one at the map, one with unknowns among
  * x->loose_next.  False when memory ran out. */
-static bool state_arrive(Explorer *x, TcState *s, TcTerm row) {
-    if (!row) return false;
-    if (term_node(x->terms, row).ground) return state_change(x, s, row, 1);
-    return tc_push_u32(realloc, &x->loose_next, &x->loose_nexts, &x->loose_next_cap, row);
+static bool state_arrive(Explorer *x, TcState *s, TcTerm atom) {
+    if (!atom) return false;
+    if (term_node(x->terms, atom).ground) return state_change(x, s, atom, 1);
+    return tc_push_u32(realloc, &x->loose_next, &x->loose_nexts, &x->loose_next_cap, atom);
 }
 
-/* Enters the state of the map s.rows (held) and the rows with unknowns
+/* Enters the state of the map s.atoms (held) and the atoms with unknowns
  * x->loose_next (put in canonical form here), made from `parent` by the
  * changes x->change.  UINT32_MAX when memory ran out. */
 static uint32_t state_close(Explorer *x, TcState s, uint32_t parent) {
@@ -1351,7 +1356,7 @@ static uint32_t state_close(Explorer *x, TcState s, uint32_t parent) {
     bool ground = true;
     if (!reserve(&x->shape_next, &x->shape_next_cap, n ? n : 1) ||
         (n && !canonical_form(x->terms, x->loose_next, &n, x->how.store, &ground, x->shape_next))) {
-        trie_release(&x->trie, s.rows);
+        trie_release(&x->trie, s.atoms);
         return UINT32_MAX;
     }
     s.looses = n;
@@ -1363,85 +1368,85 @@ static uint32_t state_close(Explorer *x, TcState s, uint32_t parent) {
     }
     s.parent = parent;
     if (parent == UINT32_MAX) x->changes = 0;
-    else if (!changes_merge(x)) { trie_release(&x->trie, s.rows); return UINT32_MAX; }
-    if (x->trie.failed) { trie_release(&x->trie, s.rows); return UINT32_MAX; }
+    else if (!changes_merge(x)) { trie_release(&x->trie, s.atoms); return UINT32_MAX; }
+    if (x->trie.failed) { trie_release(&x->trie, s.atoms); return UINT32_MAX; }
     return state_enter(&x->states, &x->trie, s, x->loose_next, x->shape_next, x->change,
                        (uint32_t)(x->changes / 2));
 }
 
-/* The state of rows in canonical form (canonical_form), made from no other.
+/* The state of atoms in canonical form (canonical_form), made from no other.
  * UINT32_MAX when memory ran out. */
-static uint32_t state_of_rows(Explorer *x, const TcTerm *rows, uint32_t n) {
+static uint32_t state_of_atoms(Explorer *x, const TcTerm *atoms, uint32_t n) {
     TcState s = {.parent = UINT32_MAX};
     x->changes = 0;
     x->loose_nexts = 0;
     for (uint32_t i = 0; i < n; i++)
-        if (!state_arrive(x, &s, rows[i])) { trie_release(&x->trie, s.rows); return UINT32_MAX; }
+        if (!state_arrive(x, &s, atoms[i])) { trie_release(&x->trie, s.atoms); return UINT32_MAX; }
     return state_close(x, s, UINT32_MAX);
 }
 
-/* The state of `n` rows, in canonical form, entered in the explorer's table;
+/* The state of `n` atoms, in canonical form, entered in the explorer's table;
  * UINT32_MAX when memory ran out. */
 static uint32_t explorer_state(Explorer *x, const TcTerm *given, size_t n) {
-    TcTerm *rows = malloc((n ? n : 1) * sizeof *rows);
+    TcTerm *atoms = malloc((n ? n : 1) * sizeof *atoms);
     uint32_t count = (uint32_t)n, q = UINT32_MAX;
     bool ground;
-    if (!rows) return UINT32_MAX;
+    if (!atoms) return UINT32_MAX;
     if (n) {
-        if (!given) { free(rows); return UINT32_MAX; }
-        memcpy(rows, given, n * sizeof *rows);
+        if (!given) { free(atoms); return UINT32_MAX; }
+        memcpy(atoms, given, n * sizeof *atoms);
     }
-    if (canonical_form(x->terms, rows, &count, x->how.store, &ground, NULL))
-        q = state_of_rows(x, rows, count);
-    free(rows);
+    if (canonical_form(x->terms, atoms, &count, x->how.store, &ground, NULL))
+        q = state_of_atoms(x, atoms, count);
+    free(atoms);
     return q;
 }
 
 /* The successor computed in full (above).  UINT32_MAX when memory ran out. */
 static uint32_t full_successor(Explorer *x, const Occurrence *gone, size_t ngone) {
     x->listed_len = 0;
-    if (!store_rows(&x->trie, &x->places, x->terms, x->view.rows, x->view.loose, x->view.shape,
-                    (uint32_t)x->view.looses, &x->listed, &x->listed_len, &x->listed_cap))
+    if (!store_atoms(&x->trie, &x->places, x->terms, x->view.atoms, x->view.loose, x->view.shape,
+                     (uint32_t)x->view.looses, &x->listed, &x->listed_len, &x->listed_cap))
         return UINT32_MAX;
     size_t kept = 0;
-    for (size_t i = 0; i < x->listed_len; i++) {   /* listed rows: copies adjacent */
+    for (size_t i = 0; i < x->listed_len; i++) {   /* listed atoms: copies adjacent */
         uint32_t copy = 0;
         while (copy < i && x->listed[i - copy - 1] == x->listed[i]) copy++;
         if (occurrence_gone(gone, ngone, occurrence(x->listed[i], copy))) continue;
-        TcTerm row = resolve(x->terms, &x->solver, x->listed[i], 0);
-        if (!row) return UINT32_MAX;
-        x->listed[kept++] = row;
+        TcTerm atom = resolve(x->terms, &x->solver, x->listed[i], 0);
+        if (!atom) return UINT32_MAX;
+        x->listed[kept++] = atom;
     }
     x->listed_len = kept;
     for (size_t i = 0; i < x->next_len; i++) {
-        TcTerm row = resolve(x->terms, &x->solver, x->next[i], 0);
-        if (!row || !tc_push_u32(realloc, &x->listed, &x->listed_len, &x->listed_cap, row)) return UINT32_MAX;
+        TcTerm atom = resolve(x->terms, &x->solver, x->next[i], 0);
+        if (!atom || !tc_push_u32(realloc, &x->listed, &x->listed_len, &x->listed_cap, atom)) return UINT32_MAX;
     }
     uint32_t n = (uint32_t)x->listed_len;
     bool ground;
     if (x->solver.failed || x->terms->failed ||
         !canonical_form(x->terms, x->listed, &n, x->how.store, &ground, NULL))
         return UINT32_MAX;
-    return state_of_rows(x, x->listed, n);
+    return state_of_atoms(x, x->listed, n);
 }
 
 static uint32_t successor_state(Explorer *x, const Occurrence *gone, size_t ngone) {
     if (x->solver.failed || x->terms->failed) return UINT32_MAX;
-    TcState s = {.rows = x->view.rows, .sum = x->view.sum,
+    TcState s = {.atoms = x->view.atoms, .sum = x->view.sum,
                  .size = x->view.size - (uint32_t)x->view.looses};
-    trie_retain(&x->trie, s.rows);
+    trie_retain(&x->trie, s.atoms);
     x->changes = 0;
     x->loose_nexts = 0;
     bool ok = true;
     for (size_t i = 0; ok && i < ngone; i++)
-        if (term_node(x->terms, occurrence_row(gone[i])).ground)
-            ok = state_change(x, &s, occurrence_row(gone[i]), UINT32_MAX);
+        if (term_node(x->terms, occurrence_atom(gone[i])).ground)
+            ok = state_change(x, &s, occurrence_atom(gone[i]), UINT32_MAX);
     for (uint32_t i = 0; ok && i < x->view.looses; i++)
         if (!occurrence_gone(gone, ngone, occurrence(loose_at(&x->view, i), loose_copy(&x->view, i))))
             ok = state_arrive(x, &s, resolve(x->terms, &x->solver, loose_at(&x->view, i), 0));
     for (size_t i = 0; ok && i < x->next_len; i++)
         ok = state_arrive(x, &s, resolve(x->terms, &x->solver, x->next[i], 0));
-    if (!ok || x->solver.failed || x->terms->failed) { trie_release(&x->trie, s.rows); return UINT32_MAX; }
+    if (!ok || x->solver.failed || x->terms->failed) { trie_release(&x->trie, s.atoms); return UINT32_MAX; }
     uint32_t parent = x->view.state < VIEW_ONE ? x->view.state : UINT32_MAX;
     uint32_t q = state_close(x, s, parent);
     if (x->how.shortcuts != TC_SHORTCUTS_CHECKED || q == UINT32_MAX) return q;
@@ -1474,18 +1479,18 @@ static bool record_member(Explorer *x, uint32_t rule, uint32_t total, bool alone
     return tc_push_member(realloc, &x->member, &x->members, &x->member_cap, e);
 }
 
-/* Two matches of one rule that select the same row terms, though not the same
- * rows, are two members of the step (distinct occurrences), with one admission
- * and one successor: a state is a bag of terms.  The members met at a state are
- * kept by rule and row terms, so that a successor is computed once.  The table
- * is a shortcut: a member it cannot hold is computed again, to the same end. */
+/* Two matches of one rule that select the same atom terms, though not the same
+ * occurrences, are two members of the step, with one admission and one
+ * successor: a state is a bag of terms.  The members met at a state are kept by
+ * rule and atom terms, so that a successor is computed once.  The table is a
+ * shortcut: a member it cannot hold is computed again, to the same end. */
 static uint64_t selection_hash(uint32_t rule, const Occurrence *pick, uint32_t total) {
     uint64_t h = (rule + 1) * UINT64_C(0x9E3779B97F4A7C15);
-    for (uint32_t i = 0; i < total; i++) h = (h ^ occurrence_row(pick[i])) * UINT64_C(0x100000001B3);
+    for (uint32_t i = 0; i < total; i++) h = (h ^ occurrence_atom(pick[i])) * UINT64_C(0x100000001B3);
     return h ^ (h >> 29);
 }
 
-/* Whether a member with rule and the row terms of x->pick was met at this
+/* Whether a member with rule and the atom terms of x->pick was met at this
  * state; then *met is that member. */
 static bool known_selection(const Explorer *x, uint32_t rule, uint32_t total, TcMember *met) {
     for (size_t i = x->known_cap ? selection_hash(rule, x->pick, total) & (x->known_cap - 1) : 0;
@@ -1494,7 +1499,7 @@ static bool known_selection(const Explorer *x, uint32_t rule, uint32_t total, Tc
         const Occurrence *other = x->selection + e->start;
         bool same = e->rule == rule;
         for (uint32_t j = 0; same && j < total; j++)
-            same = occurrence_row(other[j]) == occurrence_row(x->pick[j]);
+            same = occurrence_atom(other[j]) == occurrence_atom(x->pick[j]);
         if (same) { *met = *e; return true; }
     }
     return false;
@@ -1532,12 +1537,13 @@ static void forget_members(Explorer *x) {
     x->known_used = 0;
 }
 
-/* Up to symmetry, a match is its rule and the bags of (pattern, row) pairs it
- * takes and reads: which of two identical patterns took which row is not part
- * of it.  So the selections met are those whose rows rise along each run of
- * identical patterns (strictly for takes, which are distinct rows), one per
- * match.  Returns the latest position before k in the same part (take or read)
- * with the same pattern, or UINT32_MAX. */
+/* Up to symmetry, a match is its rule and the bags of (pattern, occurrence)
+ * pairs it takes and reads: which of two identical patterns took which
+ * occurrence is not part of it.  So the selections met are those whose
+ * occurrences rise along each run of identical patterns (strictly for takes,
+ * which are distinct occurrences), one per match.  Returns the latest position
+ * before k in the same part (take or read) with the same pattern, or
+ * UINT32_MAX. */
 static uint32_t identical_before(const Explorer *x, const TcStoredRule *r, uint32_t k) {
     uint32_t first = k < r->takes ? 0 : r->takes;
     TcTerm pattern = pattern_at(&x->program, r, k);
@@ -1553,9 +1559,9 @@ static bool loose_members(TcStep step) {
     return step == TC_STEP_BAG || step == TC_STEP_SYNCHRONOUS || step == TC_STEP_MAXIMAL;
 }
 
-/* The state the match of x->pick reaches on its own: its taken rows gone and
- * its made rows added, under the solver's present assignments.  UINT32_MAX
- * when memory ran out. */
+/* The state the match of x->pick reaches on its own: its taken occurrences
+ * gone and its made atoms added, under the solver's present assignments.
+ * UINT32_MAX when memory ran out. */
 static uint32_t own_successor(Explorer *x, const TcStoredRule *r) {
     x->next_len = 0;
     return append_made(x, r, 0) ? successor_state(x, x->pick, r->takes) : UINT32_MAX;
@@ -1564,15 +1570,16 @@ static uint32_t own_successor(Explorer *x, const TcStoredRule *r) {
 /* ---- Independent firings explored once (step one) -------------------------
  * Two firings are independent at a state p of fixed terms (no unknowns) when
  * their rules are positive (their checks are equations) and their selections
- * fit together: every take a row of its own, every read a row no take takes.
- * The tree's commutation theorems (RuleSyntax/JointFirings/Independent.lean)
- * say what follows: the bag of the two is admitted exactly when each is
- * (admitsOwn_iff_members), and it is a run in either order, ending at the same
- * rows (any_order).  So the two orders of an independent pair end at one state.
+ * fit together: every take an occurrence of its own, every read an occurrence
+ * no take takes.  The tree's commutation theorems
+ * (RuleSyntax/JointFirings/Independent.lean) say what follows: the bag of the
+ * two is admitted exactly when each is (admitsOwn_iff_members), and it is a
+ * run in either order, ending at the same atoms (any_order).  So the two
+ * orders of an independent pair end at one state.
  *
  * The exploration uses this under step one.  Expanding state x, first reached
  * from p by a, a match u admitted at x that is independent of a at p, whose
- * rule and row terms were met at p (reaching p.u) and where a's were met at
+ * rule and atom terms were met at p (reaching p.u) and where a's were met at
  * p.u in turn, reaches what a reached there: the firing is looked up, not made
  * again.  (Only the pairs met at the state x was first reached from are so
  * looked up; those at its other parents are computed.)  The state looked up
@@ -1586,13 +1593,13 @@ static uint64_t fired_hash(uint32_t state, uint32_t rule, const TcTerm *terms, u
     return h ^ (h >> 29);
 }
 
-/* The number of row terms firing k selects: its terms run to the next one's. */
+/* The number of atom terms firing k selects: its terms run to the next one's. */
 static uint32_t fired_terms(const Fired *f, size_t k) {
     size_t end = 4 * (k + 1) < f->firings ? f->firing[4 * (k + 1) + 2] : f->terms;
     return (uint32_t)(end - f->firing[4 * k + 2]);
 }
 
-/* The firing met at `state` by `rule` selecting these row terms, or UINT32_MAX. */
+/* The firing met at `state` by `rule` selecting these atom terms, or UINT32_MAX. */
 static uint32_t fired_find(const Fired *f, uint32_t state, uint32_t rule, const TcTerm *terms,
                            uint32_t n) {
     if (!f->slots) return UINT32_MAX;
@@ -1656,7 +1663,8 @@ static bool fired_first(Fired *f, uint32_t state, uint32_t firing) {
 
 static void fired_free(Fired *f) { free(f->firing); free(f->term); free(f->slot); free(f->first); }
 
-/* The row terms the match decided selects (x->pick), in pattern order, in x->key. */
+/* The atom terms the match decided selects (x->pick), in pattern order, in
+ * x->key. */
 static bool selection_key(Explorer *x, uint32_t total) {
     if (total > x->key_cap) {
         TcTerm *grown = realloc(x->key, total * sizeof *grown);
@@ -1664,13 +1672,13 @@ static bool selection_key(Explorer *x, uint32_t total) {
         x->key = grown;
         x->key_cap = total;
     }
-    for (uint32_t i = 0; i < total; i++) x->key[i] = occurrence_row(x->pick[i]);
+    for (uint32_t i = 0; i < total; i++) x->key[i] = occurrence_atom(x->pick[i]);
     return true;
 }
 
 /* A positive rule (Scope.Positive): its checks are equations and guards,
- * each decided on the match's own values; it has no absence, count or census,
- * which read the rest of the state. */
+ * each decided on the match's own values; it has no absence, count or
+ * predicate query, which read the rest of the state. */
 static bool positive_rule(const ProgramView *v, uint32_t rule) {
     TcStoredRule r = rule_at(v, rule);
     for (uint32_t i = 0; i < r.check_count; i++)
@@ -1678,17 +1686,18 @@ static bool positive_rule(const ProgramView *v, uint32_t rule) {
     return true;
 }
 
-/* How many rows of state q, a state of fixed terms, are the term. */
+/* How many atoms of state q, a state of fixed terms, are the term. */
 static uint32_t state_count(const Explorer *x, uint32_t q, TcTerm term) {
     uint32_t head = 0, length = 0;
-    row_place(x->terms, term, &head, &length);
+    place_of_atom(x->terms, term, &head, &length);
     uint32_t run = place_find(&x->places, head, length);
-    return run == UINT32_MAX ? 0 : trie_get(&x->trie, state_at(&x->states, q).rows, map_key(run, term));
+    return run == UINT32_MAX ? 0 : trie_get(&x->trie, state_at(&x->states, q).atoms, map_key(run, term));
 }
 
-/* Whether two selections of row terms (each a rule's takes, then its reads)
- * fit together in state q: every take a row of its own, every read a row no
- * take takes.  Their joint selection is then enabled as one commit. */
+/* Whether two selections of atom terms (each a rule's takes, then its reads)
+ * fit together in state q: every take an occurrence of its own, every read an
+ * occurrence no take takes.  Their joint selection is then enabled as one
+ * commit. */
 static bool selections_fit(const Explorer *x, uint32_t q, const TcTerm *a, uint32_t a_takes,
                            uint32_t a_total, const TcTerm *b, uint32_t b_takes, uint32_t b_total) {
     for (uint32_t i = 0; i < a_total + b_total; i++) {
@@ -1748,7 +1757,7 @@ static uint32_t remember_firing(Explorer *x, uint32_t total, uint32_t successor)
 }
 
 /* ---- One match decided ---------------------------------------------------
- * A match is a rule (x->fire) and a selection of rows for its patterns
+ * A match is a rule (x->fire) and a selection of occurrences for its patterns
  * (x->pick), unified in the solver.  The order of its decision is the protocol
  * tc_fire, declared in Fire.module and checked by Cesta: the tells and the
  * checks in the order of the ask axis, the trail undone on every path, a match
@@ -1772,9 +1781,9 @@ static bool tc_fire_checks(Explorer *x) {
 static bool tc_fire_checks_first(Explorer *x) { return tc_fire_checks(x); }
 static bool tc_fire_loose(Explorer *x) { return loose_members(x->how.step); }
 
-/* tc_decide's admit: the host commits the rows taken and made.  The buffer the
- * made rows are returned in is reserved first, so that nothing can fail after
- * the host's effects. */
+/* tc_decide's admit: the host commits the occurrences taken and the atoms
+ * made.  The buffer the made atoms are returned in is reserved first, so that
+ * nothing can fail after the host's effects. */
 static bool store_admit_selected(Explorer *x, const TcStoredRule *r,
                                  const TcOccurrence *selected) {
     const TcStoreOps *ops = &x->store;
@@ -1826,7 +1835,7 @@ static bool own_successors_read(TcStep step) { return step == TC_STEP_ONE || ste
 static bool tc_fire_admit(Explorer *x) {
     TcStoredRule r = x->fire;
     if (x->has_store) return store_admit(x, &r);
-    if (x->delta) return append_made(x, &r, 0);   /* one store: its rows made */
+    if (x->delta) return append_made(x, &r, 0);   /* one store: its atoms made */
     uint32_t total = r.takes + r.reads;
     if (!own_successors_read(x->how.step)) {   /* no successor (0), as for a loose member */
         if (!record_member(x, x->fire_rule, total, true, 0, UINT32_MAX)) return false;
@@ -1858,14 +1867,14 @@ static bool tc_fire_admit_loose(Explorer *x) {
 #include "tcalc_fire.generated.h"
 
 /* The match of rule `rule` and the selection x->pick, its patterns unified
- * with its rows: decided, or the decision of the same row terms met before
+ * with its atoms: decided, or the decision of the same atom terms met before
  * reused. */
 static bool decide_selection(Explorer *x, uint32_t rule) {
     TcStoredRule r = rule_at(&x->program, rule);
     uint32_t total = r.takes + r.reads;
     TcMember same = {0};
     x->decided++;
-    if (known_selection(x, rule, total, &same))   /* the same row terms: the same decision */
+    if (known_selection(x, rule, total, &same))   /* the same atom terms: the same decision */
         return record_member(x, rule, total, same.alone, same.successor, same.firing);
     x->fire = r;
     x->fire_rule = rule;
@@ -1874,28 +1883,28 @@ static bool decide_selection(Explorer *x, uint32_t rule) {
 
 /* ---- Running a plan ---------------------------------------------------------
  * A rule's matches are met by running one of its plans (tcalc_plan.c): each
- * probe's rows in turn, each unified with its pattern, each check decided at
+ * probe's atoms in turn, each unified with its pattern, each check decided at
  * its step, the match decided at the end.  This is the one way a rule is run:
  * over a state's view (the matches the discipline can use, each recorded as a
  * member), and over the one store of a run by delta (each match admitted adds
- * the rows it makes; tcalc_delta.c), where the plan entering by pattern d
- * meets d's rows from delta_lo on, the rows before delta_lo for the patterns
- * written before d, and every row for those written after it (the
+ * the atoms it makes; tcalc_delta.c), where the plan entering by pattern d
+ * meets d's atoms from delta_lo on, the atoms before delta_lo for the patterns
+ * written before d, and every atom for those written after it (the
  * semi-naive split).
  *
  * Over a view the matches are those the discipline can use: each one admitted
  * on its own, and for bag, synchronous and maximal also each one whose own
  * information (its matching and its tells) is solvable.  Its takes are
- * distinct rows and a read is never a taken row (Core.lean: Firing.Shapes and
- * Enabled), whatever order the plan meets them in.  Under step one a step is
- * one match and a state is a bag of terms, so two selections that differ only
- * in which copy of a row term they choose reach the same state: at each probe
- * one copy of each row term is tried (a row's copies are met one after
- * another).  The other steps count every copy, since their members are
- * occurrences. */
+ * distinct occurrences and a read is never a taken occurrence
+ * (Core.lean: Firing.Shapes and Enabled), whatever order the plan meets them
+ * in.  Under step one a step is one match and a state is a bag of terms, so
+ * two selections that differ only in which copy of an atom term they choose
+ * reach the same state: at each probe one copy of each atom term is tried (an
+ * atom's copies are met one after another).  The other steps count every copy,
+ * since their members are occurrences. */
 typedef struct {
     uint32_t rule, plan;
-    uint32_t entry;       /* by delta: the pattern the delta's rows enter by; UINT32_MAX: none */
+    uint32_t entry;       /* by delta: the pattern the delta's atoms enter by; UINT32_MAX: none */
     uint32_t delta_lo, size;
     bool checks;          /* the plan's steps decide the checks */
 } PlanRun;
@@ -1911,8 +1920,8 @@ static bool plan_met(const ProgramView *v, uint32_t plan, uint32_t k, uint32_t j
 }
 
 /* Whether occurrence o may not be met by pattern `pattern` at op k: a take
- * meets a row no pattern met before it holds, a read one no take met before
- * it holds. */
+ * meets an occurrence no pattern met before it holds, a read one no take met
+ * before it holds. */
 static bool plan_clash(const Explorer *x, const PlanRun *run, const TcStoredRule *r, uint32_t k, uint32_t pattern,
                        Occurrence o) {
     bool take = pattern < r->takes;
@@ -1924,20 +1933,20 @@ static bool plan_clash(const Explorer *x, const PlanRun *run, const TcStoredRule
     return false;
 }
 
-/* A row the probe at op k meets, as pattern_k's: unified with its pattern
+/* An atom the probe at op k meets, as pattern_k's: unified with its pattern
  * (the unify after the probe), the plan run on from op k + 2.  False when
  * memory ran out. */
-static bool plan_row(Explorer *x, const PlanRun *run, uint32_t k, TcTerm pattern, uint32_t pattern_k,
-                     Occurrence o) {
+static bool plan_atom(Explorer *x, const PlanRun *run, uint32_t k, TcTerm pattern, uint32_t pattern_k,
+                      Occurrence o) {
     Mark m = mark(&x->solver);
     x->met++;
     pick_put(x, pattern_k, o);
-    bool ok = !unify(x->terms, &x->solver, pattern, 0, occurrence_row(o), 0) || plan_from(x, run, k + 2);
+    bool ok = !unify(x->terms, &x->solver, pattern, 0, occurrence_atom(o), 0) || plan_from(x, run, k + 2);
     undo(&x->solver, m);
     return ok && !x->solver.failed;
 }
 
-/* The probe at op k and the unify after it: each row the probe meets, unified
+/* The probe at op k and the unify after it: each atom the probe meets, unified
  * with its pattern, the plan run on from op k + 2. */
 static bool plan_probe(Explorer *x, const PlanRun *run, uint32_t k) {
     TcStoredRule r = rule_at(&x->program, run->rule);
@@ -1952,30 +1961,30 @@ static bool plan_probe(Explorer *x, const PlanRun *run, uint32_t k) {
     }
     Occurrence bound = NO_OCCURRENCE;
     if (!x->delta && x->how.matches == TC_MATCHES_SYMMETRIC) {
-        uint32_t twin = identical_before(x, &r, pattern_k);   /* from the twin's row on (a take: past it) */
+        uint32_t twin = identical_before(x, &r, pattern_k);   /* from the twin's occurrence on (a take: past it) */
         if (twin != UINT32_MAX && plan_met(&x->program, run->plan, k, twin))
             bound = pick_at(x, twin) + (take ? (uint64_t)1 << 32 : 0);
     }
     uint32_t probe = plan_op(&x->program, run->plan, k, 2);
-    if (x->delta) {   /* the one store's rows in the window */
-        DeltaCursor rows;
-        if (!delta_probe(x, probe, 0, lo, hi, &rows)) { x->solver.failed = true; return false; }
-        for (uint32_t at; (at = delta_next(x, &rows)) != UINT32_MAX;)
-            if (!plan_row(x, run, k, pattern, pattern_k, occurrence(delta_row(&x->delta_store, at), 0)))
+    if (x->delta) {   /* the one store's atoms in the window */
+        DeltaCursor atoms;
+        if (!delta_probe(x, probe, 0, lo, hi, &atoms)) { x->solver.failed = true; return false; }
+        for (uint32_t at; (at = delta_next(x, &atoms)) != UINT32_MAX;)
+            if (!plan_atom(x, run, k, pattern, pattern_k, occurrence(delta_atom(&x->delta_store, at), 0)))
                 return false;
         return true;
     }
-    Candidates rows;
-    if (!cand_probe(x, probe, 0, bound, &rows)) { x->solver.failed = true; return false; }
+    Candidates atoms;
+    if (!cand_probe(x, probe, 0, bound, &atoms)) { x->solver.failed = true; return false; }
     bool one = x->how.step == TC_STEP_ONE;
-    TcTerm tried = 0;   /* the row term last tried at this probe */
-    for (Occurrence o; (o = cand_next(x, &rows)) != NO_OCCURRENCE;) {
+    TcTerm tried = 0;   /* the atom term last tried at this probe */
+    for (Occurrence o; (o = cand_next(x, &atoms)) != NO_OCCURRENCE;) {
         if (plan_clash(x, run, &r, k, pattern_k, o)) continue;
         if (one) {
-            if (occurrence_row(o) == tried) continue;   /* another copy of the term just tried */
-            tried = occurrence_row(o);
+            if (occurrence_atom(o) == tried) continue;   /* another copy of the term just tried */
+            tried = occurrence_atom(o);
         }
-        if (!plan_row(x, run, k, pattern, pattern_k, o)) return false;
+        if (!plan_atom(x, run, k, pattern, pattern_k, o)) return false;
     }
     return true;
 }
@@ -2019,14 +2028,18 @@ static bool plan_run(Explorer *x, uint32_t rule, uint32_t entry, uint32_t delta_
     return ok;
 }
 
-/* The order of two members: by rule, then each pattern's occurrence in the
- * canonical order of the view (section 3); -1, 0 or 1. */
+/* The order of two members: by rule, then each pattern's atom in the
+ * structural order of terms (term_order: never by term id, so that the steps
+ * of a state come in one order whatever order its terms were made in, by
+ * whichever store holds them), copies of one atom by their copy; -1, 0 or 1. */
 static int member_order(const Explorer *x, TcMember a, TcMember b) {
     if (a.rule != b.rule) return a.rule < b.rule ? -1 : 1;
     TcStoredRule r = rule_at(&x->program, a.rule);
     for (uint32_t k = 0; k < r.takes + r.reads; k++) {
         Occurrence oa = selection_at(x, a.start + k), ob = selection_at(x, b.start + k);
-        int c = occurrence_order(x, oa, ob, view_shape(x, occurrence_row(oa)), view_shape(x, occurrence_row(ob)));
+        if (oa == ob) continue;
+        TcTerm ra = occurrence_atom(oa), rb = occurrence_atom(ob);
+        int c = ra != rb ? term_order(x->terms, ra, rb) : (oa >> 32) < (ob >> 32) ? -1 : 1;
         if (c) return c;
     }
     return 0;
@@ -2069,7 +2082,7 @@ static bool flat_collect(Explorer *x);
 static void resident_prepare(TcProgram *p);
 static bool resident_collect(Explorer *x,uint32_t rule,const FlatPlan *plan);
 
-/* The matches at the state (rows) the discipline can use, each once. */
+/* The matches at the state (atoms) the discipline can use, each once. */
 static bool collect_members(Explorer *x) {
     forget_members(x);
     if (x->how.backend == TC_BACKEND_X86_FLAT) return flat_collect(x) && members_sort(x);
@@ -2092,17 +2105,18 @@ static bool collect_members(Explorer *x) {
  * 6. Disciplines: which bags of matches are steps
  *
  * A bag commits several matches at once, at one state.  Its members are fitted
- * together: their taken rows are distinct, their openings are jointly fresh
- * (each member has its own frame of locals), and the knowledge with every
- * member's matching and tells is solvable as one.  Absences, counts and census
- * always read the entry state.  Bags are never empty.  The disciplines:
+ * together: their taken occurrences are distinct, their openings are jointly
+ * fresh (each member has its own frame of locals), and the knowledge with
+ * every member's matching and tells is solvable as one.  Absences, counts and
+ * predicate queries always read the entry state.  Bags are never empty.  The
+ * disciplines:
  *
  *   one          bags of one member                      (JointFirings/Singletons)
  *   bag          the joint selection enabled as one commit (no member reads or
- *                takes a row another takes), the checks at every solution of the
- *                joint information                       (Bags: Bag.Admits)
- *   synchronous  each member enabled on its own, so one may read a row another
- *                takes; the checks as for bag            (Bags: Bag.AdmitsSnapshot)
+ *                takes an occurrence another takes), the checks at every
+ *                solution of the joint information       (Bags: Bag.Admits)
+ *   synchronous  each member enabled on its own, so one may read an occurrence
+ *                another takes; the checks as for bag    (Bags: Bag.AdmitsSnapshot)
  *   round        a bag whose members, fired one at a time, reach its
  *                result in every order
  *   every        all the matches of the region at once, jointly enabled, each
@@ -2151,9 +2165,9 @@ static bool bag_push(Bag *b, uint32_t m, uint32_t base) {
            tc_push_u32(realloc, &b->base, &b->blen, &b->bcap, base);
 }
 
-/* Fits member m into the bag: its rows (enabled as the discipline reads it),
- * its matching and, when the bag says so, its tells, solved with the members
- * already in. */
+/* Fits member m into the bag: its occurrences (enabled as the discipline reads
+ * it), its matching and, when the bag says so, its tells, solved with the
+ * members already in. */
 static bool bag_add(Explorer *x, Bag *b, uint32_t m) {
     TcMember e = member_at(x, m);
     TcStoredRule r = rule_at(&x->program, e.rule);
@@ -2168,7 +2182,7 @@ static bool bag_add(Explorer *x, Bag *b, uint32_t m) {
     if (!frame(x, base, &r)) return false;   /* memory ran out: the solver says so */
     for (uint32_t i = 0; i < r.takes + r.reads; i++)   /* the takes, then the reads */
         if (!unify(x->terms, &x->solver, pattern_at(&x->program, &r, i), base,
-                   occurrence_row(selection_at(x, e.start + i)), 0))
+                   occurrence_atom(selection_at(x, e.start + i)), 0))
             return false;
     if (b->tells && !tells_hold(x, &r, base)) return false;
     bool ok = true;
@@ -2225,7 +2239,7 @@ static bool members_taken(Explorer *x, const uint32_t *member, size_t n) {
     return true;
 }
 
-/* The state the bag reaches: the entry rows it leaves, with the rows it made.
+/* The state the bag reaches: the entry atoms it leaves, with the atoms it made.
  * UINT32_MAX when memory ran out. */
 static uint32_t bag_result(Explorer *x, const Bag *b) {
     x->next_len = 0;
@@ -2245,7 +2259,7 @@ static bool view_copy(View *to, const View *from) {
         to->shape[i] = from->shape[i];
     }
     to->looses = from->looses;
-    to->rows = from->rows;
+    to->atoms = from->atoms;
     to->state = from->state;
     to->sum = from->sum;
     to->size = from->size;
@@ -2253,40 +2267,40 @@ static bool view_copy(View *to, const View *from) {
     return true;
 }
 
-/* The rows present partway through a round become the view: the entry view's
- * rows (kept in x->present) without the occurrences gone (x->gone), with the
- * rows made so far (x->next), all resolved, its rows with unknowns in the
+/* The atoms present partway through a round become the view: the entry view's
+ * atoms (kept in x->present) without the occurrences gone (x->gone), with the
+ * atoms made so far (x->next), all resolved, its atoms with unknowns in the
  * order of head, length and term.  The view holds its map; false when memory
  * ran out. */
 static bool present_view(Explorer *x) {
     View *v = &x->view;
-    uint32_t rows = x->present.rows;
-    v->rows = 0;
+    uint32_t atoms = x->present.atoms;
+    v->atoms = 0;
     v->state = VIEW_BARE;
     v->looses = 0;
-    trie_retain(&x->trie, rows);
+    trie_retain(&x->trie, atoms);
     bool ok = true;
     for (size_t i = 0; ok && i < x->gones; i++) {
-        TcTerm row = occurrence_row(x->gone[i]);
-        if (term_node(x->terms, row).ground)
-            ok = map_change(&x->trie, &rows, row_run(&x->places, x->terms, row, true), row, UINT32_MAX, UINT32_MAX);
+        TcTerm atom = occurrence_atom(x->gone[i]);
+        if (term_node(x->terms, atom).ground)
+            ok = map_change(&x->trie, &atoms, run_of_atom(&x->places, x->terms, atom, true), atom, UINT32_MAX, UINT32_MAX);
     }
     size_t entry = x->present.looses;
     for (size_t i = 0; ok && i < entry + x->next_len; i++) {
-        TcTerm row = i < entry ? loose_at(&x->present, i) : x->next[i - entry];
-        if (i < entry && occurrence_gone(x->gone, x->gones, occurrence(row, loose_copy(&x->present, (uint32_t)i))))
+        TcTerm atom = i < entry ? loose_at(&x->present, i) : x->next[i - entry];
+        if (i < entry && occurrence_gone(x->gone, x->gones, occurrence(atom, loose_copy(&x->present, (uint32_t)i))))
             continue;
-        row = resolve(x->terms, &x->solver, row, 0);
-        if (!row) { ok = false; break; }
-        if (term_node(x->terms, row).ground) {
-            uint32_t run = row_run(&x->places, x->terms, row, true);
-            ok = run != UINT32_MAX && map_change(&x->trie, &rows, run, row, 1, 1);
+        atom = resolve(x->terms, &x->solver, atom, 0);
+        if (!atom) { ok = false; break; }
+        if (term_node(x->terms, atom).ground) {
+            uint32_t run = run_of_atom(&x->places, x->terms, atom, true);
+            ok = run != UINT32_MAX && map_change(&x->trie, &atoms, run, atom, 1, 1);
             continue;
         }
         ok = view_room(v, v->looses + 1);
-        if (ok) { v->loose[v->looses] = row; v->shape[v->looses] = row; v->looses++; }
+        if (ok) { v->loose[v->looses] = atom; v->shape[v->looses] = atom; v->looses++; }
     }
-    v->rows = rows;
+    v->atoms = atoms;
     if (!ok) return false;
     const TcNode *nodes = x->terms->node;
     for (size_t i = 1; i < v->looses; i++)   /* by head, length and term (no shapes: a check reads no order) */
@@ -2316,12 +2330,12 @@ static uint32_t run_in_order(Explorer *x, const RunOrder *b, const uint32_t *ord
             ok = !occurrence_gone(x->gone, x->gones, pick[i]);
         for (uint32_t i = 0; ok && i < rule.takes + rule.reads; i++)   /* the takes, then the reads */
             ok = unify(x->terms, &x->solver, pattern_at(&x->program, &rule, i), base,
-                       occurrence_row(pick[i]), 0);
-        if (ok) {   /* the checks read the rows present now, the entry view kept aside */
+                       occurrence_atom(pick[i]), 0);
+        if (ok) {   /* the checks read the atoms present now, the entry view kept aside */
             if (!view_copy(&x->present, &x->view)) return UINT32_MAX;
             bool built = present_view(x);
             ok = built && admitted(x, &rule, base);
-            uint32_t present = x->view.rows;
+            uint32_t present = x->view.atoms;
             bool restored = view_copy(&x->view, &x->present);
             trie_release(&x->trie, present);
             if (!built || !restored) return UINT32_MAX;
@@ -2602,26 +2616,26 @@ static bool successors(Explorer *x, Successors *out) {
  * step to.  Only the states a step reaches are expanded, listed and counted.)
  * A state with no step is an outcome.  The steps found are kept, so that a
  * cycle among the states reached, an infinite run, is reported and not hidden
- * by visiting each state once.  In a set store, a firing that only adds rows
+ * by visiting each state once.  In a set store, a firing that only adds atoms
  * already present changes nothing, and is no step.
  * ====================================================================== */
 
 /* ---- Programs that propagate ----------------------------------------------
  * A program propagates when its rules only read and make: no takes, no
- * tells, every check an equation or a guard, every local of a made row or a
+ * tells, every check an equation or a guard, every local of a made atom or a
  * check one of a read pattern (RuleSyntax/SetStoreSyntax: Propagates).  A
  * guard, like an equation, only filters matches: it is decided on the
  * match's values alone.  Then, at a state of fixed terms, whether a rule
- * matches some rows depends on those rows alone, and the rows it makes are
+ * matches some atoms depends on those atoms alone, and the atoms it makes are
  * fixed terms.  Under step every over a set store, from a state of fixed
  * terms, every state of the run holds the one before: the run is kept in one
- * store, and each step after the first meets only the matches that read a
- * row the step before added (tcalc_delta.c).  Not when a rule takes (a row it
- * took can be made again), tells, or asks an absence, a count or a census
- * (they read the whole state); nor in a multiset store, where a firing that
- * makes a row again adds a copy of it; nor under another discipline, whose
- * step need not fire every match; nor from a state with unknowns, which a
- * read may decide, changing rows: those runs are explored state by state. */
+ * store, and each step after the first meets only the matches that read an
+ * atom the step before added (tcalc_delta.c).  Not when a rule takes (an atom it
+ * took can be made again), tells, or asks an absence, a count or a predicate
+ * query (they read the whole state); nor in a multiset store, where a firing
+ * that makes an atom again adds a copy of it; nor under another discipline,
+ * whose step need not fire every match; nor from a state with unknowns, which
+ * a read may decide, changing atoms: those runs are explored state by state. */
 
 /* Whether the rule propagates (above). */
 static bool rule_propagates(const Explorer *x, uint32_t rule) {
@@ -2645,7 +2659,7 @@ static bool rule_propagates(const Explorer *x, uint32_t rule) {
 
 /* Whether the run is kept in one store (above): the program propagates, the
  * interpretation is step every over a set store on the C backend, and the
- * initial rows are fixed terms. */
+ * initial atoms are fixed terms. */
 static bool delta_admits(const Explorer *x, const TcTerm *initial, size_t initials) {
     if (x->how.step != TC_STEP_EVERY || x->how.store != TC_STORE_SET || x->how.backend != TC_BACKEND_C)
         return false;
@@ -2667,24 +2681,24 @@ static bool expand(Explorer *x, uint32_t q, Successors *next) {
 /* Lists state q of the table (list_state). */
 static bool list_table_state(TcOutcomes *o, const Explorer *x, uint32_t q, bool ambiguous, uint64_t matches) {
     TcState s = state_at(&x->states, q);
-    return list_state(o, &x->trie, &x->places, x->terms, s.rows, x->states.loose + s.loose,
+    return list_state(o, &x->trie, &x->places, x->terms, s.atoms, x->states.loose + s.loose,
                       x->states.shape + s.loose, s.looses, ambiguous, matches);
 }
 
-/* The structural order of states a and b (rows_order), their rows listed in
+/* The structural order of states a and b (atoms_order), their atoms listed in
  * x->listed.  -2 when memory ran out. */
 static int state_order(Explorer *x, uint32_t a, uint32_t b) {
     TcState sa = state_at(&x->states, a), sb = state_at(&x->states, b);
     x->listed_len = 0;
-    if (!store_rows(&x->trie, &x->places, x->terms, sa.rows, x->states.loose + sa.loose,
-                    x->states.shape + sa.loose, sa.looses, &x->listed, &x->listed_len, &x->listed_cap))
+    if (!store_atoms(&x->trie, &x->places, x->terms, sa.atoms, x->states.loose + sa.loose,
+                     x->states.shape + sa.loose, sa.looses, &x->listed, &x->listed_len, &x->listed_cap))
         return -2;
     size_t na = x->listed_len;
-    if (!store_rows(&x->trie, &x->places, x->terms, sb.rows, x->states.loose + sb.loose,
-                    x->states.shape + sb.loose, sb.looses, &x->listed, &x->listed_len, &x->listed_cap) ||
+    if (!store_atoms(&x->trie, &x->places, x->terms, sb.atoms, x->states.loose + sb.loose,
+                     x->states.shape + sb.loose, sb.looses, &x->listed, &x->listed_len, &x->listed_cap) ||
         !x->listed)
         return -2;
-    return rows_order(x->terms, x->listed, (uint32_t)na, (uint32_t)(x->listed_len - na));
+    return atoms_order(x->terms, x->listed, (uint32_t)na, (uint32_t)(x->listed_len - na));
 }
 
 /* The k-th of n states in the structural order of states: the least by a scan
@@ -2712,14 +2726,14 @@ static bool nth_least_state(Explorer *x, uint32_t *states, size_t n, size_t k, u
     return true;
 }
 
-/* Whether state q holds a halt row, its rows listed in x->listed: 1, 0, or
+/* Whether state q holds a halt atom, its atoms listed in x->listed: 1, 0, or
  * -1 when memory ran out. */
 static int state_halted(Explorer *x, uint32_t q) {
     if (!x->program.halts) return 0;
     TcState s = state_at(&x->states, q);
     x->listed_len = 0;
-    if (!store_rows(&x->trie, &x->places, x->terms, s.rows, x->states.loose + s.loose,
-                    x->states.shape + s.loose, s.looses, &x->listed, &x->listed_len, &x->listed_cap))
+    if (!store_atoms(&x->trie, &x->places, x->terms, s.atoms, x->states.loose + s.loose,
+                     x->states.shape + s.loose, s.looses, &x->listed, &x->listed_len, &x->listed_cap))
         return -1;
     int halted = 0;
     for (size_t i = 0; !halted && i < x->listed_len; i++)
@@ -2752,7 +2766,7 @@ static bool run_path(Explorer *x, TcOutcomes *o, uint32_t q, bool *finished) {
         return false;
     }
     int halted = state_halted(x, q);
-    if (halted) {   /* a halt row: the run ends here */
+    if (halted) {   /* a halt atom: the run ends here */
         *finished = halted > 0;
         run_visits_free(&visits);
         return halted > 0;
@@ -2786,7 +2800,7 @@ static bool run_path(Explorer *x, TcOutcomes *o, uint32_t q, bool *finished) {
         if (again) { o->cyclic = true; *finished = true; break; }
         if (!(ok = list_table_state(o, x, q, false, 0))) break;
         int stop = state_halted(x, q);
-        if (stop) { ok = stop > 0; *finished = ok; break; }   /* a halt row: the run ends here */
+        if (stop) { ok = stop > 0; *finished = ok; break; }   /* a halt atom: the run ends here */
         if (!(ok = expand(x, q, &next)) || next.budget_out) break;
     }
     run_visits_free(&visits);
@@ -2806,11 +2820,11 @@ static bool explorer_start(Explorer *x) {
     return flat_start(x);
 }
 
-/* Releases the exploration's storage; every map of rows goes with the pool. */
+/* Releases the exploration's storage; every map of atoms goes with the pool. */
 static void explorer_free(Explorer *x) {
     free(x->member); free(x->selection); free(x->next); free(x->known); free(x->pick);
     free(x->plans); free(x->flat_words); free(x->key);
-    free(x->batch_cursor); free(x->batch_output); free(x->batch_row); free(x->batch_occurrence);
+    free(x->batch_cursor); free(x->batch_output); free(x->batch_atom); free(x->batch_occurrence);
     free(x->view.loose); free(x->view.shape); free(x->present.loose); free(x->present.shape);
     free(x->loose_next); free(x->shape_next); free(x->change); free(x->gone); free(x->listed);
     occurrences_free(&x->taken); occurrences_free(&x->read);
@@ -2831,7 +2845,7 @@ typedef struct {
 } Exploration;
 
 /* Expands state q: its successors are its steps, and q is listed when it has
- * none (an outcome), when it holds a halt row (an outcome, not expanded) or
+ * none (an outcome), when it holds a halt atom (an outcome, not expanded) or
  * when it is ambiguous (unique). */
 static RunExpansion explore_state(void *lane, uint32_t q, RunGraph *g) {
     Exploration *e = lane;
@@ -2868,9 +2882,9 @@ static RunExpansion explore_state(void *lane, uint32_t q, RunGraph *g) {
 /* The work an exploration counted (tcalc_core.h), into its outcomes. */
 static void count_work(TcOutcomes *o, const Explorer *x) {
     o->unifications = x->solver.unifications;
-    o->rows_met = x->met;
+    o->atoms_met = x->met;
     o->matches = x->decided;
-    o->rows_stored = x->trie.held + x->states.looses + x->delta_store.rows;
+    o->atoms_stored = x->trie.held + x->states.looses + x->delta_store.atoms;
     o->patterns_tried = x->tried;
     o->identity_work = x->trie.compared + x->states.compared;
     o->indexes = x->places.met;
@@ -2890,8 +2904,8 @@ TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how) {
     Explorer x = {.terms = program->terms, .program = program_view(program),
                   .how = *how, .budget = {.limit = how->budget}};
     bool ok = planned && explorer_start(&x), finished = false;
-    if (ok && delta_admits(&x, program->row, program->rows)) {   /* one store, by delta */
-        ok = delta_run(&x, program->row, program->rows, o, &finished);
+    if (ok && delta_admits(&x, program->atom, program->atoms)) {   /* one store, by delta */
+        ok = delta_run(&x, program->atom, program->atoms, o, &finished);
         o->finished = ok && finished;
         o->disagreed = x.disagreed;
         o->work = x.budget.spent;
@@ -2912,7 +2926,7 @@ TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how) {
         o->memory_ok = memory_ok;
         return o;
     }
-    uint32_t initial = explorer_state(&x, program->row, program->rows);
+    uint32_t initial = explorer_state(&x, program->atom, program->atoms);
     if (initial == UINT32_MAX) {
         o->finished = false;
         o->decider_failed = x.flat_failed;
@@ -2966,11 +2980,11 @@ TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how) {
 }
 
 TcOutcomes *tc_successors(TcProgram *program, const TcInterpretation *how,
-                          const TcTerm *rows, size_t n) {
+                          const TcTerm *atoms, size_t n) {
     if (n) {
-        if (!rows || !row_term_ok(program->terms, rows[0])) return NULL;
+        if (!atoms || !state_term_ok(program->terms, atoms[0])) return NULL;
         for (size_t i = 1; i < n; i++)
-            if (!row_term_ok(program->terms, rows[i])) return NULL;
+            if (!state_term_ok(program->terms, atoms[i])) return NULL;
     }
     TcOutcomes *o = calloc(1, sizeof *o);
     if (!o) return NULL;
@@ -2996,7 +3010,7 @@ TcOutcomes *tc_successors(TcProgram *program, const TcInterpretation *how,
         return o; \
     }
     if (!ok) TC_SUCCESSORS_RETURN();
-    uint32_t q = explorer_state(&x, rows, n);
+    uint32_t q = explorer_state(&x, atoms, n);
     if (q == UINT32_MAX) { ok = false; TC_SUCCESSORS_RETURN(); }
     if (!spend(&x)) TC_SUCCESSORS_RETURN();   /* unfinished, not a failure */
     expanded = true;
@@ -3025,8 +3039,8 @@ TcOutcomes *tc_successors(TcProgram *program, const TcInterpretation *how,
 }
 
 int tc_quiescent(TcProgram *program, const TcInterpretation *how,
-                 const TcTerm *rows, size_t n) {
-    TcOutcomes *o = tc_successors(program, how, rows, n);
+                 const TcTerm *atoms, size_t n) {
+    TcOutcomes *o = tc_successors(program, how, atoms, n);
     if (!o) return -1;
     if (!o->memory_ok || !o->finished) { tc_outcomes_free(o); return -1; }
     int quiescent = o->outcomes == 0;   /* an ambiguous state of unique has no step either */
@@ -3034,15 +3048,15 @@ int tc_quiescent(TcProgram *program, const TcInterpretation *how,
     return quiescent;
 }
 
-TcTerm *tc_canonical_key(TcTerms *terms, const TcTerm *rows, size_t n, TcStore store,
+TcTerm *tc_canonical_key(TcTerms *terms, const TcTerm *atoms, size_t n, TcStore store,
                          size_t *count) {
     for (size_t i = 0; i < n; i++)
-        if (!row_term_ok(terms, rows[i])) return NULL;
+        if (!state_term_ok(terms, atoms[i])) return NULL;
     TcTerm *key = malloc((n ? n : 1) * sizeof *key);
     uint32_t m = (uint32_t)n;
     bool ground;
     if (!key) return NULL;
-    if (n) memcpy(key, rows, n * sizeof *key);
+    if (n) memcpy(key, atoms, n * sizeof *key);
     if (!canonical_form(terms, key, &m, store, &ground, NULL) || terms->failed) { free(key); return NULL; }
     *count = m;
     return key;
@@ -3075,25 +3089,25 @@ static bool selection_enabled(const TcOccurrence *selected, uint32_t takes, size
     return true;
 }
 
-static TcDecision match_row(Explorer *x, TcTerm pattern, TcOccurrence occurrence) {
+static TcDecision match_occurrence(Explorer *x, TcTerm pattern, TcOccurrence occurrence) {
     if (!store_spend(x)) return store_decision(x->store_status);
-    TcTerm row = 0;
-    TcStoreStatus (*import_row)(void *, TcDecideScope *, TcTerms *, TcOccurrence, TcTerm *) =
+    TcTerm atom = 0;
+    TcStoreStatus (*import_atom)(void *, TcDecideScope *, TcTerms *, TcOccurrence, TcTerm *) =
         x->store.import;
-    if (!import_row) return TC_DECIDED_INVALIDATED;
+    if (!import_atom) return TC_DECIDED_INVALIDATED;
     const void *store = x->store.store;
     TcTerms *terms = x->terms;
     TcStoreStatus status;
     {
         TcDecideScope scope = {x};
-        status = import_row((void *)store, &scope, terms, occurrence, &row);
+        status = import_atom((void *)store, &scope, terms, occurrence, &atom);
     }
-    if (status != TC_STORE_ROW) return store_decision(status);
-    if (unify(x->terms, &x->solver, pattern, 0, row, 0)) return TC_DECIDED_ADMITTED;
+    if (status != TC_STORE_READY) return store_decision(status);
+    if (unify(x->terms, &x->solver, pattern, 0, atom, 0)) return TC_DECIDED_ADMITTED;
     return x->solver.failed || x->terms->failed ? TC_DECIDED_NO_MEMORY : TC_DECIDED_DECLINED;
 }
 
-/* The match itself: the selected rows imported and unified with the rule's
+/* The match itself: the selected atoms imported and unified with the rule's
  * patterns, then the protocol tc_fire, whose admit hook commits through the
  * store (tc_fire_admit). */
 static TcDecision decide_match(Explorer *x, uint32_t rule,
@@ -3110,9 +3124,9 @@ static TcDecision decide_match(Explorer *x, uint32_t rule,
     if (total) {
       if (!selected) return TC_DECIDED_DECLINED;
       for (uint32_t k = 0; k < total; k++) {
-        TcTerm row = 0;
+        TcTerm atom = 0;
         if (!store_spend(x)) return store_decision(x->store_status);
-        TcStoreStatus (*import_row)(void *, TcDecideScope *, TcTerms *, TcOccurrence, TcTerm *) =
+        TcStoreStatus (*import_atom)(void *, TcDecideScope *, TcTerms *, TcOccurrence, TcTerm *) =
             x->store.import;
         const void *store = x->store.store;
         TcTerms *terms = x->terms;
@@ -3120,17 +3134,17 @@ static TcDecision decide_match(Explorer *x, uint32_t rule,
         TcStoreStatus s;
         {
             TcDecideScope scope = {x};
-            s = import_row((void *)store, &scope, terms, occurrence, &row);
+            s = import_atom((void *)store, &scope, terms, occurrence, &atom);
         }
-        if (s != TC_STORE_ROW) return store_decision(s);
-        if (!unify(x->terms, &x->solver, pattern_at(&x->program, &r, k), 0, row, 0))
+        if (s != TC_STORE_READY) return store_decision(s);
+        if (!unify(x->terms, &x->solver, pattern_at(&x->program, &r, k), 0, atom, 0))
             return x->solver.failed || x->terms->failed ? TC_DECIDED_NO_MEMORY : TC_DECIDED_DECLINED;
       }
     }
     x->fire = r;
     x->fire_rule = rule;
     tc_fire_outcome out = tc_fire(x);
-    if (x->store_status != TC_STORE_ROW) return store_decision(x->store_status);
+    if (x->store_status != TC_STORE_READY) return store_decision(x->store_status);
     if (out == tc_fire_answered) return commit_decision(x->commit);
     if (out == tc_fire_declined)
         return x->solver.failed || x->terms->failed ? TC_DECIDED_NO_MEMORY : TC_DECIDED_DECLINED;
@@ -3155,14 +3169,14 @@ TcDecision tc_decide(TcProgram *p, uint32_t rule, const TcInterpretation *how,
     x.store = *ops;
     x.has_store = true;
     x.selected = selected;
-    x.store_status = TC_STORE_ROW;
+    x.store_status = TC_STORE_READY;
     x.commit = TC_COMMIT_NO_MEMORY;
     x.terms->decided_len = 0;
     TcDecision d = decide_match(&x, rule, selected, nselected);
     if (d == TC_DECIDED_ADMITTED) {
         const TcTerm *decided = x.terms->decided;
         size_t decided_len = x.terms->decided_len;
-        explorer_free(&x);                        /* T's table back, decided rows with it */
+        explorer_free(&x);                        /* T's table back, decided atoms with it */
         *made = decided;
         *nmade = decided_len;
         return d;
@@ -3174,14 +3188,14 @@ TcDecision tc_decide(TcProgram *p, uint32_t rule, const TcInterpretation *how,
 static TcDecision find_selection(Explorer *x, const TcStoredRule *r,
                                   TcOccurrence *selected, uint32_t leg);
 
-static TcDecision find_with_row(Explorer *x, const TcStoredRule *r,
-                                 TcOccurrence *selected, uint32_t leg, TcTerm pattern, TcOccurrence row) {
+static TcDecision find_with_atom(Explorer *x, const TcStoredRule *r,
+                                 TcOccurrence *selected, uint32_t leg, TcTerm pattern, TcOccurrence occurrence) {
     for (uint32_t i = 0; i < leg; i++)
-        if (i < r->takes && selected[i] == row) return TC_DECIDED_DECLINED;
+        if (i < r->takes && selected[i] == occurrence) return TC_DECIDED_DECLINED;
     Mark before = mark(&x->solver);
-    TcDecision result = match_row(x, pattern, row);
+    TcDecision result = match_occurrence(x, pattern, occurrence);
     if (result == TC_DECIDED_ADMITTED) {
-        selected[leg] = row;
+        selected[leg] = occurrence;
         result = find_selection(x, r, selected, leg + 1);
     }
     if (result != TC_DECIDED_ADMITTED) undo(&x->solver, before);
@@ -3192,7 +3206,7 @@ static TcDecision find_selection(Explorer *x, const TcStoredRule *r,
                                   TcOccurrence *selected, uint32_t leg) {
     if (leg == r->takes + r->reads) {
         if (admitted(x, r, 0)) return TC_DECIDED_ADMITTED;
-        if (x->store_status != TC_STORE_ROW) return store_decision(x->store_status);
+        if (x->store_status != TC_STORE_READY) return store_decision(x->store_status);
         return x->solver.failed || x->terms->failed ? TC_DECIDED_NO_MEMORY : TC_DECIDED_DECLINED;
     }
     TcTerm pattern = pattern_at(&x->program, r, leg);
@@ -3205,17 +3219,17 @@ static TcDecision find_selection(Explorer *x, const TcStoredRule *r,
 
     void *cursor = NULL;
     TcStoreStatus status = open(x->store.store, x->terms, probe, &cursor);
-    if (status != TC_STORE_ROW) return store_decision(status);
+    if (status != TC_STORE_READY) return store_decision(status);
     TcDecision result = TC_DECIDED_DECLINED;
     do {
-        TcOccurrence row = 0;
-        status = next(cursor, &row);
+        TcOccurrence occurrence = 0;
+        status = next(cursor, &occurrence);
         if (status == TC_STORE_END) break;
-        if (status != TC_STORE_ROW) {
+        if (status != TC_STORE_READY) {
             result = store_decision(status);
             break;
         }
-        result = find_with_row(x, r, selected, leg, pattern, row);
+        result = find_with_atom(x, r, selected, leg, pattern, occurrence);
     } while (result == TC_DECIDED_DECLINED);
     close(cursor);
     return result;
@@ -3224,7 +3238,7 @@ static TcDecision find_selection(Explorer *x, const TcStoredRule *r,
 static TcDecision find_ready(Explorer *x, const TcStoredRule *r, TcOccurrence *selected,
                              bool fixed, TcOccurrence first) {
     if (!frame(x, 0, r)) return TC_DECIDED_NO_MEMORY;
-    if (fixed) return find_with_row(x, r, selected, 0, pattern_at(&x->program, r, 0), first);
+    if (fixed) return find_with_atom(x, r, selected, 0, pattern_at(&x->program, r, 0), first);
     return find_selection(x, r, selected, 0);
 }
 
@@ -3249,7 +3263,7 @@ TcDecision tc_find_firing_traced(TcProgram *p, uint32_t rule, const TcInterpreta
     one.backend = TC_BACKEND_C;
     Explorer x = {.terms = p->terms, .program = program_view(p), .how = one,
                   .budget = {.limit = one.budget}, .has_store = true,
-                  .store_status = TC_STORE_ROW, .commit = TC_COMMIT_NO_MEMORY};
+                  .store_status = TC_STORE_READY, .commit = TC_COMMIT_NO_MEMORY};
     x.store = *ops;
     TcStoredRule r = rule_at(&x.program, rule);
     size_t total = (size_t)r.takes + r.reads;
@@ -3271,5 +3285,108 @@ TcDecision tc_find_firing_traced(TcProgram *p, uint32_t rule, const TcInterpreta
 TcDecision tc_find_firing(TcProgram *p, uint32_t rule, const TcInterpretation *how,
                           const TcStoreOps *ops, const TcOccurrence *first) {
     return tc_find_firing_traced(p, rule, how, ops, first, NULL);
+}
+
+/* ---- Every firing of a rule over a host's store ----------------------------
+ * The search of tc_find_firing, gone on after each admitted selection: each
+ * is committed through the host when met, and the bindings it made are
+ * undone before the next atom is tried.  A step is one match and a state is a
+ * bag of terms, so at each pattern one copy of each atom term is tried: the
+ * first of the copies a cursor lists one after another (plan_probe does the
+ * same over the explorer's own views).  A host that lists an atom's copies
+ * apart has its selections met more than once, each with the same result. */
+static TcDecision firings_selection(Explorer *x, const TcStoredRule *r, TcOccurrence *selected,
+                                    uint32_t leg, uint64_t *count) {
+    if (leg == r->takes + r->reads) {
+        Mark before = mark(&x->solver);
+        TcDecision result = TC_DECIDED_DECLINED;
+        if (admitted(x, r, 0)) {
+            if (!store_admit_selected(x, r, selected)) result = TC_DECIDED_NO_MEMORY;
+            else if (x->commit == TC_COMMIT_DONE) (*count)++;
+            else if (x->commit != TC_COMMIT_REFUSED) result = commit_decision(x->commit);
+        } else if (x->store_status != TC_STORE_READY) result = store_decision(x->store_status);
+        else if (x->solver.failed || x->terms->failed) result = TC_DECIDED_NO_MEMORY;
+        undo(&x->solver, before);
+        return result;
+    }
+    TcTerm pattern = pattern_at(&x->program, r, leg);
+    TcStoreStatus (*open)(void *, const TcTerms *, TcTerm, void **) = x->store.open;
+    TcStoreStatus (*next)(void *, TcOccurrence *) = x->store.next;
+    void (*close)(void *) = x->store.close;
+    TcStoreStatus (*import_atom)(void *, TcDecideScope *, TcTerms *, TcOccurrence, TcTerm *) =
+        x->store.import;
+    uint64_t (*copies)(void *, TcOccurrence) = x->store.copies;
+    if (!open || !next || !close || !import_atom) return TC_DECIDED_INVALIDATED;
+    TcTerm probe = resolve(x->terms, &x->solver, pattern, 0);
+    if (!probe || x->solver.failed || x->terms->failed) return TC_DECIDED_NO_MEMORY;
+    void *cursor = NULL;
+    TcStoreStatus status = open(x->store.store, x->terms, probe, &cursor);
+    if (status != TC_STORE_READY) return store_decision(status);
+    TcDecision result = TC_DECIDED_DECLINED;
+    TcTerm tried = 0;   /* the atom term last tried at this pattern */
+    for (;;) {
+        TcOccurrence at = 0;
+        status = next(cursor, &at);
+        if (status == TC_STORE_END) break;
+        if (status != TC_STORE_READY) { result = store_decision(status); break; }
+        uint64_t held = 0;   /* the copies of the atom the takes before this pattern hold */
+        for (uint32_t i = 0; i < leg && i < r->takes; i++) held += selected[i] == at;
+        if (held && held >= (copies ? copies((void *)x->store.store, at) : 1)) continue;   /* none left */
+        if (!store_spend(x)) { result = store_decision(x->store_status); break; }
+        Mark before = mark(&x->solver);
+        TcTerm atom = 0;
+        const void *store = x->store.store;
+        TcTerms *terms = x->terms;
+        {
+            TcDecideScope scope = {x};
+            status = import_atom((void *)store, &scope, terms, at, &atom);
+        }
+        if (status != TC_STORE_READY) { undo(&x->solver, before); result = store_decision(status); break; }
+        if (atom == tried) { undo(&x->solver, before); continue; }   /* another copy of it */
+        tried = atom;
+        if (unify(x->terms, &x->solver, pattern, 0, atom, 0)) {
+            selected[leg] = at;
+            result = firings_selection(x, r, selected, leg + 1, count);
+        } else if (x->solver.failed || x->terms->failed) {
+            result = TC_DECIDED_NO_MEMORY;
+        }
+        undo(&x->solver, before);
+        if (result != TC_DECIDED_DECLINED) break;
+    }
+    close(cursor);
+    return result;
+}
+
+static TcDecision firings_ready(Explorer *x, const TcStoredRule *r, TcOccurrence *selected,
+                                uint64_t *count) {
+    if (!frame(x, 0, r)) return TC_DECIDED_NO_MEMORY;
+    return firings_selection(x, r, selected, 0, count);
+}
+
+TcDecision tc_find_firings(TcProgram *p, uint32_t rule, const TcInterpretation *how,
+                           const TcStoreOps *ops, uint64_t *count) {
+    if (!count) return TC_DECIDED_DECLINED;
+    *count = 0;
+    if (!p || !how || !ops || rule >= p->rules ||
+        !ops->open || !ops->next || !ops->close || !ops->import || !ops->commit)
+        return TC_DECIDED_DECLINED;
+    TcInterpretation one = *how;
+    one.step = TC_STEP_ONE;
+    one.backend = TC_BACKEND_C;
+    Explorer x = {.terms = p->terms, .program = program_view(p), .how = one,
+                  .budget = {.limit = one.budget}, .has_store = true,
+                  .store_status = TC_STORE_READY, .commit = TC_COMMIT_NO_MEMORY};
+    x.store = *ops;
+    TcStoredRule r = rule_at(&x.program, rule);
+    if (r.same != rule) return TC_DECIDED_DECLINED;   /* that rule again: its firings are met there */
+    size_t total = (size_t)r.takes + r.reads;
+    TcOccurrence *selected = calloc(total ? total : 1, sizeof *selected);
+    if (!selected) return TC_DECIDED_NO_MEMORY;
+    x.terms->decided_len = 0;
+    TcDecision result = firings_ready(&x, &r, selected, count);
+    if (result == TC_DECIDED_DECLINED && *count) result = TC_DECIDED_ADMITTED;
+    free(selected);
+    explorer_free(&x);
+    return result;
 }
 

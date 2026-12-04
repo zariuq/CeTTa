@@ -43,14 +43,16 @@
 #include "mg_elab.h"
 #include "mg_library.h"
 #include "mg_run.h"
+#include "mg_sexpr.h"
 
 #define USAGE \
     "usage: mg-check [-hf|-mizar|-hoas|-setmm] [-I SIGNATURE]... [--theorem NAME]...\n" \
     "                [--allow-axiom NAME]... [--allow-document-axioms] [--theorem-work UNITS]\n" \
-    "                [--prove-aby [--aby-steps N] [--aby-depth N]] [--verbose]\n" \
+    "                [--prove-aby [--aby-steps N] [--aby-depth N] [--aby=gslt|diff|native-oracle]]\n" \
+    "                [--strict-aby] [--forbid-holes] [--fill-hole NAME=PF]... [--verbose]\n" \
     "                [--reference-conversion] [--kernel=diff|--kernel=native-oracle] FILE\n"
 
-#define HELP \
+#define HELP_1 \
     "mg-check: check a Megalodon document with the compiled MegalodonKernel.module kernel.\n" \
     "\n" \
     USAGE \
@@ -77,9 +79,22 @@
     "  --prove-aby              prove each aby step by search, from its goal's\n" \
     "                           context and the facts it names; a proof found is\n" \
     "                           checked by the kernel with the rest\n" \
-    "  --aby-steps N            search steps for each aby step (default 200000)\n" \
-    "  --aby-depth N            levels of iterative deepening for each aby step\n" \
-    "                           (default 8, at most 64)\n" \
+    "  --aby-steps N            deterministic step budget per aby step (default 200000)\n" \
+    "  --aby-depth N            deterministic iterative-deepening depth budget per aby\n" \
+    "                           step (default 8, at most 64)\n" \
+    "  --aby=gslt|diff|native-oracle\n" \
+    "                           select aby search engine: rulec-compiled GSLT search\n" \
+    "                           (gslt), differential check against native oracle (diff),\n" \
+    "                           or test-only native oracle (native-oracle); MG_ABY sets\n" \
+    "                           the same modes\n"
+
+#define HELP_2 \
+    "  --strict-aby             refuse any aby step that does not produce a kernel-checked\n" \
+    "                           proof (no aby hole is admitted)\n" \
+    "  --forbid-holes           refuse every hole introduction (admit, Admitted, unproved aby)\n" \
+    "  --fill-hole NAME=PF      discharge an open hole NAME after document checking using\n" \
+    "                           kernel wire proof PF (or @THEOREM to cite a ledger theorem),\n" \
+    "                           upgrading dependent theorems with zero rechecks (repeatable)\n" \
     "  --verbose                list every theorem, with its identity, the\n" \
     "                           conversions its proof script asked of the tactic\n" \
     "                           engine and the work its checking took\n" \
@@ -243,15 +258,85 @@ static void print_theorem(const Ctx *c, const MgLedgerEntry *x, bool verbose) {
         print_holes(c, x);
 }
 
+typedef struct {
+    const char *hole_name;
+    size_t hole_name_len;
+    const char *proof_spec;
+} FillSpec;
+
+static bool apply_fill_spec(MgTheory *theory, MgLedger *ledger, const FillSpec *fs,
+                            uint64_t work_limit, char *err, size_t err_cap) {
+    char hole_name[256];
+    if (!fs->hole_name_len || fs->hole_name_len >= sizeof hole_name) {
+        snprintf(err, err_cap, "fill-hole: invalid hole name");
+        return false;
+    }
+    memcpy(hole_name, fs->hole_name, fs->hole_name_len);
+    hole_name[fs->hole_name_len] = '\0';
+
+    MgPf *pf = NULL;
+    if (fs->proof_spec[0] == '@') {
+        const char *ref_name = fs->proof_spec + 1;
+        uint32_t n = mg_ledger_len(ledger);
+        bool found = false;
+        for (uint32_t i = 0; i < n; ++i) {
+            MgLedgerEntry x;
+            mg_ledger_get(ledger, i, &x);
+            if (strcmp(x.name, ref_name) == 0) {
+                pf = mg_pf_known(&theory->store, x.id);
+                found = true;
+                break;
+            }
+        }
+        if (!found || !pf) {
+            snprintf(err, err_cap, "fill-hole %s: unknown theorem reference '%s'", hole_name, ref_name);
+            return false;
+        }
+    } else {
+        MgSxArena *arena = mg_sx_arena_new();
+        if (!arena) {
+            snprintf(err, err_cap, "fill-hole %s: out of memory", hole_name);
+            return false;
+        }
+        MgSxReader r;
+        mg_sx_reader_init(&r, fs->proof_spec, strlen(fs->proof_spec));
+        MgSx *sx = mg_sx_read(&r, arena);
+        MgSx *extra = sx ? mg_sx_read(&r, arena) : NULL;
+        if (!sx || extra || r.error) {
+            snprintf(err, err_cap, "fill-hole %s: malformed wire proof", hole_name);
+            mg_sx_arena_free(arena);
+            return false;
+        }
+        pf = mg_sx_wire_pf(&theory->store, sx);
+        mg_sx_arena_free(arena);
+        if (!pf) {
+            snprintf(err, err_cap, "fill-hole %s: invalid wire proof term", hole_name);
+            return false;
+        }
+    }
+
+    MgBudget b = {.work_limit = work_limit};
+    MgStatus st = mg_ledger_fill_hole(theory, ledger, &b, hole_name, pf);
+    if (st != MG_OK) {
+        snprintf(err, err_cap, "fill-hole %s refused (status %d)", hole_name, (int)st);
+        return false;
+    }
+    return true;
+}
+
 int main(int argc, char **argv) {
     MgElabOptions options = {.theory = MG_PROFILE_EGAL, .kernel = true};
     MgRunFile files[256];
     int nfiles = 0, nsig = 0;
     const char *wanted_v[256], *allowed_v[256];
     Names wanted = {wanted_v, 0}, allowed = {allowed_v, 0};
+    FillSpec fills[64];
+    int nfills = 0;
     bool allow_all = false, verbose = false, kernel_stats = false;
     options.theorem_work = MG_CHECK_THEOREM_WORK;
     if (!rc_kernel_mode_parse_env("MG_KERNEL", "mg-check", &options.kernel_mode))
+        return 64;
+    if (!mg_aby_mode_parse_env("MG_ABY", "mg-check", &options.aby_mode))
         return 64;
     for (int i = 1; i < argc; ++i) {
         const char *a = argv[i];
@@ -260,6 +345,7 @@ int main(int argc, char **argv) {
         else if (strcmp(a, "-hoas") == 0) options.theory = MG_PROFILE_HOAS;
         else if (strcmp(a, "-setmm") == 0) options.theory = MG_PROFILE_SETMM;
         else if (rc_kernel_mode_parse_flag(a, &options.kernel_mode)) {}
+        else if (mg_aby_mode_parse_flag(a, &options.aby_mode)) {}
         else if (strcmp(a, "--kernel-stats") == 0) { kernel_stats = true; mg_ck_set_timing(true); }
         else if (strcmp(a, "-I") == 0 && i + 1 < argc && nfiles < 255) {
             files[nfiles++] = (MgRunFile){argv[++i], true};
@@ -270,6 +356,17 @@ int main(int argc, char **argv) {
             allowed.v[allowed.len++] = argv[++i];
         else if (strcmp(a, "--allow-document-axioms") == 0) allow_all = true;
         else if (strcmp(a, "--prove-aby") == 0) options.prove_aby = true;
+        else if (strcmp(a, "--strict-aby") == 0) options.strict_aby = true;
+        else if (strcmp(a, "--forbid-holes") == 0) options.forbid_holes = true;
+        else if (strcmp(a, "--fill-hole") == 0 && i + 1 < argc && nfills < 64) {
+            const char *spec = argv[++i];
+            const char *eq = strchr(spec, '=');
+            if (!eq || eq == spec || !eq[1]) {
+                fputs(USAGE, stderr);
+                return 64;
+            }
+            fills[nfills++] = (FillSpec){spec, (size_t)(eq - spec), eq + 1};
+        }
         else if (strcmp(a, "--reference-conversion") == 0) options.reference_conversion = true;
         else if (strcmp(a, "--aby-steps") == 0 && i + 1 < argc) {
             char *end;
@@ -302,7 +399,8 @@ int main(int argc, char **argv) {
         }
         else if (strcmp(a, "--verbose") == 0) verbose = true;
         else if (strcmp(a, "--help") == 0) {
-            fputs(HELP, stdout);
+            fputs(HELP_1, stdout);
+            fputs(HELP_2, stdout);
             return 0;
         }
         else if (a[0] != '-' && nfiles < 255) files[nfiles++] = (MgRunFile){a, false};
@@ -327,6 +425,17 @@ int main(int argc, char **argv) {
     MgRunStatus run = mg_run_files(e, files, nfiles, message, sizeof message);
     char summary[512];
     MgStatus fin = mg_elab_finish(e, summary, sizeof summary);
+    char fill_err[512] = {0};
+    bool fill_failed = false;
+    if (run == MG_RUN_OK && fin == MG_OK && mg_ledger_complete(ledger)) {
+        for (int k = 0; k < nfills; ++k) {
+            if (!apply_fill_spec(mg_elab_theory(e), ledger, &fills[k], options.theorem_work,
+                                 fill_err, sizeof fill_err)) {
+                fill_failed = true;
+                break;
+            }
+        }
+    }
     Ctx c = {ledger, mg_elab_theory(e), &allowed, allow_all, options.theorem_work};
 
     printf("mg-check: %s (theory %s, %d signature%s)\n", files[nfiles - 1].path,
@@ -417,6 +526,9 @@ int main(int argc, char **argv) {
         status = 2;
     } else if (fin != MG_OK || !mg_ledger_complete(ledger)) {
         printf("verdict: failed: %s\n", fin != MG_OK ? summary : "the verdict ledger is incomplete");
+        status = 2;
+    } else if (fill_failed) {
+        printf("verdict: failed: %s\n", fill_err);
         status = 2;
     } else {
         printf("verdict: %s\n", all_ok ? "verified" : "not verified");

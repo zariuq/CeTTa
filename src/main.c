@@ -39,6 +39,7 @@
 #include "native/hol_light/hol_cli.h"
 #include "native/lean/lean_cli.h"
 #include "native/tcalc/tcalc_cli.h"
+#include "native/tcalc/tcalc_space.h"
 #include "native/kernel/kernel.h"
 #include "lang.h"
 #include "compile.h"
@@ -1903,6 +1904,7 @@ static void print_usage(FILE *out) {
     fputs("       --verified-tcalc selects checked mode with C11 and x86 comparisons\n", out);
     fputs("       cetta --lang tcalc[@0.1] [--profile 'step=one;ask=after-tells;store=multiset;matches=symmetric;budget=N'] <file.tcalc>\n", out);
     fputs("       cetta --lang tcalc [--syntax <tcalc|rho|chr>] <file.tcalc|file.rho|file.chr> # tcalc's own, f1r3lang or CHR notation\n", out);
+    fputs("       cetta --lang tcalc --space-engine native <file> # the states' rows in a native CeTTa space (step one, multiset store)\n", out);
     fputs("       cetta --translate --lang tcalc [--syntax S] --lang tcalc --syntax <tcalc|rho|chr> <file> # the program in another notation\n", out);
     fputs("       note: tcalc is a moving target, a family of transform steps that differ in a few choices; a run prints\n"
           "             the point of the family it computed (its interpretation) before its outcomes, and with no step\n"
@@ -3786,15 +3788,38 @@ static int cetta_main(int argc, char **argv) {
     if (lang->id == CETTA_LANGUAGE_TCALC) {
         if (inline_text || compile_mode || compile_stdlib_mode || num_threads_requested ||
             rho_reduction_limit_requested || rho_scheduler_requested ||
-            import_mode_overridden || eval_hashcons || prefer_rationals_cli || space_engine_requested ||
+            import_mode_overridden || eval_hashcons || prefer_rationals_cli ||
             gslt_realization_requested || langdef_proof_execution_requested ||
             mm2_step_limit != CETTA_MM2_DEFAULT_RUN_STEPS) {
             fputs("error: tcalc reads a program file; evaluator-specific options do not apply\n", stderr);
             free(inline_buf);
             return 2;
         }
-        int tcalc_rc = cetta_tcalc_run_file(filename, source_endpoint.profile_name,
-                                            source_endpoint.version_name, cetta_syntax_name(syntax));
+        /* --space-engine: the rows of the run's states live in a CeTTa space
+         * of that engine (native/tcalc/tcalc_space.c), not in tcalc's own
+         * store. */
+        if (space_engine_requested && space_engine != SPACE_ENGINE_NATIVE &&
+            space_engine != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) {
+            fprintf(stderr, "error: tcalc keeps its rows in a native CeTTa space; the %s engine is not one\n",
+                    space_match_backend_kind_name(space_engine));
+            free(inline_buf);
+            return 2;
+        }
+        if (emit_runtime_stats) {
+            cetta_runtime_stats_reset();
+            cetta_runtime_stats_enable();
+        }
+        int tcalc_rc = space_engine_requested
+            ? cetta_tcalc_space_run_file(filename, source_endpoint.profile_name,
+                                         source_endpoint.version_name, cetta_syntax_name(syntax),
+                                         space_engine)
+            : cetta_tcalc_run_file(filename, source_endpoint.profile_name,
+                                   source_endpoint.version_name, cetta_syntax_name(syntax));
+        if (emit_runtime_stats) {
+            CettaRuntimeStats stats;
+            cetta_runtime_stats_snapshot(&stats);
+            cetta_runtime_stats_print(stderr, &stats);
+        }
         free(inline_buf);
         return tcalc_rc;
     }

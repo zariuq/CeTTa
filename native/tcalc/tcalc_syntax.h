@@ -2,7 +2,7 @@
  *
  * A program is a sequence of S-expressions in MeTTa's lexical conventions
  * (';' starts a comment).  The forms whose head is one of the reserved words
- * below are declarations; every other top-level form is a row of the initial
+ * below are declarations; every other top-level form is an atom of the initial
  * state, exactly as in a MeTTa file.
  *
  *   (tcalc 0.1)            the version of the calculus the program is written for
@@ -17,15 +17,15 @@
  *   (region NAME ...)      every and unique: the rules they range over
  *   (rule NAME CLAUSE ...) a rule; its clauses, each any number of times:
  *        (take P ...) (read P ...) (make P ...)
- *        (tell (= A B) ...)  (absent P)  (count N P)  (census P)
+ *        (tell (= A B) ...)  (absent P)  (count N P)  (query P)
  *        (check C ...), each C an equation (= A B) or a guard (/= A B), (< A B),
  *        (<= A B); an operand of < and <= may be a sum (+ A B).  A guard reads
  *        only variables of the rule's take and read patterns (tcalc_core.h).
- *   (put T)                a row whose head is a reserved word
+ *   (put T)                an atom whose head is a reserved word
  *
  * Each declaration is made at most once, and rule names are distinct.  In a
- * rule, $name is one of the rule's own unknowns.  In a row, $name is an unknown
- * of the initial state, shared by the rows that mention it. */
+ * rule, $name is one of the rule's own unknowns.  In an atom, $name is an unknown
+ * of the initial state, shared by the atoms that mention it. */
 #ifndef CETTA_TCALC_SYNTAX_H
 #define CETTA_TCALC_SYNTAX_H
 

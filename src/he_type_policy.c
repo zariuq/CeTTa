@@ -224,6 +224,7 @@ static const struct {
     {"tf:cand", 1u, true}, {"tf:cs", 1u, true}, {"tf:fired", 1u, true},
     {"tf:run", 4u, false}, {"tf:split", 2u, false},
     {"tf:propose", 3u, false},
+    {"tf:saturate", 3u, false}, {"saturate", 3u, false},
     {"tf:fire", 3u, false}, {"tf:fire-into", 4u, false},
 };
 

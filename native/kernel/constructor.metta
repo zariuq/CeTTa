@@ -1,6 +1,6 @@
 ; Execute a validated finite constructor shape. Port values are normalized
 ; separately; this machine copies no source environment and creates no JIT code.
-!(import! &self "../../vendor/tcalc-native/native/p1/p1.metta")
+!(import! &self "../tcalc/tisa/text/tisa.metta")
 !(import! &self "constructor_layout.metta")
 (= (nc:get $r $f) (Load state $r v11 (* 8 (nc:f $f))))
 (= (nc:put $f $r) (Store state v11 (* 8 (nc:f $f)) $r))
@@ -75,7 +75,7 @@
              (If v7 (nc:variable)
                (Seq (CmpI Eq v7 v1 (nc:k tuple)) (If v7 (nc:tuple) (nc:fail 1))))))))))
 (= (nc:program)
-   (p1:program native_constructor
+   (tisa:program native_constructor
      (Regions (Region plan RO 32 8) (Region edges RO 0 8) (Region holes RO 0 8)
        (Region output RW 40 8) (Region out-edges RW 0 8) (Region map RW 8 8)
        (Region state RW 152 8) (Region keys RO 0 8)) (Registers) (Init)
@@ -100,4 +100,4 @@
        (nc:set cursor 1) (nc:set mode 0) (nc:set expanded 0)
        (Imm v9 4294967295)
        (Loop v10 v9 4294967295 (nc:step)) (nc:fail 2))))
-!(let* (($text (system:arg 0)) ($notes (system:arg 1))) (p1:write nc:program $text $notes))
+!(let* (($text (system:arg 0)) ($notes (system:arg 1))) (tisa:write nc:program $text $notes))

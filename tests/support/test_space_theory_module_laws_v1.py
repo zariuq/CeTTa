@@ -194,6 +194,23 @@ def test_protection(cetta: Path, work: Path):
     check_eq("live-module PeTTa rc", (rc, err), (0, ""))
     check_eq("live-module PeTTa isolates &m copy", lines[-2:], ["()", "()"])
 
+    types = {
+        "m.metta": "(: declared-example DeclaredChild)\n",
+        "main.metta": (
+            "!(import! &self m)\n!(import! &m m)\n"
+            "!(collapse (get-type declared-example))\n"
+            "!(add-atom &m (:< DeclaredChild DeclaredParent))\n"
+            "!(collapse (get-type declared-example))\n"
+            "!(remove-atom &m (:< DeclaredChild DeclaredParent))\n"
+            "!(collapse (get-type declared-example))\n"
+        ),
+    }
+    rc, lines, err = run_metta(cetta, work, types, ["--lang", "he", "--profile", "extended"])
+    check_eq("live-module HE type reads", (rc, err), (0, ""))
+    check_eq("imported subtype appears and disappears after a module edit",
+             [line for line in lines if line.startswith("[(Declared")],
+             ["[(DeclaredChild)]", "[(DeclaredChild DeclaredParent)]", "[(DeclaredChild)]"])
+
 
 def test_renaming(cetta: Path, work: Path):
     # Full import-as! signature morphism across =, =%, :, :<, =e, =e>, =e<,

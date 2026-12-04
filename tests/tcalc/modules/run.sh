@@ -1,7 +1,7 @@
 #!/bin/sh
 # Rule modules read as tcalc programs by demand (lib/tcalc_modules.metta, docs/tcalc.md section 10).
 #   sh tests/tcalc/modules/run.sh CETTA WORK        (from the CeTTa root)
-# - NAME.module with NAME.rows: the module read by demand, with the rows (a relation's rows and the
+# - NAME.module with NAME.atoms: the module read by demand, with the atoms (a relation's atoms and the
 #   calls asked), runs as NAME.expected says;
 # - refused_NAME.module: the reading refuses it as refused_NAME.expected says;
 # - choice.module: the overlap whose call the reading answers with two values: rulec compiles the
@@ -16,11 +16,11 @@
 # GSLT modules compiled to transform programs by their steps modulo their equations
 # (lib/tcalc_gslt.metta, docs/tcalc.md section 11), in gslt/:
 # - NAME.reach: a module, a sort, a number of moves, a start term and target terms in the module's
-#   notation, the rows of relations, and the labels of the supply; the program's run reaches every
+#   notation, the atoms of relations, and the labels of the supply; the program's run reaches every
 #   term within that many moves of the start, and NAME.expected says which targets it reaches and
 #   whether a term with a move left takes a step.  Optional lines: "typing T" and "search S", the
 #   policies; "allocate R", a relation backed by allocation; "marker NAME PATTERN", a rule making
-#   (marker NAME) once a row matching the tcalc PATTERN is made, NAME.expected saying whether it is;
+#   (marker NAME) once an atom matching the tcalc PATTERN is made, NAME.expected saying whether it is;
 # - NAME.query: the same, written as a query (it stops once every target is reached), and
 #   NAME.expected says whether (found) is made and which targets are reached;
 # - NAME.type: a module, a binder context (sorts, innermost first), a term, a sort and a typing
@@ -57,7 +57,7 @@ translate() {   # translate MODULE OUT [THEORY]: prints the reading's answer
     "$bin" "$work/translate.metta" 2>&1 | tail -1
 }
 
-# the readings with their rows, and the refusals
+# the readings with their atoms, and the refusals
 for m in "$here"/*.module; do
     n=$(basename "$m" .module)
     case $n in
@@ -68,13 +68,13 @@ for m in "$here"/*.module; do
             fi
             continue ;;
     esac
-    [ -f "$here/$n.rows" ] || continue
+    [ -f "$here/$n.atoms" ] || continue
     got=$(translate "$m" "$work/$n.tcalc")
     case $got in
         "(tcalc:module-written "*) ;;
         *) echo "FAIL: $n is not read: $got"; fail=1; continue ;;
     esac
-    cat "$here/$n.rows" >> "$work/$n.tcalc"
+    cat "$here/$n.atoms" >> "$work/$n.tcalc"
     "$bin" --lang tcalc --profile observe=outcomes "$work/$n.tcalc" > "$work/$n.out" 2>&1 || true
     if ! cmp -s "$work/$n.out" "$here/$n.expected"; then
         echo "FAIL: $n runs otherwise"; diff "$here/$n.expected" "$work/$n.out" | head -10; fail=1
@@ -83,7 +83,7 @@ done
 
 # rulec, its runtime and components, as tests/rulec/lambda/gate.sh builds them
 $cc -O2 -o "$work/rulec" "$root"/tools/rulec/compiler/*.c
-wire() {   # wire MODULE THEORY OUT: the module's core rows, printed by CeTTa's own module reader
+wire() {   # wire MODULE THEORY OUT: the module's core declarations, printed by CeTTa's own module reader
     printf '!(import! &self "%s/tools/rulec/dump_wire.metta")\n!(wire:dump "%s" "%s")\n' \
         "$root" "$root/$1" "$2" > "$work/dump.metta"
     "$bin" "$work/dump.metta" | grep '^(' > "$3"
@@ -155,7 +155,7 @@ $(printf '%s\n' "$1" | sed '1!G;h;$!d')
 EOT
     printf '%s' "$out"
 }
-relations() {   # relations CASE: its "relation NAME T ; T ..." lines as (NAME (T ...)) rows
+relations() {   # relations CASE: its "relation NAME T ; T ..." lines as (NAME (T ...)) atoms
     out=LNil
     while IFS= read -r line; do
         [ -n "$line" ] || continue
@@ -171,7 +171,7 @@ policies() {   # policies CASE [SEARCH]: its typing and search lines as a MeTTa 
     s=${2:-$(field search "$1")}; [ -n "$s" ] && out="(LCons (search $s) $out)"
     printf '%s' "$out"
 }
-backed() {   # backed CASE: its relation rows, after its allocated relations
+backed() {   # backed CASE: its relation atoms, after its allocated relations
     out=$(relations "$1")
     for r in $(field allocate "$1"); do out="(LCons (allocate \"$(q "$r")\") $out)"; done
     printf '%s' "$out"
@@ -290,7 +290,7 @@ for c in "$gslt"/*.classes; do
     "$bin" --lang tcalc --profile 'observe=outcomes;budget=50000000' "$gwork/$n.tcalc" > "$gwork/$n.outcome" 2>&1 || true
     python3 - "$gwork/$n.outcome" > "$gwork/$n.out" <<'EOT'
 import sys
-def rows(text, head):   # the arguments of the rows (HEAD ARG ...) of an outcome, as text
+def atoms(text, head):   # the arguments of the atoms (HEAD ARG ...) of an outcome, as text
     out, i, key = [], 0, '(' + head + ' '
     while (k := text.find(key, i)) >= 0:
         d, j, quoted, args, start = 0, k + len(key), False, [], k + len(key)
@@ -312,8 +312,8 @@ def rows(text, head):   # the arguments of the rows (HEAD ARG ...) of an outcome
         out.append(args); i = j + 1
     return out
 text = open(sys.argv[1], encoding='utf-8').read()
-reached = {(r[0], r[1]) for r in rows(text, 'successor')}
-covered = all((r[0], r[1]) in reached for r in rows(text, 'spelled'))
+reached = {(r[0], r[1]) for r in atoms(text, 'successor')}
+covered = all((r[0], r[1]) in reached for r in atoms(text, 'spelled'))
 print("the representatives' steps reach every class their spellings' steps reach" if covered
       else "a spelling's step reaches a class its representative's steps miss")
 EOT

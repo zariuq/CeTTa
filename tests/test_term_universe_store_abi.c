@@ -2428,6 +2428,19 @@ static void test_view_origin_law(void) {
     }
     assert(named > 300u);
     assert(term_universe_view_origin(&universe, kept) == kept_id);
+    /* A fresh parent has no stored identity of its own. Its decoded child
+     * still names the original entry on the first walk and on a later
+     * structural lookup from an independent root. */
+    Atom *head = atom_symbol(&scratch, "fresh-root-with-decoded-child");
+    Atom *fresh = atom_expr2(&scratch, head, kept);
+    assert(term_universe_lookup_atom_id(&universe, fresh) == CETTA_ATOM_ID_NONE);
+    AtomId parent = term_universe_store_atom_id(&universe, &scratch, fresh);
+    assert(parent != CETTA_ATOM_ID_NONE && parent != kept_id);
+    assert(tu_child(&universe, parent, 1u) == kept_id);
+    Atom *same = atom_expr2(&reader, head, kept);
+    assert(same != fresh && term_universe_lookup_atom_id(&universe, same) == parent);
+    assert(term_universe_store_atom_id_from_source_arena(
+        &universe, &scratch, &reader, same) == parent);
     universe.collection_epoch++;
     assert(term_universe_view_origin(&universe, kept) == CETTA_ATOM_ID_NONE);
     universe.collection_epoch--;

@@ -1,5 +1,5 @@
 ; Gamma's sort: two cells out of order exchange their values.  Indices and
-; values are the same four names, ordered by the (less A B) rows.  The cells
+; values are the same four names, ordered by the (less A B) atoms.  The cells
 ; hold 3 1 4 2: three inversions, and each shares a cell with another.  Every
 ; step sorts them but two: every has no step, since its matches take the same
 ; cells and so are not jointly enabled, and unique sees three matches.

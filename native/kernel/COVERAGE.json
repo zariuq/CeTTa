@@ -4,7 +4,7 @@
   "default": "c",
   "modes": {
     "c": "independent C matching and graph/session algorithms",
-    "x86": "linked p1 images and direct resident batch assembly with host administrative services",
+    "x86": "linked t-ISA images and direct resident batch assembly with host administrative services",
     "hybrid": "currently retains prepared and general C algorithms; native admission requires repeatable improvement over equally prepared C"
   },
   "consumers": [

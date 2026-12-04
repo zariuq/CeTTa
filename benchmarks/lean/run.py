@@ -24,7 +24,7 @@ from binder_dag import generate
 from repeated import check_recovery, repeated
 
 ROOT = Path(__file__).resolve().parents[2]
-CATALOGUE = ROOT / "vendor/tcalc-reference/lean_rules/lean_kernel.tcalc"
+CATALOGUE = ROOT / "native/tcalc/reference/lean_rules/lean_kernel.tcalc"
 PINS = json.loads(Path(__file__).with_name("workloads.json").read_text())
 
 

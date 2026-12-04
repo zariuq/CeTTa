@@ -56,7 +56,7 @@ def diverges(binary, text, name):
 
 
 def shrink(binary, text):
-    """Drop store rows while the same fast/reference divergence survives."""
+    """Drop stored atoms while the same fast/reference divergence survives."""
     lines = text.splitlines()
     changed = True
     while changed:
@@ -113,7 +113,7 @@ def acceptance(binary):
             "transform-cursor-open": 1,
             "transform-cursor-close": 1,
             "transform-cursor-candidate": 1,
-            "transform-cursor-scan-row": 2,
+            "transform-cursor-scan-occurrence": 2,
             "transform-cursor-proposal-alloc": 10,
         }
         for key, value in expected.items():
@@ -125,8 +125,8 @@ def acceptance(binary):
         if peak == 0 or owned == 0 or peak < owned:
             raise AssertionError(f"invalid cursor byte accounting: total={peak}, owned={owned}")
         # The cursor's own vectors, and with them what its readers' view
-        # keeps: the list of the rows removed since the take froze it, not a
-        # copy of the rows, so neither grows with the space.
+        # keeps: the list of the occurrences removed since the take froze it,
+        # not a copy of the stored atoms, so neither grows with the space.
         # The fixed firing record includes the matching-frame loan and
         # prepared destination bookkeeping. Vectors retain the same bounds.
         expected_peaks = (expected_owned_peak, 4192)
@@ -136,13 +136,13 @@ def acceptance(binary):
                 f"expected {expected_peaks}, got {(owned, peak)}")
         owned_peaks.append(owned)
         accounted_peaks.append(peak)
-        print(f"PASS: once over {n * n} answers: one candidate, two scanned rows, "
+        print(f"PASS: once over {n * n} answers: one candidate, two scanned atoms, "
               f"owned peak {owned} bytes, entry-inclusive accounted peak {peak} bytes")
     if owned_peaks[0] != owned_peaks[1]:
         raise AssertionError(f"cursor-owned peak grew from n to 2n: {owned_peaks}")
     if accounted_peaks[1] != accounted_peaks[0]:
         raise AssertionError(
-            "the taking case kept rows for its readers: the accounted peak "
+            "the taking case kept atoms for its readers: the accounted peak "
             f"grew from n to 2n: {accounted_peaks}")
 
     n = 100
@@ -167,7 +167,7 @@ def acceptance(binary):
 """, "empty_counter_gate", stats=True)
     if proc.returncode != 0 or proc.stdout.splitlines()[-1] != "()":
         raise AssertionError(f"empty producer answer changed: {proc.stdout!r}")
-    if counters.get("transform-cursor-candidate") != 0 or counters.get("transform-cursor-scan-row") != 0:
+    if counters.get("transform-cursor-candidate") != 0 or counters.get("transform-cursor-scan-occurrence") != 0:
         raise AssertionError(f"empty producer performed candidate work: {counters}")
     if counters.get("transform-cursor-open") != counters.get("transform-cursor-close"):
         raise AssertionError("empty producer leaked its cursor")
@@ -183,7 +183,7 @@ def acceptance(binary):
     for key, expected in (("transform-cursor-open", 1),
                           ("transform-cursor-close", 1),
                           ("transform-cursor-candidate", 0),
-                          ("transform-cursor-scan-row", 40200)):
+                          ("transform-cursor-scan-occurrence", 40200)):
         if counters.get(key) != expected:
             raise AssertionError(f"zero-proposal {key}: expected {expected}, got {counters.get(key)}")
     owned = counters.get("transform-cursor-owned-bytes-peak", 0)
@@ -268,7 +268,7 @@ def acceptance(binary):
                           ("space-pinned-occurrences-detached-row", 0)):
         if counters.get(key) != expected:
             raise AssertionError(f"destination write {key}: expected {expected}, got {counters.get(key)}")
-    print("PASS: a first-answer self-destination write closes its reader without detaching 99 unread rows")
+    print("PASS: a first-answer self-destination write closes its reader without detaching 99 unread occurrences")
 
 
 def first_firing_demand(binary):
@@ -520,7 +520,7 @@ def compiled_once_demand(binary):
     result, a let whose pattern is a structure, a let*'s earlier binding and
     an earlier constructor argument leave the transform under its own demand.
     Both routes and both cursor modes give the same answers and leave the
-    same rows; on the compiled route the region runs the once itself and
+    same atoms; on the compiled route the region runs the once itself and
     hands the host only what it does not compile."""
     items = """!(bind! &s (new-space))
 !(add-atom &s (item a))
@@ -573,7 +573,7 @@ def compiled_once_demand(binary):
     programs["builtin_entry_in_constructor_after_program_change"] = (
         items + f"(= (go $sp) (once {changed}(Box (superpose ({take} done))))))\n",
         ["(result ((Box done)))", "(remaining ((item b)))"])
-    programs["answerless_take_leaves_second_row"] = (
+    programs["answerless_take_leaves_second_atom"] = (
         items + "(= (go $sp) (once (transform $sp (take (item $x)) (empty))))\n",
         first)
     tail = "!(result (collapse (go &s)))\n!(remaining (collapse (match &s $x $x)))\n"
@@ -710,7 +710,7 @@ def named_fixtures(binary):
 !(add-atom &s (item a))
 !(add-atom &s (item a))
 !(once (transform &s (take (item $x)) (got $x)))
-!(remaining (size-atom (collapse (match &s $row $row))))
+!(remaining (size-atom (collapse (match &s $x $x))))
 """,
         "captured_binding": """!(bind! &s (new-space))
 !(add-atom &s (item a))
@@ -732,7 +732,7 @@ def named_fixtures(binary):
 !(add-atom &s (q 1))
 !(add-atom &s (q 2))
 !(once (transform &s (, (read (p $x)) (read (q $y))) (pair $x $y)))
-!(remaining (size-atom (collapse (match &s $row $row))))
+!(remaining (size-atom (collapse (match &s $x $x))))
 """,
         "full_drain": """!(bind! &s (new-space))
 !(add-atom &s (p a))
@@ -740,9 +740,9 @@ def named_fixtures(binary):
 !(add-atom &s (q 1))
 !(add-atom &s (q 2))
 !(all (collapse (transform &s (, (take (p $x)) (take (q $y))) (pair $x $y))))
-!(remaining (size-atom (collapse (match &s $row $row))))
+!(remaining (size-atom (collapse (match &s $x $x))))
 """,
-        "open_rows": """!(bind! &s (new-space))
+        "open_atoms": """!(bind! &s (new-space))
 !(add-atom &s (item $stored))
 !(add-atom &s (item a))
 !(once (transform &s (take (item $x)) (got $x)))
@@ -856,8 +856,8 @@ def generated_corpus(binary, count):
         if consumer == "collapse-once":
             expression = f"(collapse {expression})"
         lines.append(f"!{expression}")
-        lines.append("!(remaining (collapse (match &s $row $row)))")
-        lines.append("!(written (collapse (match &d $row $row)))")
+        lines.append("!(remaining (collapse (match &s $x $x)))")
+        lines.append("!(written (collapse (match &d $x $x)))")
         differential(binary, source(lines), f"generated_{case}")
     print(f"PASS: {count} seeded eligible-fragment programs preserve the complete observable transcript")
 
@@ -876,9 +876,9 @@ def early_close(binary):
                 "transform-cursor-candidate"):
         if counters.get(key) != 100:
             raise AssertionError(f"{key}: expected 100, got {counters.get(key)}")
-    if counters.get("transform-cursor-scan-row") != 200:
-        raise AssertionError("early-close scans did not stop at the two-row prefix")
-    print("PASS: 100 early closes balance ownership and retain only the two-row scan prefix")
+    if counters.get("transform-cursor-scan-occurrence") != 200:
+        raise AssertionError("early-close scans did not stop at the two-atom prefix")
+    print("PASS: 100 early closes balance ownership and retain only the two-atom scan prefix")
 
 
 def late_cursor_decline(binary):
@@ -889,7 +889,7 @@ def late_cursor_decline(binary):
 !(add-atom &s (q 1))
 !(once (transform &s (, (read (p $x)) (read (q $y)))
   (let $_ (add-atom &log (seen $x $y)) (empty))))
-!(written (collapse (match &log $row $row)))
+!(written (collapse (match &log $x $x)))
 """, "late_cursor_decline", extra_env={
         "CETTA_TEST_TRANSFORM_CURSOR_CLONE_FAIL_AT": "3"})
     if proc.returncode != 0 or proc.stdout.splitlines()[-1] != \
@@ -911,7 +911,7 @@ def late_cursor_decline(binary):
 !(add-atom &s (noise 3))
 !(add-atom &s (noise 4))
 !(catch (collapse (transform &s (, (take (p $x)) (read (q $y))) (,))))
-!(remaining (collapse (match &s (p $row) $row)))
+!(remaining (collapse (match &s (p $x) $x)))
 """, "zero_output_take_decline", extra_env={
         "CETTA_TEST_TRANSFORM_CURSOR_CLONE_FAIL_AT": "3"})
     if proc.returncode != 0 or proc.stdout.splitlines()[-1] != \

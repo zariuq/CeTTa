@@ -110,7 +110,7 @@ def run_case(compiler, profile, arguments, directory, run_id):
         # cannot be mistaken for CeTTa's translation unit with the same name.
         owned = [record["arguments"] for record in compiled if
                  Path(record["cwd"]) == ROOT and
-                 "vendor/sqlite/sqlite3.c" not in record["arguments"]]
+                 "ext/sqlite/sqlite3.c" not in record["arguments"]]
         if not owned or any("-Werror" not in call for call in owned):
             result["error"] = "fresh warning-strict source compilation was not established"
             return result
@@ -121,7 +121,7 @@ def run_case(compiler, profile, arguments, directory, run_id):
             return result
         result["compiled_translation_units"] = len(compiled)
         result["warning_strict_translation_units"] = len(owned)
-        result["vendor_translation_units"] = len(compiled) - len(owned)
+        result["third_party_translation_units"] = len(compiled) - len(owned)
         stats = settings.get("ENABLE_RUNTIME_STATS") == "1"
         binary = ROOT / "runtime" / ("cetta-" + tag + ("-runtime-stats" if stats else ""))
         result["binary_sha256"] = file_hash(binary)

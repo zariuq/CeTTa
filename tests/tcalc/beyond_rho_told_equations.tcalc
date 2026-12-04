@@ -1,5 +1,5 @@
 ; Told equations: a firing tells $v = 5 about the unknown of (x $u). Only
-; then is (x 6) known absent, and the guard fires; before, the row could be
+; then is (x 6) known absent, and the guard fires; before, the atom could be
 ; (x 6). Rho has names, not unknowns with knowledge (JointFirings/Knowledge).
 (step one)
 (x $u)

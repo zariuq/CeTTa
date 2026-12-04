@@ -3808,6 +3808,118 @@ bool mge_check_pf_goal(MgElab *e, const PfSt *g, MgPf *d) {
     return k == 0 && t.ok;
 }
 
+static const MgTm *aby_delta_lookup(void *ctx, uint32_t name_id, uint32_t *out_levels) {
+    const PTm *d = mge_delta_of((MgElab *)ctx, name_id);
+    if (!d)
+        return NULL;
+    if (out_levels)
+        *out_levels = d->levels;
+    return d->m;
+}
+
+static MgPf *mge_aby_gslt_prove(MgElab *e, const PfSt *g, const char *const *names, uint32_t count,
+                                MgAbyStats *stats) {
+    uint64_t max_steps = e->aby_max_steps ? e->aby_max_steps : UINT64_C(200000);
+    uint32_t max_depth = e->aby_max_depth ? e->aby_max_depth : 8u;
+
+    MgStoreMark mark;
+    bool marked = mg_store_mark(e->s, &mark);
+
+    const MgPf **hint_pfs = count ? calloc(count, sizeof *hint_pfs) : NULL;
+    const MgTm **hint_props = count ? calloc(count, sizeof *hint_props) : NULL;
+    if (count && (!hint_pfs || !hint_props)) {
+        free(hint_pfs);
+        free(hint_props);
+        if (marked)
+            mg_store_release(e->s, &mark);
+        mge_nomem(e);
+    }
+    uint32_t usable = 0u, unusable = 0u;
+    for (uint32_t i = 0; i < count; ++i) {
+        MgPf *pf = NULL;
+        MgTm *prop = NULL;
+        if (!mge_aby_fact(e, names[i], g, &pf, &prop)) {
+            ++unusable;
+            continue;
+        }
+        if (pf->tag == MG_PF_HYP)
+            continue;
+        hint_pfs[usable] = pf;
+        hint_props[usable] = prop;
+        ++usable;
+    }
+
+    uint32_t nh = 0u;
+    for (const Hy *h = g->ctxpf; h; h = h->next)
+        ++nh;
+    const MgTm **hyps = nh ? malloc(sizeof *hyps * nh) : NULL;
+    if (nh && !hyps) {
+        free(hint_pfs);
+        free(hint_props);
+        if (marked)
+            mg_store_release(e->s, &mark);
+        mge_nomem(e);
+    }
+    {
+        uint32_t k = 0u;
+        for (const Hy *h = g->ctxpf; h; h = h->next)
+            hyps[k++] = h->prop;
+    }
+
+    MgAbyCompiledInput in = {
+        .store = e->s,
+        .claim = g->claim,
+        .hyps = hyps,
+        .hyp_count = nh,
+        .hint_pfs = hint_pfs,
+        .hint_props = hint_props,
+        .hint_count = usable,
+        .delta_lookup = aby_delta_lookup,
+        .delta_ctx = e,
+        .max_steps = max_steps,
+        .max_depth = max_depth,
+    };
+    MgAbyCompiledResult cr = {0};
+    MgPf *candidate = mg_aby_compiled_run(&in, &cr);
+
+    free(hyps);
+    free(hint_pfs);
+    free(hint_props);
+
+    MgPf *result = NULL;
+    uint64_t rejected = 0u;
+    if (candidate) {
+        if (mge_check_pf_goal(e, g, candidate)) {
+            result = candidate;
+        } else {
+            ++rejected;
+            cr.outcome = MG_ABY_ERROR;
+        }
+    }
+    if (marked) {
+        if (result)
+            mg_store_release_keeping(e->s, &mark, &result);
+        else
+            mg_store_release(e->s, &mark);
+    }
+    if (cr.outcome == MG_ABY_PROVED && !result)
+        cr.outcome = MG_ABY_ERROR;
+
+    if (stats) {
+        stats->outcome = cr.outcome;
+        stats->steps = cr.steps;
+        stats->max_steps = max_steps;
+        stats->depth_reached = cr.depth_reached;
+        stats->max_depth = max_depth;
+        stats->out_of_steps = (cr.outcome == MG_ABY_EXHAUSTED_STEPS);
+        stats->facts = usable;
+        stats->unusable_facts = unusable;
+        stats->rejected = rejected;
+        stats->raised = 0;
+    }
+    return result;
+}
+
 static void qed_checked(MgElab *e, void *ctx);
 
 /* Close goal `g` as a typed hole hypothesis `<thm>.hole.<k>` (universal
@@ -4141,7 +4253,24 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
                 stats_on = v && v[0] == '1';
             }
             size_t store_before = e->s->bytes;
-            MgPf *d = mge_aby_prove(e, g, it->names, it->names_len, &st);
+            MgPf *d = NULL;
+            if (e->aby_mode == MG_ABY_GSLT) {
+                d = mge_aby_gslt_prove(e, g, it->names, it->names_len, &st);
+            } else if (e->aby_mode == MG_ABY_DIFF) {
+                MgAbyStats gst = {0}, nst = {0};
+                MgPf *gd = mge_aby_gslt_prove(e, g, it->names, it->names_len, &gst);
+                MgPf *nd = mge_aby_prove(e, g, it->names, it->names_len, &nst);
+                if (gst.outcome != nst.outcome) {
+                    mge_fail(e, "aby diff disagreement in %s: gslt=%s (steps %llu, depth %u) vs native-oracle=%s (steps %llu, depth %u)",
+                             e->thm_name,
+                             mg_aby_outcome_reason(gst.outcome), (unsigned long long)gst.steps, gst.depth_reached,
+                             mg_aby_outcome_reason(nst.outcome), (unsigned long long)nst.steps, nst.depth_reached);
+                }
+                d = gd ? gd : nd;
+                st = gst;
+            } else {
+                d = mge_aby_prove(e, g, it->names, it->names_len, &st);
+            }
             if (stats_on) {
                 /* the goal's head, after its binders and premises */
                 MgTm *c = g->claim;

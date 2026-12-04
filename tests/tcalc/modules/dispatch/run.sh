@@ -299,9 +299,9 @@ run_expr ref_res_bad_policy \
     "(tcalc:dispatch-resolve bogus ())" \
     '(tcalc:dispatch-refused "dispatch policy must be speculative-commit or immediate-once" bogus)'
 
-# G. Occurrence-identity discriminator: two distinct arms commit the exact same bare row (no marker)
+# G. Occurrence-identity discriminator: two distinct arms commit the exact same bare atom (no marker)
 #    and the exact same answer; space state is indistinguishable while the returned arm label differs.
-run_script res_same_row_different_arm "
+run_script res_same_atom_different_arm "
 !(bind! &out1 (new-space))
 !(bind! &out2 (new-space))
 !(let* ((\$r1 (tcalc:dispatch-resolve speculative-commit
@@ -315,8 +315,8 @@ run_script res_same_row_different_arm "
    (result \$r1 \$r2 \$s1 \$s2 (== \$s1 \$s2) (not (== \$r1 \$r2))))
 " '(result (dispatched arm1 same) (dispatched arm2 same) ((out same)) ((out same)) true true)'
 
-# G2. Same bare row & answer when arm1 fails and rolls back under speculative-commit, falling through to otherwise arm2
-run_script res_same_row_rollback_to_otherwise "
+# G2. Same bare atom & answer when arm1 fails and rolls back under speculative-commit, falling through to otherwise arm2
+run_script res_same_atom_rollback_to_otherwise "
 !(bind! &out1 (new-space))
 !(bind! &out2 (new-space))
 !(let* ((\$r1 (tcalc:dispatch-resolve speculative-commit

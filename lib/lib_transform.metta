@@ -8,11 +8,11 @@
 ; to each; tf:caller evaluates each instance as match evaluates its template.
 ;
 ; Sources are one conjunct, a conjunction (, c1 ... cn), or () for one empty
-; row.  p reads, (take [S] p) consumes, (absent [S] p) requires no match,
+; match.  p reads, (take [S] p) consumes, (absent [S] p) requires no match,
 ; (unique c) requires one, (collect c C) collects every match, (let P E)
 ; evaluates before the commit, (all c) fires every extension, and (once c)
 ; commits the first extension that holds.  A template (, t1 ... tn) gives n
-; instances per row by its own syntax.
+; instances per firing by its own syntax.
 ;
 ; Proposals are made once against the store at entry.  Each becomes one
 ; branch; a branch fires only when continued, against the store then current.
@@ -23,6 +23,11 @@
 ; copy, so a firing removes exactly the copies it takes.
 
 (: transform (-> Atom Atom Atom %Undefined%))
+; Rules are held data. Fuel counts complete rounds, including the last
+; no-change round that establishes completion.
+(: saturate (-> %Undefined% Atom Number %Undefined%))
+(: tf:saturate (-> %Undefined% Atom Number %Undefined%))
+(= (saturate $space $rules $fuel) (tf:saturate $space $rules $fuel))
 (: transform (-> Atom Atom Atom Atom %Undefined%))
 (= (transform $space $sources $template) (tf:run $space $sources $template tf:caller))
 (= (transform $space $sources $template $destination)

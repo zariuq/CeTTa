@@ -4,7 +4,7 @@
 #include "tcalc_core.h"
 
 /* Every rule contributes its first work pattern. A nonzero output denotes
- * an unconditional one-work-row replacement without further store effects. */
+ * an unconditional one-work-atom replacement without further store effects. */
 typedef struct {
     TcTerm input, output;
     uint32_t locals;

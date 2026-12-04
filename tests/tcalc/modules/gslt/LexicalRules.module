@@ -1,0 +1,33 @@
+{- Labelled BNF with the lexical rules of a presentation inside its Terms: a comment, tokens, lists
+   with and without separators, precedence levels and layout.  Its abstract syntax is the static
+   program: a list category is a vector of its category, the levels of Exp are Exp, and a token
+   category is a sort of atoms. -}
+Module LexicalRules {
+  Theory Lexical() {
+    Empty Terms {
+      comment "--" ;
+      comment "{-" "-}" ;
+      token Name letter (letter | digit | '_')* ;
+      token Digits digit+ ;
+    }
+  }
+  Theory Statements(lex: Lexical) {
+    lex Terms {
+      layout toplevel ;
+      layout ":" ;
+      layout stop "end" ;
+      Block . Prog ::= [Stmt] ;
+      terminator Stmt ";" ;
+      Assign . Stmt ::= Name "=" Exp ;
+      Print . Stmt ::= "print" [Exp] ;
+      separator nonempty Exp "," ;
+      Plus . Exp ::= Exp "+" Exp1 ;
+      Times . Exp1 ::= Exp1 "*" Exp2 ;
+      Var . Exp2 ::= Name ;
+      Lit . Exp2 ::= Digits ;
+      coercions Exp 2 ;
+    }
+  }
+  Theory Program() { Statements(Lexical()) }
+  theory Program()
+}

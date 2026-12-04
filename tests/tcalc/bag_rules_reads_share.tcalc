@@ -1,6 +1,6 @@
 ; Two read patterns may select one occurrence: Core.lean's shapes ask the
-; taken occurrences to be distinct, not the read ones. The row (p 1) alone
-; gives (two 1 1); with (p 2) every pair of the two rows is read.
+; taken occurrences to be distinct, not the read ones. The atom (p 1) alone
+; gives (two 1 1); with (p 2) every pair of the two atoms is read.
 (step one)
 (p 1)
 (p 2)

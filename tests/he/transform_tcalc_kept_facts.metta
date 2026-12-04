@@ -1,6 +1,6 @@
 ; Two read ports over one relation of kept facts, with different patterns.
 ; A cursor names a kept fact among the facts its own pattern selects, so the
-; tcalc engine, which tells rows apart by those names, declines these
+; tcalc engine, which tells occurrences apart by those names, declines these
 ; firings and the direct engine decides them.  Run with CETTA_SPACE_DENSE=eager
 ; so that the facts are kept in a relation from the first.
 !(import! &self lib_transform)

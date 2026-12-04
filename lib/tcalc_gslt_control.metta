@@ -389,15 +389,9 @@
    (case (control:find-grule $v $grules)
      ((none (control:refused "a value constructor the module does not declare" $v))
       ((some (grule $l $c $ps $b $r))
-       (if (control:readable-params $ps)
+       (if (gslt:eval-parameters $ps)
            (case (control:check-values $vs $grules) (((Ok $rest) (Ok (LCons (Value $l $c $ps) $rest))) ($bad $bad)))
            (control:refused "a value constructor whose arguments are not terms or single binders" $v))))))
-(= (control:readable-params LNil) True)
-(= (control:readable-params (LCons $p $ps))
-   (case $p
-     (((psimple $n (tbase $s)) (control:readable-params $ps))
-      ((pabs $b $n (tbase $s)) (control:readable-params $ps))
-      ($o False))))
 
 ; each strict declaration: (Strict LABEL PARAMS POSITIONS)
 (= (control:check-stricts LNil $grules $values $seen) (Ok LNil))
@@ -410,7 +404,7 @@
          (case (control:find-grule $c $grules)
            ((none (control:refused "a strict constructor the module does not declare" $c))
             ((some (grule $l $cat $ps $b $r))
-             (if (not (control:readable-params $ps))
+             (if (not (gslt:eval-parameters $ps))
                  (control:refused "a strict constructor whose arguments are not terms or single binders" $c)
              (case (control:first-dup $positions LNil)
                (((some $dup) (control:refused "a strict declaration repeats a position" (Pt $c $dup)))
@@ -467,9 +461,8 @@
           ($rest (control:fill-list-fresh $ps $prefix (+ $k 1) $used1)))
      (case $rest
        (((ArgsU $args $ctx $used2)
-         (case $p
-           (((psimple $n (tbase $s)) (ArgsU (LCons (fvar $x) $args) (LCons ($x (tbase $s)) $ctx) $used2))
-            ((pabs $b $n (tbase $s)) (ArgsU (LCons (lambda none (fvar $x)) $args) (LCons ($x (tbase $s)) $ctx) $used2)))))))))
+         (let (some (Arg $pattern $type)) (gslt:eval-argument $p $x)
+           (ArgsU (LCons $pattern $args) (LCons ($x $type) $ctx) $used2)))))))
 
 ; substitution of a pattern for a variable
 (= (control:subst-var $x $by $p)
@@ -652,6 +645,6 @@
    (let (Args $ls $rs $ctx) (control:cong-args $ps (+ $k 1) $i)
      (if (== $k $i)
          (Args (LCons (fvar "evalFrom") $ls) (LCons (fvar "evalTo") $rs) $ctx)
-         (let* (($x (format-args "evalArg{}" ($k))) ($s (control:param-sort $p))
-                ($term (case $p (((pabs $b $n $t) (lambda none (fvar $x))) ($ordinary (fvar $x))))))
-           (Args (LCons $term $ls) (LCons $term $rs) (LCons ($x (tbase $s)) $ctx))))))
+         (let* (($x (format-args "evalArg{}" ($k)))
+                ((some (Arg $term $type)) (gslt:eval-argument $p $x)))
+           (Args (LCons $term $ls) (LCons $term $rs) (LCons ($x $type) $ctx))))))

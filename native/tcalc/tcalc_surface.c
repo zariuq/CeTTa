@@ -2,16 +2,16 @@
  * translated into the canonical form (tcalc_surface.h).
  *
  * Both readers build a small tree of the program and write it out as
- * S-expressions, one top-level form per line.  Every row is written (put ROW),
- * so that no row is taken for a declaration.
+ * S-expressions, one top-level form per line.  Every atom is written (put ATOM),
+ * so that no atom is taken for a declaration.
  *
  *   1. Names of the notations
  *   2. Tokens
  *   3. Terms, shared by both notations
  *   4. Writing the canonical form
- *   5. f1r3lang: rows are data on channels, rules are receives
- *   6. CHR: rows are constraints, rules are CHR rules
- *   7. Printing rows in a notation */
+ *   5. f1r3lang: atoms are data on channels, rules are receives
+ *   6. CHR: atoms are constraints, rules are CHR rules
+ *   7. Printing atoms in a notation */
 #define _POSIX_C_SOURCE 200809L
 
 #include "tcalc_surface.h"
@@ -398,9 +398,9 @@ static void put_term(Out *o, const Term *t) {
     if (t->kind == 'a') put_bytes(o, ")", 1);
 }
 
-/* A row that is a name alone, c, is the row (c): a constraint or a datum with
+/* An atom that is a name alone, c, is the atom (c): a constraint or a datum with
  * no arguments. */
-static void put_row(Out *o, const Term *t) {
+static void put_atom(Out *o, const Term *t) {
     if (t->kind == 's') {
         put_bytes(o, "(", 1);
         put_bytes(o, t->text, t->length);
@@ -414,7 +414,7 @@ static void put_row(Out *o, const Term *t) {
  * 5. f1r3lang
  *
  *   process ::= process | process  |  { process }  |  Nil  |  0
- *             | channel!(term, ...)                         a row
+ *             | channel!(term, ...)                         an atom
  *             | for (receipt; ...) { process }              a rule
  *             | contract channel(pattern, ...) = { process }
  *   receipt ::= bind & ... [where guard and ...]
@@ -423,17 +423,17 @@ static void put_row(Out *o, const Term *t) {
  *             | pattern, ... <<- channel    read, the receive fires once
  *   guard   ::= term == term                a check; also != < <=, the guards /= < <=
  *             | term = term                 a tell
- *             | absent(channel!(pattern, ...))   count(N, ...)   census(...)
+ *             | absent(channel!(pattern, ...))   count(N, ...)   query(...)
  *   channel ::= NAME | $x | @term
  *
- * The datum c!(a, b) is the row (c a b), and a bind a, b <- c selects it.
+ * The datum c!(a, b) is the atom (c a b), and a bind a, b <- c selects it.
  * A receive is a rule.  A receive that fires once is also present in the
- * store, as in f1r3lang: it is a row, taken by its firing.  A receive inside
- * another's body is made by that body, as that row, carrying the values the
+ * store, as in f1r3lang: it is an atom, taken by its firing.  A receive inside
+ * another's body is made by that body, as that atom, carrying the values the
  * body gives the variables it shares with the inner receive; an inner receive
- * that persists reads its row.  Receipts separated by ; nest, as in
+ * that persists reads its atom.  Receipts separated by ; nest, as in
  * f1r3lang.  f1r3lang gives every bind of a receive the mode of its first; a
- * receive here may mix the modes, each bind taking or reading its own row,
+ * receive here may mix the modes, each bind taking or reading its own atom,
  * and persists when one of its binds is <=.
  * ====================================================================== */
 
@@ -443,7 +443,7 @@ typedef struct { Shape shape; char mode; } Bind;   /* '-' <-, '=' <=, '<' <<- */
 
 typedef struct {
     char kind;          /* '=' check, 'd' !=, '<' <, 'l' <=, 't' tell, 'a' absent, 'n' count,
-                           'c' census */
+                           'q' query */
     Term *left, *right;
     Shape shape;
     Token count;
@@ -494,13 +494,13 @@ static bool guard(Reader *r, Receive *x) {
     for (;;) {
         Guard *g = grab(r, sizeof *g);
         if (!g) return false;
-        char kind = is_word(r, "absent") ? 'a' : is_word(r, "count") ? 'n' : is_word(r, "census") ? 'c' : 0;
+        char kind = is_word(r, "absent") ? 'a' : is_word(r, "count") ? 'n' : is_word(r, "query") ? 'q' : 0;
         if (kind && peek_char(r) == '(') {
             g->kind = kind;
             next(r);
             next(r);
             if (kind == 'n') {
-                if (r->token.kind != TOK_NUMBER) return expected(r, "the number of rows a count asks for");
+                if (r->token.kind != TOK_NUMBER) return expected(r, "the number of atoms a count asks for");
                 g->count = r->token;
                 next(r);
                 if (!expect(r, ",", "',' after the number")) return false;
@@ -514,7 +514,7 @@ static bool guard(Reader *r, Receive *x) {
             else if (is_punct(r, "<=")) g->kind = 'l';
             else if (is_punct(r, "=")) g->kind = 't';
             else return expected(r, "a guard: A == B, A != B, A < B, A <= B, A = B (told), absent(c!(...)), "
-                                    "count(N, c!(...)) or census(c!(...))");
+                                    "count(N, c!(...)) or query(c!(...))");
             next(r);
             if (!(g->right = term(r))) return false;
         }
@@ -622,7 +622,7 @@ static bool process_one(Reader *r, Par *into) {
                                             "bundle-", "bundle0", NULL};
     for (const char *const *w = elsewhere; *w; w++)
         if (is_word(r, *w))
-            return fail(r, t.line, t.column, "%s has no meaning in tcalc@0.1, whose programs are rows "
+            return fail(r, t.line, t.column, "%s has no meaning in tcalc@0.1, whose programs are atoms "
                         "and rules", *w);
     if (is_punct(r, "*"))
         return fail(r, t.line, t.column, "*x would run a received term; in tcalc@0.1 a received term is data");
@@ -633,7 +633,7 @@ static bool process_one(Reader *r, Par *into) {
     if (!(s->channel = channel(r))) return false;
     if (is_punct(r, "!!"))
         return fail(r, r->token.line, r->token.column,
-                    "a datum that no receive consumes (!!) has no row in tcalc@0.1");
+                    "a datum that no receive consumes (!!) has no atom in tcalc@0.1");
     if (is_punct(r, "!?") || is_punct(r, "?!"))
         return fail(r, r->token.line, r->token.column, "a synchronous send has no meaning in tcalc@0.1");
     if (!expect(r, "!", "'!' and the message of a send")) return false;
@@ -654,7 +654,7 @@ static void variables_of_shape(Reader *r, List *v, const Shape *s) {
 }
 
 /* The variables a receive mentions itself: in its binds, its guard and the
- * rows its body makes, not inside the receives its body makes. */
+ * atoms its body makes, not inside the receives its body makes. */
 static void variables_of_level(Reader *r, List *v, const Receive *x) {
     for (size_t i = 0; i < x->bind.len; i++) variables_of_shape(r, v, &((Bind *)x->bind.item[i])->shape);
     for (size_t i = 0; i < x->guard.len; i++) {
@@ -670,7 +670,8 @@ static void variables_of_receive(Reader *r, List *v, const Receive *x) {
     for (size_t i = 0; i < x->body.receive.len; i++) variables_of_receive(r, v, x->body.receive.item[i]);
 }
 
-/* The variables of x that the place it is made in can see: what its row carries. */
+/* The variables of x that the place it is made in can see: what its atom
+ * carries. */
 static void carried(Reader *r, List *out, const Receive *x, const List *visible) {
     List all = {0};
     variables_of_receive(r, &all, x);
@@ -692,8 +693,8 @@ static void receive_name(const Receive *x, char *name, size_t size) {
     snprintf(name, size, "rho_%zu_%zu", x->line, x->column);
 }
 
-/* The row that stands for a receive in the store. */
-static void put_receive_row(Reader *r, Out *o, const Receive *x, const List *visible) {
+/* The atom that stands for a receive in the store. */
+static void put_receive_atom(Reader *r, Out *o, const Receive *x, const List *visible) {
     char name[48];
     receive_name(x, name, sizeof name);
     List carry = {0};
@@ -715,9 +716,9 @@ static void put_receive_rule(Reader *r, Out *o, const Receive *x, const List *vi
     variables_of_level(r, &inner, x);
     put_text(o, "(rule ");
     put_text(o, name);
-    if (!(top && x->persists)) {   /* the receive's own row */
+    if (!(top && x->persists)) {   /* the receive's own atom */
         put_text(o, x->persists ? " (read " : " (take ");
-        put_receive_row(r, o, x, visible);
+        put_receive_atom(r, o, x, visible);
         put_bytes(o, ")", 1);
     }
     for (int pass = 0; pass < 2; pass++) {   /* the takes, then the reads */
@@ -741,7 +742,7 @@ static void put_receive_rule(Reader *r, Out *o, const Receive *x, const List *vi
             put_term(o, g->right);
             put_text(o, "))");
         } else {
-            put_text(o, g->kind == 'a' ? " (absent " : g->kind == 'n' ? " (count " : " (census ");
+            put_text(o, g->kind == 'a' ? " (absent " : g->kind == 'n' ? " (count " : " (query ");
             if (g->kind == 'n') { put_bytes(o, g->count.text, g->count.length); put_bytes(o, " ", 1); }
             put_shape(o, &g->shape);
             put_bytes(o, ")", 1);
@@ -755,7 +756,7 @@ static void put_receive_rule(Reader *r, Out *o, const Receive *x, const List *vi
         }
         for (size_t i = 0; i < x->body.receive.len; i++) {
             put_bytes(o, " ", 1);
-            put_receive_row(r, o, x->body.receive.item[i], &inner);
+            put_receive_atom(r, o, x->body.receive.item[i], &inner);
         }
         put_bytes(o, ")", 1);
     }
@@ -784,7 +785,7 @@ static void rho_program(Reader *r, Out *o) {
         put_receive_rule(r, o, x, &none, true);
         if (!x->persists) {   /* a receive that fires once is in the store from the start */
             put_text(o, "(put ");
-            put_receive_row(r, o, x, &none);
+            put_receive_atom(r, o, x, &none);
             put_bytes(o, ")", 1);
             end_form(o, x->line);
         }
@@ -795,22 +796,22 @@ static void rho_program(Reader *r, Out *o) {
  * 6. CHR
  *
  *   clause ::= :- NAME(term, ...).                  a declaration: :- step(one).
- *            | constraint.                          a row
+ *            | constraint.                          an atom
  *            | [NAME @] kept \ removed <=> [guard |] body.     simpagation
  *            | [NAME @] removed <=> [guard |] body.            simplification
  *            | [NAME @] kept ==> [guard |] body.               propagation
  *   guard  ::= goal, ...    X == Y   X \== Y   X < Y   X =< Y   \+ constraint
- *                          count(N, c)   census(c)   true
+ *                          count(N, c)   query(c)   true
  *   body   ::= goal, ...    X = Y (told)   constraint (made)   true
  *
  * Kept heads are read and removed heads are taken.  A constraint is a name or
- * name(term, ...), and a name alone c is the row (c).  A body may also make
- * the row a variable stands for.
+ * name(term, ...), and a name alone c is the atom (c).  A body may also make
+ * the atom a variable stands for.
  * ====================================================================== */
 
 typedef struct { char kind; Term *left, *right; size_t line, column; } Goal;
 /* kind: 'e' A == B, 'd' A \== B, '<' A < B, 'l' A =< B, 't' A = B, 'a' \+ C, 'g' a term: a
- * constraint, true, count(...), census(...) */
+ * constraint, true, count(...), query(...) */
 
 static Term *constraint(Reader *r) {
     Token t = r->token;
@@ -860,22 +861,22 @@ static bool put_guard(Reader *r, Out *o, const Goal *g) {
         put_text(o, "))");
     } else if (g->kind == 'a') {
         put_text(o, " (absent ");
-        put_row(o, g->left);
+        put_atom(o, g->left);
         put_bytes(o, ")", 1);
     } else if (is_name(g->left, "true", 0)) {
     } else if (is_name(g->left, "count", 2) && ((Term *)g->left->arg.item[0])->kind == 'n') {
         put_text(o, " (count ");
         put_term(o, g->left->arg.item[0]);
         put_bytes(o, " ", 1);
-        put_row(o, g->left->arg.item[1]);
+        put_atom(o, g->left->arg.item[1]);
         put_bytes(o, ")", 1);
-    } else if (is_name(g->left, "census", 1)) {
-        put_text(o, " (census ");
-        put_row(o, g->left->arg.item[0]);
+    } else if (is_name(g->left, "query", 1)) {
+        put_text(o, " (query ");
+        put_atom(o, g->left->arg.item[0]);
         put_bytes(o, ")", 1);
     } else {
         return fail(r, g->line, g->column,
-                    "a guard goal is X == Y, X \\== Y, X < Y, X =< Y, \\+ c, count(N, c), census(c) or true");
+                    "a guard goal is X == Y, X \\== Y, X < Y, X =< Y, \\+ c, count(N, c), query(c) or true");
     }
     return true;
 }
@@ -919,7 +920,7 @@ static bool chr_rule(Reader *r, Out *o, Token name, List *first, size_t line, si
             put_text(o, k ? " (read" : " (take");
             for (size_t i = 0; i < heads[k]->len; i++) {
                 put_bytes(o, " ", 1);
-                put_row(o, heads[k]->item[i]);
+                put_atom(o, heads[k]->item[i]);
             }
             put_bytes(o, ")", 1);
         }
@@ -944,7 +945,7 @@ static bool chr_rule(Reader *r, Out *o, Token name, List *first, size_t line, si
         if (g->left->kind != 's' && g->left->kind != 'a' && g->left->kind != 'v')
             return fail(r, g->line, g->column, "a made constraint is a name, name(...) or a variable");
         put_text(o, made ? " " : " (make ");
-        put_row(o, g->left);
+        put_atom(o, g->left);
         made = true;
     }
     if (made) put_bytes(o, ")", 1);
@@ -979,10 +980,10 @@ static void chr_program(Reader *r, Out *o) {
             if (!is_punct(r, ",")) break;
             next(r);
         }
-        if (is_punct(r, ".") && !name.length && first.len == 1) {   /* a row */
+        if (is_punct(r, ".") && !name.length && first.len == 1) {   /* an atom */
             next(r);
             put_text(o, "(put ");
-            put_row(o, first.item[0]);
+            put_atom(o, first.item[0]);
             put_bytes(o, ")", 1);
             end_form(o, line);
             continue;
@@ -1028,7 +1029,7 @@ void tc_canonical_free(TcCanonical *c) {
 }
 
 /* ======================================================================
- * 7. Printing rows in a notation
+ * 7. Printing atoms in a notation
  * ====================================================================== */
 
 static bool named(const TcTerms *t, TcTerm term) {
@@ -1048,24 +1049,24 @@ static void print_term(const TcTerms *t, TcTerm term, FILE *out) {
     fputc(')', out);
 }
 
-void tc_surface_print_row(TcSurface surface, const TcTerms *t, TcTerm row, FILE *out) {
-    bool expression = tc_kind(t, row) == TC_EXPRESSION && tc_length(t, row) > 0;
+void tc_surface_print_atom(TcSurface surface, const TcTerms *t, TcTerm atom, FILE *out) {
+    bool expression = tc_kind(t, atom) == TC_EXPRESSION && tc_length(t, atom) > 0;
     if (surface == TC_SURFACE_RHO && expression) {   /* channel!(message) */
-        TcTerm head = tc_item(t, row, 0);
+        TcTerm head = tc_item(t, atom, 0);
         if (tc_kind(t, head) != TC_SYMBOL) fputc('@', out);
         print_term(t, head, out);
         fputs("!(", out);
-        for (uint32_t i = 1; i < tc_length(t, row); i++) {
+        for (uint32_t i = 1; i < tc_length(t, atom); i++) {
             if (i > 1) fputs(", ", out);
-            print_term(t, tc_item(t, row, i), out);
+            print_term(t, tc_item(t, atom, i), out);
         }
         fputc(')', out);
-    } else if (surface == TC_SURFACE_CHR && named(t, row) && tc_length(t, row) == 1) {
-        tc_print(t, tc_item(t, row, 0), out);   /* the row (c) is the constraint c */
+    } else if (surface == TC_SURFACE_CHR && named(t, atom) && tc_length(t, atom) == 1) {
+        tc_print(t, tc_item(t, atom, 0), out);   /* the atom (c) is the constraint c */
     } else if (surface == TC_SURFACE_CHR) {
-        print_term(t, row, out);
+        print_term(t, atom, out);
     } else {
-        tc_print(t, row, out);
+        tc_print(t, atom, out);
     }
 }
 
@@ -1077,10 +1078,10 @@ void tc_surface_print_row(TcSurface surface, const TcTerms *t, TcTerm row, FILE 
  * with its reason, never written as something else:
  *   rho  a rule that only reads (a receive whose binds all read fires once in
  *        f1r3lang, and none persists); a rule with no pattern; a pattern or a
- *        made row with no channel; a symbol that is no f1r3lang name; a region
+ *        made atom with no channel; a symbol that is no f1r3lang name; a region
  *        (receives have no names).  Declarations become the profile comment of
  *        the first line, since the notation has none.
- *   chr  a rule with no head; a row or pattern that is no constraint.
+ *   chr  a rule with no head; an atom or pattern that is no constraint.
  * In CHR a variable $x is written X, and a rule name's '-' is written '_';
  * both only when no two names meet, else the program is refused.
  * ====================================================================== */
@@ -1226,55 +1227,55 @@ static bool write_term(Writer *w, const Sexp *x) {
     return true;
 }
 
-/* The arguments of a row or pattern, from its second item on. */
-static bool write_arguments(Writer *w, const Sexp *row) {
-    for (size_t i = 1; i < row->item.len; i++) {
+/* The arguments of an atom or pattern, from its second item on. */
+static bool write_arguments(Writer *w, const Sexp *atom) {
+    for (size_t i = 1; i < atom->item.len; i++) {
         if (i > 1) fputs(", ", w->out);
-        if (!write_term(w, row->item.item[i])) return false;
+        if (!write_term(w, atom->item.item[i])) return false;
     }
     return true;
 }
 
-/* rho: the channel of a row, a name or @term. */
-static bool write_channel(Writer *w, const Sexp *row) {
-    const Sexp *head = sexp_item(row, 0);
+/* rho: the channel of an atom, a name or @term. */
+static bool write_channel(Writer *w, const Sexp *atom) {
+    const Sexp *head = sexp_item(atom, 0);
     if (!head)
-        return fail(w->r, row->line, 1, "a row that is not an expression with a head has no channel");
+        return fail(w->r, atom->line, 1, "an atom that is not an expression with a head has no channel");
     if (sexp_symbol(head)) return write_symbol(w, head);
     fputc('@', w->out);
     return write_term(w, head);
 }
 
-/* A row, a pattern, or (made) a made row; only a made row may be a variable,
- * the row the variable stands for, and only in CHR. */
-static bool write_row_as(Writer *w, const Sexp *row, bool made) {
-    if (w->surface == TC_SURFACE_CHR && made && sexp_variable(row)) {
-        chr_variable(w, row, w->out);
+/* An atom, a pattern, or (made) a made atom; only a made atom may be a variable,
+ * the atom the variable stands for, and only in CHR. */
+static bool write_atom_as(Writer *w, const Sexp *atom, bool made) {
+    if (w->surface == TC_SURFACE_CHR && made && sexp_variable(atom)) {
+        chr_variable(w, atom, w->out);
         return true;
     }
-    if (!row->list || !row->item.len)
-        return fail(w->r, row->line, 1, "a row that is not an expression with a head has no %s spelling",
+    if (!atom->list || !atom->item.len)
+        return fail(w->r, atom->line, 1, "an atom that is not an expression with a head has no %s spelling",
                     tc_surface_name(w->surface));
     if (w->surface == TC_SURFACE_RHO) {
-        if (!write_channel(w, row)) return false;
+        if (!write_channel(w, atom)) return false;
         fputs("!(", w->out);
-        if (!write_arguments(w, row)) return false;
+        if (!write_arguments(w, atom)) return false;
         fputc(')', w->out);
         return true;
     }
-    const Sexp *head = sexp_item(row, 0);
+    const Sexp *head = sexp_item(atom, 0);
     if (!sexp_symbol(head))
-        return fail(w->r, row->line, 1, "a row whose head is not a name is no CHR constraint");
+        return fail(w->r, atom->line, 1, "an atom whose head is not a name is no CHR constraint");
     if (!write_symbol(w, head)) return false;
-    if (row->item.len > 1) {
+    if (atom->item.len > 1) {
         fputc('(', w->out);
-        if (!write_arguments(w, row)) return false;
+        if (!write_arguments(w, atom)) return false;
         fputc(')', w->out);
     }
     return true;
 }
 
-static bool write_row(Writer *w, const Sexp *row) { return write_row_as(w, row, false); }
+static bool write_atom(Writer *w, const Sexp *atom) { return write_atom_as(w, atom, false); }
 
 static bool write_equation(Writer *w, const Sexp *eq, const char *sign) {
     if (!eq->list || eq->item.len != 3 || !sexp_is(sexp_item(eq, 0), "="))
@@ -1297,16 +1298,16 @@ static bool write_relation(Writer *w, const Sexp *eq) {
     return write_term(w, sexp_item(eq, 2));
 }
 
-/* A check that is no equation: absent, count, census. */
-static bool write_row_check(Writer *w, const Sexp *clause) {
+/* A check that is no equation: absent, count, query. */
+static bool write_atom_check(Writer *w, const Sexp *clause) {
     const Sexp *kind = sexp_item(clause, 0);
     bool count = sexp_is(kind, "count");
-    const Sexp *row = sexp_item(clause, count ? 2 : 1);
-    if (!row || clause->item.len != (count ? 3u : 2u))
+    const Sexp *atom = sexp_item(clause, count ? 2 : 1);
+    if (!atom || clause->item.len != (count ? 3u : 2u))
         return fail(w->r, clause->line, 1, "a malformed check");
     if (w->surface == TC_SURFACE_CHR && sexp_is(kind, "absent")) {
         fputs("\\+ ", w->out);
-        return write_row(w, row);
+        return write_atom(w, atom);
     }
     fwrite(kind->text, 1, kind->length, w->out);
     fputc('(', w->out);
@@ -1314,7 +1315,7 @@ static bool write_row_check(Writer *w, const Sexp *clause) {
         if (!write_term(w, sexp_item(clause, 1))) return false;
         fputs(", ", w->out);
     }
-    if (!write_row(w, row)) return false;
+    if (!write_atom(w, atom)) return false;
     fputc(')', w->out);
     return true;
 }
@@ -1356,8 +1357,8 @@ static bool write_rule(Writer *w, const Sexp *rule) {
         else if (sexp_is(kind, "make")) makes += n;
         else if (sexp_is(kind, "tell")) tells += n;
         else if (sexp_is(kind, "check") || sexp_is(kind, "absent") || sexp_is(kind, "count") ||
-                 sexp_is(kind, "census")) guards += sexp_is(kind, "check") ? n : 1;
-        else return fail(w->r, c->line, 1, "a rule clause is take, read, tell, check, absent, count, census or make");
+                 sexp_is(kind, "query")) guards += sexp_is(kind, "check") ? n : 1;
+        else return fail(w->r, c->line, 1, "a rule clause is take, read, tell, check, absent, count, query or make");
     }
     if (!takes && !reads)
         return fail(w->r, rule->line, 1, "a rule with no pattern has no %s spelling",
@@ -1392,7 +1393,7 @@ static bool write_rule(Writer *w, const Sexp *rule) {
             } else {
                 fputs(any ? " and " : " where ", o);
                 any = true;
-                if (!write_row_check(w, c)) return false;
+                if (!write_atom_check(w, c)) return false;
             }
         }
         fputs(") { ", o);
@@ -1403,7 +1404,7 @@ static bool write_rule(Writer *w, const Sexp *rule) {
             for (size_t j = 1; j < c->item.len; j++) {
                 if (made) fputs(" | ", o);
                 made = true;
-                if (!write_row_as(w, c->item.item[j], true)) return false;
+                if (!write_atom_as(w, c->item.item[j], true)) return false;
             }
         }
         fputs(made ? " }" : "Nil }", o);
@@ -1422,7 +1423,7 @@ static bool write_rule(Writer *w, const Sexp *rule) {
             for (size_t j = 1; j < c->item.len; j++) {
                 if (!first) fputs(", ", o);
                 first = false;
-                if (!write_row(w, c->item.item[j])) return false;
+                if (!write_atom(w, c->item.item[j])) return false;
             }
         }
         if (pass == 0 && reads && takes) fputs(" \\ ", o);
@@ -1438,10 +1439,10 @@ static bool write_rule(Writer *w, const Sexp *rule) {
                 first = false;
                 if (!write_relation(w, c->item.item[j])) return false;
             }
-        } else if (sexp_is(kind, "absent") || sexp_is(kind, "count") || sexp_is(kind, "census")) {
+        } else if (sexp_is(kind, "absent") || sexp_is(kind, "count") || sexp_is(kind, "query")) {
             if (!first) fputs(", ", o);
             first = false;
-            if (!write_row_check(w, c)) return false;
+            if (!write_atom_check(w, c)) return false;
         }
     }
     if (guards) fputs(" | ", o);
@@ -1454,7 +1455,7 @@ static bool write_rule(Writer *w, const Sexp *rule) {
             if (!first) fputs(", ", o);
             first = false;
             if (sexp_is(kind, "tell") ? !write_equation(w, c->item.item[j], " = ")
-                                      : !write_row_as(w, c->item.item[j], true))
+                                      : !write_atom_as(w, c->item.item[j], true))
                 return false;
         }
     }
@@ -1537,7 +1538,7 @@ bool tc_surface_write(TcSurface surface, const char *text, size_t length, FILE *
                 break;
             }
             if (sexp_is(sexp_item(f, 0), "halt")) {
-                fail(&r, f->line, 1, "a halt row ends a run, and an f1r3lang profile has no such setting");
+                fail(&r, f->line, 1, "a halt atom ends a run, and an f1r3lang profile has no such setting");
                 break;
             }
             const Sexp *v = sexp_item(f, 1);
@@ -1571,10 +1572,10 @@ bool tc_surface_write(TcSurface surface, const char *text, size_t length, FILE *
             first = false;
             ok = write_rule(&w, f);
         } else {
-            const Sexp *row = sexp_is(sexp_item(f, 0), "put") && f->item.len == 2 ? sexp_item(f, 1) : f;
+            const Sexp *atom = sexp_is(sexp_item(f, 0), "put") && f->item.len == 2 ? sexp_item(f, 1) : f;
             if (surface == TC_SURFACE_RHO && !first) fputs(" |\n", o);
             first = false;
-            ok = write_row(&w, row);
+            ok = write_atom(&w, atom);
             if (ok && surface == TC_SURFACE_CHR) fputs(".\n", o);
         }
         if (!ok) break;

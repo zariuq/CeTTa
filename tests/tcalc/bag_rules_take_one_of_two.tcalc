@@ -1,6 +1,6 @@
 ; Taking one of two copies: the two choices are one match up to symmetry,
 ; and the successor keeps the other copy, which a second firing takes.
-; bag_rules_take_one_of_two_set: under the set store the copies are one row.
+; bag_rules_take_one_of_two_set: under the set store (tok) occurs once.
 (step one)
 (tok)
 (tok)

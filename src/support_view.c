@@ -2,6 +2,7 @@
 
 #include "exec_saturation.h"
 #include "library_presentation.h"
+#include "shared_transition.h"
 #include "match.h"
 #include "space_match_backend.h"
 #include "symbol.h"
@@ -42,7 +43,7 @@ static bool support_trace(void) {
 }
 
 static _Thread_local struct {
-    SpaceTheoryToken program;
+    SpaceTheoryReads reads;
     char path[4096];
     bool admitted;
 } g_support_presentation;
@@ -51,17 +52,26 @@ bool cetta_support_presentation_admitted(Space *program,
                                          const char *library_path) {
     if (!program || !library_path || !*library_path || support_reference())
         return false;
-    SpaceTheoryToken token = space_theory_token(program);
-    if (space_theory_token_eq(g_support_presentation.program, token) &&
+    CETTA_SCOPED_SPACE_OBSERVE(observation, program);
+    if (space_theory_reads_current(&g_support_presentation.reads, program) &&
         strcmp(g_support_presentation.path, library_path) == 0)
         return g_support_presentation.admitted;
+    /* A caller may inspect the effect of a view operation before view:open
+     * has loaded the equations. No file scan is needed to disprove an exact
+     * presentation if its required opening definition is absent. */
+    SpaceTheoryView view = space_theory_view_borrow(program);
+    if (!space_theory_view_head_has_ordinary_rules(&view, atom_symbol_literal_id("support:open")))
+        return false;
+    SpaceTheoryReads reads = {0};
     bool admitted =
         strlen(library_path) < sizeof(g_support_presentation.path) &&
         cetta_library_presentation_exact(
             program, library_path, SUPPORT_CONSTRUCTORS,
             sizeof(SUPPORT_CONSTRUCTORS) / sizeof(SUPPORT_CONSTRUCTORS[0]),
-            support_trace() ? "support" : NULL);
-    g_support_presentation.program = token;
+            support_trace() ? "support" : NULL, &reads);
+    if (!admitted) reads.broad = true;
+    space_theory_reads_capture(&reads, space_theory_view_open(program));
+    g_support_presentation.reads = reads;
     snprintf(g_support_presentation.path, sizeof(g_support_presentation.path),
              "%s", library_path);
     g_support_presentation.admitted = admitted;
@@ -86,19 +96,22 @@ static SvOperation support_operation(SymbolId head, CettaExprLen arity) {
     /* Names are resolved once for this symbol-table incarnation. */
     static _Thread_local const SymbolTable *owner;
     static _Thread_local uint64_t owner_id;
-    static _Thread_local SymbolId ids[4];
+    static _Thread_local SymbolId ids[7];
     uint64_t current_id = symbol_table_instance_id(g_symbols);
     if (owner != g_symbols || owner_id != current_id) {
         ids[0] = atom_symbol_literal_id("support:open");
         ids[1] = atom_symbol_literal_id("support:assert");
         ids[2] = atom_symbol_literal_id("support:retract");
         ids[3] = atom_symbol_literal_id("support:why");
+        ids[4] = atom_symbol_literal_id("view:assert");
+        ids[5] = atom_symbol_literal_id("view:retract");
+        ids[6] = atom_symbol_literal_id("view:why");
         owner = g_symbols;
         owner_id = current_id;
     }
-    for (size_t i = 0u; i < 4u; i++)
+    for (size_t i = 0u; i < sizeof(ids) / sizeof(*ids); i++)
         if (head == ids[i])
-            return (SvOperation)i;
+            return (SvOperation)(i < 4u ? i : i - 3u);
     return SV_NOT_OURS;
 }
 

@@ -1,0 +1,28 @@
+; A typed rewrite can change whether a conversion is admitted. Staging alone
+; must leave the signature in force for existing judgment handles.
+!(import! &self tcalc)
+
+!(let* (($s (dk:tcalc)) ($v (tcalc:view $s dag))
+        ($g (tcalc:node $s EMPTY ())) ($U (tcalc:node $s TYPE ()))
+        ($K (tcalc:infer $v INFER ($g $U)))
+        ($A (tcalc:declare $s DECLARE ("A" $K)))
+        ($A-type (tcalc:infer $v INFER ($g $A)))
+        ($a (tcalc:declare $s DECLARE ("a" $A-type)))
+        ($pi (tcalc:node $s "PI" ($A $U))) ($pi-kind (tcalc:infer $v INFER ($g $pi)))
+        ($F (tcalc:declare $s DEFINABLE ("F" $pi-kind)))
+        ($Fa (tcalc:node $s AP ($F $a))) ($Fa-type (tcalc:infer $v INFER ($g $Fa)))
+        ($x (tcalc:declare $s DECLARE ("x" $Fa-type)))
+        ($x-old (tcalc:infer $v INFER ($g $x)))
+        ($p (tcalc:node $s PVAR (0))) ($Fp (tcalc:node $s AP ($F $p)))
+        ($typed (tcalc:declare $s STAGE (1 $Fp $A)))
+        ($before (tcalc:infer $v CONV ($x-old $A-type)))
+        ($rule (tcalc:declare $s INSTALL ($typed)))
+        ($fr (tcalc:view $s frames)) ($after (tcalc:infer $fr CONV ($x-old $A-type)))
+        ($again (tcalc:declare $s INSTALL ($typed))))
+   (dedukti-rewrite
+     (staged-only (case $before (((tcalc:refused "CONV") True) ($other False))))
+     (converted (tcalc:same (tcalc:inspect $s TYPEOF ($after)) $A))
+     (preserved-input (tcalc:same (tcalc:inspect $s TYPEOF ($x-old)) $Fa))
+     (ordered-premises (case (tcalc:inspect $s PARENTS ($after))
+        ((($first $second) (if (tcalc:same $first $x-old) (tcalc:same $second $A-type) False)))))
+     (second-install (case $again (((tcalc:refused "INSTALL") refused) ($unexpected accepted))))))

@@ -8,7 +8,7 @@
     cmp TBI_patterns(%r12),%rcx
     je .Lfield_constant\@
     mov 4*TC_BATCH_SELECTED(%r14,%rcx,4),%ecx
-    mov TBI_row(%r12),%r8
+    mov TBI_occurrence(%r12),%r8
     mov (%r8,%rcx,4),%ecx
     shl $5,%rcx
     add TBI_node(%r12),%rcx
@@ -123,13 +123,13 @@ tc_batch_x86:
     xor %ecx,%ecx
 .Lbatch_clash_loop:
     cmp %edx,%ecx
-    jae .Lbatch_row
+    jae .Lbatch_occurrence
     cmp 4*TC_BATCH_SELECTED(%r14,%rcx,4),%eax
     je .Lbatch_loop
     inc %ecx
     jmp .Lbatch_clash_loop
-.Lbatch_row:
-    mov TBI_row(%r12),%rdx
+.Lbatch_occurrence:
+    mov TBI_occurrence(%r12),%rdx
     mov (%rdx,%rax,4),%ecx
     test %ecx,%ecx
     jz .Lbatch_invalid

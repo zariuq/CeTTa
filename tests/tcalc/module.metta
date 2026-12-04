@@ -12,14 +12,14 @@
 ; $y, and they stay two variables of the rule
 !(let $p ((pair 1 2) (rule second (read (pair $x $y)) (make (got $y)))) (tcalc:outcomes $p "step=one;store=set"))
 
-; a state with an unknown: reading (row a) decides it
-!(tcalc:step ((rule pick (read (row a)) (make (chosen a)))) "step=one;store=set" ((row $u)))
+; a state with an unknown: reading (slot a) decides it
+!(tcalc:step ((rule pick (read (slot a)) (make (chosen a)))) "step=one;store=set" ((slot $u)))
 
-; a state is rows: (step one) here is a row, not a declaration
+; a state is atoms: (step one) here is an atom, not a declaration
 !(tcalc:step ((rule a (take (t)) (make (u)))) "step=one" ((step one) (t)))
 
-; in each outcome, the rows a read of the pattern can select
-!(tcalc:query ((step one) (store set) (row $u) (rule pick-a (read (row a)) (make (chosen a))) (rule pick-b (read (row b)) (make (chosen b)))) "" (chosen $x))
+; in each outcome, the atoms a read of the pattern can select
+!(tcalc:query ((step one) (store set) (slot $u) (rule pick-a (read (slot a)) (make (chosen a))) (rule pick-b (read (slot b)) (make (chosen b)))) "" (chosen $x))
 
 ; programs loaded from files in the three notations: the same race
 !(let $p (tcalc:load "tests/tcalc/chr_token_race.chr") (tcalc:outcomes $p "step=one"))

@@ -5,18 +5,18 @@
 ;   !(gslt:read-module "Rho.module")      ; (gslt:language LANGUAGE) or (gslt:refused REASON DETAIL)
 ;
 ; The file is parsed by CeTTa's LBNF reader with the grammar of the .module format,
-; langdef/parsers/module_v1.cf, and its tree is read row for row as the format writes it: a
+; langdef/parsers/module_v1.cf, and its tree is read declaration by declaration as the format writes it: a
 ; binder's name binds its occurrences by index (^x.p, ^.p, #n), [r/#0]p is an explicit
-; substitution, {.., ...rest} a bag with a rest, #{..} a set, [..] a vector, and a labelled BNF row
+; substitution, {.., ...rest} a bag with a rest, #{..} a set, [..] a vector, and a labelled BNF rule
 ; L . C ::= ... has the parameters argument:0, argument:1, ... of its categories.  The grammar also
-; reads the lexical rows of labelled BNF inside Terms (comment, token, separator, terminator,
+; reads the lexical rules of labelled BNF inside Terms (comment, token, separator, terminator,
 ; coercions, layout; a list category [C] is a vector of C, the levels coercions declares are C) and
 ; an Inductives block (indexed families, their sorts carrying their data; lib/tcalc_gslt_module.metta).
 ; The module is
 ; elaborated as its module algebra says (lib/tcalc_gslt_module.metta): the theories of its imports
 ; under their qualifiers, theories applied to arguments, joined, extended, let-bound, Exports and
 ; Replacements; its language is its entry `theory T(ARGS)`, or its only theory, or the theory
-; named.  Then, as elaboration reads the rows: a name written (One) is the nullary constructor One
+; named.  Then, as elaboration reads the declarations: a name written (One) is the nullary constructor One
 ; where the theory declares one; a collection constructor that shares its carrier with another is
 ; represented by its application (wrapped) unless it is declared bare; the equations of a binary
 ; operation a collection constructor replaced become that constructor's algebra; an application of
@@ -24,7 +24,7 @@
 ; abstraction slot is eta-long, under the binders of the slot's telescope; an application of an
 ; abstraction is the substitution it denotes ((subst ^x.b a) is [a/#0]b, a chain nested
 ; substitutions), and an application of anything else stays an application of $eval; a collection
-; literal takes the kind of the position it fills; the sorts constructors use and no row declares
+; literal takes the kind of the position it fills; the sorts constructors use and nothing declares
 ; are declared; the relations premises query get the argument sorts their uses give them
 ; (LanguageSortInference.inferLanguageSignatures); and every equation and rule has the sorts its
 ; positions give its variables, a declared sort kept (SchemaSortInference.inferTypeContext).  The
@@ -41,14 +41,14 @@
 ;             bare | wrapped; an indexed constructor's telescope, each type and the result over the
 ;             names before it
 ;   premise   (fresh NAME TERM) (step SOURCE TARGET) (query RELATION ARGS) (allof COLL PARAM BODY)
-;   row       (equation NAME CONTEXT PREMISES LEFT RIGHT BINDINGS)
+;   declaration (equation NAME CONTEXT PREMISES LEFT RIGHT BINDINGS)
 ;             (rewrite NAME CONTEXT PREMISES LEFT RIGHT BINDINGS), CONTEXT of (NAME TYPE)
 ;   language  (language NAME TYPES TERMS EQUATIONS REWRITES)
 ; Lists are (LCons x xs) and LNil.  What the reading does not have is refused with its reason: a
 ; module that does not parse, an inductive declaration with an arrow or a shadowing telescope, a
 ; module elaboration refuses (an unknown name or theory, an argument that is no instance of its
 ; parameter's theory, colliding declarations, a replacement that changes typing or adds laws), and a
-; row whose variables, or a relation whose arguments, have no unique sort (a variable at two sorts,
+; declaration whose variables, or a relation whose arguments, have no unique sort (a variable at two sorts,
 ; at no position that determines one, or read two ways).  In a language of indexed families a label
 ; no constructor declares is an operation, whose type is not in the module: its arguments determine
 ; no sort, and a variable only operations hold has none.
@@ -148,8 +148,8 @@
            (case $unit
              ((none (algebra (gslt:member "flatten" $words) none))
               ($other (gslt:bad "unit takes the unit's label" $words)))))))
-; a row of a Terms block: a constructor (Declared RULE BARE), or a lexical row of labelled BNF
-; (Grammar ROW): (lexComment S) (lexComments S T) (lexToken NAME REGEX) (lexLayout STRINGS)
+; a declaration of a Terms block: a constructor (Declared RULE BARE), or a lexical rule of labelled BNF
+; (Grammar LEXICAL): (lexComment S) (lexComments S T) (lexToken NAME REGEX) (lexLayout STRINGS)
 ; (lexLayoutStop STRINGS) lexLayoutToplevel, (listOf CATEGORY MINIMUM SEPARATOR KIND), (coercionsOf
 ; CATEGORY LEVELS); a token's regular expression kept as its source tokens
 (= (gslt:raw-token $atom) (case $atom (((LbnfAstTokenV1 $c $k $value $p $s $raw) (gslt:text $raw)) ($other "?"))))
@@ -205,7 +205,7 @@
                ("TDeclCoreModUnit" (gslt:modified $label $category $params (gslt:child $atom 4)
                                      (some (gslt:token (gslt:child $atom 5)))))
                ($o (Declared (gslt:bad "a constructor form" $l) False))))))))))
-; a labelled BNF row's categories are its parameters argument:0, argument:1, ...
+; a labelled BNF rule's categories are its parameters argument:0, argument:1, ...
 (= (gslt:rule-item-params LNil $i) LNil)
 (= (gslt:rule-item-params (LCons $item $items) $i)
    (case (gslt:label $item)
@@ -263,7 +263,7 @@
 (= (gslt:elements $b LNil) LNil)
 (= (gslt:elements $b (LCons $a $as)) (LCons (gslt:pattern $b (gslt:child $a 0)) (gslt:elements $b $as)))
 
-; ---- premises and rows ----
+; ---- premises and declarations ----
 (= (gslt:premise $atom)
    (let $l (gslt:label $atom)
      (case $l
@@ -279,23 +279,23 @@
 (= (gslt:bindings (LCons $a $as))
    (LCons ((gslt:token (gslt:child $a 0)) (gslt:type (gslt:child $a 1))) (gslt:bindings $as)))
 
-; (Row ROW NEXT) with the next number of an unnamed equation of the theory
-(= (gslt:equation-row $theory $n $atom)
+; (Equation EQUATION NEXT) with the next number of an unnamed equation of the theory
+(= (gslt:equation-decl $theory $n $atom)
    (let $l (gslt:label $atom)
      (case $l
-       (("EqPlain" (Row (equation (format-args "{}:equation:{}" ($theory $n)) LNil LNil
+       (("EqPlain" (Equation (equation (format-args "{}:equation:{}" ($theory $n)) LNil LNil
                           (gslt:pattern LNil (gslt:child $atom 0)) (gslt:pattern LNil (gslt:child $atom 1)) none) (+ $n 1)))
-        ("EqIf" (Row (equation (format-args "{}:equation:{}" ($theory $n)) LNil (gslt:premises (gslt:items (gslt:child $atom 0)))
+        ("EqIf" (Equation (equation (format-args "{}:equation:{}" ($theory $n)) LNil (gslt:premises (gslt:items (gslt:child $atom 0)))
                        (gslt:pattern LNil (gslt:child $atom 1)) (gslt:pattern LNil (gslt:child $atom 2)) none) (+ $n 1)))
-        ("EqCore" (Row (gslt:core-equation $atom LNil 2) $n))
-        ("EqNamedCore" (Row (gslt:core-equation $atom LNil 2) $n))
-        ("EqCoreIf" (Row (gslt:core-equation $atom (gslt:premises (gslt:items (gslt:child $atom 2))) 3) $n))
-        ("EqNamedCoreIf" (Row (gslt:core-equation $atom (gslt:premises (gslt:items (gslt:child $atom 2))) 3) $n))
-        ($other (Row (gslt:bad "an equation form" $l) $n))))))
+        ("EqCore" (Equation (gslt:core-equation $atom LNil 2) $n))
+        ("EqNamedCore" (Equation (gslt:core-equation $atom LNil 2) $n))
+        ("EqCoreIf" (Equation (gslt:core-equation $atom (gslt:premises (gslt:items (gslt:child $atom 2))) 3) $n))
+        ("EqNamedCoreIf" (Equation (gslt:core-equation $atom (gslt:premises (gslt:items (gslt:child $atom 2))) 3) $n))
+        ($other (Equation (gslt:bad "an equation form" $l) $n))))))
 (= (gslt:core-equation $atom $premises $at)
    (equation (gslt:token (gslt:child $atom 0)) (gslt:bindings (gslt:items (gslt:child $atom 1))) $premises
      (gslt:pattern LNil (gslt:child $atom $at)) (gslt:pattern LNil (gslt:child $atom (+ $at 1))) none))
-(= (gslt:rewrite-row $atom)
+(= (gslt:rewrite-decl $atom)
    (let $l (gslt:label $atom)
      (case $l
        (("RwPlain" (rewrite (gslt:token (gslt:child $atom 0)) LNil LNil
@@ -311,21 +311,21 @@
    (rewrite (gslt:token (gslt:child $atom 0)) (gslt:bindings (gslt:items (gslt:child $atom 1))) $premises
      (gslt:pattern LNil (gslt:child $atom $at)) (gslt:pattern LNil (gslt:child $atom (+ $at 1))) none))
 
-; ---- the rows of a block ----
-(= (gslt:term-rows LNil $terms $bare $grammar) (Terms $terms $bare $grammar))
-(= (gslt:term-rows (LCons $r $rs) $terms $bare $grammar)
+; ---- the declarations of a block ----
+(= (gslt:term-decls LNil $terms $bare $grammar) (Terms $terms $bare $grammar))
+(= (gslt:term-decls (LCons $r $rs) $terms $bare $grammar)
    (case (gslt:term-decl $r)
-     (((Declared $rule True) (gslt:term-rows $rs (LCons $rule $terms) (LCons (gslt:rule-label $rule) $bare) $grammar))
-      ((Declared $rule False) (gslt:term-rows $rs (LCons $rule $terms) $bare $grammar))
-      ((Grammar $row) (gslt:term-rows $rs $terms $bare (LCons $row $grammar))))))
+     (((Declared $rule True) (gslt:term-decls $rs (LCons $rule $terms) (LCons (gslt:rule-label $rule) $bare) $grammar))
+      ((Declared $rule False) (gslt:term-decls $rs (LCons $rule $terms) $bare $grammar))
+      ((Grammar $lexical) (gslt:term-decls $rs $terms $bare (LCons $lexical $grammar))))))
 (= (gslt:rule-label (grule $l $c $p $a $r)) $l)
 (= (gslt:rule-label (gslt:bad $why $what)) "?")
-(= (gslt:equation-rows $theory LNil $acc $n) (Rows $acc $n))
-(= (gslt:equation-rows $theory (LCons $r $rs) $acc $n)
-   (case (gslt:equation-row $theory $n $r)
-     (((Row $row $n2) (gslt:equation-rows $theory $rs (LCons $row $acc) $n2)))))
-(= (gslt:rewrite-rows LNil $acc) $acc)
-(= (gslt:rewrite-rows (LCons $r $rs) $acc) (gslt:rewrite-rows $rs (LCons (gslt:rewrite-row $r) $acc)))
+(= (gslt:equation-decls $theory LNil $acc $n) (Equations $acc $n))
+(= (gslt:equation-decls $theory (LCons $r $rs) $acc $n)
+   (case (gslt:equation-decl $theory $n $r)
+     (((Equation $equation $n2) (gslt:equation-decls $theory $rs (LCons $equation $acc) $n2)))))
+(= (gslt:rewrite-decls LNil $acc) $acc)
+(= (gslt:rewrite-decls (LCons $r $rs) $acc) (gslt:rewrite-decls $rs (LCons (gslt:rewrite-decl $r) $acc)))
 (= (gslt:nullaries LNil) LNil)
 (= (gslt:nullaries (LCons (grule $l $c $p $a $r) $rs))
    (if (== $p LNil) (LCons $l (gslt:nullaries $rs)) (gslt:nullaries $rs)))
@@ -351,15 +351,15 @@
       ($other $other))))
 (= (gslt:resolve-premises $ls LNil) LNil)
 (= (gslt:resolve-premises $ls (LCons $p $ps)) (LCons (gslt:resolve-premise $ls LNil $p) (gslt:resolve-premises $ls $ps)))
-(= (gslt:resolve-row $ls $row)
-   (case $row
+(= (gslt:resolve-decl $ls $decl)
+   (case $decl
      (((equation $n $c $ps $l $r $b) (equation $n $c (gslt:resolve-premises $ls $ps) (gslt:resolve $ls LNil $l) (gslt:resolve $ls LNil $r) $b))
       ((rewrite $n $c $ps $l $r $b) (rewrite $n $c (gslt:resolve-premises $ls $ps) (gslt:resolve $ls LNil $l) (gslt:resolve $ls LNil $r) $b))
       ($other $other))))
-(= (gslt:resolve-rows $ls LNil) LNil)
-(= (gslt:resolve-rows $ls (LCons $r $rs)) (LCons (gslt:resolve-row $ls $r) (gslt:resolve-rows $ls $rs)))
+(= (gslt:resolve-decls $ls LNil) LNil)
+(= (gslt:resolve-decls $ls (LCons $r $rs)) (LCons (gslt:resolve-decl $ls $r) (gslt:resolve-decls $ls $rs)))
 
-; ---- rows in the representation of the terms ----
+; ---- declarations in the representation of the terms ----
 ; the rule of a label
 (= (gslt:rule-of $label LNil) none)
 (= (gslt:rule-of $label (LCons (grule $l $c $p $a $r) $rs))
@@ -538,8 +538,8 @@
       ($other $other))))
 (= (gslt:eta-premises $terms $x LNil) LNil)
 (= (gslt:eta-premises $terms $x (LCons $p $ps)) (LCons (gslt:eta-premise $terms $x $p) (gslt:eta-premises $terms $x $ps)))
-(= (gslt:eta-row $terms $row)
-   (case $row
+(= (gslt:eta-decl $terms $decl)
+   (case $decl
      (((equation $n $c $ps $l $r $b)
        (let $x (gslt:slot-depths $terms 0 $l)
          (equation $n $c (gslt:eta-premises $terms $x $ps) (gslt:eta $terms $x 0 $l) (gslt:eta $terms $x 0 $r) $b)))
@@ -547,9 +547,9 @@
        (let $x (gslt:slot-depths $terms 0 $l)
          (rewrite $n $c (gslt:eta-premises $terms $x $ps) (gslt:eta $terms $x 0 $l) (gslt:eta $terms $x 0 $r) $b)))
       ($other $other))))
-(= (gslt:eta-rows $terms LNil) LNil)
-(= (gslt:eta-rows $terms (LCons $r $rs)) (LCons (gslt:eta-row $terms $r) (gslt:eta-rows $terms $rs)))
-; a row's patterns, each by a pattern function F: (gslt:map-row F TERMS ROW)
+(= (gslt:eta-decls $terms LNil) LNil)
+(= (gslt:eta-decls $terms (LCons $r $rs)) (LCons (gslt:eta-decl $terms $r) (gslt:eta-decls $terms $rs)))
+; a declaration's patterns, each by a pattern function F: (gslt:map-decl F TERMS DECLARATION)
 (= (gslt:apply-step $step $terms $p)
    (case $step
      ((unwrap (gslt:unwrap $terms $p))
@@ -566,19 +566,19 @@
       ($other $other))))
 (= (gslt:step-premises $step $terms LNil) LNil)
 (= (gslt:step-premises $step $terms (LCons $p $ps)) (LCons (gslt:step-premise $step $terms $p) (gslt:step-premises $step $terms $ps)))
-(= (gslt:step-row $step $terms $row)
-   (case $row
+(= (gslt:step-decl $step $terms $decl)
+   (case $decl
      (((equation $n $c $ps $l $r $b)
        (equation $n $c (gslt:step-premises $step $terms $ps) (gslt:apply-step $step $terms $l) (gslt:apply-step $step $terms $r) $b))
       ((rewrite $n $c $ps $l $r $b)
        (rewrite $n $c (gslt:step-premises $step $terms $ps) (gslt:apply-step $step $terms $l) (gslt:apply-step $step $terms $r) $b))
       ($other $other))))
-(= (gslt:step-rows $step $terms LNil) LNil)
-(= (gslt:step-rows $step $terms (LCons $r $rs)) (LCons (gslt:step-row $step $terms $r) (gslt:step-rows $step $terms $rs)))
-; the rows as the core reads them: unwrapped, eta-long, applications as substitutions, literals at
+(= (gslt:step-decls $step $terms LNil) LNil)
+(= (gslt:step-decls $step $terms (LCons $r $rs)) (LCons (gslt:step-decl $step $terms $r) (gslt:step-decls $step $terms $rs)))
+; the declarations as the core reads them: unwrapped, eta-long, applications as substitutions, literals at
 ; the kinds of their positions (ModuleSource.represent)
-(= (gslt:represent-rows $terms $rows)
-   (gslt:step-rows rekind $terms (gslt:step-rows substitutions $terms (gslt:eta-rows $terms (gslt:step-rows unwrap $terms $rows)))))
+(= (gslt:represent-decls $terms $decls)
+   (gslt:step-decls rekind $terms (gslt:step-decls substitutions $terms (gslt:eta-decls $terms (gslt:step-decls unwrap $terms $decls)))))
 
 ; the kind and element sort a collection literal is read at, at an expected sort
 (= (gslt:bare-element-type (grule $l $c $p $a $r) $kind $expected)
@@ -634,7 +634,7 @@
 (= (gslt:all-within (LCons $x $xs) $names) (if (gslt:member $x $names) (gslt:all-within $xs $names) False))
 
 
-; ---- the sorts of a row's variables, read from their positions (SchemaSortInference) ----
+; ---- the sorts of a declaration's variables, read from their positions (SchemaSortInference) ----
 ; the sorts a side's root determines, the occurrences of variables at an expected sort
 (= (gslt:lookup-type LNil $name) none)
 (= (gslt:lookup-type (LCons ($n $t) $rest) $name) (if (== $n $name) (some $t) (gslt:lookup-type $rest $name)))
@@ -734,7 +734,7 @@
 (= (gslt:element-occurrences $terms $bound $element (LCons $e $es))
    (gslt:append (gslt:occurrences $terms $bound $element $e) (gslt:element-occurrences $terms $bound $element $es)))
 
-; a row as sort inference reads it: (schema CONTEXT PREMISES LEFT RIGHT)
+; a declaration as sort inference reads it: (schema CONTEXT PREMISES LEFT RIGHT)
 (= (gslt:premise-typed-variables $pr)
    (case $pr
      (((fresh $x $t) LNil)
@@ -889,29 +889,29 @@
             (((LCons $first $more) $first)
              (LNil (case (gslt:untyped-name $ctx (gslt:schema-variables (schema $ctx $ps $l $r)))
                      (((some $n) (Err (undetermined $n))) (none (Ok $ctx))))))))))))
-; the candidate sorts of a row: an equation's at both sides' roots, a rule's at its left side's
-(= (gslt:row-candidates $terms $row)
-   (case $row
-     (((equation $n $c $ps $l $r $b) (gslt:candidates $terms $row))
+; the candidate sorts of a declaration: an equation's at both sides' roots, a rule's at its left side's
+(= (gslt:decl-candidates $terms $decl)
+   (case $decl
+     (((equation $n $c $ps $l $r $b) (gslt:candidates $terms $decl))
       ((rewrite $n $c $ps $l $r $b) (gslt:dedup (gslt:get-or (gslt:root-sorts $terms $c $l) LNil))))))
-(= (gslt:row-schema $row)
-   (case $row (((equation $n $c $ps $l $r $b) (schema $c $ps $l $r)) ((rewrite $n $c $ps $l $r $b) (schema $c $ps $l $r)))))
-; a row of a language of indexed families whose root no constructor heads is read at no sort
+(= (gslt:decl-schema $decl)
+   (case $decl (((equation $n $c $ps $l $r $b) (schema $c $ps $l $r)) ((rewrite $n $c $ps $l $r $b) (schema $c $ps $l $r)))))
+; a declaration of a language of indexed families whose root no constructor heads is read at no sort
 (= (gslt:indexed-candidates $terms $candidates)
    (if (and (== $candidates LNil) (gslt:has-indexed $terms)) (LCons unsorted LNil) $candidates))
 ; every equation and rule with the sorts its positions give its variables, or the refusal
-(= (gslt:infer-rows $terms $rs LNil) (Ok LNil))
-(= (gslt:infer-rows $terms $rs (LCons $row $rows))
-   (case (gslt:infer-row $terms $rs $row)
-     (((Ok $r2) (case (gslt:infer-rows $terms $rs $rows) (((Ok $more) (Ok (LCons $r2 $more))) ($e $e))))
+(= (gslt:infer-decls $terms $rs LNil) (Ok LNil))
+(= (gslt:infer-decls $terms $rs (LCons $decl $decls))
+   (case (gslt:infer-decl $terms $rs $decl)
+     (((Ok $r2) (case (gslt:infer-decls $terms $rs $decls) (((Ok $more) (Ok (LCons $r2 $more))) ($e $e))))
       ($e $e))))
-(= (gslt:infer-row $terms $rs $row)
-   (case (gslt:infer-context $terms $rs (gslt:row-schema $row) (gslt:indexed-candidates $terms (gslt:row-candidates $terms $row)))
+(= (gslt:infer-decl $terms $rs $decl)
+   (case (gslt:infer-context $terms $rs (gslt:decl-schema $decl) (gslt:indexed-candidates $terms (gslt:decl-candidates $terms $decl)))
      (((Ok $ctx)
-       (case $row
+       (case $decl
          (((equation $n $c $ps $l $r $b) (Ok (equation $n $ctx $ps $l $r $b)))
           ((rewrite $n $c $ps $l $r $b) (Ok (rewrite $n $ctx $ps $l $r $b))))))
-      ((Err $why) (case $row (((equation $n $c $ps $l $r $b) (Err (row $n $why))) ((rewrite $n $c $ps $l $r $b) (Err (row $n $why)))))))))
+      ((Err $why) (case $decl (((equation $n $c $ps $l $r $b) (Err (declaration $n $why))) ((rewrite $n $c $ps $l $r $b) (Err (declaration $n $why)))))))))
 
 ; ---- the sorts of the relations premises query, learned from their uses
 ; (LanguageSortInference.inferLanguageSignatures) ----
@@ -1035,11 +1035,11 @@
          (((Ok $more) (Ok (gslt:append (gslt:signature-known $r $a 0 $sorts) $more))) ($e $e))))
       ($e $e))))
 (= (gslt:language-schemas $terms LNil) LNil)
-(= (gslt:language-schemas $terms (LCons $row $rows))
-   (LCons (sorted (gslt:row-schema $row) (gslt:row-candidates $terms $row)) (gslt:language-schemas $terms $rows)))
+(= (gslt:language-schemas $terms (LCons $decl $decls))
+   (LCons (sorted (gslt:decl-schema $decl) (gslt:decl-candidates $terms $decl)) (gslt:language-schemas $terms $decls)))
 ; (Ok KNOWN) the argument sorts of every queried relation, or (Err REASON)
-(= (gslt:infer-signatures $terms $rows)
-   (let $schemas (gslt:language-schemas $terms $rows)
+(= (gslt:infer-signatures $terms $decls)
+   (let $schemas (gslt:language-schemas $terms $decls)
      (case (gslt:learn $terms $schemas (gslt:arity-sum (gslt:all-calls $schemas)) LNil)
        (((Ok $learned) (gslt:signatures-of $terms $learned $schemas (gslt:dedup (gslt:all-calls $schemas))))
         ($e $e)))))
@@ -1059,12 +1059,12 @@
          (case (gslt:bad-in $h) (((some $b) (some $b)) (none (gslt:bad-in-items $rest)))))))
 
 ; ---- the module ----
-; the language of a value: its declarations in order, as the core reads its rows
+; the language of a value: its declarations in order, as the core reads them
 (= (gslt:language-of $name $value)
    (case (gslt:flatten-value $value)
      (((Flat $types $terms $eqs $rws)
        (let* (($implicit (gslt:dedup (gslt:undeclared (gslt:used-sorts $terms) $types))))
-         (language $name (gslt:append $types $implicit) $terms (gslt:represent-rows $terms $eqs) (gslt:represent-rows $terms $rws)))))))
+         (language $name (gslt:append $types $implicit) $terms (gslt:represent-decls $terms $eqs) (gslt:represent-decls $terms $rws)))))))
 ; the sorts of a language: its relations' signatures, then its equations' and rules' variables read with them
 (= (gslt:check $lang)
    (case (gslt:bad-in $lang)
@@ -1074,9 +1074,9 @@
           (((language $n $types $terms $eqs $rws)
             (case (gslt:infer-signatures $terms (gslt:append $eqs $rws))
               (((Ok $rs)
-                (case (gslt:infer-rows $terms $rs $eqs)
+                (case (gslt:infer-decls $terms $rs $eqs)
                   (((Ok $eqs2)
-                    (case (gslt:infer-rows $terms $rs $rws)
+                    (case (gslt:infer-decls $terms $rs $rws)
                       (((Ok $rws2) (gslt:language (language $n $types $terms $eqs2 $rws2)))
                        ((Err $why) (gslt:refused "the variables of a rule have no unique sort" $why)))))
                    ((Err $why) (gslt:refused "the variables of an equation have no unique sort" $why)))))

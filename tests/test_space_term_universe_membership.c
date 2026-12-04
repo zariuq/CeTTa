@@ -475,6 +475,9 @@ static void test_generated_effect_symbol_instances(void) {
         assert(space_query_effect_for_head(
             &space, g_builtin_syms.println_bang, NULL) ==
             CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE);
+        assert(space_query_effect_for_head(&space,
+            symbol_intern_cstr(g_symbols, "tf:prepare-view"), NULL) &
+            CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE);
         space_free(&space);
         term_universe_free(&universe);
         arena_free(&persistent);
@@ -1548,6 +1551,11 @@ static void test_space_theory_head_clocks_and_sealing(void) {
         Space set_s;
         space_init_with_universe(&set_s, &universe);
         SymbolId watched[2] = {rel_sym, other_sym};
+        SpaceTheoryReads reads = {0};
+        space_theory_reads_note(&reads, rel_sym);
+        space_theory_reads_note(&reads, other_sym);
+        space_theory_reads_capture(&reads, space_theory_view_open(&set_s));
+        assert(space_theory_reads_current(&reads, &set_s));
         SpaceHeadSetStamp set_stamp = {0};
         assert(space_theory_head_set_clock_capture(
             &set_s, watched, 2u,
@@ -1569,7 +1577,9 @@ static void test_space_theory_head_clocks_and_sealing(void) {
         assert(space_theory_head_set_clock_current(&set_s, watched, 2u, &set_stamp));
 
         /* Rule on 2nd watched head invalidates stamp. */
+        assert(space_theory_reads_current(&reads, &set_s));
         space_add(&set_s, dir_other);
+        assert(!space_theory_reads_current(&reads, &set_s));
         assert(!space_theory_head_set_clock_current(&set_s, watched, 2u, &set_stamp));
 
         /* Re-capture; decl on 1st watched head invalidates stamp. */
@@ -1629,9 +1639,83 @@ static void test_space_theory_head_clocks_and_sealing(void) {
             atom_symbol_id(&scratch, mod_f), atom_symbol_id(&scratch, alias_sym));
 
         space_add(&mod_a, rule_f);
+        SpaceTheoryReads imported_reads = {0};
+        space_theory_reads_note(&imported_reads, mod_f);
+        space_theory_reads_capture(&imported_reads, space_theory_view_open(&imp));
         assert(space_theory_seal_head(
             &mod_a, mod_f, SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS));
         assert(space_add_dependency(&imp, &mod_a));
+
+        assert(!space_theory_reads_current(&imported_reads, &imp));
+        space_theory_reads_capture(&imported_reads, space_theory_view_open(&imp));
+        assert(space_theory_reads_current(&imported_reads, &imp));
+        space_add(&mod_a, rule_f_override);
+        assert(!space_theory_reads_current(&imported_reads, &imp));
+        space_remove(&mod_a, rule_f_override);
+        {
+            Space reader, first, replacement;
+            space_init_with_universe(&reader, &universe);
+            space_init_with_universe(&first, &universe);
+            space_init_with_universe(&replacement, &universe);
+            space_add(&first, rule_f);
+            space_add(&replacement, rule_f_override);
+            assert(space_add_dependency(&reader, &first));
+            SpaceTheoryReads watched = {0};
+            space_theory_reads_note(&watched, mod_f);
+            space_theory_reads_capture(&watched, space_theory_view_open(&reader));
+            space_add(&first, rule_g);
+            space_add(&reader, rule_g);
+            assert(space_theory_reads_current(&watched, &reader));
+            space_add(&first, rule_f_override);
+            assert(!space_theory_reads_current(&watched, &reader));
+            space_theory_reads_capture(&watched, space_theory_view_open(&reader));
+            /* Same number of links, different module. No receipt owns it. */
+            space_free(&first);
+            assert(space_add_dependency(&reader, &replacement));
+            assert(!space_theory_reads_current(&watched, &reader));
+            space_theory_reads_capture(&watched, space_theory_view_open(&reader));
+            assert(space_theory_reads_current(&watched, &reader));
+            /* The row still exists, but it no longer belongs to the suffix
+             * that clients of this module see. */
+            assert(space_mark_imported_prefix(&replacement));
+            assert(!space_theory_reads_current(&watched, &reader));
+            /* A reader with a nested import uses the broad version. Changing
+             * which rows the inner module exposes must invalidate that too. */
+            Space inner;
+            space_init_with_universe(&inner, &universe);
+            assert(space_add_dependency(&replacement, &inner));
+            space_add(&replacement, rule_f);
+            space_theory_reads_capture(&watched, space_theory_view_open(&reader));
+            assert(space_theory_reads_current(&watched, &reader));
+            assert(space_mark_imported_prefix(&replacement));
+            assert(!space_theory_reads_current(&watched, &reader));
+            space_free(&reader);
+            space_free(&replacement);
+            space_free(&inner);
+        }
+        /* Declarations live in the imported space. Neither the presence
+         * test nor the value read may silently consult only local rows. */
+        {
+            SpaceTheoryView view = space_theory_view_borrow(&imp);
+            Atom *child = atom_symbol(&scratch, "DeclaredChild");
+            Atom *parent = atom_symbol(&scratch, "DeclaredParent");
+            Atom *name = atom_symbol(&scratch, "declared-example");
+            Atom *relation = atom_expr3(&scratch, atom_symbol_id(&scratch, g_builtin_syms.subtype),
+                                        child, parent);
+            Atom **values = NULL;
+            assert(!space_theory_view_declares_subtypes(&view));
+            space_add(&mod_a, relation);
+            space_add(&mod_a, atom_expr3(&scratch, atom_symbol_id(&scratch, g_builtin_syms.colon),
+                                        name, child));
+            assert(space_theory_view_declares_subtypes(&view));
+            /* The matcher is stubbed in this storage fixture. The module
+             * law checks the returned supertypes with the real matcher. */
+            assert(space_theory_view_declared_types(&view, &scratch, name, &values) == 1u);
+            assert(atom_eq(values[0], child)); free(values);
+            assert(space_remove(&mod_a, relation));
+        }
+        assert(space_theory_seal_head(
+            &mod_a, mod_f, SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS));
 
         /* Unrelated rule/data in importer preserves protecting import. */
         space_add(&imp, noise_1);

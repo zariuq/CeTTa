@@ -1270,7 +1270,7 @@
   (1123 TRANSFORM_CURSOR_OPEN "transform-cursor-open")
   (1124 TRANSFORM_CURSOR_CLOSE "transform-cursor-close")
   (1125 TRANSFORM_CURSOR_CANDIDATE "transform-cursor-candidate")
-  (1126 TRANSFORM_CURSOR_SCAN_ROW "transform-cursor-scan-row")
+  (1126 TRANSFORM_CURSOR_SCAN_OCCURRENCE "transform-cursor-scan-occurrence")
   (1127 TRANSFORM_CURSOR_PROPOSAL_ALLOC "transform-cursor-proposal-alloc")
   (1128 TRANSFORM_CURSOR_ACCOUNTED_BYTES_PEAK "transform-cursor-accounted-bytes-peak")
   (1129 TRANSFORM_CURSOR_OWNED_BYTES_PEAK "transform-cursor-owned-bytes-peak")
@@ -1308,8 +1308,8 @@
   (1148 TRANSFORM_TCALC_FIRING "transform-tcalc-firing")
   (1149 TRANSFORM_TCALC_FALLBACK "transform-tcalc-fallback")
   (1150 TRANSFORM_TCALC_REJECTED "transform-tcalc-rejected")
-  (1151 TRANSFORM_TCALC_SCAN_ROW "transform-tcalc-scan-row")
-  (1152 TRANSFORM_TCALC_IMPORT_ROW "transform-tcalc-import-row")
+  (1151 TRANSFORM_TCALC_SCAN_OCCURRENCE "transform-tcalc-scan-occurrence")
+  (1152 TRANSFORM_TCALC_IMPORT_ATOM "transform-tcalc-import-atom")
   (1153 TRANSFORM_TCALC_LOWERED_NODE "transform-tcalc-lowered-node")
   (1154 TRANSFORM_TCALC_CODE_HIT "transform-tcalc-code-hit")
   (1155 TRANSFORM_TCALC_CODE_MISS "transform-tcalc-code-miss")
@@ -1330,4 +1330,17 @@
   ; selects for a query, and the named rows a reader matches against its
   ; query, each renamed apart for that use.
   (1162 MATCH_NATIVE_SUBST_TREE_ROW "match-native-subst-tree-row")
-  (1163 MATCH_NATIVE_ROW_REMATCH "match-native-row-rematch")))
+  (1163 MATCH_NATIVE_ROW_REMATCH "match-native-row-rematch")
+  ; A tcalc run whose rows live in a native CeTTa space (--lang tcalc
+  ; --space-engine native): the states it expanded with the space holding
+  ; their rows, the rows the space added and removed to hold each in turn,
+  ; the patterns read through the space's scan and the rows those scans
+  ; offered, and the firings tcalc admitted over the space.  tcalc's own
+  ; maps of rows: the rows they held when an exploration ended.
+  (1164 TCALC_SPACE_STATE "tcalc-space-state")
+  (1165 TCALC_SPACE_OCCURRENCE_ADD "tcalc-space-occurrence-add")
+  (1166 TCALC_SPACE_OCCURRENCE_REMOVE "tcalc-space-occurrence-remove")
+  (1167 TCALC_SPACE_PROBE "tcalc-space-probe")
+  (1168 TCALC_SPACE_CANDIDATE "tcalc-space-candidate")
+  (1169 TCALC_SPACE_FIRING "tcalc-space-firing")
+  (1170 TCALC_STORE_ATOM "tcalc-store-atom")))

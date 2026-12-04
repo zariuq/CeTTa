@@ -9,8 +9,8 @@ TCALC_CORE = native/tcalc/tcalc_core.export.c
 TCALC_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_surface.c tcalc_cli.c tcalc_x86.c tcalc_compiled.c tcalc_binder.c tcalc_pool.c tcalc_binary.c)
 TCALC_OWNERSHIP = cd native/tcalc && $(CESTA) export-c --std=c11 tcalc_core.cesta
 TCALC_OWNERSHIP_FLAGS = -- -I. -D_POSIX_C_SOURCE=200809L
-# The MeTTa module (lib/tcalc.metta) is CeTTa's; the standalone runners do without it.
-SRC += $(TCALC_SRC) native/tcalc/tcalc_cetta_module.c native/tcalc/guest_session.c
+# The MeTTa module, its proof guest sessions, and native CeTTa spaces link into the host.
+SRC += $(TCALC_SRC) native/tcalc/tcalc_cetta_module.c native/tcalc/guest_session.c native/tcalc/guest_manifest.c native/tcalc/tcalc_space.c
 
 TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_surface.h \
 	tcalc_cli.h tcalc_x86.h tcalc_compiled.h tcalc_binder.h tcalc_pool.h tcalc_binary.h x86/ordinary_flat_cesta.h \
@@ -18,7 +18,7 @@ TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_core.h tcalc_flat_layout.h tcalc
 	tcalc_fire.generated.h) \
 	src/runner.h src/generated/runner_axes.generated.h src/generated/runner_lists.generated.h \
 	native/kernel/kernel.h native/kernel/tcalc_bridge.h native/kernel/batch.h
-# The unit's sources: the calculus, the storage (persistent maps of rows and
+# The unit's sources: the calculus, the storage (persistent maps of atoms and
 # the stores built on them) and the run by delta it includes, and the adapter
 # of backend x86-flat.
 TCALC_UNIT = native/tcalc/tcalc_core.c native/tcalc/tcalc_store.c native/tcalc/tcalc_trie.c native/tcalc/tcalc_plan.c \
@@ -113,14 +113,14 @@ test-tcalc-core: $(TCALC_TEST_DIR)/tcalc_main_sanitized $(TCALC_TEST_DIR)/tcalc_
 	@$(TCALC_TEST_DIR)/tcalc_growth_test step-one
 
 # Growth gates (tests/tcalc/tcalc_growth_test.c): the work the core counts
-# (unifications, rows met, rows held, identity work, indexes held) at a size n
+# (unifications, atoms met, atoms held, identity work, indexes held) at a size n
 # and at 2n, which separates linear from quadratic growth; a gate fails only on
 # the growth class, never on a count, and counts do not depend on time or load.
 # test-tcalc-growth holds the gates of step every over a set store, and those
 # of the rules' join plans (a keyed chain, a guard decided early, searches
 # sharing an index), each beside a degraded variant;
 # test-tcalc-growth-step-one the gates of branching programs under step one:
-# unchanged rows shared between states, a branch that takes rows, a bag's
+# unchanged atoms shared between states, a branch that takes atoms, a bag's
 # copies held as counts, and two orders reaching one state decided without
 # reading the store.  Each step-one gate also runs a degraded variant that
 # must show the class it rules out.  test-tcalc-core runs both.
@@ -148,6 +148,15 @@ test-tcalc: $(BIN)
 	done; \
 	echo "PASS: tcalc module from MeTTa (he, petta; ordinary/forced GC): load, outcomes, step, query, refusals"
 
+# The fixtures again with the atoms of their states in a native CeTTa space
+# (--space-engine native, tcalc_space.c): each one that store runs prints
+# exactly its .expected, explored-state counts included, and each it does not
+# run yet is refused before printing and counted.
+.PHONY: test-tcalc-space
+test-tcalc: test-tcalc-space
+test-tcalc-space: $(BIN)
+	@sh tests/tcalc/space_fixtures.sh $(abspath $(BIN)) $(TCALC_FIXTURES)
+
 .PHONY: test-tcalc-asan
 test-tcalc-asan:
 	@$(MAKE) -s BUILD=core ENABLE_SANITIZERS=1 SANITIZERS=address,undefined \
@@ -158,7 +167,7 @@ test-tcalc-asan:
 # output, but for the backend the interpretation names.
 TCALC_FLAT_FIXTURES = $(addprefix tests/tcalc/,token_race dining_philosophers petri_buffer \
 	transitive_closure gamma_max swap two_tokens_every renamed_copy stale_read cycle vanish \
-	flat_identical_rows)
+	flat_identical_atoms)
 define tcalc_x86_differential
 	@set -eu; failures=0; \
 	for f in $(TCALC_FLAT_FIXTURES); do \
@@ -228,7 +237,7 @@ check-tcalc-generated: $(CESTA)
 	cmp -s "$$work/tcalc_core.export.c" $(TCALC_CORE) || \
 		{ echo "FAIL: $(TCALC_CORE) is not what tcalc_core.cesta exports"; exit 1; }; \
 	python3 tools/check_tcalc_ownership_coverage.py native/tcalc/tcalc_ownership_coverage.json \
-		"$$work/tcalc_core.plan" "$$work/tcalc_core.export.c" vendor/cesta/SOURCE.json; \
+		"$$work/tcalc_core.plan" "$$work/tcalc_core.export.c" cesta/SOURCE.json; \
 	echo "PASS: tcalc's generated headers, its firing protocol and its ownership-checked export regenerate byte for byte"
 
 # Rule modules read as tcalc programs by demand (lib/tcalc_modules.metta, docs/tcalc.md section
@@ -268,13 +277,16 @@ test-tcalc-occurrence-answers: $(BIN)
 	@$(abspath $(BIN)) tests/tcalc/modules/occurrences/query-witnesses.metta > "$(TCALC_TEST_DIR)/query-witnesses.out"
 	@diff -u tests/tcalc/modules/occurrences/query-witnesses.expected "$(TCALC_TEST_DIR)/query-witnesses.out"
 
-.PHONY: test-tcalc-cek-must
+.PHONY: test-tcalc-cek test-tcalc-cek-must
+test-tcalc-cek: $(BIN)
+	@sh tests/tcalc/modules/cek/run.sh $(abspath $(BIN)) $(abspath $(TCALC_TEST_DIR))/cek
+
 test-tcalc-cek-must: $(BIN)
 	@mkdir -p "$(TCALC_TEST_DIR)"
 	@$(abspath $(BIN)) tests/tcalc/modules/must/queries.metta > "$(TCALC_TEST_DIR)/cek-must.out"
 	@diff -u tests/tcalc/modules/must/queries.expected "$(TCALC_TEST_DIR)/cek-must.out"
 
-test-tcalc-modules: test-tcalc-cek-must
+test-tcalc-modules: test-tcalc-cek test-tcalc-cek-must
 test-tcalc-modules: test-tcalc-occurrence-answers
 test-tcalc-modules: test-tcalc-control-schemas
 test-tcalc-control-schemas: $(BIN)
@@ -299,7 +311,28 @@ tcalc-modules-regenerate: $(BIN)
 	echo "wrote tests/tcalc/modules/megalodon_kernel.tcalc"
 
 # Supply the standalone Tcalc checkout containing the native proof workers.
+# Projects in the shared checkout link the canonical Tcalc issuers into the
+# executable. A separately built archive can be supplied for a source release.
+# Standalone distributions can also install the same versioned provider DSO.
 TCALC_GUEST_ROOT ?= ../../tcalc
+TCALC_GUEST_BUILD := $(abspath runtime/tcalc/guest-providers)
+ifneq ($(strip $(TCALC_GUEST_ARCHIVE)),)
+BRIDGE_DEPS += $(TCALC_GUEST_ARCHIVE)
+BRIDGE_LDFLAGS += $(TCALC_GUEST_ARCHIVE)
+else ifneq ($(and $(filter x86_64,$(shell uname -m)),$(wildcard $(TCALC_GUEST_ROOT)/guest-providers.mk)),)
+TCALC_HOST_GUEST_ARCHIVE := $(TCALC_GUEST_BUILD)/libtcalc_guests.a
+TCALC_HOST_GUEST_INPUTS := $(addprefix $(TCALC_GUEST_ROOT)/,guest-providers.mk tcalc.c tcalc.h tc_guest.h dk_guest.h tc_stack_guard.h \
+  mg_tcalc.c mg_live.inc mg_state.inc mg_provider.inc mg_content.inc mg_setmm_types.inc tc_sha256.h \
+  dk_tcalc.c dk_live.inc dk_state.inc dk_provider.inc compiled/ordinary_flat_cesta_runtime.S \
+  compiled/ordinary_flat_cesta_linked.text compiled/ordinary_flat_adapter.h tisa/tc_theory_inspect.h)
+$(TCALC_HOST_GUEST_ARCHIVE): $(TCALC_HOST_GUEST_INPUTS) native/tcalc/tc_guest.h
+	cmp native/tcalc/tc_guest.h $(TCALC_GUEST_ROOT)/tc_guest.h
+	$(MAKE) -C $(TCALC_GUEST_ROOT) -f guest-providers.mk GUEST_BUILD="$(TCALC_GUEST_BUILD)" "$@"
+BRIDGE_DEPS += $(TCALC_HOST_GUEST_ARCHIVE)
+BRIDGE_LDFLAGS += $(TCALC_HOST_GUEST_ARCHIVE)
+else
+SRC += native/tcalc/guest_provider_loader.c
+endif
 .PHONY: test-tcalc-live-guests
 test-tcalc-live-guests: $(BIN)
 	python3 tests/tcalc/test_live_guests.py --cetta "$(BIN)" --tcalc "$(TCALC_GUEST_ROOT)"
