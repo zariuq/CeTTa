@@ -1,18 +1,18 @@
 rule census of Spec, theory Spec
 
-sorts 95; constructors 758 (data 297, judgments 461); rules 1161; premises 1221
+sorts 95; constructors 758 (data 297, judgments 461); rules 1167; premises 1225
 mode: every judgment (in, ..., in) -> out; every premise source has its inputs bound (checked)
-judgments det 226 (539 rules), semidet 235 (622 rules); groups covering every input 389 of 461
+judgments det 226 (541 rules), semidet 235 (626 rules); groups covering every input 389 of 461
 share of rules in det judgments: 46.4%; judgments whose determinism is not established (an overlap not shown exclusive): 0 (0 rules)
-premises with a refutable target (a constructor pattern or a bound variable that can fail): 1 of 1221
+premises with a refutable target (a constructor pattern or a bound variable that can fail): 1 of 1225
 premise targets that test a variable already bound (an equality test): 0
 overlapping left sides in one judgment: 0 pairs; shown exclusive by their premises: 0 (by lockstep targets 0, by evaluated guards 0); not shown: 0
 relation premises (queries of the module's relations): 0, of which 0 bind a variable; judgments with one that binds (possibly several answers): 0
-rules whose last premise is a tail call: 477; recursive judgments (self or mutual): 172
-rules in functional form (calls nested in a right side or a premise's arguments, read call by value): 522, their calls made premises: 1173
+rules whose last premise is a tail call: 479; recursive judgments (self or mutual): 172
+rules in functional form (calls nested in a right side or a premise's arguments, read call by value): 524, their calls made premises: 1177
 rules whose recursion passes its result to a wrapper (tail recursion modulo the wrapper: the wrapper's frame pushed, no C stack): 0
 
-dispatch-group sizes (rules per judgment): 1:127 2:243 3:47 4-5:24 6-9:7 10-16:8 17-32:4 >32:1
+dispatch-group sizes (rules per judgment): 1:127 2:242 3:46 4-5:24 6-9:9 10-16:8 17-32:4 >32:1
 
 largest dispatch groups:
   judgment                         rules arity    class  nodes  tests max-test argument sorts
@@ -34,15 +34,15 @@ largest dispatch groups:
   dflag.has-right                      7     1      det     10      3        2 Nat
   nat.add                              7     2      det     10      3        2 Nat,Nat
   parse.binders.addv1                  6     5  semidet     19     12        8 BinderNameList,GrpCtx,BinderHdr,BinderAcc,SpecState
+  parse.binders.addv2                  6     6  semidet     24     17       10 Bool,Nat,BinderNameList,GrpCtx,BinderGrp,SpecState
+  parse.binders.grp                    6     3  semidet     14      8        5 BinderNamesRes,BinderGrp,SpecState
   stmt.simple-nota.pref                6     6  semidet     21     14        7 Cell,Nat,Nat,Nat,Nat,SpecState
   tr.set                               6     3      det      9      3        2 Trie,Nat,Cell
   bytes.take                           5     2  semidet      8      3        2 Nat,Bytes
   deep.eq                              5     1      det     10      5        4 ExprPairList
   parse.arrow.1                        5     4  semidet     17     12        5 Bool,BinderHdr,BinderAcc,SpecState
-  parse.binders.done                   5     4      det     13      8        5 Bool,BKind,BinderAcc,SpecState
-  parse.binders.grp                    5     3  semidet     12      7        5 BinderNamesRes,BinderGrp,SpecState
 
-premise data flow: 553 later premises read an earlier premise's output, 134 read only the left side; at most 60 premises in a rule
+premise data flow: 555 later premises read an earlier premise's output, 134 read only the left side; at most 60 premises in a rule
 
 judgments whose arguments are names or numerals only (candidates for native primitives):
   dflag.or                     numerals   16 rules  (semidet)
@@ -80,6 +80,7 @@ justified blocks (the judgment's rules are the contract):
   bytes eq               bytes.eq                       4  proved   (bytes-equal bool.t bool.f)    bytesEqual_binding (HOLLight/RuleModuleReader.lean); trusted: rc_sl_equal
   slice to bytes         bytes.to-sym                   2  proved   (slice-to-bytes)               sliceToBytes_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_intern_bytes
   bytes take             bytes.take                     5  proved   (bytes-take take.ok take.need) bytesTakeNat_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_slices
+  bytes take to sym      bytes.take-sym                 1  proved   (bytes-take-bytes)             bytesTakeBytes_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_slices, rc_intern_bytes
   reject NUL byte        spec.check-nul                10  proved   (bytes-reject-byte 0x00 bc.ok bc.err err.nul) bytesRejectByte_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_find_byte
   UTF-8 and blank check  spec.check-utf8                1  proved   (bytes-check-utf8 0x0000000000003a00 0x0 bc.ok bc.err err.bad-ws err.bad-utf8) bytesCheckUtf8_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_check_utf8
   skip math blanks       ws.math                        2  proved   (bytes-drop-while 0x0000000100000400 0x0 0x0 0x0) bytesDropWhile_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_span_mask
@@ -91,10 +92,13 @@ justified blocks (the judgment's rules are the contract):
   table put              tbl.put                        1  proved   (table-put)                    tablePut_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version
   table set              tbl.set                        1  proved   (table-set)                    tableSet_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version
   table next             tbl.next                       1  proved   (table-next)                   tableNext_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version
-sorts with a native representation: 6
+  symmap get             sm.get                         2  proved   (symmap-get on.none on.some)   strSymMapGet_refines (HOLLight/RuleModuleSymMap.lean); trusted: rc_symmap.c; checked at run time: linear version
+  symmap put             sm.put                         2  proved   (symmap-put)                   strSymMapPut_refines, strSymMapPut_equiv_inorder (HOLLight/RuleModuleSymMap.lean); trusted: rc_symmap.c; checked at run time: linear version
+sorts with a native representation: 7
   Byte       word_3
   Bytes      slices_4
   Sym        bytes
   Nat        nat
   BNat       binary_9
+  SymMap     symmap
   Table      table

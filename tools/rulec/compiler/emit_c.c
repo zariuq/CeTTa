@@ -21,29 +21,70 @@ static const char *view_rep(int s, char *buf, size_t cap) {
     return sort_rep(s);
 }
 
-/* ---- generic unboxed symbolic return & consumer-arg deforestation ---- */
-static int *sort_max_arity;
+/* ---- generic unboxed symbolic return, flattened products & multi-field state ---- */
+#define RC_UNBOX_MAX 6
+#define RC_PROD_MAX 4
+static int *sort_max_arity;       /* max flat slots across data ctors of sort s */
+static int *sort_only_ctor;       /* sole data ctor of non-promise sort s, else -1 */
+static int *sort_prod_ctor;       /* sole data ctor P of symbolic sort s (2..RC_PROD_MAX, non-rec), else -1 */
+static bool *sort_has_flat;       /* true if any data ctor of sort s flattens a product-sort field */
+static int *ctor_flat_n;          /* flat slot count of data ctor d */
+static int (*ctor_field_off)[8];  /* starting flat slot of logical field i of data ctor d */
+static int (*ctor_field_prod)[8]; /* product ctor P >= 0 if field i of data ctor d is flattened, else -1 */
 static bool *sort_unboxable;
 static bool *unbox_ret_elig;
 static uint16_t *unbox_arg_elig;
+static uint16_t *prod_arg_elig;
 static bool *need_u;
 static uint16_t *need_ua, *need_uau;
+static uint16_t *need_pa, *need_pau;
+typedef struct { int ctor; bool ret_u; int ua, pa; } UpapEntry;
+static UpapEntry *upap_list;
+static int nupap, upap_cap;
+static bool add_upap(int ctor, bool ret_u, int ua, int pa) {
+    for (int i = 0; i < nupap; i++)
+        if (upap_list[i].ctor == ctor && upap_list[i].ret_u == ret_u &&
+            upap_list[i].ua == ua && upap_list[i].pa == pa) return false;
+    if (nupap == upap_cap) {
+        upap_cap = upap_cap ? upap_cap * 2 : 16;
+        upap_list = xrealloc(upap_list, (size_t)upap_cap * sizeof(UpapEntry));
+    }
+    upap_list[nupap++] = (UpapEntry){ctor, ret_u, ua, pa};
+    return true;
+}
 static bool any_unbox;
 static bool cur_ret_unbox;
 static bool cur_no_unbox;
 static int cur_ua_pos = -1;
+static int cur_pa_pos = -1;
 static bool cur_prem_unbox[512];
+typedef struct { int ctor; char expr[RC_PROD_MAX][32]; } VarProd;
+static VarProd *cur_var_prod;
 static bool *self_loop_elig;
+static int *ctor_call_sites;
+static bool *leaf_small_proc;
+static bool *scc_cont_inline;
+static bool *peel_elig;
+static bool cur_no_peel;
 static bool cur_self_loop;
 static bool cur_self_loop_used;
 
-void occ_expr(char *out, size_t cap, int occ) {
+static void occ_expr_at(char *out, size_t cap, int occ, int ua_ctor) {
     Occ *x = &occs[occ];
     char tmp[8192];
     int start = 1;
-    if (cur_ua_pos >= 0 && x->p[0] == cur_ua_pos && x->len >= 2) {
-        snprintf(out, cap, "a%d_k%d", cur_ua_pos, x->p[1]);
+    if (cur_pa_pos >= 0 && x->p[0] == cur_pa_pos && x->len >= 2) {
+        snprintf(out, cap, "a%d_k%d", cur_pa_pos, x->p[1]);
         start = 2;
+    } else if (cur_ua_pos >= 0 && x->p[0] == cur_ua_pos && x->len >= 2) {
+        if (ua_ctor >= 0 && ctor_field_prod && ctor_field_prod[ua_ctor][x->p[1]] >= 0 && x->len >= 3) {
+            snprintf(out, cap, "a%d_k%d", cur_ua_pos, ctor_field_off[ua_ctor][x->p[1]] + x->p[2]);
+            start = 3;
+        } else {
+            int off = (ua_ctor >= 0 && ctor_field_off) ? ctor_field_off[ua_ctor][x->p[1]] : x->p[1];
+            snprintf(out, cap, "a%d_k%d", cur_ua_pos, off);
+            start = 2;
+        }
     } else {
         snprintf(out, cap, "a%d", x->p[0]);
     }
@@ -53,6 +94,7 @@ void occ_expr(char *out, size_t cap, int occ) {
         snprintf(out, cap, "%s", tmp);
     }
 }
+void occ_expr(char *out, size_t cap, int occ) { occ_expr_at(out, cap, occ, -1); }
 
 /* With --cache-constants, a ground data term (no variable, at least one child) of a right side or of
  * a call's arguments is a kept constant: built at its first use and kept until the native store is
@@ -109,18 +151,42 @@ static bool occ_in(const Pat *s, const Pat *p, const char *e, char *out, size_t 
 static bool occ_reusable(const Pat *p) {
     if (p->var != -1 || p->ctor < 0 || ctors[p->ctor].defined || p->n == 0) return false;
     int r = sorts[ctors[p->ctor].sort].native;
-    return !(r == RC_REP_TABLE || r == RC_REP_RECORDS);
+    return !(r == RC_REP_TABLE || r == RC_REP_SYMMAP || r == RC_REP_RECORDS);
 }
 static bool occ_find(const Rule *r, int upto, const Pat *p, char *out, size_t cap) {
     if (!r || !occ_reusable(p)) return false;
     for (int a = 0; a < r->lhs->n; a++) {
-        if (a == cur_ua_pos) {
+        if (a == cur_pa_pos) {
             const Pat *lp = r->lhs->k[a];
             if (lp->var == -1) {
                 for (int i = 0; i < lp->n; i++) {
                     char e[32];
                     snprintf(e, sizeof e, "a%d_k%d", a, i);
                     if (occ_in(lp->k[i], p, e, out, cap)) return true;
+                }
+            }
+            continue;
+        }
+        if (a == cur_ua_pos) {
+            const Pat *lp = r->lhs->k[a];
+            if (lp->var == -1) {
+                int d = lp->ctor;
+                for (int i = 0; i < lp->n; i++) {
+                    int off = ctor_field_off ? ctor_field_off[d][i] : i;
+                    int P = ctor_field_prod ? ctor_field_prod[d][i] : -1;
+                    if (P >= 0) {
+                        if (lp->k[i]->var == -1) {
+                            for (int m = 0; m < lp->k[i]->n; m++) {
+                                char e[32];
+                                snprintf(e, sizeof e, "a%d_k%d", a, off + m);
+                                if (occ_in(lp->k[i]->k[m], p, e, out, cap)) return true;
+                            }
+                        }
+                    } else {
+                        char e[32];
+                        snprintf(e, sizeof e, "a%d_k%d", a, off);
+                        if (occ_in(lp->k[i], p, e, out, cap)) return true;
+                    }
                 }
             }
             continue;
@@ -149,7 +215,7 @@ void emit_build(FILE *o, const Pat *p) {
     char e[8192];
     if (!p->ground && occ_find(occ_rule, occ_upto, p, e, sizeof e)) { fputs(e, o); return; }
     if (p->ground) {
-        fprintf(o, "(rc_ground[%d] ? rc_ground[%d] : (rc_ground[%d] = rc_make_static(", p->ground - 1, p->ground - 1, p->ground - 1);
+        fprintf(o, "(__builtin_expect(rc_ground[%d] != (T *)0, 1) ? rc_ground[%d] : (rc_ground[%d] = rc_make_static(", p->ground - 1, p->ground - 1, p->ground - 1);
         emit_build_now(o, p);
         fputs(")))", o);
         return;
@@ -189,13 +255,29 @@ void mark_used(const Pat *p) {
     for (int i = 0; i < p->n; i++) mark_used(p->k[i]);
 }
 
+static int pat_count_used_vars(const Pat *p) {
+    if (p->var >= 0) return var_used[p->var] ? 1 : 0;
+    int n = 0;
+    for (int i = 0; i < p->n; i++) n += pat_count_used_vars(p->k[i]);
+    return n;
+}
+static int lhs_tmpno;
 void emit_lhs_bind(FILE *o, const Pat *p, const char *e) {
     if (p->var >= 0) { if (var_used[p->var]) fprintf(o, "        T *v%d = %s;\n", p->var, e); return; }
     for (int i = 0; i < p->n; i++) {
-        if (!pat_has_used_var(p->k[i])) continue;
+        int nu = pat_count_used_vars(p->k[i]);
+        if (!nu) continue;
         char sub[8192], vr[220];
         snprintf(sub, sizeof sub, "RC_KID_%s(%s, %d)", view_rep(p->sort, vr, sizeof vr), e, i);
-        emit_lhs_bind(o, p->k[i], sub);
+        if (p->k[i]->var == -1 && nu >= 2) {
+            int t = lhs_tmpno++;
+            fprintf(o, "        T *lb%d_ = %s;\n", t, sub);
+            char lv[32];
+            snprintf(lv, sizeof lv, "lb%d_", t);
+            emit_lhs_bind(o, p->k[i], lv);
+        } else {
+            emit_lhs_bind(o, p->k[i], sub);
+        }
     }
 }
 
@@ -211,9 +293,10 @@ static void set_fail_actions(int judgment, const char *next, const char *trial_e
         snprintf(fail_call_act, sizeof fail_call_act, "goto %s;", next);
         snprintf(fail_row_act, sizeof fail_row_act, "goto %s;", next);
     } else if (cur_ret_unbox) {
-        snprintf(fail_target_act, sizeof fail_target_act, "return (rc_fail_target(%d), rc_unbox_fail());", judgment);
-        snprintf(fail_call_act, sizeof fail_call_act, "return rc_unbox_fail();");
-        snprintf(fail_row_act, sizeof fail_row_act, "return (rc_no_row(%d), rc_unbox_fail());", judgment);
+        int rma = sort_max_arity[ctors[judgment].sort];
+        snprintf(fail_target_act, sizeof fail_target_act, "return (rc_fail_target(%d), rc_unbox%d_fail());", judgment, rma);
+        snprintf(fail_call_act, sizeof fail_call_act, "return rc_unbox%d_fail();", rma);
+        snprintf(fail_row_act, sizeof fail_row_act, "return (rc_no_row(%d), rc_unbox%d_fail());", judgment, rma);
     } else if (trial_end) {
         snprintf(fail_target_act, sizeof fail_target_act, "{ %s return rc_fail_target(%d); }", trial_end, judgment);
         snprintf(fail_call_act, sizeof fail_call_act, "{ %s return (T *)0; }", trial_end);
@@ -227,13 +310,45 @@ static void set_fail_actions(int judgment, const char *next, const char *trial_e
 static void emit_tgt_match_unbox(FILE *o, const Pat *p, int j, int judgment) {
     if (!irrefutable(p))
         fprintf(o, "        if (u%d.tag != %d) %s\n", j, p->ctor, fail_target_act);
+    int d = p->ctor;
     for (int i = 0; i < p->n; i++) {
-        if (!pat_has_used_var(p->k[i]) && irrefutable(p->k[i]) && !pat_tests_bound(p->k[i], cur_eqv)) continue;
+        int off = ctor_field_off ? ctor_field_off[d][i] : i;
+        int P = ctor_field_prod ? ctor_field_prod[d][i] : -1;
+        const Pat *ki = p->k[i];
+        if (P >= 0) {
+            int K = ctors[P].arity;
+            if (ki->var >= 0 && !(cur_eqv && cur_eqv[ki->var])) {
+                if (var_used[ki->var]) {
+                    fprintf(o, "        T *v%d = RC_MK%d_symbolic(%d", ki->var, K, P);
+                    for (int m = 0; m < K; m++) fprintf(o, ", u%d.k%d", j, off + m);
+                    fputs(");\n", o);
+                }
+            } else if (ki->var == -1 && ki->ctor == P) {
+                for (int m = 0; m < K; m++) {
+                    if (!pat_has_used_var(ki->k[m]) && irrefutable(ki->k[m]) && !pat_tests_bound(ki->k[m], cur_eqv)) continue;
+                    int t = tmpno++;
+                    fprintf(o, "        T *m%d = u%d.k%d;\n", t, j, off + m);
+                    char sub[64];
+                    snprintf(sub, sizeof sub, "m%d", t);
+                    emit_tgt_match(o, ki->k[m], sub, judgment);
+                }
+            } else if (ki->var >= 0) {
+                int t = tmpno++;
+                fprintf(o, "        T *m%d = RC_MK%d_symbolic(%d", t, K, P);
+                for (int m = 0; m < K; m++) fprintf(o, ", u%d.k%d", j, off + m);
+                fputs(");\n", o);
+                char sub[64];
+                snprintf(sub, sizeof sub, "m%d", t);
+                emit_tgt_match(o, ki, sub, judgment);
+            }
+            continue;
+        }
+        if (!pat_has_used_var(ki) && irrefutable(ki) && !pat_tests_bound(ki, cur_eqv)) continue;
         int t = tmpno++;
-        fprintf(o, "        T *m%d = u%d.k[%d];\n", t, j, i);
+        fprintf(o, "        T *m%d = u%d.k%d;\n", t, j, off);
         char sub[64];
         snprintf(sub, sizeof sub, "m%d", t);
-        emit_tgt_match(o, p->k[i], sub, judgment);
+        emit_tgt_match(o, ki, sub, judgment);
     }
 }
 void emit_tgt_match(FILE *o, const Pat *p, const char *e, int judgment) {
@@ -449,7 +564,8 @@ static bool comp_glue_inline(const NativeOp *b) {
            !strcmp(kind, "nat-and") || !strcmp(kind, "nat-andnot") || !strcmp(kind, "nat-max") ||
            !strcmp(kind, "word-to-nat") || !strcmp(kind, "bytes-length") ||
            !strcmp(kind, "table-get") || !strcmp(kind, "table-next") ||
-           !strcmp(kind, "table-put") || !strcmp(kind, "table-set") || !strcmp(kind, "table-empty");
+           !strcmp(kind, "table-put") || !strcmp(kind, "table-set") || !strcmp(kind, "table-empty") ||
+           !strcmp(kind, "symmap-get") || !strcmp(kind, "symmap-put");
 }
 
 static bool comp_unbox_ret(int nop) {
@@ -499,17 +615,181 @@ static void emit_mask_scan(FILE *o, const Sx *x) {
                 (unsigned long long)m[2], (unsigned long long)m[3]);
 }
 
+static bool pat_can_unbox_prod_ctor(const Pat *p, int P, const int *vp_ctor) {
+    if (P < 0) return false;
+    if (p->var == -1 && p->ctor == P) return true;
+    if (p->var >= 0 && vp_ctor && vp_ctor[p->var] == P) return true;
+    return false;
+}
+
+static void rule_compute_vp(const Rule *r, int c, int ua_pos, int pa_pos,
+                            const bool *prem_unbox, const int *handoff_pos,
+                            int *vp_ctor, VarProd *vp_full) {
+    for (int v = 0; v < r->nv; v++) {
+        vp_ctor[v] = -1;
+        if (vp_full) vp_full[v].ctor = -1;
+    }
+    if (pa_pos >= 0 && r->lhs->k[pa_pos]->var >= 0) {
+        int v = r->lhs->k[pa_pos]->var;
+        int P = sort_prod_ctor[ctors[c].asort[pa_pos]];
+        int K = ctors[P].arity;
+        vp_ctor[v] = P;
+        if (vp_full) {
+            vp_full[v].ctor = P;
+            for (int m = 0; m < K; m++) snprintf(vp_full[v].expr[m], sizeof vp_full[v].expr[m], "a%d_k%d", pa_pos, m);
+        }
+    }
+    if (ua_pos >= 0 && r->lhs->k[ua_pos]->var == -1) {
+        const Pat *lp = r->lhs->k[ua_pos];
+        int d = lp->ctor;
+        for (int i = 0; i < lp->n; i++) {
+            int P = ctor_field_prod ? ctor_field_prod[d][i] : -1;
+            if (P >= 0 && lp->k[i]->var >= 0) {
+                int v = lp->k[i]->var, off = ctor_field_off[d][i], K = ctors[P].arity;
+                vp_ctor[v] = P;
+                if (vp_full) {
+                    vp_full[v].ctor = P;
+                    for (int m = 0; m < K; m++) snprintf(vp_full[v].expr[m], sizeof vp_full[v].expr[m], "a%d_k%d", ua_pos, off + m);
+                }
+            }
+        }
+    }
+    for (int j = 0; j < r->np && j < 512; j++) {
+        if (r->p[j].relation || !prem_unbox[j] || handoff_pos[j] >= 0 || r->p[j].tgt->var != -1) continue;
+        const Pat *tp = r->p[j].tgt;
+        int d = tp->ctor;
+        for (int i = 0; i < tp->n; i++) {
+            int P = ctor_field_prod ? ctor_field_prod[d][i] : -1;
+            if (P >= 0 && tp->k[i]->var >= 0) {
+                int v = tp->k[i]->var;
+                if (r->p[j].eqv && r->p[j].eqv[v]) continue;
+                int off = ctor_field_off[d][i], K = ctors[P].arity;
+                vp_ctor[v] = P;
+                if (vp_full) {
+                    vp_full[v].ctor = P;
+                    for (int m = 0; m < K; m++) snprintf(vp_full[v].expr[m], sizeof vp_full[v].expr[m], "u%d.k%d", j, off + m);
+                }
+            }
+        }
+    }
+}
+
+static int rule_find_call_pa(int callee, const Pat *src, int in_pos, const int *vp_ctor) {
+    if (!prod_arg_elig || !prod_arg_elig[callee]) return -1;
+    for (int a = 0; a < src->n && a < 16; a++) {
+        if (a == in_pos || !(prod_arg_elig[callee] & (1u << a))) continue;
+        int P = sort_prod_ctor[ctors[callee].asort[a]];
+        if (pat_can_unbox_prod_ctor(src->k[a], P, vp_ctor)) return a;
+    }
+    return -1;
+}
+
+static void compute_ua_node_ctors_go(int id, int ua_pos, int d, int *node_ctor) {
+    if (id < 0) return;
+    if (node_ctor[id] == -3) node_ctor[id] = d;
+    else if (node_ctor[id] == d || node_ctor[id] == -2) return;
+    else node_ctor[id] = -2;
+    const Node *x = &nodes[id];
+    if (x->kind != N_SWITCH) return;
+    const Occ *oc = &occs[x->occ];
+    if (oc->len == 1 && oc->p[0] == ua_pos) {
+        for (int j = 0; j < x->ncase; j++) compute_ua_node_ctors_go(x->cchild[j], ua_pos, x->cctor[j], node_ctor);
+        if (x->dflt >= 0) compute_ua_node_ctors_go(x->dflt, ua_pos, -1, node_ctor);
+    } else {
+        int nd = node_ctor[id];
+        for (int j = 0; j < x->ncase; j++) compute_ua_node_ctors_go(x->cchild[j], ua_pos, nd, node_ctor);
+        if (x->dflt >= 0) compute_ua_node_ctors_go(x->dflt, ua_pos, nd, node_ctor);
+    }
+}
+
+static void compute_ua_node_ctors(int c, int ua_pos, int *node_ctor) {
+    for (int i = 0; i < nnodes; i++) node_ctor[i] = -3;
+    compute_ua_node_ctors_go(ctors[c].dag_root, ua_pos, -1, node_ctor);
+}
+
+static void emit_unbox_call(FILE *o, int s) {
+    if (sort_has_flat && sort_has_flat[s]) fprintf(o, "rc_unbox_s%d(", s);
+    else fprintf(o, "rc_unbox%d(", sort_max_arity[s]);
+}
+
+static void emit_prod_arg_fields(FILE *o, const Pat *p, int P) {
+    int K = ctors[P].arity;
+    if (p->var == -1 && p->ctor == P) {
+        for (int m = 0; m < K; m++) {
+            if (m) fputs(", ", o);
+            emit_build(o, p->k[m]);
+        }
+    } else {
+        for (int m = 0; m < K; m++) {
+            if (m) fputs(", ", o);
+            fputs(cur_var_prod[p->var].expr[m], o);
+        }
+    }
+}
+
 static void analyze_unbox(void) {
     sort_max_arity = xmalloc((size_t)(nsorts ? nsorts : 1) * sizeof(int));
+    sort_only_ctor = xmalloc((size_t)(nsorts ? nsorts : 1) * sizeof(int));
+    sort_prod_ctor = xmalloc((size_t)(nsorts ? nsorts : 1) * sizeof(int));
+    sort_has_flat = xcalloc((size_t)(nsorts ? nsorts : 1), sizeof(bool));
     sort_unboxable = xcalloc((size_t)(nsorts ? nsorts : 1), sizeof(bool));
-    for (int s = 0; s < nsorts; s++) sort_max_arity[s] = -1;
+    ctor_flat_n = xcalloc((size_t)(nctors ? nctors : 1), sizeof(int));
+    ctor_field_off = xcalloc((size_t)(nctors ? nctors : 1), sizeof(*ctor_field_off));
+    ctor_field_prod = xmalloc((size_t)(nctors ? nctors : 1) * sizeof(*ctor_field_prod));
+    for (int c = 0; c < nctors; c++)
+        for (int i = 0; i < 8; i++) ctor_field_prod[c][i] = -1;
+
+    /* identify single-constructor sorts and symbolic product sorts (2..RC_PROD_MAX, non-recursive) */
+    int *s_count = xcalloc((size_t)(nsorts ? nsorts : 1), sizeof(int));
+    int *s_only = xmalloc((size_t)(nsorts ? nsorts : 1) * sizeof(int));
+    for (int s = 0; s < nsorts; s++) { sort_max_arity[s] = -1; sort_only_ctor[s] = -1; sort_prod_ctor[s] = -1; s_only[s] = -1; }
     for (int c = 0; c < nctors; c++) {
         if (ctors[c].defined) continue;
         int s = ctors[c].sort;
-        if (ctors[c].arity > sort_max_arity[s]) sort_max_arity[s] = ctors[c].arity;
+        s_count[s]++;
+        s_only[s] = c;
+    }
+    for (int s = 0; s < nsorts; s++) {
+        if (s_count[s] != 1) continue;
+        int P = s_only[s];
+        if (sorts[s].native != RC_REP_PROMISE) sort_only_ctor[s] = P;
+        if (sorts[s].native != RC_REP_SYMBOLIC) continue;
+        if (ctors[P].arity < 2 || ctors[P].arity > RC_PROD_MAX) continue;
+        bool rec = false;
+        for (int i = 0; i < ctors[P].arity; i++) if (ctors[P].asort[i] == s) rec = true;
+        if (!rec) sort_prod_ctor[s] = P;
+    }
+    free(s_count); free(s_only);
+
+    /* compute 1-level flat field layout for non-product symbolic constructors */
+    for (int c = 0; c < nctors; c++) {
+        if (ctors[c].defined) continue;
+        int s = ctors[c].sort;
+        int ar = ctors[c].arity;
+        if (sorts[s].native == RC_REP_SYMBOLIC && sort_prod_ctor[s] < 0 && ar >= 1 && ar <= 8) {
+            int tot = ar;
+            for (int i = 0; i < ar; i++) {
+                int P = sort_prod_ctor[ctors[c].asort[i]];
+                if (P >= 0 && tot - 1 + ctors[P].arity <= RC_UNBOX_MAX) {
+                    ctor_field_prod[c][i] = P;
+                    tot += ctors[P].arity - 1;
+                    sort_has_flat[s] = true;
+                }
+            }
+            int off = 0;
+            for (int i = 0; i < ar; i++) {
+                ctor_field_off[c][i] = off;
+                off += ctor_field_prod[c][i] >= 0 ? ctors[ctor_field_prod[c][i]].arity : 1;
+            }
+            ctor_flat_n[c] = off;
+        } else {
+            for (int i = 0; i < ar && i < 8; i++) ctor_field_off[c][i] = i;
+            ctor_flat_n[c] = ar;
+        }
+        if (ctor_flat_n[c] > sort_max_arity[s]) sort_max_arity[s] = ctor_flat_n[c];
     }
     for (int s = 0; s < nsorts; s++)
-        sort_unboxable[s] = sorts[s].native == RC_REP_SYMBOLIC && sort_max_arity[s] >= 1 && sort_max_arity[s] <= 3;
+        sort_unboxable[s] = sorts[s].native == RC_REP_SYMBOLIC && sort_max_arity[s] >= 1 && sort_max_arity[s] <= RC_UNBOX_MAX;
 
     bool *reaches_sp = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
     if (safepoint_ctor >= 0) reaches_sp[safepoint_ctor] = true;
@@ -527,6 +807,7 @@ static void analyze_unbox(void) {
     bool *has_self_tail = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
     bool *seen = xcalloc((size_t)(nnodes ? nnodes : 1), 1);
     int *order = xmalloc((size_t)(nnodes ? nnodes : 1) * sizeof(int));
+    int *node_ctor = xmalloc((size_t)(nnodes ? nnodes : 1) * sizeof(int));
     for (int c = 0; c < nctors; c++) {
         if (!ctors[c].defined || ctors[c].nondet) continue;
         int no = 0;
@@ -543,8 +824,16 @@ static void analyze_unbox(void) {
 
     free(self_loop_elig);
     self_loop_elig = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
+    free(ctor_call_sites);
+    ctor_call_sites = xcalloc((size_t)(nctors ? nctors : 1), sizeof(int));
+    for (int i = 0; i < nrules; i++) {
+        const Rule *r = &rules[i];
+        for (int j = 0; j < r->np; j++)
+            if (!r->p[j].relation) ctor_call_sites[r->p[j].src->ctor]++;
+    }
     unbox_ret_elig = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
     unbox_arg_elig = xcalloc((size_t)(nctors ? nctors : 1), sizeof(uint16_t));
+    prod_arg_elig = xcalloc((size_t)(nctors ? nctors : 1), sizeof(uint16_t));
     for (int c = 0; c < nctors; c++) {
         const Ctor *k = &ctors[c];
         if (!k->defined || k->nondet || k->memo || law_of(c) >= 0) continue;
@@ -561,9 +850,14 @@ static void analyze_unbox(void) {
             !(cache_constants && k->arity == 0 && c != safepoint_ctor))
             self_loop_elig[c] = true;
         if (compact_code) continue;
-        if (c == safepoint_ctor || reaches_sp[c] || (may_pend && may_pend[c]) || has_trial[c] || has_self_tail[c]) continue;
+        if (c == safepoint_ctor || reaches_sp[c] || (may_pend && may_pend[c]) || has_trial[c]) continue;
         if (k->arity > 0 && sort_unboxable[k->sort]) unbox_ret_elig[c] = true;
-        if (k->arity <= 8) {
+        for (int pos = 0; pos < k->arity && pos < 16; pos++) {
+            if (sort_prod_ctor[k->asort[pos]] >= 0)
+                prod_arg_elig[c] |= (uint16_t)(1u << pos);
+        }
+        if (has_self_tail[c]) continue;
+        if (k->arity <= 12) {
             int no = 0;
             memset(seen, 0, (size_t)nnodes);
             dag_reach(k->dag_root, seen, order, &no);
@@ -576,6 +870,15 @@ static void analyze_unbox(void) {
                 }
                 if (!switches) continue;
                 bool ok = true;
+                if (sort_has_flat[k->asort[pos]]) {
+                    compute_ua_node_ctors(c, pos, node_ctor);
+                    for (int i = 0; i < no && ok; i++) {
+                        const Node *x = &nodes[order[i]];
+                        if (x->kind != N_SWITCH) continue;
+                        const Occ *oc = &occs[x->occ];
+                        if (oc->len >= 2 && oc->p[0] == pos && node_ctor[order[i]] < 0) ok = false;
+                    }
+                }
                 for (int i = 0; i < no && ok; i++) {
                     const Node *x = &nodes[order[i]];
                     if (x->kind != N_LEAF || x->ncand != 1) continue;
@@ -600,8 +903,12 @@ static void analyze_unbox(void) {
     need_u = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
     need_ua = xcalloc((size_t)(nctors ? nctors : 1), sizeof(uint16_t));
     need_uau = xcalloc((size_t)(nctors ? nctors : 1), sizeof(uint16_t));
+    need_pa = xcalloc((size_t)(nctors ? nctors : 1), sizeof(uint16_t));
+    need_pau = xcalloc((size_t)(nctors ? nctors : 1), sizeof(uint16_t));
+    free(upap_list); upap_list = NULL; nupap = upap_cap = 0;
     bool changed = true;
     int hp[512]; bool pu[512];
+    int vp_ctor[256];
     while (changed) {
         changed = false;
         for (int c = 0; c < nctors; c++) {
@@ -610,24 +917,49 @@ static void analyze_unbox(void) {
             int no = 0;
             memset(seen, 0, (size_t)nnodes);
             dag_reach(k->dag_root, seen, order, &no);
-            bool scan_u = need_u[c] || need_uau[c] != 0u;
-            for (int mode = 0; mode < (scan_u ? 2 : 1); mode++) {
-                bool ret_u = mode == 1;
+            /* collect all active (ret_u, ua_pos, pa_pos) variants of judgment c */
+            typedef struct { bool ret_u; int ua, pa; } VarScan;
+            VarScan vars[256];
+            int nvars = 0;
+            vars[nvars++] = (VarScan){false, -1, -1};
+            if (need_u[c]) vars[nvars++] = (VarScan){true, -1, -1};
+            for (int pos = 0; pos < k->arity && pos < 16; pos++) {
+                if (need_ua[c] & (1u << pos)) vars[nvars++] = (VarScan){false, pos, -1};
+                if (need_uau[c] & (1u << pos)) vars[nvars++] = (VarScan){true, pos, -1};
+                if (need_pa[c] & (1u << pos)) vars[nvars++] = (VarScan){false, -1, pos};
+                if (need_pau[c] & (1u << pos)) vars[nvars++] = (VarScan){true, -1, pos};
+            }
+            for (int ui = 0; ui < nupap && nvars < 256; ui++)
+                if (upap_list[ui].ctor == c)
+                    vars[nvars++] = (VarScan){upap_list[ui].ret_u, upap_list[ui].ua, upap_list[ui].pa};
+            for (int vi = 0; vi < nvars; vi++) {
+                bool ret_u = vars[vi].ret_u;
+                int ua = vars[vi].ua, pa = vars[vi].pa;
                 for (int i = 0; i < no; i++) {
                     const Node *x = &nodes[order[i]];
                     if (x->kind != N_LEAF || x->ncand != 1) continue;
                     const Rule *r = &rules[x->rule];
                     rule_prem_plan(r, r->tail, false, false, hp, pu);
+                    if (r->nv > 256) die("rule %s: more than 256 variables", r->label);
+                    rule_compute_vp(r, c, ua, pa, pu, hp, vp_ctor, NULL);
                     for (int j = 0; j < r->np && j < 512; j++) {
                         if (r->p[j].relation) continue;
                         int callee = r->p[j].src->ctor;
                         bool last_tail = (j == r->np - 1 && r->tail);
                         bool want_u = last_tail ? (ret_u && unbox_ret_elig[callee]) : pu[j];
                         int in_pos = j > 0 ? hp[j - 1] : -1;
-                        if (in_pos >= 0 && want_u) {
+                        bool skip_pa = r->tail && trmc_w && trmc_w[r->id] >= 0 && j >= r->np - 2;
+                        int call_pa = skip_pa ? -1 : rule_find_call_pa(callee, r->p[j].src, in_pos, vp_ctor);
+                        if (in_pos >= 0 && call_pa >= 0) {
+                            if (add_upap(callee, want_u, in_pos, call_pa)) changed = true;
+                        } else if (in_pos >= 0 && want_u) {
                             if (!(need_uau[callee] & (1u << in_pos))) { need_uau[callee] |= (uint16_t)(1u << in_pos); changed = true; }
                         } else if (in_pos >= 0) {
                             if (!(need_ua[callee] & (1u << in_pos))) { need_ua[callee] |= (uint16_t)(1u << in_pos); changed = true; }
+                        } else if (call_pa >= 0 && want_u) {
+                            if (!(need_pau[callee] & (1u << call_pa))) { need_pau[callee] |= (uint16_t)(1u << call_pa); changed = true; }
+                        } else if (call_pa >= 0) {
+                            if (!(need_pa[callee] & (1u << call_pa))) { need_pa[callee] |= (uint16_t)(1u << call_pa); changed = true; }
                         } else if (want_u) {
                             if (!need_u[callee]) { need_u[callee] = true; changed = true; }
                         }
@@ -636,9 +968,113 @@ static void analyze_unbox(void) {
             }
         }
     }
-    any_unbox = false;
-    for (int c = 0; c < nctors; c++) if (need_u[c] || need_ua[c] || need_uau[c]) { any_unbox = true; break; }
-    free(reaches_sp); free(has_trial); free(has_self_tail); free(seen); free(order);
+    any_unbox = nupap > 0;
+    for (int c = 0; c < nctors && !any_unbox; c++)
+        if (need_u[c] || need_ua[c] || need_uau[c] || need_pa[c] || need_pau[c]) any_unbox = true;
+
+    /* bottom-up classification of true leaf tiny helpers, acyclic 1-caller SCC loop continuations,
+     * and 1-level peels of tiny recursive base-case helpers */
+    free(leaf_small_proc);
+    leaf_small_proc = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
+    free(scc_cont_inline);
+    scc_cont_inline = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
+    free(peel_elig);
+    peel_elig = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
+    if (!compact_code) {
+        for (int c = 0; c < nctors; c++) {
+            const Ctor *k = &ctors[c];
+            if (!k->defined || k->nondet || k->memo || law_of(c) >= 0 || native_op_of(c) >= 0) continue;
+            if (!k->recursive || c == safepoint_ctor || reaches_sp[c] || (may_pend && may_pend[c]) || self_loop_elig[c] || has_trial[c]) continue;
+            if (k->nrules > 4 || ctor_call_sites[c] < 1 || ctor_call_sites[c] > 4) continue;
+            int tot_np = 0, nbase = 0;
+            bool ok = true;
+            for (int i = 0; i < k->nrules && ok; i++) {
+                const Rule *r = &rules[k->rules[i]];
+                tot_np += r->np;
+                if (r->np == 0) nbase++;
+                for (int j = 0; j < r->np; j++) {
+                    if (r->p[j].relation) { ok = false; break; }
+                    int cal = r->p[j].src->ctor;
+                    if (ctors[cal].scc == k->scc && cal != c) { ok = false; break; }
+                }
+            }
+            if (ok && nbase > 0 && tot_np <= 2) peel_elig[c] = true;
+        }
+        for (bool ch = true; ch;) {
+            ch = false;
+            for (int c = 0; c < nctors; c++) {
+                if (leaf_small_proc[c]) continue;
+                const Ctor *k = &ctors[c];
+                if (!k->defined || k->nondet || k->memo || law_of(c) >= 0 || native_op_of(c) >= 0) continue;
+                if (c == safepoint_ctor || reaches_sp[c] || k->recursive || (may_pend && may_pend[c]) || self_loop_elig[c]) continue;
+                if (cache_constants && k->arity == 0) continue;
+                if (k->nrules > 8) continue;
+                int tot_np = 0, max_np = 0;
+                bool ok = true;
+                for (int i = 0; i < k->nrules && ok; i++) {
+                    const Rule *r = &rules[k->rules[i]];
+                    tot_np += r->np;
+                    if (r->np > max_np) max_np = r->np;
+                    for (int j = 0; j < r->np && ok; j++) {
+                        if (r->p[j].relation) { ok = false; break; }
+                        int cal = r->p[j].src->ctor;
+                        if (native_op_of(cal) < 0 && !leaf_small_proc[cal]) {
+                            /* allow a single cold tail fallback in a tiny <=3-rule accessor (e.g. te-nargs) */
+                            if (!(k->nrules <= 3 && r->np == 1 && r->tail && tot_np == 1))
+                                ok = false;
+                        }
+                    }
+                }
+                if (ok && max_np <= 2 && tot_np <= 8) { leaf_small_proc[c] = true; ch = true; }
+            }
+        }
+        /* Identify each recursive SCC's loop head(s): self_loop_elig, or the unique judgment with
+         * the most rules in a non-self-looping SCC (e.g. mmb.run-unify) */
+        bool *scc_head = xcalloc((size_t)(nctors ? nctors : 1), sizeof(bool));
+        for (int c = 0; c < nctors; c++)
+            if (ctors[c].defined && ctors[c].recursive && self_loop_elig[c]) scc_head[c] = true;
+        for (int c = 0; c < nctors; c++) {
+            if (!ctors[c].defined || !ctors[c].recursive || scc_head[c]) continue;
+            int sc = ctors[c].scc;
+            bool has_h = false;
+            int best = c;
+            for (int d = 0; d < nctors; d++) {
+                if (!ctors[d].defined || !ctors[d].recursive || ctors[d].scc != sc) continue;
+                if (scc_head[d]) { has_h = true; break; }
+                if (ctors[d].nrules > ctors[best].nrules) best = d;
+            }
+            if (!has_h) scc_head[best] = true;
+        }
+        for (bool ch = true; ch;) {
+            ch = false;
+            for (int c = 0; c < nctors; c++) {
+                if (scc_cont_inline[c] || scc_head[c]) continue;
+                const Ctor *k = &ctors[c];
+                if (!k->defined || k->nondet || k->memo || law_of(c) >= 0 || native_op_of(c) >= 0) continue;
+                if (!k->recursive || c == safepoint_ctor || reaches_sp[c] || (may_pend && may_pend[c])) continue;
+                if (ctor_call_sites[c] != 1 || k->nrules > 16) continue;
+                int tot_np = 0;
+                bool ok = true;
+                for (int i = 0; i < k->nrules && ok; i++) {
+                    const Rule *r = &rules[k->rules[i]];
+                    tot_np += r->np;
+                    for (int j = 0; j < r->np && ok; j++) {
+                        if (r->p[j].relation) { ok = false; break; }
+                        int cal = r->p[j].src->ctor;
+                        if (ctors[cal].scc == k->scc) {
+                            bool is_tail = (j == r->np - 1 && r->tail);
+                            if (!is_tail || !(scc_head[cal] || scc_cont_inline[cal])) ok = false;
+                        } else if (native_op_of(cal) < 0 && !leaf_small_proc[cal]) {
+                            ok = false;
+                        }
+                    }
+                }
+                if (ok && tot_np <= 8) { scc_cont_inline[c] = true; ch = true; }
+            }
+        }
+        free(scc_head);
+    }
+    free(reaches_sp); free(has_trial); free(has_self_tail); free(seen); free(order); free(node_ctor);
 }
 
 static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool trial, bool may_tail) {
@@ -647,34 +1083,112 @@ static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool tria
     bool tail = r->tail && may_tail;
     int handoff_pos[512];
     rule_prem_plan(r, tail, trial, shared, handoff_pos, cur_prem_unbox);
+    int vp_ctor[256];
+    VarProd vp_full[256];
+    if (r->nv > 256) die("rule %s: more than 256 variables", r->label);
+    rule_compute_vp(r, c, cur_ua_pos, cur_pa_pos, cur_prem_unbox, handoff_pos, vp_ctor, vp_full);
+    cur_var_prod = vp_full;
+    int call_pa_arr[512];
+    for (int j = 0; j < r->np && j < 512; j++) {
+        call_pa_arr[j] = -1;
+        if (r->p[j].relation || (shared && j == 0)) continue;
+        if (tail && !trial && trmc_w && trmc_w[r->id] >= 0 && j >= r->np - 2) continue;
+        int in_pos = j > 0 ? handoff_pos[j - 1] : -1;
+        if (!trial && !cur_no_unbox)
+            call_pa_arr[j] = rule_find_call_pa(r->p[j].src->ctor, r->p[j].src, in_pos, vp_ctor);
+    }
     for (int j = 0; j < r->np; j++) {
         if (r->p[j].relation) { for (int a = 0; a < r->p[j].nrel; a++) mark_used_build(r, j, r->p[j].rel[a]); continue; }
         int in_pos = (j > 0 && j < 512) ? handoff_pos[j - 1] : -1;
+        int cpa = (j < 512) ? call_pa_arr[j] : -1;
         if (!(shared && j == 0)) {
-            if (in_pos >= 0) {
-                for (int a = 0; a < r->p[j].src->n; a++) if (a != in_pos) mark_used_build(r, j, r->p[j].src->k[a]);
+            if (in_pos >= 0 || cpa >= 0) {
+                int callee = r->p[j].src->ctor;
+                int P = cpa >= 0 ? sort_prod_ctor[ctors[callee].asort[cpa]] : -1;
+                for (int a = 0; a < r->p[j].src->n; a++) {
+                    if (a == in_pos) continue;
+                    if (a == cpa) {
+                        const Pat *ap = r->p[j].src->k[a];
+                        if (ap->var == -1 && ap->ctor == P)
+                            for (int m = 0; m < ap->n; m++) mark_used_build(r, j, ap->k[m]);
+                    } else {
+                        mark_used_build(r, j, r->p[j].src->k[a]);
+                    }
+                }
             } else {
                 mark_used_build(r, j, r->p[j].src);
             }
         }
         for (int v = 0; r->p[j].eqv && v < r->nv; v++) if (r->p[j].eqv[v]) var_used[v] = true;   /* compared */
     }
+    int ret_ma = cur_ret_unbox ? sort_max_arity[k->sort] : 0;
     if (!tail) {
-        if (cur_ret_unbox && r->rhs->var == -1 && r->rhs->n <= 3) {
-            for (int i = 0; i < r->rhs->n; i++) mark_used_build(r, r->np, r->rhs->k[i]);
+        if (cur_ret_unbox && r->rhs->var == -1 && ctor_flat_n && ctor_flat_n[r->rhs->ctor] <= ret_ma) {
+            int d = r->rhs->ctor;
+            for (int i = 0; i < r->rhs->n; i++) {
+                int P = ctor_field_prod ? ctor_field_prod[d][i] : -1;
+                if (P >= 0) {
+                    const Pat *kp = r->rhs->k[i];
+                    if (kp->var == -1 && kp->ctor == P) {
+                        for (int m = 0; m < kp->n; m++) mark_used_build(r, r->np, kp->k[m]);
+                    } else if (kp->var >= 0 && vp_ctor[kp->var] == P) {
+                        /* forwarded unboxed */
+                    } else {
+                        mark_used_build(r, r->np, kp);
+                    }
+                } else {
+                    mark_used_build(r, r->np, r->rhs->k[i]);
+                }
+            }
         } else {
             mark_used_build(r, r->np, r->rhs);
         }
     }
     occ_rule = r;
+    lhs_tmpno = 0;
     for (int a = 0; a < k->arity; a++) {
-        if (a == cur_ua_pos) {
+        if (a == cur_pa_pos) {
             const Pat *lp = r->lhs->k[a];
+            int P = sort_prod_ctor[k->asort[a]], K = ctors[P].arity;
             if (lp->var == -1) {
                 for (int i = 0; i < lp->n; i++) {
                     char sub[32];
                     snprintf(sub, sizeof sub, "a%d_k%d", a, i);
                     emit_lhs_bind(o, lp->k[i], sub);
+                }
+            } else if (lp->var >= 0 && var_used[lp->var]) {
+                fprintf(o, "        T *v%d = RC_MK%d_symbolic(%d", lp->var, K, P);
+                for (int m = 0; m < K; m++) fprintf(o, ", a%d_k%d", a, m);
+                fputs(");\n", o);
+            }
+            continue;
+        }
+        if (a == cur_ua_pos) {
+            const Pat *lp = r->lhs->k[a];
+            if (lp->var == -1) {
+                int d = lp->ctor;
+                for (int i = 0; i < lp->n; i++) {
+                    int off = ctor_field_off ? ctor_field_off[d][i] : i;
+                    int P = ctor_field_prod ? ctor_field_prod[d][i] : -1;
+                    if (P >= 0) {
+                        int K = ctors[P].arity;
+                        const Pat *ki = lp->k[i];
+                        if (ki->var == -1 && ki->ctor == P) {
+                            for (int m = 0; m < K; m++) {
+                                char sub[32];
+                                snprintf(sub, sizeof sub, "a%d_k%d", a, off + m);
+                                emit_lhs_bind(o, ki->k[m], sub);
+                            }
+                        } else if (ki->var >= 0 && var_used[ki->var]) {
+                            fprintf(o, "        T *v%d = RC_MK%d_symbolic(%d", ki->var, K, P);
+                            for (int m = 0; m < K; m++) fprintf(o, ", a%d_k%d", a, off + m);
+                            fputs(");\n", o);
+                        }
+                    } else {
+                        char sub[32];
+                        snprintf(sub, sizeof sub, "a%d_k%d", a, off);
+                        emit_lhs_bind(o, lp->k[i], sub);
+                    }
                 }
             }
             continue;
@@ -705,15 +1219,20 @@ static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool tria
         int callee = p->src->ctor;
         bool last_tail = j == r->np - 1 && tail && !(shared && j == 0);
         int in_pos = (j > 0 && j < 512) ? handoff_pos[j - 1] : -1;
+        int call_pa = (j < 512) ? call_pa_arr[j] : -1;
         bool want_u = last_tail ? (cur_ret_unbox && unbox_ret_elig && unbox_ret_elig[callee]) : (j < 512 && cur_prem_unbox[j]);
         /* a guaranteed tail call needs no more stack argument slots than the caller has (x86-64:
          * six arguments in registers); it is needed only where the call may recur (the callee in the
          * caller's component of the call graph) or enters or leaves the safepoint, and elsewhere the C
          * compiler may inline the callee */
-        int caller_slots = k->arity > 6 ? k->arity - 6 : 0, callee_slots = ctors[callee].arity > 6 ? ctors[callee].arity - 6 : 0;
+        int caller_ca = k->arity + (cur_pa_pos >= 0 ? ctors[sort_prod_ctor[k->asort[cur_pa_pos]]].arity - 1 : 0);
+        int callee_ca = ctors[callee].arity + (call_pa >= 0 ? ctors[sort_prod_ctor[ctors[callee].asort[call_pa]]].arity - 1 : 0);
+        int caller_slots = caller_ca > 6 ? caller_ca - 6 : 0, callee_slots = callee_ca > 6 ? callee_ca - 6 : 0;
         bool recurs = ctors[callee].scc == k->scc || c == safepoint_ctor || callee == safepoint_ctor;
-        bool self_loop = cur_self_loop && last_tail && callee == c && !trial && !cur_ret_unbox && cur_ua_pos < 0 && in_pos < 0;
-        bool must = !no_musttail && !cur_ret_unbox && cur_ua_pos < 0 && in_pos < 0 && callee_slots <= caller_slots && recurs;
+        bool self_loop = cur_self_loop && last_tail && callee == c && !trial && cur_ua_pos < 0 && in_pos < 0 && call_pa == cur_pa_pos;
+        bool must = !no_musttail && !cur_no_peel && !cur_ret_unbox && cur_ua_pos < 0 && in_pos < 0 &&
+                    !(scc_cont_inline && (scc_cont_inline[c] || scc_cont_inline[callee])) &&
+                    callee_slots <= caller_slots && recurs;
         if (last_tail && !self_loop && !must && (c == safepoint_ctor || callee == safepoint_ctor))
             die("rule %s: the tail call into the safepoint cycle cannot be guaranteed", r->label);
         if (last_tail && trial) fprintf(o, "        if (rc_trace_on) rc_trial_end(tm_, %d);\n        RC_COUNT_RULE(%d);\n", r->id, r->id);
@@ -739,12 +1258,29 @@ static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool tria
             if (p->src->n > 0) {
                 fputs("        { ", o);
                 for (int a = 0; a < p->src->n; a++) {
-                    fprintf(o, "T *na%d_ = ", a);
-                    emit_build(o, p->src->k[a]);
-                    fputs("; ", o);
+                    if (a == cur_pa_pos) {
+                        int P = sort_prod_ctor[k->asort[a]], K = ctors[P].arity;
+                        const Pat *ap = p->src->k[a];
+                        for (int m = 0; m < K; m++) {
+                            fprintf(o, "T *na%d_k%d_ = ", a, m);
+                            if (ap->var == -1 && ap->ctor == P) emit_build(o, ap->k[m]);
+                            else fputs(cur_var_prod[ap->var].expr[m], o);
+                            fputs("; ", o);
+                        }
+                    } else {
+                        fprintf(o, "T *na%d_ = ", a);
+                        emit_build(o, p->src->k[a]);
+                        fputs("; ", o);
+                    }
                 }
-                for (int a = 0; a < p->src->n; a++)
-                    fprintf(o, "a%d = na%d_; ", a, a);
+                for (int a = 0; a < p->src->n; a++) {
+                    if (a == cur_pa_pos) {
+                        int K = ctors[sort_prod_ctor[k->asort[a]]].arity;
+                        for (int m = 0; m < K; m++) fprintf(o, "a%d_k%d = na%d_k%d_; ", a, m, a, m);
+                    } else {
+                        fprintf(o, "a%d = na%d_; ", a, a);
+                    }
+                }
                 fputs("goto head_; }\n", o);
             } else {
                 fputs("        goto head_;\n", o);
@@ -753,24 +1289,33 @@ static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool tria
         } else {
             bool wrap_unbox = last_tail && cur_ret_unbox && !want_u;
             if (last_tail) {
-                if (wrap_unbox) fputs("        return rc_unbox(", o);
+                if (wrap_unbox) { fputs("        return ", o); emit_unbox_call(o, k->sort); }
                 else fprintf(o, "        %sreturn ", must ? "RC_TAIL " : "");
             } else if (want_u) {
-                fprintf(o, "        RcBox u%d = ", j);
+                fprintf(o, "        RcBox%d u%d = ", sort_max_arity[ctors[callee].sort], j);
             } else {
                 fprintf(o, "        T *t%d = ", j);
                 emit_call_open(o, callee);
             }
-            if (in_pos >= 0 && want_u) fprintf(o, "uap%d_%d_u(", callee, in_pos);
+            if (in_pos >= 0 && call_pa >= 0 && want_u) fprintf(o, "upap%d_%d_%d_u(", callee, in_pos, call_pa);
+            else if (in_pos >= 0 && call_pa >= 0) fprintf(o, "upap%d_%d_%d(", callee, in_pos, call_pa);
+            else if (in_pos >= 0 && want_u) fprintf(o, "uap%d_%d_u(", callee, in_pos);
             else if (in_pos >= 0) fprintf(o, "uap%d_%d(", callee, in_pos);
+            else if (call_pa >= 0 && want_u) fprintf(o, "pap%d_%d_u(", callee, call_pa);
+            else if (call_pa >= 0) fprintf(o, "pap%d_%d(", callee, call_pa);
             else if (want_u) fprintf(o, "up%d(", callee);
+            else if (!cur_no_peel && !trial && !cur_no_unbox && ctors[callee].scc != k->scc && peel_elig && peel_elig[callee])
+                fprintf(o, "peel%d(", callee);
             else fprintf(o, "p%d(", callee);
             for (int a = 0; a < p->src->n; a++) {
                 if (a) fputs(", ", o);
                 if (a == in_pos) {
                     int ma = sort_max_arity[ctors[callee].asort[in_pos]];
                     fprintf(o, "u%d.tag", j - 1);
-                    for (int qi = 0; qi < ma; qi++) fprintf(o, ", u%d.k[%d]", j - 1, qi);
+                    for (int qi = 0; qi < ma; qi++) fprintf(o, ", u%d.k%d", j - 1, qi);
+                } else if (a == call_pa) {
+                    int P = sort_prod_ctor[ctors[callee].asort[call_pa]];
+                    emit_prod_arg_fields(o, p->src->k[a], P);
                 } else {
                     emit_build(o, p->src->k[a]);
                 }
@@ -798,17 +1343,39 @@ static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool tria
         if (trial) fprintf(o, "        if (rc_trace_on) rc_trial_end(tm_, %d);\n        RC_COUNT_RULE(%d);\n", r->id, r->id);
         occ_upto = r->np;
         if (cur_ret_unbox) {
-            if (tail) fputs("        return rc_unbox(t0);\n", o);
-            else if (r->rhs->var == -1 && r->rhs->n <= 3) {
-                fprintf(o, "        return (RcBox){%d, %d, {", r->rhs->ctor, r->rhs->n);
-                for (int i = 0; i < 3; i++) {
-                    if (i) fputs(", ", o);
-                    if (i < r->rhs->n) emit_build(o, r->rhs->k[i]);
-                    else fputs("(T *)0", o);
+            if (tail) { fputs("        return ", o); emit_unbox_call(o, k->sort); fputs("t0);\n", o); }
+            else if (r->rhs->var == -1 && ctor_flat_n && ctor_flat_n[r->rhs->ctor] <= ret_ma) {
+                int d = r->rhs->ctor;
+                int fn = ctor_flat_n[d];
+                for (int i = 0; i < r->rhs->n; i++) {
+                    int P = ctor_field_prod ? ctor_field_prod[d][i] : -1;
+                    if (P >= 0 && !pat_can_unbox_prod_ctor(r->rhs->k[i], P, vp_ctor)) {
+                        fprintf(o, "        T *pf%d_ = ", i);
+                        emit_build(o, r->rhs->k[i]);
+                        fputs(";\n", o);
+                    }
                 }
-                fputs("}};\n", o);
+                fprintf(o, "        return (RcBox%d){%du", ret_ma, d);
+                for (int i = 0; i < r->rhs->n; i++) {
+                    int P = ctor_field_prod ? ctor_field_prod[d][i] : -1;
+                    if (P >= 0) {
+                        int K = ctors[P].arity;
+                        if (pat_can_unbox_prod_ctor(r->rhs->k[i], P, vp_ctor)) {
+                            fputs(", ", o);
+                            emit_prod_arg_fields(o, r->rhs->k[i], P);
+                        } else {
+                            for (int m = 0; m < K; m++) fprintf(o, ", RC_KID_symbolic(pf%d_, %d)", i, m);
+                        }
+                    } else {
+                        fputs(", ", o);
+                        emit_build(o, r->rhs->k[i]);
+                    }
+                }
+                for (int i = fn; i < ret_ma; i++) fputs(", (T *)0", o);
+                fputs("};\n", o);
             } else {
-                fputs("        return rc_unbox(", o);
+                fputs("        return ", o);
+                emit_unbox_call(o, k->sort);
                 emit_build(o, r->rhs);
                 fputs(");\n", o);
             }
@@ -818,6 +1385,7 @@ static void emit_rule_code(FILE *o, int c, const Rule *r, bool shared, bool tria
             fputs(";\n", o);
         }
     }
+    cur_var_prod = NULL;
     occ_rule = NULL;
     for (int j = 0; j < r->np && j < 512; j++) cur_prem_unbox[j] = false;
     free(var_used);
@@ -842,6 +1410,7 @@ static void emit_trial_leaf(FILE *o, int c, int leaf) {
         const Prem *p = &r0->p[0];
         var_used = xcalloc((size_t)(r0->nv ? r0->nv : 1), 1);
         mark_used(p->src);
+        lhs_tmpno = 0;
         for (int a = 0; a < ctors[c].arity; a++) { char arg[16]; snprintf(arg, sizeof arg, "a%d", a); emit_lhs_bind(o, r0->lhs->k[a], arg); }
         fputs("        T *s_ = ", o);
         emit_call_open(o, p->src->ctor);
@@ -889,17 +1458,51 @@ static void emit_rules_body_to(FILE *o, int c) {
     bool *seen = xcalloc((size_t)nnodes, 1);
     int *order = xmalloc((size_t)nnodes * sizeof(int)), no = 0;
     dag_reach(k->dag_root, seen, order, &no);
+    int *node_ua_ctor = NULL;
+    if (cur_ua_pos >= 0 && sort_has_flat && sort_has_flat[k->asort[cur_ua_pos]]) {
+        node_ua_ctor = xmalloc((size_t)(nnodes ? nnodes : 1) * sizeof(int));
+        compute_ua_node_ctors(c, cur_ua_pos, node_ua_ctor);
+    }
     bool fail_used = nodes[k->dag_root].kind == N_FAIL;
     fprintf(o, "    goto %s;\n", target_label(k->dag_root, lab, sizeof lab));
     for (int i = 0; i < no; i++) {
         Node *x = &nodes[order[i]];
         if (x->kind != N_SWITCH) continue;
         Occ *oc = &occs[x->occ];
+        if (cur_pa_pos >= 0 && oc->p[0] == cur_pa_pos && oc->len == 1) {
+            int P = sort_prod_ctor[k->asort[cur_pa_pos]];
+            int ch = x->dflt;
+            for (int j = 0; j < x->ncase; j++) if (x->cctor[j] == P) { ch = x->cchild[j]; break; }
+            fprintf(o, "n%d: goto %s;\n", order[i], ch >= 0 ? target_label(ch, lab, sizeof lab) : "f");
+            if (ch < 0 || nodes[ch].kind == N_FAIL) fail_used = true;
+            continue;
+        }
+        if (cur_ua_pos >= 0 && oc->p[0] == cur_ua_pos && oc->len == 2 && node_ua_ctor &&
+            node_ua_ctor[order[i]] >= 0 && ctor_field_prod[node_ua_ctor[order[i]]][oc->p[1]] >= 0) {
+            int P = ctor_field_prod[node_ua_ctor[order[i]]][oc->p[1]];
+            int ch = x->dflt;
+            for (int j = 0; j < x->ncase; j++) if (x->cctor[j] == P) { ch = x->cchild[j]; break; }
+            fprintf(o, "n%d: goto %s;\n", order[i], ch >= 0 ? target_label(ch, lab, sizeof lab) : "f");
+            if (ch < 0 || nodes[ch].kind == N_FAIL) fail_used = true;
+            continue;
+        }
+        if ((cur_ret_unbox || cur_ua_pos >= 0 || cur_pa_pos >= 0) && sort_only_ctor) {
+            int sw_sort = oc->s[oc->len - 1];
+            int P = sort_only_ctor[sw_sort];
+            if (P >= 0) {
+                int ch = x->dflt;
+                for (int j = 0; j < x->ncase; j++) if (x->cctor[j] == P) { ch = x->cchild[j]; break; }
+                fprintf(o, "n%d: goto %s;\n", order[i], ch >= 0 ? target_label(ch, lab, sizeof lab) : "f");
+                if (ch < 0 || nodes[ch].kind == N_FAIL) fail_used = true;
+                continue;
+            }
+        }
         if (cur_ua_pos >= 0 && oc->p[0] == cur_ua_pos && oc->len == 1) {
             fprintf(o, "n%d: switch (a%d_tag) {", order[i], cur_ua_pos);
         } else {
             char vr[220];
-            occ_expr(e, sizeof e, x->occ);
+            int uac = (cur_ua_pos >= 0 && node_ua_ctor) ? node_ua_ctor[order[i]] : -1;
+            occ_expr_at(e, sizeof e, x->occ, uac);
             fprintf(o, "n%d: switch (RC_TAG_%s(%s)) {", order[i], view_rep(oc->s[oc->len - 1], vr, sizeof vr), e);
         }
         for (int j = 0; j < x->ncase; j++) {
@@ -922,10 +1525,10 @@ static void emit_rules_body_to(FILE *o, int c) {
     }
     for (int i = 0; i < no; i++) if (nodes[order[i]].kind == N_LEAF && nodes[order[i]].ncand > 1) emit_trial_leaf(o, c, order[i]);
     if (fail_used) {
-        if (cur_ret_unbox) fprintf(o, "f:  return (rc_no_rule(%d), rc_unbox_fail());\n", c);
+        if (cur_ret_unbox) fprintf(o, "f:  return (rc_no_rule(%d), rc_unbox%d_fail());\n", c, sort_max_arity[k->sort]);
         else fprintf(o, "f:  return rc_no_rule(%d);\n", c);
     }
-    free(alone); free(seen); free(order);
+    free(node_ua_ctor); free(alone); free(seen); free(order);
 }
 
 /* relations the module's rules query, in order of first use */
@@ -955,7 +1558,7 @@ static void emit_law_wrapper(FILE *o, int c, int law, const char *next) {
     if (laws[law].kind == LAW_REFL) {
         fprintf(o, "static T *p%d(T *a0, T *a1) {\n"
                    "    if (a0 == a1) {\n"
-                   "        if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
+                   "        if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
                    "#ifdef RC_CHECK_NATIVE\n"
                    "        if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(%d, RC_NUL_%s(%d), s_); }\n"
                    "#endif\n"
@@ -969,7 +1572,7 @@ static void emit_law_wrapper(FILE *o, int c, int law, const char *next) {
         fprintf(o, "static T *p%d(T *a0, T *a1) {\n"
                    "    if (a0 == a1) {\n"
                    "        if (RC_LAW_HAS_%s(a0, %du)) {\n"
-                   "            if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
+                   "            if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
                    "#ifdef RC_CHECK_NATIVE\n"
                    "            if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(%d, RC_NUL_%s(%d), s_); }\n"
                    "#endif\n"
@@ -987,20 +1590,20 @@ static void emit_law_wrapper(FILE *o, int c, int law, const char *next) {
         const char *sr = view_rep(ctors[c].asort[0], a0_buf, sizeof a0_buf);
         fprintf(o, "static T *p%d(T *a0, T *a1) {\n"
                    "    if (a0 == a1 || RC_TAG_%s(a1) == %d) {\n"
-                   "        if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
+                   "        if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
                    "#ifdef RC_CHECK_NATIVE\n"
                    "        if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(%d, a0, s_); }\n"
                    "#endif\n"
                    "        return a0;\n"
                    "    }\n"
                    "    if (RC_TAG_%s(a0) == %d) {\n"
-                   "        if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
+                   "        if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
                    "#ifdef RC_CHECK_NATIVE\n"
                    "        if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(%d, a1, s_); }\n"
                    "#endif\n"
                    "        return a1;\n"
                    "    }\n"
-                   "    if (!rc_trace_on && (uintptr_t)a0 > (uintptr_t)a1) {\n"
+                   "    if (__builtin_expect(!rc_trace_on, 1) && (uintptr_t)a0 > (uintptr_t)a1) {\n"
                    "#ifdef RC_CHECK_NATIVE\n"
                    "        if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; T *n_ = p%d%s(a1, a0); rc_law_checked(%d, n_, s_); return n_; }\n"
                    "#endif\n"
@@ -1016,7 +1619,7 @@ static void emit_law_wrapper(FILE *o, int c, int law, const char *next) {
     fprintf(o, "static T *p%d(T *a0, T *a1, T *a2) {\n"
                "    if (a1 == a2 && RC_DIAG_%s(a0)) {\n"
                "        if (RC_LAW_HAS_%s(a1, %du)) {\n"
-               "            if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
+               "            if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_LAW + %d));\n"
                "#ifdef RC_CHECK_NATIVE\n"
                "            if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = %s(p%d_rules(a0, a1, a2)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(%d, RC_NUL_%s(%d), s_); }\n"
                "#endif\n"
@@ -1325,7 +1928,7 @@ void emit_proc(FILE *o, int c) {
         free(rbody);
         fputs("}\n#endif\n", o);
         fprintf(o, "static RC_BLOCK_INLINE T *p%d", c); emit_params(o, k->arity); fputs(" {\n", o);
-        fprintf(o, "    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + %d));\n", nop);
+        fprintf(o, "    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + %d));\n", nop);
         /* check mode: the rules first, since an implementation may update a native representation
          * in place and the rules must see the inputs as they were; then the implementation; the two
          * results are compared as module data (a representation that has a read-back gives it) */
@@ -1338,7 +1941,7 @@ void emit_proc(FILE *o, int c) {
         fprintf(o, ";\n        rc_check_depth--;\n        rc_trace_on = tr_;\n        T *n_ = %s(", native_ops[nop].fn);
         for (int a = 0; a < k->arity; a++) fprintf(o, "%sa%d", a ? ", " : "", a);
         fputs(");\n", o);
-        if (sorts[k->sort].native == RC_REP_TABLE) {
+        if (sorts[k->sort].native == RC_REP_TABLE || sorts[k->sort].native == RC_REP_SYMMAP) {
             const char *rr = sort_rep(k->sort);
             fprintf(o, "#ifdef RC_READBACK_%s\n        rc_native_checked(%d, n_ ? RC_READBACK_%s(n_) : n_, s_ ? RC_READBACK_%s(s_) : s_);\n#else\n"
                        "        rc_native_checked(%d, n_, s_);\n#endif\n", rr, nop, rr, rr, nop);
@@ -1510,7 +2113,7 @@ static void void_unread_args(FILE *o, const char *body, int arity) {
         if (!ident_in(body, id)) fprintf(o, "    (void)%s;\n", id);
     }
 }
-static void emit_params_ua(FILE *o, int c, int ua_pos) {
+static void emit_params_uapa(FILE *o, int c, int ua_pos, int pa_pos) {
     const Ctor *k = &ctors[c];
     fputc('(', o);
     if (!k->arity) fputs("void", o);
@@ -1518,86 +2121,146 @@ static void emit_params_ua(FILE *o, int c, int ua_pos) {
         if (a) fputs(", ", o);
         if (a == ua_pos) {
             int ma = sort_max_arity[k->asort[a]];
-            fprintf(o, "uint16_t a%d_tag", a);
+            fprintf(o, "uintptr_t a%d_tag", a);
             for (int i = 0; i < ma; i++) fprintf(o, ", T *a%d_k%d", a, i);
+        } else if (a == pa_pos) {
+            int K = ctors[sort_prod_ctor[k->asort[a]]].arity;
+            for (int i = 0; i < K; i++) fprintf(o, "%sT *a%d_k%d", i ? ", " : "", a, i);
         } else {
             fprintf(o, "T *a%d", a);
         }
     }
     fputc(')', o);
 }
-static void emit_unbox_proc(FILE *o, int c, bool ret_u, int ua_pos) {
+static bool small_inline_proc(int c) {
+    return leaf_small_proc && leaf_small_proc[c];
+}
+static bool hot_inline_proc(int c) {
+    if (scc_cont_inline && scc_cont_inline[c]) return true;
+    if (!(leaf_small_proc && leaf_small_proc[c] && ctor_call_sites && ctor_call_sites[c] >= 1)) return false;
+    int lim = (ctors[c].nrules <= 5 && sort_max_arity[ctors[c].sort] <= 1) ? 8 : 4;
+    return ctor_call_sites[c] <= lim;
+}
+static bool tiny_inline_worker(int c) {
+    return small_inline_proc(c) || (scc_cont_inline && scc_cont_inline[c]) ||
+           (!compact_code && ctors[c].nrules <= 2 && !(self_loop_elig && self_loop_elig[c]));
+}
+static const char *worker_inline_attr(int c, bool is_arg_worker) {
+    if (hot_inline_proc(c)) return "RC_SMALL_INLINE ";
+    if (is_arg_worker ? tiny_inline_worker(c) : small_inline_proc(c)) return "inline ";
+    return "";
+}
+static void emit_box_zeros(FILE *o, int count) {
+    for (int i = 0; i < count; i++) fputs(", (T *)0", o);
+}
+static void emit_unbox_proc(FILE *o, int c, bool ret_u, int ua_pos, int pa_pos) {
     int nop = native_op_of(c);
-    if (nop >= 0 && ret_u && ua_pos < 0 && comp_unbox_ret(nop)) {
+    int rma = ret_u ? sort_max_arity[ctors[c].sort] : 0;
+    if (nop >= 0 && ret_u && ua_pos < 0 && pa_pos < 0 && comp_unbox_ret(nop)) {
         const Sx *x = native_ops[nop].comp;
         const char *kind = x->v[0]->s;
         if (!strcmp(kind, "tagged-le2")) {
             int dc = map_get(&ctor_map, x->v[1]->s), nd = map_get(&ctor_map, x->v[2]->s), ma = atoi(x->v[3]->s);
-            fprintf(o, "\nstatic RC_BLOCK_INLINE RcBox up%d(T *a0) {\n"
-                       "#ifdef RC_CHECK_NATIVE\n    return rc_unbox(p%d(a0));\n#else\n"
-                       "    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + %d));\n"
+            fprintf(o, "\nstatic RC_BLOCK_INLINE RcBox%d up%d(T *a0) {\n"
+                       "#ifdef RC_CHECK_NATIVE\n    return rc_unbox%d(p%d(a0));\n#else\n"
+                       "    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + %d));\n"
                        "    const uint8_t *d_ = rc_sl_data(a0);\n    size_t n_ = rc_sl_length(a0);\n"
-                       "    if (n_ < (size_t)%d) return (RcBox){%d, 0, {(T *)0, (T *)0, (T *)0}};\n"
-                       "    unsigned h_ = d_[0], tag_ = h_ >> 6, op_ = h_ & 0x3fu;\n"
+                       "    if (n_ < (size_t)%d) return (RcBox%d){%du", rma, c, rma, c, nop, ma, rma, nd);
+            emit_box_zeros(o, rma);
+            fprintf(o, "};\n    unsigned h_ = d_[0], tag_ = h_ >> 6, op_ = h_ & 0x3fu;\n"
                        "    static const uint8_t pl_[4] = {0, 1, 2, 4};\n    size_t p_ = pl_[tag_];\n"
-                       "    if (n_ < 1u + p_) return (RcBox){%d, 0, {(T *)0, (T *)0, (T *)0}};\n"
-                       "    uint64_t v_ = 0;\n"
+                       "    if (n_ < 1u + p_) return (RcBox%d){%du", rma, nd);
+            emit_box_zeros(o, rma);
+            fprintf(o, "};\n    uint64_t v_ = 0;\n"
                        "    if (tag_ == 1u) v_ = (uint64_t)d_[1];\n"
                        "    else if (tag_ == 2u) v_ = (uint64_t)d_[1] | ((uint64_t)d_[2] << 8);\n"
                        "    else if (tag_ == 3u) v_ = (uint64_t)d_[1] | ((uint64_t)d_[2] << 8) | ((uint64_t)d_[3] << 16) | ((uint64_t)d_[4] << 24);\n"
-                       "    return (RcBox){%d, 3, {rc_bn_from_u64(op_), rc_bn_from_u64(v_), rc_sl_drop(a0, 1u + p_)}};\n#endif\n}\n",
-                    c, c, nop, ma, nd, nd, dc);
+                       "    return (RcBox%d){%du, rc_bn_from_u64(op_), rc_bn_from_u64(v_), rc_sl_drop(a0, 1u + p_)", rma, dc);
+            emit_box_zeros(o, rma - 3);
+            fputs("};\n#endif\n}\n", o);
             return;
         }
         if (!strcmp(kind, "bytes-span")) {
             int pc = map_get(&ctor_map, x->v[5]->s);
-            fprintf(o, "\nstatic RC_BLOCK_INLINE RcBox up%d(T *a0) {\n"
-                       "#ifdef RC_CHECK_NATIVE\n    return rc_unbox(p%d(a0));\n#else\n"
-                       "    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + %d));\n", c, c, nop);
+            fprintf(o, "\nstatic RC_BLOCK_INLINE RcBox%d up%d(T *a0) {\n"
+                       "#ifdef RC_CHECK_NATIVE\n    return rc_unbox%d(p%d(a0));\n#else\n"
+                       "    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + %d));\n", rma, c, rma, c, nop);
             emit_mask_scan(o, x);
-            fprintf(o, "    return (RcBox){%d, 2, {rc_sl_take(a0, i_), rc_sl_drop(a0, i_), (T *)0}};\n#endif\n}\n", pc);
+            fprintf(o, "    return (RcBox%d){%du, rc_sl_take(a0, i_), rc_sl_drop(a0, i_)", rma, pc);
+            emit_box_zeros(o, rma - 2);
+            fputs("};\n#endif\n}\n", o);
             return;
         }
         if (!strcmp(kind, "bytes-take")) {
             int tk = map_get(&ctor_map, x->v[1]->s), nd = map_get(&ctor_map, x->v[2]->s);
             bool bin = sorts[ctors[c].asort[0]].native == RC_REP_BINARY;
-            fprintf(o, "\nstatic RC_BLOCK_INLINE RcBox up%d(T *a0, T *a1) {\n"
-                       "#ifdef RC_CHECK_NATIVE\n    return rc_unbox(p%d(a0, a1));\n#else\n"
-                       "    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + %d));\n", c, c, nop);
+            fprintf(o, "\nstatic RC_BLOCK_INLINE RcBox%d up%d(T *a0, T *a1) {\n"
+                       "#ifdef RC_CHECK_NATIVE\n    return rc_unbox%d(p%d(a0, a1));\n#else\n"
+                       "    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + %d));\n", rma, c, rma, c, nop);
             if (bin)
-                fprintf(o, "    uint64_t n_;\n    if (!rc_bn_to_u64(a0, &n_) || n_ > (uint64_t)rc_sl_length(a1)) return (RcBox){%d, 0, {(T *)0, (T *)0, (T *)0}};\n", nd);
+                fprintf(o, "    uint64_t n_;\n    if (!rc_bn_to_u64(a0, &n_) || n_ > (uint64_t)rc_sl_length(a1)) return (RcBox%d){%du", rma, nd);
             else
-                fprintf(o, "    uint64_t n_ = RC_IMM_VAL(a0);\n    if (n_ > (uint64_t)rc_sl_length(a1)) return (RcBox){%d, 0, {(T *)0, (T *)0, (T *)0}};\n", nd);
-            fprintf(o, "    return (RcBox){%d, 2, {rc_sl_take(a1, (size_t)n_), rc_sl_drop(a1, (size_t)n_), (T *)0}};\n#endif\n}\n", tk);
+                fprintf(o, "    uint64_t n_ = RC_IMM_VAL(a0);\n    if (n_ > (uint64_t)rc_sl_length(a1)) return (RcBox%d){%du", rma, nd);
+            emit_box_zeros(o, rma);
+            fprintf(o, "};\n    return (RcBox%d){%du, rc_sl_take(a1, (size_t)n_), rc_sl_drop(a1, (size_t)n_)", rma, tk);
+            emit_box_zeros(o, rma - 2);
+            fputs("};\n#endif\n}\n", o);
             return;
         }
     }
     cur_ret_unbox = ret_u;
     cur_ua_pos = ua_pos;
+    cur_pa_pos = pa_pos;
+    cur_self_loop = (ua_pos < 0 && self_loop_elig && self_loop_elig[c]);
+    cur_self_loop_used = false;
     char *body = NULL; size_t blen = 0;
     FILE *b = open_memstream(&body, &blen);
     if (!b) die("out of memory");
     emit_rules_body_to(b, c);
     fclose(b);
-    if (ua_pos >= 0 && ret_u) fprintf(o, "\nstatic RcBox uap%d_%d_u", c, ua_pos);
-    else if (ua_pos >= 0) fprintf(o, "\nstatic T *uap%d_%d", c, ua_pos);
-    else fprintf(o, "\nstatic RcBox up%d", c);
-    emit_params_ua(o, c, ua_pos);
+    cur_self_loop = false;
+    const char *inl = worker_inline_attr(c, ua_pos >= 0 || pa_pos >= 0);
+    if (ua_pos >= 0 && pa_pos >= 0 && ret_u) fprintf(o, "\nstatic %sRcBox%d upap%d_%d_%d_u", inl, rma, c, ua_pos, pa_pos);
+    else if (ua_pos >= 0 && pa_pos >= 0) fprintf(o, "\nstatic %sT *upap%d_%d_%d", inl, c, ua_pos, pa_pos);
+    else if (ua_pos >= 0 && ret_u) fprintf(o, "\nstatic %sRcBox%d uap%d_%d_u", inl, rma, c, ua_pos);
+    else if (ua_pos >= 0) fprintf(o, "\nstatic %sT *uap%d_%d", inl, c, ua_pos);
+    else if (pa_pos >= 0 && ret_u) fprintf(o, "\nstatic %sRcBox%d pap%d_%d_u", inl, rma, c, pa_pos);
+    else if (pa_pos >= 0) fprintf(o, "\nstatic %sT *pap%d_%d", inl, c, pa_pos);
+    else fprintf(o, "\nstatic %sRcBox%d up%d", inl, rma, c);
+    emit_params_uapa(o, c, ua_pos, pa_pos);
     fputs(" {\n", o);
     const Ctor *k = &ctors[c];
-    for (int a = 0; a < k->arity; a++) {
-        char id[24];
-        if (a == ua_pos) {
-            snprintf(id, sizeof id, "a%d_tag", a);
-            if (!ident_in(body, id)) fprintf(o, "    (void)%s;\n", id);
-            int ma = sort_max_arity[k->asort[a]];
-            for (int i = 0; i < ma; i++) {
-                snprintf(id, sizeof id, "a%d_k%d", a, i);
+    if (cur_self_loop_used) {
+        fputs("head_:\n", o);
+        for (int a = 0; a < k->arity; a++) {
+            if (a == pa_pos) {
+                int K = ctors[sort_prod_ctor[k->asort[a]]].arity;
+                for (int i = 0; i < K; i++) fprintf(o, "    (void)a%d_k%d;\n", a, i);
+            } else {
+                fprintf(o, "    (void)a%d;\n", a);
+            }
+        }
+    } else {
+        for (int a = 0; a < k->arity; a++) {
+            char id[24];
+            if (a == ua_pos) {
+                snprintf(id, sizeof id, "a%d_tag", a);
+                if (!ident_in(body, id)) fprintf(o, "    (void)%s;\n", id);
+                int ma = sort_max_arity[k->asort[a]];
+                for (int i = 0; i < ma; i++) {
+                    snprintf(id, sizeof id, "a%d_k%d", a, i);
+                    if (!ident_in(body, id)) fprintf(o, "    (void)%s;\n", id);
+                }
+            } else if (a == pa_pos) {
+                int K = ctors[sort_prod_ctor[k->asort[a]]].arity;
+                for (int i = 0; i < K; i++) {
+                    snprintf(id, sizeof id, "a%d_k%d", a, i);
+                    if (!ident_in(body, id)) fprintf(o, "    (void)%s;\n", id);
+                }
+            } else {
+                snprintf(id, sizeof id, "a%d", a);
                 if (!ident_in(body, id)) fprintf(o, "    (void)%s;\n", id);
             }
-        } else {
-            snprintf(id, sizeof id, "a%d", a);
-            if (!ident_in(body, id)) fprintf(o, "    (void)%s;\n", id);
         }
     }
     fputs(body, o);
@@ -1605,6 +2268,7 @@ static void emit_unbox_proc(FILE *o, int c, bool ret_u, int ua_pos) {
     free(body);
     cur_ret_unbox = false;
     cur_ua_pos = -1;
+    cur_pa_pos = -1;
 }
 
 void c_ident(char *out, size_t cap, const char *name) {
@@ -1724,6 +2388,7 @@ void emit_views(FILE *o) {
     if (any_bn) fprintf(o, "#include \"%src_bignat.h\"\n", component_prefix);
     if (any_sl) fprintf(o, "#include \"%src_slices.h\"\n", component_prefix);
     for (int s = 0; s < nsorts; s++) if (sorts[s].native == RC_REP_ATOMS) fprintf(o, "#include \"%src_atoms.h\"\n", component_prefix);
+    for (int s = 0; s < nsorts; s++) if (sorts[s].native == RC_REP_SYMMAP) fprintf(o, "#include \"%src_symmap.h\"\n", component_prefix);
     for (int s = 0; s < nsorts; s++) {
         int rep = sorts[s].native;
         if (rep == RC_REP_RECORDS) {
@@ -1869,7 +2534,7 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
     fprintf(o, "#include \"%s\"\n#include <stdio.h>\n#include <stdlib.h>\n\n", include_rt);
     if (hpath) fprintf(o, "#include \"%s\"\n", strrchr(hpath, '/') ? strrchr(hpath, '/') + 1 : hpath);
     fprintf(o, "#define RC_NCTORS %d\n#define RC_NRULES %d\n", nctors, nrules);
-    fprintf(o, "TH rc_nul[%d] = {\n", nctors);
+    fprintf(o, "const TH rc_nul[%d] = {\n", nctors);
     for (int c = 0; c < nctors; c++) fprintf(o, "    {%d, RC_SPACE_STATIC, 0, 0},%s", c, (c % 4 == 3 || c == nctors - 1) ? "\n" : "");
     fputs("};\n", o);
     if (nnative_ops || nlaws || nmemo_rows)
@@ -1879,6 +2544,7 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
      * (in check mode it also runs the rules, and stays a call) */
     if (nnative_ops)
         fputs("#ifdef RC_CHECK_NATIVE\n#define RC_BLOCK_INLINE\n#else\n#define RC_BLOCK_INLINE inline __attribute__((always_inline))\n#endif\n", o);
+    fputs("#if defined(__OPTIMIZE_SIZE__) || defined(RC_CHECK_NATIVE)\n#define RC_SMALL_INLINE inline\n#else\n#define RC_SMALL_INLINE inline __attribute__((always_inline))\n#endif\n", o);
     if (nnative_ops) {
         for (int i = 0; i < nnative_ops; i++) {
             Ctor *k = &ctors[native_ops[i].ctor];
@@ -1898,47 +2564,138 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
                    "#define RC_CLOSED(e) ({ size_t rc_m__ = rc_pend_depth; T *rc_v__ = (e); rc_pend_unwind(rc_m__, rc_v__); })\n", n_trmc);
     else fputs("#define RC_CLOSED(e) (e)\n", o);
     if (any_unbox) {
-        fputs("typedef struct { uint16_t tag; uint16_t n; T *k[3]; } RcBox;\n"
-              "static inline RcBox rc_unbox_fail(void) { RcBox b = {0xFFFFu, 0, {(T *)0, (T *)0, (T *)0}}; return b; }\n"
-              "static inline RcBox rc_unbox(T *t) {\n"
-              "    if (!t) return rc_unbox_fail();\n"
-              "    RcBox b = {t->tag, (uint16_t)t->n, {(T *)0, (T *)0, (T *)0}};\n"
-              "    if (b.n > 0) b.k[0] = t->k[0];\n"
-              "    if (b.n > 1) b.k[1] = t->k[1];\n"
-              "    if (b.n > 2) b.k[2] = t->k[2];\n"
-              "    return b;\n}\n", o);
+        bool used_box[RC_UNBOX_MAX + 1] = {0};
+        bool *used_flat_sort = xcalloc((size_t)(nsorts ? nsorts : 1), sizeof(bool));
+        for (int c = 0; c < nctors; c++) {
+            if (need_u[c] || need_uau[c] || need_pau[c]) {
+                int s = ctors[c].sort;
+                int ma = sort_max_arity[s];
+                if (ma >= 1 && ma <= RC_UNBOX_MAX) used_box[ma] = true;
+                if (sort_has_flat[s]) used_flat_sort[s] = true;
+            }
+        }
+        for (int ui = 0; ui < nupap; ui++) {
+            if (!upap_list[ui].ret_u) continue;
+            int s = ctors[upap_list[ui].ctor].sort;
+            int ma = sort_max_arity[s];
+            if (ma >= 1 && ma <= RC_UNBOX_MAX) used_box[ma] = true;
+            if (sort_has_flat[s]) used_flat_sort[s] = true;
+        }
+        for (int ma = 1; ma <= RC_UNBOX_MAX; ma++) {
+            if (!used_box[ma]) continue;
+            fprintf(o, "typedef struct { uintptr_t tag;");
+            for (int i = 0; i < ma; i++) fprintf(o, " T *k%d;", i);
+            fprintf(o, " } RcBox%d;\n", ma);
+            fprintf(o, "static inline RcBox%d rc_unbox%d_fail(void) { RcBox%d b = {0xFFFFu", ma, ma, ma);
+            emit_box_zeros(o, ma);
+            fputs("}; return b; }\n", o);
+            fprintf(o, "static inline RcBox%d rc_unbox%d(T *t) {\n"
+                       "    if (!t) return rc_unbox%d_fail();\n"
+                       "    uint32_t n_ = t->n;\n"
+                       "    RcBox%d b = {t->tag", ma, ma, ma, ma);
+            emit_box_zeros(o, ma);
+            fputs("};\n", o);
+            for (int i = 0; i < ma; i++) fprintf(o, "    if (n_ > %du) b.k%d = t->k[%d];\n", i, i, i);
+            fputs("    return b;\n}\n", o);
+        }
+        for (int s = 0; s < nsorts; s++) {
+            if (!used_flat_sort[s]) continue;
+            int ma = sort_max_arity[s];
+            fprintf(o, "static inline RcBox%d rc_unbox_s%d(T *t) {\n"
+                       "    if (!t) return rc_unbox%d_fail();\n"
+                       "    switch (t->tag) {\n", ma, s, ma);
+            for (int d = 0; d < nctors; d++) {
+                if (ctors[d].defined || ctors[d].sort != s) continue;
+                bool has_f = false;
+                for (int i = 0; i < ctors[d].arity && i < 8; i++)
+                    if (ctor_field_prod[d][i] >= 0) has_f = true;
+                if (!has_f) continue;
+                fprintf(o, "    case %d: { ", d);
+                for (int i = 0; i < ctors[d].arity; i++)
+                    if (ctor_field_prod[d][i] >= 0) fprintf(o, "T *p%d_ = t->k[%d]; ", i, i);
+                fprintf(o, "return (RcBox%d){%du", ma, d);
+                for (int i = 0; i < ctors[d].arity; i++) {
+                    int P = ctor_field_prod[d][i];
+                    if (P >= 0) {
+                        for (int m = 0; m < ctors[P].arity; m++) fprintf(o, ", p%d_->k[%d]", i, m);
+                    } else {
+                        fprintf(o, ", t->k[%d]", i);
+                    }
+                }
+                emit_box_zeros(o, ma - ctor_flat_n[d]);
+                fputs("}; }\n", o);
+            }
+            fprintf(o, "    default: return rc_unbox%d(t);\n    }\n}\n", ma);
+        }
+        free(used_flat_sort);
     }
     for (int c = 0; c < nctors; c++) {
         if (!ctors[c].defined) continue;
         if (ctors[c].nondet) { fprintf(o, "static int p%d", c); emit_params_k(o, ctors[c].arity); fputs(";\n", o); continue; }
         const char *attr = native_op_of(c) >= 0 ? "RC_BLOCK_INLINE "
-                         : compact_code ? "__attribute__((noinline)) " : "";
+                         : compact_code ? "__attribute__((noinline)) "
+                         : hot_inline_proc(c) ? "RC_SMALL_INLINE "
+                         : small_inline_proc(c) ? "inline " : "";
         fprintf(o, "static %sT *p%d", attr, c); emit_params(o, ctors[c].arity); fputs(";\n", o);
+        if (peel_elig && peel_elig[c]) {
+            fprintf(o, "static RC_SMALL_INLINE T *peel%d", c); emit_params(o, ctors[c].arity); fputs(";\n", o);
+        }
     }
     if (any_unbox) {
         for (int c = 0; c < nctors; c++) {
+            int rma = sort_max_arity[ctors[c].sort];
+            const char *inl = worker_inline_attr(c, true);
+            const char *up_inl = comp_unbox_ret(native_op_of(c)) ? "RC_BLOCK_INLINE "
+                               : worker_inline_attr(c, false);
             if (need_u[c]) {
-                fprintf(o, "static %sRcBox up%d", comp_unbox_ret(native_op_of(c)) ? "RC_BLOCK_INLINE " : "", c);
+                fprintf(o, "static %sRcBox%d up%d", up_inl, rma, c);
                 emit_params(o, ctors[c].arity);
                 fputs(";\n", o);
             }
             for (int pos = 0; pos < ctors[c].arity && pos < 16; pos++) {
-                if (need_ua[c] & (1u << pos)) { fprintf(o, "static T *uap%d_%d", c, pos); emit_params_ua(o, c, pos); fputs(";\n", o); }
-                if (need_uau[c] & (1u << pos)) { fprintf(o, "static RcBox uap%d_%d_u", c, pos); emit_params_ua(o, c, pos); fputs(";\n", o); }
+                if (need_ua[c] & (1u << pos)) { fprintf(o, "static %sT *uap%d_%d", inl, c, pos); emit_params_uapa(o, c, pos, -1); fputs(";\n", o); }
+                if (need_uau[c] & (1u << pos)) { fprintf(o, "static %sRcBox%d uap%d_%d_u", inl, rma, c, pos); emit_params_uapa(o, c, pos, -1); fputs(";\n", o); }
+                if (need_pa[c] & (1u << pos)) { fprintf(o, "static %sT *pap%d_%d", inl, c, pos); emit_params_uapa(o, c, -1, pos); fputs(";\n", o); }
+                if (need_pau[c] & (1u << pos)) { fprintf(o, "static %sRcBox%d pap%d_%d_u", inl, rma, c, pos); emit_params_uapa(o, c, -1, pos); fputs(";\n", o); }
             }
+        }
+        for (int ui = 0; ui < nupap; ui++) {
+            int c = upap_list[ui].ctor, ua = upap_list[ui].ua, pa = upap_list[ui].pa;
+            const char *inl = worker_inline_attr(c, true);
+            if (upap_list[ui].ret_u)
+                fprintf(o, "static %sRcBox%d upap%d_%d_%d_u", inl, sort_max_arity[ctors[c].sort], c, ua, pa);
+            else
+                fprintf(o, "static %sT *upap%d_%d_%d", inl, c, ua, pa);
+            emit_params_uapa(o, c, ua, pa);
+            fputs(";\n", o);
         }
     }
     emit_component_glue(o);
     emit_test_glue(o);
     for (int c = 0; c < nctors; c++) if (ctors[c].defined) emit_proc(o, c);
+    if (peel_elig) {
+        for (int c = 0; c < nctors; c++) {
+            if (!peel_elig[c]) continue;
+            cur_no_peel = true;
+            cur_ret_unbox = false; cur_ua_pos = -1; cur_pa_pos = -1;
+            fprintf(o, "\nstatic RC_SMALL_INLINE T *peel%d", c); emit_params(o, ctors[c].arity); fputs(" {\n", o);
+            emit_rules_body(o, c);
+            fputs("}\n", o);
+            cur_no_peel = false;
+        }
+    }
     if (any_unbox) {
         for (int c = 0; c < nctors; c++) {
-            if (need_u[c]) emit_unbox_proc(o, c, true, -1);
+            if (need_u[c]) emit_unbox_proc(o, c, true, -1, -1);
             for (int pos = 0; pos < ctors[c].arity && pos < 16; pos++) {
-                if (need_ua[c] & (1u << pos)) emit_unbox_proc(o, c, false, pos);
-                if (need_uau[c] & (1u << pos)) emit_unbox_proc(o, c, true, pos);
+                if (need_ua[c] & (1u << pos)) emit_unbox_proc(o, c, false, pos, -1);
+                if (need_uau[c] & (1u << pos)) emit_unbox_proc(o, c, true, pos, -1);
+                if (need_pa[c] & (1u << pos)) emit_unbox_proc(o, c, false, -1, pos);
+                if (need_pau[c] & (1u << pos)) emit_unbox_proc(o, c, true, -1, pos);
             }
         }
+        for (int ui = 0; ui < nupap; ui++)
+            emit_unbox_proc(o, upap_list[ui].ctor, upap_list[ui].ret_u, upap_list[ui].ua, upap_list[ui].pa);
     }
     /* tables */
     emit_relation_table(o);
@@ -1999,6 +2756,8 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
             fputs("        if (!RC_IS_HEAP(x) && !RC_IS_PROMISE(x)) return -1;\n", o);
         else if (rep == RC_REP_TABLE)
             fputs("        if (!RC_IS_IMM(x) && !(RC_IS_HEAP(x) && x->tag == rc_table_ctor() && x->n == 2)) return -1;\n", o);
+        else if (rep == RC_REP_SYMMAP)
+            fputs("        if (!RC_IS_IMM(x) && !(RC_IS_HEAP(x) && (x->tag == rc_symmap_nil_ctor() || (x->tag == rc_symmap_node_ctor() && x->n == 5)))) return -1;\n", o);
         else if (rep == RC_REP_ATOMS)
             fprintf(o, "        if (!RC_IS_HEAP(x) && !RC_IS_IMM(x)%s) return -1;\n",
                     sorts[s].source ? " && !rc_atoms_is_cursor(x)" : "");
@@ -2097,7 +2856,7 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
                 fprintf(o, "    if (at == cap) return " RCW_FULL ";\n    b[at].ctor = -2; b[at].v = 0; b[at].p = %s; b[at].n = (uint32_t)%s;\n    return at + 1;\n}\n", dp, ln);
                 continue;
             }
-            if (r == RC_REP_RECORDS || r == RC_REP_TABLE || r == RC_REP_ATOMS) {
+            if (r == RC_REP_RECORDS || r == RC_REP_TABLE || r == RC_REP_SYMMAP || r == RC_REP_ATOMS) {
                 fputs("    (void)x; (void)b; (void)at; (void)cap;\n    return " RCW_FULL ";\n}\n", o);
                 continue;
             }
@@ -2127,7 +2886,7 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
                 if (ctors[c].arity == 0) nil = c; else if (ctors[c].arity == 2 && ctors[c].asort[1] == st) cons = c;
             }
             if (sorts[st].ndata != 2 || nil < 0 || cons < 0 || sorts[st].native == RC_REP_RECORDS ||
-                sorts[st].native == RC_REP_TABLE || sorts[st].native == RC_REP_SLICES || sorts[st].native == RC_REP_BYTES ||
+                sorts[st].native == RC_REP_TABLE || sorts[st].native == RC_REP_SYMMAP || sorts[st].native == RC_REP_SLICES || sorts[st].native == RC_REP_BYTES ||
                 sorts[st].native == RC_REP_ATOMS)
                 continue;
             char vr[220];
@@ -2178,6 +2937,8 @@ void emit_c(const char *path, const char *hpath, const char *wire_path) {
         }
         if (sorts[s].native == RC_REP_TABLE)
             fprintf(o, "    rc_table_init(%d, %d, %d, %d);\n", table_ctor[0], table_ctor[1], table_ctor[2], table_ctor[3]);
+        if (sorts[s].native == RC_REP_SYMMAP)
+            fprintf(o, "    rc_symmap_init(%d, %d);\n", symmap_ctor[0], symmap_ctor[1]);
     }
     fputs("}\n", o);
     fprintf(o, "\nconst int rc_nctors = %d, rc_nrules = %d, rc_nsorts = %d, rc_nnative_ops = %d;\n", nctors, nrules, nsorts, nnative_ops);
@@ -2449,6 +3210,13 @@ void emit_component_glue(FILE *o) {
             fprintf(o, "    return RC_MK2_%s(%d, rc_sl_take(a0, i_), rc_sl_drop(a0, i_));\n", rr, CT(5));
         } else if (!strcmp(kind, "slice-to-bytes")) {
             fputs("    return rc_intern_bytes(rc_sl_data(a0), rc_sl_length(a0));\n", o);
+        } else if (!strcmp(kind, "bytes-take-bytes")) {
+            if (sorts[k->asort[0]].native == RC_REP_BINARY)
+                fputs("    uint64_t n_;\n    if (!rc_bn_to_u64(a0, &n_) || n_ > (uint64_t)rc_sl_length(a1)) return rc_intern_bytes(NULL, 0);\n"
+                      "    return rc_intern_bytes(rc_sl_data(a1), (size_t)n_);\n", o);
+            else
+                fputs("    uint64_t n_ = RC_IMM_VAL(a0);\n    if (n_ > (uint64_t)rc_sl_length(a1)) return rc_intern_bytes(NULL, 0);\n"
+                      "    return rc_intern_bytes(rc_sl_data(a1), (size_t)n_);\n", o);
         } else if (!strcmp(kind, "uleb")) {
             int dc = CT(1), mb = atoi(x->v[4]->s), lb = atoi(x->v[5]->s);
             const char *dr = sort_rep(ctors[dc].sort);
@@ -2652,16 +3420,37 @@ void emit_component_glue(FILE *o) {
                        "        }\n"
                        "        ops_[cnt_] = (uint8_t)op_; datas_[cnt_] = v_; cnt_++;\n"
                        "    }\n"
-                       "    T *cmds_ = RC_NUL_%s(%d);\n"
-                       "    for (size_t i_ = cnt_; i_-- > 0; )\n"
-                       "        cmds_ = RC_MK3_%s(%d, %s(ops_[i_]), %s(datas_[i_]), cmds_);\n"
-                       "    if (__builtin_expect(ops_ != ops_s_, 0)) free(ops_);\n"
+                       "    T *cmds_ = RC_NUL_%s(%d);\n",
+                    mr, ma, sh, ma, sh, ma, dn, lr, nl);
+            if (sorts[ctors[cc].sort].native == RC_REP_SYMBOLIC) {
+                const char *op_fn = (imm_op || sorts[ctors[cc].asort[0]].native == RC_REP_BINARY) ? "RC_IMM" : "rc_bn_from_u64";
+                const char *da_fn = (imm_da || sorts[ctors[cc].asort[1]].native == RC_REP_BINARY) ? "RC_IMM" : "rc_bn_from_u64";
+                fprintf(o, "    const size_t csz_ = sizeof(TH) + 3u * sizeof(T *);\n"
+                           "    if (__builtin_expect(cnt_ > 0 && cnt_ <= (size_t)(rc_hlim - rc_hp) / csz_, 1)) {\n"
+                           "        char *slab_ = rc_hp;\n"
+                           "        rc_hp = slab_ + cnt_ * csz_;\n"
+                           "        for (size_t i_ = cnt_; i_-- > 0; ) {\n"
+                           "            T *nd_ = (T *)(slab_ + i_ * csz_);\n"
+                           "            *(TH *)nd_ = (TH){ %du, RC_SPACE_YOUNG, 0, 3u };\n"
+                           "            nd_->k[0] = %s(ops_[i_]);\n"
+                           "            nd_->k[1] = %s(datas_[i_]);\n"
+                           "            nd_->k[2] = cmds_;\n"
+                           "            cmds_ = nd_;\n"
+                           "            RC_PROF_OBJ();\n"
+                           "        }\n"
+                           "    } else {\n"
+                           "        for (size_t i_ = cnt_; i_-- > 0; )\n"
+                           "            cmds_ = RC_MK3_%s(%d, %s(ops_[i_]), %s(datas_[i_]), cmds_);\n"
+                           "    }\n",
+                        cc, op_fn, da_fn, lr, cc, op_fn, da_fn);
+            } else {
+                fprintf(o, "    for (size_t i_ = cnt_; i_-- > 0; )\n"
+                           "        cmds_ = RC_MK3_%s(%d, %s(ops_[i_]), %s(datas_[i_]), cmds_);\n",
+                        lr, cc, imm_op ? "RC_IMM" : "rc_bn_from_u64", imm_da ? "RC_IMM" : "rc_bn_from_u64");
+            }
+            fprintf(o, "    if (__builtin_expect(ops_ != ops_s_, 0)) free(ops_);\n"
                        "    if (__builtin_expect(datas_ != datas_s_, 0)) free(datas_);\n"
-                       "    return RC_MK2_%s(res_c_, cmds_, rc_sl_drop(a1, pos_));\n",
-                    mr, ma, sh, ma, sh, ma, dn, lr, nl, lr, cc,
-                    imm_op ? "RC_IMM" : "rc_bn_from_u64",
-                    imm_da ? "RC_IMM" : "rc_bn_from_u64",
-                    rr);
+                       "    return RC_MK2_%s(res_c_, cmds_, rc_sl_drop(a1, pos_));\n", rr);
         } else if (!strcmp(kind, "fnv-hash")) {
             unsigned long long basis = strtoull(x->v[1]->s, NULL, 0), prime = strtoull(x->v[2]->s, NULL, 0), bits = strtoull(x->v[3]->s, NULL, 0);
             /* ((h xor b) * PRIME) mod 2^BITS: the product mod 2^64 (unsigned wrap), then the low BITS bits */
@@ -2684,6 +3473,9 @@ void emit_component_glue(FILE *o) {
         else if (!strcmp(kind, "table-set")) fputs("    return rc_table_set(a0, a1, a2);\n", o);
         else if (!strcmp(kind, "table-next")) fputs("    return rc_table_next(a0);\n", o);
         else if (!strcmp(kind, "table-empty")) fputs("    return rc_table_empty();\n", o);
+        else if (!strcmp(kind, "symmap-get"))
+            fprintf(o, "    T *v_;\n    return rc_symmap_lookup(a0, a1, &v_) ? RC_MK1_%s(%d, v_) : RC_NUL_%s(%d);\n", rr, CT(2), rr, CT(1));
+        else if (!strcmp(kind, "symmap-put")) fputs("    return rc_symmap_put(a0, a1, a2);\n", o);
         else die("block %s: no glue for %s", b->name, kind);
         #undef CT
         fputs("}\n", o);

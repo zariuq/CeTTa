@@ -69,10 +69,9 @@ static size_t rci_pend_u64_2(size_t from, int w, int s0, int s1, uint64_t *out0,
     return n;
 }
 
-static size_t rci_list_u64_2(int list_sort, T **cur, int cons_ctor, int s0, int s1,
-                             uint64_t *out0, uint64_t *out1, size_t cap) {
-    size_t n = 0;
-    if (!cur || !*cur) return 0;
+static RC_COLD __attribute__((noinline)) size_t rci_list_u64_2_slow(
+    int list_sort, T **cur, int cons_ctor, int s0, int s1,
+    uint64_t *out0, uint64_t *out1, size_t n, size_t cap) {
     if (list_sort < 0 || list_sort >= rc_nsorts || rc_sort_rep[list_sort] != RC_REP_SYMBOLIC) {
         T *k[3];
         while (n < cap && rc_view(list_sort, *cur, k) == cons_ctor) {
@@ -83,21 +82,42 @@ static size_t rci_list_u64_2(int list_sort, T **cur, int cons_ctor, int s0, int 
         }
         return n;
     }
+    T *p = *cur;
+    while (n < cap && RC_IS_HEAP(p) && !(p->flags & RC_FLAG_BYTES) && p->tag == (uint16_t)cons_ctor && p->n == 3) {
+        uint64_t v0 = 0, v1 = 0;
+        if (!rc_value_u64(s0, p->k[0], &v0) || !rc_value_u64(s1, p->k[1], &v1)) break;
+        out0[n] = v0; out1[n] = v1; n++;
+        p = p->k[2];
+    }
+    *cur = p;
+    return n;
+}
+
+static size_t rci_list_u64_2(int list_sort, T **cur, int cons_ctor, int s0, int s1,
+                             uint64_t *out0, uint64_t *out1, size_t cap) {
+    if (__builtin_expect(!cur || !*cur, 0)) return 0;
+    if (__builtin_expect(list_sort < 0 || list_sort >= rc_nsorts || rc_sort_rep[list_sort] != RC_REP_SYMBOLIC, 0))
+        return rci_list_u64_2_slow(list_sort, cur, cons_ctor, s0, s1, out0, out1, 0, cap);
     uint8_t r0 = (s0 >= 0 && s0 < rc_nsorts) ? rc_sort_rep[s0] : 0;
     uint8_t r1 = (s1 >= 0 && s1 < rc_nsorts) ? rc_sort_rep[s1] : 0;
     bool imm0 = (r0 == RC_REP_BINARY || r0 == RC_REP_NAT || r0 == RC_REP_UNARY || r0 == RC_REP_WORD);
     bool imm1 = (r1 == RC_REP_BINARY || r1 == RC_REP_NAT || r1 == RC_REP_UNARY || r1 == RC_REP_WORD);
+    if (__builtin_expect(!(imm0 && imm1), 0))
+        return rci_list_u64_2_slow(list_sort, cur, cons_ctor, s0, s1, out0, out1, 0, cap);
+    size_t n = 0;
     T *p = *cur;
-    while (n < cap && RC_IS_HEAP(p) && !(p->flags & RC_FLAG_BYTES) && p->tag == (uint16_t)cons_ctor && p->n == 3) {
-        uint64_t v0 = 0, v1 = 0;
-        if (__builtin_expect(imm0 && RC_IS_IMM(p->k[0]), 1)) v0 = RC_IMM_VAL(p->k[0]);
-        else if (!rc_value_u64(s0, p->k[0], &v0)) break;
-        if (__builtin_expect(imm1 && RC_IS_IMM(p->k[1]), 1)) v1 = RC_IMM_VAL(p->k[1]);
-        else if (!rc_value_u64(s1, p->k[1], &v1)) break;
-        out0[n] = v0;
-        out1[n] = v1;
-        n++;
-        p = p->k[2];
+    uint16_t want = (uint16_t)cons_ctor;
+    while (n < cap && p && (((uintptr_t)p & 7u) == 0u) && p->tag == want && p->n == 3u && !(p->flags & RC_FLAG_BYTES)) {
+        uintptr_t k0 = (uintptr_t)p->k[0], k1 = (uintptr_t)p->k[1];
+        if (__builtin_expect(((k0 & k1) & 1u) != 0u, 1)) {
+            out0[n] = (uint64_t)(k0 >> 1);
+            out1[n] = (uint64_t)(k1 >> 1);
+            n++;
+            p = p->k[2];
+        } else {
+            *cur = p;
+            return rci_list_u64_2_slow(list_sort, cur, cons_ctor, s0, s1, out0, out1, n, cap);
+        }
     }
     *cur = p;
     return n;

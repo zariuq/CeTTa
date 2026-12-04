@@ -386,6 +386,11 @@ static void mms_diff_check_names(const char *op, Mm0Status cst, const Mm0SpecNam
     }
 }
 
+static void mms_extra_roots(int major, T *(*evac)(T *x)) {
+    rc_table_roots(major, evac);
+    rc_symmap_roots(major, evac);
+}
+
 /* ── public Mm0Spec API ───────────────────────────────────────────────── */
 
 Mm0Spec *mm0_spec_new(const char *text, size_t len, Mm0Steps *steps) {
@@ -418,6 +423,7 @@ Mm0Spec *mm0_spec_new(const char *text, size_t len, Mm0Steps *steps) {
         g_mms_jmp_active = false;
         mms_scratch_clear();
         rc_table_reset();
+        rc_symmap_reset();
         rc_runtime_reset();
         rc_runtime_retain(0);
         rc_intern_free();
@@ -430,14 +436,15 @@ Mm0Spec *mm0_spec_new(const char *text, size_t len, Mm0Steps *steps) {
     }
 
     if (!g_mms_inited) {
-        rc_runtime_init((size_t)32 << 10);
+        rc_runtime_init((size_t)RC_YOUNG_GC_KB << 10);
         rc_runtime_retain(0);
         rc_components_init();
-        rc_extra_roots_hook = rc_table_roots;
+        rc_extra_roots_hook = mms_extra_roots;
         g_mms_inited = true;
     }
     rc_intern_begin();
     rc_table_reset();
+    rc_symmap_reset();
     rc_runtime_reset();
     T *in = rc_bytes_input((const uint8_t *)text, len);
     if (!in) mms_on_fail("specification input exceeds slice range");
@@ -464,6 +471,8 @@ void mm0_spec_release(Mm0Spec *s) {
                 rc_major_now(1);
                 s->state = rc_roots[0];
             }
+            if (rc_symmap_active() > 8u)
+                rc_symmap_sweep(&s->state, 1u, rc_table_mark);
         } else {
             s->state = NULL;
             s->oom = true;
@@ -482,6 +491,7 @@ void mm0_spec_free(Mm0Spec *s) {
         mms_scratch_clear();
         if (g_mms_inited) {
             rc_table_reset();
+            rc_symmap_reset();
             rc_runtime_reset();
             rc_runtime_retain(0);
             rc_intern_free();

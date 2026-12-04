@@ -58,8 +58,8 @@
 ; radix IdSet (transitive axiom/hole IDs in Deps) and Deps equality
 (block "id set equality" "ns.eq" (equal "bool.t" "bool.f") "proved" "nsEq_binding (Megalodon/RuleModuleHoleSoundness.lean + MM0/RuleModuleBindings.lean); trusted: interned pointer identity")
 (law "id set union fast path" "ns.union" (join-unit "ns.nil") "proved" "radixTrie_joinUnit_sound (HOLLight/RuleModuleJoinLaws.lean), nsHas_union_iff (MM0/RuleModuleHoleSoundness.lean)")
-(memo "id set union" "ns.union" "proved" "memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model")
 (block "deps equality" "deps.eq" (equal "bool.t" "bool.f") "proved" "depsEq_binding (MM0/RuleModuleBindings.lean); trusted: host-view canonical identity")
+(memo "deps union" "deps.union" "proved" "memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model")
 
 ; bitset single-bit and low-k mask caches (O(1) 256-entry direct-mapped cache for k = 0..54+)
 (memo "bitset single" "ds.single" "proved" "memo_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model")

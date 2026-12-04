@@ -16,25 +16,25 @@
 
 #include "../rule_runtime/rc_rt.h"
 
-static inline int rc_nat_cmp(T *a, T *b) {
+RC_HOT_INLINE int rc_nat_cmp(T *a, T *b) {
     uint64_t x = RC_IMM_VAL(a), y = RC_IMM_VAL(b);
     return x < y ? -1 : x > y ? 1 : 0;
 }
-static inline T *rc_nat_succ(T *a) {
+RC_HOT_INLINE T *rc_nat_succ(T *a) {
     uint64_t x = RC_IMM_VAL(a);
-    if (x >= (UINT64_MAX >> 3)) rc_refinement_fail("a natural beyond the immediate range");
+    if (__builtin_expect(x >= (UINT64_MAX >> 3), 0)) rc_refinement_fail("a natural beyond the immediate range");
     return RC_IMM(x + 1);
 }
 /* the same range as rc_nat_succ: a result up to UINT64_MAX >> 3 */
-static inline T *rc_nat_add(T *a, T *b) {
+RC_HOT_INLINE T *rc_nat_add(T *a, T *b) {
     uint64_t x = RC_IMM_VAL(a), y = RC_IMM_VAL(b), lim = UINT64_MAX >> 3;
-    if (x > lim || y > lim - x) rc_refinement_fail("a natural beyond the immediate range");
+    if (__builtin_expect(x > lim || y > lim - x, 0)) rc_refinement_fail("a natural beyond the immediate range");
     return RC_IMM(x + y);
 }
-static inline T *rc_nat_max(T *a, T *b) {
+RC_HOT_INLINE T *rc_nat_max(T *a, T *b) {
     return RC_IMM_VAL(a) < RC_IMM_VAL(b) ? b : a;
 }
-static inline T *rc_nat_pred(T *a) {
+RC_HOT_INLINE T *rc_nat_pred(T *a) {
     uint64_t x = RC_IMM_VAL(a);
     return x ? RC_IMM(x - 1) : NULL;
 }

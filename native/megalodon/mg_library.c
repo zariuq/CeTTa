@@ -1020,7 +1020,10 @@ static MgVerdict classify_verdict_from_holes(const MgLedger *l, const char *thm_
         if (!rc_hole_ledger_get(l->holes, holes[k], &hv))
             continue;
         if (hv.owner_id == thm_id && hv.owner && strcmp(hv.owner, thm_name) == 0) {
-            if (hv.kind && strcmp(hv.kind, "aby") == 0)
+            if (hv.kind && (strcmp(hv.kind, "aby") == 0 ||
+                            strcmp(hv.kind, "aby-exhausted-steps") == 0 ||
+                            strcmp(hv.kind, "aby-exhausted-depth") == 0 ||
+                            strcmp(hv.kind, "aby-error") == 0))
                 owns_aby = true;
             else
                 owns_admit = true;

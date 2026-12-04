@@ -4105,6 +4105,8 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
     case MG_TAC_ADMIT:
         if (!e->pfstate)
             mge_fail(e, "No goal to admit");
+        if (e->forbid_holes)
+            mge_fail(e, "Holes forbidden (--forbid-holes): admit is not allowed in %s", e->thm_name);
         if (!e->pfstate->sep)
             close_goal_as_hole(e, e->pfstate, "admit", NULL, 0u);
         e->pfstate = e->pfstate->next;
@@ -4113,10 +4115,12 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
         break;
     case MG_TAC_ABY: {
         /* Megalodon's aby: the named facts must exist where the goal is
-         * stated; the goal is then admitted as a typed hole hypothesis (a
-         * hammer may take it up).  With prove_aby, native aby (mg_aby.c)
-         * looks for the proof first: found, it is the step's proof, as an
-         * exact would be. */
+         * stated.  With prove_aby, bounded search looks for a proof first;
+         * found, it is the step's proof (checked by the kernel at Qed).
+         * Otherwise, either strict_aby / forbid_holes refuses immediately,
+         * or the goal is admitted as a typed hole hypothesis with its exact
+         * graded-check reason (aby, aby-exhausted-steps, aby-exhausted-depth,
+         * or aby-error). */
         const PfSt *g = e->pfstate;
         if (!g || g->sep)
             mge_fail(e, "No goal to aby");
@@ -4125,6 +4129,8 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
             if (!aby_fact_known(e, x, g))
                 mge_fail(e, "Unknown proof %s -- it might be a term in a position where a proof is expected", x);
         }
+        const char *hole_reason = "aby";
+        MgAbyStats st = {0};
         if (e->prove_aby) {
             ++e->aby_tried;
             /* MG_ABY_STATS=1: one line per aby step on stderr (a
@@ -4134,7 +4140,6 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
                 const char *v = getenv("MG_ABY_STATS");
                 stats_on = v && v[0] == '1';
             }
-            MgAbyStats st;
             size_t store_before = e->s->bytes;
             MgPf *d = mge_aby_prove(e, g, it->names, it->names_len, &st);
             if (stats_on) {
@@ -4147,9 +4152,10 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
                 while (c->tag == MG_TM_TAP)
                     c = c->f;
                 const char *head = c->tag == MG_TM_NAME ? mge_name_text(e, c->n) : c->tag == MG_TM_PRIM ? "prim" : "var";
-                fprintf(stderr, "[aby-step] line %d char %d hints %u usable %u unusable %u steps %llu %s%s rejected %llu store +%zu head %.12s\n",
+                fprintf(stderr, "[aby-step] line %d char %d hints %u usable %u unusable %u steps %llu depth %u/%u %s%s rejected %llu store +%zu head %.12s\n",
                         e->lineno, e->charno, it->names_len, st.facts, st.unusable_facts, (unsigned long long)st.steps,
-                        d ? "proved" : st.out_of_steps ? "out-of-steps" : "failed", st.raised ? " raised" : "",
+                        st.depth_reached, st.max_depth,
+                        mg_aby_outcome_reason(st.outcome), st.raised ? " raised" : "",
                         (unsigned long long)st.rejected, e->s->bytes - store_before, head);
             }
             if (d) {
@@ -4160,8 +4166,23 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
                 e->pfstate = g->next;
                 break;
             }
+            hole_reason = mg_aby_outcome_reason(st.outcome);
         }
-        close_goal_as_hole(e, g, "aby", it->names, it->names_len);
+        if (e->forbid_holes) {
+            if (e->prove_aby)
+                mge_fail(e, "Holes forbidden (--forbid-holes): aby step in %s not proved (%s, steps %llu/%llu, depth %u/%u)",
+                         e->thm_name, hole_reason, (unsigned long long)st.steps, (unsigned long long)st.max_steps,
+                         st.depth_reached, st.max_depth);
+            mge_fail(e, "Holes forbidden (--forbid-holes): aby step in %s not proved (aby)", e->thm_name);
+        }
+        if (e->strict_aby) {
+            if (e->prove_aby)
+                mge_fail(e, "Strict aby (--strict-aby): aby step in %s not proved (%s, steps %llu/%llu, depth %u/%u)",
+                         e->thm_name, hole_reason, (unsigned long long)st.steps, (unsigned long long)st.max_steps,
+                         st.depth_reached, st.max_depth);
+            mge_fail(e, "Strict aby (--strict-aby): aby step in %s not proved (aby; pass --prove-aby)", e->thm_name);
+        }
+        close_goal_as_hole(e, g, hole_reason, it->names, it->names_len);
         e->pfstate = g->next;
         e->admitted = true;
         e->aby_used = true;
@@ -4171,6 +4192,8 @@ static void eval_pftac(MgElab *e, const MgSourceItem *it) {
         qed(e);
         return;
     case MG_TAC_ADMITTED: {
+        if (e->forbid_holes)
+            mge_fail(e, "Holes forbidden (--forbid-holes): Admitted is not allowed in %s", e->thm_name);
         mge_row_begin(e);
         mg_buf_puts(&e->row, "(ADMITTED)\n");
         mge_row_out(e);

@@ -33,7 +33,7 @@ static T *mag_value(const uint64_t *l, size_t n) {
 }
 
 T *rc_bn_from_u64_big(uint64_t v) { return mag_value(&v, 1); }
-bool rc_bn_to_u64_big(T *x, uint64_t *out) {
+__attribute__((noinline)) bool rc_bn_to_u64_big(T *x, uint64_t *out) {
     if (RC_IS_IMM(x)) { *out = RC_IMM_VAL(x); return true; }
     size_t nb = rc_ibytes_len(x);
     if (nb > 8) return false;

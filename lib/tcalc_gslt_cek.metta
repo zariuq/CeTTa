@@ -99,10 +99,7 @@
 (= (cek:parse-eval-entries LNil $vals $stricts)
    (case $vals
      ((none (cek:refused "an evaluation declaration names (values V ...)" $stricts))
-      ((some $vs)
-       (if (== $vs LNil) (cek:refused "an evaluation declaration lists at least one value" $vals)
-       (if (== $stricts LNil) (cek:refused "an evaluation declaration with no strict position" $vals)
-           (Ok (EvalSpec $vs $stricts))))))))
+      ((some $vs) (Ok (EvalSpec $vs $stricts))))))
 (= (cek:parse-eval-entries (LCons $e $es) $vals $stricts)
    (if (and (== (get-metatype $e) Expression) (not (== $e ())))
        (let ($h $t) (decons-atom $e)

@@ -126,6 +126,7 @@ extern const char *rep_name[];     /* the suffix of a representation's views */
 extern const char *rep_id_name[];  /* its constant in the generated code (RC_REP_...) */
 extern int rep_ctor[RC_REP_COUNT][4];
 extern int table_ctor[4];             /* TABLE LEAF NODE NONE of an array-table representation */
+extern int symmap_ctor[2];            /* NIL NODE of a symmap representation */
 extern MemoRow memo_rows[64]; extern int nmemo_rows;
 extern int *sorts_memo_slots;
 extern const char *component_prefix; /* where the generated code finds the component headers */

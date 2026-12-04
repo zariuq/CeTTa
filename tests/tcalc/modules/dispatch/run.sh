@@ -330,6 +330,219 @@ run_script res_same_row_rollback_to_otherwise "
    (result \$r1 \$r2 \$s1 \$s2 (== \$s1 \$s2) (not (== \$r1 \$r2))))
 " '(result (dispatched arm1 same) (dispatched arm2 same) ((out same)) ((out same)) true true)'
 
+# ---- Part 3: Value-domain dispatch complement (positive, negative, and hygiene controls) ----
+vd="$here/ValueDispatch.module"
+decl_vd_full='(dispatch (head "Match") (mode first-match) (order "CaseA" "CaseB") (otherwise "Default"))'
+decl_vd_vals='(dispatch (head "Match") (mode first-match) (order "CaseA" "CaseB") (otherwise "Default") (values "TagA" "TagB" "Pair"))'
+
+# A/B contrast on EvalMatch: without (values ...) Default fires on unevaluated Tick; with (values ...) it does NOT
+run_expr val_unrestricted_fires_default_on_tick \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Tick\\\")\")) (modality must)) \"$vd\" \"\" LNil $decl_vd_full \"Ans\" \"\\\"Match\\\"(\\\"Tick\\\")\")" \
+    '(observed yes)'
+
+run_expr val_unrestricted_run_tick_leaks_default \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Tick\\\")\"))) \"$vd\" \"\" LNil $decl_vd_full \"Ans\" \"\\\"Run\\\"(\\\"Tick\\\")\")" \
+    '(observed yes)'
+
+run_expr val_restricted_blocks_tick \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Tick\\\")\"))) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Match\\\"(\\\"Tick\\\")\")" \
+    '(observed no)'
+
+run_expr val_restricted_blocks_step \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Step\\\"(\\\"TagA\\\"))\"))) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Match\\\"(\\\"Step\\\"(\\\"TagA\\\"))\")" \
+    '(observed no)'
+
+# Unevaluated nested operands blocked under CaseA, CaseB, and Default (both shallow and deeply nested)
+run_expr val_restricted_blocks_pair_left_tick_b \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResB\\\"(\\\"Tick\\\")\"))) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"Tick\\\", \\\"TagB\\\"))\")" \
+    '(observed no)'
+
+run_expr val_restricted_blocks_pair_left_tick_def \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Pair\\\"(\\\"Tick\\\", \\\"TagB\\\"))\"))) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"Tick\\\", \\\"TagB\\\"))\")" \
+    '(observed no)'
+
+run_expr val_restricted_blocks_pair_right_tick_a \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResA\\\"(\\\"Tick\\\")\"))) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagA\\\", \\\"Tick\\\"))\")" \
+    '(observed no)'
+
+run_expr val_restricted_blocks_pair_right_tick_def \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"Tick\\\"))\"))) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"Tick\\\"))\")" \
+    '(observed no)'
+
+run_expr val_restricted_blocks_deep_tick_a \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResA\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"Tick\\\"))\"))) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagA\\\", \\\"Pair\\\"(\\\"TagB\\\", \\\"Tick\\\")))\")" \
+    '(observed no)'
+
+run_expr val_restricted_blocks_deep_tick_def \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"Pair\\\"(\\\"TagA\\\", \\\"Tick\\\")))\"))) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"Pair\\\"(\\\"TagA\\\", \\\"Tick\\\")))\")" \
+    '(observed no)'
+
+# Positive value-domain execution: overlap, second arm, fallback, and deeply nested pure values
+run_expr val_restricted_overlap_hits_a \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResA\\\"(\\\"TagB\\\")\")) (modality must)) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagA\\\", \\\"TagB\\\"))\")" \
+    '(observed yes)'
+
+run_expr val_restricted_overlap_no_b \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResB\\\"(\\\"TagA\\\")\"))) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagA\\\", \\\"TagB\\\"))\")" \
+    '(observed no)'
+
+run_expr val_restricted_second_hits_b \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResB\\\"(\\\"TagB\\\")\")) (modality must)) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"TagB\\\"))\")" \
+    '(observed yes)'
+
+run_expr val_restricted_fallback_hits_def \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"TagA\\\"))\")) (modality must)) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"TagA\\\"))\")" \
+    '(observed yes)'
+
+run_expr val_restricted_deep_value_hits_a \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResA\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"TagA\\\"))\")) (modality must)) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagA\\\", \\\"Pair\\\"(\\\"TagB\\\", \\\"TagA\\\")))\")" \
+    '(observed yes)'
+
+run_expr val_restricted_deep_value_hits_def \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"Pair\\\"(\\\"TagA\\\", \\\"TagB\\\")))\")) (modality must)) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"Pair\\\"(\\\"TagA\\\", \\\"TagB\\\")))\")" \
+    '(observed yes)'
+
+# Premature-entry Run(e) discriminators: Default never fires before e evaluates to a value
+run_expr val_restricted_run_tick_no_premature_default \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Tick\\\")\"))) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Run\\\"(\\\"Tick\\\")\")" \
+    '(observed no)'
+
+run_expr val_restricted_run_tick_reaches_eval_def \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"TagA\\\")\"))) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Run\\\"(\\\"Tick\\\")\")" \
+    '(observed yes)'
+
+run_expr val_restricted_run_step_pair_no_premature_def \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Step\\\"(\\\"Pair\\\"(\\\"TagA\\\", \\\"TagB\\\")))\"))) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Run\\\"(\\\"Step\\\"(\\\"Pair\\\"(\\\"TagA\\\", \\\"TagB\\\")))\")" \
+    '(observed no)'
+
+run_expr val_restricted_run_step_pair_reaches_a \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResA\\\"(\\\"TagB\\\")\"))) \"$vd\" \"\" LNil $decl_vd_vals \"Ans\" \"\\\"Run\\\"(\\\"Step\\\"(\\\"Pair\\\"(\\\"TagA\\\", \\\"TagB\\\")))\")" \
+    '(observed yes)'
+
+# Column-order independence on SingleCase: both Pair(Tick, TagB) and Pair(TagB, Tick) are blocked
+decl_vd_single='(dispatch (head "Match") (mode first-match) (order "CaseA") (otherwise "Default") (values "TagA" "TagB" "Pair"))'
+run_expr val_single_blocks_left_tick \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Pair\\\"(\\\"Tick\\\", \\\"TagB\\\"))\"))) \"$vd\" \"SingleCase\" LNil $decl_vd_single \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"Tick\\\", \\\"TagB\\\"))\")" \
+    '(observed no)'
+
+run_expr val_single_blocks_right_tick \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"Tick\\\"))\"))) \"$vd\" \"SingleCase\" LNil $decl_vd_single \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"Tick\\\"))\")" \
+    '(observed no)'
+
+run_expr val_single_accepts_pair_value \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"TagA\\\"))\")) (modality must)) \"$vd\" \"SingleCase\" LNil $decl_vd_single \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"TagA\\\"))\")" \
+    '(observed yes)'
+
+# Single catch-all arm (OnlyDefault) still blocks unevaluated root and nested operands
+decl_vd_only_def='(dispatch (head "Match") (mode first-match) (order "Default") (values "TagA" "Pair"))'
+run_expr val_only_def_blocks_tick \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Tick\\\")\"))) \"$vd\" \"OnlyDefault\" LNil $decl_vd_only_def \"Ans\" \"\\\"Match\\\"(\\\"Tick\\\")\")" \
+    '(observed no)'
+
+run_expr val_only_def_blocks_nested_tick \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Pair\\\"(\\\"TagA\\\", \\\"Tick\\\"))\"))) \"$vd\" \"OnlyDefault\" LNil $decl_vd_only_def \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagA\\\", \\\"Tick\\\"))\")" \
+    '(observed no)'
+
+run_expr val_only_def_accepts_value \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"TagA\\\")\")) (modality must)) \"$vd\" \"OnlyDefault\" LNil $decl_vd_only_def \"Ans\" \"\\\"Match\\\"(\\\"TagA\\\")\")" \
+    '(observed yes)'
+
+# Exhaustiveness over value domain (ValuesOnlyComplete): full signature fails on Tick, value domain succeeds with zero extra Value/* rules
+run_expr val_complete_unrestricted_refused \
+    "(tcalc:dispatch-generate \"$vd\" \"ValuesOnlyComplete\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\")))" \
+    '(tcalc:dispatch-refused "a non-exhaustive dispatch group (uncovered pattern)" (apply "Match" (LCons (apply "Tick" LNil) LNil)))'
+
+run_expr val_complete_first_match_ok \
+    "(case (tcalc:dispatch-generate \"$vd\" \"ValuesOnlyComplete\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (values \"TagA\" \"TagB\"))) (((tcalc:dispatch-generated \$l \$c \$r \$n) (ok \$c \$r (> \$n 0))) (\$o \$o)))" \
+    '(ok (dispatch-control "Match" first-match) (LCons "CaseA" (LCons "CaseB" (LCons "DoTick" LNil))) true)'
+
+run_expr val_complete_exclusive_ok \
+    "(case (tcalc:dispatch-generate \"$vd\" \"ValuesOnlyComplete\" LNil (dispatch (head \"Match\") (mode exclusive) (exhaustive true) (values \"TagA\" \"TagB\"))) (((tcalc:dispatch-generated \$l \$c \$r \$n) (ok \$c (> \$n 0))) (\$o \$o)))" \
+    '(ok (dispatch-control "Match" exclusive) true)'
+
+run_expr val_complete_runs_value \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResA\\\"\")) (modality must)) \"$vd\" \"ValuesOnlyComplete\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (values \"TagA\" \"TagB\")) \"Ans\" \"\\\"Match\\\"(\\\"TagA\\\")\")" \
+    '(observed yes)'
+
+run_expr val_complete_blocks_tick \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResA\\\"\"))) \"$vd\" \"ValuesOnlyComplete\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (values \"TagA\" \"TagB\")) \"Ans\" \"\\\"Match\\\"(\\\"Tick\\\")\")" \
+    '(observed no)'
+
+# Shadowed Default over value domain refused even when non-value Tick exists
+run_expr val_shadowed_default_refused \
+    "(tcalc:dispatch-generate \"$vd\" \"ValuesShadowedDefault\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (otherwise \"Default\") (values \"TagA\" \"TagB\")))" \
+    '(tcalc:dispatch-refused "an unreachable (shadowed) rule in first-match dispatch" "Default")'
+
+# Uncovered exhaustiveness witness must be a value constructor (TagB), never non-value Tick
+run_expr val_missing_arm_witness_is_value \
+    "(tcalc:dispatch-generate \"$vd\" \"MissingValueArm\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\") (values \"TagA\" \"TagB\")))" \
+    '(tcalc:dispatch-refused "a non-exhaustive dispatch group (uncovered pattern)" (apply "Match" (LCons (apply "TagB" LNil) LNil)))'
+
+# Multi-sort hereditary value guards in exclusive mode (Box -> Tag)
+decl_vd_excl_multi='(dispatch (head "Match") (mode exclusive) (exhaustive true) (values "Wrap" "TagA" "TagB"))'
+run_expr val_excl_multisort_accepts_value \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"Got\\\"(\\\"TagA\\\")\")) (modality must)) \"$vd\" \"ExclusiveGuarded\" LNil $decl_vd_excl_multi \"Ans\" \"\\\"Match\\\"(\\\"Wrap\\\"(\\\"TagA\\\"))\")" \
+    '(observed yes)'
+
+run_expr val_excl_multisort_blocks_inner_nonvalue \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"Got\\\"(\\\"TickTag\\\")\"))) \"$vd\" \"ExclusiveGuarded\" LNil $decl_vd_excl_multi \"Ans\" \"\\\"Match\\\"(\\\"Wrap\\\"(\\\"TickTag\\\"))\")" \
+    '(observed no)'
+
+run_expr val_excl_multisort_blocks_outer_nonvalue \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"Got\\\"(\\\"TagA\\\")\"))) \"$vd\" \"ExclusiveGuarded\" LNil $decl_vd_excl_multi \"Ans\" \"\\\"Match\\\"(\\\"DelayBox\\\")\")" \
+    '(observed no)'
+
+run_expr ref_val_missing_subsort \
+    "(tcalc:dispatch-generate \"$vd\" \"ExclusiveGuarded\" LNil (dispatch (head \"Match\") (mode exclusive) (values \"Wrap\")))" \
+    '(tcalc:dispatch-refused "a sort with no declared value constructors in value-domain dispatch" "Tag")'
+
+# Guest name-collision hygiene: guest declares ValueJudgment, ValueHolds, ValueOf_Exp, ValueOf_Exp_, and sorts Exp & Exp_
+decl_vd_clash='(dispatch (head "Match") (mode first-match) (order "CaseA") (otherwise "Default") (values "TagA" "TagB" "Pair" "Wrap_" "SubV"))'
+run_expr val_clash_hygiene_accepts_pair \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"TagA\\\"))\")) (modality must)) \"$vd\" \"ValueClashHygiene\" LNil $decl_vd_clash \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"TagA\\\"))\")" \
+    '(observed yes)'
+
+run_expr val_clash_hygiene_blocks_nested_tick \
+    "(tcalc:dispatch-observe (observe (target (term \"\\\"ResDef\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"Tick\\\"))\"))) \"$vd\" \"ValueClashHygiene\" LNil $decl_vd_clash \"Ans\" \"\\\"Match\\\"(\\\"Pair\\\"(\\\"TagB\\\", \\\"Tick\\\"))\")" \
+    '(observed no)'
+
+# Negative value-domain declaration & validation refusals
+run_expr ref_val_pattern_nonvalue \
+    "(tcalc:dispatch-generate \"$vd\" \"NonValuePattern\" LNil (dispatch (head \"Match\") (mode first-match) (order \"BadArm\") (otherwise \"Default\") (values \"TagA\" \"TagB\")))" \
+    '(tcalc:dispatch-refused "a dispatch pattern constructor outside the declared value domain" (Pt "BadArm" "Tick"))'
+
+run_expr ref_val_reducible_value \
+    "(tcalc:dispatch-generate \"$vd\" \"\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (otherwise \"Default\") (values \"TagA\" \"TagB\" \"Pair\" \"Tick\")))" \
+    '(tcalc:dispatch-refused "a value constructor has a root rewrite rule" "Tick")'
+
+run_expr ref_val_equals_head \
+    "(tcalc:dispatch-generate \"$vd\" \"\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (otherwise \"Default\") (values \"Match\" \"TagA\" \"TagB\" \"Pair\")))" \
+    '(tcalc:dispatch-refused "a value constructor cannot be the dispatch head" "Match")'
+
+run_expr ref_val_duplicate \
+    "(tcalc:dispatch-generate \"$vd\" \"\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (otherwise \"Default\") (values \"TagA\" \"TagA\" \"TagB\" \"Pair\")))" \
+    '(tcalc:dispatch-refused "a value constructor listed twice" "TagA")'
+
+run_expr ref_val_undeclared \
+    "(tcalc:dispatch-generate \"$vd\" \"\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (otherwise \"Default\") (values \"TagA\" \"NoSuch\" \"Pair\")))" \
+    '(tcalc:dispatch-refused "a value constructor the module does not declare" "NoSuch")'
+
+run_expr ref_val_empty_values \
+    "(tcalc:dispatch-generate \"$vd\" \"\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (otherwise \"Default\") (values)))" \
+    '(tcalc:dispatch-refused "a dispatch pattern constructor outside the declared value domain" (Pt "CaseA" "Pair"))'
+
+run_expr ref_val_empty_values_only_default \
+    "(tcalc:dispatch-generate \"$vd\" \"OnlyDefault\" LNil (dispatch (head \"Match\") (mode first-match) (order \"Default\") (values)))" \
+    '(tcalc:dispatch-refused "a sort with no declared value constructors in value-domain dispatch" "Exp")'
+
+run_expr ref_val_on_all \
+    "(tcalc:dispatch-generate \"$vd\" \"\" LNil (dispatch (head \"Match\") (mode all) (values \"TagA\" \"TagB\" \"Pair\")))" \
+    '(tcalc:dispatch-refused "mode all does not accept (values ...)" *)'
+
+run_expr ref_val_repeated_entry \
+    "(tcalc:dispatch-generate \"$vd\" \"\" LNil (dispatch (head \"Match\") (mode first-match) (order \"CaseA\" \"CaseB\") (otherwise \"Default\") (values \"TagA\") (values \"TagB\")))" \
+    '(tcalc:dispatch-refused "a dispatch declaration repeats (values ...)" *)'
+
 if [ "$fail" -ne 0 ]; then
     echo "FAIL: dispatch and resolver suite ($pass passed, $fail failed)"
     exit 1

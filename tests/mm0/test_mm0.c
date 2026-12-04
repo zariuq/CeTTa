@@ -465,6 +465,52 @@ static Mm0Theory *load_hol(const char *mmb_path, const char *spec_path) {
                       "spec D.0 (3d) coercion with bound parameter refused (got %s: %s)",
                       mm0_status_name(cs_bad), ce_bad.reason ? ce_bad.reason : "(none)");
                 mm0_theory_free(ct_bad);
+
+                /* D.3a binder tightenings matching mm0.md */
+                {
+                    /* (1) '._' dummy blank identifier refused */
+                    const char *eqc_def = "def eqc (A: type) (e1 e2: term): term = $ eq A @ e1 @ e2 $;";
+                    const char *bad_dot_blank = "def eqc (A: type) (e1 e2: term) (._: type): term = $ eq A @ e1 @ e2 $;";
+                    char *bd1 = NULL; size_t ld1 = 0;
+                    REPLACE_ONCE(eqc_def, bad_dot_blank, bd1, ld1);
+                    if (bd1) {
+                        CHECK_SPEC_CASE(bd1, ld1, MM0_REFUSED, "expecting an identifier, not '_'",
+                                        "spec D.3a (1) '._' dummy blank refused");
+                        free(bd1);
+                    }
+
+                    /* (2) '{_: s}' blank bound binder outside def refused */
+                    const char *blank_bound_spec = "sort s0; sort s1; term f {_: s0}: s1;\n";
+                    Mm0Theory *ct_bb = mm0_theory_new();
+                    Mm0Error ce_bb = {0};
+                    Mm0Status cs_bb = mm0_load_mmb(ct_bb, bcoe_mmb, sizeof bcoe_mmb,
+                                                   blank_bound_spec, strlen(blank_bound_spec), NULL, &ce_bb);
+                    CHECK(cs_bb == MM0_REFUSED && ce_bb.reason &&
+                          strstr(ce_bb.reason, "expecting an identifier, not '_'") != NULL,
+                          "spec D.3a (2) blank bound binder outside def refused (got %s: %s)",
+                          mm0_status_name(cs_bb), ce_bb.reason ? ce_bb.reason : "(none)");
+                    mm0_theory_free(ct_bb);
+
+                    /* (3) empty variable group '(: s)' after hypothesis refused (and had_hyp preserved) */
+                    const char *syl_line = "axiom syl (P Q R: wff): $ P |- Q $ > $ Q |- R $ > $ P |- R $;";
+                    const char *bad_empty_after_hyp =
+                        "axiom syl (P Q R: wff) (h1: $ P |- Q $) (: wff) (h2: $ Q |- R $): $ P |- R $;";
+                    const char *bad_var_after_empty_after_hyp =
+                        "axiom syl (P Q: wff) (h1: $ P |- Q $) (: wff) (R: wff) (h2: $ Q |- R $): $ P |- R $;";
+                    char *bd3a = NULL, *bd3b = NULL; size_t ld3a = 0, ld3b = 0;
+                    REPLACE_ONCE(syl_line, bad_empty_after_hyp, bd3a, ld3a);
+                    if (bd3a) {
+                        CHECK_SPEC_CASE(bd3a, ld3a, MM0_REFUSED, "hypotheses must follow variables",
+                                        "spec D.3a (3a) empty variable group after hypothesis refused");
+                        free(bd3a);
+                    }
+                    REPLACE_ONCE(syl_line, bad_var_after_empty_after_hyp, bd3b, ld3b);
+                    if (bd3b) {
+                        CHECK_SPEC_CASE(bd3b, ld3b, MM0_REFUSED, "hypotheses must follow variables",
+                                        "spec D.3a (3b) variable group after empty group after hypothesis refused");
+                        free(bd3b);
+                    }
+                }
             }
             #undef REPLACE_ONCE
         }

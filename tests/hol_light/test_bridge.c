@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "hol_cetta_module.h"
+#include "hol_tcalc_graph.h"
 #include "library.h"
 #include "runtime_names.h"
 #include "seal.h"
@@ -59,6 +60,47 @@ static void *concurrent_checks(void *data) {
     }
     cetta_name_context_install(&previous);
     return NULL;
+}
+
+static void graph_root_lifetime(void) {
+    if (!getenv("TCALC_HOL_BIN")) return;
+    SECTION("managed Transform graph seal lifetime");
+    Arena temporary;
+    arena_init_detached(&temporary);
+    Atom *s=cetta_hol_graph_dispatch(&arena,"tcalc",(Atom *[]){sym("sealed")},1);
+    Atom *v=cetta_hol_graph_dispatch(&arena,"view",(Atom *[]){s,sym("dag")},2);
+    Atom *empty=atom_expr(&temporary,NULL,0);
+    Atom *ty=cetta_hol_graph_dispatch(&temporary,"type",(Atom *[]){s,str("bool"),empty},3);
+    Atom *p=cetta_hol_graph_dispatch(&temporary,"var",(Atom *[]){s,str("p"),ty},3);
+    Atom *q=cetta_hol_graph_dispatch(&temporary,"var",(Atom *[]){s,str("q"),ty},3);
+    Atom *z1=cetta_hol_graph_dispatch(&temporary,"var",(Atom *[]){s,str("z"),ty},3);
+    Atom *z2=cetta_hol_graph_dispatch(&arena,"var",(Atom *[]){s,str("z"),ty},3);
+    Atom *zid=cetta_hol_graph_dispatch(&arena,"id",&z1,1);
+    Atom *p_args=atom_expr(&temporary,(Atom *[]){p},1), *q_args=atom_expr(&temporary,(Atom *[]){q},1);
+    Atom *dead=cetta_hol_graph_dispatch(&temporary,"infer",(Atom *[]){v,sym("ASSUME"),q_args},3);
+    Atom *r=cetta_hol_graph_dispatch(&temporary,"infer",(Atom *[]){v,sym("REFL"),p_args},3);
+    Atom *rid=cetta_hol_graph_dispatch(&arena,"id",&r,1);
+    Atom *parent_args=atom_expr(&temporary,(Atom *[]){r,r},2);
+    Atom *root=cetta_hol_graph_dispatch(&arena,"infer",(Atom *[]){v,sym("TRANS"),parent_args},3);
+    Atom *alive=cetta_hol_graph_dispatch(&arena,"collect",&s,1);
+    CHECK(dead && alive && alive->kind==ATOM_EXPR && alive->expr.len==6 &&
+          alive->expr.elems[0]->ground.ival==0);
+    arena_free(&temporary);
+    Atom *swept=cetta_hol_graph_dispatch(&arena,"collect",&s,1);
+    CHECK(swept && swept->kind==ATOM_EXPR && swept->expr.len==6 &&
+          swept->expr.elems[0]->ground.ival==2 && swept->expr.elems[1]->ground.ival==1 &&
+          swept->expr.elems[2]->ground.ival==1 && swept->expr.elems[3]->ground.ival==1 &&
+          swept->expr.elems[4]->ground.ival==1 && swept->expr.elems[5]->ground.ival>0);
+    Atom *other=cetta_hol_graph_dispatch(&arena,"id",&z2,1);
+    Atom *zty=cetta_hol_graph_dispatch(&arena,"type-of",&z2,1);
+    CHECK(zid->ground.ival==other->ground.ival && !tag(zty,"hol:refused") && !tag(zty,"hol:error"));
+    Atom *ports=cetta_hol_graph_dispatch(&arena,"ports",&root,1);
+    CHECK(ports && ports->kind==ATOM_EXPR && ports->expr.len==3 && atom_is_symbol(ports->expr.elems[0],"TRANS"));
+    if (ports && ports->kind==ATOM_EXPR && ports->expr.len==3) {
+        Atom *left=cetta_hol_graph_dispatch(&arena,"id",&ports->expr.elems[1],1);
+        Atom *right=cetta_hol_graph_dispatch(&arena,"id",&ports->expr.elems[2],1);
+        CHECK(left->ground.ival==rid->ground.ival && right->ground.ival==rid->ground.ival);
+    }
 }
 
 int main(int argc, char **argv) {
@@ -277,6 +319,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    graph_root_lifetime();
     arena_free(&arena);
     CHECK(live_values() == 0);
     free(host);

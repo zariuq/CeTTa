@@ -19,7 +19,8 @@ NATIVE_MM0_HEADERS = $(wildcard native/mm0/*.h) native/mm0/mm0_host_views.inc na
 	native/mmb_reader_module/generated/mmb_reader.c native/mmb_reader_module/generated/mmb_reader_ids.h \
 	native/mmb_reader_module/generated/mmb_reader_instance_names.h \
 	native/rule_module/rc_hole_ledger.h native/rule_module/rc_kernel_mode.h native/rule_module/rc_kernel_host.h \
-	native/rule_module/rc_kernel_host.c native/rule_module/rc_kernel_instance.inc native/rule_runtime/rc_rt.c
+	native/rule_module/rc_kernel_host.c native/rule_module/rc_kernel_instance.inc native/rule_runtime/rc_rt.c \
+	$(wildcard native/rule_components/*.h native/rule_components/*.c)
 NATIVE_MM0_FIXTURES ?= tests/mm0/fixtures
 
 NATIVE_MM0_INST_OBJS = $(NATIVE_MM0_TEST_DIR)/mm0_kernel_instance.o $(NATIVE_MM0_TEST_DIR)/mm0_spec_instance.o $(NATIVE_MM0_TEST_DIR)/mrm_instance.o $(NATIVE_MM0_TEST_DIR)/rc_hole_ledger.o

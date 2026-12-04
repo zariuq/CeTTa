@@ -56,13 +56,26 @@ enum { RC_SPACE_STATIC = 0, RC_SPACE_YOUNG = 1, RC_SPACE_OLD0 = 2, RC_SPACE_OLD1
 /* Host-backed interned values (tag 4): a pointer or packed ID owned by a kernel host's native
  * hash-consed store, read and built directly by per-sort host views (RC_HOST_VIEW_<Sort>). */
 #define RC_HOST_TAG 4u
-#define RC_IS_HOST(x) (RC_IS_FOREIGN(x) && RC_FOREIGN_TAG(x) == RC_HOST_TAG)
+#define RC_IS_HOST(x) ((((uintptr_t)(x)) & 7u) == RC_HOST_TAG)
 #define RC_HOST_VAL(p) RC_FOREIGN((p), RC_HOST_TAG)
 #define RC_HOST_PTR(x) RC_FOREIGN_PTR(x)
 
+#if defined(__GNUC__) || defined(__clang__)
+#define RC_HOT_INLINE static inline __attribute__((always_inline))
+#define RC_COLD __attribute__((cold))
+#else
+#define RC_HOT_INLINE static inline
+#define RC_COLD
+#endif
+#ifdef __OPTIMIZE_SIZE__
+#define RC_MK_INLINE static inline
+#else
+#define RC_MK_INLINE RC_HOT_INLINE
+#endif
+
 /* ---------------------------------------------------------------- allocation */
 extern RC_HEAP_LOCAL char *rc_hp, *rc_hlim;
-T *rc_alloc_slow(size_t bytes);
+RC_COLD T *rc_alloc_slow(size_t bytes);
 #ifdef RC_PROFILE
 extern uint64_t rc_prof_objects;
 #define RC_PROF_OBJ() (rc_prof_objects++)
@@ -70,20 +83,20 @@ extern uint64_t rc_prof_objects;
 #define RC_PROF_OBJ() ((void)0)
 #endif
 
-static inline T *rc_alloc_bytes(size_t b) {
+RC_MK_INLINE T *rc_alloc_bytes(size_t b) {
     char *p = rc_hp;
-    if ((size_t)(rc_hlim - p) < b) return rc_alloc_slow(b);
+    if (__builtin_expect((size_t)(rc_hlim - p) < b, 0)) return rc_alloc_slow(b);
     rc_hp = p + b;
     return (T *)p;
 }
-static inline T *rc_mk(uint16_t c, uint32_t n) {
+RC_MK_INLINE T *rc_mk(uint16_t c, uint32_t n) {
     T *t = rc_alloc_bytes(sizeof(TH) + (size_t)n * sizeof(T *));
-    t->tag = c; t->space = RC_SPACE_YOUNG; t->flags = 0; t->n = n;
+    *(TH *)t = (TH){ c, RC_SPACE_YOUNG, 0, n };
     RC_PROF_OBJ();
     return t;
 }
-static inline T *rc_mk1(uint16_t c, T *a) { T *t = rc_mk(c, 1); t->k[0] = a; return t; }
-static inline T *rc_mk2(uint16_t c, T *a, T *b) { T *t = rc_mk(c, 2); t->k[0] = a; t->k[1] = b; return t; }
+RC_MK_INLINE T *rc_mk1(uint16_t c, T *a) { T *t = rc_mk(c, 1); t->k[0] = a; return t; }
+RC_MK_INLINE T *rc_mk2(uint16_t c, T *a, T *b) { T *t = rc_mk(c, 2); t->k[0] = a; t->k[1] = b; return t; }
 static inline T *rc_mk3(uint16_t c, T *a, T *b, T *d) { T *t = rc_mk(c, 3); t->k[0] = a; t->k[1] = b; t->k[2] = d; return t; }
 static inline T *rc_mk4(uint16_t c, T *a, T *b, T *d, T *e) { T *t = rc_mk(c, 4); t->k[0] = a; t->k[1] = b; t->k[2] = d; t->k[3] = e; return t; }
 static inline T *rc_mk5(uint16_t c, T *a, T *b, T *d, T *e, T *f) { T *t = rc_mk(c, 5); t->k[0] = a; t->k[1] = b; t->k[2] = d; t->k[3] = e; t->k[4] = f; return t; }
@@ -94,7 +107,7 @@ static inline T *rc_mk8(uint16_t c, T *a, T *b, T *d, T *e, T *f, T *g, T *h, T 
 static inline T *rc_mkv(uint16_t c, uint32_t n, T *const *k) { T *t = rc_mk(c, n); memcpy(t->k, k, (size_t)n * sizeof(T *)); return t; }
 
 /* symbolic representation (the default for every sort) */
-extern TH rc_nul[];
+extern const TH rc_nul[];
 #define RC_TAG_symbolic(x) ((x)->tag)
 #define RC_KID_symbolic(x, i) ((x)->k[(i)])
 #define RC_NUL_symbolic(c) ((T *)&rc_nul[(c)])
@@ -152,9 +165,9 @@ enum { RC_EV_CONST = 0xE000u, RC_EV_MEMO = 0xE800u, RC_EV_NATIVE = 0xF000u, RC_E
 extern int rc_trace_on;
 extern uint16_t *rc_trace_buf;
 extern size_t rc_trace_len, rc_trace_cap;
-void rc_trace_flush(void);
+RC_COLD void rc_trace_flush(void);
 static inline void rc_trace_push(uint16_t e) {
-    if (rc_trace_len == rc_trace_cap) rc_trace_flush();
+    if (__builtin_expect(rc_trace_len == rc_trace_cap, 0)) rc_trace_flush();
     rc_trace_buf[rc_trace_len++] = e;
 }
 #ifdef RC_COUNT
@@ -180,9 +193,9 @@ typedef struct {
 } RcBudget;
 extern RC_HEAP_LOCAL RcBudget rc_budget;
 extern RC_HEAP_LOCAL uint32_t rc_memo_rec_depth, rc_memo_rec_work;
-_Noreturn void rc_refinement_fail(const char *what);
-_Noreturn void rc_budget_fail_exhausted(void);
-void rc_budget_poll_slow(uint16_t r);
+_Noreturn RC_COLD void rc_refinement_fail(const char *what);
+_Noreturn RC_COLD void rc_budget_fail_exhausted(void);
+RC_COLD void rc_budget_poll_slow(uint16_t r);
 static inline void rc_budget_flush(void) {
     if (__builtin_expect(rc_budget.used != (uint64_t *)0 && !rc_budget.weight &&
                          rc_budget.chunk && rc_budget.countdown < rc_budget.chunk, 0)) {
@@ -192,14 +205,14 @@ static inline void rc_budget_flush(void) {
         rc_budget.chunk = 0u;
     }
 }
-static inline void rc_budget_charge(uint16_t r) {
+RC_HOT_INLINE void rc_budget_charge(uint16_t r) {
     if (__builtin_expect(--rc_budget.countdown == 0u, 0))
         rc_budget_poll_slow(r);
 }
 #define RC_RULE(r) do { RC_COUNT_RULE(r); rc_budget_charge((uint16_t)(r)); } while (0)
-static inline T *rc_no_rule(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_NO_RULE); return (T *)0; }
-static inline T *rc_fail_target(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_TARGET); return (T *)0; }
-static inline T *rc_no_row(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_NO_ROW); return (T *)0; }
+static inline RC_COLD T *rc_no_rule(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_NO_RULE); return (T *)0; }
+static inline RC_COLD T *rc_fail_target(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_TARGET); return (T *)0; }
+static inline RC_COLD T *rc_no_row(int j) { (void)j; RC_COUNT_FAIL(j); if (rc_trace_on) rc_trace_push(RC_EV_NO_ROW); return (T *)0; }
 /* a trial leaf (several pairwise exclusive candidate rules): the rule event is reserved at the start
  * and filled with the rule that applied; while a trial is open the buffer is not flushed (it grows),
  * so the events of a candidate that failed can be dropped */
@@ -349,7 +362,7 @@ bool rc_term_equal(const T *a, const T *b);   /* structure; byte strings by thei
  * it is and becomes a root of its store; rc_free_statics frees every such copy and forgets those roots
  * (when the constants are recomputed, for example because the native store they point into was
  * replaced) */
-T *rc_make_static(T *x);
+RC_COLD T *rc_make_static(T *x);
 void rc_free_statics(void);
 /* defined by the generated code: forget the cached constants (they are recomputed at their next
  * use), for example when the store their values point into is freed */

@@ -10,6 +10,7 @@
 (rep "Nat" nat "nat.z" "nat.b0" "nat.b1")
 (rep "BNat" binary "bn.z" "bn.bit" "b0" "b1")
 (rep "Table" array-table "tbl" "tleaf" "tnode" "c.none")
+(rep "SymMap" symmap "sm.nil" "sm.node")
 
 ; naturals: binary immediates
 (block "natural order" "nat.cmp" (nat-order "cmp.lt" "cmp.eq" "cmp.gt") "proved" "natCmp_iff (MM0/RuleModuleBindings.lean); trusted: uint64_t order")
@@ -33,6 +34,7 @@
 (block "bytes eq" "bytes.eq" (bytes-equal "bool.t" "bool.f") "proved" "bytesEqual_binding (HOLLight/RuleModuleReader.lean); trusted: rc_sl_equal")
 (block "slice to bytes" "bytes.to-sym" (slice-to-bytes) "proved" "sliceToBytes_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_intern_bytes")
 (block "bytes take" "bytes.take" (bytes-take "take.ok" "take.need") "proved" "bytesTakeNat_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_slices")
+(block "bytes take to sym" "bytes.take-sym" (bytes-take-bytes) "proved" "bytesTakeBytes_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_slices, rc_intern_bytes")
 (block "reject NUL byte" "spec.check-nul" (bytes-reject-byte 0x00 "bc.ok" "bc.err" "err.nul") "proved" "bytesRejectByte_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_find_byte")
 (block "UTF-8 and blank check" "spec.check-utf8" (bytes-check-utf8 0x0000000000003a00 0x0 "bc.ok" "bc.err" "err.bad-ws" "err.bad-utf8") "proved" "bytesCheckUtf8_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_check_utf8")
 (block "skip math blanks" "ws.math" (bytes-drop-while 0x0000000100000400 0x0 0x0 0x0) "proved" "bytesDropWhile_binding (HOLLight/RuleModuleByteScans.lean); trusted: rc_sl_span_mask")
@@ -46,3 +48,7 @@
 (block "table put" "tbl.put" (table-put) "proved" "tablePut_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version")
 (block "table set" "tbl.set" (table-set) "proved" "tableSet_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version")
 (block "table next" "tbl.next" (table-next) "proved" "tableNext_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version")
+
+; hash-backed linear symbol maps
+(block "symmap get" "sm.get" (symmap-get "on.none" "on.some") "proved" "strSymMapGet_refines (HOLLight/RuleModuleSymMap.lean); trusted: rc_symmap.c; checked at run time: linear version")
+(block "symmap put" "sm.put" (symmap-put) "proved" "strSymMapPut_refines, strSymMapPut_equiv_inorder (HOLLight/RuleModuleSymMap.lean); trusted: rc_symmap.c; checked at run time: linear version")

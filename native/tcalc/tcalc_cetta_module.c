@@ -45,6 +45,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "guest_session.h"
+
 #define TCALC_HEAD "__cetta_lib_tcalc_"
 
 static bool is_string(const Atom *x) {
@@ -4354,6 +4356,10 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     const char *name = atom_name_cstr(head);
     if (strncmp(name, TCALC_HEAD, strlen(TCALC_HEAD)) != 0) return false;
     name += strlen(TCALC_HEAD);
+    if (!strncmp(name, "guest_", 6)) {
+        *out = cetta_call_completed_value(tcalc_guest_call(a,name+6,args,nargs));
+        return true;
+    }
     Operation op;
     uint32_t arity;
     if (strcmp(name, "load") == 0) op = OP_LOAD, arity = 1;

@@ -3088,6 +3088,9 @@ MgElab *mg_elab_new(const MgElabOptions *options) {
     }
     if (options) {
         e->prove_aby = options->prove_aby;
+        e->aby_mode = options->aby_mode;
+        e->strict_aby = options->strict_aby;
+        e->forbid_holes = options->forbid_holes;
         e->aby_max_steps = options->aby_max_steps;
         e->aby_max_depth = options->aby_max_depth;
         e->conv_memory_off = options->reference_conversion;

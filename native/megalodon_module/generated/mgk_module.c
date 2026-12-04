@@ -8,7 +8,7 @@
 #include "mgk_module_ids.h"
 #define RC_NCTORS 248
 #define RC_NRULES 741
-TH rc_nul[248] = {
+const TH rc_nul[248] = {
     {0, RC_SPACE_STATIC, 0, 0},    {1, RC_SPACE_STATIC, 0, 0},    {2, RC_SPACE_STATIC, 0, 0},    {3, RC_SPACE_STATIC, 0, 0},
     {4, RC_SPACE_STATIC, 0, 0},    {5, RC_SPACE_STATIC, 0, 0},    {6, RC_SPACE_STATIC, 0, 0},    {7, RC_SPACE_STATIC, 0, 0},
     {8, RC_SPACE_STATIC, 0, 0},    {9, RC_SPACE_STATIC, 0, 0},    {10, RC_SPACE_STATIC, 0, 0},    {11, RC_SPACE_STATIC, 0, 0},
@@ -82,6 +82,11 @@ void rc_memo_checked(int memo, T *kept_result, T *rule_result);
 #define RC_BLOCK_INLINE
 #else
 #define RC_BLOCK_INLINE inline __attribute__((always_inline))
+#endif
+#if defined(__OPTIMIZE_SIZE__) || defined(RC_CHECK_NATIVE)
+#define RC_SMALL_INLINE inline
+#else
+#define RC_SMALL_INLINE inline __attribute__((always_inline))
 #endif
 static RC_BLOCK_INLINE T *rc_bind_0(T *a0, T *a1);
 static RC_BLOCK_INLINE T *rc_bind_1(T *a0, T *a1);
@@ -775,12 +780,12 @@ static RC_BLOCK_INLINE T *p8(T *a0, T *a1);
 static RC_BLOCK_INLINE T *p9(T *a0, T *a1);
 static RC_BLOCK_INLINE T *p10(T *a0, T *a1);
 static RC_BLOCK_INLINE T *p11(T *a0, T *a1);
-static T *p12(T *a0, T *a1, T *a2);
-static T *p13(T *a0);
-static T *p14(T *a0, T *a1);
-static T *p15(T *a0, T *a1);
-static T *p16(T *a0);
-static T *p17(T *a0, T *a1);
+static RC_SMALL_INLINE T *p12(T *a0, T *a1, T *a2);
+static RC_SMALL_INLINE T *p13(T *a0);
+static inline T *p14(T *a0, T *a1);
+static inline T *p15(T *a0, T *a1);
+static RC_SMALL_INLINE T *p16(T *a0);
+static RC_SMALL_INLINE T *p17(T *a0, T *a1);
 static RC_BLOCK_INLINE T *p21(T *a0, T *a1);
 static T *p24(T *a0, T *a1);
 static T *p30(T *a0, T *a1, T *a2);
@@ -789,20 +794,22 @@ static T *p32(T *a0, T *a1, T *a2);
 static T *p33(T *a0, T *a1);
 static T *p34(T *a0, T *a1);
 static T *p35(T *a0, T *a1);
-static T *p36(T *a0);
+static RC_SMALL_INLINE T *p36(T *a0);
 static RC_BLOCK_INLINE T *p37(T *a0, T *a1);
 static T *p40(T *a0, T *a1);
 static T *p41(T *a0);
+static RC_SMALL_INLINE T *peel41(T *a0);
 static T *p42(T *a0);
+static RC_SMALL_INLINE T *peel42(T *a0);
 static T *p53(T *a0, T *a1, T *a2);
-static T *p54(T *a0, T *a1, T *a2, T *a3);
+static RC_SMALL_INLINE T *p54(T *a0, T *a1, T *a2, T *a3);
 static T *p55(T *a0, T *a1, T *a2);
 static T *p56(T *a0, T *a1);
 static T *p57(T *a0, T *a1, T *a2);
 static T *p58(T *a0, T *a1, T *a2);
 static T *p59(T *a0, T *a1);
 static T *p60(T *a0, T *a1, T *a2);
-static T *p61(T *a0, T *a1, T *a2, T *a3);
+static RC_SMALL_INLINE T *p61(T *a0, T *a1, T *a2, T *a3);
 static T *p62(T *a0, T *a1, T *a2);
 static T *p63(T *a0, T *a1, T *a2);
 static T *p64(T *a0);
@@ -821,20 +828,23 @@ static T *p76(T *a0, T *a1);
 static T *p77(T *a0);
 static T *p78(T *a0, T *a1);
 static T *p79(T *a0, T *a1);
-static T *p80(T *a0, T *a1, T *a2);
+static RC_SMALL_INLINE T *p80(T *a0, T *a1, T *a2);
 static T *p81(T *a0, T *a1);
 static T *p82(T *a0, T *a1);
 static T *p83(T *a0, T *a1, T *a2, T *a3);
-static T *p84(T *a0);
+static RC_SMALL_INLINE T *p84(T *a0);
 static T *p85(T *a0, T *a1, T *a2, T *a3);
 static T *p86(T *a0, T *a1, T *a2, T *a3, T *a4);
 static T *p87(T *a0, T *a1, T *a2, T *a3);
 static T *p90(T *a0, T *a1);
 static T *p91(T *a0);
+static RC_SMALL_INLINE T *peel91(T *a0);
 static T *p92(T *a0, T *a1);
 static T *p93(T *a0);
 static T *p94(T *a0, T *a1);
+static RC_SMALL_INLINE T *peel94(T *a0, T *a1);
 static T *p95(T *a0, T *a1, T *a2, T *a3);
+static RC_SMALL_INLINE T *peel95(T *a0, T *a1, T *a2, T *a3);
 static T *p105(T *a0);
 static T *p106(T *a0);
 static T *p107(T *a0, T *a1, T *a2);
@@ -867,6 +877,7 @@ static T *p158(T *a0, T *a1);
 static RC_BLOCK_INLINE T *p164(T *a0, T *a1);
 static T *p165(T *a0, T *a1);
 static T *p166(T *a0);
+static RC_SMALL_INLINE T *peel166(T *a0);
 static T *p167(T *a0, T *a1);
 static T *p168(T *a0, T *a1, T *a2);
 static T *p170(T *a0, T *a1);
@@ -877,24 +888,25 @@ static T *p176(T *a0, T *a1, T *a2, T *a3, T *a4);
 static T *p177(T *a0, T *a1);
 static T *p189(T *a0, T *a1);
 static T *p190(T *a0, T *a1);
-static T *p191(T *a0, T *a1);
+static RC_SMALL_INLINE T *p191(T *a0, T *a1);
 static T *p192(T *a0, T *a1, T *a2, T *a3);
 static T *p193(T *a0, T *a1);
 static T *p194(T *a0, T *a1);
-static T *p195(T *a0, T *a1, T *a2);
+static RC_SMALL_INLINE T *p195(T *a0, T *a1, T *a2);
 static T *p196(T *a0, T *a1, T *a2, T *a3, T *a4);
 static T *p197(T *a0, T *a1);
 static T *p198(T *a0, T *a1, T *a2);
-static T *p199(T *a0);
-static T *p200(T *a0);
+static RC_SMALL_INLINE T *p199(T *a0);
+static RC_SMALL_INLINE T *p200(T *a0);
 static T *p201(T *a0, T *a1);
-static T *p202(T *a0, T *a1, T *a2);
+static RC_SMALL_INLINE T *p202(T *a0, T *a1, T *a2);
 static T *p203(T *a0, T *a1);
 static T *p204(T *a0, T *a1, T *a2, T *a3);
 static T *p205(T *a0, T *a1, T *a2, T *a3);
 static T *p206(T *a0, T *a1, T *a2, T *a3);
+static RC_SMALL_INLINE T *peel206(T *a0, T *a1, T *a2, T *a3);
 static RC_BLOCK_INLINE T *p211(T *a0, T *a1);
-static T *p212(T *a0, T *a1);
+static RC_SMALL_INLINE T *p212(T *a0, T *a1);
 static T *p220(T *a0, T *a1);
 static T *p221(T *a0);
 static T *p222(T *a0, T *a1);
@@ -1002,7 +1014,7 @@ f:  return rc_no_rule(8);
 }
 #endif
 static RC_BLOCK_INLINE T *p8(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 0));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 0));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1057,7 +1069,7 @@ l7: {
 }
 #endif
 static RC_BLOCK_INLINE T *p9(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 1));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 1));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1096,7 +1108,7 @@ f:  return rc_no_rule(10);
 }
 #endif
 static RC_BLOCK_INLINE T *p10(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 2));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 2));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1128,7 +1140,7 @@ r9: { /* NAT-MAX */
 }
 #endif
 static RC_BLOCK_INLINE T *p11(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 3));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 3));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1309,7 +1321,7 @@ f:  return rc_no_rule(21);
 }
 #endif
 static RC_BLOCK_INLINE T *p21(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 4));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 4));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1859,7 +1871,7 @@ f:  return rc_no_rule(37);
 }
 #endif
 static RC_BLOCK_INLINE T *p37(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 5));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 5));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1958,7 +1970,7 @@ r102: { /* TM-SHIFT-POS */
         T *t1 = (p8(v0, v3));
         if (!t1) return (T *)0;
         T *v4 = t1;
-        RC_TAIL return p54(v4, v0, a1, v2);
+        return p54(v4, v0, a1, v2);
     }
 f:  return rc_no_rule(53);
 }
@@ -1982,7 +1994,7 @@ r105: { /* TM-SHIFT-GO-LT */
         T *v1 = a2;
         T *v2 = a3;
         RC_RULE(105);
-        RC_TAIL return p55(v0, v1, v2);
+        return p55(v0, v1, v2);
     }
 f:  return rc_no_rule(54);
 }
@@ -2535,7 +2547,7 @@ r129: { /* TM-INST-ENTRY */
         T *t1 = (p8(v0, v3));
         if (!t1) return (T *)0;
         T *v4 = t1;
-        RC_TAIL return p61(v4, v0, v1, v2);
+        return p61(v4, v0, v1, v2);
     }
 }
 
@@ -2558,7 +2570,7 @@ r132: { /* TM-INST-GO-LT */
         T *v1 = a2;
         T *v2 = a3;
         RC_RULE(132);
-        RC_TAIL return p62(v0, v1, v2);
+        return p62(v0, v1, v2);
     }
 f:  return rc_no_rule(61);
 }
@@ -3613,7 +3625,7 @@ f:  return rc_no_rule(71);
 }
 #endif
 static RC_BLOCK_INLINE T *p71(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 6));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 6));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -4132,7 +4144,7 @@ r320: { /* DELTA-NAMED */
         T *t0 = (p138(v0, v1));
         if (!t0) return (T *)0;
         T *v2 = t0;
-        RC_TAIL return p80(v0, v1, v2);
+        return p80(v0, v1, v2);
     }
 r324: { /* DELTA-PRIM */
         RC_RULE(324);
@@ -4244,7 +4256,7 @@ r321: { /* DELTA-UNFOLD */
         T *v0 = a0;
         T *v3 = RC_KID_s_TermEntry(a2, 1);
         RC_RULE(321);
-        RC_TAIL return p79(v0, v3);
+        return p79(v0, v3);
     }
 r322: { /* DELTA-PARAM */
         T *v1 = a1;
@@ -4374,7 +4386,7 @@ r342: { /* INFER-TLAM */
         T *v2 = a2;
         T *v3 = RC_KID_s_Tm(a3, 0);
         RC_RULE(342);
-        T *t0 = (p42(v2));
+        T *t0 = (peel42(v2));
         if (!t0) return (T *)0;
         T *v4 = t0;
         T *t1 = (p83(v0, RC_MK1_unary(1, v1), v4, v3));
@@ -4760,7 +4772,7 @@ r378: { /* CTX-SAFE */
         T *v1 = RC_KID_s_Ctx(a0, 1);
         T *v2 = RC_KID_s_Ctx(a0, 2);
         RC_RULE(378);
-        T *t0 = (p41(v1));
+        T *t0 = (peel41(v1));
         if (!t0) return (T *)0;
         T *v3 = t0;
         T *t1 = (p92(v3, v2));
@@ -4937,7 +4949,7 @@ r383: { /* TERM-LAM */
         T *t0 = (p33(v1, v4));
         if (!t0) return (T *)0;
         if (RC_TAG_symbolic(t0) != 2) return rc_fail_target(107);
-        T *t1 = (p91(v3));
+        T *t1 = (peel91(v3));
         if (!t1) return (T *)0;
         T *v6 = t1;
         T *t2 = (p107(v0, RC_MK3_s_Ctx(104, v1, RC_MK2_s_TpList(39, v4, v2), v6), v5));
@@ -5030,9 +5042,9 @@ r387: { /* CHECK */
         T *t1 = (p106(v4));
         if (!t1) return (T *)0;
         if (RC_TAG_symbolic(t1) != 2) return rc_fail_target(108);
-        T *t2 = (p95(v0, v1, v2, v3));
+        T *t2 = (peel95(v0, v1, v2, v3));
         if (!t2) return (T *)0;
-        T *t3 = (p94(v0, v3));
+        T *t3 = (peel94(v0, v3));
         if (!t3) return (T *)0;
         T *v5 = t3;
         return p107(v0, RC_MK3_s_Ctx(104, v1, v2, v5), v4);
@@ -5232,8 +5244,9 @@ l494: {
         if (!s_) { if (rc_trace_on) rc_trial_end(tm_, 399); return (T *)0; }
         if (rc_trace_on) ts_ = rc_trace_len;
     { /* TERM-DEF-HIT */
-        T *v1 = RC_KID_s_Decl(RC_KID_s_Decls(a0, 0), 1);
-        T *v2 = RC_KID_s_Decl(RC_KID_s_Decls(a0, 0), 2);
+        T *lb0_ = RC_KID_s_Decls(a0, 0);
+        T *v1 = RC_KID_s_Decl(lb0_, 1);
+        T *v2 = RC_KID_s_Decl(lb0_, 2);
         T *t0 = s_; (void)t0;
         if (RC_TAG_symbolic(t0) != 2) goto c494_1;
         if (rc_trace_on) rc_trial_end(tm_, 399);
@@ -5260,8 +5273,9 @@ l495: {
         if (!s_) { if (rc_trace_on) rc_trial_end(tm_, 401); return (T *)0; }
         if (rc_trace_on) ts_ = rc_trace_len;
     { /* TERM-REAL-HIT */
-        T *v1 = RC_KID_s_Decl(RC_KID_s_Decls(a0, 0), 1);
-        T *v2 = RC_KID_s_Decl(RC_KID_s_Decls(a0, 0), 2);
+        T *lb0_ = RC_KID_s_Decls(a0, 0);
+        T *v1 = RC_KID_s_Decl(lb0_, 1);
+        T *v2 = RC_KID_s_Decl(lb0_, 2);
         T *t0 = s_; (void)t0;
         if (RC_TAG_symbolic(t0) != 2) goto c495_1;
         if (rc_trace_on) rc_trial_end(tm_, 401);
@@ -5951,8 +5965,9 @@ r444: { /* ADMIT-PARAM */
         return RC_MK4_s_Thy(128, v0, v1, RC_MK2_s_Decls(123, RC_MK2_s_Decl(116, v4, v5), v2), v3);
     }
 r731: { /* ADMIT-PARAM-IDX */
-        T *v0 = RC_KID_s_TermEnv(RC_KID_s_Thy(a0, 0), 0);
-        T *v1 = RC_KID_s_TermEnv(RC_KID_s_Thy(a0, 0), 1);
+        T *lb0_ = RC_KID_s_Thy(a0, 0);
+        T *v0 = RC_KID_s_TermEnv(lb0_, 0);
+        T *v1 = RC_KID_s_TermEnv(lb0_, 1);
         T *v2 = RC_KID_s_Thy(a0, 1);
         T *v3 = RC_KID_s_Thy(a0, 2);
         T *v4 = RC_KID_s_Thy(a0, 3);
@@ -6062,8 +6077,9 @@ l555: {
 l556: {
         size_t tm_ = 0, ts_ = 0; (void)ts_;
         if (rc_trace_on) tm_ = rc_trial_begin();
-        T *v0 = RC_KID_s_TermEnv(RC_KID_s_Thy(a0, 0), 0);
-        T *v1 = RC_KID_s_TermEnv(RC_KID_s_Thy(a0, 0), 1);
+        T *lb0_ = RC_KID_s_Thy(a0, 0);
+        T *v0 = RC_KID_s_TermEnv(lb0_, 0);
+        T *v1 = RC_KID_s_TermEnv(lb0_, 1);
         T *v2 = RC_KID_s_Thy(a0, 1);
         T *v3 = RC_KID_s_Thy(a0, 2);
         T *v4 = RC_KID_s_Thy(a0, 3);
@@ -6074,8 +6090,9 @@ l556: {
         if (!s_) { if (rc_trace_on) rc_trial_end(tm_, 732); return (T *)0; }
         if (rc_trace_on) ts_ = rc_trace_len;
     { /* ADMIT-DEF-IDX */
-        T *v0 = RC_KID_s_TermEnv(RC_KID_s_Thy(a0, 0), 0);
-        T *v1 = RC_KID_s_TermEnv(RC_KID_s_Thy(a0, 0), 1);
+        T *lb0_ = RC_KID_s_Thy(a0, 0);
+        T *v0 = RC_KID_s_TermEnv(lb0_, 0);
+        T *v1 = RC_KID_s_TermEnv(lb0_, 1);
         T *v2 = RC_KID_s_Thy(a0, 1);
         T *v3 = RC_KID_s_Thy(a0, 2);
         T *v4 = RC_KID_s_Thy(a0, 3);
@@ -6107,8 +6124,9 @@ l556: {
     }
     c556_1: { /* ADMIT-DEF-REALIZE-IDX */
         if (rc_trace_on) rc_trace_len = ts_;
-        T *v0 = RC_KID_s_TermEnv(RC_KID_s_Thy(a0, 0), 0);
-        T *v1 = RC_KID_s_TermEnv(RC_KID_s_Thy(a0, 0), 1);
+        T *lb0_ = RC_KID_s_Thy(a0, 0);
+        T *v0 = RC_KID_s_TermEnv(lb0_, 0);
+        T *v1 = RC_KID_s_TermEnv(lb0_, 1);
         T *v2 = RC_KID_s_Thy(a0, 1);
         T *v3 = RC_KID_s_Thy(a0, 2);
         T *v4 = RC_KID_s_Thy(a0, 3);
@@ -6201,7 +6219,7 @@ r734: { /* ADMIT-AXIOM-IDX */
         if (RC_TAG_s_SelEntry(t3) != 136) return rc_fail_target(152);
         T *m0 = RC_KID_s_SelEntry(t3, 0);
         if (!RC_EQ_s_Tm(m0, v7)) return rc_fail_target(152);
-        T *t4 = (p166(v6));
+        T *t4 = (peel166(v6));
         if (!t4) return (T *)0;
         T *v8 = t4;
         T *t5 = (p196(v3, v6, RC_MK1_s_KnownEntry(133, v7), RC_NUL_symbolic(159), RC_MK2_s_Deps(169, v8, RC_NUL_s_NameSet(162))));
@@ -6252,7 +6270,7 @@ r735: { /* ADMIT-HOLE-IDX */
         if (RC_TAG_symbolic(t1) != 2) return rc_fail_target(153);
         T *t2 = (p205(v0, RC_NUL_unary(0), RC_NUL_s_TpList(38), v7));
         if (!t2) return (T *)0;
-        T *t3 = (p166(v6));
+        T *t3 = (peel166(v6));
         if (!t3) return (T *)0;
         T *v8 = t3;
         T *t4 = (p196(v3, v6, RC_MK1_s_KnownEntry(133, v7), RC_NUL_symbolic(160), RC_MK2_s_Deps(169, RC_NUL_s_NameSet(162), v8)));
@@ -6462,7 +6480,7 @@ f:  return rc_no_rule(164);
 }
 #endif
 static RC_BLOCK_INLINE T *p164(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 8));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 8));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -6572,20 +6590,20 @@ static T *p167_memo(T *a0, T *a1) {
 }
 static T *p167(T *a0, T *a1) {
     if (a0 == a1 || RC_TAG_s_NameSet(a1) == 162) {
-        if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + 0));
+        if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_LAW + 0));
 #ifdef RC_CHECK_NATIVE
         if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = (p167_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(0, a0, s_); }
 #endif
         return a0;
     }
     if (RC_TAG_s_NameSet(a0) == 162) {
-        if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_LAW + 0));
+        if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_LAW + 0));
 #ifdef RC_CHECK_NATIVE
         if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = (p167_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; rc_law_checked(0, a1, s_); }
 #endif
         return a1;
     }
-    if (!rc_trace_on && (uintptr_t)a0 > (uintptr_t)a1) {
+    if (__builtin_expect(!rc_trace_on, 1) && (uintptr_t)a0 > (uintptr_t)a1) {
 #ifdef RC_CHECK_NATIVE
         if (rc_check_native) { int tr_ = rc_trace_on; rc_trace_on = 0; rc_check_depth++; T *s_ = (p167_rules(a0, a1)); rc_check_depth--; rc_trace_on = tr_; T *n_ = p167_memo(a1, a0); rc_law_checked(0, n_, s_); return n_; }
 #endif
@@ -7333,7 +7351,7 @@ r537: { /* DELTA-TT-NAMED */
         T *t0 = (p189(v0, v1));
         if (!t0) return (T *)0;
         T *v2 = t0;
-        RC_TAIL return p202(v0, v1, v2);
+        return p202(v0, v1, v2);
     }
 r541: { /* DELTA-TT-PRIM */
         RC_RULE(541);
@@ -7445,7 +7463,7 @@ r538: { /* DELTA-TT-UNFOLD */
         T *v0 = a0;
         T *v3 = RC_KID_s_TermEntry(a2, 1);
         RC_RULE(538);
-        RC_TAIL return p201(v0, v3);
+        return p201(v0, v3);
     }
 r539: { /* DELTA-TT-PARAM */
         T *v1 = a1;
@@ -7583,7 +7601,7 @@ r556: { /* INFER-ENV-TLAM */
         T *v2 = a2;
         T *v3 = RC_KID_s_Tm(a3, 0);
         RC_RULE(556);
-        T *t0 = (p42(v2));
+        T *t0 = (peel42(v2));
         if (!t0) return (T *)0;
         T *v4 = t0;
         T *t1 = (p204(v0, RC_MK1_unary(1, v1), v4, v3));
@@ -7812,7 +7830,7 @@ f:  return rc_no_rule(211);
 }
 #endif
 static RC_BLOCK_INLINE T *p211(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 7));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 7));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -8016,8 +8034,9 @@ n794: switch (RC_TAG_s_Spine(RC_KID_s_Whnf(a0, 1))) { case 209: goto r601; case 
 n797: switch (RC_TAG_s_Spine(RC_KID_s_Whnf(a0, 1))) { case 209: goto r603; case 210: goto r604; default: goto f; }
 n800: switch (RC_TAG_s_Spine(RC_KID_s_Whnf(a0, 1))) { case 209: goto r605; case 210: goto r606; default: goto f; }
 r597: { /* WHC-LAM */
-        T *v0 = RC_KID_s_Tm(RC_KID_s_Whnf(a0, 0), 0);
-        T *v1 = RC_KID_s_Tm(RC_KID_s_Whnf(a0, 0), 1);
+        T *lb0_ = RC_KID_s_Whnf(a0, 0);
+        T *v0 = RC_KID_s_Tm(lb0_, 0);
+        T *v1 = RC_KID_s_Tm(lb0_, 1);
         RC_RULE(597);
         return RC_MK2_s_WhClass(214, v0, v1);
     }
@@ -8035,8 +8054,9 @@ r600: { /* WHC-TLAM-SP */
         return RC_MK2_s_WhClass(219, RC_KID_s_Whnf(a0, 0), RC_KID_s_Whnf(a0, 1));
     }
 r601: { /* WHC-IMP */
-        T *v0 = RC_KID_s_Tm(RC_KID_s_Whnf(a0, 0), 0);
-        T *v1 = RC_KID_s_Tm(RC_KID_s_Whnf(a0, 0), 1);
+        T *lb0_ = RC_KID_s_Whnf(a0, 0);
+        T *v0 = RC_KID_s_Tm(lb0_, 0);
+        T *v1 = RC_KID_s_Tm(lb0_, 1);
         RC_RULE(601);
         return RC_MK2_s_WhClass(216, v0, v1);
     }
@@ -8045,8 +8065,9 @@ r602: { /* WHC-IMP-SP */
         return RC_MK2_s_WhClass(219, RC_KID_s_Whnf(a0, 0), RC_KID_s_Whnf(a0, 1));
     }
 r603: { /* WHC-ALL */
-        T *v0 = RC_KID_s_Tm(RC_KID_s_Whnf(a0, 0), 0);
-        T *v1 = RC_KID_s_Tm(RC_KID_s_Whnf(a0, 0), 1);
+        T *lb0_ = RC_KID_s_Whnf(a0, 0);
+        T *v0 = RC_KID_s_Tm(lb0_, 0);
+        T *v1 = RC_KID_s_Tm(lb0_, 1);
         RC_RULE(603);
         return RC_MK2_s_WhClass(217, v0, v1);
     }
@@ -9099,7 +9120,7 @@ r716: { /* LAZY-TERM-LAM */
         T *t0 = (p33(v1, v4));
         if (!t0) return (T *)0;
         if (RC_TAG_symbolic(t0) != 2) return rc_fail_target(245);
-        T *t1 = (p91(v3));
+        T *t1 = (peel91(v3));
         if (!t1) return (T *)0;
         T *v6 = t1;
         T *t2 = (p245(v0, RC_MK3_s_Ctx(104, v1, RC_MK2_s_TpList(39, v4, v2), v6), v5));
@@ -9193,7 +9214,7 @@ r720: { /* CHECK-LAZY */
         T *t1 = (p106(v9));
         if (!t1) return (T *)0;
         if (RC_TAG_symbolic(t1) != 2) return rc_fail_target(246);
-        T *t2 = (p206(v0, v6, v7, v8));
+        T *t2 = (peel206(v0, v6, v7, v8));
         if (!t2) return (T *)0;
         return p245(a0, a1, v9);
     }
@@ -9227,6 +9248,165 @@ r721: { /* THEOREM-LAZY */
         return RC_NUL_symbolic(7);
     }
 f:  return rc_no_rule(247);
+}
+
+static RC_SMALL_INLINE T *peel41(T *a0) {
+    goto n116;
+n116: switch (RC_TAG_s_TpList(a0)) { case 38: goto r87; case 39: goto r88; default: goto f; }
+r87: { /* TPS-LEN-NIL */
+        RC_RULE(87);
+        return RC_NUL_unary(0);
+    }
+r88: { /* TPS-LEN-CONS */
+        T *v1 = RC_KID_s_TpList(a0, 1);
+        RC_RULE(88);
+        T *t0 = (p41(v1));
+        if (!t0) return (T *)0;
+        T *v2 = t0;
+        return RC_MK1_unary(1, v2);
+    }
+f:  return rc_no_rule(41);
+}
+
+static RC_SMALL_INLINE T *peel42(T *a0) {
+    goto n119;
+n119: switch (RC_TAG_s_TpList(a0)) { case 38: goto r89; case 39: goto r90; default: goto f; }
+r89: { /* TPS-SHIFT1-NIL */
+        RC_RULE(89);
+        return RC_NUL_s_TpList(38);
+    }
+r90: { /* TPS-SHIFT1-CONS */
+        T *v0 = RC_KID_s_TpList(a0, 0);
+        T *v1 = RC_KID_s_TpList(a0, 1);
+        RC_RULE(90);
+        T *t0 = (p30(RC_NUL_unary(0), RC_MK1_unary(1, RC_NUL_unary(0)), v0));
+        if (!t0) return (T *)0;
+        T *v2 = t0;
+        T *t1 = (p42(v1));
+        if (!t1) return (T *)0;
+        T *v3 = t1;
+        return RC_MK2_s_TpList(39, v2, v3);
+    }
+f:  return rc_no_rule(42);
+}
+
+static RC_SMALL_INLINE T *peel91(T *a0) {
+    goto n431;
+n431: switch (RC_TAG_s_TmList(a0)) { case 88: goto r360; case 89: goto r361; default: goto f; }
+r360: { /* TMS-SHIFT1-NIL */
+        RC_RULE(360);
+        return RC_NUL_s_TmList(88);
+    }
+r361: { /* TMS-SHIFT1-CONS */
+        T *v0 = RC_KID_s_TmList(a0, 0);
+        T *v1 = RC_KID_s_TmList(a0, 1);
+        RC_RULE(361);
+        T *t0 = (p53(RC_NUL_unary(0), RC_MK1_unary(1, RC_NUL_unary(0)), v0));
+        if (!t0) return (T *)0;
+        T *v2 = t0;
+        T *t1 = (p91(v1));
+        if (!t1) return (T *)0;
+        T *v3 = t1;
+        return RC_MK2_s_TmList(89, v2, v3);
+    }
+f:  return rc_no_rule(91);
+}
+
+static RC_SMALL_INLINE T *peel94(T *a0, T *a1) {
+    goto n440;
+n440: switch (RC_TAG_s_TmList(a1)) { case 88: goto r366; case 89: goto r367; default: goto f; }
+r366: { /* TMS-NORM-NIL */
+        RC_RULE(366);
+        return RC_NUL_s_TmList(88);
+    }
+r367: { /* TMS-NORM-CONS */
+        T *v0 = a0;
+        T *v1 = RC_KID_s_TmList(a1, 0);
+        T *v2 = RC_KID_s_TmList(a1, 1);
+        RC_RULE(367);
+        T *t0 = (p81(v0, v1));
+        if (!t0) return (T *)0;
+        T *v3 = t0;
+        T *t1 = (p94(v0, v2));
+        if (!t1) return (T *)0;
+        T *v4 = t1;
+        return RC_MK2_s_TmList(89, v3, v4);
+    }
+f:  return rc_no_rule(94);
+}
+
+static RC_SMALL_INLINE T *peel95(T *a0, T *a1, T *a2, T *a3) {
+    goto n443;
+n443: switch (RC_TAG_s_TmList(a3)) { case 88: goto r368; case 89: goto r369; default: goto f; }
+r368: { /* TMS-FORMED-NIL */
+        RC_RULE(368);
+        return RC_NUL_symbolic(7);
+    }
+r369: { /* TMS-FORMED-CONS */
+        T *v0 = a0;
+        T *v1 = a1;
+        T *v2 = a2;
+        T *v3 = RC_KID_s_TmList(a3, 0);
+        T *v4 = RC_KID_s_TmList(a3, 1);
+        RC_RULE(369);
+        T *t0 = (p83(v0, v1, v2, v3));
+        if (!t0) return (T *)0;
+        if (RC_TAG_s_Tp(t0) != 26) return rc_fail_target(95);
+        T *t1 = (p95(v0, v1, v2, v4));
+        if (!t1) return (T *)0;
+        return RC_NUL_symbolic(7);
+    }
+f:  return rc_no_rule(95);
+}
+
+static RC_SMALL_INLINE T *peel166(T *a0) {
+    goto n593;
+n593: switch (RC_TAG_s_Name(a0)) { case 18: goto r492; case 19: goto r493; case 20: goto r494; default: goto f; }
+r492: { /* NS-SINGLE-NIL */
+        RC_RULE(492);
+        return RC_MK3_s_NameSet(163, RC_NUL_symbolic(2), RC_NUL_s_NameSet(162), RC_NUL_s_NameSet(162));
+    }
+r493: { /* NS-SINGLE-O */
+        T *v0 = RC_KID_s_Name(a0, 0);
+        RC_RULE(493);
+        T *t0 = (p166(v0));
+        if (!t0) return (T *)0;
+        T *v1 = t0;
+        return RC_MK3_s_NameSet(163, RC_NUL_symbolic(3), v1, RC_NUL_s_NameSet(162));
+    }
+r494: { /* NS-SINGLE-I */
+        T *v0 = RC_KID_s_Name(a0, 0);
+        RC_RULE(494);
+        T *t0 = (p166(v0));
+        if (!t0) return (T *)0;
+        T *v1 = t0;
+        return RC_MK3_s_NameSet(163, RC_NUL_symbolic(3), RC_NUL_s_NameSet(162), v1);
+    }
+f:  return rc_no_rule(166);
+}
+
+static RC_SMALL_INLINE T *peel206(T *a0, T *a1, T *a2, T *a3) {
+    goto n746;
+n746: switch (RC_TAG_s_TmList(a3)) { case 88: goto r569; case 89: goto r570; default: goto f; }
+r569: { /* TMS-FORMED-ENV-NIL */
+        RC_RULE(569);
+        return RC_NUL_symbolic(7);
+    }
+r570: { /* TMS-FORMED-ENV-CONS */
+        T *v0 = a0;
+        T *v1 = a1;
+        T *v2 = a2;
+        T *v3 = RC_KID_s_TmList(a3, 0);
+        T *v4 = RC_KID_s_TmList(a3, 1);
+        RC_RULE(570);
+        T *t0 = (p204(v0, v1, v2, v3));
+        if (!t0) return (T *)0;
+        if (RC_TAG_s_Tp(t0) != 26) return rc_fail_target(206);
+        T *t1 = (p206(v0, v1, v2, v4));
+        if (!t1) return (T *)0;
+        return RC_NUL_symbolic(7);
+    }
+f:  return rc_no_rule(206);
 }
 
 /* relations the rules query (rows supplied by the host through rc_relation_hook) */

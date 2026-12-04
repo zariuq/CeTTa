@@ -69,37 +69,116 @@ static const uint32_t g_mmk_empty_tys[1] = { MMK_TY_SENTINEL32 };
 static const uint16_t g_mmk_empty_ucmds[1] = { 0u };
 static const uint64_t g_mmk_empty_pcmds[1] = { 0u };
 
+typedef struct Mm0DeclChunk Mm0DeclChunk;
+struct Mm0DeclChunk {
+    Mm0DeclChunk *prev;
+    size_t size;
+    max_align_t data[];
+};
+
+typedef struct {
+    Mm0DeclChunk *chunk;
+    char *cur;
+    char *end;
+    size_t held;
+} Mm0DeclStore;
+
+typedef struct {
+    Mm0DeclChunk *chunk;
+    char *cur;
+} Mm0DeclMark;
+
+#define MMK_DECL_CHUNK_FIRST ((size_t)16 << 10)
+#define MMK_DECL_CHUNK_NEXT  ((size_t)32 << 10)
+
+static inline void mmk_decl_store_init(Mm0DeclStore *s) {
+    *s = (Mm0DeclStore){0};
+}
+
+static inline void mmk_decl_store_free(Mm0DeclStore *s) {
+    for (Mm0DeclChunk *c = s->chunk; c;) {
+        Mm0DeclChunk *prev = c->prev;
+        free(c);
+        c = prev;
+    }
+    *s = (Mm0DeclStore){0};
+}
+
+static inline Mm0DeclMark mmk_decl_store_mark(const Mm0DeclStore *s) {
+    return (Mm0DeclMark){s->chunk, s->cur};
+}
+
+static inline void mmk_decl_store_reset(Mm0DeclStore *s, Mm0DeclMark m) {
+    while (s->chunk != m.chunk) {
+        Mm0DeclChunk *c = s->chunk;
+        s->chunk = c->prev;
+        s->held -= c->size;
+        free(c);
+    }
+    s->cur = m.cur;
+    s->end = s->chunk ? (char *)s->chunk->data + s->chunk->size : NULL;
+}
+
+static void *mmk_decl_store_alloc_slow(Mm0DeclStore *s, size_t bytes) {
+    size_t want = s->chunk ? MMK_DECL_CHUNK_NEXT : MMK_DECL_CHUNK_FIRST;
+    if (want < bytes) want = bytes;
+    if (want > SIZE_MAX - sizeof(Mm0DeclChunk)) return NULL;
+    Mm0DeclChunk *c = (Mm0DeclChunk *)malloc(sizeof(Mm0DeclChunk) + want);
+    if (!c) return NULL;
+    c->prev = s->chunk;
+    c->size = want;
+    s->chunk = c;
+    s->held += want;
+    s->cur = (char *)c->data + bytes;
+    s->end = (char *)c->data + want;
+    return c->data;
+}
+
+static inline void *mmk_decl_store_alloc(Mm0DeclStore *s, size_t bytes, size_t align) {
+    uintptr_t mask = align - 1u;
+    uintptr_t p = ((uintptr_t)s->cur + mask) & ~mask;
+    if (__builtin_expect(s->cur != NULL && p <= (uintptr_t)s->end &&
+                         (size_t)((uintptr_t)s->end - p) >= bytes, 1)) {
+        s->cur = (char *)(p + bytes);
+        return (void *)p;
+    }
+    return mmk_decl_store_alloc_slow(s, bytes);
+}
+
 static Mm0Arena *g_mmk_store = NULL;       /* per-statement MbExpr store */
-static Mm0Arena *g_mmk_decl_store = NULL;  /* declaration-lifetime store */
+static Mm0DeclStore *g_mmk_decl_store = NULL;  /* declaration-lifetime store (bounded chunks) */
 static Mm0ThmInodeNode **g_mmk_thm_inode_head = NULL; /* GC root list for hole-mode Deps */
 
-static inline Mm0Arena *mmk_store(void) {
+RC_HOT_INLINE Mm0Arena *mmk_store(void) {
     if (__builtin_expect(!g_mmk_store, 0))
         rc_refinement_fail("MM0 host view called without active expression store");
     return g_mmk_store;
 }
 
-static inline Mm0Arena *mmk_decl_store(void) {
+static inline Mm0DeclStore *mmk_decl_store(void) {
     if (__builtin_expect(!g_mmk_decl_store, 0))
         rc_refinement_fail("MM0 host view called without active declaration store");
     return g_mmk_decl_store;
 }
 
-static inline uint64_t mmk_deps_to_u64(T *x) {
-    uint64_t v = 0;
-    if (__builtin_expect(!rc_bn_to_u64(x, &v) || (v & ~MMB_TYPE_DEPS_MASK), 0))
-        rc_refinement_fail("MMB dependency mask exceeds 55 bits");
-    return v;
+RC_HOT_INLINE uint64_t mmk_deps_to_u64(T *x) {
+    if (__builtin_expect(RC_IS_IMM(x), 1)) {
+        uint64_t v = RC_IMM_VAL(x);
+        if (__builtin_expect((v & ~MMB_TYPE_DEPS_MASK) != 0u, 0))
+            rc_refinement_fail("MMB dependency mask exceeds 55 bits");
+        return v;
+    }
+    rc_refinement_fail("MMB dependency mask exceeds 55 bits");
 }
 
-static inline uint64_t mmk_ptr_tag(const void *p, uint64_t tag3) {
+RC_HOT_INLINE uint64_t mmk_ptr_tag(const void *p, uint64_t tag3) {
     uintptr_t u = (uintptr_t)p;
     if (__builtin_expect((u & 7u) != 0u || (u >> 60) != 0u, 0))
         rc_refinement_fail("unaligned or out-of-range host pointer");
     return (uint64_t)u | tag3;
 }
 
-static inline void *mmk_ptr_untag(uint64_t v) {
+RC_HOT_INLINE void *mmk_ptr_untag(uint64_t v) {
     return (void *)(uintptr_t)(v & ~UINT64_C(7));
 }
 
@@ -146,13 +225,13 @@ static inline T *mmk_sortmods_kid(T *x, int i) {
 
 /* ── Deps: zero-alloc IdSet directly when hs == ns.nil (C_ns_node != C_deps, ns.nil static),
  *    interned C_deps node only when hs is non-empty (hole mode). */
-static inline T *mmk_deps_kid(T *x, int i) {
+RC_HOT_INLINE T *mmk_deps_kid(T *x, int i) {
     if (__builtin_expect(RC_IS_INODE(x) && RC_TAG_intern(x) == C_deps, 0))
         return RC_KID_intern(x, i);
     return i == 0 ? x : RC_NUL_symbolic(C_ns_nil);
 }
 
-static inline T *mmk_deps_mk2(uint16_t c, T *axs, T *hs) {
+RC_HOT_INLINE T *mmk_deps_mk2(uint16_t c, T *axs, T *hs) {
     if (__builtin_expect(hs == RC_NUL_symbolic(C_ns_nil), 1))
         return axs;
     return RC_MK2_intern(c, axs, hs);
@@ -185,7 +264,7 @@ static inline T *mmk_deps_mk2(uint16_t c, T *axs, T *hs) {
 #define RC_EQ_s_HoleTrie(a, b)              ((a) == (b))
 
 /* ── MbTy & MbTyList: compact uint32_t stream (1 word when deps < 2^23, 3 words escape) */
-static inline uint64_t mmk_mbty_decode(const uint32_t *p) {
+RC_HOT_INLINE uint64_t mmk_mbty_decode(const uint32_t *p) {
     uint32_t w = *p;
     if (__builtin_expect((w & 1u) == 0u, 1)) {
         uint64_t bnd  = (uint64_t)(w >> 31) << 63;
@@ -210,8 +289,18 @@ static inline size_t mmk_mbty_write(uint32_t *dst, uint64_t raw) {
     return 3u;
 }
 
-static inline T *mmk_mbty_kid(T *x, int i) {
-    uint64_t w = mmk_mbty_decode((const uint32_t *)(uintptr_t)RC_IMM_VAL(x));
+RC_HOT_INLINE T *mmk_mbty_kid(T *x, int i) {
+    const uint32_t *p = (const uint32_t *)(uintptr_t)RC_IMM_VAL(x);
+    uint32_t w0 = *p;
+    if (__builtin_expect((w0 & 1u) == 0u, 1)) {
+        switch (i) {
+        case 0: return (w0 & (UINT32_C(1) << 31)) ? RC_NUL_symbolic(C_bool_t) : RC_NUL_symbolic(C_bool_f);
+        case 1: return RC_IMM((uint64_t)((w0 >> 24) & 0x7Fu));
+        case 2: return RC_IMM((uint64_t)((w0 >> 1) & 0x7FFFFFu));
+        default: rc_refinement_fail("bad MbTy kid");
+        }
+    }
+    uint64_t w = (uint64_t)p[1] | ((uint64_t)p[2] << 32);
     switch (i) {
     case 0: return (w & MMB_TYPE_BOUND_BIT) ? RC_NUL_symbolic(C_bool_t) : RC_NUL_symbolic(C_bool_f);
     case 1: return RC_IMM(MMB_TYPE_SORT(w));
@@ -227,7 +316,7 @@ static inline T *mmk_mbty_mk3(uint16_t c, T *b, T *s, T *d) {
     uint64_t deps = mmk_deps_to_u64(d);
     uint64_t raw = bnd | (sort << 56) | deps;
     size_t nw = deps < (UINT64_C(1) << 23) ? 1u : 3u;
-    uint32_t *slot = (uint32_t *)mm0_arena_alloc(mmk_decl_store(), nw * sizeof(uint32_t));
+    uint32_t *slot = (uint32_t *)mmk_decl_store_alloc(mmk_decl_store(), nw * sizeof(uint32_t), sizeof(uint32_t));
     if (__builtin_expect(!slot, 0))
         rc_refinement_fail("out of memory in MM0 declaration store");
     mmk_mbty_write(slot, raw);
@@ -246,12 +335,12 @@ static inline T *mmk_mbty_mk3(uint16_t c, T *b, T *s, T *d) {
 #define RC_DIAG_s_MbTy(x)                   ((void)(x), false)
 #define RC_EQ_s_MbTy(a, b)                  ((a) == (b))
 
-static inline uint16_t mmk_mbtylist_tag(T *x) {
+RC_HOT_INLINE uint16_t mmk_mbtylist_tag(T *x) {
     const uint32_t *p = (const uint32_t *)(uintptr_t)RC_IMM_VAL(x);
     return (*p == MMK_TY_SENTINEL32) ? (uint16_t)C_mts_nil : (uint16_t)C_mts_cons;
 }
 
-static inline T *mmk_mbtylist_kid(T *x, int i) {
+RC_HOT_INLINE T *mmk_mbtylist_kid(T *x, int i) {
     if (i == 0) return x;
     const uint32_t *p = (const uint32_t *)(uintptr_t)RC_IMM_VAL(x);
     return RC_IMM((uintptr_t)(p + ((*p & 1u) == 0u ? 1 : 3)));
@@ -301,12 +390,19 @@ static inline size_t mmk_ucmd_write16(uint16_t *dst, uint32_t packed32) {
     return 3u;
 }
 
-static inline uint16_t mmk_ucmd_tag(T *x) {
+RC_HOT_INLINE uint16_t mmk_ucmd_tag(T *x) {
+    uint64_t t = RC_IMM_VAL(x) & 7u;
+#if (C_uc_term_save == C_uc_term + 1) && (C_uc_ref == C_uc_term + 2) && \
+    (C_uc_dummy == C_uc_term + 3) && (C_uc_hyp == C_uc_term + 4) && \
+    (C_uc_bad == C_uc_term + 5) && (C_uc_err == C_uc_term + 6)
+    return __builtin_expect(t != 0u, 1) ? (uint16_t)(C_uc_term - 1u + t) : (uint16_t)C_uc_err;
+#else
     static const uint16_t map[8] = {
         C_uc_err, C_uc_term, C_uc_term_save, C_uc_ref,
         C_uc_dummy, C_uc_hyp, C_uc_bad, C_uc_err
     };
-    return map[RC_IMM_VAL(x) & 7u];
+    return map[t];
+#endif
 }
 
 #define RC_HOST_VIEW_UCmd 1
@@ -322,12 +418,12 @@ static inline uint16_t mmk_ucmd_tag(T *x) {
 #define RC_DIAG_s_UCmd(x)                   ((void)(x), false)
 #define RC_EQ_s_UCmd(a, b)                  ((a) == (b))
 
-static inline uint16_t mmk_ucmdlist_tag(T *x) {
+RC_HOT_INLINE uint16_t mmk_ucmdlist_tag(T *x) {
     const uint16_t *p = (const uint16_t *)(uintptr_t)RC_IMM_VAL(x);
     return (*p == 0u) ? (uint16_t)C_ucs_nil : (uint16_t)C_ucs_cons;
 }
 
-static inline T *mmk_ucmdlist_kid(T *x, int i) {
+RC_HOT_INLINE T *mmk_ucmdlist_kid(T *x, int i) {
     const uint16_t *p = (const uint16_t *)(uintptr_t)RC_IMM_VAL(x);
     uint16_t w = *p;
     if (__builtin_expect((w & 7u) != 0u, 1))
@@ -373,12 +469,12 @@ static inline uint64_t mmk_pack_cmd(uint16_t ctor, uint64_t data) {
 #define RC_DIAG_s_PCmd(x)                   ((void)(x), false)
 #define RC_EQ_s_PCmd(a, b)                  ((a) == (b))
 
-static inline uint16_t mmk_pcmdlist_tag(T *x) {
+RC_HOT_INLINE uint16_t mmk_pcmdlist_tag(T *x) {
     const uint64_t *p = (const uint64_t *)RC_HOST_PTR(x);
     return (*p == 0u) ? (uint16_t)C_pcs_nil : (uint16_t)C_pcs_cons;
 }
 
-static inline T *mmk_pcmdlist_kid(T *x, int i) {
+RC_HOT_INLINE T *mmk_pcmdlist_kid(T *x, int i) {
     const uint64_t *p = (const uint64_t *)RC_HOST_PTR(x);
     return i == 0 ? RC_IMM(*p) : RC_HOST_VAL((void *)(p + 1));
 }
@@ -402,13 +498,13 @@ static inline T *mmk_pcmdlist_mk2(uint16_t c, T *h, T *rest) {
 
 /* ── TermEntry & ThmEntry: compact structs in decl_store (Phase A) + interned
  *    te.sem / ke.sem nodes (Phase B) + static te.absent / ke.absent. ────────── */
-static inline uint16_t mmk_termentry_tag(T *x) {
+RC_HOT_INLINE uint16_t mmk_termentry_tag(T *x) {
     if (__builtin_expect(RC_IS_HOST(x), 1)) return (uint16_t)C_te_entry;
     if (RC_IS_INODE(x)) return (uint16_t)C_te_sem;
     return (uint16_t)C_te_absent;
 }
 
-static inline T *mmk_termentry_kid(T *x, int i) {
+RC_HOT_INLINE T *mmk_termentry_kid(T *x, int i) {
     if (__builtin_expect(RC_IS_HOST(x), 1)) {
         const Mm0TermEntryView *v = (const Mm0TermEntryView *)RC_HOST_PTR(x);
         switch (i) {
@@ -427,7 +523,7 @@ static inline T *mmk_termentry_kid(T *x, int i) {
 
 static inline T *mmk_termentry_mk6(uint16_t c, T *a0, T *a1, T *a2, T *a3, T *a4, T *a5) {
     (void)c;
-    Mm0TermEntryView *v = (Mm0TermEntryView *)mm0_arena_alloc(mmk_decl_store(), sizeof *v);
+    Mm0TermEntryView *v = (Mm0TermEntryView *)mmk_decl_store_alloc(mmk_decl_store(), sizeof *v, 8u);
     if (__builtin_expect(!v, 0))
         rc_refinement_fail("out of memory in MM0 declaration store");
     v->nargs = (uint32_t)RC_IMM_VAL(a0);
@@ -453,13 +549,13 @@ static inline T *mmk_termentry_mk6(uint16_t c, T *a0, T *a1, T *a2, T *a3, T *a4
 #define RC_DIAG_s_TermEntry(x)              ((void)(x), false)
 #define RC_EQ_s_TermEntry(a, b)             ((a) == (b))
 
-static inline uint16_t mmk_thmentry_tag(T *x) {
+RC_HOT_INLINE uint16_t mmk_thmentry_tag(T *x) {
     if (__builtin_expect(RC_IS_HOST(x), 1)) return (uint16_t)C_ke_entry;
     if (RC_IS_INODE(x)) return (uint16_t)C_ke_sem;
     return (uint16_t)C_ke_absent;
 }
 
-static inline T *mmk_thmentry_kid(T *x, int i) {
+RC_HOT_INLINE T *mmk_thmentry_kid(T *x, int i) {
     if (__builtin_expect(RC_IS_HOST(x), 1)) {
         const Mm0ThmEntryView *v = (const Mm0ThmEntryView *)RC_HOST_PTR(x);
         switch (i) {
@@ -479,7 +575,7 @@ static inline T *mmk_thmentry_kid(T *x, int i) {
 static inline T *mmk_thmentry_mk6(uint16_t c, T *a0, T *a1, T *a2, T *a3, T *a4, T *a5) {
     if (c == C_ke_sem)
         return RC_MK6_intern(c, a0, a1, a2, a3, a4, a5);
-    Mm0ThmEntryView *v = (Mm0ThmEntryView *)mm0_arena_alloc(mmk_decl_store(), sizeof *v);
+    Mm0ThmEntryView *v = (Mm0ThmEntryView *)mmk_decl_store_alloc(mmk_decl_store(), sizeof *v, 8u);
     if (__builtin_expect(!v, 0))
         rc_refinement_fail("out of memory in MM0 declaration store");
     v->nargs = (uint32_t)RC_IMM_VAL(a0);
@@ -490,7 +586,7 @@ static inline T *mmk_thmentry_mk6(uint16_t c, T *a0, T *a1, T *a2, T *a3, T *a4,
     v->ucmds = a2;
     v->deps = a4;
     if (__builtin_expect(RC_IS_INODE(a4) && g_mmk_thm_inode_head != NULL, 0)) {
-        Mm0ThmInodeNode *nd = (Mm0ThmInodeNode *)mm0_arena_alloc(mmk_decl_store(), sizeof *nd);
+        Mm0ThmInodeNode *nd = (Mm0ThmInodeNode *)mmk_decl_store_alloc(mmk_decl_store(), sizeof *nd, 8u);
         if (__builtin_expect(!nd, 0))
             rc_refinement_fail("out of memory in MM0 declaration store");
         nd->deps = a4;
@@ -528,12 +624,12 @@ static inline T *mmk_thmentry_mk6(uint16_t c, T *a0, T *a1, T *a2, T *a3, T *a4,
 #define RC_EQ_s_MbSlot(a, b)                ((a) == (b))
 
 /* ── UHeapEntry: zero-alloc RC_HOST_VAL(e) for uh.arg(e), RC_IMM(p) for uh.saved(e) */
-static inline T *mmk_uheap_mk1(uint16_t c, T *e) {
+RC_HOT_INLINE T *mmk_uheap_mk1(uint16_t c, T *e) {
     if (c == C_uh_arg) return e;
     return RC_IMM(mmk_ptr_tag(RC_HOST_PTR(e), 0u));
 }
 
-static inline T *mmk_uheap_kid(T *x, int i) {
+RC_HOT_INLINE T *mmk_uheap_kid(T *x, int i) {
     (void)i;
     if (RC_IS_HOST(x)) return x;
     return RC_HOST_VAL(mmk_ptr_untag(RC_IMM_VAL(x)));
@@ -557,38 +653,41 @@ static inline T *mmk_uheap_kid(T *x, int i) {
  *    interned RC_MK1_intern for c.term(te.sem/te.absent) and c.thm(ke.sem) so
  *    semantic entries survive rc_runtime_reset() and are GC-traced by rc_table_mark;
  *    young rc_mk1 only for c.slot(proof/conv/coconv). */
-static inline uint16_t mmk_cell_tag(T *x) {
+RC_HOT_INLINE uint16_t mmk_cell_tag(T *x) {
     if (__builtin_expect(RC_IS_IMM(x), 1)) {
-        static const uint16_t map[8] = {
-            C_c_sort, C_c_slot, C_c_uheap, C_c_uheap,
-            C_c_term, C_c_thm,  C_c_thm,   C_c_none
-        };
-        return map[RC_IMM_VAL(x) & 7u];
+        uint64_t t = RC_IMM_VAL(x) & 7u;
+        if (t == 2u || t == 3u) return (uint16_t)C_c_uheap;
+        if (t == 1u) return (uint16_t)C_c_slot;
+        if (t == 4u) return (uint16_t)C_c_term;
+        if (t == 5u || t == 6u) return (uint16_t)C_c_thm;
+        return t == 0u ? (uint16_t)C_c_sort : (uint16_t)C_c_none;
     }
     if (RC_IS_INODE(x)) return RC_TAG_intern(x);
     return x->tag;
 }
 
-static inline T *mmk_cell_kid(T *x, int i) {
+RC_HOT_INLINE T *mmk_cell_kid(T *x, int i) {
     (void)i;
     if (__builtin_expect(RC_IS_IMM(x), 1)) {
         uint64_t v = RC_IMM_VAL(x);
-        switch (v & 7u) {
-        case 0u: return RC_IMM(v >> 3);                             /* SortMods */
-        case 1u: return RC_HOST_VAL(mmk_ptr_untag(v));              /* sl.expr(e) */
-        case 2u: return RC_HOST_VAL(mmk_ptr_untag(v));              /* uh.arg(e) */
-        case 3u: return RC_IMM(v & ~UINT64_C(7));                   /* uh.saved(e) */
-        case 4u: return RC_HOST_VAL(mmk_ptr_untag(v));              /* TermEntry te.entry */
-        case 5u: return RC_HOST_VAL(mmk_ptr_untag(v));              /* ThmEntry ke.entry */
-        case 6u: return RC_NUL_symbolic(C_ke_absent);               /* ThmEntry ke.absent */
-        default: rc_refinement_fail("bad Cell tag");
-        }
+        uint64_t t = v & 7u;
+        /* cases 1 (sl.expr), 2 (uh.arg), 4 (TermEntry), 5 (ThmEntry) share the exact host-ptr encoding */
+        if (__builtin_expect(((1u << t) & 0x36u) != 0u, 1))
+            return RC_HOST_VAL(mmk_ptr_untag(v));
+        if (t == 3u) return RC_IMM(v & ~UINT64_C(7));               /* uh.saved(e) */
+        if (t == 0u) return RC_IMM(v >> 3);                         /* SortMods */
+        if (t == 6u) return RC_NUL_symbolic(C_ke_absent);           /* ThmEntry ke.absent */
+        rc_refinement_fail("bad Cell tag");
     }
     if (RC_IS_INODE(x)) return RC_KID_intern(x, 0);
     return x->k[0];
 }
 
-static inline T *mmk_cell_mk1(uint16_t c, T *a) {
+static RC_COLD __attribute__((noinline)) T *mmk_cell_mk1_intern_cold(uint16_t c, T *a) {
+    return RC_MK1_intern(c, a);
+}
+
+RC_HOT_INLINE T *mmk_cell_mk1(uint16_t c, T *a) {
     if (c == C_c_slot) {
         if (__builtin_expect(RC_IS_HOST(a), 1))
             return RC_IMM(mmk_ptr_tag(RC_HOST_PTR(a), 1u));
@@ -603,13 +702,13 @@ static inline T *mmk_cell_mk1(uint16_t c, T *a) {
     if (c == C_c_term) {
         if (__builtin_expect(RC_IS_HOST(a), 1))
             return RC_IMM(mmk_ptr_tag(RC_HOST_PTR(a), 4u));
-        return RC_MK1_intern(c, a);
+        return mmk_cell_mk1_intern_cold(c, a);
     }
     if (c == C_c_thm) {
         if (__builtin_expect(RC_IS_HOST(a), 1))
             return RC_IMM(mmk_ptr_tag(RC_HOST_PTR(a), 5u));
         if (RC_IS_INODE(a))
-            return RC_MK1_intern(c, a);
+            return mmk_cell_mk1_intern_cold(c, a);
         return RC_IMM(6u);
     }
     return rc_mk1(c, a);
@@ -630,7 +729,7 @@ static inline T *mmk_cell_mk1(uint16_t c, T *a) {
 
 /* ── MbExprList: hybrid zero-copy view onto NULL-terminated &e->args[i] slices
  *    plus young-heap rc_mk2 cons cells for dynamically built lists (ustack/hyps/args). */
-static inline uint16_t mmk_mbelist_tag(T *x) {
+RC_HOT_INLINE uint16_t mmk_mbelist_tag(T *x) {
     if (RC_IS_HOST(x)) {
         Mm0MbExpr *const *p = (Mm0MbExpr *const *)RC_HOST_PTR(x);
         return *p ? (uint16_t)C_mbe_cons : (uint16_t)C_mbe_nil;
@@ -638,7 +737,7 @@ static inline uint16_t mmk_mbelist_tag(T *x) {
     return x->tag;
 }
 
-static inline T *mmk_mbelist_kid(T *x, int i) {
+RC_HOT_INLINE T *mmk_mbelist_kid(T *x, int i) {
     if (RC_IS_HOST(x)) {
         Mm0MbExpr *const *p = (Mm0MbExpr *const *)RC_HOST_PTR(x);
         return i == 0 ? RC_HOST_VAL((void *)p[0]) : RC_HOST_VAL((void *)(p + 1));
@@ -660,17 +759,17 @@ static inline T *mmk_mbelist_kid(T *x, int i) {
 #define RC_EQ_s_MbExprList(a, b)            ((a) == (b))
 
 /* ── MbExpr: direct zero-copy view of Mm0MbExpr* in Mm0Arena (allocation identity) */
-static inline uint16_t mmk_mbexpr_tag(T *x) {
+RC_HOT_INLINE uint16_t mmk_mbexpr_tag(T *x) {
     const Mm0MbExpr *e = (const Mm0MbExpr *)RC_HOST_PTR(x);
     return e->app ? (uint16_t)C_mb_app : (uint16_t)C_mb_var;
 }
 
-static inline T *mmk_mbexpr_kid(T *x, int i) {
+RC_HOT_INLINE T *mmk_mbexpr_kid(T *x, int i) {
     const Mm0MbExpr *e = (const Mm0MbExpr *)RC_HOST_PTR(x);
+    if (i == 0) return RC_IMM(e->alloc_id);
+    if (i == 1) return RC_IMM(e->id);
     if (!e->app) {
         switch (i) {
-        case 0: return RC_IMM(e->alloc_id);
-        case 1: return RC_IMM(e->id);
         case 2: return (e->type & MMB_TYPE_BOUND_BIT) ? RC_NUL_symbolic(C_bool_t) : RC_NUL_symbolic(C_bool_f);
         case 3: return RC_IMM(MMB_TYPE_SORT(e->type));
         case 4: return RC_IMM(e->type & MMB_TYPE_DEPS_MASK);
@@ -678,8 +777,6 @@ static inline T *mmk_mbexpr_kid(T *x, int i) {
         }
     } else {
         switch (i) {
-        case 0: return RC_IMM(e->alloc_id);
-        case 1: return RC_IMM(e->id);
         case 2: return RC_IMM(MMB_TYPE_SORT(e->type));
         case 3: return RC_IMM(e->type & MMB_TYPE_DEPS_MASK);
         case 4: return RC_HOST_VAL((void *)&e->args[0]);
@@ -688,59 +785,139 @@ static inline T *mmk_mbexpr_kid(T *x, int i) {
     }
 }
 
-static inline T *mmk_mbexpr_mk5(uint16_t c, T *a0, T *a1, T *a2, T *a3, T *a4) {
+static RC_COLD __attribute__((noinline)) T *mmk_mbexpr_mk_app_many(
+    Mm0Arena *arena, T *a0, T *a1, T *a2, T *a3,
+    Mm0MbExpr *s0, Mm0MbExpr *s1, Mm0MbExpr *s2, Mm0MbExpr *s3, T *rest) {
+    size_t n = 4u;
+    for (T *p = rest; mmk_mbelist_tag(p) == C_mbe_cons; p = mmk_mbelist_kid(p, 1))
+        ++n;
+    if (n > UINT16_MAX)
+        rc_refinement_fail("MMB term arity exceeds 65535");
+    Mm0MbExpr *e = (Mm0MbExpr *)mm0_arena_alloc(arena, sizeof(Mm0MbExpr) + (n + 1u) * sizeof(Mm0MbExpr *));
+    if (__builtin_expect(!e, 0))
+        rc_refinement_fail("out of memory in MM0 expression store");
+    uint64_t sort = RC_IMM_VAL(a2);
+    uint64_t deps = mmk_deps_to_u64(a3);
+    e->type = ((sort & 0x7Fu) << 56) | deps;
+    e->alloc_id = (uint32_t)RC_IMM_VAL(a0);
+    e->id = (uint32_t)RC_IMM_VAL(a1);
+    e->nargs = (uint16_t)n;
+    e->app = 1;
+    e->args[0] = s0; e->args[1] = s1; e->args[2] = s2; e->args[3] = s3;
+    size_t idx = 4u;
+    for (T *p = rest; mmk_mbelist_tag(p) == C_mbe_cons; p = mmk_mbelist_kid(p, 1))
+        e->args[idx++] = (Mm0MbExpr *)RC_HOST_PTR(mmk_mbelist_kid(p, 0));
+    e->args[n] = NULL;
+    return RC_HOST_VAL(e);
+}
+
+static inline T *mmk_mbexpr_mk_app(T *a0, T *a1, T *a2, T *a3, T *a4) {
     Mm0Arena *arena = mmk_store();
-    if (c == C_mb_app) {
-        Mm0MbExpr *small[8];
-        size_t n = 0;
-        T *cur = a4;
-        while (mmk_mbelist_tag(cur) == C_mbe_cons && n < 8u) {
-            small[n++] = (Mm0MbExpr *)RC_HOST_PTR(mmk_mbelist_kid(cur, 0));
+    Mm0MbExpr *s0 = NULL, *s1 = NULL, *s2 = NULL, *s3 = NULL;
+    size_t n = 0;
+    T *cur = a4;
+    if (__builtin_expect(!RC_IS_HOST(cur), 1)) {
+        if (cur->tag == C_mbe_cons) {
+            s0 = (Mm0MbExpr *)RC_HOST_PTR(cur->k[0]);
+            cur = cur->k[1];
+            n = 1u;
+            if (__builtin_expect(!RC_IS_HOST(cur), 1) && cur->tag == C_mbe_cons) {
+                s1 = (Mm0MbExpr *)RC_HOST_PTR(cur->k[0]);
+                cur = cur->k[1];
+                n = 2u;
+                if (__builtin_expect(mmk_mbelist_tag(cur) == C_mbe_cons, 0)) {
+                    s2 = (Mm0MbExpr *)RC_HOST_PTR(mmk_mbelist_kid(cur, 0));
+                    cur = mmk_mbelist_kid(cur, 1);
+                    n = 3u;
+                    if (mmk_mbelist_tag(cur) == C_mbe_cons) {
+                        s3 = (Mm0MbExpr *)RC_HOST_PTR(mmk_mbelist_kid(cur, 0));
+                        cur = mmk_mbelist_kid(cur, 1);
+                        n = 4u;
+                        if (__builtin_expect(mmk_mbelist_tag(cur) == C_mbe_cons, 0))
+                            return mmk_mbexpr_mk_app_many(arena, a0, a1, a2, a3, s0, s1, s2, s3, cur);
+                    }
+                }
+            } else if (__builtin_expect(RC_IS_HOST(cur) && mmk_mbelist_tag(cur) == C_mbe_cons, 0)) {
+                s1 = (Mm0MbExpr *)RC_HOST_PTR(mmk_mbelist_kid(cur, 0));
+                cur = mmk_mbelist_kid(cur, 1);
+                n = 2u;
+                if (mmk_mbelist_tag(cur) == C_mbe_cons) {
+                    s2 = (Mm0MbExpr *)RC_HOST_PTR(mmk_mbelist_kid(cur, 0));
+                    cur = mmk_mbelist_kid(cur, 1);
+                    n = 3u;
+                    if (mmk_mbelist_tag(cur) == C_mbe_cons) {
+                        s3 = (Mm0MbExpr *)RC_HOST_PTR(mmk_mbelist_kid(cur, 0));
+                        cur = mmk_mbelist_kid(cur, 1);
+                        n = 4u;
+                        if (mmk_mbelist_tag(cur) == C_mbe_cons)
+                            return mmk_mbexpr_mk_app_many(arena, a0, a1, a2, a3, s0, s1, s2, s3, cur);
+                    }
+                }
+            }
+        }
+    } else if (mmk_mbelist_tag(cur) == C_mbe_cons) {
+        s0 = (Mm0MbExpr *)RC_HOST_PTR(mmk_mbelist_kid(cur, 0));
+        cur = mmk_mbelist_kid(cur, 1);
+        n = 1u;
+        if (mmk_mbelist_tag(cur) == C_mbe_cons) {
+            s1 = (Mm0MbExpr *)RC_HOST_PTR(mmk_mbelist_kid(cur, 0));
             cur = mmk_mbelist_kid(cur, 1);
+            n = 2u;
+            if (mmk_mbelist_tag(cur) == C_mbe_cons) {
+                s2 = (Mm0MbExpr *)RC_HOST_PTR(mmk_mbelist_kid(cur, 0));
+                cur = mmk_mbelist_kid(cur, 1);
+                n = 3u;
+                if (mmk_mbelist_tag(cur) == C_mbe_cons) {
+                    s3 = (Mm0MbExpr *)RC_HOST_PTR(mmk_mbelist_kid(cur, 0));
+                    cur = mmk_mbelist_kid(cur, 1);
+                    n = 4u;
+                    if (mmk_mbelist_tag(cur) == C_mbe_cons)
+                        return mmk_mbexpr_mk_app_many(arena, a0, a1, a2, a3, s0, s1, s2, s3, cur);
+                }
+            }
         }
-        bool overflow = (mmk_mbelist_tag(cur) == C_mbe_cons);
-        if (__builtin_expect(overflow, 0)) {
-            for (T *p = cur; mmk_mbelist_tag(p) == C_mbe_cons; p = mmk_mbelist_kid(p, 1))
-                ++n;
-            if (n > UINT16_MAX)
-                rc_refinement_fail("MMB term arity exceeds 65535");
-        }
-        Mm0MbExpr *e = (Mm0MbExpr *)mm0_arena_alloc(arena, sizeof(Mm0MbExpr) + (n + 1u) * sizeof(Mm0MbExpr *));
-        if (__builtin_expect(!e, 0))
-            rc_refinement_fail("out of memory in MM0 expression store");
-        uint64_t sort = RC_IMM_VAL(a2);
-        uint64_t deps = mmk_deps_to_u64(a3);
-        e->type = ((sort & 0x7Fu) << 56) | deps;
-        e->alloc_id = (uint32_t)RC_IMM_VAL(a0);
-        e->id = (uint32_t)RC_IMM_VAL(a1);
-        e->nargs = (uint16_t)n;
-        e->app = 1;
-        if (__builtin_expect(!overflow, 1)) {
-            for (size_t i = 0; i < n; ++i) e->args[i] = small[i];
-        } else {
-            for (size_t i = 0; i < 8u; ++i) e->args[i] = small[i];
-            size_t idx = 8u;
-            for (T *p = cur; mmk_mbelist_tag(p) == C_mbe_cons; p = mmk_mbelist_kid(p, 1))
-                e->args[idx++] = (Mm0MbExpr *)RC_HOST_PTR(mmk_mbelist_kid(p, 0));
-        }
-        e->args[n] = NULL;
-        return RC_HOST_VAL(e);
     }
-    if (c == C_mb_var) {
-        Mm0MbExpr *e = (Mm0MbExpr *)mm0_arena_alloc(arena, sizeof(Mm0MbExpr) + sizeof(Mm0MbExpr *));
-        if (__builtin_expect(!e, 0))
-            rc_refinement_fail("out of memory in MM0 expression store");
-        uint64_t sort = RC_IMM_VAL(a3);
-        uint64_t deps = mmk_deps_to_u64(a4);
-        uint64_t bnd = (RC_TAG_symbolic(a2) == C_bool_t) ? MMB_TYPE_BOUND_BIT : 0u;
-        e->type = bnd | ((sort & 0x7Fu) << 56) | deps;
-        e->alloc_id = (uint32_t)RC_IMM_VAL(a0);
-        e->id = (uint32_t)RC_IMM_VAL(a1);
-        e->nargs = 0;
-        e->app = 0;
-        e->args[0] = NULL;
-        return RC_HOST_VAL(e);
+    Mm0MbExpr *e = (Mm0MbExpr *)mm0_arena_alloc(arena, sizeof(Mm0MbExpr) + (n + 1u) * sizeof(Mm0MbExpr *));
+    if (__builtin_expect(!e, 0))
+        rc_refinement_fail("out of memory in MM0 expression store");
+    uint64_t sort = RC_IMM_VAL(a2);
+    uint64_t deps = mmk_deps_to_u64(a3);
+    e->type = ((sort & 0x7Fu) << 56) | deps;
+    e->alloc_id = (uint32_t)RC_IMM_VAL(a0);
+    e->id = (uint32_t)RC_IMM_VAL(a1);
+    e->nargs = (uint16_t)n;
+    e->app = 1;
+    switch (n) {
+    case 4u: e->args[3] = s3; /* fallthrough */
+    case 3u: e->args[2] = s2; /* fallthrough */
+    case 2u: e->args[1] = s1; /* fallthrough */
+    case 1u: e->args[0] = s0; /* fallthrough */
+    default: break;
     }
+    e->args[n] = NULL;
+    return RC_HOST_VAL(e);
+}
+
+static inline T *mmk_mbexpr_mk_var(T *a0, T *a1, T *a2, T *a3, T *a4) {
+    Mm0Arena *arena = mmk_store();
+    Mm0MbExpr *e = (Mm0MbExpr *)mm0_arena_alloc(arena, sizeof(Mm0MbExpr) + sizeof(Mm0MbExpr *));
+    if (__builtin_expect(!e, 0))
+        rc_refinement_fail("out of memory in MM0 expression store");
+    uint64_t sort = RC_IMM_VAL(a3);
+    uint64_t deps = mmk_deps_to_u64(a4);
+    uint64_t bnd = (RC_TAG_symbolic(a2) == C_bool_t) ? MMB_TYPE_BOUND_BIT : 0u;
+    e->type = bnd | ((sort & 0x7Fu) << 56) | deps;
+    e->alloc_id = (uint32_t)RC_IMM_VAL(a0);
+    e->id = (uint32_t)RC_IMM_VAL(a1);
+    e->nargs = 0;
+    e->app = 0;
+    e->args[0] = NULL;
+    return RC_HOST_VAL(e);
+}
+
+RC_HOT_INLINE T *mmk_mbexpr_mk5(uint16_t c, T *a0, T *a1, T *a2, T *a3, T *a4) {
+    if (c == C_mb_app) return mmk_mbexpr_mk_app(a0, a1, a2, a3, a4);
+    if (c == C_mb_var) return mmk_mbexpr_mk_var(a0, a1, a2, a3, a4);
     rc_refinement_fail("bad MbExpr constructor");
 }
 

@@ -145,6 +145,7 @@ struct Aby {
     const UPair *flex;      /* postponed flexible-flexible pairs */
     ABlock *blocks;
     uint64_t steps, max_steps;
+    uint32_t depth_reached;
     bool out_of_steps;
     const HypE *facts;      /* the named facts */
     const HypE *dneg, *xm;  /* named facts of the classical shapes, if any */
@@ -2227,6 +2228,7 @@ static void search_body(MgElab *e, void *ctx) {
     a->stack_base = &base;
     Kont done = {k_done, NULL, NULL};
     for (uint32_t depth = 1; depth <= j->max_depth && !a->result && !a->out_of_steps; ++depth) {
+        a->depth_reached = depth;
         Mark m0 = mark(a);
         if (prove(a, j->goal, j->ctx, depth, &a->root, &done))
             break;
@@ -2377,20 +2379,14 @@ static void prove_body(MgElab *e, void *arg) {
 MgPf *mge_aby_prove(MgElab *e, const PfSt *g, const char *const *names, uint32_t count, MgAbyStats *stats) {
     MgStoreMark mark;
     bool marked = mg_store_mark(e->s, &mark);
-    AbyProve p = {.a = {.e = e, .max_steps = e->aby_max_steps ? e->aby_max_steps : 200000u, .goal = g},
+    uint32_t max_depth = e->aby_max_depth ? e->aby_max_depth : 8u;
+    uint64_t max_steps = e->aby_max_steps ? e->aby_max_steps : 200000u;
+    AbyProve p = {.a = {.e = e, .max_steps = max_steps, .goal = g},
                   .names = names, .count = count};
     /* a raise while setting up (no memory, a budget run out while a fact
      * is read) goes on after the cleanup, as it did before */
     int setup = mge_try_run(e, prove_body, &p);
     MgPf *result = setup || p.raised ? NULL : p.a.result;
-    if (stats) {
-        stats->steps = p.a.steps;
-        stats->out_of_steps = p.a.out_of_steps;
-        stats->facts = p.usable;
-        stats->unusable_facts = p.unusable;
-        stats->rejected = p.a.rejected;
-        stats->raised = setup ? setup : p.raised;
-    }
     free(p.open);
     free(p.cxs);
     free(p.hys);
@@ -2402,6 +2398,28 @@ MgPf *mge_aby_prove(MgElab *e, const PfSt *g, const char *const *names, uint32_t
             mg_store_release_keeping(e->s, &mark, &result);
         else
             mg_store_release(e->s, &mark);
+    }
+    if (stats) {
+        int raised = setup ? setup : p.raised;
+        MgAbyOutcome outcome;
+        if (result)
+            outcome = MG_ABY_PROVED;
+        else if (raised || p.a.result)
+            outcome = MG_ABY_ERROR;
+        else if (p.a.out_of_steps)
+            outcome = MG_ABY_EXHAUSTED_STEPS;
+        else
+            outcome = MG_ABY_EXHAUSTED_DEPTH;
+        stats->outcome = outcome;
+        stats->steps = p.a.steps;
+        stats->max_steps = max_steps;
+        stats->depth_reached = p.a.depth_reached;
+        stats->max_depth = max_depth;
+        stats->out_of_steps = (outcome == MG_ABY_EXHAUSTED_STEPS);
+        stats->facts = p.usable;
+        stats->unusable_facts = p.unusable;
+        stats->rejected = p.a.rejected;
+        stats->raised = raised;
     }
     if (setup)
         mge_raise_kind(e, setup);

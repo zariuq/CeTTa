@@ -2274,7 +2274,7 @@
 (block "table set" "tbl.set" (table-set) "proved" "tableSet_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version" (rules "tbl-set"))
 (block "table next" "tbl.next" (table-next) "proved" "tableNext_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version" (rules "tbl-next"))
 (block "expr equality" "expr.eq" (equal bool.t bool.f) "proved" "exprEq_binding (MM0/RuleModuleSemanticSoundness.lean + HOLLight/RuleModuleInterning.lean); trusted: rc_intern pointer identity" (rules "expr-eq-vv" "expr-eq-va" "expr-eq-av" "expr-eq-aa"))
-(memo "id set union" "ns.union" "proved" "memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model" (rules "ns-union"))
+(memo "deps union" "deps.union" "proved" "memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model" (rules "deps-union"))
 (memo "bitset single" "ds.single" "proved" "memo_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model" (rules "ds-single-z" "ds-single-0" "ds-single-1"))
 (memo "bitset mask" "ds.mask" "proved" "memo_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model" (rules "ds-mask-z" "ds-mask-0" "ds-mask-1"))
 (memo "sem subst" "sem.subst" "proved" "memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model" (rules "sem-subst-var" "sem-subst-app"))

@@ -12,7 +12,7 @@
 #define RC_REP_LIST(X) \
     X(SYMBOLIC, symbolic) X(RECORDS, records) X(NAT, nat) X(INTERN, intern) X(BYTES, bytes) X(TABLE, table) \
     X(UNARY, unary) X(WORD, word) X(BINARY, binary) X(SLICES, slices) X(PROMISE, promise) \
-    X(ATOMS, atoms)
+    X(ATOMS, atoms) X(SYMMAP, symmap)
 
 #define RC_REP_ID(name, view) RC_REP_##name,
 enum { RC_REP_LIST(RC_REP_ID) RC_REP_COUNT };

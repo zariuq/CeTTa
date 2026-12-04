@@ -160,6 +160,20 @@ to a subpattern of the left side, or of an earlier premise's target, is that mat
 tables and external representations).  A judgment answered by a block is inlined where it is called
 (outside check mode).
 
+Unboxed symbolic returns and multi-field state (outside --compact): deterministic procedures
+returning a symbolic sort of flat arity 1..6 get per-arity unboxed-return workers (RcBox1..RcBox6
+with uintptr_t tag and fields k0..k{n-1}, flattening one level of single-constructor symbolic
+product fields where the DAG has no constructor ambiguity), unboxed-argument continuations (uap*),
+product-state workers (pap*) that pass single-constructor 2..4-ary symbolic product arguments as
+separate parameters, and combined uap+pap continuations (upap*).  Direct self-tail calls lower to
+a loop (head_:) even inside unboxed workers; single-constructor sort DAG switches in unboxed workers
+elide redundant tag checks; nested LHS child chains with >= 2 live variables are CSE-bound; and
+acyclic leaf helpers, single-caller SCC loop continuations, and 1-level base-case peels of small
+direct-recursive helpers are marked RC_SMALL_INLINE (expanding to plain inline under -Os and
+RC_CHECK_NATIVE).  The canonical p{c} entry procedures keep their exact DAG switch structure for
+rulec_validate, and rc_nul is emitted const so tag reads on static nullary constructors fold at
+compile time.
+
 Trace (rc_trace_*): one 16-bit event per rule application in pre-order of the derivation, plus
   0xE000+j  constant judgment j            0xE800+j  memoised judgment j answered from its table
   0xF000+k  block k (in table order)       0xF800+k  law k
@@ -194,6 +208,9 @@ id), RC_KID_<rep>(x, i), RC_NUL_<rep>(c), RC_MK<n>_<rep>(c, ...).  Kinds:
   array-table TABLE LEAF NODE NONE
                             id tables TABLE next trie (a binary trie of cells keyed by the id's
                             digits) as arrays updated in place (rc_table.h)
+  symmap NIL NODE           finite maps (AA-tree NIL; NODE level key val left right) keyed by an
+                            interned bytes sort as open-addressed hash tables updated in place
+                            (rc_symmap.h); one such sort per module
   word CTOR BIT0 BIT1       words of bits as immediates: the sort's one constructor CTOR of w
                             children (1 <= w <= 62) of a bit sort whose only constructors are the
                             nullary BIT0, BIT1; the first child is the most significant bit
@@ -267,6 +284,10 @@ parameters of a binding row (constructor ids).  Nothing in it depends on a parti
   rc_table    id tables as arrays: get, put, set, next, empty; a table value names an array and
               its version, only the current version is accepted (a use after an update stops the
               run); cells are roots of the copying collector.
+  rc_symmap   finite maps keyed by interned byte strings as open-addressed hash tables updated in
+              place: lookup and put; a map value names a table and its version, only the current
+              version is accepted; stored heap values are roots of the copying collector and
+              unreachable maps may be reclaimed by rc_symmap_sweep.
   rc_bignat   naturals of any size: immediates below 2^62, interned little-endian magnitudes above
               (one value per number, so equal numbers are one word); order, successor, predecessor,
               sum, difference (0 below 0), product, exclusive or, low bits, packing; a number above
@@ -305,6 +326,7 @@ COMPONENT is one of
   (set-union CMP LT EQ GT)     rc_set_union over the comparator judgment CMP
   (set-remove CMP LT EQ GT)    rc_set_remove
   (table-get) (table-put) (table-set) (table-next) (table-empty)
+  (symmap-get NONE SOME) (symmap-put)
 and, over a binary natural sort, a word sort and a slices sort:
   (nat-push-bit)               J(b, n) = 2n + b      (nat-pred)          J(n) = n - 1, none for 0
   (nat-xor) (nat-or) (nat-and) (nat-andnot) (nat-multiply)
@@ -315,6 +337,7 @@ and, over a binary natural sort, a word sort and a slices sort:
   (bytes-length)               the number of bytes   (bytes-equal YES NO) equal contents
   (slice-to-bytes)             convert a slices value to an interned bytes value
   (bytes-take TAKEN NEED)      TAKEN (first n bytes) (the rest), NEED when n > length
+  (bytes-take-bytes)           intern the first n bytes of a slices value, or empty bytes when n > length
   (bytes-reject-byte B OK ERR REASON)
                                OK when byte B is absent; ERR REASON tail at first B
   (bytes-check-utf8 BADLO BADHI OK ERR BADWS BADUTF8)

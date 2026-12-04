@@ -27,6 +27,7 @@
 #include "native/rule_components/rc_order.c"
 #include "native/rule_components/rc_set.c"
 #include "native/rule_components/rc_table.c"
+#include "native/rule_components/rc_symmap.c"
 #include "native/rule_components/rc_bignat.c"
 #include "native/rule_components/rc_slices.c"
 #include "native/mm0_spec_module/generated/mm0s_module.c"
@@ -45,6 +46,8 @@ static bool mms_val_eq(const char *name, T *a, T *b) {
     if (!a || !b) return false;
     if (name && (!strcmp(name, "ws.math") || !strcmp(name, "bytes.drop-non-nl")))
         return rc_sl_equal(a, b);
+    if (name && !strcmp(name, "sm.put"))
+        return rc_symmap_tree_equiv(a, b);
     if (RC_IS_HEAP(a) && RC_IS_HEAP(b) && !(a->flags & RC_FLAG_BYTES) && !(b->flags & RC_FLAG_BYTES) && a->tag == b->tag) {
         if ((a->tag == C_bp_mk || a->tag == C_take_ok) && a->n == 2 && b->n == 2)
             return rc_sl_equal(a->k[0], b->k[0]) && rc_sl_equal(a->k[1], b->k[1]);

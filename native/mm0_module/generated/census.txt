@@ -72,7 +72,7 @@ justified blocks (the judgment's rules are the contract):
   table set              tbl.set                        1  proved   (table-set)                    tableSet_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version
   table next             tbl.next                       1  proved   (table-next)                   tableNext_readback (HOLLight/RuleModuleInterning.lean); trusted: rc_table.c; checked at run time: linear version
   expr equality          expr.eq                        4  proved   (equal bool.t bool.f)          exprEq_binding (MM0/RuleModuleSemanticSoundness.lean + HOLLight/RuleModuleInterning.lean); trusted: rc_intern pointer identity
-  id set union           ns.union                       1  proved   (memo)                         memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model
+  deps union             deps.union                     1  proved   (memo)                         memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model
   bitset single          ds.single                      3  proved   (memo)                         memo_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model
   bitset mask            ds.mask                        3  proved   (memo)                         memo_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model
   sem subst              sem.subst                      2  proved   (memo)                         memo2_sound (HOLLight/RuleModuleComponents.lean); trusted: rc_memo.c is the model

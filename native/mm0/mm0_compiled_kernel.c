@@ -357,23 +357,8 @@ static inline uint32_t mmk_pack_ucmd_word(uint64_t op, uint64_t data) {
     return mmk_pack_ucmd32(C_uc_bad, 0u);
 }
 
-static char *g_mmk_pack_cur = NULL;
-static char *g_mmk_pack_end = NULL;
-
-static void *mmk_decl_pack_alloc(size_t bytes, size_t align) {
-    if (bytes >= 1024u)
-        return mm0_arena_alloc(mmk_decl_store(), bytes);
-    uintptr_t p = ((uintptr_t)g_mmk_pack_cur + (align - 1u)) & ~(uintptr_t)(align - 1u);
-    if (!g_mmk_pack_cur || (uintptr_t)g_mmk_pack_end < p || (size_t)((uintptr_t)g_mmk_pack_end - p) < bytes) {
-        size_t slab = 4096u;
-        char *buf = (char *)mm0_arena_alloc(mmk_decl_store(), slab);
-        if (!buf) return NULL;
-        g_mmk_pack_cur = buf;
-        g_mmk_pack_end = buf + slab;
-        p = ((uintptr_t)g_mmk_pack_cur + (align - 1u)) & ~(uintptr_t)(align - 1u);
-    }
-    g_mmk_pack_cur = (char *)(p + bytes);
-    return (void *)p;
+static inline void *mmk_decl_pack_alloc(size_t bytes, size_t align) {
+    return mmk_decl_store_alloc(mmk_decl_store(), bytes, align);
 }
 
 /* Convert MMBStream's MMBTypeWords into a compact uint32_t MbTyList host view in decl_store.
@@ -679,7 +664,7 @@ static T *mmk_idset_from_array(const uint32_t *ids, uint32_t n) {
 struct Mm0CompiledSession {
     RcKhClient client;
     RcHoleLedger *ledger;
-    Mm0Arena decl_store;
+    Mm0DeclStore decl_store;
     Mm0ThmInodeNode *thm_inode_head;
     T *st, *tt, *kt, *ht;
     bool has_thy;
@@ -719,8 +704,8 @@ typedef struct {
     T *thy;
     T *st, *tt, *kt, *ht;
     Mm0Arena store;
-    Mm0Arena decl_store;
-    Mm0ArenaMark decl_mark;
+    Mm0DeclStore decl_store;
+    Mm0DeclMark decl_mark;
     Mm0ThmInodeNode *thm_inode_head;
     Mm0ThmInodeNode *saved_sess_inode_head;
     Mm0Spec *spec;
@@ -858,10 +843,10 @@ static Mm0Status mm0_load_mmb_compiled_impl(Mm0CompiledSession *sess, Mm0Theory 
     ctx.session = sess;
     mm0_arena_init(&ctx.store);
     if (sess) {
-        ctx.decl_mark = mm0_arena_mark(&sess->decl_store);
+        ctx.decl_mark = mmk_decl_store_mark(&sess->decl_store);
         ctx.saved_sess_inode_head = sess->thm_inode_head;
     } else {
-        mm0_arena_init(&ctx.decl_store);
+        mmk_decl_store_init(&ctx.decl_store);
     }
 
     const RcInstanceApi *R = &cetta_mmb_reader;
@@ -1006,7 +991,6 @@ static Mm0Status mm0_load_mmb_compiled_impl(Mm0CompiledSession *sess, Mm0Theory 
     uint64_t off = p_proof;
     g_mmk_store = &ctx.store;
     g_mmk_decl_store = sess ? &sess->decl_store : &ctx.decl_store;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
     g_mmk_thm_inode_head = sess ? &sess->thm_inode_head : &ctx.thm_inode_head;
     for (;;) {
         ctx.cur_stmt_off = (int64_t)off;
@@ -1319,7 +1303,6 @@ static Mm0Status mm0_load_mmb_compiled_impl(Mm0CompiledSession *sess, Mm0Theory 
     }
     g_mmk_store = NULL;
     g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
     g_mmk_thm_inode_head = NULL;
     free(ctx.pending_holes);
     ctx.pending_holes = NULL;
@@ -1331,7 +1314,7 @@ static Mm0Status mm0_load_mmb_compiled_impl(Mm0CompiledSession *sess, Mm0Theory 
     mm0_mmb_retainer_free(ctx.retainer);
     mm0_arena_free(&ctx.store);
     if (!sess)
-        mm0_arena_free(&ctx.decl_store);
+        mmk_decl_store_free(&ctx.decl_store);
     mmk_retain_active_tables_locked(NULL, NULL, NULL);
     if (ctx.client_reg) {
         rc_kh_unregister_client_locked(&ctx.temp_client);
@@ -1358,7 +1341,6 @@ static Mm0Status mm0_load_mmb_compiled_impl(Mm0CompiledSession *sess, Mm0Theory 
 cleanup_fail:
     g_mmk_store = NULL;
     g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
     g_mmk_thm_inode_head = NULL;
     free(ctx.pending_holes);
     ctx.pending_holes = NULL;
@@ -1380,9 +1362,9 @@ cleanup_fail:
     mm0_arena_free(&ctx.store);
     if (sess) {
         sess->thm_inode_head = ctx.saved_sess_inode_head;
-        mm0_arena_reset(&sess->decl_store, ctx.decl_mark);
+        mmk_decl_store_reset(&sess->decl_store, ctx.decl_mark);
     } else {
-        mm0_arena_free(&ctx.decl_store);
+        mmk_decl_store_free(&ctx.decl_store);
     }
     mm0_theory_rollback(theory, 0, ctx.theory_start);
     if (ctx.err->status == MM0_OK)
@@ -1516,7 +1498,7 @@ Mm0CompiledSession *mm0_compiled_session_new(RcHoleLedger *ledger) {
     if (!s) return NULL;
     s->ledger = ledger;
     s->next_hole_id = MM0_HOLE_ID_BASE;
-    mm0_arena_init(&s->decl_store);
+    mmk_decl_store_init(&s->decl_store);
     rc_kh_lock();
     s->next_sess = g_mmk_sessions;
     g_mmk_sessions = s;
@@ -1540,7 +1522,7 @@ void mm0_compiled_session_free(Mm0CompiledSession *sess) {
     if (g_kh_clients)
         mmk_retain_active_tables_locked(NULL, NULL, NULL);
     rc_kh_unlock();
-    mm0_arena_free(&sess->decl_store);
+    mmk_decl_store_free(&sess->decl_store);
     free(sess);
 }
 
@@ -1562,7 +1544,6 @@ Mm0ThmVerdict mm0_compiled_session_thm_verdict(Mm0CompiledSession *sess, uint32_
     rc_kh_lock();
     if (setjmp(rc_kh_jmp)) {
         g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
         rc_kh_finish_locked(true);
         rc_kh_unlock();
         return MM0_VERDICT_ABSENT;
@@ -1578,7 +1559,6 @@ Mm0ThmVerdict mm0_compiled_session_thm_verdict(Mm0CompiledSession *sess, uint32_
     T *mk[2];
     if (!meta || rc_view(S_ThmMeta, meta, mk) != C_tm_meta) {
         g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
         rc_kh_finish_locked(false);
         rc_kh_unlock();
         return MM0_VERDICT_ABSENT;
@@ -1587,7 +1567,6 @@ Mm0ThmVerdict mm0_compiled_session_thm_verdict(Mm0CompiledSession *sess, uint32_
     T *dk[2];
     if (rc_view(S_Deps, mk[1], dk) != C_deps) {
         g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
         rc_kh_finish_locked(false);
         rc_kh_unlock();
         return MM0_VERDICT_ABSENT;
@@ -1626,7 +1605,6 @@ Mm0ThmVerdict mm0_compiled_session_thm_verdict(Mm0CompiledSession *sess, uint32_
     free(axs);
     free(hs);
     g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
     rc_kh_finish_locked(false);
     rc_kh_unlock();
     return verdict;
@@ -1641,7 +1619,6 @@ bool mm0_compiled_session_admit_hole(Mm0CompiledSession *sess, const char *name,
     if (setjmp(rc_kh_jmp)) {
         sess->thm_inode_head = saved_inode_head;
         g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
         g_mmk_thm_inode_head = NULL;
         rc_kh_finish_locked(true);
         rc_kh_unlock();
@@ -1666,7 +1643,6 @@ bool mm0_compiled_session_admit_hole(Mm0CompiledSession *sess, const char *name,
         if (!thy) {
             sess->thm_inode_head = saved_inode_head;
             g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
             g_mmk_thm_inode_head = NULL;
             rc_kh_finish_locked(true);
             rc_kh_unlock();
@@ -1687,7 +1663,6 @@ bool mm0_compiled_session_admit_hole(Mm0CompiledSession *sess, const char *name,
     if (!res || RC_TAG_symbolic(res) != C_tres_ok) {
         sess->thm_inode_head = saved_inode_head;
         g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
         g_mmk_thm_inode_head = NULL;
         rc_kh_finish_locked(true);
         rc_kh_unlock();
@@ -1706,7 +1681,6 @@ bool mm0_compiled_session_admit_hole(Mm0CompiledSession *sess, const char *name,
                                 statement ? statement : "", NULL, 0u, &lid)) {
             sess->thm_inode_head = saved_inode_head;
             g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
             g_mmk_thm_inode_head = NULL;
             rc_kh_finish_locked(true);
             rc_kh_unlock();
@@ -1715,7 +1689,6 @@ bool mm0_compiled_session_admit_hole(Mm0CompiledSession *sess, const char *name,
         if (out_hole_id) *out_hole_id = lid;
     }
     g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
     g_mmk_thm_inode_head = NULL;
     rc_kh_finish_locked(false);
     rc_kh_unlock();
@@ -1752,7 +1725,6 @@ bool mm0_compiled_session_fill_hole(Mm0CompiledSession *sess, uint32_t hole_id,
         free(k_holes);
         sess->thm_inode_head = saved_inode_head;
         g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
         g_mmk_thm_inode_head = NULL;
         rc_kh_finish_locked(true);
         rc_kh_unlock();
@@ -1776,7 +1748,6 @@ bool mm0_compiled_session_fill_hole(Mm0CompiledSession *sess, uint32_t hole_id,
     if (!res || RC_TAG_symbolic(res) != C_tres_ok) {
         sess->thm_inode_head = saved_inode_head;
         g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
         g_mmk_thm_inode_head = NULL;
         rc_kh_finish_locked(false);
         rc_kh_unlock();
@@ -1786,7 +1757,6 @@ bool mm0_compiled_session_fill_hole(Mm0CompiledSession *sess, uint32_t hole_id,
                              fill_holes, fill_hole_count)) {
         sess->thm_inode_head = saved_inode_head;
         g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
         g_mmk_thm_inode_head = NULL;
         rc_kh_finish_locked(false);
         rc_kh_unlock();
@@ -1798,7 +1768,6 @@ bool mm0_compiled_session_fill_hole(Mm0CompiledSession *sess, uint32_t hole_id,
     sess->kt = RC_KID_symbolic(new_thy, 2);
     sess->ht = RC_KID_symbolic(new_thy, 3);
     g_mmk_decl_store = NULL;
-    g_mmk_pack_cur = g_mmk_pack_end = NULL;
     g_mmk_thm_inode_head = NULL;
     rc_kh_finish_locked(false);
     rc_kh_unlock();

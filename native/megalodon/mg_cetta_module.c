@@ -2498,6 +2498,10 @@ static bool op_check_document(const Call *c) {
         if (o->kind == ATOM_SYMBOL && text_arg(o, name, sizeof name)) {
             if (strcmp(name, "prove-aby") == 0)
                 j.options.prove_aby = true;
+            else if (strcmp(name, "strict-aby") == 0)
+                j.options.strict_aby = true;
+            else if (strcmp(name, "forbid-holes") == 0)
+                j.options.forbid_holes = true;
             else if (strcmp(name, "allow-document-axioms") == 0)
                 allow_axioms = true;
             else
@@ -2517,6 +2521,11 @@ static bool op_check_document(const Call *c) {
             j.options.theorem_work = n;
         } else if (strcmp(name, "aby-steps") == 0 && mg_atom_natural(o->expr.elems[1], &n)) {
             j.options.aby_max_steps = n;
+        } else if (strcmp(name, "aby-depth") == 0 && mg_atom_natural(o->expr.elems[1], &n) && n <= 64u) {
+            j.options.aby_max_depth = (uint32_t)n;
+        } else if (strcmp(name, "aby-mode") == 0 && text_arg(o->expr.elems[1], val, sizeof val)) {
+            if (!mg_aby_mode_parse_value(val, &j.options.aby_mode))
+                return raise_kind(c, "MegalodonMalformed", "unknown aby-mode (gslt, diff, native-oracle)");
         } else {
             return invalid(c, usage);
         }

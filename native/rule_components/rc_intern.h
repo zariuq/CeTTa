@@ -47,7 +47,7 @@ typedef struct RcINode {
 #define RC_INTERN_BYTES 0xFFFFu
 #define RC_INODE(x) ((RcINode *)RC_FOREIGN_PTR(x))
 #define RC_IVAL(p) RC_FOREIGN((p), RC_INTERN_TAG)
-#define RC_IS_INODE(x) (RC_IS_FOREIGN(x) && RC_FOREIGN_TAG(x) == RC_INTERN_TAG)
+#define RC_IS_INODE(x) ((((uintptr_t)(x)) & 7u) == RC_INTERN_TAG)
 static inline bool rc_intern_memo_worthy(T *x, uint32_t min_h) {
     if (!RC_IS_INODE(x)) return false;
     uint32_t m = RC_INODE(x)->meta;

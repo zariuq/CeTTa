@@ -34,6 +34,12 @@
  *    declared notation constants are not parsed as variables or terms.
  *  - Bound-binder arguments must be bound variables in scope of the exact
  *    expected sort (no coercion), and coercion parameters must be non-bound.
+ *  - Dummy binders require a named identifier ('.' identifier; '._' is
+ *    refused).
+ *  - Blank bound binders '{_: s}' are only allowed in defs, not in
+ *    terms/axioms/theorems/notations.
+ *  - Variable binder groups (including empty '(: s)') must not follow
+ *    hypothesis binders.
  */
 #include "mm0_internal.h"
 
@@ -759,17 +765,18 @@ static bool binders(Mm0Spec *s, const MmbTables *tables, BinderKind kind, uint32
         /* lookahead: a group whose type is a formula binds hypotheses */
         size_t save = s->pos;
         while (!ch(s, ':')) {
-            ch(s, '.');
+            bool dummy = ch(s, '.');
             Ident id;
-            CHECK(ident(s, &id));
+            CHECK(dummy ? named_ident(s, &id) : ident(s, &id));
         }
         bool is_hyp = cur(s) == '$';
         s->pos = save;
+        if (!is_hyp) ENSURE(!had_hyp, "hypotheses must follow variables");
         uint32_t names_in_group = 0;
         while (!ch(s, ':')) {
             bool dummy = ch(s, '.');
             Ident id;
-            CHECK(ident(s, &id));
+            CHECK(dummy ? named_ident(s, &id) : ident(s, &id));
             ++names_in_group;
             if (dummy) ENSURE(kind == B_DEF, "dummies are only allowed in defs");
             if (is_hyp) continue;
@@ -782,6 +789,7 @@ static bool binders(Mm0Spec *s, const MmbTables *tables, BinderKind kind, uint32
                 ENSURE(arg_idx < nargs, "too many arguments");
                 index = arg_idx++;
             }
+            if (curly && kind != B_DEF) ENSURE(!id.blank, "expecting an identifier, not '_'");
             CHECK(new_var(s, index, id));
         }
         if (is_hyp) {

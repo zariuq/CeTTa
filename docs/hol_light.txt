@@ -383,3 +383,93 @@ Candle remains an independent replay target. Certification of a claimed result
 must compare its actual kernel-controlled theorem output and logical context;
 ordinary diagnostic output is insufficient. Replay checks exported derivations,
 not all behavior of CeTTa's shared runtime.
+
+
+Resident Transform graph sessions
+---------------------------------
+
+Import holkernel and set TCALC_HOL_BIN to a hol_tcalc executable with the
+version-1 live protocol, or install hol_tcalc on PATH. The host starts that
+executable directly once per session. A session, its views and its sealed
+values keep one private Transform store alive. Releasing the last value
+closes and reaps the worker. Operations in a session are serialized.
+
+  !(import! &self holkernel)
+  !(let* (($s (hol:tcalc))
+          ($dag (hol:view $s dag))
+          ($flat (hol:view $s flat))
+          ($frames (hol:view $s frames))
+          ($bool (hol:graph-type $s "bool" ()))
+          ($p (hol:graph-var $s "p" $bool))
+          ($assume (hol:infer $dag ASSUME ($p)))
+          ($refl (hol:infer $flat REFL ($p)))
+          ($result (hol:infer $frames EQ_MP ($refl $assume))))
+     (hol:graph-same (hol:graph-concl $result) $p))
+
+A graph session defaults to sealed. An explicit argument selects sealed,
+standard or open at creation. Each theorem is issued by an actual Transform
+rule firing. The flat view stages the operands in dense registers. The frames
+view begins a call, cites its ordered operands, and returns or cancels that
+call on refusal. A returned handle can be passed directly to any view of
+the same origin. Handles from another store and printed integer IDs are
+refused as operands.
+
+hol:infer accepts REFL, ASSUME, BETA, TRANS, MK_COMB, ABS, EQ_MP, DEDUCT,
+INST and INST_TYPE. ABS takes a variable followed by a theorem. INST and
+INST_TYPE take the theorem followed by ordered replacement/key pairs.
+hol:graph-ports returns the issuing rule and its ordered sealed operands,
+including repeated citations. hol:graph-concl and hol:graph-hyps return
+resident term handles. hol:graph-dest-eq, hol:graph-dest-app and
+hol:graph-dest-lam return the two child handles. hol:graph-type-of and
+hol:graph-aconv inspect types and alpha equivalence. hol:graph-id observes an
+origin-local number and hol:graph-same compares origin, sort and identity.
+hol:graph-stats returns issued theorem count, Transform steps and the number
+of distinct exposed syntax nodes.
+
+hol:graph-tyvar, hol:graph-type, hol:graph-var, hol:graph-const,
+hol:graph-app, hol:graph-lam and hol:graph-eq construct resident syntax.
+hol:graph-new-type and hol:graph-new-const extend the current signature.
+hol:graph-type-arity and hol:graph-const-type inspect it.
+hol:graph-define takes a defining equation. hol:graph-typedef takes three
+names (type, abstraction, representation) and a witness theorem; it
+returns both issued theorems. hol:graph-axiom takes its name and proposition
+and checks the issuing session's policy.
+
+With the worker available, run cetta --lang petta examples/hol_graph_tactics.metta
+for a reflexivity tactic on differently named binders and a two-step equality
+search. The latter indexes theorem handles in a private Space, composes the
+selected handles in the frame view and checks the requested conclusion. A
+mislabelled index entry is rejected even though it leads to a valid theorem.
+
+Run make test-hol-tcalc-graph TCALC_HOL_BIN=/path/to/hol_tcalc to exercise
+this route under HE, PeTTa and Prime. The optional worker has no CeTTa link
+dependency. The same setting adds this gate to test-hol-light-host.
+
+hol:collect takes a Transform origin or view. With a managed live worker,
+each native seal retains a root until its last host reference is released.
+The collector traces the retained proof closures, their syntax and active
+control roots, and releases unused ordered port storage and theorem data.
+It returns counts of retired IDs, removed port occurrences, discarded
+statements, freed hypothesis/grant vectors, freed vector words and released
+buffer bytes. Repeated parent references retain their order and identity.
+A reclaimed numeric ID cannot be reused. Earlier workers still serve their
+original operations and can refuse the collection request.
+
+hol:support takes a live theorem and returns its session-local declaration IDs.
+Two grants for the same proposition retain distinct IDs. An axiom-free proof
+returns (). These integers are inspectable provenance. hol:infer requires
+sealed theorem operands.
+
+Run the definition example against a built hol_tcalc worker:
+  TCALC_HOL_BIN=HOL_TCALC ./cetta --quiet --lang petta examples/hol_defined_type.metta
+The DAG view installs the definition of my_id. The flat view proves an
+existence witness with REFL and TRANS. The type declaration returns both
+representation laws, which the frame view cites immediately. The result has
+empty hypotheses and axiom support.
+
+For a branching search comparison using a sealed live Tcalc session, run
+  python3 benchmarks/hol_light/bench_search.py --cetta ./cetta --worker HOL_TCALC
+Each sample constructs the same equality premises and queries them through
+either a keyed Space match or an explicit scan. The benchmark checks the
+returned goal and ordered parents, discards a misleading edge, and checks
+the reverse goal has no answers. Times include process startup and all setup.

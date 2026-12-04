@@ -12,6 +12,7 @@
  *   (rep SORT bytes NIL CONS BYTE NIBBLE)        interned byte strings (rc_bytes.h)
  *   (rep SORT intern)                            hash-consed constructor nodes (rc_intern.h)
  *   (rep SORT array-table TABLE LEAF NODE NONE)  id tables as arrays (rc_table.h)
+ *   (rep SORT symmap NIL NODE)                   finite maps keyed by interned bytes (rc_symmap.h)
  *   (rep SORT word CTOR BIT0 BIT1)               words of bits as immediates: the sort's one constructor
  *                                                CTOR of w children (1 <= w <= 62) of a bit sort whose
  *                                                constructors are exactly the nullary BIT0, BIT1; the
@@ -49,6 +50,7 @@
  *         (word-pack)                    J(word, n) = n * 2^width + word
  *         (bytes-length)                 J(s) = the number of bytes of s
  *         (bytes-take TAKEN NEED)        J(n, s) = TAKEN (first n bytes) (the rest) when n <= length, else NEED
+ *         (bytes-take-bytes)             J(n, s) = interned bytes of first n bytes of s when n <= length, else empty bytes
  *         (bytes-equal YES NO)           YES when the two contents are equal, else NO
  *         (fnv-hash BASIS PRIME BITS)    J(s) = BASIS for no bytes; else h(i+1) = ((h(i) xor byte) * PRIME)
  *                                        mod 2^BITS from h(0) = BASIS (BITS <= 64, BASIS < 2^BITS)
@@ -63,6 +65,7 @@
  *         (set-union CMP LT EQ GT)       rc_set_union over the comparator judgment CMP
  *         (set-remove CMP LT EQ GT)      rc_set_remove
  *         (table-get) (table-put) (table-set) (table-next) (table-empty)
+ *         (symmap-get NONE SOME) (symmap-put)
  *   (memo NAME JUDGMENT LABEL WHY)               keep the judgment's results per arguments
  *   (test NAME RELATION COMPONENT LABEL WHY)     the relation's queries (every argument bound) answered by a
  *                                                test component on an atoms sort (rc_atoms.h):
@@ -89,6 +92,7 @@ const char *sort_rep(int s) { return REP_PERSORT(sorts[s].native) ? sorts[s].rep
 int rep_ctor[RC_REP_COUNT][4];  /* constructor ids a native representation views */
 int byte_nib[16];               /* the sixteen nibble constructors of a byte string's view */
 int table_ctor[4];            /* TABLE LEAF NODE NONE */
+int symmap_ctor[2];           /* NIL NODE */
 Law laws[64]; int nlaws;
 TestRow test_rows[64]; int ntest_rows;
 bool functional_only;
@@ -150,6 +154,19 @@ void set_rep(int sort, const char *kind, char **args, int na, const char *where)
               ctors[none].sort == ctors[nd].asort[0]))
             die("%s: not TABLE next trie with LEAF / NODE cell t0 t1 and a nullary cell NONE", where);
         sorts[sort].native = RC_REP_TABLE;
+        return;
+    }
+    if (!strcmp(kind, "symmap")) {
+        if (na != 2) die("%s: (rep SORT symmap NIL NODE)", where);
+        for (int i = 0; i < 2; i++) symmap_ctor[i] = ctor_named(args[i], where);
+        int nl = symmap_ctor[0], nd = symmap_ctor[1];
+        if (!(sorts[sort].ndata == 2 && ctors[nl].sort == sort && !ctors[nl].defined && ctors[nl].arity == 0 &&
+              ctors[nd].sort == sort && !ctors[nd].defined && ctors[nd].arity == 5 &&
+              ctors[nd].asort[3] == sort && ctors[nd].asort[4] == sort))
+            die("%s: not NIL and NODE level key val left right", where);
+        for (int s2 = 0; s2 < nsorts; s2++)
+            if (s2 != sort && sorts[s2].native == RC_REP_SYMMAP) die("%s: one symmap sort per module", where);
+        sorts[sort].native = RC_REP_SYMMAP;
         return;
     }
     if (!strcmp(kind, "atoms")) {
@@ -272,10 +289,18 @@ static bool identity_sort(int s) {
 }
 void check_reps(void) {
     for (int s = 0; s < nsorts; s++) {
-        if (sorts[s].native != RC_REP_SLICES) continue;
-        int bs = ctors[sorts[s].rp[1]].asort[0];
-        if (sorts[bs].native != RC_REP_WORD || sorts[bs].width != 8)
-            die("(rep %s slices ...): the byte sort %s is not (rep %s word ...) of eight bits", sorts[s].name, sorts[bs].name, sorts[bs].name);
+        if (sorts[s].native == RC_REP_SLICES) {
+            int bs = ctors[sorts[s].rp[1]].asort[0];
+            if (sorts[bs].native != RC_REP_WORD || sorts[bs].width != 8)
+                die("(rep %s slices ...): the byte sort %s is not (rep %s word ...) of eight bits", sorts[s].name, sorts[bs].name, sorts[bs].name);
+        }
+        if (sorts[s].native == RC_REP_SYMMAP) {
+            int lvs = ctors[symmap_ctor[1]].asort[0], ks = ctors[symmap_ctor[1]].asort[1];
+            if (!REP_IMMNAT(sorts[lvs].native))
+                die("(rep %s symmap ...): the level sort %s is not an immediate natural", sorts[s].name, sorts[lvs].name);
+            if (sorts[ks].native != RC_REP_BYTES)
+                die("(rep %s symmap ...): the key sort %s is not (rep %s bytes ...)", sorts[s].name, sorts[ks].name, sorts[ks].name);
+        }
     }
     for (int c = 0; c < nctors; c++) {
         if (ctors[c].defined || sorts[ctors[c].sort].native != RC_REP_INTERN) continue;
@@ -544,6 +569,11 @@ void check_component(NativeOp *b) {
     } else if (!strcmp(kind, "slice-to-bytes")) {
         NEED(x->n == 1 && k->arity == 1 && sorts[k->asort[0]].native == RC_REP_SLICES && sorts[r].native == RC_REP_BYTES,
              "a slices byte string to an interned bytes sort");
+    } else if (!strcmp(kind, "bytes-take-bytes")) {
+        NEED(x->n == 1 && k->arity == 2 &&
+             (sorts[k->asort[0]].native == RC_REP_BINARY || REP_IMMNAT(sorts[k->asort[0]].native)) &&
+             sorts[k->asort[1]].native == RC_REP_SLICES && sorts[r].native == RC_REP_BYTES,
+             "a natural and a slices byte string to an interned bytes sort");
     } else if (!strcmp(kind, "uleb")) {
         NEED(x->n == 6 && k->arity == 1 && sorts[k->asort[0]].native == RC_REP_SLICES, "a slices byte string; DECODED NEED BAD MAXBYTES LASTBITS");
         int dc = comp_ctor(b, x, 1, r, 2);
@@ -698,6 +728,21 @@ void check_component(NativeOp *b) {
         else if (!strcmp(kind, "table-empty")) NEED(k->arity == 0 && r == ts, "-> Table");
         else die("block %s: unknown component %s", b->name, kind);
         NEED(REP_IMMNAT(sorts[nat].native), "naturals as immediates");
+    } else if (!strncmp(kind, "symmap-", 7)) {
+        int ms = -1;
+        for (int s = 0; s < nsorts; s++) if (sorts[s].native == RC_REP_SYMMAP) ms = s;
+        NEED(ms >= 0, "a symmap representation");
+        int ks = ctors[symmap_ctor[1]].asort[1], vs = ctors[symmap_ctor[1]].asort[2];
+        if (!strcmp(kind, "symmap-get")) {
+            NEED(x->n == 3 && k->arity == 2 && k->asort[0] == ms && k->asort[1] == ks, "SymMap Key -> OptVal, NONE SOME");
+            comp_ctor(b, x, 1, r, 0);
+            int some = comp_ctor(b, x, 2, r, 1);
+            NEED(ctors[some].asort[0] == vs, "SOME carries the map's value sort");
+        } else if (!strcmp(kind, "symmap-put")) {
+            NEED(x->n == 1 && k->arity == 3 && k->asort[0] == ms && k->asort[1] == ks && k->asort[2] == vs && r == ms, "SymMap Key Val -> SymMap");
+        } else {
+            die("block %s: unknown component %s", b->name, kind);
+        }
     } else {
         die("block %s: unknown component %s", b->name, kind);
     }

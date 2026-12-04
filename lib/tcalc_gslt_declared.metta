@@ -1,4 +1,4 @@
-; Binding declarations read from binder names, and the clauses of equations read under them.
+; Binding declarations read from binder names, and the forward and converse clauses read under them.
 ; docs/tcalc.md, section 11.  Imported by lib/tcalc_gslt.metta.
 ;
 ; A row's binder names give each metavariable its dependencies: the binders around its first
@@ -125,19 +125,40 @@
       ((LCons ($n $t) $rest)
        (LCons ($n (case (gslt:find-binding $n $bindings) (((some (binding $x $ns $sorts $r)) $sorts) (none LNil))))
          (gslt:dependencies-of $rest $bindings))))))
-; the declaration an equation's binder names give it: (some SPEC), or none where the names do not read
-(= (gslt:core-declaration $terms (equation $n $c $ps $l $r $b))
+; The first site on the left supplies the dependency order for both
+; kinds of row; a failed occurrence lookup does not yield a declaration.
+(= (gslt:core-declaration $terms (equation $n $c $ps $l $r $b)) (gslt:binding-spec $terms $c $l $r))
+(= (gslt:core-declaration $terms (rewrite $n $c $ps $l $r $b)) (gslt:binding-spec $terms $c $l $r))
+(= (gslt:binding-spec $terms $c $l $r) (gslt:side-spec $terms $c $l $r LNil))
+; In an in-place S ~> T premise, T is obtained in the very context of S.
+; Carry its actual binder names, sorts and result sort into later uses.
+(= (gslt:step-bindings $context $bindings LNil) (some $bindings))
+(= (gslt:step-bindings $context $bindings (LCons $p $ps))
+   (case $p
+     (((step (fvar $s) (fvar $t))
+       (case (gslt:find-binding $s $bindings)
+         (((some (binding $n $ns $sorts $ty))
+           (let $target (binding $t $ns $sorts $ty)
+             (if (== (gslt:lookup-type $context $t) (some $ty))
+                 (case (gslt:find-binding $t $bindings)
+                   ((none (gslt:step-bindings $context (LCons $target $bindings) $ps))
+                    ((some $old) (if (== $old $target) (gslt:step-bindings $context $bindings $ps) none))))
+                 none)))
+          (none none))))
+      ($other none))))
+(= (gslt:side-spec $terms $c $l $r $ps)
    (let* (($ls (gslt:sites left LNil LNil $l))
           ($rs (gslt:sites right LNil LNil $r))
           ($leftNames (gslt:dedup (gslt:site-names $ls)))
           ($el (gslt:erase $l)))
      (case (gslt:left-bindings $terms $c $el $ls $leftNames)
-       (((some $bindings)
-         (if (gslt:all-member (gslt:site-names $rs) $leftNames)
+       (((some $leftBindings)
+         (case (gslt:step-bindings $c $leftBindings $ps)
+           (((some $bindings)
              (case (gslt:site-occurrences $bindings (gslt:append $ls $rs))
                (((some $occs) (some (spec (gslt:dependencies-of $c $bindings) $occs)))
-                (none none)))
-             none))
+                (none none))))
+            (none none))))
         (none none)))))
 
 ; ---- the arguments a declaration gives an occurrence (RuleBinding.arguments?) ----
@@ -206,22 +227,128 @@
          (gslt:capture-convention $rule $spec $rest)
          False)))
 (= (gslt:canonical-declaration (equation $n $c $ps $l $r $b) $spec)
+   (gslt:canonical-binding $n $c $ps $l $r $spec))
+(= (gslt:canonical-binding $n $c $ps $l $r $spec)
    (let $rule (rewrite $n $c $ps $l $r $spec)
      (if (gslt:capture-convention $rule $spec
            (gslt:append (gslt:spine-occurrences left LNil 0 $l) (gslt:spine-occurrences right LNil 0 $r)))
          none (some $spec))))
 (= (gslt:declare-equation $terms (equation $n $c $ps $l $r none))
-   (case (gslt:core-declaration $terms (equation $n $c $ps $l $r none))
+   (case (gslt:binding-spec $terms $c $l $r)
      (((some $spec)
-       (case (gslt:canonical-declaration (equation $n $c $ps $l $r none) $spec)
+       (case (gslt:canonical-binding $n $c $ps $l $r $spec)
          (((some $s) (equation $n $c $ps $l $r $s)) (none (equation $n $c $ps $l $r none)))))
       (none (equation $n $c $ps $l $r none)))))
 (= (gslt:declare-equation $terms (equation $n $c $ps $l $r (spec $d $o))) (equation $n $c $ps $l $r (spec $d $o)))
 (= (gslt:declare-equations $terms LNil) LNil)
 (= (gslt:declare-equations $terms (LCons $e $es)) (LCons (gslt:declare-equation $terms $e) (gslt:declare-equations $terms $es)))
-; a language whose equations carry the canonical declarations their binder names give
+; A canonical, positional use is the ordinary capture convention if the
+; variable is closed at capture, or is read at the same binder depth.
+; Variable-to-variable congruence premises evaluate under their source's
+; capture scope; consequently their outputs inherit exactly that scope.
+(= (gslt:positional-sites $captures LNil) True)
+(= (gslt:positional-sites $captures (LCons (spine $name $side $path $depth) $more))
+   (let $captured (gslt:get-or (gslt:capture-depth $name 0 $captures) 0)
+     (and (or (== $captured 0) (== $captured $depth)) (gslt:positional-sites $captures $more))))
+(= (gslt:positional-pattern $captures $depth $p)
+   (and (gslt:canonical $p)
+        (gslt:positional-sites $captures (gslt:spine-occurrences left LNil $depth $p))))
+(= (gslt:positional-patterns $captures $depth LNil) True)
+(= (gslt:positional-patterns $captures $depth (LCons $p $ps))
+   (and (gslt:positional-pattern $captures $depth $p) (gslt:positional-patterns $captures $depth $ps)))
+(= (gslt:positional-premise $captures $pr)
+   (case $pr
+     (((fresh $name $term) (gslt:positional-pattern $captures 0 $term))
+      ((query $rel $args) (gslt:positional-patterns $captures 0 $args))
+      ((step $s $t) (gslt:positional-patterns $captures (gslt:step-depth $captures $pr) (LCons $s (LCons $t LNil))))
+      ((scoped $bs $ty $s $t) (gslt:positional-patterns $captures (gslt:step-depth $captures $pr) (LCons $s (LCons $t LNil))))
+      ((allof $coll $param $body) (gslt:positional-premise (gslt:body-sites $captures $coll $param) $body)))))
+(= (gslt:positional-premises $captures LNil) True)
+(= (gslt:positional-premises $captures (LCons $p $ps))
+   (and (gslt:positional-premise $captures $p) (gslt:positional-premises $captures $ps)))
+
+; A nontrivial declaration is checked at each sort its left side can
+; inhabit before a clause may rely on its index map. In particular swapping
+; two differently sorted binders in an incompatible order is refused.
+(= (gslt:declared-rule-sorts $lang $rule LNil) True)
+(= (gslt:declared-rule-sorts $lang $rule (LCons $type $ts))
+   (let $scope (gslt:occurrences (gslt:language-terms $lang) LNil $type (gslt:side-pattern $rule left))
+     (and (gslt:check-declared-typing $lang $rule $scope $type) (gslt:declared-rule-sorts $lang $rule $ts))))
+(= (gslt:listed-occurrences $rule LNil) True)
+(= (gslt:listed-occurrences $rule (LCons (occurrence $name $side $path $args) $os))
+   (and (== (gslt:arguments? $rule (gslt:rule-spec $rule) $name $side $path) (some $args))
+        (gslt:listed-occurrences $rule $os)))
+(= (gslt:valid-step-spec $lang (rewrite $n $c $ps $l $r (spec $ds $os)))
+   (let* (($rule (rewrite $n $c $ps $l $r (spec $ds $os)))
+          ($types (gslt:get-or (gslt:root-sorts (gslt:language-terms $lang) $c $l) LNil))
+          ($names (gslt:context-names $ds)))
+     (and (not (== $types LNil))
+       (and (== (gslt:dedup $names) $names)
+         (and (gslt:all-member $names (gslt:context-names $c))
+           (and (gslt:listed-occurrences $rule $os) (gslt:declared-rule-sorts $lang $rule $types)))))))
+(= (gslt:checked-step-spec $lang $n $c $ps $l $r $spec)
+   (if (gslt:valid-step-spec $lang (gslt:erase-row (rewrite $n $c $ps $l $r $spec))) $spec unreadBinding))
+
+(= (gslt:binder-free-premise $pr)
+   (case $pr
+     (((fresh $name $term) (gslt:binder-free $term))
+      ((query $rel $args) (gslt:binder-free-list $args))
+      ((step $s $t) (and (gslt:binder-free $s) (gslt:binder-free $t)))
+      ((scoped $bs $ty $s $t) (and (== $bs LNil) (and (gslt:binder-free $s) (gslt:binder-free $t))))
+      ((allof $coll $param $body) (gslt:binder-free-premise $body)))))
+(= (gslt:binder-free-premises LNil) True)
+(= (gslt:binder-free-premises (LCons $p $ps)) (and (gslt:binder-free-premise $p) (gslt:binder-free-premises $ps)))
+
+; A relation guard on closed-at-capture inputs uses the ordinary premise
+; service unchanged. A query binding a new variable, or reading a value
+; under an object binder, needs its own declared premise-site reading.
+(= (gslt:closed-inputs $l LNil) True)
+(= (gslt:closed-inputs $l (LCons $name $rest))
+   (and (== (gslt:capture-depth $name 0 $l) (some 0)) (gslt:closed-inputs $l $rest)))
+(= (gslt:declared-step-premises $l LNil) True)
+(= (gslt:declared-step-premises $l (LCons $pr $ps))
+   (case $pr
+     (((query $rel $args)
+       (and (gslt:binder-free-list $args)
+            (and (gslt:closed-inputs $l (gslt:names-list $args)) (gslt:declared-step-premises $l $ps))))
+      ($other False))))
+; Binder-free source rows need no dependency declaration. Other rewrites
+; use the typed declaration at their two sides, or an affirmative capture
+; check that also accounts for the sites introduced by premises.
+(= (gslt:rewrite-binding $lang $n $c $ps $l $r)
+   (if (and (gslt:binder-free $l) (and (gslt:binder-free $r) (gslt:binder-free-premises $ps))) none
+       (if (gslt:declared-step-premises $l $ps)
+           (case (gslt:binding-spec (gslt:language-terms $lang) $c $l $r)
+             (((some $s)
+               (case (gslt:canonical-binding $n $c $ps $l $r $s)
+                 ((none none) ((some $spec) (gslt:checked-step-spec $lang $n $c $ps $l $r $spec)))))
+              (none unreadBinding)))
+           (let $caps (gslt:capture-sites-of $l $ps)
+             (if (and (gslt:positional-pattern $caps 0 $l)
+                      (and (gslt:positional-pattern $caps 0 $r) (gslt:positional-premises $caps $ps)))
+                 none
+                 (case (gslt:side-spec (gslt:language-terms $lang) $c $l $r $ps)
+                   (((some $spec)
+                     (if (== (gslt:canonical-binding $n $c $ps $l $r $spec) none)
+                         none unreadBinding))
+                    (none unreadBinding))))))))
+(= (gslt:declare-rewrite $lang (rewrite $n $c $ps $l $r none))
+   (rewrite $n $c $ps $l $r (gslt:rewrite-binding $lang $n $c $ps $l $r)))
+(= (gslt:declare-rewrite $lang (rewrite $n $c $ps $l $r (spec $ds $os)))
+   (let $spec (spec $ds $os)
+     (rewrite $n $c $ps $l $r
+       (if (or (and (gslt:canonical $l) (gslt:canonical $r))
+               (== (gslt:binding-spec (gslt:language-terms $lang) $c $l $r) (some $spec)))
+           (gslt:checked-step-spec $lang $n $c $ps $l $r $spec) unreadBinding))))
+(= (gslt:declare-rewrites $lang LNil) LNil)
+(= (gslt:declare-rewrites $lang (LCons $r $rs))
+   (LCons (gslt:declare-rewrite $lang $r) (gslt:declare-rewrites $lang $rs)))
 (= (gslt:with-declarations (language $n $types $terms $eqs $rws))
-   (language $n $types $terms (gslt:declare-equations $terms $eqs) $rws))
+   (let $grammar (language $n $types $terms LNil LNil)
+     (language $n $types $terms (gslt:declare-equations $terms $eqs) (gslt:declare-rewrites $grammar $rws))))
+(= (gslt:uses-declared-rewrite LNil) False)
+(= (gslt:uses-declared-rewrite (LCons (rewrite $n $c $ps $l $r $spec) $rs))
+   (if (== $spec none) (gslt:uses-declared-rewrite $rs) True))
 ; the declaration of the reverse orientation: every occurrence on the exchanged side
 (= (gslt:exchange-bindings none) none)
 (= (gslt:exchange-bindings (spec $deps $occs)) (spec $deps (gslt:exchange-occurrences $occs)))
@@ -375,9 +502,8 @@
    (and (gslt:no-subst $l)
    (and (gslt:no-subst $r)
    (and (gslt:canonical $r)
-   (and (gslt:all-member (gslt:names $l) (gslt:names $r))
    (and (gslt:all-member (gslt:names $r) (gslt:names $l))
-        (case (gslt:all-renamed (rewrite $n $c $ps $l $r $b)) (((some $x) True) (none False))))))))))
+        (case (gslt:all-renamed (rewrite $n $c $ps $l $r $b)) (((some $x) True) (none False)))))))))
 ; A permuted binding spine can still read each input subterm verbatim.
 ; Every occurrence must use that binding spine at its own capture depth.
 (= (gslt:direct-declared-sites $rule $left LNil) True)
@@ -395,12 +521,15 @@
             (none False)))
          False)))
 
+(= (gslt:direct-declared-reads $rule)
+   (let $left (gslt:side-pattern $rule left)
+     (and (gslt:direct-declared-sites $rule $left (gslt:sites left LNil LNil $left))
+          (gslt:declared-reads $rule))))
 (= (gslt:orientation-declared-reads $eq $o)
    (case (gslt:oriented $eq $o)
      (((rewrite $n $c $ps $l $r none) False)
-      ($rule (let $left (gslt:side-pattern $rule left)
-               (and (gslt:direct-declared-sites $rule $left (gslt:sites left LNil LNil $left))
-                    (gslt:declared-reads $rule)))))))
+      ($rule (and (gslt:all-member (gslt:names (gslt:side-pattern $rule left)) (gslt:names (gslt:side-pattern $rule right)))
+                  (gslt:direct-declared-reads $rule))))))
 ; the triple: the left side matched, the premises asked, each produced occurrence renamed, the
 ; produced side instantiated
 (= (gslt:declared-triple $relation $rule)

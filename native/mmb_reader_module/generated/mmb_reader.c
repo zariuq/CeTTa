@@ -8,7 +8,7 @@
 #include "mmb_reader_ids.h"
 #define RC_NCTORS 194
 #define RC_NRULES 302
-TH rc_nul[194] = {
+const TH rc_nul[194] = {
     {0, RC_SPACE_STATIC, 0, 0},    {1, RC_SPACE_STATIC, 0, 0},    {2, RC_SPACE_STATIC, 0, 0},    {3, RC_SPACE_STATIC, 0, 0},
     {4, RC_SPACE_STATIC, 0, 0},    {5, RC_SPACE_STATIC, 0, 0},    {6, RC_SPACE_STATIC, 0, 0},    {7, RC_SPACE_STATIC, 0, 0},
     {8, RC_SPACE_STATIC, 0, 0},    {9, RC_SPACE_STATIC, 0, 0},    {10, RC_SPACE_STATIC, 0, 0},    {11, RC_SPACE_STATIC, 0, 0},
@@ -69,6 +69,11 @@ void rc_memo_checked(int memo, T *kept_result, T *rule_result);
 #define RC_BLOCK_INLINE
 #else
 #define RC_BLOCK_INLINE inline __attribute__((always_inline))
+#endif
+#if defined(__OPTIMIZE_SIZE__) || defined(RC_CHECK_NATIVE)
+#define RC_SMALL_INLINE inline
+#else
+#define RC_SMALL_INLINE inline __attribute__((always_inline))
 #endif
 static RC_BLOCK_INLINE T *rc_bind_0(T *a0, T *a1);
 static RC_BLOCK_INLINE T *rc_bind_1(T *a0);
@@ -254,36 +259,67 @@ static inline T *RC_MK2_binary_5(uint16_t c, T *b, T *n) {
 static T *rc_ground[77];
 /* 1 rules push pending wrappers: a call that is not a tail call applies what its callee left */
 #define RC_CLOSED(e) ({ size_t rc_m__ = rc_pend_depth; T *rc_v__ = (e); rc_pend_unwind(rc_m__, rc_v__); })
-typedef struct { uint16_t tag; uint16_t n; T *k[3]; } RcBox;
-static inline RcBox rc_unbox_fail(void) { RcBox b = {0xFFFFu, 0, {(T *)0, (T *)0, (T *)0}}; return b; }
-static inline RcBox rc_unbox(T *t) {
-    if (!t) return rc_unbox_fail();
-    RcBox b = {t->tag, (uint16_t)t->n, {(T *)0, (T *)0, (T *)0}};
-    if (b.n > 0) b.k[0] = t->k[0];
-    if (b.n > 1) b.k[1] = t->k[1];
-    if (b.n > 2) b.k[2] = t->k[2];
+typedef struct { uintptr_t tag; T *k0; T *k1; } RcBox2;
+static inline RcBox2 rc_unbox2_fail(void) { RcBox2 b = {0xFFFFu, (T *)0, (T *)0}; return b; }
+static inline RcBox2 rc_unbox2(T *t) {
+    if (!t) return rc_unbox2_fail();
+    uint32_t n_ = t->n;
+    RcBox2 b = {t->tag, (T *)0, (T *)0};
+    if (n_ > 0u) b.k0 = t->k[0];
+    if (n_ > 1u) b.k1 = t->k[1];
     return b;
 }
-static T *p21(T *a0);
-static T *p22(T *a0);
-static T *p23(T *a0);
-static T *p24(T *a0);
+typedef struct { uintptr_t tag; T *k0; T *k1; T *k2; } RcBox3;
+static inline RcBox3 rc_unbox3_fail(void) { RcBox3 b = {0xFFFFu, (T *)0, (T *)0, (T *)0}; return b; }
+static inline RcBox3 rc_unbox3(T *t) {
+    if (!t) return rc_unbox3_fail();
+    uint32_t n_ = t->n;
+    RcBox3 b = {t->tag, (T *)0, (T *)0, (T *)0};
+    if (n_ > 0u) b.k0 = t->k[0];
+    if (n_ > 1u) b.k1 = t->k[1];
+    if (n_ > 2u) b.k2 = t->k[2];
+    return b;
+}
+typedef struct { uintptr_t tag; T *k0; T *k1; T *k2; T *k3; T *k4; } RcBox5;
+static inline RcBox5 rc_unbox5_fail(void) { RcBox5 b = {0xFFFFu, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0}; return b; }
+static inline RcBox5 rc_unbox5(T *t) {
+    if (!t) return rc_unbox5_fail();
+    uint32_t n_ = t->n;
+    RcBox5 b = {t->tag, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    if (n_ > 0u) b.k0 = t->k[0];
+    if (n_ > 1u) b.k1 = t->k[1];
+    if (n_ > 2u) b.k2 = t->k[2];
+    if (n_ > 3u) b.k3 = t->k[3];
+    if (n_ > 4u) b.k4 = t->k[4];
+    return b;
+}
+static inline RcBox5 rc_unbox_s4(T *t) {
+    if (!t) return rc_unbox5_fail();
+    switch (t->tag) {
+    case 79: { T *p0_ = t->k[0]; return (RcBox5){79u, p0_->k[0], p0_->k[1], t->k[1], (T *)0, (T *)0}; }
+    default: return rc_unbox5(t);
+    }
+}
+static inline T *p21(T *a0);
+static inline T *p22(T *a0);
+static inline T *p23(T *a0);
+static inline T *p24(T *a0);
 static RC_BLOCK_INLINE T *p25(T *a0, T *a1);
 static RC_BLOCK_INLINE T *p26(T *a0);
 static RC_BLOCK_INLINE T *p27(T *a0, T *a1);
-static T *p28(T *a0, T *a1, T *a2);
+static RC_SMALL_INLINE T *p28(T *a0, T *a1, T *a2);
 static RC_BLOCK_INLINE T *p29(T *a0);
 static T *p30(T *a0, T *a1);
 static T *p31(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5, T *a6, T *a7);
 static RC_BLOCK_INLINE T *p32(T *a0, T *a1);
-static T *p33(T *a0, T *a1);
-static T *p34(T *a0);
-static T *p35(T *a0);
-static T *p36(T *a0, T *a1, T *a2);
+static RC_SMALL_INLINE T *p33(T *a0, T *a1);
+static inline T *p34(T *a0);
+static RC_SMALL_INLINE T *p35(T *a0);
+static RC_SMALL_INLINE T *p36(T *a0, T *a1, T *a2);
 static RC_BLOCK_INLINE T *p37(T *a0);
 static RC_BLOCK_INLINE T *p38(T *a0, T *a1);
 static RC_BLOCK_INLINE T *p39(T *a0, T *a1);
-static T *p40(T *a0, T *a1);
+static RC_SMALL_INLINE T *p40(T *a0, T *a1);
 static RC_BLOCK_INLINE T *p41(T *a0, T *a1);
 static RC_BLOCK_INLINE T *p42(T *a0, T *a1);
 static RC_BLOCK_INLINE T *p43(T *a0);
@@ -292,34 +328,34 @@ static RC_BLOCK_INLINE T *p45(T *a0, T *a1);
 static T *p46(T *a0, T *a1);
 static T *p47(T *a0, T *a1);
 static RC_BLOCK_INLINE T *p48(T *a0);
-static T *p49(T *a0);
-static T *p50(T *a0);
-static T *p51(T *a0);
+static inline T *p49(T *a0);
+static inline T *p50(T *a0);
+static inline T *p51(T *a0);
 static RC_BLOCK_INLINE T *p52(T *a0, T *a1);
-static T *p53(T *a0, T *a1);
+static RC_SMALL_INLINE T *p53(T *a0, T *a1);
 static T *p85(T *a0, T *a1, T *a2);
 static T *p86(T *a0, T *a1);
 static T *p87(T *a0, T *a1, T *a2, T *a3);
 static T *p88(T *a0, T *a1, T *a2, T *a3);
-static T *p89(T *a0, T *a1);
+static RC_SMALL_INLINE T *p89(T *a0, T *a1);
 static T *p90(T *a0, T *a1, T *a2);
 static T *p91(T *a0, T *a1, T *a2);
-static T *p92(T *a0, T *a1);
+static RC_SMALL_INLINE T *p92(T *a0, T *a1);
 static T *p93(T *a0, T *a1, T *a2);
-static T *p94(T *a0);
+static RC_SMALL_INLINE T *p94(T *a0);
 static T *p95(T *a0, T *a1, T *a2);
 static T *p96(T *a0, T *a1, T *a2, T *a3);
 static T *p97(T *a0, T *a1, T *a2);
-static T *p98(T *a0);
-static T *p99(T *a0);
-static T *p100(T *a0);
+static RC_SMALL_INLINE T *p98(T *a0);
+static RC_SMALL_INLINE T *p99(T *a0);
+static RC_SMALL_INLINE T *p100(T *a0);
 static T *p101(T *a0, T *a1);
 static T *p102(T *a0, T *a1);
-static T *p103(T *a0, T *a1);
+static RC_SMALL_INLINE T *p103(T *a0, T *a1);
 static T *p104(T *a0, T *a1);
 static T *p105(T *a0, T *a1);
 static T *p106(T *a0, T *a1, T *a2);
-static T *p107(T *a0, T *a1);
+static RC_SMALL_INLINE T *p107(T *a0, T *a1);
 static T *p145(void);
 static T *p146(T *a0);
 static T *p147(T *a0, T *a1);
@@ -328,56 +364,93 @@ static T *p149(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5, T *a6, T *a7);
 static T *p150(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5, T *a6, T *a7);
 static T *p151(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5, T *a6, T *a7);
 static T *p152(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5, T *a6, T *a7);
-static T *p153(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5, T *a6, T *a7);
-static T *p154(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5, T *a6, T *a7);
-static T *p155(T *a0, T *a1);
-static T *p156(T *a0, T *a1);
+static RC_SMALL_INLINE T *p153(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5, T *a6, T *a7);
+static RC_SMALL_INLINE T *p154(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5, T *a6, T *a7);
+static inline T *p155(T *a0, T *a1);
+static RC_SMALL_INLINE T *p156(T *a0, T *a1);
 static T *p157(T *a0, T *a1, T *a2);
 static T *p158(T *a0, T *a1);
 static T *p159(T *a0, T *a1, T *a2);
-static T *p160(T *a0);
+static RC_SMALL_INLINE T *p160(T *a0);
 static RC_BLOCK_INLINE T *p161(T *a0);
 static T *p162(T *a0, T *a1, T *a2);
-static T *p163(T *a0);
+static RC_SMALL_INLINE T *p163(T *a0);
 static RC_BLOCK_INLINE T *p164(T *a0);
 static T *p165(T *a0, T *a1, T *a2);
-static T *p166(T *a0, T *a1, T *a2, T *a3, T *a4);
-static T *p167(T *a0, T *a1, T *a2);
-static T *p168(T *a0, T *a1);
+static RC_SMALL_INLINE T *p166(T *a0, T *a1, T *a2, T *a3, T *a4);
+static RC_SMALL_INLINE T *p167(T *a0, T *a1, T *a2);
+static RC_SMALL_INLINE T *p168(T *a0, T *a1);
 static RC_BLOCK_INLINE T *p169(T *a0, T *a1);
 static T *p170(T *a0, T *a1);
 static T *p171(T *a0, T *a1, T *a2, T *a3);
-static T *p172(T *a0, T *a1);
+static RC_SMALL_INLINE T *p172(T *a0, T *a1);
 static RC_BLOCK_INLINE T *p173(T *a0);
 static T *p175(T *a0, T *a1);
 static T *p176(T *a0, T *a1, T *a2);
 static T *p177(T *a0, T *a1, T *a2, T *a3);
 static T *p178(T *a0, T *a1, T *a2, T *a3);
 static T *p179(T *a0, T *a1, T *a2);
-static T *p180(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5);
+static RC_SMALL_INLINE T *p180(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5);
 static T *p181(T *a0, T *a1);
 static T *p182(T *a0, T *a1, T *a2);
 static RC_BLOCK_INLINE T *p183(T *a0);
-static T *p184(T *a0, T *a1);
-static T *p185(T *a0);
+static RC_SMALL_INLINE T *p184(T *a0, T *a1);
+static RC_SMALL_INLINE T *p185(T *a0);
 static RC_BLOCK_INLINE T *p186(T *a0, T *a1);
 static T *p187(T *a0, T *a1);
 static T *p188(T *a0, T *a1, T *a2);
-static T *p189(T *a0, T *a1, T *a2);
+static RC_SMALL_INLINE T *p189(T *a0, T *a1, T *a2);
 static T *p190(T *a0, T *a1);
 static T *p191(T *a0, T *a1);
 static T *p192(T *a0, T *a1);
 static T *p193(T *a0, T *a1);
-static RcBox up170(T *a0, T *a1);
-static RcBox up171(T *a0, T *a1, T *a2, T *a3);
-static T *uap172_1(T *a0, uint16_t a1_tag, T *a1_k0, T *a1_k1);
-static RcBox uap172_1_u(T *a0, uint16_t a1_tag, T *a1_k0, T *a1_k1);
-static RC_BLOCK_INLINE RcBox up183(T *a0);
-static RcBox up187(T *a0, T *a1);
-static T *uap188_2(T *a0, T *a1, uint16_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2);
-static RcBox uap188_2_u(T *a0, T *a1, uint16_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2);
-static T *uap189_2(T *a0, T *a1, uint16_t a2_tag, T *a2_k0, T *a2_k1);
-static RcBox uap189_2_u(T *a0, T *a1, uint16_t a2_tag, T *a2_k0, T *a2_k1);
+static RC_SMALL_INLINE T *peel193(T *a0, T *a1);
+static RcBox5 up30(T *a0, T *a1);
+static T *uap31_7(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5, T *a6, uintptr_t a7_tag, T *a7_k0, T *a7_k1, T *a7_k2, T *a7_k3, T *a7_k4);
+static RcBox5 uap31_7_u(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5, T *a6, uintptr_t a7_tag, T *a7_k0, T *a7_k1, T *a7_k2, T *a7_k3, T *a7_k4);
+static RC_BLOCK_INLINE RcBox5 up32(T *a0, T *a1);
+static RC_SMALL_INLINE T *uap89_1(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4);
+static RcBox5 up90(T *a0, T *a1, T *a2);
+static T *uap91_2(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2, T *a2_k3, T *a2_k4);
+static RcBox5 uap91_2_u(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2, T *a2_k3, T *a2_k4);
+static RC_SMALL_INLINE T *uap92_1(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4);
+static RC_SMALL_INLINE RcBox5 uap92_1_u(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4);
+static RcBox5 up93(T *a0, T *a1, T *a2);
+static RC_SMALL_INLINE RcBox5 up94(T *a0);
+static RcBox5 up95(T *a0, T *a1, T *a2);
+static RcBox5 up96(T *a0, T *a1, T *a2, T *a3);
+static RcBox5 up97(T *a0, T *a1, T *a2);
+static RC_SMALL_INLINE T *uap98_0(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4);
+static RC_SMALL_INLINE RcBox5 uap98_0_u(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4);
+static RC_SMALL_INLINE T *uap99_0(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4);
+static RC_SMALL_INLINE RcBox5 uap99_0_u(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4);
+static RC_SMALL_INLINE T *uap100_0(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4);
+static RC_SMALL_INLINE RcBox5 uap100_0_u(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4);
+static RcBox5 up101(T *a0, T *a1);
+static RcBox5 up102(T *a0, T *a1);
+static RC_SMALL_INLINE T *uap103_1(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4);
+static RC_SMALL_INLINE RcBox5 uap103_1_u(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4);
+static RcBox5 up104(T *a0, T *a1);
+static RcBox5 up105(T *a0, T *a1);
+static RcBox5 up106(T *a0, T *a1, T *a2);
+static T *uap147_1(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4);
+static RC_SMALL_INLINE T *uap156_1(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4);
+static RC_SMALL_INLINE T *uap160_0(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4);
+static RC_SMALL_INLINE T *uap163_0(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4);
+static RC_SMALL_INLINE T *uap167_2(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2, T *a2_k3, T *a2_k4);
+static RcBox2 up170(T *a0, T *a1);
+static RcBox2 up171(T *a0, T *a1, T *a2, T *a3);
+static RC_SMALL_INLINE T *uap172_1(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1);
+static RC_SMALL_INLINE RcBox2 uap172_1_u(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1);
+static T *uap176_2(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2, T *a2_k3, T *a2_k4);
+static RC_BLOCK_INLINE RcBox3 up183(T *a0);
+static RcBox2 up187(T *a0, T *a1);
+static T *uap188_2(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2);
+static RcBox2 uap188_2_u(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2);
+static RC_SMALL_INLINE T *uap189_2(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1);
+static RC_SMALL_INLINE RcBox2 uap189_2_u(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1);
+static RC_SMALL_INLINE T *upap107_1_0(T *a0_k0, T *a0_k1, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4);
+static RC_SMALL_INLINE RcBox5 upap107_1_0_u(T *a0_k0, T *a0_k1, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4);
 
 /* block canonical bit: MakeNatBit answered by nat-push-bit */
 static RC_BLOCK_INLINE T *rc_bind_0(T *a0, T *a1) {
@@ -625,8 +698,23 @@ static T *rc_bind_19(T *a0, T *a1) {
         ops_[cnt_] = (uint8_t)op_; datas_[cnt_] = v_; cnt_++;
     }
     T *cmds_ = RC_NUL_symbolic(126);
-    for (size_t i_ = cnt_; i_-- > 0; )
-        cmds_ = RC_MK3_symbolic(127, rc_bn_from_u64(ops_[i_]), rc_bn_from_u64(datas_[i_]), cmds_);
+    const size_t csz_ = sizeof(TH) + 3u * sizeof(T *);
+    if (__builtin_expect(cnt_ > 0 && cnt_ <= (size_t)(rc_hlim - rc_hp) / csz_, 1)) {
+        char *slab_ = rc_hp;
+        rc_hp = slab_ + cnt_ * csz_;
+        for (size_t i_ = cnt_; i_-- > 0; ) {
+            T *nd_ = (T *)(slab_ + i_ * csz_);
+            *(TH *)nd_ = (TH){ 127u, RC_SPACE_YOUNG, 0, 3u };
+            nd_->k[0] = RC_IMM(ops_[i_]);
+            nd_->k[1] = RC_IMM(datas_[i_]);
+            nd_->k[2] = cmds_;
+            cmds_ = nd_;
+            RC_PROF_OBJ();
+        }
+    } else {
+        for (size_t i_ = cnt_; i_-- > 0; )
+            cmds_ = RC_MK3_symbolic(127, RC_IMM(ops_[i_]), RC_IMM(datas_[i_]), cmds_);
+    }
     if (__builtin_expect(ops_ != ops_s_, 0)) free(ops_);
     if (__builtin_expect(datas_ != datas_s_, 0)) free(datas_);
     return RC_MK2_symbolic(res_c_, cmds_, rc_sl_drop(a1, pos_));
@@ -666,23 +754,26 @@ n7: switch (RC_TAG_slices_3(RC_KID_slices_3(a0, 1))) { case 5: goto n5; case 4: 
 n5: switch (RC_TAG_word_1(RC_KID_slices_3(a0, 0))) { case 2: goto n4; default: goto f; }
 n4: switch (RC_TAG_word_1(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 0))) { case 2: goto r3; default: goto f; }
 r3: { /* ReadWord */
-        T *v0 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 0);
-        T *v1 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 1);
-        T *v2 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 2);
-        T *v3 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 3);
-        T *v4 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 4);
-        T *v5 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 5);
-        T *v6 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 6);
-        T *v7 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 7);
-        T *v8 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 0), 0);
-        T *v9 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 0), 1);
-        T *v10 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 0), 2);
-        T *v11 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 0), 3);
-        T *v12 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 0), 4);
-        T *v13 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 0), 5);
-        T *v14 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 0), 6);
-        T *v15 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 0), 7);
-        T *v16 = RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1);
+        T *lb0_ = RC_KID_slices_3(a0, 0);
+        T *v0 = RC_KID_word_1(lb0_, 0);
+        T *v1 = RC_KID_word_1(lb0_, 1);
+        T *v2 = RC_KID_word_1(lb0_, 2);
+        T *v3 = RC_KID_word_1(lb0_, 3);
+        T *v4 = RC_KID_word_1(lb0_, 4);
+        T *v5 = RC_KID_word_1(lb0_, 5);
+        T *v6 = RC_KID_word_1(lb0_, 6);
+        T *v7 = RC_KID_word_1(lb0_, 7);
+        T *lb1_ = RC_KID_slices_3(a0, 1);
+        T *lb2_ = RC_KID_slices_3(lb1_, 0);
+        T *v8 = RC_KID_word_1(lb2_, 0);
+        T *v9 = RC_KID_word_1(lb2_, 1);
+        T *v10 = RC_KID_word_1(lb2_, 2);
+        T *v11 = RC_KID_word_1(lb2_, 3);
+        T *v12 = RC_KID_word_1(lb2_, 4);
+        T *v13 = RC_KID_word_1(lb2_, 5);
+        T *v14 = RC_KID_word_1(lb2_, 6);
+        T *v15 = RC_KID_word_1(lb2_, 7);
+        T *v16 = RC_KID_slices_3(lb1_, 1);
         RC_RULE(3);
         return RC_MK2_symbolic(7, RC_MKV_word_2(3, 16, ((T *[]){v8, v9, v10, v11, v12, v13, v14, v15, v0, v1, v2, v3, v4, v5, v6, v7})), v16);
     }
@@ -757,7 +848,7 @@ f:  return rc_no_rule(25);
 }
 #endif
 static RC_BLOCK_INLINE T *p25(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 0));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 0));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -796,7 +887,7 @@ f:  return rc_no_rule(26);
 }
 #endif
 static RC_BLOCK_INLINE T *p26(T *a0) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 1));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 1));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -846,7 +937,7 @@ f:  return rc_no_rule(27);
 }
 #endif
 static RC_BLOCK_INLINE T *p27(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 2));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 2));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -903,12 +994,12 @@ static T *p29_rules(T *a0) {
 r22: { /* StartLEB */
         T *v0 = a0;
         RC_RULE(22);
-        return p30((rc_ground[0] ? rc_ground[0] : (rc_ground[0] = rc_make_static(RC_MK1_symbolic(16, RC_MK1_symbolic(16, RC_MK1_symbolic(16, RC_MK1_symbolic(16, RC_MK1_symbolic(16, RC_MK1_symbolic(16, RC_MK1_symbolic(16, RC_MK1_symbolic(16, RC_NUL_symbolic(15)))))))))))), v0);
+        return p30((__builtin_expect(rc_ground[0] != (T *)0, 1) ? rc_ground[0] : (rc_ground[0] = rc_make_static(RC_MK1_symbolic(16, RC_MK1_symbolic(16, RC_MK1_symbolic(16, RC_MK1_symbolic(16, RC_MK1_symbolic(16, RC_MK1_symbolic(16, RC_MK1_symbolic(16, RC_MK1_symbolic(16, RC_NUL_symbolic(15)))))))))))), v0);
     }
 }
 #endif
 static RC_BLOCK_INLINE T *p29(T *a0) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 16));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 16));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -939,13 +1030,14 @@ r23: { /* LebEmpty */
         return RC_NUL_symbolic(9);
     }
 r24: { /* LebEnd */
-        T *v1 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 1);
-        T *v2 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 2);
-        T *v3 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 3);
-        T *v4 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 4);
-        T *v5 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 5);
-        T *v6 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 6);
-        T *v7 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 7);
+        T *lb0_ = RC_KID_slices_3(a1, 0);
+        T *v1 = RC_KID_word_1(lb0_, 1);
+        T *v2 = RC_KID_word_1(lb0_, 2);
+        T *v3 = RC_KID_word_1(lb0_, 3);
+        T *v4 = RC_KID_word_1(lb0_, 4);
+        T *v5 = RC_KID_word_1(lb0_, 5);
+        T *v6 = RC_KID_word_1(lb0_, 6);
+        T *v7 = RC_KID_word_1(lb0_, 7);
         T *v8 = RC_KID_slices_3(a1, 1);
         RC_RULE(24);
         T *t0 = (p25(v1, RC_NUL_binary_5(10)));
@@ -973,27 +1065,28 @@ r24: { /* LebEnd */
     }
 r25: { /* LebContinue */
         T *v0 = RC_KID_symbolic(a0, 0);
-        T *v1 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 1);
-        T *v2 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 2);
-        T *v3 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 3);
-        T *v4 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 4);
-        T *v5 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 5);
-        T *v6 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 6);
-        T *v7 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 7);
+        T *lb0_ = RC_KID_slices_3(a1, 0);
+        T *v1 = RC_KID_word_1(lb0_, 1);
+        T *v2 = RC_KID_word_1(lb0_, 2);
+        T *v3 = RC_KID_word_1(lb0_, 3);
+        T *v4 = RC_KID_word_1(lb0_, 4);
+        T *v5 = RC_KID_word_1(lb0_, 5);
+        T *v6 = RC_KID_word_1(lb0_, 6);
+        T *v7 = RC_KID_word_1(lb0_, 7);
         T *v8 = RC_KID_slices_3(a1, 1);
         RC_RULE(25);
-        T *t0 = (p30(v0, v8));
-        if (!t0) return (T *)0;
-        T *v9 = t0;
-        return p31(v1, v2, v3, v4, v5, v6, v7, v9);
+        RcBox5 u0 = up30(v0, v8);
+        if (u0.tag == 0xFFFFu) return (T *)0;
+        return uap31_7(v1, v2, v3, v4, v5, v6, v7, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
     }
 r26: { /* LebNinth */
-        T *v0 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 2);
-        T *v1 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 3);
-        T *v2 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 4);
-        T *v3 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 5);
-        T *v4 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 6);
-        T *v5 = RC_KID_word_1(RC_KID_slices_3(a1, 0), 7);
+        T *lb0_ = RC_KID_slices_3(a1, 0);
+        T *v0 = RC_KID_word_1(lb0_, 2);
+        T *v1 = RC_KID_word_1(lb0_, 3);
+        T *v2 = RC_KID_word_1(lb0_, 4);
+        T *v3 = RC_KID_word_1(lb0_, 5);
+        T *v4 = RC_KID_word_1(lb0_, 6);
+        T *v5 = RC_KID_word_1(lb0_, 7);
         T *v6 = RC_KID_slices_3(a1, 1);
         RC_RULE(26);
         T *t0 = (p25(v0, RC_NUL_binary_5(10)));
@@ -1111,7 +1204,7 @@ f:  return rc_no_rule(32);
 }
 #endif
 static RC_BLOCK_INLINE T *p32(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 11));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 11));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1166,7 +1259,7 @@ r39: { /* CountedWord */
         T *v0 = RC_KID_symbolic(a0, 0);
         T *v1 = RC_KID_symbolic(a0, 1);
         RC_RULE(39);
-        T *t0 = (p27(v0, (rc_ground[1] ? rc_ground[1] : (rc_ground[1] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))))))))))))))))))))));
+        T *t0 = (p27(v0, (__builtin_expect(rc_ground[1] != (T *)0, 1) ? rc_ground[1] : (rc_ground[1] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))))))))))))))))))))));
         if (!t0) return (T *)0;
         T *v2 = t0;
         return p36(v2, v0, v1);
@@ -1213,7 +1306,7 @@ n81: switch (RC_TAG_binary_5(a0)) { case 10: goto r45; case 11: goto n80; defaul
 n80: switch (RC_TAG_symbolic(RC_KID_binary_5(a0, 0))) { case 0: goto r46; case 1: goto r47; default: goto f; }
 r45: { /* IncZero */
         RC_RULE(45);
-        return (rc_ground[2] ? rc_ground[2] : (rc_ground[2] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))));
+        return (__builtin_expect(rc_ground[2] != (T *)0, 1) ? rc_ground[2] : (rc_ground[2] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))));
     }
 r46: { /* IncEven */
         T *v0 = RC_KID_binary_5(a0, 1);
@@ -1232,7 +1325,7 @@ f:  return rc_no_rule(37);
 }
 #endif
 static RC_BLOCK_INLINE T *p37(T *a0) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 3));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 3));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1313,7 +1406,7 @@ f:  return rc_no_rule(38);
 }
 #endif
 static RC_BLOCK_INLINE T *p38(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 4));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 4));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1366,7 +1459,7 @@ f:  return rc_no_rule(39);
 }
 #endif
 static RC_BLOCK_INLINE T *p39(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 5));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 5));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1442,7 +1535,7 @@ f:  return rc_no_rule(41);
 }
 #endif
 static RC_BLOCK_INLINE T *p41(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 6));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 6));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1488,7 +1581,7 @@ f:  return rc_no_rule(42);
 }
 #endif
 static RC_BLOCK_INLINE T *p42(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 7));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 7));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1525,7 +1618,7 @@ f:  return rc_no_rule(43);
 }
 #endif
 static RC_BLOCK_INLINE T *p43(T *a0) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 10));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 10));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1572,7 +1665,7 @@ f:  return rc_no_rule(44);
 }
 #endif
 static RC_BLOCK_INLINE T *p44(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 8));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 8));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1631,7 +1724,7 @@ f:  return rc_no_rule(45);
 }
 #endif
 static RC_BLOCK_INLINE T *p45(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 9));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 9));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1660,10 +1753,10 @@ r86: { /* FnvByte */
         T *t1 = (p39(v0, v2));
         if (!t1) return (T *)0;
         T *v3 = t1;
-        T *t2 = (p41((rc_ground[7] ? rc_ground[7] : (rc_ground[7] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))))))))))))))))))))))))))))))))))))))), v3));
+        T *t2 = (p41((__builtin_expect(rc_ground[7] != (T *)0, 1) ? rc_ground[7] : (rc_ground[7] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))))))))))))))))))))))))))))))))))))))), v3));
         if (!t2) return (T *)0;
         T *v4 = t2;
-        return p42((rc_ground[8] ? rc_ground[8] : (rc_ground[8] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))))), v4);
+        return p42((__builtin_expect(rc_ground[8] != (T *)0, 1) ? rc_ground[8] : (rc_ground[8] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))))), v4);
     }
 }
 
@@ -1699,12 +1792,12 @@ static T *p48_rules(T *a0) {
 r83: { /* FnvInit */
         T *v0 = a0;
         RC_RULE(83);
-        return p47((rc_ground[6] ? rc_ground[6] : (rc_ground[6] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))), v0);
+        return p47((__builtin_expect(rc_ground[6] != (T *)0, 1) ? rc_ground[6] : (rc_ground[6] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))), v0);
     }
 }
 #endif
 static RC_BLOCK_INLINE T *p48(T *a0) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 20));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 20));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1726,7 +1819,7 @@ static T *p49(T *a0) {
 r75: { /* Word16 */
         T *v0 = a0;
         RC_RULE(75);
-        return p52((rc_ground[3] ? rc_ground[3] : (rc_ground[3] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))), v0);
+        return p52((__builtin_expect(rc_ground[3] != (T *)0, 1) ? rc_ground[3] : (rc_ground[3] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))), v0);
     }
 }
 
@@ -1736,7 +1829,7 @@ static T *p50(T *a0) {
 r76: { /* Word32 */
         T *v0 = a0;
         RC_RULE(76);
-        return p52((rc_ground[4] ? rc_ground[4] : (rc_ground[4] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))), v0);
+        return p52((__builtin_expect(rc_ground[4] != (T *)0, 1) ? rc_ground[4] : (rc_ground[4] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))), v0);
     }
 }
 
@@ -1746,7 +1839,7 @@ static T *p51(T *a0) {
 r77: { /* Word64 */
         T *v0 = a0;
         RC_RULE(77);
-        return p52((rc_ground[5] ? rc_ground[5] : (rc_ground[5] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))), v0);
+        return p52((__builtin_expect(rc_ground[5] != (T *)0, 1) ? rc_ground[5] : (rc_ground[5] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))), v0);
     }
 }
 
@@ -1781,7 +1874,7 @@ f:  return rc_no_rule(52);
 }
 #endif
 static RC_BLOCK_INLINE T *p52(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 12));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 12));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -1851,8 +1944,9 @@ r87: { /* LookupEmpty */
     }
 r88: { /* LookupMore */
         T *v0 = a0;
-        T *v1 = RC_KID_s_Schema(RC_KID_s_Schemas(a1, 0), 0);
-        T *v2 = RC_KID_s_Schema(RC_KID_s_Schemas(a1, 0), 1);
+        T *lb0_ = RC_KID_s_Schemas(a1, 0);
+        T *v1 = RC_KID_s_Schema(lb0_, 0);
+        T *v2 = RC_KID_s_Schema(lb0_, 1);
         T *v3 = RC_KID_s_Schemas(a1, 1);
         RC_RULE(88);
         T *t0 = (p45(v0, RC_NUL_binary_5(10)));
@@ -1924,10 +2018,9 @@ r94: { /* RecordKnown */
         T *v2 = a2;
         T *v3 = RC_KID_s_FoundLayout(a3, 0);
         RC_RULE(94);
-        T *t0 = (p90(v0, v3, v2));
-        if (!t0) return (T *)0;
-        T *v4 = t0;
-        return p89(v1, v4);
+        RcBox5 u0 = up90(v0, v3, v2);
+        if (u0.tag == 0xFFFFu) return (T *)0;
+        return uap89_1(v1, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
     }
 r95: { /* RecordUnknown */
         T *v1 = a1;
@@ -1978,10 +2071,9 @@ r98: { /* FieldsMore */
         T *v2 = RC_KID_s_FieldLayout(a1, 1);
         T *v3 = a2;
         RC_RULE(98);
-        T *t0 = (p93(v0, v1, v3));
-        if (!t0) return (T *)0;
-        T *v4 = t0;
-        RC_TAIL return p91(v0, v2, v4);
+        RcBox5 u0 = up93(v0, v1, v3);
+        if (u0.tag == 0xFFFFu) return (T *)0;
+        return uap91_2(v0, v2, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
     }
 f:  return rc_no_rule(90);
 }
@@ -1996,10 +2088,9 @@ r99: { /* FieldsNext */
         T *v2 = RC_KID_symbolic(a2, 0);
         T *v3 = RC_KID_symbolic(a2, 1);
         RC_RULE(99);
-        T *t0 = (p90(v0, v1, v3));
-        if (!t0) return (T *)0;
-        T *v4 = t0;
-        return p92(v2, v4);
+        RcBox5 u0 = up90(v0, v1, v3);
+        if (u0.tag == 0xFFFFu) return (T *)0;
+        return uap92_1(v2, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
     }
 r128: { /* FieldCarryNeedInput */
         RC_RULE(128);
@@ -2181,28 +2272,25 @@ r110: { /* ValuesBytes */
         T *v0 = a1;
         T *v1 = a2;
         RC_RULE(110);
-        T *t0 = (p32(v0, v1));
-        if (!t0) return (T *)0;
-        T *v2 = t0;
-        return p98(v2);
+        RcBox5 u0 = up32(v0, v1);
+        if (u0.tag == 0xFFFFu) return (T *)0;
+        return uap98_0(u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
     }
 r111: { /* ValuesWords */
         T *v0 = a1;
         T *v1 = a2;
         RC_RULE(111);
-        T *t0 = (p101(v0, v1));
-        if (!t0) return (T *)0;
-        T *v2 = t0;
-        return p99(v2);
+        RcBox5 u0 = up101(v0, v1);
+        if (u0.tag == 0xFFFFu) return (T *)0;
+        return uap99_0(u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
     }
 r112: { /* ValuesPairs */
         T *v0 = a1;
         T *v1 = a2;
         RC_RULE(112);
-        T *t0 = (p104(v0, v1));
-        if (!t0) return (T *)0;
-        T *v2 = t0;
-        return p100(v2);
+        RcBox5 u0 = up104(v0, v1);
+        if (u0.tag == 0xFFFFu) return (T *)0;
+        return uap100_0(u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
     }
 f:  return rc_no_rule(97);
 }
@@ -2314,10 +2402,9 @@ r118: { /* WordsNext */
         T *v1 = RC_KID_symbolic(a1, 0);
         T *v2 = RC_KID_symbolic(a1, 1);
         RC_RULE(118);
-        T *t0 = (p101(v0, v2));
-        if (!t0) return (T *)0;
-        T *v3 = t0;
-        return p103(v1, v3);
+        RcBox5 u0 = up101(v0, v2);
+        if (u0.tag == 0xFFFFu) return (T *)0;
+        return uap103_1(v1, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
     }
 r149: { /* WordsCarryNeedInput */
         RC_RULE(149);
@@ -2422,10 +2509,9 @@ r123: { /* PairsNext */
         T *v2 = RC_KID_symbolic(a2, 0);
         T *v3 = RC_KID_symbolic(a2, 1);
         RC_RULE(123);
-        T *t0 = (p104(v0, v3));
-        if (!t0) return (T *)0;
-        T *v4 = t0;
-        return p107(RC_MK2_symbolic(71, v1, v2), v4);
+        RcBox5 u0 = up104(v0, v3);
+        if (u0.tag == 0xFFFFu) return (T *)0;
+        return upap107_1_0(v1, v2, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
     }
 r158: { /* PairsSecondNeedInput */
         RC_RULE(158);
@@ -2473,7 +2559,7 @@ static T *p145_rules(void) {
     goto r165;
 r165: { /* MMBStreamHeaderLayout */
         RC_RULE(165);
-        return (rc_ground[9] ? rc_ground[9] : (rc_ground[9] = rc_make_static(RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))), RC_NUL_s_FieldLayout(58)))))))))))))));
+        return (__builtin_expect(rc_ground[9] != (T *)0, 1) ? rc_ground[9] : (rc_ground[9] = rc_make_static(RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_MK2_s_FieldLayout(59, RC_MK1_s_FieldKind(108, RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))), RC_NUL_s_FieldLayout(58)))))))))))))));
     }
 }
 static T *p145_value; static int p145_done;
@@ -2495,10 +2581,9 @@ r166: { /* MMBHeaderStart */
         T *t1 = (p145());
         if (!t1) return (T *)0;
         T *v2 = t1;
-        T *t2 = (p90(RC_NUL_binary_5(10), v2, v0));
-        if (!t2) return (T *)0;
-        T *v3 = t2;
-        return p147(v1, v3);
+        RcBox5 u2 = up90(RC_NUL_binary_5(10), v2, v0);
+        if (u2.tag == 0xFFFFu) return (T *)0;
+        return uap147_1(v1, u2.tag, u2.k0, u2.k1, u2.k2, u2.k3, u2.k4);
     }
 }
 
@@ -2531,31 +2616,39 @@ n251: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC
 n250: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1, 0), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1))) { case 74: goto r167; default: goto f; }
 r167: { /* MMBHeaderDecodedFields */
         T *v0 = a0;
-        T *v1 = RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1, 0), 0), 0);
-        T *v2 = RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1, 0), 1), 0), 0);
-        T *v3 = RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1, 0), 1), 1), 0), 0);
-        T *v5 = RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1, 0), 1), 1), 1), 1), 0), 0);
-        T *v6 = RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1, 0), 1), 1), 1), 1), 1), 0), 0);
-        T *v7 = RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1, 0), 1), 1), 1), 1), 1), 1), 0), 0);
-        T *v8 = RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1, 0), 1), 1), 1), 1), 1), 1), 1), 0), 0);
-        T *v9 = RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1, 0), 1), 1), 1), 1), 1), 1), 1), 1), 0), 0);
+        T *lb0_ = RC_KID_symbolic(a1, 0);
+        T *v1 = RC_KID_symbolic(RC_KID_symbolic(lb0_, 0), 0);
+        T *lb1_ = RC_KID_symbolic(lb0_, 1);
+        T *v2 = RC_KID_symbolic(RC_KID_symbolic(lb1_, 0), 0);
+        T *lb2_ = RC_KID_symbolic(lb1_, 1);
+        T *v3 = RC_KID_symbolic(RC_KID_symbolic(lb2_, 0), 0);
+        T *lb3_ = RC_KID_symbolic(lb2_, 1);
+        T *lb4_ = RC_KID_symbolic(lb3_, 1);
+        T *v5 = RC_KID_symbolic(RC_KID_symbolic(lb4_, 0), 0);
+        T *lb5_ = RC_KID_symbolic(lb4_, 1);
+        T *v6 = RC_KID_symbolic(RC_KID_symbolic(lb5_, 0), 0);
+        T *lb6_ = RC_KID_symbolic(lb5_, 1);
+        T *v7 = RC_KID_symbolic(RC_KID_symbolic(lb6_, 0), 0);
+        T *lb7_ = RC_KID_symbolic(lb6_, 1);
+        T *v8 = RC_KID_symbolic(RC_KID_symbolic(lb7_, 0), 0);
+        T *v9 = RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(lb7_, 1), 0), 0);
         RC_RULE(167);
-        T *t0 = (p27(v1, (rc_ground[10] ? rc_ground[10] : (rc_ground[10] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))))))))))))))))))))))))))))))));
+        T *t0 = (p27(v1, (__builtin_expect(rc_ground[10] != (T *)0, 1) ? rc_ground[10] : (rc_ground[10] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))))))))))))))))))))))))))))))));
         if (!t0) return (T *)0;
         T *v13 = t0;
         return p148(v13, v2, v3, v5, v6, v7, v8, v9, v0);
     }
 r168: { /* MMBHeaderShortInput */
         RC_RULE(168);
-        return (rc_ground[11] ? rc_ground[11] : (rc_ground[11] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
+        return (__builtin_expect(rc_ground[11] != (T *)0, 1) ? rc_ground[11] : (rc_ground[11] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
     }
 r169: { /* MMBHeaderBadInt */
         RC_RULE(169);
-        return (rc_ground[12] ? rc_ground[12] : (rc_ground[12] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
+        return (__builtin_expect(rc_ground[12] != (T *)0, 1) ? rc_ground[12] : (rc_ground[12] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
     }
 r170: { /* MMBHeaderLimit */
         RC_RULE(170);
-        return (rc_ground[13] ? rc_ground[13] : (rc_ground[13] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
+        return (__builtin_expect(rc_ground[13] != (T *)0, 1) ? rc_ground[13] : (rc_ground[13] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
     }
 f:  return rc_no_rule(147);
 }
@@ -2574,18 +2667,18 @@ r171: { /* MMBMagicEq */
         T *v6 = a7;
         T *v7 = a8;
         RC_RULE(171);
-        T *t0 = (p27(v0, (rc_ground[14] ? rc_ground[14] : (rc_ground[14] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))));
+        T *t0 = (p27(v0, (__builtin_expect(rc_ground[14] != (T *)0, 1) ? rc_ground[14] : (rc_ground[14] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))));
         if (!t0) return (T *)0;
         T *v8 = t0;
         return p149(v8, v1, v2, v3, v4, v5, v6, v7);
     }
 r172: { /* MMBMagicLt */
         RC_RULE(172);
-        return (rc_ground[15] ? rc_ground[15] : (rc_ground[15] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(109)))));
+        return (__builtin_expect(rc_ground[15] != (T *)0, 1) ? rc_ground[15] : (rc_ground[15] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(109)))));
     }
 r173: { /* MMBMagicGt */
         RC_RULE(173);
-        return (rc_ground[16] ? rc_ground[16] : (rc_ground[16] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(109)))));
+        return (__builtin_expect(rc_ground[16] != (T *)0, 1) ? rc_ground[16] : (rc_ground[16] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(109)))));
     }
 f:  return rc_no_rule(148);
 }
@@ -2603,18 +2696,18 @@ r174: { /* MMBVerEq */
         T *v5 = a6;
         T *v6 = a7;
         RC_RULE(174);
-        T *t0 = (p27(v0, (rc_ground[17] ? rc_ground[17] : (rc_ground[17] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))))))));
+        T *t0 = (p27(v0, (__builtin_expect(rc_ground[17] != (T *)0, 1) ? rc_ground[17] : (rc_ground[17] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))))))));
         if (!t0) return (T *)0;
         T *v7 = t0;
         return p150(v7, v0, v1, v2, v3, v4, v5, v6);
     }
 r175: { /* MMBVerLt */
         RC_RULE(175);
-        return (rc_ground[18] ? rc_ground[18] : (rc_ground[18] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(110)))));
+        return (__builtin_expect(rc_ground[18] != (T *)0, 1) ? rc_ground[18] : (rc_ground[18] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(110)))));
     }
 r176: { /* MMBVerGt */
         RC_RULE(176);
-        return (rc_ground[19] ? rc_ground[19] : (rc_ground[19] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(110)))));
+        return (__builtin_expect(rc_ground[19] != (T *)0, 1) ? rc_ground[19] : (rc_ground[19] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(110)))));
     }
 f:  return rc_no_rule(149);
 }
@@ -2632,7 +2725,7 @@ r177: { /* MMBSortsCapLe */
         T *v5 = a6;
         T *v6 = a7;
         RC_RULE(177);
-        T *t0 = (p38((rc_ground[20] ? rc_ground[20] : (rc_ground[20] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))))), v0));
+        T *t0 = (p38((__builtin_expect(rc_ground[20] != (T *)0, 1) ? rc_ground[20] : (rc_ground[20] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))))), v0));
         if (!t0) return (T *)0;
         T *v7 = t0;
         T *t1 = (p27(v7, v6));
@@ -2649,7 +2742,7 @@ r178: { /* MMBSortsCapEq */
         T *v5 = a6;
         T *v6 = a7;
         RC_RULE(178);
-        T *t0 = (p38((rc_ground[21] ? rc_ground[21] : (rc_ground[21] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))))), v0));
+        T *t0 = (p38((__builtin_expect(rc_ground[21] != (T *)0, 1) ? rc_ground[21] : (rc_ground[21] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))))), v0));
         if (!t0) return (T *)0;
         T *v7 = t0;
         T *t1 = (p27(v7, v6));
@@ -2659,7 +2752,7 @@ r178: { /* MMBSortsCapEq */
     }
 r179: { /* MMBSortsCapGt */
         RC_RULE(179);
-        return (rc_ground[22] ? rc_ground[22] : (rc_ground[22] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(111)))));
+        return (__builtin_expect(rc_ground[22] != (T *)0, 1) ? rc_ground[22] : (rc_ground[22] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(111)))));
     }
 f:  return rc_no_rule(150);
 }
@@ -2677,7 +2770,7 @@ r180: { /* MMBSortsLenLt */
         T *v5 = a6;
         T *v6 = a7;
         RC_RULE(180);
-        T *t0 = (p41(v1, (rc_ground[23] ? rc_ground[23] : (rc_ground[23] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
+        T *t0 = (p41(v1, (__builtin_expect(rc_ground[23] != (T *)0, 1) ? rc_ground[23] : (rc_ground[23] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
         if (!t0) return (T *)0;
         T *v7 = t0;
         T *t1 = (p38(v3, v7));
@@ -2697,7 +2790,7 @@ r181: { /* MMBSortsLenEq */
         T *v5 = a6;
         T *v6 = a7;
         RC_RULE(181);
-        T *t0 = (p41(v1, (rc_ground[24] ? rc_ground[24] : (rc_ground[24] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
+        T *t0 = (p41(v1, (__builtin_expect(rc_ground[24] != (T *)0, 1) ? rc_ground[24] : (rc_ground[24] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
         if (!t0) return (T *)0;
         T *v7 = t0;
         T *t1 = (p38(v3, v7));
@@ -2710,7 +2803,7 @@ r181: { /* MMBSortsLenEq */
     }
 r182: { /* MMBSortsLenGt */
         RC_RULE(182);
-        return (rc_ground[25] ? rc_ground[25] : (rc_ground[25] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
+        return (__builtin_expect(rc_ground[25] != (T *)0, 1) ? rc_ground[25] : (rc_ground[25] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
     }
 f:  return rc_no_rule(151);
 }
@@ -2728,7 +2821,7 @@ r183: { /* MMBTermsLenLt */
         T *v5 = a6;
         T *v6 = a7;
         RC_RULE(183);
-        T *t0 = (p41(v2, (rc_ground[26] ? rc_ground[26] : (rc_ground[26] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
+        T *t0 = (p41(v2, (__builtin_expect(rc_ground[26] != (T *)0, 1) ? rc_ground[26] : (rc_ground[26] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
         if (!t0) return (T *)0;
         T *v7 = t0;
         T *t1 = (p38(v4, v7));
@@ -2748,7 +2841,7 @@ r184: { /* MMBTermsLenEq */
         T *v5 = a6;
         T *v6 = a7;
         RC_RULE(184);
-        T *t0 = (p41(v2, (rc_ground[27] ? rc_ground[27] : (rc_ground[27] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
+        T *t0 = (p41(v2, (__builtin_expect(rc_ground[27] != (T *)0, 1) ? rc_ground[27] : (rc_ground[27] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
         if (!t0) return (T *)0;
         T *v7 = t0;
         T *t1 = (p38(v4, v7));
@@ -2761,7 +2854,7 @@ r184: { /* MMBTermsLenEq */
     }
 r185: { /* MMBTermsLenGt */
         RC_RULE(185);
-        return (rc_ground[28] ? rc_ground[28] : (rc_ground[28] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
+        return (__builtin_expect(rc_ground[28] != (T *)0, 1) ? rc_ground[28] : (rc_ground[28] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
     }
 f:  return rc_no_rule(152);
 }
@@ -2800,7 +2893,7 @@ r187: { /* MMBThmsLenEq */
     }
 r188: { /* MMBThmsLenGt */
         RC_RULE(188);
-        return (rc_ground[29] ? rc_ground[29] : (rc_ground[29] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
+        return (__builtin_expect(rc_ground[29] != (T *)0, 1) ? rc_ground[29] : (rc_ground[29] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
     }
 f:  return rc_no_rule(153);
 }
@@ -2822,11 +2915,11 @@ r189: { /* MMBProofLenLt */
     }
 r190: { /* MMBProofLenEq */
         RC_RULE(190);
-        return (rc_ground[30] ? rc_ground[30] : (rc_ground[30] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(115)))));
+        return (__builtin_expect(rc_ground[30] != (T *)0, 1) ? rc_ground[30] : (rc_ground[30] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(115)))));
     }
 r191: { /* MMBProofLenGt */
         RC_RULE(191);
-        return (rc_ground[31] ? rc_ground[31] : (rc_ground[31] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(115)))));
+        return (__builtin_expect(rc_ground[31] != (T *)0, 1) ? rc_ground[31] : (rc_ground[31] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(115)))));
     }
 f:  return rc_no_rule(154);
 }
@@ -2838,10 +2931,9 @@ r192: { /* MMBSortsStart */
         T *v0 = a0;
         T *v1 = a1;
         RC_RULE(192);
-        T *t0 = (p32((rc_ground[32] ? rc_ground[32] : (rc_ground[32] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))))), v0));
-        if (!t0) return (T *)0;
-        T *v2 = t0;
-        return p156(v1, v2);
+        RcBox5 u0 = up32((__builtin_expect(rc_ground[32] != (T *)0, 1) ? rc_ground[32] : (rc_ground[32] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))))), v0);
+        if (u0.tag == 0xFFFFu) return (T *)0;
+        return uap156_1(v1, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
     }
 }
 
@@ -2857,7 +2949,7 @@ r193: { /* MMBSortsDropOK */
     }
 r194: { /* MMBSortsDropShort */
         RC_RULE(194);
-        return (rc_ground[33] ? rc_ground[33] : (rc_ground[33] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
+        return (__builtin_expect(rc_ground[33] != (T *)0, 1) ? rc_ground[33] : (rc_ground[33] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
     }
 f:  return rc_no_rule(156);
 }
@@ -2881,7 +2973,7 @@ r195: { /* MMBSortsDone */
     }
 r196: { /* MMBSortsShort */
         RC_RULE(196);
-        return (rc_ground[34] ? rc_ground[34] : (rc_ground[34] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
+        return (__builtin_expect(rc_ground[34] != (T *)0, 1) ? rc_ground[34] : (rc_ground[34] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
     }
 r197: { /* MMBSortsStep */
         T *v2 = RC_KID_slices_3(a1, 0);
@@ -2926,16 +3018,15 @@ r200: { /* MMBTermEntryStart */
         T *v1 = a1;
         T *v2 = a2;
         RC_RULE(200);
-        T *t0 = (p41(v2, (rc_ground[35] ? rc_ground[35] : (rc_ground[35] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
+        T *t0 = (p41(v2, (__builtin_expect(rc_ground[35] != (T *)0, 1) ? rc_ground[35] : (rc_ground[35] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
         if (!t0) return (T *)0;
         T *v3 = t0;
         T *t1 = (p38(v1, v3));
         if (!t1) return (T *)0;
         T *v4 = t1;
-        T *t2 = (p32(v4, v0));
-        if (!t2) return (T *)0;
-        T *v5 = t2;
-        return p160(v5);
+        RcBox5 u2 = up32(v4, v0);
+        if (u2.tag == 0xFFFFu) return (T *)0;
+        return uap160_0(u2.tag, u2.k0, u2.k1, u2.k2, u2.k3, u2.k4);
     }
 }
 
@@ -2950,7 +3041,7 @@ r201: { /* MMBTermEntrySliceOK */
     }
 r202: { /* MMBTermEntryNeed */
         RC_RULE(202);
-        return (rc_ground[36] ? rc_ground[36] : (rc_ground[36] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
+        return (__builtin_expect(rc_ground[36] != (T *)0, 1) ? rc_ground[36] : (rc_ground[36] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
     }
 f:  return rc_no_rule(160);
 }
@@ -2970,19 +3061,26 @@ n324: switch (RC_TAG_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC
 n322: switch (RC_TAG_word_1(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 0))) { case 2: goto r203; default: goto f; }
 r203: { /* MMBTermEntryRead */
         T *v0 = RC_KID_slices_3(a0, 0);
-        T *v1 = RC_KID_slices_3(RC_KID_slices_3(a0, 1), 0);
-        T *v2 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 0), 0);
-        T *v3 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 0), 1);
-        T *v4 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 0), 2);
-        T *v5 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 0), 3);
-        T *v6 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 0), 4);
-        T *v7 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 0), 5);
-        T *v8 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 0), 6);
-        T *v9 = RC_KID_word_1(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 0), 7);
-        T *v11 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 1), 1), 0);
-        T *v12 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 1), 1), 1), 0);
-        T *v13 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 1), 1), 1), 1), 0);
-        T *v14 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 1), 1), 1), 1), 1), 0);
+        T *lb0_ = RC_KID_slices_3(a0, 1);
+        T *v1 = RC_KID_slices_3(lb0_, 0);
+        T *lb1_ = RC_KID_slices_3(lb0_, 1);
+        T *lb2_ = RC_KID_slices_3(lb1_, 0);
+        T *v2 = RC_KID_word_1(lb2_, 0);
+        T *v3 = RC_KID_word_1(lb2_, 1);
+        T *v4 = RC_KID_word_1(lb2_, 2);
+        T *v5 = RC_KID_word_1(lb2_, 3);
+        T *v6 = RC_KID_word_1(lb2_, 4);
+        T *v7 = RC_KID_word_1(lb2_, 5);
+        T *v8 = RC_KID_word_1(lb2_, 6);
+        T *v9 = RC_KID_word_1(lb2_, 7);
+        T *lb3_ = RC_KID_slices_3(lb1_, 1);
+        T *lb4_ = RC_KID_slices_3(lb3_, 1);
+        T *v11 = RC_KID_slices_3(lb4_, 0);
+        T *lb5_ = RC_KID_slices_3(lb4_, 1);
+        T *v12 = RC_KID_slices_3(lb5_, 0);
+        T *lb6_ = RC_KID_slices_3(lb5_, 1);
+        T *v13 = RC_KID_slices_3(lb6_, 0);
+        T *v14 = RC_KID_slices_3(RC_KID_slices_3(lb6_, 1), 0);
         RC_RULE(203);
         T *t0 = (p45(v1, RC_NUL_binary_5(10)));
         if (!t0) return (T *)0;
@@ -3009,41 +3107,41 @@ r203: { /* MMBTermEntryRead */
     }
 r204: { /* MMBTermEntryShort0 */
         RC_RULE(204);
-        return (rc_ground[37] ? rc_ground[37] : (rc_ground[37] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
+        return (__builtin_expect(rc_ground[37] != (T *)0, 1) ? rc_ground[37] : (rc_ground[37] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
     }
 r205: { /* MMBTermEntryShort1 */
         RC_RULE(205);
-        return (rc_ground[38] ? rc_ground[38] : (rc_ground[38] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
+        return (__builtin_expect(rc_ground[38] != (T *)0, 1) ? rc_ground[38] : (rc_ground[38] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
     }
 r206: { /* MMBTermEntryShort2 */
         RC_RULE(206);
-        return (rc_ground[39] ? rc_ground[39] : (rc_ground[39] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
+        return (__builtin_expect(rc_ground[39] != (T *)0, 1) ? rc_ground[39] : (rc_ground[39] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
     }
 r207: { /* MMBTermEntryShort3 */
         RC_RULE(207);
-        return (rc_ground[40] ? rc_ground[40] : (rc_ground[40] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
+        return (__builtin_expect(rc_ground[40] != (T *)0, 1) ? rc_ground[40] : (rc_ground[40] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
     }
 r208: { /* MMBTermEntryShort4 */
         RC_RULE(208);
-        return (rc_ground[41] ? rc_ground[41] : (rc_ground[41] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
+        return (__builtin_expect(rc_ground[41] != (T *)0, 1) ? rc_ground[41] : (rc_ground[41] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
     }
 r209: { /* MMBTermEntryShort5 */
         RC_RULE(209);
-        return (rc_ground[42] ? rc_ground[42] : (rc_ground[42] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
+        return (__builtin_expect(rc_ground[42] != (T *)0, 1) ? rc_ground[42] : (rc_ground[42] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
     }
 r210: { /* MMBTermEntryShort6 */
         RC_RULE(210);
-        return (rc_ground[43] ? rc_ground[43] : (rc_ground[43] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
+        return (__builtin_expect(rc_ground[43] != (T *)0, 1) ? rc_ground[43] : (rc_ground[43] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
     }
 r211: { /* MMBTermEntryShort7 */
         RC_RULE(211);
-        return (rc_ground[44] ? rc_ground[44] : (rc_ground[44] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
+        return (__builtin_expect(rc_ground[44] != (T *)0, 1) ? rc_ground[44] : (rc_ground[44] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
     }
 f:  return rc_no_rule(161);
 }
 #endif
 static RC_BLOCK_INLINE T *p161(T *a0) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 13));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 13));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -3067,16 +3165,15 @@ r212: { /* MMBThmEntryStart */
         T *v1 = a1;
         T *v2 = a2;
         RC_RULE(212);
-        T *t0 = (p41(v2, (rc_ground[45] ? rc_ground[45] : (rc_ground[45] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
+        T *t0 = (p41(v2, (__builtin_expect(rc_ground[45] != (T *)0, 1) ? rc_ground[45] : (rc_ground[45] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
         if (!t0) return (T *)0;
         T *v3 = t0;
         T *t1 = (p38(v1, v3));
         if (!t1) return (T *)0;
         T *v4 = t1;
-        T *t2 = (p32(v4, v0));
-        if (!t2) return (T *)0;
-        T *v5 = t2;
-        return p163(v5);
+        RcBox5 u2 = up32(v4, v0);
+        if (u2.tag == 0xFFFFu) return (T *)0;
+        return uap163_0(u2.tag, u2.k0, u2.k1, u2.k2, u2.k3, u2.k4);
     }
 }
 
@@ -3091,7 +3188,7 @@ r213: { /* MMBThmEntrySliceOK */
     }
 r214: { /* MMBThmEntryNeed */
         RC_RULE(214);
-        return (rc_ground[46] ? rc_ground[46] : (rc_ground[46] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
+        return (__builtin_expect(rc_ground[46] != (T *)0, 1) ? rc_ground[46] : (rc_ground[46] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
     }
 f:  return rc_no_rule(163);
 }
@@ -3110,11 +3207,17 @@ n347: switch (RC_TAG_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC
 n345: switch (RC_TAG_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 1), 1), 1), 1), 1))) { case 5: goto r215; case 4: goto r223; default: goto f; }
 r215: { /* MMBThmEntryRead */
         T *v0 = RC_KID_slices_3(a0, 0);
-        T *v1 = RC_KID_slices_3(RC_KID_slices_3(a0, 1), 0);
-        T *v4 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 1), 1), 0);
-        T *v5 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 1), 1), 1), 0);
-        T *v6 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 1), 1), 1), 1), 0);
-        T *v7 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 1), 1), 1), 1), 1), 0);
+        T *lb0_ = RC_KID_slices_3(a0, 1);
+        T *v1 = RC_KID_slices_3(lb0_, 0);
+        T *lb1_ = RC_KID_slices_3(lb0_, 1);
+        T *lb2_ = RC_KID_slices_3(lb1_, 1);
+        T *lb3_ = RC_KID_slices_3(lb2_, 1);
+        T *v4 = RC_KID_slices_3(lb3_, 0);
+        T *lb4_ = RC_KID_slices_3(lb3_, 1);
+        T *v5 = RC_KID_slices_3(lb4_, 0);
+        T *lb5_ = RC_KID_slices_3(lb4_, 1);
+        T *v6 = RC_KID_slices_3(lb5_, 0);
+        T *v7 = RC_KID_slices_3(RC_KID_slices_3(lb5_, 1), 0);
         RC_RULE(215);
         T *t0 = (p45(v1, RC_NUL_binary_5(10)));
         if (!t0) return (T *)0;
@@ -3138,41 +3241,41 @@ r215: { /* MMBThmEntryRead */
     }
 r216: { /* MMBThmEntryShort0 */
         RC_RULE(216);
-        return (rc_ground[47] ? rc_ground[47] : (rc_ground[47] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
+        return (__builtin_expect(rc_ground[47] != (T *)0, 1) ? rc_ground[47] : (rc_ground[47] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
     }
 r217: { /* MMBThmEntryShort1 */
         RC_RULE(217);
-        return (rc_ground[48] ? rc_ground[48] : (rc_ground[48] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
+        return (__builtin_expect(rc_ground[48] != (T *)0, 1) ? rc_ground[48] : (rc_ground[48] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
     }
 r218: { /* MMBThmEntryShort2 */
         RC_RULE(218);
-        return (rc_ground[49] ? rc_ground[49] : (rc_ground[49] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
+        return (__builtin_expect(rc_ground[49] != (T *)0, 1) ? rc_ground[49] : (rc_ground[49] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
     }
 r219: { /* MMBThmEntryShort3 */
         RC_RULE(219);
-        return (rc_ground[50] ? rc_ground[50] : (rc_ground[50] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
+        return (__builtin_expect(rc_ground[50] != (T *)0, 1) ? rc_ground[50] : (rc_ground[50] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
     }
 r220: { /* MMBThmEntryShort4 */
         RC_RULE(220);
-        return (rc_ground[51] ? rc_ground[51] : (rc_ground[51] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
+        return (__builtin_expect(rc_ground[51] != (T *)0, 1) ? rc_ground[51] : (rc_ground[51] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
     }
 r221: { /* MMBThmEntryShort5 */
         RC_RULE(221);
-        return (rc_ground[52] ? rc_ground[52] : (rc_ground[52] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
+        return (__builtin_expect(rc_ground[52] != (T *)0, 1) ? rc_ground[52] : (rc_ground[52] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
     }
 r222: { /* MMBThmEntryShort6 */
         RC_RULE(222);
-        return (rc_ground[53] ? rc_ground[53] : (rc_ground[53] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
+        return (__builtin_expect(rc_ground[53] != (T *)0, 1) ? rc_ground[53] : (rc_ground[53] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
     }
 r223: { /* MMBThmEntryShort7 */
         RC_RULE(223);
-        return (rc_ground[54] ? rc_ground[54] : (rc_ground[54] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
+        return (__builtin_expect(rc_ground[54] != (T *)0, 1) ? rc_ground[54] : (rc_ground[54] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
     }
 f:  return rc_no_rule(164);
 }
 #endif
 static RC_BLOCK_INLINE T *p164(T *a0) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 14));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 14));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -3196,7 +3299,7 @@ r224: { /* MMBTypeWordsStart */
         T *v1 = a1;
         T *v2 = a2;
         RC_RULE(224);
-        T *t0 = (p41(v2, (rc_ground[55] ? rc_ground[55] : (rc_ground[55] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
+        T *t0 = (p41(v2, (__builtin_expect(rc_ground[55] != (T *)0, 1) ? rc_ground[55] : (rc_ground[55] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
         if (!t0) return (T *)0;
         T *v3 = t0;
         T *t1 = (p38(v1, v3));
@@ -3208,7 +3311,7 @@ r224: { /* MMBTypeWordsStart */
         T *t3 = (p27(v4, v5));
         if (!t3) return (T *)0;
         T *v6 = t3;
-        T *t4 = (p41(v2, (rc_ground[56] ? rc_ground[56] : (rc_ground[56] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
+        T *t4 = (p41(v2, (__builtin_expect(rc_ground[56] != (T *)0, 1) ? rc_ground[56] : (rc_ground[56] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))));
         if (!t4) return (T *)0;
         T *v7 = t4;
         T *t5 = (p38(v1, v7));
@@ -3228,10 +3331,9 @@ r225: { /* MMBTypeWordsLt */
         T *v2 = a3;
         T *v3 = a4;
         RC_RULE(225);
-        T *t0 = (p32(v1, v0));
-        if (!t0) return (T *)0;
-        T *v4 = t0;
-        return p167(v2, v3, v4);
+        RcBox5 u0 = up32(v1, v0);
+        if (u0.tag == 0xFFFFu) return (T *)0;
+        return uap167_2(v2, v3, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
     }
 r226: { /* MMBTypeWordsEq */
         T *v0 = a1;
@@ -3239,14 +3341,13 @@ r226: { /* MMBTypeWordsEq */
         T *v2 = a3;
         T *v3 = a4;
         RC_RULE(226);
-        T *t0 = (p32(v1, v0));
-        if (!t0) return (T *)0;
-        T *v4 = t0;
-        return p167(v2, v3, v4);
+        RcBox5 u0 = up32(v1, v0);
+        if (u0.tag == 0xFFFFu) return (T *)0;
+        return uap167_2(v2, v3, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
     }
 r227: { /* MMBTypeWordsGt */
         RC_RULE(227);
-        return (rc_ground[57] ? rc_ground[57] : (rc_ground[57] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(116)))));
+        return (__builtin_expect(rc_ground[57] != (T *)0, 1) ? rc_ground[57] : (rc_ground[57] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(116)))));
     }
 f:  return rc_no_rule(166);
 }
@@ -3267,7 +3368,7 @@ r228: { /* MMBTypeWordsSliceOK */
     }
 r229: { /* MMBTypeWordsSliceNeed */
         RC_RULE(229);
-        return (rc_ground[58] ? rc_ground[58] : (rc_ground[58] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(116)))));
+        return (__builtin_expect(rc_ground[58] != (T *)0, 1) ? rc_ground[58] : (rc_ground[58] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(116)))));
     }
 f:  return rc_no_rule(167);
 }
@@ -3284,11 +3385,11 @@ r230: { /* MMBTypeWordsFinishOK */
     }
 r231: { /* MMBTypeWordsFinishShort */
         RC_RULE(231);
-        return (rc_ground[59] ? rc_ground[59] : (rc_ground[59] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(116)))));
+        return (__builtin_expect(rc_ground[59] != (T *)0, 1) ? rc_ground[59] : (rc_ground[59] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(116)))));
     }
 r232: { /* MMBTypeWordsFinishBad */
         RC_RULE(232);
-        return (rc_ground[60] ? rc_ground[60] : (rc_ground[60] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(117)))));
+        return (__builtin_expect(rc_ground[60] != (T *)0, 1) ? rc_ground[60] : (rc_ground[60] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(117)))));
     }
 f:  return rc_no_rule(168);
 }
@@ -3306,7 +3407,7 @@ r233: { /* MMBTypeWordsVecStart */
 }
 #endif
 static RC_BLOCK_INLINE T *p169(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 15));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 15));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -3341,14 +3442,21 @@ r234: { /* MMBTypeWordsVecDone */
     }
 r235: { /* MMBTypeWordsVecStep */
         T *v2 = RC_KID_slices_3(a1, 0);
-        T *v3 = RC_KID_slices_3(RC_KID_slices_3(a1, 1), 0);
-        T *v4 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a1, 1), 1), 0);
-        T *v5 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a1, 1), 1), 1), 0);
-        T *v6 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a1, 1), 1), 1), 1), 0);
-        T *v7 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a1, 1), 1), 1), 1), 1), 0);
-        T *v8 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a1, 1), 1), 1), 1), 1), 1), 0);
-        T *v9 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a1, 1), 1), 1), 1), 1), 1), 1), 0);
-        T *v10 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a1, 1), 1), 1), 1), 1), 1), 1), 1);
+        T *lb0_ = RC_KID_slices_3(a1, 1);
+        T *v3 = RC_KID_slices_3(lb0_, 0);
+        T *lb1_ = RC_KID_slices_3(lb0_, 1);
+        T *v4 = RC_KID_slices_3(lb1_, 0);
+        T *lb2_ = RC_KID_slices_3(lb1_, 1);
+        T *v5 = RC_KID_slices_3(lb2_, 0);
+        T *lb3_ = RC_KID_slices_3(lb2_, 1);
+        T *v6 = RC_KID_slices_3(lb3_, 0);
+        T *lb4_ = RC_KID_slices_3(lb3_, 1);
+        T *v7 = RC_KID_slices_3(lb4_, 0);
+        T *lb5_ = RC_KID_slices_3(lb4_, 1);
+        T *v8 = RC_KID_slices_3(lb5_, 0);
+        T *lb6_ = RC_KID_slices_3(lb5_, 1);
+        T *v9 = RC_KID_slices_3(lb6_, 0);
+        T *v10 = RC_KID_slices_3(lb6_, 1);
         RC_RULE(235);
         T *t0 = (p45(v9, RC_NUL_binary_5(10)));
         if (!t0) return (T *)0;
@@ -3424,9 +3532,9 @@ r236: { /* MMBTypeWordsVecCheckOK */
         T *v8 = a2;
         T *v9 = a3;
         RC_RULE(236);
-        RcBox u0 = up170(v8, v9);
+        RcBox2 u0 = up170(v8, v9);
         if (u0.tag == 0xFFFFu) return (T *)0;
-        return uap172_1(v7, u0.tag, u0.k[0], u0.k[1]);
+        return uap172_1(v7, u0.tag, u0.k0, u0.k1);
     }
 r237: { /* MMBTypeWordsVecCheckReserved */
         RC_RULE(237);
@@ -3480,37 +3588,42 @@ r249: { /* MMBCmdRawEmpty */
 r250: { /* MMBCmdRaw0 */
         T *v6 = RC_KID_slices_3(a0, 1);
         RC_RULE(250);
-        return RC_MK4_symbolic(174, RC_KID_slices_3(a0, 0), (rc_ground[61] ? rc_ground[61] : (rc_ground[61] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_NUL_binary_5(10), v6);
+        return RC_MK4_symbolic(174, RC_KID_slices_3(a0, 0), (__builtin_expect(rc_ground[61] != (T *)0, 1) ? rc_ground[61] : (rc_ground[61] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))), RC_NUL_binary_5(10), v6);
     }
 r251: { /* MMBCmdRaw1 */
-        T *v0 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 2);
-        T *v1 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 3);
-        T *v2 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 4);
-        T *v3 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 5);
-        T *v4 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 6);
-        T *v5 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 7);
-        T *v6 = RC_KID_slices_3(RC_KID_slices_3(a0, 1), 0);
-        T *v7 = RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1);
+        T *lb0_ = RC_KID_slices_3(a0, 0);
+        T *v0 = RC_KID_word_1(lb0_, 2);
+        T *v1 = RC_KID_word_1(lb0_, 3);
+        T *v2 = RC_KID_word_1(lb0_, 4);
+        T *v3 = RC_KID_word_1(lb0_, 5);
+        T *v4 = RC_KID_word_1(lb0_, 6);
+        T *v5 = RC_KID_word_1(lb0_, 7);
+        T *lb1_ = RC_KID_slices_3(a0, 1);
+        T *v6 = RC_KID_slices_3(lb1_, 0);
+        T *v7 = RC_KID_slices_3(lb1_, 1);
         RC_RULE(251);
         T *t0 = (p45(v6, RC_NUL_binary_5(10)));
         if (!t0) return (T *)0;
         T *v8 = t0;
-        return RC_MK4_symbolic(174, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), v0, v1, v2, v3, v4, v5), (rc_ground[62] ? rc_ground[62] : (rc_ground[62] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))), v8, v7);
+        return RC_MK4_symbolic(174, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), v0, v1, v2, v3, v4, v5), (__builtin_expect(rc_ground[62] != (T *)0, 1) ? rc_ground[62] : (rc_ground[62] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))), v8, v7);
     }
 r252: { /* MMBCmdRaw1Short */
         RC_RULE(252);
         return RC_NUL_symbolic(9);
     }
 r253: { /* MMBCmdRaw2 */
-        T *v0 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 2);
-        T *v1 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 3);
-        T *v2 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 4);
-        T *v3 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 5);
-        T *v4 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 6);
-        T *v5 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 7);
-        T *v6 = RC_KID_slices_3(RC_KID_slices_3(a0, 1), 0);
-        T *v7 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 0);
-        T *v8 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 1);
+        T *lb0_ = RC_KID_slices_3(a0, 0);
+        T *v0 = RC_KID_word_1(lb0_, 2);
+        T *v1 = RC_KID_word_1(lb0_, 3);
+        T *v2 = RC_KID_word_1(lb0_, 4);
+        T *v3 = RC_KID_word_1(lb0_, 5);
+        T *v4 = RC_KID_word_1(lb0_, 6);
+        T *v5 = RC_KID_word_1(lb0_, 7);
+        T *lb1_ = RC_KID_slices_3(a0, 1);
+        T *v6 = RC_KID_slices_3(lb1_, 0);
+        T *lb2_ = RC_KID_slices_3(lb1_, 1);
+        T *v7 = RC_KID_slices_3(lb2_, 0);
+        T *v8 = RC_KID_slices_3(lb2_, 1);
         RC_RULE(253);
         T *t0 = (p45(v7, RC_NUL_binary_5(10)));
         if (!t0) return (T *)0;
@@ -3518,7 +3631,7 @@ r253: { /* MMBCmdRaw2 */
         T *t1 = (p45(v6, v9));
         if (!t1) return (T *)0;
         T *v10 = t1;
-        return RC_MK4_symbolic(174, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), v0, v1, v2, v3, v4, v5), (rc_ground[63] ? rc_ground[63] : (rc_ground[63] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))), v10, v8);
+        return RC_MK4_symbolic(174, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), v0, v1, v2, v3, v4, v5), (__builtin_expect(rc_ground[63] != (T *)0, 1) ? rc_ground[63] : (rc_ground[63] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))), v10, v8);
     }
 r254: { /* MMBCmdRaw2Short0 */
         RC_RULE(254);
@@ -3529,17 +3642,22 @@ r255: { /* MMBCmdRaw2Short1 */
         return RC_NUL_symbolic(9);
     }
 r256: { /* MMBCmdRaw4 */
-        T *v0 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 2);
-        T *v1 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 3);
-        T *v2 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 4);
-        T *v3 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 5);
-        T *v4 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 6);
-        T *v5 = RC_KID_word_1(RC_KID_slices_3(a0, 0), 7);
-        T *v6 = RC_KID_slices_3(RC_KID_slices_3(a0, 1), 0);
-        T *v7 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 0);
-        T *v8 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 1), 0);
-        T *v9 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 1), 1), 0);
-        T *v10 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a0, 1), 1), 1), 1), 1);
+        T *lb0_ = RC_KID_slices_3(a0, 0);
+        T *v0 = RC_KID_word_1(lb0_, 2);
+        T *v1 = RC_KID_word_1(lb0_, 3);
+        T *v2 = RC_KID_word_1(lb0_, 4);
+        T *v3 = RC_KID_word_1(lb0_, 5);
+        T *v4 = RC_KID_word_1(lb0_, 6);
+        T *v5 = RC_KID_word_1(lb0_, 7);
+        T *lb1_ = RC_KID_slices_3(a0, 1);
+        T *v6 = RC_KID_slices_3(lb1_, 0);
+        T *lb2_ = RC_KID_slices_3(lb1_, 1);
+        T *v7 = RC_KID_slices_3(lb2_, 0);
+        T *lb3_ = RC_KID_slices_3(lb2_, 1);
+        T *v8 = RC_KID_slices_3(lb3_, 0);
+        T *lb4_ = RC_KID_slices_3(lb3_, 1);
+        T *v9 = RC_KID_slices_3(lb4_, 0);
+        T *v10 = RC_KID_slices_3(lb4_, 1);
         RC_RULE(256);
         T *t0 = (p45(v9, RC_NUL_binary_5(10)));
         if (!t0) return (T *)0;
@@ -3553,7 +3671,7 @@ r256: { /* MMBCmdRaw4 */
         T *t3 = (p45(v6, v13));
         if (!t3) return (T *)0;
         T *v14 = t3;
-        return RC_MK4_symbolic(174, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), v0, v1, v2, v3, v4, v5), (rc_ground[64] ? rc_ground[64] : (rc_ground[64] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))), v14, v10);
+        return RC_MK4_symbolic(174, RC_MK8_word_1(2, RC_NUL_symbolic(0), RC_NUL_symbolic(0), v0, v1, v2, v3, v4, v5), (__builtin_expect(rc_ground[64] != (T *)0, 1) ? rc_ground[64] : (rc_ground[64] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))), v14, v10);
     }
 r257: { /* MMBCmdRaw4Short0 */
         RC_RULE(257);
@@ -3575,7 +3693,7 @@ f:  return rc_no_rule(173);
 }
 #endif
 static RC_BLOCK_INLINE T *p173(T *a0) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 17));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 17));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -3601,10 +3719,9 @@ r261: { /* MMBStmtStart */
         T *t0 = (p43(v0));
         if (!t0) return (T *)0;
         T *v2 = t0;
-        T *t1 = (p32(v1, v0));
-        if (!t1) return (T *)0;
-        T *v3 = t1;
-        return p176(v1, v2, v3);
+        RcBox5 u1 = up32(v1, v0);
+        if (u1.tag == 0xFFFFu) return (T *)0;
+        return uap176_2(v1, v2, u1.tag, u1.k0, u1.k1, u1.k2, u1.k3, u1.k4);
     }
 }
 
@@ -3615,11 +3732,11 @@ n429: switch (RC_TAG_symbolic(a2)) { case 9: goto r262; case 20: goto n428; defa
 n428: switch (RC_TAG_slices_3(RC_KID_symbolic(a2, 1))) { case 4: goto r263; case 5: goto r264; default: goto f; }
 r262: { /* MMBStmtSliceNeed */
         RC_RULE(262);
-        return (rc_ground[65] ? rc_ground[65] : (rc_ground[65] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(118)))));
+        return (__builtin_expect(rc_ground[65] != (T *)0, 1) ? rc_ground[65] : (rc_ground[65] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(118)))));
     }
 r263: { /* MMBStmtSliceEmpty */
         RC_RULE(263);
-        return (rc_ground[66] ? rc_ground[66] : (rc_ground[66] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(118)))));
+        return (__builtin_expect(rc_ground[66] != (T *)0, 1) ? rc_ground[66] : (rc_ground[66] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(118)))));
     }
 r264: { /* MMBStmtSliceCons */
         T *v0 = a0;
@@ -3647,7 +3764,7 @@ r265: { /* MMBStmtIsEnd */
     }
 r266: { /* MMBStmtNotEndLt */
         RC_RULE(266);
-        return (rc_ground[67] ? rc_ground[67] : (rc_ground[67] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(118)))));
+        return (__builtin_expect(rc_ground[67] != (T *)0, 1) ? rc_ground[67] : (rc_ground[67] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(118)))));
     }
 r267: { /* MMBStmtNotEndGt */
         T *v0 = a1;
@@ -3657,7 +3774,7 @@ r267: { /* MMBStmtNotEndGt */
         T *t0 = (p43(v2));
         if (!t0) return (T *)0;
         T *v3 = t0;
-        T *t1 = (p27(v3, (rc_ground[68] ? rc_ground[68] : (rc_ground[68] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))));
+        T *t1 = (p27(v3, (__builtin_expect(rc_ground[68] != (T *)0, 1) ? rc_ground[68] : (rc_ground[68] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))));
         if (!t1) return (T *)0;
         T *v4 = t1;
         return p178(v4, v0, v1, v2);
@@ -3671,7 +3788,7 @@ static T *p178(T *a0, T *a1, T *a2, T *a3) {
 n437: switch (RC_TAG_symbolic(a0)) { case 12: goto r268; case 13: goto r269; case 14: goto r270; default: goto f; }
 r268: { /* MMBStmtCheck5Lt */
         RC_RULE(268);
-        return (rc_ground[69] ? rc_ground[69] : (rc_ground[69] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(118)))));
+        return (__builtin_expect(rc_ground[69] != (T *)0, 1) ? rc_ground[69] : (rc_ground[69] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(118)))));
     }
 r269: { /* MMBStmtCheck5Eq */
         T *v0 = a1;
@@ -3702,7 +3819,7 @@ static T *p179(T *a0, T *a1, T *a2) {
 n440: switch (RC_TAG_symbolic(a2)) { case 9: goto r271; case 174: goto r272; default: goto f; }
 r271: { /* MMBStmtCmdNeed */
         RC_RULE(271);
-        return (rc_ground[70] ? rc_ground[70] : (rc_ground[70] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(118)))));
+        return (__builtin_expect(rc_ground[70] != (T *)0, 1) ? rc_ground[70] : (rc_ground[70] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(118)))));
     }
 r272: { /* MMBStmtCmdOK */
         T *v0 = a0;
@@ -3714,7 +3831,7 @@ r272: { /* MMBStmtCmdOK */
         T *t0 = (p38(v0, v4));
         if (!t0) return (T *)0;
         T *v6 = t0;
-        T *t1 = (p38(v6, (rc_ground[71] ? rc_ground[71] : (rc_ground[71] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))));
+        T *t1 = (p38(v6, (__builtin_expect(rc_ground[71] != (T *)0, 1) ? rc_ground[71] : (rc_ground[71] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))));
         if (!t1) return (T *)0;
         T *v7 = t1;
         T *t2 = (p27(v7, v1));
@@ -3755,7 +3872,7 @@ r274: { /* MMBStmtBoundEq */
     }
 r275: { /* MMBStmtBoundGt */
         RC_RULE(275);
-        return (rc_ground[72] ? rc_ground[72] : (rc_ground[72] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(119)))));
+        return (__builtin_expect(rc_ground[72] != (T *)0, 1) ? rc_ground[72] : (rc_ground[72] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(119)))));
     }
 f:  return rc_no_rule(180);
 }
@@ -3790,7 +3907,7 @@ r292: { /* MMBCmdsSliceOK */
 r293: { /* MMBCmdsSliceNeed */
         T *v1 = a1;
         RC_RULE(293);
-        return RC_MK2_symbolic(143, (rc_ground[74] ? rc_ground[74] : (rc_ground[74] = rc_make_static(RC_MK1_symbolic(128, RC_NUL_symbolic(118))))), v1);
+        return RC_MK2_symbolic(143, (__builtin_expect(rc_ground[74] != (T *)0, 1) ? rc_ground[74] : (rc_ground[74] = rc_make_static(RC_MK1_symbolic(128, RC_NUL_symbolic(118))))), v1);
     }
 f:  return rc_no_rule(182);
 }
@@ -3805,7 +3922,7 @@ r276: { /* MMBCmd5Start */
         T *t0 = (p43(v0));
         if (!t0) return (T *)0;
         T *v1 = t0;
-        T *t1 = (p27(v1, (rc_ground[73] ? rc_ground[73] : (rc_ground[73] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))));
+        T *t1 = (p27(v1, (__builtin_expect(rc_ground[73] != (T *)0, 1) ? rc_ground[73] : (rc_ground[73] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))));
         if (!t1) return (T *)0;
         T *v2 = t1;
         return p184(v2, v0);
@@ -3813,7 +3930,7 @@ r276: { /* MMBCmd5Start */
 }
 #endif
 static RC_BLOCK_INLINE T *p183(T *a0) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 18));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 18));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -3890,7 +4007,7 @@ r282: { /* MMBCmdChunkStart */
 }
 #endif
 static RC_BLOCK_INLINE T *p186(T *a0, T *a1) {
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 19));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 19));
 #ifdef RC_CHECK_NATIVE
     if (rc_check_native) {
         int tr_ = rc_trace_on; rc_trace_on = 0;
@@ -3921,9 +4038,9 @@ r284: { /* MMBCmdChunkStep */
         T *t0 = (p26(a0));
         if (!t0) return (T *)0;
         T *v3 = t0;
-        RcBox u1 = up183(v2);
+        RcBox3 u1 = up183(v2);
         if (u1.tag == 0xFFFFu) return (T *)0;
-        return uap188_2(v3, v2, u1.tag, u1.k[0], u1.k[1], u1.k[2]);
+        return uap188_2(v3, v2, u1.tag, u1.k0, u1.k1, u1.k2);
     }
 f:  return rc_no_rule(187);
 }
@@ -3948,9 +4065,9 @@ r287: { /* MMBCmdChunkCont */
         T *v4 = RC_KID_symbolic(a2, 1);
         T *v5 = RC_KID_symbolic(a2, 2);
         RC_RULE(287);
-        RcBox u0 = up187(v0, v5);
+        RcBox2 u0 = up187(v0, v5);
         if (u0.tag == 0xFFFFu) return (T *)0;
-        return uap189_2(RC_KID_symbolic(a2, 0), v4, u0.tag, u0.k[0], u0.k[1]);
+        return uap189_2(RC_KID_symbolic(a2, 0), v4, u0.tag, u0.k0, u0.k1);
     }
 f:  return rc_no_rule(188);
 }
@@ -3999,7 +4116,7 @@ r294: { /* MMBCmdLoopStart */
         T *v0 = a0;
         T *v1 = a1;
         RC_RULE(294);
-        T *t0 = (p186((rc_ground[75] ? rc_ground[75] : (rc_ground[75] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))))))), v1));
+        T *t0 = (p186((__builtin_expect(rc_ground[75] != (T *)0, 1) ? rc_ground[75] : (rc_ground[75] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10))))))))))))), v1));
         if (!t0) return (T *)0;
         T *v2 = t0;
         RC_TAIL return p191(v0, v2);
@@ -4028,7 +4145,7 @@ r296: { /* MMBCmdLoopShort */
         T *v1 = RC_KID_symbolic(a1, 0);
         T *v2 = RC_KID_symbolic(a1, 1);
         RC_RULE(296);
-        T *t0 = (p193(v1, (rc_ground[76] ? rc_ground[76] : (rc_ground[76] = rc_make_static(RC_MK1_symbolic(128, RC_NUL_symbolic(118)))))));
+        T *t0 = (peel193(v1, (__builtin_expect(rc_ground[76] != (T *)0, 1) ? rc_ground[76] : (rc_ground[76] = rc_make_static(RC_MK1_symbolic(128, RC_NUL_symbolic(118)))))));
         if (!t0) return (T *)0;
         T *v3 = t0;
         T *t1 = (p43(v2));
@@ -4059,7 +4176,7 @@ r298: { /* MMBCmdChunkPushApply */
         T *v1 = RC_KID_symbolic(a1, 0);
         T *v2 = RC_KID_symbolic(a1, 1);
         RC_RULE(298);
-        T *t0 = (p193(v0, v1));
+        T *t0 = (peel193(v0, v1));
         if (!t0) return (T *)0;
         T *v3 = t0;
         return RC_MK2_symbolic(143, v3, v2);
@@ -4094,7 +4211,1077 @@ r301: { /* MMBCmdsAppendCons */
 f:  return rc_no_rule(193);
 }
 
-static RcBox up170(T *a0, T *a1) {
+static RC_SMALL_INLINE T *peel193(T *a0, T *a1) {
+    goto n480;
+n480: switch (RC_TAG_symbolic(a0)) { case 126: goto r299; case 128: goto r300; case 127: goto r301; default: goto f; }
+r299: { /* MMBCmdsAppendNil */
+        T *v0 = a1;
+        RC_RULE(299);
+        return v0;
+    }
+r300: { /* MMBCmdsAppendErr */
+        RC_RULE(300);
+        return a0;
+    }
+r301: { /* MMBCmdsAppendCons */
+        T *v0 = RC_KID_symbolic(a0, 0);
+        T *v1 = RC_KID_symbolic(a0, 1);
+        T *v2 = RC_KID_symbolic(a0, 2);
+        T *v3 = a1;
+        RC_RULE(301);
+        T *t0 = (p193(v2, v3));
+        if (!t0) return (T *)0;
+        T *v4 = t0;
+        return RC_MK3_symbolic(127, v0, v1, v4);
+    }
+f:  return rc_no_rule(193);
+}
+
+static RcBox5 up30(T *a0, T *a1) {
+    goto n53;
+n53: switch (RC_TAG_slices_3(a1)) { case 4: goto r23; case 5: goto n52; default: goto f; }
+n52: switch (RC_TAG_symbolic(a0)) { case 16: goto n45; case 15: goto n51; default: goto f; }
+n45: goto n44;
+n44: switch (RC_TAG_symbolic(RC_KID_word_1(RC_KID_slices_3(a1, 0), 0))) { case 0: goto r24; case 1: goto r25; default: goto f; }
+n51: goto n50;
+n50: switch (RC_TAG_symbolic(RC_KID_word_1(RC_KID_slices_3(a1, 0), 0))) { case 0: goto n48; case 1: goto r28; default: goto f; }
+n48: switch (RC_TAG_symbolic(RC_KID_word_1(RC_KID_slices_3(a1, 0), 1))) { case 0: goto r26; case 1: goto r27; default: goto f; }
+r23: { /* LebEmpty */
+        RC_RULE(23);
+        return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r24: { /* LebEnd */
+        T *lb0_ = RC_KID_slices_3(a1, 0);
+        T *v1 = RC_KID_word_1(lb0_, 1);
+        T *v2 = RC_KID_word_1(lb0_, 2);
+        T *v3 = RC_KID_word_1(lb0_, 3);
+        T *v4 = RC_KID_word_1(lb0_, 4);
+        T *v5 = RC_KID_word_1(lb0_, 5);
+        T *v6 = RC_KID_word_1(lb0_, 6);
+        T *v7 = RC_KID_word_1(lb0_, 7);
+        T *v8 = RC_KID_slices_3(a1, 1);
+        RC_RULE(24);
+        T *t0 = (p25(v1, RC_NUL_binary_5(10)));
+        if (!t0) return rc_unbox5_fail();
+        T *v9 = t0;
+        T *t1 = (p25(v2, v9));
+        if (!t1) return rc_unbox5_fail();
+        T *v10 = t1;
+        T *t2 = (p25(v3, v10));
+        if (!t2) return rc_unbox5_fail();
+        T *v11 = t2;
+        T *t3 = (p25(v4, v11));
+        if (!t3) return rc_unbox5_fail();
+        T *v12 = t3;
+        T *t4 = (p25(v5, v12));
+        if (!t4) return rc_unbox5_fail();
+        T *v13 = t4;
+        T *t5 = (p25(v6, v13));
+        if (!t5) return rc_unbox5_fail();
+        T *v14 = t5;
+        T *t6 = (p25(v7, v14));
+        if (!t6) return rc_unbox5_fail();
+        T *v15 = t6;
+        return (RcBox5){17u, v15, v8, (T *)0, (T *)0, (T *)0};
+    }
+r25: { /* LebContinue */
+        T *v0 = RC_KID_symbolic(a0, 0);
+        T *lb0_ = RC_KID_slices_3(a1, 0);
+        T *v1 = RC_KID_word_1(lb0_, 1);
+        T *v2 = RC_KID_word_1(lb0_, 2);
+        T *v3 = RC_KID_word_1(lb0_, 3);
+        T *v4 = RC_KID_word_1(lb0_, 4);
+        T *v5 = RC_KID_word_1(lb0_, 5);
+        T *v6 = RC_KID_word_1(lb0_, 6);
+        T *v7 = RC_KID_word_1(lb0_, 7);
+        T *v8 = RC_KID_slices_3(a1, 1);
+        RC_RULE(25);
+        RcBox5 u0 = up30(v0, v8);
+        if (u0.tag == 0xFFFFu) return rc_unbox5_fail();
+        return uap31_7_u(v1, v2, v3, v4, v5, v6, v7, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
+    }
+r26: { /* LebNinth */
+        T *lb0_ = RC_KID_slices_3(a1, 0);
+        T *v0 = RC_KID_word_1(lb0_, 2);
+        T *v1 = RC_KID_word_1(lb0_, 3);
+        T *v2 = RC_KID_word_1(lb0_, 4);
+        T *v3 = RC_KID_word_1(lb0_, 5);
+        T *v4 = RC_KID_word_1(lb0_, 6);
+        T *v5 = RC_KID_word_1(lb0_, 7);
+        T *v6 = RC_KID_slices_3(a1, 1);
+        RC_RULE(26);
+        T *t0 = (p25(v0, RC_NUL_binary_5(10)));
+        if (!t0) return rc_unbox5_fail();
+        T *v7 = t0;
+        T *t1 = (p25(v1, v7));
+        if (!t1) return rc_unbox5_fail();
+        T *v8 = t1;
+        T *t2 = (p25(v2, v8));
+        if (!t2) return rc_unbox5_fail();
+        T *v9 = t2;
+        T *t3 = (p25(v3, v9));
+        if (!t3) return rc_unbox5_fail();
+        T *v10 = t3;
+        T *t4 = (p25(v4, v10));
+        if (!t4) return rc_unbox5_fail();
+        T *v11 = t4;
+        T *t5 = (p25(v5, v11));
+        if (!t5) return rc_unbox5_fail();
+        T *v12 = t5;
+        return (RcBox5){17u, v12, v6, (T *)0, (T *)0, (T *)0};
+    }
+r27: { /* LebOverflow */
+        RC_RULE(27);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r28: { /* LebTooLong */
+        RC_RULE(28);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(30), rc_unbox5_fail());
+}
+
+static T *uap31_7(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5, T *a6, uintptr_t a7_tag, T *a7_k0, T *a7_k1, T *a7_k2, T *a7_k3, T *a7_k4) {
+    (void)a7_k2;
+    (void)a7_k3;
+    (void)a7_k4;
+    goto n59;
+n59: switch (a7_tag) { case 17: goto n56; case 9: goto r31; case 18: goto r32; default: goto f; }
+n56: switch (RC_TAG_binary_5(a7_k0)) { case 10: goto r29; case 11: goto r30; default: goto f; }
+r29: { /* LebNonminimal */
+        RC_RULE(29);
+        return RC_NUL_symbolic(18);
+    }
+r30: { /* LebCombine */
+        T *v0 = a0;
+        T *v1 = a1;
+        T *v2 = a2;
+        T *v3 = a3;
+        T *v4 = a4;
+        T *v5 = a5;
+        T *v6 = a6;
+        T *v9 = a7_k1;
+        RC_RULE(30);
+        T *t0 = (p25(v0, a7_k0));
+        if (!t0) return (T *)0;
+        T *v10 = t0;
+        T *t1 = (p25(v1, v10));
+        if (!t1) return (T *)0;
+        T *v11 = t1;
+        T *t2 = (p25(v2, v11));
+        if (!t2) return (T *)0;
+        T *v12 = t2;
+        T *t3 = (p25(v3, v12));
+        if (!t3) return (T *)0;
+        T *v13 = t3;
+        T *t4 = (p25(v4, v13));
+        if (!t4) return (T *)0;
+        T *v14 = t4;
+        T *t5 = (p25(v5, v14));
+        if (!t5) return (T *)0;
+        T *v15 = t5;
+        T *t6 = (p25(v6, v15));
+        if (!t6) return (T *)0;
+        T *v16 = t6;
+        return RC_MK2_symbolic(17, v16, v9);
+    }
+r31: { /* LebJoinShort */
+        RC_RULE(31);
+        return RC_NUL_symbolic(9);
+    }
+r32: { /* LebJoinBad */
+        RC_RULE(32);
+        return RC_NUL_symbolic(18);
+    }
+f:  return rc_no_rule(31);
+}
+
+static RcBox5 uap31_7_u(T *a0, T *a1, T *a2, T *a3, T *a4, T *a5, T *a6, uintptr_t a7_tag, T *a7_k0, T *a7_k1, T *a7_k2, T *a7_k3, T *a7_k4) {
+    (void)a7_k2;
+    (void)a7_k3;
+    (void)a7_k4;
+    goto n59;
+n59: switch (a7_tag) { case 17: goto n56; case 9: goto r31; case 18: goto r32; default: goto f; }
+n56: switch (RC_TAG_binary_5(a7_k0)) { case 10: goto r29; case 11: goto r30; default: goto f; }
+r29: { /* LebNonminimal */
+        RC_RULE(29);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r30: { /* LebCombine */
+        T *v0 = a0;
+        T *v1 = a1;
+        T *v2 = a2;
+        T *v3 = a3;
+        T *v4 = a4;
+        T *v5 = a5;
+        T *v6 = a6;
+        T *v9 = a7_k1;
+        RC_RULE(30);
+        T *t0 = (p25(v0, a7_k0));
+        if (!t0) return rc_unbox5_fail();
+        T *v10 = t0;
+        T *t1 = (p25(v1, v10));
+        if (!t1) return rc_unbox5_fail();
+        T *v11 = t1;
+        T *t2 = (p25(v2, v11));
+        if (!t2) return rc_unbox5_fail();
+        T *v12 = t2;
+        T *t3 = (p25(v3, v12));
+        if (!t3) return rc_unbox5_fail();
+        T *v13 = t3;
+        T *t4 = (p25(v4, v13));
+        if (!t4) return rc_unbox5_fail();
+        T *v14 = t4;
+        T *t5 = (p25(v5, v14));
+        if (!t5) return rc_unbox5_fail();
+        T *v15 = t5;
+        T *t6 = (p25(v6, v15));
+        if (!t6) return rc_unbox5_fail();
+        T *v16 = t6;
+        return (RcBox5){17u, v16, v9, (T *)0, (T *)0, (T *)0};
+    }
+r31: { /* LebJoinShort */
+        RC_RULE(31);
+        return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r32: { /* LebJoinBad */
+        RC_RULE(32);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(31), rc_unbox5_fail());
+}
+
+static RC_BLOCK_INLINE RcBox5 up32(T *a0, T *a1) {
+#ifdef RC_CHECK_NATIVE
+    return rc_unbox5(p32(a0, a1));
+#else
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 11));
+    uint64_t n_;
+    if (!rc_bn_to_u64(a0, &n_) || n_ > (uint64_t)rc_sl_length(a1)) return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    return (RcBox5){20u, rc_sl_take(a1, (size_t)n_), rc_sl_drop(a1, (size_t)n_), (T *)0, (T *)0, (T *)0};
+#endif
+}
+
+static RC_SMALL_INLINE T *uap89_1(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4) {
+    (void)a1_k2;
+    (void)a1_k3;
+    (void)a1_k4;
+    goto n163;
+n163: switch (a1_tag) { case 81: goto r96; case 9: goto r125; case 18: goto r126; case 19: goto r127; default: goto f; }
+r96: { /* RecordMake */
+        T *v0 = a0;
+        T *v1 = a1_k0;
+        T *v2 = a1_k1;
+        RC_RULE(96);
+        return RC_MK2_symbolic(79, RC_MK2_symbolic(76, v0, v1), v2);
+    }
+r125: { /* RecordFieldsNeedInput */
+        RC_RULE(125);
+        return RC_NUL_symbolic(9);
+    }
+r126: { /* RecordFieldsBadInteger */
+        RC_RULE(126);
+        return RC_NUL_symbolic(18);
+    }
+r127: { /* RecordFieldsLimitExceeded */
+        RC_RULE(127);
+        return RC_NUL_symbolic(19);
+    }
+f:  return rc_no_rule(89);
+}
+
+static RcBox5 up90(T *a0, T *a1, T *a2) {
+    goto n166;
+n166: switch (RC_TAG_s_FieldLayout(a1)) { case 58: goto r97; case 59: goto r98; default: goto f; }
+r97: { /* FieldsEmpty */
+        T *v1 = a2;
+        RC_RULE(97);
+        return (RcBox5){81u, RC_NUL_symbolic(74), v1, (T *)0, (T *)0, (T *)0};
+    }
+r98: { /* FieldsMore */
+        T *v0 = a0;
+        T *v1 = RC_KID_s_FieldLayout(a1, 0);
+        T *v2 = RC_KID_s_FieldLayout(a1, 1);
+        T *v3 = a2;
+        RC_RULE(98);
+        RcBox5 u0 = up93(v0, v1, v3);
+        if (u0.tag == 0xFFFFu) return rc_unbox5_fail();
+        return uap91_2_u(v0, v2, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
+    }
+f:  return (rc_no_rule(90), rc_unbox5_fail());
+}
+
+static T *uap91_2(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2, T *a2_k3, T *a2_k4) {
+    (void)a2_k2;
+    (void)a2_k3;
+    (void)a2_k4;
+    goto n171;
+n171: switch (a2_tag) { case 82: goto r99; case 9: goto r128; case 18: goto r129; case 19: goto r130; default: goto f; }
+r99: { /* FieldsNext */
+        T *v0 = a0;
+        T *v1 = a1;
+        T *v2 = a2_k0;
+        T *v3 = a2_k1;
+        RC_RULE(99);
+        RcBox5 u0 = up90(v0, v1, v3);
+        if (u0.tag == 0xFFFFu) return (T *)0;
+        return uap92_1(v2, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
+    }
+r128: { /* FieldCarryNeedInput */
+        RC_RULE(128);
+        return RC_NUL_symbolic(9);
+    }
+r129: { /* FieldCarryBadInteger */
+        RC_RULE(129);
+        return RC_NUL_symbolic(18);
+    }
+r130: { /* FieldCarryLimitExceeded */
+        RC_RULE(130);
+        return RC_NUL_symbolic(19);
+    }
+f:  return rc_no_rule(91);
+}
+
+static RcBox5 uap91_2_u(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2, T *a2_k3, T *a2_k4) {
+    (void)a2_k2;
+    (void)a2_k3;
+    (void)a2_k4;
+    goto n171;
+n171: switch (a2_tag) { case 82: goto r99; case 9: goto r128; case 18: goto r129; case 19: goto r130; default: goto f; }
+r99: { /* FieldsNext */
+        T *v0 = a0;
+        T *v1 = a1;
+        T *v2 = a2_k0;
+        T *v3 = a2_k1;
+        RC_RULE(99);
+        RcBox5 u0 = up90(v0, v1, v3);
+        if (u0.tag == 0xFFFFu) return rc_unbox5_fail();
+        return uap92_1_u(v2, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
+    }
+r128: { /* FieldCarryNeedInput */
+        RC_RULE(128);
+        return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r129: { /* FieldCarryBadInteger */
+        RC_RULE(129);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r130: { /* FieldCarryLimitExceeded */
+        RC_RULE(130);
+        return (RcBox5){19u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(91), rc_unbox5_fail());
+}
+
+static RC_SMALL_INLINE T *uap92_1(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4) {
+    (void)a1_k2;
+    (void)a1_k3;
+    (void)a1_k4;
+    goto n176;
+n176: switch (a1_tag) { case 81: goto r100; case 9: goto r131; case 18: goto r132; case 19: goto r133; default: goto f; }
+r100: { /* FieldsCons */
+        T *v0 = a0;
+        T *v1 = a1_k0;
+        T *v2 = a1_k1;
+        RC_RULE(100);
+        return RC_MK2_symbolic(81, RC_MK2_symbolic(75, v0, v1), v2);
+    }
+r131: { /* FieldPushNeedInput */
+        RC_RULE(131);
+        return RC_NUL_symbolic(9);
+    }
+r132: { /* FieldPushBadInteger */
+        RC_RULE(132);
+        return RC_NUL_symbolic(18);
+    }
+r133: { /* FieldPushLimitExceeded */
+        RC_RULE(133);
+        return RC_NUL_symbolic(19);
+    }
+f:  return rc_no_rule(92);
+}
+
+static RC_SMALL_INLINE RcBox5 uap92_1_u(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4) {
+    (void)a1_k2;
+    (void)a1_k3;
+    (void)a1_k4;
+    goto n176;
+n176: switch (a1_tag) { case 81: goto r100; case 9: goto r131; case 18: goto r132; case 19: goto r133; default: goto f; }
+r100: { /* FieldsCons */
+        T *v0 = a0;
+        T *v1 = a1_k0;
+        T *v2 = a1_k1;
+        RC_RULE(100);
+        return (RcBox5){81u, RC_MK2_symbolic(75, v0, v1), v2, (T *)0, (T *)0, (T *)0};
+    }
+r131: { /* FieldPushNeedInput */
+        RC_RULE(131);
+        return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r132: { /* FieldPushBadInteger */
+        RC_RULE(132);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r133: { /* FieldPushLimitExceeded */
+        RC_RULE(133);
+        return (RcBox5){19u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(92), rc_unbox5_fail());
+}
+
+static RcBox5 up93(T *a0, T *a1, T *a2) {
+    goto n182;
+n182: switch (RC_TAG_s_FieldKind(a1)) { case 54: goto r101; case 55: goto r102; case 56: goto r103; case 57: goto r104; case 108: goto r164; default: goto f; }
+r101: { /* ReadOne */
+        T *v1 = a2;
+        RC_RULE(101);
+        T *t0 = (p29(v1));
+        if (!t0) return rc_unbox5_fail();
+        T *v2 = t0;
+        return up94(v2);
+    }
+r102: { /* ReadBytes */
+        T *v0 = a0;
+        T *v1 = a2;
+        RC_RULE(102);
+        T *t0 = (p29(v1));
+        if (!t0) return rc_unbox5_fail();
+        T *v2 = t0;
+        return up95(v0, RC_NUL_s_FieldKind(55), v2);
+    }
+r103: { /* ReadMany */
+        T *v0 = a0;
+        T *v1 = a2;
+        RC_RULE(103);
+        T *t0 = (p29(v1));
+        if (!t0) return rc_unbox5_fail();
+        T *v2 = t0;
+        return up95(v0, RC_NUL_s_FieldKind(56), v2);
+    }
+r104: { /* ReadPairList */
+        T *v0 = a0;
+        T *v1 = a2;
+        RC_RULE(104);
+        T *t0 = (p29(v1));
+        if (!t0) return rc_unbox5_fail();
+        T *v2 = t0;
+        return up95(v0, RC_NUL_s_FieldKind(57), v2);
+    }
+r164: { /* MMBFixedOperand */
+        T *v1 = RC_KID_s_FieldKind(a1, 0);
+        T *v2 = a2;
+        RC_RULE(164);
+        T *t0 = (p52(v1, v2));
+        if (!t0) return rc_unbox5_fail();
+        T *v3 = t0;
+        return up94(v3);
+    }
+f:  return (rc_no_rule(93), rc_unbox5_fail());
+}
+
+static RC_SMALL_INLINE RcBox5 up94(T *a0) {
+    goto n187;
+n187: switch (RC_TAG_symbolic(a0)) { case 17: goto r105; case 9: goto r134; case 18: goto r135; case 19: goto r136; default: goto f; }
+r105: { /* WordValue */
+        T *v0 = RC_KID_symbolic(a0, 0);
+        T *v1 = RC_KID_symbolic(a0, 1);
+        RC_RULE(105);
+        return (RcBox5){82u, RC_MK1_symbolic(65, v0), v1, (T *)0, (T *)0, (T *)0};
+    }
+r134: { /* OperandWordNeedInput */
+        RC_RULE(134);
+        return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r135: { /* OperandWordBadInteger */
+        RC_RULE(135);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r136: { /* OperandWordLimitExceeded */
+        RC_RULE(136);
+        return (RcBox5){19u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(94), rc_unbox5_fail());
+}
+
+static RcBox5 up95(T *a0, T *a1, T *a2) {
+    goto n192;
+n192: switch (RC_TAG_symbolic(a2)) { case 17: goto r106; case 9: goto r137; case 18: goto r138; case 19: goto r139; default: goto f; }
+r106: { /* CountValue */
+        T *v0 = a0;
+        T *v1 = a1;
+        T *v2 = RC_KID_symbolic(a2, 0);
+        T *v3 = RC_KID_symbolic(a2, 1);
+        RC_RULE(106);
+        T *t0 = (p27(v2, v0));
+        if (!t0) return rc_unbox5_fail();
+        T *v4 = t0;
+        return up96(v4, v1, v2, v3);
+    }
+r137: { /* CountValuesNeedInput */
+        RC_RULE(137);
+        return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r138: { /* CountValuesBadInteger */
+        RC_RULE(138);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r139: { /* CountValuesLimitExceeded */
+        RC_RULE(139);
+        return (RcBox5){19u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(95), rc_unbox5_fail());
+}
+
+static RcBox5 up96(T *a0, T *a1, T *a2, T *a3) {
+    goto n196;
+n196: switch (RC_TAG_symbolic(a0)) { case 12: goto r107; case 13: goto r108; case 14: goto r109; default: goto f; }
+r107: { /* CountSmall */
+        T *v0 = a1;
+        T *v1 = a2;
+        T *v2 = a3;
+        RC_RULE(107);
+        return up97(v0, v1, v2);
+    }
+r108: { /* CountEqual */
+        T *v0 = a1;
+        T *v1 = a2;
+        T *v2 = a3;
+        RC_RULE(108);
+        return up97(v0, v1, v2);
+    }
+r109: { /* CountLarge */
+        RC_RULE(109);
+        return (RcBox5){19u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(96), rc_unbox5_fail());
+}
+
+static RcBox5 up97(T *a0, T *a1, T *a2) {
+    goto n200;
+n200: switch (RC_TAG_s_FieldKind(a0)) { case 55: goto r110; case 56: goto r111; case 57: goto r112; default: goto f; }
+r110: { /* ValuesBytes */
+        T *v0 = a1;
+        T *v1 = a2;
+        RC_RULE(110);
+        RcBox5 u0 = up32(v0, v1);
+        if (u0.tag == 0xFFFFu) return rc_unbox5_fail();
+        return uap98_0_u(u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
+    }
+r111: { /* ValuesWords */
+        T *v0 = a1;
+        T *v1 = a2;
+        RC_RULE(111);
+        RcBox5 u0 = up101(v0, v1);
+        if (u0.tag == 0xFFFFu) return rc_unbox5_fail();
+        return uap99_0_u(u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
+    }
+r112: { /* ValuesPairs */
+        T *v0 = a1;
+        T *v1 = a2;
+        RC_RULE(112);
+        RcBox5 u0 = up104(v0, v1);
+        if (u0.tag == 0xFFFFu) return rc_unbox5_fail();
+        return uap100_0_u(u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
+    }
+f:  return (rc_no_rule(97), rc_unbox5_fail());
+}
+
+static RC_SMALL_INLINE T *uap98_0(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4) {
+    (void)a0_k2;
+    (void)a0_k3;
+    (void)a0_k4;
+    goto n205;
+n205: switch (a0_tag) { case 20: goto r113; case 9: goto r140; case 18: goto r141; case 19: goto r142; default: goto f; }
+r113: { /* BytesValue */
+        T *v0 = a0_k0;
+        T *v1 = a0_k1;
+        RC_RULE(113);
+        return RC_MK2_symbolic(82, RC_MK1_symbolic(66, v0), v1);
+    }
+r140: { /* OperandBytesNeedInput */
+        RC_RULE(140);
+        return RC_NUL_symbolic(9);
+    }
+r141: { /* OperandBytesBadInteger */
+        RC_RULE(141);
+        return RC_NUL_symbolic(18);
+    }
+r142: { /* OperandBytesLimitExceeded */
+        RC_RULE(142);
+        return RC_NUL_symbolic(19);
+    }
+f:  return rc_no_rule(98);
+}
+
+static RC_SMALL_INLINE RcBox5 uap98_0_u(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4) {
+    (void)a0_k2;
+    (void)a0_k3;
+    (void)a0_k4;
+    goto n205;
+n205: switch (a0_tag) { case 20: goto r113; case 9: goto r140; case 18: goto r141; case 19: goto r142; default: goto f; }
+r113: { /* BytesValue */
+        T *v0 = a0_k0;
+        T *v1 = a0_k1;
+        RC_RULE(113);
+        return (RcBox5){82u, RC_MK1_symbolic(66, v0), v1, (T *)0, (T *)0, (T *)0};
+    }
+r140: { /* OperandBytesNeedInput */
+        RC_RULE(140);
+        return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r141: { /* OperandBytesBadInteger */
+        RC_RULE(141);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r142: { /* OperandBytesLimitExceeded */
+        RC_RULE(142);
+        return (RcBox5){19u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(98), rc_unbox5_fail());
+}
+
+static RC_SMALL_INLINE T *uap99_0(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4) {
+    (void)a0_k2;
+    (void)a0_k3;
+    (void)a0_k4;
+    goto n210;
+n210: switch (a0_tag) { case 83: goto r114; case 9: goto r143; case 18: goto r144; case 19: goto r145; default: goto f; }
+r114: { /* WordsValue */
+        T *v0 = a0_k0;
+        T *v1 = a0_k1;
+        RC_RULE(114);
+        return RC_MK2_symbolic(82, RC_MK1_symbolic(67, v0), v1);
+    }
+r143: { /* OperandWordsNeedInput */
+        RC_RULE(143);
+        return RC_NUL_symbolic(9);
+    }
+r144: { /* OperandWordsBadInteger */
+        RC_RULE(144);
+        return RC_NUL_symbolic(18);
+    }
+r145: { /* OperandWordsLimitExceeded */
+        RC_RULE(145);
+        return RC_NUL_symbolic(19);
+    }
+f:  return rc_no_rule(99);
+}
+
+static RC_SMALL_INLINE RcBox5 uap99_0_u(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4) {
+    (void)a0_k2;
+    (void)a0_k3;
+    (void)a0_k4;
+    goto n210;
+n210: switch (a0_tag) { case 83: goto r114; case 9: goto r143; case 18: goto r144; case 19: goto r145; default: goto f; }
+r114: { /* WordsValue */
+        T *v0 = a0_k0;
+        T *v1 = a0_k1;
+        RC_RULE(114);
+        return (RcBox5){82u, RC_MK1_symbolic(67, v0), v1, (T *)0, (T *)0, (T *)0};
+    }
+r143: { /* OperandWordsNeedInput */
+        RC_RULE(143);
+        return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r144: { /* OperandWordsBadInteger */
+        RC_RULE(144);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r145: { /* OperandWordsLimitExceeded */
+        RC_RULE(145);
+        return (RcBox5){19u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(99), rc_unbox5_fail());
+}
+
+static RC_SMALL_INLINE T *uap100_0(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4) {
+    (void)a0_k2;
+    (void)a0_k3;
+    (void)a0_k4;
+    goto n215;
+n215: switch (a0_tag) { case 84: goto r115; case 9: goto r146; case 18: goto r147; case 19: goto r148; default: goto f; }
+r115: { /* PairsValue */
+        T *v0 = a0_k0;
+        T *v1 = a0_k1;
+        RC_RULE(115);
+        return RC_MK2_symbolic(82, RC_MK1_symbolic(68, v0), v1);
+    }
+r146: { /* OperandPairsNeedInput */
+        RC_RULE(146);
+        return RC_NUL_symbolic(9);
+    }
+r147: { /* OperandPairsBadInteger */
+        RC_RULE(147);
+        return RC_NUL_symbolic(18);
+    }
+r148: { /* OperandPairsLimitExceeded */
+        RC_RULE(148);
+        return RC_NUL_symbolic(19);
+    }
+f:  return rc_no_rule(100);
+}
+
+static RC_SMALL_INLINE RcBox5 uap100_0_u(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4) {
+    (void)a0_k2;
+    (void)a0_k3;
+    (void)a0_k4;
+    goto n215;
+n215: switch (a0_tag) { case 84: goto r115; case 9: goto r146; case 18: goto r147; case 19: goto r148; default: goto f; }
+r115: { /* PairsValue */
+        T *v0 = a0_k0;
+        T *v1 = a0_k1;
+        RC_RULE(115);
+        return (RcBox5){82u, RC_MK1_symbolic(68, v0), v1, (T *)0, (T *)0, (T *)0};
+    }
+r146: { /* OperandPairsNeedInput */
+        RC_RULE(146);
+        return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r147: { /* OperandPairsBadInteger */
+        RC_RULE(147);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r148: { /* OperandPairsLimitExceeded */
+        RC_RULE(148);
+        return (RcBox5){19u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(100), rc_unbox5_fail());
+}
+
+static RcBox5 up101(T *a0, T *a1) {
+    goto n218;
+n218: switch (RC_TAG_binary_5(a0)) { case 10: goto r116; case 11: goto r117; default: goto f; }
+r116: { /* WordsEnd */
+        T *v0 = a1;
+        RC_RULE(116);
+        return (RcBox5){83u, RC_NUL_symbolic(69), v0, (T *)0, (T *)0, (T *)0};
+    }
+r117: { /* WordsRead */
+        T *v2 = a1;
+        RC_RULE(117);
+        T *t0 = (p26(a0));
+        if (!t0) return rc_unbox5_fail();
+        T *v3 = t0;
+        T *t1 = (p29(v2));
+        if (!t1) return rc_unbox5_fail();
+        T *v4 = t1;
+        return up102(v3, v4);
+    }
+f:  return (rc_no_rule(101), rc_unbox5_fail());
+}
+
+static RcBox5 up102(T *a0, T *a1) {
+    goto n223;
+n223: switch (RC_TAG_symbolic(a1)) { case 17: goto r118; case 9: goto r149; case 18: goto r150; case 19: goto r151; default: goto f; }
+r118: { /* WordsNext */
+        T *v0 = a0;
+        T *v1 = RC_KID_symbolic(a1, 0);
+        T *v2 = RC_KID_symbolic(a1, 1);
+        RC_RULE(118);
+        RcBox5 u0 = up101(v0, v2);
+        if (u0.tag == 0xFFFFu) return rc_unbox5_fail();
+        return uap103_1_u(v1, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
+    }
+r149: { /* WordsCarryNeedInput */
+        RC_RULE(149);
+        return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r150: { /* WordsCarryBadInteger */
+        RC_RULE(150);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r151: { /* WordsCarryLimitExceeded */
+        RC_RULE(151);
+        return (RcBox5){19u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(102), rc_unbox5_fail());
+}
+
+static RC_SMALL_INLINE T *uap103_1(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4) {
+    (void)a1_k2;
+    (void)a1_k3;
+    (void)a1_k4;
+    goto n228;
+n228: switch (a1_tag) { case 83: goto r119; case 9: goto r152; case 18: goto r153; case 19: goto r154; default: goto f; }
+r119: { /* WordsConsValue */
+        T *v0 = a0;
+        T *v1 = a1_k0;
+        T *v2 = a1_k1;
+        RC_RULE(119);
+        return RC_MK2_symbolic(83, RC_MK2_symbolic(70, v0, v1), v2);
+    }
+r152: { /* WordsPushNeedInput */
+        RC_RULE(152);
+        return RC_NUL_symbolic(9);
+    }
+r153: { /* WordsPushBadInteger */
+        RC_RULE(153);
+        return RC_NUL_symbolic(18);
+    }
+r154: { /* WordsPushLimitExceeded */
+        RC_RULE(154);
+        return RC_NUL_symbolic(19);
+    }
+f:  return rc_no_rule(103);
+}
+
+static RC_SMALL_INLINE RcBox5 uap103_1_u(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4) {
+    (void)a1_k2;
+    (void)a1_k3;
+    (void)a1_k4;
+    goto n228;
+n228: switch (a1_tag) { case 83: goto r119; case 9: goto r152; case 18: goto r153; case 19: goto r154; default: goto f; }
+r119: { /* WordsConsValue */
+        T *v0 = a0;
+        T *v1 = a1_k0;
+        T *v2 = a1_k1;
+        RC_RULE(119);
+        return (RcBox5){83u, RC_MK2_symbolic(70, v0, v1), v2, (T *)0, (T *)0, (T *)0};
+    }
+r152: { /* WordsPushNeedInput */
+        RC_RULE(152);
+        return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r153: { /* WordsPushBadInteger */
+        RC_RULE(153);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r154: { /* WordsPushLimitExceeded */
+        RC_RULE(154);
+        return (RcBox5){19u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(103), rc_unbox5_fail());
+}
+
+static RcBox5 up104(T *a0, T *a1) {
+    goto n231;
+n231: switch (RC_TAG_binary_5(a0)) { case 10: goto r120; case 11: goto r121; default: goto f; }
+r120: { /* PairsEnd */
+        T *v0 = a1;
+        RC_RULE(120);
+        return (RcBox5){84u, RC_NUL_symbolic(72), v0, (T *)0, (T *)0, (T *)0};
+    }
+r121: { /* PairsRead */
+        T *v2 = a1;
+        RC_RULE(121);
+        T *t0 = (p26(a0));
+        if (!t0) return rc_unbox5_fail();
+        T *v3 = t0;
+        T *t1 = (p29(v2));
+        if (!t1) return rc_unbox5_fail();
+        T *v4 = t1;
+        return up105(v3, v4);
+    }
+f:  return (rc_no_rule(104), rc_unbox5_fail());
+}
+
+static RcBox5 up105(T *a0, T *a1) {
+    goto n236;
+n236: switch (RC_TAG_symbolic(a1)) { case 17: goto r122; case 9: goto r155; case 18: goto r156; case 19: goto r157; default: goto f; }
+r122: { /* PairsReadSecond */
+        T *v0 = a0;
+        T *v1 = RC_KID_symbolic(a1, 0);
+        T *v2 = RC_KID_symbolic(a1, 1);
+        RC_RULE(122);
+        T *t0 = (p29(v2));
+        if (!t0) return rc_unbox5_fail();
+        T *v3 = t0;
+        return up106(v0, v1, v3);
+    }
+r155: { /* PairsFirstNeedInput */
+        RC_RULE(155);
+        return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r156: { /* PairsFirstBadInteger */
+        RC_RULE(156);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r157: { /* PairsFirstLimitExceeded */
+        RC_RULE(157);
+        return (RcBox5){19u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(105), rc_unbox5_fail());
+}
+
+static RcBox5 up106(T *a0, T *a1, T *a2) {
+    goto n241;
+n241: switch (RC_TAG_symbolic(a2)) { case 17: goto r123; case 9: goto r158; case 18: goto r159; case 19: goto r160; default: goto f; }
+r123: { /* PairsNext */
+        T *v0 = a0;
+        T *v1 = a1;
+        T *v2 = RC_KID_symbolic(a2, 0);
+        T *v3 = RC_KID_symbolic(a2, 1);
+        RC_RULE(123);
+        RcBox5 u0 = up104(v0, v3);
+        if (u0.tag == 0xFFFFu) return rc_unbox5_fail();
+        return upap107_1_0_u(v1, v2, u0.tag, u0.k0, u0.k1, u0.k2, u0.k3, u0.k4);
+    }
+r158: { /* PairsSecondNeedInput */
+        RC_RULE(158);
+        return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r159: { /* PairsSecondBadInteger */
+        RC_RULE(159);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r160: { /* PairsSecondLimitExceeded */
+        RC_RULE(160);
+        return (RcBox5){19u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(106), rc_unbox5_fail());
+}
+
+static T *uap147_1(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4) {
+    (void)a1_k1;
+    (void)a1_k2;
+    (void)a1_k3;
+    (void)a1_k4;
+    goto n276;
+n276: switch (a1_tag) { case 81: goto n272; case 9: goto r168; case 18: goto r169; case 19: goto r170; default: goto f; }
+n272: switch (RC_TAG_symbolic(a1_k0)) { case 75: goto n271; default: goto f; }
+n271: switch (RC_TAG_symbolic(RC_KID_symbolic(a1_k0, 0))) { case 65: goto n270; default: goto f; }
+n270: switch (RC_TAG_symbolic(RC_KID_symbolic(a1_k0, 1))) { case 75: goto n269; default: goto f; }
+n269: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 0))) { case 65: goto n268; default: goto f; }
+n268: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1))) { case 75: goto n267; default: goto f; }
+n267: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 0))) { case 65: goto n266; default: goto f; }
+n266: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1))) { case 75: goto n265; default: goto f; }
+n265: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 0))) { case 65: goto n264; default: goto f; }
+n264: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1))) { case 75: goto n263; default: goto f; }
+n263: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1), 0))) { case 65: goto n262; default: goto f; }
+n262: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1), 1))) { case 75: goto n261; default: goto f; }
+n261: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1), 1), 0))) { case 65: goto n260; default: goto f; }
+n260: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1), 1), 1))) { case 75: goto n259; default: goto f; }
+n259: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1), 1), 1), 0))) { case 65: goto n258; default: goto f; }
+n258: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1), 1), 1), 1))) { case 75: goto n257; default: goto f; }
+n257: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1), 1), 1), 1), 0))) { case 65: goto n256; default: goto f; }
+n256: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1), 1), 1), 1), 1))) { case 75: goto n255; default: goto f; }
+n255: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1), 1), 1), 1), 1), 0))) { case 65: goto n254; default: goto f; }
+n254: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1), 1), 1), 1), 1), 1))) { case 75: goto n253; default: goto f; }
+n253: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1), 1), 1), 1), 1), 1), 0))) { case 65: goto n252; default: goto f; }
+n252: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1), 1), 1), 1), 1), 1), 1))) { case 75: goto n251; default: goto f; }
+n251: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 0))) { case 65: goto n250; default: goto f; }
+n250: switch (RC_TAG_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(a1_k0, 1), 1), 1), 1), 1), 1), 1), 1), 1), 1), 1))) { case 74: goto r167; default: goto f; }
+r167: { /* MMBHeaderDecodedFields */
+        T *v0 = a0;
+        T *v1 = RC_KID_symbolic(RC_KID_symbolic(a1_k0, 0), 0);
+        T *lb0_ = RC_KID_symbolic(a1_k0, 1);
+        T *v2 = RC_KID_symbolic(RC_KID_symbolic(lb0_, 0), 0);
+        T *lb1_ = RC_KID_symbolic(lb0_, 1);
+        T *v3 = RC_KID_symbolic(RC_KID_symbolic(lb1_, 0), 0);
+        T *lb2_ = RC_KID_symbolic(lb1_, 1);
+        T *lb3_ = RC_KID_symbolic(lb2_, 1);
+        T *v5 = RC_KID_symbolic(RC_KID_symbolic(lb3_, 0), 0);
+        T *lb4_ = RC_KID_symbolic(lb3_, 1);
+        T *v6 = RC_KID_symbolic(RC_KID_symbolic(lb4_, 0), 0);
+        T *lb5_ = RC_KID_symbolic(lb4_, 1);
+        T *v7 = RC_KID_symbolic(RC_KID_symbolic(lb5_, 0), 0);
+        T *lb6_ = RC_KID_symbolic(lb5_, 1);
+        T *v8 = RC_KID_symbolic(RC_KID_symbolic(lb6_, 0), 0);
+        T *v9 = RC_KID_symbolic(RC_KID_symbolic(RC_KID_symbolic(lb6_, 1), 0), 0);
+        RC_RULE(167);
+        T *t0 = (p27(v1, (__builtin_expect(rc_ground[10] != (T *)0, 1) ? rc_ground[10] : (rc_ground[10] = rc_make_static(RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(0), RC_MK2_binary_5(11, RC_NUL_symbolic(1), RC_NUL_binary_5(10)))))))))))))))))))))))))))))))))))));
+        if (!t0) return (T *)0;
+        T *v13 = t0;
+        return p148(v13, v2, v3, v5, v6, v7, v8, v9, v0);
+    }
+r168: { /* MMBHeaderShortInput */
+        RC_RULE(168);
+        return (__builtin_expect(rc_ground[11] != (T *)0, 1) ? rc_ground[11] : (rc_ground[11] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
+    }
+r169: { /* MMBHeaderBadInt */
+        RC_RULE(169);
+        return (__builtin_expect(rc_ground[12] != (T *)0, 1) ? rc_ground[12] : (rc_ground[12] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
+    }
+r170: { /* MMBHeaderLimit */
+        RC_RULE(170);
+        return (__builtin_expect(rc_ground[13] != (T *)0, 1) ? rc_ground[13] : (rc_ground[13] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
+    }
+f:  return rc_no_rule(147);
+}
+
+static RC_SMALL_INLINE T *uap156_1(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4) {
+    (void)a1_k0;
+    (void)a1_k2;
+    (void)a1_k3;
+    (void)a1_k4;
+    goto n308;
+n308: switch (a1_tag) { case 20: goto r193; case 9: goto r194; default: goto f; }
+r193: { /* MMBSortsDropOK */
+        T *v0 = a0;
+        T *v2 = a1_k1;
+        RC_RULE(193);
+        return p157(v0, v2, RC_NUL_symbolic(129));
+    }
+r194: { /* MMBSortsDropShort */
+        RC_RULE(194);
+        return (__builtin_expect(rc_ground[33] != (T *)0, 1) ? rc_ground[33] : (rc_ground[33] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(112)))));
+    }
+f:  return rc_no_rule(156);
+}
+
+static RC_SMALL_INLINE T *uap160_0(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4) {
+    (void)a0_k0;
+    (void)a0_k2;
+    (void)a0_k3;
+    (void)a0_k4;
+    goto n320;
+n320: switch (a0_tag) { case 20: goto r201; case 9: goto r202; default: goto f; }
+r201: { /* MMBTermEntrySliceOK */
+        T *v1 = a0_k1;
+        RC_RULE(201);
+        return p161(v1);
+    }
+r202: { /* MMBTermEntryNeed */
+        RC_RULE(202);
+        return (__builtin_expect(rc_ground[36] != (T *)0, 1) ? rc_ground[36] : (rc_ground[36] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(113)))));
+    }
+f:  return rc_no_rule(160);
+}
+
+static RC_SMALL_INLINE T *uap163_0(uintptr_t a0_tag, T *a0_k0, T *a0_k1, T *a0_k2, T *a0_k3, T *a0_k4) {
+    (void)a0_k0;
+    (void)a0_k2;
+    (void)a0_k3;
+    (void)a0_k4;
+    goto n342;
+n342: switch (a0_tag) { case 20: goto r213; case 9: goto r214; default: goto f; }
+r213: { /* MMBThmEntrySliceOK */
+        T *v1 = a0_k1;
+        RC_RULE(213);
+        return p164(v1);
+    }
+r214: { /* MMBThmEntryNeed */
+        RC_RULE(214);
+        return (__builtin_expect(rc_ground[46] != (T *)0, 1) ? rc_ground[46] : (rc_ground[46] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(114)))));
+    }
+f:  return rc_no_rule(163);
+}
+
+static RC_SMALL_INLINE T *uap167_2(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2, T *a2_k3, T *a2_k4) {
+    (void)a2_k0;
+    (void)a2_k2;
+    (void)a2_k3;
+    (void)a2_k4;
+    goto n367;
+n367: switch (a2_tag) { case 20: goto r228; case 9: goto r229; default: goto f; }
+r228: { /* MMBTypeWordsSliceOK */
+        T *v0 = a0;
+        T *v1 = a1;
+        T *v3 = a2_k1;
+        RC_RULE(228);
+        T *t0 = (p169(v0, v3));
+        if (!t0) return (T *)0;
+        T *v4 = t0;
+        return p168(v1, v4);
+    }
+r229: { /* MMBTypeWordsSliceNeed */
+        RC_RULE(229);
+        return (__builtin_expect(rc_ground[58] != (T *)0, 1) ? rc_ground[58] : (rc_ground[58] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(116)))));
+    }
+f:  return rc_no_rule(167);
+}
+
+static RcBox2 up170(T *a0, T *a1) {
     goto n391;
 n391: switch (RC_TAG_binary_5(a0)) { case 10: goto r234; case 11: goto n390; default: goto f; }
 n390: switch (RC_TAG_slices_3(a1)) { case 5: goto n388; case 4: goto r241; default: goto f; }
@@ -4108,104 +5295,111 @@ n376: switch (RC_TAG_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC
 r234: { /* MMBTypeWordsVecDone */
         T *v0 = a1;
         RC_RULE(234);
-        return (RcBox){123, 2, {RC_NUL_symbolic(121), v0, (T *)0}};
+        return (RcBox2){123u, RC_NUL_symbolic(121), v0};
     }
 r235: { /* MMBTypeWordsVecStep */
         T *v2 = RC_KID_slices_3(a1, 0);
-        T *v3 = RC_KID_slices_3(RC_KID_slices_3(a1, 1), 0);
-        T *v4 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a1, 1), 1), 0);
-        T *v5 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a1, 1), 1), 1), 0);
-        T *v6 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a1, 1), 1), 1), 1), 0);
-        T *v7 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a1, 1), 1), 1), 1), 1), 0);
-        T *v8 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a1, 1), 1), 1), 1), 1), 1), 0);
-        T *v9 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a1, 1), 1), 1), 1), 1), 1), 1), 0);
-        T *v10 = RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(RC_KID_slices_3(a1, 1), 1), 1), 1), 1), 1), 1), 1);
+        T *lb0_ = RC_KID_slices_3(a1, 1);
+        T *v3 = RC_KID_slices_3(lb0_, 0);
+        T *lb1_ = RC_KID_slices_3(lb0_, 1);
+        T *v4 = RC_KID_slices_3(lb1_, 0);
+        T *lb2_ = RC_KID_slices_3(lb1_, 1);
+        T *v5 = RC_KID_slices_3(lb2_, 0);
+        T *lb3_ = RC_KID_slices_3(lb2_, 1);
+        T *v6 = RC_KID_slices_3(lb3_, 0);
+        T *lb4_ = RC_KID_slices_3(lb3_, 1);
+        T *v7 = RC_KID_slices_3(lb4_, 0);
+        T *lb5_ = RC_KID_slices_3(lb4_, 1);
+        T *v8 = RC_KID_slices_3(lb5_, 0);
+        T *lb6_ = RC_KID_slices_3(lb5_, 1);
+        T *v9 = RC_KID_slices_3(lb6_, 0);
+        T *v10 = RC_KID_slices_3(lb6_, 1);
         RC_RULE(235);
         T *t0 = (p45(v9, RC_NUL_binary_5(10)));
-        if (!t0) return rc_unbox_fail();
+        if (!t0) return rc_unbox2_fail();
         T *v11 = t0;
         T *t1 = (p45(v8, v11));
-        if (!t1) return rc_unbox_fail();
+        if (!t1) return rc_unbox2_fail();
         T *v12 = t1;
         T *t2 = (p45(v7, v12));
-        if (!t2) return rc_unbox_fail();
+        if (!t2) return rc_unbox2_fail();
         T *v13 = t2;
         T *t3 = (p45(v6, v13));
-        if (!t3) return rc_unbox_fail();
+        if (!t3) return rc_unbox2_fail();
         T *v14 = t3;
         T *t4 = (p45(v5, v14));
-        if (!t4) return rc_unbox_fail();
+        if (!t4) return rc_unbox2_fail();
         T *v15 = t4;
         T *t5 = (p45(v4, v15));
-        if (!t5) return rc_unbox_fail();
+        if (!t5) return rc_unbox2_fail();
         T *v16 = t5;
         T *t6 = (p45(v3, v16));
-        if (!t6) return rc_unbox_fail();
+        if (!t6) return rc_unbox2_fail();
         T *v17 = t6;
         T *t7 = (p45(v2, v17));
-        if (!t7) return rc_unbox_fail();
+        if (!t7) return rc_unbox2_fail();
         T *v18 = t7;
         T *t8 = (p26(a0));
-        if (!t8) return rc_unbox_fail();
+        if (!t8) return rc_unbox2_fail();
         T *v19 = t8;
         return up171(v8, v18, v19, v10);
     }
 r241: { /* MMBTypeWordsShort0 */
         RC_RULE(241);
-        return (RcBox){124, 0, {(T *)0, (T *)0, (T *)0}};
+        return (RcBox2){124u, (T *)0, (T *)0};
     }
 r242: { /* MMBTypeWordsShort1 */
         RC_RULE(242);
-        return (RcBox){124, 0, {(T *)0, (T *)0, (T *)0}};
+        return (RcBox2){124u, (T *)0, (T *)0};
     }
 r243: { /* MMBTypeWordsShort2 */
         RC_RULE(243);
-        return (RcBox){124, 0, {(T *)0, (T *)0, (T *)0}};
+        return (RcBox2){124u, (T *)0, (T *)0};
     }
 r244: { /* MMBTypeWordsShort3 */
         RC_RULE(244);
-        return (RcBox){124, 0, {(T *)0, (T *)0, (T *)0}};
+        return (RcBox2){124u, (T *)0, (T *)0};
     }
 r245: { /* MMBTypeWordsShort4 */
         RC_RULE(245);
-        return (RcBox){124, 0, {(T *)0, (T *)0, (T *)0}};
+        return (RcBox2){124u, (T *)0, (T *)0};
     }
 r246: { /* MMBTypeWordsShort5 */
         RC_RULE(246);
-        return (RcBox){124, 0, {(T *)0, (T *)0, (T *)0}};
+        return (RcBox2){124u, (T *)0, (T *)0};
     }
 r247: { /* MMBTypeWordsShort6 */
         RC_RULE(247);
-        return (RcBox){124, 0, {(T *)0, (T *)0, (T *)0}};
+        return (RcBox2){124u, (T *)0, (T *)0};
     }
 r248: { /* MMBTypeWordsShort7 */
         RC_RULE(248);
-        return (RcBox){124, 0, {(T *)0, (T *)0, (T *)0}};
+        return (RcBox2){124u, (T *)0, (T *)0};
     }
-f:  return (rc_no_rule(170), rc_unbox_fail());
+f:  return (rc_no_rule(170), rc_unbox2_fail());
 }
 
-static RcBox up171(T *a0, T *a1, T *a2, T *a3) {
+static RcBox2 up171(T *a0, T *a1, T *a2, T *a3) {
     goto n395;
-n395: switch (RC_TAG_word_1(a0)) { case 2: goto n394; default: goto f; }
+n395: goto n394;
 n394: switch (RC_TAG_symbolic(RC_KID_word_1(a0, 0))) { case 0: goto r236; case 1: goto r237; default: goto f; }
 r236: { /* MMBTypeWordsVecCheckOK */
         T *v7 = a1;
         T *v8 = a2;
         T *v9 = a3;
         RC_RULE(236);
-        RcBox u0 = up170(v8, v9);
-        if (u0.tag == 0xFFFFu) return rc_unbox_fail();
-        return uap172_1_u(v7, u0.tag, u0.k[0], u0.k[1]);
+        RcBox2 u0 = up170(v8, v9);
+        if (u0.tag == 0xFFFFu) return rc_unbox2_fail();
+        return uap172_1_u(v7, u0.tag, u0.k0, u0.k1);
     }
 r237: { /* MMBTypeWordsVecCheckReserved */
         RC_RULE(237);
-        return (RcBox){125, 0, {(T *)0, (T *)0, (T *)0}};
+        return (RcBox2){125u, (T *)0, (T *)0};
     }
-f:  return (rc_no_rule(171), rc_unbox_fail());
+f:  return (rc_no_rule(171), rc_unbox2_fail());
 }
 
-static T *uap172_1(T *a0, uint16_t a1_tag, T *a1_k0, T *a1_k1) {
+static RC_SMALL_INLINE T *uap172_1(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1) {
     goto n399;
 n399: switch (a1_tag) { case 123: goto r238; case 124: goto r239; case 125: goto r240; default: goto f; }
 r238: { /* MMBTypeWordsVecPrependOK */
@@ -4226,7 +5420,7 @@ r240: { /* MMBTypeWordsVecPrependBad */
 f:  return rc_no_rule(172);
 }
 
-static RcBox uap172_1_u(T *a0, uint16_t a1_tag, T *a1_k0, T *a1_k1) {
+static RC_SMALL_INLINE RcBox2 uap172_1_u(T *a0, uintptr_t a1_tag, T *a1_k0, T *a1_k1) {
     goto n399;
 n399: switch (a1_tag) { case 123: goto r238; case 124: goto r239; case 125: goto r240; default: goto f; }
 r238: { /* MMBTypeWordsVecPrependOK */
@@ -4234,61 +5428,93 @@ r238: { /* MMBTypeWordsVecPrependOK */
         T *v1 = a1_k0;
         T *v2 = a1_k1;
         RC_RULE(238);
-        return (RcBox){123, 2, {RC_MK2_symbolic(122, v0, v1), v2, (T *)0}};
+        return (RcBox2){123u, RC_MK2_symbolic(122, v0, v1), v2};
     }
 r239: { /* MMBTypeWordsVecPrependShort */
         RC_RULE(239);
-        return (RcBox){124, 0, {(T *)0, (T *)0, (T *)0}};
+        return (RcBox2){124u, (T *)0, (T *)0};
     }
 r240: { /* MMBTypeWordsVecPrependBad */
         RC_RULE(240);
-        return (RcBox){125, 0, {(T *)0, (T *)0, (T *)0}};
+        return (RcBox2){125u, (T *)0, (T *)0};
     }
-f:  return (rc_no_rule(172), rc_unbox_fail());
+f:  return (rc_no_rule(172), rc_unbox2_fail());
 }
 
-static RC_BLOCK_INLINE RcBox up183(T *a0) {
+static T *uap176_2(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2, T *a2_k3, T *a2_k4) {
+    (void)a2_k0;
+    (void)a2_k2;
+    (void)a2_k3;
+    (void)a2_k4;
+    goto n429;
+n429: switch (a2_tag) { case 9: goto r262; case 20: goto n428; default: goto f; }
+n428: switch (RC_TAG_slices_3(a2_k1)) { case 4: goto r263; case 5: goto r264; default: goto f; }
+r262: { /* MMBStmtSliceNeed */
+        RC_RULE(262);
+        return (__builtin_expect(rc_ground[65] != (T *)0, 1) ? rc_ground[65] : (rc_ground[65] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(118)))));
+    }
+r263: { /* MMBStmtSliceEmpty */
+        RC_RULE(263);
+        return (__builtin_expect(rc_ground[66] != (T *)0, 1) ? rc_ground[66] : (rc_ground[66] = rc_make_static(RC_MK1_symbolic(144, RC_NUL_symbolic(118)))));
+    }
+r264: { /* MMBStmtSliceCons */
+        T *v0 = a0;
+        T *v1 = a1;
+        T *v3 = RC_KID_slices_3(a2_k1, 0);
+        RC_RULE(264);
+        T *t0 = (p45(v3, RC_NUL_binary_5(10)));
+        if (!t0) return (T *)0;
+        T *v5 = t0;
+        T *t1 = (p27(v5, RC_NUL_binary_5(10)));
+        if (!t1) return (T *)0;
+        T *v6 = t1;
+        return p177(v6, v0, v1, a2_k1);
+    }
+f:  return rc_no_rule(176);
+}
+
+static RC_BLOCK_INLINE RcBox3 up183(T *a0) {
 #ifdef RC_CHECK_NATIVE
-    return rc_unbox(p183(a0));
+    return rc_unbox3(p183(a0));
 #else
-    if (rc_trace_on) rc_trace_push((uint16_t)(RC_EV_NATIVE + 18));
+    if (__builtin_expect(rc_trace_on, 0)) rc_trace_push((uint16_t)(RC_EV_NATIVE + 18));
     const uint8_t *d_ = rc_sl_data(a0);
     size_t n_ = rc_sl_length(a0);
-    if (n_ < (size_t)5) return (RcBox){131, 0, {(T *)0, (T *)0, (T *)0}};
+    if (n_ < (size_t)5) return (RcBox3){131u, (T *)0, (T *)0, (T *)0};
     unsigned h_ = d_[0], tag_ = h_ >> 6, op_ = h_ & 0x3fu;
     static const uint8_t pl_[4] = {0, 1, 2, 4};
     size_t p_ = pl_[tag_];
-    if (n_ < 1u + p_) return (RcBox){131, 0, {(T *)0, (T *)0, (T *)0}};
+    if (n_ < 1u + p_) return (RcBox3){131u, (T *)0, (T *)0, (T *)0};
     uint64_t v_ = 0;
     if (tag_ == 1u) v_ = (uint64_t)d_[1];
     else if (tag_ == 2u) v_ = (uint64_t)d_[1] | ((uint64_t)d_[2] << 8);
     else if (tag_ == 3u) v_ = (uint64_t)d_[1] | ((uint64_t)d_[2] << 8) | ((uint64_t)d_[3] << 16) | ((uint64_t)d_[4] << 24);
-    return (RcBox){132, 3, {rc_bn_from_u64(op_), rc_bn_from_u64(v_), rc_sl_drop(a0, 1u + p_)}};
+    return (RcBox3){132u, rc_bn_from_u64(op_), rc_bn_from_u64(v_), rc_sl_drop(a0, 1u + p_)};
 #endif
 }
 
-static RcBox up187(T *a0, T *a1) {
+static RcBox2 up187(T *a0, T *a1) {
     goto n460;
 n460: switch (RC_TAG_binary_5(a0)) { case 10: goto r283; case 11: goto r284; default: goto f; }
 r283: { /* MMBCmdChunkZero */
         T *v0 = a1;
         RC_RULE(283);
-        return (RcBox){134, 2, {RC_NUL_symbolic(126), v0, (T *)0}};
+        return (RcBox2){134u, RC_NUL_symbolic(126), v0};
     }
 r284: { /* MMBCmdChunkStep */
         T *v2 = a1;
         RC_RULE(284);
         T *t0 = (p26(a0));
-        if (!t0) return rc_unbox_fail();
+        if (!t0) return rc_unbox2_fail();
         T *v3 = t0;
-        RcBox u1 = up183(v2);
-        if (u1.tag == 0xFFFFu) return rc_unbox_fail();
-        return uap188_2_u(v3, v2, u1.tag, u1.k[0], u1.k[1], u1.k[2]);
+        RcBox3 u1 = up183(v2);
+        if (u1.tag == 0xFFFFu) return rc_unbox2_fail();
+        return uap188_2_u(v3, v2, u1.tag, u1.k0, u1.k1, u1.k2);
     }
-f:  return (rc_no_rule(187), rc_unbox_fail());
+f:  return (rc_no_rule(187), rc_unbox2_fail());
 }
 
-static T *uap188_2(T *a0, T *a1, uint16_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2) {
+static T *uap188_2(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2) {
     goto n465;
 n465: switch (a2_tag) { case 131: goto r285; case 132: goto n464; default: goto f; }
 n464: switch (RC_TAG_binary_5(a2_k0)) { case 10: goto r286; case 11: goto r287; default: goto f; }
@@ -4307,40 +5533,40 @@ r287: { /* MMBCmdChunkCont */
         T *v4 = a2_k1;
         T *v5 = a2_k2;
         RC_RULE(287);
-        RcBox u0 = up187(v0, v5);
+        RcBox2 u0 = up187(v0, v5);
         if (u0.tag == 0xFFFFu) return (T *)0;
-        return uap189_2(a2_k0, v4, u0.tag, u0.k[0], u0.k[1]);
+        return uap189_2(a2_k0, v4, u0.tag, u0.k0, u0.k1);
     }
 f:  return rc_no_rule(188);
 }
 
-static RcBox uap188_2_u(T *a0, T *a1, uint16_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2) {
+static RcBox2 uap188_2_u(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1, T *a2_k2) {
     goto n465;
 n465: switch (a2_tag) { case 131: goto r285; case 132: goto n464; default: goto f; }
 n464: switch (RC_TAG_binary_5(a2_k0)) { case 10: goto r286; case 11: goto r287; default: goto f; }
 r285: { /* MMBCmdChunkNeed */
         T *v1 = a1;
         RC_RULE(285);
-        return (RcBox){135, 2, {RC_NUL_symbolic(126), v1, (T *)0}};
+        return (RcBox2){135u, RC_NUL_symbolic(126), v1};
     }
 r286: { /* MMBCmdChunkEnd */
         T *v3 = a2_k2;
         RC_RULE(286);
-        return (RcBox){133, 2, {RC_NUL_symbolic(126), v3, (T *)0}};
+        return (RcBox2){133u, RC_NUL_symbolic(126), v3};
     }
 r287: { /* MMBCmdChunkCont */
         T *v0 = a0;
         T *v4 = a2_k1;
         T *v5 = a2_k2;
         RC_RULE(287);
-        RcBox u0 = up187(v0, v5);
-        if (u0.tag == 0xFFFFu) return rc_unbox_fail();
-        return uap189_2_u(a2_k0, v4, u0.tag, u0.k[0], u0.k[1]);
+        RcBox2 u0 = up187(v0, v5);
+        if (u0.tag == 0xFFFFu) return rc_unbox2_fail();
+        return uap189_2_u(a2_k0, v4, u0.tag, u0.k0, u0.k1);
     }
-f:  return (rc_no_rule(188), rc_unbox_fail());
+f:  return (rc_no_rule(188), rc_unbox2_fail());
 }
 
-static T *uap189_2(T *a0, T *a1, uint16_t a2_tag, T *a2_k0, T *a2_k1) {
+static RC_SMALL_INLINE T *uap189_2(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1) {
     goto n469;
 n469: switch (a2_tag) { case 133: goto r288; case 134: goto r289; case 135: goto r290; default: goto f; }
 r288: { /* MMBCmdChunkPrependDone */
@@ -4370,7 +5596,7 @@ r290: { /* MMBCmdChunkPrependShort */
 f:  return rc_no_rule(189);
 }
 
-static RcBox uap189_2_u(T *a0, T *a1, uint16_t a2_tag, T *a2_k0, T *a2_k1) {
+static RC_SMALL_INLINE RcBox2 uap189_2_u(T *a0, T *a1, uintptr_t a2_tag, T *a2_k0, T *a2_k1) {
     goto n469;
 n469: switch (a2_tag) { case 133: goto r288; case 134: goto r289; case 135: goto r290; default: goto f; }
 r288: { /* MMBCmdChunkPrependDone */
@@ -4379,7 +5605,7 @@ r288: { /* MMBCmdChunkPrependDone */
         T *v2 = a2_k0;
         T *v3 = a2_k1;
         RC_RULE(288);
-        return (RcBox){133, 2, {RC_MK3_symbolic(127, v0, v1, v2), v3, (T *)0}};
+        return (RcBox2){133u, RC_MK3_symbolic(127, v0, v1, v2), v3};
     }
 r289: { /* MMBCmdChunkPrependMore */
         T *v0 = a0;
@@ -4387,7 +5613,7 @@ r289: { /* MMBCmdChunkPrependMore */
         T *v2 = a2_k0;
         T *v3 = a2_k1;
         RC_RULE(289);
-        return (RcBox){134, 2, {RC_MK3_symbolic(127, v0, v1, v2), v3, (T *)0}};
+        return (RcBox2){134u, RC_MK3_symbolic(127, v0, v1, v2), v3};
     }
 r290: { /* MMBCmdChunkPrependShort */
         T *v0 = a0;
@@ -4395,9 +5621,65 @@ r290: { /* MMBCmdChunkPrependShort */
         T *v2 = a2_k0;
         T *v3 = a2_k1;
         RC_RULE(290);
-        return (RcBox){135, 2, {RC_MK3_symbolic(127, v0, v1, v2), v3, (T *)0}};
+        return (RcBox2){135u, RC_MK3_symbolic(127, v0, v1, v2), v3};
     }
-f:  return (rc_no_rule(189), rc_unbox_fail());
+f:  return (rc_no_rule(189), rc_unbox2_fail());
+}
+
+static RC_SMALL_INLINE T *upap107_1_0(T *a0_k0, T *a0_k1, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4) {
+    (void)a1_k2;
+    (void)a1_k3;
+    (void)a1_k4;
+    goto n246;
+n246: switch (a1_tag) { case 84: goto r124; case 9: goto r161; case 18: goto r162; case 19: goto r163; default: goto f; }
+r124: { /* PairsConsValue */
+        T *v0 = RC_MK2_symbolic(71, a0_k0, a0_k1);
+        T *v1 = a1_k0;
+        T *v2 = a1_k1;
+        RC_RULE(124);
+        return RC_MK2_symbolic(84, RC_MK2_symbolic(73, v0, v1), v2);
+    }
+r161: { /* PairsPushNeedInput */
+        RC_RULE(161);
+        return RC_NUL_symbolic(9);
+    }
+r162: { /* PairsPushBadInteger */
+        RC_RULE(162);
+        return RC_NUL_symbolic(18);
+    }
+r163: { /* PairsPushLimitExceeded */
+        RC_RULE(163);
+        return RC_NUL_symbolic(19);
+    }
+f:  return rc_no_rule(107);
+}
+
+static RC_SMALL_INLINE RcBox5 upap107_1_0_u(T *a0_k0, T *a0_k1, uintptr_t a1_tag, T *a1_k0, T *a1_k1, T *a1_k2, T *a1_k3, T *a1_k4) {
+    (void)a1_k2;
+    (void)a1_k3;
+    (void)a1_k4;
+    goto n246;
+n246: switch (a1_tag) { case 84: goto r124; case 9: goto r161; case 18: goto r162; case 19: goto r163; default: goto f; }
+r124: { /* PairsConsValue */
+        T *v0 = RC_MK2_symbolic(71, a0_k0, a0_k1);
+        T *v1 = a1_k0;
+        T *v2 = a1_k1;
+        RC_RULE(124);
+        return (RcBox5){84u, RC_MK2_symbolic(73, v0, v1), v2, (T *)0, (T *)0, (T *)0};
+    }
+r161: { /* PairsPushNeedInput */
+        RC_RULE(161);
+        return (RcBox5){9u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r162: { /* PairsPushBadInteger */
+        RC_RULE(162);
+        return (RcBox5){18u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+r163: { /* PairsPushLimitExceeded */
+        RC_RULE(163);
+        return (RcBox5){19u, (T *)0, (T *)0, (T *)0, (T *)0, (T *)0};
+    }
+f:  return (rc_no_rule(107), rc_unbox5_fail());
 }
 
 /* relations the rules query (rows supplied by the host through rc_relation_hook) */

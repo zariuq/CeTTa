@@ -52,7 +52,7 @@ static size_t ntabs, tabs_cap;
 #define TAB_ID_MASK ((UINT64_C(1) << TAB_ID_BITS) - 1)
 #define TAB_MAX_VERSION (UINT64_C(1) << 41)   /* (version << 20 | id) stays an immediate */
 #define NAT_MAX (UINT64_MAX >> 3)             /* the naturals' immediate range (nat-inc) */
-#define NUL(c) ((T *)&rc_nul[(c)])
+#define NUL(c) ((T *)(uintptr_t)&rc_nul[(c)])
 
 static inline T *tab_value(uint64_t id, uint64_t version) { return RC_IMM((version << TAB_ID_BITS) | id); }
 static inline unsigned bitlen(uint64_t x) { return x ? 64u - (unsigned)__builtin_clzll(x) : 0u; }
@@ -303,7 +303,7 @@ void rc_table_stats(uint64_t *arrays, uint64_t *cells) {
  * check linear version and bounds inline, falling back to rc_table_get / rc_table_next on
  * heap tables, empty tables, stale versions, or cross-run ids (zero new global symbols). */
 static inline __attribute__((always_inline)) T *rc_table_get_fast_(T *tb, T *n) {
-    if (__builtin_expect(!RC_IS_HEAP(tb), 1)) {
+    if (__builtin_expect(RC_IS_IMM(tb), 1)) {
         uint64_t v = RC_IMM_VAL(tb), id = v & TAB_ID_MASK, ver = v >> TAB_ID_BITS;
         if (__builtin_expect(id - 1u < ntabs, 1)) {
             const RcTable *t = &tabs[id - 1u];
@@ -317,7 +317,7 @@ static inline __attribute__((always_inline)) T *rc_table_get_fast_(T *tb, T *n) 
     return rc_table_get(tb, n);
 }
 static inline __attribute__((always_inline)) T *rc_table_next_fast_(T *tb) {
-    if (__builtin_expect(!RC_IS_HEAP(tb), 1)) {
+    if (__builtin_expect(RC_IS_IMM(tb), 1)) {
         uint64_t v = RC_IMM_VAL(tb), id = v & TAB_ID_MASK, ver = v >> TAB_ID_BITS;
         if (__builtin_expect(id - 1u < ntabs, 1)) {
             const RcTable *t = &tabs[id - 1u];
@@ -327,13 +327,13 @@ static inline __attribute__((always_inline)) T *rc_table_next_fast_(T *tb) {
     return rc_table_next(tb);
 }
 static inline __attribute__((always_inline)) T *rc_table_put_fast_(T *tb, T *c) {
-    if (__builtin_expect(!RC_IS_HEAP(tb), 1)) {
+    if (__builtin_expect(RC_IS_IMM(tb), 1)) {
         uint64_t v = RC_IMM_VAL(tb), id = v & TAB_ID_MASK, ver = v >> TAB_ID_BITS;
         if (__builtin_expect(id - 1u < ntabs, 1)) {
             RcTable *t = &tabs[id - 1u];
             if (__builtin_expect(t->version == ver && ver + 1u < TAB_MAX_VERSION, 1)) {
                 uint64_t at = t->next;
-                if (__builtin_expect(at < t->cap && !(RC_IS_HEAP(c) && c->space == RC_SPACE_YOUNG), 1)) {
+                if (__builtin_expect(at < t->cap && (RC_IS_IMM(c) || !(RC_IS_HEAP(c) && c->space == RC_SPACE_YOUNG)), 1)) {
                     if (at >= t->len) t->len = at + 1u;
                     t->cell[at] = c;
                     t->next = at + 1u;
@@ -346,13 +346,13 @@ static inline __attribute__((always_inline)) T *rc_table_put_fast_(T *tb, T *c) 
     return rc_table_put(tb, c);
 }
 static inline __attribute__((always_inline)) T *rc_table_set_fast_(T *tb, T *n, T *c) {
-    if (__builtin_expect(!RC_IS_HEAP(tb), 1)) {
+    if (__builtin_expect(RC_IS_IMM(tb), 1)) {
         uint64_t v = RC_IMM_VAL(tb), id = v & TAB_ID_MASK, ver = v >> TAB_ID_BITS;
         if (__builtin_expect(id - 1u < ntabs, 1)) {
             RcTable *t = &tabs[id - 1u];
             if (__builtin_expect(t->version == ver && ver + 1u < TAB_MAX_VERSION, 1)) {
                 uint64_t i = RC_IMM_VAL(n);
-                if (__builtin_expect(i < t->cap && !(RC_IS_HEAP(c) && c->space == RC_SPACE_YOUNG), 1)) {
+                if (__builtin_expect(i < t->cap && (RC_IS_IMM(c) || !(RC_IS_HEAP(c) && c->space == RC_SPACE_YOUNG)), 1)) {
                     if (i >= t->len) t->len = i + 1u;
                     t->cell[i] = c;
                     t->version = ver + 1u;

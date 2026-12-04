@@ -10,7 +10,7 @@ TCALC_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_surface
 TCALC_OWNERSHIP = cd native/tcalc && $(CESTA) export-c --std=c11 tcalc_core.cesta
 TCALC_OWNERSHIP_FLAGS = -- -I. -D_POSIX_C_SOURCE=200809L
 # The MeTTa module (lib/tcalc.metta) is CeTTa's; the standalone runners do without it.
-SRC += $(TCALC_SRC) native/tcalc/tcalc_cetta_module.c
+SRC += $(TCALC_SRC) native/tcalc/tcalc_cetta_module.c native/tcalc/guest_session.c
 
 TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_surface.h \
 	tcalc_cli.h tcalc_x86.h tcalc_compiled.h tcalc_binder.h tcalc_pool.h tcalc_binary.h x86/ordinary_flat_cesta.h \
@@ -260,6 +260,22 @@ test-tcalc-resumable: $(BIN)
 	done
 	@python3 tests/support/check_tcalc_suspended_publication.py $(abspath $(BIN))
 
+.PHONY: test-tcalc-occurrence-answers
+test-tcalc-occurrence-answers: $(BIN)
+	@mkdir -p "$(TCALC_TEST_DIR)"
+	@$(abspath $(BIN)) tests/tcalc/modules/occurrences/answers.metta > "$(TCALC_TEST_DIR)/occurrence-answers.out"
+	@diff -u tests/tcalc/modules/occurrences/answers.expected "$(TCALC_TEST_DIR)/occurrence-answers.out"
+	@$(abspath $(BIN)) tests/tcalc/modules/occurrences/query-witnesses.metta > "$(TCALC_TEST_DIR)/query-witnesses.out"
+	@diff -u tests/tcalc/modules/occurrences/query-witnesses.expected "$(TCALC_TEST_DIR)/query-witnesses.out"
+
+.PHONY: test-tcalc-cek-must
+test-tcalc-cek-must: $(BIN)
+	@mkdir -p "$(TCALC_TEST_DIR)"
+	@$(abspath $(BIN)) tests/tcalc/modules/must/queries.metta > "$(TCALC_TEST_DIR)/cek-must.out"
+	@diff -u tests/tcalc/modules/must/queries.expected "$(TCALC_TEST_DIR)/cek-must.out"
+
+test-tcalc-modules: test-tcalc-cek-must
+test-tcalc-modules: test-tcalc-occurrence-answers
 test-tcalc-modules: test-tcalc-control-schemas
 test-tcalc-control-schemas: $(BIN)
 	@sh tests/tcalc/modules/control/run.sh $(abspath $(BIN))
@@ -281,3 +297,9 @@ tcalc-modules-regenerate: $(BIN)
 		"$$(sha256sum "$(MEGALODON_MODULE)" | cut -d' ' -f1)"; cat "$$work/reading.tcalc"; } > tests/tcalc/modules/megalodon_kernel.tcalc; \
 	rm -f "$$work/regenerate.metta" "$$work/reading.tcalc"; rmdir "$$work"; \
 	echo "wrote tests/tcalc/modules/megalodon_kernel.tcalc"
+
+# Supply the standalone Tcalc checkout containing the native proof workers.
+TCALC_GUEST_ROOT ?= ../../tcalc
+.PHONY: test-tcalc-live-guests
+test-tcalc-live-guests: $(BIN)
+	python3 tests/tcalc/test_live_guests.py --cetta "$(BIN)" --tcalc "$(TCALC_GUEST_ROOT)"
