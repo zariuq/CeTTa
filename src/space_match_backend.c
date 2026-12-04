@@ -11597,6 +11597,48 @@ void space_match_backend_note_swap_remove(Space *s, CettaIndex removed_row,
     }
 }
 
+void space_match_backend_note_replace(Space *s, CettaIndex raw,
+                                      AtomId old_id, AtomId new_id) {
+    if ((s->match_backend.kind != SPACE_ENGINE_NATIVE &&
+         s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) ||
+        old_id == CETTA_ATOM_ID_NONE || new_id == CETTA_ATOM_ID_NONE) {
+        space_match_backend_note_remove(s);
+        return;
+    }
+    SpaceMatchNativeState *st = &s->match_backend.native;
+    const TermUniverse *universe = s->native.universe;
+    /* The position indexes keep each posting in occurrence order.  They take
+     * the new atom as the add at the store's end that they follow already,
+     * and then the removal that moves the last occurrence into RAW: the two
+     * steps leave every other occurrence where it stands. */
+    CettaIndex end = s->native.len;
+    if (st->path_indexes) {
+        space_path_indexes_note_add(s, new_id, end);
+        space_path_indexes_note_swap_remove(s, raw, old_id, end, new_id);
+    }
+    if (st->head_index) {
+        space_head_index_note_add(s, new_id, end);
+        space_head_index_note_swap_remove(s, raw, old_id, end, new_id);
+    }
+    if (st->match_trie && !st->match_trie_dirty) {
+        bool kept = !space_pinned_index_readers(s) &&
+            disc_remove_id(st->match_trie, universe, old_id, raw) &&
+            disc_insert_id(st->match_trie, universe, new_id, raw);
+        if (!kept) {
+            st->match_trie_dirty = true;
+            st->match_trie_stale_occurrences = 0u;
+        }
+    }
+    if (st->stree && !st->stree_dirty) {
+        bool kept = stree_remove_id(st->stree, universe, old_id, raw) &&
+            stree_insert_id(st->stree, universe, new_id, raw);
+        if (!kept) {
+            st->stree_dirty = true;
+            st->stree_stale_occurrences = 0u;
+        }
+    }
+}
+
 SpaceBackendBatchResult
 space_match_backend_transport_stable_occurrence_coordinates(
         Space *s, const SpaceStableOccurrenceTransport *transport) {

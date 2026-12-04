@@ -13872,6 +13872,7 @@ bool space_try_init_with_universe(Space *s, TermUniverse *universe) {
     s->change_observer = NULL;
     s->change_observer_context = NULL;
     s->renamed_view = NULL;
+    s->containment = NULL;
     s->links_import_as_views = false;
     atomic_init(&s->has_user_theory, 0u);
     s->imported_equation_revision = 0u;
@@ -14629,6 +14630,11 @@ void space_free(Space *s) {
     s->native.resource_owner = NULL;
     space_marks_free(s);
     space_order_free(s);
+    if (__builtin_expect(s->containment != NULL, 0)) {
+        if (space_containment_free)
+            space_containment_free(s->containment);
+        s->containment = NULL;
+    }
     space_alias_table_free(s->alias_table);
     s->alias_table = NULL;
     if (__builtin_expect(s->head_clocks != NULL, 0)) {
@@ -18992,6 +18998,163 @@ bool space_remove(Space *s, Atom *atom) {
     space_pinned_occurrences_detach(s);
     space_rows_erase_noted(s, remove_idx, equation_projection, retained);
     return true;
+}
+
+/* ── Replacing an occurrence's atom (space.h) ───────────────────────────── */
+
+/* Whether the occurrence at POSITION may keep its place while it comes to
+ * hold VERSION: S's own native storage, and for a set no other copy or
+ * variant of VERSION held (the replaced atom may be the variant, which only
+ * a take would tell: the set then takes and makes). */
+static bool space_replace_in_place_admitted(Space *s, AtomId version) {
+    if (space_has_overlay_base(s) || s->module_own_view ||
+        (s->match_backend.kind != SPACE_ENGINE_NATIVE &&
+         s->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) ||
+        !s->native.atom_ids)
+        return false;
+    return !space_is_set(s) || !space_set_holds(s, version, NULL);
+}
+
+/* The occurrence at RAW of S's own native storage, which holds OLD, comes to
+ * hold VERSION where it stands: one publication, every index following the
+ * occurrence by its place or left for its next reader to build. */
+static void space_replace_in_place(Space *s, CettaIndex raw, AtomId old,
+                                   AtomId version) {
+    SpaceMutationEquationProjection old_projection =
+        space_atom_equation_projection(s, old, NULL);
+    SpaceMutationEquationProjection new_projection =
+        space_atom_equation_projection(s, version, NULL);
+    SpaceMutationEquationProjection projection =
+        space_merge_equation_projection(old_projection, new_projection);
+    /* Readers pinned to the occurrences keep the ones they began with. */
+    space_pinned_occurrences_detach(s);
+    /* A priority space's order gives the replaced atom up while it can
+     * still be read, and takes the new one in below. */
+    bool order_held = space_is_priority(s) && s->order &&
+        raw < s->order->synced;
+    bool order_follows = space_is_priority(s) &&
+        space_order_forget_rows(s, &raw, 1u);
+    if (space_theory_any_head_clocks_active())
+        space_head_clocks_note_atom_and_importers_slow(
+            s, s, old, NULL, version, projection);
+    (void)space_atom_id_storage_store_at(
+        s->native.atom_ids, s->native.atom_id_width_bits,
+        s->native.start + raw, version);
+    space_hold_row(s, version);
+    space_journal_note(s, version, 1);
+    space_release_row(s, old);
+    space_dense_note_row(s, version);
+    /* The presence keys are recomputed by their next reader, as after any
+     * erasure. */
+    s->native.id_present_dirty = true;
+    bool log = space_plan(s)->laws == SPACE_LAWS_LOG;
+    if (space_defer_incremental_secondary_indices(s)) {
+        space_mark_secondary_indexes_dirty(s);
+    } else {
+        if (projection != SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY) {
+            /* A rule or a declaration left or came: their indexes list
+             * occurrences in order, and are built again. */
+            s->native.eq_idx_dirty = true;
+            s->native.ty_idx_dirty = true;
+        } else {
+            if (!s->native.eq_idx_dirty)
+                eq_index_note_directional_row(&s->native.eq_idx, s, version);
+            if (!s->native.ty_idx_dirty)
+                ty_ann_index_note_row(&s->native.ty_idx, s, version);
+        }
+        if (!s->native.exact_idx_dirty) {
+            if (exact_index_forget_row(s, old, raw))
+                exact_index_note_row(s, version, raw);
+            else
+                s->native.exact_idx_dirty = true;
+        }
+        if (!s->native.has_non_exact_atoms_dirty) {
+            if (!atom_id_is_exact_indexable(s, old))
+                s->native.has_non_exact_atoms_dirty = true;
+            else if (!atom_id_is_exact_indexable(s, version))
+                s->native.has_non_exact_atoms = true;
+        }
+    }
+    if (order_follows && order_held) {
+        SpaceOrderRows storage;
+        space_order_rows_open(&storage, s);
+        if (!space_order_place(s, s->order, &storage, (uint32_t)raw))
+            s->order->valid = false;
+        space_order_rows_close(&storage);
+    }
+    uint64_t followed_prefix = s->prefix_epoch;
+    /* A log's indexes are rebuilt after its erasures, and after this. */
+    if (log)
+        space_match_backend_note_remove(s);
+    else
+        space_match_backend_note_replace(s, raw, old, version);
+    space_publish_mutation_noted(
+        s, projection, SPACE_MUTATION_PREFIX_REWRITTEN, true);
+    space_path_indexes_adopt_prefix_epoch(s, followed_prefix);
+    space_order_adopt(s, order_follows);
+    if (cetta_native_memory_failed && cetta_native_memory_failed()) {
+        /* The occurrence is replaced.  Indexes an allocation refused are
+         * built again from it. */
+        space_mark_indexes_dirty(s);
+        space_match_backend_note_remove(s);
+    }
+}
+
+SpaceReplaceResult space_replace_occurrence(Space *s, CettaIndex position,
+                                            AtomId expected, AtomId version) {
+    s = space_mutation_target(s);
+    if (!s || version == CETTA_ATOM_ID_NONE || !space_tracks_atom_ids(s))
+        return SPACE_REPLACE_ERROR;
+    CETTA_SCOPED_SPACE_WRITE(transition, s);
+    if (!space_proof_prepare_storage(s))
+        return SPACE_REPLACE_ERROR;
+    if (position < space_imported_length(s) || position >= space_length64(s))
+        return SPACE_REPLACE_ABSENT;
+    AtomId held = space_get_atom_id_at64(s, position);
+    if (held == CETTA_ATOM_ID_NONE)
+        return SPACE_REPLACE_ABSENT;
+    if (expected != CETTA_ATOM_ID_NONE && held != expected)
+        return SPACE_REPLACE_STALE;
+    if (held == version)
+        return SPACE_REPLACE_UNCHANGED;
+    if (space_replace_in_place_admitted(s, version)) {
+        /* The occurrence is addressed where it is stored: a fact a relation
+         * keeps becomes an occurrence at the position it has, a queue's
+         * front returns to the start of its storage, and occurrences marked
+         * removed are contracted away.  None of these changes what the
+         * space holds, or the logical position of any occurrence. */
+        if (space_dense_facts(s) != 0u &&
+            position >= space_length64(s) - space_dense_facts(s))
+            space_dense_settle(s, SYMBOL_ID_NONE);
+        if (s->native.start != 0u && !space_has_marks(s))
+            space_linearize(s);
+        space_settle_marks(s);
+        if (s->native.start == 0u && position < s->native.len &&
+            space_get_atom_id_at64(s, position) == held) {
+            space_replace_in_place(s, position, held, version);
+            return SPACE_REPLACE_IN_PLACE;
+        }
+    }
+    /* A take of the occurrence and a make of VERSION, both under the write
+     * guard held here. */
+    CettaCount length = space_length64(s);
+    if (length > SIZE_MAX)
+        return SPACE_REPLACE_ERROR;
+    uint8_t *mask = calloc((size_t)length, 1u);
+    if (!mask)
+        return SPACE_REPLACE_ERROR;
+    mask[position] = 1u;
+    /* VERSION outlives the take, which may release the only hold on parts
+     * the two share. */
+    term_universe_hold(s->native.universe, version);
+    CettaCount removed = 0u;
+    bool taken = space_remove_occurrence_mask_stable(s, mask, length, &removed) &&
+        removed == 1u;
+    free(mask);
+    if (taken)
+        space_add_atom_id(s, version);
+    term_universe_release(s->native.universe, version);
+    return taken ? SPACE_REPLACE_MOVED : SPACE_REPLACE_ERROR;
 }
 
 bool space_contains_atom_id(const Space *s, AtomId atom_id) {

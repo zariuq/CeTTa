@@ -55,9 +55,15 @@
 ; candidate is validated against the store as the code of the firing's walk left it:
 ; every atom it reads is still stored, and every absence, unique and collection it
 ; asked answers as it did.  A firing commits its takes, and the atoms it makes in a
-; destination space, together or not at all: a removal or addition that raises a
-; refusal stores back what the commit took and removes what it made, and the refused
-; operation is asked again, raising its refusal as before.
+; destination space, together or not at all.  Each write is asked of the host before
+; the first is made: a host that can say what add-atom or remove-atom would refuse
+; without writing (CeTTa, by __cetta_lib_transform_admit) answers or raises that
+; refusal, and the firing then changes nothing, every occurrence in its position.  A
+; host that decides a write only by making it leaves the question as it is.  There,
+; and for a failure no question foresees, a removal or addition that raises a
+; refusal stores back what the commit took and removes what it made, the restored
+; copies after the atoms that stayed, and the refused operation is asked again,
+; raising its refusal as before.
 ;
 ; `,` is conjunction where a query is read and a constructor where data is.  A read
 ; or take of a pattern headed by `,` reads or takes each part, and absent, unique and
@@ -624,15 +630,46 @@
 
 ; The first candidate whose footprint validates against the store as it is now,
 ; committed: its takes, then, for a firing into a space, the atoms it makes there.
-; INTO is tfs:caller or (tfs:into COMMA DESTINATION).
+; INTO is tfs:caller or (tfs:into COMMA DESTINATION).  Every write of the commit is
+; asked of the host first (tfs:admit): a refusal it answers is the firing's answer,
+; one it raises is raised, and nothing has been written.
 (= (tfs:commit-first $candidates $into)
    (if (== $candidates ()) (empty)
      (let ($candidate $more) (decons-atom $candidates)
        (let (tfs:cand $kernel $firings) $candidate
          (let $fp (tfs:footprint $firings $kernel)
            (if (tfs:valid $fp $fp)
-               (tfs:take-all (tfs:groups-of $fp $fp ()) () (tfs:firing-instances $firings) $into)
+               (let $groups (tfs:groups-of $fp $fp ())
+                 (let $instances (tfs:firing-instances $firings)
+                   (let $refusal (tfs:admit $groups $instances $into)
+                     (if (tfs:refused $refusal) $refusal
+                         (tfs:take-all $groups () $instances $into)))))
                (tfs:commit-first $more $into)))))))
+
+; The first refusal among the commit's writes, asked before any is made: each atom
+; it makes in a destination space, in the order it makes them, then each atom it
+; takes, in the order it takes them.  The host answers () for a write it admits and
+; the Error the write would answer for one it refuses, or raises it as the write
+; would; a host without the question leaves the call as it is, which is no refusal.
+; The atom asked about is data, as add-atom stores its argument: it is not evaluated.
+(: __cetta_lib_transform_admit (-> Atom Atom Atom Atom))
+(= (tfs:admit $groups $instances tfs:caller) (tfs:admit-takes $groups))
+(= (tfs:admit $groups $instances (tfs:into $comma $destination))
+   (let $refusal (tfs:admit-makes $destination (tfs:split $comma $instances))
+     (if (tfs:refused $refusal) $refusal (tfs:admit-takes $groups))))
+
+(= (tfs:admit-makes $d $atoms)
+   (if (== $atoms ()) ()
+     (let ($i $more) (decons-atom $atoms)
+       (let $answer (__cetta_lib_transform_admit add-atom $d $i)
+         (if (tfs:refused $answer) $answer (tfs:admit-makes $d $more))))))
+
+(= (tfs:admit-takes $groups)
+   (if (== $groups ()) ()
+     (let ($g $more) (decons-atom $groups)
+       (let ($s $a $n) $g
+         (let $answer (__cetta_lib_transform_admit remove-atom $s $a)
+           (if (tfs:refused $answer) $answer (tfs:admit-takes $more)))))))
 
 (= (tfs:footprint $firings $acc)
    (if (== $firings ()) $acc
@@ -690,8 +727,9 @@
 
 ; Each group (S A N) of GROUPS taken in turn: every stored copy of A removed, then
 ; all but N stored back.  DONE the groups taken, newest first.  The takes and the
-; makes commit together or not at all: a removal that raises a refusal stores back
-; every copy the commit took and is asked again, raising its refusal as before.
+; makes commit together or not at all: a removal that still raises a refusal, the
+; host having admitted it, stores back every copy the commit took and is asked
+; again, raising its refusal as before.
 (= (tfs:take-all $groups $done $instances $into)
    (if (== $groups ()) (tfs:made $instances $into $done)
      (let ($g $more) (decons-atom $groups)

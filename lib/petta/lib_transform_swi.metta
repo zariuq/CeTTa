@@ -45,9 +45,15 @@
 ; `let` runs code before the commit, the firing is validated against the store the
 ; code left: every atom it reads is still stored, and every absence, unique and
 ; collection it asked answers as it did.  A firing commits its takes, and the atoms it
-; makes in a destination space, together or not at all: a removal or addition that
-; raises a refusal stores back what the commit took and removes what it made, and the
-; refused operation is asked again, raising its refusal as before.
+; makes in a destination space, together or not at all.  Each write is asked of the
+; host before the first is made: a host that can say what add-atom or remove-atom
+; would refuse without writing (CeTTa, by __cetta_lib_transform_admit) answers or
+; raises that refusal, and the firing then changes nothing, every occurrence in its
+; position.  A host that decides a write only by making it leaves the question as it
+; is.  There, and for a failure no question foresees, a removal or addition that
+; raises a refusal stores back what the commit took and removes what it made, the
+; restored copies after the atoms that stayed, and the refused operation is asked
+; again, raising its refusal as before.
 ;
 ; `,` is conjunction where a query is read and a constructor where data is.  A read
 ; or take of a pattern headed by `,` reads or takes each part, and absent, unique and
@@ -727,12 +733,42 @@
 ; The commit: the takes, then, for a firing into a space, the atoms it makes there.
 ; INTO is tf:caller or (tf:into COMMA DESTINATION).  A take clears its atom's
 ; matching occurrences and stores back the copies the firing keeps.  The takes and the
-; makes commit together or not at all: a removal or addition that raises a refusal
+; makes commit together or not at all.  Every write is asked of the host first
+; (tf:admit): a refusal it answers is the firing's answer, one it raises is raised,
+; and nothing has been written.  A removal or addition that still raises a refusal
 ; stores back every copy the commit took, removes every atom it made, and is asked
 ; again, raising its refusal as before.
 (= (tf:commit (tf:ok $distinct $fp $firings) $into)
    (let $groups (if $distinct (tf:takes-of $fp) (tf:groups-of $fp $fp ()))
-     (tf:take-all $groups () (tf:firing-instances $firings) $into)))
+     (let $instances (tf:firing-instances $firings)
+       (let $refusal (tf:admit $groups $instances $into)
+         (if (tf:refused $refusal) $refusal
+             (tf:take-all $groups () $instances $into))))))
+
+; The first refusal among the commit's writes, asked before any is made: each atom
+; it makes in a destination space, in the order it makes them, then each atom it
+; takes, in the order it takes them.  The host answers () for a write it admits and
+; the Error the write would answer for one it refuses, or raises it as the write
+; would; a host without the question leaves the call as it is, which is no refusal.
+; The atom asked about is data, as add-atom stores its argument: it is not evaluated.
+(: __cetta_lib_transform_admit (-> Atom Atom Atom Atom))
+(= (tf:admit $groups $instances tf:caller) (tf:admit-takes $groups))
+(= (tf:admit $groups $instances (tf:into $comma $destination))
+   (let $refusal (tf:admit-makes $destination (tf:split $comma $instances))
+     (if (tf:refused $refusal) $refusal (tf:admit-takes $groups))))
+
+(= (tf:admit-makes $d $atoms)
+   (if (== $atoms ()) ()
+     (let ($i $more) (decons-atom $atoms)
+       (let $answer (__cetta_lib_transform_admit add-atom $d $i)
+         (if (tf:refused $answer) $answer (tf:admit-makes $d $more))))))
+
+(= (tf:admit-takes $groups)
+   (if (== $groups ()) ()
+     (let ($g $more) (decons-atom $groups)
+       (let ($s $a $n) $g
+         (let $answer (__cetta_lib_transform_admit remove-atom $s $a)
+           (if (tf:refused $answer) $answer (tf:admit-takes $more)))))))
 
 ; A distinct footprint's takes, in footprint order: one copy of each.
 (= (tf:takes-of $fp)

@@ -99,6 +99,15 @@ typedef enum {
     CETTA_TRANSFORM_INTERRUPTED,
 } CettaTransformOutcome;
 
+/* Whether ERROR is the error of a firing that did not commit and could not
+ * undo all it had done: (Error TEMPLATE (TransformUndoIncomplete CAUSE
+ * (lost (SPACE ATOM COPIES) ...) (left (SPACE ATOM COPIES) ...))).  CAUSE is
+ * the error the firing met; `lost` lists the copies it took that their space
+ * did not take back, `left` the atoms it made that the destination did not
+ * give up.  A firing answers it in place of CAUSE alone, so that no atom
+ * leaves or stays unnamed; a host that raises errors raises this one. */
+bool cetta_transform_error_undo_incomplete(const Atom *error);
+
 CettaTransformEngine cetta_transform_engine(void);
 /* Process configuration, sampled once per thread like the engine setting. */
 bool cetta_transform_tcalc_receipts(void);
@@ -205,6 +214,16 @@ typedef struct {
      * firing into a space admits every atom it makes before it takes any;
      * a make refused after its admission undoes the firing. */
     Atom *(*admit_add)(void *context, Atom *space_ref, Atom *atom);
+    /* Optional.  The refusal a take of ATOM from SPACE would answer, decided
+     * as remove-atom's contract decides it but before anything is removed:
+     * NULL where the contract admits the removal as far as it can be known
+     * unremoved.  A firing admits every atom it takes before it takes any,
+     * so a take refused at its admission changes nothing: the store holds
+     * the same occurrences in the same positions.  A take refused after its
+     * admission restores the copies the commit took before it, through
+     * add_atom; a copy add_atom then refuses is named in the firing's error
+     * (cetta_transform_error_undo_incomplete). */
+    Atom *(*admit_take)(void *context, Atom *space_ref, Atom *atom);
     /* A firing's exact take, independent of the public pattern selector:
      * COPIES stored atoms that are ATOM
      * leave SPACE, the first by position.  A stored atom is ATOM when it is

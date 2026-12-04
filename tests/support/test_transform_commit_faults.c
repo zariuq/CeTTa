@@ -1,13 +1,20 @@
 /* A firing's takes commit together or not at all, and its reads are checked
- * at the commit.  A host that refuses one removal call, at every position a
- * commit makes one (a copy within a group, a later group, the publication of
- * a prepared selection), leaves the store holding the atoms it held: what the
- * commit took before the refusal is added back.  Code that removes an atom
- * the firing read, after the read and before the commit, leaves the firing
- * unfired.  A firing into a space commits its takes and its makes together:
- * a make the host's admission refuses leaves the store untouched, and one
- * the host refuses at the write, at every position, is undone with the
- * takes before it. */
+ * at the commit.  A take the host's admission refuses is refused before any
+ * removal call: the store holds the same occurrences in the same positions.
+ * A host that refuses one removal call after admitting it, at every position
+ * a commit makes one (a copy within a group, a later group, the publication
+ * of a prepared selection), leaves the store holding the atoms it held: what
+ * the commit took before the refusal is added back, after the atoms that
+ * stayed.  Code that removes an atom the firing read, after the read and
+ * before the commit, leaves the firing unfired.  A firing into a space
+ * commits its takes and its makes together: a make the host's admission
+ * refuses leaves the store untouched, and one the host refuses at the write,
+ * at every position, is undone with the takes before it.  The undo goes
+ * through the host's add and remove, which may refuse in turn: the firing
+ * then answers (Error TEMPLATE (TransformUndoIncomplete CAUSE (lost ...)
+ * (left ...))), and the store it leaves is the store it found less exactly
+ * the copies the error lists as lost, plus exactly the atoms it lists as
+ * left. */
 #include "../../src/embedding.c"
 #include "transform_core.h"
 #ifdef NDEBUG
@@ -20,7 +27,11 @@ typedef struct {
     Arena *errors;
     size_t calls, fail_at;  /* removal calls; the refused one, 0 for none */
     size_t add_calls, add_fail_at; /* additions; the refused one, 0 for none */
-    size_t admitted;        /* admission calls */
+    size_t add_fail_again_at;      /* a second refused addition, 0 for none */
+    size_t admitted;        /* admission calls of makes */
+    size_t take_admitted;   /* admission calls of takes */
+    Atom *deny;             /* the atom whose take the admission refuses, or NULL */
+    Atom *admission_adds;   /* an atom the takes' first admission adds, or NULL */
     size_t removed, added;  /* copies */
     size_t prepared, committed, discarded;
     bool prepare;           /* offer the prepared take */
@@ -70,7 +81,9 @@ static Atom *take(void *context, Atom *reference, Atom *atom, size_t copies) {
 static Atom *add(void *context, Atom *reference, Atom *atom) {
     (void)reference;
     Store *store = context;
-    if (++store->add_calls == store->add_fail_at)
+    store->add_calls++;
+    if (store->add_calls == store->add_fail_at ||
+        store->add_calls == store->add_fail_again_at)
         return refusal(store, atom);
     space_add(store->space, atom);
     store->added++;
@@ -85,6 +98,18 @@ static Atom *admit_add(void *context, Atom *reference, Atom *atom) {
     store->admitted++;
     return atom->kind == ATOM_EXPR && atom->expr.len > 0u &&
            atom_is_symbol(atom->expr.elems[0], "vault")
+        ? refusal(store, atom) : NULL;
+}
+
+/* The takes' admission refuses the atom the trial denies, before anything
+ * is removed.  The first admission adds the atom the trial names, as code
+ * run to answer it could. */
+static Atom *admit_take(void *context, Atom *reference, Atom *atom) {
+    (void)reference;
+    Store *store = context;
+    if (store->take_admitted++ == 0u && store->admission_adds)
+        space_add(store->space, store->admission_adds);
+    return store->deny && atom_alpha_eq(atom, store->deny)
         ? refusal(store, atom) : NULL;
 }
 
@@ -220,6 +245,7 @@ static size_t commit_trial(CettaTransformDialect dialect, bool prepare, size_t f
     } else {
         assert(outcome == CETTA_TRANSFORM_ERROR && answer && atom_is_error(answer));
         assert(atom_is_symbol(answer->expr.elems[2], "TestRefusal"));
+        assert(!cetta_transform_error_undo_incomplete(answer));
         assert(calls == fail_at);
         /* Every copy the commit took before the refusal is back. */
         assert(t.store.added == t.store.removed);
@@ -229,6 +255,74 @@ static size_t commit_trial(CettaTransformDialect dialect, bool prepare, size_t f
     }
     trial_close(&t);
     return calls;
+}
+
+/* (job a), (lock), (job a), (job b) and (job c), the four jobs taken by one
+ * firing whose takes the host admits first.  DENIED: the admission refuses
+ * (job b), the third take: the firing is refused with no removal call made,
+ * and each position of the store holds the term it held. */
+static void admission_trial(CettaTransformDialect dialect, bool prepare, bool denied) {
+    Trial t;
+    trial_open(&t, dialect, "(job a) (lock) (job a) (job b) (job c)");
+    t.host.admit_take = admit_take;
+    t.store.prepare = prepare;
+    if (denied)
+        t.store.deny = parse_one(&t.engine->persistent, "(job b)");
+    AtomId before[5];
+    assert(space_length64(t.store.space) == 5u);
+    for (CettaIndex i = 0u; i < 5u; i++)
+        before[i] = space_get_atom_id_at64(t.store.space, i);
+    Atom *answer = NULL;
+    CettaTransformOutcome outcome = trial_fire(&t,
+        "(tf:fire &self ((take (job a)) (take (job a)) (take (job b)) (take (job c))) done)",
+        &answer);
+    assert(t.store.prepared == t.store.committed + t.store.discarded);
+    if (denied) {
+        assert(outcome == CETTA_TRANSFORM_ERROR && answer && atom_is_error(answer));
+        assert(atom_is_symbol(answer->expr.elems[2], "TestRefusal"));
+        /* The groups are asked in footprint order, up to the refused one. */
+        assert(t.store.take_admitted == 2u);
+        assert(t.store.calls == 0u && t.store.removed == 0u && t.store.added == 0u);
+        assert(space_length64(t.store.space) == 5u);
+        for (CettaIndex i = 0u; i < 5u; i++)
+            assert(space_get_atom_id_at64(t.store.space, i) == before[i]);
+    } else {
+        assert(outcome == CETTA_TRANSFORM_FIRED && answer);
+        assert(t.store.take_admitted == 3u);
+        assert(t.store.removed == 4u && t.store.added == 0u);
+        assert(space_length64(t.store.space) == 1u && trial_count(&t, "(lock)") == 1u);
+    }
+    trial_close(&t);
+}
+
+/* The firing of admission_trial, whose first admission writes the store it
+ * is asked about.  The firing was validated on the store before that write,
+ * so it removes nothing from the store after it: it answers
+ * TransformReadViewInvalidated with no removal call made, every position
+ * holding the term it held and the admission's atom after them. */
+static void admission_write_trial(CettaTransformDialect dialect, bool prepare) {
+    Trial t;
+    trial_open(&t, dialect, "(job a) (lock) (job a) (job b) (job c)");
+    t.host.admit_take = admit_take;
+    t.store.prepare = prepare;
+    t.store.admission_adds = parse_one(&t.engine->persistent, "(written while admitting)");
+    AtomId before[5];
+    for (CettaIndex i = 0u; i < 5u; i++)
+        before[i] = space_get_atom_id_at64(t.store.space, i);
+    Atom *answer = NULL;
+    CettaTransformOutcome outcome = trial_fire(&t,
+        "(tf:fire &self ((take (job a)) (take (job a)) (take (job b)) (take (job c))) done)",
+        &answer);
+    assert(t.store.prepared == t.store.committed + t.store.discarded);
+    assert(outcome == CETTA_TRANSFORM_ERROR && answer && atom_is_error(answer));
+    assert(atom_is_symbol(answer->expr.elems[2], "TransformReadViewInvalidated"));
+    assert(t.store.take_admitted == 3u);
+    assert(t.store.calls == 0u && t.store.removed == 0u && t.store.added == 0u);
+    assert(space_length64(t.store.space) == 6u);
+    for (CettaIndex i = 0u; i < 5u; i++)
+        assert(space_get_atom_id_at64(t.store.space, i) == before[i]);
+    assert(trial_count(&t, "(written while admitting)") == 1u);
+    trial_close(&t);
 }
 
 /* (lock) read and (job left) taken, or (lock) read alone, with a let whose
@@ -286,6 +380,128 @@ static void into_trial(CettaTransformDialect dialect, size_t add_fail_at, bool r
     trial_close(&t);
 }
 
+/* The copies of ATOM the firing's error lists under NAME (`lost` or `left`),
+ * each entry (SPACE ATOM COPIES) naming the space the call named. */
+static size_t undone(Trial *t, Atom *answer, const char *name, const char *atom) {
+    assert(cetta_transform_error_undo_incomplete(answer));
+    Atom *reason = answer->expr.elems[2];
+    assert(reason->kind == ATOM_EXPR && reason->expr.len == 4u);
+    assert(atom_is_symbol(reason->expr.elems[0], "TransformUndoIncomplete"));
+    Atom *list = reason->expr.elems[strcmp(name, "lost") == 0 ? 2 : 3];
+    assert(list->kind == ATOM_EXPR && list->expr.len >= 1u &&
+           atom_is_symbol(list->expr.elems[0], name));
+    Atom *wanted = parse_one(&t->request, atom);
+    size_t copies = 0u;
+    for (CettaExprIndex i = 1u; i < list->expr.len; i++) {
+        Atom *entry = list->expr.elems[i];
+        assert(entry->kind == ATOM_EXPR && entry->expr.len == 3u);
+        assert(atom_is_symbol(entry->expr.elems[0], "&self"));
+        assert(entry->expr.elems[2]->kind == ATOM_GROUNDED &&
+               entry->expr.elems[2]->ground.gkind == GV_INT &&
+               entry->expr.elems[2]->ground.ival > 0);
+        if (atom_alpha_eq(entry->expr.elems[1], wanted))
+            copies += (size_t)entry->expr.elems[2]->ground.ival;
+    }
+    return copies;
+}
+
+/* The entries the error lists under `lost` and under `left`. */
+static size_t undone_entries(Atom *answer, int list) {
+    return (size_t)answer->expr.elems[2]->expr.elems[list]->expr.len - 1u;
+}
+
+/* The firing of commit_trial with its last removal call refused, so that
+ * the three copies taken before it go back, (job a), (job a), (job b) in
+ * the order they left, and the host refusing the restoring addition REFUSE,
+ * and ALSO when not 0: a copy the host does not take back is gone from the
+ * store and named in the error, with the error the firing met, and no other
+ * atom is touched.  With neither refused the firing answers its own error
+ * alone. */
+static void lost_trial(CettaTransformDialect dialect, bool prepare,
+                       size_t refuse, size_t also) {
+    Trial t;
+    trial_open(&t, dialect, "(job a) (job a) (job b) (job c)");
+    t.store.prepare = prepare;
+    t.store.fail_at = dialect == CETTA_TRANSFORM_DIALECT_HE ? 4u : 3u;
+    t.store.add_fail_at = refuse;
+    t.store.add_fail_again_at = also;
+    Atom *answer = NULL;
+    CettaTransformOutcome outcome = trial_fire(&t,
+        "(tf:fire &self ((take (job a)) (take (job a)) (take (job b)) (take (job c))) done)",
+        &answer);
+    assert(outcome == CETTA_TRANSFORM_ERROR && answer && atom_is_error(answer));
+    assert(t.store.calls == t.store.fail_at && t.store.add_calls == 3u);
+    size_t lost_a = (refuse == 1u || refuse == 2u ? 1u : 0u) +
+                    (also == 1u || also == 2u ? 1u : 0u);
+    size_t lost_b = refuse == 3u || also == 3u ? 1u : 0u;
+    if (lost_a + lost_b == 0u) {
+        assert(!cetta_transform_error_undo_incomplete(answer));
+        assert(atom_is_symbol(answer->expr.elems[2], "TestRefusal"));
+    } else {
+        /* The error is the firing's: its template, the error it met, and
+         * each lost atom once, with its copies. */
+        assert(atom_is_symbol(answer->expr.elems[1], "done"));
+        Atom *cause = answer->expr.elems[2]->expr.elems[1];
+        assert(atom_is_error(cause) && atom_is_symbol(cause->expr.elems[2], "TestRefusal"));
+        assert(atom_alpha_eq(cause->expr.elems[1], parse_one(&t.request, "(job c)")));
+        assert(undone(&t, answer, "lost", "(job a)") == lost_a);
+        assert(undone(&t, answer, "lost", "(job b)") == lost_b);
+        assert(undone(&t, answer, "lost", "(job c)") == 0u);
+        assert(undone_entries(answer, 2) == (lost_a ? 1u : 0u) + (lost_b ? 1u : 0u));
+        assert(undone_entries(answer, 3) == 0u);
+    }
+    /* The store is the store the firing found, less exactly what is lost. */
+    assert(trial_count(&t, "(job a)") == 2u - lost_a);
+    assert(trial_count(&t, "(job b)") == 1u - lost_b);
+    assert(trial_count(&t, "(job c)") == 1u);
+    assert(space_length64(t.store.space) == 4u - lost_a - lost_b);
+    trial_close(&t);
+}
+
+/* The firing of into_trial with its second make refused at the write, so
+ * that (made a) leaves the destination again, the third removal call, and
+ * (job a) and (job b) go back, the third and fourth additions.  STAYS: the
+ * host refuses that removal; REFUSE: it refuses that addition, 0 for none.
+ * The made atom that stays is listed as left, the copy that does not go
+ * back as lost, and the store differs from the one the firing found by
+ * exactly those. */
+static void into_lost_trial(CettaTransformDialect dialect, bool stays, size_t refuse) {
+    Trial t;
+    trial_open(&t, dialect, "(job a) (job a) (job b)");
+    t.store.add_fail_at = 2u;
+    t.store.add_fail_again_at = refuse;
+    t.store.fail_at = stays ? 3u : 0u;
+    Atom *answer = NULL;
+    CettaTransformOutcome outcome = trial_fire(&t,
+        "(tf:fire-into &self ((take (job a)) (take (job b))) (, (made a) (made b) (made c)) &self)",
+        &answer);
+    assert(outcome == CETTA_TRANSFORM_ERROR && answer && atom_is_error(answer));
+    assert(t.store.calls == 3u && t.store.add_calls == 4u);
+    size_t lost_a = refuse == 3u ? 1u : 0u, lost_b = refuse == 4u ? 1u : 0u;
+    size_t left_a = stays ? 1u : 0u;
+    if (lost_a + lost_b + left_a == 0u) {
+        assert(!cetta_transform_error_undo_incomplete(answer));
+        assert(atom_is_symbol(answer->expr.elems[2], "TestRefusal"));
+    } else {
+        assert(atom_alpha_eq(answer->expr.elems[1],
+                             parse_one(&t.request, "(, (made a) (made b) (made c))")));
+        Atom *cause = answer->expr.elems[2]->expr.elems[1];
+        assert(atom_is_error(cause) && atom_is_symbol(cause->expr.elems[2], "TestRefusal"));
+        assert(atom_alpha_eq(cause->expr.elems[1], parse_one(&t.request, "(made b)")));
+        assert(undone(&t, answer, "lost", "(job a)") == lost_a);
+        assert(undone(&t, answer, "lost", "(job b)") == lost_b);
+        assert(undone(&t, answer, "left", "(made a)") == left_a);
+        assert(undone_entries(answer, 2) == lost_a + lost_b);
+        assert(undone_entries(answer, 3) == left_a);
+    }
+    assert(trial_count(&t, "(job a)") == 2u - lost_a);
+    assert(trial_count(&t, "(job b)") == 1u - lost_b);
+    assert(trial_count(&t, "(made a)") == left_a);
+    assert(trial_count(&t, "(made b)") == 0u && trial_count(&t, "(made c)") == 0u);
+    assert(space_length64(t.store.space) == 3u - lost_a - lost_b + left_a);
+    trial_close(&t);
+}
+
 int main(void) {
     struct { CettaTransformDialect dialect; bool prepare; const char *name; } routes[] = {
         {CETTA_TRANSFORM_DIALECT_HE, false, "HE removals of one copy"},
@@ -296,9 +512,15 @@ int main(void) {
         size_t calls = commit_trial(routes[r].dialect, routes[r].prepare, 0u);
         for (size_t fail_at = 1u; fail_at <= calls; fail_at++)
             commit_trial(routes[r].dialect, routes[r].prepare, fail_at);
-        printf("PASS: %s: a refusal at each of %zu removal calls leaves the store as it was\n",
+        printf("PASS: %s: a refusal at each of %zu removal calls leaves the store holding the atoms it held\n",
                routes[r].name, calls);
     }
+    for (size_t r = 0u; r < sizeof(routes) / sizeof(routes[0]); r++) {
+        admission_trial(routes[r].dialect, routes[r].prepare, false);
+        admission_trial(routes[r].dialect, routes[r].prepare, true);
+        admission_write_trial(routes[r].dialect, routes[r].prepare);
+    }
+    puts("PASS: a take the admission refuses is refused before any removal call, each position of the store holding the term it held, in HE and PeTTa, with and without a prepared first take; an admission that writes the store leaves the firing unfired, nothing removed from a store it was not validated on");
     for (int d = 0; d < 2; d++) {
         CettaTransformDialect dialect = d ? CETTA_TRANSFORM_DIALECT_PETTA
                                           : CETTA_TRANSFORM_DIALECT_HE;
@@ -317,5 +539,21 @@ int main(void) {
             into_trial(dialect, fail_at, false);
     }
     puts("PASS: a firing into a space commits its takes and its makes together, in HE and PeTTa: a make the admission refuses takes nothing, and one refused at each of 3 writes is undone with the takes");
+    for (size_t r = 0u; r < sizeof(routes) / sizeof(routes[0]); r++) {
+        lost_trial(routes[r].dialect, routes[r].prepare, 0u, 0u);
+        for (size_t refuse = 1u; refuse <= 3u; refuse++) {
+            lost_trial(routes[r].dialect, routes[r].prepare, refuse, 0u);
+            for (size_t also = refuse + 1u; also <= 3u; also++)
+                lost_trial(routes[r].dialect, routes[r].prepare, refuse, also);
+        }
+    }
+    for (int d = 0; d < 2; d++) {
+        CettaTransformDialect dialect = d ? CETTA_TRANSFORM_DIALECT_PETTA
+                                          : CETTA_TRANSFORM_DIALECT_HE;
+        for (int stays = 0; stays < 2; stays++)
+            for (size_t refuse = 0u; refuse <= 4u; refuse += refuse ? 1u : 3u)
+                into_lost_trial(dialect, stays != 0, refuse);
+    }
+    puts("PASS: a copy the host does not take back, at each of 3 restoring additions alone and in pairs, and a made atom it does not give up, are named in the firing's error with the error it met, and the store differs from the one the firing found by exactly those, in HE and PeTTa");
     return 0;
 }

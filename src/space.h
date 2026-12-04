@@ -498,6 +498,9 @@ typedef struct Space {
     void (*change_observer)(struct Space *s, void *context);
     void *change_observer_context;
     void *renamed_view;
+    /* Which occurrences reach a term through their parts (space_parts.h);
+     * NULL until first asked, and no write of the space tends it. */
+    struct SpaceContainment *containment;
     /* A view import-as! made is among its dependencies: a write here that
      * spells a name the view gives is refused
      * (cetta_library_import_as_collision). */
@@ -1980,6 +1983,60 @@ bool space_remove_atom_ids_batch(Space *s, const AtomId *atom_ids,
 bool space_remove_occurrence_mask_stable(
     Space *s, const uint8_t *remove_mask, CettaCount mask_len,
     CettaCount *out_removed);
+
+/* ── Replacing an occurrence's atom ─────────────────────────────────────────
+ * The occurrence at the logical position POSITION of S comes to hold the
+ * stored term VERSION in place of the term it holds, as one write of S: the
+ * publication of an edit of a part (term_parts.h), whose VERSION shares
+ * every unchanged part with the term replaced.  No other occurrence changes,
+ * an equal copy of the replaced atom included: each keeps its atom and its
+ * position.  EXPECTED, unless CETTA_ATOM_ID_NONE, is the term the caller
+ * read at POSITION: an occurrence that holds another by now is left alone
+ * (SPACE_REPLACE_STALE).  This is a write of the store, not a dialect's
+ * add-atom or remove-atom: nothing is checked here of what those refuse (a
+ * sealed head, a static atom), and no dialect's program is told of a rule
+ * that comes or goes (PeTTa's compiled program is its evaluator's to tell).
+ * The caller admits the write, as transform's hosts do.
+ *
+ * The occurrence keeps its position (SPACE_REPLACE_IN_PLACE) in S's own
+ * native storage: the atom, hash and priority kinds, a stack and a queue,
+ * and a set that holds no other copy or variant of VERSION.  The indexes
+ * that follow occurrences by their place follow it there (the exact index,
+ * the match trie, the substitution tree, the position and head indexes, a
+ * priority space's order); the equation and declaration indexes are built
+ * again where either term is a rule or a declaration, the presence keys by
+ * their next reader.  The journal of entry reads takes the replaced term as
+ * removed and VERSION as added; readers pinned to the occurrences keep the
+ * ones they began with; one publication advances the revision, issues a
+ * prefix epoch, and advances the equation, declaration and equational
+ * revisions the two terms call for.
+ *
+ * Elsewhere the replacement is a take of the occurrence and a make of
+ * VERSION under one write guard (SPACE_REPLACE_MOVED), which the space
+ * publishes as a removal and an addition: an overlay, a PathMap or MORK
+ * engine, and a set that holds VERSION or a variant of it already, where
+ * the make adds nothing and the occurrence only leaves.  VERSION then
+ * stands where the space's add puts it.  An occurrence a space reads from a
+ * module it imports is not its own (SPACE_REPLACE_ABSENT). */
+typedef enum {
+    /* Nothing changed: no room, or a write the engine refused. */
+    SPACE_REPLACE_ERROR = 0,
+    /* Nothing changed: S holds no own occurrence at POSITION. */
+    SPACE_REPLACE_ABSENT,
+    /* Nothing changed: the occurrence at POSITION does not hold EXPECTED. */
+    SPACE_REPLACE_STALE,
+    /* Nothing changed: the occurrence holds VERSION already. */
+    SPACE_REPLACE_UNCHANGED,
+    SPACE_REPLACE_IN_PLACE,
+    SPACE_REPLACE_MOVED,
+} SpaceReplaceResult;
+
+SpaceReplaceResult space_replace_occurrence(Space *s, CettaIndex position,
+                                            AtomId expected, AtomId version);
+/* Free a space's containment index (space_parts.h).  Weak: a binary without
+ * the index builds none. */
+void space_containment_free(struct SpaceContainment *containment)
+    __attribute__((weak));
 
 /* One prepared primitive store effect.  This is the publication role shared
  * by add/remove adapters and transform's ordered takes/routing, conceptually

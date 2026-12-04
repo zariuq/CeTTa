@@ -4709,6 +4709,12 @@ static bool grounded_dispatch_accepts_data_arg(Atom *head, uint32_t arg_index) {
         return true;
     const char *name =
         head_id == SYMBOL_ID_NONE ? NULL : symbol_bytes(g_symbols, head_id);
+    /* A write's admission (__cetta_lib_transform_admit OP SPACE ATOM) holds
+     * the write's name and its atom as the write holds its atom: data, never
+     * evaluated.  The space is evaluated as the write evaluates it. */
+    if (name && arg_index != 1u && name[0] == '_' &&
+        strcmp(name, "__cetta_lib_transform_admit") == 0)
+        return true;
     if (name && name[0] == '_' && cetta_syntax_gslt_data_arg_v1 &&
         cetta_syntax_gslt_data_arg_v1(name, arg_index))
         return true;
@@ -28285,6 +28291,84 @@ static Atom *eval_transform_admit_add(void *context, Atom *space_ref,
     return NULL;
 }
 
+/* The refusal (remove-atom SPACE ATOM) answers, decided before anything is
+ * removed, as eval_space_mutation_contract_kind and eval_apply_space_removal
+ * decide it, in their order: a firing asks it of every atom it takes before
+ * it takes any (transform_core.h, admit_take), so a refused take changes
+ * nothing.  A refusal is answered, and raised in PeTTa, as the removal would
+ * answer and raise it.  NULL where the contract admits the removal as far as
+ * is known before removing: a removal the MORK route makes, a space PeTTa
+ * names into being, and a failure as the removal is made (an atom that
+ * cannot be made data, an attached store that cannot be made ready, an
+ * allocation, a copy gone since the firing's validation) are decided when
+ * the removal is made, and the commit then restores what it took. */
+static Atom *eval_transform_admit_take(void *context, Atom *space_ref,
+                                       Atom *atom) {
+    EvalLibraryHost *host = context;
+    Arena *a = host->arena;
+    bool petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+    /* Where nothing can refuse the removal it is admitted unasked: no head
+     * seal in force, in PeTTa no static atoms in the session, and a space
+     * the name holds as it is (no name import-as! gave, not through MORK's
+     * namespace).  Anything else is asked as the contract asks it, below. */
+    Space *named = NULL;
+    if (!space_theory_any_head_authority_seals_active() &&
+        !(petta && g_library_context &&
+          g_library_context->petta_static_imports) &&
+        (petta ? eval_transform_resolve_space(context, space_ref, &named)
+               : eval_transform_resolve_space_he(context, space_ref, &named)) &&
+        named && !named->renamed_view &&
+        named->match_backend.kind != SPACE_ENGINE_MORK &&
+        space_mutation_target(named)->match_backend.kind != SPACE_ENGINE_MORK)
+        return NULL;
+    Atom *call = atom_expr3(a, atom_symbol_id(a, g_builtin_syms.remove_atom),
+                            space_ref, atom);
+    Bindings empty;
+    bindings_init(&empty);
+    Atom *payload = prime_need_persist_data(a, atom, &empty);
+    payload = payload ? petta_flatten_closed_open_cons(a, payload) : NULL;
+    if (!call || !payload)
+        return NULL;
+    if (generic_mork_handle_sugar_allowed(host->root, a, space_ref, host->fuel))
+        return NULL;
+    Atom *refusal = guard_mork_handle_syntax(
+        host->root, a, call, space_ref, host->fuel, "remove-atom",
+        "mork:remove-atom");
+    if (refusal)
+        return refusal;
+    Space *target = resolve_single_space_arg_write_spelled(
+        host->root, a, space_ref, host->fuel, &payload);
+    if (!target) {
+        if (petta && space_ref->kind == ATOM_SYMBOL &&
+            !registry_lookup_id(g_registry, space_ref->sym_id))
+            return NULL;
+        if (petta) {
+            refusal = petta_semantics_space_write_error(a, space_ref, payload,
+                                                        true);
+            petta_eval_raise(refusal);
+            return refusal;
+        }
+        return space_arg_error(
+            a, call, "remove-atom expects a space as the first argument");
+    }
+    refusal = guard_mork_space_syntax(a, call, target, "remove-atom",
+                                      "mork:remove-atom");
+    if (refusal)
+        return refusal;
+    if (target->renamed_view) {
+        refusal = eval_import_as_write_refusal(target, a, call, payload, true);
+        if (refusal)
+            return refusal;
+    }
+    target = eval_write_target_spelled(target, a, &payload);
+    if (!target)
+        return NULL;
+    if (space_theory_any_head_authority_seals_active() &&
+        (refusal = eval_check_head_seal_slow(target, a, call, payload)))
+        return refusal;
+    return petta_static_rows_refusal(a, target, payload, "retract");
+}
+
 /* Run CALL under ENVIRONMENT in the relational machine and list its results.
  * REPORTED is the code an interruption names.  VARIABLES, when not NULL, is
  * a tuple of variables the run may bind: each result's tuple, as that
@@ -28836,6 +28920,7 @@ static CettaTransformHost eval_transform_host(
         .remove_atom = eval_transform_remove,
         .add_atom = eval_transform_add,
         .admit_add = eval_transform_admit_add,
+        .admit_take = eval_transform_admit_take,
         .take_atom = eval_transform_take,
         .prepare_take = eval_transform_prepare_take,
         .commit_take = eval_transform_commit_take,
@@ -28919,6 +29004,43 @@ static bool eval_transform_first_instance(
         eval_transform_first_publish(a, answers, results[0]);
     free(results);
     return published;
+}
+
+bool cetta_eval_transform_admit_call(Space *space, Arena *a, Atom *head,
+                                     Atom **args, uint32_t nargs,
+                                     CettaCallOutcome *out) {
+    if (nargs != 3u || !head || head->kind != ATOM_SYMBOL || !space || !a ||
+        !out || !args || !args[0] || !args[1] || !args[2])
+        return false;
+    const char *name = symbol_bytes(g_symbols, head->sym_id);
+    if (!name || strcmp(name, "__cetta_lib_transform_admit") != 0)
+        return false;
+    bool add = atom_is_symbol_id(args[0], g_builtin_syms.add_atom);
+    if (!add && !atom_is_symbol_id(args[0], g_builtin_syms.remove_atom))
+        return false;
+    EvalLibraryHost host = {.root = space, .arena = a, .fuel = -1,
+                            .refusal = "TransformMutationRefused"};
+    Atom *refusal = add ? eval_transform_admit_add(&host, args[1], args[2])
+                        : eval_transform_admit_take(&host, args[1], args[2]);
+    /* A refusal PeTTa raises is raised by the call; one it answers, and
+     * every refusal in HE, is the call's value. */
+    Atom *raised = petta_eval_take_raise();
+    if (raised)
+        *out = cetta_call_raised(raised);
+    else
+        *out = cetta_call_completed_value(refusal ? refusal : atom_unit(a));
+    return true;
+}
+
+/* The error a firing answers is the error PeTTa raises.  A firing that
+ * could not undo all it had done answers that in place of the error it met
+ * (cetta_transform_error_undo_incomplete), which a host call may have left
+ * pending: the firing's answer is then the pending error, whatever was. */
+static void eval_transform_raise(Atom *error) {
+    if (cetta_transform_error_undo_incomplete(error))
+        petta_eval_restore_raise(error);
+    else
+        petta_eval_raise(error);
 }
 
 typedef struct {
@@ -29018,6 +29140,8 @@ static CettaOwnedExecutionStep eval_transform_producer_next(void *context,
     }
     bool he = producer->host.dialect == CETTA_TRANSFORM_DIALECT_HE;
     if (step == CETTA_TRANSFORM_ERROR) {
+        if (!he && cetta_transform_error_undo_incomplete(value))
+            petta_eval_restore_raise(value);
         *returned = (CettaOwnedReturn){
             .outcome = he ? cetta_call_completed_value(value) : cetta_call_raised(value),
             .environment = &producer->environment,
@@ -29079,7 +29203,7 @@ static bool eval_try_transform_run(Space *space, Arena *arena, Atom *call,
             break;
         }
         if (returned.outcome.kind == CETTA_CALL_RAISED) {
-            petta_eval_raise(answer);
+            eval_transform_raise(answer);
             break;
         }
         Bindings frame;
@@ -29239,7 +29363,7 @@ static bool eval_try_transform_fire(Space *s, Arena *a, Atom *atom, int fuel,
             bindings_init(&empty);
             outcome_set_add(os, answer, &empty);
         } else {
-            petta_eval_raise(answer);
+            eval_transform_raise(answer);
         }
         return true;
     }
@@ -53742,6 +53866,7 @@ static CettaNativeQueryStatus petta_eval_transform_collect(
         .remove_atom = eval_transform_remove,
         .add_atom = eval_transform_add,
         .admit_add = eval_transform_admit_add,
+        .admit_take = eval_transform_admit_take,
         .take_atom = eval_transform_take,
         .prepare_take = eval_transform_prepare_take,
         .commit_take = eval_transform_commit_take,
@@ -53758,7 +53883,7 @@ static CettaNativeQueryStatus petta_eval_transform_collect(
     if (outcome == CETTA_TRANSFORM_DECLINED)
         return CETTA_NATIVE_QUERY_DECLINED;
     if (outcome != CETTA_TRANSFORM_FIRED) {
-        petta_eval_raise(collection);
+        eval_transform_raise(collection);
         return CETTA_NATIVE_QUERY_FAILED;
     }
     if (count_only && count > (uint64_t)INT64_MAX)

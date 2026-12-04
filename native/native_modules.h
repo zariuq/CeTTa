@@ -35,6 +35,11 @@ uint64_t cetta_native_module_available_mask(const struct CettaLibraryContext *ct
     uint64_t active_mask, uint64_t requested_mask);
 bool cetta_native_module_builtin_enabled(struct CettaLibraryContext *ctx,
     uint64_t active_mask, const char *name);
+/* The context's loaded modules changed: bring its record of the native
+ * modules they name (CettaLibraryContext.native_modules_loaded) up to date.
+ * The library calls this wherever a record joins or leaves the context's
+ * loaded modules. */
+void cetta_native_modules_note_loaded(struct CettaLibraryContext *ctx);
 bool cetta_native_module_call_active(struct CettaLibraryContext *ctx,
                                           Space *space, Arena *a,
                                           Atom *head, Atom **args, uint32_t nargs,

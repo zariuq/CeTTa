@@ -238,6 +238,42 @@ typedef enum {
     TC_SHORTCUTS_CHECKED,
 } TcShortcuts;
 
+/* Not part of the interpretation either: where the atoms of fixed terms of
+ * the state being expanded are read.  The exploration's states, their
+ * canonical forms and the steps among them are its own (tcalc_store.c); a
+ * view store holds the atoms of fixed terms of the state the exploration
+ * expands (tcalc_space.c: a native CeTTa space, read through its own
+ * indexes).  The explorer moves it to each state it expands; each probe of
+ * the rules' plans over that state then reads, from the view store, the
+ * atoms of the probe's relation whose fixed terms at the paths the probe's
+ * index keys are its keys, exactly the atoms its own maps would offer, which
+ * it puts in canonical order itself.  Its atoms with unknowns, and the atoms
+ * present partway through a round (section 6), are read from its own maps.
+ * The run by delta and the decider of backend x86-flat read their own
+ * stores (tc_explore_by_delta), and the resident batch is not run.  With
+ * shortcuts checked each probe is also answered by the explorer's own maps,
+ * and a disagreement is reported as a shortcut's. */
+typedef struct TcViewOps {
+    void *store;
+    /* Make the store hold exactly the N atoms ATOM (fixed terms of T, each
+     * once), the i-th COPIES[i] times.  False when it could not: it then
+     * holds what its writes committed, and is not read until a move
+     * succeeds. */
+    bool (*move)(void *store, const TcTerms *t, const TcTerm *atom, const uint32_t *copies,
+                 size_t n);
+    /* The atoms the store holds of the relation (HEAD, LENGTH), or with
+     * EVERY of any relation, whose fixed term at PATH[l] is KEY[l] for each
+     * l < KEYS (a path as the plans write one, tcalc_core.h; a relation as
+     * place_of_atom reads one: an atom with no symbol at its head is of
+     * HEAD 0), each once, written to ATOM with its copies in COPIES, which
+     * have room for CAP, their number in *COUNT.  When there are more than
+     * CAP, nothing is written: the explorer asks again with room.  False
+     * when the store cannot answer. */
+    bool (*probe)(void *store, const TcTerms *t, bool every, TcTerm head, uint32_t length,
+                  const uint32_t *path, const TcTerm *key, uint32_t keys, TcTerm *atom,
+                  uint32_t *copies, size_t cap, size_t *count);
+} TcViewOps;
+
 typedef struct {
     TcStep step;
     TcAsk ask;
@@ -262,6 +298,9 @@ typedef struct {
                                the first; rotating, the n-th at the n-th step,
                                counted round                                  */
     TcShortcuts shortcuts;  /* not an axis: how successors are found          */
+    const TcViewOps *view;  /* not an axis: the store the state expanded is
+                               read from (above); NULL: the explorer's own
+                               maps                                           */
 } TcInterpretation;
 
 /* ---- Outcomes ------------------------------------------------------------
@@ -273,6 +312,10 @@ typedef struct {
 typedef struct TcOutcomes TcOutcomes;
 
 TcOutcomes *tc_explore(TcProgram *program, const TcInterpretation *how);
+/* Whether tc_explore runs the interpretation in one store, by delta (step
+ * every over a set store, of a program that propagates, from atoms of fixed
+ * terms; tcalc_core.c, section 7), rather than state by state. */
+bool tc_explore_by_delta(TcProgram *program, const TcInterpretation *how);
 /* One step instead of an exploration: the states that one step of the
  * interpretation's discipline reaches from the state `atoms` (atoms of the
  * program's terms, with unknowns of that state), each once, read with the
@@ -326,6 +369,11 @@ uint64_t tc_outcomes_identity_work(const TcOutcomes *outcomes);
 /* The indexes the run kept: the indexes of the rules' plans that some probe
  * read (each kept as atoms arrive), for gates of their sharing. */
 uint64_t tc_outcomes_indexes(const TcOutcomes *outcomes);
+/* The probes of the rules' plans over states, those the view store answered
+ * (TcViewOps) and those the explorer's own maps answered, for the evidence of
+ * which store a run read (not part of the output). */
+uint64_t tc_outcomes_view_probes(const TcOutcomes *outcomes);
+uint64_t tc_outcomes_own_probes(const TcOutcomes *outcomes);
 /* False when memory ran out; the outcomes are then incomplete as well. */
 bool tc_outcomes_complete_memory(const TcOutcomes *outcomes);
 /* True when the steps found among the states reached contain a cycle: some run

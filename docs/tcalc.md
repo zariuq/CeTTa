@@ -59,7 +59,7 @@ and `make test-tcalc` (the `cetta` binary).
 
 A program is a sequence of S-expressions in MeTTa's lexical conventions. A
 form whose head is a reserved word is a declaration; every other top-level
-form is a row of the initial state.
+form is an atom of the initial state.
 
 | form | meaning |
 |---|---|
@@ -73,16 +73,16 @@ form is a row of the initial state.
 | `(schedule S)` | how a run chooses its steps: `canonical` or `rotating` |
 | `(budget N)` | units of work for the exploration |
 | `(region NAME ...)` | the rules `every` and `unique` range over |
-| `(halt T)` | a fixed row `T`, the goal of a query: a state that holds it is an outcome, with no step; one declaration a row, and several mean any of them |
+| `(halt T)` | a fixed atom `T`, the goal of a query: a state that holds it is an outcome, with no step; one declaration an atom, and several mean any of them |
 | `(tcalc 0.1)` | the version of the calculus the program is written for |
-| `(put T)` | a row whose head is a reserved word |
+| `(put T)` | an atom whose head is a reserved word |
 
 Each declaration other than `halt` is made at most once, and rule names are distinct.
 
-**A halt row is an observer of a query.** It cuts a run's outgoing steps at a state that holds its
-row, and that cut answers one question: whether the row is reachable. Cutting the outgoing edges at
+**A halt atom is an observer of a query.** It cuts a run's outgoing steps at a state that holds its
+atom, and that cut answers one question: whether the atom is reachable. Cutting the outgoing edges at
 a goal keeps every path to the goal, so the goal is reachable in the cut run exactly when it is in
-the whole one, also where rules take rows and choose among matches (MeTTapedia,
+the whole one, also where rules take atoms and choose among matches (MeTTapedia,
 `StopAtObservation.target_reachable_iff`, for a goal the program's equations do not move). Any other
 question asked of the cut run, its outcomes, a count, a state beyond the goal, can be answered
 otherwise than by the whole run: the cut run is no definitional extension of the whole one that
@@ -94,27 +94,27 @@ each any number of times:
 
 | clause | meaning |
 |---|---|
-| `(take P ...)` | rows consumed: each pattern selects a present row, all distinct |
-| `(read P ...)` | rows read and kept; a read row is never one the firing takes |
+| `(take P ...)` | atoms consumed: each pattern selects a present occurrence, all distinct |
+| `(read P ...)` | atoms read and kept; a read occurrence is never one the firing takes |
 | `(tell (= A B) ...)` | equations added to the knowledge |
 | `(check (= A B) ...)` | an equation that must hold at every solution |
 | `(check (/= A B) ...)` | a guard: no solution makes A and B one term (`guards_disequation`) |
 | `(check (< A B) ...)`, `(check (<= A B) ...)` | a guard: A and B are integers in that order, a side possibly a sum `(+ A B)` (`guards_integer_order`) |
-| `(absent P)` | no present row matches `P`, at any solution |
-| `(count N P)` | exactly `N` present rows match `P`, at every solution |
-| `(census P)` | the rows that match `P` are the same rows at every solution |
-| `(make P ...)` | rows made, each a new occurrence |
+| `(absent P)` | no present atom matches `P`, at any solution |
+| `(count N P)` | exactly `N` present atoms match `P`, at every solution |
+| `(query P)` | a predicate query: the atoms that match `P` are the same atoms at every solution |
+| `(make P ...)` | atoms made, each a new occurrence |
 
-In a rule, `$name` is one of the rule's own unknowns. In a row, `$name` is an
-unknown of the initial state, shared by every row that mentions it; a row may
+In a rule, `$name` is one of the rule's own unknowns. In an atom, `$name` is an
+unknown of the initial state, shared by every atom that mentions it; an atom may
 even be an unknown, which any pattern can meet.
 
-A form that is not a declaration is a row, whatever its head: `(show store)`
-is the row `(show store)`. A declaration or clause written otherwise than
+A form that is not a declaration is an atom, whatever its head: `(show store)`
+is the atom `(show store)`. A declaration or clause written otherwise than
 above is refused at its line and column, among them the forms of a later
 calculus that 0.1 does not have: a named space, `(put SPACE TERM)`
 (`refused_named_space`); a disequation, `(tell (/= A B))`
-(`refused_disequation`); and a clause that would collect rows into a term
+(`refused_disequation`); and a clause that would collect atoms into a term
 (`refused_collect`).
 
 ## 2. What a run prints
@@ -131,10 +131,10 @@ $ cetta --lang tcalc --profile 'step=one' tests/tcalc/token_race.tcalc
   named (section 4): the version of the calculus first, then the axes; the
   region under `every` and `unique`, which range over it, and the schedule
   under `observe run`, which follows it.
-* `(outcome ROW ...)`: a state reached in which no step is admitted. States are
-  bags; rows print in the order of their text and outcomes in the order of
+* `(outcome ATOM ...)`: a state reached in which no step is admitted. States are
+  bags; atoms print in the order of their text and outcomes in the order of
   theirs. The order means nothing.
-* `(ambiguous (matches N) ROW ...)`: under `unique`, a state with more than one
+* `(ambiguous (matches N) ATOM ...)`: under `unique`, a state with more than one
   match, so no step. It ends a run as an outcome does, and is listed apart.
 * `(explored ...)`: the states reached; the units of work spent;
   `(finished false)` when the budget ran out, so the outcomes listed are only
@@ -169,58 +169,60 @@ A later definition will be a new version. Old versions stay runnable, so
 rows of the `Versions` table of `lib/profiles.data`, as PeTTa's are; a version
 this build does not know is refused with the list of those it does.
 
-**State** (`State`): a bag of rows, each an occurrence with an identity of its
+**State** (`State`): a bag of atoms, each an occurrence with an identity of its
 own, and the knowledge, a store of equations.
 
 **Firing** (`Firing`): a rule of the program, its unknowns opened apart from
-the state's, and a selection of present rows for its take and read patterns.
+the state's, and a selection of present occurrences for its take and read
+patterns.
 
 **Admission** (`Firing.Admits`):
-* the selection is enabled: the taken rows are present and distinct, and the
-  read rows are present and not taken;
+* the selection is enabled: the taken occurrences are present and distinct,
+  and the read occurrences are present and not taken;
 * the information is solvable. The information is the knowledge, each pattern
-  equal to its row, and the opened tells;
-* every check and census holds at every solution of the information.
+  equal to its atom, and the opened tells;
+* every check and predicate query holds at every solution of the information.
 
-**Result** (`Firing.result`): the taken rows leave, the made rows arrive with
-new identities, and the information becomes the knowledge.
+**Result** (`Firing.result`): the taken occurrences leave, the made atoms
+arrive with new identities, and the information becomes the knowledge.
 
 **The solver** (`mgu-first-order`). Knowledge made of first-order equations is
 its most general unifier when it is solvable, and "at every solution" is
 decided there:
 
 * an equation holds when both sides are equal under the unifier;
-* a row matches a pattern at every solution when the two are equal under it,
+* an atom matches a pattern at every solution when the two are equal under it,
   and at some solution when they unify;
-* so an absence holds when no present row unifies with the pattern;
-* a count of N holds when exactly N rows are equal to the pattern and no other
-  row unifies with it;
-* a census holds when every row that unifies with the pattern is equal to it.
+* so an absence holds when no present atom unifies with the pattern;
+* a count of N holds when exactly N atoms are equal to the pattern and no other
+  atom unifies with it;
+* a predicate query holds when every atom that unifies with the pattern is
+  equal to it.
 
 This licence is proved for the first-order frame, in the Lean module
 `ConstraintMultisetRewriting.SolverSymmetryAudit`: `FirstOrderLicence.equal_iff`,
-`absent_iff`, `count_iff` and `census_iff`, with
+`absent_iff`, `count_iff` and `collect_iff`, with
 `RuleSyntax.FirstOrderLicence.firingChecks_correct` and `admits_iff_checked`.
 A check found false is one that does not hold at every solution, not one that
 fails at every solution.
 
-A state keeps its rows with the unifier applied and no other record of the
-knowledge: an unknown no row mentions can never matter again.
+A state keeps its atoms with the unifier applied and no other record of the
+knowledge: an unknown no atom mentions can never matter again.
 
-**States up to identities.** The identities of rows and the names of unknowns
-carry no meaning, so states are compared in a canonical form: rows sorted by
-head, length and shape, and unknowns renamed in order of first appearance. Two
-equal states can occasionally keep two canonical forms, when their rows differ
-only in how they share unknowns. They are then counted twice, never merged
-wrongly.
+**States up to identities.** The identities of occurrences and the names of
+unknowns carry no meaning, so states are compared in a canonical form: atoms
+sorted by head, length and shape, and unknowns renamed in order of first
+appearance. Two equal states can occasionally keep two canonical forms, when
+their atoms differ only in how they share unknowns. They are then counted
+twice, never merged wrongly.
 
 **Rules up to renaming.** A program is a set of rules (`Program`), and a rule's
 unknowns are its own, so a rule equal to another up to the names of its
 unknowns is that rule again and adds no matches. Both values of `matches` read
-the program so merged: under `keys` a match is its rule and its rows in order
-(`Member.key`) in the merged program, which is not the key of a program that
-keeps a renamed copy as a rule of its own. Matches up to symmetry are proved to
-decide a firing's identity, admission and result separately
+the program so merged: under `keys` a match is its rule and its occurrences
+in order (`Member.key`) in the merged program, which is not the key of a
+program that keeps a renamed copy as a rule of its own. Matches up to symmetry
+are proved to decide a firing's identity, admission and result separately
 (`CanonicalMatches.normalizeFiring_correct`, `CanonicalMatches.ordered_class_unique`,
 `SymmetricAliases.copies_exist_every_unique`).
 
@@ -237,41 +239,42 @@ decide a firing's identity, admission and result separately
 |---|---|---|---|
 | `step` | `one` | one match (`JointFirings/Singletons`) | every step, in turn |
 | | `round` | a bag that `bag` admits, whose members, fired one at a time, reach its result in every order (`SerialRound` in `SetStoreDisciplines`, defined there at set-represented states; the lane runs it under both stores) | |
-| | `synchronous` | a bag whose members are each enabled on their own, so one may read a row another takes; the checks at the joint information (`Bag.AdmitsSnapshot`) | |
+| | `synchronous` | a bag whose members are each enabled on their own, so one may read an occurrence another takes; the checks at the joint information (`Bag.AdmitsSnapshot`) | |
 | | `bag` | a bag whose joint selection is enabled as one commit; the checks at the joint information (`Bag.Admits`; Lean's `Discipline.joint`) | |
 | | `every` | every match of the region at once, jointly enabled, each admitted at its own information (`Bag.AdmitsEvery`) | |
 | | `maximal` | a bag that `bag` admits and no admitted bag strictly contains (`Bag.AdmitsMaximal`) | |
 | | `unique` | `every` with one member: the one match of the region (`Bag.AdmitsUnique`); a state with more than one match has no step, and listing it as ambiguous is the lane's report, not Lean's | |
 | `ask` | `after-tells` | the checks see the firing's own tells (`Core.lean`) | `after-tells` |
 | | `before-tells` | the checks see the knowledge and the matching, not the step's tells (`Firing.AdmitsBeforeTells`); `every`, `maximal` and `unique` then count the matches admitted before tells (`AdmitsEveryBeforeTells` and its analogues), one of the two readings the Lean shows to be incomparable | |
-| `store` | `multiset` | a made row is a new occurrence (`Core.lean`) | `multiset` |
-| | `set` | a made row already present adds nothing; a firing that changes nothing is no step | |
-| `matches` | `symmetric` | a match is its rule up to renaming and the bags of (pattern, row) pairs it takes and reads | `symmetric` |
-| | `keys` | a match is its rule and the rows selected for its patterns in order (`Member.key`) | |
+| `store` | `multiset` | a made atom is a new occurrence (`Core.lean`) | `multiset` |
+| | `set` | a made atom already present adds nothing; a firing that changes nothing is no step | |
+| `matches` | `symmetric` | a match is its rule up to renaming and the bags of (pattern, atom) pairs it takes and reads | `symmetric` |
+| | `keys` | a match is its rule and the occurrences selected for its patterns in order (`Member.key`) | |
 | `backend` | `c` | the C core decides every firing | `c` |
 | | `x86-flat` | ground flat firings decided by the linked `flat_fire` image (section 7) | |
 | `budget` | N | units of work: states expanded, bags examined, orders tried | 100000 |
 | `region` | rule names | the rules `every` and `unique` range over | every rule |
 | `observe` | `outcomes` | the outcomes, explored breadth first | `outcomes` |
 | | `run` | one run, its steps chosen by the schedule, printed as `(state …)` lines in order; it ends with no step, back at a configuration it has been in (`(cycle true)`, section 5), or at the budget | |
-| `schedule` | `canonical` | each step of a run to the least successor in a structural order of states (rows compared as terms, never by identity) | `canonical` |
+| `schedule` | `canonical` | each step of a run to the least successor in a structural order of states (atoms compared as terms, never by identity) | `canonical` |
 | | `rotating` | the n-th step of a run to the n-th successor in that order, counted round | |
 
 The bag step of `JointFirings/Bags` has two readings, and each is a value of
 its own: `bag` (`Bag.Admits`) and `synchronous` (`Bag.AdmitsSnapshot`).
 
 Every bag is non-empty. Its members are distinct matches, opened jointly fresh
-(each member has its own frame of unknowns). Absence, counts and census read
-the state the step starts from. Members of `bag`, `synchronous` and `maximal`
-bags need not be admitted on their own: one member may tell what another's
-check asks (`tests/tcalc/knowledge_bag.tcalc`), and since admission is then not
-monotone, `maximal` compares a bag with every admitted bag, not only with the
-bags of one more member.
+(each member has its own frame of unknowns). Absence, counts and predicate
+queries read the state the step starts from. Members of `bag`, `synchronous`
+and `maximal` bags need not be admitted on their own: one member may tell what
+another's check asks (`tests/tcalc/knowledge_bag.tcalc`), and since admission
+is then not monotone, `maximal` compares a bag with every admitted bag, not
+only with the bags of one more member.
 
 `matches` decides `every` and `unique` only. Counted as keys, the two orders
-in which a rule's two identical patterns can take two identical rows are two
-matches. They take the same rows, so `every` over that rule has no step there
-(`tests/tcalc/two_tokens_keys.tcalc`); up to symmetry they are one match.
+in which a rule's two identical patterns can take two copies of one atom are
+two matches. They take the same occurrences, so `every` over that rule has no
+step there (`tests/tcalc/two_tokens_keys.tcalc`); up to symmetry they are one
+match.
 
 A run's settings come from the profile first, then from the program's
 declarations, then from the defaults above:
@@ -292,10 +295,10 @@ module `ConstraintMultisetRewriting.RuleSyntax.SetStoreAll`:
   (`JointFirings.Bag.admits_of_beforeTells`, `beforeTells_step`,
   `FirstOrderAskLicence.before_tells_iff_checked`); it is not each member's own
   information;
-* the set store removes the taken rows, applies one substitution and adds the
-  made rows once each, and a firing that changes nothing is no step
+* the set store removes the taken atoms, applies one substitution and adds the
+  made atoms once each, and a firing that changes nothing is no step
   (`SetStore.update`, `SetStore.self_is_not_step`);
-* for ground, range-restricted rules that only make rows (positive
+* for ground, range-restricted rules that only make atoms (positive
   propagation), every step has one least completed outcome, and both ask
   timings give it (`SetStoreSyntax.discipline_has_least_outcome`,
   `completed_outcomes_agree`; `unique` needs every admitted firing to be one
@@ -329,34 +332,34 @@ thirty nodes). Every walk over a term (applying the knowledge, renaming,
 comparing states) meets each shared subterm once, so the cost of a step follows
 the stored size; `shared_terms` is the example.
 
-Rows that are the same term are still rows of their own, so matches that select
-them are distinct members of a step. Their successor is one state, since a state
-is a bag of terms, and it is computed once. Under step `one`, where a step is
-one match, a selection that differs from another only in which copy of a row
-term it chooses reaches the same state, so only one copy of each row term is
-tried at each pattern (`identical_rows`: a thousand copies of one row, two
-thousand states; `flat_identical_rows`: two hundred copies met by two
+Atoms that are the same term are still occurrences of their own, so matches
+that select them are distinct members of a step. Their successor is one state,
+since a state is a bag of terms, and it is computed once. Under step `one`,
+where a step is one match, a selection that differs from another only in which
+copy of a term it chooses reaches the same state, so only one copy of each term
+is tried at each pattern (`identical_atoms`: a thousand copies of one atom, two
+thousand states; `flat_identical_atoms`: two hundred copies met by two
 patterns). The other steps count every copy, since their members are
 occurrences.
 
 **Independent firings are fired once.** At a state of fixed terms (one that
-mentions no unknown), a firing's successor is the state without the row terms
-it takes and with the row terms it makes, and its rule and the row terms it
-selects fix both, whenever the made rows mention no unknown either. Two things
-follow, and the exploration uses both:
-* A successor is a merge. The state's rows are in canonical order already, so
-  the made rows are merged in, where a full computation would resolve every row
+mentions no unknown), a firing's successor is the state without the terms it
+takes and with the terms it makes, and its rule and the terms it selects fix
+both, whenever the made atoms mention no unknown either. Two things follow,
+and the exploration uses both:
+* A successor is a merge. The state's atoms are in canonical order already, so
+  the made atoms are merged in, where a full computation would resolve every atom
   and sort them all.
 * Under step `one`, independent firings are fired once. Two firings are
   independent at a state p of fixed terms when their rules are positive (their
-  checks are equations) and their selections fit together: every take a row of
-  its own, every read a row no take takes. The tree's commutation theorems
-  (`JointFirings/Independent.lean`) say that the bag of the two is admitted
-  exactly when each is (`admitsOwn_iff_members`), and that it is a run in either
-  order, ending at the same rows (`any_order`). So, expanding the state p.a
-  first reached from p by a, a match u independent of a at p, met at p (reaching
-  p.u) where a was met in turn, reaches what a reached from p.u: its successor
-  is looked up, not computed again.
+  checks are equations) and their selections fit together: every take an
+  occurrence of its own, every read an occurrence no take takes. The tree's
+  commutation theorems (`JointFirings/Independent.lean`) say that the bag of
+  the two is admitted exactly when each is (`admitsOwn_iff_members`), and that
+  it is a run in either order, ending at the same atoms (`any_order`). So,
+  expanding the state p.a first reached from p by a, a match u independent of
+  a at p, met at p (reaching p.u) where a was met in turn, reaches what a
+  reached from p.u: its successor is looked up, not computed again.
 
 Every step is still found with the state it reaches, so outcomes, counts, work
 and cycles are what they are without the shortcuts. The environment variable
@@ -370,58 +373,58 @@ that do not commute, or that commute at states with unknowns: a shared unknown
 that each firing tells a different value (`independent_shared_unknown`, the
 control of `JointFirings/Independent`), a fresh unknown
 (`independent_fresh`), a set store (`independent_set_store`), an absence
-(`independent_absence`), two copies of one row (`independent_copies`), and a
+(`independent_absence`), two copies of one atom (`independent_copies`), and a
 cycle through a looked-up step (`independent_cycle`).
 
 ## 6. Examples
 
 | file | what it shows |
 |---|---|
-| `token_race` | two matches race for one row, the double spend; `every` has no step, `unique` is ambiguous |
-| `synchronous_update` | each rule adds its row unless the other's is present: only a bag reaches both (`JointFirings/Absence`) |
+| `token_race` | two matches race for one atom, the double spend; `every` has no step, `unique` is ambiguous |
+| `synchronous_update` | each rule adds its atom unless the other's is present: only a bag reaches both (`JointFirings/Absence`) |
 | `swap` | two cells exchange values: only `synchronous` swaps |
-| `reader_and_taker` | one match reads the row another takes: a `synchronous` step, not a `bag` one |
+| `reader_and_taker` | one match reads the atom another takes: a `synchronous` step, not a `bag` one |
 | `spend_peek` | a neighbour fires between two spends, never before or after both, so a step that spends both is told apart from every run of its members (`JointFirings/Absence`) |
-| `stale_read` | a firing never reads a row it takes |
+| `stale_read` | a firing never reads an occurrence it takes |
 | `lost_update` | each firing takes the counter, so no step loses an update |
-| `own_additions` | a step reads its entry state, never the rows it makes |
+| `own_additions` | a step reads its entry state, never the atoms it makes |
 | `two_tokens_every`, `two_tokens_keys` | identical patterns: one match up to symmetry, two keys |
 | `renamed_copy` | a rule and its renamed copy are one rule |
 | `jointly_contradictory` | tells that agree two by two but not all three together |
 | `knowledge_bag` | a bag admitted at the joint information that no member can begin; `maximal` is not "no one more member" |
 | `self_justifying_guard`, `self_justifying_guard_before` | a check that its own tell satisfies, asked after and before the tells |
 | `knowledge`, `knowledge_other_value` | an unknown made known by reading; absence known only once it is determined |
-| `count_votes`, `count_with_unknown`, `census_determined` | counts and census at every solution |
-| `unknown_row` | a row that is an unknown can be any row |
+| `count_votes`, `count_with_unknown`, `query_determined` | counts and predicate queries at every solution |
+| `unknown_atom` | an atom that is an unknown can be any atom |
 | `rho_comm` | communication of the rho calculus, the substitution carried by the knowledge |
-| `transitive_closure` | reads only over ground rows, set store: one fixpoint under every step |
-| `read_only_refines` | reads alone do not make a program confluent: an open row read two ways gives two outcomes |
+| `transitive_closure` | reads only over ground atoms, set store: one fixpoint under every step |
+| `read_only_refines` | reads alone do not make a program confluent: an open atom read two ways gives two outcomes |
 | `gamma_max` | any two numbers react, the larger survives: one outcome however many react at once |
 | `gamma_sort` | two cells out of order exchange values: every step sorts, but `every` has no step, since its matches share cells, and `unique` sees three matches |
 | `mm2_exec` | an exec in the style of MM2 is an `every` step: one step adds what every match makes, matched against the state it starts from; one match at a time also gives partial and longer closures |
 | `life_blinker` | Conway's game of life, a generation an `every` step, neighbours counted with `count`; the blinker's run is a cycle |
-| `sieve` | the sieve of Eratosthenes on unary numbers: under `every` the cursors walk together and never strike one row in one step; one outcome, also through the 5,040 states of one match at a time |
-| `counter_machine` | a counter machine; `every` cannot run it, since no row tells its copies apart |
+| `sieve` | the sieve of Eratosthenes on unary numbers: under `every` the cursors walk together and never strike one atom in one step; one outcome, also through the 5,040 states of one match at a time |
+| `counter_machine` | a counter machine; `every` cannot run it, since no atom tells its copies apart |
 | `turing_increment`, `cek_machine`, `cek_omega` | machines as root rewriting (`Machines/TermRewriting`): a Turing machine, and an interpreter with an environment and a continuation; omega's run is a cycle |
-| `halt_every`, `halt_one` | a halt row ends a run: a count that grows a step at a time stops at the store, or the state, that holds three |
-| `halt_any` | several halt rows mean any of them: of two counts halted at three and at one, the run stops at the store that holds the first reached |
+| `halt_every`, `halt_one` | a halt atom ends a run: a count that grows a step at a time stops at the store, or the state, that holds three |
+| `halt_any` | several halt atoms mean any of them: of two counts halted at three and at one, the run stops at the store that holds the first reached |
 | `petri_buffer`, `dining_philosophers`, `peano_addition` | a Petri net, a deadlock as an outcome, rule-based arithmetic |
 | `game_buttons_and_lights`, `game_buttons_and_lights_lit` | a game in the game description language of general game playing: each clause one rule, `(not (true X))` an `absent`; one step under `every` derives the next state, the goal and termination; with the light already on, the move that would light it derives nothing |
-| `loom_balanced`, `loom_solar_only` | a network of reactions whose bundles are rows: two starters compete for one row, so the balanced bundle has two outcomes, and an engine that runs one fixed order reports one of them; the solar bundle alone has one |
+| `loom_balanced`, `loom_solar_only` | a network of reactions whose bundles are atoms: two starters compete for one atom, so the balanced bundle has two outcomes, and an engine that runs one fixed order reports one of them; the solar bundle alone has one |
 | `tiles_2x3` | a sliding puzzle: exploration visits each reachable board once, 6!/2 = 360 of them; the same two rules visit the 9!/2 = 181,440 boards of the 3x3 puzzle |
-| `fresh_unknowns` | a variable only a make mentions is a fresh unknown; an unknown is not a name, so a row it may equal is no longer known absent |
+| `fresh_unknowns` | a variable only a make mentions is a fresh unknown; an unknown is not a name, so an atom it may equal is no longer known absent |
 | `cycle`, `grows_forever` | an infinite run reported as a cycle; a run that ends the budget |
-| `bag_rules_take_two_copies`, `bag_rules_reads_share`, `bag_rules_take_one_of_two`, `bag_rules_count`, each with a `_set` twin | rules over a multiset of rows, under both stores: two takes need two distinct occurrences (a conjunctive match in HE or PeTTa succeeds on one copy), two reads may share one, a take leaves the other copy, a count counts occurrences |
-| `beyond_rho_absence`, `beyond_rho_three_way_join`, `beyond_rho_told_equations`, `beyond_rho_counts` | steps rho cannot make: a firing disabled by a row being added, an atomic three-way join that elects from a symmetric table, an equation told about an unknown that makes a row known absent, and an exact count |
-| `typed_rules_by_depth`, `typed_rules_from_a_source`, `typed_rules_backward` | chaining over typed rules, a rule read off its type `(-> PREMISE ... CONCLUSION)`: under `every` the n-th state of a run holds the proofs of depth n; chaining from a source is a row taken and made again along each chain, with every conclusion an outcome; backward, a goal's proof is an unknown that each rule applied tells the shape of, its premises goals that share their unknowns, and the dead ends are outcomes with goals left |
-| `rule_held_as_row`, `application_over_shared_unknowns` | the negatives: a rule held as a row, or applied as data by one rule of application, is one instance in each outcome, since a row's variables are unknowns of the state |
+| `bag_rules_take_two_copies`, `bag_rules_reads_share`, `bag_rules_take_one_of_two`, `bag_rules_count`, each with a `_set` twin | rules over a multiset of atoms, under both stores: two takes need two distinct occurrences (a conjunctive match in HE or PeTTa succeeds on one copy), two reads may share one, a take leaves the other copy, a count counts occurrences |
+| `beyond_rho_absence`, `beyond_rho_three_way_join`, `beyond_rho_told_equations`, `beyond_rho_counts` | steps rho cannot make: a firing disabled by an atom being added, an atomic three-way join that elects from a symmetric table, an equation told about an unknown that makes an atom known absent, and an exact count |
+| `typed_rules_by_depth`, `typed_rules_from_a_source`, `typed_rules_backward` | chaining over typed rules, a rule read off its type `(-> PREMISE ... CONCLUSION)`: under `every` the n-th state of a run holds the proofs of depth n; chaining from a source is an atom taken and made again along each chain, with every conclusion an outcome; backward, a goal's proof is an unknown that each rule applied tells the shape of, its premises goals that share their unknowns, and the dead ends are outcomes with goals left |
+| `rule_held_as_atom`, `application_over_shared_unknowns` | the negatives: a rule held as an atom, or applied as data by one rule of application, is one instance in each outcome, since an atom's variables are unknowns of the state |
 | `observe_run`, `observe_run_rotating` | one run of the dining philosophers: the canonical run feeds both, the rotating run deadlocks at its second step |
 | `observe_run_cycle`, `observe_run_wait`, `observe_run_rotating_wakes`, `observe_run_rotating_cycle`, `observe_run_rotating_period` | when one run is infinite: a state visited again under `canonical`, a configuration visited again under `rotating`, configurations met under a smaller period forgotten (section 5) |
 | `shared_terms` | a term that doubles as a tree with each firing grows by one stored node, and so does the cost of the step |
-| `identical_rows` | a thousand copies of one row: a thousand members of each step, one successor computed once |
-| `flat_identical_rows` | two hundred copies of one row met by two patterns: k(k-1) matches in a state, one successor; under step `one` one copy of each term is tried, under both backends |
+| `identical_atoms` | a thousand copies of one atom: a thousand members of each step, one successor computed once |
+| `flat_identical_atoms` | two hundred copies of one atom met by two patterns: k(k-1) matches in a state, one successor; under step `one` one copy of each term is tried, under both backends |
 | `independent_*` | pairs of firings that do not commute, or commute at states with unknowns, where independent firings must not be looked up wrongly (section 5) |
-| `rho_*.rho`, `chr_*.chr` | programs in f1r3lang and CHR notation (section 8); `rho_dining_philosophers` and `chr_dining_philosophers` have the outcomes of `dining_philosophers`; `chr_gcd` is CHR's gcd on unary numbers; `chr_primes` is CHR's prime sieve, its arithmetic given as rows: one outcome, the primes to 12 |
+| `rho_*.rho`, `chr_*.chr` | programs in f1r3lang and CHR notation (section 8); `rho_dining_philosophers` and `chr_dining_philosophers` have the outcomes of `dining_philosophers`; `chr_gcd` is CHR's gcd on unary numbers; `chr_primes` is CHR's prime sieve, its arithmetic given as atoms: one outcome, the primes to 12 |
 | `refused_*` | refused programs and profiles, each with the place of the fault |
 
 ## 7. One interface, several cores
@@ -437,21 +440,21 @@ program by program. The `(backend …)` field of the interpretation names what
 decided the run's firings.
 
 **A firing decided over another store.** `tc_decide` decides one match whose
-rows live in a host's store rather than in tcalc's own states: MeTTa's
+atoms live in a host's store rather than in tcalc's own states: MeTTa's
 transform proposes a selection with its own cursors, and tcalc decides it by
 the same protocol `tc_fire` that decides every match of an exploration (the
 trail marked; tells and checks in the order of the `ask` axis; admitted or
 discarded). The store is reached only through `TcStoreOps`: a cursor over
-the rows that may meet a pattern, the import of a row into tcalc's terms
-(a stored schema opened apart at each import, with the decision's own fresh
-unknowns), the host's commit of the rows taken and made under its own
-multiplicity policy, and an optional fuel callback. Nothing copies a store;
-a row is imported only when it is selected or when a check meets it. Every
-outcome is named: admitted, declined, refused by the host's policy, the
-host's view invalidated, interrupted, an error after the host's effects (never
-retried), out of memory. The decision is per firing: no knowledge persists
-from one to the next. `tests/tcalc/tcalc_decide_test.c` decides over a store of
-rows in an array, each outcome among them.
+the occurrences that may meet a pattern, the import of an atom into tcalc's
+terms (a stored schema opened apart at each import, with the decision's own
+fresh unknowns), the host's commit of the occurrences taken and the atoms made
+under its own multiplicity policy, and an optional fuel callback. Nothing
+copies a store; an atom is imported only when it is selected or when a check
+meets it. Every outcome is named: admitted, declined, refused by the host's
+policy, the host's view invalidated, interrupted, an error after the host's
+effects (never retried), out of memory. The decision is per firing: no
+knowledge persists from one to the next. `tests/tcalc/tcalc_decide_test.c`
+decides over a store of atoms in an array, each outcome among them.
 
 **The core is checked for ownership.** The C core is the Cesta unit
 `native/tcalc/tcalc_core.cesta`: ownership contracts at the top, then the plain
@@ -465,7 +468,7 @@ unit (`check-all`):
   in both orders of the `ask` axis, the firing protocol and its hooks, the
   admission of bags and their enumeration, and every other function the check
   admits as written, among them term construction, the renaming of unknowns
-  and the order of ground rows;
+  and the order of ground atoms;
 * the storage is checked as well, through Cesta's counted buffers: every array
   that grows is declared with the field that counts it, for example
   `(field node (owns heap nullable) (count nodes))`, so the check knows that
@@ -541,26 +544,26 @@ records its origin and what of it is proved):
 * `flat_fire`, the 211-byte leaf, is proved correct in HOL Light against the
   s2n-bignum x86 model;
 * the adapter's mathematical outputs are proved to keep the meaning of an
-  ordinary-row firing;
+  ordinary-atom firing;
 * the machine code of the packing adapter around the leaf is not yet proved.
 
 A firing so decided is therefore decided by a proved leaf behind an unproved
 packing adapter.
 
 The backend takes step `one` and programs that are *flat*:
-* rows are ground expressions of one to four items;
-* each pattern and made row is such an expression, whose items are ground
+* atoms are ground expressions of one to four items;
+* each pattern and made atom is such an expression, whose items are ground
   terms or the rule's locals;
-* every local of a made row occurs in a pattern;
+* every local of a made atom occurs in a pattern;
 * no rule tells or checks;
 * a rule has at most 24 patterns, 32 constants, 32 guards and 32 made words.
 
 Any other program is refused with the first reason it is not flat. C chooses
-each selection: rows of each pattern's length, takes distinct, reads not taken.
+each selection: atoms of each pattern's length, takes distinct, reads not taken.
 The image decides the selection's word equalities, a ground item against a
-constant or a local against its first place, and copies out the made rows'
+constant or a local against its first place, and copies out the made atoms'
 words. C checks that every word it returns is a term. As in the C core under
-step `one`, C offers one copy of each row term at each pattern (section 5).
+step `one`, C offers one copy of each term at each pattern (section 5).
 
 `make test-tcalc-x86` runs every flat fixture under both backends and requires
 the same output. `make tcalc-x86-check` compares each function's bytes in the
@@ -575,7 +578,7 @@ above), in the notation of f1r3lang, the language formerly called Rholang
 `--syntax tcalc|rho|chr` names the notation; otherwise the file's suffix does.
 A program in another notation is translated into tcalc's own, form by form,
 and only that form is given meaning, so a notation is a way of writing and
-nothing more. A run prints its rows in the notation the program was written
+nothing more. A run prints its atoms in the notation the program was written
 in, and
 
     cetta --translate --lang tcalc [--syntax S] --lang tcalc --syntax T FILE
@@ -587,11 +590,11 @@ line, with the form that line became.
 Not every program can be written in every notation, and what a notation cannot
 say is refused with its reason, never written as something else:
 * f1r3lang: a rule that only reads (a receive whose binds all read, `<<-`,
-  fires once, and none persists), a rule with no pattern, a row or made row
-  with no channel (a row that is a variable), a symbol that is no f1r3lang
+  fires once, and none persists), a rule with no pattern, an atom or made atom
+  with no channel (an atom that is a variable), a symbol that is no f1r3lang
   name, and a region (receives have no names). The program's declarations
   become the profile comment of the first line, since the notation has none.
-* CHR: a rule with no head, and a row or head that is no constraint. A
+* CHR: a rule with no head, and an atom or head that is no constraint. A
   variable `$x` is written `X`, and a rule name's `-` is written `_`, when no
   two names would meet that way.
 
@@ -608,7 +611,7 @@ The same rule in the three notations:
 
 | tcalc | f1r3lang | CHR |
 |---|---|---|
-| a row `(c a b)` | the datum `c!(a, b)` | the constraint `c(a, b)` |
+| an atom `(c a b)` | the datum `c!(a, b)` | the constraint `c(a, b)` |
 | a term `(f a b)` | `f(a, b)` | `f(a, b)` |
 | a variable `$x` | `$x` | `X`; each `_` is a variable of its own |
 | `(rule NAME ...)` | a receive, `for (...) { ... }` or `contract c(...) = { ... }` | `NAME @ ... <=> ... .` or `==>` |
@@ -617,7 +620,7 @@ The same rule in the three notations:
 | `(check (= A B))` | `where A == B` | in the guard, `A == B` |
 | `(tell (= A B))` | `where A = B` | in the body, `A = B` |
 | `(absent P)` | `where absent(c!(...))` | in the guard, `\+ c(...)` |
-| `(count N P)`, `(census P)` | `where count(N, c!(...))`, `census(c!(...))` | in the guard, `count(N, c(...))`, `census(c(...))` |
+| `(count N P)`, `(query P)` | `where count(N, c!(...))`, `query(c!(...))` | in the guard, `count(N, c(...))`, `query(c(...))` |
 | `(make P ...)` | the data of the body | the constraints of the body |
 | `(step one)` and the other declarations | `--profile` | `:- step(one).` |
 
@@ -626,15 +629,15 @@ receipts separated by `;` nest, as in f1r3lang.
 
 **Where f1r3lang's reading differs.**
 * A receive that fires once (`<-`, `<<-`) is in the store until it fires, as
-  in f1r3lang: it is a row, written `rho_LINE_COLUMN!(...)`, that its firing
+  in f1r3lang: it is an atom, written `rho_LINE_COLUMN!(...)`, that its firing
   takes, so a run that ends with it unfired shows it waiting
   (`rho_token_race`). A receive that persists (`<=`, `contract`) is a rule and
-  no row.
+  no atom.
 * A receive in another's body starts waiting when the outer one fires: the
-  outer one makes its row, which carries the values of the variables they
+  outer one makes its atom, which carries the values of the variables they
   share (`rho_reply`).
 * f1r3lang gives every bind of one receive the mode of its first bind. Here a
-  receive may mix the modes, each bind taking or reading its own row, and it
+  receive may mix the modes, each bind taking or reading its own atom, and it
   persists when one of its binds is `<=` (`rho_market`).
 * A bare word is a name and a variable is written `$x`, as in the rho lane's
   `.rho` notation; in f1r3lang a bare word in a pattern binds a variable.
@@ -644,11 +647,11 @@ receipts separated by `;` nest, as in f1r3lang.
   at it (`refused_rho_new`).
 
 **Where CHR's reading differs.**
-* A head is unified with a row, so a head can decide an unknown of the row
+* A head is unified with an atom, so a head can decide an unknown of the atom
   (`chr_knowledge`); CHR's head matching never binds a constraint's variables.
 * CHR fires a propagation rule once per match, by keeping a propagation
   history. tcalc keeps none: under a multiset store a propagation rule fires
-  again on the same rows. Under a set store a firing that only makes rows
+  again on the same atoms. Under a set store a firing that only makes atoms
   already present is no step, which plays the history's part for a program
   that reaches a fixpoint (`chr_transitive_closure`). So a CHR program that
   relies on its propagation history ends only under `store=set`.
@@ -665,9 +668,9 @@ PeTTa lanes alike:
 | operation | answer |
 |---|---|
 | `(tcalc:load PATH)` | the program of a file, in any of the three notations (by suffix), as an expression of its forms in tcalc's own notation |
-| `(tcalc:outcomes PROGRAM PROFILE)` | a run, as `cetta --lang tcalc` prints it: per interpretation its line, then `(outcome ROW ...)`, `(ambiguous ...)` and `(explored ...)` |
-| `(tcalc:step PROGRAM PROFILE STATE)` | one step from a state: per interpretation its line, then `(successor ROW ...)` per state reached and `(stepped ...)` |
-| `(tcalc:query PROGRAM PROFILE PATTERN)` | in each outcome, the rows a read of the pattern can select: `(answers (outcome ROW ...) ROW ...)` |
+| `(tcalc:outcomes PROGRAM PROFILE)` | a run, as `cetta --lang tcalc` prints it: per interpretation its line, then `(outcome ATOM ...)`, `(ambiguous ...)` and `(explored ...)` |
+| `(tcalc:step PROGRAM PROFILE STATE)` | one step from a state: per interpretation its line, then `(successor ATOM ...)` per state reached and `(stepped ...)` |
+| `(tcalc:query PROGRAM PROFILE PATTERN)` | in each outcome, the atoms a read of the pattern can select: `(answers (outcome ATOM ...) ATOM ...)` |
 
 A program is an expression of its forms as a `.tcalc` file writes them, so a
 program is MeTTa data that MeTTa can build and take apart:
@@ -678,8 +681,8 @@ program is MeTTa data that MeTTa can build and take apart:
 
 A profile is a string of axis settings, as `--profile` takes it, and `""` for
 none; with no step named, every step runs, as on the command line. A state is
-an expression of rows: each is a row, even one headed by a reserved word. A
-variable in a row or a state is an unknown of the state, and an unknown in an
+an expression of atoms: each is an atom, even one headed by a reserved word. A
+variable in an atom or a state is an unknown of the state, and an unknown in an
 answer, which tcalc prints `?N`, is the variable `$uN`, so that answers can be
 handed back as states. A refusal is an `Error` holding the runner's message.
 
@@ -700,36 +703,36 @@ through `lib/tcalc_modules.metta`:
 
 A judgment is a constructor heading a left side. A rule `L: P1 .. Pn |- J(p) ~> r` is read call by
 value, as rulec reads it: a call nested in an argument or in `r` becomes a premise of its own with a
-fresh target, innermost first and left to right. Its reading uses three kinds of row:
+fresh target, innermost first and left to right. Its reading uses three kinds of atom:
 
-| row | meaning |
+| atom | meaning |
 |---|---|
 | `(demand J(v))` | the call `J(v)` is asked |
 | `(value J(v) w)` | the call has the value `w` |
 | `(L/i J(v) t1 .. ti)` | rule `L` has matched the call and its first `i` premises, with those targets |
 
 and, per premise, a rule that asks the premise's call (`L/i.ask`) and one that reads its value
-against the target (`L/i`); a relation query `R(a)` is read as the row `(R a)`, which the program's
-rows supply. A run starts from the calls asked and the relation's rows.
+against the target (`L/i`); a relation query `R(a)` is read as the atom `(R a)`, which the program's
+atoms supply. A run starts from the calls asked and the relation's atoms.
 
 Every rule of a reading only reads and makes, over a set store: `Propagates` in
 `RuleSyntax/SetStoreSyntax.lean`. From a ground seed every step size therefore reaches one completed
 outcome (`completed_outcomes_agree`, `RuleSyntax/SetStoreOutcomes.lean`), which holds each call asked
-with every value its rules give it. A call asked twice is one row, so a cycle of calls ends: a call
-with no finite derivation has no value.
+with every value its rules give it. A call asked twice is one occurrence, so a cycle of calls ends:
+a call with no finite derivation has no value.
 
 The reading refuses, with the rule and the reason, what it has no meaning for:
 - equations in the core, and a binding annotation;
 - a premise or term form other than calls, relation queries, variables and constructor applications;
 - a rule that uses a variable before a read binds it (in tcalc a variable only a make mentions is a
   fresh unknown);
-- a relation named `demand` or `value`, or named as a stage `L/i` of a rule. A relation's rows sit beside
+- a relation named `demand` or `value`, or named as a stage `L/i` of a rule. A relation's atoms sit beside
   the reading's own, so its query would read them.
 
 In Lean (`RuleSyntax/ModuleReading/`, for modules whose calls are already flattened):
 - **Every rule of a reading only reads and makes** exactly when the module is range-restricted
   (`readRule_propagates_iff`).
-- **The closure from a call and the relation's rows** holds:
+- **The closure from a call and the relation's atoms** holds:
   - `(demand C)` exactly for the calls demanded (`demandRow_mem_closure_iff`);
   - `(value C w)` exactly when `C` is demanded and the module derives `C ~> w` (`valueRow_mem_closure_iff`).
 - **Runs.** Every disciplined terminal run ends there (`terminal_run_rows`). A terminal run exists
@@ -777,11 +780,11 @@ syntax, over a set store:
 |---|---|
 | `(tcalc:gslt-text PATH THEORY SUPPLY RUN)` | the program as a string: the demand rules of the clauses, and with `RUN` `run` the run's seed and commit, with `reach` those of reachability |
 | `(tcalc:gslt-write PATH THEORY SUPPLY RUN OUT)` | the program written to `OUT`: `(tcalc:gslt-written OUT)` |
-| `(tcalc:gslt-reach-write PATH THEORY SUPPLY SORT START N TARGETS RELATIONS OUT)` | the program whose run reaches every term within `N` moves of `START`, a term of `SORT`; a row `(reached I)` for each of `TARGETS` reached, and `(stepped)` once a term with a move left takes a step |
+| `(tcalc:gslt-reach-write PATH THEORY SUPPLY SORT START N TARGETS RELATIONS OUT)` | the program whose run reaches every term within `N` moves of `START`, a term of `SORT`; an atom `(reached I)` for each of `TARGETS` reached, and `(stepped)` once a term with a move left takes a step |
 | `(tcalc:gslt-query-write PATH THEORY SUPPLY SORT START N TARGETS RELATIONS OUT)` | the same program as a query: its run halts once every target is reached (below) |
 | `(tcalc:gslt-run-write PATH THEORY SUPPLY SORT START RELATIONS OUT)` | the program whose run starts at `(current START)` |
 | `(tcalc:gslt-clauses PATH THEORY SUPPLY)` | the clauses, `(tcalc:gslt-clauses CLAUSES)` |
-| `(tcalc:gslt-place-text PATH THEORY SORT TERM)` | the row of a term at its sort, as tcalc writes it |
+| `(tcalc:gslt-place-text PATH THEORY SORT TERM)` | the place of a term at its sort, as tcalc writes it |
 | `(tcalc:gslt-smoke-write PATH THEORY LIBRARY OUT)` | a program that asks one move from each rule's left side, its variables filled by the least closed terms of their sorts (a free name where a sort has none), with a marker `(fired I)` for each that takes a step, and one move from each congruence seed (below), with a marker `(congruence I)`: `(tcalc:gslt-smoke-written OUT RULES SEEDS CONGRUENCES)` |
 | `(tcalc:gslt-static-write PATH THEORY LIBRARY OUT)` | the static program of the language, term formation and well-formedness (below): `(tcalc:gslt-static-written OUT SORTS ATOMS CONSTRUCTORS FORMED MISFORMED)` |
 | `(tcalc:gslt-type-write-with POLICIES PATH THEORY CONTEXT TERM SORT OUT)` | a program asking whether `TERM` has `SORT` under the binder `CONTEXT` (a list of sorts, innermost first), with a marker `(typed)` once it has |
@@ -790,7 +793,7 @@ syntax, over a set store:
 `THEORY` is `""` for the module's entry theory, or a theory's name, applied to no arguments.
 `SUPPLY` lists the labels the choices of a converse draw on (below). `LIBRARY` lists directories
 where an import that is not beside its module is found. Terms are written in the module's notation
-(`"NQuote"("PZero")`, `{P, ...rest}`, `^.p`, `#0`, `[q/#0]p`), and `RELATIONS` lists the rows of the
+(`"NQuote"("PZero")`, `{P, ...rest}`, `^.p`, `#0`, `[q/#0]p`), and `RELATIONS` lists the atoms of the
 relations premises query, each `(NAME (TERM ...))`, and the relations a query backs by allocation,
 each `(allocate NAME)` (below). A refusal is `(tcalc:gslt-refused REASON DETAIL)`.
 
@@ -804,7 +807,7 @@ default. The program's first line names the policies it was written under.
 | axis | values (default first) | what it chooses |
 |---|---|---|
 | `typing` | `check-open` (`check-when-scoped` on a language with an indexed family), `check-when-scoped`, `unify`, `check` | how a guard's question "has this term this sort here" is answered (below) |
-| `search` | `raw`, `canonical`, `skip-internal`, `raw-classes`, `coverage` | what a reach program's rows hold (below) |
+| `search` | `raw`, `canonical`, `skip-internal`, `raw-classes`, `coverage` | what a reach program's atoms hold (below) |
 
 **Allocation.** A query may back a relation `R(world, atom)` its rules ask by allocation,
 `(allocate R)` among `RELATIONS`: the answer for a world is the atom `(nw K)`, `K` one past the
@@ -825,21 +828,22 @@ which is `n` by `QuoteDrop`, and COMM fires on it; without that disclosure it do
 ### Reading a module
 
 `lib/tcalc_gslt_read.metta` parses the file with the grammar of the `.module` format
-(`langdef/parsers/module_v1.cf`) by CeTTa's LBNF reader, and reads its tree row for row as the
-format writes it (`ModuleSource.LbnfDecode`): a binder's name binds its occurrences by index,
-`[r/#0]p` is an explicit substitution, `{..., ...rest}` a bag with a rest, `#{...}` a set, `[...]` a
-vector, and a labelled BNF row `L . C ::= ... ;` has the parameters `argument:0`, `argument:1`, ... of
-its categories. The grammar reads a quoted name, `«core-erlang-src:program»`, as the name between the
-guillemets, as Lean reads a quoted identifier, where a constructor or an application is labelled: it is
-one label, written so, and nothing else (`QuotedIdentifier.extension`: the expansion is a definitional
-extension). `(«a:b» Zero)` and `"a:b"("Zero")` are one term, which the rule `(«a:b» x) ~> x` steps to
-`Zero`, and `(a Zero)` is an application of the label `a`, which it does not (`delimited_label`,
-`delimited_label_spelled`, `delimited_label_head`).
+(`langdef/parsers/module_v1.cf`) by CeTTa's LBNF reader, and reads its tree declaration by
+declaration as the format writes it (`ModuleSource.LbnfDecode`): a binder's name binds its
+occurrences by index, `[r/#0]p` is an explicit substitution, `{..., ...rest}` a bag with a rest,
+`#{...}` a set, `[...]` a vector, and a labelled BNF rule `L . C ::= ... ;` has the parameters
+`argument:0`, `argument:1`, ... of its categories. The grammar reads a quoted name,
+`«core-erlang-src:program»`, as the name between the guillemets, as Lean reads a quoted identifier,
+where a constructor or an application is labelled: it is one label, written so, and nothing else
+(`QuotedIdentifier.extension`: the expansion is a definitional extension). `(«a:b» Zero)` and
+`"a:b"("Zero")` are one term, which the rule `(«a:b» x) ~> x` steps to `Zero`, and `(a Zero)` is an
+application of the label `a`, which it does not (`delimited_label`, `delimited_label_spelled`,
+`delimited_label_head`).
 
-Beside the format's rows, CeTTa's grammar reads two extensions. The lexical rows of labelled BNF
+Beside the format's declarations, CeTTa's grammar reads two extensions. The lexical rules of labelled BNF
 that a presentation writes inside its `Terms` (the format of `lib/presentation`): `comment`,
 `token NAME REGEX`, `separator` and `terminator` (with `nonempty`), `coercions C N` and `layout`
-(`stop`, `toplevel`), and a list category `[C]` in a row. They are the module's declarations, each of
+(`stop`, `toplevel`), and a list category `[C]` in a rule. They are the module's declarations, each of
 its instance; as labelled BNF derives the abstract syntax from them, a list category `[C]` is a
 vector of `C`, the levels `C1` ... `CN` that `coercions C N` declares are `C`, and the rest (the
 regular expression of a token, a comment, a separator's string, the minimum size and layout) is
@@ -853,7 +857,7 @@ is one (MeTTapedia's elaboration checks only this, by the instances an argument 
 an argument into which the identity on names is a morphism of the theory's generic instance, the
 theory applied to the generic instances of its parameters' theories (`IdentityInterface.signatureFits`):
 it holds every sort with its carrier, every constructor's profile (label, category, parameters,
-representation), every equation (its name aside), every rewrite and every lexical row that the
+representation), every equation (its name aside), every rewrite and every lexical rule that the
 generic instance declares (`structural_instance`). An instance of `ReaderInterface(s)` thus holds an
 instance of `s`'s theory and what `ReaderInterface` adds to it. A `let` binds one value, so the
 theories built over it share its declarations, while two applications are two instances; a join
@@ -867,7 +871,7 @@ names the theories of the module file `F`, found beside the importing file or in
 as `q.T`. The language read is the entry `theory T(ARGS)`, or the only theory, or the theory named;
 a module with several theories and no entry is a library, read a theory at a time.
 
-Then, as elaboration reads the rows (`ModuleSource.flatten`, `represent`, `inferSorts`): a name
+Then, as elaboration reads the declarations (`ModuleSource.flatten`, `represent`, `inferSorts`): a name
 written `(One)` is the nullary constructor `One` where the theory declares one; a collection
 constructor that shares its carrier with another keeps its label, and so does a pending binary
 algebra whose carrier another constructor holds as data, unless declared bare (`![bare]`); the
@@ -915,7 +919,7 @@ The program is assembled as `clausesOf` assembles it, from the language's canoni
 
 * the clause of each rule: its left side matched, a bag's or a set's elements picked from its list
   in turn and its rest wrapped; its premises as goals (a step premise's source instantiated at the
-  premise's depth and stepped, its target matched; a relation query's request asked and its row
+  premise's depth and stepped, its target matched; a relation query's request asked and its atom
   matched; a freshness condition decided; a quantified premise asked of its collection's list); its
   right side instantiated scope-correctly at depth zero (a value lifted from the depth where it is
   captured to the depth of its use, a rest spliced by unwrapping it, an explicit substitution
@@ -986,7 +990,7 @@ compiler reports `contextualMatch` for this pattern. In a declared equation,
 both occurrences can use the same full permutation of the enclosing binders;
 the produced side can still reorder them.
 
-**Binding declarations** (`lib/tcalc_gslt_declared.metta`). A row's binder names give each
+**Binding declarations** (`lib/tcalc_gslt_declared.metta`). An equation's binder names give each
 metavariable its dependencies, the binders around its first occurrence on the matched side, and at
 each occurrence the bound variables of those names there (`CoreReduction.coreAt`). A declaration that
 gives every occurrence the capture spine of its dependencies is the capture convention, and the
@@ -1006,7 +1010,7 @@ side's values the instance leaves open: a variable the orientation drops (Chaos 
 `{Chaos, P} = Chaos`, read backwards), or the value of an explicit substitution (a let's unfolding
 read backwards). The goal `(choose (, SOURCE CONTEXT SORT))` is asked with the instance read back,
 the place's scope and the sort of the value (a constructor's category, a variable's sort, `any` where
-the row determines none), so it is asked on demand and for one sort, and answers
+the equation determines none), so it is asked on demand and for one sort, and answers
 
 * each part of the instance that is of that sort (typed there), lowered from the binders it occurs
   under: a value the instance uses occurs in it, so these are all the values that make the
@@ -1026,9 +1030,9 @@ an instance's parts extend what a supply reaches, and every term reached is reac
 ### The demand transformation
 
 Each clause `relation(input) = output :- goals` is the rules of the demand transformation, over the
-rows
+atoms
 
-| row | meaning |
+| atom | meaning |
 |---|---|
 | `(demand R x)` | the outputs of relation `R` at the input `x` are asked |
 | `(answer R x y)` | `R` holds at `x` and `y` |
@@ -1038,18 +1042,18 @@ an entry `R.i.in` (a demand that the input matches starts an instance), per goal
 a rule `R.i/j.ask` that asks it and a rule `R.i/j` that reads its answer, per condition one rule
 `R.i/j` that checks it, and an exit `R.i.out`. Every rule only reads and makes, so a run over a set
 store under step every is run in one store, by delta (`native/tcalc/tcalc_delta.c`), and from
-given rows reaches one store. A clause that is not moded would make an unknown; none is, and one
+given atoms reaches one store. A clause that is not moded would make an unknown; none is, and one
 would be refused.
 
-**The run.** With `run`, `(current x)` is the run's row: `seed/move` asks the moves of the current
-row, and `commit/move` takes it and makes an answer of `move` current. Every firing keeps the run at
-its row or moves it along one move (`DemandTransformation.stepCorrespondence`); under `step one` and
+**The run.** With `run`, `(current x)` is the run's atom: `seed/move` asks the moves of the current
+atom, and `commit/move` takes it and makes an answer of `move` current. Every firing keeps the run at
+its atom or moves it along one move (`DemandTransformation.stepCorrespondence`); under `step one` and
 `observe run` one run follows its moves (`lambda_run`). **Reachability.** With `reach`, the commit
 reads instead of taking, with the count of moves left: from `(reach N x)`, `(reach M y)` holds for
 every `y` a path of `N - M` moves reaches from `x`. The terms reached are those the runs reach within
-`N` moves, since the rows of the demand rules only grow and each answer of `move` is a move.
+`N` moves, since the atoms of the demand rules only grow and each answer of `move` is a move.
 
-**Search, by policy.** The `search` policy says what a reached row holds (MeTTapedia,
+**Search, by policy.** The `search` policy says what a reached atom holds (MeTTapedia,
 `RepresentativeSearch`); each is an observation of its own:
 
 | policy | `(reach M r)` holds for | observation |
@@ -1057,7 +1061,7 @@ every `y` a path of `N - M` moves reaches from `x`. The terms reached are those 
 | `raw` (default) | every term a path of `N - M` moves reaches | the raw endpoints after exactly `N - M` moves (`mem_atDepth_raw`) |
 | `canonical` | the representative of every class a path of `N - M` moves reaches, a move that stays in its class kept as a move from the representative to itself | the classes reached after exactly `N - M` moves (`mem_atDepth_canonical`) |
 | `skip-internal` | the representative of every class a path reaches with `N - M` moves between classes, a move that stays in its class not taken | the classes reachable, the moves within a class erased (`class_path_iff`) |
-| `raw-classes` | as `raw`, each reached row also read at its class, `(class M r)` | the raw endpoints read up to class, to compare with `canonical` |
+| `raw-classes` | as `raw`, each reached atom also read at its class, `(class M r)` | the raw endpoints read up to class, to compare with `canonical` |
 | `coverage` | as `canonical`, with `(successor R C)` for each class `C` a rule step of the representative `R` reaches, and `(spelled R C X)` for each spelling `X` of `R` within two equation moves and class `C` a rule step of `X` reaches | whether the representative's steps cover its spellings' at classes (`CoversClasses`, below) |
 
 A class here is a class modulo the presentation's equations and the laws of collections. Its
@@ -1066,8 +1070,8 @@ TERM))`, as the normal form of the equations oriented into a terminating rewrite
 laws. Modulo the laws: each element its own representative, a bag's elements sorted, a set's sorted
 with each once, and at a category with a collection algebra the nested collections of its kind
 spliced, its unit left out, no element its unit and one element that element. The order is that of
-rows (by form, numbers, then strings by the rank rows `(relation rank (cell S (cell N nil)))` the
-program carries, lists in turn); the representative is a derived row of the run, no field of a term.
+atoms (by form, numbers, then strings by the rank atoms `(relation rank (cell S (cell N nil)))` the
+program carries, lists in turn); the representative is a derived atom of the run, no field of a term.
 
 No algorithm gives every presentation canonical forms of its equations: an interactive presentation
 in MeTTapedia has no effective section (`historyTheory_no_effective_section`). The orientation is
@@ -1075,8 +1079,8 @@ partial, and a module is checked before a search by representatives is admitted 
 equation oriented by the measure; every critical pair of the oriented equations joined, so with
 termination each class has one normal form; and every overlap of a rule with an oriented equation
 covered (below). Where a check fails, `canonical` and `skip-internal` are refused with the
-equation, the pair or the overlap, and `raw` and `raw-classes` remain (`raw-classes` then reads a
-row at the representative of the equations that are oriented, which may be finer than its class);
+equation, the pair or the overlap, and `raw` and `raw-classes` remain (`raw-classes` then reads an
+atom at the representative of the equations that are oriented, which may be finer than its class);
 `coverage`, itself a check, asks the orientation only.
 
 The equations are oriented from the presentation, by a decreasing measure: for each binder, the
@@ -1172,10 +1176,10 @@ search exact at every depth: a normalizer of ρ's structural equations and an en
 classes one reaction reaches cover the classes, so the representatives at depth `n` are the classes
 of the processes `n` reactions reach (`CollectionQuotientSearch.Rho.exact_depth`).
 
-### Rows: the correspondence with the Lean program
+### Atoms: the correspondence with the Lean program
 
-The Lean program's rows are binary trees over numeric codes (`RootRewritesOnTheStep.encode`); the
-tcalc rows are the same rows read structurally, one form per Lean form:
+The Lean program's atoms are binary trees over numeric codes (`RootRewritesOnTheStep.encode`); the
+tcalc atoms are the same atoms read structurally, one form per Lean form:
 
 | Lean | tcalc |
 |---|---|
@@ -1199,19 +1203,19 @@ tcalc decides them so:
   `fresh`, by clauses over the term, a name against a name by the guard `(check (/= A B))`;
 * **two names told apart** when typing binds a free name's sort (`TypingClauses.differNames`) is the guard
   `(check (/= A B))`;
-* **a query** of a relation reads the relation's rows, given with the run as `(relation NAME ROW)`,
+* **a query** of a relation reads the relation's atoms, given with the run as `(relation NAME ARGUMENTS)`,
   and those of the relation `eq` the source provides (`Engine.builtinRelationTuples`), through one
-  relation `query`; a relation's row is read by the row its arguments match, as for a moded relation
-  (`QueryPremises.Moded`). A relation's rows sit apart from the program's own, whatever its name
+  relation `query`; a relation's atom is read by the atom its arguments match, as for a moded relation
+  (`QueryPremises.Moded`). A relation's atoms sit apart from the program's own, whatever its name
   (`relation_named_demand`, `relation_named_stage`).
 
-**A query that stops.** `tcalc:gslt-query-write` writes the reach program with a halt row:
+**A query that stops.** `tcalc:gslt-query-write` writes the reach program with a halt atom:
 `(found)` is made once every target is reached, so it asks for all of them, and `(halt (found))`
 makes the store that holds it the outcome (section 1), so the run ends at its targets rather than at
 the class of every term within `N` moves; the halt keeps the run by delta, where a rule's absence
 check would not. The halt observes the query: whether every target is reachable within `N` moves is
 answered as by the exhaustive run (`StopAtObservation.target_reachable_iff`), and nothing else the
-stopped run shows is (`rho_quote_drop_found`, `rho_partial`). Several halt rows would ask for any
+stopped run shows is (`rho_quote_drop_found`, `rho_partial`). Several halt atoms would ask for any
 target (`HaltDeclarations.seek_iff`). A target that is not reached is answered only once that
 class is closed, so a negative answer costs what the exhaustive run costs.
 
@@ -1235,7 +1239,7 @@ its default, and the defaults are the point the query writer and `(halt T)` stan
 |---|---|
 | `target` | `(term "T")`, a term in the module's notation (under canonical search, its class); `(class "T")`, its equation class; `(pattern "P")`, a tcalc pattern of the reached term; `branching`, a term with steps to two different terms (two classes); `normal-form`, a term with no step; any number of targets |
 | `ltl` | a formula over targets, in place of them: `(eventually A)`, `(always A)`, `(until A B)`, `(then A B)` (A, and later or there B), or `(negation F)` of one of these, `A` and `B` targets; under `invariant`, must of its negation (no run satisfies it); under `(bounded N)`, may within `N` moves (a good prefix, or a run that ends, within them) |
-| `combine` | `all`, each target (the query writer's `(found)`), or `any`, one of them (several halt rows) |
+| `combine` | `all`, each target (the query writer's `(found)`), or `any`, one of them (several halt atoms) |
 | `modality` | `may`, some run reaches a target; `invariant`, no run does (the targets are the violations; with several each, no run meets all of them); `must`, every maximal run does (with several each, meets each); `(bounded N)`, some run does within `N` moves |
 | `arrow` | `=>*` (zero steps or more), `=>+` (one or more), `=>1` (one), `=>!` (to a normal form) |
 | `depth` | none, or `N` moves explored |
@@ -1257,16 +1261,16 @@ where it asks a `(fuel K)` and is refused without one; a `(search S)` given is k
 first line says which and why: `; observation: search canonical, admitted: ...`, or `; observation:
 search raw, the search by representatives refused: REASON DETAIL`, or `..., given`.
 
-The program is the query writer's: the module's clauses, an exploration, a row per target reached,
-a monitor and halt rows. Under raw search the exploration's moves are the query writer's, a rule's
+The program is the query writer's: the module's clauses, an exploration, an atom per target reached,
+a monitor and halt atoms. Under raw search the exploration's moves are the query writer's, a rule's
 step or an equation's, so every spelling is reached and an equation move is a transition (a term
 with one is no normal form); under canonical search a transition is a rule's step from a
 representative, read at its class, and an equation move stays within the class. Without a depth
 the exploration is a set of terms, `(seen X)`, `(after X)` for those a step reaches, `(oneStep X)`
-for the start's successors and `(edge X Y)`; with a depth, the query writer's counted reach rows,
+for the start's successors and `(edge X Y)`; with a depth, the query writer's counted reach atoms,
 and `(frontier)` once a term is reached with no move left.
 
-**Monitors.** A run carries a monitor's state in rows of its own, the product of the exploration and
+**Monitors.** A run carries a monitor's state in atoms of its own, the product of the exploration and
 the monitor, and the verdict is read off that state:
 
 * must over several targets each: per target, the terms a path reaches without meeting it,
@@ -1285,7 +1289,7 @@ the monitor, and the verdict is read off that state:
   its monitor undecided, gives the formula the value it has on such a run, true for `always` and
   false for the others (strong until), read on the explored product at the run's end.
 
-The atoms of a monitor are read off the targets' rows, `(hit I X)`; where an atom is false the
+The atoms of a monitor are read off the targets' hits, `(hit I X)`; where an atom is false the
 formula's monitor reads `(notHit I X)`, a rule's guards, so for a term or class atom the product
 runs with the exploration and its prefixes halt the run, and for a pattern, a branching point or a
 normal form, whose falsity has no guard, the product is formed at the run's end. The tests:
@@ -1296,7 +1300,7 @@ always, until and their negations on the clock, λ, CCS and ρ; unknown at the f
 An answer is returned on a prefix of the exploration when it is allowed for every completion of
 that prefix, and the cut keeps that observation's answer only (`observe_clock_cut`: the run that
 "reach two" cuts at two, read for "reach four", answers no, where the whole run answers yes;
-`no_identity_extension`). A run grows by rows that, once made, stay, so a row that settles an answer
+`no_identity_extension`). A run grows by atoms that, once made, stay, so an atom that settles an answer
 ends it by a halt; an answer that needs the whole exploration is read at the run's end, and is
 `unknown` when the depth (with a term left at the frontier) or the fuel ends the run first:
 
@@ -1312,12 +1316,12 @@ ends it by a halt; an answer that needs the whole exploration is read at the run
 | may, a formula | `(ltlAccept)`: a good prefix (eventually: `A`; until: `B` after `A`; then: `B` after `A`; negated always: not `A`; negated until: neither `A` nor `B` before `B`) | no; yes on a run that ends or cycles undecided, where the formula holds |
 | must, a formula | `(ltlReject)`: a bad prefix (always: not `A`; until: neither before `B`; negated eventually: `A`; negated then: `B` after `A`; negated until: `B` after `A`) | yes; no on a run that ends or cycles undecided, where the formula fails |
 
-A term with no step is known only when every move it might have is derived, which a run of rows that
-only grow knows at its end: a monitor cannot halt at it (an absence of rows is no row that stays),
+A term with no step is known only when every move it might have is derived, which a run of atoms that
+only grow knows at its end: a monitor cannot halt at it (an absence of atoms is no atom that stays),
 so must's no at such a term, the normal forms of `=>!`, and a formula's value on a run that ends
 undecided are read at the run's end. A pattern target's complement has no guard (a guard reads only
 variables its rule binds), so must over a pattern, a branching point or a normal form is answered at
-the run's end as well. A `branching` target is a pair of steps, rows that stay, and halts like any
+the run's end as well. A `branching` target is a pair of steps, atoms that stay, and halts like any
 other. Tests: `observe_*`, on a clock that goes from one to two to four (`Clock`), on λ (omega, a
 term that grows), on CCS and on ρ.
 
@@ -1333,7 +1337,7 @@ targets are reached under every policy, and without it neither:
 | `check-open`, `canonical` | 0.02 s, 11 MB | 0.02 s, 11 MB |
 | `check-open`, `skip-internal` | 0.03 s, 11 MB | 0.03 s, 11 MB |
 
-Under `raw`, the run without extrusion holds 131,517 rows, most of them the equation steps that move
+Under `raw`, the run without extrusion holds 131,517 atoms, most of them the equation steps that move
 a process within its class: a bag's elements in another order, a nested bag flattened, the unit
 added or dropped, a restriction pulled in or out are each a term of their own; most of its guards
 type bags under binders, which `check-when-scoped` unifies and `check-open` checks. Its endpoints
@@ -1355,7 +1359,7 @@ its telescope, each argument at its type at the arguments before it, and its ter
 the sort of another constructor of its family whose data differ (`Cons Nat Zero Zero (Nil Nat)` at
 `Vec Nat Zero`, `Nil Nat` at `Vec Nat (Succ Zero)`), which the index tells apart. A language with no
 rule, such as a presentation, has no step program, and this is its translation
-(`lexical_rows`, `indexed_nat_vec`).
+(`lexical_rules`, `indexed_nat_vec`).
 
 ### Refused, with the reason
 
@@ -1365,8 +1369,8 @@ name or names a family or constructor of its block; what elaboration refuses (an
 theory, an argument that is no instance of its parameter's theory, declarations that collide, a
 replacement that cannot map the arguments, changes typing, or adds a law, an export renaming a sort
 the theory lacks, an import of a module file found nowhere, a library read with no theory named); and
-a row whose variables, or a relation whose arguments, have no unique sort (at two sorts, at no
-position that determines one, or read two ways). The compiler refuses by class and row
+a rule or an equation whose variables, or a relation whose arguments, have no unique sort (at two
+sorts, at no position that determines one, or read two ways). The compiler refuses by class and name
 (`DemandRules.Refusal`): premises of a shape the clauses do not read (`premises`: a step premise's
 source, or a freshness term, splicing a rest nothing before it binds; such a premise has no instance
 at data, since a step whose splice stays open is no datum, so the rule never fires), a right side
@@ -1393,10 +1397,10 @@ covers, which asks a well-formed language.
 ### Tests and the census
 
 `make test-tcalc-modules` runs `tests/tcalc/modules/gslt/` beside the readings by calls: per
-`NAME.reach` a module, a sort, a number of moves, a start, targets, relation rows and the labels of a
+`NAME.reach` a module, a sort, a number of moves, a start, targets, relation atoms and the labels of a
 supply, and `NAME.expected` the targets reached and whether a step fires, written from the module's
 semantics, with optional lines naming its policies (`typing`, `search`), an allocated relation
-(`allocate`) and markers (`marker NAME PATTERN`, a tcalc pattern of a row the run may make); per
+(`allocate`) and markers (`marker NAME PATTERN`, a tcalc pattern of an atom the run may make); per
 `NAME.query` the same written as a query; per `NAME.type` a typing question under a policy, and per
 `NAME.lang` one about a language given as a MeTTa value; per `NAME.observe` an observation and its
 answer; per `NAME.checks` a module's critical pairs and overlaps, checked; per `NAME.classes` a
@@ -1414,7 +1418,7 @@ The process calculi and lambda modules are MeTTapedia's (`Rho`, `CCS`, `Pi`, `Am
 | `ccs_extrusion`, `ccs_without_extrusion` | a reaction that needs scope extrusion, lifting the rest under the binder; without the law, none |
 | `ccs_extrusion_backward`, `ccs_extrusion_backward_uses` | extrusion read backwards lowers a rest that does not use the bound name, and only such a rest |
 | `ambient_nu_open`, `ambient_comm_open`, `ambient_apart` | an ambient opened after extrusion; an ambient of another name never |
-| `lambda_beta`, `lambda_under_binder`, `lambda_self_application`, `lambda_run` | β-reduction, under a binder with the index lowered, twice in a row, and one run |
+| `lambda_beta`, `lambda_under_binder`, `lambda_self_application`, `lambda_run` | β-reduction, under a binder with the index lowered, twice in succession, and one run |
 | `petri_one_move`, `petri_two_moves` | a rule consuming bag elements; the bag law |
 | `set_closure`, `vector_rest`, `vector_empty` | the transitive rule over a set and its law; a vector rest in order |
 | `forall_all`, `forall_not_all`, `forall_empty`, `forall_under_binder`, `forall_under_binder_not_all` | a quantified premise over a bag, its elements captured where the bag is |
@@ -1431,12 +1435,12 @@ The process calculi and lambda modules are MeTTapedia's (`Rho`, `CCS`, `Pi`, `Am
 | `assembled_comm`, `assembled_apart` | a calculus assembled from theories with parameters, a `let`, a join and an extension |
 | `exports_rename` | an export renames a sort for the theory built on it |
 | `replacement_bag` | a binary composition with commutative monoid laws re-spelled as a bag: the bag's algebra is the monoid's |
-| `labelled_rows` | labelled BNF rows, their parameters `argument:0`, ... |
+| `labelled_rules` | labelled BNF rules, their parameters `argument:0`, ... |
 | `subst_chain`, `eval_application` | two binders applied in turn; an application of a term that is no abstraction stays one of `$eval` |
 | `relation_signature` | a variable only queries sort, sorted by the relation's signature |
 | `quoted_names` | constructors labelled by quoted names |
 | `structural_instance`, `generic_instance` | an argument not built from its parameter's theory that holds every declaration of the theory's generic instance, also where the theory has a parameter of its own |
-| `lexical_rows` | the static program of labelled BNF with lexical rows: list categories, precedence levels, tokens as atoms |
+| `lexical_rules` | the static program of labelled BNF with lexical rules: list categories, precedence levels, tokens as atoms |
 | `indexed_nat_vec`, `indexed_append` | vectors indexed by their length: the index as data in the typing, and append unfolding at the root (no congruence is stated, so what it leaves inside takes no step) |
 | `typing_index_*` | `#0` in an empty context under each typing policy, with its binder supplied, and with a binder of another sort |
 | `typing_free_*`, `typing_loose_*`, `typing_lookup_*`, `typing_nested*`, `typing_ambiguous_*` | open checking and unification: a free name at two sorts and at one, a loose index met under different numbers of binders at one sort and at two, a lookup between two uses of a free name, nested binders, and two readings of one label, the second typing what the first does not |
@@ -1446,7 +1450,7 @@ The process calculi and lambda modules are MeTTapedia's (`Rho`, `CCS`, `Pi`, `Am
 | `delimited_label*` | a quoted label is one label |
 | `rho_new_*` | ρ with `new` backed by allocation: the new name stays private until disclosed, then COMM fires on it |
 | `choice_from_instance`, `choice_from_supply`, `choice_instantiation` | choices a converse leaves open, from the instance and from the supply, and a let read backwards |
-| `unbound_name`, `relation_named_demand`, `relation_named_stage`, `reach_edges` | the modules of the reading by calls, read by steps: a name nothing binds, relations named like the reading's rows, a relation with a cycle |
+| `unbound_name`, `relation_named_demand`, `relation_named_stage`, `reach_edges` | the modules of the reading by calls, read by steps: a name nothing binds, relations named like the reading's atoms, a relation with a cycle |
 | `refused_*` | each refusal: an import found nowhere, an export of a renamed sort used under its old name, two instances joined, an argument that lacks a declaration of its parameter's theory, an inductive declaration with an arrow, a shadowing telescope, a library read with no theory named, a variable at two sorts or at none, each class of the compiler |
 
 `tests/tcalc/modules/gslt_census.sh CETTA WORK DIR...`, run by hand, compiles every `.module` under
@@ -1458,7 +1462,7 @@ The seeds are each rule's left side, its variables filled by the least closed te
 values before it), and the congruence seeds, of depth 2: a rule whose premise steps a variable of its
 left side has that variable filled by a redex of its sort, the filled left side of a premise-free
 rule of that sort, so the congruence rule fires on a term whose step is inside it. A rule that
-queries a relation has its seed run with the rows its query premises ask, their arguments filled as
+queries a relation has its seed run with the atoms its query premises ask, their arguments filled as
 its left side is, so it fires where the relation holds. A library is read theory by theory;
 `CENSUS_LIBRARY` lists directories for imports not beside their modules.
 
@@ -1480,10 +1484,10 @@ list. Its operations are:
 
 | Operation | Effect on the current candidate |
 | --- | --- |
-| `(read S P)` | Select a matching row in space S, keep it and bind P in the remaining plan and answer. |
+| `(read S P)` | Select a matching atom in space S, keep it and bind P in the remaining plan and answer. |
 | `(take S P)` | Select and consume one matching occurrence. Equal copies count separately. |
 | `(make S T)` | Add the instantiated term T as data. |
-| `(absent S P)` | Continue if no visible row matches P. Bindings established earlier apply to P. |
+| `(absent S P)` | Continue if no visible atom matches P. Bindings established earlier apply to P. |
 | `(choose LEFT RIGHT)` | Try alternative plans with the remaining suffix in each candidate. |
 | `(fail)` | Abandon this candidate, including its tentative writes. |
 
@@ -1500,7 +1504,7 @@ list. Its operations are:
 ```
 
 This returns `(accepted b)`. The store keeps `(item a)` and the ledger gets
-one row, `(sold b)`. Reads, takes and absence tests see the candidate's earlier
+one atom, `(sold b)`. Reads, takes and absence tests see the candidate's earlier
 writes, including writes through a space alias. Only a complete answer publishes.
 Exhausting the alternatives gives no answer and restores all touched spaces.
 A malformed control spine yields `InvalidTransformPlan` before execution. Host

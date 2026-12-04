@@ -555,6 +555,7 @@ bool cetta_library_context_try_init_for_language_profile(CettaLibraryContext *ct
     ctx->cmdline_arg_len = 0;
     ctx->loaded_modules = NULL;
     ctx->loaded_module_len = ctx->loaded_module_cap = 0u;
+    ctx->native_modules_loaded = 0u;
     ctx->module_token_scope = NULL;
     ctx->he_module_failures = NULL;
     ctx->he_module_run_scope = NULL;
@@ -748,6 +749,7 @@ void cetta_library_context_free(CettaLibraryContext *ctx) {
     free(ctx->loaded_modules);
     ctx->loaded_modules = NULL;
     ctx->loaded_module_len = ctx->loaded_module_cap = 0u;
+    ctx->native_modules_loaded = 0u;
     free(ctx->imported_files);
     ctx->imported_files = NULL;
     ctx->imported_file_len = ctx->imported_file_cap = 0u;
@@ -2104,6 +2106,7 @@ static void discard_loaded_module(CettaLibraryContext *ctx,
 static void rollback_loaded_modules(CettaLibraryContext *ctx, uint32_t rollback_len) {
     while (ctx->loaded_module_len > rollback_len) {
         ctx->loaded_module_len--;
+        cetta_native_modules_note_loaded(ctx);
         discard_loaded_module(ctx, ctx->loaded_modules[ctx->loaded_module_len]);
         ctx->loaded_modules[ctx->loaded_module_len] = NULL;
     }
@@ -2129,6 +2132,7 @@ static void rollback_one_loaded_module(CettaLibraryContext *ctx,
         memmove(&ctx->loaded_modules[i], &ctx->loaded_modules[i + 1u],
                 (size_t)(ctx->loaded_module_len - i) * sizeof(*ctx->loaded_modules));
         ctx->loaded_modules[ctx->loaded_module_len] = NULL;
+        cetta_native_modules_note_loaded(ctx);
         discard_loaded_module(ctx, module);
         return;
     }
@@ -10414,6 +10418,7 @@ static CettaLoadedModule *remember_loaded_module(CettaLibraryContext *ctx,
     }
     ctx->loaded_modules[ctx->loaded_module_len++] = entry;
     snprintf(entry->display_name, sizeof(entry->display_name), "%s", plan->spec.raw_spec);
+    cetta_native_modules_note_loaded(ctx);
     snprintf(entry->canonical_path, sizeof(entry->canonical_path), "%s", plan->canonical_path);
     entry->provider_kind = plan->provider_kind;
     entry->format = plan->format;
@@ -14022,6 +14027,10 @@ static bool library_call_native(CettaLibraryContext *ctx, Space *space,
     }
     if (ctx && cetta_native_module_call_active(ctx, space, a, head, args, nargs,
                                                ctx->active_mask, out))
+        return true;
+    /* Whether a write is admitted is asked of the evaluator, whose contract
+     * it is, in every session: no import turns it on. */
+    if (ctx && cetta_eval_transform_admit_call(space, a, head, args, nargs, out))
         return true;
     return ctx && ctx->foreign_runtime &&
            cetta_foreign_call_native(ctx->foreign_runtime,

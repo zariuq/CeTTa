@@ -41,8 +41,14 @@
 ; every absence, unique and collection it asked answers as it did.
 ;
 ; A firing commits its takes, and the atoms it makes in a destination space, together
-; or not at all: a removal or addition that answers an Error puts back what the commit
-; took and removes what it made, and the firing answers that Error.
+; or not at all.  Each write is asked of the host before the first is made: a host
+; that can say what add-atom or remove-atom would refuse without writing (CeTTa, by
+; __cetta_lib_transform_admit) answers that Error, which is then the firing's answer,
+; and the firing changes nothing, every occurrence in its position.  A host that
+; decides a write only by making it leaves the question as it is.  There, and for a
+; failure no question foresees, a removal or addition that answers an Error puts
+; back what the commit took and removes what it made, the restored copies after the
+; atoms that stayed, and the firing answers that Error.
 ;
 ; `,` is conjunction where a query is read and a constructor where data is.  A read
 ; or take of a pattern headed by `,` reads or takes each part, and absent, unique and
@@ -139,6 +145,10 @@
 (: tf:takes-of (-> Atom %Undefined%))
 (: tf:copies-taken (-> Atom Atom Atom %Undefined%))
 (: tf:repeat-onto (-> Atom Atom Atom %Undefined%))
+(: tf:admit (-> Atom Atom Atom %Undefined%))
+(: tf:admit-makes (-> Atom Atom %Undefined%))
+(: tf:admit-takes (-> Atom %Undefined%))
+(: __cetta_lib_transform_admit (-> Atom Atom Atom Atom))
 (: tf:take-all (-> Atom Atom %Undefined%))
 (: tf:add-each (-> Atom %Undefined%))
 (: tf:make-all (-> Atom Atom Atom Atom %Undefined%))
@@ -697,20 +707,50 @@
 
 ; The commit: the takes, then, for a firing into a space, the atoms it makes there.
 ; INTO is tf:caller or (tf:into COMMA DESTINATION).  The takes and the makes commit
-; together or not at all: a removal or an addition that answers an Error puts back
-; every copy the commit took, in the order they left, removes every atom it made,
-; newest first, and the firing answers that Error.  HE's remove-atom removes one
-; copy, so a firing removes exactly the copies it takes.
+; together or not at all.  Every write is asked of the host first (tf:admit): an
+; Error it answers is the firing's answer, and nothing has been written.  A removal
+; or an addition that still answers an Error puts back every copy the commit took,
+; in the order they left, removes every atom it made, newest first, and the firing
+; answers that Error.  HE's remove-atom removes one copy, so a firing removes
+; exactly the copies it takes.
 (= (tf:commit $ok $into)
    (let (tf:ok $distinct $fp $firings) $ok
      (let $takes (if $distinct (tf:takes-of $fp) (tf:copies-taken $fp $fp ()))
-       (let $taken (tf:take-all $takes ())
-         (if-error $taken $taken
-           (let $instances (tf:firing-instances $firings)
-             (if (== $into tf:caller) (tf:fired $instances)
-               (let (tf:into $comma $destination) $into
-                 (let $made (tf:split $comma $instances)
-                   (tf:make-all $destination $made () $takes))))))))))
+       (let $instances (tf:firing-instances $firings)
+         (let $refusal (tf:admit $takes $instances $into)
+           (if-error $refusal $refusal
+             (let $taken (tf:take-all $takes ())
+               (if-error $taken $taken
+                 (if (== $into tf:caller) (tf:fired $instances)
+                   (let (tf:into $comma $destination) $into
+                     (let $made (tf:split $comma $instances)
+                       (tf:make-all $destination $made () $takes))))))))))))
+
+; The first Error among the commit's writes, asked before any is made: each atom it
+; makes in a destination space, in the order it makes them, then each copy it
+; takes, in the order it takes them; tf:admitted when the host refuses none.  The
+; host answers () for a write it admits and the Error the write would answer for
+; one it refuses; a host without the question leaves the call as it is, which is no
+; Error.  Each answer is collected, so an Error is a value here.
+(= (tf:admit $takes $instances $into)
+   (if (== $into tf:caller) (tf:admit-takes $takes)
+     (let (tf:into $comma $destination) $into
+       (let $made (tf:split $comma $instances)
+         (let $refusal (tf:admit-makes $destination $made)
+           (if-error $refusal $refusal (tf:admit-takes $takes)))))))
+
+(= (tf:admit-makes $d $atoms)
+   (if (tf:nil $atoms) tf:admitted
+     (let ($i $more) (decons-atom $atoms)
+       (let ($answer) (collapse (__cetta_lib_transform_admit add-atom $d $i))
+         (if-error $answer $answer (tf:admit-makes $d $more))))))
+
+(= (tf:admit-takes $takes)
+   (if (tf:nil $takes) tf:admitted
+     (let ($e $more) (decons-atom $takes)
+       (let ($_m $s $a) $e
+         (let ($answer) (collapse (__cetta_lib_transform_admit remove-atom $s $a))
+           (if-error $answer $answer (tf:admit-takes $more)))))))
 
 ; The take entries of a distinct footprint, in footprint order: one copy each.
 (= (tf:takes-of $fp)

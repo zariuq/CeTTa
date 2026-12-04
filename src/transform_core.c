@@ -2748,20 +2748,93 @@ static TfStatus tf_conditions_hold(TfFire *f, const TfFootprint *fp,
     return TF_CONTINUE;
 }
 
+/* What a firing's undo could not undo, as the firing's error names it: one
+ * (SPACE ATOM COPIES) for each atom, COPIES the copies of ATOM not put back
+ * into SPACE, or not removed from it.  ENTRIES holds up to CAPACITY of them,
+ * allocated when the first is noted. */
+typedef struct {
+    Atom **entries;
+    size_t len, capacity;
+} TfUndone;
+
+static void tf_undone_note(TfFire *f, TfUndone *undone, size_t capacity,
+                           Atom *space_ref, Atom *atom, size_t copies) {
+    Arena *a = f->answer_arena;
+    if (!undone->entries) {
+        undone->entries = arena_alloc(a, sizeof(*undone->entries) * capacity);
+        undone->capacity = undone->entries ? capacity : 0u;
+    }
+    Atom *entry = undone->len < undone->capacity
+        ? atom_expr3(a, space_ref, atom, atom_int(a, (int64_t)copies)) : NULL;
+    if (entry)
+        undone->entries[undone->len++] = entry;
+}
+
+/* (NAME ENTRY ...) of what UNDONE noted, (NAME) of nothing. */
+static Atom *tf_undone_list(TfFire *f, const char *name, const TfUndone *undone) {
+    Arena *a = f->answer_arena;
+    Atom **elems = arena_alloc(a, sizeof(*elems) * (undone->len + 1u));
+    if (!elems)
+        return NULL;
+    elems[0] = atom_symbol(a, name);
+    for (size_t i = 0u; i < undone->len; i++)
+        elems[i + 1u] = undone->entries[i];
+    return elems[0] ? atom_expr(a, elems, (CettaExprLen)(undone->len + 1u)) : NULL;
+}
+
+/* The error of a firing that did not commit and whose undo was incomplete:
+ * (Error TEMPLATE (TransformUndoIncomplete CAUSE (lost ENTRY ...) (left
+ * ENTRY ...))).  CAUSE is the error the firing met, lost the copies it took
+ * that its space did not take back, left the atoms it made that the
+ * destination did not give up; each ENTRY is (SPACE ATOM COPIES).  The store
+ * is then neither the one the firing found nor the one it would have left,
+ * and the error says exactly by which atoms. */
+static Atom *tf_undo_incomplete(TfFire *f, Atom *cause, const TfUndone *lost,
+                                const TfUndone *left) {
+    Arena *a = f->answer_arena;
+    TfUndone none = {0};
+    Atom *name = atom_symbol(a, "TransformUndoIncomplete");
+    Atom *lost_list = tf_undone_list(f, "lost", lost ? lost : &none);
+    Atom *left_list = tf_undone_list(f, "left", left ? left : &none);
+    if (!cause)
+        cause = atom_symbol(a, "TransformRealizationFailed");
+    Atom *reason = name && cause && lost_list && left_list
+        ? atom_expr(a, (Atom *[]){name, cause, lost_list, left_list}, 4u) : NULL;
+    /* Without memory for the lists the name alone still says it. */
+    if (!reason)
+        reason = name;
+    return reason ? atom_error(a, f->template_atom, reason) : NULL;
+}
+
+bool cetta_transform_error_undo_incomplete(const Atom *error) {
+    if (!error || !atom_is_error((Atom *)error) || error->expr.len != 3u)
+        return false;
+    const Atom *reason = error->expr.elems[2];
+    if (reason->kind == ATOM_EXPR && reason->expr.len != 0u)
+        reason = reason->expr.elems[0];
+    return atom_is_symbol((Atom *)reason, "TransformUndoIncomplete");
+}
+
 /* The copies this commit has taken, added back in the order they left
  * through the host's add-atom contract: every copy of the take groups before
- * group LAST, then DONE copies of LAST. */
+ * group LAST, then DONE copies of LAST.  A copy the host does not take back
+ * is noted in LOST. */
 static void tf_restore_taken(TfFire *f, const TfGroups *g, Atom **taken,
-                             size_t last, size_t done) {
+                             size_t last, size_t done, TfUndone *lost) {
     size_t copies = 0u, restored = 0u;
     for (size_t i = 0u; i <= last; i++) {
         const TfGroup *take = &g->groups[i];
         if (take->entry->access != TF_TAKE)
             continue;
-        size_t n = i < last ? take->count : done;
-        for (size_t k = 0u; k < n; k++, copies++)
+        size_t n = i < last ? take->count : done, back = 0u;
+        for (size_t k = 0u; k < n; k++)
             if (!f->host->add_atom(f->host->context, take->entry->space_ref, taken[i]))
-                restored++;
+                back++;
+        copies += n;
+        restored += back;
+        if (back < n)
+            tf_undone_note(f, lost, last + 1u, take->entry->space_ref,
+                           taken[i], n - back);
     }
     if (transform_trace())
         fprintf(stderr, "[transform] commit refused: %zu of %zu taken copies restored\n",
@@ -2793,13 +2866,44 @@ static Atom *tf_make_part(Atom *instance, bool split, size_t k) {
  *  - A prepared selection is complete before any removal and only publishes
  *    here; one that found too few copies failed validation and was discarded
  *    with its groups, so nothing left the store.
- *  - A removal the host still refuses or fails (a sealed head, a guard of the
- *    space, an allocation) adds back the copies the commit took before it,
- *    in the order they left, and the firing answers the error: the store
- *    holds the same atoms, the restored copies after the atoms that stayed.
- *    A restoration the host refuses in turn is left out, and the firing's
- *    own error stands. */
+ *  - Every take is admitted before the first removal, as every make is (the
+ *    host's admit_take): a refusal the removal's contract can decide before
+ *    removing (a sealed head, a static atom, a name the space may not
+ *    spell) is answered there and changes nothing.  The store holds the same
+ *    occurrences in the same positions, so a later read or `once` chooses as
+ *    it chose before the refused firing.
+ *  - Validation, admission and the removals read one version of the store:
+ *    the revision of each space the firing reads or takes from is noted as
+ *    the commit begins and checked at the first removal, so an admission
+ *    cannot change the store between the two unnoticed.
+ *  - A removal the host refuses or fails after its admission (an allocation,
+ *    a store that cannot be made ready, a host without an admission) adds
+ *    back the copies the commit took before it, in the order they left, and
+ *    the firing answers the error: the store holds the same atoms, the
+ *    restored copies after the atoms that stayed.  Their positions are not
+ *    restored.
+ *  - The copies go back through the host's add-atom, which is no part of the
+ *    removal's admission and can refuse or fail in turn (a contract that
+ *    admits an atom's removal and not its addition, a write the store
+ *    cannot make): nothing reserved before the first removal covers that,
+ *    so the undo is not made infallible.  A copy that does not go back is
+ *    never dropped silently: the firing answers (Error TEMPLATE
+ *    (TransformUndoIncomplete CAUSE (lost (SPACE ATOM COPIES) ...) (left
+ *    ...))), CAUSE the error it met, and each lost atom named with its
+ *    space and its copies (tf_undo_incomplete). */
 static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool publications_owned) {
+    /* The store the firing was validated on is the store its takes are
+     * admitted on and removed from: each space it reads or takes from is
+     * noted as the commit begins, nothing having run since the validation,
+     * and must stand unchanged at the first removal. */
+    uint64_t noted_inline[8];
+    uint64_t *noted = g->len <= sizeof(noted_inline) / sizeof(noted_inline[0])
+        ? noted_inline
+        : arena_alloc(f->answer_arena, sizeof(*noted) * g->len);
+    if (!noted)
+        return f->effects ? TF_ERROR : TF_FAIL;
+    for (size_t i = 0u; i < g->len; i++)
+        noted[i] = space_revision(g->groups[i].entry->space);
     if (!tf_spend(f))
         return TF_INTERRUPTED;
     Atom *basis = fp->extension_basis;
@@ -2888,7 +2992,33 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
             }
         }
     }
+    /* The takes commit together: each is admitted before any is removed, so
+     * a take the removal's contract refuses leaves the store as it was, and
+     * the firing answers that refusal as remove-atom answers it. */
+    for (size_t i = 0u; f->host->admit_take && i < g->len; i++) {
+        const TfGroup *take = &g->groups[i];
+        if (take->entry->access != TF_TAKE)
+            continue;
+        Atom *refusal = f->host->admit_take(
+            f->host->context, take->entry->space_ref, taken[i]);
+        if (refusal) {
+            f->error = refusal;
+            return TF_ERROR;
+        }
+    }
     if (!tf_note_selected(f, fp)) return TF_ERROR;
+    /* Nothing since the validation may have written a space the firing
+     * reads or takes from: an admission that did (code run to find a space,
+     * say) leaves a store the firing was not validated on, and the firing
+     * answers that instead of removing from it. */
+    for (size_t i = 0u; i < g->len; i++) {
+        if (space_revision(g->groups[i].entry->space) != noted[i]) {
+            f->error = atom_error(
+                f->answer_arena, f->template_atom,
+                atom_symbol(f->answer_arena, "TransformReadViewInvalidated"));
+            return TF_ERROR;
+        }
+    }
     f->effects = true;
     for (size_t i = 0u; i < g->len; i++) {
         TfGroup *take = &g->groups[i];
@@ -2913,8 +3043,11 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
             refused = true; /* a host whose programs take supplies take_atom */
         }
         if (error || refused) {
-            tf_restore_taken(f, g, taken, i, done);
-            if (error)
+            TfUndone lost = {0};
+            tf_restore_taken(f, g, taken, i, done, &lost);
+            if (lost.len)
+                f->error = tf_undo_incomplete(f, error, &lost, NULL);
+            else if (error)
                 f->error = error;
             return TF_ERROR;
         }
@@ -2943,9 +3076,12 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
  * The MADE atoms it made leave the destination again, newest first, each
  * one copy that is that atom, and the copies it took are added back in the
  * order they left: the store holds the atoms it held, the restored copies
- * after the atoms that stayed.  A step the host refuses in turn is left out,
- * and the firing's own error stands. */
-static void tf_unmake(TfFire *f, Atom *fired, size_t made) {
+ * after the atoms that stayed.  A step the host refuses in turn cannot be
+ * forced: a made atom the destination does not give up is noted in LEFT, a
+ * copy its space does not take back in LOST, and the firing's error then
+ * names them (tf_undo_incomplete). */
+static void tf_unmake(TfFire *f, Atom *fired, size_t made, TfUndone *lost,
+                      TfUndone *left) {
     const CettaTransformHost *host = f->host;
     Atom *destination = f->destination->space_ref;
     bool split = f->destination->split;
@@ -2961,14 +3097,24 @@ static void tf_unmake(TfFire *f, Atom *fired, size_t made) {
             Atom *error = host->dialect == CETTA_TRANSFORM_DIALECT_HE || !host->take_atom
                 ? host->remove_atom(host->context, destination, atom)
                 : host->take_atom(host->context, destination, atom, 1u);
-            unmade += error ? 0u : 1u;
+            if (error)
+                tf_undone_note(f, left, made, destination, atom, 1u);
+            else
+                unmade++;
         }
     }
     const TfDestination *d = f->destination;
-    for (size_t i = 0u; i < d->taken_len; i++)
-        for (size_t k = 0u; k < d->taken[i].copies; k++, copies++)
-            restored += host->add_atom(host->context, d->taken[i].space_ref,
-                                       d->taken[i].atom) ? 0u : 1u;
+    for (size_t i = 0u; i < d->taken_len; i++) {
+        size_t back = 0u;
+        for (size_t k = 0u; k < d->taken[i].copies; k++)
+            back += host->add_atom(host->context, d->taken[i].space_ref,
+                                   d->taken[i].atom) ? 0u : 1u;
+        copies += d->taken[i].copies;
+        restored += back;
+        if (back < d->taken[i].copies)
+            tf_undone_note(f, lost, d->taken_len, d->taken[i].space_ref,
+                           d->taken[i].atom, d->taken[i].copies - back);
+    }
     if (transform_trace())
         fprintf(stderr, "[transform] make refused: %zu of %zu made atoms removed, "
                 "%zu of %zu taken copies restored\n", unmade, made, restored, copies);
@@ -3494,8 +3640,10 @@ static CettaTransformOutcome tf_fire_execute(
                 Atom *part = destination.split ? instance->expr.elems[k] : instance;
                 Atom *error = host->add_atom(host->context, destination.space_ref, part);
                 if (error) {
-                    tf_unmake(&f, fired, made);
-                    f.error = error;
+                    TfUndone lost = {0}, left = {0};
+                    tf_unmake(&f, fired, made, &lost, &left);
+                    f.error = lost.len || left.len
+                        ? tf_undo_incomplete(&f, error, &lost, &left) : error;
                     status = TF_ERROR;
                 }
             }

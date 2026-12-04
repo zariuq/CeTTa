@@ -393,6 +393,13 @@ void space_match_backend_note_swap_remove(Space *s, CettaIndex removed_row,
                                           AtomId removed_id,
                                           CettaIndex moved_from,
                                           AtomId moved_id);
+/* The occurrence stored at RAW, which held OLD_ID, holds NEW_ID now, and no
+ * other occurrence moved.  Each native index that follows occurrences by
+ * their place drops the one and takes the other there; an index that cannot
+ * is left for its next reader to build again.  Any other engine's indexes
+ * are left to be rebuilt, as after a removal. */
+void space_match_backend_note_replace(Space *s, CettaIndex raw,
+                                      AtomId old_id, AtomId new_id);
 SpaceBackendBatchResult
 space_match_backend_transport_stable_occurrence_coordinates(
     Space *s, const SpaceStableOccurrenceTransport *transport);

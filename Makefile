@@ -807,6 +807,7 @@ SRC += src/library_proc.c
 SRC += src/library_fs.c
 SRC += src/transform_tcalc.c
 SRC += src/term_equality.c
+SRC += src/term_parts.c src/space_parts.c
 SRC += src/transform_options.c
 SRC += src/tmetta_compile.c src/tmetta_vm.c src/tmetta_answers.c
 SRC += src/petta_priority_heap.c
@@ -19285,6 +19286,7 @@ NORMAL_TEST_TARGETS := \
 	test-transform-he \
 	test-transform-profiles \
 	test-term-equality \
+	test-store-addresses \
 	test-language-versions \
 	test-prime-normal-fixtures \
 	test-prepared-bound-heads \
@@ -51047,7 +51049,18 @@ test-petta-transform test-all: test-transform-fuel
 # profiles, and with the authored libraries (tests/reference's HE library,
 # lib_transform_swi and lib_transform_specs); a host refusal at each removal
 # call a commit makes, and at each addition a firing into a space makes,
-# leaves the store as it was.
+# leaves the store holding the atoms it held.
+# A take that remove-atom's contract refuses, or a make that add-atom's
+# refuses (the transform_commit_refusal fixtures: a sealed head in the store
+# and in the destination), is refused before the first removal and changes
+# nothing: the store holds the same occurrences in the same positions and
+# the next `once` chooses as before.  Every route answers these fixtures
+# alike: natively on both engines, and the authored libraries, which ask the
+# host each write's refusal before the first (__cetta_lib_transform_admit).
+# An undo the host refuses in turn (a copy it does not take back, a made
+# atom it does not give up) is named in the firing's error, with the error
+# the firing met, and the store differs from the one the firing found by
+# exactly the atoms named.
 TRANSFORM_COMMIT_FAULT_TEST = runtime/test_transform_commit_faults-$(EMBED_TAG)
 $(TRANSFORM_COMMIT_FAULT_TEST): tests/support/test_transform_commit_faults.c src/embedding.c $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS)
 	@set -eu; \
@@ -51059,37 +51072,74 @@ $(TRANSFORM_COMMIT_FAULT_TEST): tests/support/test_transform_commit_faults.c src
 test-transform-commit: $(BIN) $(TRANSFORM_COMMIT_FAULT_TEST) \
 		tests/he/transform_commit.metta tests/he/transform_commit.expected \
 		tests/petta/transform_commit.metta tests/petta/transform_commit.expected \
+		tests/he/transform_commit_refusal.metta tests/he/transform_commit_refusal.expected \
+		tests/petta/transform_commit_refusal.metta tests/petta/transform_commit_refusal.expected \
 		tests/reference/lib_transform_he.metta lib/petta/lib_transform_swi.metta \
 		lib/petta/lib_transform_specs.metta
 	@$(call cetta_exec,./$(TRANSFORM_COMMIT_FAULT_TEST))
 	@set -eu; for engine in direct tcalc; do for receipts in 0 1; do for reference in 0 1; do \
 		run="CETTA_TRANSFORM_ENGINE=$$engine CETTA_TRANSFORM_TCALC_RECEIPTS=$$receipts CETTA_TRANSFORM_CURSOR_REFERENCE=$$reference"; \
-		out=runtime/transform_commit-he-$$engine-$$receipts-$$reference.out; \
-		env $$run $(CETTA_BIN_INVOKE) --lang he --profile extended tests/he/transform_commit.metta > $$out 2>&1; \
-		diff -u tests/he/transform_commit.expected $$out; \
-		for profile in stable extended; do \
-			if [ $$profile = extended ]; then flag="--profile extended"; else flag=; fi; \
-			out=runtime/transform_commit-petta-$$profile-$$engine-$$receipts-$$reference.out; \
-			env $$run $(CETTA_BIN_INVOKE) --lang petta $$flag tests/petta/transform_commit.metta > $$out 2>&1; \
-			diff -u tests/petta/transform_commit.expected $$out; \
+		for fixture in transform_commit transform_commit_refusal; do \
+			out=runtime/$$fixture-he-$$engine-$$receipts-$$reference.out; \
+			env $$run $(CETTA_BIN_INVOKE) --lang he --profile extended tests/he/$$fixture.metta > $$out 2>&1; \
+			diff -u tests/he/$$fixture.expected $$out; \
+			for profile in stable extended; do \
+				if [ $$profile = extended ]; then flag="--profile extended"; else flag=; fi; \
+				out=runtime/$$fixture-petta-$$profile-$$engine-$$receipts-$$reference.out; \
+				env $$run $(CETTA_BIN_INVOKE) --lang petta $$flag tests/petta/$$fixture.metta > $$out 2>&1; \
+				diff -u tests/petta/$$fixture.expected $$out; \
+			done; \
 		done; \
 	done; done; done
-	@set -eu; \
-	{ echo '!(import! &self ../tests/reference/lib_transform_he.metta)'; cat tests/he/transform_commit.metta; } \
-		> runtime/transform_commit.reference.metta; \
-	CETTA_TRANSFORM_TRACE=1 $(CETTA_BIN_INVOKE) --lang he runtime/transform_commit.reference.metta \
-		> runtime/transform_commit-he-reference.out 2> runtime/transform_commit-he-reference.trace; \
-	tail -n +2 runtime/transform_commit-he-reference.out | diff -u tests/he/transform_commit.expected -; \
-	! grep -q '^\[transform\]' runtime/transform_commit-he-reference.trace; \
-	for library in lib_transform_swi lib_transform_specs; do \
-		sed -e "s#(library lib_transform)#(library $$library)#" tests/petta/transform_commit.metta \
-			> runtime/transform_commit.$$library.metta; \
-		$(CETTA_BIN_INVOKE) --lang petta runtime/transform_commit.$$library.metta \
-			> runtime/transform_commit-petta-$$library.out 2>&1; \
-		diff -u tests/petta/transform_commit.expected runtime/transform_commit-petta-$$library.out; \
+	@set -eu; for fixture in transform_commit transform_commit_refusal; do \
+		{ echo '!(import! &self ../tests/reference/lib_transform_he.metta)'; cat tests/he/$$fixture.metta; } \
+			> runtime/$$fixture.reference.metta; \
+		CETTA_TRANSFORM_TRACE=1 $(CETTA_BIN_INVOKE) --lang he runtime/$$fixture.reference.metta \
+			> runtime/$$fixture-he-reference.out 2> runtime/$$fixture-he-reference.trace; \
+		tail -n +2 runtime/$$fixture-he-reference.out | diff -u tests/he/$$fixture.expected -; \
+		! grep -q '^\[transform\]' runtime/$$fixture-he-reference.trace; \
+		for library in lib_transform_swi lib_transform_specs; do \
+			sed -e "s#(library lib_transform)#(library $$library)#" tests/petta/$$fixture.metta \
+				> runtime/$$fixture.$$library.metta; \
+			grep -q "(library $$library)" runtime/$$fixture.$$library.metta; \
+			$(CETTA_BIN_INVOKE) --lang petta runtime/$$fixture.$$library.metta \
+				> runtime/$$fixture-petta-$$library.out 2>&1; \
+			diff -u tests/petta/$$fixture.expected runtime/$$fixture-petta-$$library.out; \
+		done; \
 	done
-	@echo "PASS: reads and conditions are checked at the commit, and takes and makes commit together, in HE and PeTTa, on both engines and in the authored libraries"
+	@echo "PASS: reads and conditions are checked at the commit, and takes and makes commit together, in HE and PeTTa, on both engines and in the authored libraries; a refused take or make changes nothing, positions and the next once included, on every route; an undo the host refuses is named in the firing's error"
 test-transform-he test-petta-transform: test-transform-commit
+
+# Addresses in the store (src/term_parts.h, src/space_parts.h,
+# space_replace_occurrence): a part of an atom read and replaced at a path,
+# a batch of edits at paths that are apart, an occurrence that comes to hold
+# its edited atom where it stands, the occurrences that reach a term, and the
+# paths to a term counted without being walked.  The controls: equal parts
+# are one term however built, (pair seed seed) edited at both positions is
+# (pair blue red), paths that are apart commute and comparable ones are
+# refused, a diamond of depth 40 has 2^40 paths and depth 70 overflows,
+# containment is by a real path through adds, removes and edits, two states
+# are two nodes, and a path into an atom holding an opaque value is refused.
+# Paths number ports, an expression's elements after its head, as the
+# addressed rule language's conformance vectors do: a pinned copy of them
+# (tests/support/metagraph_transform_vectors.json) is run as written, its
+# swaps and the paths of its moves; what its moves capture and supply under
+# binders is not covered.  Run again with the containment index built anew
+# at every change of a space, which answers the same.
+STORE_ADDRESSES_TEST = runtime/test_store_addresses-$(EMBED_TAG)
+$(STORE_ADDRESSES_TEST): tests/support/test_store_addresses.c src/embedding.c $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS)
+	@set -eu; \
+	tmp_out=$$(mktemp "runtime/.cetta-store-addresses.XXXXXX"); \
+	trap 'rm -f "$$tmp_out"' EXIT INT TERM; \
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Iinclude -o "$$tmp_out" $< $(EMBED_RUNTIME_OBJ) $(BRIDGE_DEPS) $(LDFLAGS); \
+	mv "$$tmp_out" "$@"
+.PHONY: test-store-addresses
+test-store-addresses: $(STORE_ADDRESSES_TEST) tests/support/metagraph_transform_vectors.json
+	@$(call cetta_exec,./$(STORE_ADDRESSES_TEST)) tests/support/metagraph_transform_vectors.json
+	@set -eu; out=runtime/store_addresses-reference.out; \
+	CETTA_SPACE_CONTAINMENT_REFERENCE=1 $(call cetta_exec,./$(STORE_ADDRESSES_TEST)) \
+		tests/support/metagraph_transform_vectors.json > $$out; \
+	tail -n 1 $$out
 
 .PHONY: test-mm0-textual-corpus-manifest-v1
 test-mm0-textual-corpus-manifest-v1:
