@@ -267,18 +267,19 @@ def prime_data_oracle_lines(output: str) -> list[str]:
     ]
 
 
-def run_three_way_oracle(binary: Path, waist: Path) -> bool:
+def run_three_way_oracle(binary: Path, waist: Path, prime_built: bool) -> bool:
     corpus = WAIST_ORACLE.read_text(encoding="utf-8")
     case_count = len(re.findall(r"ABTWaistOracle\s+s[0-9]+", corpus))
     expected_summary = f"(ABTWaistOracleSummary {case_count} {case_count} 0)"
     if case_count != 13 or corpus.count(expected_summary) != 1:
         raise RuntimeError("ABT waist oracle corpus count or summary drifted")
 
+    # The native C lane reads the corpus under Prime, in a binary built with it.
     native = run_source(
         [str(binary), "--lang", "prime"],
         prime_syntax_data_source(NATIVE_ORACLE_PRELUDE + "\n" + corpus),
         60,
-    )
+    ) if prime_built else None
     canonical = run_source(
         [str(binary), "--profile", "extended", "--lang", "he"],
         mettakernel_waist_for_cetta(waist.read_text(encoding="utf-8"))
@@ -289,13 +290,14 @@ def run_three_way_oracle(binary: Path, waist: Path) -> bool:
         60,
     )
     for lane, completed in (("native C", native), ("CeTTa waist", canonical)):
-        if completed.returncode != 0:
+        if completed is not None and completed.returncode != 0:
             raise RuntimeError(
                 f"{lane} ABT waist oracle exited {completed.returncode}:\n"
                 f"{completed.stderr}{completed.stdout}"
             )
-    native_lines = prime_data_oracle_lines(native.stdout)
     canonical_lines = oracle_lines(canonical.stdout)
+    native_lines = (prime_data_oracle_lines(native.stdout) if native is not None
+                    else canonical_lines)
     if (
         len(native_lines) != case_count + 1
         or native_lines[-1:] != [expected_summary]
@@ -311,7 +313,7 @@ def run_three_way_oracle(binary: Path, waist: Path) -> bool:
     if launcher is None or not petta_waist.is_file():
         print("SKIP: PeTTa shared ABT corpus (set PETTA_ROOT to a PeTTa checkout)")
         print(
-            f"PASS: native C/CeTTa waist shared corpus "
+            f"PASS: {'native C/' if native is not None else ''}CeTTa waist shared corpus "
             f"({case_count}/{case_count} cases)"
         )
         return False
@@ -341,7 +343,7 @@ def run_three_way_oracle(binary: Path, waist: Path) -> bool:
             f"{petta.stderr}{petta.stdout[-4000:]}"
         )
     print(
-        f"PASS: native C/CeTTa waist/PeTTa shared corpus "
+        f"PASS: {'native C/' if native is not None else ''}CeTTa waist/PeTTa shared corpus "
         f"({case_count}/{case_count} cases)"
     )
     return True
@@ -418,7 +420,11 @@ def main() -> int:
     )
     runtime = ROOT / "runtime"
     runtime.mkdir(exist_ok=True)
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
     generated: Path | None = None
+    generated_prime: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
             mode="w", encoding="utf-8", suffix=".metta",
@@ -426,12 +432,6 @@ def main() -> int:
         ) as handle:
             handle.write(source)
             generated = Path(handle.name)
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", suffix=".metta",
-            prefix="abt-differential-prime-data-", dir=runtime, delete=False,
-        ) as handle:
-            handle.write(prime_syntax_data_source(source))
-            generated_prime = Path(handle.name)
         run_lane(
             binary,
             generated,
@@ -439,24 +439,31 @@ def main() -> int:
             expected + 1,
             summary,
         )
-        run_lane(
-            binary, generated_prime, ["--lang", "prime"], expected + 1,
-            summary,
-        )
+        if prime_built:
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", suffix=".metta",
+                prefix="abt-differential-prime-data-", dir=runtime, delete=False,
+            ) as handle:
+                handle.write(prime_syntax_data_source(source))
+                generated_prime = Path(handle.name)
+            run_lane(
+                binary, generated_prime, ["--lang", "prime"], expected + 1,
+                summary,
+            )
     finally:
         if generated is not None:
             generated.unlink(missing_ok=True)
         if generated_prime is not None:
             generated_prime.unlink(missing_ok=True)
 
-    shared_petta_ran = run_three_way_oracle(binary, waist)
+    shared_petta_ran = run_three_way_oracle(binary, waist, prime_built)
     petta_ran = run_petta_replay(waist)
     if shared_petta_ran != petta_ran:
         raise RuntimeError("PeTTa availability changed during the ABT differential")
     suffix = " + PeTTa replay" if petta_ran else ""
     print(
         f"PASS: C/MeTTa ABT differential "
-        f"({expected} assertions x 2 CeTTa lanes{suffix})"
+        f"({expected} assertions x {2 if prime_built else 1} CeTTa lanes{suffix})"
     )
     return 0
 

@@ -55,6 +55,7 @@
 (memo "orda" "hl:orda" dag "proved" "orda is a function of an interned binder environment and two interned terms: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection")
 (memo "inst" "hl:inst" "proved" "inst is a function of an interned instantiation and an interned term: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection")
 (memo "vsubst recursion" "hl:vsubst-rec" dag "proved" "vsubst-rec is a function of an interned substitution and an interned term: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection")
+(memo "vfree_in" "hl:vfree-in" dag "proved" "vfree-in is a function of two interned terms: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection")
 (memo "type_subst" "hl:type-subst" "proved" "type_subst is a function of an interned instantiation and an interned type: memo_sound, memo2_sound; trusted: rc_memo.c is the model, cleared before every collection")
 
 ; laws

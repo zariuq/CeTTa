@@ -311,6 +311,7 @@ bool eval_type_stamp_atom_epoch(const Space *space, const Atom *atom,
                                 uint32_t *arena, uint64_t *epoch)
     __attribute__((weak));
 CettaLanguageId eval_current_language_id(void) __attribute__((weak));
+CettaLanguageId eval_set_active_language_id(CettaLanguageId next) __attribute__((weak));
 /* The error a minimal instruction answers for arguments outside `expected`:
  * (Error <call> "expected: <expected>, found: <call>"). */
 Atom *cetta_call_signature_error(Arena *a, Atom *call, const char *expected);

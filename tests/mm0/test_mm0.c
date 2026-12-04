@@ -160,6 +160,363 @@ static Mm0Theory *load_hol(const char *mmb_path, const char *spec_path) {
     mm0_theory_free(t);
     free(extra);
 
+    /* mm0.md syntax repairs, byte-level blanks/UTF-8 front end, and unsupported commands */
+    {
+        /* Helper lambda-style checks via local macro */
+        #define CHECK_SPEC_CASE(buf, blen, want_st, want_sub, label) do { \
+            Mm0Theory *ct_ = mm0_theory_new(); \
+            Mm0Error ce_ = {0}; \
+            const char *sub_ = (want_sub); \
+            Mm0Status cs_ = mm0_load_mmb(ct_, mmb, mlen, (buf), (blen), NULL, &ce_); \
+            CHECK(cs_ == (want_st) && (sub_ == NULL || (ce_.reason && strstr(ce_.reason, sub_) != NULL)), \
+                  "%s (got %s: %s)", (label), mm0_status_name(cs_), ce_.reason ? ce_.reason : "(none)"); \
+            mm0_theory_free(ct_); \
+        } while (0)
+
+        /* 1. Sort modifiers out of order and repeated */
+        const char *old_sort = "strict provable sort wff;";
+        const char *hit_sort = strstr((const char *)spec, old_sort);
+        CHECK(hit_sort != NULL, "hol.mm0 has strict provable sort wff");
+        if (hit_sort) {
+            size_t pre = (size_t)(hit_sort - (const char *)spec);
+            size_t suf = slen - pre - strlen(old_sort);
+            const char *rep_order = "provable strict sort wff;";
+            char *b1 = malloc(pre + strlen(rep_order) + suf + 1);
+            memcpy(b1, spec, pre);
+            memcpy(b1 + pre, rep_order, strlen(rep_order));
+            memcpy(b1 + pre + strlen(rep_order), hit_sort + strlen(old_sort), suf);
+            CHECK_SPEC_CASE(b1, pre + strlen(rep_order) + suf, MM0_REFUSED,
+                            "sort modifiers out of order or repeated", "spec sort modifiers out of order refused");
+            free(b1);
+
+            const char *rep_dup = "strict strict provable sort wff;";
+            char *b2 = malloc(pre + strlen(rep_dup) + suf + 1);
+            memcpy(b2, spec, pre);
+            memcpy(b2 + pre, rep_dup, strlen(rep_dup));
+            memcpy(b2 + pre + strlen(rep_dup), hit_sort + strlen(old_sort), suf);
+            CHECK_SPEC_CASE(b2, pre + strlen(rep_dup) + suf, MM0_REFUSED,
+                            "sort modifiers out of order or repeated", "spec repeated sort modifier refused");
+            free(b2);
+        }
+
+        /* 2. Leading zero in precedence (prec 01) */
+        const char *old_prec = "prec 1;";
+        const char *hit_prec = strstr((const char *)spec, old_prec);
+        CHECK(hit_prec != NULL, "hol.mm0 has prec 1;");
+        if (hit_prec) {
+            size_t pre = (size_t)(hit_prec - (const char *)spec);
+            size_t suf = slen - pre - strlen(old_prec);
+            const char *rep_prec = "prec 01;";
+            char *bp = malloc(pre + strlen(rep_prec) + suf + 1);
+            memcpy(bp, spec, pre);
+            memcpy(bp + pre, rep_prec, strlen(rep_prec));
+            memcpy(bp + pre + strlen(rep_prec), hit_prec + strlen(old_prec), suf);
+            CHECK_SPEC_CASE(bp, pre + strlen(rep_prec) + suf, MM0_REFUSED,
+                            "leading zero", "spec leading zero in precedence refused");
+            free(bp);
+        }
+
+        /* 3. Identifier character as delimiter */
+        {
+            const char *pfx = "delimiter $ b $;\n";
+            char *bd = malloc(strlen(pfx) + slen);
+            memcpy(bd, pfx, strlen(pfx));
+            memcpy(bd + strlen(pfx), spec, slen);
+            CHECK_SPEC_CASE(bd, strlen(pfx) + slen, MM0_REFUSED,
+                            "delimiter must not be an identifier character", "spec identifier delimiter refused");
+            free(bd);
+        }
+
+        /* 4. Stray keywords after last statement */
+        {
+            const char *tail_max = "\nmax\n";
+            char *bm = malloc(slen + strlen(tail_max));
+            memcpy(bm, spec, slen);
+            memcpy(bm + slen, tail_max, strlen(tail_max));
+            CHECK_SPEC_CASE(bm, slen + strlen(tail_max), MM0_REFUSED,
+                            "invalid command keyword", "spec stray trailing keyword max refused");
+            free(bm);
+
+            const char *tail_prec = "\nprec\n";
+            char *bpr = malloc(slen + strlen(tail_prec));
+            memcpy(bpr, spec, slen);
+            memcpy(bpr + slen, tail_prec, strlen(tail_prec));
+            CHECK_SPEC_CASE(bpr, slen + strlen(tail_prec), MM0_REFUSED,
+                            "invalid command keyword", "spec stray trailing keyword prec refused");
+            free(bpr);
+        }
+
+        /* 5. Byte-level blanks and UTF-8 front end */
+        {
+            static const struct { const char *name; const char *bytes; size_t blen; const char *sub; } bad_bytes[] = {
+                {"spec NUL byte refused", "\0", 1, "Null character"},
+                {"spec tab byte refused", "\t", 1, "forbidden whitespace"},
+                {"spec CR byte refused", "\r", 1, "forbidden whitespace"},
+                {"spec FF byte refused", "\f", 1, "forbidden whitespace"},
+                {"spec VT byte refused", "\v", 1, "forbidden whitespace"},
+                {"spec invalid UTF-8 0xFF refused", "-- \xff\n", 5, "invalid UTF-8"},
+                {"spec overlong UTF-8 refused", "-- \xc0\xaf\n", 6, "invalid UTF-8"},
+                {"spec UTF-8 surrogate refused", "-- \xed\xa0\x80\n", 7, "invalid UTF-8"},
+            };
+            for (size_t i = 0; i < sizeof bad_bytes / sizeof bad_bytes[0]; ++i) {
+                char *bb = malloc(slen + bad_bytes[i].blen);
+                memcpy(bb, spec, slen);
+                memcpy(bb + slen, bad_bytes[i].bytes, bad_bytes[i].blen);
+                CHECK_SPEC_CASE(bb, slen + bad_bytes[i].blen, MM0_MALFORMED,
+                                bad_bytes[i].sub, bad_bytes[i].name);
+                free(bb);
+            }
+            /* Positive control: valid multi-byte UTF-8 inside a comment is accepted */
+            const char *good_utf8 = "-- valid UTF-8: \xc3\xa9 \xe2\x8a\xa2 \xf0\x9d\x90\x80\n";
+            size_t glen = strlen(good_utf8);
+            char *bg = malloc(slen + glen);
+            memcpy(bg, spec, slen);
+            memcpy(bg + slen, good_utf8, glen);
+            CHECK_SPEC_CASE(bg, slen + glen, MM0_OK, NULL, "spec valid UTF-8 comment accepted");
+            free(bg);
+        }
+
+        /* 6. Unsupported input, output, and import statements */
+        {
+            const char *imp = "import \"other.mm0\";\n";
+            char *bi = malloc(strlen(imp) + slen);
+            memcpy(bi, imp, strlen(imp));
+            memcpy(bi + strlen(imp), spec, slen);
+            CHECK_SPEC_CASE(bi, strlen(imp) + slen, MM0_UNSUPPORTED,
+                            "import statements", "spec import refused as unsupported");
+            free(bi);
+
+            const char *inp = "input string: $ a $;\n";
+            char *bin = malloc(strlen(inp) + slen);
+            memcpy(bin, inp, strlen(inp));
+            memcpy(bin + strlen(inp), spec, slen);
+            CHECK_SPEC_CASE(bin, strlen(inp) + slen, MM0_UNSUPPORTED,
+                            "input and output", "spec input refused as unsupported");
+            free(bin);
+
+            const char *outp = "output string: $ a $;\n";
+            char *bout = malloc(strlen(outp) + slen);
+            memcpy(bout, outp, strlen(outp));
+            memcpy(bout + strlen(outp), spec, slen);
+            CHECK_SPEC_CASE(bout, strlen(outp) + slen, MM0_UNSUPPORTED,
+                            "input and output", "spec output refused as unsupported");
+            free(bout);
+        }
+
+        /* 7. Phase D.0 mm0.md secondary-parsing tightenings:
+         *    (1) lv tracking for infix left operands (`$ [ P ] -> A $` refused; `$ A -> [ P ] $` accepted),
+         *    (2) exact role disjointness (prefix/notation head vs infix/infixy, declared const as var),
+         *    (3) ab check on bound arguments and coercion parameters. */
+        {
+            /* Helper: replace first occurrence of needle in spec with rep */
+            #define REPLACE_ONCE(needle, rep, out_buf, out_len) do { \
+                const char *hit_ = strstr((const char *)spec, (needle)); \
+                CHECK(hit_ != NULL, "hol.mm0 contains %s", (needle)); \
+                if (hit_) { \
+                    size_t pre_ = (size_t)(hit_ - (const char *)spec); \
+                    size_t nlen_ = strlen(needle); \
+                    size_t rlen_ = strlen(rep); \
+                    size_t suf_ = slen - pre_ - nlen_; \
+                    (out_len) = pre_ + rlen_ + suf_; \
+                    (out_buf) = malloc((out_len) + 1); \
+                    memcpy((out_buf), spec, pre_); \
+                    memcpy((out_buf) + pre_, (rep), rlen_); \
+                    memcpy((out_buf) + pre_ + rlen_, hit_ + nlen_, suf_); \
+                } else { (out_buf) = NULL; (out_len) = 0; } \
+            } while (0)
+
+            /* (1) lv tracking for infix left operand: closed prec-25 notation `[ P ]` on LHS of prec-25 infixr `->` */
+            {
+                const char *anchor =
+                    "term tydef: term > type;\n"
+                    "term abs: term > term;\n"
+                    "term rep: term > term;\n"
+                    "axiom absT (G: wff) (A: type) (P t: term):\n"
+                    "  $ T |- P: A -> bool $ > $ G |- P @ t $ >\n"
+                    "  $ G |- abs P: A -> tydef P $;";
+                const char *bad_lhs =
+                    "term tydef: term > type;\n"
+                    "notation tydef (a: term): type = ($[$:25) a ($]$:0);\n"
+                    "term abs: term > term;\n"
+                    "term rep: term > term;\n"
+                    "axiom absT (G: wff) (A: type) (P t: term):\n"
+                    "  $ T |- P: A -> bool $ > $ G |- P @ t $ >\n"
+                    "  $ G |- abs P: [ P ] -> A $;";
+                const char *good_rhs =
+                    "term tydef: term > type;\n"
+                    "notation tydef (a: term): type = ($[$:25) a ($]$:0);\n"
+                    "term abs: term > term;\n"
+                    "term rep: term > term;\n"
+                    "axiom absT (G: wff) (A: type) (P t: term):\n"
+                    "  $ T |- P: A -> bool $ > $ G |- P @ t $ >\n"
+                    "  $ G |- abs P: A -> [ P ] $;";
+                char *b1 = NULL, *b2 = NULL;
+                size_t l1 = 0, l2 = 0;
+                REPLACE_ONCE(anchor, bad_lhs, b1, l1);
+                if (b1) {
+                    CHECK_SPEC_CASE(b1, l1, MM0_REFUSED, "infix left operand, precedence mismatch",
+                                    "spec D.0 (1) closed prec-25 notation on LHS of prec-25 infixr refused");
+                    free(b1);
+                }
+                REPLACE_ONCE(anchor, good_rhs, b2, l2);
+                if (b2) {
+                    CHECK_SPEC_CASE(b2, l2, MM0_OK, NULL,
+                                    "spec D.0 (1) closed prec-25 notation on RHS of prec-25 infixr accepted");
+                    free(b2);
+                }
+            }
+
+            /* (2) Exact role disjointness: prefix head vs infix, infix vs notation head,
+             *     prefix head vs infixy, infixy vs notation head, declared constant as var */
+            {
+                const char *im_line = "term im: wff > wff > wff; infixr im: $|-$ prec 0;";
+                const char *bad_pi = "term im: wff > wff > wff; infixr im: $|-$ prec 0;\nprefix im: $|-$ prec 0;";
+                char *b1 = NULL; size_t l1 = 0;
+                REPLACE_ONCE(im_line, bad_pi, b1, l1);
+                if (b1) {
+                    CHECK_SPEC_CASE(b1, l1, MM0_REFUSED, "token role conflict",
+                                    "spec D.0 (2a) prefix head colliding with infix refused");
+                    free(b1);
+                }
+
+                const char *lam_line = "notation lam {x: term} (t: type) (e: term x): term =\n  ($\\$:20) x ($:$:2) t ($.$:0) e;";
+                const char *bad_ip = "notation lam {x: term} (t: type) (e: term x): term =\n  ($\\$:20) x ($:$:2) t ($.$:0) e;\ninfixr app: $\\$ prec 20;";
+                char *b2 = NULL; size_t l2 = 0;
+                REPLACE_ONCE(lam_line, bad_ip, b2, l2);
+                if (b2) {
+                    CHECK_SPEC_CASE(b2, l2, MM0_REFUSED, "token role conflict",
+                                    "spec D.0 (2b) infix colliding with notation head refused");
+                    free(b2);
+                }
+
+                const char *eqc_line = "notation eqc (A: type) (e1 e2: term): term =\n  ($=[$:50) A ($]$:0) e1 ($=$:50) e2;";
+                const char *bad_piny = "notation eqc (A: type) (e1 e2: term): term =\n  ($=[$:50) A ($]$:0) e1 ($=$:50) e2;\nprefix eq: $=$ prec 50;";
+                char *b3 = NULL; size_t l3 = 0;
+                REPLACE_ONCE(eqc_line, bad_piny, b3, l3);
+                if (b3) {
+                    CHECK_SPEC_CASE(b3, l3, MM0_REFUSED, "token role conflict",
+                                    "spec D.0 (2c) prefix head colliding with infixy constant refused");
+                    free(b3);
+                }
+
+                const char *bad_inyp = "notation eqc (A: type) (e1 e2: term): term =\n  ($=[$:50) A ($]$:0) e1 ($\\$:20) e2;";
+                char *b4 = NULL; size_t l4 = 0;
+                REPLACE_ONCE(eqc_line, bad_inyp, b4, l4);
+                if (b4) {
+                    CHECK_SPEC_CASE(b4, l4, MM0_REFUSED, "token role conflict",
+                                    "spec D.0 (2d) infixy constant colliding with notation head refused");
+                    free(b4);
+                }
+
+                const char *id_line = "axiom id (P: wff): $ P |- P $;";
+                const char *bad_cvar = "infixl an: $tok_const$ prec 1;\naxiom id (tok_const: wff): $ tok_const |- tok_const $;";
+                char *b5 = NULL; size_t l5 = 0;
+                REPLACE_ONCE(id_line, bad_cvar, b5, l5);
+                if (b5) {
+                    CHECK_SPEC_CASE(b5, l5, MM0_REFUSED, "unrecognized token",
+                                    "spec D.0 (2e) declared notation constant as variable refused");
+                    free(b5);
+                }
+            }
+
+            /* (3) ab check on bound arguments and coercion parameters */
+            {
+                const char *lamt_line = "$ G; x: A |- t: B $ > $ G |- \\ x: A. t: A -> B $;";
+                const char *bad_reg_arg = "$ G; x: A |- t: B $ > $ G |- \\ t: A. t: A -> B $;";
+                const char *bad_app_arg = "$ G; x: A |- t: B $ > $ G |- \\ (x @ t): A. t: A -> B $;";
+                char *b1 = NULL, *b2 = NULL; size_t l1 = 0, l2 = 0;
+                REPLACE_ONCE(lamt_line, bad_reg_arg, b1, l1);
+                if (b1) {
+                    CHECK_SPEC_CASE(b1, l1, MM0_REFUSED, "expecting bound variable",
+                                    "spec D.0 (3a) regular variable passed for bound binder refused");
+                    free(b1);
+                }
+                REPLACE_ONCE(lamt_line, bad_app_arg, b2, l2);
+                if (b2) {
+                    CHECK_SPEC_CASE(b2, l2, MM0_REFUSED, "expecting bound variable",
+                                    "spec D.0 (3b) compound expression passed for bound binder refused");
+                    free(b2);
+                }
+
+                /* Coercion whose single parameter is bound `{x: s0}` -> refused with coercion type mismatch */
+                static const unsigned char bcoe_mmb[92] = {
+                    0x4d, 0x4d, 0x30, 0x42, 0x01, 0x02, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    0x30, 0x00, 0x00, 0x00, 0x38, 0x00, 0x00, 0x00, 0x48, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    0x01, 0x00, 0x01, 0x00, 0x38, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80,
+                    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xc4, 0x05, 0x00, 0x00, 0x00, 0xc4, 0x05, 0x00,
+                    0x00, 0x00, 0xc5, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+                };
+                const char *bcoe_ok_spec = "sort s0; sort s1; term f {x: s0}: s1;\n";
+                const char *bcoe_bad_spec = "sort s0; sort s1; term f {x: s0}: s1; coercion f: s0 > s1;\n";
+                Mm0Theory *ct_ok = mm0_theory_new();
+                Mm0Error ce_ok = {0};
+                Mm0Status cs_ok = mm0_load_mmb(ct_ok, bcoe_mmb, sizeof bcoe_mmb,
+                                               bcoe_ok_spec, strlen(bcoe_ok_spec), NULL, &ce_ok);
+                CHECK(cs_ok == MM0_OK, "spec D.0 (3c) bound unary term without coercion accepted (%s: %s)",
+                      mm0_status_name(cs_ok), ce_ok.reason ? ce_ok.reason : "(none)");
+                mm0_theory_free(ct_ok);
+
+                Mm0Theory *ct_bad = mm0_theory_new();
+                Mm0Error ce_bad = {0};
+                Mm0Status cs_bad = mm0_load_mmb(ct_bad, bcoe_mmb, sizeof bcoe_mmb,
+                                                bcoe_bad_spec, strlen(bcoe_bad_spec), NULL, &ce_bad);
+                CHECK(cs_bad == MM0_REFUSED && ce_bad.reason && strstr(ce_bad.reason, "coercion type mismatch") != NULL,
+                      "spec D.0 (3d) coercion with bound parameter refused (got %s: %s)",
+                      mm0_status_name(cs_bad), ce_bad.reason ? ce_bad.reason : "(none)");
+                mm0_theory_free(ct_bad);
+
+                /* D.3a binder tightenings matching mm0.md */
+                {
+                    /* (1) '._' dummy blank identifier refused */
+                    const char *eqc_def = "def eqc (A: type) (e1 e2: term): term = $ eq A @ e1 @ e2 $;";
+                    const char *bad_dot_blank = "def eqc (A: type) (e1 e2: term) (._: type): term = $ eq A @ e1 @ e2 $;";
+                    char *bd1 = NULL; size_t ld1 = 0;
+                    REPLACE_ONCE(eqc_def, bad_dot_blank, bd1, ld1);
+                    if (bd1) {
+                        CHECK_SPEC_CASE(bd1, ld1, MM0_REFUSED, "expecting an identifier, not '_'",
+                                        "spec D.3a (1) '._' dummy blank refused");
+                        free(bd1);
+                    }
+
+                    /* (2) '{_: s}' blank bound binder outside def refused */
+                    const char *blank_bound_spec = "sort s0; sort s1; term f {_: s0}: s1;\n";
+                    Mm0Theory *ct_bb = mm0_theory_new();
+                    Mm0Error ce_bb = {0};
+                    Mm0Status cs_bb = mm0_load_mmb(ct_bb, bcoe_mmb, sizeof bcoe_mmb,
+                                                   blank_bound_spec, strlen(blank_bound_spec), NULL, &ce_bb);
+                    CHECK(cs_bb == MM0_REFUSED && ce_bb.reason &&
+                          strstr(ce_bb.reason, "expecting an identifier, not '_'") != NULL,
+                          "spec D.3a (2) blank bound binder outside def refused (got %s: %s)",
+                          mm0_status_name(cs_bb), ce_bb.reason ? ce_bb.reason : "(none)");
+                    mm0_theory_free(ct_bb);
+
+                    /* (3) empty variable group '(: s)' after hypothesis refused (and had_hyp preserved) */
+                    const char *syl_line = "axiom syl (P Q R: wff): $ P |- Q $ > $ Q |- R $ > $ P |- R $;";
+                    const char *bad_empty_after_hyp =
+                        "axiom syl (P Q R: wff) (h1: $ P |- Q $) (: wff) (h2: $ Q |- R $): $ P |- R $;";
+                    const char *bad_var_after_empty_after_hyp =
+                        "axiom syl (P Q: wff) (h1: $ P |- Q $) (: wff) (R: wff) (h2: $ Q |- R $): $ P |- R $;";
+                    char *bd3a = NULL, *bd3b = NULL; size_t ld3a = 0, ld3b = 0;
+                    REPLACE_ONCE(syl_line, bad_empty_after_hyp, bd3a, ld3a);
+                    if (bd3a) {
+                        CHECK_SPEC_CASE(bd3a, ld3a, MM0_REFUSED, "hypotheses must follow variables",
+                                        "spec D.3a (3a) empty variable group after hypothesis refused");
+                        free(bd3a);
+                    }
+                    REPLACE_ONCE(syl_line, bad_var_after_empty_after_hyp, bd3b, ld3b);
+                    if (bd3b) {
+                        CHECK_SPEC_CASE(bd3b, ld3b, MM0_REFUSED, "hypotheses must follow variables",
+                                        "spec D.3a (3b) variable group after empty group after hypothesis refused");
+                        free(bd3b);
+                    }
+                }
+            }
+            #undef REPLACE_ONCE
+        }
+        #undef CHECK_SPEC_CASE
+    }
+
     free(mmb);
     free(spec);
     return th;
@@ -283,6 +640,25 @@ static void hol_semantic(Mm0Theory *th) {
     mm0_row_hyp(d, 0, NULL, &r1);
     st = mm0_row_conv(d, &back, r1, NULL, &r2);
     CHECK(st == MM0_REFUSED, "reversed conversion refused");
+    mm0_decl_free(d);
+
+    /* out-of-range parent row indices at exact boundary (parent == nrows) */
+    d = mm0_decl_new(th, NULL);
+    mm0_decl_binder(d, "P", wff, false, NULL, 0);
+    P = mm0_decl_var(d, 0);
+    Mm0Conv c_p;
+    mm0_conv_refl(d, P, &c_p);
+    CHECK(mm0_row_conv(d, &c_p, 0, NULL, &r1) == MM0_MALFORMED, "conv parent row at nrows refused");
+    mm0_decl_free(d);
+
+    d = mm0_decl_new(th, NULL);
+    mm0_decl_binder(d, "P", wff, false, NULL, 0);
+    P = mm0_decl_var(d, 0);
+    Mm0Node *d_id[] = {P}, *d_ian[] = {P, P, P};
+    mm0_row_thm(d, thm_of(th, "id"), d_id, 1, NULL, 0, NULL, &r1);
+    uint32_t oob[] = {r1, 1};
+    CHECK(mm0_row_thm(d, thm_of(th, "ian"), d_ian, 3, oob, 2, NULL, &r2) == MM0_MALFORMED,
+          "thm parent row at nrows refused");
     mm0_decl_free(d);
 }
 

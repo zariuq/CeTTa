@@ -66,7 +66,10 @@ def main():
         return result.stdout
 
     prefix = "!(import! &self fs)\n!(import! &self system)\n"
-    for language in args.language or ("he", "petta", "prime"):
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
+    for language in args.language or ("he", "petta") + (("prime",) if prime_built else ()):
         staged, published = output / f"{language}-staged", output / f"{language}-published"
         staged.write_bytes(b"new\x00content")
         staged.chmod(0o640)

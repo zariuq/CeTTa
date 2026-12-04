@@ -8,7 +8,7 @@ from test_composable_syntax_v1 import form, lets, text
 from test_lbnf_values_v1 import headed
 from module_chainer_v1 import export_rules
 from test_module_values_v1 import HOSTILE_CONSTRUCTORS, list_value, pattern, reader_load, rows
-from test_parser_artifacts_v1 import run, run_file
+from test_parser_artifacts_v1 import run, run_file, prime_built
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -369,7 +369,7 @@ def main():
     args = parser.parse_args()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    for language in args.language or ("he", "petta", "prime"):
+    for language in args.language or ("he", "petta") + (("prime",) if prime_built(args.cetta.resolve()) else ()):
         if not args.composed_only:
             controls(args.cetta.resolve(), language, output)
             handoff_example(args.cetta.resolve(), language, output)

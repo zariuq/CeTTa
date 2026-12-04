@@ -914,8 +914,8 @@ does not declare, `List`, `Vector`, `Answer`) has atoms.
 
 ### The clauses
 
-The program is assembled as `clausesOf` assembles it, from the language's canonical presentation
-(binder names erased, each equation with the binding declaration its binder names give, below):
+The program follows the clause layout of `clausesOf`. The compiler reads binding declarations on
+source rewrites and equations before erasing the binder display names.
 
 * the clause of each rule: its left side matched, a bag's or a set's elements picked from its list
   in turn and its rest wrapped; its premises as goals (a step premise's source instantiated at the
@@ -1004,6 +1004,41 @@ as a triple asks them, at the names the left side binds (`exchange_beside_rest`,
 `exchange_with_premise`). Written with
 anonymous binders, the exchange is the capture convention and relates a process only to itself
 (`pi_capture_exchange`).
+
+A forward rewrite can also permute its binders. In `PermutingRule.module`,
+`Start(Nu(^x.Nu(^y.p))) ~> Result(Nu(^y.Nu(^x.p)))` sends the body
+`Out(#0,#1)` to `Out(#1,#0)`. Even in an equation-free presentation the emitted
+step clause asks for the bound-index renaming directly. Binders inside
+the captured body keep their own variables. A nontrivial declaration can
+drop an input variable. Relation guards that only read binder-free patterns
+over inputs captured at depth zero can precede the renaming. Declared uses
+requiring other premise-site transports, a missing binder, or a permutation
+not typed at the redex sorts give a `declaredBinding` refusal naming the rule.
+An ordinary scoped variable-to-variable step carries the original binder
+context into its output when checking the capture convention.
+
+A forward rewrite may declare a metavariable to depend on any distinct subset of its
+capture binders. Before discharging the premises, the step clause strengthens the matched
+value by one `lower` goal for each omitted binder, starting with the highest index. These
+goals also check variables that the right side drops. For example, at capture depth two,
+`Out(#0,#0)` is admitted with dependency `[#0]` and has no match with empty dependencies.
+A body containing only its own inner binders or references to the ambient context can satisfy
+an empty declaration. At repeated input occurrences the declared index list and the capture
+depth must agree.
+
+Each produced occurrence supplies typed indices or constructor expressions in its use context.
+For example, the images `[Join(#0,#1), #0]` for the full input spine send `Out(#0,#1)`
+to `Out(Join(#0,#1),#0)`. The scope clauses lift the strengthened term into the use
+context and instantiate its retained binders. Inner binders protect their own indices.
+An index-only use takes the renaming path. A full input spine adds zero strengthening goals.
+The two orientations of a declared equation still require full input permutations and index renamings.
+
+In authored module text the same computation can be expressed with two ordinary applications:
+`(subst (subst ^x.^y.p b) "Join"(b,a))`, beneath the new binders `a` and `b`.
+The forward checker types each substitution body under an additional declared base sort
+and its argument in the surrounding context. The explicit declaration representation carries
+the computed arguments on the use of `p` itself. The CEK evaluator preserves
+a supplied declaration when it wraps the source rule with its fresh continuation.
 
 **Choice.** A converse reads an instance back to the other side of an equation, and some of that
 side's values the instance leaves open: a variable the orientation drops (Chaos absorbing a process,
@@ -1466,6 +1501,54 @@ queries a relation has its seed run with the atoms its query premises ask, their
 its left side is, so it fires where the relation holds. A library is read theory by theory;
 `CENSUS_LIBRARY` lists directories for imports not beside their modules.
 
+### Ordered answers from separate derivations
+
+Import `lib/tcalc_gslt_cek_occurrences.metta` to query an authored evaluation
+strategy with `(tcalc:cek-answers REQUEST ROUNDS PATH THEORY LIBRARY STRATEGY SORT START)`.
+`first`, `(take N)` and `all` observe returned values in source-contraction
+rounds. Each path contributes an occurrence. Two rules that produce the same
+value therefore give two entries. Branches that need different numbers of
+internal frame transitions reach the same round at equal source depth.
+
+The response `(tcalc:answers VALUES STATUS)` reports `satisfied` when the
+requested quota has been met, `exhausted` after closing every remaining branch,
+and `pending` when further work is outstanding. For a looping branch beside
+two proofs of Answer, taking two can be satisfied while all remains pending.
+The entry accepts closed constructor inputs. A range-restricted first-order
+contraction can have a sequence of positive external query premises. An
+optional final argument supplies an ordered, complete provider snapshot:
+
+```metta
+(closed (LCons ("pick" (LCons "\"Blue\"" LNil))
+        (LCons ("pick" (LCons "\"Red\"" LNil)) LNil)))
+```
+
+Each atom of the snapshot must match a relation name, arity and argument sorts
+inferred from the source module. The provider offers the same finite table for
+every request to that relation. The contraction joins these atoms as actual
+Transform reads and puts their ordinals into its edge in premise order. Thus a
+single rule `pick(x) |- Start ~> Answer` can return Answer twice. Adding a third
+atom identical to the first gives another occurrence. A later `pair(x,y)`
+must agree on the previously bound `x`. Within one source rule the
+lexicographic tuple of ordinals determines the order.
+
+Omitting the snapshot uses an empty external table. With `(open ATOMS)`,
+known values from earlier layers remain available. A request still open
+at the first frontier with a matching query-bearing contraction becomes
+pending. A terminal input can therefore exhaust immediately, and a zero
+quota is already satisfied. Built-in equality, collection
+permutations, binding operations and nested premise proofs requiring
+auxiliary witnesses have separate evidence requirements. The ordinary
+reach query continues to observe distinct endpoints.
+
+MeTTapedia's `QueryOccurrences.derive_exact` recovers the ordered source
+witnesses after erasing provider ordinals. `IndexedQueryCompiler.fires_exact`
+characterizes a Transform firing at specified ordinals.
+`IndexedQuerySaturation.complete_table` reaches all such edges together
+and proves their support closed under further firings. Sorting the tagged
+edges recovers rule and premise order; erasing tags then gives the original
+source word, with multiplicity.
+
 ## 12. Declared control and transactional search
 
 `lib/tcalc_gslt_control.metta` installs control from a declaration and a GSLT module.
@@ -1477,6 +1560,72 @@ corresponding contextual steps and value guards. The resulting program uses the
 ordinary GSLT-to-tcalc compiler. The control fixtures include the same lambda
 rules under different argument orders and different observations of one branching
 proof search.
+
+A binding field may give its domain and body sort explicitly. For example,
+`^body:[Key -> Expr]` binds a `Key` in a body of sort `Expr`. The control and
+CEK generators keep this body under its binder while evaluating a strict
+sibling. In `BindingBodySorts.module`, forcing the key of
+`Keep(Later, ^.From(#0))` leaves `^.From(#0)` in the resulting box.
+Both generators accept a single binder with this annotation. Requesting
+strict evaluation of the binding field itself, a deeper arrow telescope,
+or several names in that field yields a generation refusal.
+
+### Reading a guest operand in the compiled term
+
+`(gslt:operand-at WIRE PATH)` reads a path of zero-based application operands
+in a term produced by `gslt:encode`. It returns `(some (at-port PORTS PART))`
+with the native operand path and the selected encoded term. Both paths use
+`LNil` and `LCons`. For example, on `And(False, And(True, Boom))` the guest
+path `[1]` selects `And(True, Boom)`. Its encoded address is `[1, 1, 0]`:
+enter the argument list, follow one tail and take its head. An absent operand,
+an invalid index or a descent through the body of an abstraction returns
+`none`. The caller's evaluation strategy determines whether it may contract
+the term at a successful address.
+
+### Eventual values on every maximal evaluation path
+
+Import `lib/tcalc_gslt_cek_must.metta`. The two entries accept an authored
+strategy or a previously emitted CEK module with its declared naming stem.
+
+```metta
+!(tcalc:cek-must (value "\"Answer\"") 5000 "Search.module" "" LNil
+   (evaluation (values "Answer")) "Goal" "\"Start\"")
+!(tcalc:cek-must-emitted any-value 5000 "Evaluator.module" "" LNil
+   "Cek" "Goal" "\"Start\"")
+```
+
+`any-value` accepts every final state of the selected object sort.
+`(value "TERM")` accepts a final state carrying that exact closed object
+term. Initialization and observation use the module's actual eval, halt and
+done constructors. For example, a value that appears as an argument in a
+pending continuation does not yet satisfy the goal.
+
+The response is `(tcalc:must yes)` when every maximal path reaches a matching
+value. A negative carries either `(terminal PATH)` or `(cycle PREFIX LOOP)`.
+The prefix begins at the loaded state. The loop begins and ends at the
+same state and contains at least one transition. All certificate states
+avoid the goal. In the search fixture, two rules publish Answer on
+different derivations. The branch that remains at Spin forever still gives
+a negative universal verdict.
+
+The query uses raw physical moves, an empty relation environment and empty
+name supply. It requires an equation-free module and closed constructor
+trees at the supplied object sort for the start and an exact target.
+The emitted entry checks the signatures of the constructors it uses.
+A completed native Transform table supplies the reachable edges and the
+deadlock check. An unfinished table returns `(tcalc:must pending)`.
+The nonnegative integer budget counts native Transform work, including
+administrative firings. Weak or strong path fairness would require an
+additional scheduling contract.
+
+For a checked, root-only evaluation strategy on ranked constructor trees,
+MeTTapedia's `RootExecution.physical_value_must` identifies this final-state
+observation with universal source evaluation. At a well-sorted loaded state
+with the selected backend's provider contract, `EvaluationCommitMust.compiled`
+carries the result to the returned Transform clauses. A finite maximal
+commit trace cannot produce another committed move. An infinite trace
+follows one run with infinitely many commits. The native suite separately
+exercises strict frames with a nested value that is subsequently replaced.
 
 In CeTTa's PeTTa dialect, `(tcalc:commit-first PLAN ANSWER)` runs a plan on
 live named spaces. Import `(library lib_tcalc_control)`. A plan is an ordered

@@ -29,18 +29,24 @@ identity) or --allow-document-axioms.
 The report lists every theorem that is not verified, with its verdict:
 
 - checked, assuming document axioms;
-- not checked, because it cites theorems without proof;
-- admitted by the document;
-- left to automation (aby);
+- checked relative to holes (admitted): the kernel checked the proof
+  relative to its own open `admit`/`Admitted` hole hypotheses, listing each
+  hole's name, kind and closed statement;
+- checked relative to holes (aby): the kernel checked the proof relative to
+  its own open `aby` hole hypotheses, listing each hole's name, hint facts
+  and closed statement;
+- checked relative to holes (dependent): the kernel checked the proof
+  relative to open holes inherited transitively from cited theorems (or not
+  checked if a cited theorem ran out of budget or was unfinished);
 - unfinished at the end of the document;
 - not decided, because it used up its work budget.
 
-Then come the axioms the document states, a summary and the verdict. The
-exit status is 0 when every theorem, or each --theorem, is verified, 1 when
-one is not, and 2 when the document does not go through (a syntax error, a
-failure, a kernel refusal). --verbose lists every theorem, with its identity,
-the conversions its proof script asked of the tactic engine and the work its
-check took.
+Then come the axioms the document states, a summary (including hole counts)
+and the verdict. The exit status is 0 when every theorem, or each --theorem,
+is verified, 1 when one is not, and 2 when the document does not go through
+(a syntax error, a failure, a kernel refusal). --verbose lists every theorem,
+with its identity, the conversions its proof script asked of the tactic
+engine and the work its check took.
 
 The tactic engine compares terms up to beta, eta and definitions for rewrite,
 apply, exact and the other tactics. It gives Megalodon's answers but remembers
@@ -186,7 +192,18 @@ The module carries both:
   unfolded first and eta on either side) and lazy proof inference (`pf.lazy`,
   `thm.check.lazy`) over radix-trie indexed theories (`thy.idx`), which the
   checker runs by default and which carry a Lean soundness proof against the
-  reference judgments (`Mettapedia/Languages/Megalodon/RuleModuleLazyConv.lean`).
+  reference judgments (`Mettapedia/Languages/Megalodon/RuleModuleLazyConv.lean`);
+- typed hole hypotheses (`thy.admit-hole`, `thy.fill-hole`, `pf.deps`,
+  `deps.resolve`, `thy.known-meta`): `admit`, `Admitted`, and unproved `aby`
+  goals are closed universally as typed hole hypotheses `<thm>.hole.<k>` in
+  elaboration order, type-checked before admission, and the rest of the proof
+  (and every dependent theorem) is checked by the kernel relative to those
+  holes. Any proof error outside a hole is refused. Filling a hole via
+  `thy.fill-hole` checks the replacement proof, rejects cyclic fills whose
+  transitive dependency set contains the hole itself, and upgrades all
+  dependent theorems through the generic hole ledger
+  (`native/rule_module/rc_hole_ledger.{h,c}`) without rechecking their proofs
+  (`Mettapedia/Languages/Megalodon/RuleModuleHoleSoundness.lean`).
 
 Work budgets and cooperative interruption are enforced generically by the rule
 runtime (`native/rule_runtime/rc_rt.{h,c}`).

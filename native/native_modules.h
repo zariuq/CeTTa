@@ -44,5 +44,10 @@ bool cetta_native_module_call_active(struct CettaLibraryContext *ctx,
                                           Space *space, Arena *a,
                                           Atom *head, Atom **args, uint32_t nargs,
                                      uint64_t active_mask, CettaCallOutcome *out);
+/* An operation of the native module whose head prefix HEAD has, imported or not (a compiled module
+ * calls its programs' operations by name: native/gslt_rulec_direct_v1.c). */
+bool cetta_native_module_call_named(struct CettaLibraryContext *ctx, Arena *a,
+                                    Atom *head, Atom **args, uint32_t nargs,
+                                    CettaCallOutcome *out);
 
 #endif /* CETTA_NATIVE_MODULES_H */

@@ -52,16 +52,29 @@ typedef struct {
     bool memo;        /* results kept per arguments (rc_memo) */
     bool memo_dag;    /* work-triggered DAG-sharing memo (skips short unshared traversals) */
     int memo_slot;    /* a memo of one interned argument: its slot in the argument's node, else -1 */
+    bool region;      /* a call of it is a region: what it allocates and its value does not reach is freed
+                         when it returns (rc_rt.h: regions) */
     int scc;          /* call-graph component */
     bool overlap_open;  /* two of its left sides overlap and their premises are not shown exclusive */
     bool recursive;
-    int lit;          /* a nullary constructor of an atoms sort that stands for a literal: LIT_INT, LIT_STRING */
+    int lit;          /* a nullary constructor of an atoms sort that stands for a literal: LIT_INT, LIT_STRING,
+                         LIT_EMPTY (the empty expression) */
     int64_t ival;     /* LIT_INT: the integer */
     char *sval; int slen;   /* LIT_STRING: the string's bytes */
+    int fold;         /* a judgment whose block is one of the atoms representation's data operations (FOLD_*, a
+                         fold row): emit_c evaluates its calls on ground arguments; FOLD_NONE otherwise */
 } Ctor;
-enum { LIT_NONE = 0, LIT_INT, LIT_STRING };
-typedef struct Pat { int var; int ctor; int n; struct Pat **k; int sort; int ground; } Pat;  /* var >= 0: variable; var == -1: app; var == -2: wildcard;
-                                                                                ground: 1 + the index of a kept constant (emit_c) */
+enum { LIT_NONE = 0, LIT_INT, LIT_STRING, LIT_EMPTY };
+/* the atoms representation's data operations a fold row names: the expression of the arguments, the
+ * elements of two expressions in order (append), an element before an expression's elements (cons), a
+ * boolean */
+enum { FOLD_NONE = 0, FOLD_EXPRESSION, FOLD_APPEND, FOLD_CONS, FOLD_TRUE, FOLD_FALSE, FOLD_KINDS };
+extern const char *const fold_kind_name[FOLD_KINDS];
+typedef struct Pat { int var; int ctor; int n; struct Pat **k; int sort; int ground; int sterm; int boolv; } Pat;  /* var >= 0: variable; var == -1: app; var == -2: wildcard;
+                                                                                ground: 1 + the index of a kept constant (emit_c);
+                                                                                sterm: 1 + the index of its static term (emit_c);
+                                                                                boolv: a boolean of the atoms representation
+                                                                                (emit_c's folding; ctor its integers'), 1 + its value */
 /* a premise is a call J(args) ~> target, or a query of a relation of the module (no target): the
  * relation's rows are host data, or a test component the binding table names (test >= 0); a query
  * that binds a variable is counted by the census but not compiled */
@@ -79,6 +92,8 @@ typedef struct { int rule; Pat **cols; } Row;
 enum { OV_TARGETS, OV_EVALUATED, OV_UNRESOLVED, OV_COUNT };
 typedef struct { int judgment, a, b, cls; } OverlapPair;
 #define MAXLAYERS 16
+/* the most children a constructor (or arguments a judgment) the analysis store holds */
+#define UT_KIDS 32
 /* representations with parameters of their own per sort (Sort.rp, Sort.width; views named by sort) */
 #define REP_PERSORT(r) ((r) == RC_REP_WORD || (r) == RC_REP_BINARY || (r) == RC_REP_SLICES || (r) == RC_REP_ATOMS)
 /* naturals held as immediates: binary numerals (nat) or unary ones (unary) */
@@ -86,15 +101,21 @@ typedef struct { int judgment, a, b, cls; } OverlapPair;
 /* a block: judgment ctor answered by fn (a C function the back end binds) or by a generic component
  * (comp: the component's expression in the binding table; fn is then the generated glue) */
 typedef struct { int ctor; char *fn; char *why; char *name; char *label; Sx *comp; } NativeOp;
-enum { LAW_REFL = 0, LAW_REFL_INTERN = 1, LAW_DIAG_REFL = 2 };
+enum { LAW_REFL = 0, LAW_REFL_INTERN = 1, LAW_DIAG_REFL = 2, LAW_JOIN_UNIT = 3 };
 typedef struct { int ctor; int result; char *why; char *name; char *label; int kind; int bit; } Law;
 typedef struct { bool law; char *name, *judgment, *fn, *label, *why; Sx *comp; } BlockRow;
 /* a memo row: judgment ctor keeps its results per arguments */
 typedef struct { int ctor; char *name; char *label; char *why; bool dag; } MemoRow;
+/* a region row: a call of judgment ctor frees its garbage when it returns */
+typedef MemoRow RegionRow;
 /* a test row: the relation's queries with every argument bound are answered by a test component */
-enum { TEST_EQUAL, TEST_DIFFERENT, TEST_INT_LESS, TEST_INT_NOT_LESS, TEST_INT_GAP, TEST_INT_NO_GAP, TEST_SCALAR, TEST_NON_SCALAR,
-       TEST_KINDS };
+enum { TEST_EQUAL, TEST_DIFFERENT, TEST_HEAD_APART, TEST_INT_LESS, TEST_INT_NOT_LESS, TEST_INT_GAP, TEST_INT_NO_GAP, TEST_SCALAR, TEST_NON_SCALAR,
+       TEST_CTOR_DIFFERENT, TEST_KINDS };
+/* the integer tests: decided on integer literals */
+#define TEST_IS_INTEGER(k) ((k) >= TEST_INT_LESS && (k) <= TEST_NON_SCALAR)
 typedef struct { char *relation; int kind; int arity; int sort; char *name; char *label; char *why; } TestRow;
+/* a fold row: judgment ctor (a block) is the atoms representation's data operation kind */
+typedef struct { int ctor; int kind; char *name; char *label; char *why; } FoldRow;
 
 /* ---- shared state ---- */
 /* ir.c */
@@ -103,6 +124,8 @@ extern Ctor *ctors; extern int nctors, ctorcap;
 extern Rule *rules; extern int nrules, rulecap;
 extern Map sort_map, ctor_map;
 extern char **declared_judgments; extern int ndeclared_judgments;   /* (Judgment NAME) rows */
+extern char **declared_entries; extern int ndeclared_entries;       /* (Entry NAME) rows: the judgments the host calls */
+extern bool *entry_judgment;   /* per constructor: a stated entry (check.c); NULL when the module states none */
 extern int nerrors;
 extern char *module_name, *theory_name;
 /* check.c */
@@ -126,24 +149,30 @@ extern const char *rep_name[];     /* the suffix of a representation's views */
 extern const char *rep_id_name[];  /* its constant in the generated code (RC_REP_...) */
 extern int rep_ctor[RC_REP_COUNT][4];
 extern int table_ctor[4];             /* TABLE LEAF NODE NONE of an array-table representation */
+extern int symmap_ctor[2];            /* NIL NODE of a symmap representation */
 extern MemoRow memo_rows[64]; extern int nmemo_rows;
+extern RegionRow *region_rows; extern int nregion_rows;
 extern int *sorts_memo_slots;
 extern const char *component_prefix; /* where the generated code finds the component headers */
 extern int byte_nib[16];
 extern Law laws[64]; extern int nlaws;
 extern TestRow test_rows[64]; extern int ntest_rows;
+extern FoldRow *fold_rows; extern int nfold_rows;
 extern const char *const test_kind_name[TEST_KINDS];
 extern bool functional_only;
-extern NativeOp native_ops[64]; extern int nnative_ops;
+extern NativeOp *native_ops; extern int nnative_ops, native_op_cap;
 extern char *safepoint_name;
 extern int safepoint_ctor;
+extern bool *safepoint_reach;   /* per constructor: whether the safepoint is reached from its judgment */
 extern bool no_musttail;
 extern bool cache_constants;
+extern bool compact_code;
 extern const char *blocks_file;
 extern BlockRow *block_rows; extern int nblock_rows, block_row_cap;
 extern const char *include_rt;
 extern const char *source_digest;
 /* emit_c.c */
+extern const char *collection_report;   /* --collection-report: where the line on unboxed values at collection points is appended */
 extern bool *var_used;
 extern int tmpno;
 extern const bool *cur_eqv;
@@ -254,7 +283,9 @@ void check_component(NativeOp *b);
 void apply_blocks(void);
 void apply_laws(void);
 void check_memo_safepoint(const bool *reaches);
+void check_region_reach(const bool *reaches_safepoint);
 void apply_tests(void);
+void apply_folds(void);
 /* emit_c.c */
 void emit_component_glue(FILE *o);
 void emit_relation_table(FILE *o);

@@ -47,7 +47,7 @@ typedef struct RcINode {
 #define RC_INTERN_BYTES 0xFFFFu
 #define RC_INODE(x) ((RcINode *)RC_FOREIGN_PTR(x))
 #define RC_IVAL(p) RC_FOREIGN((p), RC_INTERN_TAG)
-#define RC_IS_INODE(x) (RC_IS_FOREIGN(x) && RC_FOREIGN_TAG(x) == RC_INTERN_TAG)
+#define RC_IS_INODE(x) ((((uintptr_t)(x)) & 7u) == RC_INTERN_TAG)
 static inline bool rc_intern_memo_worthy(T *x, uint32_t min_h) {
     if (!RC_IS_INODE(x)) return false;
     uint32_t m = RC_INODE(x)->meta;
@@ -107,6 +107,9 @@ bool rc_intern_active(void);
  * the epoch changes whenever the store is freed, after which no value of an earlier epoch may be used */
 extern size_t (*rc_intern_held_hook)(void (*mark)(T *v));
 uint64_t rc_intern_epoch(void);
+/* Generation bumped on every rc_intern_collect and rc_intern_free (starts at 1): allows hosts to
+ * keep non-rooted epoch-stamped caches pointing into rc_intern with O(1) invalidation on GC. */
+uint64_t rc_intern_collect_gen(void);
 /* the module's safepoint: a collection when the store has grown by its live size (at least 64 MiB)
  * since the last one; the heap is copied first so that it holds exactly the live terms */
 void rc_intern_safepoint(int nroots);

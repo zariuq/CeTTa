@@ -1,0 +1,20 @@
+!(import! &self "../../../../lib/tcalc_gslt_cek_must.metta")
+!(tcalc:cek-must any-value 5000 "tests/tcalc/modules/must/Search.module" "" LNil (evaluation (values "Answer")) "Goal" "\"Start\"")
+!(tcalc:cek-must any-value 5000 "tests/tcalc/modules/must/Search.module" "" LNil (evaluation (values "Answer")) "Goal" "\"Finish\"")
+!(tcalc:cek-must (value "\"Other\"") 5000 "tests/tcalc/modules/must/Search.module" "" LNil (evaluation (values "Answer")) "Goal" "\"Finish\"")
+!(tcalc:cek-must any-value 5000 "tests/tcalc/modules/must/Search.module" "" LNil (evaluation (values "Answer")) "Goal" "\"Other\"")
+!(tcalc:cek-must (value "\"Answer\"") 5000 "tests/tcalc/modules/must/Search.module" "" LNil (evaluation (values "Answer")) "Goal" "\"Answer\"")
+!(tcalc:cek-must any-value 0 "tests/tcalc/modules/must/Search.module" "" LNil (evaluation (values "Answer")) "Goal" "\"Start\"")
+!(tcalc:cek-must any-value 1 "tests/tcalc/modules/must/Search.module" "" LNil (evaluation (values "Answer")) "Goal" "\"Finish\"")
+!(tcalc:cek-must fault 50 "tests/tcalc/modules/must/Search.module" "" LNil (evaluation (values "Answer")) "Goal" "\"Answer\"")
+!(tcalc:cek-must (value "\"Missing\"") 5000 "tests/tcalc/modules/must/Search.module" "" LNil (evaluation (values "Answer")) "Goal" "\"Start\"")
+!(tcalc:cek-must any-value 5000 "tests/tcalc/modules/must/Search.module" "" LNil (evaluation (values "Answer")) "Goal" "\"Missing\"")
+!(tcalc:cek-must any-value -1 "tests/tcalc/modules/must/Search.module" "" LNil (evaluation (values "Answer")) "Goal" "\"Start\"")
+!(tcalc:cek-answers (take 2) 3 "tests/tcalc/modules/must/Search.module" "" LNil (evaluation (values "Answer")) "Goal" "\"Start\"")
+!(tcalc:cek-must-emitted any-value 100 "tests/tcalc/modules/gslt/Clock.module" "" LNil "Cek" "Time" "\"One\"")
+!(tcalc:cek-must-emitted any-value 100 "tests/tcalc/modules/gslt/Absorbing.module" "" LNil "Cek" "Proc" "\"Zero\"")
+; A value inside a continuation has yet to reach the final wrapper.
+!(tcalc:cek-must (value "\"Answer\"") 5000 "tests/tcalc/modules/occurrences/OrderedAnswers.module" "" LNil
+   (evaluation (values "Answer" "Left" "Right") (strict "Wrap" 0)) "Goal" "\"Wrap\"(\"Answer\")")
+!(tcalc:cek-must (value "\"Left\"") 5000 "tests/tcalc/modules/occurrences/OrderedAnswers.module" "" LNil
+   (evaluation (values "Answer" "Left" "Right") (strict "Wrap" 0)) "Goal" "\"Wrap\"(\"Answer\")")

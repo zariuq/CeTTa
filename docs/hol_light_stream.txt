@@ -11,6 +11,10 @@ OCaml, Candle and MeTTa-guest comparison tools. Those tools are separate
 qualification inputs, not an authenticated certificate pipeline supplied
 by this integration.
 
+The HOLR CLI accepts `--hol-max-depth N` to set the existing kernel budget
+for type and term height. The default is 8192. Reaching the budget reports
+a resource limit. Axiom policy is selected independently with `--profile`.
+
 ## Encoding
 
 ```

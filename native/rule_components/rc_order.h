@@ -21,9 +21,15 @@
 
 enum { RC_ORDER_NONE = 0, RC_ORDER_STRUCT, RC_ORDER_BYTES, RC_ORDER_NAT, RC_ORDER_RANK };
 extern const uint8_t rc_sort_order[];
+extern const uint8_t rc_ctor_arity[];
+extern const int rc_nsorts, rc_nctors;
+extern const uint16_t rc_ctor_sort[];
+extern const uint8_t rc_ctor_judgment[];
 extern const uint16_t rc_ctor_rank[];
 extern const uint16_t rc_ctor_asort_off[];
 extern const uint16_t rc_ctor_asort[];
+int rc_view(int sort, T *x, T **kids);
+bool rc_value_bytes(int sort, T *x, const uint8_t **p, size_t *n);
 int rc_order_cmp(int sort, T *a, T *b);
 
 #endif

@@ -1,0 +1,7 @@
+mg-check: aby-fill-cyclic-refuse.mg (theory egal, 0 signatures)
+theorem T1 line 1: checked relative to holes (aby)
+  hole T1.hole.0 (aby): (forall _:prop, (_0 -> _0))
+theorem T2 line 4: checked relative to holes (dependent)
+  hole T1.hole.0 (aby): (forall _:prop, (_0 -> _0))
+summary: 2 theorems: 0 checked (0 verified), 0 admitted, 1 aby, 1 dependent, 0 unfinished, 0 out of budget; 0 document axioms (0 approved); 1 holes (1 open)
+verdict: failed: fill-hole T1.hole.0 refused (status 1)

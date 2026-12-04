@@ -1,0 +1,63 @@
+-- Values held unboxed meet collections.  A small rule module whose compiled code returns pairs of
+-- naturals unboxed (a constructor's tag and fields in locals, never allocated) and hands them to the
+-- next call, inside regions, where calls collect at their tail calls and regions free their garbage
+-- when they return.  Every site where an unboxed value meets a collection point is here once:
+--   loop's step hands its pair off into next, a collecting tail call;
+--   step returns its pair unboxed through a collecting tail call (into mkpair);
+--   next takes its pair unboxed, asks order for an unboxed pair under its own mark and hands it off
+--   into fstcopy under another, then collects at its tail call into loop;
+--   rpair is a region whose value top takes unboxed; rconsume is a region whose argument is handed off.
+-- copy rebuilds a natural, so every step leaves the previous values as garbage.  top(n) is
+-- res(n + 1, 2n + 2, z).
+--
+-- Reading: every judgment is a function written as big-step rules "J"(arguments) ~> result.
+Module UnboxCollect {
+  Theory Calc() {
+    Empty
+    Types {
+      Nat; Pair; Res;
+    }
+    Terms {
+      "u:z". |- "z" : Nat;
+      "u:s". n:Nat |- "s" n : Nat;
+      "u:pair". a:Nat, b:Nat |- "pair" a b : Pair;
+      "u:none". |- "none" : Pair;
+      "u:res". a:Nat, b:Nat, c:Nat |- "res" a b c : Res;
+      "u:copy". n:Nat |- "copy" n : Nat;
+      "u:mkpair". a:Nat, b:Nat |- "mkpair" a b : Pair;
+      "u:order". a:Nat, b:Nat |- "order" a b : Pair;
+      "u:fstcopy". p:Pair |- "fstcopy" p : Nat;
+      "u:step". n:Nat, a:Nat, b:Nat |- "step" n a b : Pair;
+      "u:next". p:Pair, n:Nat |- "next" p n : Res;
+      "u:loop". n:Nat, a:Nat, b:Nat |- "loop" n a b : Res;
+      "u:run". n:Nat |- "run" n : Res;
+      "u:rpair". n:Nat |- "rpair" n : Pair;
+      "u:mk2". a:Nat, b:Nat |- "mk2" a b : Pair;
+      "u:rconsume". p:Pair |- "rconsume" p : Res;
+      "u:top". n:Nat |- "top" n : Res;
+    }
+    Rewrites {
+      "copy-z". |- "u:copy"("u:z"()) ~> "u:z"();
+      "copy-s". x:Nat, y:Nat | "u:copy"(x) ~> y |- "u:copy"("u:s"(x)) ~> "u:s"(y);
+      "mkpair". a:Nat, b:Nat |- "u:mkpair"(a, b) ~> "u:pair"("u:s"(a), "u:s"("u:s"(b)));
+      "order". a:Nat, b:Nat |- "u:order"(a, b) ~> "u:pair"(a, b);
+      "fstcopy-pair". x:Nat, y:Nat, c:Nat | "u:copy"(x) ~> c |- "u:fstcopy"("u:pair"(x, y)) ~> c;
+      "fstcopy-none". |- "u:fstcopy"("u:none"()) ~> "u:z"();
+      "step". n:Nat, a:Nat, b:Nat, a2:Nat, b2:Nat, p:Pair | "u:copy"(a) ~> a2, "u:copy"(b) ~> b2, "u:mkpair"(a2, b2) ~> p
+        |- "u:step"(n, a, b) ~> p;
+      "next-pair". a:Nat, b:Nat, n:Nat, q:Pair, x:Nat, r:Res | "u:order"(a, b) ~> q, "u:fstcopy"(q) ~> x, "u:loop"(n, x, b) ~> r
+        |- "u:next"("u:pair"(a, b), n) ~> r;
+      "next-none". n:Nat |- "u:next"("u:none"(), n) ~> "u:res"("u:z"(), "u:z"(), "u:z"());
+      "loop-z". a:Nat, b:Nat |- "u:loop"("u:z"(), a, b) ~> "u:res"(a, b, "u:z"());
+      "loop-s". n:Nat, a:Nat, b:Nat, p:Pair, r:Res | "u:step"(n, a, b) ~> p, "u:next"(p, n) ~> r |- "u:loop"("u:s"(n), a, b) ~> r;
+      "run". n:Nat, r:Res | "u:loop"(n, "u:z"(), "u:z"()) ~> r |- "u:run"(n) ~> r;
+      "rpair". n:Nat, c1:Nat, c2:Nat, c3:Nat | "u:copy"(n) ~> c1, "u:copy"(c1) ~> c2, "u:copy"(c2) ~> c3
+        |- "u:rpair"(n) ~> "u:pair"(c3, "u:s"(c1));
+      "mk2". a:Nat, b:Nat |- "u:mk2"(a, b) ~> "u:pair"("u:s"(a), b);
+      "rconsume-pair". a:Nat, b:Nat, r:Res | "u:run"(b) ~> r |- "u:rconsume"("u:pair"(a, b)) ~> r;
+      "rconsume-none". |- "u:rconsume"("u:none"()) ~> "u:res"("u:z"(), "u:z"(), "u:z"());
+      "top". n:Nat, a:Nat, b:Nat, q:Pair, r:Res | "u:rpair"(n) ~> "u:pair"(a, b), "u:mk2"(a, b) ~> q, "u:rconsume"(q) ~> r
+        |- "u:top"(n) ~> r;
+    }
+  }
+}

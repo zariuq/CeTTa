@@ -25,6 +25,7 @@
 #define RC_SLICES_H
 
 #include "rc_intern.h"
+#include <string.h>
 
 extern const uint8_t *rc_sl_buf;
 extern size_t rc_sl_len;
@@ -48,6 +49,68 @@ T *rc_sl_cons_big(unsigned b, T *s);
 T *rc_sl_take_big(T *x, size_t n);
 T *rc_sl_drop_big(T *x, size_t n);
 bool rc_sl_equal(T *x, T *y);
+
+static inline size_t rc_sl_find_byte(T *x, uint8_t b) {
+    const uint8_t *d = rc_sl_data(x);
+    size_t n = rc_sl_length(x);
+    if (!n) return 0;
+    const uint8_t *p = (const uint8_t *)memchr(d, b, n);
+    return p ? (size_t)(p - d) : n;
+}
+
+static inline size_t rc_sl_span_mask(T *x, const uint64_t mask[4]) {
+    const uint8_t *d = rc_sl_data(x);
+    size_t n = rc_sl_length(x), i = 0;
+    for (; i < n; i++) {
+        unsigned b = d[i];
+        if (!((mask[b >> 6] >> (b & 63u)) & 1ull)) break;
+    }
+    return i;
+}
+
+static inline int rc_sl_check_utf8(T *x, uint64_t bad_lo, uint64_t bad_hi, size_t *pos_out) {
+    const uint8_t *d = rc_sl_data(x);
+    size_t n = rc_sl_length(x), i = 0;
+    while (i < n) {
+        unsigned b = d[i];
+        if (b < 0x80u) {
+            uint64_t m = b < 64u ? bad_lo : bad_hi;
+            if ((m >> (b & 63u)) & 1ull) { *pos_out = i; return 1; }
+            i++;
+            continue;
+        }
+        if (b >= 0xC2u && b <= 0xDFu) {
+            if (i + 1u < n && (d[i + 1u] & 0xC0u) == 0x80u) { i += 2u; continue; }
+            *pos_out = i; return 2;
+        }
+        if (b == 0xE0u) {
+            if (i + 2u < n && d[i + 1u] >= 0xA0u && d[i + 1u] <= 0xBFu && (d[i + 2u] & 0xC0u) == 0x80u) { i += 3u; continue; }
+            *pos_out = i; return 2;
+        }
+        if ((b >= 0xE1u && b <= 0xECu) || (b >= 0xEEu && b <= 0xEFu)) {
+            if (i + 2u < n && (d[i + 1u] & 0xC0u) == 0x80u && (d[i + 2u] & 0xC0u) == 0x80u) { i += 3u; continue; }
+            *pos_out = i; return 2;
+        }
+        if (b == 0xEDu) {
+            if (i + 2u < n && d[i + 1u] >= 0x80u && d[i + 1u] <= 0x9Fu && (d[i + 2u] & 0xC0u) == 0x80u) { i += 3u; continue; }
+            *pos_out = i; return 2;
+        }
+        if (b == 0xF0u) {
+            if (i + 3u < n && d[i + 1u] >= 0x90u && d[i + 1u] <= 0xBFu && (d[i + 2u] & 0xC0u) == 0x80u && (d[i + 3u] & 0xC0u) == 0x80u) { i += 4u; continue; }
+            *pos_out = i; return 2;
+        }
+        if (b >= 0xF1u && b <= 0xF3u) {
+            if (i + 3u < n && (d[i + 1u] & 0xC0u) == 0x80u && (d[i + 2u] & 0xC0u) == 0x80u && (d[i + 3u] & 0xC0u) == 0x80u) { i += 4u; continue; }
+            *pos_out = i; return 2;
+        }
+        if (b == 0xF4u) {
+            if (i + 3u < n && d[i + 1u] >= 0x80u && d[i + 1u] <= 0x8Fu && (d[i + 2u] & 0xC0u) == 0x80u && (d[i + 3u] & 0xC0u) == 0x80u) { i += 4u; continue; }
+            *pos_out = i; return 2;
+        }
+        *pos_out = i; return 2;
+    }
+    return 0;
+}
 /* the slice cases inline, the interned ones in rc_slices.c */
 static inline T *rc_sl_cons(unsigned b, T *s) {
     if (RC_IS_IMM(s)) {

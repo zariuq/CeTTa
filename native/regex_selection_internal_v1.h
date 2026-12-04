@@ -42,7 +42,8 @@ CettaScalarTrie *cetta_re_v1_literal_trie_build(const CettaReProgramV1 *);
 CettaReResultV1 cetta_re_v1_literal_find(const CettaReProgramV1 *, const uint8_t *,
     size_t, size_t, CettaReModeV1, const CettaReExecutionPolicyV1 *);
 
+/* ADVANCE: no answer is an empty match at the start (cetta_re_v1_find_at_valid_utf8) */
 CettaReResultV1 cetta_re_v1_extended_find(const CettaReProgramV1 *, const uint8_t *,
-    size_t, size_t, CettaReModeV1, const CettaReExecutionPolicyV1 *);
+    size_t, size_t, CettaReModeV1, bool advance, const CettaReExecutionPolicyV1 *);
 
 #endif

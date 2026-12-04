@@ -1,0 +1,16 @@
+Module WrongBinderSort {
+  Theory Scope() {
+    Types { Proc; Name; Data; }
+    Terms {
+      "Start" . p:Proc |- "start" p : Proc;
+      "Result" . p:Proc |- "result" p : Proc;
+      "Nu" . ^body:[Name -> Proc] |- "nu" body : Proc;
+      "DataNu" . ^body:[Data -> Proc] |- "data-nu" body : Proc;
+      "Out" . c:Name, d:Name |- c "!" d : Proc;
+    }
+    Rewrites {
+      "Exchange" . p:Proc |- "Start"("Nu"(^x."DataNu"(^y.p))) ~> "Result"("Nu"(^y."DataNu"(^x.p)));
+    }
+  }
+  theory Scope()
+}

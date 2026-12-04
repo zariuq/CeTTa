@@ -11,6 +11,7 @@
 #include "state_cell.h"
 #include "var_index.h"
 #include "eval.h"
+#include "library_work.h"
 #include "tmetta.h"
 #include "host_services.h"
 #include "abt.h"
@@ -7806,6 +7807,12 @@ CettaLanguageId eval_current_language_id(void) {
     return active_language_id();
 }
 
+CettaLanguageId eval_set_active_language_id(CettaLanguageId next) {
+    CettaLanguageId prev = g_active_language_id;
+    g_active_language_id = next;
+    return prev;
+}
+
 uint32_t space_session_grounded_symbol_types(SymbolId symbol,
                                              Atom *const **types) {
     if (types)
@@ -7962,6 +7969,7 @@ static const char *whole_call_extension_builtin_name(SymbolId head_id) {
     if (head_id == g_builtin_syms.space_priority_pop) return "space:priority:pop";
     if (head_id == g_builtin_syms.space_priority_get) return "space:priority:get";
     if (head_id == g_builtin_syms.space_priority_truncate) return "space:priority:truncate";
+    if (head_id == g_builtin_syms.space_map_shape) return "space:map:shape";
     if (head_id == g_builtin_syms.step_bang) return "step!";
     if (head_id == g_builtin_syms.count_atoms) return "count-atoms";
     if (head_id == g_builtin_syms.eq_norm) return "eq:norm";
@@ -15197,6 +15205,10 @@ static bool hyperpose_external_unsafe_head(Atom *head) {
            symbol_name_equals(head, "fs:try-canonical-from-file") ||
            symbol_name_equals(head, "fs:try-canonical-under") ||
            symbol_name_equals(head, "fs:metadata") ||
+           symbol_name_equals(head, "fs:stat") ||
+           symbol_name_equals(head, "fs:remove") ||
+           symbol_name_equals(head, "fs:make-directory") ||
+           symbol_name_equals(head, "fs:remove-directory") ||
            symbol_name_equals(head, "fs:open-read") ||
            symbol_name_equals(head, "fs:read-chunk") ||
            symbol_name_equals(head, "fs:open-directory") ||
@@ -25632,7 +25644,7 @@ typedef struct {
     PreparedPureRefusalInquiry inquiry;
 } PreparedPureDeclineSlot;
 
-enum { PREPARED_PURE_DECLINE_SLOTS = 64u };
+enum { PREPARED_PURE_DECLINE_SLOTS = 1024u };
 
 /* A pause after uncertified compile refusals of one key: the calls still to
  * skip, and the refusals so far.  The r-th refusal skips the next
@@ -44672,6 +44684,7 @@ typedef struct {
     void *identity_hold;
     SpaceReadToken original_read;
     uint64_t working_base_revision;
+    bool required_source;
 } PettaEvalTransactionSpace;
 
 typedef struct {
@@ -46087,25 +46100,6 @@ static bool petta_eval_transaction_registry_value_changed(
     return !initial || !current || !atom_eq(initial, current);
 }
 
-static bool petta_eval_transaction_bind_commit_value(
-    Registry *registry, const Registry *source,
-    uint32_t source_index, Atom *value) {
-    if (!registry || !source || source_index >= source->len ||
-        !value) {
-        return false;
-    }
-    const RegistryEntry *entry = &source->entries[source_index];
-    if (entry->key != SYMBOL_ID_NONE) {
-        registry_bind_id(registry, entry->key, value);
-        return registry_lookup_id(registry, entry->key) == value;
-    }
-    Atom *name = (Atom *)registry_entry_name_key(
-        source, source_index);
-    return name &&
-           registry_bind_name(registry, name, value) &&
-           registry_lookup_name(registry, name) == value;
-}
-
 /* Validation and publication read every original space the transaction
  * cloned and write the ones it changed: the world channel and all of
  * those guards are taken at one instant, so the validation is one cut. */
@@ -46133,6 +46127,11 @@ static void petta_eval_transaction_publication_open(
     space_guard_section_enter_spaces(section, spaces, modes, taken);
     free(spaces);
     free(modes);
+}
+
+static Space *petta_eval_transaction_public_dependency(void *opaque, Space *space) {
+    PettaEvalTransactionSpace *entry = petta_eval_transaction_space_by_working(opaque, space);
+    return entry ? entry->original : space;
 }
 
 static bool petta_eval_machine_transaction_commit(
@@ -46170,9 +46169,9 @@ static bool petta_eval_machine_transaction_commit(
         bool dirty =
             space_revision(entry->working) !=
             entry->working_base_revision;
-        if (dirty &&
-            !space_read_token_is_current(
-                entry->original_read)) {
+        if ((dirty || entry->required_source) &&
+            !space_read_token_matches_live_space(entry->original_read,
+                                                entry->original)) {
             return false;
         }
     }
@@ -46306,18 +46305,36 @@ static bool petta_eval_machine_transaction_commit(
         }
     }
 
-    for (size_t index = 0u;
-         index < transaction->space_len; index++) {
-        PettaEvalTransactionSpace *entry =
-            &transaction->spaces[index];
-        if (space_revision(entry->working) !=
-            entry->working_base_revision) {
-            cetta_runtime_stats_inc(
-                CETTA_RUNTIME_COUNTER_PETTA_TRANSACTION_DIRTY_SPACE_COMMIT);
-            space_replace_contents(
-                entry->original, entry->working);
+    size_t dirty = 0;
+    for (size_t i = 0; i < transaction->space_len; ++i)
+        dirty += space_revision(transaction->spaces[i].working) != transaction->spaces[i].working_base_revision;
+    SpaceReplacement *replacements = dirty ? cetta_fallible_calloc(dirty, sizeof(*replacements)) : NULL;
+    bool prepared = !dirty || replacements;
+    if (prepared && dirty) {
+        size_t n = 0;
+        for (size_t i = 0; i < transaction->space_len; ++i) {
+            PettaEvalTransactionSpace *entry = &transaction->spaces[i];
+            if (space_revision(entry->working) != entry->working_base_revision)
+                replacements[n++] = (SpaceReplacement){.destination = entry->original, .source = entry->working};
         }
+        prepared = space_prepare_replacements(replacements, dirty,
+                petta_eval_transaction_public_dependency, transaction);
     }
+    if (!prepared || !registry_publish_changes(transaction->outer_registry, &transaction->registry,
+                                                registry_values)) {
+        for (size_t i = 0; replacements && i < dirty; ++i) space_discard_replacement(&replacements[i]);
+        free(replacements);
+        free(registry_values);
+        free(state_values);
+        free(state_types);
+        return false;
+    }
+    for (size_t i = 0; i < dirty; ++i) {
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PETTA_TRANSACTION_DIRTY_SPACE_COMMIT);
+        space_commit_replacement(&replacements[i]);
+        space_discard_replacement(&replacements[i]);
+    }
+    free(replacements);
     for (size_t index = 0u;
          index < transaction->state_len; index++) {
         if (!state_values[index])
@@ -46341,21 +46358,6 @@ static bool petta_eval_machine_transaction_commit(
             state_values[index];
         transaction->states[index].original->content_type =
             state_types[index];
-    }
-    for (uint32_t index = 0u;
-         index < transaction->registry.len; index++) {
-        if (!registry_values[index])
-            continue;
-        if (!transaction->outer_registry ||
-            !petta_eval_transaction_bind_commit_value(
-                transaction->outer_registry,
-                &transaction->registry,
-                index, registry_values[index])) {
-            free(registry_values);
-            free(state_values);
-            free(state_types);
-            return false;
-        }
     }
 
     free(registry_values);
@@ -46728,6 +46730,23 @@ static bool petta_eval_machine_tabled_relation_admissible(
             relation_admitted ? 1u : 0u);
     }
     return relation_admitted;
+}
+
+/* Deep candidate selection omits only equations that cannot match a call:
+ * every relation of the program admits it, effectful or not, in every
+ * profile (the extended profile's proof of effect-freedom is the table's,
+ * which may replay or suppress a generator's effects; selection runs none). */
+static bool petta_eval_machine_selection_relation_admissible(
+    void *context, Space *space,
+    SymbolId head, CettaExprLen arity) {
+    (void)space;
+    (void)head;
+    (void)arity;
+    PettaEvalMachineContext *eval_context = context;
+    return eval_context &&
+        !eval_context->transaction &&
+        eval_context->library_context &&
+        eval_context->library_context->petta_program;
 }
 
 /* The extended profile keeps a declared table over heads decided at run
@@ -47304,7 +47323,7 @@ static bool petta_token_space_admit_clause(
             target->payload_owner_epoch;
         replacement->payload_export_owner_epoch =
             target->payload_export_owner_epoch;
-        space_replace_contents(target, replacement);
+        ok = space_replace_contents(target, replacement);
     }
     space_free(replacement);
     free(replacement);
@@ -50038,6 +50057,25 @@ static bool petta_eval_machine_evaluate_host_body(
 
 /* The host's error is the machine's to propagate: this call is the boundary
  * that takes it, on every path the evaluation took. */
+/* A native library call may explicitly require a read-only dependency for
+ * optimistic publication. Keep the active delimiter local to this host call,
+ * including across nested host evaluation and resumed machine invocations. */
+static __thread PettaEvalTransaction *g_source_guard_transaction;
+
+bool eval_transaction_require_source(Space *view, SpaceReadToken *base) {
+    PettaEvalTransaction *t = g_source_guard_transaction;
+    if (!t || !view || !base) return false;
+    for (; t; t = t->parent) {
+        PettaEvalTransactionSpace *e = petta_eval_transaction_space_by_working(t, view);
+        if (!e) e = petta_eval_transaction_space_by_original(t, view);
+        if (!e) return false;
+        e->required_source = true;
+        *base = e->original_read;
+        view = e->original;
+    }
+    return base->instance_id != 0;
+}
+
 static bool petta_eval_machine_evaluate_host(
     void *context, Space *space, Arena *arena, Atom *expression,
     const Bindings *environment, OutcomeSet *outcomes,
@@ -50046,8 +50084,12 @@ static bool petta_eval_machine_evaluate_host(
     PettaEvalDelayScope delay_scope = {0};
     petta_eval_delay_scope_enter(&delay_scope,
                                  delay ? delay->service : NULL);
+    PettaEvalTransaction *saved_guard = g_source_guard_transaction;
+    PettaEvalMachineContext *machine_context = context;
+    g_source_guard_transaction = machine_context ? machine_context->transaction : NULL;
     bool evaluated = petta_eval_machine_evaluate_host_body(
         context, space, arena, expression, environment, outcomes, end);
+    g_source_guard_transaction = saved_guard;
     Atom *raised = petta_eval_take_raise();
     if (raised)
         *end = cetta_call_raised(raised);
@@ -57071,6 +57113,8 @@ static PettaMachineHost petta_eval_machine_host(
             petta_eval_machine_tabled_relation_contains,
         .tabled_relation_admissible =
             petta_eval_machine_tabled_relation_admissible,
+        .selection_relation_admissible =
+            petta_eval_machine_selection_relation_admissible,
         .tabled_relation_guarded =
             eval_current_language_id() == CETTA_LANGUAGE_PETTA
                 ? petta_eval_machine_tabled_relation_guarded : NULL,
@@ -59045,6 +59089,40 @@ static bool prepared_pure_program_cache_entry_matches(
             total_structural_equality;
 }
 
+static PreparedPureDeclineSlot *prepared_pure_decline_slot_for(
+    PreparedPureProgramCache *cache, SymbolId head, CettaExprLen arity,
+    CettaLanguageId language_id, CettaGsltPureCallMode call_mode,
+    bool answer_producer, bool entry_arguments_are_values,
+    bool total_structural_equality, PreparedPureRefusalInquiry inquiry) {
+    uint64_t key_hash =
+        (uint64_t)head * UINT64_C(0x9e3779b97f4a7c15) ^
+        ((uint64_t)arity * UINT64_C(0xbf58476d1ce4e5b9)) ^
+        (((uint64_t)language_id << 8u) |
+         ((uint64_t)call_mode << 5u) |
+         ((uint64_t)inquiry << 3u) |
+         (answer_producer ? 4u : 0u) |
+         (entry_arguments_are_values ? 2u : 0u) |
+         (total_structural_equality ? 1u : 0u));
+    key_hash ^= key_hash >> 32u;
+    return &cache->decline_slots[key_hash & (PREPARED_PURE_DECLINE_SLOTS - 1u)];
+}
+
+static bool prepared_pure_decline_slot_matches(
+    const PreparedPureDeclineSlot *slot, uint64_t expected_stamp,
+    SymbolId head, CettaExprLen arity,
+    CettaLanguageId language_id, CettaGsltPureCallMode call_mode,
+    bool answer_producer, bool entry_arguments_are_values,
+    bool total_structural_equality, PreparedPureRefusalInquiry inquiry) {
+    return slot->stamp == expected_stamp &&
+        slot->head == head && slot->arity == arity &&
+        slot->language_id == language_id &&
+        slot->call_mode == call_mode &&
+        slot->answer_producer == answer_producer &&
+        slot->entry_arguments_are_values == entry_arguments_are_values &&
+        slot->total_structural_equality == total_structural_equality &&
+        slot->inquiry == inquiry;
+}
+
 static CettaPreparedPureProgram *prepared_pure_program_cache_peek_current(
     PreparedPureProgramCache *cache,
     Space *space, SymbolId head, CettaExprLen arity,
@@ -59066,6 +59144,24 @@ static CettaPreparedPureProgram *prepared_pure_program_cache_peek_current(
             cache, space, capability_revision) ||
         head == SYMBOL_ID_NONE)
         return NULL;
+    PreparedPureDeclineSlot *slot = NULL;
+    if (!source_identity) {
+        slot = prepared_pure_decline_slot_for(
+            cache, head, arity, language_id, call_mode, answer_producer,
+            entry_arguments_are_values, total_structural_equality,
+            PREPARED_PURE_ENTRY_INQUIRY);
+        if (prepared_pure_decline_slot_matches(
+                slot, cache->entry_generation + 1u, head, arity, language_id,
+                call_mode, answer_producer, entry_arguments_are_values,
+                total_structural_equality, PREPARED_PURE_ENTRY_INQUIRY) &&
+            slot->declined) {
+            if (program_declined)
+                *program_declined = true;
+            cetta_runtime_stats_inc(
+                CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_NEGATIVE_CACHE_HIT);
+            return NULL;
+        }
+    }
     PreparedPureCacheEntry **link = &cache->entries;
     while (*link) {
         PreparedPureCacheEntry *entry = *link;
@@ -59078,6 +59174,20 @@ static CettaPreparedPureProgram *prepared_pure_program_cache_peek_current(
             continue;
         }
         if (!entry->program) {
+            if (slot) {
+                *slot = (PreparedPureDeclineSlot){
+                    .stamp = cache->entry_generation + 1u,
+                    .head = head,
+                    .arity = arity,
+                    .language_id = language_id,
+                    .call_mode = call_mode,
+                    .answer_producer = answer_producer,
+                    .entry_arguments_are_values = entry_arguments_are_values,
+                    .total_structural_equality = total_structural_equality,
+                    .declined = true,
+                    .inquiry = PREPARED_PURE_ENTRY_INQUIRY,
+                };
+            }
             if (program_declined)
                 *program_declined = true;
             cetta_runtime_stats_inc(
@@ -59085,8 +59195,14 @@ static CettaPreparedPureProgram *prepared_pure_program_cache_peek_current(
             return NULL;
         }
         if (cetta_prepared_pure_program_is_current(entry->program) ||
-            cetta_prepared_pure_program_refresh(entry->program, space))
+            cetta_prepared_pure_program_refresh(entry->program, space)) {
+            if (entry != cache->entries) {
+                *link = entry->next;
+                entry->next = cache->entries;
+                cache->entries = entry;
+            }
             return entry->program;
+        }
         *link = entry->next;
         cetta_prepared_pure_program_free(entry->program);
         free(entry);
@@ -59183,19 +59299,13 @@ static bool prepared_pure_program_cache_has_decline_head(
      * its answer holds until the entries change. */
     PreparedPureDeclineSlot *slot = NULL;
     if (!source_identity) {
-        slot = &cache->decline_slots[
-            ((uint64_t)head * UINT64_C(0x9e3779b97f4a7c15) + arity +
-             (answer_producer ? 1u : 0u)) %
-            PREPARED_PURE_DECLINE_SLOTS];
-        if (slot->stamp == cache->entry_generation + 1u &&
-            slot->head == head && slot->arity == arity &&
-            slot->language_id == language_id &&
-            slot->call_mode == call_mode &&
-            slot->answer_producer == answer_producer &&
-            slot->entry_arguments_are_values ==
-                entry_arguments_are_values &&
-            slot->total_structural_equality ==
-                total_structural_equality && slot->inquiry == inquiry) {
+        slot = prepared_pure_decline_slot_for(
+            cache, head, arity, language_id, call_mode, answer_producer,
+            entry_arguments_are_values, total_structural_equality, inquiry);
+        if (prepared_pure_decline_slot_matches(
+                slot, cache->entry_generation + 1u, head, arity, language_id,
+                call_mode, answer_producer, entry_arguments_are_values,
+                total_structural_equality, inquiry)) {
             if (slot->declined)
                 cetta_runtime_stats_inc(
                     CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_NEGATIVE_CACHE_HIT);
@@ -60466,6 +60576,14 @@ static bool prepared_pure_closed_invocation_try(
                 early_language_id, call);
         bool early_total_structural_equality =
             active_composition_uses_total_structural_eq();
+        if (program_cache->entries && !prepared_pure_reference_enabled() &&
+            cetta_eval_episode_allows_unmetered(g_eval_completion_tracker, fuel) &&
+            prepared_pure_program_cache_has_decline_head(
+                program_cache, space, invocation->head.skeleton->sym_id, arity,
+                NULL, early_language_id, early_call_mode, false, true,
+                early_total_structural_equality, PREPARED_PURE_ADMISSION_INQUIRY)) {
+            return false;
+        }
         if (entry_arguments_are_values && program_cache->entries) {
             bool early_declined = false;
             early_program = prepared_pure_program_cache_peek_current(
@@ -67536,7 +67654,30 @@ petta_lowered_to_shared_form:
 
     /* ── new-space ──────────────────────────────────────────────────────── */
     if (head_id == g_builtin_syms.new_space) {
-        if (nargs > 2) {
+        /* (new-space map POLICY PROFILE): a keyed kind's second argument may
+         * name its policy for a held key, refuse (the default) or replace,
+         * and a profile may follow it. */
+        const char *first_name =
+            nargs >= 1 ? string_like_atom(expr_arg(atom, 0)) : NULL;
+        SpaceKind first_kind = SPACE_KIND_ATOM;
+        bool map_named = first_name && space_kind_from_name(first_name, &first_kind) &&
+            space_kind_plans[first_kind].keyed;
+        SpaceMapPolicy map_policy = SPACE_MAP_REFUSE;
+        uint32_t profile_arg = 1u;
+        if (map_named && nargs >= 2) {
+            const char *second = string_like_atom(expr_arg(atom, 1));
+            if (space_map_policy_from_name(second, &map_policy)) {
+                profile_arg = 2u;
+            } else if (nargs == 3u ||
+                       !second || (strcmp(second, "strict") != 0 &&
+                                   strcmp(second, "full") != 0)) {
+                outcome_set_add(os,
+                    atom_error(a, atom, atom_symbol(a, "UnknownMapPolicy")),
+                    &_empty);
+                return;
+            }
+        }
+        if (nargs > profile_arg + 1u) {
             outcome_set_add(os,
                 atom_error(a, atom, atom_symbol(a, "IncorrectNumberOfArguments")),
                 &_empty);
@@ -67586,8 +67727,8 @@ petta_lowered_to_shared_form:
          * made full; the other kinds keep the general indexes unless made
          * strict. */
         bool strict = space_kind_plans[kind].strict;
-        if (nargs == 2) {
-            const char *profile = string_like_atom(expr_arg(atom, 1));
+        if (nargs == profile_arg + 1u) {
+            const char *profile = string_like_atom(expr_arg(atom, profile_arg));
             if (profile && kind_named && strcmp(profile, "strict") == 0) {
                 strict = true;
             } else if (profile && kind_named && strcmp(profile, "full") == 0) {
@@ -67609,6 +67750,8 @@ petta_lowered_to_shared_form:
         }
         space_init_with_universe(ns, eval_current_term_universe());
         ns->kind = kind;
+        if (space_kind_plans[kind].keyed)
+            space_set_map_policy(ns, map_policy);
         space_set_strict(ns, strict);
         /* The space keeps its name, and the name's block, until it is
            freed. */
@@ -68182,6 +68325,44 @@ petta_lowered_to_shared_form:
             return;
         }
         outcome_set_add(os, atom_int(a, (int64_t)performed), &_empty);
+        return;
+    }
+
+    /* (space:map:shape MAP): the shape a map space shares with every map of
+     * the same keys in the same order, (MapShape ID KEYS), or MapTable while
+     * it keeps a table of keys of its own.  It observes a representation:
+     * maps that answer every query alike may differ here. */
+    if (head_id == g_builtin_syms.space_map_shape) {
+        if (!active_builtin_allowed("space:map:shape"))
+            goto generic_dispatch;
+        if (nargs != 1 || !g_registry) {
+            outcome_set_add(os,
+                atom_error(a, atom, atom_symbol(a, "IncorrectNumberOfArguments")),
+                &_empty);
+            return;
+        }
+        Space *target = resolve_single_space_arg_write(s, a, expr_arg(atom, 0), fuel);
+        if (!target) {
+            outcome_set_add(os, space_arg_error(a, atom,
+                "Operation expects its declared kind of space"), &_empty);
+            return;
+        }
+        if (!space_is_map(target)) {
+            if (language_id == CETTA_LANGUAGE_PETTA)
+                goto generic_dispatch;
+            Atom *expected = atom_expr2(a, atom_symbol(a, "Space"),
+                atom_symbol(a, space_kind_name(SPACE_KIND_MAP)));
+            Atom *actual = atom_expr2(a, atom_symbol(a, "Space"),
+                atom_symbol(a, space_kind_name(target->kind)));
+            outcome_set_add(os, atom_error(a, atom,
+                atom_expr3(a, atom_symbol(a, "BadType"), expected, actual)), &_empty);
+            return;
+        }
+        uint32_t shape = space_map_shape_id(target);
+        outcome_set_add(os, shape
+            ? atom_expr3(a, atom_symbol(a, "MapShape"), atom_int(a, (int64_t)shape),
+                         atom_int(a, (int64_t)space_map_shape_arity(target)))
+            : atom_symbol(a, "MapTable"), &_empty);
         return;
     }
 

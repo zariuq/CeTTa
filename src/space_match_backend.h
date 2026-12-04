@@ -350,6 +350,8 @@ typedef enum {
     SPACE_MATCH_BACKEND_ERROR_PACKET_TOO_LARGE = 2,
     SPACE_MATCH_BACKEND_ERROR_ALLOCATION_FAILED = 3,
     SPACE_MATCH_BACKEND_ERROR_STORAGE_INVALIDATED = 4,
+    /* A map space refusing an atom whose key another row holds. */
+    SPACE_MATCH_BACKEND_ERROR_DUPLICATE_KEY = 5,
 } SpaceMatchBackendError;
 
 void space_match_backend_clear_error(void);

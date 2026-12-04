@@ -11,6 +11,7 @@
 #include "match.h"
 #include "subst_tree.h"
 #include "term_universe.h"
+#include "space_map.h"
 #include "space_dense.h"
 #include "space_tuples.h"
 #include "space_skeleton.h"
@@ -222,8 +223,19 @@ typedef enum {
     SPACE_KIND_HASH = 3,
     SPACE_KIND_SET = 4,
     SPACE_KIND_PRIORITY = 5,
+    /* At most one row for each key, the rows in the order their keys were
+     * first added (space.c, "Map spaces"): an add whose key another row
+     * holds is refused or replaces that row in place, by the space's
+     * declared policy. */
+    SPACE_KIND_MAP = 6,
     SPACE_KIND_COUNT
 } SpaceKind;
+
+/* What a map space does with an atom whose key another row holds. */
+typedef enum {
+    SPACE_MAP_REFUSE = 0,  /* the space stays as it was: DuplicateKey */
+    SPACE_MAP_REPLACE = 1, /* the atom takes the other row's place */
+} SpaceMapPolicy;
 
 /* The sequence a kind's own operations (peek, pop, get, truncate) address:
  * none, the log's insertion order, or the standard order of terms over a
@@ -244,18 +256,27 @@ typedef struct {
     /* An add of an atom it holds, or of an alpha-variant of one, changes
      * nothing (`setPlan`). */
     bool once;
+    /* At most one row for each key, an expression's first element when it
+     * has two or more, else the atom itself, up to variables' names
+     * (`mapPlan`): an add whose key another row holds is resolved by the
+     * space's policy (SpaceMapPolicy), refused or put in that row's place;
+     * an add of the held atom, or of an alpha-variant of it, changes
+     * nothing. */
+    bool keyed;
     /* Keeps the exact index though strict: its lookups are its own. */
     bool exact_index;
-    /* Its add reads the native occurrences first (the set) or its order is
-     * an index over them (the priority space): no bridge carries it. */
+    /* Its add reads the native occurrences first (the set, and the map by
+     * its key index) or its order is an index over them (the priority
+     * space): no bridge carries it. */
     bool native_only;
     bool strict;          /* strict unless made full */
     const char *empty;    /* what peek and pop raise on an empty space */
 } SpaceKindPlan;
 
 /* The plans (space.c).  Every kind's add-atom appends, the set's unless it
- * holds the atom; its remove-atom erases one occurrence, the atom itself
- * where held, else the one alpha-variant of it held, over a log the oldest. */
+ * holds the atom, the map's as its key decides; its remove-atom erases one
+ * occurrence, the atom itself where held, else the one alpha-variant of it
+ * held, over a log the oldest. */
 extern const SpaceKindPlan space_kind_plans[SPACE_KIND_COUNT];
 /* Whether ENGINE carries KIND's plan: it keeps the laws the plan needs, and
  * is native where the plan reads the native occurrences. */
@@ -464,6 +485,13 @@ typedef struct Space {
     /* A priority space's order over its rows (space.c, "Order index"); NULL
        for every other kind, and until an ordered read first asks for it. */
     struct SpaceOrder *order;
+    /* A map space's key index (space_map.h) and its policy for a held key
+     * (SpaceMapPolicy); the index is NULL for every other kind, and until
+     * the space first reads it. */
+    struct SpaceMapIndex *map_index;
+    uint8_t map_policy;
+    /* A replacement in place, whose leaving row keeps its key. */
+    bool map_replacing;
     /* The atoms added and removed while a reader reads the space as it
        stood when it began (space.c, "Entry reads"); NULL while none does. */
     struct SpaceJournal *journal;
@@ -936,6 +964,7 @@ void space_discard_native_logical_view(Space *s);
  * for invalidating either descriptor when its corresponding row class changes. */
 void space_discard_native_logical_view_preserving_dispatch(Space *s);
 void space_note_external_backend_mutation(Space *s);
+void space_note_write_authority_change(Space *s);
 Space *space_heap_clone_shallow(Space *src);
 typedef enum {
     SPACE_ADDITIVE_COPY_UNSUPPORTED = 0,
@@ -951,7 +980,20 @@ typedef enum {
  * concurrent scope; ordered raw rows retain their relative order. */
 SpaceAdditiveCopyResult space_heap_additive_copy(
     TermUniverse *destination_universe, Space *left, Space *right, Space **out);
-void space_replace_contents(Space *dst, Space *src);
+typedef struct {
+    Space *destination, *source;
+    const Space *overlay_base;
+    struct SpaceHeadClocks *write_seals;
+    Space **added_dependencies;
+    uint32_t added_count;
+} SpaceReplacement;
+/* The caller serializes the whole prepare/publish interval. Preparation
+ * retains logical contents on failure. Discard releases staged ownership. */
+bool space_prepare_replacements(SpaceReplacement *, size_t,
+                                Space *(*project)(void *, Space *), void *context);
+void space_commit_replacement(SpaceReplacement *);
+void space_discard_replacement(SpaceReplacement *);
+bool space_replace_contents(Space *dst, Space *src);
 const char *space_kind_name(SpaceKind kind);
 bool space_kind_from_name(const char *name, SpaceKind *out);
 void space_set_strict(Space *s, bool strict);
@@ -960,21 +1002,21 @@ static inline const SpaceKindPlan *space_plan(const Space *s) {
     return &space_kind_plans[s ? s->kind : SPACE_KIND_ATOM];
 }
 /* Whether the plan's reads follow an order: a log's insertion order (a
- * stack, a queue), or the standard order of terms (a priority space).  A
- * read in any other order declines for it. */
+ * stack, a queue, a map), or the standard order of terms (a priority
+ * space).  A read in any other order declines for it. */
 static inline bool space_is_ordered(const Space *s) {
     const SpaceKindPlan *plan = space_plan(s);
     return plan->laws == SPACE_LAWS_LOG || plan->sequence == SPACE_SEQUENCE_TERMS;
 }
 /* Whether the plan needs a log's laws of its engine, the sequence being its
- * insertion order: a stack's and a queue's.  A priority space's engine
+ * insertion order: a stack's, a queue's and a map's.  A priority space's engine
  * keeps a bag's, its order an index over them: a read that takes no order
  * (a count, a membership) reads it as a bag. */
 static inline bool space_rows_in_kind_order(const Space *s) {
     return space_plan(s)->laws == SPACE_LAWS_LOG;
 }
 /* Whether a read of the space runs from its newest atom to its oldest: a
- * stack's.  A queue's reads run from the oldest. */
+ * stack's.  A queue's and a map's reads run from the oldest. */
 static inline bool space_reads_newest_first(const Space *s) {
     return space_plan(s)->newest_first;
 }
@@ -1051,6 +1093,37 @@ static inline bool space_plan_is_bag(const Space *s) {
     return space_plan_plain_bag(s) && !space_plan(s)->once &&
            !space_plan(s)->exact_index;
 }
+/* Whether the plan keeps one row for each key: the map. */
+static inline bool space_is_map(const Space *s) {
+    return space_plan(s)->keyed;
+}
+/* A map space's policy for an atom whose key another row holds, declared
+ * when it is made. */
+void space_set_map_policy(Space *s, SpaceMapPolicy policy);
+SpaceMapPolicy space_map_policy(const Space *s);
+const char *space_map_policy_name(SpaceMapPolicy policy);
+bool space_map_policy_from_name(const char *name, SpaceMapPolicy *out);
+/* The row of map space S holding KEY, an id of its universe, or
+ * CETTA_ATOM_ID_NONE; by an atom, the row's atom or NULL. */
+AtomId space_map_row_of_key(Space *s, AtomId key);
+/* The row of map space S holding KEY and the row's logical position. */
+bool space_map_find(Space *s, AtomId key, AtomId *row_out, CettaIndex *pos_out);
+/* The logical position of the row a PATTERN may match, read by the map's
+ * index when the pattern's key is ground (one position or none).  False
+ * where the index cannot answer; *OUT is the caller's to free. */
+bool space_map_candidates(Space *s, Atom *pattern, CettaIndex **out,
+                          CettaIndex *count_out);
+Atom *space_map_lookup(Space *s, Atom *key);
+/* The shape map space S shares with the maps of the same keys: its serial
+ * number from 1 and its keys, or 0 while S keeps a table of its own. */
+uint32_t space_map_shape_id(Space *s);
+uint32_t space_map_shape_arity(Space *s);
+/* The map space whose rows are the rows SLOTS keeps (space_map.h), in
+ * their order: S is made, the rows made as terms, and SLOTS left empty.
+ * This is how a map kept by key is first observed as a space; false when
+ * memory runs out (S is made then, SLOTS kept). */
+bool space_map_init_from_slots(Space *s, SpaceMapSlots *slots,
+                               SpaceMapPolicy policy, bool strict);
 /* Whether the set `s` keeps the row `atom`, which has variables, as its
  * alpha key when it admits it: a record no naming of the variables
  * changes. */
@@ -1944,6 +2017,8 @@ Atom *registry_lookup_id_hinted(Registry *r, SymbolId key, uint32_t *hint);
 void registry_bind(Registry *r, const char *name, Atom *value);
 Atom *registry_lookup(Registry *r, const char *name);
 bool registry_bind_name(Registry *r, Atom *name_key, Atom *value);
+/* Non-null values select source bindings. The caller serializes publication. */
+bool registry_publish_changes(Registry *dst, const Registry *src, Atom *const *values);
 Atom *registry_lookup_name(Registry *r, Atom *name_key);
 const Atom *registry_entry_name_key(const Registry *r, uint32_t index);
 
@@ -2000,24 +2075,31 @@ bool space_remove_occurrence_mask_stable(
  *
  * The occurrence keeps its position (SPACE_REPLACE_IN_PLACE) in S's own
  * native storage: the atom, hash and priority kinds, a stack and a queue,
- * and a set that holds no other copy or variant of VERSION.  The indexes
- * that follow occurrences by their place follow it there (the exact index,
- * the match trie, the substitution tree, the position and head indexes, a
- * priority space's order); the equation and declaration indexes are built
- * again where either term is a rule or a declaration, the presence keys by
- * their next reader.  The journal of entry reads takes the replaced term as
- * removed and VERSION as added; readers pinned to the occurrences keep the
- * ones they began with; one publication advances the revision, issues a
- * prefix epoch, and advances the equation, declaration and equational
- * revisions the two terms call for.
+ * a set that holds no other copy or variant of VERSION, and a map where
+ * VERSION has the key of the atom it replaces, as the map's own replacement
+ * keeps the place.  The indexes that follow occurrences by their place
+ * follow it there (the exact index, the match trie, the substitution tree,
+ * the position and head indexes, a priority space's order, a map's key
+ * index); the equation and declaration indexes are built again where either
+ * term is a rule or a declaration, the presence keys by their next reader.
+ * The journal of entry reads takes the replaced term as removed and VERSION
+ * as added; readers pinned to the occurrences keep the ones they began
+ * with; one publication advances the revision, issues a prefix epoch, and
+ * advances the equation, declaration and equational revisions the two
+ * terms call for.
  *
  * Elsewhere the replacement is a take of the occurrence and a make of
  * VERSION under one write guard (SPACE_REPLACE_MOVED), which the space
  * publishes as a removal and an addition: an overlay, a PathMap or MORK
- * engine, and a set that holds VERSION or a variant of it already, where
- * the make adds nothing and the occurrence only leaves.  VERSION then
- * stands where the space's add puts it.  An occurrence a space reads from a
- * module it imports is not its own (SPACE_REPLACE_ABSENT). */
+ * engine, a set that holds VERSION or a variant of it already, where the
+ * make adds nothing and the occurrence only leaves, and a map where VERSION
+ * has another key, which the make adds as the map adds an atom: last when
+ * no atom holds the key, nothing when VERSION or a variant of it does, and
+ * in the place of the atom that holds it under the map's replace policy.
+ * Under its refuse policy that atom refuses the make before anything is
+ * taken (SPACE_REPLACE_ERROR, with the backend's DuplicateKey).  VERSION
+ * then stands where the space's add puts it.  An occurrence a space reads
+ * from a module it imports is not its own (SPACE_REPLACE_ABSENT). */
 typedef enum {
     /* Nothing changed: no room, or a write the engine refused. */
     SPACE_REPLACE_ERROR = 0,

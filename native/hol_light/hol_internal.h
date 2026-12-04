@@ -54,14 +54,19 @@ struct HolType {
     uint32_t nargs;
     uint32_t height;  /* 1 + max height of the arguments */
     HolName name;     /* type-variable name, or the operator's name */
+    uint32_t rc_tys_gen; /* rc_intern_collect_gen() stamp for rc_tys */
     HolDecl *op;      /* TY_APP: the declaring event; NULL for TY_VAR */
     HolDecl *anchor;  /* deepest declaration used; NULL if none */
     uint64_t tv_sig;  /* superset signature of type-variable names */
+    void *rc_tys;     /* non-rooted cached Tys cons list for compiled kernel */
     HolType *args[];
 };
 
 #define HOL_TMF_HAS_PARENT 0x1u
 #define HOL_TMF_SHARED 0x2u
+#define HOL_TMF_RC_TYPED 0x4u
+#define HOL_TMF_RC_LAW0 0x8u
+#define HOL_TMF_RC_LAW1 0x10u
 
 struct HolTerm {
     uint32_t hash;
@@ -94,9 +99,11 @@ struct HolThm {
     uint8_t flags;
     uint16_t pad;
     uint32_t nhyps;
+    uint32_t rc_hyps_gen; /* rc_intern_collect_gen() stamp for rc_hyps */
     HolTerm *concl;
     HolDeps *deps;   /* NULL: no axiom used */
     HolDecl *anchor; /* deepest event the proof used */
+    void *rc_hyps;   /* non-rooted cached Tms cons list for compiled kernel */
     HolTerm *hyps[]; /* sorted by alphaorder, alpha-duplicate free */
 };
 

@@ -270,13 +270,13 @@ static const char *property_alias(const char *name) {
     size_t low = 0u, high = unicode_v1_ucd_property_alias_len;
     while (low < high) {
         size_t middle = low + (high - low) / 2u;
-        int order = strcmp(name, unicode_v1_ucd_property_aliases[middle].name);
+        int order = strcmp(name, UNICODE_V1_NAME(unicode_v1_ucd_property_aliases[middle].name));
         if (order < 0)
             high = middle;
         else if (order > 0)
             low = middle + 1u;
         else
-            return unicode_v1_ucd_property_aliases[middle].canonical;
+            return UNICODE_V1_NAME(unicode_v1_ucd_property_aliases[middle].canonical);
     }
     return NULL;
 }
@@ -286,15 +286,15 @@ static const char *value_alias(const char *property, const char *name) {
     while (low < high) {
         size_t middle = low + (high - low) / 2u;
         const UnicodeV1ValueAlias *row = &unicode_v1_ucd_value_aliases[middle];
-        int order = strcmp(property, row->property);
+        int order = strcmp(property, UNICODE_V1_NAME(row->property));
         if (!order)
-            order = strcmp(name, row->name);
+            order = strcmp(name, UNICODE_V1_NAME(row->name));
         if (order < 0)
             high = middle;
         else if (order > 0)
             low = middle + 1u;
         else
-            return row->canonical;
+            return UNICODE_V1_NAME(row->canonical);
     }
     return NULL;
 }
@@ -305,9 +305,9 @@ static bool property_row(const char *property, const char *value,
     while (low < high) {
         size_t middle = low + (high - low) / 2u;
         const UnicodeV1PropertyRow *row = &unicode_v1_ucd_properties[middle];
-        int order = strcmp(property, row->property);
+        int order = strcmp(property, UNICODE_V1_NAME(row->property));
         if (!order)
-            order = strcmp(value, row->value);
+            order = strcmp(value, UNICODE_V1_NAME(row->value));
         if (order < 0)
             high = middle;
         else if (order > 0)
@@ -331,7 +331,7 @@ bool unicode_v1_lexical_class(const char *name, UnicodeV1Ranges *out) {
     if (!name || !out)
         return false;
     for (size_t index = 0u; index < unicode_v1_ucd_lexical_class_len; index++) {
-        if (!strcmp(name, unicode_v1_ucd_lexical_classes[index].name)) {
+        if (!strcmp(name, UNICODE_V1_NAME(unicode_v1_ucd_lexical_classes[index].name))) {
             *out = unicode_v1_ucd_lexical_classes[index].ranges;
             return true;
         }
@@ -343,7 +343,7 @@ const UnicodeV1DigitClass *unicode_v1_digit_class(const char *name) {
     if (!name)
         return NULL;
     for (size_t index = 0u; index < unicode_v1_ucd_digit_class_len; index++) {
-        if (!strcmp(name, unicode_v1_ucd_digit_classes[index].name))
+        if (!strcmp(name, UNICODE_V1_NAME(unicode_v1_ucd_digit_classes[index].name)))
             return &unicode_v1_ucd_digit_classes[index].digits;
     }
     return NULL;
@@ -409,8 +409,8 @@ bool unicode_v1_property_at(size_t index, const char **property,
     if (index >= unicode_v1_ucd_property_len || !property || !value || !out)
         return false;
     const UnicodeV1PropertyRow *row = &unicode_v1_ucd_properties[index];
-    *property = row->property;
-    *value = row->value;
+    *property = UNICODE_V1_NAME(row->property);
+    *value = UNICODE_V1_NAME(row->value);
     *out = (UnicodeV1Ranges){unicode_v1_ucd_ranges + row->begin, row->len};
     return true;
 }

@@ -88,21 +88,12 @@
 (= (cek:rule-names (LCons $r $rs))
    (case $r (((rewrite $l $c $p $lhs $rhs $b) (LCons $l (cek:rule-names $rs))) ($o (cek:rule-names $rs)))))
 (= (cek:param-sort $p) (case $p (((psimple $n (tbase $s)) $s) ((pabs $b $n (tbase $s)) $s))))
-(= (cek:readable-params LNil) True)
-(= (cek:readable-params (LCons $p $ps))
-   (case $p
-     (((psimple $n (tbase $s)) (cek:readable-params $ps))
-      ((pabs $b $n (tbase $s)) (cek:readable-params $ps))
-      ($o False))))
 
 ; ---- strict evaluation declaration parser ----
 (= (cek:parse-eval-entries LNil $vals $stricts)
    (case $vals
      ((none (cek:refused "an evaluation declaration names (values V ...)" $stricts))
-      ((some $vs)
-       (if (== $vs LNil) (cek:refused "an evaluation declaration lists at least one value" $vals)
-       (if (== $stricts LNil) (cek:refused "an evaluation declaration with no strict position" $vals)
-           (Ok (EvalSpec $vs $stricts))))))))
+      ((some $vs) (Ok (EvalSpec $vs $stricts))))))
 (= (cek:parse-eval-entries (LCons $e $es) $vals $stricts)
    (if (and (== (get-metatype $e) Expression) (not (== $e ())))
        (let ($h $t) (decons-atom $e)
@@ -123,7 +114,7 @@
    (case (cek:find-grule $v $grules)
      ((none (cek:refused "a value constructor the module does not declare" $v))
       ((some (grule $l $c $ps $b $r))
-       (if (cek:readable-params $ps)
+       (if (gslt:eval-parameters $ps)
            (case (cek:check-values $vs $grules) (((Ok $rest) (Ok (LCons (Value $l $c $ps) $rest))) ($bad $bad)))
            (cek:refused "a value constructor whose arguments are not terms or single binders" $v))))))
 
@@ -138,7 +129,7 @@
          (case (cek:find-grule $c $grules)
            ((none (cek:refused "a strict constructor the module does not declare" $c))
             ((some (grule $l $cat $ps $b $r))
-             (if (not (cek:readable-params $ps))
+             (if (not (gslt:eval-parameters $ps))
                  (cek:refused "a strict constructor whose arguments are not terms or single binders" $c)
              (case (cek:first-dup $positions LNil)
                (((some $dup) (cek:refused "a strict declaration repeats a position" (Pt $c $dup)))
@@ -277,9 +268,8 @@
    (let $x (format-args "{}{}" ($prefix $k))
      (case (cek:param-pats $ps $prefix (+ $k 1))
        (((Pats $pats $ctx)
-         (case $p
-           (((psimple $n (tbase $s)) (Pats (LCons (fvar $x) $pats) (LCons ($x (tbase $s)) $ctx)))
-            ((pabs $b $n (tbase $s)) (Pats (LCons (lambda none (fvar $x)) $pats) (LCons ($x (tbase $s)) $ctx))))))))))
+         (let (some (Arg $pattern $type)) (gslt:eval-argument $p $x)
+           (Pats (LCons $pattern $pats) (LCons ($x $type) $ctx))))))))
 
 (= (cek:omit-at LNil $k $omit) LNil)
 (= (cek:omit-at (LCons $x $xs) $k $omit)
@@ -379,11 +369,22 @@
          (((Ok $rest) (Ok (LCons $here $rest))) ($bad $bad))))
       ($bad $bad))))
 
+; A contraction embeds both guest sides under operand zero; its independent
+; continuation is operand one. Explicit declarations keep their images.
+(= (cek:lift-sites $side LNil) LNil)
+(= (cek:lift-sites $side (LCons (occurrence $n $site $path $args) $rest))
+   (let $tail (cek:lift-sites $side $rest)
+     (if (== $side $site) (LCons (occurrence $n $site (LCons 0 $path) $args) $tail) $tail)))
+(= (cek:wrap-declaration none $k) none)
+(= (cek:wrap-declaration unreadBinding $k) unreadBinding)
+(= (cek:wrap-declaration (spec $deps $os) $k)
+   (spec (cek:append $deps (LCons ($k LNil) LNil))
+     (cek:append (cek:lift-sites left $os)
+       (LCons (occurrence $k left (LCons 1 LNil) LNil)
+         (cek:append (cek:lift-sites right $os) (LCons (occurrence $k right (LCons 1 LNil) LNil) LNil))))))
 (= (cek:lift-rule $r $grules $strs $vals $values)
    (case $r
      (((rewrite $l $ctx $ps (apply $c $args) $rhs $b)
-       (if (not (== $b none))
-           (cek:refused "a rule with a binding declaration beside CEK lowering" $l)
        (if (cek:member $c $values)
            (cek:refused "a value constructor has a root rewrite rule" (Pt $l $c))
            (case (cek:find-grule $c $grules)
@@ -399,7 +400,7 @@
                                       $ps
                                       (apply (cek:reduce-ctor $resSort) (LCons (apply $c $args) (LCons (fvar $kvar) LNil)))
                                       (apply (cek:eval-ctor $resSort) (LCons $rhs (LCons (fvar $kvar) LNil)))
-                                      none)))
+                                      (cek:wrap-declaration $b $kvar))))
                         ($bad $bad))))
                     (none
                      (Ok (rewrite $l
@@ -407,19 +408,34 @@
                                   $ps
                                   (apply (cek:eval-ctor $resSort) (LCons (apply $c $args) (LCons (fvar $kvar) LNil)))
                                   (apply (cek:eval-ctor $resSort) (LCons $rhs (LCons (fvar $kvar) LNil)))
-                                  none))))))))))))
+                                  (cek:wrap-declaration $b $kvar))))))))))))
       ((rewrite $l $ctx $ps (fvar $x) $rhs $b)
        (cek:refused "a bare-variable rule bypasses strict evaluation" $l))
       ((rewrite $l $ctx $ps $lhs $rhs $b)
        (cek:refused "a non-constructor rule cannot be lifted to CEK" $l))
       ($o (cek:refused "an unexpected rule form" $r)))))
 
+; Check a supplied declaration before adding a continuation or moving a
+; guard. Its original addresses and capture context must already be valid.
+(= (cek:check-declarations $lang LNil) (Ok ok))
+(= (cek:check-declarations $lang (LCons (rewrite $name $ctx $ps $l $r none) $rs))
+   (cek:check-declarations $lang $rs))
+(= (cek:check-declarations $lang (LCons (rewrite $name $ctx $ps $l $r (spec $ds $os)) $rs))
+   (case (gslt:declare-rewrite $lang (rewrite $name $ctx $ps $l $r (spec $ds $os)))
+     (((rewrite $name $ctx $ps $l $r (spec $deps $uses)) (cek:check-declarations $lang $rs))
+      ($bad (cek:refused "an invalid source binding declaration" $name)))))
+(= (cek:check-declarations $lang (LCons (rewrite $name $ctx $ps $l $r unreadBinding) $rs))
+   (cek:refused "an invalid source binding declaration" $name))
+
 ; ---- core generator ----
 (= (cek:generate $lang $decl)
    (if (and (== (get-metatype $decl) Expression) (not (== $decl ())))
        (let ($head $tail) (decons-atom $decl)
          (if (== $head evaluation)
-             (cek:evaluation $lang (gslt:tuple-list $tail))
+             (case $lang
+               (((language $name $types $grules $eqs $rules)
+                 (case (cek:check-declarations $lang $rules)
+                   (((Ok ok) (cek:evaluation $lang (gslt:tuple-list $tail))) ($bad $bad))))))
              (cek:refused "CEK lowering expects an (evaluation ...) declaration" $decl)))
        (cek:refused "CEK lowering expects an (evaluation ...) declaration" $decl)))
 

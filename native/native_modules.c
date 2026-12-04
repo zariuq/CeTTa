@@ -29,6 +29,7 @@
 #include "native/lean/lean_cetta_module.h"
 #include "native/seal_module.h"
 #include "native/megalodon/mg_cetta_module.h"
+#include "native/compiled_languages.h"
 
 /* Import bits of the native modules: the upper half of the session's import
  * mask (the libraries of src/library.c hold the lower half), each module its
@@ -1339,6 +1340,11 @@ static const CettaNativeBuiltinModule g_native_modules[] = {
      * values are CeTTa's term language, as langdef's are. */
     {"tptp", 0u, NULL, "__cetta_lib_tptp_", tptp_module_call, NULL,
      native_module_every_operation},
+    /* Keyed by name: each compiled language's stage modules
+     * (native/compiled_languages.h), answering once its library is imported. */
+#define X(ID, PREFIX) {#ID, 0u, NULL, PREFIX, cetta_compiled_stages_##ID, NULL, native_module_every_operation},
+    CETTA_COMPILED_STAGE_MODULES
+#undef X
     /* Keyed by name: answers once lib/lib_lean.metta is imported. */
     {"lib_lean", 0u, NULL, "__cetta_lib_lean_", lean_module_call, NULL},
 #if CETTA_BUILD_WITH_DURABLE
@@ -1646,16 +1652,20 @@ static uint32_t native_module_candidates(const Atom *head) {
     return candidates;
 }
 
-bool cetta_native_module_call_active(struct CettaLibraryContext *ctx,
-                                          Space *space, Arena *a,
-                                          Atom *head, Atom **args, uint32_t nargs,
-                                     uint64_t active_mask, CettaCallOutcome *out) {
+/* A module's operation on HEAD: the modules the session loaded (or
+ * ACTIVE_MASK names); with EVERY, each module whose prefix begins HEAD's
+ * name, loaded or not, for a call made with no session. */
+static bool native_module_call(struct CettaLibraryContext *ctx,
+                               Space *space, Arena *a,
+                               Atom *head, Atom **args, uint32_t nargs,
+                               uint64_t active_mask, bool every, CettaCallOutcome *out) {
     for (uint32_t candidates = native_module_candidates(head); candidates;
          candidates &= candidates - 1u) {
         const CettaNativeBuiltinModule *mod =
             &g_native_modules[__builtin_ctz(candidates)];
         Atom *result;
-        if ((active_mask & mod->import_bit) == 0 &&
+        if (every && !mod->head_prefix) continue;
+        if (!every && (active_mask & mod->import_bit) == 0 &&
             !native_module_loaded(ctx, mod))
             continue;
         bool petta_terms = mod->term_language && native_module_petta_lane();
@@ -1676,4 +1686,17 @@ bool cetta_native_module_call_active(struct CettaLibraryContext *ctx,
         }
     }
     return false;
+}
+
+bool cetta_native_module_call_active(struct CettaLibraryContext *ctx,
+                                          Space *space, Arena *a,
+                                          Atom *head, Atom **args, uint32_t nargs,
+                                     uint64_t active_mask, CettaCallOutcome *out) {
+    return native_module_call(ctx, space, a, head, args, nargs, active_mask, false, out);
+}
+
+bool cetta_native_module_call_named(struct CettaLibraryContext *ctx, Arena *a,
+                                    Atom *head, Atom **args, uint32_t nargs,
+                                    CettaCallOutcome *out) {
+    return native_module_call(ctx, NULL, a, head, args, nargs, 0u, true, out);
 }

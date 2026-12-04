@@ -1,0 +1,73 @@
+-- Declarative scoped-sequent inference calculus for Megalodon `aby` contract testing.
+-- Generalizes `LocalAssumptionSearch.module` and `ScopedImplication.module` (without
+-- editing either) with strictly measure-decreasing rules so `lib/tcalc_gslt_control.metta`
+-- `(agenda (judgment "AbyProves") (holds "AbyYes"))` decides all 6 goals of `aby-search.mg`
+-- in bounded finite search (5 provable -> yes/published; `peirce` -> no/unpublished;
+-- low fuel -> unknown/unpublished).
+Module MegalodonAbyAgenda {
+  Theory AbyAgenda() {
+    Types {
+      Prop;
+      Obj;
+      Ctx;
+      Judgment;
+    }
+    Terms {
+      "AtomA" . |- "A" : Prop;
+      "AtomB" . |- "B" : Prop;
+      "AtomC" . |- "C" : Prop;
+      "False" . |- "False" : Prop;
+      "ObjX" . |- "x" : Obj;
+      "ObjY" . |- "y" : Obj;
+      "ObjZ" . |- "z" : Obj;
+      "Imp" . a:Prop, b:Prop |- a "=>" b : Prop;
+      "And" . a:Prop, b:Prop |- a "/\\" b : Prop;
+      "Or" . a:Prop, b:Prop |- a "\\/" b : Prop;
+      "Iff" . a:Prop, b:Prop |- a "<->" b : Prop;
+      "Eq" . x:Obj, y:Obj |- x "=" y : Prop;
+      "Empty" . |- "empty" : Ctx;
+      "Assume" . a:Prop, rest:Ctx |- a "," rest : Ctx;
+      "AbyProves" . g:Ctx, goal:Prop |- g "|-" goal : Judgment;
+      "AbyYes" . |- "yes" : Judgment;
+    }
+    Equations {
+    }
+    Rewrites {
+      Hyp : "AbyProves"("Assume"(a, g), a) ~> "AbyYes";
+      FalseElim : "AbyProves"("Assume"("False", g), c) ~> "AbyYes";
+      EqRefl : "AbyProves"(g, "Eq"(x, x)) ~> "AbyYes";
+      Weaken : if "AbyProves"(g, c) ~> "AbyYes"
+        then "AbyProves"("Assume"(h, g), c) ~> "AbyYes";
+      ImpIntro : if "AbyProves"("Assume"(a, g), b) ~> "AbyYes"
+        then "AbyProves"(g, "Imp"(a, b)) ~> "AbyYes";
+      AndIntro : if "AbyProves"(g, a) ~> "AbyYes", "AbyProves"(g, b) ~> "AbyYes"
+        then "AbyProves"(g, "And"(a, b)) ~> "AbyYes";
+      AndElim : if "AbyProves"("Assume"(a, "Assume"(b, g)), c) ~> "AbyYes"
+        then "AbyProves"("Assume"("And"(a, b), g), c) ~> "AbyYes";
+      OrIntroL : if "AbyProves"(g, a) ~> "AbyYes"
+        then "AbyProves"(g, "Or"(a, b)) ~> "AbyYes";
+      OrIntroR : if "AbyProves"(g, b) ~> "AbyYes"
+        then "AbyProves"(g, "Or"(a, b)) ~> "AbyYes";
+      OrElim : if "AbyProves"("Assume"(a, g), c) ~> "AbyYes",
+                  "AbyProves"("Assume"(b, g), c) ~> "AbyYes"
+        then "AbyProves"("Assume"("Or"(a, b), g), c) ~> "AbyYes";
+      IffIntro : if "AbyProves"(g, "Imp"(a, b)) ~> "AbyYes",
+                    "AbyProves"(g, "Imp"(b, a)) ~> "AbyYes"
+        then "AbyProves"(g, "Iff"(a, b)) ~> "AbyYes";
+      IffElim : if "AbyProves"("Assume"("Imp"(a, b), "Assume"("Imp"(b, a), g)), c) ~> "AbyYes"
+        then "AbyProves"("Assume"("Iff"(a, b), g), c) ~> "AbyYes";
+      ImpElim : if "AbyProves"(g, a) ~> "AbyYes",
+                   "AbyProves"("Assume"(b, g), c) ~> "AbyYes"
+        then "AbyProves"("Assume"("Imp"(a, b), g), c) ~> "AbyYes";
+      ImpCompR : if "AbyProves"(g, "Imp"(x, a)) ~> "AbyYes"
+        then "AbyProves"("Assume"("Imp"(a, b), g), "Imp"(x, b)) ~> "AbyYes";
+      ImpCompL : if "AbyProves"(g, "Imp"(b, y)) ~> "AbyYes"
+        then "AbyProves"("Assume"("Imp"(a, b), g), "Imp"(a, y)) ~> "AbyYes";
+      EqTransL : if "AbyProves"(g, "Eq"(y, z)) ~> "AbyYes"
+        then "AbyProves"("Assume"("Eq"(x, y), g), "Eq"(x, z)) ~> "AbyYes";
+      EqTransR : if "AbyProves"(g, "Eq"(x, y)) ~> "AbyYes"
+        then "AbyProves"("Assume"("Eq"(y, z), g), "Eq"(x, z)) ~> "AbyYes";
+    }
+  }
+  theory AbyAgenda()
+}

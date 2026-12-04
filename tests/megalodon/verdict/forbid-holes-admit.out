@@ -1,0 +1,4 @@
+mg-check: forbid-holes-admit.mg (theory egal, 0 signatures)
+theorem T line 1: unfinished at the end of the document
+summary: 1 theorems: 0 checked (0 verified), 0 admitted, 0 aby, 0 dependent, 1 unfinished, 0 out of budget; 0 document axioms (0 approved); 0 holes (0 open)
+verdict: failed: Failure at line 2 char 6: Holes forbidden (--forbid-holes): admit is not allowed in T

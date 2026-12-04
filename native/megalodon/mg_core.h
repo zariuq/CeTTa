@@ -170,6 +170,9 @@ struct MgTm {
     /* Environment-dependent cache: delta-normal form computed at dnf_rev. */
     MgTm *dnf;
     uint64_t dnf_rev;
+    /* Compiled-kernel per-node memo slots (epoch-stamped by rc_memo_gen). */
+    uint64_t rc_slot_gen;
+    void *rc_slots[4];
 };
 
 typedef enum {
@@ -188,6 +191,7 @@ typedef struct MgPf MgPf;
 struct MgPf {
     uint8_t tag;
     bool payload_protected;  /* SourceScopeInvariant.ProofPayload */
+    bool has_gpa;            /* contains an MG_PF_GPA leaf anywhere */
     uint32_t n;              /* HYP index, KNOWN / GPA name id */
     MgPf *p, *q;             /* function/body, argument */
     MgTm *t;                 /* TMAP argument, PLAM proposition */
@@ -195,6 +199,9 @@ struct MgPf {
     uint32_t hash;
     uint32_t height;
     uint64_t size;           /* tree size (saturating) */
+    /* Compiled-kernel per-node memo slot (epoch-stamped by rc_memo_gen). */
+    uint64_t rc_slot_gen;
+    void *rc_slot;
 };
 
 /* Interned cons lists, sharing tails. */
@@ -346,8 +353,25 @@ typedef enum {
     MG_DECL_PARAMETER = 1,
     MG_DECL_DEFINITION,
     MG_DECL_AXIOM,       /* known admitted under the selected authority */
+    MG_DECL_HOLE,        /* known admitted as a typed hole hypothesis */
     MG_DECL_THEOREM,     /* known admitted from a checked proof */
 } MgDeclKind;
+
+typedef enum {
+    MG_AUTH_AXIOM = 1,
+    MG_AUTH_HOLE,
+    MG_AUTH_THM,
+} MgKnownAuth;
+
+/* Kernel-computed transitive known dependencies (sorted unique MG_NS_KNOWN name ids). */
+typedef struct {
+    uint32_t *axioms;
+    uint32_t axiom_count;
+    uint32_t *holes;
+    uint32_t hole_count;
+} MgKnownDeps;
+
+void mg_known_deps_free(MgKnownDeps *deps);
 
 struct MgDecl {
     uint32_t name;
@@ -356,6 +380,7 @@ struct MgDecl {
     uint64_t seq;            /* admission order */
     uint64_t added_rev;
     uint64_t removed_rev;    /* UINT64_MAX while live */
+    uint64_t filled_rev;     /* for MG_DECL_HOLE: rev when filled, else UINT64_MAX */
     MgTp *type;              /* term declarations */
     MgTm *def;               /* definitions (beta-eta normal) */
     MgTm *source_def;        /* the source body when an import normalized it
@@ -369,6 +394,17 @@ struct MgDecl {
     /* Names this declaration's admission consulted directly; withdrawal
      * of any of them withdraws this declaration too. */
     MgFootprint deps;
+    /* Kernel-computed transitive known dependencies at admission (and after
+     * filling, for MG_DECL_HOLE).  Sorted unique MG_NS_KNOWN name ids. */
+    uint32_t *known_axioms;
+    uint32_t known_axiom_count;
+    uint32_t *known_holes;
+    uint32_t known_hole_count;
+    MgPf *fill_proof;
+    uint32_t *fill_axioms;
+    uint32_t fill_axiom_count;
+    uint32_t *fill_holes;
+    uint32_t fill_hole_count;
     /* Theorem evidence: the proof tree (store-interned: checked, or the
      * tree an LCF derivation is), or rows owned by the declaration
      * (published from a value with a finished session's root inside). */
@@ -429,6 +465,11 @@ typedef RcKernelMode MgKernelMode;
 
 typedef struct MgCkState MgCkState;
 
+typedef struct {
+    MgDecl *decl;
+    uint64_t rev;
+} MgHoleFill;
+
 typedef struct MgTheory MgTheory;
 struct MgTheory {
     atomic_size_t holders;
@@ -447,6 +488,9 @@ struct MgTheory {
     /* Admission log. */
     MgDecl **decls;
     uint64_t decl_len, decl_cap;
+    /* Hole-fill log (incremental sync into the compiled kernel's KnownTrie). */
+    MgHoleFill *fills;
+    uint32_t fill_len, fill_cap;
     uint64_t rev;               /* live revision */
     /* Revisions at which a visible declaration's meaning changed (a
      * withdrawal, or a realization); env-dependent caches never cross one. */
@@ -735,6 +779,8 @@ typedef enum {
     MG_ITEM_PARAMETER = 1,
     MG_ITEM_DEFINITION,
     MG_ITEM_KNOWN,
+    MG_ITEM_HOLE,
+    MG_ITEM_FILL_HOLE,
     MG_ITEM_THEOREM,
     MG_ITEM_CONJECTURE,
 } MgItemKind;
@@ -753,13 +799,34 @@ typedef struct {
 
 /* Check an item against snapshot `env` without changing the theory. */
 MgStatus mg_item_check(MgCheck *c, const MgItem *item);
+/* Check an item and (for MG_ITEM_THEOREM / MG_ITEM_FILL_HOLE) return its
+ * kernel-computed transitive (axioms, holes) dependencies in *out_deps. */
+MgStatus mg_item_check_deps(MgCheck *c, const MgItem *item, MgKnownDeps *out_deps);
 /* Whether a closed proof proves `claim` (already checked to be a
  * proposition), by the theory's selected conversion algorithm. */
 MgStatus mg_check_theorem_proof(MgCheck *c, MgTm *claim, MgPf *proof);
+MgStatus mg_check_theorem_proof_deps(MgCheck *c, MgTm *claim, MgPf *proof,
+                                     MgKnownDeps *out_deps);
 /* Prepare + commit an item atomically on the live theory (caller holds the
  * lock).  `expected_rev` 0 means "the live revision". */
 MgStatus mg_theory_admit(MgTheory *t, MgBudget *budget, const MgItem *item,
                          uint64_t expected_rev, const MgDecl **out);
+/* Fill an open hole hypothesis with a checked proof (refusing cyclic fills
+ * whose transitive dependencies include `name`).  Returns the fill proof's
+ * resolved dependencies in optional `out_deps`. */
+MgStatus mg_theory_fill_hole(MgTheory *t, MgBudget *budget, uint32_t name,
+                             MgPf *proof, uint64_t expected_rev,
+                             MgKnownDeps *out_deps);
+/* Check a reproof of an existing known `name`; if `name` is a theorem with
+ * open holes and `proof` has zero open holes, upgrade `name`'s kernel
+ * dependencies atomically so later dependents inherit the hole-free proof. */
+MgStatus mg_theory_reprove_theorem(MgTheory *t, MgBudget *budget,
+                                   uint32_t name, MgTm *prop, MgPf *proof,
+                                   MgKnownDeps *out_deps);
+/* Query a live known's current authority and resolved transitive (axioms,
+ * open holes) directly through the active kernel (without rechecking proofs). */
+MgStatus mg_theory_known_meta(MgTheory *t, uint32_t name,
+                              MgKnownAuth *out_auth, MgKnownDeps *out_deps);
 /* Commit a checked closed theorem as a known (NativePublication.commit).
  * `evidence` (may be NULL) passes to the declaration on success and is
  * destroyed otherwise. */

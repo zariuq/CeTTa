@@ -12,7 +12,7 @@ endif
 LEAN_SHARED_OBJS := $(addprefix $(LEAN_TCALC_OBJ_DIR)/,$(addsuffix .$(BUILD_OBJ_TAG).o,$(LEAN_SHARED_NAMES)))
 LEAN_TCALC_PREBUILT := $(addprefix $(TCALC_REF_BUILD_DIR)/,tcalc_ref.o tcalc_engine.o)
 ifeq ($(shell uname -m),x86_64)
-LEAN_TCALC_PREBUILT += $(addprefix $(TCALC_REF_BUILD_DIR)/tcalc_x86_,core.o ext.o ho.o queries.o eq.o)
+LEAN_TCALC_PREBUILT += $(addprefix $(TCALC_REF_BUILD_DIR)/tcalc_x86_,core.o ext.o ho_v2.o queries.o eq.o)
 endif
 
 LEAN_TCALC_INCLUDES := -I$(TCALC_REF_DIR) -I$(LEAN_RULES_SRC_DIR) \
@@ -51,6 +51,8 @@ $(TCALC_REF_BUILD_DIR)/tcalc_ref.o: $(TCALC_REF_DIR)/tcalc_ref.c \
 $(TCALC_REF_BUILD_DIR)/tcalc_engine.o: $(TCALC_REF_DIR)/tcalc_engine.c \
 		$(TCALC_REF_DIR)/tcalc_engine.h $(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_ref_internal.h | $(TCALC_REF_BUILD_DIR)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
+
+$(TCALC_REF_BUILD_DIR)/tcalc_x86_ho_v2.o: $(TCALC_REF_DIR)/x86/tcalc_x86_ho.S
 
 $(TCALC_REF_BUILD_DIR)/tcalc_x86_%.o: $(TCALC_REF_DIR)/x86/tcalc_x86_%.S | $(TCALC_REF_BUILD_DIR)
 	$(CC) -c $< -o $@

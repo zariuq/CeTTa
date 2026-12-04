@@ -22,27 +22,51 @@
 (= (holm:host "standard") (hl:standard))
 (= (holm:host "sealed") (hl:sealed))
 
+(: holm:wrap-host (-> Atom Atom))
+(= (holm:wrap-host (hl:open)) (function (return (holm:ok (hl:open)))))
+(= (holm:wrap-host (hl:standard)) (function (return (holm:ok (hl:standard)))))
+(= (holm:wrap-host (hl:sealed)) (function (return (holm:ok (hl:sealed)))))
+(= (holm:wrap-host NotReducible) (function (return (holm:error "axiom policy is open, standard or sealed"))))
+(= (holm:wrap-host (holm:host $other)) (function (return (holm:error "axiom policy is open, standard or sealed"))))
+
+(: holm:resolve-host (-> Atom Atom))
+(= (holm:resolve-host $policy)
+   (function
+     (chain (eval (holm:host $policy)) $h
+       (chain (eval (holm:wrap-host $h)) $result (return $result)))))
+
+(: holm:unwrap-verdict (-> Atom Atom))
+(= (holm:unwrap-verdict (holm:value $verdict)) (function (return $verdict)))
+(= (holm:unwrap-verdict (holm:none)) (function (return (holm:error "the module gives no verdict (a judgment failed)"))))
+(= (holm:unwrap-verdict (holm:error $msg)) (function (return (holm:error $msg))))
+
+(: holm:check-host (-> Atom Atom Atom))
+(= (holm:check-host $path (holm:error $msg))
+   (function (return (holm:error $msg))))
+(= (holm:check-host $path (holm:ok $host))
+   (function
+     (chain (eval (__cetta_lib_holm_feed $path (hl:check $host (holm:stream)))) $raw
+       (chain (eval (holm:unwrap-verdict $raw)) $result (return $result)))))
+
 (: holm:check (-> %Undefined% %Undefined% Atom))
 (: __cetta_lib_holm_feed (-> Atom Atom Atom))
 (= (holm:check $path $policy)
    (function
-     (case (holm:host $policy)
-       (((holm:host $other) (return (holm:error "axiom policy is open, standard or sealed")))
-        ($host
-          (case (__cetta_lib_holm_feed $path (hl:check $host (holm:stream)))
-            (((holm:value $verdict) (return $verdict))
-             ((holm:none) (return (holm:error "the module gives no verdict (a judgment failed)")))
-             ($refusal (return $refusal)))))))))
+     (chain (eval (holm:resolve-host $policy)) $checked
+       (chain (eval (holm:check-host $path $checked)) $result (return $result)))))
+
+(: holm:measure-host (-> Atom Atom Atom))
+(= (holm:measure-host $path (holm:error $msg))
+   (function (return (holm:error $msg))))
+(= (holm:measure-host $path (holm:ok $host))
+   (function (chain (eval (__cetta_lib_holm_feed-measure $path (hl:check $host (holm:stream)))) $result (return $result))))
 
 (: holm:measure (-> %Undefined% %Undefined% Atom))
 (: __cetta_lib_holm_feed-measure (-> Atom Atom Atom))
 (= (holm:measure $path $policy)
    (function
-     (case (holm:host $policy)
-       (((holm:host $other) (return (holm:error "axiom policy is open, standard or sealed")))
-        ($host
-          (case (__cetta_lib_holm_feed-measure $path (hl:check $host (holm:stream)))
-            (($result (return $result)))))))))
+     (chain (eval (holm:resolve-host $policy)) $checked
+       (chain (eval (holm:measure-host $path $checked)) $result (return $result)))))
 
 (: holm:feed (-> %Undefined% Atom Atom))
 (= (holm:feed $path $term)

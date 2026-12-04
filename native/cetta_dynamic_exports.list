@@ -1,0 +1,20 @@
+/* The names the cetta binary exports to the code it loads (ld --dynamic-list); every other name of the
+ * binary stays its own.
+ *   A compiled cursor (langdef_module.c loads it, RTLD_NOW) calls the plan runtime the binary links: the
+ *   functions native/langdef_compiled_cursor_v1.h declares and the two headers every generated cursor
+ *   includes (finite_horn_ground_term_v1.h, parser_pack_guarded_lexical_exec_v1.h), by their families.
+ *   The Prolog callback probe (tests/support/libpl_callback_probe.c, a foreign library the embedded
+ *   Prolog loads) calls eval_mark_interrupted and cetta_runtime_stats_snapshot.
+ * The native lane's modules, source compiler providers and the space bridge call nothing of the binary
+ * by name (they are handed function tables). */
+{
+  fh_ground_term_v1_*;
+  ppguarded_lex_cursor_v1_*;
+  ppguarded_lex_exec_v1_*;
+  ppoccurrence_fold_v1_*;
+  ppoccurrence_span_mask_v1_*;
+  pprelational_state_program_v1_*;
+  ppsource_resolution_control_v1_*;
+  eval_mark_interrupted;
+  cetta_runtime_stats_snapshot;
+};

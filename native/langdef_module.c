@@ -3413,8 +3413,8 @@ static bool langdef_activate_program(CettaLangDefV1 *resource,
             goto done;
         }
     }
-    space_replace_contents(space, work);
-    ok = true;
+    ok = space_replace_contents(space, work);
+    if (!ok) langdef_set_error(error, error_size, "langdef program transaction failed");
 
 done:
     if (work) {
@@ -7433,9 +7433,10 @@ static Atom *langdef_publish_values(CettaLangDefV1 *resource,
                 arena, source, "langdef import transaction failed");
         }
     }
-    space_replace_contents(space, work);
+    bool published = space_replace_contents(space, work);
     space_free(work);
     free(work);
+    if (!published) return langdef_error(arena, source, "langdef import transaction failed");
     {
         Atom *arguments[3] = {
             atom_symbol(arena, resource->name),

@@ -81,7 +81,12 @@ EOF
     fi
 }
 
-for lane in he prime petta; do
+# Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+lanes='he prime petta'
+case $("$cetta" --lang prime -e '!(+ 1 2)' 2>&1 >/dev/null || true) in
+    *'Prime is not built into this binary'*) lanes='he petta' ;;
+esac
+for lane in $lanes; do
     run_lane "$lane"
 done
 

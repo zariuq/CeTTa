@@ -7,9 +7,13 @@
  * RuleObservation.lean Controls, SourceScopeInvariant.lean).
  */
 #include "mg_core.h"
+#include "mg_compiled_kernel.h"
+#include "mg_elab.h"
 #include "mg_hash.h"
+#include "mg_library.h"
 #include "mg_profiles.h"
 #include "mg_sexpr.h"
+#include "mg_source.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -748,6 +752,402 @@ static void test_identities(void) {
            "the realization unfolds to its body");
 }
 
+/* ── hole-hypothesis semantics, fill-hole upgrade, cyclic-fill refusal ─── */
+
+static bool elab_string_doc(MgElab *e, const char *doc) {
+    mg_elab_begin_file(e, false);
+    MgSource *src = mg_source_new(doc, strlen(doc));
+    if (!src)
+        return false;
+    const MgSourceItem *it = NULL;
+    int r;
+    bool ok = true;
+    while ((r = mg_source_next(src, &it)) == 1) {
+        if (mg_elab_item(e, it) != 0) {
+            ok = false;
+            break;
+        }
+    }
+    if (r < 0)
+        ok = false;
+    mg_source_free(src);
+    return ok;
+}
+
+static void test_holes(void) {
+    /* Part 1: Kernel-level hole admission, planted-error refusal, transitive
+     * deps, and cyclic-fill refusal — all verified in MG_KERNEL_DIFF so the
+     * compiled MegalodonKernel.module kernel and the native oracle must agree. */
+    fresh_theory(MG_PROFILE_CUSTOM);
+    T->kernel_mode = MG_KERNEL_DIFF;
+
+    mg_theory_associate_parameter(T, NM("A"), TP("(Tp.prop)"));
+    mg_theory_associate_parameter(T, NM("B"), TP("(Tp.prop)"));
+    mg_theory_associate_parameter(T, NM("C"), TP("(Tp.prop)"));
+    mg_theory_associate_parameter(T, NM("x"), TP("(Tp.base 0)"));
+    EXPECT(admit(MG_ITEM_PARAMETER, "A", "(Tp.prop)", NULL, NULL) == MG_OK, "hole param A");
+    EXPECT(admit(MG_ITEM_PARAMETER, "B", "(Tp.prop)", NULL, NULL) == MG_OK, "hole param B");
+    EXPECT(admit(MG_ITEM_PARAMETER, "C", "(Tp.prop)", NULL, NULL) == MG_OK, "hole param C");
+    EXPECT(admit(MG_ITEM_PARAMETER, "x", "(Tp.base 0)", NULL, NULL) == MG_OK, "hole param x");
+
+    /* Control 1: thy.admit-hole type-checks the closed statement. */
+    EXPECT(admit(MG_ITEM_HOLE, "H_bad_open", NULL, "(Tm.db 0)", NULL) == MG_REFUSED,
+           "hole with free db refused");
+    EXPECT(admit(MG_ITEM_HOLE, "H_bad_type", NULL, "(Tm.named \"x\")", NULL) == MG_REFUSED,
+           "hole with non-prop statement refused");
+    EXPECT(admit(MG_ITEM_HOLE, "H_bad_prot", NULL, "(Tm.typeLam (Tm.db 0))", NULL) == MG_MALFORMED,
+           "unprotected hole refused as malformed");
+    EXPECT(admit(MG_ITEM_HOLE, "H_ab", NULL, "(Tm.imp (Tm.named \"A\") (Tm.named \"B\"))", NULL) == MG_OK,
+           "well-typed closed hole admitted");
+    EXPECT(admit(MG_ITEM_HOLE, "H_ab", NULL, "(Tm.imp (Tm.named \"A\") (Tm.named \"B\"))", NULL) == MG_REFUSED,
+           "duplicate hole name refused");
+
+    /* Control 2 (KEY CONTROL): planted error outside a hole in a proof containing a hole. */
+    const char *goal_abc = "(Tm.imp (Tm.named \"A\") (Tm.imp (Tm.imp (Tm.named \"B\") (Tm.named \"C\")) (Tm.named \"C\")))";
+    const char *good_with_hole =
+        "(Pf.proofLam (Tm.named \"A\") "
+        "  (Pf.proofLam (Tm.imp (Tm.named \"B\") (Tm.named \"C\")) "
+        "    (Pf.proofApp (Pf.hyp 0) (Pf.proofApp (Pf.known \"H_ab\") (Pf.hyp 1)))))";
+    const char *bad_outside_hole_1 =
+        "(Pf.proofLam (Tm.named \"A\") "
+        "  (Pf.proofLam (Tm.imp (Tm.named \"B\") (Tm.named \"C\")) "
+        "    (Pf.proofApp (Pf.proofLam (Tm.named \"B\") (Pf.hyp 2)) "
+        "                 (Pf.proofApp (Pf.known \"H_ab\") (Pf.hyp 1)))))";
+    const char *bad_outside_hole_2 =
+        "(Pf.proofLam (Tm.named \"A\") "
+        "  (Pf.proofLam (Tm.imp (Tm.named \"B\") (Tm.named \"C\")) "
+        "    (Pf.proofApp (Pf.hyp 0) (Pf.proofApp (Pf.known \"H_ab\") (Pf.hyp 0)))))";
+    EXPECT(admit(MG_ITEM_THEOREM, "T_bad1", NULL, goal_abc, bad_outside_hole_1) == MG_REFUSED,
+           "planted error outside hole (wrong return hyp) refused");
+    EXPECT(admit(MG_ITEM_THEOREM, "T_bad2", NULL, goal_abc, bad_outside_hole_2) == MG_REFUSED,
+           "planted error outside hole (wrong arg to hole) refused");
+    EXPECT(admit(MG_ITEM_THEOREM, "T_good", NULL, goal_abc, good_with_hole) == MG_OK,
+           "valid proof relative to hole accepted");
+
+    /* Control 3: transitive hole deps + direct, indirect, and mutual cyclic fill refusal. */
+    EXPECT(admit(MG_ITEM_HOLE, "H0", NULL, "(Tm.named \"A\")", NULL) == MG_OK, "admit H0 : A");
+    EXPECT(admit(MG_ITEM_THEOREM, "T1", NULL, "(Tm.named \"A\")", "(Pf.known \"H0\")") == MG_OK,
+           "T1 relative to H0");
+    EXPECT(admit(MG_ITEM_THEOREM, "T2", NULL, "(Tm.named \"A\")",
+                 "(Pf.proofApp (Pf.proofLam (Tm.named \"A\") (Pf.known \"T1\")) (Pf.known \"T1\"))") == MG_OK,
+           "T2 relative to T1");
+
+    MgKnownAuth auth = MG_AUTH_AXIOM;
+    MgKnownDeps deps = {0};
+    EXPECT(mg_theory_known_meta(T, NM("T2"), &auth, &deps) == MG_OK &&
+           auth == MG_AUTH_THM && deps.hole_count == 1u && deps.holes[0] == NM("H0"),
+           "T2 transitively reports open hole H0");
+    mg_known_deps_free(&deps);
+
+    MgBudget b;
+    mg_budget_init(&b, 0);
+    EXPECT(mg_theory_fill_hole(T, &b, NM("H0"), PF("(Pf.known \"H0\")"), 0u, NULL) == MG_REFUSED,
+           "direct cyclic fill H0 := H0 refused");
+    EXPECT(mg_theory_fill_hole(T, &b, NM("H0"), PF("(Pf.known \"T1\")"), 0u, NULL) == MG_REFUSED,
+           "indirect cyclic fill H0 := T1 refused");
+    EXPECT(mg_theory_fill_hole(T, &b, NM("H0"), PF("(Pf.known \"T2\")"), 0u, NULL) == MG_REFUSED,
+           "indirect 2-hop cyclic fill H0 := T2 refused");
+    EXPECT(mg_theory_fill_hole(T, &b, NM("T1"), PF("(Pf.known \"H0\")"), 0u, NULL) == MG_REFUSED,
+           "filling a non-hole theorem refused");
+
+    /* Mutual 2-hole cycle: H1 := H2 succeeds (acyclic), then H2 := H1 refused (cyclic),
+     * then H2 := id succeeds and discharges BOTH H1 and H2 without rechecking. */
+    EXPECT(admit(MG_ITEM_HOLE, "H1", NULL, "(Tm.imp (Tm.named \"B\") (Tm.named \"B\"))", NULL) == MG_OK,
+           "admit H1 : B -> B");
+    EXPECT(admit(MG_ITEM_HOLE, "H2", NULL, "(Tm.imp (Tm.named \"B\") (Tm.named \"B\"))", NULL) == MG_OK,
+           "admit H2 : B -> B");
+    EXPECT(mg_theory_fill_hole(T, &b, NM("H1"), PF("(Pf.known \"H2\")"), 0u, NULL) == MG_OK,
+           "acyclic fill H1 := H2 accepted");
+    EXPECT(mg_theory_fill_hole(T, &b, NM("H2"), PF("(Pf.known \"H1\")"), 0u, NULL) == MG_REFUSED,
+           "mutual cyclic fill H2 := H1 refused");
+    EXPECT(mg_theory_fill_hole(T, &b, NM("H2"), PF("(Pf.proofLam (Tm.named \"B\") (Pf.hyp 0))"), 0u, NULL) == MG_OK,
+           "hole-free fill H2 := id accepted");
+    EXPECT(mg_theory_fill_hole(T, &b, NM("H2"), PF("(Pf.proofLam (Tm.named \"B\") (Pf.hyp 0))"), 0u, NULL) == MG_REFUSED,
+           "refilling already-filled hole refused");
+    EXPECT(mg_theory_known_meta(T, NM("H1"), &auth, &deps) == MG_OK &&
+           auth == MG_AUTH_THM && deps.hole_count == 0u,
+           "H1 transitively upgraded to 0 open holes when H2 filled");
+    mg_known_deps_free(&deps);
+
+    /* Control 4: TYPE-APP / LAZY-TYPE-APP enforces tp.plain (refuses polymorphic
+     * Tp.all and out-of-scope Tp.var in typeApp), and polymorphic holes work with
+     * polymorphic fills (Pf.typeLam) in MG_KERNEL_DIFF. */
+    const char *poly_stmt = "(Tm.typeAll (Tm.all (Tp.var 0) (Tm.imp (Tm.named \"A\") (Tm.named \"A\"))))";
+    EXPECT(admit(MG_ITEM_HOLE, "H_poly", NULL, poly_stmt, NULL) == MG_OK,
+           "admit polymorphic hole H_poly");
+    const char *bad_tapp_var = "(Pf.typeApp (Pf.known \"H_poly\") (Tp.var 0))";
+    const char *bad_tapp_all = "(Pf.typeApp (Pf.known \"H_poly\") (Tp.all (Tp.var 0)))";
+    EXPECT(admit(MG_ITEM_THEOREM, "T_bad_tapp_var", NULL,
+                 "(Tm.all (Tp.prop) (Tm.imp (Tm.named \"A\") (Tm.named \"A\")))",
+                 bad_tapp_var) == MG_REFUSED,
+           "TYPE-APP refuses out-of-scope Tp.var 0 at depth 0");
+    EXPECT(admit(MG_ITEM_THEOREM, "T_bad_tapp_all", NULL,
+                 "(Tm.all (Tp.prop) (Tm.imp (Tm.named \"A\") (Tm.named \"A\")))",
+                 bad_tapp_all) == MG_REFUSED,
+           "TYPE-APP refuses non-plain Tp.all argument");
+    EXPECT(admit(MG_ITEM_THEOREM, "T_use_poly", NULL,
+                 "(Tm.all (Tp.prop) (Tm.imp (Tm.named \"A\") (Tm.named \"A\")))",
+                 "(Pf.typeApp (Pf.known \"H_poly\") (Tp.prop))") == MG_OK,
+           "TYPE-APP accepts plain Tp.prop argument on polymorphic hole");
+    EXPECT(mg_theory_fill_hole(T, &b, NM("H_poly"),
+                               PF("(Pf.typeLam (Pf.termLam (Tp.var 0) (Pf.proofLam (Tm.named \"A\") (Pf.hyp 0))))"),
+                               0u, NULL) == MG_OK,
+           "polymorphic hole H_poly filled with Pf.typeLam proof");
+    EXPECT(mg_theory_known_meta(T, NM("T_use_poly"), &auth, &deps) == MG_OK &&
+           auth == MG_AUTH_THM && deps.hole_count == 0u,
+           "T_use_poly transitively upgraded to 0 open holes when polymorphic H_poly filled");
+    mg_known_deps_free(&deps);
+
+    /* Part 2: End-to-end elaboration + MgLedger + mg_ledger_fill_hole upgrade
+     * with ZERO rechecks of dependent theorems (compiled kernel default). */
+    MgLedger *ledger = mg_ledger_new();
+    MgElabOptions opt = {.theory = MG_PROFILE_EGAL, .kernel = true, .ledger = ledger};
+    MgElab *e = mg_elab_new(&opt);
+    const char *doc =
+        "Theorem T1 : forall P:prop, P -> P.\n"
+        "let P. assume HP. admit.\n"
+        "Qed.\n"
+        "Theorem T2 : forall P Q:prop, P -> Q -> P.\n"
+        "let P Q. assume HP HQ. exact T1 P HP.\n"
+        "Qed.\n"
+        "Theorem T3 : forall P Q R:prop, P -> Q -> R -> P.\n"
+        "let P Q R. assume HP HQ HR. exact T2 P Q HP HQ.\n"
+        "Qed.\n";
+    EXPECT(e && elab_string_doc(e, doc), "elaborate 3-theorem hole chain");
+    char sum[256];
+    EXPECT(mg_elab_finish(e, sum, sizeof sum) == MG_OK && mg_ledger_complete(ledger),
+           "finish 3-theorem hole chain");
+    EXPECT(mg_ledger_len(ledger) == 3u, "3 theorems in ledger");
+    const RcHoleLedger *hl = mg_ledger_holes(ledger);
+    EXPECT(rc_hole_ledger_len(hl) == 1u && rc_hole_ledger_open_count(hl) == 1u,
+           "1 open hole recorded");
+    MgLedgerEntry e1, e2, e3;
+    mg_ledger_get(ledger, 0u, &e1);
+    mg_ledger_get(ledger, 1u, &e2);
+    mg_ledger_get(ledger, 2u, &e3);
+    EXPECT(e1.verdict == MG_VERDICT_ADMITTED && e1.hole_count == 1u, "T1 ADMITTED with 1 hole");
+    EXPECT(e2.verdict == MG_VERDICT_DEPENDENT && e2.hole_count == 1u, "T2 DEPENDENT with 1 hole");
+    EXPECT(e3.verdict == MG_VERDICT_DEPENDENT && e3.hole_count == 1u, "T3 DEPENDENT with 1 hole");
+    RcHoleView hv;
+    EXPECT(rc_hole_ledger_get(hl, e3.holes[0], &hv) && strcmp(hv.name, "T1.hole.0") == 0,
+           "T3 lists T1.hole.0");
+
+    MgTheory *et = mg_elab_theory(e);
+    /* Indirect cyclic fill via T1 (exact same statement as T1.hole.0, transitively depends on T1.hole.0). */
+    MgPf *cyc_pf = mg_pf_known(&et->store, e1.id);
+    EXPECT(mg_ledger_fill_hole(et, ledger, &b, "T1.hole.0", cyc_pf) == MG_REFUSED,
+           "mg_ledger_fill_hole refuses indirect cyclic fill via T1");
+
+    /* Fill T1.hole.0 with (fun P:prop => fun HP:P => HP) and verify ONLY 1
+     * compiled kernel call occurred (zero rechecks of T1, T2, or T3). */
+    MgPf *fill_pf = mg_pf_tlam(&et->store, mg_tp_prop(&et->store),
+                               mg_pf_plam(&et->store, mg_tm_db(&et->store, 0u),
+                                          mg_pf_hyp(&et->store, 0u)));
+    uint64_t calls_before = et->ck ? mg_ck_stats(et->ck).calls : 0u;
+    EXPECT(mg_ledger_fill_hole(et, ledger, &b, "T1.hole.0", fill_pf) == MG_OK,
+           "mg_ledger_fill_hole fills T1.hole.0");
+    uint64_t calls_after = et->ck ? mg_ck_stats(et->ck).calls : 0u;
+    EXPECT(calls_after == calls_before + 1u,
+           "filling hole made exactly 1 kernel call (0 dependent rechecks)");
+    EXPECT(rc_hole_ledger_open_count(hl) == 0u && rc_hole_ledger_filled_count(hl) == 1u,
+           "0 open holes, 1 filled hole");
+
+    mg_ledger_get(ledger, 0u, &e1);
+    mg_ledger_get(ledger, 1u, &e2);
+    mg_ledger_get(ledger, 2u, &e3);
+    EXPECT(e1.verdict == MG_VERDICT_CHECKED && e1.hole_count == 0u, "T1 upgraded to CHECKED");
+    EXPECT(e2.verdict == MG_VERDICT_CHECKED && e2.hole_count == 0u, "T2 upgraded to CHECKED");
+    EXPECT(e3.verdict == MG_VERDICT_CHECKED && e3.hole_count == 0u, "T3 upgraded to CHECKED");
+
+    EXPECT(mg_theory_known_meta(et, e3.id, &auth, &deps) == MG_OK &&
+           auth == MG_AUTH_THM && deps.hole_count == 0u,
+           "compiled kernel thy.known-meta confirms T3 has 0 open holes");
+    mg_known_deps_free(&deps);
+
+    /* Control 5: Document-level planted error outside an admit is REFUSED. */
+    MgLedger *ledger_bad = mg_ledger_new();
+    MgElabOptions opt_bad = {.theory = MG_PROFILE_EGAL, .kernel = true, .ledger = ledger_bad};
+    MgElab *e_bad = mg_elab_new(&opt_bad);
+    const char *bad_doc =
+        "Theorem BadOutsideAdmit : forall P Q:prop, P -> (P -> Q) -> Q.\n"
+        "let P Q. assume HP HPQ.\n"
+        "claim L : Q.\n"
+        "- admit.\n"
+        "- exact HP.\n"
+        "Qed.\n";
+    EXPECT(e_bad && !elab_string_doc(e_bad, bad_doc),
+           "document with admit in subgoal 1 and wrong proof in subgoal 2 is refused");
+    mg_elab_free(e_bad);
+    mg_ledger_free(ledger_bad);
+
+    mg_elab_free(e);
+    mg_ledger_free(ledger);
+}
+
+static void test_aby_policy_and_gslt(void) {
+    /* 1. Engine mode selector rejects plain "native" (oracle is test-only). */
+    MgAbyMode m = MG_ABY_NATIVE_ORACLE;
+    EXPECT(!mg_aby_mode_parse_value("native", &m), "aby mode rejects plain 'native'");
+    EXPECT(!mg_aby_mode_parse_value("compiled", &m), "aby mode rejects 'compiled'");
+    EXPECT(mg_aby_mode_parse_value("gslt", &m) && m == MG_ABY_GSLT, "aby mode accepts 'gslt'");
+    EXPECT(mg_aby_mode_parse_value("diff", &m) && m == MG_ABY_DIFF, "aby mode accepts 'diff'");
+    EXPECT(mg_aby_mode_parse_value("native-oracle", &m) && m == MG_ABY_NATIVE_ORACLE,
+           "aby mode accepts 'native-oracle'");
+
+    /* 2. Compiled GSLT aby vs native oracle in --aby=diff + --kernel=diff:
+     *    proves and_comm, records aby-exhausted-depth on peirce, and
+     *    records aby-exhausted-steps when step budget is 5. */
+    {
+        MgLedger *l = mg_ledger_new();
+        MgElabOptions opt = {
+            .theory = MG_PROFILE_EGAL, .kernel = true, .ledger = l,
+            .prove_aby = true, .aby_mode = MG_ABY_DIFF, .kernel_mode = MG_KERNEL_DIFF
+        };
+        MgElab *e = mg_elab_new(&opt);
+        const char *doc =
+            "Definition and : prop -> prop -> prop := fun A B:prop => forall p:prop, (A -> B -> p) -> p.\n"
+            "Infix /\\ 780 left := and.\n"
+            "Theorem and_comm : forall A B:prop, A /\\ B -> B /\\ A.\n"
+            "aby.\n"
+            "Qed.\n"
+            "Theorem peirce : forall A B:prop, ((A -> B) -> A) -> A.\n"
+            "aby.\n"
+            "Qed.\n";
+        EXPECT(e && elab_string_doc(e, doc), "aby=diff kernel=diff elaborates and_comm + peirce");
+        char sum[256];
+        EXPECT(mg_elab_finish(e, sum, sizeof sum) == MG_OK && mg_ledger_complete(l),
+               "aby=diff finishes cleanly");
+        MgLedgerEntry e0, e1;
+        mg_ledger_get(l, 0u, &e0);
+        mg_ledger_get(l, 1u, &e1);
+        EXPECT(e0.verdict == MG_VERDICT_CHECKED && e0.hole_count == 0u,
+               "and_comm verified with 0 holes by compiled GSLT aby");
+        EXPECT(e1.verdict == MG_VERDICT_ABY && e1.hole_count == 1u,
+               "peirce receives MG_VERDICT_ABY with 1 hole");
+        RcHoleView hv;
+        EXPECT(rc_hole_ledger_get(mg_ledger_holes(l), e1.holes[0], &hv) &&
+               strcmp(hv.kind, "aby-exhausted-depth") == 0,
+               "peirce hole kind is 'aby-exhausted-depth'");
+        mg_elab_free(e);
+        mg_ledger_free(l);
+    }
+
+    /* 3. Deterministic step exhaustion (--aby-steps 5) -> aby-exhausted-steps. */
+    {
+        MgLedger *l = mg_ledger_new();
+        MgElabOptions opt = {
+            .theory = MG_PROFILE_EGAL, .kernel = true, .ledger = l,
+            .prove_aby = true, .aby_mode = MG_ABY_DIFF, .aby_max_steps = 5u
+        };
+        MgElab *e = mg_elab_new(&opt);
+        const char *doc =
+            "Definition and : prop -> prop -> prop := fun A B:prop => forall p:prop, (A -> B -> p) -> p.\n"
+            "Infix /\\ 780 left := and.\n"
+            "Theorem and_comm : forall A B:prop, A /\\ B -> B /\\ A.\n"
+            "aby.\n"
+            "Qed.\n";
+        EXPECT(e && elab_string_doc(e, doc), "aby-steps=5 elaborates and_comm as hole");
+        char sum[256];
+        EXPECT(mg_elab_finish(e, sum, sizeof sum) == MG_OK, "aby-steps=5 finishes");
+        MgLedgerEntry e0;
+        mg_ledger_get(l, 0u, &e0);
+        RcHoleView hv;
+        EXPECT(e0.verdict == MG_VERDICT_ABY && e0.hole_count == 1u &&
+               rc_hole_ledger_get(mg_ledger_holes(l), e0.holes[0], &hv) &&
+               strcmp(hv.kind, "aby-exhausted-steps") == 0,
+               "step-budget cutoff records kind 'aby-exhausted-steps'");
+        mg_elab_free(e);
+        mg_ledger_free(l);
+    }
+
+    /* 4. Strict refusal flags (--strict-aby and --forbid-holes) refuse immediately
+     *    without admitting any hole. */
+    {
+        MgLedger *l = mg_ledger_new();
+        MgElabOptions opt = {
+            .theory = MG_PROFILE_EGAL, .kernel = true, .ledger = l,
+            .prove_aby = true, .aby_mode = MG_ABY_GSLT, .strict_aby = true
+        };
+        MgElab *e = mg_elab_new(&opt);
+        const char *doc =
+            "Theorem peirce : forall A B:prop, ((A -> B) -> A) -> A.\n"
+            "aby.\n"
+            "Qed.\n";
+        EXPECT(e && !elab_string_doc(e, doc), "strict_aby refuses unproved peirce");
+        EXPECT(rc_hole_ledger_len(mg_ledger_holes(l)) == 0u,
+               "strict_aby admits 0 holes on refusal");
+        mg_elab_free(e);
+        mg_ledger_free(l);
+    }
+    {
+        MgLedger *l = mg_ledger_new();
+        MgElabOptions opt = {
+            .theory = MG_PROFILE_EGAL, .kernel = true, .ledger = l,
+            .forbid_holes = true
+        };
+        MgElab *e = mg_elab_new(&opt);
+        const char *doc =
+            "Theorem T : forall P:prop, P -> P.\n"
+            "admit.\n"
+            "Qed.\n";
+        EXPECT(e && !elab_string_doc(e, doc), "forbid_holes refuses admit");
+        EXPECT(rc_hole_ledger_len(mg_ledger_holes(l)) == 0u,
+               "forbid_holes admits 0 holes on refusal");
+        mg_elab_free(e);
+        mg_ledger_free(l);
+    }
+
+    /* 5. Discharging an aby-exhausted-steps hole via mg_ledger_fill_hole upgrades
+     *    dependent theorem with exactly 1 kernel call (0 rechecks) and refuses cycles. */
+    {
+        MgLedger *l = mg_ledger_new();
+        MgElabOptions opt = {
+            .theory = MG_PROFILE_EGAL, .kernel = true, .ledger = l,
+            .prove_aby = true, .aby_mode = MG_ABY_GSLT, .aby_max_steps = 1u
+        };
+        MgElab *e = mg_elab_new(&opt);
+        const char *doc =
+            "Theorem A1 : forall P:prop, P -> P.\n"
+            "aby.\n"
+            "Qed.\n"
+            "Theorem A2 : forall P Q:prop, P -> Q -> P.\n"
+            "let P Q. assume HP HQ. exact A1 P HP.\n"
+            "Qed.\n";
+        EXPECT(e && elab_string_doc(e, doc), "elaborate aby-exhausted-steps chain");
+        char sum[256];
+        EXPECT(mg_elab_finish(e, sum, sizeof sum) == MG_OK && mg_ledger_complete(l),
+               "finish aby chain");
+        MgLedgerEntry a1, a2;
+        mg_ledger_get(l, 0u, &a1);
+        mg_ledger_get(l, 1u, &a2);
+        RcHoleView hv;
+        EXPECT(a1.verdict == MG_VERDICT_ABY && a2.verdict == MG_VERDICT_DEPENDENT &&
+               rc_hole_ledger_get(mg_ledger_holes(l), a1.holes[0], &hv) &&
+               strcmp(hv.kind, "aby-exhausted-steps") == 0,
+               "A1 has aby-exhausted-steps hole and A2 is dependent");
+        MgTheory *et = mg_elab_theory(e);
+        MgBudget b = {0};
+        MgPf *cyc = mg_pf_known(&et->store, a1.id);
+        EXPECT(mg_ledger_fill_hole(et, l, &b, "A1.hole.0", cyc) == MG_REFUSED,
+               "mg_ledger_fill_hole refuses cyclic fill of aby hole");
+        MgPf *fill = mg_pf_tlam(&et->store, mg_tp_prop(&et->store),
+                                mg_pf_plam(&et->store, mg_tm_db(&et->store, 0u),
+                                           mg_pf_hyp(&et->store, 0u)));
+        uint64_t c0 = et->ck ? mg_ck_stats(et->ck).calls : 0u;
+        EXPECT(mg_ledger_fill_hole(et, l, &b, "A1.hole.0", fill) == MG_OK,
+               "mg_ledger_fill_hole fills aby-exhausted-steps hole");
+        uint64_t c1 = et->ck ? mg_ck_stats(et->ck).calls : 0u;
+        EXPECT(c1 == c0 + 1u, "aby hole fill made exactly 1 kernel call (0 dependent rechecks)");
+        mg_ledger_get(l, 0u, &a1);
+        mg_ledger_get(l, 1u, &a2);
+        EXPECT(a1.verdict == MG_VERDICT_CHECKED && a2.verdict == MG_VERDICT_CHECKED &&
+               rc_hole_ledger_open_count(mg_ledger_holes(l)) == 0u,
+               "A1 and A2 upgraded to CHECKED with 0 open holes");
+        mg_elab_free(e);
+        mg_ledger_free(l);
+    }
+}
+
 int main(void) {
     A = mg_sx_arena_new();
     test_identities();
@@ -758,6 +1158,8 @@ int main(void) {
     test_admission();
     test_budget();
     test_theorems();
+    test_holes();
+    test_aby_policy_and_gslt();
     mg_theory_release(T);
     mg_sx_arena_free(A);
     printf("(MgCoreSummary %d %d)\n", g_pass, g_fail);

@@ -666,6 +666,10 @@ static MgTm *lazy_infer(LazyRun *run, MgCtx *ctx, MgPf *pf, uint64_t *addr) {
         break;
     }
     case MG_PF_TPAP: {
+        if (!mg_tp_plain_wf(pf->tp, ctx->depth)) {
+            lazy_refuse(c, "ill-formed type argument");
+            break;
+        }
         MgTm *q = lazy_infer(run, ctx, pf->p, &parents[0]);
         nparents = 1;
         MgTm *h = q ? mg_whnf(c, q) : NULL;

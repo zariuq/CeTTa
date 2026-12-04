@@ -99,24 +99,85 @@ The adapter reserves the result capsule before admitting a theorem or axiom.
 On failure the reservation is inert, its owner reference is released, and no
 declaration is published. Commit has no remaining allocation step.
 
+Compiled GSLT kernel and hole-aware sessions
+--------------------------------------------
+
+The default MM0 verifier is the rulec-compiled MM0Kernel.module paired with
+MMBStream.module (binary MMB reader) and MM0Spec.module (.mm0 specification
+reader) on the shared RcKernelHost and RcHoleLedger runtime. Both the MMB
+verification lane (mm0_load_mmb, including .mm0 specification parsing,
+notation/coercion elaboration, and lockstep unify-stream matching) and the
+semantic admission and proof-DAG route behind mm0:declare and mm0:prove
+(mm0_add_sort, mm0_decl_*, mm0_conv_*, mm0_row_*) execute through compiled GSLT
+modules over the same Thy table structure, keeping hash-consed semantic Expr
+strictly distinct from allocation-sensitive MbExpr. Mode selection via
+MM0_KERNEL or mm0_check --kernel= supports:
+
+  (unset)        default rulec-compiled GSLT verifier
+                 (MM0Kernel.module + MMBStream.module + MM0Spec.module)
+  diff           run compiled and native-oracle verifiers in parallel; fail on any disagreement
+  native-oracle  hand-written C reference verifier
+
+MMBStream.module decodes the MMB header, table entries, and proof/unify command
+streams. Matching mm0-c and the native MMB reader, the header reserved,
+reserved2, and p_index bytes are not rejected when nonzero; the separate
+MMBHeader.module strict header reader is unchanged.
+
+MM0Spec.module implements the .mm0 specification front end in three stages:
+Stage 0 byte validation (rejecting NUL bytes, forbidden ASCII whitespace other
+than space 0x20 and LF 0x0A, and invalid RFC 3629 UTF-8), Stage 1 outer syntax
+(strict mm0.md sort-modifier order pure < strict < provable < free with no
+repeats, no leading zeros in precedences, no identifier characters as
+delimiters, no stray keywords, and explicit MM0_UNSUPPORTED refusal of input,
+output, and import directives), and Stage 2 math-string notation parsing,
+coercion DAG closure (rejecting cycles, diamonds, and ambiguous paths to
+provable sorts), binder/type checking, and lockstep MMB unify-stream matching
+with injective dummy identity. Direct self-tail loops in rulec keep C stack
+depth O(1) across deep specifications (including 200,000 nested parentheses)
+even under unoptimized and sanitized builds.
+
+Strict MMB loading rejects MMB_PROOF_SORRY (0x20). Hole-aware compiled sessions
+(mm0_compiled_session_*) track axiom and hole dependency sets per theorem
+(Deps = (axs:IdSet, hs:IdSet)), report theorem verdicts (proved, uses-axioms,
+uses-holes, hole, absent), permit admitting and later filling holes with
+checked proofs, refuse cyclic fill chains, and propagate discharged verdicts
+to dependent theorems.
+
+On the semantic route, MM0Kernel.module performs all pure kernel judgments
+(context and dummy checking, typing and support, binder-sensitive free
+variables, simultaneous substitution, admissible theorem substitution and DV
+checking, fresh-dummy unfolding, conversion and proof checking, and atomic
+admission over Thy). The host layer in native/mm0 retains the incremental
+Mm0Decl builder, issued Mm0Conv handle tables and MM0_FOREIGN checks,
+resumption after LIMIT or INTERRUPTED, and atomic rollback of both Mm0Theory
+and Thy.
+
 Qualification and boundaries
 ----------------------------
 
-  make test-native-mm0-core test-native-mm0-host test-native-mm0-bridge
+  make test-native-mm0-core test-native-mm0-holes test-native-mm0-alloc
+  make test-native-mm0-host test-native-mm0-bridge
   make test-native-mm0-sanitized test-native-mm0-publication
   make test-native-mm0-bridge-sanitized
 
 Controls cover non-injective dummy matching, declaration dependencies,
-conversion ownership, budget accounting, atomic admission, failed publication,
-retained owners, concurrent callers, and rejection of fabricated authority.
-The TPTP integration example in tests/megalodon/integration checks one equality
-interpretation independently in HOL, MM0 and Megalodon. Its MM0 rule package
-explicitly includes equality reflexivity; parsing adds no axioms.
+conversion ownership, out-of-range parent rows, budget accounting, atomic
+admission, failed publication, retained owners, concurrent callers, strict
+mm0.md specification syntax/UTF-8/whitespace/coercion/directive controls, 137
+source mutants, planted compiled-rule faults across MM0Kernel.module and
+MM0Spec.module, -DRC_CHECK_NATIVE rule-vs-component verification, and rejection
+of fabricated authority. The TPTP integration example in
+tests/megalodon/integration checks one equality interpretation independently in
+HOL, MM0 and Megalodon. Its MM0 rule package explicitly includes equality
+reflexivity; parsing adds no axioms.
 
-The Lean semantic kernel, graph checker and seal policy retain their own
-source contracts. They are not a refinement proof of the C implementation.
-The bundled upstream hol.mm0 presentation is not itself a checked translation
-to a native HOL Light theorem. That crossing requires a declaration and proof
-interpretation, with its source assumptions preserved. Native .mg parsing,
-general cross-kernel proof transport, retained MM0 stepping, and MMB export
-are separate integration work.
+The Lean semantic kernel, graph checker, seal policy, and the rule-module
+soundness files (RuleModuleBindings.lean, RuleModuleSoundness.lean,
+RuleModuleSemanticSoundness.lean, RuleModuleHoleSoundness.lean, and
+RuleModuleSpecSoundness.lean) retain their own source contracts. They refine
+the module rules onto the Lean MM0 kernel; they are not a refinement proof of
+the C host implementation. The bundled upstream hol.mm0 presentation is not
+itself a checked translation to a native HOL Light theorem. That crossing
+requires a declaration and proof interpretation, with its source assumptions
+preserved. Native .mg parsing, general cross-kernel proof transport, retained
+MM0 stepping, and MMB export are separate integration work.

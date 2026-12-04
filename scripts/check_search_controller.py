@@ -354,69 +354,73 @@ def main() -> int:
                 f"effectful refusal unexpectedly measured {field}"
             )
 
-    prime_expected = (PRIME / "search_controller_frontier.expected").read_text(
-        encoding="utf-8"
-    )
-    prime_inline = run(
-        binary, "search_controller_frontier.metta",
-        controller="inline-depth-first", language="prime",
-        fixture_root=PRIME,
-    )
-    require_run(prime_inline, "Prime inline owned-frontier baseline")
-    if prime_inline.stdout != prime_expected:
-        raise AssertionError(
-            "Prime inline owned-frontier baseline changed\n"
-            f"expected:\n{prime_expected}actual:\n{prime_inline.stdout}"
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its owned frontier is checked in a binary built with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
+    if prime_built:
+        prime_expected = (PRIME / "search_controller_frontier.expected").read_text(
+            encoding="utf-8"
         )
-    prime_fifo = run(
-        binary, "search_controller_frontier.metta",
-        controller="fifo", stats=True, language="prime",
-        fixture_root=PRIME, forced_gc=True,
-    )
-    require_run(prime_fifo, "Prime FIFO owned frontier under forced GC")
-    prime_fifo_expected = expected(
-        "search_controller_frontier.fifo.expected", PRIME
-    )
-    if prime_fifo.stdout != prime_fifo_expected:
-        raise AssertionError(
-            "Prime FIFO changed the exact occurrence stream\n"
-            f"expected:\n{prime_fifo_expected}actual:\n{prime_fifo.stdout}"
+        prime_inline = run(
+            binary, "search_controller_frontier.metta",
+            controller="inline-depth-first", language="prime",
+            fixture_root=PRIME,
         )
-    prime_inline_occurrences = metta_list_occurrences(
-        prime_inline.stdout.splitlines()[-1]
-    )
-    prime_fifo_occurrences = metta_list_occurrences(
-        prime_fifo.stdout.splitlines()[-1]
-    )
-    if Counter(prime_inline_occurrences) != Counter(prime_fifo_occurrences):
-        raise AssertionError(
-            "Prime FIFO changed the occurrence bag while reordering it"
-        )
-    prime_receipts = [
-        line for line in prime_fifo.stderr.splitlines()
-        if line.startswith("CETTA_CONTROLLER_STATS ")
-    ]
-    if len(prime_receipts) != 1:
-        raise AssertionError("Prime FIFO emitted no unique controller receipt")
-    prime_receipt = parse_controller_stats_line(prime_receipts[0])
-    for field, expected_value in {
-        "requested": "fifo",
-        "admitted": 1,
-        "active": "fifo",
-        "storage": "shared-terms-owned-state",
-        "refusals": 0,
-        "answers": 3,
-    }.items():
-        if prime_receipt.get(field) != expected_value:
+        require_run(prime_inline, "Prime inline owned-frontier baseline")
+        if prime_inline.stdout != prime_expected:
             raise AssertionError(
-                f"Prime FIFO receipt has {field}="
-                f"{prime_receipt.get(field)!r}, expected {expected_value!r}"
+                "Prime inline owned-frontier baseline changed\n"
+                f"expected:\n{prime_expected}actual:\n{prime_inline.stdout}"
             )
-    if int(prime_receipt.get("expansions", 0)) == 0 or (
-        int(prime_receipt.get("successors", 0)) != 2
-    ):
-        raise AssertionError("Prime relation was not frontier-expanded")
-    require_measured_controller_work(prime_receipt, "Prime FIFO query")
+        prime_fifo = run(
+            binary, "search_controller_frontier.metta",
+            controller="fifo", stats=True, language="prime",
+            fixture_root=PRIME, forced_gc=True,
+        )
+        require_run(prime_fifo, "Prime FIFO owned frontier under forced GC")
+        prime_fifo_expected = expected(
+            "search_controller_frontier.fifo.expected", PRIME
+        )
+        if prime_fifo.stdout != prime_fifo_expected:
+            raise AssertionError(
+                "Prime FIFO changed the exact occurrence stream\n"
+                f"expected:\n{prime_fifo_expected}actual:\n{prime_fifo.stdout}"
+            )
+        prime_inline_occurrences = metta_list_occurrences(
+            prime_inline.stdout.splitlines()[-1]
+        )
+        prime_fifo_occurrences = metta_list_occurrences(
+            prime_fifo.stdout.splitlines()[-1]
+        )
+        if Counter(prime_inline_occurrences) != Counter(prime_fifo_occurrences):
+            raise AssertionError(
+                "Prime FIFO changed the occurrence bag while reordering it"
+            )
+        prime_receipts = [
+            line for line in prime_fifo.stderr.splitlines()
+            if line.startswith("CETTA_CONTROLLER_STATS ")
+        ]
+        if len(prime_receipts) != 1:
+            raise AssertionError("Prime FIFO emitted no unique controller receipt")
+        prime_receipt = parse_controller_stats_line(prime_receipts[0])
+        for field, expected_value in {
+            "requested": "fifo",
+            "admitted": 1,
+            "active": "fifo",
+            "storage": "shared-terms-owned-state",
+            "refusals": 0,
+            "answers": 3,
+        }.items():
+            if prime_receipt.get(field) != expected_value:
+                raise AssertionError(
+                    f"Prime FIFO receipt has {field}="
+                    f"{prime_receipt.get(field)!r}, expected {expected_value!r}"
+                )
+        if int(prime_receipt.get("expansions", 0)) == 0 or (
+            int(prime_receipt.get("successors", 0)) != 2
+        ):
+            raise AssertionError("Prime relation was not frontier-expanded")
+        require_measured_controller_work(prime_receipt, "Prime FIFO query")
 
     he_expected = expected(
         "search_controller_structural_equations.expected", HE)
@@ -735,7 +739,8 @@ def main() -> int:
     print("PASS: controller streams differ and occurrence bags agree exactly")
     print("PASS: FIFO reaches the bounded DFS-starvation witness")
     print("PASS: effectful roots are explicitly refused without substitution")
-    print("PASS: Prime relation uses the shared FIFO frontier under forced GC")
+    if prime_built:
+        print("PASS: Prime relation uses the shared FIFO frontier under forced GC")
     print("PASS: HE structural equations use the shared qualified frontier")
     print("PASS: HE host-owned equations remain canonical under controller request")
     print("PASS: observation-derived auto controls only bounded competition")

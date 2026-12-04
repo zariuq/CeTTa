@@ -14,6 +14,7 @@
 #include "string_literal.h"
 #include "lang.h"
 #include "petta_numeric.h"
+#include "decimal_integer.h"
 #include "stats.h"
 #include "binding/name_space.h"
 #include "generated/cetta_execution_contracts.generated.h"
@@ -3739,8 +3740,14 @@ char *cetta_rational_canonicalize_owned(const char *text) {
     mpq_clear(q);
     return out;
 #else
-    (void)text;
-    return NULL;
+    /* Lowest terms, the denominator positive, on decimal integers. */
+    if (!text || !*text)
+        return NULL;
+    CettaDecRat q;
+    cetta_decrat_init(&q);
+    char *out = cetta_decrat_set_text(&q, text) ? cetta_decrat_text(&q) : NULL;
+    cetta_decrat_free(&q);
+    return out;
 #endif
 }
 
@@ -4929,9 +4936,48 @@ Atom *atom_rational(Arena *a, const char *val) {
     mpq_clear(q);
     return out;
 #else
-    (void)a;
-    (void)val;
-    return NULL;
+    /* The rational in lowest terms on decimal integers: an integer when its
+     * denominator is 1, as with GMP, else the rational of that text. */
+    if (!a || !val)
+        return NULL;
+    CettaDecRat q;
+    cetta_decrat_init(&q);
+    if (!cetta_decrat_set_text(&q, val)) {
+        cetta_decrat_free(&q);
+        return NULL;
+    }
+    bool integral = q.den.len == 1u && q.den.limb[0] == 1u;
+    Atom *out = integral ? cetta_decint_atom(a, &q.num) : NULL;
+    char *text = integral ? NULL : cetta_decrat_text(&q);
+    cetta_decrat_free(&q);
+    if (integral || !text)
+        return out;
+    Atom temp = {0};
+    temp.kind = ATOM_GROUNDED;
+    temp.flags = atom_flags_for_grounded_kind(GV_RATIONAL);
+    temp.var_id = VAR_ID_NONE;
+    temp.hash_cache = 0;
+    temp.structural_facts =
+        atom_structural_facts_for_grounded_kind(GV_RATIONAL);
+    temp.ground.gkind = GV_RATIONAL;
+    CettaRational temp_rat = {0};
+    temp_rat.text = text;
+    temp.ground.rational = &temp_rat;
+    Atom *shared = atom_maybe_hashcons(a, &temp);
+    if (shared) {
+        free(text);
+        return shared;
+    }
+    Atom *at = arena_alloc(a, sizeof(Atom));
+    if (!at) {
+        free(text);
+        return NULL;
+    }
+    *at = temp;
+    at->arena_id = a->identity;
+    at->ground.rational = cetta_rational_new_arena(a, text);
+    free(text);
+    return at->ground.rational ? at : NULL;
 #endif
 }
 
@@ -7921,7 +7967,20 @@ static bool atom_numbers_value_eq(Atom *a, Atom *b) {
     mpq_clears(x, y, NULL);
     return equal;
 #else
-    return false;
+    /* Exact values on decimal rationals; a float's is its own exactly, and
+     * a NaN or an infinity equals no exact number. */
+    CettaDecRat x, y;
+    cetta_decrat_init(&x);
+    cetta_decrat_init(&y);
+    bool equal =
+        (left == GV_FLOAT ? cetta_decrat_set_d(&x, a->ground.fval)
+                          : cetta_decrat_set_atom(&x, a)) &&
+        (right == GV_FLOAT ? cetta_decrat_set_d(&y, b->ground.fval)
+                           : cetta_decrat_set_atom(&y, b)) &&
+        cetta_decrat_cmp(&x, &y) == 0;
+    cetta_decrat_free(&x);
+    cetta_decrat_free(&y);
+    return equal;
 #endif
 }
 
@@ -7969,15 +8028,22 @@ double cetta_number_value_double(const Atom *atom) {
             value = mpq_get_d(atom->ground.rational->value);
             break;
         }
-#endif
         {
-            const char *text = atom_rational_cstr(atom);
-            char *slash = NULL;
-            double numerator = text ? strtod(text, &slash) : 0.0;
-            double denominator = slash && *slash == '/'
-                ? strtod(slash + 1, NULL) : 1.0;
-            value = numerator / denominator;
+            mpq_t q;
+            mpq_init(q);
+            value = atom_rational_get_mpq(atom, q) ? mpq_get_d(q) : 0.0;
+            mpq_clear(q);
         }
+#else
+        {
+            /* Rounded toward zero as mpq_get_d rounds: a rational equal to
+             * a float hashes as that float. */
+            CettaDecRat q;
+            cetta_decrat_init(&q);
+            value = cetta_decrat_set_atom(&q, atom) ? cetta_decrat_get_d(&q) : 0.0;
+            cetta_decrat_free(&q);
+        }
+#endif
         break;
     default:
         break;

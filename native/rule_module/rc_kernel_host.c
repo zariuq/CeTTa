@@ -51,6 +51,10 @@ uint64_t rc_kh_count_total(void) { return 0; }
 void rc_kh_dump_profile(FILE *out) {
     if (!out)
         return;
+    RcInternStats is = rc_intern_stats();
+    fprintf(out, "kernel-intern: nodes=%llu bytes_live=%llu collections=%llu freed=%llu\n",
+            (unsigned long long)is.nodes, (unsigned long long)is.bytes_live,
+            (unsigned long long)is.collections, (unsigned long long)is.freed);
     RcMemoStats ms = rc_memo_stats();
     fprintf(out, "kernel-memo: hits=%llu misses=%llu clears=%llu live=%zu\n",
             (unsigned long long)ms.hits, (unsigned long long)ms.misses,
@@ -73,7 +77,7 @@ void rc_kh_dump_profile(FILE *out) {
         }
         if (best < 0)
             break;
-        fprintf(out, "  %-24s %12llu (%5.1f%%)\n", rc_ctor_name[best],
+        fprintf(out, "  %-24s %12llu (%5.1f%%)\n", rc_ctor_name(best),
                 (unsigned long long)by_head[best],
                 total ? (100.0 * (double)by_head[best] / (double)total) : 0.0);
         by_head[best] = 0;
@@ -166,6 +170,8 @@ static size_t kh_held_hook(void (*mark)(T *v)) {
         if (c->mark_roots)
             n += c->mark_roots(c->state, mark);
     }
+    if (g_kh_use_tables)
+        n += rc_table_mark(mark);
     return n;
 }
 
@@ -187,15 +193,16 @@ void rc_kh_unlock(void) {
 void rc_kh_init_locked(const RcKhConfig *cfg) {
     rc_kh_count_init();
     if (!g_kh_inited) {
-        if (getenv("RC_KERNEL_PROFILE") || getenv("HOL_KERNEL_PROFILE") || getenv("MG_KERNEL_PROFILE"))
+        if (getenv("RC_KERNEL_PROFILE") || getenv("HOL_KERNEL_PROFILE") || getenv("MG_KERNEL_PROFILE") || getenv("MM0_KERNEL_PROFILE"))
             rc_kh_timing = true;
         g_kh_use_tables = cfg && cfg->use_tables;
-        rc_runtime_init(0);
+        rc_fail_hook = kh_on_fail;
+        rc_runtime_init((size_t)256 << 10);
         rc_components_init();
         rc_intern_begin();
+        rc_intern_on_collect(rc_memo_clear);
         rc_intern_held_hook = kh_held_hook;
         rc_foreign_hook = rc_intern_safepoint;
-        rc_fail_hook = kh_on_fail;
         if (cfg && cfg->relation_hook)
             rc_relation_hook = cfg->relation_hook;
         if (g_kh_use_tables) {
@@ -231,8 +238,8 @@ void rc_kh_unregister_client_locked(RcKhClient *client) {
 void rc_kh_call_begin_locked(void) {
     g_kh_fail_msg = NULL;
     g_kh_jmp_active = false;
-    if (__builtin_expect((rc_budget.limit | rc_budget.raw_limit | (uint64_t)(uintptr_t)rc_budget.interrupt_hook) != 0u, 0))
-        rc_budget = (RcBudget){0};
+    if (__builtin_expect(rc_watch.on.budget != 0, 0))
+        rc_budget_set((RcBudget){0});
 }
 
 void rc_kh_jmp_arm_locked(void) {
@@ -248,30 +255,33 @@ const char *rc_kh_fail_msg(void) {
 }
 
 void rc_kh_finish_locked(bool failed) {
-    if (__builtin_expect((rc_budget.limit | rc_budget.raw_limit | (uint64_t)(uintptr_t)rc_budget.interrupt_hook) != 0u, 0))
-        rc_budget = (RcBudget){0};
+    if (__builtin_expect(rc_watch.on.budget != 0, 0))
+        rc_budget_set((RcBudget){0});
     g_kh_jmp_active = false;
-    if (!failed)
-        rc_intern_end();
-    if (__builtin_expect(g_kh_use_tables, 0))
+    if (!g_kh_inited) {
+        rc_runtime_reset();
+        return;
+    }
+    if (__builtin_expect(g_kh_use_tables && !g_kh_clients, 0))
         rc_table_reset();
     rc_runtime_reset();
+    if (!failed) {
+        if (g_kh_clients)
+            rc_intern_safepoint(0);
+        else
+            rc_intern_end();
+    }
 }
 
 void rc_kh_budget_setup(uint64_t *used, uint64_t limit, uint64_t raw_limit,
                         const uint8_t *weight, bool (*interrupt_hook)(void)) {
     if (__builtin_expect((limit | raw_limit | (uint64_t)(uintptr_t)interrupt_hook) == 0u, 1)) {
-        if (__builtin_expect((rc_budget.limit | rc_budget.raw_limit | (uint64_t)(uintptr_t)rc_budget.interrupt_hook) != 0u, 0))
-            rc_budget = (RcBudget){0};
+        if (__builtin_expect(rc_watch.on.budget != 0, 0))
+            rc_budget_set((RcBudget){0});
         return;
     }
-    rc_budget = (RcBudget){0};
-    rc_budget.used = used;
-    rc_budget.limit = limit;
-    rc_budget.weight = weight;
-    rc_budget.raw = 0;
-    rc_budget.raw_limit = raw_limit;
-    rc_budget.interrupt_hook = interrupt_hook;
+    rc_budget_set((RcBudget){.used = (limit || raw_limit || weight) ? used : NULL, .limit = limit, .weight = weight, .raw = 0, .raw_limit = raw_limit,
+                             .interrupt_hook = interrupt_hook});
 }
 
 void rc_kh_init_head_weights(uint8_t *weights, const uint16_t *heads, size_t nheads) {

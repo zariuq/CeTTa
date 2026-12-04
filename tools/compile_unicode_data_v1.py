@@ -271,12 +271,17 @@ def generate(component: Path) -> dict[str, str]:
 #ifndef CETTA_UNICODE_UCD16_DATA_V1_H
 #define CETTA_UNICODE_UCD16_DATA_V1_H
 #include \"../../../native/unicode_class_v1.h\"
-typedef struct { const char *name; const char *canonical; } UnicodeV1PropertyAlias;
-typedef struct { const char *property; const char *name; const char *canonical; } UnicodeV1ValueAlias;
-typedef struct { const char *property; const char *value; uint32_t begin; uint32_t len; } UnicodeV1PropertyRow;
+/* the tables' names are offsets into one blob (each distinct name once): a name costs no load-time
+ * relocation, as a pointer in a position-independent binary does */
+typedef struct { uint16_t name, canonical; } UnicodeV1PropertyAlias;
+typedef struct { uint16_t property, name, canonical; } UnicodeV1ValueAlias;
+typedef struct { uint16_t property, value; uint32_t begin; uint32_t len; } UnicodeV1PropertyRow;
 typedef struct { uint32_t scalar; uint32_t begin; uint32_t len; } UnicodeV1FoldRow;
-typedef struct { const char *name; UnicodeV1Ranges ranges; } UnicodeV1LexicalRow;
-typedef struct { const char *name; UnicodeV1DigitClass digits; } UnicodeV1DigitRow;
+typedef struct { uint16_t name; UnicodeV1Ranges ranges; } UnicodeV1LexicalRow;
+typedef struct { uint16_t name; UnicodeV1DigitClass digits; } UnicodeV1DigitRow;
+@NAMES_TYPE@
+extern const UnicodeV1Names unicode_v1_ucd_names;
+#define UNICODE_V1_NAME(off) ((const char *)&unicode_v1_ucd_names + (off))
 extern const CettaLpNativeUnicodeRange unicode_v1_ucd_ranges[];
 extern const UnicodeV1PropertyRow unicode_v1_ucd_properties[];
 extern const size_t unicode_v1_ucd_property_len;
@@ -311,6 +316,21 @@ extern const size_t unicode_v1_ucd_digit_class_len;
     def string(text: str) -> str:
         return json.dumps(text, ensure_ascii=True)
 
+    # the names: each distinct one once, in the order first given, in one blob of NUL-terminated names
+    blob: list[str] = []
+    offset: dict[str, int] = {}
+    size = 0
+
+    def name_off(text: str) -> str:
+        nonlocal size
+        if text not in offset:
+            offset[text] = size
+            blob.append(text)
+            size += len(text.encode("utf-8")) + 1
+            if size > 0xFFFF:
+                raise ValueError("the Unicode tables' names exceed 16-bit offsets")
+        return f"{offset[text]}u"
+
     source.append(f"const char unicode_v1_ucd_version[] = {string(catalog['version'])};")
     domain_rows = []
     for index, domain in enumerate(DOMAINS):
@@ -322,18 +342,18 @@ extern const size_t unicode_v1_ucd_digit_class_len;
         domain_rows.append(f"{{{name}, {len(ranges)}u}}")
     array("UnicodeV1Ranges", "unicode_v1_ucd_domains", domain_rows)
     lexical_rows = []
-    for index, (name, (_, ranges)) in enumerate(lexical["classes"].items()):
+    for index, (class_name, (_, ranges)) in enumerate(lexical["classes"].items()):
         array_name = f"unicode_v1_ucd_lexical_{index}"
         source.append(f"static const CettaLpNativeUnicodeRange {array_name}[] = {{")
         source.extend(f"    {{0x{low:x}u, 0x{high:x}u}}," for low, high in ranges)
         if not ranges:
             source.append("    {0u, 0u},")
         source.extend(("};", ""))
-        lexical_rows.append(f"{{{string(name)}, {{{array_name}, {len(ranges)}u}}}}")
+        lexical_rows.append(f"{{{name_off(class_name)}, {{{array_name}, {len(ranges)}u}}}}")
     array("UnicodeV1LexicalRow", "unicode_v1_ucd_lexical_classes", lexical_rows,
           "unicode_v1_ucd_lexical_class_len")
     digit_rows = []
-    for index, (name, values) in enumerate(lexical["digits"].items()):
+    for index, (class_name, values) in enumerate(lexical["digits"].items()):
         low, high = min(values), max(values)
         array_name = f"unicode_v1_ucd_digits_{index}"
         source.append(f"static const uint8_t {array_name}[] = {{")
@@ -341,16 +361,37 @@ extern const size_t unicode_v1_ucd_digit_class_len;
             source.append("    " + ", ".join(str(values[cp] + 1) if cp in values else "0"
                           for cp in range(start, min(start + 16, high + 1))) + ",")
         source.extend(("};", ""))
-        digit_rows.append(f"{{{string(name)}, {{{array_name}, {low}u, {high - low + 1}u}}}}")
+        digit_rows.append(f"{{{name_off(class_name)}, {{{array_name}, {low}u, {high - low + 1}u}}}}")
     array("UnicodeV1DigitRow", "unicode_v1_ucd_digit_classes", digit_rows,
           "unicode_v1_ucd_digit_class_len")
     array("CettaLpNativeUnicodeRange", "unicode_v1_ucd_ranges", [f"{{0x{low:x}u, 0x{high:x}u}}" for low, high in pool])
-    array("UnicodeV1PropertyRow", "unicode_v1_ucd_properties", [f"{{{string(p)}, {string(v)}, {begin}u, {count}u}}" for p, v, begin, count in rows], "unicode_v1_ucd_property_len")
-    array("UnicodeV1PropertyAlias", "unicode_v1_ucd_property_aliases", [f"{{{string(alias)}, {string(p)}}}" for alias, p in catalog["properties"]], "unicode_v1_ucd_property_alias_len")
-    array("UnicodeV1ValueAlias", "unicode_v1_ucd_value_aliases", [f"{{{string(p)}, {string(alias)}, {string(v)}}}" for p, alias, v in catalog["values"]], "unicode_v1_ucd_value_alias_len")
+    array("UnicodeV1PropertyRow", "unicode_v1_ucd_properties", [f"{{{name_off(p)}, {name_off(v)}, {begin}u, {count}u}}" for p, v, begin, count in rows], "unicode_v1_ucd_property_len")
+    array("UnicodeV1PropertyAlias", "unicode_v1_ucd_property_aliases", [f"{{{name_off(alias)}, {name_off(p)}}}" for alias, p in catalog["properties"]], "unicode_v1_ucd_property_alias_len")
+    array("UnicodeV1ValueAlias", "unicode_v1_ucd_value_aliases", [f"{{{name_off(p)}, {name_off(alias)}, {name_off(v)}}}" for p, alias, v in catalog["values"]], "unicode_v1_ucd_value_alias_len")
     array("uint32_t", "unicode_v1_ucd_decimal_zeroes", [f"0x{cp:x}u" for cp in catalog["decimal_zeroes"]], "unicode_v1_ucd_decimal_len")
     array("uint32_t", "unicode_v1_ucd_fold_members", [f"0x{cp:x}u" for cp in fold_pool])
     array("UnicodeV1FoldRow", "unicode_v1_ucd_fold_index", [f"{{0x{cp:x}u, {begin}u, {count}u}}" for cp, begin, count in fold_index], "unicode_v1_ucd_fold_index_len")
+    # the blob: pieces of whole names of at most 4,000 bytes, the char-array members of one struct (ISO C asks
+    # a compiler to take a string literal of 4,095 characters); a piece's last name ends with its literal's NUL
+    pieces: list[list[str]] = [[]]
+    used = 0
+    for text in blob:
+        n = len(text.encode("utf-8")) + 1
+        if pieces[-1] and used + n > 4000:
+            pieces.append([])
+            used = 0
+        pieces[-1].append(text)
+        used += n
+    lengths = [sum(len(t.encode("utf-8")) + 1 for t in piece) for piece in pieces]
+    names_type = ("typedef struct { " + " ".join(f"char p{i}[{n}];" for i, n in enumerate(lengths)) +
+                  " } UnicodeV1Names;")
+    header = header.replace("@NAMES_TYPE@", names_type)
+    source.append(f"_Static_assert(sizeof(UnicodeV1Names) == {size}u, \"the names' pieces are one blob\");")
+    source.append("const UnicodeV1Names unicode_v1_ucd_names = {")
+    for piece in pieces:
+        literal = "".join(json.dumps(t, ensure_ascii=True)[1:-1] + "\\000" for t in piece[:-1]) + json.dumps(piece[-1], ensure_ascii=True)[1:-1]
+        source.append(f'    "{literal}",')
+    source.extend(("};", ""))
 
     return {
         "generated/unicode_ucd16_v1.generated.h": header,

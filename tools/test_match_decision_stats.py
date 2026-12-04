@@ -140,6 +140,10 @@ def main() -> int:
                    "04_overlapping_supports.monolithic.expected",
         ),
     }
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    if b"Prime is not built into this binary" in prime.stderr:
+        del cases["prime"]
     failures: list[str] = []
     for lane, (command, expected_path) in cases.items():
         expected = normalized_output(expected_path.read_text(encoding="utf-8"))
@@ -158,8 +162,8 @@ def main() -> int:
         failures.extend(check_lane(lane, linear, deep))
 
     print(
-        "(MatchDecisionStatsSummary lanes 3 "
-        f"passed {3 - len({failure.split(':', 1)[0] for failure in failures})} "
+        f"(MatchDecisionStatsSummary lanes {len(cases)} "
+        f"passed {len(cases) - len({failure.split(':', 1)[0] for failure in failures})} "
         f"failed {len(failures)})"
     )
     for failure in failures:

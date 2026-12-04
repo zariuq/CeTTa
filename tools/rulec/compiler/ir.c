@@ -9,6 +9,7 @@ Ctor *ctors; int nctors, ctorcap;
 Rule *rules; int nrules, rulecap;
 Map sort_map, ctor_map;
 char **declared_judgments; int ndeclared_judgments, declared_judgment_cap;
+char **declared_entries; int ndeclared_entries, declared_entry_cap;
 int nerrors;
 char *module_name = "?", *theory_name = "?";
 
@@ -173,6 +174,10 @@ void load_wire(const char *path) {
                 /* a constructor that is a judgment whether or not a rule's left side is headed by it
                  * (a judgment without rules has no result) */
                 VEC_PUSH(declared_judgments, ndeclared_judgments, declared_judgment_cap, xstrdup(sx_str(x->v[1], "judgment")));
+            } else if (sx_head(x, "Entry")) {
+                /* a judgment the host calls by name; when a module states its entries, no other is
+                 * called from outside (emit_c: the entry table lists these) */
+                VEC_PUSH(declared_entries, ndeclared_entries, declared_entry_cap, xstrdup(sx_str(x->v[1], "entry")));
             } else if (sx_head(x, "wire-end")) {
                 ends++;
                 if (x->n != 5 || atoi(x->v[1]->s) != type_rows || atoi(x->v[2]->s) != term_rows ||

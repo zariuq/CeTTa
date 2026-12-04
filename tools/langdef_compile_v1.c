@@ -2941,6 +2941,8 @@ static bool compile_petta_direct_command_v1(
     char source_digest[65], char artifact_digest[65],
     char *error, size_t error_size) {
     const char **sources = NULL;
+    bool *external = NULL;
+    bool any_external = false;
     size_t source_count = 0u;
     const char *composition = NULL;
     const char *epilogue = NULL;
@@ -2948,11 +2950,20 @@ static bool compile_petta_direct_command_v1(
     const char *admission_language_path = NULL;
     const char *admission_entry = NULL;
     const char *target_name = NULL;
+    const char *safepoint_name = NULL;
     CettaGsltDirectTargetV1 target = CETTA_GSLT_DIRECT_TARGET_PETTA_V1;
     Atom *native_type_packet = NULL;
     const char *output = NULL;
     const char **entry_modes = NULL;
     size_t entry_mode_count = 0u;
+    const char **function_paths = NULL;
+    size_t function_path_count = 0u;
+    const char **function_entries = NULL;
+    size_t function_entry_count = 0u;
+    const char **host_namespaces = NULL;
+    size_t host_namespace_count = 0u;
+    const char **native_namespaces = NULL;
+    size_t native_namespace_count = 0u;
     bool closed_entry_residual = false;
     Atom **presentations = NULL;
     Arena arena;
@@ -2970,8 +2981,13 @@ static bool compile_petta_direct_command_v1(
     cetta_op_lang_v1_init(&admission_wire);
     cetta_language_def_core_v1_init(&admission_language);
     sources = calloc((size_t)argc, sizeof(*sources));
+    external = calloc((size_t)argc, sizeof(*external));
     entry_modes = calloc((size_t)argc, sizeof(*entry_modes));
-    if (!sources || !entry_modes) {
+    function_paths = calloc((size_t)argc, sizeof(*function_paths));
+    function_entries = calloc((size_t)argc, sizeof(*function_entries));
+    host_namespaces = calloc((size_t)argc, sizeof(*host_namespaces));
+    native_namespaces = calloc((size_t)argc, sizeof(*native_namespaces));
+    if (!sources || !external || !entry_modes || !function_paths || !function_entries) {
         set_error(error, error_size, "out of memory reading petta-direct options");
         goto done;
     }
@@ -2984,7 +3000,11 @@ static bool compile_petta_direct_command_v1(
             goto done;
         }
         value = argv[++index];
-        if (strcmp(option, "--source") == 0) {
+        if (strcmp(option, "--source") == 0 ||
+            strcmp(option, "--extern") == 0) {
+            /* an extern source is rendered by the program that owns it */
+            external[source_count] = strcmp(option, "--extern") == 0;
+            any_external = any_external || external[source_count];
             sources[source_count++] = value;
         } else if (strcmp(option, "--composition") == 0 &&
                    composition == NULL) {
@@ -3018,6 +3038,20 @@ static bool compile_petta_direct_command_v1(
             entry_modes[entry_mode_count++] = value;
         } else if (strcmp(option, "--target") == 0 && target_name == NULL) {
             target_name = value;
+        } else if (strcmp(option, "--safepoint") == 0 && safepoint_name == NULL) {
+            safepoint_name = value;
+        } else if (strcmp(option, "--functions") == 0) {
+            /* the MeTTa functions realizing capabilities, compiled with the C target */
+            function_paths[function_path_count++] = value;
+        } else if (strcmp(option, "--function-entry") == 0) {
+            /* a function the host calls by its judgment, NAME#ARITY */
+            function_entries[function_entry_count++] = value;
+        } else if (strcmp(option, "--host-namespace") == 0) {
+            /* a namespace whose undefined functions are the host's blocks */
+            host_namespaces[host_namespace_count++] = value;
+        } else if (strcmp(option, "--native-namespace") == 0) {
+            /* a namespace whose undefined functions are CeTTa's native operations */
+            native_namespaces[native_namespace_count++] = value;
         } else if (strcmp(option, "--out") == 0 && output == NULL) {
             output = value;
         } else {
@@ -3037,6 +3071,11 @@ static bool compile_petta_direct_command_v1(
         } else if (strcmp(target_name, "c") == 0) {
             target = CETTA_GSLT_DIRECT_TARGET_C_V1;
             cetta_gslt_rulec_set_output_v1(output);
+            cetta_gslt_rulec_set_safepoint_v1(safepoint_name);
+            cetta_gslt_rulec_set_functions_v1(function_paths, function_path_count);
+            cetta_gslt_rulec_set_function_entries_v1(function_entries, function_entry_count);
+            cetta_gslt_rulec_set_host_namespaces_v1(host_namespaces, host_namespace_count);
+            cetta_gslt_rulec_set_native_namespaces_v1(native_namespaces, native_namespace_count);
         } else if (strcmp(target_name, "petta") != 0) {
             set_error(error, error_size,
                       "petta-direct --target must be petta, he or c");
@@ -3046,6 +3085,11 @@ static bool compile_petta_direct_command_v1(
     if (native_types_path != NULL && epilogue != NULL) {
         set_error(error, error_size,
                   "native-type specialization requires the fixed source composition, without an unchecked epilogue");
+        goto done;
+    }
+    if (any_external && (native_types_path != NULL || admission_language_path != NULL)) {
+        set_error(error, error_size,
+                  "native-type and admitted specializations compile a fixed whole composition: they take no extern source");
         goto done;
     }
     if ((admission_language_path == NULL) != (admission_entry == NULL)) {
@@ -3103,6 +3147,12 @@ static bool compile_petta_direct_command_v1(
                     entry_modes, entry_mode_count, closed_entry_residual,
                     &program, &program_len, rule_count, source_digest,
                     error, error_size)
+              : any_external
+              ? cetta_gslt_petta_direct_linked_v1(
+                    presentations, external, source_count, target,
+                    entry_modes, entry_mode_count, closed_entry_residual,
+                    &program, &program_len, rule_count, source_digest,
+                    error, error_size)
               : closed_entry_residual
               ? cetta_gslt_petta_direct_closed_v1(
                     presentations, source_count, target,
@@ -3143,7 +3193,12 @@ static bool compile_petta_direct_command_v1(
 
 done:
     free(sources);
+    free(external);
     free(entry_modes);
+    free(function_paths);
+    free(function_entries);
+    free(host_namespaces);
+    free(native_namespaces);
     free(presentations);
     free(epilogue_bytes);
     free(program);
@@ -6828,12 +6883,13 @@ static void usage(const char *program) {
             "  %s equations (--source FILE... | --composition FILE) "
             "--out FILE\n"
             "  %s petta-direct (--source FILE... | --composition FILE) "
+            "[--extern FILE...] "
             "[--target petta|he|c] "
             "[--entry-mode RELATION:BITS... | "
             "--closed-entry-mode RELATION:BITS...] "
             "[--native-types FILE] "
             "[--admission-language FILE --admission-entry RELATION:TYPE] "
-            "[--epilogue FILE] --out FILE\n"
+            "[--functions FILE... [--function-entry NAME#ARITY...] [--host-namespace NS...] [--native-namespace NS...]] [--epilogue FILE] --out FILE\n"
             "  %s tcalc-direct (--source FILE... | --composition FILE) "
             "--closed-entry-mode RELATION:BITS... [--native-types FILE] --out FILE\n"
             "  %s rhometta-direct (--source FILE... | --composition FILE) "

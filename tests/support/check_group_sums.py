@@ -37,8 +37,11 @@ def main():
         datasets.append([(f'key-{rng.randrange(17)}', rng.randrange(-1000, 1000) / 8)
                          for _ in range(size)])
     checks = 0
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(args.cetta.resolve()), '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
+    prime_built = b'Prime is not built into this binary' not in prime.stderr
     for language, profile in [('petta', None), ('petta', 'extended'),
-                              ('he', 'extended'), ('prime', None)]:
+                              ('he', 'extended')] + ([('prime', None)] if prime_built else []):
         library = '(library list)' if language.startswith('petta') else 'list'
         for reference in (False, True):
             calls = []

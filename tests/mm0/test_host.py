@@ -329,7 +329,10 @@ def main():
     bad = definition_dependency_fixture(work)
     d = FIXTURES / "dummy-identity"
     dummy = (str(d / "proof.mmb"), str(d / "spec.mm0"), str(d / "spec-own.mm0"))
-    for language in ("he", "petta", "prime"):
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its host checks run in a binary built with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
+    for language in ("he", "petta") + (("prime",) if prime_built else ()):
         mmb_checks(checks, language, dummy, bad)
         dag_checks(checks, language)
         declaration_checks(checks, language)

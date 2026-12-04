@@ -111,7 +111,7 @@ fi
 L=tests/rulec/lambda
 wire "$L/Lambda.module" Calc "$work/Lambda.wire"
 "$work/rulec" "$work/Lambda.wire" --cache-constants --emit "$work/lambda.c" --emit-h "$work/lambda_ids.h" 2> "$work/lambda.rulec"
-$cc -O2 -std=gnu11 -Inative/rule_runtime -Inative/rule_components -I"$work" \
+$cc -O2 -std=gnu11 -I. -Inative/rule_runtime -Inative/rule_components -I"$work" \
     "$work/lambda.c" "$here/lam_tcalc.c" native/rule_runtime/rc_rt.c native/rule_components/*.c -o "$work/lam_tcalc"
 got=$(translate "$L/Lambda.module" "$work/lambda.tcalc" Calc)
 case $got in "(tcalc:module-written "*) ;; *) echo "FAIL: Lambda.module is not read: $got"; fail=1 ;; esac

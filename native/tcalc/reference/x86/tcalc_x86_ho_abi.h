@@ -107,6 +107,9 @@ _Static_assert(offsetof(tr_x86_ho_vm, ho_depth_lim)  == 440, "ho.ho_depth_lim");
  * Declared weak so downstream targets linking only core+ext continue to link cleanly. */
 TCALC_WEAK int64_t tcalc_x86_ho_intern(tr_x86_ho_vm *ho, uint32_t kind, uint64_t val,
                                        uint32_t nargs, const uint32_t *args);
+/* V2 checked arithmetic used by recursive shift. Returns zero on positive
+ * overflow and leaves *out untouched. Negative results saturate at zero. */
+TCALC_WEAK int tcalc_x86_ho_shift_index(uint64_t index, int32_t delta, uint64_t *out);
 TCALC_WEAK int64_t tcalc_x86_ho_shift_bvar(tr_x86_ho_vm *ho, uint32_t term,
                                            int32_t delta, uint32_t cutoff);
 TCALC_WEAK int64_t tcalc_x86_ho_subst_bvar(tr_x86_ho_vm *ho, uint32_t term,

@@ -235,6 +235,8 @@ MgStatus mg_requirements(MgCheck *c, const MgWitness *w, MgJudgment concl,
     }
 
     case MG_RULE_TYPE_APP: {
+        if (!mg_tp_plain_wf(w->type, ctx->depth))
+            return refuse(c, "ill-formed type argument");
         MgTm *instance = mg_tm_tinstantiate(c, w->body, 0, w->type);
         if (!instance)
             return outcome(c);
@@ -359,6 +361,8 @@ MgStatus mg_conclude(MgCheck *c, MgWitness *w, MgCtx *ctx,
     case MG_RULE_TYPE_APP: {
         if (count != 1u || p[0].prop->tag != MG_TM_TALL)
             return refuse(c, "type application needs a type-quantified premise");
+        if (!mg_tp_plain_wf(w->type, p[0].ctx->depth))
+            return refuse(c, "ill-formed type argument");
         if (!w->body)
             w->body = p[0].prop->f;
         MgTm *instance = mg_tm_tinstantiate(c, w->body, 0, w->type);
@@ -584,6 +588,10 @@ static MgStatus infer_tree(MgCheck *c, TreeRun *run, MgCtx *ctx, MgPf *pf,
         break;
     }
     case MG_PF_TPAP: {
+        if (!mg_tp_plain_wf(pf->tp, ctx->depth)) {
+            st = refuse(c, "ill-formed type argument");
+            break;
+        }
         MgTm *q = NULL;
         st = infer_tree(c, run, ctx, pf->p, &q, &addresses[0]);
         w.rule = MG_RULE_TYPE_APP;

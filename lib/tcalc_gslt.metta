@@ -269,7 +269,8 @@
                    (gslt:append (gslt:fresh-clauses)
                    (gslt:append (gslt:builtin-clauses)
                    (gslt:append (gslt:move-clauses)
-                     (if (gslt:equation-free $lang) LNil
+                     (if (gslt:equation-free $lang)
+                         (if (gslt:uses-declared-rewrite $rws) (gslt:renaming-clauses) LNil)
                          (gslt:append $equations
                          (gslt:append (gslt:congruence-clauses $lang)
                          (gslt:append (LCons (gslt:law-step-clause) (gslt:law-program-clauses $policies $lang))

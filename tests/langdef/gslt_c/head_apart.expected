@@ -1,0 +1,4 @@
+((gslt:result:Cover:10 (WasParen A)))
+((gslt:result:Cover:10 (WasOther (Atom A))))
+((gslt:result:Cover:10 (WasOther (Call A B))))
+()

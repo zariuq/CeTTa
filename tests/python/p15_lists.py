@@ -1,0 +1,15 @@
+xs = [3, 1, 2]
+xs.append(5)
+xs.extend([9, 8])
+xs.insert(0, 7)
+print(xs, len(xs), xs[0], xs[-1], xs[-2])
+print(xs[1:4], xs[:2], xs[3:], xs[::2], xs[::-1], xs[5:1:-1])
+xs[1] = 100
+print(xs.pop(), xs, xs.index(100), xs.count(1))
+ys = sorted(xs)
+xs.sort()
+print(ys == xs, ys, xs.copy() == xs, [1, 2] + [3], [0] * 3)
+xs.reverse()
+print(xs)
+xs.clear()
+print(xs, len(xs), bool(xs), bool([0]))

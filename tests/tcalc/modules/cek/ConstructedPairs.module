@@ -1,0 +1,11 @@
+import "ConstructedUse.module" as inner
+
+Module ConstructedPairs {
+  Theory Pairs() {
+    inner.Scope()
+    Terms {
+      "Pair" . left:Proc, right:Proc |- "pair" left right : Proc;
+    }
+  }
+  theory Pairs()
+}

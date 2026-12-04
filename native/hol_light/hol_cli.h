@@ -8,7 +8,7 @@
  * caller frees it. Host I/O/interruption failure is reported separately. */
 HolReplay *cetta_hol_read_stream(HolKernel *kernel, FILE *file,
                                 HolAxiomPolicy policy, HolStatus *status);
-int cetta_hol_run_file(const char *path, HolAxiomPolicy policy, uint64_t fuel,
+int cetta_hol_run_file(const char *path, HolAxiomPolicy policy, uint64_t fuel, uint32_t max_depth,
                        bool count_only, bool no_results, bool statistics);
 
 #endif

@@ -782,6 +782,20 @@ tcalc_x86_ho_shift_bvar:
         jmp     .Lhsb_ret
 
 .Lhsb_bvar:
+#ifdef TCALC_HO_WIDE_INDICES
+        movq    NODE_VAL(%rax), %rdi
+        movl    4(%rsp), %ecx
+        cmpq    %rcx, %rdi
+        jb      .Lhsb_same
+        movl    0(%rsp), %esi
+        leaq    16(%rsp), %rdx
+        call    .Lho_shift_index
+        testl   %eax, %eax
+        jz      .Lhsb_host
+        movq    16(%rsp), %rdx
+        movq    %rbx, %rdi
+        movl    $KIND_BVAR, %esi
+#else
         movl    NODE_VAL(%rax), %edx
         cmpl    4(%rsp), %edx               /* idx < cutoff ? */
         jb      .Lhsb_same
@@ -789,12 +803,23 @@ tcalc_x86_ho_shift_bvar:
         movq    %rbx, %rdi
         movl    $KIND_BVAR, %esi
         movl    %edx, %edx                  /* zero-ext 32->64 */
+#endif
         xorl    %ecx, %ecx
         xorl    %r8d, %r8d
         call    .Lho_intern
         jmp     .Lhsb_ret
 
+#ifdef TCALC_HO_WIDE_INDICES
+.Lhsb_host:
+        movq    $TC_NEEDS_HOST, %rax
+        jmp     .Lhsb_ret
+#endif
+
 .Lhsb_lam:
+#ifdef TCALC_HO_WIDE_INDICES
+        cmpl    $-1, 4(%rsp)                 /* next cutoff needs the wide host walker */
+        je      .Lhsb_host
+#endif
         movl    NODE_ARGS(%rax), %ecx
         movq    VM_ARGV(%rbx), %rdx
         movl    (%rdx, %rcx, 4), %r15d      /* body */
@@ -939,6 +964,16 @@ tcalc_x86_ho_subst_bvar:
         jmp     .Lhsu_ret
 
 .Lhsu_bvar:
+#ifdef TCALC_HO_WIDE_INDICES
+        movq    NODE_VAL(%rax), %rdx
+        movl    0(%rsp), %ecx
+        cmpq    %rcx, %rdx
+        je      .Lhsu_hit
+        jb      .Lhsu_same
+        decq    %rdx
+        movq    %rbx, %rdi
+        movl    $KIND_BVAR, %esi
+#else
         movl    NODE_VAL(%rax), %edx
         cmpl    0(%rsp), %edx
         je      .Lhsu_hit
@@ -947,6 +982,7 @@ tcalc_x86_ho_subst_bvar:
         movq    %rbx, %rdi
         movl    $KIND_BVAR, %esi
         movl    %edx, %edx
+#endif
         xorl    %ecx, %ecx
         xorl    %r8d, %r8d
         call    .Lho_intern
@@ -956,6 +992,13 @@ tcalc_x86_ho_subst_bvar:
         jmp     .Lhsu_ret
 
 .Lhsu_lam:
+#ifdef TCALC_HO_WIDE_INDICES
+        cmpl    $-1, 0(%rsp)
+        jne     .Lhsu_lam_index_ok
+        movq    $TC_NEEDS_HOST, %rax
+        jmp     .Lhsu_ret
+.Lhsu_lam_index_ok:
+#endif
         movl    NODE_ARGS(%rax), %ecx
         movq    VM_ARGV(%rbx), %rdx
         movl    (%rdx, %rcx, 4), %r15d      /* body */
@@ -2190,6 +2233,10 @@ tcalc_x86_ho_same:
         jmp     .Lhpr_ret
 
 .Lhpr_bvar:
+#ifdef TCALC_HO_WIDE_INDICES
+        cmpl    $0, NODE_VAL+4(%r14)         /* wide free variable renaming goes to C */
+        jne     .Lhpr_host
+#endif
         movl    NODE_VAL(%r14), %eax        /* k */
         movl    256(%rsp), %ecx             /* extra */
         cmpl    %ecx, %eax
@@ -2215,6 +2262,9 @@ tcalc_x86_ho_same:
         decl    %edx
         subl    %esi, %edx
         addl    %ecx, %edx
+#ifdef TCALC_HO_WIDE_INDICES
+        jc      .Lhpr_host
+#endif
         movq    %rbx, %rdi
         movl    $KIND_BVAR, %esi
         movl    %edx, %edx
@@ -2226,7 +2276,13 @@ tcalc_x86_ho_same:
         /* mapped = k - depth + arity = (i - depth) + extra + arity */
         subl    %edx, %eax
         addl    %ecx, %eax
+#ifdef TCALC_HO_WIDE_INDICES
+        jc      .Lhpr_host
+#endif
         addl    4(%r12), %eax
+#ifdef TCALC_HO_WIDE_INDICES
+        jc      .Lhpr_host
+#endif
         movq    %rbx, %rdi
         movl    $KIND_BVAR, %esi
         movl    %eax, %edx
@@ -2328,6 +2384,9 @@ tcalc_x86_ho_same:
         xorl    %ebp, %ebp                  /* j = 0 */
         movl    256(%rsp), %r14d
         addl    0(%r12), %r14d              /* limit = extra + depth */
+#ifdef TCALC_HO_WIDE_INDICES
+        jc      .Lhpr_host
+#endif
 .Lhpr_pa_loop:
         cmpl    %r15d, %ebp
         jae     .Lhpr_pa_ok

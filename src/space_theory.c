@@ -1,5 +1,6 @@
 #include "space_theory.h"
 #include "rule_binding.h"
+#include "fallible_alloc.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -1347,38 +1348,6 @@ void space_head_authority_seals_free(struct SpaceHeadAuthoritySeals *seals) {
     free(seals);
 }
 
-struct SpaceHeadAuthoritySeals *space_head_authority_seals_clone_space(
-        const Space *src) {
-    const struct SpaceHeadAuthoritySeals *seals =
-        (src && src->head_clocks) ? src->head_clocks->authority_seals : NULL;
-    if (!seals || seals->len == 0u)
-        return NULL;
-    struct SpaceHeadAuthoritySeals *copy = calloc(1u, sizeof(*copy));
-    if (!copy)
-        return NULL;
-    copy->items = malloc(sizeof(*copy->items) * seals->len);
-    if (!copy->items) {
-        free(copy);
-        return NULL;
-    }
-    copy->cap = seals->len;
-    copy->len = seals->len;
-    for (uint32_t i = 0u; i < seals->len; i++) {
-        copy->items[i] = seals->items[i];
-        if (copy->items[i].brand_anchor && cetta_seal_retain)
-            cetta_seal_retain(copy->items[i].brand_anchor);
-    }
-    return copy;
-}
-
-struct SpaceHeadAuthoritySeals *space_head_authority_seals_take(Space *s) {
-    if (!s || !s->head_clocks || !s->head_clocks->authority_seals)
-        return NULL;
-    struct SpaceHeadAuthoritySeals *taken = s->head_clocks->authority_seals;
-    s->head_clocks->authority_seals = NULL;
-    return taken;
-}
-
 static struct CettaSealObject *head_authority_find_local(
         const struct SpaceHeadAuthoritySeals *seals, SymbolId head) {
     if (!seals || head == SYMBOL_ID_NONE)
@@ -1397,44 +1366,101 @@ void space_theory_set_renamed_view_instance(
     g_renamed_view_instance = hook;
 }
 
-static struct CettaSealObject *head_authority_find_recursive(
-        const Space *s, SymbolId head, uint32_t depth) {
-    if (!s || head == SYMBOL_ID_NONE || depth > 16u)
-        return NULL;
-    struct CettaSealObject *local = head_authority_find_local(
-        s->head_clocks ? s->head_clocks->authority_seals : NULL, head);
-    if (local)
-        return local;
-    if (s->overlay_base) {
-        struct CettaSealObject *base_found =
-            head_authority_find_recursive(s->overlay_base, head, depth + 1u);
-        if (base_found)
-            return base_found;
+/* A renamed edge changes the queried symbol, so the visited key is the
+ * pair (object, head). Use inline storage for the ordinary shallow case. */
+typedef struct { const void *object; SymbolId head; } AuthorityNode;
+typedef struct {
+    AuthorityNode todo_inline[16], seen_inline[32];
+    AuthorityNode *todo, *seen;
+    size_t todo_len, todo_cap, seen_len, seen_cap;
+} AuthorityWalk;
+
+typedef bool (*AuthorityVisitor)(AuthorityWalk *, AuthorityNode, void *, bool *);
+
+static bool authority_push(AuthorityWalk *w, const void *object, SymbolId head) {
+    if (!object) return true;
+    if (w->todo_len == w->todo_cap) {
+        if (w->todo_cap > SIZE_MAX / 2 / sizeof(*w->todo)) return false;
+        size_t cap = w->todo_cap * 2;
+        AuthorityNode *next = cetta_fallible_malloc(cap * sizeof(*next));
+        if (!next) return false;
+        memcpy(next, w->todo, w->todo_len * sizeof(*next));
+        if (w->todo != w->todo_inline) free(w->todo);
+        w->todo = next;
+        w->todo_cap = cap;
     }
-    /* A view's head is its instance's head under the name the view gives. */
+    w->todo[w->todo_len++] = (AuthorityNode){object, head};
+    return true;
+}
+
+static AuthorityNode *authority_slot(AuthorityNode *slots, size_t cap, AuthorityNode n) {
+    size_t hash = ((uintptr_t)n.object >> 3) ^ ((size_t)n.head * UINT32_C(2654435761));
+    for (size_t i = hash & (cap-1);; i = (i+1) & (cap-1))
+        if (!slots[i].object || (slots[i].object == n.object && slots[i].head == n.head))
+            return &slots[i];
+}
+
+static bool authority_walk(const void *root, SymbolId head, AuthorityVisitor visit, void *ctx) {
+    AuthorityWalk w = {0};
+    w.todo = w.todo_inline; w.todo_cap = sizeof(w.todo_inline) / sizeof(*w.todo);
+    w.seen = w.seen_inline; w.seen_cap = sizeof(w.seen_inline) / sizeof(*w.seen);
+    bool ok = authority_push(&w, root, head), done = false;
+    while (ok && !done && w.todo_len) {
+        AuthorityNode n = w.todo[--w.todo_len];
+        AuthorityNode *slot = authority_slot(w.seen, w.seen_cap, n);
+        if (slot->object) continue;
+        if (w.seen_len == w.seen_cap / 2) {
+            if (w.seen_cap > SIZE_MAX / 2 / sizeof(*w.seen)) { ok = false; break; }
+            size_t cap = 2 * w.seen_cap;
+            AuthorityNode *next = cetta_fallible_calloc(cap, sizeof(*next));
+            if (!next) { ok = false; break; }
+            for (size_t i = 0; i < w.seen_cap; ++i)
+                if (w.seen[i].object) *authority_slot(next, cap, w.seen[i]) = w.seen[i];
+            if (w.seen != w.seen_inline) free(w.seen);
+            w.seen = next; w.seen_cap = cap;
+            slot = authority_slot(w.seen, w.seen_cap, n);
+        }
+        *slot = n;
+        ++w.seen_len;
+        ok = visit(&w, n, ctx, &done);
+    }
+    if (w.todo != w.todo_inline) free(w.todo);
+    if (w.seen != w.seen_inline) free(w.seen);
+    return ok;
+}
+
+static bool head_authority_follow(AuthorityWalk *w, const Space *s, SymbolId head) {
+    /* Push in reverse lookup order, visiting the overlay first. Its own
+     * traversal already visits the effective module dependencies. */
+    if (!s->overlay_base)
+        for (uint32_t i = s->dep_count; i; --i)
+            if (!authority_push(w, s->deps[i-1], head)) return false;
     if (s->renamed_view && g_renamed_view_instance) {
         SymbolId own = SYMBOL_ID_NONE;
-        const Space *instance = g_renamed_view_instance(s, head, &own);
-        struct CettaSealObject *found = instance && own != SYMBOL_ID_NONE
-            ? head_authority_find_recursive(instance, own, depth + 1u) : NULL;
-        if (found)
-            return found;
+        const Space *instance = g_renamed_view_instance(s, head, &own, NULL, NULL);
+        if ((head == SYMBOL_ID_NONE || own != SYMBOL_ID_NONE) &&
+            !authority_push(w, instance, own)) return false;
     }
-    uint32_t dep_count = space_dependency_count(s);
-    for (uint32_t d = 0u; d < dep_count; d++) {
-        const Space *dep = space_dependency_at(s, d);
-        struct CettaSealObject *found =
-            head_authority_find_recursive(dep, head, depth + 1u);
-        if (found)
-            return found;
-    }
-    return NULL;
+    return authority_push(w, s->overlay_base, head);
+}
+
+static bool head_authority_find_at(AuthorityWalk *w, AuthorityNode n, void *ctx, bool *done) {
+    const Space *s = n.object;
+    struct CettaSealObject **out = ctx;
+    *out = head_authority_find_local(s->head_clocks ? s->head_clocks->authority_seals : NULL, n.head);
+    if (*out) { *done = true; return true; }
+    return head_authority_follow(w, s, n.head);
+}
+
+static bool head_authority_find(const Space *s, SymbolId head, struct CettaSealObject **out) {
+    *out = NULL;
+    return head == SYMBOL_ID_NONE || authority_walk(s, head, head_authority_find_at, out);
 }
 
 static bool head_authority_add_local(Space *s, SymbolId head,
                                      struct CettaSealObject *brand_anchor,
                                      const char **reason_out) {
-    if (!s || head == SYMBOL_ID_NONE || !brand_anchor) {
+    if (!s || !brand_anchor) {
         if (reason_out) *reason_out = "invalid";
         return false;
     }
@@ -1451,17 +1477,26 @@ static bool head_authority_add_local(Space *s, SymbolId head,
         }
     }
     struct SpaceHeadAuthoritySeals *seals = clocks->authority_seals;
+    if (head == SYMBOL_ID_NONE) {
+        /* An authority in a renamed instance can constrain a wildcard write
+         * even when none of the view's given names exposes that head. */
+        for (uint32_t i = 0; i < seals->len; ++i)
+            if (seals->items[i].brand_anchor == brand_anchor || (cetta_seal_same_brand &&
+                cetta_seal_same_brand(seals->items[i].brand_anchor, brand_anchor))) return true;
+    }
     struct CettaSealObject *existing = head_authority_find_local(seals, head);
     if (existing) {
-        if (cetta_seal_same_brand && cetta_seal_same_brand(existing, brand_anchor))
+        if (existing == brand_anchor || (cetta_seal_same_brand && cetta_seal_same_brand(existing, brand_anchor)))
             return true;
         if (reason_out) *reason_out = "already-sealed";
         return false;
     }
     if (seals->len >= seals->cap) {
         uint32_t next_cap = seals->cap ? seals->cap * 2u : 4u;
-        SpaceHeadAuthoritySealEntry *grown =
-            realloc(seals->items, sizeof(*grown) * next_cap);
+        size_t bytes;
+        SpaceHeadAuthoritySealEntry *grown = next_cap > seals->cap &&
+            !__builtin_mul_overflow((size_t)next_cap, sizeof(*grown), &bytes)
+            ? cetta_fallible_realloc(seals->items, bytes) : NULL;
         if (!grown) {
             if (reason_out) *reason_out = "no-memory";
             return false;
@@ -1480,15 +1515,73 @@ static bool head_authority_add_local(Space *s, SymbolId head,
     return true;
 }
 
-bool space_head_authority_seals_merge(
-        Space *dst, const struct SpaceHeadAuthoritySeals *src) {
-    if (!dst || !src || src->len == 0u)
-        return true;
-    for (uint32_t i = 0u; i < src->len; i++) {
-        const char *ignored = NULL;
-        (void)head_authority_add_local(
-            dst, src->items[i].head, src->items[i].brand_anchor, &ignored);
+bool space_has_local_write_seals(const Space *space) {
+    return space && space->head_clocks && space->head_clocks->authority_seals &&
+           space->head_clocks->authority_seals->len != 0u;
+}
+
+/* The receiver is private. All allocations and brand conflicts are checked
+ * before it is allowed to replace a published set of authorities. */
+static bool space_head_authority_copy_local(Space *dst, const Space *src) {
+    if (!space_has_local_write_seals(src)) return true;
+    const struct SpaceHeadAuthoritySeals *seals = src->head_clocks->authority_seals;
+    for (uint32_t i = 0; i < seals->len; ++i)
+        if (!head_authority_add_local(dst, seals->items[i].head,
+                                      seals->items[i].brand_anchor, NULL))
+            return false;
+    return true;
+}
+
+typedef struct { Space *dst; const Space *root; } AuthoritySnapshot;
+
+static bool snapshot_visible(AuthoritySnapshot *p, SymbolId h) {
+    struct CettaSealObject *anchor;
+    return head_authority_find(p->root, h, &anchor) &&
+           (!anchor || head_authority_add_local(p->dst, h, anchor, NULL));
+}
+
+static bool snapshot_at(AuthorityWalk *w, AuthorityNode n, void *ctx, bool *done) {
+    (void)done;
+    const Space *s = n.object;
+    AuthoritySnapshot *p = ctx;
+    /* The shallow copy already reads these modules directly. Keep their
+     * authorities live when a module later changes or its link ends. */
+    if (s != p->root)
+        for (uint32_t i = 0; i < p->dst->dep_count; ++i)
+            if (p->dst->deps[i] == s) return true;
+    const struct SpaceHeadAuthoritySeals *seals = s->head_clocks ? s->head_clocks->authority_seals : NULL;
+    for (uint32_t i = 0; seals && i < seals->len; ++i)
+        if (!snapshot_visible(p, seals->items[i].head) ||
+            !head_authority_add_local(p->dst, SYMBOL_ID_NONE, seals->items[i].brand_anchor, NULL)) return false;
+    if (s->renamed_view && g_renamed_view_instance) {
+        const SymbolId *names = NULL;
+        uint32_t count = 0;
+        SymbolId own = SYMBOL_ID_NONE;
+        g_renamed_view_instance(s, SYMBOL_ID_NONE, &own, &names, &count);
+        for (uint32_t i = 0; i < count; ++i)
+            if (!snapshot_visible(p, names[i])) return false;
     }
+    return head_authority_follow(w, s, SYMBOL_ID_NONE);
+}
+
+bool space_head_authority_copy_snapshot(Space *dst, const Space *src) {
+    if (!src->overlay_base && !src->renamed_view) return space_head_authority_copy_local(dst, src);
+    AuthoritySnapshot snap = {dst, src};
+    return authority_walk(src, SYMBOL_ID_NONE, snapshot_at, &snap);
+}
+
+bool space_prepare_write_seals(const Space *dst, const Space *src,
+                               struct SpaceHeadClocks **prepared) {
+    *prepared = NULL;
+    if (!space_theory_any_head_authority_seals_active() ||
+        (!space_has_local_write_seals(dst) && !space_has_local_write_seals(src)))
+        return true;
+    Space staging = {0};
+    if (!space_head_authority_copy_local(&staging, dst) || !space_head_authority_copy_local(&staging, src)) {
+        space_head_clocks_free(staging.head_clocks);
+        return false;
+    }
+    *prepared = staging.head_clocks;
     return true;
 }
 
@@ -1506,14 +1599,22 @@ bool space_theory_head_attach_write_seal(
         if (reason_out) *reason_out = "invalid";
         return false;
     }
-    struct CettaSealObject *inherited =
-        head_authority_find_recursive(s, head, 0u);
+    CETTA_SCOPED_SPACE_WRITE(authority, s);
+    struct CettaSealObject *inherited = NULL;
+    if (space_theory_any_head_authority_seals_active() && !head_authority_find(s, head, &inherited)) {
+        if (reason_out) *reason_out = "no-memory";
+        return false;
+    }
     if (inherited &&
         (!cetta_seal_same_brand || !cetta_seal_same_brand(inherited, brand_anchor))) {
         if (reason_out) *reason_out = "already-sealed";
         return false;
     }
-    return head_authority_add_local(s, head, brand_anchor, reason_out);
+    bool already_local = head_authority_find_local(
+        s->head_clocks ? s->head_clocks->authority_seals : NULL, head) != NULL;
+    if (!head_authority_add_local(s, head, brand_anchor, reason_out)) return false;
+    if (!already_local) space_note_write_authority_change(s);
+    return true;
 }
 
 bool space_theory_head_is_authority_sealed(const Space *s, SymbolId head) {
@@ -1521,7 +1622,8 @@ bool space_theory_head_is_authority_sealed(const Space *s, SymbolId head) {
         !space_theory_any_head_authority_seals_active())
         return false;
     atomic_thread_fence(memory_order_acquire);
-    return head_authority_find_recursive(s, head, 0u) != NULL;
+    struct CettaSealObject *anchor;
+    return !head_authority_find(s, head, &anchor) || anchor != NULL;
 }
 
 static bool head_authority_check_anchor(
@@ -1549,63 +1651,48 @@ static bool head_authority_check_anchor(
     return true;
 }
 
-static bool head_authority_check_all_in_space(
-        const Space *s, const struct CettaSealObject *offered_facet,
-        const char **reason_out, uint32_t depth) {
-    if (!s || depth > 16u)
-        return true;
-    const struct SpaceHeadAuthoritySeals *seals =
-        s->head_clocks ? s->head_clocks->authority_seals : NULL;
-    if (seals) {
-        for (uint32_t i = 0u; i < seals->len; i++) {
-            if (!head_authority_check_anchor(
-                    seals->items[i].brand_anchor,
-                    offered_facet, reason_out))
-                return false;
-        }
-    }
-    if (s->overlay_base &&
-        !head_authority_check_all_in_space(
-            s->overlay_base, offered_facet, reason_out, depth + 1u))
+typedef struct {
+    const Space *target;
+    const struct CettaSealObject *facet;
+    const char **reason;
+} AuthorityCheck;
+
+static bool check_one_head(const Space *target, SymbolId head, const struct CettaSealObject *facet,
+                           const char **reason) {
+    struct CettaSealObject *anchor;
+    if (!head_authority_find(target, head, &anchor)) {
+        if (reason) *reason = "no-memory";
         return false;
-    if (s->renamed_view && g_renamed_view_instance) {
-        SymbolId own = SYMBOL_ID_NONE;
-        const Space *instance =
-            g_renamed_view_instance(s, SYMBOL_ID_NONE, &own);
-        if (instance &&
-            !head_authority_check_all_in_space(
-                instance, offered_facet, reason_out, depth + 1u))
-            return false;
     }
-    uint32_t dep_count = space_dependency_count(s);
-    for (uint32_t d = 0u; d < dep_count; d++) {
-        if (!head_authority_check_all_in_space(
-                space_dependency_at(s, d), offered_facet, reason_out, depth + 1u))
+    return head_authority_check_anchor(anchor, facet, reason);
+}
+
+static bool check_all_at(AuthorityWalk *w, AuthorityNode n, void *ctx, bool *done) {
+    (void)done;
+    AuthorityCheck *check = ctx;
+    const Space *s = n.object;
+    const struct SpaceHeadAuthoritySeals *seals = s->head_clocks ? s->head_clocks->authority_seals : NULL;
+    for (uint32_t i = 0; seals && i < seals->len; ++i)
+        if (!head_authority_check_anchor(seals->items[i].brand_anchor, check->facet, check->reason))
             return false;
-    }
+    return head_authority_follow(w, s, SYMBOL_ID_NONE);
+}
+
+static bool check_symbol_at(AuthorityWalk *w, AuthorityNode n, void *ctx, bool *done) {
+    (void)done;
+    const Atom *atom = n.object;
+    AuthorityCheck *check = ctx;
+    if (atom->kind == ATOM_SYMBOL) return check_one_head(check->target, atom->sym_id, check->facet, check->reason);
+    if (atom->kind == ATOM_EXPR)
+        for (CettaExprLen i = atom->expr.len; i; --i)
+            if (!authority_push(w, atom->expr.elems[i-1], SYMBOL_ID_NONE)) return false;
     return true;
 }
 
-static bool head_authority_check_symbols_in_atom(
-        const Space *target, const Atom *atom,
-        const struct CettaSealObject *offered_facet,
-        const char **reason_out, uint32_t depth) {
-    if (!atom || depth > 256u)
-        return true;
-    if (atom->kind == ATOM_SYMBOL) {
-        struct CettaSealObject *anchor =
-            head_authority_find_recursive(target, atom->sym_id, 0u);
-        return head_authority_check_anchor(anchor, offered_facet, reason_out);
-    }
-    if (atom->kind == ATOM_EXPR) {
-        for (CettaExprLen i = 0u; i < atom->expr.len; i++) {
-            if (!head_authority_check_symbols_in_atom(
-                    target, atom->expr.elems[i], offered_facet,
-                    reason_out, depth + 1u))
-                return false;
-        }
-    }
-    return true;
+static bool head_authority_scan(const void *root, AuthorityVisitor visitor, AuthorityCheck *check) {
+    bool ok = authority_walk(root, SYMBOL_ID_NONE, visitor, check);
+    if (!ok && check->reason && !*check->reason) *check->reason = "no-memory";
+    return ok;
 }
 
 bool space_theory_atom_check_head_seal(
@@ -1617,6 +1704,7 @@ bool space_theory_atom_check_head_seal(
     if (!target || !atom || !space_theory_any_head_authority_seals_active())
         return true;
     atomic_thread_fence(memory_order_acquire);
+    AuthorityCheck check = {target, offered_facet, reason_out};
     SymbolId atom_head = SYMBOL_ID_NONE;
     SpaceTheoryAtomKind kind =
         space_theory_classify_atom(atom, &atom_head, NULL);
@@ -1625,18 +1713,13 @@ bool space_theory_atom_check_head_seal(
     case SPACE_THEORY_ATOM_DIRECTIONAL_DEFINITION:
     case SPACE_THEORY_ATOM_TYPE_ASSIGNMENT:
         if (atom_head != SYMBOL_ID_NONE) {
-            struct CettaSealObject *anchor =
-                head_authority_find_recursive(target, atom_head, 0u);
-            return head_authority_check_anchor(anchor, offered_facet, reason_out);
+            return check_one_head(target, atom_head, offered_facet, reason_out);
         }
-        return head_authority_check_all_in_space(
-            target, offered_facet, reason_out, 0u);
+        return head_authority_scan(target, check_all_at, &check);
     case SPACE_THEORY_ATOM_SUBTYPE_ASSIGNMENT:
         if (atom->kind == ATOM_EXPR && atom->expr.len == 3u) {
             for (CettaExprLen i = 1u; i < 3u; i++) {
-                if (!head_authority_check_symbols_in_atom(
-                        target, atom->expr.elems[i], offered_facet,
-                        reason_out, 0u))
+                if (!head_authority_scan(atom->expr.elems[i], check_symbol_at, &check))
                     return false;
             }
         }
@@ -1644,23 +1727,18 @@ bool space_theory_atom_check_head_seal(
     case SPACE_THEORY_ATOM_EQUATION:
         if (atom->kind == ATOM_EXPR && atom->expr.len >= 3u) {
             for (CettaExprLen i = 1u; i < atom->expr.len; i++) {
-                if (!head_authority_check_symbols_in_atom(
-                        target, atom->expr.elems[i], offered_facet,
-                        reason_out, 0u))
+                if (!head_authority_scan(atom->expr.elems[i], check_symbol_at, &check))
                     return false;
             }
         }
         return true;
     case SPACE_THEORY_ATOM_DATA:
         if (atom_is_outer_open(atom)) {
-            return head_authority_check_all_in_space(
-                target, offered_facet, reason_out, 0u);
+            return head_authority_scan(target, check_all_at, &check);
         }
         atom_head = space_theory_data_atom_head(atom);
         if (atom_head != SYMBOL_ID_NONE) {
-            struct CettaSealObject *anchor =
-                head_authority_find_recursive(target, atom_head, 0u);
-            return head_authority_check_anchor(anchor, offered_facet, reason_out);
+            return check_one_head(target, atom_head, offered_facet, reason_out);
         }
         return true;
     }

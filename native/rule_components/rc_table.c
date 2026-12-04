@@ -42,6 +42,7 @@ typedef struct {
     uint64_t version;
     uint64_t *dirty;         /* slots written since the last collection */
     size_t ndirty, dirty_cap;
+    bool in_use;
 } RcTable;
 
 static RcTable *tabs;
@@ -51,32 +52,81 @@ static size_t ntabs, tabs_cap;
 #define TAB_ID_MASK ((UINT64_C(1) << TAB_ID_BITS) - 1)
 #define TAB_MAX_VERSION (UINT64_C(1) << 41)   /* (version << 20 | id) stays an immediate */
 #define NAT_MAX (UINT64_MAX >> 3)             /* the naturals' immediate range (nat-inc) */
-#define NUL(c) ((T *)&rc_nul[(c)])
+#define NUL(c) ((T *)(uintptr_t)&rc_nul[(c)])
 
 static inline T *tab_value(uint64_t id, uint64_t version) { return RC_IMM((version << TAB_ID_BITS) | id); }
 static inline unsigned bitlen(uint64_t x) { return x ? 64u - (unsigned)__builtin_clzll(x) : 0u; }
 
 void rc_table_reset(void) {
-    for (size_t i = 0; i < ntabs; i++) { free(tabs[i].cell); free(tabs[i].dirty); }
+    for (size_t i = 0; i < tabs_cap; i++) { free(tabs[i].cell); free(tabs[i].dirty); }
     free(tabs);
     tabs = NULL;
     ntabs = tabs_cap = 0;
 }
 
-static uint64_t tab_new(void) {
+static __attribute__((unused)) void rc_table_retain_only(T *const *keep, size_t nkeep) {
+    uint64_t keep_ids[16];
+    size_t nk = 0;
+    for (size_t i = 0; i < nkeep && nk < 16; i++) {
+        if (keep[i] && RC_IS_IMM(keep[i])) {
+            uint64_t id = RC_IMM_VAL(keep[i]) & TAB_ID_MASK;
+            if (id > 0) keep_ids[nk++] = id;
+        }
+    }
+    for (size_t i = 0; i < ntabs; i++) {
+        if (!tabs[i].in_use) continue;
+        uint64_t id = (uint64_t)(i + 1);
+        bool kept = false;
+        for (size_t j = 0; j < nk; j++) {
+            if (keep_ids[j] == id) { kept = true; break; }
+        }
+        if (!kept) {
+            if (tabs[i].len) memset(tabs[i].cell, 0, (size_t)tabs[i].len * sizeof(T *));
+            tabs[i].len = 0;
+            tabs[i].next = 0;
+            tabs[i].ndirty = 0;
+            tabs[i].version = 0;
+            tabs[i].in_use = false;
+        }
+    }
+}
+
+static __attribute__((unused)) size_t rc_table_mark(void (*mark)(T *v)) {
+    size_t n = 0;
+    for (size_t k = 0; k < ntabs; k++) {
+        RcTable *t = &tabs[k];
+        if (!t->in_use) continue;
+        for (uint64_t i = 0; i < t->len; i++) {
+            if (t->cell[i]) {
+                if (mark) mark(t->cell[i]);
+                ++n;
+            }
+        }
+    }
+    return n;
+}
+
+static __attribute__((noinline)) uint64_t tab_new(void) {
+    for (size_t i = 0; i < ntabs; i++) {
+        if (!tabs[i].in_use) {
+            tabs[i].in_use = true;
+            return (uint64_t)(i + 1);
+        }
+    }
     if (ntabs + 1 > TAB_ID_MASK) rc_refinement_fail("a table id");
     if (ntabs == tabs_cap) {
         size_t cap = tabs_cap ? 2 * tabs_cap : 8;
         RcTable *n = realloc(tabs, cap * sizeof *n);
         if (!n) rc_refinement_fail("memory");
+        memset(n + tabs_cap, 0, (cap - tabs_cap) * sizeof *n);
         tabs = n;
         tabs_cap = cap;
     }
-    memset(&tabs[ntabs], 0, sizeof *tabs);
+    tabs[ntabs].in_use = true;
     return ++ntabs;
 }
 
-static void tab_grow_cell(RcTable *t, uint64_t i) {
+static __attribute__((noinline)) void tab_grow_cell(RcTable *t, uint64_t i) {
     if (i >= NAT_MAX) rc_refinement_fail("a table id beyond the immediate range");
     uint64_t cap = t->cap ? 2 * t->cap : 64;
     if (cap <= i) cap = i + 1;
@@ -86,7 +136,7 @@ static void tab_grow_cell(RcTable *t, uint64_t i) {
     t->cell = n;
     t->cap = cap;
 }
-static void tab_grow_dirty(RcTable *t) {
+static __attribute__((noinline)) void tab_grow_dirty(RcTable *t) {
     size_t cap = t->dirty_cap ? 2 * t->dirty_cap : 64;
     uint64_t *n = realloc(t->dirty, cap * sizeof *n);
     if (!n) rc_refinement_fail("memory");
@@ -116,7 +166,7 @@ static void tab_fill(uint64_t id, T *t, uint64_t p, unsigned d) {
     if (t->tag != C_node) rc_refinement_fail("a trie");
     if (d > 61) rc_refinement_fail("a table id beyond the immediate range");
     T *cell = t->k[0], *t0 = t->k[1], *t1 = t->k[2];
-    bool none = cell->tag == C_none;
+    bool none = RC_IS_HEAP(cell) && cell->tag == C_none;
     if (bitlen(p) == d) {
         /* p's own node: stored when it holds a cell, or when no stored id lies below it */
         if (!none || (t0->tag == C_leaf && t1->tag == C_leaf)) tab_store(id, p, cell);
@@ -127,7 +177,7 @@ static void tab_fill(uint64_t id, T *t, uint64_t p, unsigned d) {
     tab_fill(id, t1, p | (UINT64_C(1) << d), d + 1);
 }
 
-static uint64_t tab_from_module(T *x) {
+static __attribute__((noinline)) uint64_t tab_from_module(T *x) {
     if (x->tag != C_table) rc_refinement_fail("a table");
     uint64_t id = tab_new();
     tab_fill(id, x->k[1], 0, 0);
@@ -227,6 +277,7 @@ T *rc_table_set(T *tb, T *n, T *c) {
 void rc_table_roots(int major, T *(*evac)(T *x)) {
     for (size_t k = 0; k < ntabs; k++) {
         RcTable *t = &tabs[k];
+        if (!t->in_use) continue;
         if (major) {
             for (uint64_t i = 0; i < t->len; i++)
                 if (t->cell[i]) t->cell[i] = evac(t->cell[i]);
@@ -247,3 +298,86 @@ void rc_table_stats(uint64_t *arrays, uint64_t *cells) {
     *arrays = ntabs;
     *cells = c;
 }
+
+/* Inline fast paths for translation units that #include rc_table.c ahead of generated rules:
+ * check linear version and bounds inline, falling back to rc_table_get / rc_table_next on
+ * heap tables, empty tables, stale versions, or cross-run ids (zero new global symbols). */
+static inline __attribute__((always_inline)) T *rc_table_get_fast_(T *tb, T *n) {
+    if (__builtin_expect(RC_IS_IMM(tb), 1)) {
+        uint64_t v = RC_IMM_VAL(tb), id = v & TAB_ID_MASK, ver = v >> TAB_ID_BITS;
+        if (__builtin_expect(id - 1u < ntabs, 1)) {
+            const RcTable *t = &tabs[id - 1u];
+            if (__builtin_expect(t->version == ver, 1)) {
+                uint64_t i = RC_IMM_VAL(n);
+                T *c = i < t->len ? t->cell[i] : (T *)0;
+                return c ? c : NUL(C_none);
+            }
+        }
+    }
+    return rc_table_get(tb, n);
+}
+static inline __attribute__((always_inline)) T *rc_table_next_fast_(T *tb) {
+    if (__builtin_expect(RC_IS_IMM(tb), 1)) {
+        uint64_t v = RC_IMM_VAL(tb), id = v & TAB_ID_MASK, ver = v >> TAB_ID_BITS;
+        if (__builtin_expect(id - 1u < ntabs, 1)) {
+            const RcTable *t = &tabs[id - 1u];
+            if (__builtin_expect(t->version == ver, 1)) return RC_IMM(t->next);
+        }
+    }
+    return rc_table_next(tb);
+}
+static inline __attribute__((always_inline)) T *rc_table_put_fast_(T *tb, T *c) {
+    if (__builtin_expect(RC_IS_IMM(tb), 1)) {
+        uint64_t v = RC_IMM_VAL(tb), id = v & TAB_ID_MASK, ver = v >> TAB_ID_BITS;
+        if (__builtin_expect(id - 1u < ntabs, 1)) {
+            RcTable *t = &tabs[id - 1u];
+            if (__builtin_expect(t->version == ver && ver + 1u < TAB_MAX_VERSION, 1)) {
+                uint64_t at = t->next;
+                if (__builtin_expect(at < t->cap && (RC_IS_IMM(c) || !(RC_IS_HEAP(c) && c->space == RC_SPACE_YOUNG)), 1)) {
+                    if (at >= t->len) t->len = at + 1u;
+                    t->cell[at] = c;
+                    t->next = at + 1u;
+                    t->version = ver + 1u;
+                    return tab_value(id, ver + 1u);
+                }
+            }
+        }
+    }
+    return rc_table_put(tb, c);
+}
+static inline __attribute__((always_inline)) T *rc_table_set_fast_(T *tb, T *n, T *c) {
+    if (__builtin_expect(RC_IS_IMM(tb), 1)) {
+        uint64_t v = RC_IMM_VAL(tb), id = v & TAB_ID_MASK, ver = v >> TAB_ID_BITS;
+        if (__builtin_expect(id - 1u < ntabs, 1)) {
+            RcTable *t = &tabs[id - 1u];
+            if (__builtin_expect(t->version == ver && ver + 1u < TAB_MAX_VERSION, 1)) {
+                uint64_t i = RC_IMM_VAL(n);
+                if (__builtin_expect(i < t->cap && (RC_IS_IMM(c) || !(RC_IS_HEAP(c) && c->space == RC_SPACE_YOUNG)), 1)) {
+                    if (i >= t->len) t->len = i + 1u;
+                    t->cell[i] = c;
+                    t->version = ver + 1u;
+                    return tab_value(id, ver + 1u);
+                }
+            }
+        }
+    }
+    return rc_table_set(tb, n, c);
+}
+#ifndef RC_FAULT_TABLE_GET
+#ifdef rc_table_get
+#undef rc_table_get
+#endif
+#define rc_table_get(tb, n) rc_table_get_fast_((tb), (n))
+#endif
+#ifdef rc_table_next
+#undef rc_table_next
+#endif
+#define rc_table_next(tb) rc_table_next_fast_((tb))
+#ifdef rc_table_put
+#undef rc_table_put
+#endif
+#define rc_table_put(tb, c) rc_table_put_fast_((tb), (c))
+#ifdef rc_table_set
+#undef rc_table_set
+#endif
+#define rc_table_set(tb, n, c) rc_table_set_fast_((tb), (n), (c))

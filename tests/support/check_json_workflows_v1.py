@@ -526,7 +526,11 @@ def main():
     if args.timeout_seconds is not None and args.timeout_seconds <= 0:
         parser.error("positive timeout required when supplied")
     output = args.output.resolve(); output.mkdir(parents=True, exist_ok=True)
-    workflows(args.cetta.resolve(), output, args.language or ("he", "petta", "prime"), args.timeout_seconds)
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(args.cetta.resolve()), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
+    workflows(args.cetta.resolve(), output, args.language or ("he", "petta") + (("prime",) if prime_built else ()),
+              args.timeout_seconds)
     if args.benchmark:
         benchmarks(args.cetta.resolve(), output, args.repeats, args.sizes, args.timeout_seconds)
         application_benchmarks(args.cetta.resolve(), output, args.repeats, args.workflow_sizes, args.timeout_seconds)

@@ -5,7 +5,7 @@ import argparse
 from pathlib import Path
 import subprocess
 
-from test_composable_syntax_v1 import form, lets, operand, rule, text
+from test_composable_syntax_v1 import form, lets, operand, prime_built, rule, text
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,7 +27,7 @@ def main():
         rule("Empty", "", syntax=[]),
     ])
     count = 0
-    for language in ("prime", "he", "petta"):
+    for language in (("prime",) if prime_built(binary) else ()) + ("he", "petta"):
         path = output / f"{language}.tpp"
         body = lets([
             ("$syntax", syntax), ("$live", form("langdef:compile-parser", "$syntax", "auto")),

@@ -258,6 +258,10 @@ def main():
         accepted = run.stdout
     for args, code, fragment in (
         (["--count-only", str(paths["identity"])], 0, "2\n"),
+        (["--hol-max-depth", "32", "--count-only", str(paths["identity"])], 0, "2\n"),
+        (["--hol-max-depth", "3", str(paths["identity"])], 3, "depth limit"),
+        (["--hol-max-depth", "0", str(paths["identity"])], 2, "invalid HOL term depth"),
+        (["--hol-max-depth", "4294967296", str(paths["identity"])], 2, "invalid HOL term depth"),
         (["--no-results", str(paths["identity"])], 0, ""),
         (["--profile", "open", str(paths["axiom"])], 0, "(hol:accepted 8 1)"),
         ([str(paths["axiom"])], 1, '"POLICY"'),
@@ -271,7 +275,11 @@ def main():
         checks.check(run.returncode == code, f"CLI status for {args}", run)
         checks.check(fragment in run.stdout + run.stderr, f"CLI diagnosis for {args}", run)
 
-    for language in ("he", "petta", "prime"):
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): a binary without it refuses it by name, and its host
+    # checks run in the build with it.
+    prime = subprocess.run([str(binary), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    prime_built = b"Prime is not built into this binary" not in prime.stderr
+    for language in ("he", "petta") + (("prime",) if prime_built else ()):
         dag_checks(checks, language)
         checks.equals(language, f'let $k (hol:kernel) (hol:sequent (hol:refl $k {x}))', sequent)
         # Retain more than one registry segment, then resolve every genuine

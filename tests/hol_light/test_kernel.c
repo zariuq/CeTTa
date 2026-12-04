@@ -494,6 +494,42 @@ static void test_axioms_policy(void) {
 /* Builds the standard theory from the embedded canonical texts through the
  * internal constructors, and checks the certification labels. */
 #include "hol_std_data.inc"
+static void test_support_unions(HolKernel *k, HolDecl *env, HolThm *leaf[4]) {
+    HolThm *proof[16];
+    HolTerm *p = hk_tm_var(k, hk_name_intern(k, "support-input", 13), k->bool_ty);
+    if (!p || !hk_env_new_axiom(k, env, p, &leaf[3])) {
+        CHECK(false);
+        return;
+    }
+    proof[0] = hk_ASSUME(k, p);
+    for (unsigned mask = 1; mask < 16; ++mask) {
+        unsigned bit = 0;
+        while (!(mask & (1u << bit))) ++bit;
+        proof[mask] = hk_DEDUCT_ANTISYM_RULE(k, proof[mask ^ (1u << bit)], leaf[bit]);
+        if (!proof[mask]) { CHECK(false); return; }
+    }
+    for (unsigned a = 0; a < 16; ++a) {
+        for (unsigned b = 0; b < 16; ++b) {
+            unsigned mask = a | b;
+            HolThm *root = hk_DEDUCT_ANTISYM_RULE(k, proof[a], proof[b]);
+            if (!root) { CHECK(false); return; }
+            unsigned i = 0;
+            bool exact = true;
+            for (unsigned bit = 0; bit < 4; ++bit) {
+                if (mask & (1u << bit)) {
+                    exact &= root->deps && i < root->deps->n &&
+                             root->deps->ax[i] == leaf[bit]->deps->ax[0];
+                    ++i;
+                }
+            }
+            CHECK(exact && (root->deps ? root->deps->n : 0u) == i);
+            CHECK(hk_thm_is_standard(k, root) == !(mask & 8u));
+            if (mask == a) CHECK(root->deps == proof[a]->deps);
+            if (mask == b) CHECK(root->deps == proof[b]->deps);
+        }
+    }
+}
+
 static void test_standard_certification(void) {
     SECTION("standard");
     HolKernel *k = hol_kernel_new(NULL);
@@ -515,6 +551,7 @@ static void test_standard_certification(void) {
         env = d;
         CHECK(hk_decl_standard(k, d) == 1);
     }
+    HolThm *standard_leaves[4] = {NULL};
     for (int i = 0; i < 3; i++) {
         hk_begin_call(k);
         HolTerm *ax = hk_parse_term(k, env, hol_std_axioms[i], strlen(hol_std_axioms[i]));
@@ -522,8 +559,10 @@ static void test_standard_certification(void) {
         HolDecl *d = ax ? hk_env_new_axiom(k, env, ax, &th) : NULL;
         CHECK(d && d->authority == HOL_AUTH_STD_ETA + i);
         if (d) env = d;
-        if (d) CHECK(hk_thm_is_standard(k, th));
+        if (d) { CHECK(hk_thm_is_standard(k, th)); standard_leaves[i] = th; }
     }
+    if (standard_leaves[0] && standard_leaves[1] && standard_leaves[2])
+        test_support_unions(k, env, standard_leaves);
     /* under the STANDARD policy the same axioms are admitted again on a
      * fresh branch, and a user axiom is refused */
     hk_begin_call(k);
@@ -1104,6 +1143,48 @@ static void test_fuel_interrupt(void) {
     hol_kernel_free(k);
 }
 
+/* Pin the weighted rule count and interrupt cadence of the hosted-view kernel.
+ * The substitution walks f applied 3000 times. Exactly the indicated fuel
+ * completes it; one unit less interrupts the very same call. The poll count
+ * also observes unweighted rule firings (one poll every 1024 raw firings). */
+static uint64_t g_fuel_polls;
+static bool counting_poll(void *context) {
+    (void)context;
+    g_fuel_polls++;
+    return false;
+}
+static HolStatus fuel_exact_run(uint64_t fuel, uint64_t *polls, HolReason *why) {
+    HolKernel *k = hol_kernel_new(NULL);
+    HolRef env, Ab, x, y, f, t, th, out;
+    hol_env_bare(k, &env);
+    hol_mk_vartype(k, "A", &Ab);
+    hol_mk_var(k, "x", Ab, &x);
+    hol_mk_var(k, "y", Ab, &y);
+    HolRef args[2] = {Ab, Ab}, fty;
+    hol_mk_type(k, env, "fun", args, 2, &fty);
+    hol_mk_var(k, "f", fty, &f);
+    t = x;
+    for (int i = 0; i < 3000; i++) hol_mk_comb(k, f, t, &t);
+    hol_REFL(k, t, &th);
+    HolRef pr[2] = {y, x};
+    hol_set_fuel(k, fuel);
+    hol_set_interrupt_poll(k, counting_poll, NULL);
+    g_fuel_polls = 0;
+    HolStatus s = hol_INST(k, pr, 1, th, &out);
+    *polls = g_fuel_polls;
+    *why = hol_last_reason(k);
+    hol_kernel_free(k);
+    return s;
+}
+
+static void test_fuel_exact(void) {
+    SECTION("fuel-exact");
+    uint64_t polls;
+    HolReason why;
+    CHECK(fuel_exact_run(12007, &polls, &why) == HOL_OK && polls == 30);
+    CHECK(fuel_exact_run(12006, &polls, &why) == HOL_INTERRUPTED && why == HOL_R_FUEL && polls == 30);
+}
+
 static void *deep_thread(void *arg) {
     (void)arg;
     HolConfig cfg;
@@ -1310,6 +1391,7 @@ int main(void) {
     test_fault_injection();
     test_collisions();
     test_fuel_interrupt();
+    test_fuel_exact();
     test_deep();
     setup(NULL);
     test_export_roundtrip();

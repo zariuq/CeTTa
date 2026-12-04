@@ -1977,6 +1977,16 @@ static void test_space_equation_projection_tokens(void) {
     space_add(&overlay, atom_symbol(&scratch, "overlay-local-data"));
     space_add(&overlay_base, atom_symbol(&scratch, "overlay-base-data"));
     space_add(&unrelated, wildcard_equation);
+    SpaceReadToken nested_read = space_read_token(&nested_overlay);
+    uint64_t expected_epoch = 0u;
+    const Space *bases[] = {&overlay, &overlay_base};
+    for (size_t i = 0; i < 2; ++i) {
+        uint64_t prefix = space_prefix_epoch(bases[i]);
+        uint64_t module = space_module_dependency_epoch(bases[i]);
+        if (prefix > expected_epoch) expected_epoch = prefix;
+        if (module > expected_epoch) expected_epoch = module;
+    }
+    assert(nested_read.base_dependency_epoch == expected_epoch);
     assert(space_remove(&unrelated, wildcard_equation));
     assert(space_equation_token_matches_live_space(
         overlay_equations, &overlay));
@@ -1986,6 +1996,7 @@ static void test_space_equation_projection_tokens(void) {
         overlay_program, &overlay));
     assert(space_theory_token_matches_live_space(
         nested_program, &nested_overlay));
+    assert(space_read_token_matches_live_space(nested_read, &nested_overlay));
     uint64_t overlay_revision = space_revision(&overlay);
     uint64_t nested_revision = space_revision(&nested_overlay);
     assert(space_remove(&overlay_base, exact_equation));
@@ -1999,6 +2010,17 @@ static void test_space_equation_projection_tokens(void) {
         overlay_program, &overlay));
     assert(!space_theory_token_matches_live_space(
         nested_program, &nested_overlay));
+    assert(!space_read_token_matches_live_space(nested_read, &nested_overlay));
+    assert(space_read_token(&nested_overlay).base_dependency_epoch > expected_epoch);
+
+    /* A cycle has no finite footprint. Even a token from this same malformed
+       chain carries the invalid marker and cannot license a read. */
+    overlay_base.overlay_base = &nested_overlay;
+    SpaceReadToken cycle = space_read_token(&nested_overlay);
+    assert(cycle.base_dependency_epoch == UINT64_MAX);
+    assert(!space_read_token_is_current(cycle));
+    assert(!space_read_token_matches_live_space(cycle, &nested_overlay));
+    overlay_base.overlay_base = NULL;
     space_free(&unrelated);
     space_free(&nested_overlay);
     space_free(&overlay);
@@ -3616,12 +3638,26 @@ int main(void) {
         assert(space_length64(&own) == 6u);
         Space *inner_work = space_heap_clone_shallow(outer_work);
         assert(inner_work);
+        Space nested_own;
+        space_init_overlay(&nested_own, &own);
+        SpaceReadToken before_rebase = space_read_token(&nested_own);
+        assert(space_read_token_matches_live_space(before_rebase, &nested_own));
         assert(space_module_own_view_select(&own, inner_work));
+        /* The two clones still hold the same rows. The ancestry changed
+         * below the pinned outer space. */
+        assert(space_read_token(&nested_own).base_dependency_epoch >
+               before_rebase.base_dependency_epoch);
+        assert(!space_read_token_matches_live_space(before_rebase, &nested_own));
+        SpaceReadToken after_rebase = space_read_token(&nested_own);
+        assert(space_read_token_matches_live_space(after_rebase, &nested_own));
         read = space_read_token(&own);
         space_add(&own, atom_int(&scratch_d, 29));
         assert(!space_read_token_is_current(read));
         assert(space_length64(&own) == 7u);
         assert(space_module_own_view_select(&own, outer_work));
+        assert(!space_read_token_matches_live_space(before_rebase, &nested_own));
+        assert(!space_read_token_matches_live_space(after_rebase, &nested_own));
+        space_free(&nested_own);
         space_module_own_view_release(&own, inner_work);
         space_free(inner_work);
         free(inner_work);

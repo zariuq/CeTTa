@@ -9,9 +9,13 @@ TCALC_CORE = native/tcalc/tcalc_core.export.c
 TCALC_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_surface.c tcalc_cli.c tcalc_x86.c tcalc_compiled.c tcalc_binder.c tcalc_pool.c tcalc_binary.c)
 TCALC_OWNERSHIP = cd native/tcalc && $(CESTA) export-c --std=c11 tcalc_core.cesta
 TCALC_OWNERSHIP_FLAGS = -- -I. -D_POSIX_C_SOURCE=200809L
-# The MeTTa module (lib/tcalc.metta) and the store of atoms in a native CeTTa
-# space (--space-engine native) are CeTTa's; the standalone runners do without them.
-SRC += $(TCALC_SRC) native/tcalc/tcalc_cetta_module.c native/tcalc/tcalc_space.c
+# The MeTTa module, its proof guest sessions, and native CeTTa spaces link into the host.
+SRC += $(TCALC_SRC) native/tcalc/tcalc_cetta_module.c native/tcalc/guest_session.c native/tcalc/guest_manifest.c native/tcalc/tcalc_space.c
+
+# Pinned starting theories use the JSON value reader in every build.
+ifeq ($(ENABLE_JSON_GSLT),0)
+SRC += native/json_direct_v1.c
+endif
 
 TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_surface.h \
 	tcalc_cli.h tcalc_x86.h tcalc_compiled.h tcalc_binder.h tcalc_pool.h tcalc_binary.h x86/ordinary_flat_cesta.h \
@@ -27,9 +31,18 @@ TCALC_UNIT = native/tcalc/tcalc_core.c native/tcalc/tcalc_store.c native/tcalc/t
 	native/tcalc/tcalc_flat.c native/tcalc/tcalc_kernel.c
 
 ifeq ($(CESTA_BUILD),1)
-$(TCALC_CORE): native/tcalc/tcalc_core.cesta $(TCALC_UNIT) $(TCALC_HEADERS) | $(CESTA)
-	@($(TCALC_OWNERSHIP) -o tcalc_core.export.c.new $(TCALC_OWNERSHIP_FLAGS))
-	@if cmp -s $@.new $@; then rm -f $@.new; touch $@; else mv $@.new $@; fi
+# The export is a tracked generated artifact (tools/generated_artifact.sh): its identity names the core,
+# the unit and its headers and the Cesta tool's own sources, so a fresh checkout uses the export as it is
+# and a change of any of them exports (and checks) the core again.
+TCALC_CORE_INPUTS = native/tcalc/tcalc_core.cesta $(TCALC_UNIT) $(TCALC_HEADERS) \
+	$(sort $(wildcard $(CESTA_SOURCE)/src/*.[ch] $(CESTA_SOURCE)/grammar/* $(CESTA_SOURCE)/presentations/*)) \
+	$(CESTA_SOURCE)/Makefile $(CESTA_SOURCE)/tools/embed.c
+$(TCALC_CORE): $(TCALC_CORE_INPUTS) | $(CESTA)
+	@set -eu; \
+	if sh tools/generated_artifact.sh current $@.identity $@ -- $(TCALC_CORE_INPUTS); then exit 0; fi; \
+	($(TCALC_OWNERSHIP) -o tcalc_core.export.c.new $(TCALC_OWNERSHIP_FLAGS)); \
+	sh tools/generated_artifact.sh publish $@.new $@; \
+	sh tools/generated_artifact.sh record $@.identity -- $(TCALC_CORE_INPUTS)
 endif
 
 # backend x86-flat: the flat_fire runtime image, copied from the compiled tcalc
@@ -260,6 +273,35 @@ test-tcalc-control-effects: $(BIN)
 	done
 	@python3 tests/support/check_tcalc_control_effects.py $(abspath $(BIN))
 
+.PHONY: test-tcalc-resumable
+test-tcalc-control-effects: test-tcalc-resumable
+test-tcalc-resumable: $(BIN)
+	@set -eu; mkdir -p "$(TCALC_TEST_DIR)"; for workers in 1 4; do \
+		out="$(TCALC_TEST_DIR)/control-resumable-$$workers.out"; \
+		$(abspath $(BIN)) --num-threads $$workers --lang petta tests/petta/tcalc_control_resumable.metta > "$$out"; \
+		diff -u tests/petta/tcalc_control_resumable.expected "$$out"; \
+	done
+	@python3 tests/support/check_tcalc_suspended_publication.py $(abspath $(BIN))
+
+.PHONY: test-tcalc-occurrence-answers
+test-tcalc-occurrence-answers: $(BIN)
+	@mkdir -p "$(TCALC_TEST_DIR)"
+	@$(abspath $(BIN)) tests/tcalc/modules/occurrences/answers.metta > "$(TCALC_TEST_DIR)/occurrence-answers.out"
+	@diff -u tests/tcalc/modules/occurrences/answers.expected "$(TCALC_TEST_DIR)/occurrence-answers.out"
+	@$(abspath $(BIN)) tests/tcalc/modules/occurrences/query-witnesses.metta > "$(TCALC_TEST_DIR)/query-witnesses.out"
+	@diff -u tests/tcalc/modules/occurrences/query-witnesses.expected "$(TCALC_TEST_DIR)/query-witnesses.out"
+
+.PHONY: test-tcalc-cek test-tcalc-cek-must
+test-tcalc-cek: $(BIN)
+	@sh tests/tcalc/modules/cek/run.sh $(abspath $(BIN)) $(abspath $(TCALC_TEST_DIR))/cek
+
+test-tcalc-cek-must: $(BIN)
+	@mkdir -p "$(TCALC_TEST_DIR)"
+	@$(abspath $(BIN)) tests/tcalc/modules/must/queries.metta > "$(TCALC_TEST_DIR)/cek-must.out"
+	@diff -u tests/tcalc/modules/must/queries.expected "$(TCALC_TEST_DIR)/cek-must.out"
+
+test-tcalc-modules: test-tcalc-cek test-tcalc-cek-must
+test-tcalc-modules: test-tcalc-occurrence-answers
 test-tcalc-modules: test-tcalc-control-schemas
 test-tcalc-control-schemas: $(BIN)
 	@sh tests/tcalc/modules/control/run.sh $(abspath $(BIN))
@@ -281,3 +323,29 @@ tcalc-modules-regenerate: $(BIN)
 		"$$(sha256sum "$(MEGALODON_MODULE)" | cut -d' ' -f1)"; cat "$$work/reading.tcalc"; } > tests/tcalc/modules/megalodon_kernel.tcalc; \
 	rm -f "$$work/regenerate.metta" "$$work/reading.tcalc"; rmdir "$$work"; \
 	echo "wrote tests/tcalc/modules/megalodon_kernel.tcalc"
+
+# Projects in the shared checkout link the canonical Tcalc issuers into the
+# executable. A separately built archive can be supplied for a source release.
+# Standalone distributions can also install the same versioned provider DSO.
+TCALC_GUEST_ROOT ?= ../../tcalc
+TCALC_GUEST_BUILD := $(abspath runtime/tcalc/guest-providers)
+ifneq ($(strip $(TCALC_GUEST_ARCHIVE)),)
+BRIDGE_DEPS += $(TCALC_GUEST_ARCHIVE)
+BRIDGE_LDFLAGS += $(TCALC_GUEST_ARCHIVE)
+else ifneq ($(and $(filter x86_64,$(shell uname -m)),$(wildcard $(TCALC_GUEST_ROOT)/guest-providers.mk)),)
+TCALC_HOST_GUEST_ARCHIVE := $(TCALC_GUEST_BUILD)/libtcalc_guests.a
+TCALC_HOST_GUEST_INPUTS := $(addprefix $(TCALC_GUEST_ROOT)/,guest-providers.mk tcalc.c tcalc.h tc_guest.h dk_guest.h tc_stack_guard.h \
+  mg_tcalc.c mg_live.inc mg_state.inc mg_provider.inc mg_content.inc mg_setmm_types.inc tc_sha256.h \
+  dk_tcalc.c dk_live.inc dk_state.inc dk_provider.inc compiled/ordinary_flat_cesta_runtime.S \
+  compiled/ordinary_flat_cesta_linked.text compiled/ordinary_flat_adapter.h tisa/tc_theory_inspect.h)
+$(TCALC_HOST_GUEST_ARCHIVE): $(TCALC_HOST_GUEST_INPUTS) native/tcalc/tc_guest.h
+	cmp native/tcalc/tc_guest.h $(TCALC_GUEST_ROOT)/tc_guest.h
+	$(MAKE) -C $(TCALC_GUEST_ROOT) -f guest-providers.mk GUEST_BUILD="$(TCALC_GUEST_BUILD)" "$@"
+BRIDGE_DEPS += $(TCALC_HOST_GUEST_ARCHIVE)
+BRIDGE_LDFLAGS += $(TCALC_HOST_GUEST_ARCHIVE)
+else
+SRC += native/tcalc/guest_provider_loader.c
+endif
+.PHONY: test-tcalc-live-guests
+test-tcalc-live-guests: $(BIN)
+	python3 tests/tcalc/test_live_guests.py --cetta "$(BIN)" --tcalc "$(TCALC_GUEST_ROOT)" $(if $(filter 0,$(ENABLE_LANG_PRIME)),--language petta --language he)

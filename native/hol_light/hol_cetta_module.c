@@ -5,6 +5,7 @@
  * borrowed read-only during observation while their root references are held.
  * All input construction goes through the checked kernel API. */
 #include "hol_cetta_module.h"
+#include "hol_tcalc_graph.h"
 #include "hol_internal.h"
 #include "hol_compiled_kernel.h"
 #include "hol_replay.h"
@@ -984,6 +985,9 @@ Atom *cetta_hol_dispatch(struct CettaLibraryContext *host, Space *space, Arena *
     static const char prefix[] = "__cetta_lib_hol_";
     if (!head || head->kind != ATOM_SYMBOL || strncmp(atom_name_cstr(head), prefix, sizeof prefix - 1)) return NULL;
     const char *op = atom_name_cstr(head) + sizeof prefix - 1;
+    if (!strcmp(op, "tcalc") || !strcmp(op, "view") || !strcmp(op, "infer"))
+        return cetta_hol_graph_dispatch(arena, op, args, n);
+    if (!strncmp(op, "graph-", 6)) return cetta_hol_graph_dispatch(arena, op + 6, args, n);
     if (!strcmp(op, "kernel") && n <= 2) {
         HolAxiomPolicy policy = HOL_AXIOMS_STANDARD;
         if (n && !policy_arg(args[0], &policy)) return error_atom(arena, HOL_MALFORMED, "axiom policy");

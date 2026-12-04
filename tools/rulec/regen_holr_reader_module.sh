@@ -32,8 +32,10 @@ rm -rf "$STAGE"
 mkdir -p "$WORK" "$GEN" "$SG"
 CC=${CC:-cc}
 if [ "$1" = "--wire" ]; then
-  cp "$2" "$WORK/HOLRStream.wire"
-  DIGEST=$(sha256sum "$WORK/HOLRStream.wire" | cut -d' ' -f1)   # the rows' digest (no module files given)
+  grep -v '^; source-digest ' "$2" > "$WORK/HOLRStream.wire"
+  # the digest the rows were read with (their first line), else the rows' own (no module files given)
+  DIGEST=$(sed -n '1s/^; source-digest //p' "$2")
+  [ -n "$DIGEST" ] || DIGEST=$(sha256sum "$WORK/HOLRStream.wire" | cut -d' ' -f1)
 else
   RD=$(cd "$1" && pwd)
   CETTA=${2:-$ROOT/cetta}
@@ -69,7 +71,8 @@ cp -r "$ROOT/native/rule_runtime" "$ROOT/native/rule_components" "$ROOT/native/r
 cp "$ROOT/native/holr_reader_module/hrm_instance.c" "$STAGE/native/holr_reader_module/"
 sh "$ROOT/tools/rulec/instance_names.sh" "$STAGE/native/holr_reader_module/hrm_instance.c" "$SG/holr_reader_instance_names.h" hrm_ cetta_holr_reader \
   -std=c11 -pthread -I"$ROOT/src" -I"$ROOT"
-cp "$WORK/HOLRStream.wire" "$SG/"
+# the core rows with the digest: the build regenerates the rulec outputs from them (build.mk)
+{ echo "; source-digest $DIGEST"; cat "$WORK/HOLRStream.wire"; } > "$SG/HOLRStream.wire"
 cp "$SG/holr_reader.c" "$SG/holr_reader_ids.h" "$SG/holr_reader_instance_names.h" "$SG/HOLRStream.dag" "$SG/census.txt" "$SG/HOLRStream.wire" "$GEN/"
 rm -rf "$STAGE"
 echo "regenerated $GEN from the reader modules' digest $DIGEST"

@@ -200,10 +200,13 @@ def main() -> int:
             check_mutant_is_killed(cetta, args.expect_mutant_killed)
             return 0
         checks = 0
-        checks += check_fixture(cetta)
-        checks += check_compact_failures(cetta)
-        checks += check_expanded_quote_forms(cetta)
-        checks += check_exec_boundary(cetta)
+        # Prime is opt-in (ENABLE_LANG_PRIME=1): its syntax gates run in a binary built with it.
+        prime = subprocess.run([str(cetta), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+        if b"Prime is not built into this binary" not in prime.stderr:
+            checks += check_fixture(cetta)
+            checks += check_compact_failures(cetta)
+            checks += check_expanded_quote_forms(cetta)
+            checks += check_exec_boundary(cetta)
         checks += check_strict_profile_isolation(cetta)
         checks += check_he_has_no_syn_library(cetta)
         checks += check_he_reflection_unchanged(cetta)

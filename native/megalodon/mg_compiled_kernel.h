@@ -20,10 +20,17 @@ void mg_ck_free(MgCkState *ck);
 /* Thread-safe lazy accessor for t->ck (synchronised with the compiled kernel lock). */
 MgCkState *mg_ck_for_theory(MgTheory *t);
 
-/* Check an admission item via compiled thy.admit-* / thy.conjecture. */
+/* Check an admission item via compiled thy.admit-* / thy.fill-hole / thy.conjecture. */
 MgStatus mg_ck_item_check(MgCkState *ck, MgCheck *c, const MgItem *item);
-/* Check a closed theorem proof via compiled thm.check. */
+MgStatus mg_ck_item_check_deps(MgCkState *ck, MgCheck *c, const MgItem *item,
+                               MgKnownDeps *out_deps);
+/* Check a closed theorem proof via compiled thm.check / thy.check-thm-deps. */
 MgStatus mg_ck_check_theorem_proof(MgCkState *ck, MgCheck *c, MgTm *claim, MgPf *proof);
+MgStatus mg_ck_check_theorem_proof_deps(MgCkState *ck, MgCheck *c, MgTm *claim, MgPf *proof,
+                                        MgKnownDeps *out_deps);
+/* Query a known's authority and resolved transitive (axioms, open holes) via thy.known-meta. */
+MgStatus mg_ck_known_meta(MgCkState *ck, MgCheck *c, uint32_t name,
+                          MgKnownAuth *out_auth, MgKnownDeps *out_deps);
 /* Type inference via compiled tm.infer. */
 MgTp *mg_ck_infer(MgCkState *ck, MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m);
 /* Proposition check via compiled tm.isprop. */

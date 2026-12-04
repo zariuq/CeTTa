@@ -20,6 +20,17 @@
 typedef struct {
     const char *name;
     size_t arity;
+    /* A capability's declared modes, (oslf-external-relation-modes-v1 NAME
+       "BITS"): per argument "1", an input that must be ground, or "0", an
+       output the call binds; the capability answers at most once.  NULL for
+       a guard, whose call binds nothing. */
+    const char *modes;
+    /* For a capability whose modes are its inputs and then one output, and
+       whose PeTTa realization only computes that output by a function of the
+       inputs, (let ?x (F ?a0 ..) (quote (NAME ?a0 .. ?x))): F.  A call then
+       applies F to its ground inputs, an ordinary function call, rather than
+       calling the realization with its output open.  NULL otherwise. */
+    const char *function;
 } DirectOperatorV1;
 
 typedef struct {
@@ -33,6 +44,9 @@ typedef struct {
     size_t source_index;
     Atom *head;
     Atom *body;
+    /* from an extern source: read for the analysis, rendered by the program
+       that owns the source */
+    bool external;
 } DirectRuleV1;
 
 typedef struct {
@@ -57,6 +71,9 @@ typedef struct {
     DirectBindingModeV1 *items;
     size_t len;
     size_t cap;
+    /* the composition's capabilities, for rendering a moded capability's
+       call as a binding of its outputs */
+    const DirectOperatorsV1 *capabilities;
 } DirectBindingModesV1;
 
 /* The selected modes of a closed entry residual as a rule module of rulec's
@@ -82,6 +99,22 @@ bool cetta_gslt_render_rulec_v1(
  * cetta_gslt_rulec_set_output_v1 names, as PATH.wire, PATH.bindings,
  * PATH.dag and PATH.census, for rulec_validate and readers. */
 void cetta_gslt_rulec_set_output_v1(const char *c_path);
+void cetta_gslt_rulec_set_safepoint_v1(const char *safepoint);
+/* The MeTTa programs (files of equations, CeTTa's PeTTa lane) whose functions
+ * realize the composition's capabilities: a capability whose PeTTa
+ * realization applies a function to its inputs is compiled from the
+ * function's equations instead of called as an external C function. */
+void cetta_gslt_rulec_set_functions_v1(const char *const *paths, size_t count);
+/* Functions of those programs the host calls by their judgments (NAME#ARITY),
+ * compiled with the module whether or not a capability reaches them. */
+void cetta_gslt_rulec_set_function_entries_v1(const char *const *entries, size_t count);
+/* Namespaces of the host (NS, e.g. heap:) and host functions (NAME#ARITY): a call of a function no
+ * program defines whose name begins with such a namespace, or that is such a function, is a block of
+ * the host, the C function rc_host_NAME_N (characters but letters and digits underscores). */
+void cetta_gslt_rulec_set_host_namespaces_v1(const char *const *namespaces, size_t count);
+/* Namespaces of CeTTa's native modules (NS, e.g. syntax:): a call of a function no program defines
+ * whose name begins with one is the native operation of that name (as __cetta_lib_ calls are). */
+void cetta_gslt_rulec_set_native_namespaces_v1(const char *const *namespaces, size_t count);
 bool cetta_gslt_rulec_compile_v1(
     const uint8_t *wire, size_t wire_len,
     const uint8_t *bindings, size_t bindings_len,

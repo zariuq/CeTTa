@@ -1236,6 +1236,71 @@ static void replace_other_trial(void) {
            has_pathmap ? ", a PathMap space takes and makes" : " (this build has no PathMap engine)");
 }
 
+/* A map holds one atom for each key, an expression's first element, in the
+ * order the keys came (space.h, SPACE_KIND_MAP).  A version that keeps the
+ * replaced atom's key stays where the atom stood, and the key index follows;
+ * a version of another key is a take and a make, the make adding it as the
+ * map adds an atom. */
+static void replace_map_trial(void) {
+    Trial t;
+    trial_open(&t, "he");
+    Space *map = trial_space(&t, SPACE_KIND_MAP);
+    add(&t, map, "(k 1)");
+    add(&t, map, "(j 2)");
+    add(&t, map, "(m 3)");
+    AtomId k = term(&t, "k"), j = term(&t, "j"), m = term(&t, "m"), n = term(&t, "n");
+    assert(space_map_row_of_key(map, k) == term(&t, "(k 1)"));
+    /* The same key: in place, and the key finds the new version. */
+    assert(space_replace_occurrence(map, 0u, term(&t, "(k 1)"), term(&t, "(k 9)")) ==
+           SPACE_REPLACE_IN_PLACE);
+    const char *kept[3] = {"(k 9)", "(j 2)", "(m 3)"};
+    expect_sequence(&t, map, kept, 3u);
+    assert(space_map_row_of_key(map, k) == term(&t, "(k 9)"));
+    check_indexes(&t, map, "(k $x)");
+    check_indexes(&t, map, "(k 9)");
+    check_indexes(&t, map, "(k 1)");
+    /* Another atom's key, under refuse: refused before the take, nothing
+     * changed. */
+    space_match_backend_clear_error();
+    assert(space_replace_occurrence(map, 1u, term(&t, "(j 2)"), term(&t, "(m 4)")) ==
+           SPACE_REPLACE_ERROR);
+    assert(space_match_backend_last_error_code() == SPACE_MATCH_BACKEND_ERROR_DUPLICATE_KEY);
+    space_match_backend_clear_error();
+    expect_sequence(&t, map, kept, 3u);
+    assert(space_map_row_of_key(map, j) == term(&t, "(j 2)"));
+    assert(space_map_row_of_key(map, m) == term(&t, "(m 3)"));
+    /* A key no atom holds: the take and the make, the new key last. */
+    assert(space_replace_occurrence(map, 1u, term(&t, "(j 2)"), term(&t, "(n 5)")) ==
+           SPACE_REPLACE_MOVED);
+    const char *moved[3] = {"(k 9)", "(m 3)", "(n 5)"};
+    expect_sequence(&t, map, moved, 3u);
+    assert(space_map_row_of_key(map, j) == CETTA_ATOM_ID_NONE);
+    assert(space_map_row_of_key(map, n) == term(&t, "(n 5)"));
+    /* The key held by the version itself: the make adds nothing, and the
+     * occurrence only leaves. */
+    assert(space_replace_occurrence(map, 0u, term(&t, "(k 9)"), term(&t, "(m 3)")) ==
+           SPACE_REPLACE_MOVED);
+    const char *left[2] = {"(m 3)", "(n 5)"};
+    expect_sequence(&t, map, left, 2u);
+    assert(space_map_row_of_key(map, k) == CETTA_ATOM_ID_NONE);
+    assert(check_containing(&t, map, tu_intern_int(t.universe, 5)) == 1u);
+    /* Under replace, the make takes the place of the atom of its key. */
+    Space *replacing = trial_space(&t, SPACE_KIND_MAP);
+    space_set_map_policy(replacing, SPACE_MAP_REPLACE);
+    add(&t, replacing, "(k 1)");
+    add(&t, replacing, "(j 2)");
+    add(&t, replacing, "(m 3)");
+    assert(space_replace_occurrence(replacing, 1u, term(&t, "(j 2)"), term(&t, "(m 4)")) ==
+           SPACE_REPLACE_MOVED);
+    const char *replaced[2] = {"(k 1)", "(m 4)"};
+    expect_sequence(&t, replacing, replaced, 2u);
+    assert(space_map_row_of_key(replacing, m) == term(&t, "(m 4)"));
+    assert(space_map_row_of_key(replacing, j) == CETTA_ATOM_ID_NONE);
+    assert(check_containing(&t, replacing, tu_intern_int(t.universe, 4)) == 1u);
+    trial_close(&t);
+    puts("PASS: in a map a version of the replaced atom's key stays where the atom stood and the key finds it; a version of another atom's key is refused before anything is taken under refuse and takes that atom's place under replace; a new key comes last");
+}
+
 /* ── Containment through adds, removes and edits ─────────────────────────── */
 
 static uint64_t g_random = UINT64_C(0x2545f4914f6cdd1d);
@@ -1483,6 +1548,7 @@ int main(int argc, char **argv) {
            g_followed_trie, g_followed_exact, g_followed_tree, g_followed_heads,
            g_followed_positions);
     replace_other_trial();
+    replace_map_trial();
     for (size_t k = 0u; k < sizeof(kinds) / sizeof(kinds[0]); k++)
         for (uint64_t seed = 1u; seed <= 4u; seed++)
             containment_trial(kinds[k].kind, seed * UINT64_C(0x9e3779b97f4a7c15) + k);

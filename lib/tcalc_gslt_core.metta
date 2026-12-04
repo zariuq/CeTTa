@@ -187,8 +187,54 @@
       ((coll $k $elems $r) (coll $k (gslt:encode-list $elems) (gslt:option-term $r))))))
 (= (gslt:encode-list LNil) nil)
 (= (gslt:encode-list (LCons $p $ps)) (cell (gslt:encode $p) (gslt:encode-list $ps)))
+; Read a guest operand in an encoded object. The returned ports are the
+; native term-part coordinates, where an expression head is not a port.
+; They can be used after the source strategy has licensed this occurrence.
+(= (gslt:operand-port-cons $i $found)
+   (case $found (((some (at-port $ports $part)) (some (at-port (LCons $i $ports) $part))) (none none))))
+(= (gslt:operand-cell $cells $i $more)
+   (case $cells
+     (((cell $value $tail)
+       (if (== $i 0)
+           (gslt:operand-port-cons 0 (gslt:operand-at $value $more))
+           (gslt:operand-port-cons 1 (gslt:operand-cell $tail (- $i 1) $more))))
+      ($bad none))))
+(= (gslt:operand-at $wire $path)
+   (case $path
+     ((LNil (some (at-port LNil $wire)))
+      ((LCons $i $more)
+       (case $wire
+         (((ap $name $cells)
+           (if (if (== (get-type $i) Number) (and (>= $i 0) (== $i (trunc-math $i))) False)
+               (gslt:operand-port-cons 1 (gslt:operand-cell $cells $i $more))
+               none))
+          ($other none))))
+      ($malformed none))))
+
 (= (gslt:vector-term $list) (coll vec $list none))
 (= (gslt:collection-term $kind $list) (coll $kind $list none))
+; The operand register represents a complete term. In a one-binder slot its
+; pattern opens one lambda, and the register inside has the body's result
+; type. The original constructor and frame still declare the binder domain.
+(= (gslt:eval-slot $param)
+   (case $param
+     (((psimple $n (tbase $s)) (operand (tbase $s)))
+      ((pabs $b $n $ty)
+       (if (== (gslt:slot-depth $param) 1)
+           (case (gslt:parameter-type $param)
+             (((some (tarrow $domain $codomain)) (body $codomain))
+              ($other none)))
+           none))
+      ($other none))))
+(= (gslt:eval-argument $param $x)
+   (case (gslt:eval-slot $param)
+     (((operand $type) (some (Arg (fvar $x) $type)))
+      ((body $type) (some (Arg (lambda none (fvar $x)) $type)))
+      (none none))))
+(= (gslt:eval-parameters LNil) True)
+(= (gslt:eval-parameters (LCons $p $ps))
+   (if (== (gslt:eval-slot $p) none) False (gslt:eval-parameters $ps)))
+
 ; a type as a term (a type term with no unknowns): (tc NAME), (ta HEAD ARGS)
 (= (gslt:type-term $t)
    (case $t
@@ -725,7 +771,13 @@
    (if (gslt:left-reads-here $left 0 $left)
        (gslt:triple-checked nosorting triple step $name $left $right $premises)
        (Refusal contextualMatch $name)))
-(= (gslt:rule-clause (rewrite $name $ctx $premises $left $right (spec $deps $occs)))
+(= (gslt:rule-clause (rewrite $name $ctx $ps $left $right (spec $deps $occs)))
+   (let $rule (rewrite $name $ctx $ps $left $right (spec $deps $occs))
+     (if (and (gslt:declared-step-premises $left $ps) (gslt:direct-reads-uses step $rule))
+         (case (gslt:declared-triple step $rule)
+           (((Some $clause) (Ok $clause)) ($unread (Refusal declaredBinding $name))))
+         (Refusal declaredBinding $name))))
+(= (gslt:rule-clause (rewrite $name $ctx $ps $left $right unreadBinding))
    (Refusal declaredBinding $name))
 (= (gslt:rule-clauses LNil) (Ok LNil))
 (= (gslt:rule-clauses (LCons $r $rs))

@@ -17,11 +17,44 @@
  *    graph must be acyclic (mm0.md "Secondary parsing").
  *  - The expression parser keeps its own stack, so nesting depth is limited
  *    by memory rather than by the C stack.
- *  - input/output statements are reported as unsupported.
+ *  - input/output and import statements are reported as unsupported.
+ *  - Byte-level validation before tokens enforces mm0.md blanks: only space
+ *    (0x20) and newline (0x0A) are blanks; NUL, tab, CR, FF, VT, and invalid
+ *    UTF-8 are refused as MALFORMED.
+ *  - Sort modifiers must appear in mm0.md order (pure strict provable free),
+ *    each at most once.
+ *  - Precedence numbers follow mm0.md (0 | [1-9][0-9]*); leading zeros are
+ *    refused.
+ *  - Delimiter characters must not be identifier characters ([A-Za-z0-9_]).
+ *  - A stray keyword after the last statement is refused.
+ *  - Infix left operands must satisfy mm0.md's precedence requirement
+ *    (lv >= p for infixl, lv >= p + 1 for infixr).
+ *  - Prefix/notation heads must be disjoint from infix operators and from
+ *    infixy constants (constants following a variable in a notation), and
+ *    declared notation constants are not parsed as variables or terms.
+ *  - Bound-binder arguments must be bound variables in scope of the exact
+ *    expected sort (no coercion), and coercion parameters must be non-bound.
+ *  - Dummy binders require a named identifier ('.' identifier; '._' is
+ *    refused).
+ *  - Blank bound binders '{_: s}' are only allowed in defs, not in
+ *    terms/axioms/theorems/notations.
+ *  - Variable binder groups (including empty '(: s)') must not follow
+ *    hypothesis binders.
  */
 #include "mm0_internal.h"
 
 #include <stdlib.h>
+
+/* Keep mm0_spec.c's implementation intact as the native oracle (for MM0_KERNEL=diff
+ * and MM0_KERNEL=native-oracle); public mm0_spec_* entry points dispatch from
+ * native/mm0/mm0_spec_compiled.c (rulec-compiled MM0Spec.module). */
+#define mm0_spec_new     mm0_spec_new_native_oracle
+#define mm0_spec_free    mm0_spec_free_native_oracle
+#define mm0_spec_release mm0_spec_release_native_oracle
+#define mm0_spec_sort    mm0_spec_sort_native_oracle
+#define mm0_spec_term    mm0_spec_term_native_oracle
+#define mm0_spec_thm     mm0_spec_thm_native_oracle
+#define mm0_spec_finish  mm0_spec_finish_native_oracle
 
 #define PREC_MAX UINT32_MAX
 #define APP_PREC 1024u
@@ -38,11 +71,12 @@ typedef struct {
     uint32_t prefix, infix;   /* NO_INDEX when absent */
     uint32_t prec;
     uint8_t prec_set;
+    uint8_t infixy;
 } Token;
 typedef struct { uint8_t tag; uint32_t term, via; } Coe;
 enum { COE_EMPTY, COE_ONE, COE_TRANS };
 typedef struct { uint32_t prec; uint8_t rassoc; } PrecAssoc;
-typedef struct { Mm0Expr *expr; uint32_t sort; } ExprSort;
+typedef struct { Mm0Expr *expr; uint32_t sort; uint32_t prec; } ExprSort;
 
 struct Mm0Spec {
     const char *text;
@@ -50,6 +84,8 @@ struct Mm0Spec {
     Mm0Steps *steps;
     Mm0Error *error;
     bool text_ok;
+    const char *bad_byte_reason;
+    size_t bad_byte_pos;
 
     Mm0Arena arena;          /* notation tables, kept for the whole file */
     Mm0Arena scratch;        /* the current statement's parse */
@@ -69,6 +105,7 @@ struct Mm0Spec {
     /* the current statement's variables */
     uint32_t nvars, nargs;
     uint32_t *var_sorts; size_t cap_var_sorts;
+    uint8_t *var_bound; size_t cap_var_bound;
     const char **var_names; size_t cap_var_names;
     const char **dummy_order; size_t ndummy_order, cap_dummy_order;
     Mm0Expr **uheap; size_t uhp, cap_uheap;
@@ -157,21 +194,21 @@ static bool named_ident(Mm0Spec *s, Ident *out) {
 }
 
 typedef enum {
-    KW_NONE, KW_AXIOM, KW_COERCION, KW_DEF, KW_DELIMITER, KW_FREE, KW_INFIXL,
-    KW_INFIXR, KW_INPUT, KW_MAX, KW_NOTATION, KW_OUTPUT, KW_PREC, KW_PREFIX,
-    KW_PROVABLE, KW_PURE, KW_SORT, KW_STRICT, KW_TERM, KW_THEOREM
+    KW_NONE, KW_AXIOM, KW_COERCION, KW_DEF, KW_DELIMITER, KW_FREE, KW_IMPORT,
+    KW_INFIXL, KW_INFIXR, KW_INPUT, KW_MAX, KW_NOTATION, KW_OUTPUT, KW_PREC,
+    KW_PREFIX, KW_PROVABLE, KW_PURE, KW_SORT, KW_STRICT, KW_TERM, KW_THEOREM
 } Keyword;
 
 /* A keyword is an identifier spelled as one (mm0.md "Pseudo-keywords"). */
 static Keyword kw(Mm0Spec *s) {
     static const struct { const char *text; Keyword kw; } words[] = {
         {"axiom", KW_AXIOM}, {"coercion", KW_COERCION}, {"def", KW_DEF},
-        {"delimiter", KW_DELIMITER}, {"free", KW_FREE}, {"infixl", KW_INFIXL},
-        {"infixr", KW_INFIXR}, {"input", KW_INPUT}, {"max", KW_MAX},
-        {"notation", KW_NOTATION}, {"output", KW_OUTPUT}, {"prec", KW_PREC},
-        {"prefix", KW_PREFIX}, {"provable", KW_PROVABLE}, {"pure", KW_PURE},
-        {"sort", KW_SORT}, {"strict", KW_STRICT}, {"term", KW_TERM},
-        {"theorem", KW_THEOREM},
+        {"delimiter", KW_DELIMITER}, {"free", KW_FREE}, {"import", KW_IMPORT},
+        {"infixl", KW_INFIXL}, {"infixr", KW_INFIXR}, {"input", KW_INPUT},
+        {"max", KW_MAX}, {"notation", KW_NOTATION}, {"output", KW_OUTPUT},
+        {"prec", KW_PREC}, {"prefix", KW_PREFIX}, {"provable", KW_PROVABLE},
+        {"pure", KW_PURE}, {"sort", KW_SORT}, {"strict", KW_STRICT},
+        {"term", KW_TERM}, {"theorem", KW_THEOREM},
     };
     if (!ident_start(cur(s))) return KW_NONE;
     size_t end = s->pos;
@@ -195,6 +232,14 @@ static bool prec(Mm0Spec *s, uint32_t *out) {
         *out = PREC_MAX;
         return true;
     }
+    if (c == '0') {
+        ++s->pos;
+        ENSURE(!(cur(s) >= '0' && cur(s) <= '9'), "leading zero in number");
+        ENSURE(!ident_rest(cur(s)), "invalid number");
+        ws(s);
+        *out = 0;
+        return true;
+    }
     uint64_t value = 0;
     while ((c = cur(s)) >= '0' && c <= '9') {
         value = value * 10 + (uint64_t)(c - '0');
@@ -216,7 +261,7 @@ static bool token_index(Mm0Spec *s, const char *text, size_t len, uint32_t *out,
     GROW(s->tokens, s->cap_tokens, s->ntokens + 1);
     ENSURE(s->ntokens < NO_INDEX, "too many tokens");
     index = (uint32_t)s->ntokens;
-    s->tokens[index] = (Token){text, (uint32_t)len, NO_INDEX, NO_INDEX, 0, 0};
+    s->tokens[index] = (Token){text, (uint32_t)len, NO_INDEX, NO_INDEX, 0, 0, 0};
     if (!mm0_names_put(&s->token_map, text, len, index))
         return fail(s, MM0_NOMEM, "specification allocation");
     ++s->ntokens;
@@ -301,6 +346,9 @@ static const uint8_t *term_args(const MmbTables *t, uint32_t term) {
 }
 static uint32_t term_arg_sort(const MmbTables *t, uint32_t term, uint32_t i) {
     return MMB_TYPE_SORT(mm0_le64(term_args(t, term) + 8 * (size_t)i));
+}
+static bool term_arg_bound(const MmbTables *t, uint32_t term, uint32_t i) {
+    return (mm0_le64(term_args(t, term) + 8 * (size_t)i) & MMB_TYPE_BOUND_BIT) != 0;
 }
 static uint32_t thm_nargs(const MmbTables *t, uint32_t thm) {
     return mm0_le16(t->thm_table + 8 * (size_t)thm);
@@ -388,7 +436,7 @@ static bool coerce(Mm0Spec *s, const MmbTables *tables, ExprSort e, uint32_t tar
                 Mm0Expr *x = mm0_expr_app(&s->scratch, h.term, 1);
                 if (!x) return fail(s, MM0_NOMEM, "specification allocation");
                 x->args[0] = e.expr;
-                e = (ExprSort){x, term_sortbyte(tables, h.term) & 0x7Fu};
+                e = (ExprSort){x, term_sortbyte(tables, h.term) & 0x7Fu, e.prec};
                 break;
             }
             ENSURE(h.tag == COE_TRANS, "type mismatch");
@@ -397,6 +445,17 @@ static bool coerce(Mm0Spec *s, const MmbTables *tables, ExprSort e, uint32_t tar
     }
     *out = e.expr;
     return true;
+}
+
+static bool coerce_arg(Mm0Spec *s, const MmbTables *tables, ExprSort e, bool bound,
+                       uint32_t target, Mm0Expr **out) {
+    if (bound) {
+        ENSURE(e.expr->var && e.expr->head < s->nvars && s->var_bound[e.expr->head] && e.sort == target,
+               "expecting bound variable");
+        *out = e.expr;
+        return true;
+    }
+    return coerce(s, tables, e, target, out);
 }
 
 /* ---- variables of the current statement --------------------------------- */
@@ -410,7 +469,9 @@ static void clear_vars(Mm0Spec *s) {
 static bool new_var(Mm0Spec *s, uint32_t index, Ident name) {
     GROW(s->var_names, s->cap_var_names, (size_t)index + 1);
     GROW(s->var_sorts, s->cap_var_sorts, (size_t)index + 1);
+    GROW(s->var_bound, s->cap_var_bound, (size_t)index + 1);
     s->var_names[index] = NULL;
+    s->var_bound[index] = 0;
     if (name.blank) return true;
     uint32_t existing;
     ENSURE(!mm0_names_get(&s->vars, name.text, name.len, &existing), "variable shadowing is not allowed");
@@ -462,9 +523,12 @@ static bool make_infix(Mm0Spec *s, const MmbTables *tables, Frame *f) {
     const Infix *ifx = &s->infixes[f->infix];
     Mm0Expr *e = mm0_expr_app(&s->scratch, ifx->term, 2);
     if (!e) return fail(s, MM0_NOMEM, "specification allocation");
-    CHECK(coerce(s, tables, f->lhs, term_arg_sort(tables, ifx->term, 0), &e->args[0]));
-    CHECK(coerce(s, tables, f->rhs, term_arg_sort(tables, ifx->term, 1), &e->args[1]));
-    f->lhs = (ExprSort){e, term_sortbyte(tables, ifx->term) & 0x7Fu};
+    CHECK(coerce_arg(s, tables, f->lhs, term_arg_bound(tables, ifx->term, 0),
+                     term_arg_sort(tables, ifx->term, 0), &e->args[0]));
+    CHECK(coerce_arg(s, tables, f->rhs, term_arg_bound(tables, ifx->term, 1),
+                     term_arg_sort(tables, ifx->term, 1), &e->args[1]));
+    uint32_t op_prec = ifx->rassoc ? f->p2 : f->p2 - 1;
+    f->lhs = (ExprSort){e, term_sortbyte(tables, ifx->term) & 0x7Fu, op_prec};
     f->kind = F_LHS;
     return true;
 }
@@ -488,27 +552,30 @@ static bool parse_expr(Mm0Spec *s, const MmbTables *tables, uint32_t prec0, Expr
             CHECK(math_token(s, &t));
             uint32_t index;
             CHECK(token_index(s, s->text + t.start, t.end - t.start, &index, false));
-            if (index != NO_INDEX && index == s->open_paren) {
-                CHECK(push_frame(s, (Frame){.kind = F_PAREN}));
-                CHECK(push_frame(s, (Frame){.kind = F_EXPR, .prec = 0}));
-                pprec = 0;
-                continue;
-            }
-            const Token *tk = index == NO_INDEX ? NULL : &s->tokens[index];
-            if (tk && tk->prefix != NO_INDEX) {
-                ENSURE(tk->prec >= pprec, "expecting prefix expression, precedence mismatch");
-                const Prefix *p = &s->prefixes[tk->prefix];
-                Mm0Expr *e = mm0_expr_app(&s->scratch, p->term, p->nargs);
-                if (!e) return fail(s, MM0_NOMEM, "specification allocation");
-                CHECK(push_frame(s, (Frame){.kind = F_NOTA, .node = e, .prefix = tk->prefix}));
-                mode = M_NOTA;
-                continue;
+            if (index != NO_INDEX) {
+                if (index == s->open_paren) {
+                    CHECK(push_frame(s, (Frame){.kind = F_PAREN}));
+                    CHECK(push_frame(s, (Frame){.kind = F_EXPR, .prec = 0}));
+                    pprec = 0;
+                    continue;
+                }
+                const Token *tk = &s->tokens[index];
+                if (tk->prefix != NO_INDEX) {
+                    ENSURE(tk->prec >= pprec, "expecting prefix expression, precedence mismatch");
+                    const Prefix *p = &s->prefixes[tk->prefix];
+                    Mm0Expr *e = mm0_expr_app(&s->scratch, p->term, p->nargs);
+                    if (!e) return fail(s, MM0_NOMEM, "specification allocation");
+                    CHECK(push_frame(s, (Frame){.kind = F_NOTA, .prec = tk->prec, .node = e, .prefix = tk->prefix}));
+                    mode = M_NOTA;
+                    continue;
+                }
+                return fail(s, MM0_REFUSED, "expecting prefix expression, unrecognized token");
             }
             uint32_t var;
             if (mm0_names_get(&s->vars, s->text + t.start, t.end - t.start, &var)) {
                 Mm0Expr *e = mm0_expr_var(&s->scratch, var);
                 if (!e) return fail(s, MM0_NOMEM, "specification allocation");
-                ret = (ExprSort){e, s->var_sorts[var]};
+                ret = (ExprSort){e, s->var_sorts[var], PREC_MAX};
                 mode = M_RETURN;
                 continue;
             }
@@ -519,7 +586,7 @@ static bool parse_expr(Mm0Spec *s, const MmbTables *tables, uint32_t prec0, Expr
             Mm0Expr *e = mm0_expr_app(&s->scratch, term, nargs);
             if (!e) return fail(s, MM0_NOMEM, "specification allocation");
             if (!nargs) {
-                ret = (ExprSort){e, term_sortbyte(tables, term) & 0x7Fu};
+                ret = (ExprSort){e, term_sortbyte(tables, term) & 0x7Fu, PREC_MAX};
                 mode = M_RETURN;
                 continue;
             }
@@ -540,7 +607,7 @@ static bool parse_expr(Mm0Spec *s, const MmbTables *tables, uint32_t prec0, Expr
                 ++f->index;
             }
             if (f->index == p->nlits) {
-                ret = (ExprSort){f->node, term_sortbyte(tables, p->term) & 0x7Fu};
+                ret = (ExprSort){f->node, term_sortbyte(tables, p->term) & 0x7Fu, f->prec};
                 --s->nframes;
                 mode = M_RETURN;
                 continue;
@@ -569,25 +636,28 @@ static bool parse_expr(Mm0Spec *s, const MmbTables *tables, uint32_t prec0, Expr
                 uint32_t index;
                 CHECK(token_index(s, s->text + t.start, t.end - t.start, &index, false));
                 ENSURE(index != NO_INDEX && index == s->close_paren, "expecting ')'");
+                ret.prec = PREC_MAX;
                 continue;
             }
             case F_NOTA: {
                 const Prefix *p = &s->prefixes[f->prefix];
                 uint32_t var = p->lits[f->index].value;
-                CHECK(coerce(s, tables, ret, term_arg_sort(tables, p->term, var), &f->node->args[var]));
+                CHECK(coerce_arg(s, tables, ret, term_arg_bound(tables, p->term, var),
+                                 term_arg_sort(tables, p->term, var), &f->node->args[var]));
                 ++f->index;
                 mode = M_NOTA;
                 continue;
             }
             case F_APP: {
                 uint32_t term = f->node->head;
-                CHECK(coerce(s, tables, ret, term_arg_sort(tables, term, f->index), &f->node->args[f->index]));
+                CHECK(coerce_arg(s, tables, ret, term_arg_bound(tables, term, f->index),
+                                 term_arg_sort(tables, term, f->index), &f->node->args[f->index]));
                 if (++f->index < f->node->nargs) {
                     CHECK(push_frame(s, (Frame){.kind = F_EXPR, .prec = PREC_MAX}));
                     pprec = PREC_MAX;
                     mode = M_PREFIX;
                 } else {
-                    ret = (ExprSort){f->node, term_sortbyte(tables, term) & 0x7Fu};
+                    ret = (ExprSort){f->node, term_sortbyte(tables, term) & 0x7Fu, APP_PREC};
                     --s->nframes;
                 }
                 continue;
@@ -618,8 +688,11 @@ static bool parse_expr(Mm0Spec *s, const MmbTables *tables, uint32_t prec0, Expr
                 mode = M_RETURN;
                 continue;
             }
+            uint8_t rassoc = s->infixes[tk->infix].rassoc;
+            uint32_t need = rassoc ? tk->prec + 1 : tk->prec;
+            ENSURE(f->lhs.prec >= need, "expecting infix left operand, precedence mismatch");
             f->infix = tk->infix;
-            f->p2 = s->infixes[tk->infix].rassoc ? tk->prec : tk->prec + 1;
+            f->p2 = rassoc ? tk->prec : tk->prec + 1;
             f->kind = F_LHS_RHS;
             pprec = f->p2;
             mode = M_PREFIX;
@@ -692,17 +765,18 @@ static bool binders(Mm0Spec *s, const MmbTables *tables, BinderKind kind, uint32
         /* lookahead: a group whose type is a formula binds hypotheses */
         size_t save = s->pos;
         while (!ch(s, ':')) {
-            ch(s, '.');
+            bool dummy = ch(s, '.');
             Ident id;
-            CHECK(ident(s, &id));
+            CHECK(dummy ? named_ident(s, &id) : ident(s, &id));
         }
         bool is_hyp = cur(s) == '$';
         s->pos = save;
+        if (!is_hyp) ENSURE(!had_hyp, "hypotheses must follow variables");
         uint32_t names_in_group = 0;
         while (!ch(s, ':')) {
             bool dummy = ch(s, '.');
             Ident id;
-            CHECK(ident(s, &id));
+            CHECK(dummy ? named_ident(s, &id) : ident(s, &id));
             ++names_in_group;
             if (dummy) ENSURE(kind == B_DEF, "dummies are only allowed in defs");
             if (is_hyp) continue;
@@ -715,6 +789,7 @@ static bool binders(Mm0Spec *s, const MmbTables *tables, BinderKind kind, uint32
                 ENSURE(arg_idx < nargs, "too many arguments");
                 index = arg_idx++;
             }
+            if (curly && kind != B_DEF) ENSURE(!id.blank, "expecting an identifier, not '_'");
             CHECK(new_var(s, index, id));
         }
         if (is_hyp) {
@@ -747,8 +822,12 @@ static bool binders(Mm0Spec *s, const MmbTables *tables, BinderKind kind, uint32
             ENSURE(type == (curly ? a & ~((UINT64_C(1) << 56) - 1) : a),
                    "variable type does not match theorem");
             s->var_sorts[i] = sort;
+            s->var_bound[i] = curly ? 1 : 0;
         }
-        for (uint32_t i = dummy_start; i < s->nvars; ++i) s->var_sorts[i] = sort;
+        for (uint32_t i = dummy_start; i < s->nvars; ++i) {
+            s->var_sorts[i] = sort;
+            s->var_bound[i] = 1;
+        }
     }
     /* arrow-type ::= type | type '>' arrow-type, with formulas for theorems */
     for (;;) {
@@ -780,6 +859,7 @@ static bool binders(Mm0Spec *s, const MmbTables *tables, BinderKind kind, uint32
             /* An unnamed argument still has its own variable. */
             CHECK(new_var(s, arg_idx, (Ident){NULL, 0, true}));
             s->var_sorts[arg_idx] = sort;
+            s->var_bound[arg_idx] = 0;
             ++arg_idx;
         } else {
             ENSURE(kind != B_THEOREM, "the return type of a theorem should end be a statement");
@@ -909,6 +989,7 @@ static bool delimiter_stmt(Mm0Spec *s) {
     while (!ch(s, '$')) {
         int c = cur(s);
         ENSURE(c != 0, "expecting '$'");
+        ENSURE(!ident_rest(c), "delimiter must not be an identifier character");
         s->delims[c] |= DELIM_LEFT;
         ++s->pos;
         int w = cur(s);
@@ -924,6 +1005,7 @@ static bool delimiter_stmt(Mm0Spec *s) {
     while (!ch(s, '$')) {
         int c = cur(s);
         ENSURE(c != 0, "expecting '$'");
+        ENSURE(!ident_rest(c), "delimiter must not be an identifier character");
         s->delims[c] |= DELIM_RIGHT;
         ++s->pos;
         int w = cur(s);
@@ -947,6 +1029,8 @@ static bool simple_notation(Mm0Spec *s, const MmbTables *tables, Keyword k) {
     uint32_t nargs = term_nargs(tables, term);
     if (k == KW_PREFIX) {
         ENSURE(s->tokens[token].prefix == NO_INDEX, "token already has a prefix notation");
+        ENSURE(s->tokens[token].infix == NO_INDEX && !s->tokens[token].infixy,
+               "token role conflict between prefix/notation head and infix/infixy");
         Literal *lits = nargs ? mm0_arena_alloc(&s->arena, nargs * sizeof *lits) : NULL;
         if (nargs && !lits) return fail(s, MM0_NOMEM, "specification allocation");
         /* OP expression(max){n} expression(p) */
@@ -960,6 +1044,8 @@ static bool simple_notation(Mm0Spec *s, const MmbTables *tables, Keyword k) {
         ENSURE(nargs == 2, "expected a binary operator");
         ENSURE(p < PREC_MAX - 1, "precedence out of range");
         ENSURE(s->tokens[token].infix == NO_INDEX, "token already has an infix notation");
+        ENSURE(s->tokens[token].prefix == NO_INDEX,
+               "token role conflict between prefix/notation head and infix/infixy");
         uint8_t rassoc = k == KW_INFIXR;
         GROW(s->infixes, s->cap_infixes, s->ninfixes + 1);
         s->infixes[s->ninfixes] = (Infix){term, rassoc};
@@ -991,6 +1077,8 @@ static bool general_notation(Mm0Spec *s, const MmbTables *tables) {
     ENSURE(ch(s, ')'), "expecting ')'");
     CHECK(set_prec(s, token, p));
     ENSURE(s->tokens[token].prefix == NO_INDEX, "token already has a prefix notation");
+    ENSURE(s->tokens[token].infix == NO_INDEX && !s->tokens[token].infixy,
+           "token role conflict between prefix/notation head and infix/infixy");
     Literal *lits = NULL;
     size_t nlits = 0, cap = 0;
     uint32_t pending = NO_INDEX;   /* a variable literal waiting for its precedence */
@@ -1010,6 +1098,11 @@ static bool general_notation(Mm0Spec *s, const MmbTables *tables) {
                 /* a constant after a variable is infixy: the variable binds
                  * one level tighter (mm0.md P((c: p) lits, q) = p+1) */
                 if (!(q < PREC_MAX - 1)) { good = fail(s, MM0_REFUSED, "precedence out of range"); break; }
+                if (s->tokens[c].prefix != NO_INDEX || c == token) {
+                    good = fail(s, MM0_REFUSED, "token role conflict between prefix/notation head and infix/infixy");
+                    break;
+                }
+                s->tokens[c].infixy = 1;
                 lits[pending].prec = q + 1;
                 pending = NO_INDEX;
             }
@@ -1058,8 +1151,9 @@ static bool coercion_stmt(Mm0Spec *s, const MmbTables *tables) {
     ENSURE(ch(s, '>'), "expecting '>'");
     CHECK(sort_name(s, &s2));
     ENSURE(ch(s, ';'), "expecting ';'");
-    /* the term must have the coercion's type */
-    ENSURE(term_arg_sort(tables, term, 0) == s1 &&
+    /* the term must have the coercion's type, and its parameter must be non-bound */
+    ENSURE(!term_arg_bound(tables, term, 0) &&
+           term_arg_sort(tables, term, 0) == s1 &&
            (term_sortbyte(tables, term) & 0x7Fu) == s2, "coercion type mismatch");
     return add_coercion(s, term, s1, s2, (uint32_t)s->sorts.count);
 }
@@ -1071,17 +1165,26 @@ typedef enum { WANT_SORT, WANT_TERM, WANT_AXIOM, WANT_THM, WANT_END } Want;
 static bool next_declaration(Mm0Spec *s, const MmbTables *tables, Want want, Keyword *out,
                              uint8_t *mods) {
     if (!s->text_ok) return fail(s, MM0_MALFORMED, "Null character in input");
+    if (s->bad_byte_reason) {
+        s->pos = s->bad_byte_pos;
+        return fail(s, MM0_MALFORMED, s->bad_byte_reason);
+    }
     for (;;) {
         CHECK(step(s));
         *mods = 0;
+        uint8_t prev_mod = 0;
         Keyword k;
         for (;;) {
             k = kw(s);
-            if (k == KW_PURE) *mods |= MM0_SORT_PURE;
-            else if (k == KW_STRICT) *mods |= MM0_SORT_STRICT;
-            else if (k == KW_PROVABLE) *mods |= MM0_SORT_PROVABLE;
-            else if (k == KW_FREE) *mods |= MM0_SORT_FREE;
+            uint8_t bit = 0;
+            if (k == KW_PURE) bit = MM0_SORT_PURE;
+            else if (k == KW_STRICT) bit = MM0_SORT_STRICT;
+            else if (k == KW_PROVABLE) bit = MM0_SORT_PROVABLE;
+            else if (k == KW_FREE) bit = MM0_SORT_FREE;
             else break;
+            ENSURE(bit > prev_mod, "sort modifiers out of order or repeated");
+            *mods |= bit;
+            prev_mod = bit;
         }
         if (k == KW_SORT) {
             ENSURE(want == WANT_SORT, "expecting a sort");
@@ -1120,8 +1223,10 @@ static bool next_declaration(Mm0Spec *s, const MmbTables *tables, Want want, Key
         case KW_INPUT:
         case KW_OUTPUT:
             return fail(s, MM0_UNSUPPORTED, "input and output statements are not supported");
+        case KW_IMPORT:
+            return fail(s, MM0_UNSUPPORTED, "import statements are not supported");
         default:
-            ENSURE(cur(s) == 0 && want == WANT_END, "invalid command keyword");
+            ENSURE(k == KW_NONE && cur(s) == 0 && want == WANT_END, "invalid command keyword");
             *out = KW_NONE;
             return true;
         }
@@ -1235,6 +1340,72 @@ void mm0_spec_release(Mm0Spec *s) {
     mm0_arena_reset(&s->scratch, (Mm0ArenaMark){0});
 }
 
+static const char *validate_utf8_and_blanks(const char *text, size_t len, size_t *bad_pos) {
+    size_t i = 0;
+    while (i < len) {
+        unsigned char b0 = (unsigned char)text[i];
+        if (b0 < 0x80) {
+            if (b0 == '\t' || b0 == '\v' || b0 == '\f' || b0 == '\r') {
+                *bad_pos = i;
+                return "forbidden whitespace character in input";
+            }
+            ++i;
+        } else if (b0 >= 0xC2 && b0 <= 0xDF) {
+            if (i + 1 >= len || ((unsigned char)text[i + 1] & 0xC0) != 0x80) {
+                *bad_pos = i;
+                return "invalid UTF-8 in input";
+            }
+            i += 2;
+        } else if (b0 == 0xE0) {
+            if (i + 2 >= len || (unsigned char)text[i + 1] < 0xA0 || (unsigned char)text[i + 1] > 0xBF ||
+                ((unsigned char)text[i + 2] & 0xC0) != 0x80) {
+                *bad_pos = i;
+                return "invalid UTF-8 in input";
+            }
+            i += 3;
+        } else if ((b0 >= 0xE1 && b0 <= 0xEC) || (b0 >= 0xEE && b0 <= 0xEF)) {
+            if (i + 2 >= len || ((unsigned char)text[i + 1] & 0xC0) != 0x80 ||
+                ((unsigned char)text[i + 2] & 0xC0) != 0x80) {
+                *bad_pos = i;
+                return "invalid UTF-8 in input";
+            }
+            i += 3;
+        } else if (b0 == 0xED) {
+            if (i + 2 >= len || (unsigned char)text[i + 1] < 0x80 || (unsigned char)text[i + 1] > 0x9F ||
+                ((unsigned char)text[i + 2] & 0xC0) != 0x80) {
+                *bad_pos = i;
+                return "invalid UTF-8 in input";
+            }
+            i += 3;
+        } else if (b0 == 0xF0) {
+            if (i + 3 >= len || (unsigned char)text[i + 1] < 0x90 || (unsigned char)text[i + 1] > 0xBF ||
+                ((unsigned char)text[i + 2] & 0xC0) != 0x80 || ((unsigned char)text[i + 3] & 0xC0) != 0x80) {
+                *bad_pos = i;
+                return "invalid UTF-8 in input";
+            }
+            i += 4;
+        } else if (b0 >= 0xF1 && b0 <= 0xF3) {
+            if (i + 3 >= len || ((unsigned char)text[i + 1] & 0xC0) != 0x80 ||
+                ((unsigned char)text[i + 2] & 0xC0) != 0x80 || ((unsigned char)text[i + 3] & 0xC0) != 0x80) {
+                *bad_pos = i;
+                return "invalid UTF-8 in input";
+            }
+            i += 4;
+        } else if (b0 == 0xF4) {
+            if (i + 3 >= len || (unsigned char)text[i + 1] < 0x80 || (unsigned char)text[i + 1] > 0x8F ||
+                ((unsigned char)text[i + 2] & 0xC0) != 0x80 || ((unsigned char)text[i + 3] & 0xC0) != 0x80) {
+                *bad_pos = i;
+                return "invalid UTF-8 in input";
+            }
+            i += 4;
+        } else {
+            *bad_pos = i;
+            return "invalid UTF-8 in input";
+        }
+    }
+    return NULL;
+}
+
 Mm0Spec *mm0_spec_new(const char *text, size_t len, Mm0Steps *steps) {
     Mm0Spec *s = calloc(1, sizeof *s);
     if (!s) return NULL;
@@ -1262,6 +1433,7 @@ Mm0Spec *mm0_spec_new(const char *text, size_t len, Mm0Steps *steps) {
         s->component[i] = i;
     }
     s->text_ok = memchr(text, 0, len) == NULL;
+    if (s->text_ok) s->bad_byte_reason = validate_utf8_and_blanks(text, len, &s->bad_byte_pos);
     ws(s);
     return s;
 }
@@ -1283,6 +1455,7 @@ void mm0_spec_free(Mm0Spec *s) {
     free(s->prov);
     free(s->component);
     free(s->var_sorts);
+    free(s->var_bound);
     free(s->var_names);
     free(s->dummy_order);
     free(s->uheap);

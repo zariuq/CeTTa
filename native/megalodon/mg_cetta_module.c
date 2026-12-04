@@ -433,6 +433,7 @@ static const char *decl_kind_name(const MgDecl *d) {
     case MG_DECL_PARAMETER: return "Megalodon.parameter";
     case MG_DECL_DEFINITION: return "Megalodon.definition";
     case MG_DECL_AXIOM: return "Megalodon.axiom";
+    case MG_DECL_HOLE: return "Megalodon.hole";
     case MG_DECL_THEOREM: return "Megalodon.theorem";
     }
     return "Megalodon.declaration";
@@ -1124,7 +1125,9 @@ static bool op_theorem_info(const Call *c) {
         items[k++] = atom_expr3(c->a, atom_symbol(c->a, "declaration"),
                                 atom_string_n(c->a, n->text, n->len),
                                 atom_symbol(c->a, thm->decl->kind == MG_DECL_AXIOM
-                                                      ? "axiom" : "theorem"));
+                                                      ? "axiom"
+                                                      : (thm->decl->kind == MG_DECL_HOLE
+                                                             ? "hole" : "theorem")));
     }
     pthread_mutex_unlock(&t->lock);
     return value(c, atom_expr(c->a, items, k));
@@ -2446,14 +2449,25 @@ static Atom *theorem_verdict_atom(Arena *a, const MgLedger *l, const MgLedgerEnt
             return atom_expr(a, elems, x->axiom_count + 1u);
         }
     case MG_VERDICT_DEPENDENT: {
-        Atom **elems = arena_alloc(a, sizeof(Atom *) * (x->unproved_count + 1u));
-        elems[0] = atom_symbol(a, "dependent");
-        for (uint32_t i = 0; i < x->unproved_count; ++i) {
-            MgLedgerEntry t;
-            mg_ledger_get(l, x->unproved[i], &t);
-            elems[i + 1u] = atom_string(a, t.name);
+        if (x->unproved_count > 0u) {
+            Atom **elems = arena_alloc(a, sizeof(Atom *) * (x->unproved_count + 1u));
+            elems[0] = atom_symbol(a, "dependent");
+            for (uint32_t i = 0; i < x->unproved_count; ++i) {
+                MgLedgerEntry t;
+                mg_ledger_get(l, x->unproved[i], &t);
+                elems[i + 1u] = atom_string(a, t.name);
+            }
+            return atom_expr(a, elems, x->unproved_count + 1u);
         }
-        return atom_expr(a, elems, x->unproved_count + 1u);
+        const RcHoleLedger *hl = mg_ledger_holes(l);
+        Atom **elems = arena_alloc(a, sizeof(Atom *) * (x->hole_count + 1u));
+        elems[0] = atom_symbol(a, "dependent");
+        for (uint32_t i = 0; i < x->hole_count; ++i) {
+            RcHoleView hv;
+            const char *hname = rc_hole_ledger_get(hl, x->holes[i], &hv) && hv.name ? hv.name : "";
+            elems[i + 1u] = atom_string(a, hname);
+        }
+        return atom_expr(a, elems, x->hole_count + 1u);
     }
     case MG_VERDICT_ADMITTED: return atom_symbol(a, "admitted");
     case MG_VERDICT_ABY: return atom_symbol(a, "aby");
@@ -2484,6 +2498,10 @@ static bool op_check_document(const Call *c) {
         if (o->kind == ATOM_SYMBOL && text_arg(o, name, sizeof name)) {
             if (strcmp(name, "prove-aby") == 0)
                 j.options.prove_aby = true;
+            else if (strcmp(name, "strict-aby") == 0)
+                j.options.strict_aby = true;
+            else if (strcmp(name, "forbid-holes") == 0)
+                j.options.forbid_holes = true;
             else if (strcmp(name, "allow-document-axioms") == 0)
                 allow_axioms = true;
             else
@@ -2503,6 +2521,11 @@ static bool op_check_document(const Call *c) {
             j.options.theorem_work = n;
         } else if (strcmp(name, "aby-steps") == 0 && mg_atom_natural(o->expr.elems[1], &n)) {
             j.options.aby_max_steps = n;
+        } else if (strcmp(name, "aby-depth") == 0 && mg_atom_natural(o->expr.elems[1], &n) && n <= 64u) {
+            j.options.aby_max_depth = (uint32_t)n;
+        } else if (strcmp(name, "aby-mode") == 0 && text_arg(o->expr.elems[1], val, sizeof val)) {
+            if (!mg_aby_mode_parse_value(val, &j.options.aby_mode))
+                return raise_kind(c, "MegalodonMalformed", "unknown aby-mode (gslt, diff, native-oracle)");
         } else {
             return invalid(c, usage);
         }

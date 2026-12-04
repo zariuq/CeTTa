@@ -285,6 +285,10 @@ typedef struct CettaLibraryContext {
     uint32_t retired_module_len, retired_module_cap;
     CettaNativeHandleRegistry *native_handle_registry;
     uint64_t native_handle_next_id;
+    /* a context without a session (compiled code's, cetta_library_call_sessionless): the handles
+     * its operations make are plain data, kept until closed, since no arena reference follows a
+     * handle compiled code holds */
+    bool retain_handles;
     SymbolId *petta_translator_rules;
     uint32_t petta_translator_rule_len;
     uint32_t petta_translator_rule_cap;
@@ -464,6 +468,10 @@ bool cetta_library_import_module(CettaLibraryContext *ctx, const char *spec,
                                  Arena *persistent_arena, Registry *registry,
                                  int fuel, Space **module_space_out,
                                  Atom **error_out);
+/* Resolve a given name and expose the existing given-name table to an
+ * authority snapshot. Its storage is borrowed from the live module view. */
+const Space *cetta_library_import_as_view_instance(const Space *view, SymbolId given,
+    SymbolId *own_out, const SymbolId **given_names, uint32_t *name_count);
 /* A write addressed to VIEW, a name import-as! gave a module instance, is
  * made to the instance: this answers the instance, with `*atom` spelled in
  * the instance's names (the names the prefix gave return to the module's,
@@ -619,6 +627,14 @@ bool cetta_library_print_loaded_modules(CettaLibraryContext *ctx, FILE *out,
 bool cetta_library_call_native(CettaLibraryContext *ctx, Space *space,
                                Arena *a, Atom *head, Atom **args,
                                uint32_t nargs, CettaCallOutcome *out);
+/* A native operation of the system and fs libraries (__cetta_lib_system_*, __cetta_lib_fs_*), or of
+ * a native module by its head's prefix (syntax:, a compiled language's stage module, ...), called with no session:
+ * the standard streams, the files, the environment, the compiled stages.  An operation that reads a
+ * session (the command line, the runtime's root) answers as with an empty one; a process exit it
+ * asks for (system:exit) ends the process at once, as no session holds answers to publish first.
+ * False when HEAD is none of them. */
+bool cetta_library_call_sessionless(Arena *a, Atom *head, Atom **args, uint32_t nargs,
+                                    CettaCallOutcome *out);
 /* Whether any active operation can request old-generation result allocation. */
 bool cetta_library_result_pretenure_enabled(const CettaLibraryContext *ctx);
 /* Whether an active library's operation `head` makes a value built to be

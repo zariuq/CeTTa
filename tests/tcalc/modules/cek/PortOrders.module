@@ -1,0 +1,17 @@
+Module PortOrders {
+  Theory TwoOrders() {
+    Types { Term; }
+    Terms {
+      "LeftFirst" . a:Term, b:Term |- "left first" a b : Term;
+      "RightFirst" . a:Term, b:Term |- "right first" a b : Term;
+      "Stuck" . |- "stuck" : Term;
+      "Work" . |- "work" : Term;
+      "Done" . |- "done" : Term;
+    }
+    Equations {}
+    Rewrites {
+      Finish : "Work" ~> "Done";
+    }
+  }
+  theory TwoOrders()
+}

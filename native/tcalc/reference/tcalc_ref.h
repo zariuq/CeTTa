@@ -81,7 +81,9 @@ tr_term tr_name(tr_ctx *ctx, uint32_t index);
 tr_term tr_var(tr_ctx *ctx, uint32_t index);
 tr_term tr_local(tr_ctx *ctx, uint32_t index);
 tr_term tr_fresh(tr_ctx *ctx, uint32_t index);
-tr_term tr_bvar(tr_ctx *ctx, uint32_t index);
+/* External BVAR indices span 0..INT64_MAX; larger inputs return TR_NONE.
+ * Internally produced indices use the full unsigned node field. */
+tr_term tr_bvar(tr_ctx *ctx, uint64_t index);
 tr_term tr_lam(tr_ctx *ctx, tr_term body);
 /* Higher-order beta application: (@apply fn args...) reduces when fn is LAM. */
 tr_term tr_apply(tr_ctx *ctx, tr_term fn, const tr_term *args, uint32_t nargs);
@@ -95,7 +97,8 @@ uint32_t tr_term_arity(const tr_ctx *ctx, tr_term t);     /* APP, LAM (1) */
 tr_term tr_term_arg(const tr_ctx *ctx, tr_term t, uint32_t i);
 int64_t tr_term_code(const tr_ctx *ctx, tr_term t);       /* CODE */
 const char *tr_term_string(const tr_ctx *ctx, tr_term t, size_t *len); /* STRING */
-uint32_t tr_term_index(const tr_ctx *ctx, tr_term t);     /* NAME, VAR, LOCAL, FRESH, BVAR */
+uint32_t tr_term_index(const tr_ctx *ctx, tr_term t);     /* NAME, VAR, LOCAL, FRESH */
+uint64_t tr_bvar_index(const tr_ctx *ctx, tr_term t);     /* BVAR */
 
 /* Surface reader & printer.
  * Syntax: 12, -3 (codes); "hi" (strings); f(t, ...) or a (symbols); X, Head (locals);

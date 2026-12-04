@@ -1,0 +1,29 @@
+Module CompoundOperands {
+  Theory Scope() {
+    Types { Proc; Name; }
+    Terms {
+      "Start" . p:Proc |- "start" p : Proc;
+      "Result" . p:Proc |- "result" p : Proc;
+      "Nu" . ^body:[Name -> Proc] |- "nu" body : Proc;
+      "Out" . c:Name, d:Name |- c "!" d : Proc;
+      "Join" . a:Name, b:Name |- "join" a b : Name;
+      "Ignore" . p:Proc |- "ignore" p : Proc;
+      "Three" . p:Proc |- "three" p : Proc;
+      "Check" . p:Proc, q:Proc |- "check" p q : Proc;
+      "Deep" . p:Proc |- "deep" p : Proc;
+      "Two" . p:Proc |- "two" p : Proc;
+      "Both" . p:Proc, q:Proc |- "both" p q : Proc;
+      "Beta" . |- "beta" : Proc;
+    }
+    Rewrites {
+      "Use" . p:Proc |- "Start"("Nu"(^x."Nu"(^y.p))) ~> "Result"("Nu"(^x."Nu"(^y.p)));
+      "Drop" . p:Proc |- "Ignore"("Nu"(^x."Nu"(^y.p))) ~> "Result"("Nu"(^z."Out"(z,z)));
+      "TripleCapture" . p:Proc |- "Three"("Nu"(^a."Nu"(^b."Nu"(^c.p)))) ~> "Result"("Nu"(^a."Nu"(^b."Nu"(^c.p))));
+      "RepeatedInput" . p:Proc |- "Check"("Nu"(^a."Nu"(^b.p)), "Nu"(^a."Nu"(^b.p))) ~> "Result"("Nu"(^z."Out"(z,z)));
+      "Deeper" . p:Proc |- "Deep"("Nu"(^x."Nu"(^y.p))) ~> "Result"("Nu"(^a."Nu"(^x."Nu"(^y.p))));
+      "UseTwice" . p:Proc |- "Two"("Nu"(^x."Nu"(^y.p))) ~> "Result"("Nu"(^x."Nu"(^y."Both"(p,p))));
+      "ObjectApplication" . |- "Beta" ~> "Result"("Nu"(^x."Nu"(^y.(subst ^z."Out"(z,y) "Join"(y,x)))));
+    }
+  }
+  theory Scope()
+}

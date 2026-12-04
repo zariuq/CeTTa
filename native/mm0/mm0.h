@@ -50,6 +50,8 @@ typedef struct {
 
 typedef bool (*Mm0PollFn)(void *context);
 
+struct RcHoleLedger;
+
 typedef struct {
     /* Steps allowed before MM0_LIMIT; UINT64_MAX (the default) means no
      * budget.  A step is one proof, unify or specification command. */
@@ -64,6 +66,12 @@ typedef struct {
     /* Check only, retaining no declarations, as mm0-c does.  Used to compare
      * the two verifiers on the same work. */
     bool check_only;
+    /* Explicit hole-aware mode: when true and hole_ledger != NULL, MMB_PROOF_SORRY
+     * inside theorem proofs records typed hole hypotheses in *hole_ledger instead
+     * of refusing.  Default (false) strictly refuses Sorry; Sorry inside a
+     * definition is always refused regardless of this flag. */
+    bool allow_holes;
+    struct RcHoleLedger *hole_ledger;
 } Mm0Options;
 
 void mm0_options_init(Mm0Options *options);

@@ -33,7 +33,7 @@ static T *mag_value(const uint64_t *l, size_t n) {
 }
 
 T *rc_bn_from_u64_big(uint64_t v) { return mag_value(&v, 1); }
-bool rc_bn_to_u64_big(T *x, uint64_t *out) {
+__attribute__((noinline)) bool rc_bn_to_u64_big(T *x, uint64_t *out) {
     if (RC_IS_IMM(x)) { *out = RC_IMM_VAL(x); return true; }
     size_t nb = rc_ibytes_len(x);
     if (nb > 8) return false;
@@ -94,12 +94,15 @@ int rc_bn_cmp_big(T *a, T *b) {
     return c;
 }
 
-typedef enum { OP_ADD, OP_SUB, OP_XOR } Op;
+typedef enum { OP_ADD, OP_SUB, OP_XOR, OP_OR, OP_AND, OP_ANDNOT } Op;
 static T *binop(T *a, T *b, Op op) {
     uint64_t x, y;
     if (rc_bn_to_u64(a, &x) && rc_bn_to_u64(b, &y)) {   /* both below 2^64 */
         if (op == OP_ADD) return two_limbs((unsigned __int128)x + y);
         if (op == OP_XOR) return rc_bn_from_u64(x ^ y);
+        if (op == OP_OR) return rc_bn_from_u64(x | y);
+        if (op == OP_AND) return rc_bn_from_u64(x & y);
+        if (op == OP_ANDNOT) return rc_bn_from_u64(x & ~y);
         return rc_bn_from_u64(x >= y ? x - y : 0);
     }
     uint64_t oa[MAG_SMALL], ob[MAG_SMALL]; Mag ma, mb;
@@ -114,6 +117,9 @@ static T *binop(T *a, T *b, Op op) {
         uint64_t x = i < ma.n ? ma.l[i] : 0, y = i < mb.n ? mb.l[i] : 0;
         if (op == OP_ADD) { unsigned __int128 s = (unsigned __int128)x + y + carry; r[i] = (uint64_t)s; carry = s >> 64; }
         else if (op == OP_XOR) r[i] = x ^ y;
+        else if (op == OP_OR) r[i] = x | y;
+        else if (op == OP_AND) r[i] = x & y;
+        else if (op == OP_ANDNOT) r[i] = x & ~y;
         else { uint64_t d = x - y - borrow; borrow = (x < y) || (x - y < borrow); r[i] = d; }
     }
     T *v = mag_value(r, n);
@@ -130,6 +136,9 @@ T *rc_bn_xor(T *a, T *b) {
     if (RC_IS_IMM(a) && RC_IS_IMM(b)) return RC_IMM(RC_IMM_VAL(a) ^ RC_IMM_VAL(b));
     return binop(a, b, OP_XOR);
 }
+T *rc_bn_or_big(T *a, T *b) { return binop(a, b, OP_OR); }
+T *rc_bn_and_big(T *a, T *b) { return binop(a, b, OP_AND); }
+T *rc_bn_andnot_big(T *a, T *b) { return binop(a, b, OP_ANDNOT); }
 T *rc_bn_mul(T *a, T *b) {
     uint64_t x, y;
     if (rc_bn_to_u64(a, &x) && rc_bn_to_u64(b, &y)) {   /* both below 2^64 */

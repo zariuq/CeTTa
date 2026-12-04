@@ -42,11 +42,15 @@ def main():
          ["--lang", "petta@stable-fixed", "--profile", "extended"]),
         (["--lang", "petta", "--profile", "petta@1.1.c"], ["--lang", "petta@1.1.c"]),
     ]
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): a build without it refuses every spelling of it alike.
+    prime_absent = b"Prime is not built into this binary" in run(["--lang", "prime"], "!(+ 1 2)")[2]
     for ordinary, versioned in pairs:
         for expression in ("!(+ 1 2)", "!(let $value (+ 1 2) (+ $value 4))"):
             expected = run(ordinary, expression)
             actual = run(versioned, expression)
-            assert expected[0] == 0 and actual == expected, (ordinary, versioned, expected, actual)
+            refused = prime_absent and ordinary[:2] == ["--lang", "prime"]
+            assert (expected[0] == 2 if refused else expected[0] == 0) and actual == expected, \
+                (ordinary, versioned, expected, actual)
             checks += 1
 
     for endpoint, profile, reason in (

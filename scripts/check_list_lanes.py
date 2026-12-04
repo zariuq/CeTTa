@@ -13,6 +13,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME = ROOT / "runtime" / "list-lane-gate"
 RUN_TIMEOUT_SECONDS = 60.0
+# Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it (main).
+LANES: tuple[str, ...] = ("he", "prime")
 
 
 def run(cetta: Path, lane: str, *arguments: str) -> str:
@@ -51,11 +53,12 @@ def require_equal(label: str, actual: str, expected: str) -> None:
 def check_syntax(cetta: Path, fixture: str) -> int:
     source = ROOT / "tests" / f"{fixture}.metta"
     expected = (ROOT / "tests" / f"{fixture}.expected").read_text().rstrip("\n")
-    outputs = {lane: run(cetta, lane, str(source)) for lane in ("he", "prime")}
+    outputs = {lane: run(cetta, lane, str(source)) for lane in LANES}
     for lane, output in outputs.items():
         require_equal(f"{fixture}:{lane}", output, expected)
-    require_equal(f"{fixture}:cross-lane", outputs["prime"], outputs["he"])
-    return 3
+    if "prime" in outputs:
+        require_equal(f"{fixture}:cross-lane", outputs["prime"], outputs["he"])
+    return 2 * len(outputs) - 1
 
 
 DOMAIN_CASES = (
@@ -110,14 +113,14 @@ def check_domains(cetta: Path) -> int:
                 "-e",
                 f"!{expression}",
             )
-            for lane in ("he", "prime")
+            for lane in LANES
         }
         for lane, output in outputs.items():
             lane_expected = expected_result[lane] if isinstance(expected_result, dict) else expected_result
             expected = f"[()]\n{lane_expected}"
             require_equal(f"{label}:{lane}", output, expected)
             checks += 1
-        if not isinstance(expected_result, dict):
+        if not isinstance(expected_result, dict) and "prime" in outputs:
             require_equal(f"{label}:cross-lane", outputs["prime"], outputs["he"])
             checks += 1
     return checks
@@ -197,13 +200,14 @@ def check_generated_model(cetta: Path) -> int:
         + "\n"
     )
     expected = "\n".join("[()]" for _ in range(len(assertions) + 1))
-    outputs = {lane: run(cetta, lane, str(driver)) for lane in ("he", "prime")}
+    outputs = {lane: run(cetta, lane, str(driver)) for lane in LANES}
     for lane, output in outputs.items():
         require_equal(f"generated direct model:{lane}", output, expected)
-    require_equal(
-        "generated direct model:cross-lane", outputs["prime"], outputs["he"]
-    )
-    return 3
+    if "prime" in outputs:
+        require_equal(
+            "generated direct model:cross-lane", outputs["prime"], outputs["he"]
+        )
+    return 2 * len(outputs) - 1
 
 
 def check_scale(cetta: Path) -> int:
@@ -222,13 +226,14 @@ def check_scale(cetta: Path) -> int:
         "!(import! &self list)\n" + "\n".join(assertions) + "\n"
     )
     expected = "\n".join("[()]" for _ in range(len(assertions) + 1))
-    outputs = {lane: run(cetta, lane, str(driver)) for lane in ("he", "prime")}
+    outputs = {lane: run(cetta, lane, str(driver)) for lane in LANES}
     for lane, output in outputs.items():
         require_equal(f"scale correctness:{lane}", output, expected)
-    require_equal(
-        "scale correctness:cross-lane", outputs["prime"], outputs["he"]
-    )
-    return 3
+    if "prime" in outputs:
+        require_equal(
+            "scale correctness:cross-lane", outputs["prime"], outputs["he"]
+        )
+    return 2 * len(outputs) - 1
 
 
 def replace_once(source: str, marker: str, replacement: str) -> str:
@@ -374,7 +379,7 @@ def check_mutations(cetta: Path) -> int:
         drivers.append(driver)
 
     checks = 0
-    for lane in ("he", "prime"):
+    for lane in LANES:
         for driver in drivers:
             require_killed_mutation(cetta, lane, driver)
             checks += 1
@@ -382,7 +387,7 @@ def check_mutations(cetta: Path) -> int:
 
 
 def main() -> int:
-    global RUN_TIMEOUT_SECONDS
+    global RUN_TIMEOUT_SECONDS, LANES
     parser = argparse.ArgumentParser()
     parser.add_argument("--cetta", type=Path, default=ROOT / "cetta")
     parser.add_argument("--timeout", type=float, default=60.0)
@@ -392,6 +397,9 @@ def main() -> int:
     if not cetta.is_file():
         print(f"missing CeTTa executable: {cetta}", file=sys.stderr)
         return 2
+    prime = subprocess.run([str(cetta), "--lang", "prime", "-e", "!(+ 1 2)"], capture_output=True)
+    if b"Prime is not built into this binary" in prime.stderr:
+        LANES = ("he",)
 
     try:
         checks = 0

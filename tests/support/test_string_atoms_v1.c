@@ -121,6 +121,20 @@ static void codepoints(void) {
            "a surrogate is not a scalar value");
     expect(!cetta_utf8_count("\xc0\xaf", 2u, &count, &bad) && bad == 0u,
            "an overlong encoding is refused");
+    expect(cetta_utf8_count_in("x\xed\xa0\x80", 4u, &count, &bad, true) && count == 2u,
+           "generalized UTF-8 reads a lone surrogate as one code point");
+    expect(!cetta_utf8_count_in("\xed\xa0", 2u, &count, &bad, true) && bad == 0u,
+           "generalized UTF-8 refuses a truncated surrogate");
+    expect(!cetta_utf8_count_in("\xc0\xaf", 2u, &count, &bad, true) && bad == 0u,
+           "generalized UTF-8 refuses an overlong encoding");
+    expect(!cetta_utf8_count_in("\xf4\x90\x80\x80", 4u, &count, &bad, true) && bad == 0u,
+           "generalized UTF-8 refuses a code point beyond U+10FFFF");
+    CettaUtf8Unit *units = NULL;
+    expect(cetta_utf8_units_in("\xed\xb3\xbf" "a", 4u, &units, &count, &bad, true) &&
+               count == 2u && units[0].scalar == 0xdcffu && units[0].width == 3u &&
+               units[1].scalar == 'a',
+           "generalized units give a surrogate's code point and width");
+    free(units);
 }
 
 static void escape_round_trip(CettaQuotingScheme scheme, const char *text,

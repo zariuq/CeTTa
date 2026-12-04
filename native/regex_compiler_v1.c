@@ -2,6 +2,7 @@
 #include "src/symbol.h"
 #include "prepared_unary_index_v1.h"
 #include "unicode_class_v1.h"
+#include "src/str_natives.h"
 #include <stdio.h>
 #include <inttypes.h>
 #include <stdlib.h>
@@ -91,7 +92,8 @@ static Atom *encode_payload(const CettaDeterministicEquationPlanV1 *plan, Arena 
             }
             if (group >= *source_groups) *source_groups = group + 1u;
         }
-        if (frame->source->expr.len == 3u && atom_is_symbol(frame->fields[0], "re:backref")) {
+        if ((frame->source->expr.len == 3u && atom_is_symbol(frame->fields[0], "re:backref")) ||
+            (frame->source->expr.len == 4u && atom_is_symbol(frame->fields[0], "re:if-group"))) {
             Atom *identity = frame->fields[1]; uint32_t group = 0u;
             if (form(identity, "re:reference-name", 1u)) {
                 Atom *name = identity->expr.elems[1];
@@ -160,6 +162,13 @@ bool cetta_re_v1_compile_named(CettaReCompilerV1 *c, Arena *arena, Atom *pattern
     const char *const *names, uint32_t declared_groups, const CettaReRangeV1 *word, uint32_t word_len,
     uint32_t depth, uint64_t work, CettaReProgramV1 **out,
     CettaDeterministicEquationStatusV1 *status, char *error, size_t size) {
+    return cetta_re_v1_compile_selected(c, arena, pattern, names, declared_groups, word, word_len,
+        depth, work, false, out, status, error, size);
+}
+bool cetta_re_v1_compile_selected(CettaReCompilerV1 *c, Arena *arena, Atom *pattern,
+    const char *const *names, uint32_t declared_groups, const CettaReRangeV1 *word, uint32_t word_len,
+    uint32_t depth, uint64_t work, bool backtracking, CettaReProgramV1 **out,
+    CettaDeterministicEquationStatusV1 *status, char *error, size_t size) {
     if (!c || !arena || !pattern || !out)
         return fault(error, size, "invalid pattern compilation arguments");
     uint64_t remaining = work;
@@ -192,7 +201,7 @@ bool cetta_re_v1_compile_named(CettaReCompilerV1 *c, Arena *arena, Atom *pattern
     Atom **rows = calloc(count, sizeof(*rows));
     CettaReRangeV1 *classes = NULL; uint32_t class_len = 0, class_cap = 0, groups = 1u, entry = 0;
     uint32_t *ranks = NULL, *levels = NULL; CettaReFoldPairV1 *folds = NULL;
-    uint32_t fold_len = 0; bool look = false, unicode_fold = false, ok = false;
+    uint32_t fold_len = 0; bool look = false, unicode_fold = false, lowercase_fold = false, ok = false;
     if (!ops || !rows) goto done;
     for (uint32_t i = 0; i < count; ++i, list = list->expr.elems[2]) {
         Atom *row = list->expr.elems[1]; rows[i] = row;
@@ -211,9 +220,9 @@ bool cetta_re_v1_compile_named(CettaReCompilerV1 *c, Arena *arena, Atom *pattern
                 if (status) *status = CETTA_DETERMINISTIC_EQUATION_V1_NO_RULE;
                 fault(error, size, "scalar payload needs a canonical bounded numeric interpretation"); goto done;
             }
-            if (op->argument > 0x10ffffu || (op->argument >= 0xd800u && op->argument <= 0xdfffu)) {
+            if (op->argument > 0x10ffffu) {
                 if (status) *status = CETTA_DETERMINISTIC_EQUATION_V1_NO_RULE;
-                fault(error, size, "literal needs a character interpretation outside this Unicode scalar profile"); goto done;
+                fault(error, size, "literal needs a character interpretation outside the code points"); goto done;
             }
         } else if (form(row, "re:any-at", 2u)) { op->opcode = CETTA_RE_V1_ANY; target = row->expr.elems[2]; }
         else if (form(row, "re:class-at", 3u)) {
@@ -239,18 +248,29 @@ bool cetta_re_v1_compile_named(CettaReCompilerV1 *c, Arena *arena, Atom *pattern
             if (atom_is_symbol(comparison, "Exact")) op->second = 0u;
             else if (atom_is_symbol(comparison, "AsciiFold")) op->second = 1u;
             else if (atom_is_symbol(comparison, "UnicodeFold")) { op->second = 2u; unicode_fold = true; }
+            else if (atom_is_symbol(comparison, "LowercaseFold")) { op->second = 2u; lowercase_fold = true; }
             else goto done;
         } else if (form(row, "re:look-at", 4u)) {
             Atom *kind = row->expr.elems[3]; target = row->expr.elems[4]; look = true;
-            bool ahead = atom_is_symbol(kind, "Ahead") || atom_is_symbol(kind, "NotAhead");
+            bool atomic = atom_is_symbol(kind, "Atomic");
+            bool ahead = atomic || atom_is_symbol(kind, "Ahead") || atom_is_symbol(kind, "NotAhead");
             bool behind = atom_is_symbol(kind, "Behind") || atom_is_symbol(kind, "NotBehind") ||
                 atom_is_symbol(kind, "ReverseBehind") || atom_is_symbol(kind, "ReverseNotBehind");
             if (!ahead && !behind) goto done;
             op->opcode = ahead ? CETTA_RE_V1_LOOKAHEAD : CETTA_RE_V1_LOOKBEHIND;
             op->argument = (atom_is_symbol(kind, "NotAhead") || atom_is_symbol(kind, "NotBehind") ||
                 atom_is_symbol(kind, "ReverseNotBehind") ? 1u : 0u) |
-                (atom_is_symbol(kind, "ReverseBehind") || atom_is_symbol(kind, "ReverseNotBehind") ? 2u : 0u);
+                (atom_is_symbol(kind, "ReverseBehind") || atom_is_symbol(kind, "ReverseNotBehind") ? 2u : 0u) |
+                (atomic ? 4u : 0u);
             if (!cpui_row(&addresses, row->expr.elems[2], &op->second)) goto done;
+        } else if (form(row, "re:group-at", 4u)) {
+            /* (re:group-at AT GROUP YES NO): YES when GROUP has participated, else NO */
+            op->opcode = CETTA_RE_V1_GROUP_EXISTS; target = row->expr.elems[3];
+            if (!number(row->expr.elems[2], &op->argument) || !op->argument) {
+                if (status) *status = CETTA_DETERMINISTIC_EQUATION_V1_NO_RULE;
+                fault(error, size, "a group condition needs a positive group"); goto done;
+            }
+            if (!cpui_row(&addresses, row->expr.elems[4], &op->second)) goto done;
         } else if (form(row, "re:assert-at", 3u)) {
             static const char *names[] = {"text-start", "text-end", "line-start", "line-end", "word-boundary", "not-word-boundary",
                 "ascii-word-boundary", "not-ascii-word-boundary"};
@@ -289,6 +309,22 @@ bool cetta_re_v1_compile_named(CettaReCompilerV1 *c, Arena *arena, Atom *pattern
         for (size_t i = 0; i < addresses.len; ++i)
             if (addresses.nodes[i].row != UINT32_MAX) ranks[addresses.nodes[i].row] = maximum - levels[i];
     }
+    if (unicode_fold && lowercase_fold) {
+        if (status) *status = CETTA_DETERMINISTIC_EQUATION_V1_NO_RULE;
+        fault(error, size, "a program compares by one fold provider"); goto done;
+    }
+    if (lowercase_fold) {
+        /* each code point compared by its lowercase first code point (str's tables) */
+        size_t n = cetta_str_case_first_count(false);
+        if (n > UINT32_MAX || n > SIZE_MAX / sizeof(*folds)) goto done;
+        folds = calloc(n ? n : 1u, sizeof(*folds));
+        if (!folds) goto done;
+        for (size_t i = 0; i < n; ++i) {
+            CettaReFoldPairV1 pair;
+            if (cetta_str_case_first_at(false, i, &pair.scalar, &pair.canonical) && pair.scalar != pair.canonical)
+                folds[fold_len++] = pair;
+        }
+    }
     if (unicode_fold) {
         size_t n = unicode_v1_simple_fold_count();
         if (n > UINT32_MAX || n > SIZE_MAX / sizeof(*folds)) goto done;
@@ -304,7 +340,7 @@ bool cetta_re_v1_compile_named(CettaReCompilerV1 *c, Arena *arena, Atom *pattern
     CettaReProgramSpecV1 spec = {.instructions = ops, .instruction_len = count, .entry = entry,
         .group_len = groups, .ranges = classes, .range_len = class_len, .word_ranges = word,
         .word_range_len = word_len, .group_names = names, .ranks = ranks,
-        .fold_pairs = folds, .fold_pair_len = fold_len};
+        .fold_pairs = folds, .fold_pair_len = fold_len, .backtracking = backtracking};
     ok = cetta_re_v1_program(&spec, out, error, size);
 done:
     if (!ok && (!ops || !rows || addresses.unavailable)) {

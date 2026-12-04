@@ -7,22 +7,38 @@
 set -euo pipefail
 tool=${1:?usage: run_verdict_fixtures.sh MG_CHECK}
 tool=$(cd "$(dirname "$tool")" && pwd)/$(basename "$tool")
+mode=${2:-verdicts}
 dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/verdict" && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/mg-verdict-fixtures.XXXXXX")
 cleanup() {
-    rm -f -- "$work/out"
+    rm -f -- "$work/out" "$work/log"
     rmdir -- "$work"
 }
 trap cleanup EXIT
 pass=0
 fail=0
-for input in "$dir"/*.mg; do
+case "$mode" in
+    verdicts) files=("$dir"/*.mg);;
+    --native-aby) files=("$dir/aby-search-gslt.mg" "$dir/aby-fo-hint.mg");;
+    *) printf 'unknown fixture mode %s\n' "$mode" >&2; exit 2;;
+esac
+for input in "${files[@]}"; do
     name=$(basename "$input" .mg)
     args=()
     [[ -f "$dir/$name.args" ]] && read -r -a args < "$dir/$name.args"
     status=0
-    (cd "$dir" && "$tool" "${args[@]}" "$name.mg") > "$work/out" 2>/dev/null || status=$?
+    (cd "$dir" && "$tool" "${args[@]}" "$name.mg") > "$work/out" 2>"$work/log" || status=$?
     expected=$(cat "$dir/$name.status")
+    if [[ "$mode" == --native-aby ]]; then
+        if ! checks=$(awk '/^\[mgaby RC_CHECK_NATIVE\] checked=[0-9]+ differed=[0-9]+$/ {
+            sub(/^.*checked=/,""); count=$1+0; if (count>peak) peak=count
+            if ($2!="differed=0") bad=1
+        } END { if (!peak || bad) exit 1; print peak }' "$work/log"); then
+            printf 'FAIL %s: expected native checks and zero differences\n' "$name"
+            cat "$work/log"; fail=$((fail + 1)); continue
+        fi
+        printf '%s: %s native checks, zero differences\n' "$name" "$checks"
+    fi
     if cmp -s "$work/out" "$dir/$name.out" && [[ "$status" == "$expected" ]]; then
         pass=$((pass + 1))
     else

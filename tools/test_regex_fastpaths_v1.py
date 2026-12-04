@@ -6,7 +6,7 @@ from pathlib import Path
 from gslt2parse_schema_v1 import StringLiteral, Symbol
 from test_composable_syntax_v1 import form, lets, text
 from test_lbnf_values_v1 import headed
-from test_parser_artifacts_v1 import run, run_file
+from test_parser_artifacts_v1 import run, run_file, prime_built
 from test_regex_workflow_v1 import match, node, list_value
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,7 +95,7 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     checks = sum(check_host(args.cetta.resolve(), host, args.output.resolve())
-                 for host in ("he", "petta", "petta-1.1.c", "prime"))
+                 for host in ("he", "petta", "petta-1.1.c") + (("prime",) if prime_built(args.cetta.resolve()) else ()))
     print(f"(RegexFastpathsPublicV1Summary {checks} 0)")
 
 

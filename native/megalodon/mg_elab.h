@@ -18,12 +18,75 @@
 
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include "mg_core.h"
 #include "mg_source.h"
 
 typedef struct MgElab MgElab;
 typedef struct MgLedger MgLedger;
+
+/* Search engine selector for aby steps (follows rc_kernel_mode.h discipline):
+ *   - MG_ABY_NATIVE_ORACLE: Phase 1 default while compiled GSLT search is opt-in
+ *     until corpus parity; test-only oracle once GSLT search becomes default.
+ *   - MG_ABY_GSLT:          rulec-compiled MegalodonAbySearch.module (--aby=gslt).
+ *   - MG_ABY_DIFF:          differential mode (--aby=diff): run compiled GSLT search
+ *                           and native oracle side by side, refusing on disagreement.
+ * Plain "native" is rejected so the oracle never reads like a permanent backend. */
+typedef enum {
+    MG_ABY_NATIVE_ORACLE = 0,
+    MG_ABY_GSLT = 1,
+    MG_ABY_DIFF = 2
+} MgAbyMode;
+
+static inline const char *mg_aby_mode_name(MgAbyMode mode) {
+    switch (mode) {
+    case MG_ABY_NATIVE_ORACLE: return "native-oracle";
+    case MG_ABY_GSLT: return "gslt";
+    case MG_ABY_DIFF: return "diff";
+    }
+    return "unknown";
+}
+
+static inline bool mg_aby_mode_parse_value(const char *val, MgAbyMode *out) {
+    if (!val || !out)
+        return false;
+    if (strcmp(val, "gslt") == 0) {
+        *out = MG_ABY_GSLT;
+        return true;
+    }
+    if (strcmp(val, "diff") == 0) {
+        *out = MG_ABY_DIFF;
+        return true;
+    }
+    if (strcmp(val, "native-oracle") == 0) {
+        *out = MG_ABY_NATIVE_ORACLE;
+        return true;
+    }
+    return false;
+}
+
+static inline bool mg_aby_mode_parse_flag(const char *arg, MgAbyMode *out) {
+    static const char prefix[] = "--aby=";
+    if (!arg || strncmp(arg, prefix, sizeof(prefix) - 1u) != 0)
+        return false;
+    return mg_aby_mode_parse_value(arg + (sizeof(prefix) - 1u), out);
+}
+
+static inline bool mg_aby_mode_parse_env(const char *env_var, const char *tool_name,
+                                         MgAbyMode *out) {
+    if (!env_var || !out)
+        return true;
+    const char *v = getenv(env_var);
+    if (!v || !*v)
+        return true;
+    if (mg_aby_mode_parse_value(v, out))
+        return true;
+    fprintf(stderr, "%s: unknown %s='%s' (expected 'gslt', 'diff', or 'native-oracle')\n",
+            tool_name ? tool_name : "aby", env_var, v);
+    return false;
+}
 
 typedef struct {
     MgProfileTag theory;   /* Egal unless -hf, -mizar, -hoas or -setmm */
@@ -42,14 +105,21 @@ typedef struct {
      * evaluation included.  A theorem that runs out has the verdict
      * EXHAUSTED and the document goes on. */
     uint64_t theorem_work;
-    /* Native aby (mg_aby.c): an aby step is first proved by search, from
-     * its goal's context and the facts it names, within aby_max_steps
-     * search steps (0: 200,000) and aby_max_depth levels (0: 8); what the
-     * search finds is the step's proof, checked like any other.  Off,
-     * aby admits its goal, as Megalodon does. */
+    /* Bounded aby proof search: an aby step is first proved by search from
+     * its goal's context and the facts it names, within deterministic budgets
+     * aby_max_steps (0: 200,000) and aby_max_depth (0: 8); what the search
+     * finds is the step's proof, checked by the kernel like any other.  Off,
+     * aby introduces a typed hole hypothesis with reason "aby" (unless
+     * strict_aby or forbid_holes refuses it). */
     bool prove_aby;
+    MgAbyMode aby_mode;
     uint64_t aby_max_steps;
     uint32_t aby_max_depth;
+    /* Explicit hole-policy refusal modes:
+     *   strict_aby:   refuse any aby step that does not produce a kernel-checked proof.
+     *   forbid_holes: refuse every hole introduction (admit, Admitted, unproved aby). */
+    bool strict_aby;
+    bool forbid_holes;
     /* The tactic engine's conversion as Megalodon's syntax.ml runs it,
      * remembering nothing (mg_proof.c conv2).  The answers are the same;
      * the count of conversions is then what Megalodon itself pays, proof

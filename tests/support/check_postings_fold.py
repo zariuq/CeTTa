@@ -279,7 +279,10 @@ def main():
            (postings:columns-from-rows (i64 f64)
              (postings:fold-table-by-reference $p (("a" 0.25)) 2
                fold-bucket (Summary 0 0.0) fold-summary))) ColumnsOK ColumnsBad))'''
-    for language, flags in [('he', ['--profile', 'extended']), ('prime', [])]:
+    # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
+    prime = subprocess.run([str(args.cetta.resolve()), '--lang', 'prime', '-e', '!(+ 1 2)'], capture_output=True)
+    prime_built = b'Prime is not built into this binary' not in prime.stderr
+    for language, flags in [('he', ['--profile', 'extended'])] + ([('prime', [])] if prime_built else []):
         run = subprocess.run([str(args.cetta.resolve()), '--lang', language, *flags,
                               '-e', public_api], cwd=ROOT, text=True, capture_output=True, timeout=30)
         assert run.returncode == 0 and run.stdout.splitlines()[-2:] == [

@@ -1,18 +1,18 @@
 rule census of Kernel, theory Kernel
 
-sorts 31; constructors 221 (data 87, judgments 134); rules 684; premises 732
+sorts 35; constructors 248 (data 96, judgments 152); rules 741; premises 801
 mode: every judgment (in, ..., in) -> out; every premise source has its inputs bound (checked)
-judgments det 33 (164 rules), semidet 101 (520 rules); groups covering every input 125 of 134
-share of rules in det judgments: 24.0%; judgments whose determinism is not established (an overlap not shown exclusive): 0 (0 rules)
-premises with a refutable target (a constructor pattern or a bound variable that can fail): 170 of 732
+judgments det 46 (205 rules), semidet 106 (536 rules); groups covering every input 140 of 152
+share of rules in det judgments: 27.7%; judgments whose determinism is not established (an overlap not shown exclusive): 0 (0 rules)
+premises with a refutable target (a constructor pattern or a bound variable that can fail): 181 of 801
 premise targets that test a variable already bound (an equality test): 24
-overlapping left sides in one judgment: 54 pairs; shown exclusive by their premises: 54 (by lockstep targets 39, by evaluated guards 15); not shown: 0
+overlapping left sides in one judgment: 55 pairs; shown exclusive by their premises: 55 (by lockstep targets 40, by evaluated guards 15); not shown: 0
 relation premises (queries of the module's relations): 2, of which 0 bind a variable; judgments with one that binds (possibly several answers): 0
-rules whose last premise is a tail call: 221; recursive judgments (self or mutual): 89
+rules whose last premise is a tail call: 242; recursive judgments (self or mutual): 99
 rules in functional form (calls nested in a right side or a premise's arguments, read call by value): 0, their calls made premises: 0
 rules whose recursion passes its result to a wrapper (tail recursion modulo the wrapper: the wrapper's frame pushed, no C stack): 0
 
-dispatch-group sizes (rules per judgment): 1:19 2:34 3:16 4-5:15 6-9:22 10-16:27 17-32:0 >32:1
+dispatch-group sizes (rules per judgment): 1:24 2:38 3:18 4-5:21 6-9:21 10-16:29 17-32:0 >32:1
 
 largest dispatch groups:
   judgment                         rules arity    class  nodes  tests max-test argument sorts
@@ -25,6 +25,8 @@ largest dispatch groups:
   tm.shift.rec                        12     3  semidet     11      1        1 Nat,Nat,Tm
   tm.down                             11     2  semidet     13      2        2 Nat,Tm
   tm.eq                               11     2  semidet     22     11        2 Tm,Tm
+  ds.known                            10     2  semidet      9      2        2 Decls,Name
+  ds.term                             10     2  semidet      9      2        2 Decls,Name
   nf.app                              10     2  semidet     11      1        1 Tm,Tm
   nf.lam                              10     2  semidet     11      1        1 Tp,Tm
   nf.tapp                             10     2  semidet     11      1        1 Tm,Tp
@@ -39,10 +41,8 @@ largest dispatch groups:
   tm.mentions                         10     2      det     11      1        1 Name,Tm
   tm.nf                               10     1  semidet     11      1        1 Tm
   tm.prot                             10     1  semidet     11      1        1 Tm
-  tm.tag                              10     1      det     11      1        1 Tm
-  tm.tdown                            10     2  semidet     11      1        1 Nat,Tm
 
-premise data flow: 159 later premises read an earlier premise's output, 170 read only the left side; at most 9 premises in a rule
+premise data flow: 176 later premises read an earlier premise's output, 190 read only the left side; at most 9 premises in a rule
 
 judgments whose arguments are names or numerals only (candidates for native primitives):
   nat.add                      numerals    2 rules  (det)
@@ -95,6 +95,7 @@ overlapping pairs (left sides that unify) and their class:
   ds.term                  TERM-DEF-HIT               TERM-DEF-NEXT              exclusive-by-targets
   ds.term                  TERM-REAL-HIT              TERM-REAL-NEXT             exclusive-by-targets
   ds.known                 KNOWN-AXIOM-HIT            KNOWN-AXIOM-NEXT           exclusive-by-targets
+  ds.known                 KNOWN-HOLE-HIT             KNOWN-HOLE-NEXT            exclusive-by-targets
   ds.known                 KNOWN-THM-HIT              KNOWN-THM-NEXT             exclusive-by-targets
   ss.param                 SEL-PARAM-HIT              SEL-PARAM-NEXT             exclusive-by-targets
   ss.known                 SEL-KNOWN-HIT              SEL-KNOWN-NEXT             exclusive-by-targets
@@ -115,6 +116,7 @@ justified blocks (the judgment's rules are the contract):
   type equality          tp.eq                          6  proved   (equal bool.t bool.f)          tpEq_iff, tpEq_binding: tp.eq's rules (TP-EQ-HEADS for different heads, a rule per head) decide syntactic equality of types; trusted: a node's id stands for its pointer
   term equality          tm.eq                         11  proved   (equal bool.t bool.f)          tmEq_iff, tmEq_binding: tm.eq's rules (TM-EQ-HEADS for different heads, a rule per head) decide syntactic equality of terms; trusted: a node's id stands for its pointer
   spine equality         sp.eq                          4  proved   (equal bool.t bool.f)          spEq_iff, spEq_binding (Megalodon/RuleModuleLazyConv.lean): sp.eq's rules decide structural equality of interned spines, and two interned spines are equal iff they are one node; trusted: a node's id stands for its pointer
+  name set equality      ns.eq                          4  proved   (equal bool.t bool.f)          nsEq_iff, nsEq_binding (Megalodon/RuleModuleHoleSoundness.lean): ns.eq's rules decide structural equality of interned radix NameSet tries, and two interned sets are equal iff they are one node; trusted: a node's id stands for its pointer
   normal form            tm.nf                         10  proved   (memo)                         tm.nf is a function of an interned term: memo_sound, memo2_sound; trusted: rc_memo.c is the model
   free variable bound    tm.fv                         10  proved   (memo)                         tm.fv is a function of an interned term: memo_sound, memo2_sound; trusted: rc_memo.c is the model
   weak head normal form  tm.whnf                        1  proved   (memo)                         tm.whnf is a function of an interned term: memo_sound, memo2_sound; trusted: rc_memo.c is the model
@@ -127,14 +129,17 @@ justified blocks (the judgment's rules are the contract):
   delta                  tm.delta                      10  proved   (memo)                         tm.delta is a function of an interned theory and term: memo_sound, memo2_sound; trusted: rc_memo.c is the model
   delta trie             tm.delta.tt                   10  proved   (memo)                         tm.delta.tt is a function of an interned term trie and term: memo_sound, memo2_sound; trusted: rc_memo.c is the model
   norm trie              tm.norm.tt                     1  proved   (memo)                         tm.norm.tt is a function of an interned term trie and term: memo_sound, memo2_sound; trusted: rc_memo.c is the model
-  term lookup            ds.term                        9  proved   (memo)                         ds.term is a function of interned declarations and a name: memo_sound, memo2_sound; trusted: rc_memo.c is the model
-  known lookup           ds.known                       8  proved   (memo)                         ds.known is a function of interned declarations and a name: memo_sound, memo2_sound; trusted: rc_memo.c is the model
+  term lookup            ds.term                       10  proved   (memo)                         ds.term is a function of interned declarations and a name: memo_sound, memo2_sound; trusted: rc_memo.c is the model
+  known lookup           ds.known                      10  proved   (memo)                         ds.known is a function of interned declarations and a name: memo_sound, memo2_sound; trusted: rc_memo.c is the model
   type inference         tm.infer                       9  proved   (memo)                         tm.infer is a function of an interned theory, depth, type list and term: memo_sound, memo2_sound; trusted: rc_memo.c is the model
   type inference env     tm.infer.env                   9  proved   (memo)                         tm.infer.env is a function of an interned term environment, depth, type list and term: memo_sound, memo2_sound; trusted: rc_memo.c is the model
   lazy conversion        conv.lazy                      1  proved   (memo)                         conv.lazy is a function of an interned term trie and two interned terms (both bool.t and bool.f kept): memo_sound, memo2_sound; trusted: rc_memo.c is the model
   lazy proof inference   pf.lazy                        8  proved   (memo)                         pf.lazy is a function of an interned theory, context and proof: memo_sound, memo2_sound; trusted: rc_memo.c is the model
   reference proof inference pf.ref                         8  proved   (memo)                         pf.ref is a function of an interned theory, context and proof: memo_sound, memo2_sound; trusted: rc_memo.c is the model
-sorts with a native representation: 28
+  name set union         ns.union                       1  proved   (memo)                         ns.union is a function of two interned radix NameSet tries: memo_sound, memo2_sound; trusted: rc_memo.c is the model
+  proof dependencies     pf.deps                        8  proved   (memo)                         pf.deps is a function of an interned KnownTrie and proof: memo_sound, memo2_sound; trusted: rc_memo.c is the model
+  name set union fast path ns.union                       1  proved   law ns.union(x,x)=x, unit ns.nil; radixTrie_joinUnit_sound (HOLLight/RuleModuleJoinLaws.lean), nsHas_union_iff (Megalodon/RuleModuleHoleSoundness.lean)
+sorts with a native representation: 31
   Nat        unary
   Name       intern
   Names      intern
@@ -154,6 +159,9 @@ sorts with a native representation: 28
   TermEntry  intern
   KnownEntry intern
   SelEntry   intern
+  NameSet    intern
+  Deps       intern
+  KnownMeta  intern
   TermTrie   intern
   KnownTrie  intern
   SelTrie    intern

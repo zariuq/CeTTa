@@ -69,9 +69,44 @@ static inline CettaExactIntegerOutcome cetta_exact_integer_small(
     }
 }
 
-/* Builds without GMP (CETTA_BUILD_WITH_GMP 0) have no big path; a file
- * compiled outside the build configuration, such as the standalone
- * provider, has it. */
+/* The big path computes on GMP operands, or on decimal integers
+ * (decimal_integer.h): builds without GMP (CETTA_BUILD_WITH_GMP 0) have the
+ * decimal one alone, and so does a language whose big integers are decimal
+ * text whatever the build, as rulec's are; a file compiled outside the build
+ * configuration, such as the standalone provider, has the GMP one alone. */
+#if defined(CETTA_BUILD_WITH_GMP)
+#include "decimal_integer.h"
+/* The operations on decimal integers; out may alias either operand.  False
+ * for an undefined call, or when memory runs out. */
+static inline bool cetta_exact_integer_decimal(
+    CettaExactIntegerV1Operation operation, const CettaDecInt *left,
+    const CettaDecInt *right, CettaDecInt *out) {
+    switch (operation) {
+    case CETTA_EXACT_INTEGER_V1_ADD:
+        return cetta_decint_add(out, left, right);
+    case CETTA_EXACT_INTEGER_V1_SUB:
+        return cetta_decint_sub(out, left, right);
+    case CETTA_EXACT_INTEGER_V1_MUL:
+        return cetta_decint_mul(out, left, right);
+    default:
+        break;
+    }
+    if (cetta_decint_sign(right) == 0)
+        return false;
+    switch (operation) {
+    case CETTA_EXACT_INTEGER_V1_TQUOT:
+        return cetta_decint_tdivmod(out, NULL, left, right);
+    case CETTA_EXACT_INTEGER_V1_FQUOT:
+        return cetta_decint_fdivmod(out, NULL, left, right);
+    case CETTA_EXACT_INTEGER_V1_TREM:
+        return cetta_decint_tdivmod(NULL, out, left, right);
+    case CETTA_EXACT_INTEGER_V1_FREM:
+        return cetta_decint_fdivmod(NULL, out, left, right);
+    default:
+        return false;
+    }
+}
+#endif
 #if !defined(CETTA_BUILD_WITH_GMP) || CETTA_BUILD_WITH_GMP
 #include <gmp.h>
 

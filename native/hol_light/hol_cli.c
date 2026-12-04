@@ -1,4 +1,5 @@
 #include "hol_cli.h"
+#include "hol_compiled_kernel.h"
 #include "eval.h"
 
 #include <inttypes.h>
@@ -29,12 +30,17 @@ HolReplay *cetta_hol_read_stream(HolKernel *kernel, FILE *file,
     return replay;
 }
 
-int cetta_hol_run_file(const char *path, HolAxiomPolicy policy, uint64_t fuel,
+int cetta_hol_run_file(const char *path, HolAxiomPolicy policy, uint64_t fuel, uint32_t max_depth,
                        bool count_only, bool no_results, bool statistics) {
     FILE *file = fopen(path, "rb");
     if (!file) { perror(path); return 4; }
-    HolKernel *kernel = hol_kernel_new(NULL);
-    if (!kernel) { fclose(file); fputs("hol:error allocation\n", stderr); return 3; }
+    HolConfig config = {.max_depth = max_depth};
+    HolKernel *kernel = hol_kernel_new(&config);
+    if (!kernel) {
+        fclose(file);
+        fputs("hol:error kernel initialization failed\n", stderr);
+        return 3;
+    }
     hol_set_fuel(kernel, fuel);
     hol_set_interrupt_poll(kernel, interrupted, NULL);
     HolStatus status;
@@ -81,6 +87,17 @@ int cetta_hol_run_file(const char *path, HolAxiomPolicy policy, uint64_t fuel,
                 " live-bytes=%zu peak-bytes=%zu journal-bytes=%zu journal-events=%zu)\n",
                 info.records, info.delivered, stats.bytes_live, stats.bytes_peak,
                 stats.journal_bytes, stats.journal_events);
+    }
+    if (getenv("HOL_KERNEL_PROFILE")) {
+        RcKernelStats ck = hol_ck_stats_for_kernel(kernel);
+        double total_ms = (double)(ck.sync_ns + ck.encode_ns + ck.module_ns + ck.decode_ns) / 1e6;
+        fprintf(stderr,
+                "hol-kernel-stats: calls=%llu rule_apps=%llu sync=%.2fms encode=%.2fms "
+                "module=%.2fms decode=%.2fms total=%.2fms\n",
+                (unsigned long long)ck.calls, (unsigned long long)ck.rule_apps,
+                (double)ck.sync_ns / 1e6, (double)ck.encode_ns / 1e6,
+                (double)ck.module_ns / 1e6, (double)ck.decode_ns / 1e6, total_ms);
+        hol_ck_dump_profile(stderr);
     }
     if (fflush(stdout) || ferror(stdout)) result = 4;
     hol_replay_free(replay);

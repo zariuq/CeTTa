@@ -1,0 +1,4 @@
+module PermutingRule.module
+sort Proc
+start "Start"("Nu"(^."Nu"(^."Out"(#0, #1))))
+observe (observe (target (term "\"Result\"(\"Nu\"(^.\"Nu\"(^.\"Out\"(#1, #0))))")))

@@ -4,7 +4,7 @@ import argparse
 import re
 from pathlib import Path
 
-from test_parser_artifacts_v1 import run
+from test_parser_artifacts_v1 import run, prime_built
 from test_composable_syntax_v1 import form, lets, text
 from test_module_values_v1 import HOSTILE_CONSTRUCTORS, rows
 from test_lbnf_values_v1 import headed
@@ -357,7 +357,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     checks = sum(controls(args.cetta.resolve(), lang, output) + projections(args.cetta.resolve(), lang, output) +
                  rewrites(args.cetta.resolve(), lang, output)
-                 for lang in args.language or ("he", "petta", "prime"))
+                 for lang in args.language or ("he", "petta") + (("prime",) if prime_built(args.cetta.resolve()) else ()))
     print(f"(ModuleBindingsV1Summary {checks} 0)")
 
 
