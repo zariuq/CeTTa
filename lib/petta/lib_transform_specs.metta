@@ -851,9 +851,9 @@
              (if (tfs:refused $taken) $taken
                (let $made (__cetta_lib_transform_admit add-atom $s $v)
                  (if (tfs:refused $made) $made
-                   (let $together (__cetta_lib_transform_admit add-atoms $s
-                                    (cons-atom (cons-atom $v ()) (cons-atom (cons-atom ($s $w) ()) ())))
-                     (if (tfs:refused $together) $together (tfs:admit-each-edit $more))))))))))))
+                   (let $question (cons-atom (cons-atom $v ()) (cons-atom (cons-atom ($s $w) ()) ()))
+                     (let $together (__cetta_lib_transform_admit add-atoms $s $question)
+                       (if (tfs:refused $together) $together (tfs:admit-each-edit $more)))))))))))))
 
 ; The edits written, after the takes: each (S W SKIP PAIRS), SKIP the edits of W in S
 ; before it that left W as it was, whose occurrences the write passes over.  One the
@@ -1035,22 +1035,62 @@
 (= (tfs:made $instances (tfs:into $comma $destination) $taken)
    (tfs:counted (tfs:make-all $destination (tfs:split $comma $instances) () $taken)))
 
+; Each of ATOMS added to D in turn, the host asked first what each addition does in D
+; (tfs:makes): a refusal it answers stores back the copies TAKEN took and is the answer,
+; nothing added.  MADE those added, newest first, each with what its addition does.
+; An addition that raises a refusal takes back exactly what the additions before it
+; did, newest first, stores back the copies TAKEN took, and is asked again; otherwise
+; the answer is how many were added.
 (= (tfs:make-all $d $atoms $made $taken)
+   (let $effects (tfs:makes $d $atoms)
+     (if (tfs:refused $effects)
+         (let $_back (tfs:put-back $taken) $effects)
+         (tfs:make-each $d $atoms $effects $made $taken))))
+
+; What adding ATOMS to D in turn does with each, (EFFECT ...): adds, holds (D, a map or
+; a set, holds it already), or (displaces ATOM) (a map's replace puts it in the place
+; of ATOM); () where each adds, and where the host leaves the question unanswered; the
+; refusal the host answers or raises where it refuses one.
+(= (tfs:makes $d $atoms)
+   (let $question (cons-atom $atoms (cons-atom () ()))
+     (tfs:makes-of (catch (__cetta_lib_transform_admit add-atoms $d $question)))))
+
+(= (tfs:makes-of $answer)
+   (if (tfs:refused $answer) $answer
+     (if (== (get-metatype $answer) Expression)
+         (if (== $answer ()) ()
+           (let ($head $effects) (decons-atom $answer)
+             (if (== $head makes) $effects ())))
+         ())))
+
+(= (tfs:make-each $d $atoms $effects $made $taken)
    (if (== $atoms ()) (size-atom $made)
      (let ($i $more) (decons-atom $atoms)
-       (if (tfs:refused (catch (add-atom $d $i)))
-           (let $_unmade (tfs:unmake $d $made)
-             (let $_back (tfs:put-back $taken) (add-atom $d $i)))
-           (tfs:make-all $d $more (cons-atom $i $made) $taken)))))
+       (let ($e $later) (tfs:next-make $effects)
+         (if (tfs:refused (catch (add-atom $d $i)))
+             (let $_unmade (tfs:unmake $d $made)
+               (let $_back (tfs:put-back $taken) (add-atom $d $i)))
+             (tfs:make-each $d $more $later (cons-atom ($i $e) $made) $taken))))))
 
-; One copy of each of ATOMS removed from D: its matching occurrences cleared, all but
-; one stored back.
-(= (tfs:unmake $d $atoms)
-   (if (== $atoms ()) ()
-     (let ($i $more) (decons-atom $atoms)
-       (let $have (tfs:stored $d $i)
-         (let $_r (tfs:remove-matching $d $i)
-           (let $_b (tfs:store-back $d $i (- $have 1)) (tfs:unmake $d $more)))))))
+(= (tfs:next-make $effects)
+   (if (== $effects ()) (adds ()) (decons-atom $effects)))
+
+; Each (ATOM EFFECT) of MADE taken back from D: one copy of an atom the addition added
+; removed (its matching occurrences cleared, all but one stored back), one D held
+; already kept, and the atom it displaced put back, which takes its place again.
+(= (tfs:unmake $d $made)
+   (if (== $made ()) ()
+     (let ($m $more) (decons-atom $made)
+       (let ($i $e) $m
+         (let $_u (tfs:unmake-one $d $i $e) (tfs:unmake $d $more))))))
+
+(= (tfs:unmake-one $d $i $e)
+   (case $e
+     ((holds ())
+      ((displaces $x) (add-atom $d $x))
+      ($_adds (let $have (tfs:stored $d $i)
+                (let $_r (tfs:remove-matching $d $i)
+                  (tfs:store-back $d $i (- $have 1))))))))
 
 (= (tfs:store-back $s $a $n)
    (if (<= $n 0) ()

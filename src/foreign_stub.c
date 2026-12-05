@@ -38,7 +38,7 @@ bool cetta_foreign_object_provider_open(Space *s, const CettaInvocation *i, Cett
 }
 
 static const char *CETTA_FOREIGN_DISABLED_MSG =
-    "python foreign modules require a Python-enabled build (BUILD=python or BUILD=main)";
+    "python foreign modules require a build with CPython (BUILD=cpython or BUILD=main)";
 
 static void set_reason(char *reason, size_t reason_sz, const char *msg) {
     if (!reason || reason_sz == 0)

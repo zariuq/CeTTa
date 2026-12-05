@@ -128,13 +128,13 @@ static bool native_open_leg(NativeOpenRun *run, size_t leg) {
     CettaMolResult alignment = CETTA_MOL_DECLINE;
     bool ok = true;
     while (ok) {
-        SpaceMatchScanRow row;
-        SpaceMatchScanStep step = space_match_scan_next_kept(&scan, &row);
+        SpaceMatchScanOccurrence occurrence;
+        SpaceMatchScanStep step = space_match_scan_next_kept(&scan, &occurrence);
         if (step == SPACE_MATCH_SCAN_END)
             break;
-        /* A row the loops cannot read by its id declines the run. */
-        if (step != SPACE_MATCH_SCAN_ROW ||
-            (row.id == CETTA_ATOM_ID_NONE && row.kept == SIZE_MAX)) {
+        /* An occurrence the loops cannot read by its id declines the run. */
+        if (step != SPACE_MATCH_SCAN_OCCURRENCE ||
+            (occurrence.id == CETTA_ATOM_ID_NONE && occurrence.kept == SIZE_MAX)) {
             run->declined = true;
             ok = false;
             break;
@@ -142,10 +142,10 @@ static bool native_open_leg(NativeOpenRun *run, size_t leg) {
         CettaMolMark mark = cetta_mol_mark(&run->mol);
         uint32_t frame = cetta_mol_frame(&run->mol);
         CettaMolResult unified;
-        if (row.kept != SIZE_MAX) {
+        if (occurrence.kept != SIZE_MAX) {
             const CettaSkeleton *spine = NULL;
             const AtomId *holes = NULL;
-            space_match_scan_kept_fact(&scan, row, &spine, &holes);
+            space_match_scan_kept_fact(&scan, occurrence, &spine, &holes);
             if (spine != aligned_spine) {
                 aligned_spine = spine;
                 alignment = cetta_mol_align(&run->mol, pattern, spine,
@@ -162,7 +162,7 @@ static bool native_open_leg(NativeOpenRun *run, size_t leg) {
                                            frame);
         } else {
             unified = cetta_mol_unify(&run->mol, pattern,
-                                      (CettaMol){row.id, frame});
+                                      (CettaMol){occurrence.id, frame});
         }
         if (unified == CETTA_MOL_DECLINE) {
             run->declined = true;
@@ -203,7 +203,7 @@ CettaNativeQueryStatus cetta_native_open_query_run(
     bool effects = query->consumer == CETTA_NATIVE_QUERY_EFFECTS;
     size_t effect_count = effects ? query->effect_count : 0u;
     TermUniverse *universe = query->source->native.universe;
-    if (query->rows || query->guard_space || query->filter_count ||
+    if (query->atoms || query->guard_space || query->filter_count ||
         query->inert_head_count ||
         query->distinct_key || query->pattern_count > NATIVE_OPEN_LEGS ||
         effect_count > NATIVE_OPEN_EFFECTS ||

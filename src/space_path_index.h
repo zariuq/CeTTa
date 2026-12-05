@@ -21,23 +21,23 @@ typedef enum {
 } CettaSpacePathKeyKind;
 
 /* A path is a vector of expression-child positions. Each index belongs to
- * one Space and one universe generation and holds every row. It refutes
+ * one Space and one universe generation and holds every occurrence. It refutes
  * candidates only; matching still determines bindings, promotion,
  * correlation and opaque equality. An index at a path serves either the
- * queries a symbol heads, keying a row by its head symbol, its length and
- * its value at the path together, or every other query, keying a row by
+ * queries a symbol heads, keying an occurrence by its head symbol, its length and
+ * its value at the path together, or every other query, keying an occurrence by
  * that value alone. Posting lists contain source occurrence positions, never
  * representatives of equal payloads. Queries merge a key's postings and
- * uncertain rows in ascending position order. Appends extend the index;
+ * uncertain occurrences in ascending position order. Appends extend the index;
  * prefix rewrites retire it. Cursors own their selected positions
  * independently of that retirement. */
 typedef struct {
     size_t index_count;
     size_t retained_bytes;
     size_t budget_bytes;
-    CettaCount source_rows;
-    CettaCount keyed_rows;
-    CettaCount uncertain_rows;
+    CettaCount source_occurrences;
+    CettaCount keyed_occurrences;
+    CettaCount uncertain_occurrences;
     CettaCount distinct_keys;
     size_t path_length;
     CettaSpacePathKeyKind key_kind;
@@ -56,7 +56,7 @@ static inline bool space_path_index_leads(const Atom *pattern) {
 }
 
 /* Whether a column has an ordinary ground exact tree as its key. Encoded
- * and image-backed rows use the same structural hash; other representations
+ * and image-backed occurrences use the same structural hash; other representations
  * remain uncertain and collisions are checked by the matcher. This avoids
  * cutting a deep constant to the trie's wildcard. */
 bool space_path_index_term_key_admits(const Atom *element);
@@ -123,40 +123,40 @@ static inline bool space_path_index_may_select(const Atom *pattern) {
 bool space_path_index_candidates(
     Space *space, Atom *pattern, CettaIndex **out, CettaIndex *count);
 /* The index serving a read of PATTERN, as the read's demand of it (the
- * caller's to free()), with *PRICE the rows it would hand over, counted
+ * caller's to free()), with *PRICE the occurrences it would hand over, counted
  * without reading them: the shortest offer among those kept for a flat
  * pattern's columns, else the index of the coordinate
  * space_path_index_candidates would choose.  NULL where no index serves the
  * read; *WANTED then says whether one could, the read's walk being rent
  * toward it (space_path_index_rent).  Nothing is built unless the rent paid
- * has reached the space's rows: then this read's index is. */
+ * has reached the space's occurrences: then this read's index is. */
 typedef struct CettaSpacePathDemand CettaSpacePathDemand;
 CettaSpacePathDemand *space_path_index_offer(Space *space, Atom *pattern,
                                              CettaCount *price, bool *wanted);
-/* The rows the demanded index hands over, as physical rows, ascending: the
- * rows its price counted.  False when the index is no longer kept, or holds
- * open rows while rows are marked. */
-bool space_path_index_demand_rows(Space *space,
+/* The occurrences the demanded index hands over, as physical slots, ascending: the
+ * occurrences its price counted.  False when the index is no longer kept, or holds
+ * open occurrences while occurrences are marked. */
+bool space_path_index_demand_occurrences(Space *space,
                                   const CettaSpacePathDemand *demand,
                                   CettaIndex **out, CettaCount *count);
 CettaSpacePathDemand *space_path_index_demand_copy(
     const CettaSpacePathDemand *demand);
-/* ROWS read by a walk for want of an index (space_path_index_offer). */
-void space_path_index_rent(Space *space, CettaCount rows);
-/* The rows of a pattern's head that its first bound column after the head
+/* OCCURRENCES read by a walk for want of an index (space_path_index_offer). */
+void space_path_index_rent(Space *space, CettaCount occurrence_count);
+/* The occurrences of a pattern's head that its first bound column after the head
  * keys (a symbol, an integer or a ground symbolic term) admits, from that
  * column's index: an exact count's candidates, however broad, with no trie.
  * The index is built when `build` asks; false when no column is keyed or
  * the Space keeps no such index. */
 bool space_path_index_lead_candidates(Space *space, Atom *pattern, bool build,
                                       CettaIndex **out, CettaIndex *count);
-/* The rows of a pattern's head whose first columns hold the pattern's bound
+/* The occurrences of a pattern's head whose first columns hold the pattern's bound
  * prefix (symbols, integers, strings, truth values, ground terms of
- * symbols), with the rows open there: a hash probe of the index kept for
+ * symbols), with the occurrences open there: a hash probe of the index kept for
  * that prefix's length, built when `build` asks, where the trie would
- * descend the prefix holding every row of the space.  False when the
+ * descend the prefix holding every occurrence of the space.  False when the
  * pattern binds no prefix, the Space keeps no such index, or the probe
- * would read more rows open in the prefix than rows its key holds, beyond
+ * would read more occurrences open in the prefix than occurrences its key holds, beyond
  * a few: those the trie descends by their shape. */
 bool space_path_index_prefix_candidates(Space *space, Atom *pattern, bool build,
                                         CettaIndex **out, CettaIndex *count);
@@ -177,21 +177,21 @@ size_t space_path_index_prefix_bound(const Atom *pattern);
 void space_path_indexes_retire_prefixes(Space *space);
 void space_path_indexes_note_add(Space *space, AtomId id, CettaIndex position);
 /* Candidates from an index that already serves this pattern's shape, as
- * physical rows, without building one and only when no open row needs
- * refuting; false otherwise. Rows removed by mark have left the postings. */
+ * physical slots, without building one and only when no open occurrence needs
+ * refuting; false otherwise. Occurrences removed by mark have left the postings. */
 bool space_path_index_existing_candidates(Space *space, Atom *pattern,
                                           CettaIndex **out, CettaIndex *count);
-void space_path_indexes_note_swap_remove(Space *space, CettaIndex removed_row,
+void space_path_indexes_note_swap_remove(Space *space, CettaIndex removed_occurrence,
                                          AtomId removed_id, CettaIndex moved_from,
                                          AtomId moved_id);
-/* A stable contraction of the space's rows: every index keeps its surviving
- * rows, renumbered by the contraction's monotone map (removed rows map to
+/* A stable contraction of the space's occurrences: every index keeps its surviving
+ * occurrences, renumbered by the contraction's monotone map (removed occurrences map to
  * SPACE_OCCURRENCE_COORDINATE_REMOVED); an index it cannot keep is retired. */
 void space_path_indexes_transport(Space *space, const CettaIndex *source_to_target,
                                   CettaCount source_len, CettaCount target_len);
-/* A row removed by mark leaves its posting; rows keep their positions until
+/* An occurrence removed by mark leaves its posting; occurrences keep their positions until
  * the contraction that settles the marks renumbers them. */
-void space_path_indexes_note_mark(Space *space, CettaIndex row, AtomId id);
+void space_path_indexes_note_mark(Space *space, CettaIndex slot, AtomId id);
 /* After the prefix rewrite of a removal every index followed, the indexes
  * stamped `followed` take the Space's new prefix epoch. */
 void space_path_indexes_adopt_prefix_epoch(Space *space, uint64_t followed);
@@ -200,25 +200,25 @@ void space_path_indexes_retire(Space *space);
  * False means this Space retains no path index. */
 bool space_path_indexes_info(const Space *space, CettaSpacePathIndexInfo *out);
 
-/* The head index: for each head symbol and expression length, the rows in
- * row order, as a Prolog system keeps each predicate's clauses.  A query
- * that selects by its head alone, a symbol over variables, reads the rows
- * of its head and length merged in row order with the rows any such query
- * may meet: rows of that length whose head is open, and rows that are
+/* The head index: for each head symbol and expression length, the occurrences in
+ * slot order, as a Prolog system keeps each predicate's clauses.  A query
+ * that selects by its head alone, a symbol over variables, reads the occurrences
+ * of its head and length merged in slot order with the occurrences any such query
+ * may meet: occurrences of that length whose head is open, and occurrences that are
  * variables, private carriers or undecoded.  It reads them lazily, so the
- * first match costs no more than the rows before it.
+ * first match costs no more than the occurrences before it.
  *
- * The index holds rows, not logical positions.  A removal by mark leaves
- * the rows in place; readers skip the marked ones, and each posting keeps
- * the count of its leading rows known removed, so a drain from the front
- * passes each removed row once.  Appends extend it; any other change to
- * the rows retires it.  It refutes candidates only; matching decides. */
+ * The index holds occurrences, not logical positions.  A removal by mark leaves
+ * the occurrences in place; readers skip the marked ones, and each posting keeps
+ * the count of its leading occurrences known removed, so a drain from the front
+ * passes each removed occurrence once.  Appends extend it; any other change to
+ * the occurrences retires it.  It refutes candidates only; matching decides. */
 typedef struct CettaSpaceHeadIndex CettaSpaceHeadIndex;
 
 typedef struct {
     CettaSpaceHeadIndex *index;
-    /* Positions in the head's posting, the open rows of its length and the
-     * rows every query reads; a posting that does not exist is empty. */
+    /* Positions in the head's posting, the open occurrences of its length and the
+     * occurrences every query reads; a posting that does not exist is empty. */
     uint32_t keyed, open;
     CettaCount keyed_next, open_next, every_next;
 } CettaSpaceHeadCursor;
@@ -231,33 +231,33 @@ bool space_head_index_admits(const Atom *pattern);
  * the Space keeps no such index. */
 bool space_head_index_open(Space *space, const Atom *pattern,
                            CettaSpaceHeadCursor *cursor);
-/* Retain this index only under a pinned occurrence view. No rows are lent
+/* Retain this index only under a pinned occurrence view. No occurrences are lent
  * here; first construction builds the Space's shared head projection. */
 CettaSpaceHeadIndex *space_head_index_prepare(Space *space);
 /* Candidates for exact syntactic heads at every arity, including bare
  * symbols. Uncertain carriers are included for the caller's exact filter.
- * The returned raw row coordinates are sorted and occurrence-preserving. */
+ * The returned raw slot coordinates are sorted and occurrence-preserving. */
 bool space_head_index_select_heads(const CettaSpaceHeadIndex *index,
     const SymbolId *heads, size_t count, CettaIndex ceiling,
-    CettaIndex **rows_out, CettaCount *count_out);
-/* The cursor's next row below `ceiling` that `marks` (a bitmap over
- * [0, mark_rows), NULL when none) does not mark; false at the end. */
+    CettaIndex **occurrences_out, CettaCount *count_out);
+/* The cursor's next occurrence below `ceiling` that `marks` (a bitmap over
+ * [0, mark_occurrences), NULL when none) does not mark; false at the end. */
 bool space_head_index_next(CettaSpaceHeadCursor *cursor, CettaIndex ceiling,
-                           const uint64_t *marks, CettaIndex mark_rows,
-                           CettaIndex *row_out);
-void space_head_index_note_add(Space *space, AtomId id, CettaIndex row);
-/* An unordered removal: the row at `removed_row` leaves and the last row, at
- * `moved_from`, takes its place; the index keeps both in row order, or is
+                           const uint64_t *marks, CettaIndex mark_occurrences,
+                           CettaIndex *occurrence_out);
+void space_head_index_note_add(Space *space, AtomId id, CettaIndex slot);
+/* An unordered removal: the occurrence at `removed_occurrence` leaves and the last occurrence, at
+ * `moved_from`, takes its place; the index keeps both in slot order, or is
  * retired. */
-void space_head_index_note_swap_remove(Space *space, CettaIndex removed_row,
+void space_head_index_note_swap_remove(Space *space, CettaIndex removed_occurrence,
                                        AtomId removed_id, CettaIndex moved_from,
                                        AtomId moved_id);
-/* After the prefix rewrite of a removal by mark, which moves no row. */
+/* After the prefix rewrite of a removal by mark, which moves no occurrence. */
 void space_head_index_adopt_prefix_epoch(Space *space, uint64_t followed);
 /* Retire the Space's head index: freed at once, or, while cursors are
- * pinned to the Space's rows, kept for them and freed once none is. */
+ * pinned to the Space's occurrences, kept for them and freed once none is. */
 void space_head_index_retire(Space *space);
-/* Detach the Space's head index for a pinned view that takes its rows. */
+/* Detach the Space's head index for a pinned view that takes its occurrences. */
 CettaSpaceHeadIndex *space_head_index_take(Space *space);
 void space_head_index_free(CettaSpaceHeadIndex *index);
 

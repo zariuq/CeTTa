@@ -42,19 +42,19 @@ bool stree_query_within_expansion_budget(const Atom *query);
 /* ── Substitution Tree (Space-internal fast-path for match) ──────────── *
  *
  * A discrimination tree whose variable edges are slots, head-partitioned by
- * outer expression symbol (like EqIndex).  It only selects rows.  A row's
+ * outer expression symbol (like EqIndex).  It only selects atoms.  An atom's
  * variables are numbered by first occurrence: a variable edge is a new slot
- * or a slot met again.  A query's walk keeps the rows whose indexed terms
+ * or a slot met again.  A query's walk keeps the atoms whose indexed terms
  * may unify with it: a query variable meets any indexed term; a slot's
  * first occurrence keeps the query subterm it meets, and the slot met again
  * must meet a subterm that unifies with that one, in a table that holds the
- * query's variables only.  A slot is no variable, so a query cannot name a
- * row's variable, and rows that differ only in their variables' names share
- * one path.  The rows are named by position, with no bindings: the consumer
- * renames each apart and matches it, for each use.  One stored row met
+ * query's variables only.  A slot is no variable, so a query cannot name an
+ * atom's variable, and atoms that differ only in their variables' names share
+ * one path.  The atoms are named by position, with no bindings: the consumer
+ * renames each apart and matches it, for each use.  One stored atom met
  * twice in one derivation -- by two conjuncts, or by a read nested in
  * another -- has a renaming of its own each time, and the tree keeps no
- * variable scope of its own: no row holds a frame identity.             */
+ * variable scope of its own: no atom holds a frame identity.             */
 
 /* ── SubstNode ─────────────────────────────────────────────────────────── */
 
@@ -126,7 +126,7 @@ typedef struct SubstNode {
     IntHashTable int_ht;
     bool int_hashed;
 
-    /* Leaves: the positions of the rows filed under this path */
+    /* Leaves: the positions of the atoms filed under this path */
     CettaIndex *leaves;
     CettaIndex nleaves, cleaves;
 } SubstNode;
@@ -147,9 +147,9 @@ typedef struct {
 
 /* ── Query Result ──────────────────────────────────────────────────────── */
 
-/* A row a space's query names.  An exact row carries the producer's
+/* An atom a space's query names.  An exact atom carries the producer's
  * complete match, and `epoch` the renaming that match used, if it used one.
- * Any other row is named by position alone and carries no bindings: its
+ * Any other atom is named by position alone and carries no bindings: its
  * consumer renames it apart and matches it, for each use. */
 typedef struct {
     CettaIndex atom_idx;    /* index into the logical space atom sequence */
@@ -178,7 +178,7 @@ bool stree_insert_id(SubstTree *t, const TermUniverse *universe,
 /* Transport retained leaf coordinates through one validated stable
  * occurrence contraction and restore every bucket's exact leaf count.
  * Returns the number of removed leaves. */
-/* Remove the posting of row `idx` for an indexed atom, or move it to row
+/* Remove the posting of atom `idx` for an indexed atom, or move it to atom
  * `to`; false when the posting is not in the tree. */
 bool stree_remove_id(SubstTree *t, const TermUniverse *universe,
                      AtomId atom_id, CettaIndex idx);
@@ -193,13 +193,13 @@ void stree_bucket_insert(SubstBucket *bucket, Atom *atom, CettaIndex atom_idx);
 bool stree_bucket_insert_id(SubstBucket *bucket, const TermUniverse *universe,
                             AtomId atom_id, CettaIndex atom_idx);
 
-/* The rows of one bucket whose indexed terms may unify with QUERY,
+/* The atoms of one bucket whose indexed terms may unify with QUERY,
  * appended by position to a vector the caller frees (as disc_lookup's
- * are), in the order of the walk.  No row carries bindings: the caller
+ * are), in the order of the walk.  No atom carries bindings: the caller
  * renames each apart and matches it for every use. */
 void stree_query_bucket(SubstBucket *bucket, Arena *a, Atom *query,
-                        CettaIndex **rows, CettaIndex *nrows,
-                        CettaIndex *crows);
+                        CettaIndex **atom_indices, CettaIndex *natoms,
+                        CettaIndex *catoms);
 
 /* Head symbol hash for partitioning (same bucket count as EqIndex) */
 uint32_t stree_head_hash(SymbolId id);

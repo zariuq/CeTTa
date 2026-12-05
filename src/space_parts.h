@@ -22,13 +22,21 @@
  * occurrence keeps its atom and its position, an equal copy of the edited
  * atom included: copies share the term, and only this occurrence is given
  * the new one.  *VERSION_OUT, when not NULL, is the term the occurrence
- * holds after a successful write. */
+ * holds after a successful write.  *MADE_OUT, when not NULL, is what the
+ * write did with the version where the space moved the occurrence
+ * (SPACE_REPLACE_MOVED, a take of the occurrence and a make of the
+ * version): added it (SPACE_MAKE_ADDS), added nothing, the space holding it
+ * or an alpha-variant of it already (SPACE_MAKE_HOLDS), or put it in the
+ * place of the atom that held its key (SPACE_MAKE_DISPLACES, a map's
+ * replace); SPACE_MAKE_ADDS after any other answer.  An undo of the write
+ * takes back exactly that. */
 SpaceReplaceResult space_edit_occurrence(Space *s, CettaIndex position,
                                          AtomId expected,
                                          const CettaPartEdit *edits,
                                          size_t count,
                                          CettaPartStatus *part_out,
-                                         AtomId *version_out);
+                                         AtomId *version_out,
+                                         SpaceMake *made_out);
 
 /* ── Containment ────────────────────────────────────────────────────────────
  * The occurrences of S that reach the node PART through parts: those whose

@@ -1149,9 +1149,9 @@ static void test_fuel_interrupt(void) {
  * also observes unweighted rule firings (one poll every 1024 raw firings).
  * Fuel counts the steps of the kernel that runs (hol_set_fuel), so the
  * numbers pinned are the compiled kernel's, the default; every kernel keeps
- * the law at its own least fuel: under HOL_KERNEL=native-oracle the native
- * kernel's steps, and under HOL_KERNEL=diff the compiled kernel's charge,
- * which decides the outcome there, while the native kernel's run polls too. */
+ * the law at its own least fuel: under kernel.hol=fast the native kernel's
+ * steps, and under kernel.hol=checked the compiled kernel's charge, which
+ * decides the outcome there, while the native kernel's run polls too. */
 static uint64_t g_fuel_polls;
 static bool counting_poll(void *context) {
     (void)context;
@@ -1199,8 +1199,7 @@ static void test_fuel_exact(void) {
     CHECK(fuel_exact_run(least, &polls, &why) == HOL_OK && polls == unmetered);
     CHECK(fuel_exact_run(least - 1u, &polls, &why) == HOL_INTERRUPTED && why == HOL_R_FUEL &&
           polls == unmetered);
-    const char *kernel = getenv("HOL_KERNEL");
-    if (!kernel || !*kernel)
+    if (rc_kernel_mode_of(CETTA_CHECK_KERNEL_HOL) == RC_KERNEL_COMPILED)
         CHECK(least == 12007 && unmetered == 30);
 }
 

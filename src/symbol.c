@@ -348,7 +348,7 @@ static SymbolId symbol_intern_span_hashed_unlocked(SymbolTable *st,
                 } else if (!cetta_scalar_trie_insert_utf8(st->name_trie,
                             (const uint8_t *)copy, len, id)) {
                     /* A failed optional index never prevents interning. Its
-                     * next query will reconstruct from the authoritative rows. */
+                     * next query will reconstruct from the authoritative occurrences. */
                     cetta_scalar_trie_free(st->name_trie); st->name_trie = NULL;
                     st->name_trie_count = 1u; st->name_trie_invalid = 0u;
                 }

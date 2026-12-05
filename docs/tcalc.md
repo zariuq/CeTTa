@@ -362,13 +362,19 @@ and the exploration uses both:
   reached from p.u: its successor is looked up, not computed again.
 
 Every step is still found with the state it reaches, so outcomes, counts, work
-and cycles are what they are without the shortcuts. The environment variable
-`CETTA_TCALC_SHORTCUTS` says how successors are found: `taken` (the default),
-`none` (every successor computed in full: the reference), or `checked` (both,
-compared). A checked run in which a shortcut found another successor than the
-full computation says so: `(shortcuts disagreed)` ends its `(explored …)` line.
+and cycles are what they are without the shortcuts. The shortcuts are the entry
+`tcalc.shortcuts` of checked execution (`src/checked.h`), set by `CETTA_CHECK`
+or `--check`: `fast` (the default: successors looked up, successor states built
+by changing the store, delta steps), `reference` (every successor computed and
+built in full, every step meeting every match), `checked` (both, compared at
+every successor, state and delta step), or `sampled:N` (both, at one
+observation of each kind in N: the first, then every N-th). A run in which a
+shortcut gave another answer than the full computation says so:
+`(shortcuts disagreed)` ends its `(explored …)` line; the counts of agreements,
+disagreements and observations not covered go to `CETTA_CHECK_REPORT`.
 `make test-tcalc-core` and `make test-tcalc` run every fixture with the
-shortcuts taken and checked. The `independent_*` fixtures are pairs of firings
+shortcuts fast and checked, and `make test-tcalc-shortcuts-comparison` checks
+that a perturbed derived successor is flagged. The `independent_*` fixtures are pairs of firings
 that do not commute, or that commute at states with unknowns: a shared unknown
 that each firing tells a different value (`independent_shared_unknown`, the
 control of `JointFirings/Independent`), a fresh unknown

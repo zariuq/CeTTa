@@ -78,10 +78,15 @@
          (if (if (== $l (size-atom $lines)) (== $t "") false) (no-line) (line $t)))
        (no-line)))
 ; the main program's file as CPython names it (config_run_filename_abspath):
-; a relative path joined to the working directory as written, unnormalized
+; a relative path joined to the working directory as written, unnormalized;
+; else the name a build stage gives it (CETTA_PY_CO_FILENAME, as CPython's
+; compileall -d names the files it compiles)
 (= (python:main-source)
-   (let $ps (pipeline:current-sources)
-     (if (== $ps ()) "" (python:absolute-path (car-atom $ps)))))
+   (let $named (system:getenv-or-default "CETTA_PY_CO_FILENAME" "")
+     (if (== $named "")
+         (let $ps (pipeline:current-sources)
+           (if (== $ps ()) "" (python:absolute-path (car-atom $ps))))
+         $named)))
 (= (python:absolute-path $p)
    (if (== $p "") $p
      (if (== (str:byte-slice $p 0 1) "/") $p (str:concat (str:concat (fs:canonical-path ".") "/") $p))))

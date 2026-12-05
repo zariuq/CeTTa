@@ -43,7 +43,9 @@ SCAN_ROOTS = (
 # spatial/geometric surface and cite its mathematical meaning.
 DOMAIN_SURFACE_PATHS: set[Path] = set()
 
-SKIP_DIRS = {".git", "__pycache__", "runtime", "target"}
+# repos/ is where git-import! clones what a program imports (./repos under
+# the working directory): upstream text, not authored here.
+SKIP_DIRS = {".git", "__pycache__", "repos", "runtime", "target"}
 SKIP_SUFFIXES = {
     ".a",
     ".d",

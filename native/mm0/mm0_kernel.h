@@ -11,9 +11,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* Override the kernel execution mode (default RC_KERNEL_COMPILED; env MM0_KERNEL
- * accepts only "diff" or "native-oracle"). */
-void mm0_kernel_set_mode(RcKernelMode mode);
+/* The kernel execution mode: the entry kernel.mm0 of checked execution
+ * (src/checked.h), RC_KERNEL_COMPILED unless it is set to fast or checked. */
 RcKernelMode mm0_kernel_get_mode(void);
 
 /* Phase A hole-ledger test/verification hooks over a compiled MM0 theory handle:

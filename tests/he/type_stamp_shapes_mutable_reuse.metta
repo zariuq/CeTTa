@@ -1,5 +1,5 @@
 ; Declarations holding state cells: (: a $t1) and (: b $t2), (: c $t2),
-; both cells holding 1.  A typing computed through such a row reads the
+; both cells holding 1.  A typing computed through such an atom reads the
 ; cell's current contents, so the store keeps none for this space; one kept
 ; would answer the typing of (h b) for (h c) after $t1 changes.
 (: h H)

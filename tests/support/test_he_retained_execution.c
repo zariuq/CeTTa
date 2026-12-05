@@ -144,7 +144,7 @@ static CettaOwnedExecutionStep retention_cursor_next(void *pointer,
     retention_payload_release(payload);
     if (cursor->provider->variables) {
         Atom *variable = atom_var_with_id(&cursor->storage, "same", fresh_var_id());
-        Atom *parts[] = {atom_symbol(&cursor->storage, "row"), value, variable, variable};
+        Atom *parts[] = {atom_symbol(&cursor->storage, "atom"), value, variable, variable};
         value = atom_expr(&cursor->storage, parts, 4u);
     }
     if (cursor->provider->wrap_return)

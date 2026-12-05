@@ -109,9 +109,10 @@ typedef enum {
 bool cetta_transform_error_undo_incomplete(const Atom *error);
 
 CettaTransformEngine cetta_transform_engine(void);
-/* Process configuration, sampled once per thread like the engine setting. */
+/* Process configuration, sampled once per thread like the engine setting.
+ * Whether the protocol's decisions are checked is the entry transform.tcalc of
+ * checked execution (src/checked.h). */
 bool cetta_transform_tcalc_receipts(void);
-bool cetta_transform_tcalc_checking(void);
 bool cetta_transform_tcalc_terms(void);
 
 /* A finite selected interface to a Space, not a materialized store.

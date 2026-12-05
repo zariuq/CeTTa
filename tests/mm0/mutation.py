@@ -28,11 +28,13 @@ MM0 = ROOT / "native" / "mm0"
 TESTS = ROOT / "tests" / "mm0"
 FIX = TESTS / "fixtures"
 CORE = ["mm0_base.c", "mm0_mmb.c", "mm0_spec.c", "mm0_semantic.c"]
+# The compiled kernel, and the checked-execution registry from which both kernels take their mode.
 COMPILED = [
     ROOT / "native" / "mm0" / "mm0_kernel_instance.c",
     ROOT / "native" / "mm0" / "mm0_spec_instance.c",
     ROOT / "native" / "mmb_reader_module" / "mrm_instance.c",
     ROOT / "native" / "rule_module" / "rc_hole_ledger.c",
+    ROOT / "src" / "checked.c",
 ]
 
 MMB, SPEC, SEM, MOD = "mm0_mmb.c", "mm0_spec.c", "mm0_semantic.c", "mm0_cetta_module.c"
@@ -288,11 +290,10 @@ def run(cmd, cwd=None, stdin=None, timeout=300, env=None):
 
 
 def kernel_env(file):
+    """A mutant of the native kernel runs on it alone (kernel.mm0=fast); the others on the
+    compiled kernel, the default."""
     env = dict(os.environ)
-    if file in (MMB, SPEC, SEM):
-        env["MM0_KERNEL"] = "native-oracle"
-    else:
-        env.pop("MM0_KERNEL", None)
+    env["CETTA_CHECK"] = "kernel.mm0=fast" if file in (MMB, SPEC, SEM) else "kernel.mm0=reference"
     return env
 
 
@@ -445,7 +446,7 @@ def main():
                           ["-o", str(base / prog)])
             if rc != 0:
                 raise SystemExit("baseline link failed:\n" + out)
-        for label, env in (("compiled", kernel_env(MOD)), ("native-oracle", kernel_env(MMB))):
+        for label, env in (("kernel.mm0=reference", kernel_env(MOD)), ("kernel.mm0=fast", kernel_env(MMB))):
             failing = core_tests(base, env=env)
             if failing:
                 raise SystemExit(f"the unmutated build ({label}) fails {failing}")

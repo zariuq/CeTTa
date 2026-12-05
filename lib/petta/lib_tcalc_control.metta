@@ -62,10 +62,10 @@
 ; its firing and remaining goals. A failed tail leaves the next witness viable.
 (= (tc-control:match $mode $space $pattern $rest $answer)
    (let $candidates (tf:propose $space (($mode $pattern)) (tc-control:next $rest $answer))
-     (let (tf:cand (($use $where $row))) (superpose $candidates)
+     (let (tf:cand (($use $where $atom))) (superpose $candidates)
        (transaction
          (let (tf:fired ((tc-control:next $tail $value)))
-              (tf:fire $space (($use $where $row) (tf:as $pattern $row))
+              (tf:fire $space (($use $where $atom) (tf:as $pattern $atom))
                 (tc-control:next $rest $answer))
            (tc-control:walk $tail $value))))))
 

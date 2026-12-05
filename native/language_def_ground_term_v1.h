@@ -53,7 +53,7 @@ bool cetta_language_def_ground_term_v1_admit(
 /* Type-directed projection of a labelled parser AST into the same ground
  * carrier admitted above. No host equations are evaluated. The source map
  * is a flat vector of (LangDef:TermSourceV1 index parent child span position)
- * rows: parent/child edges recover paths without quadratic path copying.
+ * entries: parent/child edges recover paths without quadratic path copying.
  * Root parent and child are -1. Output publication is atomic on success;
  * blame_span borrows the input solely for a positioned refusal. */
 bool cetta_language_def_ground_term_v1_project_ast(
@@ -69,7 +69,7 @@ bool cetta_language_def_ground_term_v1_project_ast(
  * declared notation slot supplies the name; its body gains one bound level.
  * References select the nearest equal name of the same sort. Other binding
  * conventions require another interpretation, not a change to LanguageDef.
- * The source map adds LangDef:BinderSourceV1 rows for spelling occurrences
+ * The source map adds LangDef:BinderSourceV1 entries for spelling occurrences
  * that are not themselves semantic arguments. No host evaluation occurs. */
 bool cetta_language_def_pattern_v1_project_ast(
     Arena *arena, const CettaLanguageDefCoreV1 *language,

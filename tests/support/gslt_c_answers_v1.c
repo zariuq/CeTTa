@@ -4,7 +4,7 @@
  *   cc -O2 -I. -DGSLT_C_PROGRAM='"PROGRAM.c"' tests/support/gslt_c_answers_v1.c -o gslt-c-answers
  *   gslt-c-answers RECORDED...
  *
- * A RECORDED file holds rows of one of two forms:
+ * A RECORDED file holds atoms of one of two forms:
  *   (demand CALL), (petta-answers CALL (answer OUT ...) ...), (out-of-domain CALL REASON)
  *       as tests/langdef/bnf/plain_bnf_tcalc_recorded_calls_v1.tcalc: what PeTTa answered each call,
  *       and the calls outside the relations' declared domain, which no answer is specified for;
@@ -294,14 +294,14 @@ static bool same_node(const Node *a, const Node *b) {
 static void run_file(const char *path) {
     char *text = slurp(path);
     const char *p = text;
-    Node **rows = NULL;
-    size_t nrows = 0, cap = 0;
+    Node **atoms = NULL;
+    size_t natoms = 0, cap = 0;
     for (Node *x; (x = parse(&p));) {
-        if (nrows == cap) { cap = cap ? 2 * cap : 64; rows = realloc(rows, cap * sizeof *rows); if (!rows) exit(2); }
-        rows[nrows++] = x;
+        if (natoms == cap) { cap = cap ? 2 * cap : 64; atoms = realloc(atoms, cap * sizeof *atoms); if (!atoms) exit(2); }
+        atoms[natoms++] = x;
     }
-    for (size_t r = 0; r < nrows; r++) {
-        Node *x = rows[r];
+    for (size_t r = 0; r < natoms; r++) {
+        Node *x = atoms[r];
         if (x->kind != N_LIST || !x->n) continue;
         if (is_sym(x->kid[0], "out-of-domain") && x->n == 3) {
             printf("out of domain: %s: %s\n", x->kid[1]->kid[0]->text, x->kid[2]->kind == N_STR ? x->kid[2]->text : "");
@@ -310,8 +310,8 @@ static void run_file(const char *path) {
         }
         if (is_sym(x->kid[0], "petta-answers") && x->n >= 2) {
             bool excluded = false;
-            for (size_t q = 0; q < nrows && !excluded; q++)
-                if (is_sym(rows[q]->kid[0], "out-of-domain") && rows[q]->n == 3 && same_node(rows[q]->kid[1], x->kid[1])) excluded = true;
+            for (size_t q = 0; q < natoms && !excluded; q++)
+                if (is_sym(atoms[q]->kid[0], "out-of-domain") && atoms[q]->n == 3 && same_node(atoms[q]->kid[1], x->kid[1])) excluded = true;
             if (!excluded) check_call(x->kid[1], x->kid + 2, x->n - 2, 1);
             continue;
         }
@@ -325,8 +325,8 @@ static void run_file(const char *path) {
             free(call.kid);
         }
     }
-    for (size_t r = 0; r < nrows; r++) node_free(rows[r]);
-    free(rows);
+    for (size_t r = 0; r < natoms; r++) node_free(atoms[r]);
+    free(atoms);
     free(text);
 }
 

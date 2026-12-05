@@ -36,8 +36,8 @@
           (($first $failure) $failure))))
       ($other (Scoped:Refused InvalidParameters)))))
 
-(= (scoped-module:operator $row)
-   (case $row
+(= (scoped-module:operator $entry)
+   (case $entry
      (((GrammarRule $name $sort $parameters $syntax $evaluation)
        (case (scoped-module:slots $parameters)
          (((IC:Some $slots) (IC:Some (Scoped:Operator $name $sort $slots))) ($other $other))))
@@ -46,11 +46,11 @@
          (((IC:Some $slots) (IC:Some (Scoped:Operator $name $sort $slots))) ($other $other))))
       ($other (Scoped:Refused UnsupportedConstructor)))))
 
-(= (scoped-module:operators $rows)
-   (case $rows
+(= (scoped-module:operators $entries)
+   (case $entries
      ((LNil (IC:Some ()))
-      ((LCons $row $tail)
-       (case ((scoped-module:operator $row) (scoped-module:operators $tail))
+      ((LCons $entry $tail)
+       (case ((scoped-module:operator $entry) (scoped-module:operators $tail))
          ((((IC:Some $operator) (IC:Some $rest))
            (let $operators (cons-atom $operator $rest) (IC:Some $operators)))
           (($failure (IC:Some $rest)) $failure)

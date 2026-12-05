@@ -10,7 +10,7 @@
 # Lists of paths, separated by spaces, come from the environment:
 # PATHMAP_REQUIRED_TESTS, PATHMAP_PROBE_TESTS, CORE_PROBE_TESTS,
 # CORE_XFAIL_TESTS, BACKEND_HEAVY_TESTS, BACKEND_DEDICATED_TESTS,
-# METAMATH_TEST_CORPUS_TESTS and OPT_IN_FEATURE_TESTS; also ENABLE_PYTHON and
+# METAMATH_TEST_CORPUS_TESTS and OPT_IN_FEATURE_TESTS; also ENABLE_CPYTHON and
 # METAMATH_TEST_CHECKOUT.
 set -u
 invoke=$1
@@ -25,12 +25,12 @@ one() {
     local index=$1 f=$2 out="$work/$1.out" result runtime_status exp
     in_list() { case " $2 " in *" $1 "*) return 0 ;; esac; return 1; }
     {
-        if [ "${ENABLE_PYTHON:-}" != "1" ] && {
+        if [ "${ENABLE_CPYTHON:-}" != "1" ] && {
             [ "$f" = "tests/test_py_ops_syntax.metta" ] ||
             [ "$f" = "tests/test_import_foreign_python_file.metta" ] ||
             [ "$f" = "tests/test_import_foreign_pkg_error.metta" ] ||
             [ "$f" = "tests/test_namespace_sugar_guardrails.metta" ]; }; then
-            echo "SKIP: $f (requires a Python-enabled build)"; return
+            echo "SKIP: $f (requires a build with CPython)"; return
         fi
         if in_list "$f" "${PATHMAP_REQUIRED_TESTS:-}"; then
             echo "SKIP: $f (covered by test-pathmap-lane)"; return

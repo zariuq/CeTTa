@@ -1,4 +1,4 @@
-; Deep facts kept as a skeleton and its holes answer as rows do: facts of
+; Deep facts kept as a skeleton and its holes answer as atoms do: facts of
 ; a set holding variables (kept as their alpha keys), read inside equations
 ; with fixed and open holes, counted, added again as variants, removed;
 ; ground deep facts of a multiset with copies; facts of the head that do not

@@ -21,7 +21,7 @@
 !(bind! &d3 (new-space))
 !(VariableDataSpace (adder3 &d3))
 
-; A body that adds rows to a data space through a variable keeps its compiled
+; A body that adds atoms to a data space through a variable keeps its compiled
 ; occurrences: the program did not change.
 (= (keep $sp $n) (let $_ (add-atom $sp (Fact $n)) (Pair (t62 $n) $n)))
 !(Kept (keep &data 1))

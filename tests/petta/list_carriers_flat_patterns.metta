@@ -51,17 +51,17 @@
 
 ; A prepared map may retain private cons spines between consumers. Indexed
 ; and length observations read logical elements, not the carrier's fields.
-(= (carrier-rows $xs)
-   (map-atom $xs $row
-     (let ($ordinal (CarrierFields $value)) $row
+(= (carrier-atoms $xs)
+   (map-atom $xs $atom
+     (let ($ordinal (CarrierFields $value)) $atom
        (cons-atom $ordinal (cons-atom $value ())))))
 (= (carrier-observe $index)
-   (let $rows (carrier-rows ((0 (CarrierFields 9)) (1 (CarrierFields 9))))
-     (map-atom $rows $row (index-atom $row $index))))
+   (let $atoms (carrier-atoms ((0 (CarrierFields 9)) (1 (CarrierFields 9))))
+     (map-atom $atoms $atom (index-atom $atom $index))))
 !(carrier-observe 0)
 !(carrier-observe 1)
-!(let $rows (carrier-rows ((0 (CarrierFields 9)) (1 (CarrierFields 9))))
-   (map-atom $rows $row (size-atom $row)))
+!(let $atoms (carrier-atoms ((0 (CarrierFields 9)) (1 (CarrierFields 9))))
+   (map-atom $atoms $atom (size-atom $atom)))
 !(collapse (carrier-observe 2))
 !(collapse (carrier-observe -1))
 !(collapse (carrier-observe 1.0))

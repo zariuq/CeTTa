@@ -114,20 +114,20 @@ def load_runtime_shapes(
     runtime: schema.Presentation,
 ) -> dict[str, RuntimeShape]:
     shapes: dict[str, RuntimeShape] = {}
-    for row in facts(runtime, "rho-runtime-shape", 5):
-        constructor = symbol(row[0], "runtime constructor")
+    for fact in facts(runtime, "rho-runtime-shape", 5):
+        constructor = symbol(fact[0], "runtime constructor")
         if constructor in shapes:
             raise PlanError(f"duplicate runtime mapping for {constructor}")
         child_count: int | str = (
-            row[3] if isinstance(row[3], int) else symbol(row[3], "child count")
+            fact[3] if isinstance(fact[3], int) else symbol(fact[3], "child count")
         )
         binder_index: int | str = (
-            row[4] if isinstance(row[4], int) else symbol(row[4], "binder index")
+            fact[4] if isinstance(fact[4], int) else symbol(fact[4], "binder index")
         )
         shapes[constructor] = RuntimeShape(
             constructor=constructor,
-            kind=symbol(row[1], "runtime kind"),
-            head=symbol(row[2], "runtime head"),
+            kind=symbol(fact[1], "runtime kind"),
+            head=symbol(fact[2], "runtime head"),
             child_count=child_count,
             binder_index=binder_index,
         )
@@ -185,14 +185,14 @@ def load_abstract_shapes(
     abstract: schema.Presentation,
 ) -> dict[str, AbstractShape]:
     shapes: dict[str, AbstractShape] = {}
-    for row in facts(abstract, "rho-constructor", 3):
-        constructor = symbol(row[0], "abstract constructor")
+    for fact in facts(abstract, "rho-constructor", 3):
+        constructor = symbol(fact[0], "abstract constructor")
         if constructor in shapes:
             raise PlanError(f"duplicate abstract constructor {constructor}")
         shapes[constructor] = AbstractShape(
             constructor,
-            symbol(row[1], f"{constructor} result sort"),
-            decode_abstract_arguments(row[2], f"{constructor} arguments"),
+            symbol(fact[1], f"{constructor} result sort"),
+            decode_abstract_arguments(fact[2], f"{constructor} arguments"),
         )
     if not shapes:
         raise PlanError("abstract signature has no constructors")
@@ -245,16 +245,16 @@ def compile_plan(
             f"{sorted(shapes)} != {sorted(abstract_shapes)}"
         )
     document_sort, variable_sort = projection_sorts(abstract_shapes, shapes)
-    syntax_rows = [
-        row
-        for row in facts(runtime, "rho-runtime-projection-syntax", 10)
-        if symbol(row[0], "projection syntax") == syntax
+    syntax_facts = [
+        fact
+        for fact in facts(runtime, "rho-runtime-projection-syntax", 10)
+        if symbol(fact[0], "projection syntax") == syntax
     ]
-    if len(syntax_rows) != 1:
+    if len(syntax_facts) != 1:
         raise PlanError(f"{syntax}: expected exactly one projection-syntax fact")
-    row = syntax_rows[0]
-    wrappers = decode_list(row[7], f"{syntax} text wrappers")
-    variables = decode_list(row[8], f"{syntax} variable labels")
+    fact = syntax_facts[0]
+    wrappers = decode_list(fact[7], f"{syntax} text wrappers")
+    variables = decode_list(fact[8], f"{syntax} variable labels")
     if not wrappers or not variables:
         raise PlanError(f"{syntax}: empty text-wrapper or variable-label set")
     if len({schema.render(value) for value in wrappers}) != len(wrappers):
@@ -265,7 +265,7 @@ def compile_plan(
     variable_names = {
         symbol(value, f"{syntax} variable label") for value in variables
     }
-    binder_wrapper = symbol(row[9], f"{syntax} binder wrapper")
+    binder_wrapper = symbol(fact[9], f"{syntax} binder wrapper")
     if not variable_names <= wrapper_names:
         raise PlanError(f"{syntax}: variable label is not a text wrapper")
     if binder_wrapper not in wrapper_names:
@@ -444,14 +444,14 @@ def compile_plan(
 
     return (
         schema.Symbol("ptp-plan-v1"),
-        row[1],
-        row[2],
+        fact[1],
+        fact[2],
         schema.Symbol(document_sort),
         schema.Symbol(variable_sort),
-        *row[3:7],
+        *fact[3:7],
         encode_list(wrappers),
         encode_list(variables),
-        row[9],
+        fact[9],
         encode_list(compiled_rules),
     )
 

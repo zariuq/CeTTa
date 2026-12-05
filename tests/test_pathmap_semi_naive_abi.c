@@ -54,18 +54,18 @@ typedef struct {
     SymbolId a;
     SymbolId b;
     SymbolId c;
-    uint64_t rows;
-} RowWitness;
+    uint64_t atom_count;
+} AtomWitness;
 
-static bool check_join_row(const Bindings *bindings, void *ctx_ptr) {
-    RowWitness *ctx = ctx_ptr;
+static bool check_join_atom(const Bindings *bindings, void *ctx_ptr) {
+    AtomWitness *ctx = ctx_ptr;
     Atom *x = bindings_lookup_value_id((Bindings *)bindings, ctx->x).skeleton;
     Atom *y = bindings_lookup_value_id((Bindings *)bindings, ctx->y).skeleton;
     Atom *z = bindings_lookup_value_id((Bindings *)bindings, ctx->z).skeleton;
     assert(x && x->kind == ATOM_SYMBOL && x->sym_id == ctx->a);
     assert(y && y->kind == ATOM_SYMBOL && y->sym_id == ctx->b);
     assert(z && z->kind == ATOM_SYMBOL && z->sym_id == ctx->c);
-    ctx->rows++;
+    ctx->atom_count++;
     return true;
 }
 
@@ -78,7 +78,7 @@ typedef struct {
     VarId to;
     const SymbolId *nodes;
     bool *next;
-    uint64_t rows;
+    uint64_t atom_count;
 } ClosureWitness;
 
 static CettaIndex closure_node_index(const ClosureWitness *ctx,
@@ -90,7 +90,7 @@ static CettaIndex closure_node_index(const ClosureWitness *ctx,
     return UINT64_MAX;
 }
 
-static bool collect_closure_row(const Bindings *bindings, void *ctx_ptr) {
+static bool collect_closure_atom(const Bindings *bindings, void *ctx_ptr) {
     ClosureWitness *ctx = ctx_ptr;
     Atom *from = bindings_lookup_value_id((Bindings *)bindings, ctx->from).skeleton;
     Atom *to = bindings_lookup_value_id((Bindings *)bindings, ctx->to).skeleton;
@@ -105,7 +105,7 @@ static bool collect_closure_row(const Bindings *bindings, void *ctx_ptr) {
     assert(to_idx != UINT64_MAX);
     assert(from_idx < to_idx);
     ctx->next[from_idx * CLOSURE_NODE_COUNT + to_idx] = true;
-    ctx->rows++;
+    ctx->atom_count++;
     return true;
 }
 
@@ -130,8 +130,8 @@ static void run_transitive_closure_gate(
     Atom *patterns[2];
     Space old;
     Space known;
-    uint64_t semi_naive_rows = 0;
-    uint64_t full_rederivation_rows = 0;
+    uint64_t semi_naive_atoms = 0;
+    uint64_t full_rederivation_atoms = 0;
     uint64_t rounds = 0;
 
     for (CettaIndex i = 0; i < CLOSURE_NODE_COUNT; i++) {
@@ -180,20 +180,20 @@ static void run_transitive_closure_gate(
             .to = to_var,
             .nodes = nodes,
             .next = next,
-            .rows = 0,
+            .atom_count = 0,
         };
         Space next_old;
 
         rounds++;
         assert(space_match_backend_visit_conjunction_semi_naive(
             &known, &old, arena, patterns, 2, NULL,
-            collect_closure_row, &witness));
-        semi_naive_rows += witness.rows;
+            collect_closure_atom, &witness));
+        semi_naive_atoms += witness.atom_count;
 
         for (CettaIndex from = 0; from < CLOSURE_NODE_COUNT; from++) {
             for (CettaIndex to = 0; to + 1 < CLOSURE_NODE_COUNT; to++) {
                 if (reached[from * CLOSURE_NODE_COUNT + to])
-                    full_rederivation_rows++;
+                    full_rederivation_atoms++;
             }
         }
 
@@ -228,30 +228,30 @@ static void run_transitive_closure_gate(
             (CLOSURE_NODE_COUNT - 2u) / 2u;
         const uint64_t indexed_queries = test_runtime_stats_counter(
             CETTA_RUNTIME_COUNTER_PATHMAP_INDEXED_QUERY);
-        const uint64_t indexed_rows = test_runtime_stats_counter(
-            CETTA_RUNTIME_COUNTER_PATHMAP_INDEXED_ROW_EMIT);
+        const uint64_t indexed_atoms = test_runtime_stats_counter(
+            CETTA_RUNTIME_COUNTER_PATHMAP_INDEXED_SOLUTION_EMIT);
         assert(bool_matrix_count(reached) == expected_reach);
-        assert(semi_naive_rows == expected_derived);
+        assert(semi_naive_atoms == expected_derived);
         assert(rounds == CLOSURE_NODE_COUNT - 1u);
-        assert(semi_naive_rows * 4u < full_rederivation_rows);
-        if (indexed_queries != rounds || indexed_rows != semi_naive_rows) {
+        assert(semi_naive_atoms * 4u < full_rederivation_atoms);
+        if (indexed_queries != rounds || indexed_atoms != semi_naive_atoms) {
             fprintf(stderr,
                     "unexpected indexed closure stats: queries=%llu/%llu, "
-                    "rows=%llu/%llu\n",
+                    "atoms=%llu/%llu\n",
                     (unsigned long long)indexed_queries,
                     (unsigned long long)rounds,
-                    (unsigned long long)indexed_rows,
-                    (unsigned long long)semi_naive_rows);
+                    (unsigned long long)indexed_atoms,
+                    (unsigned long long)semi_naive_atoms);
         }
         assert(indexed_queries == rounds);
-        assert(indexed_rows == semi_naive_rows);
+        assert(indexed_atoms == semi_naive_atoms);
         printf("PASS: C PathMap closure uses delta frontiers "
-               "(rounds=%llu, indexed-queries=%llu, delta-rows=%llu, "
-               "full-rederive-rows=%llu)\n",
+               "(rounds=%llu, indexed-queries=%llu, delta-atoms=%llu, "
+               "full-rederive-atoms=%llu)\n",
                (unsigned long long)rounds,
                (unsigned long long)indexed_queries,
-               (unsigned long long)semi_naive_rows,
-               (unsigned long long)full_rederivation_rows);
+               (unsigned long long)semi_naive_atoms,
+               (unsigned long long)full_rederivation_atoms);
     }
 
     space_free(&known);
@@ -260,7 +260,7 @@ static void run_transitive_closure_gate(
 
 
 /* Local overlay coordinates must not address the inherited base prefix. */
-static void test_local_overlay_rows(TermUniverse *universe, Arena *arena,
+static void test_local_overlay_atoms(TermUniverse *universe, Arena *arena,
         SymbolId edge, SymbolId a, SymbolId b, SymbolId c) {
     const SpaceEngine engines[] = {SPACE_ENGINE_NATIVE,
         SPACE_ENGINE_NATIVE_CANDIDATE_EXACT, SPACE_ENGINE_PATHMAP};
@@ -292,7 +292,7 @@ typedef struct {
     uint64_t count;
 } ScopedQueryWitness;
 
-static bool scoped_query_row(const Bindings *bindings, void *context) {
+static bool scoped_query_atom(const Bindings *bindings, void *context) {
     ScopedQueryWitness *witness = context;
     BindingValue value = bindings_lookup_value_id((Bindings *)bindings,
                                                   witness->variable);
@@ -315,19 +315,19 @@ static void test_scoped_exact_queries(TermUniverse *universe, Arena *arena,
     CETTA_FRAME_IDENTITY_SCOPE(identity_scope);
     CettaFrameIdentity epoch = cetta_frame_identity_scope_fresh(&identity_scope);
     VarId slot = var_epoch_id(var_id_from_base(99001u), epoch);
-    Atom *variable = atom_var_with_id(arena, "scoped-row", slot);
+    Atom *variable = atom_var_with_id(arena, "scoped-atom", slot);
     Atom *suffix = atom_expr3(arena, atom_symbol_id(arena, edge), variable,
                               atom_symbol_id(arena, c));
     assert(space_match_backend_can_try_visit_bindings_indexed(&space, suffix));
     ScopedQueryWitness witness = {slot, b, 0u};
     assert(space_match_backend_visit_bindings_direct(&space, arena, suffix,
-                                                    scoped_query_row, &witness));
+                                                    scoped_query_atom, &witness));
     assert(witness.count == 2u);
     Atom *prefix = atom_expr3(arena, atom_symbol_id(arena, edge),
                               atom_symbol_id(arena, a), variable);
     witness.count = 0u;
     assert(space_match_backend_visit_bindings_direct(&space, arena, prefix,
-                                                    scoped_query_row, &witness));
+                                                    scoped_query_atom, &witness));
     assert(witness.count == 1u);
 
     /* A repeated complete variable id still means one logical cell. */
@@ -345,9 +345,9 @@ static void test_scoped_exact_queries(TermUniverse *universe, Arena *arena,
     assert(open_id != CETTA_ATOM_ID_NONE);
     space_add_atom_id(&space, open_id);
     assert(space_match_backend_try_visit_bindings_indexed(&space, arena, suffix,
-             scoped_query_row, &witness) == SPACE_MATCH_PULL_VISIT_DECLINED);
+             scoped_query_atom, &witness) == SPACE_MATCH_PULL_VISIT_DECLINED);
     assert(!space_match_backend_visit_bindings_direct(&space, arena, suffix,
-                                                     scoped_query_row, &witness));
+                                                     scoped_query_atom, &witness));
     space_subst_query(&space, arena, suffix, &matches);
     assert(matches.len == 3u);
     smset_free(&matches);
@@ -355,7 +355,7 @@ static void test_scoped_exact_queries(TermUniverse *universe, Arena *arena,
     assert(space_contains_only_exact_atoms(&space));
     witness.count = 0u;
     assert(space_match_backend_visit_bindings_direct(&space, arena, suffix,
-                                                    scoped_query_row, &witness));
+                                                    scoped_query_atom, &witness));
     assert(witness.count == 2u);
 
     /* Ordered observers keep the insertion occurrence view. */
@@ -460,7 +460,7 @@ static void test_auto_source_view(TermUniverse *universe, Arena *arena) {
     smset_free(&matches);
 
     /* Warm candidate indexes must retain both new variable occurrences,
-     * even when their view and the bridge enumerate rows differently. */
+     * even when their view and the bridge enumerate atoms differently. */
     Atom *open = atom_expr3(arena, head,
         atom_var_with_id(arena, "stored", fresh_var_id()), atom_int(arena, 7));
     AtomId open_id = term_universe_store_atom_id(universe, NULL, open);
@@ -518,7 +518,7 @@ int main(int argc, char **argv) {
     Atom *patterns[2];
     Atom *independent_patterns[2];
     uint64_t count = 0;
-    RowWitness witness;
+    AtomWitness witness;
 
     bool automatic = argc == 2 && strcmp(argv[1], "--auto-source-view") == 0;
     assert(argc == 1 || automatic);
@@ -553,7 +553,7 @@ int main(int argc, char **argv) {
     a_sym = symbol_intern_cstr(g_symbols, "a");
     b_sym = symbol_intern_cstr(g_symbols, "b");
     c_sym = symbol_intern_cstr(g_symbols, "c");
-    test_local_overlay_rows(&universe, &arena, edge, a_sym, b_sym, c_sym);
+    test_local_overlay_atoms(&universe, &arena, edge, a_sym, b_sym, c_sym);
     test_scoped_exact_queries(&universe, &arena, edge, a_sym, b_sym, c_sym);
 
     edge_ab = term_universe_store_atom_id(
@@ -576,7 +576,7 @@ int main(int argc, char **argv) {
 
     /*
      * A PathMap direct query returns finalized bindings rather than physical
-     * row indices.  An overlay must therefore honor its frozen visible prefix
+     * atom indices.  An overlay must therefore honor its frozen visible prefix
      * even after the base receives another matching occurrence.
      */
     space_init_with_universe(&overlay_base, &universe);
@@ -619,18 +619,18 @@ int main(int argc, char **argv) {
                 (unsigned long long)count);
     assert(count == 2);
 
-    witness = (RowWitness){
+    witness = (AtomWitness){
         .x = x_var,
         .y = y_var,
         .z = z_var,
         .a = a_sym,
         .b = b_sym,
         .c = c_sym,
-        .rows = 0,
+        .atom_count = 0,
     };
     assert(space_match_backend_visit_conjunction_semi_naive(
-        &known, &old, &arena, patterns, 2, NULL, check_join_row, &witness));
-    assert(witness.rows == 2);
+        &known, &old, &arena, patterns, 2, NULL, check_join_atom, &witness));
+    assert(witness.atom_count == 2);
 
     independent_patterns[0] =
         edge_pattern(&arena, edge, "x", x_var, "same-spelling",
@@ -643,7 +643,7 @@ int main(int argc, char **argv) {
         &known, &old, &arena, independent_patterns, 2, NULL, &count));
     if (count != 8)
         fprintf(stderr,
-                "distinct same-spelling variables aliased: %llu rows\n",
+                "distinct same-spelling variables aliased: %llu atoms\n",
                 (unsigned long long)count);
     assert(count == 8);
 

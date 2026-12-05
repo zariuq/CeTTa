@@ -7,12 +7,12 @@
 #include "stats.h"
 #include "symbol.h"
 
-static Atom *row(Arena *arena, SymbolId head, Atom *first, Atom *second) {
+static Atom *atom(Arena *arena, SymbolId head, Atom *first, Atom *second) {
     Atom *children[] = {atom_symbol_id(arena, head), first, second};
     return atom_expr(arena, children, 3u);
 }
 
-static Atom *row4(Arena *arena, Atom *head, Atom *first, Atom *second, Atom *third) {
+static Atom *atom4(Arena *arena, Atom *head, Atom *first, Atom *second, Atom *third) {
     Atom *children[] = {head, first, second, third};
     return atom_expr(arena, children, 4u);
 }
@@ -121,33 +121,33 @@ static void test_flat_and_captured_readers(TermUniverse *universe, Arena *arena)
     Space space;
     space_init_with_universe(&space, universe);
     space.kind = SPACE_KIND_STACK;
-    SymbolId head = symbol_intern_cstr(g_symbols, "path-index-row");
+    SymbolId head = symbol_intern_cstr(g_symbols, "path-index-atom");
     for (int64_t index = 0; index < 128; index++) {
         /* Positions 7 and 24 carry identical payloads; both must be delivered. */
-        add(&space, row(arena, head, atom_int(arena, index % 17),
+        add(&space, atom(arena, head, atom_int(arena, index % 17),
                          atom_int(arena, index % 17)));
     }
     Atom *correlated = atom_var(arena, "path-correlated");
-    add(&space, row(arena, head, correlated, correlated));
+    add(&space, atom(arena, head, correlated, correlated));
     add(&space, atom_var(arena, "path-whole-variable"));
-    add(&space, row(arena, head, atom_int(arena, 900), atom_float(arena, 7.0)));
-    add(&space, row(arena, head, atom_int(arena, 901), atom_float(arena, 8.0)));
-    add(&space, row(arena, head, atom_int(arena, 902), atom_string(arena, "opaque-to-int")));
+    add(&space, atom(arena, head, atom_int(arena, 900), atom_float(arena, 7.0)));
+    add(&space, atom(arena, head, atom_int(arena, 901), atom_float(arena, 8.0)));
+    add(&space, atom(arena, head, atom_int(arena, 902), atom_string(arena, "opaque-to-int")));
     space_match_native_ensure_trie(&space);
-    Atom *query = row(arena, head, atom_var(arena, "path-output"), atom_int(arena, 7));
+    Atom *query = atom(arena, head, atom_var(arena, "path-output"), atom_int(arena, 7));
     compare_reference(&space, arena, query);
     CettaSpacePathIndexInfo info;
     assert(space_path_indexes_info(&space, &info));
     assert(info.index_count == 1u && info.path_length == 1u);
     assert(info.key_kind == CETTA_SPACE_PATH_NUMBER_KEY);
-    /* The floats are keyed by their values; the correlated row, the whole
+    /* The floats are keyed by their values; the correlated atom, the whole
      * variable and the string stay open. */
-    assert(info.uncertain_rows == 3u && info.keyed_rows == 130u);
+    assert(info.uncertain_occurrences == 3u && info.keyed_occurrences == 130u);
     for (int64_t key = 0; key < 19; key++)
         compare_reference(&space, arena,
-            row(arena, head, atom_var(arena, "path-output"), atom_int(arena, key)));
+            atom(arena, head, atom_var(arena, "path-output"), atom_int(arena, key)));
     /* Correlation remains the matcher's decision even though one field is keyed. */
-    compare_reference(&space, arena, row(arena, head, atom_int(arena, 2), atom_int(arena, 7)));
+    compare_reference(&space, arena, atom(arena, head, atom_int(arena, 2), atom_int(arena, 7)));
 
     CettaIndex *captured = NULL;
     CettaIndex captured_len = space_match_backend_candidates64(&space, query, &captured);
@@ -159,7 +159,7 @@ static void test_flat_and_captured_readers(TermUniverse *universe, Arena *arena)
     assert(position == captured[0]);
     assert(space_occurrence_cursor_clone(&first, &exact));
     assert(space_occurrence_cursor_clone_unstarted(&first, &rewind));
-    add(&space, row(arena, head, atom_int(arena, 10000), atom_int(arena, 7)));
+    add(&space, atom(arena, head, atom_int(arena, 10000), atom_int(arena, 7)));
     assert(!space_occurrence_cursor_clone_unstarted(&first, &(SpaceOccurrenceCursor){0}));
     compare_reference(&space, arena, query);
     uint8_t *removed = calloc((size_t)space_length64(&space), 1u);
@@ -171,12 +171,12 @@ static void test_flat_and_captured_readers(TermUniverse *universe, Arena *arena)
     assert(removed_count == 1u);
     free(removed);
     /* A stable removal carries the index to the surviving coordinates: it
-     * keeps its one keyed field and still accounts for every row, the added
-     * row in and the removed one out, and it answers as the reference does. */
+     * keeps its one keyed field and still accounts for every atom, the added
+     * atom in and the removed one out, and it answers as the reference does. */
     assert(space_path_indexes_info(&space, &info));
     assert(info.index_count == 1u && info.path_length == 1u);
     assert(info.key_kind == CETTA_SPACE_PATH_NUMBER_KEY);
-    assert(info.uncertain_rows + info.keyed_rows == 5u + 128u);
+    assert(info.uncertain_occurrences + info.keyed_occurrences == 5u + 128u);
     compare_reference(&space, arena, query);
     space_occurrence_cursor_release(&first);
     space_free(&space);
@@ -204,40 +204,40 @@ static Atom *nested(Arena *arena, SymbolId wrapper, Atom *leaf, size_t depth) {
     return leaf;
 }
 
-static void test_uncertain_rows_keep_rigid_prefixes(TermUniverse *universe,
+static void test_uncertain_atoms_keep_rigid_prefixes(TermUniverse *universe,
                                                    Arena *arena) {
     Space space;
     space_init_with_universe(&space, universe);
     space.kind = SPACE_KIND_STACK;
-    SymbolId head = symbol_intern_cstr(g_symbols, "prefix-refinement-row");
+    SymbolId head = symbol_intern_cstr(g_symbols, "prefix-refinement-atom");
     SymbolId other = symbol_intern_cstr(g_symbols, "prefix-refinement-other");
     for (int64_t index = 0; index < 128; index++)
-        add(&space, row(arena, head, atom_int(arena, index),
+        add(&space, atom(arena, head, atom_int(arena, index),
                        atom_int(arena, index % 17)));
     Atom *open = atom_var(arena, "prefix-refinement-open");
     for (size_t index = 0u; index < 64u; index++)
-        add(&space, row(arena, other, open, open));
+        add(&space, atom(arena, other, open, open));
     Atom *unknown_head = atom_expr3(arena,
         atom_var(arena, "prefix-refinement-head"), atom_int(arena, 700),
         atom_int(arena, 7));
     add(&space, unknown_head);
     add(&space, atom_var(arena, "prefix-refinement-whole"));
-    add(&space, row(arena, head, open, open));
-    /* A keyed row of another head holds the query's key at the column, but
+    add(&space, atom(arena, head, open, open));
+    /* A keyed atom of another head holds the query's key at the column, but
      * the index keys it by its head too: the query never reads it. */
-    add(&space, row(arena, other, atom_int(arena, 701), atom_int(arena, 7)));
+    add(&space, atom(arena, other, atom_int(arena, 701), atom_int(arena, 7)));
     add(&space, atom_expr3(arena,
         atom_var(arena, "prefix-refinement-open-head"), atom_int(arena, 702),
         atom_var(arena, "prefix-refinement-open-value")));
     space_match_native_ensure_trie(&space);
-    Atom *query = row(arena, head, atom_var(arena, "prefix-refinement-output"),
+    Atom *query = atom(arena, head, atom_var(arena, "prefix-refinement-output"),
                       atom_int(arena, 7));
     CettaIndex *positions = NULL, count = 0u;
     assert(space_path_index_candidates(&space, query, &positions, &count));
     assert(count == 12u);
-    /* Eight matching ground occurrences, then the variable-headed row, the
-     * whole-row variable, the correlated row of the right constructor and
-     * the variable-headed row open at the column, which matches. */
+    /* Eight matching ground occurrences, then the variable-headed atom, the
+     * whole-atom variable, the correlated atom of the right constructor and
+     * the variable-headed atom open at the column, which matches. */
     for (CettaIndex index = 0u; index < 8u; index++)
         assert(positions[index] == 7u + 17u * index);
     assert(positions[8] == 192u && positions[9] == 193u && positions[10] == 194u);
@@ -247,27 +247,27 @@ static void test_uncertain_rows_keep_rigid_prefixes(TermUniverse *universe,
         assert(positions[index] != 195u);
     free(positions);
     compare_reference(&space, arena, query);
-    /* A variable query head cannot refute the other constructor's rows. */
+    /* A variable query head cannot refute the other constructor's atoms. */
     compare_reference(&space, arena, atom_expr3(arena,
         atom_var(arena, "prefix-refinement-query-head"),
         atom_var(arena, "prefix-refinement-output"), atom_int(arena, 7)));
     space_free(&space);
-    puts("PASS: uncertain path rows retain variable heads and correlations; rigid outer clashes avoid canonical matching");
+    puts("PASS: uncertain path atoms retain variable heads and correlations; rigid outer clashes avoid canonical matching");
 }
 
 static void test_nested_prefix_admission(TermUniverse *universe, Arena *arena) {
     Space space;
     space_init_with_universe(&space, universe);
     space.kind = SPACE_KIND_STACK;
-    SymbolId head = symbol_intern_cstr(g_symbols, "path-bound-prefix-row");
+    SymbolId head = symbol_intern_cstr(g_symbols, "path-bound-prefix-atom");
     SymbolId wrapper = symbol_intern_cstr(g_symbols, "path-bound-prefix-wrapper");
     for (int64_t index = 0; index < 24; index++)
-        add(&space, row(arena, head,
+        add(&space, atom(arena, head,
             nested(arena, wrapper, atom_int(arena, index), 257u),
             atom_int(arena, index % 5)));
     add(&space, atom_var(arena, "path-bound-prefix-whole"));
     space_match_native_ensure_trie(&space);
-    Atom *query = row(arena, head,
+    Atom *query = atom(arena, head,
         nested(arena, wrapper, atom_int(arena, 7), 257u),
         atom_var(arena, "path-bound-prefix-output"));
     assert(space_path_index_may_select(query));
@@ -275,14 +275,14 @@ static void test_nested_prefix_admission(TermUniverse *universe, Arena *arena) {
     CettaSpacePathIndexInfo info;
     assert(space_path_indexes_info(&space, &info));
     assert(info.path_length == 1u && info.key_kind == CETTA_SPACE_PATH_TERM_KEY &&
-           info.uncertain_rows == 1u);
-    query = row(arena, head,
+           info.uncertain_occurrences == 1u);
+    query = atom(arena, head,
         nested(arena, wrapper, atom_var(arena, "path-nested-prefix-output"), 257u),
         atom_int(arena, 2));
     assert(space_path_index_may_select(query));
     compare_reference(&space, arena, query);
     assert(space_path_indexes_info(&space, &info));
-    assert(info.path_length == 1u && info.uncertain_rows == 1u);
+    assert(info.path_length == 1u && info.uncertain_occurrences == 1u);
     space_free(&space);
     puts("PASS: bound nested prefixes use primary access; nested variables admit later rigid coordinates");
 }
@@ -291,45 +291,45 @@ static void test_nested_paths(TermUniverse *universe, Arena *arena) {
     Space space;
     space_init_with_universe(&space, universe);
     space.kind = SPACE_KIND_STACK;
-    SymbolId head = symbol_intern_cstr(g_symbols, "path-nested-row");
+    SymbolId head = symbol_intern_cstr(g_symbols, "path-nested-atom");
     SymbolId wrapper = symbol_intern_cstr(g_symbols, "path-wrapper");
     SymbolId selected = symbol_intern_cstr(g_symbols, "path-selected");
     SymbolId rejected = symbol_intern_cstr(g_symbols, "path-rejected");
     enum { DEPTH = 257 };
     for (int64_t index = 0; index < 24; index++)
-        add(&space, row(arena, head, atom_int(arena, index), nested(arena, wrapper,
+        add(&space, atom(arena, head, atom_int(arena, index), nested(arena, wrapper,
             atom_symbol_id(arena, index % 8 == 0 ? selected : rejected), DEPTH)));
-    add(&space, row(arena, head, atom_int(arena, 25), atom_var(arena, "path-open-prefix")));
+    add(&space, atom(arena, head, atom_int(arena, 25), atom_var(arena, "path-open-prefix")));
     add(&space, atom_var(arena, "path-nested-whole"));
     Atom *list_items[] = {atom_symbol_id(arena, head), atom_int(arena, 30),
         nested(arena, wrapper, atom_symbol_id(arena, selected), DEPTH)};
     add(&space, atom_list(arena, list_items, 3u));
     space_match_native_ensure_trie(&space);
-    Atom *query = row(arena, head, atom_var(arena, "path-nested-output"),
+    Atom *query = atom(arena, head, atom_var(arena, "path-nested-output"),
         nested(arena, wrapper, atom_symbol_id(arena, selected), DEPTH));
     compare_reference(&space, arena, query);
     CettaSpacePathIndexInfo info;
     /* A ground term after a variable has one structural key however deep.
-     * The row open there, the whole variable
+     * The atom open there, the whole variable
      * and the list carrier stay open. */
     assert(space_path_indexes_info(&space, &info));
     assert(info.path_length == 1u && info.key_kind == CETTA_SPACE_PATH_TERM_KEY &&
-           info.uncertain_rows == 3u);
+           info.uncertain_occurrences == 3u);
     /* A rigid constructor is also a usable coordinate when it has no children. */
     for (int64_t index = 0; index < 24; index++) {
         Atom *child = atom_symbol_id(arena, index % 8 == 0 ? selected : rejected);
-        add(&space, row(arena, head, atom_int(arena, index), atom_expr(arena, &child, 1u)));
+        add(&space, atom(arena, head, atom_int(arena, index), atom_expr(arena, &child, 1u)));
     }
     Atom *child = atom_symbol_id(arena, selected);
-    compare_reference(&space, arena, row(arena, head, atom_var(arena, "head-output"),
+    compare_reference(&space, arena, atom(arena, head, atom_var(arena, "head-output"),
                                        atom_expr(arena, &child, 1u)));
     assert(space_path_indexes_info(&space, &info));
     assert(info.index_count == 2u && info.path_length == 2u);
     /* Integer leaves use the same whole-term coordinate as symbolic trees. */
     for (int64_t index = 0; index < 24; index++)
-        add(&space, row(arena, head, atom_int(arena, 100 + index),
+        add(&space, atom(arena, head, atom_int(arena, 100 + index),
             nested(arena, wrapper, atom_int(arena, index % 8), DEPTH)));
-    compare_reference(&space, arena, row(arena, head, atom_var(arena, "deep-output"),
+    compare_reference(&space, arena, atom(arena, head, atom_var(arena, "deep-output"),
         nested(arena, wrapper, atom_int(arena, 3), DEPTH)));
     assert(space_path_indexes_info(&space, &info));
     /* Reuse the whole-term index; the newest created index remains the
@@ -338,17 +338,17 @@ static void test_nested_paths(TermUniverse *universe, Arena *arena) {
     space_free(&space);
 }
 
-static void test_unrelated_rows(TermUniverse *universe, Arena *arena, CettaCount rows) {
+static void test_unrelated_atoms(TermUniverse *universe, Arena *arena, CettaCount atom_count) {
     Space space;
     space_init_with_universe(&space, universe);
     space.kind = SPACE_KIND_STACK;
-    SymbolId head = symbol_intern_cstr(g_symbols, "path-scaled-row");
-    for (CettaIndex index = 0u; index < rows; index++)
-        add(&space, row(arena, head, atom_int(arena, (int64_t)index),
+    SymbolId head = symbol_intern_cstr(g_symbols, "path-scaled-atom");
+    for (CettaIndex index = 0u; index < atom_count; index++)
+        add(&space, atom(arena, head, atom_int(arena, (int64_t)index),
             atom_int(arena, index < 3u ? 42 : (int64_t)(1000u + index))));
     add(&space, atom_var(arena, "scaled-whole-variable"));
     space_match_native_ensure_trie(&space);
-    Atom *query = row(arena, head, atom_var(arena, "scaled-output"), atom_int(arena, 42));
+    Atom *query = atom(arena, head, atom_var(arena, "scaled-output"), atom_int(arena, 42));
     compare_reference(&space, arena, query);
 #if CETTA_BUILD_WITH_RUNTIME_STATS
     CettaRuntimeStats before, after;
@@ -358,27 +358,27 @@ static void test_unrelated_rows(TermUniverse *universe, Arena *arena, CettaCount
         CettaIndex *positions = NULL, count = 0u;
         assert(space_path_index_candidates(&space, query, &positions, &count));
         assert(count == 4u && positions[0] == 0u && positions[1] == 1u &&
-               positions[2] == 2u && positions[3] == rows);
+               positions[2] == 2u && positions[3] == atom_count);
         free(positions);
     }
 #if CETTA_BUILD_WITH_RUNTIME_STATS
     cetta_runtime_stats_snapshot(&after);
-    assert(after.counters[CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_BUILD_ROW] ==
-           before.counters[CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_BUILD_ROW]);
+    assert(after.counters[CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_BUILD_OCCURRENCE] ==
+           before.counters[CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_BUILD_OCCURRENCE]);
     assert(after.counters[CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_CANDIDATE] -
            before.counters[CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_CANDIDATE] == 48u);
 #endif
     CettaSpacePathIndexInfo info;
     assert(space_path_indexes_info(&space, &info));
-    printf("PASS: path index %llu rows; 12 lookups retain 4 occurrence candidates; %zu bytes\n",
-           (unsigned long long)rows, info.retained_bytes);
+    printf("PASS: path index %llu atoms; 12 lookups retain 4 occurrence candidates; %zu bytes\n",
+           (unsigned long long)atom_count, info.retained_bytes);
     space_free(&space);
 }
 
 /* A flat shape that binds two columns after its variable reads the shorter
  * posting.  The constant relation column is indexed first; once its lookups
- * have read as many rows as a build reads, the object column they vary is
- * indexed over the shape's head and serves them.  Rows open at either
+ * have read as many atoms as a build reads, the object column they vary is
+ * indexed over the shape's head and serves them.  Atoms open at either
  * column, a variable head, another head and a whole variable stay
  * candidates wherever they may match, through removals and adds.  A shape
  * whose first column already selects builds nothing more. */
@@ -386,7 +386,7 @@ static void test_shortest_column(TermUniverse *universe, Arena *arena) {
     Space space;
     space_init_with_universe(&space, universe);
     space.kind = SPACE_KIND_STACK;
-    Atom *head = atom_symbol_id(arena, symbol_intern_cstr(g_symbols, "column-choice-row"));
+    Atom *head = atom_symbol_id(arena, symbol_intern_cstr(g_symbols, "column-choice-atom"));
     Atom *relations[4];
     for (int index = 0; index < 4; index++) {
         char name[32];
@@ -394,19 +394,19 @@ static void test_shortest_column(TermUniverse *universe, Arena *arena) {
         relations[index] = atom_symbol_id(arena, symbol_intern_cstr(g_symbols, name));
     }
     Atom *selected = relations[1];
-    /* Object k's rows are k, k + 203, ...: one of each relation. */
+    /* Object k's atoms are k, k + 203, ...: one of each relation. */
     for (int64_t index = 0; index < 800; index++)
-        add(&space, row4(arena, head, atom_int(arena, index), relations[index % 4],
+        add(&space, atom4(arena, head, atom_int(arena, index), relations[index % 4],
                          atom_int(arena, index % 203)));
     Atom *correlated = atom_var(arena, "column-choice-correlated");
-    add(&space, row4(arena, head, atom_int(arena, 900), selected,
+    add(&space, atom4(arena, head, atom_int(arena, 900), selected,
                      atom_var(arena, "column-choice-open-object")));
-    add(&space, row4(arena, head, atom_int(arena, 901),
+    add(&space, atom4(arena, head, atom_int(arena, 901),
                      atom_var(arena, "column-choice-open-relation"), atom_int(arena, 7)));
-    add(&space, row4(arena, head, correlated, selected, correlated));
-    add(&space, row4(arena, atom_var(arena, "column-choice-open-head"),
+    add(&space, atom4(arena, head, correlated, selected, correlated));
+    add(&space, atom4(arena, atom_var(arena, "column-choice-open-head"),
                      atom_int(arena, 902), selected, atom_int(arena, 7)));
-    add(&space, row4(arena, atom_symbol_id(arena, symbol_intern_cstr(g_symbols,
+    add(&space, atom4(arena, atom_symbol_id(arena, symbol_intern_cstr(g_symbols,
                          "column-choice-other")), atom_int(arena, 903), selected,
                      atom_int(arena, 7)));
     add(&space, atom_var(arena, "column-choice-whole"));
@@ -414,21 +414,21 @@ static void test_shortest_column(TermUniverse *universe, Arena *arena) {
     Atom *output = atom_var(arena, "column-choice-output");
     for (int64_t object = 0; object < 203; object++)
         compare_reference(&space, arena,
-            row4(arena, head, output, selected, atom_int(arena, object)));
+            atom4(arena, head, output, selected, atom_int(arena, object)));
     CettaSpacePathIndexInfo info;
     assert(space_path_indexes_info(&space, &info));
     assert(info.index_count == 2u);
-    /* Object 7's four rows and the row open at its relation, the variable
-     * head and the whole variable, and the two rows of the head open at the
+    /* Object 7's four atoms and the atom open at its relation, the variable
+     * head and the whole variable, and the two atoms of the head open at the
      * object; the relation column would offer over two hundred. */
-    Atom *query = row4(arena, head, output, selected, atom_int(arena, 7));
+    Atom *query = atom4(arena, head, output, selected, atom_int(arena, 7));
     CettaIndex *positions = NULL, count = 0u;
     assert(space_path_index_candidates(&space, query, &positions, &count));
     assert(count == 9u);
     free(positions);
-    /* A variable head reads only indexes over every row. */
+    /* A variable head reads only indexes over every atom. */
     for (int64_t object = 0; object < 24; object++)
-        compare_reference(&space, arena, row4(arena,
+        compare_reference(&space, arena, atom4(arena,
             atom_var(arena, "column-choice-query-head"), output, selected,
             atom_int(arena, object)));
     uint8_t *removed = calloc((size_t)space_length64(&space), 1u);
@@ -441,13 +441,13 @@ static void test_shortest_column(TermUniverse *universe, Arena *arena) {
     free(removed);
     for (int64_t object = 0; object < 203; object += 5)
         compare_reference(&space, arena,
-            row4(arena, head, output, selected, atom_int(arena, object)));
+            atom4(arena, head, output, selected, atom_int(arena, object)));
     for (int64_t index = 0; index < 40; index++)
-        add(&space, row4(arena, head, atom_int(arena, 1000 + index), selected,
+        add(&space, atom4(arena, head, atom_int(arena, 1000 + index), selected,
                          atom_int(arena, index)));
     for (int64_t object = 0; object < 40; object++)
         compare_reference(&space, arena,
-            row4(arena, head, output, selected, atom_int(arena, object)));
+            atom4(arena, head, output, selected, atom_int(arena, object)));
     space_free(&space);
 
     Space selective;
@@ -456,7 +456,7 @@ static void test_shortest_column(TermUniverse *universe, Arena *arena) {
     Atom *keyed = atom_symbol_id(arena, symbol_intern_cstr(g_symbols, "column-choice-keyed"));
     Atom *tag = atom_symbol_id(arena, symbol_intern_cstr(g_symbols, "column-choice-tag"));
     for (int64_t index = 0; index < 800; index++)
-        add(&selective, row4(arena, keyed, atom_int(arena, index),
+        add(&selective, atom4(arena, keyed, atom_int(arena, index),
                              atom_int(arena, index % 400), tag));
     space_match_native_ensure_trie(&selective);
     /* A pre-existing trie makes the space warm even when no cold scans
@@ -467,7 +467,7 @@ static void test_shortest_column(TermUniverse *universe, Arena *arena) {
         CettaRuntimeStats before, after;
         cetta_runtime_stats_snapshot(&before);
 #endif
-        Atom *pattern = row4(arena, keyed, output, atom_int(arena, 7), tag);
+        Atom *pattern = atom4(arena, keyed, output, atom_int(arena, 7), tag);
         uint64_t matches = 0u;
         CettaIndex examined = 0u;
         if (contextual) {
@@ -492,62 +492,62 @@ static void test_shortest_column(TermUniverse *universe, Arena *arena) {
     for (int64_t repeat = 0; repeat < 2; repeat++) {
         for (int64_t value = 0; value < 400; value++)
             compare_reference(&selective, arena,
-                row4(arena, keyed, output, atom_int(arena, value), tag));
+                atom4(arena, keyed, output, atom_int(arena, value), tag));
     }
     assert(space_path_indexes_info(&selective, &info));
     assert(info.index_count == 1u);
     space_free(&selective);
-    puts("PASS: a flat shape reads its shortest column; its varied column is built once its lookups have read a build's rows");
+    puts("PASS: a flat shape reads its shortest column; its varied column is built once its lookups have read a build's atoms");
 }
 
 /* A pattern that binds a prefix after its head reads the index of that
- * prefix, where the trie would hold every row of the space: lookups bound
- * on one and on two leading columns answer as a full scan does, with rows
- * open in the prefix, rows of another head, a variable head and a whole
+ * prefix, where the trie would hold every atom of the space: lookups bound
+ * on one and on two leading columns answer as a full scan does, with atoms
+ * open in the prefix, atoms of another head, a variable head and a whole
  * variable among them, through removals and adds, and counted.  No trie is
  * built; once one is, the prefix indexes it supersedes are retired. */
 static void test_bound_prefix(TermUniverse *universe, Arena *arena) {
     Space space;
     space_init_with_universe(&space, universe);
     space.kind = SPACE_KIND_STACK;
-    Atom *head = atom_symbol_id(arena, symbol_intern_cstr(g_symbols, "prefix-row"));
+    Atom *head = atom_symbol_id(arena, symbol_intern_cstr(g_symbols, "prefix-atom"));
     Atom *other = atom_symbol_id(arena, symbol_intern_cstr(g_symbols, "prefix-other"));
     for (int64_t index = 0; index < 600; index++)
-        add(&space, row4(arena, head, atom_int(arena, index % 30),
+        add(&space, atom4(arena, head, atom_int(arena, index % 30),
                          atom_int(arena, index % 7), atom_int(arena, index)));
-    add(&space, row4(arena, head, atom_var(arena, "prefix-open-first"),
+    add(&space, atom4(arena, head, atom_var(arena, "prefix-open-first"),
                      atom_int(arena, 3), atom_int(arena, 900)));
-    add(&space, row4(arena, head, atom_int(arena, 4),
+    add(&space, atom4(arena, head, atom_int(arena, 4),
                      atom_var(arena, "prefix-open-second"), atom_int(arena, 901)));
-    add(&space, row4(arena, head, atom_int(arena, 4), atom_float(arena, 3.0),
+    add(&space, atom4(arena, head, atom_int(arena, 4), atom_float(arena, 3.0),
                      atom_int(arena, 902)));
-    add(&space, row4(arena, atom_var(arena, "prefix-open-head"), atom_int(arena, 4),
+    add(&space, atom4(arena, atom_var(arena, "prefix-open-head"), atom_int(arena, 4),
                      atom_int(arena, 3), atom_int(arena, 903)));
-    add(&space, row4(arena, other, atom_int(arena, 4), atom_int(arena, 3),
+    add(&space, atom4(arena, other, atom_int(arena, 4), atom_int(arena, 3),
                      atom_int(arena, 904)));
     add(&space, atom_var(arena, "prefix-whole"));
     Atom *output = atom_var(arena, "prefix-output");
     /* Spend the one-shot allowance as cold scans, then read by indexes. */
     for (int64_t first = 0; first < 30; first++) {
         compare_reference(&space, arena,
-            row4(arena, head, atom_int(arena, first), output,
+            atom4(arena, head, atom_int(arena, first), output,
                  atom_var(arena, "prefix-rest")));
         for (int64_t second = 0; second < 7; second++)
             compare_reference(&space, arena,
-                row4(arena, head, atom_int(arena, first), atom_int(arena, second),
+                atom4(arena, head, atom_int(arena, first), atom_int(arena, second),
                      output));
     }
     assert(!space.match_backend.native.match_trie);
     CettaIndex *positions = NULL, count = 0u;
-    Atom *query = row4(arena, head, atom_int(arena, 4), atom_int(arena, 3), output);
+    Atom *query = atom4(arena, head, atom_int(arena, 4), atom_int(arena, 3), output);
     assert(space_path_index_prefix_candidates(&space, query, false, &positions, &count));
-    /* The rows of (4 3): 600 / 210 of them, and the rows open in the
+    /* The atoms of (4 3): 600 / 210 of them, and the atoms open in the
      * prefix or holding a float there, the variable head and the whole
-     * variable; never the other head's row. */
+     * variable; never the other head's atom. */
     for (CettaIndex next = 0u; next < count; next++)
         assert(space_get_atom_id_at64(&space, positions[next]) !=
                term_universe_lookup_atom_id(universe,
-                   row4(arena, other, atom_int(arena, 4), atom_int(arena, 3),
+                   atom4(arena, other, atom_int(arena, 4), atom_int(arena, 3),
                         atom_int(arena, 904))));
     assert(count <= 3u + 6u);
     free(positions);
@@ -569,11 +569,11 @@ static void test_bound_prefix(TermUniverse *universe, Arena *arena) {
         space_length64(&space), &removed_count));
     free(removed);
     for (int64_t index = 0; index < 60; index++)
-        add(&space, row4(arena, head, atom_int(arena, index % 30),
+        add(&space, atom4(arena, head, atom_int(arena, index % 30),
                          atom_int(arena, 3), atom_int(arena, 1000 + index)));
     for (int64_t first = 0; first < 30; first += 3)
         compare_reference(&space, arena,
-            row4(arena, head, atom_int(arena, first), atom_int(arena, 3), output));
+            atom4(arena, head, atom_int(arena, first), atom_int(arena, 3), output));
     CettaSpacePathIndexInfo info;
     assert(space_path_indexes_info(&space, &info));
     space_match_native_ensure_trie(&space);
@@ -581,7 +581,7 @@ static void test_bound_prefix(TermUniverse *universe, Arena *arena) {
     assert(!space_path_indexes_info(&space, &info) ||
            info.key_kind != CETTA_SPACE_PATH_PREFIX_KEY);
     compare_reference(&space, arena,
-        row4(arena, head, atom_int(arena, 4), atom_int(arena, 3), output));
+        atom4(arena, head, atom_int(arena, 4), atom_int(arena, 3), output));
     space_free(&space);
     puts("PASS: a bound prefix reads its index, not the trie, and answers as a scan does");
 }
@@ -598,35 +598,35 @@ static void test_cold_candidates(TermUniverseStoreFormat format) {
     term_universe_set_persistent_arena(&universe, &persistent);
     Space descriptor_space;
     space_init_with_universe(&descriptor_space, &universe);
-    SymbolId head = symbol_intern_cstr(g_symbols, "cold-record-row");
+    SymbolId head = symbol_intern_cstr(g_symbols, "cold-record-atom");
     SymbolId other = symbol_intern_cstr(g_symbols, "cold-record-other");
     Atom *correlated = atom_var(arena, "cold-correlated");
     Atom *nested_children[] = {atom_symbol_id(arena, other), correlated};
     Atom *short_children[] = {atom_symbol_id(arena, head), atom_int(arena, 7)};
-    Atom *duplicate = row(arena, head, atom_int(arena, 2), atom_int(arena, 7));
+    Atom *duplicate = atom(arena, head, atom_int(arena, 2), atom_int(arena, 7));
     Atom *terms[] = {
-        duplicate, row(arena, head, atom_int(arena, 3), atom_int(arena, 8)),
-        duplicate, row(arena, head, correlated, correlated),
+        duplicate, atom(arena, head, atom_int(arena, 3), atom_int(arena, 8)),
+        duplicate, atom(arena, head, correlated, correlated),
         atom_var(arena, "cold-whole-variable"),
-        row(arena, head, atom_int(arena, 4), atom_float(arena, 7.0)),
-        row(arena, head, atom_int(arena, 5), atom_bool(arena, true)),
-        row(arena, head, atom_int(arena, 6), atom_string(arena, "cold-string")),
-        row(arena, head, atom_int(arena, 9), atom_symbol_id(arena, other)),
-        row(arena, head, atom_expr(arena, nested_children, 2u), atom_int(arena, 7)),
-        row(arena, other, atom_int(arena, 2), atom_int(arena, 7)),
+        atom(arena, head, atom_int(arena, 4), atom_float(arena, 7.0)),
+        atom(arena, head, atom_int(arena, 5), atom_bool(arena, true)),
+        atom(arena, head, atom_int(arena, 6), atom_string(arena, "cold-string")),
+        atom(arena, head, atom_int(arena, 9), atom_symbol_id(arena, other)),
+        atom(arena, head, atom_expr(arena, nested_children, 2u), atom_int(arena, 7)),
+        atom(arena, other, atom_int(arena, 2), atom_int(arena, 7)),
         atom_symbol_id(arena, head), atom_int(arena, 7),
         atom_expr(arena, short_children, 2u),
-        row(arena, head, atom_space(arena, &descriptor_space), atom_int(arena, 7)),
+        atom(arena, head, atom_space(arena, &descriptor_space), atom_int(arena, 7)),
     };
     Atom *output = atom_var(arena, "cold-output");
     Atom *queries[] = {
-        row(arena, head, output, atom_int(arena, 7)),
-        row(arena, head, atom_int(arena, 2), atom_int(arena, 7)),
-        row(arena, head, output, atom_float(arena, 7.0)),
-        row(arena, head, output, atom_bool(arena, true)),
-        row(arena, head, output, atom_string(arena, "cold-string")),
-        row(arena, head, output, atom_symbol_id(arena, other)),
-        row(arena, head, output, atom_int(arena, 900)),
+        atom(arena, head, output, atom_int(arena, 7)),
+        atom(arena, head, atom_int(arena, 2), atom_int(arena, 7)),
+        atom(arena, head, output, atom_float(arena, 7.0)),
+        atom(arena, head, output, atom_bool(arena, true)),
+        atom(arena, head, output, atom_string(arena, "cold-string")),
+        atom(arena, head, output, atom_symbol_id(arena, other)),
+        atom(arena, head, output, atom_int(arena, 900)),
     };
     for (size_t query_index = 0u;
          query_index < sizeof(queries) / sizeof(queries[0]); query_index++) {
@@ -670,17 +670,17 @@ static void test_captured_head_projection(TermUniverse *universe, Arena *arena) 
         space_init_with_universe(&space, universe);
         space_init_with_universe(&replacement, universe);
         for (unsigned i = 0u; i < 200u; i++)
-            add(&space, row(arena, noise, atom_int(arena, i), atom_int(arena, i)));
-        Atom *duplicate = row(arena, chosen, atom_int(arena, 1), atom_int(arena, 2));
+            add(&space, atom(arena, noise, atom_int(arena, i), atom_int(arena, i)));
+        Atom *duplicate = atom(arena, chosen, atom_int(arena, 1), atom_int(arena, 2));
         Atom *bare = atom_symbol_id(arena, chosen);
-        Atom *short_row = atom_expr2(arena, bare, atom_int(arena, 3));
-        Atom *removed = row(arena, chosen, atom_int(arena, 9), atom_int(arena, 9));
+        Atom *short_atom = atom_expr2(arena, bare, atom_int(arena, 3));
+        Atom *removed = atom(arena, chosen, atom_int(arena, 9), atom_int(arena, 9));
         add(&space, duplicate);add(&space, duplicate);
-        add(&space, bare);add(&space, short_row);add(&space, removed);
+        add(&space, bare);add(&space, short_atom);add(&space, removed);
         assert(space_remove(&space, removed));
         SpaceHeadSnapshot saved;
         assert(space_head_snapshot_init(&space, &saved));
-        assert(saved.rows.ceiling >= 204u);
+        assert(saved.cursor.ceiling >= 204u);
         if (mutation == 0u)
             add(&space, removed);
         else if (mutation == 1u)
@@ -695,7 +695,7 @@ static void test_captured_head_projection(TermUniverse *universe, Arena *arena) 
             SpaceOccurrenceCursor selected;
             SymbolId heads[] = {chosen, chosen};
             assert(space_head_snapshot_select(&saved, heads, 2u, &selected));
-            Atom *expected[] = {duplicate, duplicate, bare, short_row};
+            Atom *expected[] = {duplicate, duplicate, bare, short_atom};
             for (size_t i = 0u; i < 4u; i++) {
                 Atom *actual;
                 assert(space_occurrence_cursor_next(&selected, NULL, &actual) == SPACE_OCCURRENCE_CURSOR_ITEM);
@@ -712,11 +712,11 @@ static void test_captured_head_projection(TermUniverse *universe, Arena *arena) 
 }
 
 /* A native payload must not turn a selective ground argument into an
- * every-row posting. The key's common constructor prefix is deliberately
+ * every-atom posting. The key's common constructor prefix is deliberately
  * longer than the trie's token window. */
 static void test_image_whole_term_keys(TermUniverse *universe, Arena *arena) {
     const CettaCount sizes[] = {1000u, 4000u};
-    SymbolId head = symbol_intern_cstr(g_symbols, "opaque-key-row");
+    SymbolId head = symbol_intern_cstr(g_symbols, "opaque-key-atom");
     Atom *node = atom_symbol(arena, "Node");
     for (size_t opaque = 0u; opaque < 2u; opaque++) {
         for (size_t size = 0u; size < sizeof(sizes) / sizeof(sizes[0]); size++) {
@@ -731,11 +731,11 @@ static void test_image_whole_term_keys(TermUniverse *universe, Arena *arena) {
                                       atom_int(arena, (int64_t)i));
                 for (size_t depth = 0u; depth < 30u; depth++)
                     key = atom_expr2(arena, node, key);
-                add(&space, row(arena, head, key, payload));
+                add(&space, atom(arena, head, key, payload));
                 if (i == 777u)
                     wanted = key;
             }
-            Atom *pattern = row(arena, head, wanted, atom_var(arena, "value"));
+            Atom *pattern = atom(arena, head, wanted, atom_var(arena, "value"));
             CettaIndex *candidates = NULL, count = 0u;
             assert(space_path_index_lead_candidates(&space, pattern, true,
                                                     &candidates, &count));
@@ -751,7 +751,7 @@ static void test_image_whole_term_keys(TermUniverse *universe, Arena *arena) {
             space_free(&descriptor);
         }
     }
-    puts("PASS: plain and image rows select one whole-term key among 1000 and 4000 common-prefix rows");
+    puts("PASS: plain and image atoms select one whole-term key among 1000 and 4000 common-prefix atoms");
 }
 
 int main(void) {
@@ -774,11 +774,11 @@ int main(void) {
     test_cold_candidates(TERM_UNIVERSE_STORE_FORMAT_COMPACT32_V1);
     test_cold_candidates(TERM_UNIVERSE_STORE_FORMAT_WIDE64_V1);
     test_flat_and_captured_readers(&universe, &scratch);
-    test_uncertain_rows_keep_rigid_prefixes(&universe, &scratch);
+    test_uncertain_atoms_keep_rigid_prefixes(&universe, &scratch);
     test_nested_prefix_admission(&universe, &scratch);
     test_nested_paths(&universe, &scratch);
-    test_unrelated_rows(&universe, &scratch, 1024u);
-    test_unrelated_rows(&universe, &scratch, 2048u);
+    test_unrelated_atoms(&universe, &scratch, 1024u);
+    test_unrelated_atoms(&universe, &scratch, 2048u);
     test_shortest_column(&universe, &scratch);
     test_bound_prefix(&universe, &scratch);
     test_captured_head_projection(&universe, &scratch);

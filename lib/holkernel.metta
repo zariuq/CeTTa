@@ -1,4 +1,5 @@
-; HOL Light kernel (compiled HOLLightKernel.module by default; test-only oracle via HOL_KERNEL=diff|native-oracle).
+; HOL Light kernel (compiled HOLLightKernel.module by default; the hand-written kernel runs beside it with
+; --check kernel.hol=checked, or alone with kernel.hol=fast, for tests).
 ; Import with (import! &self holkernel).
 ; Sessions default to standard axioms; (hol:kernel open) explicitly allows user axioms.
 ; Checking does not record derivations; (hol:kernel standard record) retains them for export.

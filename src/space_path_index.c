@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* A key's rows: 24 bytes a key.  The capacity of `many` is 0 or a power
+/* A key's occurrences: 24 bytes a key.  The capacity of `many` is 0 or a power
  * of two, kept as its logarithm plus one beside the length. */
 typedef struct {
     uint64_t key;
@@ -18,12 +18,12 @@ typedef struct {
     } positions;
 } PathPosting;
 
-/* An index of one kind of key at one path holds every row of the space.  A
- * headed index serves the queries a symbol heads: it files a row a symbol
- * heads under that symbol, the row's length and its key at the path, mixed
- * into the one key it places, so a query reads the rows of its own head and
+/* An index of one kind of key at one path holds every occurrence of the space.  A
+ * headed index serves the queries a symbol heads: it files an occurrence a symbol
+ * heads under that symbol, the occurrence's length and its key at the path, mixed
+ * into the one key it places, so a query reads the occurrences of its own head and
  * length that hold its key, whatever other heads hold it.  An unheaded
- * index files every row by its key at the path alone and serves the other
+ * index files every occurrence by its key at the path alone and serves the other
  * queries: a variable, a number, a string or an expression at their head. */
 struct CettaSpacePathIndex {
     CettaSpacePathIndex *next, *previous;
@@ -42,12 +42,12 @@ struct CettaSpacePathIndex {
      * placed: an integer field's key is the value itself, which a program
      * chooses, and the placement hash is public and invertible. */
     uint64_t placement;
-    /* The open rows every query reads, each refuted by the matcher: in a
-     * headed index the rows any head may meet (a variable, a variable head,
-     * a private carrier, a row it cannot read); in an unheaded one every
-     * row open at the path. */
+    /* The open occurrences every query reads, each refuted by the matcher: in a
+     * headed index the occurrences any head may meet (a variable, a variable head,
+     * a private carrier, an occurrence it cannot read); in an unheaded one every
+     * occurrence open at the path. */
     PathPosting uncertain;
-    /* In a headed index, the rows a symbol heads that are open at the
+    /* In a headed index, the occurrences a symbol heads that are open at the
      * path, kept by that head: a query reads only its own head's. */
     PathPosting *uncertain_heads;
     size_t uncertain_head_cap, uncertain_head_len;
@@ -75,18 +75,18 @@ typedef struct CettaSpacePathDirectory {
 
 enum { PATH_CACHE_FLOOR = 64u * 1024u };
 
-static size_t path_scaled_budget(CettaCount rows, size_t unit, size_t floor) {
-    return rows > (SIZE_MAX - floor) / unit ? SIZE_MAX : floor + (size_t)rows * unit;
+static size_t path_scaled_budget(CettaCount occurrence_count, size_t unit, size_t floor) {
+    return occurrence_count > (SIZE_MAX - floor) / unit ? SIZE_MAX : floor + (size_t)occurrence_count * unit;
 }
 
 /* Initial tables need at most 8/3 slots per distinct key across keyed and
- * uncertain-head tables; position arrays need at most two words per row.
- * The extra row allowance and floor cover descriptions and small tables.
+ * uncertain-head tables; position arrays need at most two words per occurrence.
+ * The extra occurrence allowance and floor cover descriptions and small tables.
  * This is one shared retained-storage pool, not one allowance per index. */
-static size_t path_cache_budget(CettaCount rows) {
+static size_t path_cache_budget(CettaCount occurrence_count) {
     size_t unit = (8u * sizeof(PathPosting) + 2u) / 3u +
                   2u * sizeof(CettaIndex) + 16u;
-    return path_scaled_budget(rows, unit, PATH_CACHE_FLOOR);
+    return path_scaled_budget(occurrence_count, unit, PATH_CACHE_FLOOR);
 }
 
 static void path_shapes_clear(Space *space);
@@ -387,7 +387,7 @@ static void path_uncharge(CettaSpacePathIndex *index, size_t freed) {
         index->directory->bytes -= freed;
 }
 
-/* A slot holds a key once it was given one: a key whose rows were all
+/* A slot holds a key once it was given one: a key whose occurrences were all
  * removed keeps its slot with an empty posting (`cap` marks it), so the
  * probe chains through it stay intact. Growth drops empty postings. */
 #define PATH_POSTING_EMPTIED ((CettaCount)1)
@@ -448,7 +448,7 @@ PathPosting *path_table_slot(PathPosting *table, size_t cap, uint64_t key,
     return &table[slot];
 }
 
-/* Past every row: an exhausted posting never wins the merge. */
+/* Past every occurrence: an exhausted posting never wins the merge. */
 #define PATH_POSITION_END ((CettaIndex)-1)
 
 static PathPosting *path_key_slot(CettaSpacePathIndex *index, uint64_t key) {
@@ -589,7 +589,7 @@ static uint64_t path_prefix_mix(uint64_t mixed, AtomId id) {
     return path_key_hash(mixed ^ ((uint64_t)id + UINT64_C(0x9e3779b97f4a7c15)));
 }
 
-/* Terms deeper than this are not keyed by a prefix: their rows stay open. */
+/* Terms deeper than this are not keyed by a prefix: their occurrences stay open. */
 #define PATH_PREFIX_DEPTH 4096u
 
 /* Whether a stored term is equal only to itself: a symbol, an integer, a
@@ -619,8 +619,8 @@ static bool path_prefix_exact_term(const TermUniverse *universe, AtomId id,
     return true;
 }
 
-/* A row's column under a prefix key: its id when only a query's equal
- * value meets it; NONE when the row may meet a query there without holding
+/* An occurrence's column under a prefix key: its id when only a query's equal
+ * value meets it; NONE when the occurrence may meet a query there without holding
  * the query's id: a variable, or a number another number may equal. */
 static AtomId path_prefix_column(const TermUniverse *universe, AtomId column) {
     return path_prefix_exact_term(universe, column, 0u) ? column
@@ -628,24 +628,24 @@ static AtomId path_prefix_column(const TermUniverse *universe, AtomId column) {
 }
 
 
-/* A row under a bound prefix's key, kept out of line: the projection of
- * every other index stays small.  ROW is the row's header (tu_hdr). */
+/* An occurrence under a bound prefix's key, kept out of line: the projection of
+ * every other index stays small.  OCCURRENCE is the occurrence's header (tu_hdr). */
 static __attribute__((noinline)) PathProjection path_project_prefix(
-    const CettaSpacePathIndex *index, const CettaTermHdr *row, uint64_t *key) {
+    const CettaSpacePathIndex *index, const CettaTermHdr *occurrence, uint64_t *key) {
     const TermUniverse *universe = index->universe;
-    if (!row || row->tag == ATOM_VAR)
+    if (!occurrence || occurrence->tag == ATOM_VAR)
         return PATH_UNCERTAIN;
-    if (row->tag != ATOM_EXPR)
+    if (occurrence->tag != ATOM_EXPR)
         return PATH_MISS;
-    CettaExprLen arity = (CettaExprLen)(row->aux32 & CETTA_TERM_HDR_DATA_MASK);
-    if (tu_hdr_is_carrier(universe, row))
+    CettaExprLen arity = (CettaExprLen)(occurrence->aux32 & CETTA_TERM_HDR_DATA_MASK);
+    if (tu_hdr_is_carrier(universe, occurrence))
         return PATH_UNCERTAIN;
     if (arity <= index->path_len)
         return PATH_MISS;
     uint64_t mixed = PATH_PREFIX_SEED;
     for (CettaExprIndex column = 1u; column <= index->path_len; column++) {
         AtomId value = path_prefix_column(universe,
-                                          tu_child_from_header(universe, row, column));
+                                          tu_child_from_header(universe, occurrence, column));
         if (value == CETTA_ATOM_ID_NONE)
             return PATH_UNCERTAIN;
         mixed = path_prefix_mix(mixed, value);
@@ -654,8 +654,8 @@ static __attribute__((noinline)) PathProjection path_project_prefix(
     return PATH_KEY;
 }
 
-/* A row's key at an index's path, whatever heads the row.  HEADER is the
- * row's (tu_hdr), each read once as the path descends. */
+/* An occurrence's key at an index's path, whatever heads the occurrence.  HEADER is the
+ * occurrence's (tu_hdr), each read once as the path descends. */
 static PathProjection path_project_column(const CettaSpacePathIndex *index,
                                           AtomId id, const CettaTermHdr *header,
                                           uint64_t *key) {
@@ -714,20 +714,20 @@ static PathProjection path_project_column(const CettaSpacePathIndex *index,
     return PATH_KEY;
 }
 
-typedef enum { PATH_HEAD_MISS, PATH_HEAD_OPEN, PATH_HEAD_SYMBOL } PathRowHead;
+typedef enum { PATH_HEAD_MISS, PATH_HEAD_OPEN, PATH_HEAD_SYMBOL } PathOccurrenceHead;
 
-/* What a headed index files a row under, read as the head index reads it
- * (head_row_kind): the symbol heading it, over its length; open, for a row
+/* What a headed index files an occurrence under, read as the head index reads it
+ * (head_occurrence_kind): the symbol heading it, over its length; open, for an occurrence
  * a query of any head may meet (a variable, an expression a variable heads,
- * a private carrier, whose encoding is not its shape, or a row whose head
- * cannot be read), which every query reads; or a miss, for a row no query
+ * a private carrier, whose encoding is not its shape, or an occurrence whose head
+ * cannot be read), which every query reads; or a miss, for an occurrence no query
  * a symbol heads meets (not an expression, or one a number, a string or an
  * expression heads). */
-static PathRowHead path_row_head(const TermUniverse *universe, AtomId id,
-                                 const CettaTermHdr *row, SymbolId *head,
+static PathOccurrenceHead path_occurrence_head(const TermUniverse *universe, AtomId id,
+                                 const CettaTermHdr *occurrence, SymbolId *head,
                                  CettaExprLen *length) {
-    if (!row) {
-        /* A row kept only as its atom (one holding a space or another
+    if (!occurrence) {
+        /* An occurrence kept only as its atom (one holding a space or another
          * identity-bearing value) is read from that atom. */
         const Atom *atom = term_universe_peek_atom(universe, id);
         if (!atom || atom->kind == ATOM_VAR || atom_structural_has_rational(atom) ||
@@ -743,19 +743,19 @@ static PathRowHead path_row_head(const TermUniverse *universe, AtomId id,
         }
         return PATH_HEAD_OPEN;
     }
-    if (row->tag == ATOM_VAR)
+    if (occurrence->tag == ATOM_VAR)
         return PATH_HEAD_OPEN;
-    if (row->tag != ATOM_EXPR)
+    if (occurrence->tag != ATOM_EXPR)
         return PATH_HEAD_MISS;
-    CettaExprLen arity = (CettaExprLen)(row->aux32 & CETTA_TERM_HDR_DATA_MASK);
-    if (row->sym_or_head != SYMBOL_ID_NONE) {
-        *head = row->sym_or_head;
+    CettaExprLen arity = (CettaExprLen)(occurrence->aux32 & CETTA_TERM_HDR_DATA_MASK);
+    if (occurrence->sym_or_head != SYMBOL_ID_NONE) {
+        *head = occurrence->sym_or_head;
         *length = arity;
         return PATH_HEAD_SYMBOL;
     }
     if (arity == 0u)
         return PATH_HEAD_MISS;
-    AtomId first = tu_child_from_header(universe, row, 0u);
+    AtomId first = tu_child_from_header(universe, occurrence, 0u);
     if (tu_internal_tag(universe, first) != 0)
         return PATH_HEAD_OPEN;
     const CettaTermHdr *first_header = tu_hdr(universe, first);
@@ -764,7 +764,7 @@ static PathRowHead path_row_head(const TermUniverse *universe, AtomId id,
 }
 
 /* The key a headed index files a key under for a head symbol and a length.
- * It is a function of the three, so every row a query can meet that is
+ * It is a function of the three, so every occurrence a query can meet that is
  * keyed at all holds the query's key: matching implies equal heads, equal
  * lengths and equal keys at the path, three sound filters whose conjunction
  * is sound, re-encoded as one key (Mettapedia's ColumnKeys: Sound.and,
@@ -779,26 +779,26 @@ static inline uint64_t path_headed_key(const CettaSpacePathIndex *index,
                   UINT64_C(0x9e3779b97f4a7c15));
 }
 
-/* A row as an index files it: under a key, open, or a miss.  *OPEN_HEAD is
- * the symbol whose open rows keep an open row of a headed index, and
- * SYMBOL_ID_NONE for the open rows every query reads. */
+/* An occurrence as an index files it: under a key, open, or a miss.  *OPEN_HEAD is
+ * the symbol whose open occurrences keep an open occurrence of a headed index, and
+ * SYMBOL_ID_NONE for the open occurrences every query reads. */
 static PathProjection path_project(const CettaSpacePathIndex *index,
                                    AtomId id, uint64_t *key,
                                    SymbolId *open_head) {
     *open_head = SYMBOL_ID_NONE;
-    const CettaTermHdr *row = tu_hdr(index->universe, id);
+    const CettaTermHdr *occurrence = tu_hdr(index->universe, id);
     if (!index->headed)
-        return path_project_column(index, id, row, key);
+        return path_project_column(index, id, occurrence, key);
     SymbolId head = SYMBOL_ID_NONE;
     CettaExprLen length = 0u;
-    PathRowHead row_head = path_row_head(index->universe, id, row, &head,
+    PathOccurrenceHead occurrence_head = path_occurrence_head(index->universe, id, occurrence, &head,
                                          &length);
-    if (row_head == PATH_HEAD_MISS)
+    if (occurrence_head == PATH_HEAD_MISS)
         return PATH_MISS;
-    PathProjection column = path_project_column(index, id, row, key);
+    PathProjection column = path_project_column(index, id, occurrence, key);
     if (column == PATH_MISS)
         return PATH_MISS;
-    if (row_head == PATH_HEAD_OPEN)
+    if (occurrence_head == PATH_HEAD_OPEN)
         return PATH_UNCERTAIN;
     if (column == PATH_UNCERTAIN) {
         *open_head = head;
@@ -808,11 +808,11 @@ static PathProjection path_project(const CettaSpacePathIndex *index,
     return PATH_KEY;
 }
 
-/* The posting that holds a row: its key's, its head's open rows, or the open
- * rows every query reads; NULL for a row the index does not hold (a miss,
+/* The posting that holds an occurrence: its key's, its head's open occurrences, or the open
+ * occurrences every query reads; NULL for an occurrence the index does not hold (a miss,
  * or a posting that does not exist when `create` is false). */
 static inline __attribute__((always_inline))
-PathPosting *path_row_posting(CettaSpacePathIndex *index, AtomId id,
+PathPosting *path_occurrence_posting(CettaSpacePathIndex *index, AtomId id,
                                      bool create, PathProjection *projection_out) {
     uint64_t key = 0u;
     SymbolId head = SYMBOL_ID_NONE;
@@ -860,7 +860,7 @@ PathPosting *path_row_posting(CettaSpacePathIndex *index, AtomId id,
     return posting;
 }
 
-/* Remove a row from a posting kept in row order. */
+/* Remove an occurrence from a posting kept in slot order. */
 static bool posting_remove(CettaSpacePathIndex *index, PathPosting *posting,
                            CettaIndex position) {
     if (posting->len == 0u)
@@ -899,7 +899,7 @@ static bool posting_remove(CettaSpacePathIndex *index, PathPosting *posting,
     return true;
 }
 
-/* Insert a row into a posting kept in row order. */
+/* Insert an occurrence into a posting kept in slot order. */
 static void posting_insert(CettaSpacePathIndex *index, PathPosting *posting,
                            CettaIndex position) {
     if (posting->len == 0u ||
@@ -923,10 +923,10 @@ static void posting_insert(CettaSpacePathIndex *index, PathPosting *posting,
     items[at] = position;
 }
 
-static void path_append_row(CettaSpacePathIndex *index, AtomId id,
+static void path_append_occurrence(CettaSpacePathIndex *index, AtomId id,
                             CettaIndex position) {
     PathProjection projection;
-    PathPosting *posting = path_row_posting(index, id, true, &projection);
+    PathPosting *posting = path_occurrence_posting(index, id, true, &projection);
     if (posting)
         posting_append(index, posting, position);
     if (projection == PATH_UNCERTAIN)
@@ -966,7 +966,7 @@ bool space_path_index_term_key_admits(const Atom *element) {
     return element && element->kind == ATOM_EXPR && path_exact_atom(element, 0u);
 }
 
-/* The same structural key for encoded and image-backed row parts. The
+/* The same structural key for encoded and image-backed occurrence parts. The
  * matcher's equality still decides every candidate, including collisions. */
 static bool path_query_term_key(const TermUniverse *universe, const Atom *element,
                                 uint64_t *key) {
@@ -1038,7 +1038,7 @@ static inline __attribute__((always_inline)) CettaSpacePathIndex *path_index_fin
     return NULL;
 }
 
-/* A new index of `kind` at `path`, headed or not, built from every row. */
+/* A new index of `kind` at `path`, headed or not, built from every occurrence. */
 static __attribute__((noinline)) CettaSpacePathIndex *path_index_build(
     Space *space, CettaSpacePathKeyKind kind, const CettaExprIndex *path,
     size_t depth, bool headed) {
@@ -1057,9 +1057,9 @@ static __attribute__((noinline)) CettaSpacePathIndex *path_index_build(
     path_charge(index, sizeof(*index) + depth * sizeof(*index->path));
     memcpy(index->path, path, depth * sizeof(*index->path));
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_BUILD);
-    /* While rows are marked a posting holds rows, not logical positions
-     * (space_path_indexes_note_mark): every live row, at its row.  Unmarked
-     * rows are read where the space stores their ids, as the head index
+    /* While occurrences are marked a posting holds occurrences, not logical positions
+     * (space_path_indexes_note_mark): every live occurrence, at its occurrence.  Unmarked
+     * occurrences are read where the space stores their ids, as the head index
      * reads them (head_index_build). */
     bool marked = space->native.marked != 0u;
     CettaCount count = space->native.len - space->native.marked;
@@ -1073,9 +1073,9 @@ static __attribute__((noinline)) CettaSpacePathIndex *path_index_build(
                   ids + (size_t)(space->native.start + position) * width,
                   space->native.atom_id_width_bits)
             : space_get_atom_id_at64(space, position);
-        path_append_row(index, id,
+        path_append_occurrence(index, id,
                         marked ? space_marks_select(space, position) : position);
-        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_BUILD_ROW);
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_BUILD_OCCURRENCE);
     }
     if (index->next)
         index->next->previous = index;
@@ -1085,13 +1085,13 @@ static __attribute__((noinline)) CettaSpacePathIndex *path_index_build(
 }
 
 /* The Space's index of `kind` at `path`, headed or not, built from every
- * row when it has none and `build` asks for one.  A build reads each live
- * row once and serves every head.  Its rent is paid where lookups read
+ * occurrence when it has none and `build` asks for one.  A build reads each live
+ * occurrence once and serves every head.  Its rent is paid where lookups read
  * without it, which their callers count: an ordered read's walks
  * (space_path_index_rent), a flat shape's other columns
  * (path_choose_column), the cold scans before a bound prefix's lookups.  No
- * lookup reads a head's rows from the head index in its stead: that index's
- * own build reads each row once, as this one's does. */
+ * lookup reads a head's occurrences from the head index in its stead: that index's
+ * own build reads each occurrence once, as this one's does. */
 static inline CettaSpacePathIndex *path_index_for(Space *space, CettaSpacePathKeyKind kind,
                                                   const CettaExprIndex *path, size_t depth,
                                                   bool headed, bool build) {
@@ -1126,9 +1126,9 @@ static inline PathPosting *path_query_posting(CettaSpacePathIndex *index,
     return path_key_slot(index, key);
 }
 
-/* The rows an index offers a query under `key` before its open rows are
- * refuted: the key's posting, the open rows every query reads, and, in a
- * headed index, the open rows of the query's head.  A headed index is read
+/* The occurrences an index offers a query under `key` before its open occurrences are
+ * refuted: the key's posting, the open occurrences every query reads, and, in a
+ * headed index, the open occurrences of the query's head.  A headed index is read
  * by queries a symbol heads, QUERY_HEAD; an unheaded one by the others,
  * with QUERY_HEAD SYMBOL_ID_NONE. */
 static inline __attribute__((always_inline))
@@ -1154,7 +1154,7 @@ CettaCount path_offer(CettaSpacePathIndex *index, uint64_t key,
     return (posting ? posting->len : 0u) + index->uncertain.len + headed_len;
 }
 
-static bool head_index_rows(Space *space, SymbolId head, CettaExprLen length,
+static bool head_index_occurrences(Space *space, SymbolId head, CettaExprLen length,
                             CettaIndex **out, CettaCount *count);
 
 /* Choose a wide query's scalar coordinate by its sampled offer, rather
@@ -1162,7 +1162,7 @@ static bool head_index_rows(Space *space, SymbolId head, CettaExprLen length,
  * authoritative unifier still decide which occurrences can be excluded.
  * Existing indexes are reused, so sampling and head enumeration are paid
  * once when a query needs a new access path.  The sample is of the head's
- * rows, which the head index holds: a query a symbol heads. */
+ * occurrences, which the head index holds: a query a symbol heads. */
 static CettaSpacePathIndex *path_wide_index(Space *space, Atom *pattern,
                                             uint64_t *key, bool build) {
     if (!path_query_headed(pattern))
@@ -1193,13 +1193,13 @@ static CettaSpacePathIndex *path_wide_index(Space *space, Atom *pattern,
     }
     if (best)
         return best;
-    CettaIndex *rows = NULL;
-    CettaCount row_count = 0u;
-    if (!head_index_rows(space, head, pattern->expr.len, &rows, &row_count))
+    CettaIndex *slots = NULL;
+    CettaCount slot_count = 0u;
+    if (!head_index_occurrences(space, head, pattern->expr.len, &slots, &slot_count))
         return NULL;
     CettaExprIndex selected = 0u;
     CettaSpacePathKeyKind selected_kind = CETTA_SPACE_PATH_SYMBOL_KEY;
-    unsigned samples = row_count < 16u ? (unsigned)row_count : 16u;
+    unsigned samples = slot_count < 16u ? (unsigned)slot_count : 16u;
     unsigned shortest = UINT32_MAX;
     for (CettaExprIndex column = CETTA_INDEX_CHILD_TOKEN_LIMIT;
          column < pattern->expr.len; column++) {
@@ -1207,7 +1207,7 @@ static CettaSpacePathIndex *path_wide_index(Space *space, Atom *pattern,
         uint64_t query_key;
         if (!path_query_key(pattern->expr.elems[column], &kind, &query_key))
             continue;
-        /* The sampled rows are the head's: their keys at the column alone. */
+        /* The sampled occurrences are the head's: their keys at the column alone. */
         CettaSpacePathIndex probe = {
             .universe = space->native.universe, .kind = kind,
             .path = &column, .path_len = 1u,
@@ -1215,7 +1215,7 @@ static CettaSpacePathIndex *path_wide_index(Space *space, Atom *pattern,
         unsigned offered = 0u;
         for (unsigned sample = 0u; sample < samples; sample++) {
             AtomId id = space_get_atom_id_at64(
-                space, rows[(row_count / samples) * sample]);
+                space, slots[(slot_count / samples) * sample]);
             uint64_t stored_key = 0u;
             SymbolId open_head;
             PathProjection projection = path_project(&probe, id, &stored_key,
@@ -1230,7 +1230,7 @@ static CettaSpacePathIndex *path_wide_index(Space *space, Atom *pattern,
             *key = query_key;
         }
     }
-    free(rows);
+    free(slots);
     return selected
         ? path_index_for(space, selected_kind, &selected, 1u, true, build)
         : NULL;
@@ -1279,7 +1279,7 @@ static CettaSpacePathIndex *path_demand(Space *space, Atom *pattern,
         if (child && child->kind == ATOM_VAR)
             unbound = true;
         /* Past the trie's levels a bound value is keyed though no variable
-         * precedes it: the trie holds every row below there in one leaf. */
+         * precedes it: the trie holds every occurrence below there in one leaf. */
         if ((unbound || depth > CETTA_INDEX_DEPTH_LIMIT) &&
             path_query_key(child, &kind, key)) {
             if (frame->child != 0u) {
@@ -1303,7 +1303,7 @@ static CettaSpacePathIndex *path_demand(Space *space, Atom *pattern,
              * deep: after a variable a term holding a term is the coordinate
              * itself, where its deepest leaf would ask for a path as deep as
              * the term.  A flat one is keyed by its first leaf after its
-             * head: a row whose term there holds variables is then a miss
+             * head: an occurrence whose term there holds variables is then a miss
              * unless the leaf the key reads is open in it, where keyed whole
              * it would stay a candidate.  Before any variable a ground term
              * holds no coordinate to find. */
@@ -1337,7 +1337,7 @@ static CettaSpacePathIndex *path_demand(Space *space, Atom *pattern,
     /* A pattern whose bound scalars all lead: its first one.  A pattern
      * wider than the elements the trie reads is keyed by a bound value past
      * them, which the trie cannot select by: the last before its first
-     * variable there, nearest the values that tell such rows apart; then by
+     * variable there, nearest the values that tell such occurrences apart; then by
      * its first bound value, as any other. */
     CettaExprIndex lead_first =
         pattern->expr.len > CETTA_INDEX_CHILD_TOKEN_LIMIT
@@ -1414,11 +1414,11 @@ static bool path_generation_current(const Space *space) {
     return path_directory_current(space, space->native.len);
 }
 
-/* The candidates of a query that reads open rows: its key's posting merged
- * in source order with the open rows every query reads and, in a headed
- * index, the open rows of its head, each open row every query reads
+/* The candidates of a query that reads open occurrences: its key's posting merged
+ * in source order with the open occurrences every query reads and, in a headed
+ * index, the open occurrences of its head, each open occurrence every query reads
  * refuted by its head where it has one. */
-static __attribute__((noinline)) CettaCount path_merge_open_rows(
+static __attribute__((noinline)) CettaCount path_merge_open_occurrences(
     Space *space, CettaSpacePathIndex *index, PathPosting *posting,
     CettaCount known, PathPosting *headed, CettaCount headed_len,
     SymbolId query_head, CettaCount candidates, CettaIndex *positions) {
@@ -1446,25 +1446,25 @@ static __attribute__((noinline)) CettaCount path_merge_open_rows(
         }
         /* Uncertainty at the selected field does not erase a rigid outer
          * symbol. Refute its clash without entering the full matcher; variable
-         * heads, tag-headed private carriers and unrecorded rows stay candidates.
+         * heads, tag-headed private carriers and unrecorded occurrences stay candidates.
          * Keyed postings keep their existing canonical check without a second
-         * row read. TermPathPostingRefinement proves that selectively refining
+         * occurrence read. TermPathPostingRefinement proves that selectively refining
          * uncertain postings preserves the ordered matching occurrences. */
         if (uncertain && query_head != SYMBOL_ID_NONE) {
-            AtomId row_id = space_get_atom_id_at64(space, source_position);
-            const CettaTermHdr *header = tu_hdr(space->native.universe, row_id);
+            AtomId occurrence_id = space_get_atom_id_at64(space, source_position);
+            const CettaTermHdr *header = tu_hdr(space->native.universe, occurrence_id);
             if (header && header->tag == ATOM_EXPR &&
                 header->sym_or_head != SYMBOL_ID_NONE &&
                 header->sym_or_head != query_head)
                 continue;
-            /* A row kept only in decoded form (one holding a space or another
+            /* An occurrence kept only in decoded form (one holding a space or another
              * identity-bearing value) refutes by its head the same way. */
             if (!header) {
-                const Atom *row = term_universe_peek_atom(
-                    space->native.universe, row_id);
-                if (row && row->kind == ATOM_EXPR && row->expr.len > 0u &&
-                    row->expr.elems[0]->kind == ATOM_SYMBOL &&
-                    row->expr.elems[0]->sym_id != query_head)
+                const Atom *atom = term_universe_peek_atom(
+                    space->native.universe, occurrence_id);
+                if (atom && atom->kind == ATOM_EXPR && atom->expr.len > 0u &&
+                    atom->expr.elems[0]->kind == ATOM_SYMBOL &&
+                    atom->expr.elems[0]->sym_id != query_head)
                     continue;
             }
         }
@@ -1477,26 +1477,26 @@ static __attribute__((noinline)) CettaCount path_merge_open_rows(
 
 /* A flat shape whose lookups bind several columns after its first variable
  * reads, of the indexes the space keeps for those columns, the one whose
- * posting for the lookup's key is shortest.  The rows its lookups read
+ * posting for the lookup's key is shortest.  The occurrences its lookups read
  * beyond a few each, while some column has no index, are rent toward one:
- * once the rent reaches the rows a build reads, the space's live rows, the
+ * once the rent reaches the occurrences a build reads, the space's live occurrences, the
  * next column is built, a column whose key has changed between lookups (a
  * value bound from outside) before a constant one.  A lookup that reads a
- * few rows pays nothing, so a shape already served by a selective column
+ * few occurrences pays nothing, so a shape already served by a selective column
  * builds nothing more.
  *
  * The index bought serves every head of the shape, as one index of the
- * column does, and its build reads each live row once; the shape's rent is
+ * column does, and its build reads each live occurrence once; the shape's rent is
  * paid by the lookups of every head, which the purchase serves alike, so
- * the rent is weighed against exactly the rows the purchase reads.
- * Counted in rows beyond the few a lookup reads free, and when the built
+ * the rent is weighed against exactly the occurrences the purchase reads.
+ * Counted in occurrences beyond the few a lookup reads free, and when the built
  * column serves the shape's lookups within those few, buying when the rent
  * reaches the build costs at most twice the cheaper of building at the
- * shape's first lookup and never building, plus one lookup's rows
+ * shape's first lookup and never building, plus one lookup's occurrences
  * (rentOrBuyVar_le_two_mul_opt_add, Mettapedia's RelationStoreRentOrBuy):
  * however many lookups come, of however many heads. */
 #define PATH_SHAPES_KEPT 16u
-#define PATH_RENT_FREE_ROWS 8u
+#define PATH_RENT_FREE_OCCURRENCES 8u
 
 struct CettaSpacePathShape {
     CettaSpacePathShape *next;
@@ -1526,7 +1526,7 @@ static void path_shapes_clear(Space *space) {
 
 /* A flat shape's columns after its first variable: bit p for a value keyed
  * by itself at position p.  A bound number head is a column too: a symbol
- * head already restricts every offer to its rows, but nothing selects by a
+ * head already restricts every offer to its occurrences, but nothing selects by a
  * number head unless its own position is keyed, and it can be the most
  * selective value of the pattern. */
 static uint32_t path_shape_columns(uint64_t shape) {
@@ -1599,7 +1599,7 @@ static CettaSpacePathShape *path_shape_state(Space *space, uint64_t shape,
 
 /* Of the indexes the space keeps for a flat pattern's columns, headed or
  * not as its head asks (path_query_headed), the one offering the fewest
- * rows, with its key and offer (only indexes without open rows when
+ * occurrences, with its key and offer (only indexes without open occurrences when
  * `closed`).  `served` gets a bit for each column some index keeps.  NULL
  * when none qualifies. */
 static CettaSpacePathIndex *path_shortest_offer(Space *space, const Atom *pattern,
@@ -1651,7 +1651,7 @@ static CettaSpacePathIndex *path_choose_column(Space *space, Atom *pattern,
     CettaSpacePathIndex *index = path_shortest_offer(space, pattern, columns, false,
                                                      key, &offer, &served);
     uint32_t unserved = columns & ~served;
-    if (!index || !unserved || !build || offer <= PATH_RENT_FREE_ROWS)
+    if (!index || !unserved || !build || offer <= PATH_RENT_FREE_OCCURRENCES)
         return index;
     CettaSpacePathShape *state = path_shape_state(space, shape, pattern, columns);
     if (!state)
@@ -1663,7 +1663,7 @@ static CettaSpacePathIndex *path_choose_column(Space *space, Atom *pattern,
             state->varied |= UINT32_C(1) << position;
         state->last[position] = column_key;
     }
-    state->rent += offer - PATH_RENT_FREE_ROWS;
+    state->rent += offer - PATH_RENT_FREE_OCCURRENCES;
     if (state->rent < space->native.len - space->native.marked)
         return index;
     state->rent = 0u;
@@ -1736,11 +1736,11 @@ bool space_path_index_candidates(Space *space, Atom *pattern,
     return path_candidates(space, index, pattern, key, false, out, count);
 }
 
-/* The rows an index offers a query under `key`: the key's posting and the
- * open rows the query reads, in row order, for a query headed by
+/* The occurrences an index offers a query under `key`: the key's posting and the
+ * open occurrences the query reads, in slot order, for a query headed by
  * QUERY_HEAD over QUERY_LEN elements (SYMBOL_ID_NONE, for an unheaded
  * index, when no symbol heads it).  A broad offer, three quarters of the
- * rows or more, is declined unless `broad` admits it. */
+ * occurrences or more, is declined unless `broad` admits it. */
 static bool path_candidates_head(Space *space, CettaSpacePathIndex *index,
                                  SymbolId query_head, CettaExprLen query_len,
                                  uint64_t key, bool broad,
@@ -1771,7 +1771,7 @@ static bool path_candidates_head(Space *space, CettaSpacePathIndex *index,
         cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_MATCH_NATIVE_CANDIDATES, known);
         return true;
     }
-    CettaCount retained = path_merge_open_rows(space, index, posting, known,
+    CettaCount retained = path_merge_open_occurrences(space, index, posting, known,
         headed, headed_len, query_head, candidates, positions);
     *out = positions;
     *count = retained;
@@ -1790,7 +1790,7 @@ static bool path_candidates(Space *space, CettaSpacePathIndex *index, Atom *patt
 
 /* A read's demand of an index: the index, its key, and the head and length
  * of the query, which a headed index mixes into the key and whose head
- * refutes its open rows.  One allocation, the path after it. */
+ * refutes its open occurrences.  One allocation, the path after it. */
 struct CettaSpacePathDemand {
     CettaSpacePathKeyKind kind;
     bool headed;
@@ -1831,7 +1831,7 @@ CettaSpacePathDemand *space_path_index_offer(Space *space, Atom *pattern,
     bool chosen = index != NULL;
     if (!index)
         index = path_demand(space, pattern, &key, false, &chosen);
-    /* Reads have walked as many rows for want of an index as a build reads:
+    /* Reads have walked as many occurrences for want of an index as a build reads:
      * this read's is built. */
     if (!index && chosen &&
         st->path_rent >= space->native.len - space->native.marked) {
@@ -1855,7 +1855,7 @@ CettaSpacePathDemand *space_path_index_offer(Space *space, Atom *pattern,
     return demand;
 }
 
-bool space_path_index_demand_rows(Space *space,
+bool space_path_index_demand_occurrences(Space *space,
                                   const CettaSpacePathDemand *demand,
                                   CettaIndex **out, CettaCount *count) {
     SPACE_MAINTAIN(maintenance, space);
@@ -1869,8 +1869,8 @@ bool space_path_index_demand_rows(Space *space,
     space->match_backend.native.path_query_depth++;
     CettaSpacePathIndex *index = path_index_find(
         space, demand->kind, demand->path, demand->depth, demand->headed);
-    /* An open row is refuted by its head, read at its logical position
-     * (path_merge_open_rows): not while rows are marked. */
+    /* An open occurrence is refuted by its head, read at its logical position
+     * (path_merge_open_occurrences): not while occurrences are marked. */
     if (!index || (space->native.marked != 0u && index->uncertain_len != 0u))
         return false;
     return path_candidates_head(space, index, demand->query_head,
@@ -1886,10 +1886,10 @@ CettaSpacePathDemand *space_path_index_demand_copy(
     return copy;
 }
 
-void space_path_index_rent(Space *space, CettaCount rows) {
+void space_path_index_rent(Space *space, CettaCount occurrence_count) {
     SPACE_MAINTAIN(maintenance, space);
     CettaCount *rent = &space->match_backend.native.path_rent;
-    *rent = rows > UINT64_MAX - *rent ? UINT64_MAX : *rent + rows;
+    *rent = occurrence_count > UINT64_MAX - *rent ? UINT64_MAX : *rent + occurrence_count;
 }
 
 bool space_path_index_lead_candidates(Space *space, Atom *pattern, bool build,
@@ -1975,12 +1975,12 @@ static bool path_prefix_query_column(const Atom *atom, unsigned depth) {
 
 enum { PATH_PREFIX_COLUMNS = 16u };
 
-/* A bound prefix's rows from its headed index, for a query headed by HEAD
- * over LEN elements.  Rows open in the prefix are read by every probe of
- * their head: a probe that would read more of them than rows its key
+/* A bound prefix's occurrences from its headed index, for a query headed by HEAD
+ * over LEN elements.  Occurrences open in the prefix are read by every probe of
+ * their head: a probe that would read more of them than occurrences its key
  * holds, beyond the few a lookup reads free, is left to the trie, which
- * descends open rows by their shape. */
-static bool path_prefix_rows(Space *space, CettaSpacePathIndex *index,
+ * descends open occurrences by their shape. */
+static bool path_prefix_occurrences(Space *space, CettaSpacePathIndex *index,
                              SymbolId head, CettaExprLen len, uint64_t key,
                              CettaIndex **out, CettaIndex *count) {
     PathPosting *posting, *open;
@@ -1988,7 +1988,7 @@ static bool path_prefix_rows(Space *space, CettaSpacePathIndex *index,
     CettaCount offer = path_offer(index, key, head, len, &posting, &open,
                                   &open_len);
     CettaCount keyed = posting ? posting->len : 0u;
-    if (offer - keyed > keyed + PATH_RENT_FREE_ROWS)
+    if (offer - keyed > keyed + PATH_RENT_FREE_OCCURRENCES)
         return false;
     return path_candidates_head(space, index, head, len, key, true, out, count);
 }
@@ -2003,7 +2003,7 @@ size_t space_path_index_prefix_bound(const Atom *pattern) {
         bound++;
     /* The prefix holds all the pattern's bound content: a column after it
      * that binds structure, such as (REG 2 $v), is descended by the trie to
-     * the rows it names, where the prefix's index would offer every row of
+     * the occurrences it names, where the prefix's index would offer every occurrence of
      * the prefix. */
     for (CettaExprIndex rest = bound + 1u; rest < pattern->expr.len; rest++) {
         if (!pattern->expr.elems[rest] || pattern->expr.elems[rest]->kind != ATOM_VAR)
@@ -2042,15 +2042,15 @@ bool space_path_index_prefix_candidates(Space *space, Atom *pattern, bool build,
         CETTA_SPACE_PATH_PREFIX_KEY, path, bound, true, build);
     if (!index)
         return false;
-    /* A value the universe never made is held by no row: its key is one no
-     * row's mix of ids is meant to take, and the open rows remain. */
+    /* A value the universe never made is held by no occurrence: its key is one no
+     * occurrence's mix of ids is meant to take, and the open occurrences remain. */
     uint64_t key = PATH_PREFIX_SEED;
     for (size_t column = 1u; column <= bound; column++) {
         AtomId id = term_universe_lookup_atom_id(space->native.universe,
                                                  pattern->expr.elems[column]);
         key = path_prefix_mix(key, id);
     }
-    return path_prefix_rows(space, index, pattern->expr.elems[0]->sym_id,
+    return path_prefix_occurrences(space, index, pattern->expr.elems[0]->sym_id,
                             pattern->expr.len, key, out, count);
 }
 
@@ -2095,7 +2095,7 @@ bool space_path_index_prefix_candidates_ids(Space *space, SymbolId head,
     uint64_t key = PATH_PREFIX_SEED;
     for (size_t column = 1u; column <= bound; column++)
         key = path_prefix_mix(key, columns[column]);
-    return path_prefix_rows(space, index, head, len, key, out, count);
+    return path_prefix_occurrences(space, index, head, len, key, out, count);
 }
 
 bool space_path_index_existing_candidates(Space *space, Atom *pattern,
@@ -2162,18 +2162,18 @@ void space_path_indexes_note_add(Space *space, AtomId id, CettaIndex position) {
     }
     for (CettaSpacePathIndex *index = space->match_backend.native.path_indexes;
          index; index = index->next) {
-        path_append_row(index, id, position);
-        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_APPEND_ROW);
+        path_append_occurrence(index, id, position);
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_MATCH_POSITION_INDEX_APPEND_OCCURRENCE);
     }
     directory->source_len = position + 1u;
     directory->budget = path_cache_budget(directory->source_len);
     path_budget_trim(space);
 }
 
-/* An unordered removal: the row at `removed_row` leaves and the last row,
- * at `moved_from`, takes its place. Every index keeps both rows' postings in
- * row order; an index it cannot keep is retired. */
-void space_path_indexes_note_swap_remove(Space *space, CettaIndex removed_row,
+/* An unordered removal: the occurrence at `removed_occurrence` leaves and the last occurrence,
+ * at `moved_from`, takes its place. Every index keeps both occurrences' postings in
+ * slot order; an index it cannot keep is retired. */
+void space_path_indexes_note_swap_remove(Space *space, CettaIndex removed_occurrence,
                                          AtomId removed_id, CettaIndex moved_from,
                                          AtomId moved_id) {
     CettaSpacePathDirectory *directory = space->match_backend.native.path_directory;
@@ -2186,10 +2186,10 @@ void space_path_indexes_note_swap_remove(Space *space, CettaIndex removed_row,
     for (CettaSpacePathIndex *index = space->match_backend.native.path_indexes;
          index; index = index->next) {
         PathProjection removed_class;
-        PathPosting *removed = path_row_posting(index, removed_id, false,
+        PathPosting *removed = path_occurrence_posting(index, removed_id, false,
                                                 &removed_class);
         if (removed_class != PATH_MISS &&
-            (!removed || !posting_remove(index, removed, removed_row))) {
+            (!removed || !posting_remove(index, removed, removed_occurrence))) {
             space_path_indexes_retire(space);
             return;
         }
@@ -2197,17 +2197,17 @@ void space_path_indexes_note_swap_remove(Space *space, CettaIndex removed_row,
             index->keyed_len--;
         else if (removed_class == PATH_UNCERTAIN)
             index->uncertain_len--;
-        if (moved_from != removed_row) {
+        if (moved_from != removed_occurrence) {
             PathProjection moved_class;
-            PathPosting *moved = path_row_posting(index, moved_id, false,
+            PathPosting *moved = path_occurrence_posting(index, moved_id, false,
                                                   &moved_class);
             if (moved_class != PATH_MISS) {
                 if (!moved || !posting_remove(index, moved, moved_from)) {
                     space_path_indexes_retire(space);
                     return;
                 }
-                moved = path_row_posting(index, moved_id, true, &moved_class);
-                posting_insert(index, moved, removed_row);
+                moved = path_occurrence_posting(index, moved_id, true, &moved_class);
+                posting_insert(index, moved, removed_occurrence);
             }
         }
     }
@@ -2216,7 +2216,7 @@ void space_path_indexes_note_swap_remove(Space *space, CettaIndex removed_row,
     path_budget_trim(space);
 }
 
-/* A posting's surviving rows, renumbered in place; false when a row lies
+/* A posting's surviving occurrences, renumbered in place; false when an occurrence lies
  * outside the contraction. */
 static bool posting_transport(CettaSpacePathIndex *index, PathPosting *posting,
                               const CettaIndex *source_to_target,
@@ -2297,17 +2297,17 @@ void space_path_indexes_transport(Space *space, const CettaIndex *source_to_targ
     path_budget_trim(space);
 }
 
-/* A row marked removed stays in the position indexes until the marks
- * settle.  While rows are marked the indexes have one reader, the existing
- * candidates, whose caller contracts the rows it answers to logical
+/* An occurrence marked removed stays in the position indexes until the marks
+ * settle.  While occurrences are marked the indexes have one reader, the existing
+ * candidates, whose caller contracts the occurrences it answers to logical
  * positions and so drops the marked ones; every other reader declines a
- * marked space.  The settle's transport drops the marked rows from every
- * posting in one pass and corrects the counts of keyed and open rows.
- * Taking each row out at its mark shifted the posting's later rows down a
- * slot, so removing a long posting's rows in ascending order cost its
+ * marked space.  The settle's transport drops the marked occurrences from every
+ * posting in one pass and corrects the counts of keyed and open occurrences.
+ * Taking each occurrence out at its mark shifted the posting's later occurrences down a
+ * slot, so removing a long posting's occurrences in ascending order cost its
  * length squared. */
-void space_path_indexes_note_mark(Space *space, CettaIndex row, AtomId id) {
-    (void)row;
+void space_path_indexes_note_mark(Space *space, CettaIndex slot, AtomId id) {
+    (void)slot;
     (void)id;
     if (!path_directory_current(space, space->native.len))
         space_path_indexes_retire(space);
@@ -2372,8 +2372,8 @@ bool space_path_indexes_info(const Space *space, CettaSpacePathIndexInfo *out) {
     if (!directory)
         return false;
     *out = (CettaSpacePathIndexInfo){
-        .source_rows = directory->source_len, .keyed_rows = first->keyed_len,
-        .uncertain_rows = first->uncertain_len, .distinct_keys = first->key_len,
+        .source_occurrences = directory->source_len, .keyed_occurrences = first->keyed_len,
+        .uncertain_occurrences = first->uncertain_len, .distinct_keys = first->key_len,
         .path_length = first->path_len, .key_kind = first->kind,
         .universe_instance = directory->universe_instance,
         .universe_epoch = directory->universe_epoch,
@@ -2389,9 +2389,9 @@ bool space_path_indexes_info(const Space *space, CettaSpacePathIndexInfo *out) {
 
 typedef struct {
     uint64_t key;
-    CettaIndex *rows;
+    CettaIndex *slots;
     CettaCount len, cap;
-    /* Leading rows known removed by mark. */
+    /* Leading occurrences known removed by mark. */
     CettaCount front;
 } HeadPosting;
 
@@ -2399,7 +2399,7 @@ struct CettaSpaceHeadIndex {
     TermUniverse *universe;
     uint64_t universe_instance, universe_epoch, prefix_epoch;
     CettaCount source_len;
-    /* Postings by id: HEAD_EVERY holds the rows every query reads. */
+    /* Postings by id: HEAD_EVERY holds the occurrences every query reads. */
     HeadPosting *postings;
     uint32_t posting_len, posting_cap;
     /* Open addressing from a key to its posting's id plus one. */
@@ -2411,7 +2411,7 @@ struct CettaSpaceHeadIndex {
 
 #define HEAD_EVERY 0u
 #define HEAD_NONE UINT32_MAX
-#define HEAD_ROW_END ((CettaIndex)-1)
+#define HEAD_OCCURRENCE_END ((CettaIndex)-1)
 
 /* A head symbol over `length` elements; SYMBOL_ID_NONE for an open head. */
 static uint64_t head_key(SymbolId head, CettaExprLen length) {
@@ -2419,74 +2419,74 @@ static uint64_t head_key(SymbolId head, CettaExprLen length) {
 }
 
 typedef enum {
-    HEAD_ROW_NONE = 0, /* no head-selected query meets it */
-    HEAD_ROW_KEYED,    /* its head is a symbol */
-    HEAD_ROW_OPEN,     /* its head is a variable, or cannot be read */
-    HEAD_ROW_EVERY,    /* a variable, a private carrier or unread */
-} HeadRowKind;
+    HEAD_OCCURRENCE_NONE = 0, /* no head-selected query meets it */
+    HEAD_OCCURRENCE_KEYED,    /* its head is a symbol */
+    HEAD_OCCURRENCE_OPEN,     /* its head is a variable, or cannot be read */
+    HEAD_OCCURRENCE_EVERY,    /* a variable, a private carrier or unread */
+} HeadOccurrenceKind;
 
-/* A row the universe keeps without a record, as an opaque image (a term
+/* An occurrence the universe keeps without a record, as an opaque image (a term
  * holding a sealed, native or mutable value) or a term with an open list
- * tail, is read from its atom, which stands as long as the row: an
+ * tail, is read from its atom, which stands as long as the occurrence: an
  * expression a symbol or a variable heads is filed under that head as its
  * record would be, so a query by another head never reads it.  Anything
  * else, a carrier at the head or a rational term included, stays where
  * every query reads it. */
-static HeadRowKind head_row_kind_of_atom(const Atom *row, uint64_t *key) {
-    if (!row || row->kind == ATOM_VAR || atom_structural_has_rational(row))
-        return HEAD_ROW_EVERY;
-    if (row->kind == ATOM_SYMBOL) {
-        *key = head_key(row->sym_id, 0u);
-        return HEAD_ROW_KEYED;
+static HeadOccurrenceKind head_occurrence_kind_of_atom(const Atom *atom, uint64_t *key) {
+    if (!atom || atom->kind == ATOM_VAR || atom_structural_has_rational(atom))
+        return HEAD_OCCURRENCE_EVERY;
+    if (atom->kind == ATOM_SYMBOL) {
+        *key = head_key(atom->sym_id, 0u);
+        return HEAD_OCCURRENCE_KEYED;
     }
-    if (row->kind != ATOM_EXPR || row->expr.len == 0u ||
-        row->expr.len > UINT32_MAX)
-        return HEAD_ROW_EVERY;
-    const Atom *head = row->expr.elems[0];
+    if (atom->kind != ATOM_EXPR || atom->expr.len == 0u ||
+        atom->expr.len > UINT32_MAX)
+        return HEAD_OCCURRENCE_EVERY;
+    const Atom *head = atom->expr.elems[0];
     if (head->kind == ATOM_SYMBOL) {
-        *key = head_key(head->sym_id, row->expr.len);
-        return HEAD_ROW_KEYED;
+        *key = head_key(head->sym_id, atom->expr.len);
+        return HEAD_OCCURRENCE_KEYED;
     }
     if (head->kind == ATOM_VAR) {
-        *key = head_key(SYMBOL_ID_NONE, row->expr.len);
-        return HEAD_ROW_OPEN;
+        *key = head_key(SYMBOL_ID_NONE, atom->expr.len);
+        return HEAD_OCCURRENCE_OPEN;
     }
-    return HEAD_ROW_EVERY;
+    return HEAD_OCCURRENCE_EVERY;
 }
 
-static HeadRowKind head_row_kind(const TermUniverse *universe, AtomId id,
+static HeadOccurrenceKind head_occurrence_kind(const TermUniverse *universe, AtomId id,
                                  uint64_t *key) {
     const CettaTermHdr *header = tu_hdr(universe, id);
     if (!header)
-        return head_row_kind_of_atom(term_universe_peek_atom(universe, id),
+        return head_occurrence_kind_of_atom(term_universe_peek_atom(universe, id),
                                      key);
     if (header->tag == ATOM_VAR)
-        return HEAD_ROW_EVERY;
+        return HEAD_OCCURRENCE_EVERY;
     if (header->tag == ATOM_SYMBOL) {
         *key = head_key(header->sym_or_head, 0u);
-        return HEAD_ROW_KEYED;
+        return HEAD_OCCURRENCE_KEYED;
     }
     if (header->tag != ATOM_EXPR)
-        return HEAD_ROW_NONE;
+        return HEAD_OCCURRENCE_NONE;
     CettaExprLen arity = (CettaExprLen)(header->aux32 & CETTA_TERM_HDR_DATA_MASK);
     if (arity == 0u)
-        return HEAD_ROW_NONE;
+        return HEAD_OCCURRENCE_NONE;
     /* Private list, callable and compound carriers spell a logical shape
      * other than their encoding. */
     if ((header->sym_or_head == SYMBOL_ID_NONE &&
          tu_internal_tag(universe, tu_child_from_header(universe, header, 0u)) != 0) ||
         arity > UINT32_MAX)
-        return HEAD_ROW_EVERY;
+        return HEAD_OCCURRENCE_EVERY;
     *key = head_key(header->sym_or_head, arity);
     if (header->sym_or_head != SYMBOL_ID_NONE)
-        return HEAD_ROW_KEYED;
+        return HEAD_OCCURRENCE_KEYED;
     /* No symbol heads it.  A query by a symbol head meets it only where a
      * variable heads it: a number, a string, another value or an
      * expression at its head matches no symbol, so no such query reads it
-     * (space_row_outer_open decides the same for the rows). */
+     * (space_occurrence_outer_open decides the same for the occurrences). */
     const CettaTermHdr *head =
         tu_hdr(universe, tu_child_from_header(universe, header, 0u));
-    return !head || head->tag == ATOM_VAR ? HEAD_ROW_OPEN : HEAD_ROW_NONE;
+    return !head || head->tag == ATOM_VAR ? HEAD_OCCURRENCE_OPEN : HEAD_OCCURRENCE_NONE;
 }
 
 static uint32_t head_posting_find(const CettaSpaceHeadIndex *index,
@@ -2558,34 +2558,34 @@ static uint32_t head_posting_get(CettaSpaceHeadIndex *index, uint64_t key) {
     return id;
 }
 
-static bool head_posting_append(HeadPosting *posting, CettaIndex row) {
+static bool head_posting_append(HeadPosting *posting, CettaIndex slot) {
     if (posting->len == posting->cap) {
         CettaCount next = posting->cap ? posting->cap * 2u : 4u;
         if (next <= posting->cap || next > SIZE_MAX / sizeof(CettaIndex))
             cetta_oom(SIZE_MAX);
-        CettaIndex *rows = cetta_realloc(posting->rows,
+        CettaIndex *slots = cetta_realloc(posting->slots,
                                       (size_t)next * sizeof(CettaIndex));
-        if (!rows) return false;
-        posting->rows = rows;
+        if (!slots) return false;
+        posting->slots = slots;
         posting->cap = next;
     }
-    posting->rows[posting->len++] = row;
+    posting->slots[posting->len++] = slot;
     return true;
 }
 
-static bool head_index_add_row(CettaSpaceHeadIndex *index, AtomId id,
-                               CettaIndex row) {
+static bool head_index_add_occurrence(CettaSpaceHeadIndex *index, AtomId id,
+                               CettaIndex slot) {
     uint64_t key = 0u;
-    switch (head_row_kind(index->universe, id, &key)) {
-    case HEAD_ROW_NONE:
+    switch (head_occurrence_kind(index->universe, id, &key)) {
+    case HEAD_OCCURRENCE_NONE:
         return true;
-    case HEAD_ROW_EVERY:
-        return head_posting_append(&index->postings[HEAD_EVERY], row);
-    case HEAD_ROW_KEYED:
-    case HEAD_ROW_OPEN: {
+    case HEAD_OCCURRENCE_EVERY:
+        return head_posting_append(&index->postings[HEAD_EVERY], slot);
+    case HEAD_OCCURRENCE_KEYED:
+    case HEAD_OCCURRENCE_OPEN: {
         /* Finding the posting may grow the postings. */
         uint32_t id = head_posting_get(index, key);
-        return id != HEAD_NONE && head_posting_append(&index->postings[id], row);
+        return id != HEAD_NONE && head_posting_append(&index->postings[id], slot);
     }
     }
     return false;
@@ -2628,22 +2628,22 @@ static CettaSpaceHeadIndex *head_index_build(Space *space) {
         .prefix_epoch = space->prefix_epoch,
     };
     if (head_posting_push(index, 0u) == HEAD_NONE) goto fail;
-    /* The rows as they stand.  A row removed by mark is left out: its
+    /* The occurrences as they stand.  An occurrence removed by mark is left out: its
      * readers skip it by the marks, and its term a collection may since have
      * reclaimed, so it is not read. */
     const uint64_t *marks = space->native.marked ? space->native.marks : NULL;
-    for (CettaIndex row = 0u; row < space->native.len; row++) {
-        if (marks && row < space->native.mark_rows &&
-            ((marks[row >> 6] >> (row & 63u)) & 1u) != 0u)
+    for (CettaIndex slot = 0u; slot < space->native.len; slot++) {
+        if (marks && slot < space->native.mark_occurrences &&
+            ((marks[slot >> 6] >> (slot & 63u)) & 1u) != 0u)
             continue;
         AtomId id = cetta_atom_id_storage_load_bits(
-            space->native.atom_ids + (size_t)row * width,
+            space->native.atom_ids + (size_t)slot * width,
             space->native.atom_id_width_bits);
-        if (!head_index_add_row(index, id, row)) goto fail;
+        if (!head_index_add_occurrence(index, id, slot)) goto fail;
     }
     index->source_len = space->native.len;
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_HEAD_INDEX_BUILD);
-    cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_SPACE_HEAD_INDEX_BUILD_ROW,
+    cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_SPACE_HEAD_INDEX_BUILD_OCCURRENCE,
                             space->native.len);
     return index;
 fail:
@@ -2667,17 +2667,17 @@ CettaSpaceHeadIndex *space_head_index_prepare(Space *space) {
     return state->head_index;
 }
 
-static int head_row_compare(const void *left, const void *right) {
+static int head_occurrence_compare(const void *left, const void *right) {
     CettaIndex a=*(const CettaIndex *)left, b=*(const CettaIndex *)right;
     return a<b?-1:a>b?1:0;
 }
 
 bool space_head_index_select_heads(const CettaSpaceHeadIndex *index,
     const SymbolId *heads, size_t count, CettaIndex ceiling,
-    CettaIndex **rows_out, CettaCount *count_out) {
-    if(!index||!rows_out||!count_out||(!heads&&count))return false;
-    *rows_out=NULL;*count_out=0u;
-    CettaCount length=0u,capacity=0u;CettaIndex *rows=NULL;
+    CettaIndex **occurrences_out, CettaCount *count_out) {
+    if(!index||!occurrences_out||!count_out||(!heads&&count))return false;
+    *occurrences_out=NULL;*count_out=0u;
+    CettaCount length=0u,capacity=0u;CettaIndex *slots=NULL;
     for(uint32_t p=0u;count&&p<index->posting_len;p++) {
         const HeadPosting *posting=&index->postings[p];
         SymbolId head=(SymbolId)(posting->key&UINT32_MAX);
@@ -2686,21 +2686,21 @@ bool space_head_index_select_heads(const CettaSpaceHeadIndex *index,
         if(!selected)continue;
         /* Start at zero: a captured reader's marks, not a live front cache,
          * decide which occurrences were present when its view was pinned. */
-        for(CettaCount i=0u;i<posting->len&&posting->rows[i]<ceiling;i++) {
+        for(CettaCount i=0u;i<posting->len&&posting->slots[i]<ceiling;i++) {
             if(length==capacity) {
                 CettaCount next=capacity?capacity*2u:16u;
-                if(next<capacity||next>SIZE_MAX/sizeof(*rows)){free(rows);return false;}
-                CettaIndex *grown=realloc(rows,(size_t)next*sizeof(*rows));
-                if(!grown){free(rows);return false;}rows=grown;capacity=next;
+                if(next<capacity||next>SIZE_MAX/sizeof(*slots)){free(slots);return false;}
+                CettaIndex *grown=realloc(slots,(size_t)next*sizeof(*slots));
+                if(!grown){free(slots);return false;}slots=grown;capacity=next;
             }
-            rows[length++]=posting->rows[i];
+            slots[length++]=posting->slots[i];
         }
     }
-    if(length>1u)qsort(rows,(size_t)length,sizeof(*rows),head_row_compare);
+    if(length>1u)qsort(slots,(size_t)length,sizeof(*slots),head_occurrence_compare);
     CettaCount unique=0u;
     for(CettaCount i=0u;i<length;i++)
-        if(!unique||rows[i]!=rows[unique-1u])rows[unique++]=rows[i];
-    *rows_out=rows;*count_out=unique;return true;
+        if(!unique||slots[i]!=slots[unique-1u])slots[unique++]=slots[i];
+    *occurrences_out=slots;*count_out=unique;return true;
 }
 
 bool space_head_index_open(Space *space, const Atom *pattern,
@@ -2729,13 +2729,13 @@ bool space_head_index_open(Space *space, const Atom *pattern,
 static inline CettaIndex head_posting_peek(const CettaSpaceHeadIndex *index,
                                            uint32_t id, CettaCount next) {
     if (id == HEAD_NONE || next >= index->postings[id].len)
-        return HEAD_ROW_END;
-    return index->postings[id].rows[next];
+        return HEAD_OCCURRENCE_END;
+    return index->postings[id].slots[next];
 }
 
 bool space_head_index_next(CettaSpaceHeadCursor *cursor, CettaIndex ceiling,
-                           const uint64_t *marks, CettaIndex mark_rows,
-                           CettaIndex *row_out) {
+                           const uint64_t *marks, CettaIndex mark_occurrences,
+                           CettaIndex *occurrence_out) {
     CettaSpaceHeadIndex *index = cursor->index;
     if (!index)
         return false;
@@ -2748,44 +2748,44 @@ bool space_head_index_next(CettaSpaceHeadCursor *cursor, CettaIndex ceiling,
                                              cursor->every_next);
         uint32_t from;
         CettaCount *next;
-        CettaIndex row;
+        CettaIndex slot;
         if (keyed <= open && keyed <= every) {
             from = cursor->keyed;
             next = &cursor->keyed_next;
-            row = keyed;
+            slot = keyed;
         } else if (open <= every) {
             from = cursor->open;
             next = &cursor->open_next;
-            row = open;
+            slot = open;
         } else {
             from = HEAD_EVERY;
             next = &cursor->every_next;
-            row = every;
+            slot = every;
         }
-        /* Each posting is in row order, so the least row past the ceiling
+        /* Each posting is in slot order, so the least occurrence past the ceiling
          * ends all three. */
-        if (row == HEAD_ROW_END || row >= ceiling)
+        if (slot == HEAD_OCCURRENCE_END || slot >= ceiling)
             return false;
-        bool removed = marks && row < mark_rows &&
-            ((marks[row >> 6] >> (row & 63u)) & 1u) != 0u;
+        bool removed = marks && slot < mark_occurrences &&
+            ((marks[slot >> 6] >> (slot & 63u)) & 1u) != 0u;
         HeadPosting *posting = &index->postings[from];
         if (removed && *next == posting->front)
             posting->front++;
         (*next)++;
         if (removed)
             continue;
-        *row_out = row;
-        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_HEAD_INDEX_ROW);
+        *occurrence_out = slot;
+        cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_SPACE_HEAD_INDEX_OCCURRENCE);
         return true;
     }
 }
 
-/* The rows of HEAD over LENGTH elements, the rows of an open head over
- * LENGTH and the rows every query reads, in row order: every row a query
+/* The occurrences of HEAD over LENGTH elements, the occurrences of an open head over
+ * LENGTH and the occurrences every query reads, in slot order: every occurrence a query
  * headed by HEAD over LENGTH elements may meet, which a wide query samples
- * (path_wide_index).  From the space's head index, built once from the rows
+ * (path_wide_index).  From the space's head index, built once from the occurrences
  * and kept on adds and swap removals; false where the space keeps none. */
-static bool head_index_rows(Space *space, SymbolId head, CettaExprLen length,
+static bool head_index_occurrences(Space *space, SymbolId head, CettaExprLen length,
                             CettaIndex **out, CettaCount *count) {
     *out = NULL;
     *count = 0u;
@@ -2815,41 +2815,41 @@ static bool head_index_rows(Space *space, SymbolId head, CettaExprLen length,
         next[i] = index->postings[ids[i]].front;
         total += index->postings[ids[i]].len - next[i];
     }
-    CettaIndex *rows = total
-        ? cetta_malloc((size_t)total * sizeof(*rows)) : NULL;
+    CettaIndex *slots = total
+        ? cetta_malloc((size_t)total * sizeof(*slots)) : NULL;
     for (CettaCount k = 0u; k < total; k++) {
         unsigned pick = 0u;
-        CettaIndex least = HEAD_ROW_END;
+        CettaIndex least = HEAD_OCCURRENCE_END;
         for (unsigned i = 0u; i < 3u; i++) {
-            CettaIndex row = head_posting_peek(index, ids[i], next[i]);
-            if (row < least) {
-                least = row;
+            CettaIndex slot = head_posting_peek(index, ids[i], next[i]);
+            if (slot < least) {
+                least = slot;
                 pick = i;
             }
         }
-        rows[k] = least;
+        slots[k] = least;
         next[pick]++;
     }
-    *out = rows;
+    *out = slots;
     *count = total;
     return true;
 }
 
-/* The posting holding a row of ID, NULL for a row no head-selected query
+/* The posting holding an occurrence of ID, NULL for an occurrence no head-selected query
  * meets; created when CREATE asks. */
-static HeadPosting *head_index_row_posting(CettaSpaceHeadIndex *index,
+static HeadPosting *head_index_occurrence_posting(CettaSpaceHeadIndex *index,
                                            AtomId id, bool create,
                                            bool *meets) {
     uint64_t key = 0u;
     *meets = true;
-    switch (head_row_kind(index->universe, id, &key)) {
-    case HEAD_ROW_NONE:
+    switch (head_occurrence_kind(index->universe, id, &key)) {
+    case HEAD_OCCURRENCE_NONE:
         *meets = false;
         return NULL;
-    case HEAD_ROW_EVERY:
+    case HEAD_OCCURRENCE_EVERY:
         return &index->postings[HEAD_EVERY];
-    case HEAD_ROW_KEYED:
-    case HEAD_ROW_OPEN:
+    case HEAD_OCCURRENCE_KEYED:
+    case HEAD_OCCURRENCE_OPEN:
         break;
     }
     uint32_t found = create ? head_posting_get(index, key)
@@ -2857,41 +2857,41 @@ static HeadPosting *head_index_row_posting(CettaSpaceHeadIndex *index,
     return found == HEAD_NONE ? NULL : &index->postings[found];
 }
 
-/* Take ROW out of POSTING, kept in row order; false where it is not there. */
-static bool head_posting_drop(HeadPosting *posting, CettaIndex row) {
+/* Take SLOT out of POSTING, kept in slot order; false where it is not there. */
+static bool head_posting_drop(HeadPosting *posting, CettaIndex slot) {
     CettaCount low = 0u, high = posting->len;
     while (low < high) {
         CettaCount middle = low + (high - low) / 2u;
-        if (posting->rows[middle] < row)
+        if (posting->slots[middle] < slot)
             low = middle + 1u;
         else
             high = middle;
     }
-    if (low == posting->len || posting->rows[low] != row)
+    if (low == posting->len || posting->slots[low] != slot)
         return false;
-    memmove(posting->rows + low, posting->rows + low + 1u,
-            (size_t)(posting->len - low - 1u) * sizeof(*posting->rows));
+    memmove(posting->slots + low, posting->slots + low + 1u,
+            (size_t)(posting->len - low - 1u) * sizeof(*posting->slots));
     posting->len--;
     if (low < posting->front)
         posting->front--;
     return true;
 }
 
-/* Put ROW into POSTING in row order. */
-static void head_posting_insert(HeadPosting *posting, CettaIndex row) {
-    head_posting_append(posting, row);
+/* Put SLOT into POSTING in slot order. */
+static void head_posting_insert(HeadPosting *posting, CettaIndex slot) {
+    head_posting_append(posting, slot);
     CettaCount at = posting->len - 1u;
-    while (at > posting->front && posting->rows[at - 1u] > row) {
-        posting->rows[at] = posting->rows[at - 1u];
+    while (at > posting->front && posting->slots[at - 1u] > slot) {
+        posting->slots[at] = posting->slots[at - 1u];
         at--;
     }
-    posting->rows[at] = row;
+    posting->slots[at] = slot;
 }
 
-/* An unordered removal: the row at REMOVED_ROW leaves and the last row, at
- * MOVED_FROM, takes its place.  Each posting stays in row order; an index
- * that cannot find a row is retired. */
-void space_head_index_note_swap_remove(Space *space, CettaIndex removed_row,
+/* An unordered removal: the occurrence at REMOVED_OCCURRENCE leaves and the last occurrence, at
+ * MOVED_FROM, takes its place.  Each posting stays in slot order; an index
+ * that cannot find an occurrence is retired. */
+void space_head_index_note_swap_remove(Space *space, CettaIndex removed_occurrence,
                                        AtomId removed_id, CettaIndex moved_from,
                                        AtomId moved_id) {
     CettaSpaceHeadIndex *index = space->match_backend.native.head_index;
@@ -2906,17 +2906,17 @@ void space_head_index_note_swap_remove(Space *space, CettaIndex removed_row,
         index->prefix_epoch != space->prefix_epoch ||
         space->match_backend.native.match_trie_pins != 0u)
         goto retire;
-    removed = head_index_row_posting(index, removed_id, false, &meets);
-    if (meets && (!removed || !head_posting_drop(removed, removed_row)))
+    removed = head_index_occurrence_posting(index, removed_id, false, &meets);
+    if (meets && (!removed || !head_posting_drop(removed, removed_occurrence)))
         goto retire;
-    if (moved_from != removed_row) {
-        HeadPosting *moved = head_index_row_posting(index, moved_id, false,
+    if (moved_from != removed_occurrence) {
+        HeadPosting *moved = head_index_occurrence_posting(index, moved_id, false,
                                                     &meets);
         if (meets) {
             if (!moved || !head_posting_drop(moved, moved_from))
                 goto retire;
-            /* Creating no posting: the moved row's is there. */
-            head_posting_insert(moved, removed_row);
+            /* Creating no posting: the moved occurrence's is there. */
+            head_posting_insert(moved, removed_occurrence);
         }
     }
     index->source_len--;
@@ -2925,15 +2925,15 @@ retire:
     space_head_index_retire(space);
 }
 
-void space_head_index_note_add(Space *space, AtomId id, CettaIndex row) {
+void space_head_index_note_add(Space *space, AtomId id, CettaIndex slot) {
     CettaSpaceHeadIndex *index = space->match_backend.native.head_index;
     if (!index)
         return;
-    if (index->source_len != row || index->prefix_epoch != space->prefix_epoch) {
+    if (index->source_len != slot || index->prefix_epoch != space->prefix_epoch) {
         space_head_index_retire(space);
         return;
     }
-    if (!head_index_add_row(index, id, row)) { space_head_index_retire(space); return; }
+    if (!head_index_add_occurrence(index, id, slot)) { space_head_index_retire(space); return; }
     index->source_len++;
 }
 
@@ -2948,7 +2948,7 @@ void space_head_index_free(CettaSpaceHeadIndex *index) {
     while (index) {
         CettaSpaceHeadIndex *next = index->next_stale;
         for (uint32_t id = 0u; id < index->posting_len; id++)
-            free(index->postings[id].rows);
+            free(index->postings[id].slots);
         free(index->postings);
         free(index->slots);
         free(index);
@@ -2962,7 +2962,7 @@ void space_head_index_retire(Space *space) {
     if (!index)
         return;
     state->head_index = NULL;
-    /* Cursors pinned to the Space's rows may be reading it. */
+    /* Cursors pinned to the Space's occurrences may be reading it. */
     if (state->match_trie_pins == 0u) {
         space_head_index_free(index);
         return;

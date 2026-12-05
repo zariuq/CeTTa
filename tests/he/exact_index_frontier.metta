@@ -1,9 +1,9 @@
-;; Ground matches over a space whose other rows hold variables: a row with
-;; variables under the pattern's head, or a row with no head, can match a
+;; Ground matches over a space whose other atoms hold variables: an atom with
+;; variables under the pattern's head, or an atom with no head, can match a
 ;; ground pattern without being it; a number matches a number of the other
 ;; kind with the same value, NaN not even itself; duplicates keep their
-;; multiplicity.  The pad rows keep the space past the size below which
-;; every row is a candidate.
+;; multiplicity.  The pad atoms keep the space past the size below which
+;; every atom is a candidate.
 (pad 1)
 (pad 2)
 (pad 3)

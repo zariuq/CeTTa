@@ -209,9 +209,14 @@ Work budgets and cooperative interruption are enforced generically by the rule
 runtime (`native/rule_runtime/rc_rt.{h,c}`).
 
 The earlier hand-written C kernel (`mg_conv.c`, `mg_ops.c`, `mg_rules.c`,
-`mg_theory.c`) is retained only as a test-only differential oracle, selected in
-`mg-check` by `--kernel=diff` or `--kernel=native-oracle` (or
-`MG_KERNEL=diff|native-oracle`).
+`mg_theory.c`) is retained only as a test-only differential oracle, selected
+through the entry kernel.mg of checked execution (`src/checked.h`), read when a
+theory is made: `kernel.mg=checked` runs both kernels on every theorem, item
+and known name and refuses on a disagreement, answering the hand-written
+kernel's verdict; `kernel.mg=fast` runs the hand-written kernel alone.  It is
+set by `CETTA_CHECK` or by `--check` (in `mg-check` and CeTTa alike).  An
+undecided outcome on either side (a budget, an interruption, memory, capacity)
+is counted as not covered, never as agreement.
 
 Reading
 -------

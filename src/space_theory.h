@@ -271,15 +271,15 @@ static inline uint32_t space_theory_symbol_id_mix(SymbolId head) {
 }
 
 static inline const SpaceHeadChain *space_theory_head_chain_find(
-        const SpaceHeadChains *rows, SymbolId head) {
+        const SpaceHeadChains *chains, SymbolId head) {
     if (head == SYMBOL_ID_NONE)
-        return &rows->headless;
-    if (rows->chain_cap == 0u)
+        return &chains->headless;
+    if (chains->chain_cap == 0u)
         return NULL;
-    uint32_t mask = rows->chain_cap - 1u;
+    uint32_t mask = chains->chain_cap - 1u;
     for (uint32_t slot = space_theory_symbol_id_mix(head) & mask;;
          slot = (slot + 1u) & mask) {
-        const SpaceHeadChain *chain = &rows->chains[slot];
+        const SpaceHeadChain *chain = &chains->chains[slot];
         if (chain->head == head)
             return chain;
         if (chain->head == SYMBOL_ID_NONE)
@@ -398,7 +398,7 @@ enum {
     SPACE_THEORY_ROLE_RULES  = 1u << 0, /* (= (h ...) _), (=% (h ...) _) */
     SPACE_THEORY_ROLE_DECLS  = 1u << 1, /* (: h _), (: (h ...) _), (:< _ _) */
     SPACE_THEORY_ROLE_ALIAS  = 1u << 2, /* (=e ...), (=e> ...), (=e< ...) */
-    SPACE_THEORY_ROLE_DATA   = 1u << 3, /* (h ...) data rows */
+    SPACE_THEORY_ROLE_DATA   = 1u << 3, /* (h ...) data occurrences */
     SPACE_THEORY_ROLE_ALL    = SPACE_THEORY_ROLE_RULES |
                                SPACE_THEORY_ROLE_DECLS |
                                SPACE_THEORY_ROLE_ALIAS |

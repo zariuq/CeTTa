@@ -1,5 +1,5 @@
-; A deep relation its head takes after counting facts as rows: the facts
-; added before it stay rows and those after go to the relation, and a set
+; A deep relation its head takes after counting facts as atoms: the facts
+; added before it stay atoms and those after go to the relation, and a set
 ; holds each fact once wherever it is held.  Added again, ground or as a
 ; variant, a fact adds nothing; removed, it goes from where it is held.
 !(bind! &s (new-space set))
@@ -17,7 +17,7 @@
 !(fill 0 20)
 !(size-atom (collapse (match &s (g $d $w $c) t)))
 !(size-atom (collapse (match &s (h $d $w $c) t)))
-; the first facts, rows, and the last, the relation's, added again
+; the first facts, atoms, and the last, the relation's, added again
 !(fill-w 0 0 0)
 !(fill-w 19 15 0)
 !(size-atom (collapse (match &s (g $d $w $c) t)))
@@ -31,7 +31,7 @@
 !(add-atom &s (h 0 0 (C (/ (> p (q 99)) s) (r 99))))
 !(size-atom (collapse (match &s (g $d $w $c) t)))
 !(size-atom (collapse (match &s (h $d $w $c) t)))
-; removal from the rows and from the relation, by variants and ground
+; removal from the atoms and from the relation, by variants and ground
 !(remove-atom &s (g 0 3 (C (/ (> p (q 0)) (> $v $v)) (r 0))))
 !(remove-atom &s (g 15 3 (C (/ (> p (q 19)) (> $v $v)) (r 19))))
 !(remove-atom &s (h 0 7 (C (/ (> p (q 0)) s) (r 0))))

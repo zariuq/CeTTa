@@ -2,7 +2,7 @@
 #define CETTA_EXECUTION_CONTRACTS_GENERATED_H
 
 /* Generated from lib/gslt_execution_contracts.metta.
- * Source SHA-256: 7150b2a8ea00a99cf287ccbf9c640bb319ed6b06eb10e40c41c5b9a906043c65
+ * Source SHA-256: 175be5d2e486db55ea08f34dd121b1ed3f3305d5790e909e0e7b02a127de1aee
  */
 
 #include <stdbool.h>
@@ -278,7 +278,7 @@ static inline bool cetta_gslt_query_effect_children_opaque(
 }
 
 /* Operands a head compares with a pattern and never evaluates, in the
- * language each row names. */
+ * language each solution names. */
 #define CETTA_GSLT_MATCHED_OPERAND_ROWS(X)     X(unify, 4u, 0u, he) \
     X(unify, 4u, 1u, he) \
     X(decons_atom, 1u, 0u, he) \
@@ -1077,7 +1077,7 @@ typedef enum {
     X(prime_driver, PRIME_DRIVER) \
     X(prepared_pure_machine, PREPARED_PURE_MACHINE)
 
-/* Expanding these rows with C type emitters produces the root payload
+/* Expanding these solutions with C type emitters produces the root payload
  * structures themselves.  The presentation therefore owns both layout and
  * traversal order; the collector supplies only the representation
  * types and their language-ignorant visitors. */
@@ -1535,19 +1535,19 @@ static inline bool cetta_gslt_register_execute_binary(
 #endif
 
 typedef enum {
-    CETTA_GSLT_ROW_CONTRIBUTE = 0,
-    CETTA_GSLT_ROW_ADDITIVE_ZERO = 1,
-    CETTA_GSLT_ROW_TRANSPORT_FAULT = 2,
-    CETTA_GSLT_ROW_CONSUMER_STOP = 3,
-} CettaGsltRowDisposition;
+    CETTA_GSLT_SOLUTION_CONTRIBUTE = 0,
+    CETTA_GSLT_SOLUTION_ADDITIVE_ZERO = 1,
+    CETTA_GSLT_SOLUTION_TRANSPORT_FAULT = 2,
+    CETTA_GSLT_SOLUTION_CONSUMER_STOP = 3,
+} CettaGsltSolutionDisposition;
 
-static inline CettaGsltRowDisposition cetta_gslt_classify_streamed_row(
+static inline CettaGsltSolutionDisposition cetta_gslt_classify_streamed_solution(
     bool decoded, bool cyclic) {
     if (!decoded)
-        return CETTA_GSLT_ROW_TRANSPORT_FAULT;
+        return CETTA_GSLT_SOLUTION_TRANSPORT_FAULT;
     if (cyclic)
-        return CETTA_GSLT_ROW_ADDITIVE_ZERO;
-    return CETTA_GSLT_ROW_CONTRIBUTE;
+        return CETTA_GSLT_SOLUTION_ADDITIVE_ZERO;
+    return CETTA_GSLT_SOLUTION_CONTRIBUTE;
 }
 
 typedef enum {

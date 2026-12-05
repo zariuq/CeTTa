@@ -939,7 +939,8 @@ static void test_holes(void) {
            "mg_ledger_fill_hole refuses indirect cyclic fill via T1");
 
     /* Fill T1.hole.0 with (fun P:prop => fun HP:P => HP) and verify ONLY 1
-     * compiled kernel call occurred (zero rechecks of T1, T2, or T3). */
+     * compiled kernel call occurred (zero rechecks of T1, T2, or T3); the count
+     * says nothing when the theory runs the native kernel alone (kernel.mg=fast). */
     MgPf *fill_pf = mg_pf_tlam(&et->store, mg_tp_prop(&et->store),
                                mg_pf_plam(&et->store, mg_tm_db(&et->store, 0u),
                                           mg_pf_hyp(&et->store, 0u)));
@@ -947,8 +948,9 @@ static void test_holes(void) {
     EXPECT(mg_ledger_fill_hole(et, ledger, &b, "T1.hole.0", fill_pf) == MG_OK,
            "mg_ledger_fill_hole fills T1.hole.0");
     uint64_t calls_after = et->ck ? mg_ck_stats(et->ck).calls : 0u;
-    EXPECT(calls_after == calls_before + 1u,
-           "filling hole made exactly 1 kernel call (0 dependent rechecks)");
+    if (et->kernel_mode != MG_KERNEL_NATIVE_ORACLE)
+        EXPECT(calls_after == calls_before + 1u,
+               "filling hole made exactly 1 kernel call (0 dependent rechecks)");
     EXPECT(rc_hole_ledger_open_count(hl) == 0u && rc_hole_ledger_filled_count(hl) == 1u,
            "0 open holes, 1 filled hole");
 
@@ -994,16 +996,20 @@ static void test_aby_policy_and_gslt(void) {
     EXPECT(mg_aby_mode_parse_value("native-oracle", &m) && m == MG_ABY_NATIVE_ORACLE,
            "aby mode accepts 'native-oracle'");
 
-    /* 2. Compiled GSLT aby vs native oracle in --aby=diff + --kernel=diff:
+    /* 2. Compiled GSLT aby vs native oracle in --aby=diff + kernel.mg=checked:
      *    proves and_comm, records aby-exhausted-depth on peirce, and
-     *    records aby-exhausted-steps when step budget is 5. */
+     *    records aby-exhausted-steps when step budget is 5.  The theory takes
+     *    its kernel mode from the entry kernel.mg when it is made. */
     {
+        CettaCheckMode before = cetta_check_mode(CETTA_CHECK_KERNEL_MG);
+        EXPECT(cetta_check_configure("kernel.mg=checked", "test", stderr), "kernel.mg=checked set");
         MgLedger *l = mg_ledger_new();
         MgElabOptions opt = {
             .theory = MG_PROFILE_EGAL, .kernel = true, .ledger = l,
-            .prove_aby = true, .aby_mode = MG_ABY_DIFF, .kernel_mode = MG_KERNEL_DIFF
+            .prove_aby = true, .aby_mode = MG_ABY_DIFF
         };
         MgElab *e = mg_elab_new(&opt);
+        EXPECT(e && mg_elab_theory(e)->kernel_mode == MG_KERNEL_DIFF, "kernel.mg=checked makes a diff theory");
         const char *doc =
             "Definition and : prop -> prop -> prop := fun A B:prop => forall p:prop, (A -> B -> p) -> p.\n"
             "Infix /\\ 780 left := and.\n"
@@ -1030,6 +1036,9 @@ static void test_aby_policy_and_gslt(void) {
                "peirce hole kind is 'aby-exhausted-depth'");
         mg_elab_free(e);
         mg_ledger_free(l);
+        const char *restore = before == CETTA_CHECK_MODE_CHECKED ? "kernel.mg=checked"
+                            : before == CETTA_CHECK_MODE_FAST ? "kernel.mg=fast" : "kernel.mg=reference";
+        EXPECT(cetta_check_configure(restore, "test", stderr), "kernel.mg restored");
     }
 
     /* 3. Deterministic step exhaustion (--aby-steps 5) -> aby-exhausted-steps. */
@@ -1137,7 +1146,8 @@ static void test_aby_policy_and_gslt(void) {
         EXPECT(mg_ledger_fill_hole(et, l, &b, "A1.hole.0", fill) == MG_OK,
                "mg_ledger_fill_hole fills aby-exhausted-steps hole");
         uint64_t c1 = et->ck ? mg_ck_stats(et->ck).calls : 0u;
-        EXPECT(c1 == c0 + 1u, "aby hole fill made exactly 1 kernel call (0 dependent rechecks)");
+        if (et->kernel_mode != MG_KERNEL_NATIVE_ORACLE)
+            EXPECT(c1 == c0 + 1u, "aby hole fill made exactly 1 kernel call (0 dependent rechecks)");
         mg_ledger_get(l, 0u, &a1);
         mg_ledger_get(l, 1u, &a2);
         EXPECT(a1.verdict == MG_VERDICT_CHECKED && a2.verdict == MG_VERDICT_CHECKED &&

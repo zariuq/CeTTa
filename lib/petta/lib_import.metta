@@ -5,7 +5,7 @@
 ;
 ; (static-import! Space File) loads File, relative to the working directory,
 ; from File.qlf, else File.pl compiled to it, else File.metta converted to
-; both, as SWI-PeTTa's importer does, and adds each row of it to Space.
+; both, as SWI-PeTTa's importer does, and adds each atom of it to Space.
 
 !(import_prolog_function consult)
 !(import_prolog_function use_module)

@@ -40,7 +40,7 @@
 !(add-atom &b (k true))
 !(add-atom &a (e 0))
 !(add-atom &b (e 0))
-!(open-rows (let $answers (collapse (match &a (f $u $v) $v)) (sort-atom $answers)))
+!(open-atoms (let $answers (collapse (match &a (f $u $v) $v)) (sort-atom $answers)))
 !(numbers (let $answers (collapse (match &a (n $x) $x)) (sort-atom $answers)))
 !(same-open (== (let $answers (collapse (match &a (f $u $v) $v)) (sort-atom $answers)) (let $others (collapse (match &b (f $u $v) $v)) (sort-atom $others))))
 !(same-numbers (== (let $answers (collapse (match &a (n $x) $x)) (sort-atom $answers)) (let $others (collapse (match &b (n $x) $x)) (sort-atom $others))))

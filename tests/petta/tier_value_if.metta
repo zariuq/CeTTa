@@ -87,7 +87,7 @@
    (msort (collapse (match &self (shared-input $a $b) (shared $a $b)))))
 !(all-shared)
 
-; A condition that observes whether a match has a row.
+; A condition that observes whether a match has an atom.
 (fact 1)
 (= (known $n)
    (let $k (if (== () (collapse (once (match &self (fact $n) True))))

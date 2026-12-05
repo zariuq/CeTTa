@@ -27,8 +27,8 @@ def main():
  ($_ (add-atom $space (Edge "bad-arity")))
  ($_ (add-atom $space Edge))
  ($view (view:owner (langdef:capture-input-view $space)))
- ($rows (langdef:input-view-rows $view ("Edge"))))
- (test (Selected $rows (langdef:input-view-record $view))
+ ($occurrences (langdef:input-view-occurrences $view ("Edge"))))
+ (test (Selected $occurrences (langdef:input-view-record $view))
  (Selected ((Edge "a" "b") (Edge "a" "b") (Edge "bad-arity") Edge)
    (SourceInputViewRecordV1 1004 4 4))))
 '''
@@ -41,42 +41,42 @@ def main():
  ($_ (add-atom $space (Edge "b" "c")))
  ($view (view:owner (langdef:capture-input-view $space)))'''
     mutations = {
-        'append': '($_ (add-atom $space (Edge "late" "row")))',
+        'append': '($_ (add-atom $space (Edge "late" "occurrence")))',
         'remove': '($_ (remove-atom $space (Edge "a" "b")))',
         'replace': '''($_ (remove-atom $space (Edge "a" "b")))
- ($_ (add-atom $space (Edge "new" "row")))''',
-        'clear': '($_ (collapse (match $space $row (remove-atom $space $row))))',
+ ($_ (add-atom $space (Edge "new" "occurrence")))''',
+        'clear': '($_ (collapse (match $space $occurrence (remove-atom $space $occurrence))))',
     }
     for name, mutation in mutations.items():
         cases['snapshot-' + name] = f'''!(let* (($space (new-space))
  {original}
  {mutation}
- ($rows (langdef:input-view-rows $view ("Edge")))
- ($again (langdef:input-view-rows $view ("Edge"))))
- (test (Snapshot $rows $again)
+ ($occurrences (langdef:input-view-occurrences $view ("Edge")))
+ ($again (langdef:input-view-occurrences $view ("Edge"))))
+ (test (Snapshot $occurrences $again)
  (Snapshot ((Edge "a" "b") (Edge "b" "c")) ((Edge "a" "b") (Edge "b" "c")))))
 '''
     cases['heads-are-a-set'] = f'''!(let* (($space (new-space))
  {original}
- ($rows (langdef:input-view-rows $view ("Other" "Edge" "Edge"))))
- (test $rows ((Edge "a" "b") (Other "keep") (Edge "b" "c"))))
+ ($occurrences (langdef:input-view-occurrences $view ("Other" "Edge" "Edge"))))
+ (test $occurrences ((Edge "a" "b") (Other "keep") (Edge "b" "c"))))
 '''
     cases['empty-and-missing-head'] = f'''!(let* (($space (new-space))
  {original})
- (test (Selections (langdef:input-view-rows $view ())
-   (langdef:input-view-rows $view ("Absent"))) (Selections () ())))
+ (test (Selections (langdef:input-view-occurrences $view ())
+   (langdef:input-view-occurrences $view ("Absent"))) (Selections () ())))
 '''
-    cases['forged-and-invalid'] = '''!(test (view:error (langdef:input-view-rows
+    cases['forged-and-invalid'] = '''!(test (view:error (langdef:input-view-occurrences
  (NativeHandle "cetta.source-input-view.v1" 1) ("Edge"))) Rejected)
 !(test (view:error (langdef:capture-input-view 17)) Rejected)
 !(let* (($space (new-space)) ($view (view:owner (langdef:capture-input-view $space))))
- (test (view:error (langdef:input-view-rows $view (Edge))) Rejected))
+ (test (view:error (langdef:input-view-occurrences $view (Edge))) Rejected))
 '''
     cases['no-evaluation'] = '''(= (Edge "a" "b") (add-atom &self (Unexpected)))
 !(let* (($space (new-space))
  ($_ (add-atom $space (Edge "a" "b")))
  ($view (view:owner (langdef:capture-input-view $space))))
- (test (size-atom (langdef:input-view-rows $view ("Edge"))) 1))
+ (test (size-atom (langdef:input-view-occurrences $view ("Edge"))) 1))
 !(test (collapse (match &self (Unexpected) yes)) ())
 '''
     cases['set-space'] = '''!(let* (($space (new-space set))
@@ -84,7 +84,7 @@ def main():
  ($_ (add-atom $space (Edge "a" "b")))
  ($view (view:owner (langdef:capture-input-view $space)))
  ($_ (remove-atom $space (Edge "a" "b"))))
- (test (langdef:input-view-rows $view ("Edge")) ((Edge "a" "b"))))
+ (test (langdef:input-view-occurrences $view ("Edge")) ((Edge "a" "b"))))
 '''
     cases['unsupported-layout-retains-fallback'] = '''!(let $space (new-space stack)
  (test (langdef:capture-input-view $space) SourceInputCopyV1))

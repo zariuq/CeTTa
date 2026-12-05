@@ -4,7 +4,7 @@
 ; A program is an expression of its forms as a .tcalc file writes them,
 ; ((step one) (token 1) (rule a (take (token $x)) (make (got a $x)))).
 ; A profile is a string of axis settings, as --profile takes it; "" for none.
-; A variable in a row is an unknown of the state; an unknown in an answer is
+; A variable in an atom is an unknown of the state; an unknown in an answer is
 ; the variable $uN.  A refusal is an Error with the runner's message.
 ; See docs/tcalc.md, section 9.
 
@@ -15,21 +15,21 @@
    (function (chain (eval (__cetta_lib_tcalc_load $path)) $result (return $result))))
 
 ; A run, as cetta --lang tcalc prints it: per interpretation its line, then
-; (outcome ROW ...) per outcome, (ambiguous ...) and (explored ...).
+; (outcome ATOM ...) per outcome, (ambiguous ...) and (explored ...).
 (: tcalc:outcomes (-> Atom %Undefined% Atom))
 (: __cetta_lib_tcalc_outcomes (-> Atom Atom Atom))
 (= (tcalc:outcomes $program $profile)
    (function (chain (eval (__cetta_lib_tcalc_outcomes $program $profile)) $result (return $result))))
 
-; One step from a state, an expression of rows: per interpretation its line,
-; then (successor ROW ...) per state reached and (stepped ...).
+; One step from a state, an expression of atoms: per interpretation its line,
+; then (successor ATOM ...) per state reached and (stepped ...).
 (: tcalc:step (-> Atom %Undefined% Atom Atom))
 (: __cetta_lib_tcalc_step (-> Atom Atom Atom Atom))
 (= (tcalc:step $program $profile $state)
    (function (chain (eval (__cetta_lib_tcalc_step $program $profile $state)) $result (return $result))))
 
-; In each outcome, the rows a read of the pattern can select: per
-; interpretation its line, then (answers (outcome ROW ...) ROW ...).
+; In each outcome, the atoms a read of the pattern can select: per
+; interpretation its line, then (answers (outcome ATOM ...) ATOM ...).
 (: tcalc:query (-> Atom %Undefined% Atom Atom))
 (: __cetta_lib_tcalc_query (-> Atom Atom Atom Atom))
 (= (tcalc:query $program $profile $pattern)

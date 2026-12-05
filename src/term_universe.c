@@ -1503,12 +1503,12 @@ done:
 
 /* Tracing, a collection's work is about the live entries it marks, so the
  * next one waits for a constant share of them: as many entries made again,
- * or an eighth of them released by spaces (removed rows, the garbage's
+ * or an eighth of them released by spaces (removed occurrences, the garbage's
  * estimate).  Either way the work is paid for by the growth or the garbage
  * that asked for it.  A reclaiming universe's first collection counts
  * every reference, work about every entry, and waits for the floor's
  * entries made: below them a universe holds too little to repay that
- * count, whatever its rows released.  A build with collection checks
+ * count, whatever its occurrences released.  A build with collection checks
  * collects often, so its traps see every holder the tests reach. */
 #define TERM_UNIVERSE_COLLECTION_FLOOR ((uint64_t)1u << 16)
 /* Entries do not bound the bytes a universe holds, so in every mode a
@@ -2207,7 +2207,7 @@ static AtomId term_universe_alpha_key_at(TermUniverse *universe, AtomId id,
     return result;
 }
 
-/* The alpha keys asked for lately.  An order compares the same rows many
+/* The alpha keys asked for lately.  An order compares the same occurrences many
  * times, and a key is a walk of the term's records and a lookup of every
  * part.  An entry is the key of one stored term of one universe at one
  * state of its storage: a reset, a tracing collection and a counting
@@ -3701,8 +3701,8 @@ static bool term_universe_record_payload_len(const TermUniverse *universe,
 /*
  * A record's hash32 is its atom's structural hash: these helpers compute
  * exactly what atom_hash_compute() in atom.c computes for the atom, for every
- * kind of term, a float included (its low 32 bits, as atom.c mixes them; the
- * record's slot hash and its comparison read all its bits).  Lookups by atom
+ * kind of term, an integer and a float included (both halves of their 64
+ * bits, low then high, as atom.c mixes them).  Lookups by atom
  * compare atom_hash() with a record's hash32, and an atom decoded or viewed
  * from a record takes the record's hash32 as its own (atom_hash_cache_adopt),
  * which atom.c's hash-consing and comparisons then meet: a hash that
@@ -4084,7 +4084,8 @@ static uint32_t term_universe_hash_int_value(int64_t value) {
     uint32_t h = 5381u;
     h = term_universe_hash_mix(h, (uint32_t)ATOM_GROUNDED);
     h = term_universe_hash_mix(h, (uint32_t)GV_INT);
-    h = term_universe_hash_mix(h, (uint32_t)(value & 0xffffffffu));
+    h = term_universe_hash_mix(h, (uint32_t)((uint64_t)value & 0xffffffffu));
+    h = term_universe_hash_mix(h, (uint32_t)((uint64_t)value >> 32));
     return ATOM_HASH_SPELL(h);
 }
 
@@ -4098,6 +4099,7 @@ static uint32_t term_universe_hash_float_value(double value) {
     h = term_universe_hash_mix(h, (uint32_t)ATOM_GROUNDED);
     h = term_universe_hash_mix(h, (uint32_t)GV_FLOAT);
     h = term_universe_hash_mix(h, (uint32_t)(conv.u & 0xffffffffu));
+    h = term_universe_hash_mix(h, (uint32_t)(conv.u >> 32));
     return ATOM_HASH_SPELL(h);
 }
 
@@ -5911,8 +5913,8 @@ bool tu_exprs_from_ids(TermUniverse *universe, const AtomId *child_ids,
         (count && (!ids || (arity32 && !child_ids))) ||
         (arity32 && count > SIZE_MAX / arity32 / sizeof(*child_ids)))
         return false;
-    for (size_t row = 0u; row < count; row++)
-        ids[row] = CETTA_ATOM_ID_NONE;
+    for (size_t slot = 0u; slot < count; slot++)
+        ids[slot] = CETTA_ATOM_ID_NONE;
     for (size_t first = 0u; first < count;) {
         size_t length = count - first < WINDOW ? count - first : WINDOW;
         CettaTermHdr headers[WINDOW];
@@ -5920,7 +5922,7 @@ bool tu_exprs_from_ids(TermUniverse *universe, const AtomId *child_ids,
         bool valid[WINDOW];
         /* Child records are immutable during preparation. Fetch the bounded
          * window before following its entry-to-blob pointers. Preparation
-         * validates each row; admission still publishes in occurrence order. */
+         * validates each occurrence; admission still publishes in occurrence order. */
         for (size_t i = 0u; i < length; i++) {
             if (present && !present[first + i])
                 continue;
@@ -8490,7 +8492,7 @@ static Atom *term_universe_view_atom_at(const TermUniverse *universe,
                                                decoded);
     const CettaTermHdr *hdr = tu_hdr_stored_held(universe, id);
     /* Stored variables are numbered within their term and keep their
-     * spelling, so rows share them: a variable is the universe's atom of
+     * spelling, so occurrences share them: a variable is the universe's atom of
      * it.  A symbol or a number is the reader's, as the expression is. */
     if (hdr && hdr->tag != ATOM_EXPR) {
         Atom *leaf = term_universe_view_leaf(universe, dst, id, hdr);
@@ -8922,7 +8924,7 @@ static inline bool term_universe_decode_base_reader(void) {
  * it reads for as long as it likes (a program's candidate snapshots, a
  * judgment environment's rules and definitions), as every decoded atom
  * allowed before epochs, so a reader outside every machine gets the entry's
- * persistent atom, pinned in its slot.  The loops whose rows change are the
+ * persistent atom, pinned in its slot.  The loops whose occurrences change are the
  * machines'. */
 static Atom *term_universe_decode_for_reader_slow(TermUniverse *universe,
                                                   AtomId id, Atom *atom) {
@@ -9052,7 +9054,7 @@ static bool term_universe_add_provider(TermUniverse *universe,
                 (uintptr_t)universe->root_providers[i].fn,
                 universe->root_providers[i].ctx, i);
     }
-    /* Finalizers can transfer counted Space rows to an uncounted captured
+    /* Finalizers can transfer counted Space occurrences to an uncounted captured
      * reader. Admit its roots before the old owner drops its counts. */
     if (!counted && universe->counted_sweep_active)
         term_universe_counted_admit_provider(universe, fn, ctx);
@@ -9631,7 +9633,7 @@ static bool term_universe_collect_traced(TermUniverse *universe,
 /* ── Counted references ─────────────────────────────────────────────────── */
 
 /* While reclamation counts, an entry's count is the number of records that
- * hold it as a child, a named variable's key among them, plus the rows and
+ * hold it as a child, a named variable's key among them, plus the occurrences and
  * other counted holders that hold it.  The universe is acyclic, a child
  * being made before its parent, so at a safe point the entries with count
  * zero that no uncounted holder lists, together with the children their

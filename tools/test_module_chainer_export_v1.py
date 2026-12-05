@@ -3,7 +3,7 @@
 import unittest
 
 from gslt2parse_schema_v1 import Symbol, StringLiteral, Variable, parse_sexprs, render
-from module_chainer_v1 import export_rules, finite_rows, render_metta
+from module_chainer_v1 import export_rules, finite_entries, render_metta
 
 
 CORE = '''(GSLTLanguageDefWireV1 "Small"
@@ -17,9 +17,9 @@ CORE = '''(GSLTLanguageDefWireV1 "Small"
 
 def view(core=CORE, origin="one"):
     parsed = parse_sexprs(core)[0]
-    rows = finite_rows(parsed[5])
+    entries = finite_entries(parsed[5])
     occurrences = Symbol("LNil")
-    for index, rule in reversed(list(enumerate(rows))):
+    for index, rule in reversed(list(enumerate(entries))):
         occurrences = (Symbol("LCons"), (Symbol("ModuleRuleOccurrenceV1"),
             (Symbol("SyntaxOriginV1"), StringLiteral(origin), StringLiteral(str(index))), rule), occurrences)
     return (Symbol("ModuleRewriteRulesV1"), parsed, occurrences)
@@ -46,7 +46,7 @@ class AdapterControls(unittest.TestCase):
 
     def test_duplicate_order_and_multiplicity_are_not_sets(self):
         core = parse_sexprs(CORE)[0]
-        rule = finite_rows(core[5])[0]
+        rule = finite_entries(core[5])[0]
         duplicate = (*core[:5], (Symbol("LCons"), rule, (Symbol("LCons"), rule, Symbol("LNil"))))
         calls = export(view(render(duplicate)))
         self.assertEqual(len(calls), 2)

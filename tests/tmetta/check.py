@@ -98,8 +98,8 @@ def main():
             "!(raw-override (hold (+ 1 2))) !(raw-override (run (hold True)))",
             [["(+ 1 2)"], ["True"]], profile)
         run("(= (held-query $outer) (let $x $outer "
-            "(hold (match &s row (let $x (superpose (0 1)) $x))))) "
-            "!(bind! &s (new-space)) !(add-atom &s row) "
+            "(hold (match &s atom (let $x (superpose (0 1)) $x))))) "
+            "!(bind! &s (new-space)) !(add-atom &s atom) "
             "!(let $query (held-query captured) (let $body (run $query) (run $body)))",
             [["()"], ["()"], ["0", "1"]], profile)
         run("!(let $x captured (let $body "
@@ -311,7 +311,7 @@ def main():
         choose = "(transform &s (, (take (group $g)) (all (item $x))) (seen $g $x))"
         group = "!(bind! &s (new-space)) !(add-atom &s (group g)) "
         run(group + "!(add-atom &s (item 1)) !(add-atom &s (item 2)) "
-            f"!(let $bag {choose} (chain (unify $x 1) $_ (let $row (reflect $bag) (Pair $g $row)))) "
+            f"!(let $bag {choose} (chain (unify $x 1) $_ (let $atom (reflect $bag) (Pair $g $atom)))) "
             "!(count (reify (match &s (seen g $x) $x))) !(count (reify (match &s (group g) kept)))",
             [["()"]] * 4 + [["(Pair g (seen g 1))"], ["2"], ["0"]], profile)
         run(group + f"!(let $bag {choose} (let $n (count $bag) (Pair $g $n))) "
@@ -338,7 +338,7 @@ def main():
             [["()"]] * 6 + [["paid"], ["paid"], ["paid", "witness"], ["paid", "witness"]])
     ground_firing = ("!(bind! &s (new-space)) !(add-atom &s coin) !(add-atom &s witness) "
                      "!(reflect (transform &s (, (take coin) (read witness)) paid)) "
-                     "!(reflect (serialize canonical (reify (match &s $row $row))))")
+                     "!(reflect (serialize canonical (reify (match &s $atom $atom))))")
     ground_answers = [["()"], ["()"], ["()"], ["paid"], ["paid", "witness"]]
     standalone = subprocess.run(
         [binary, "--lang", "tcalc", "--profile",
@@ -349,7 +349,7 @@ def main():
     assert "(finished true)" in standalone.stdout, standalone.stdout
     count += 1
     protocol = {"CETTA_TRANSFORM_ENGINE": "tcalc", "CETTA_TRANSFORM_TRACE": "1",
-                "CETTA_TRANSFORM_TCALC_CHECKED": "1", "CETTA_TRANSFORM_TCALC_CARRIER": "host"}
+                "CETTA_CHECK": "transform.tcalc=checked", "CETTA_TRANSFORM_TCALC_CARRIER": "host"}
     run(ground_firing, ground_answers,
         environment=dict(protocol, CETTA_TRANSFORM_ENGINE="direct"), trace="(engine direct)")
     run(ground_firing, ground_answers, environment=protocol, trace="(engine tcalc)")

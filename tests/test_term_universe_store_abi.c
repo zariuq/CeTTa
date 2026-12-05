@@ -256,16 +256,16 @@ static void test_structural_variable_name_store_contract(void) {
     Atom *seen_value = atom_expr2(
         &scratch, atom_symbol(&scratch, "seen"),
         atom_symbol(&scratch, "value"));
-    /* The tree selects the row by position alone; the reader's match,
+    /* The tree selects the atom by position alone; the reader's match,
      * renamed apart, binds the named variable. */
-    CettaIndex *rows = NULL;
-    CettaIndex nrows = 0u, crows = 0u;
+    CettaIndex *atom_indices = NULL;
+    CettaIndex natoms = 0u, catoms = 0u;
     stree_query_bucket(
         &stree.buckets[stree_head_hash(
             tu_head_sym(&universe, seen_named_id))],
-        &scratch, seen_value, &rows, &nrows, &crows);
-    assert(nrows == 1u && rows[0] == 91u);
-    free(rows);
+        &scratch, seen_value, &atom_indices, &natoms, &catoms);
+    assert(natoms == 1u && atom_indices[0] == 91u);
+    free(atom_indices);
     Bindings matched;
     bindings_init(&matched);
     assert(match_atoms_atom_id_epoch(seen_value, &universe, seen_named_id,
@@ -275,7 +275,7 @@ static void test_structural_variable_name_store_contract(void) {
     assert(bindings_current_binding_count(&matched, &current_count));
     assert(current_count == 1u);
     /* Current values may live only in frame slots. Inspect the exported
-     * substitution rather than requiring a chronological binding row. */
+     * substitution rather than requiring a chronological binding atom. */
     Atom *matched_bindings = bindings_to_atom(&scratch, &matched);
     assert(matched_bindings && matched_bindings->kind == ATOM_EXPR &&
            matched_bindings->expr.len == 3u);
@@ -761,12 +761,12 @@ void space_match_backend_note_replace(Space *s, CettaIndex raw,
     (void)new_id;
 }
 
-void space_match_backend_note_swap_remove(Space *s, CettaIndex removed_row,
+void space_match_backend_note_swap_remove(Space *s, CettaIndex removed_atom,
                                           AtomId removed_id,
                                           CettaIndex moved_from,
                                           AtomId moved_id) {
     (void)s;
-    (void)removed_row;
+    (void)removed_atom;
     (void)removed_id;
     (void)moved_from;
     (void)moved_id;
@@ -1541,10 +1541,10 @@ static void test_shallow_ground_admit_shares_structure_keeps_occurrences(void) {
     space.kind = SPACE_KIND_HASH;
 
     Atom *first = atom_expr3(
-        &scratch, atom_symbol(&scratch, "shallow-ground-row"),
+        &scratch, atom_symbol(&scratch, "shallow-ground-atom"),
         atom_int(&scratch, 7), atom_int(&scratch, 70));
     Atom *second = atom_expr3(
-        &scratch, atom_symbol(&scratch, "shallow-ground-row"),
+        &scratch, atom_symbol(&scratch, "shallow-ground-atom"),
         atom_int(&scratch, 7), atom_int(&scratch, 70));
     assert(first && second && first != second);
     assert(space_admit_atom(&space, &persistent, first));
@@ -1951,29 +1951,29 @@ static void test_batched_expression_identity(void) {
             term_universe_set_persistent_arena(&universes[side], &arenas[side]);
             AtomId head_id = tu_intern_symbol(&universes[side], head);
             AtomId variable = tu_intern_var(&universes[side], head, var_id_from_base(42u));
-            for (size_t row = 0u; row < 81u; row++) {
-                children[side][row][0] = head_id;
-                children[side][row][1] = tu_intern_int(&universes[side], row % 39u);
-                children[side][row][2] = row % 7u ? head_id : variable;
-                present[row] = row != 31u && row != 47u;
+            for (size_t atom_index = 0u; atom_index < 81u; atom_index++) {
+                children[side][atom_index][0] = head_id;
+                children[side][atom_index][1] = tu_intern_int(&universes[side], atom_index % 39u);
+                children[side][atom_index][2] = atom_index % 7u ? head_id : variable;
+                present[atom_index] = atom_index != 31u && atom_index != 47u;
             }
             children[side][31][0] = CETTA_ATOM_ID_NONE;
             children[side][47][0] = CETTA_ATOM_ID_NONE;
         }
         assert(tu_exprs_from_ids(&universes[0], children[0][0], 81u, 3u,
                                  present, results[0]));
-        for (size_t row = 0u; row < 81u; row++) {
-            results[1][row] = present[row]
-                ? tu_expr_from_ids(&universes[1], children[1][row], 3u)
+        for (size_t atom_index = 0u; atom_index < 81u; atom_index++) {
+            results[1][atom_index] = present[atom_index]
+                ? tu_expr_from_ids(&universes[1], children[1][atom_index], 3u)
                 : CETTA_ATOM_ID_NONE;
-            assert(results[0][row] == results[1][row]);
-            if (!present[row])
+            assert(results[0][atom_index] == results[1][atom_index]);
+            if (!present[atom_index])
                 continue;
-            assert(tu_has_vars(&universes[0], results[0][row]) == (row % 7u == 0u));
-            assert(tu_head_sym(&universes[0], results[0][row]) == head);
+            assert(tu_has_vars(&universes[0], results[0][atom_index]) == (atom_index % 7u == 0u));
+            assert(tu_head_sym(&universes[0], results[0][atom_index]) == head);
             for (size_t col = 0u; col < 3u; col++)
-                assert(tu_child(&universes[0], results[0][row], col) ==
-                       children[0][row][col]);
+                assert(tu_child(&universes[0], results[0][atom_index], col) ==
+                       children[0][atom_index][col]);
         }
         assert(results[0][1] == results[0][40]);
         assert(universes[0].len == universes[1].len);
@@ -1988,7 +1988,7 @@ static void test_batched_expression_identity(void) {
         AtomId empty[3];
         assert(tu_exprs_from_ids(&universes[0], NULL, 3u, 0u, NULL, empty));
         assert(empty[0] == empty[1] && empty[1] == empty[2]);
-        /* Invalid coordinates stop admission at that occurrence. Later rows
+        /* Invalid coordinates stop admission at that occurrence. Later atoms
          * must not become published identities, even in a prepared window. */
         AtomId bad[3][3] = {
             {children[0][0][0], tu_intern_int(&universes[0], 999), children[0][0][0]},
@@ -2132,14 +2132,18 @@ static void test_variable_record_holds_epoch_once(void) {
 
 /* A universe record's hash32 is its atom's structural hash, a computed zero
  * spelled alike: a leaf and an expression whose hashes fold to zero, a
- * string, floats (a NaN, the two zeros, floats whose low halves agree) and
- * nested expressions are each found again by their atoms, and a view of a
- * record, which takes the record's hash as its own, hashes as the atom. */
+ * string, floats (a NaN, the two zeros, floats whose low halves agree),
+ * integers whose low halves agree and nested expressions are each found
+ * again by their atoms, and a view of a record, which takes the record's
+ * hash as its own, hashes as the atom.  A number's hash reads both halves
+ * of its bits, so numbers whose low halves agree hash apart. */
 static uint32_t test_integer_hashing_to(uint32_t target) {
+    /* An integer below 2^32 hashes as ((prefix ^ low32) * 33) ^ 0; 33's
+     * inverse modulo 2^32 undoes the last step. */
     uint32_t h = 5381u;
     h = (h * 33u) ^ (uint32_t)ATOM_GROUNDED;
     h = (h * 33u) ^ (uint32_t)GV_INT;
-    return (h * 33u) ^ target;
+    return (h * 33u) ^ (target * UINT32_C(0x3e0f83e1));
 }
 
 /* The inverse of the finish an expression's hash takes after its fold. */
@@ -2178,15 +2182,33 @@ static void test_record_hash_is_atom_hash(void) {
         atom_expr2(&arena, f, atom_float(&arena, 1.5)),
         atom_expr2(&arena, atom_symbol(&arena, "g"),
                    atom_expr2(&arena, f, atom_float(&arena, -0.0))),
+        atom_float(&arena, 1.0), atom_float(&arena, 2.0),
+        atom_float(&arena, 3.0),
+        atom_int(&arena, 1), atom_int(&arena, (int64_t)1 + ((int64_t)1 << 32)),
+        atom_int(&arena, -1), atom_int(&arena, (int64_t)UINT32_MAX),
+        atom_int(&arena, INT64_MIN), atom_int(&arena, INT64_MAX),
     };
-    for (size_t i = 0u; i < sizeof(atoms) / sizeof(atoms[0]); i++) {
+    enum { RECORDS = sizeof(atoms) / sizeof(atoms[0]) };
+    AtomId ids[RECORDS];
+    for (size_t i = 0u; i < RECORDS; i++) {
         AtomId id = term_universe_store_atom_id(&universe, NULL, atoms[i]);
         assert(id != CETTA_ATOM_ID_NONE);
         assert(tu_hash32(&universe, id) == atom_hash(atoms[i]));
         assert(term_universe_lookup_atom_id(&universe, atoms[i]) == id);
         Atom *view = term_universe_view_atom(&universe, &arena, id);
         assert(view && atom_hash(view) == atom_hash(atoms[i]));
+        ids[i] = id;
     }
+    /* 1.0, 2.0 and 3.0 share their low halves (zero), as do 1 and
+     * 1 + 2^32, and -1 and 2^32 - 1: their records hash apart. */
+    const size_t apart[][2] = {
+        {RECORDS - 9u, RECORDS - 8u}, {RECORDS - 9u, RECORDS - 7u},
+        {RECORDS - 8u, RECORDS - 7u}, {RECORDS - 6u, RECORDS - 5u},
+        {RECORDS - 4u, RECORDS - 3u},
+    };
+    for (size_t i = 0u; i < sizeof(apart) / sizeof(apart[0]); i++)
+        assert(tu_hash32(&universe, ids[apart[i][0]]) !=
+               tu_hash32(&universe, ids[apart[i][1]]));
     term_universe_free(&universe);
     arena_free(&persistent);
     arena_free(&arena);
@@ -2971,7 +2993,7 @@ int main(void) {
     disc_node_free(disc);
 
     /* A rigid path can be summarized by its occurrence-bearing leaf without
-     * materializing a candidate vector.  Duplicate rows remain duplicate
+     * materializing a candidate vector.  Duplicate atoms remain duplicate
      * occurrences, a missing rigid edge is an exact zero, and any overlapping
      * stored wildcard makes the aggregate conservatively decline. */
     DiscNode *rigid_count_disc = disc_node_new();
@@ -3214,12 +3236,12 @@ int main(void) {
     SubstTree stree;
     stree_init(&stree);
     assert(stree_insert_id(&stree, &universe, seen_id, 88));
-    CettaIndex *direct_rows = NULL;
+    CettaIndex *direct_atoms = NULL;
     CettaIndex ndirect = 0u, cdirect = 0u;
     stree_query_bucket(&stree.buckets[stree_head_hash(tu_head_sym(&universe, seen_id))],
-                       &scratch, seen_atom, &direct_rows, &ndirect, &cdirect);
-    assert(ndirect == 1u && direct_rows[0] == 88u);
-    free(direct_rows);
+                       &scratch, seen_atom, &direct_atoms, &ndirect, &cdirect);
+    assert(ndirect == 1u && direct_atoms[0] == 88u);
+    free(direct_atoms);
     stree_free(&stree);
 
     hash_space.exact_idx_dirty = true;
@@ -3321,7 +3343,7 @@ int main(void) {
         &hash_space, atom_expr(&scratch, missing_seen_coordinates, 2u),
         &coordinate_existence_applicable));
     assert(coordinate_existence_applicable);
-    /* A present atom matches its own occurrence, whatever rows with
+    /* A present atom matches its own occurrence, whatever atoms with
      * variables the space also holds. */
     Atom *open_seen_items[2] = {
         seen_head,

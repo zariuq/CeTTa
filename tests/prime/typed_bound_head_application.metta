@@ -12,8 +12,8 @@
 (: c u0)
 (: wrong u1)
 
-(row a)
-(row wrong)
+(atom a)
+(atom wrong)
 
 (= (step a) (witness b p1))
 (= (step a) (witness c p2))
@@ -21,11 +21,11 @@
 
 (= (lookup-head) step)
 
-(= (apply-direct $x) (match &self (row $x) (step $x)))
-(= (apply-bound $fn $x) (match &self (row $x) (let $h $fn ($h $x))))
-(= (apply-indirect $x) (match &self (row $x) (let $h (lookup-head) ($h $x))))
-(= (apply-ctor-direct $x) (match &self (row $x) (ctor $x)))
-(= (apply-ctor-bound $fn $x) (match &self (row $x) (let $h $fn ($h $x))))
+(= (apply-direct $x) (match &self (atom $x) (step $x)))
+(= (apply-bound $fn $x) (match &self (atom $x) (let $h $fn ($h $x))))
+(= (apply-indirect $x) (match &self (atom $x) (let $h (lookup-head) ($h $x))))
+(= (apply-ctor-direct $x) (match &self (atom $x) (ctor $x)))
+(= (apply-ctor-bound $fn $x) (match &self (atom $x) (let $h $fn ($h $x))))
 
 ; Same admissible application, written head vs bound head vs indirect lookup.
 !(assertEqualToResult

@@ -1,6 +1,6 @@
 ; REPRO (2026-08-05, Fable closure sweep): type-directed demand REGRESSION
 ; in the petta lane, introduced by the overnight Need/tail-reentry tranche.
-; Atom-typed parameters must remain SYNTAX (capability ledger row
+; Atom-typed parameters must remain SYNTAX (capability ledger atom
 ; "type-directed demand", status closed; obligation: declared parameter
 ; types determine which arguments are evaluated).
 ; Attribution ladder (this exact witness + tests/petta/unsupported/

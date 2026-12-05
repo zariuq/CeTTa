@@ -404,8 +404,8 @@ static bool dense_slot_is(const Bindings *bindings, const BindingsActivationView
 
 static bool lookup_frame_value(const Bindings *bindings, VarId id, BindingValue *value) {
     bool known = false;
-    uint32_t row = 0u;
-    if (!bindings_frame_index_test_lookup(bindings, id, &known, &row) || !known)
+    uint32_t entry_index = 0u;
+    if (!bindings_frame_index_test_lookup(bindings, id, &known, &entry_index) || !known)
         return false;
     *value = bindings_lookup_value_id((Bindings *)bindings, id);
     return true;
@@ -802,7 +802,7 @@ static void test_frame_slot_is_value_authority(Arena *arena) {
         : binding_value_from_atom(NULL);
     CHECK(ready && observed.skeleton == authoritative &&
               bindings.len == 0u && bindings_has_bound_values(&bindings),
-          "a framed lookup reads its authoritative slot without a chronological row");
+          "a framed lookup reads its authoritative slot without a chronological entry");
     Atom *rewritten = atom_int(arena, 42);
     CHECK(ready && bindings_rewrite_value_id(
               &bindings, framed_id,
@@ -843,7 +843,7 @@ static void test_frame_slot_is_value_authority(Arena *arena) {
               &builder.current, framed_id).skeleton == NULL &&
               builder.frame_undo_len == 0u &&
               !bindings_has_bound_values(&builder.current),
-          "rollback applies the inverse slot update without row reconstruction");
+          "rollback applies the inverse slot update without entry reconstruction");
     bindings_builder_free(&builder);
 }
 
@@ -909,7 +909,7 @@ static void test_manufactured_slot_lifecycle(void) {
     bool sibling_ready = ready && bindings_builder_init(&sibling, &parent.current);
     CHECK(sibling_ready && parent.current.len == 0u &&
               var_base_id(last->var_id) == 42u,
-          "manufactured variables extend one dense frame without binding rows");
+          "manufactured variables extend one dense frame without binding entries");
     uint32_t seal_mark = bindings_builder_save(&parent);
     VarId first_slot = var_id_from_base(1u);
     BindingsFrameSchema *sealed_schema = bindings_frame_schema_new(&first_slot, 1u);
@@ -2503,7 +2503,7 @@ static void test_unframed_context_import(Arena *arena) {
               right_value.skeleton == leaf &&
               !bindings_lookup_value_id(
                   &imported, left->var_id).skeleton,
-          "context import replaces unframed rows with authoritative frame slots");
+          "context import replaces unframed entries with authoritative frame slots");
     Atom *resolved = imported_ok
         ? bindings_apply_value(
               &imported, arena,
@@ -5295,7 +5295,7 @@ int main(void) {
         imported.entries[1].var_id = key;
         CHECK(bindings_invalidate_after_key_rewrite(&imported) && imported.len == 0u &&
               binding_is_int(&imported, key, 2),
-              "external key translation consumes framed rows into one newest slot value");
+              "external key translation consumes framed entries into one newest slot value");
         CHECK(!bindings_add_id(&imported, key, SYMBOL_ID_NONE, atom_int(&arena, 3)) &&
               binding_is_int(&imported, key, 2),
               "ordinary framed insertion rejects an inconsistent duplicate");

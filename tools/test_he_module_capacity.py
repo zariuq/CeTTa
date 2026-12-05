@@ -83,21 +83,21 @@ def make_case(directory: Path, name: str) -> str:
     if name == "loaded-inventory":
         count = 70
         for index in range(count):
-            (directory / f"item{index}.metta").write_text(f"(inventory-row {index})\n")
+            (directory / f"item{index}.metta").write_text(f"(inventory-atom {index})\n")
             lines.append(f"!(import! &self item{index})")
-        lines.append("!(let $rows (collapse (match &self (inventory-row $x) $x)) (size-atom $rows))")
+        lines.append("!(let $atoms (collapse (match &self (inventory-atom $x) $x)) (size-atom $atoms))")
         expected = "[()]\n" * count + f"[{count}]\n"
     elif name == "inline-inventory":
         count = 320
         for index in range(count):
-            (directory / f"item{index}.metta").write_text(f"(inventory-row {index})\n! ()\n")
+            (directory / f"item{index}.metta").write_text(f"(inventory-atom {index})\n! ()\n")
             lines.append(f"!(include item{index})")
-        lines.append("!(let $rows (collapse (match &self (inventory-row $x) $x)) (size-atom $rows))")
+        lines.append("!(let $atoms (collapse (match &self (inventory-atom $x) $x)) (size-atom $atoms))")
         expected = "[()]\n" * count + f"[{count}]\n"
     elif name == "nested-growth":
         count = 40
         for index in range(count):
-            body = f"(nested-row {index})\n"
+            body = f"(nested-atom {index})\n"
             if index + 1 < count:
                 body += f"!(import! &self item{index + 1})\n"
             # Access the still-active parent after child initialization has
@@ -105,7 +105,7 @@ def make_case(directory: Path, name: str) -> str:
             body += f"!(bind! own-{index} &self)\n"
             (directory / f"item{index}.metta").write_text(body)
         lines = ["!(import! &self item0)",
-                 "!(let $rows (collapse (match &self (nested-row $x) $x)) (size-atom $rows))",
+                 "!(let $atoms (collapse (match &self (nested-atom $x) $x)) (size-atom $atoms))",
                  "!(== (mod-space! top:item0) (mod-space! top:item0))"]
         expected = f"[()]\n[{count}]\n[True]\n"
     elif name == "registered-roots":
@@ -113,11 +113,11 @@ def make_case(directory: Path, name: str) -> str:
         for index in range(count):
             root = directory / f"root{index}"
             root.mkdir()
-            (root / "module.metta").write_text(f"(root-row {index})\n")
+            (root / "module.metta").write_text(f"(root-atom {index})\n")
             lines.append(f"!(register-module! root{index})")
         for index in range(count):
             lines.append(f"!(import! &self root{index})")
-        lines.append("!(let $rows (collapse (match &self (root-row $x) $x)) (size-atom $rows))")
+        lines.append("!(let $atoms (collapse (match &self (root-atom $x) $x)) (size-atom $atoms))")
         expected = "[()]\n" * (2 * count) + f"[{count}]\n"
     elif name == "nested-transactions":
         count = 40
@@ -125,31 +125,31 @@ def make_case(directory: Path, name: str) -> str:
             # Each module includes a file into its own space, and that file
             # imports the next module: one open transaction per module.
             (directory / f"owner{index}.metta").write_text(
-                f"(owner-row {index})\n!(include part{index})\n")
-            body = f"(part-row {index})\n"
+                f"(owner-atom {index})\n!(include part{index})\n")
+            body = f"(part-atom {index})\n"
             if index + 1 < count:
                 body += f"!(import! &self owner{index + 1})\n"
             (directory / f"part{index}.metta").write_text(body)
         lines = ["!(import! &self owner0)",
-                 "!(let $rows (collapse (match &self (owner-row $x) $x)) (size-atom $rows))",
-                 "!(let $rows (collapse (match &self (part-row $x) $x)) (size-atom $rows))"]
+                 "!(let $atoms (collapse (match &self (owner-atom $x) $x)) (size-atom $atoms))",
+                 "!(let $atoms (collapse (match &self (part-atom $x) $x)) (size-atom $atoms))"]
         expected = f"[()]\n[{count}]\n[{count}]\n"
     elif name == "long-names":
         file_name = "m" + "x" * 149
         root_name = "d" + "y" * 149
-        (directory / f"{file_name}.metta").write_text("(long-file-row 1)\n")
+        (directory / f"{file_name}.metta").write_text("(long-file-atom 1)\n")
         (directory / root_name).mkdir()
-        (directory / root_name / "module.metta").write_text("(long-root-row 1)\n")
+        (directory / root_name / "module.metta").write_text("(long-root-atom 1)\n")
         lines = [f"!(import! &self {file_name})",
-                 "!(match &self (long-file-row $x) $x)",
+                 "!(match &self (long-file-atom $x) $x)",
                  f"!(register-module! {root_name})",
                  f"!(import! &self {root_name})",
-                 "!(match &self (long-root-row $x) $x)"]
+                 "!(match &self (long-root-atom $x) $x)"]
         expected = "[()]\n[1]\n[()]\n[()]\n[1]\n"
     elif name == "git-module":
         origin = directory / "origin" / "gitmod_demo"
         origin.mkdir(parents=True)
-        (origin / "module.metta").write_text("(git-row 1)\n!(println! git-module-ran)\n")
+        (origin / "module.metta").write_text("(git-atom 1)\n!(println! git-module-ran)\n")
         (origin / "part.metta").write_text("(git-part 2)\n")
         git = ["git", "-C", str(origin), "-c", "user.name=fixture",
                "-c", "user.email=fixture@example.invalid"]
@@ -160,7 +160,7 @@ def make_case(directory: Path, name: str) -> str:
                    "(((Error $a $b) refused) ($ok registered)))")
         # The module's code runs when it is fetched, before the next query.
         lines = [attempt, "!(println! after-git-module)",
-                 "!(import! &self gitmod_demo)", "!(match &self (git-row $x) $x)",
+                 "!(import! &self gitmod_demo)", "!(match &self (git-atom $x) $x)",
                  "!(import! &self gitmod_demo:part)", "!(match &self (git-part $x) $x)",
                  attempt]
         expected = ("git-module-ran\nafter-git-module\n[registered]\n[()]\n[()]\n[1]\n"
@@ -172,7 +172,7 @@ def make_case(directory: Path, name: str) -> str:
         for index in range(count):
             owner = parent / f"node{index}"
             owner.mkdir()
-            body = f"(nested-row {index})\n"
+            body = f"(nested-atom {index})\n"
             if index + 1 < count:
                 body += f"!(import! &self node{index + 1})\n"
             # A child must restore the parent's resource directory even
@@ -181,11 +181,11 @@ def make_case(directory: Path, name: str) -> str:
             body += f"!(import! &self local{index})\n"
             (owner / "module.metta").write_text(body)
             (owner / f"local{index}.metta").write_text(
-                f"(local-row {index})\n! ()\n")
+                f"(local-atom {index})\n! ()\n")
             parent = owner
         lines = ["!(import! &self node0)",
-                 "!(let $rows (collapse (match &self (nested-row $x) $x)) (size-atom $rows))",
-                 "!(let $rows (collapse (match &self (local-row $x) $x)) (size-atom $rows))",
+                 "!(let $atoms (collapse (match &self (nested-atom $x) $x)) (size-atom $atoms))",
+                 "!(let $atoms (collapse (match &self (local-atom $x) $x)) (size-atom $atoms))",
                  "!(== (mod-space! top:node0) (mod-space! top:node0))"]
         expected = f"[()]\n[{count}]\n[{count}]\n[True]\n"
     (directory / "main.metta").write_text("\n".join(lines) + "\n")

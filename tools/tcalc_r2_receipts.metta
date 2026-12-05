@@ -1,7 +1,7 @@
 ; Load after the R2 chainer and driver. A trace calls r2-t in place of t.
 ; Receipts capture the selected pre-state before the ordinary driver commits.
 ; Leaves are printed strings, so large native words remain exact opaque data.
-; R2's store and proof constructors give each row id at most one row.
+; R2's store and proof constructors give each atom id at most one atom.
 ; A first read-only firing therefore realizes the named lookup. The
 ; ground-store law is LibTransform.fire_reads; the result stays a value.
 (= (r2-read-occurrence $o)
@@ -43,7 +43,7 @@
        (let $o (car-atom $os)
          (cons-atom ($o (r2-code (occ-fact $o) ()))
                     (r2-selected (cdr-atom $os))))))
-(= (r2-query-rows $absent $count)
+(= (r2-query-atoms $absent $count)
    (if (and (== $absent (absent)) (== $count (count))) ()
        (collapse (match &kb (occ $o $s $term) ($o (r2-code ($s $term) ()))))))
 (= (r2-before-fire $r $takes $keeps $inst $mode)
@@ -57,17 +57,17 @@
              $r $rule-code
              (append-atoms $takes $keeps)
              (r2-selected (append-atoms $takes $keeps))
-             (r2-query-rows $absent $count) (r2-code $inst ()) $extra-code)))))))
+             (r2-query-atoms $absent $count) (r2-code $inst ()) $extra-code)))))))
 
 ; Promotion runs a rule at proof-local premises. These are separate from
 ; native store calls and receive a separate scope count in the C replay.
 (= (r2-proof-id $q) (if (< $q 0) (+ 2 (* 2 (- -1 $q))) (+ 1 (* 2 $q))))
 (= (r2-proof-ids $qs)
    (if (== $qs ()) () (cons-atom (r2-proof-id (car-atom $qs)) (r2-proof-ids (cdr-atom $qs)))))
-(= (r2-proof-rows $ids $facts)
+(= (r2-proof-atoms $ids $facts)
    (if (== $ids ()) ()
        (cons-atom ((car-atom $ids) (r2-code (car-atom $facts) ()))
-                  (r2-proof-rows (cdr-atom $ids) (cdr-atom $facts)))))
+                  (r2-proof-atoms (cdr-atom $ids) (cdr-atom $facts)))))
 (= (r2-before-lemma $rule $inst $prems $target $hyps $space)
    (let (rule $r $name $holes $take $keep $tell $neq $absent $count $op $guard $fresh $inputs $birth $make) $rule
      (case (lemma-facts $prems $hyps $space ())
@@ -76,7 +76,7 @@
          (let* (($ids (r2-proof-ids $prems))
                 (($rule-code $extra-code) (r2-frame-code $r $target)))
            (R2Firing (R2Mode lemma false false false) $r $rule-code
-             $ids (r2-proof-rows $ids $facts) () (r2-code $inst ()) $extra-code)))))))
+             $ids (r2-proof-atoms $ids $facts) () (r2-code $inst ()) $extra-code)))))))
 (= (r2-lemma-match $rule $inst $prems $target $hyps $space)
    (let $before (r2-before-lemma $rule $inst $prems $target $hyps $space)
      (let $answer (lemma-match $rule $inst $prems $target $hyps $space)

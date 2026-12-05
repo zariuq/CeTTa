@@ -1,5 +1,4 @@
 mm0_load_mmb
-mm0_kernel_set_mode
 mm0_kernel_get_mode
 mm0_compiled_session_new
 mm0_compiled_session_free

@@ -66,10 +66,10 @@ bool disc_count_rigid_exact_expression_coordinates(
 #include "space_match_backend.h"
 #include "space_path_index.h"
 
-/* ── Head chains: the rows of one projection, chained by head symbol ────── */
+/* ── Head chains: the occurrences of one projection, chained by head symbol ────── */
 
-/* The rows whose head is `head`, oldest first.  Row positions index the
- * SpaceHeadChains row arrays. */
+/* The occurrences whose head is `head`, oldest first.  Occurrence positions index the
+ * SpaceHeadChains occurrence arrays. */
 typedef struct {
     SymbolId head;
     uint32_t first;
@@ -79,7 +79,7 @@ typedef struct {
 
 typedef struct {
     /* Captured logical-order keys; atom_ids survive projection disposal.
-     * next[r] is the following row of row r's chain. */
+     * next[r] is the following occurrence of occurrence r's chain. */
     CettaIndex *atom_indices;
     AtomId *atom_ids;
     uint32_t *next;
@@ -87,7 +87,7 @@ typedef struct {
     /* Open addressing by the head's spelling-stable hash. */
     SpaceHeadChain *chains;
     uint32_t chain_len, chain_cap;
-    /* Rows without a head symbol. */
+    /* Occurrences without a head symbol. */
     SpaceHeadChain headless;
 } SpaceHeadChains;
 
@@ -123,8 +123,8 @@ typedef struct {
     EqBucket *buckets;
     EqBucket wildcard; /* equations with variable/structured LHS head */
     /* Each exact head's equations.  Bucket collisions in the pattern index
-     * must not turn a head-scoped question into a scan of colliding rows. */
-    SpaceHeadChains head_rows;
+     * must not turn a head-scoped question into a scan of colliding occurrences. */
+    SpaceHeadChains head_occurrences;
     /* Separate declaration projection. Ordinary callable lookup never reads
      * these heads; an extended execution view must opt in explicitly. */
     EqHeadSet directional_heads;
@@ -137,46 +137,46 @@ typedef struct {
 /* Declarations chained by their subject's head: the symbol itself, or the
  * symbol heading an expression subject. */
 typedef struct {
-    SpaceHeadChains rows;
-    /* Rows with an open outer constructor can match a declaration without
+    SpaceHeadChains chains;
+    /* Occurrences with an open outer constructor can match a declaration without
      * being syntactically headed by ':'. They prohibit negative exclusion. */
-    bool has_open_rows;
+    bool has_open_occurrences;
     bool has_non_symbol_subjects;
-    /* A declaration row (: or :<) holds an identity-carrying value, such as
+    /* A declaration atom (: or :<) holds an identity-carrying value, such as
      * a state cell, whose observation can change while the declaration
      * revision stands still: typings computed through it are not kept. */
-    bool has_identity_rows;
+    bool has_identity_occurrences;
 } TypeAnnIndex;
 
-/* One exact row: its AtomId and its position, in 32 bits each while every
- * id and row fits there (UINT32_MAX marks an empty narrow slot), in 64 bits
- * otherwise (CETTA_ATOM_ID_NONE marks an empty wide slot).  A row occurring
+/* One exact occurrence: its AtomId and its position, in 32 bits each while every
+ * id and occurrence fits there (UINT32_MAX marks an empty narrow slot), in 64 bits
+ * otherwise (CETTA_ATOM_ID_NONE marks an empty wide slot).  An occurrence occurring
  * several times holds one slot per occurrence. */
 typedef struct {
     uint32_t id;
-    uint32_t row;
+    uint32_t slot;
 } ExactAtomNarrowSlot;
 
 typedef struct {
     AtomId id;
-    CettaIndex row;
+    CettaIndex slot;
 } ExactAtomSlot;
 
-/* How many non-exact rows (rows with variables, among others) one head
+/* How many non-exact occurrences (occurrences with variables, among others) one head
  * symbol leads. */
 typedef struct {
     SymbolId head;      /* SYMBOL_ID_NONE marks an empty slot */
-    CettaCount rows;
+    CettaCount occurrence_count;
 } ExactIndexInexactHead;
 
-/* Exact rows by AtomId, in a table that grows with the space (linear
- * probing, a row per slot), built by its first reader.  The rows the index
+/* Exact occurrences by AtomId, in a table that grows with the space (linear
+ * probing, an occurrence per slot), built by its first reader.  The occurrences the index
  * cannot hold, the non-exact ones, are counted by head symbol instead, and
  * apart when they have none: a ground pattern whose head counts none, while
- * no non-exact row lacks a head, can match only an exact row, and only by
+ * no non-exact occurrence lacks a head, can match only an exact occurrence, and only by
  * being it. */
 typedef struct {
-    void *slots;                    /* NULL until the first exact row */
+    void *slots;                    /* NULL until the first exact occurrence */
     size_t mask;                    /* slot count - 1 */
     size_t used;
     bool wide;                      /* ExactAtomSlot, else ExactAtomNarrowSlot */
@@ -189,9 +189,9 @@ typedef struct {
 /* ── Kinds as plans over engines ────────────────────────────────────────
  *
  * An engine stores a space's atoms through four operations: an empty store,
- * appending an atom, erasing one occurrence of an atom, and its rows, the
+ * appending an atom, erasing one occurrence of an atom, and its occurrences, the
  * occurrences it holds (Mettapedia SpaceKindEngine, `Engine`).  It declares
- * the laws its rows keep: a bag's, in no order a read may rely on
+ * the laws its occurrences keep: a bag's, in no order a read may rely on
  * (`BagLaws`), or a log's, in insertion order, an erasure closing up
  * (`LogLaws`), which are a bag's too.  Whatever indexes an engine keeps
  * accelerate its reads and never change an answer.
@@ -201,7 +201,7 @@ typedef struct {
  *                               needs a bag's laws only, the last occurrence
  *                               moves into the gap instead, the cheaper
  *                               erasure `swapEngine` names, which keeps a
- *                               bag's laws and not a log's (space_rows_erase).
+ *                               bag's laws and not a log's (space_occurrences_erase).
  *                               An erasure may also mark the occurrence and
  *                               close up later, all marked at once: a stable
  *                               erasure, so it keeps either laws
@@ -212,7 +212,7 @@ typedef struct {
  *     (space_match_backend.c)   its own order
  *
  * A kind is a plan over an engine (`Plan`): what add-atom and remove-atom do
- * with the engine's operations, and the order its reads give the rows.  The
+ * with the engine's operations, and the order its reads give the occurrences.  The
  * plan names the laws it needs, and runs over any engine that keeps them
  * (space_engine_carries).  An overlay is two stores of one engine
  * (`overlayOver`), a module's view of its own atoms a view of its store. */
@@ -295,7 +295,7 @@ typedef struct {
     EqIndex eq_idx;      /* indexed equations for fast lookup */
     TypeAnnIndex ty_idx; /* indexed type annotations for fast lookup */
     ExactAtomIndex exact_idx; /* exact stable-atom membership index */
-    /* The rows' presence keys, in the form their density allows
+    /* The occurrences' presence keys, in the form their density allows
      * (PresenceSetForm): a table of the keys (open addressing,
      * CETTA_ATOM_ID_NONE empty) while it is smaller than a bitset over the
      * ids it covers, then that bitset. */
@@ -305,26 +305,26 @@ typedef struct {
     uint32_t id_present_table_cap, id_present_table_used;
     CettaIndex id_present_synced_len; /* logical prefix already reflected in id_present (lazy catch-up) */
     _Atomic bool id_present_dirty;    /* removal/bulk invalidated bits: clear + full resync on next membership query */
-    /* Two synced rows share a key: a removal then marks the bits stale
-     * rather than taking its row's key out, which the other row still has. */
+    /* Two synced occurrences share a key: a removal then marks the bits stale
+     * rather than taking its occurrence's key out, which the other occurrence still has. */
     bool id_present_shared;
-    /* The bitset's keys that are no row's id, the alpha-canonical forms of
-     * rows with variables: the bitset holds them, one reference a key set. */
+    /* The bitset's keys that are no occurrence's id, the alpha-canonical forms of
+     * occurrences with variables: the bitset holds them, one reference a key set. */
     AtomId *id_present_keys;
     CettaIndex id_present_key_len, id_present_key_cap;
     TermUniverseResourceOwner *resource_owner;
     /* The heads whose ground facts the space keeps in relations (space.c,
      * "Relations kept as bits or tables"); NULL while it keeps none.  The
      * facts they hold, over every head, which every positional read past the
-     * rows asks.  The epoch moves whenever a head is made, takes its
+     * occurrences asks.  The epoch moves whenever a head is made, takes its
      * relation or gives it back: a reader that keeps a head's relation
      * between uses checks it. */
     struct SpaceDense *dense;
     CettaCount dense_facts;
     uint64_t dense_epoch;
-    /* The head last found to keep rows, whose facts an add asks no more
+    /* The head last found to keep occurrences, whose facts an add asks no more
      * than their header. */
-    SymbolId dense_rows_head;
+    SymbolId dense_occurrences_head;
     _Atomic bool eq_idx_dirty;
     _Atomic bool ty_idx_dirty;
     _Atomic bool exact_idx_dirty;
@@ -333,14 +333,14 @@ typedef struct {
     /* Cached representation presence; occupies existing flag padding. */
     _Atomic bool has_proof_image;
     uint32_t secondary_index_deferral_depth;
-    /* Rows removed and not yet contracted away (space_mark_rows): one bit
-     * per row, their number, and a Fenwick tree of the live rows of each
-     * 64-row word, which maps logical positions to rows while any row is
+    /* Occurrences removed and not yet contracted away (space_mark_occurrences): one bit
+     * per occurrence, their number, and a Fenwick tree of the live occurrences of each
+     * 64-occurrence word, which maps logical positions to occurrences while any occurrence is
      * marked. */
     uint64_t *marks;
     CettaIndex *mark_tree;
     CettaIndex marked;
-    CettaIndex mark_rows;
+    CettaIndex mark_occurrences;
     CettaIndex mark_cap;
     /* Beside each stored term holding partial values that carry type
      * evidence, the evidence of each copy held (space.c, "Type evidence
@@ -373,7 +373,7 @@ typedef struct Space {
             struct SpaceDense *dense;
             CettaCount dense_facts;
             uint64_t dense_epoch;
-            SymbolId dense_rows_head;
+            SymbolId dense_occurrences_head;
             _Atomic bool eq_idx_dirty;
             _Atomic bool ty_idx_dirty;
             _Atomic bool exact_idx_dirty;
@@ -384,7 +384,7 @@ typedef struct Space {
             uint64_t *marks;
             CettaIndex *mark_tree;
             CettaIndex marked;
-            CettaIndex mark_rows;
+            CettaIndex mark_occurrences;
             CettaIndex mark_cap;
             struct SpaceDecorations *decorations;
         };
@@ -392,7 +392,7 @@ typedef struct Space {
     SpaceKind kind;
     /* The space's channel guard (shared_transition.h): readers of the space
      * share it, a writer excludes them.  It covers every field of this
-     * struct and everything the space owns: rows, indexes, overlay chain,
+     * struct and everything the space owns: occurrences, indexes, overlay chain,
      * declarations, revisions, journals, pinned occurrences and proof
      * images.  Its key, fixed at initialization, orders it among the
      * guards a section takes together. */
@@ -405,7 +405,7 @@ typedef struct Space {
      * reader rebuilds what another reads, since only a writer dirties it. */
     CettaLeafRwLock maintenance;
     /* Strict: the space keeps only what its kind needs, and a general match
-     * reads its rows in turn; full: it keeps the general indexes too.  Both
+     * reads its occurrences in turn; full: it keeps the general indexes too.  Both
      * answer every operation alike. */
     bool strict;
     /* Heads take their relations from their first fact
@@ -427,9 +427,9 @@ typedef struct Space {
        equation and declaration projections together and nothing else, so
        caches of those facts key on this pair rather than on `revision`. */
     _Atomic uint64_t declaration_revision;
-    /* A `(:< sub super)` row, or a mutation that could not be classified, has
+    /* A `(:< sub super)` occurrence, or a mutation that could not be classified, has
        been published here. Never cleared: a read that finds it false knows
-       the space has no subtype rows. */
+       the space has no subtype occurrences. */
     bool declares_subtypes;
     /* Nonzero once any non-prelude equation, module dependency, or overlay has
        been attached to this space; zero for pure data/mutation spaces so the
@@ -441,9 +441,9 @@ typedef struct Space {
     uint32_t imported_equation_revision;
     /* Process-wide unique prefix stamp, refreshed at initialization and when
        a publication may rewrite an already visible prefix.  Append-only
-       publications preserve it: the rows keep their positions and new rows
+       publications preserve it: the occurrences keep their positions and new occurrences
        follow them, while the facts kept in relations, which follow the
-       rows, move as rows are appended (space_rule_rows64).  An overlay
+       occurrences, move as occurrences are appended (space_rule_occurrences64).  An overlay
        folds the stamps of its actual base chain into projection currency,
        so unrelated Spaces cannot invalidate its equation view. */
     _Atomic uint64_t prefix_epoch;
@@ -482,7 +482,7 @@ typedef struct Space {
     /* Set when the space lives only while an arena holds an atom of it: the
        evaluator's record of those holds.  NULL for a space its owner frees. */
     struct SpaceHold *arena_hold;
-    /* A priority space's order over its rows (space.c, "Order index"); NULL
+    /* A priority space's order over its occurrences (space.c, "Order index"); NULL
        for every other kind, and until an ordered read first asks for it. */
     struct SpaceOrder *order;
     /* A map space's key index (space_map.h) and its policy for a held key
@@ -513,7 +513,7 @@ typedef struct Space {
        from `equational_revision == 0` (LiveTheoryProjections.empty_after_edit). */
     _Atomic uint64_t equational_revision;
     /* Lazily constructed ground alias table (`src/space_alias.c`); NULL until
-       an `=e` row is observed so spaces without `=e` pay zero heap memory. */
+       an `=e` occurrence is observed so spaces without `=e` pay zero heap memory. */
     struct SpaceAliasTable *alias_table;
     /* Lazily constructed per-head clocks & seals (`src/space_theory.c`); NULL
        until a head is watched or sealed so ordinary spaces pay zero overhead. */
@@ -645,7 +645,7 @@ void space_init_with_universe(Space *s, TermUniverse *universe);
 /* Failure leaves no registered observer/root or owned payload. */
 bool space_try_init_with_universe(Space *s, TermUniverse *universe);
 void space_init_overlay(Space *s, const Space *base);
-/* Borrow the module's own rows, excluding its imported prefix/dependencies.
+/* Borrow the module's own occurrences, excluding its imported prefix/dependencies.
  * Mutations reach the original storage. Free this view before its owner, or
  * let owner teardown detach it; the view never owns that owner's storage. */
 bool space_init_module_own_view(Space *s, Space *module);
@@ -671,12 +671,12 @@ bool space_mark_imported_prefix(Space *s);
    overlay chain. */
 CettaIndex space_imported_length(const Space *s);
 
-/* Removal by marks.  A removed data row is marked and left in place; the
- * logical view skips it, and one contraction later removes every marked row
+/* Removal by marks.  A removed data occurrence is marked and left in place; the
+ * logical view skips it, and one contraction later removes every marked occurrence
  * and carries the indexes once (space_settle_marks).  Marks are settled
- * before any reader that reads rows directly. */
+ * before any reader that reads occurrences directly. */
 CettaIndex space_marks_select(const Space *s, CettaIndex logical);
-CettaIndex space_marks_physical_to_logical(const Space *s, CettaIndex *rows,
+CettaIndex space_marks_physical_to_logical(const Space *s, CettaIndex *slots,
                                            CettaIndex count);
 bool space_remove_logical_positions(Space *s, const CettaIndex *positions,
                                     CettaCount count);
@@ -710,7 +710,7 @@ static inline Space *space_dependency_at(const Space *s, uint32_t index) {
     }
     return s && index < s->dep_count ? s->deps[index] : NULL;
 }
-/* The rows a query of `s` reads, as one sequence: `s`'s logical atoms, then
+/* The occurrences a query of `s` reads, as one sequence: `s`'s logical atoms, then
    each dependency's own atoms in import order.  For a space without
    dependencies this is its logical sequence.  Listing, counting and mutation
    use the logical sequence instead. */
@@ -784,8 +784,8 @@ bool space_publish_fresh_data(Space *s, const AtomId *keys, CettaCount count);
 bool space_admit_atom(Space *s, Arena *fallback, Atom *atom);
 bool space_admit_atom_from_source_arena(
     Space *s, Arena *fallback, const Arena *source_arena, Atom *atom);
-/* Admit a scoped row to native storage, keeping captured VarIds. Native
- * sets compare scoped rows by their exact keys. */
+/* Admit a scoped occurrence to native storage, keeping captured VarIds. Native
+ * sets compare scoped occurrences by their exact keys. */
 bool space_admit_scoped_atom(Space *s, const Arena *source_arena, Atom *atom);
 /* Store one already-evaluated occurrence sequence with one backend
  * publication where the active engine supports it.  Source order and
@@ -797,14 +797,14 @@ bool space_admit_atoms_batch_from_source_arena(
 TermUniverseError space_term_universe_last_error_code(const Space *s);
 void space_linearize(Space *s);
 void space_mark_derived_state_dirty(Space *s);
-/* Take, or drop, the reference each live row holds on its atom, when the
- * rows are adopted or given up wholesale. */
-void space_rows_hold(Space *s);
-void space_rows_release(Space *s);
+/* Take, or drop, the reference each live occurrence holds on its atom, when the
+ * occurrences are adopted or given up wholesale. */
+void space_occurrences_hold(Space *s);
+void space_occurrences_release(Space *s);
 
 /* Relations kept as bits or tables.  The facts a space keeps in relations
  * count in its length and answer its membership tests, adds and removals; a
- * reader of rows that does not read relations gives them back to the rows
+ * reader of occurrences that does not read relations gives them back to the occurrences
  * first: space_dense_settle for every head, or for the head HEAD only
  * (SYMBOL_ID_NONE: every head).  space_dense_settle_for_pattern settles the
  * head a pattern names, or every head when its head is not a symbol. */
@@ -845,11 +845,11 @@ typedef struct {
 } SpaceDenseForm;
 /* The relation of HEAD in *FORM; false when the space keeps none for it
  * (or a concurrent-evaluation scope is open).  Facts of HEAD may also be
- * rows: a reader of a relation asks the rows too, between
+ * occurrences: a reader of a relation asks the occurrences too, between
  * space_dense_reading_begin and _end, which keep the guards from giving
  * the relation back meanwhile. */
 typedef struct CettaProofImage CettaProofImage;
-typedef struct CettaProofRowLayout CettaProofRowLayout;
+typedef struct CettaProofAtomLayout CettaProofAtomLayout;
 typedef enum {
     SPACE_PROOF_IMAGE_DECLINED = 0,
     SPACE_PROOF_IMAGE_READY,
@@ -857,9 +857,9 @@ typedef enum {
 } SpaceProofImageStatus;
 /* Explicit data storage only: no source producer or execution permission.
  * Success retains IMAGE independently and publishes one append mutation.
- * The borrowed TU/symbol session must outlive the Space as for native rows. */
+ * The borrowed TU/symbol session must outlive the Space as for native occurrences. */
 SpaceProofImageStatus space_attach_proof_image(Space *, SymbolId head,
-    const CettaProofRowLayout *, CettaProofImage *);
+    const CettaProofAtomLayout *, CettaProofImage *);
 typedef struct CettaProofBatchStore CettaProofBatchStore;
 typedef struct CettaProofBatchTransaction CettaProofBatchTransaction;
 typedef struct CettaProofBatchView CettaProofBatchView;
@@ -901,9 +901,9 @@ uint64_t space_dense_form_facts(SpaceDenseForm form);
  * relations of two columns that are bits, as space_dense_form gives them. */
 const CettaDenseRelation *space_dense_relation(const Space *s,
                                                SymbolId head);
-/* Whether no row can match a fact of `head` beside its relation: the head
- * keeps a relation, none of its facts is a row, and no row's head is open. */
-bool space_dense_head_rows_absent(Space *s, SymbolId head);
+/* Whether no occurrence can match a fact of `head` beside its relation: the head
+ * keeps a relation, none of its facts is an occurrence, and no occurrence's head is open. */
+bool space_dense_head_occurrences_absent(Space *s, SymbolId head);
 /* Whether the space keeps a flat relation of ARITY columns for HEAD, and
  * then in *HELD whether it holds the fact (HEAD c1 ... ck) of the ids
  * COLUMNS, which needs no record of its own. */
@@ -912,7 +912,7 @@ bool space_dense_holds_columns(const Space *s, SymbolId head,
                                bool *held);
 /* Whether a fact the space keeps in a relation may meet PATTERN: some are
  * kept, and the pattern is no expression headed by a symbol, or its head
- * keeps facts in a relation.  A reader of rows alone answers PATTERN only
+ * keeps facts in a relation.  A reader of occurrences alone answers PATTERN only
  * where this is false. */
 bool space_dense_may_meet(const Space *s, const Atom *pattern);
 /* The spine of the relation of deep facts S keeps for HEAD, copied into
@@ -921,12 +921,12 @@ bool space_dense_deep_spine(Space *s, SymbolId head, CettaSkeleton *out);
 /* Add to the set S the COUNT facts of HEAD whose holes under SPINE are
  * HOLES (SPINE->holes ids each), as adding each fact's atom would: into
  * HEAD's relation while it keeps that spine, unless the set holds the fact,
- * and as a row otherwise.  False when a fact could not be added. */
+ * and as an occurrence otherwise.  False when a fact could not be added. */
 bool space_add_deep_holes(Space *s, SymbolId head, const CettaSkeleton *spine,
                           const AtomId *holes, CettaCount count);
 /* Whether a pattern names a head the space keeps a relation of its columns
  * for: the native query's loops read relations; the planners that read
- * rows would give them back to the rows. */
+ * occurrences would give them back to the occurrences. */
 /* Whether one of PATTERNS may read the facts of a relation of deep facts
  * (its head keeps facts as a skeleton and holes), which the joins over
  * relations do not read. */
@@ -936,21 +936,21 @@ bool space_dense_meets_patterns(const Space *s, Atom *const *patterns,
                                 size_t count);
 /* Whether no fact a relation of the space keeps can match any of the
  * patterns: each is an expression whose head is a symbol with no relation
- * of its columns, so a reader of them may read the rows alone. */
+ * of its columns, so a reader of them may read the occurrences alone. */
 bool space_dense_patterns_miss(const Space *s, Atom *const *patterns,
                                size_t count);
 void space_dense_reading_begin(void);
 void space_dense_reading_end(void);
 /* Before adding IDS: a head whose facts among them reach the threshold
- * for a relation takes its relation now, so that none of them is a row. */
+ * for a relation takes its relation now, so that none of them is an occurrence. */
 void space_dense_prepare_adds(Space *s, const AtomId *ids, CettaCount count);
 /* Whether the space may keep the facts of HEAD in a relation: it admits
- * relations, and HEAD has not given its relation back to rows. */
+ * relations, and HEAD has not given its relation back to occurrences. */
 bool space_dense_may_hold(const Space *s, SymbolId head);
 /* Add the facts (h c1 ... ck), k = ARITY: h by its symbol and id, each
  * fact by the k ids of its columns in TUPLES.  While the space keeps a
  * relation of k columns for h the facts need no records; the others are
- * rows.  A set adds no fact it holds. */
+ * occurrences.  A set adds no fact it holds. */
 bool space_add_dense_tuples(Space *s, SymbolId head, AtomId head_id,
                             uint32_t arity, const AtomId *tuples,
                             CettaCount count);
@@ -961,7 +961,7 @@ CettaCount space_dense_remove_ground(Space *s, Atom *atom);
 void space_discard_native_logical_view(Space *s);
 /* Drop the full logical tuple projection while retaining revision-independent
  * equation/type descriptors. The backend mutation caller remains responsible
- * for invalidating either descriptor when its corresponding row class changes. */
+ * for invalidating either descriptor when its corresponding occurrence class changes. */
 void space_discard_native_logical_view_preserving_dispatch(Space *s);
 void space_note_external_backend_mutation(Space *s);
 void space_note_write_authority_change(Space *s);
@@ -972,12 +972,12 @@ typedef enum {
     SPACE_ADDITIVE_COPY_FAILED,
 } SpaceAdditiveCopyResult;
 /* Make a fresh heap-owned bag from both inputs without giving their flat
- * kept relations back to rows. READY returns the complete result in OUT;
+ * kept relations back to occurrences. READY returns the complete result in OUT;
  * the caller owns it. UNSUPPORTED changes nothing and admits a generic
  * atom-copy route. FAILED destroys its private partial result and must not
  * be retried as if it were an unsupported representation. OUT is otherwise
  * NULL. The native route requires plain same-universe storage outside a
- * concurrent scope; ordered raw rows retain their relative order. */
+ * concurrent scope; ordered raw occurrences retain their relative order. */
 SpaceAdditiveCopyResult space_heap_additive_copy(
     TermUniverse *destination_universe, Space *left, Space *right, Space **out);
 typedef struct {
@@ -1012,7 +1012,7 @@ static inline bool space_is_ordered(const Space *s) {
  * insertion order: a stack's, a queue's and a map's.  A priority space's engine
  * keeps a bag's, its order an index over them: a read that takes no order
  * (a count, a membership) reads it as a bag. */
-static inline bool space_rows_in_kind_order(const Space *s) {
+static inline bool space_occurrences_in_kind_order(const Space *s) {
     return space_plan(s)->laws == SPACE_LAWS_LOG;
 }
 /* Whether a read of the space runs from its newest atom to its oldest: a
@@ -1027,34 +1027,34 @@ static inline bool space_is_priority(const Space *s) {
  * queue.  A stack, and a space of no sequence, pop the newest; a priority
  * space its least, by its order. */
 static inline bool space_pops_oldest(const Space *s) {
-    return space_rows_in_kind_order(s) && !space_reads_newest_first(s);
+    return space_occurrences_in_kind_order(s) && !space_reads_newest_first(s);
 }
 /* The atom of a priority space with RANK atoms before it in its order; NULL
  * when it holds no such atom. */
 Atom *space_priority_get_at64(const Space *s, CettaIndex rank);
-/* Put COUNT logical positions of a priority space's live rows in the order
+/* Put COUNT logical positions of a priority space's live occurrences in the order
  * the space reads them. */
 void space_priority_order_positions(Space *s, CettaIndex *positions,
                                     CettaIndex count);
-/* The logical positions of the rows of a priority space equal to the ground
+/* The logical positions of the occurrences of a priority space equal to the ground
  * ATOM.  False when they could not be found; *OUT is the caller's to free. */
 bool space_priority_equal_positions(Space *s, Atom *atom, CettaIndex **out,
                                     CettaIndex *count_out);
-/* The logical positions of the rows of a priority space that may match
- * PATTERN, for a reader that takes them all, as a bag: the rows equal to a
- * ground pattern, or the rows of the ranges of the order the pattern's
- * ground front selects (the rows that begin with it and the rows holding a
- * variable inside it); in a space that keeps its general indexes, the rows
+/* The logical positions of the occurrences of a priority space that may match
+ * PATTERN, for a reader that takes them all, as a bag: the occurrences equal to a
+ * ground pattern, or the occurrences of the ranges of the order the pattern's
+ * ground front selects (the occurrences that begin with it and the occurrences holding a
+ * variable inside it); in a space that keeps its general indexes, the occurrences
  * an index hands over where they are fewer.  False where the order cannot
  * search for the pattern; *OUT is the caller's to free. */
 bool space_priority_candidates(Space *s, Atom *pattern, CettaIndex **out,
                                CettaIndex *count_out);
-/* The logical positions of the rows a ground PATTERN matches, found through
- * the order where they are exactly the rows equal to it.  False where that
+/* The logical positions of the occurrences a ground PATTERN matches, found through
+ * the order where they are exactly the occurrences equal to it.  False where that
  * does not hold; *OUT is the caller's to free. */
 bool space_priority_exact_positions(Space *s, Atom *pattern, CettaIndex **out,
                                     CettaIndex *count_out);
-/* The logical positions of the rows that are the open ATOM, the same or the
+/* The logical positions of the occurrences that are the open ATOM, the same or the
  * same but for its variables' names; false when the order cannot find them. */
 bool space_priority_alike_positions(Space *s, Atom *atom, CettaIndex **out,
                                     CettaIndex *count_out);
@@ -1062,9 +1062,9 @@ bool space_priority_alike_positions(Space *s, Atom *atom, CettaIndex **out,
  * order the space reads them.  False when the places could not be found. */
 bool space_priority_dense_ranks(Space *s, const CettaIndex *positions,
                                 CettaIndex count, CettaIndex *ranks);
-/* Whether a general match reads LEN rows in turn instead of an index: a
+/* Whether a general match reads LEN occurrences in turn instead of an index: a
  * small space, or a strict one. */
-static inline bool space_match_reads_rows(const Space *s, CettaIndex len) {
+static inline bool space_match_reads_occurrences(const Space *s, CettaIndex len) {
     return len <= MATCH_TRIE_THRESHOLD || (s && s->strict);
 }
 /* The exact index is kept by a full space, and by a hash space, whose
@@ -1156,15 +1156,15 @@ uint32_t space_map_shape_arity(Space *s);
  * memory runs out (S is made then, SLOTS kept). */
 bool space_map_init_from_slots(Space *s, SpaceMapSlots *slots,
                                SpaceMapPolicy policy, bool strict);
-/* Whether the set `s` keeps the row `atom`, which has variables, as its
+/* Whether the set `s` keeps the occurrence `atom`, which has variables, as its
  * alpha key when it admits it: a record no naming of the variables
  * changes. */
-bool space_keys_open_row(Space *s, Atom *atom);
+bool space_keys_open_occurrence(Space *s, Atom *atom);
 AtomId space_get_atom_id_at(const Space *s, uint32_t idx);
 CettaCount space_length64(const Space *s);
 AtomId space_get_atom_id_at64(const Space *s, CettaIndex idx);
 Atom *space_get_at64(const Space *s, CettaIndex idx);
-/* The row at IDX as a view built in DST (term_universe_view_atom) when the
+/* The occurrence at IDX as a view built in DST (term_universe_view_atom) when the
  * space keeps it as an id of its universe; otherwise its atom, as
  * space_get_at64 reads it. */
 Atom *space_view_at64(const Space *s, CettaIndex idx, Arena *dst);
@@ -1204,14 +1204,14 @@ void space_decorations_copy_view(Space *dst, const Space *src);
  * copies of it the space holds then. */
 struct SpaceDecorations *space_decorations_take(Space *s);
 void space_decorations_restore(Space *s, struct SpaceDecorations *taken);
-/* The logical positions that may hold a rule or a declaration: the rows,
+/* The logical positions that may hold a rule or a declaration: the occurrences,
  * which come before the facts kept in relations.  An append-only
  * publication keeps them in place and adds after them, so a reader of the
  * space's rules that reads on from where it stopped counts these, not the
- * length, whose relation facts move as rows are appended. */
-CettaCount space_rule_rows64(const Space *s);
-bool space_row_may_be_rule(const Space *s, CettaIndex idx);
-bool space_view_row_may_be_rule(const Space *s, CettaIndex index);
+ * length, whose relation facts move as occurrences are appended. */
+CettaCount space_rule_occurrences64(const Space *s);
+bool space_occurrence_may_be_rule(const Space *s, CettaIndex idx);
+bool space_view_occurrence_may_be_rule(const Space *s, CettaIndex index);
 Atom *space_peek(const Space *s);
 bool space_pop(Space *s, Atom **out);
 bool space_truncate64(Space *s, CettaCount new_len);
@@ -1413,15 +1413,15 @@ SpaceEquationCursorStep space_rule_cursor_read(
 /*
  * Revision-qualified zipper over matching discrimination-trie leaves.
  * Pin a read token, prefix epoch, and occurrence ceiling at init; `next`
- * yields logical indices without copying the bag: in row order for a stack
+ * yields logical indices without copying the bag: in slot order for a stack
  * or a queue, in the standard order of terms for a priority space, in the
  * index's own order for any other, since a space answers a bag.
- * It walks the Space's rows, skipping those removed by marks when it was
+ * It walks the Space's occurrences, skipping those removed by marks when it was
  * pinned, so opening one never contracts the Space.
- * An ordered space's trie nodes are merged lazily in row order. The frontier retains
+ * An ordered space's trie nodes are merged lazily in slot order. The frontier retains
  * one position per node, independently of the candidate bag's length.
  * Appends at or after the ceiling are invisible. A removal while the pin
- * is live leaves the cursor draining the rows it captured, while the Space
+ * is live leaves the cursor draining the occurrences it captured, while the Space
  * itself shows only the survivors; any other prefix rewrite invalidates the
  * pin.  Read a yielded index through space_occurrence_cursor_atom.  Release
  * exactly once.  Each cursor is confined to its reader.  Operations on its
@@ -1437,11 +1437,11 @@ typedef struct {
     DiscNode **nodes;
     CettaIndex *leaf_pos;
     uint32_t node_len;
-    /* Whether the cursor reads rows in row order: a stack's or a queue's do,
+    /* Whether the cursor reads occurrences in slot order: a stack's or a queue's do,
      * merging their trie nodes; any other reads its nodes one after another,
      * and node_next is the node it is on. */
-    bool row_order;
-    /* A stack's reads run from its newest row down: the scan, the flat
+    bool slot_order;
+    /* A stack's reads run from its newest occurrence down: the scan, the flat
      * candidates and the merge of trie nodes go backwards, and a node's
      * leaf_pos counts the leaves left to read below (space_reads_newest_first). */
     bool descending;
@@ -1451,7 +1451,7 @@ typedef struct {
     CettaIndex *heap;
     uint32_t heap_len;
     uint32_t heap_node_bits;
-    /* A head over variables reads its head's rows in order (head_index). */
+    /* A head over variables reads its head's occurrences in order (head_index). */
     bool head_mode;
     CettaSpaceHeadCursor head;
     CettaSpaceHeadCursor head_start;
@@ -1462,16 +1462,16 @@ typedef struct {
     bool flat_mode;
     bool full_scan;
     CettaIndex full_next;
-    /* A priority space read through its order index: the rows from the least
-     * on, order_last the row yielded last. */
+    /* A priority space read through its order index: the occurrences from the least
+     * on, order_last the occurrence yielded last. */
     bool order_scan;
     bool order_started;
     bool order_rent;
     bool order_offer_trie;
     uint32_t order_last;
     /* On a frozen view the cursor keeps its place in two things read
-     * together: the Space's order, where order_live is the next row it may
-     * read once known; and the rows marked since the view froze, of which
+     * together: the Space's order, where order_live is the next occurrence it may
+     * read once known; and the occurrences marked since the view froze, of which
      * it has taken in the first order_gone_seen and holds, as a heap in the
      * order, those it has yet to read. */
     bool order_live_known;
@@ -1479,9 +1479,9 @@ typedef struct {
     CettaIndex order_gone_seen;
     uint32_t *order_gone;
     uint32_t order_gone_len, order_gone_cap;
-    /* Rent or buy (space_order_price): the rows the walk has passed, and
-     * the rows an index would hand the read in place of the rest of the
-     * walk (the rows of an order are numbered in 32 bits), while the read
+    /* Rent or buy (space_order_price): the occurrences the walk has passed, and
+     * the occurrences an index would hand the read in place of the rest of the
+     * walk (the occurrences of an order are numbered in 32 bits), while the read
      * holds that index's offer: the trie's nodes a ground pattern descends
      * to, ending in none (order_offer_trie), or a position index's demand.
      * order_rent: the walk is rent toward an index that serves no read
@@ -1493,41 +1493,41 @@ typedef struct {
         DiscNode **trie;
         CettaSpacePathDemand *demand;
     } order_offer;
-    /* A pattern read as the ranges of the order whose rows may match it,
+    /* A pattern read as the ranges of the order whose occurrences may match it,
      * one after another (space_priority_front_search): pairs of a range's
-     * first row and the row it ends before, found when the cursor opened;
-     * the range being read, and whether its first row has been.
-     * order_purge: rows a frozen cursor held to read later that stand
+     * first occurrence and the occurrence it ends before, found when the cursor opened;
+     * the range being read, and whether its first occurrence has been.
+     * order_purge: occurrences a frozen cursor held to read later that stand
      * before the range now begun are dropped. */
     uint32_t *order_ranges;
     uint32_t order_range_len, order_range_at;
     bool order_range_open;
     bool order_purge;
     /* Whether the cursor reads the match trie's leaves, which a removal
-     * takes rows out of: its view is then copied at a removal, where a view
-     * of rows (and of the head index, which keeps a removed row until the
-     * rows are contracted) is left on them. */
+     * takes occurrences out of: its view is then copied at a removal, where a view
+     * of occurrences (and of the head index, which keeps a removed occurrence until the
+     * occurrences are contracted) is left on them. */
     bool index_reader;
     bool pinned;
-    /* The row of the logical index `next` yielded last, which the atom read
+    /* The occurrence of the logical index `next` yielded last, which the atom read
      * that follows it takes without searching the marks. */
     bool has_last;
     CettaIndex last_logical;
-    CettaIndex last_row;
+    CettaIndex last_occurrence;
     /* The facts the space's relation for the pattern kept when the cursor
-     * began, lent after the rows, at logical indexes from the ceiling on;
-     * shared by clones.  kept_turn: the rows are done, and kept_last is the
+     * began, lent after the occurrences, at logical indexes from the ceiling on;
+     * shared by clones.  kept_turn: the occurrences are done, and kept_last is the
      * fact lent last. */
     struct SpaceKeptOccurrences *kept;
     size_t kept_next;
     size_t kept_last;
     bool kept_turn;
-    /* A space with dependencies is read as match composes it: its own rows,
-     * then each dependency's own rows (those past its imported prefix), in
+    /* A space with dependencies is read as match composes it: its own occurrences,
+     * then each dependency's own occurrences (those past its imported prefix), in
      * import order.  Each dependency is pinned when the cursor opens, as the
-     * space is.  A dependency's rows are named past every index the space's
-     * own rows and relations can take, and past the dependencies before, so
-     * each cursor over one state of the store names a row alike, whatever
+     * space is.  A dependency's occurrences are named past every index the space's
+     * own occurrences and relations can take, and past the dependencies before, so
+     * each cursor over one state of the store names an occurrence alike, whatever
      * its pattern.  NULL without dependencies. */
     struct SpaceOccurrenceComposition *composition;
 } SpaceOccurrenceCursor;
@@ -1548,27 +1548,27 @@ typedef enum {
 void space_occurrence_cursor_init_empty(SpaceOccurrenceCursor *cursor);
 bool space_occurrence_cursor_init(Space *s, Atom *pattern,
                                   SpaceOccurrenceCursor *cursor);
-/* As space_occurrence_cursor_init, but the rows of the space and of each
- * dependency are read in row order (an ordered kind's in its kind's order),
- * whatever index selects them, and every occurrence lent is a row: the
- * relation the pattern names gives its facts back to the rows first. */
-bool space_occurrence_cursor_init_in_row_order(Space *s, Atom *pattern,
+/* As space_occurrence_cursor_init, but the occurrences of the space and of each
+ * dependency are read in slot order (an ordered kind's in its kind's order),
+ * whatever index selects them, and every occurrence lent is an occurrence: the
+ * relation the pattern names gives its facts back to the occurrences first. */
+bool space_occurrence_cursor_init_in_slot_order(Space *s, Atom *pattern,
                                                SpaceOccurrenceCursor *cursor);
 /* A cursor over the occurrences of S at the logical POSITIONS, ascending,
  * which it takes (and frees): read in the order and with the pin a cursor
- * of every row reads them (a stack's newest first), a row removed since
- * still read.  Only for a space read as its rows alone (no overlay and no
+ * of every occurrence reads them (a stack's newest first), an occurrence removed since
+ * still read.  Only for a space read as its occurrences alone (no overlay and no
  * dependency) and no priority space, whose order is its index's; false
- * otherwise, and when the rows could not be pinned. */
+ * otherwise, and when the occurrences could not be pinned. */
 bool space_occurrence_cursor_init_positions(Space *s, CettaIndex *positions,
                                             CettaCount count,
                                             SpaceOccurrenceCursor *cursor);
-/* The index the cursor gives the first own row of the space's first
- * dependency: every index below it names a row or a kept fact of the space
+/* The index the cursor gives the first own occurrence of the space's first
+ * dependency: every index below it names an occurrence or a kept fact of the space
  * itself.  UINT64_MAX for a space without dependencies. */
 CettaIndex space_occurrence_cursor_dependency_base(
     const SpaceOccurrenceCursor *cursor);
-/* How a scan of a space's rows for a pattern opened (space_match_scan_open):
+/* How a scan of a space's occurrences for a pattern opened (space_match_scan_open):
  * ready, declined (the space cannot be read by a scan), or failed (no
  * room for the pattern as the index reads it). */
 typedef enum {
@@ -1583,23 +1583,23 @@ bool space_occurrence_cursor_clone_unstarted(
     const SpaceOccurrenceCursor *src, SpaceOccurrenceCursor *dst);
 /* Clone the exact logical-update position of a live cursor.  The clone owns
  * an independent pin and traversal arrays while observing the same captured
- * rows, ceiling, and next occurrence as the source. */
+ * occurrences, ceiling, and next occurrence as the source. */
 bool space_occurrence_cursor_clone(
     const SpaceOccurrenceCursor *src, SpaceOccurrenceCursor *dst);
-/* Select and lend the next captured row in one shared read transition.
+/* Select and lend the next captured occurrence in one shared read transition.
  * An optional payload stays borrowed from the pinned view; the optional
  * index has view-local coordinates. No matching is performed. */
 SpaceOccurrenceCursorStep space_occurrence_cursor_next(
     SpaceOccurrenceCursor *cursor, CettaIndex *logical_index_out, Atom **atom_out);
-/* As space_occurrence_cursor_next, lending the row as its id in the
+/* As space_occurrence_cursor_next, lending the occurrence as its id in the
  * cursor's universe (space_occurrence_cursor_universe): nothing is decoded.
- * The id names a row the pin keeps until the cursor is released. */
+ * The id names an occurrence the pin keeps until the cursor is released. */
 SpaceOccurrenceCursorStep space_occurrence_cursor_next_id(
     SpaceOccurrenceCursor *cursor, CettaIndex *logical_index_out,
     AtomId *id_out);
 /* As space_occurrence_cursor_next_id, but a fact the space keeps in a
  * relation of deep facts comes without a record: as its index among the
- * cursor's kept facts in *KEPT_OUT (SIZE_MAX for any other row, which comes
+ * cursor's kept facts in *KEPT_OUT (SIZE_MAX for any other occurrence, which comes
  * as its id in *ID_OUT). */
 SpaceOccurrenceCursorStep space_occurrence_cursor_next_kept(
     SpaceOccurrenceCursor *cursor, CettaIndex *logical_index_out,
@@ -1613,31 +1613,31 @@ void space_occurrence_cursor_kept_fact(const SpaceOccurrenceCursor *cursor,
 /* The record of the kept fact KEPT, made when it is first lent. */
 AtomId space_occurrence_cursor_lend_kept(SpaceOccurrenceCursor *cursor,
                                          size_t kept);
-/* The universe naming the rows a cursor lends by id. */
+/* The universe naming the occurrences a cursor lends by id. */
 TermUniverse *space_occurrence_cursor_universe(
     const SpaceOccurrenceCursor *cursor);
 /* Whether CURSOR lends facts its space's relation kept for its pattern.  A
  * kept fact's index counts it among the facts that pattern selects, so
  * another cursor of the same space may give it another index, or give
- * another fact the same one: a reader that names rows by index across
+ * another fact the same one: a reader that names occurrences by index across
  * cursors cannot read such a cursor. */
 bool space_occurrence_cursor_lends_kept(const SpaceOccurrenceCursor *cursor);
-/* The atom at an index the cursor yielded, from the rows it captured. */
+/* The atom at an index the cursor yielded, from the occurrences it captured. */
 Atom *space_occurrence_cursor_atom(const SpaceOccurrenceCursor *cursor,
                                    CettaIndex index);
-/* Cursor-owned traversal arrays, plus the detached row/mark storage when
+/* Cursor-owned traversal arrays, plus the detached occurrence/mark storage when
  * INCLUDE_VIEW is true.  Sharing owners pass INCLUDE_VIEW for exactly one
- * cursor on each view.  Live store rows, shared trie/head indexes and dense
+ * cursor on each view.  Live store occurrences, shared trie/head indexes and dense
  * kept-fact storage are not charged to the cursor by this account. */
 size_t space_occurrence_cursor_accounted_bytes(
     const SpaceOccurrenceCursor *cursor, bool include_view);
 void space_occurrence_cursor_release(SpaceOccurrenceCursor *cursor);
 
 /* A captured occurrence view may select its declared heads later. The
- * shared index is pinned with the rows; appends, deletions and rewrites do
+ * shared index is pinned with the occurrences; appends, deletions and rewrites do
  * not turn the later selection into a query of the live Space. */
 typedef struct {
-    SpaceOccurrenceCursor rows;
+    SpaceOccurrenceCursor cursor;
     CettaSpaceHeadIndex *heads;
 } SpaceHeadSnapshot;
 bool space_head_snapshot_init(Space *space, SpaceHeadSnapshot *snapshot);
@@ -1742,8 +1742,8 @@ bool space_contains_exact_symbol_application(
     CettaExprLen argument_count, bool *out_applicable);
 /* Exact fragment of match existence.  The result is applicable only when a
    ground, structurally indexable pattern has a complete candidate frontier
-   whose rows are all exact.  Backend-primary PathMap answers through its
-   direct structural membership operation when its whole-row exactness summary
+   whose occurrences are all exact.  Backend-primary PathMap answers through its
+   direct structural membership operation when its whole-occurrence exactness summary
    proves the same premise; if that operation is unavailable, the fragment
    declines instead of materializing a native shadow. */
 bool space_match_exists_ground_exact(Space *s, Atom *pattern,
@@ -1767,58 +1767,58 @@ CettaIndex space_exact_match_indices_filed64(Space *s, Atom *atom,
 uint32_t space_exact_match_indices(Space *s, Atom *atom, uint32_t **out);
 bool space_contains_only_exact_atoms(Space *s);
 bool space_atom_is_exact_indexable(Atom *atom);
-/* Whether every row that could match the ground expression `pattern` is an
- * exact row, read from the exact index's count of the other rows by head
+/* Whether every occurrence that could match the ground expression `pattern` is an
+ * exact occurrence, read from the exact index's count of the other occurrences by head
  * symbol.  False when the index cannot answer: an overlay, a backend-primary
  * space, or a stale index it may not rebuild here (inside a deferral window,
- * or while rows are marked). */
+ * or while occurrences are marked). */
 bool space_exact_frontier_certified(Space *s, Atom *pattern);
 /* space_exact_frontier_certified for a ground expression of LEN elements
  * headed by the symbol HEAD. */
 bool space_exact_frontier_certified_head(Space *s, SymbolId head,
                                          CettaExprLen len);
-/* Whether no row holding a variable is under HEAD or without a symbol head,
+/* Whether no occurrence holding a variable is under HEAD or without a symbol head,
  * read from the exact index as space_exact_frontier_certified reads it,
  * without settling the facts kept in relations, which are ground.  False when
  * the index cannot answer, or the space has imports. */
 bool space_exact_head_certified(Space *s, SymbolId head);
-/* Remove every row equal to one of the ground atoms IDS, all of head HEAD,
+/* Remove every occurrence equal to one of the ground atoms IDS, all of head HEAD,
  * in one pass through the exact index.  False, having removed nothing, when
- * the index cannot answer for them: no current index, a row under HEAD or
- * without a head that holds a variable, or rows the space cannot remove by
+ * the index cannot answer for them: no current index, an occurrence under HEAD or
+ * without a head that holds a variable, or occurrences the space cannot remove by
  * position. */
 bool space_remove_exact_ids(Space *s, SymbolId head, const AtomId *ids,
                             size_t count);
 /* Immediate exact removal with the same completed selection as retained
  * preparation.  The caller's uninterrupted transition licenses publication
- * without a generic effect record or a second validation.  OUT_ROWS excludes
+ * without a generic effect record or a second validation.  OUT_OCCURRENCES excludes
  * relation-only facts.  False means the exact route declined or refused before
  * publication; no partial dense-first fallback is permitted. */
 bool space_remove_exact_ids_immediate(Space *s, SymbolId head,
                                       const AtomId *ids, size_t count,
                                       Atom *dense_atom,
                                       CettaCount *out_removed,
-                                      CettaCount *out_rows);
-/* COPIES rows holding the stored term ID leave S, the first by position;
- * where S holds fewer rows of it, the fact a relation keeps for DENSE_ATOM
- * is its one further copy.  By identity: a row holding a variable, which ID
+                                      CettaCount *out_occurrences);
+/* COPIES occurrences holding the stored term ID leave S, the first by position;
+ * where S holds fewer occurrences of it, the fact a relation keeps for DENSE_ATOM
+ * is its one further copy.  By identity: an occurrence holding a variable, which ID
  * could unify with, is another atom and stays.  *OUT_REMOVED is COPIES, or
- * zero with nothing removed where S holds fewer; *OUT_ROWS excludes a
- * relation's fact.  False where S keeps no current exact index of its rows
+ * zero with nothing removed where S holds fewer; *OUT_OCCURRENCES excludes a
+ * relation's fact.  False where S keeps no current exact index of its occurrences
  * and the caller must read them. */
 bool space_take_exact_id(Space *s, SymbolId head, AtomId id, Atom *dense_atom,
                          CettaCount copies, CettaCount *out_removed,
-                         CettaCount *out_rows);
-/* The rows holding a ground pattern, ascending, read from a current exact
- * index without settling marks: physical rows while rows are marked.  The
+                         CettaCount *out_occurrences);
+/* The occurrences holding a ground pattern, ascending, read from a current exact
+ * index without settling marks: physical slots while occurrences are marked.  The
  * pattern is one the index files (space_atom_is_exact_indexable): the index
  * holds no other, so another pattern answers none whatever the space holds,
  * and each caller admits only those (space_match_native_exact_occurrences). */
-CettaIndex space_exact_index_rows64(Space *s, Atom *pattern, CettaIndex **out);
-/* space_exact_index_rows64 for the ground expression whose LEN elements are
+CettaIndex space_exact_index_occurrences64(Space *s, Atom *pattern, CettaIndex **out);
+/* space_exact_index_occurrences64 for the ground expression whose LEN elements are
  * the ids IDS, headed by the symbol HEAD: ids of symbols and of the scalars
  * the index keys, as its one caller admits. */
-CettaIndex space_exact_index_rows_ids64(Space *s, SymbolId head,
+CettaIndex space_exact_index_occurrences_ids64(Space *s, SymbolId head,
                                         const AtomId *ids, CettaExprLen len,
                                         CettaIndex **out);
 void space_begin_secondary_index_deferral(Space *s);
@@ -2227,11 +2227,11 @@ typedef struct {
     CettaCount batch_len;
     uint8_t *remove_mask;
     CettaCount mask_len;
-    /* Physical rows validated before publication.  Dense relation selections
-     * complement row copies without settling the relation on the exact path. */
+    /* Physical slots validated before publication.  Dense relation selections
+     * complement occurrence copies without settling the relation on the exact path. */
     CettaIndex *remove_positions;
-    CettaIndex *remove_rows;
-    CettaCount remove_row_len;
+    CettaIndex *remove_occurrences;
+    CettaCount remove_occurrence_len;
     Atom *dense_atom;
     CettaCount dense_selected;
     AtomId *remove_ids;
@@ -2249,11 +2249,11 @@ typedef struct {
 } SpaceStoreEffect;
 
 /* An optional retained record, not a proof.  Its atoms and array are owned
- * independently of the source arena, stored rows, and occurrence cursors.
+ * independently of the source arena, stored occurrences, and occurrence cursors.
  * The selected values and their positions are copied before publication;
  * space instance and committed revision identify the publication scope.
  * A no-match/stale/error result has no committed items.  An idempotent add
- * that admits an already-held set row likewise records no new make. */
+ * that admits an already-held set occurrence likewise records no new make. */
 typedef struct {
     Arena owned;
     Atom **items;
@@ -2300,9 +2300,9 @@ bool space_store_effect_prepare_remove_mask(
     SpaceStoreEffect *effect, Space *space, uint8_t *remove_mask,
     CettaCount mask_len, CettaCount selected_len, Atom *dense_atom,
     SpaceStoreReceipt *receipt);
-/* Validate ascending logical positions and retain their physical rows.  Takes
+/* Validate ascending logical positions and retain their physical slots.  Takes
  * ownership of positions only on success.  A ground dense_atom is selected only
- * when its relation still holds it; appended rows are not implicitly selected. */
+ * when its relation still holds it; appended occurrences are not implicitly selected. */
 bool space_store_effect_prepare_remove_positions(
     SpaceStoreEffect *effect, Space *space, const CettaIndex *positions,
     CettaCount position_len, Atom *dense_atom, SpaceStoreReceipt *receipt);
@@ -2337,7 +2337,7 @@ bool space_match_candidates_ids64(Space *s, const TermUniverse *universe,
                                   CettaIndex **out, CettaIndex *count);
 /* Native candidate selection through borrowed expression coordinates. Reads
  * finish before return; only candidate coordinates escape. False leaves the
- * caller on its ordinary query route. Order and duplicate row occurrences
+ * caller on its ordinary query route. Order and duplicate occurrence occurrences
  * remain those of space_match_candidates64. */
 bool space_match_candidates_expression_coordinates64(
     Space *s, Atom **coordinates, CettaExprLen length,
@@ -2346,9 +2346,9 @@ bool space_match_candidates_expression_coordinates64(
 uint32_t space_match_candidates(Space *s, Atom *pattern, uint32_t **out);
 Atom *space_match_candidate_at64(const Space *s, CettaIndex idx);
 /* Native flat-match aggregations; false leaves the caller on ordinary search.
- * A visitor may see a prefix before a later row declines, so its state must
+ * A visitor may see a prefix before a later occurrence declines, so its state must
  * be local and discarded on failure. Overlays and other backends decline
- * before visiting any row. */
+ * before visiting any occurrence. */
 bool space_native_flat_conjunction_count(
     Space *space, Atom *const *patterns, size_t pattern_count,
     uint64_t *count_out);
@@ -2366,7 +2366,7 @@ bool space_native_flat_pattern_each_int(
 /* Count, and the sum of one integer column, over a finite path of flat
  * patterns. Neighbours share exactly one variable; non-neighbours share
  * none. Keyed messages preserve occurrence multiplicity without expanding
- * the join. Each stage scans the captured space rows; false declines. */
+ * the join. Each stage scans the captured space occurrences; false declines. */
 bool space_native_flat_chain_aggregate(
     Space *space, Atom *const *patterns, size_t pattern_count,
     bool with_column, size_t column_pattern, size_t column,
@@ -2387,7 +2387,7 @@ bool space_native_relational_count(
     const Bindings *seed, uint64_t *count_out);
 
 /* The same ordered walk for a pattern with nested structure: each matching
- * ground row yields the integer bound to `variable`. */
+ * ground occurrence yields the integer bound to `variable`. */
 bool space_native_pattern_each_int(
     Space *space, Atom *pattern, VarId variable,
     bool (*each)(int64_t value, void *ctx), void *ctx);
@@ -2401,7 +2401,7 @@ bool space_match_count_flat_linear64(Space *s, Arena *scratch,
                                      Atom *pattern, uint64_t *count,
                                      CettaIndex *examined);
 /* Count through a borrowed query presentation.  `open_bindings` governs
- * unresolved query roots; stored-row bindings are existentially hidden by
+ * unresolved query roots; stored-atom bindings are existentially hidden by
  * the count observer and may be erased only by a backend which checks their
  * remaining equality constraints exactly. */
 bool space_match_count_flat_linear_view64(
@@ -2417,8 +2417,8 @@ bool space_match_count_conjunction64(Space *s, Arena *scratch,
 
 /* ── Substitution Tree Query ────────────────────────────────────────────── */
 
-/* The rows a query may meet.  An exact row carries its complete match; any
-   other row is named by position, and space_subst_match_with_seed renames it
+/* The occurrences a query may meet.  An exact occurrence carries its complete match; any
+   other occurrence is named by position, and space_subst_match_with_seed renames it
    apart for its use and matches it.  Free OUT with smset_free. */
 void space_subst_query(Space *s, Arena *a, Atom *query, SubstMatchSet *out);
 bool space_subst_match_with_seed(Space *space, Atom *pattern, const SubstMatch *sm,
@@ -2490,17 +2490,17 @@ int space_type_stamps_structural_count(Space *s, Arena *a, Atom *atom);
 const Space *space_type_stamps_run_enter(Space *s);
 void space_type_stamps_run_leave(const Space *outer);
 bool space_type_stamps_has_type(Space *s, Arena *a, Atom *atom, Atom *type);
-/* Whether every type row whose subject `head` heads declares `head` itself
- * (no expression subject headed by it, no open or headless row). */
-bool space_type_rows_only_declare(Space *s, SymbolId head);
-/* Whether no type row of `s` types an expression headed by `head` (none
- * whose subject is such an expression, no open or headless row): its
+/* Whether every type atom whose subject `head` heads declares `head` itself
+ * (no expression subject headed by it, no open or headless occurrence). */
+bool space_type_atoms_only_declare(Space *s, SymbolId head);
+/* Whether no type atom of `s` types an expression headed by `head` (none
+ * whose subject is such an expression, no open or headless occurrence): its
  * values' typings are their applications'. */
-bool space_type_rows_type_no_expression_of(Space *s, SymbolId head);
-/* Whether no expression node of `atom` has a head a type row of `s` types
- * an expression by: HE reads such a row, wherever the node sits, before the
+bool space_type_atoms_type_no_expression_of(Space *s, SymbolId head);
+/* Whether no expression node of `atom` has a head a type atom of `s` types
+ * an expression by: HE reads such an occurrence, wherever the node sits, before the
  * node's own application.  Kept per node in the type stamp store. */
-bool space_type_rows_free_below(Space *s, Atom *atom);
+bool space_type_atoms_free_below(Space *s, Atom *atom);
 /* Keep `type` as the one typing of this incarnation of `atom`, where the
  * store admits it (a value whose typing its parts decide). */
 void space_type_stamps_record_type(Space *s, Arena *a, Atom *atom,
@@ -2526,8 +2526,8 @@ void space_type_stamps_transfer(Space *s, const Atom *from, Atom *to,
 
 typedef struct {
     uint64_t indexed_lookups;
-    uint64_t indexed_rows_examined;
-    uint64_t full_space_rows_examined;
+    uint64_t indexed_occurrences_examined;
+    uint64_t full_space_occurrences_examined;
 } SpaceDeclaredTypeLookupCost;
 
 /* The costed form is observationally identical and lets focused clients
@@ -2611,8 +2611,8 @@ static inline bool space_theory_view_atom_may_be_definition(
         const SpaceTheoryView *view, CettaIndex index, bool own_only) {
     if (!view || !view->space)
         return false;
-    return own_only ? space_row_may_be_rule(view->space, index)
-                    : space_view_row_may_be_rule(view->space, index);
+    return own_only ? space_occurrence_may_be_rule(view->space, index)
+                    : space_view_occurrence_may_be_rule(view->space, index);
 }
 
 static inline bool space_theory_view_head_declares_type(
@@ -2634,7 +2634,7 @@ static inline uint32_t space_theory_view_declared_types(
     return space_get_declared_types(view ? view->space : NULL, a, subject, out);
 }
 /* Presence is conservative (an open declaration may match). The value
- * query reads the actual (:< type super) rows, including imports. */
+ * query reads the actual (:< type super) occurrences, including imports. */
 bool space_theory_view_declares_subtypes(const SpaceTheoryView *view);
 uint32_t space_theory_view_direct_supertypes(
     const SpaceTheoryView *view, Arena *a, Atom *type, Atom ***out);

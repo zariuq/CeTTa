@@ -85,9 +85,10 @@
           ($r (heap:root-set $h code $held))
           ($k (if (== $t (m:none)) () (heap:root-set $h native $t))))
      (python:image-saved (heap:save $h "/dev/stdout") "module's image")))
-; a held module's file under lib/, by its code's source path (.../lib/FILE.py)
+; a held module's file under lib/, by its code's source path: lib/FILE.py as
+; the build names it, or a path ending in /lib/FILE.py
 (= (python:lib-file (c:code $nm $q $a $ns $cs $fs $fl $body (c:src $path $first)))
-   (let $tail (python:last (str:split "/lib/" $path))
+   (let $tail (python:last (str:split "/lib/" (str:concat "/" $path)))
      (str:byte-slice $tail 0 (- (str:byte-length $tail) 3))))
 (= (python:last $xs) (if (== (cdr-atom $xs) ()) (car-atom $xs) (python:last (cdr-atom $xs))))
 (= (python:image-saved $saved $what)

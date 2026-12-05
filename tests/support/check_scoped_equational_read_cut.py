@@ -12,29 +12,29 @@ import tempfile
 
 SOURCE = """\
 (=e Cold Warm)
-(Row Cold First)
-(Row Cold Second)
-!(collapse (eq:match &self (Row Warm $value)
+(Record Cold First)
+(Record Cold Second)
+!(collapse (eq:match &self (Record Warm $value)
     (if (== $value First)
         (let $_ (remove-atom &self (=e Cold Warm)) $value)
         $value)))
-!(collapse (eq:match &self (Row Warm $value) $value))
-!(size-atom (collapse (match &self (Row Cold $value) $value)))
+!(collapse (eq:match &self (Record Warm $value) $value))
+!(size-atom (collapse (match &self (Record Cold $value) $value)))
 !(eq:same &self Cold Warm)
 """
 
 ORDERED = """\
 !(bind! &q (new-space queue))
 !(add-atom &q (=e Cold Warm))
-!(add-atom &q (Row Cold First))
-!(add-atom &q (Row Cold Second))
+!(add-atom &q (Record Cold First))
+!(add-atom &q (Record Cold Second))
 !(collapse
-  (eq:match &q (Row Warm $value)
+  (eq:match &q (Record Warm $value)
     (if (== $value First)
-      (let $_ (remove-atom &q (Row Cold Second))
-        (let $_ (add-atom &q (Row Cold Third)) $value))
+      (let $_ (remove-atom &q (Record Cold Second))
+        (let $_ (add-atom &q (Record Cold Third)) $value))
       $value)))
-!(collapse (eq:match &q (Row Warm $value) $value))
+!(collapse (eq:match &q (Record Warm $value) $value))
 """
 
 

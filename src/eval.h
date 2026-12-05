@@ -259,7 +259,7 @@ void eval_top_with_registry_outcome(
     EvalOutcome *outcome, CettaPrimeNeedAnswerObserver observer,
     void *observer_context);
 /* Re-entrant callback used only by the optional PeTTa/libpl adapter. An
- * incomplete callback exports no partial rows; completion is mandatory. */
+ * incomplete callback exports no partial atoms; completion is mandatory. */
 bool eval_petta_from_lib_prolog(Arena *a, Atom *expr, ResultSet *results,
                               CettaEvalCompletion *completion);
 /* Reclaim completed top-level temporaries. During a callback into an active

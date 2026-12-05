@@ -184,7 +184,7 @@
             (LCons (ask fresh (, (fv (var 0)) (var 1)) unit) (LCons (ask freshList (, (fv (var 0)) (var 2)) unit) LNil)))
    LNil))))))))))
 
-; the facts a query of a relation gets (QueryPremises.queryRows): the relation's facts, given with the
+; the facts a query of a relation gets (QueryPremises.queryAtoms): the relation's facts, given with the
 ; run as (relation NAME ARGUMENTS), and those of the relation "eq" the source provides, which answers
 ; eq(a, b) with the facts [a, a] and [b, b]
 (= (gslt:builtin-clauses)

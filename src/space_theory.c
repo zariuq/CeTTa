@@ -283,7 +283,7 @@ static bool space_theory_scan_alias_range(const Space *s, CettaIndex from,
         cetta_atom_id_storage_width_bytes_from_bits(s->native.atom_id_width_bits);
     const uint64_t *marks = s->native.marked ? s->native.marks : NULL;
     for (CettaIndex idx = from; idx < to; idx++) {
-        if (marks && idx < s->native.mark_rows &&
+        if (marks && idx < s->native.mark_occurrences &&
             ((marks[idx >> 6] >> (idx & 63u)) & 1u) != 0u)
             continue;
         AtomId id = cetta_atom_id_storage_load_bits(
@@ -1019,7 +1019,7 @@ void space_theory_reads_note(SpaceTheoryReads *reads, SymbolId head) {
         reads->heads[reads->count++] = head;
 }
 
-/* The composed readers visit own rows, then each directly linked module's
+/* The composed readers visit own occurrences, then each directly linked module's
  * own suffix. The importer already receives head-clock changes from those
  * modules. Record the ordered visibility boundaries, not pointers into
  * their storage. Other compositions retain the whole-program check. */

@@ -266,14 +266,15 @@ static bool resident_record(Explorer *x,uint32_t rule,const FlatPlan *plan,const
         return record_member(x,rule,total,same.alone,same.successor,same.firing);
     x->fire=r;x->fire_rule=rule;
     uint32_t derived=derived_successor(x,total),succ=derived;
-    if (derived==UINT32_MAX || x->how.shortcuts==TC_SHORTCUTS_CHECKED) {
+    bool compared=derived!=UINT32_MAX && shortcut_compared(x,TC_SHORTCUT_SUCCESSOR);
+    if (derived==UINT32_MAX || compared) {
         x->next_len=0;
         for (uint32_t m=0,at=0;m<plan->made_atoms;at+=plan->made_length[m],++m) {
             TcTerm made=tc_expression(x->terms,record+total+at,plan->made_length[m]);
             if (!made || !next_push(x,made)) return false;
         }
         succ=successor_state(x,x->pick,r.takes);
-        if (derived!=UINT32_MAX && derived!=succ) x->disagreed=true;
+        if (compared) shortcut_verdict(x,TC_SHORTCUT_SUCCESSOR,succ,derived);
     }
     if (succ==UINT32_MAX) return false;
     uint32_t firing=remember_firing(x,total,succ);

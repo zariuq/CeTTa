@@ -15,14 +15,14 @@
 
 ; A typed space's match pattern is literal structure.  A det declaration
 ; does not make a call inside the pattern a value to compute first, in a
-; body or at the top level: (row (f 2)) does not meet the row (row 3).
-(: &s (SpaceOf (Row Atom)))
+; body or at the top level: (atom (f 2)) does not meet the atom (atom 3).
+(: &s (SpaceOf (Record Atom)))
 (: f (-[det]-> Number Number))
 (= (f $x) (+ $x 1))
-!(add-atom &s (row 3))
-(= (probe) (match &s (row (f 2)) yes))
-(= (probe2 $y) (match &s (row (f $y)) (found $y)))
+!(add-atom &s (atom 3))
+(= (probe) (match &s (atom (f 2)) yes))
+(= (probe2 $y) (match &s (atom (f $y)) (found $y)))
 !(collapse (probe))
 !(collapse (probe2 2))
-!(collapse (match &s (row (f 2)) top))
-!(collapse (match &s (row 3) three))
+!(collapse (match &s (atom (f 2)) top))
+!(collapse (match &s (atom 3) three))

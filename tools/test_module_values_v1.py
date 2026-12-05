@@ -17,7 +17,7 @@ HOSTILE_CONSTRUCTORS = ('(= (GSLTLanguageDefWireV1 $n $t $c $e $r) corrupted-cor
                         '(= (RewriteRule $n $v $p $l $r) corrupted-rewrite)\n')
 
 
-def rows(value):
+def entries(value):
     out = []
     while headed(value, "LCons", 2):
         out.append(value[1])
@@ -283,22 +283,22 @@ def rewrite_bundle_controls(binary, language, output, reader_artifact,
            "sharing an assembled rule bundle is idempotent, not a duplicate derivation")
     expect(result["meet-core"][2:] == result["natural-core"][2:],
            "meeting a rule bundle with its shared ancestor retains the signature only")
-    expect(len(rows(result["dangling"][3])) == 2 and
+    expect(len(entries(result["dangling"][3])) == 2 and
            headed(result["dangling-core"], "ModuleRefusedV1", 3) and
            result["dangling-core"][1] == Symbol("dangling-law-constructor") and
            headed(result["dangling-core"][2], "SyntaxOriginV1", 2),
            "difference retains laws and exposes their removed dependencies")
-    natural_entries = rows(result["naturals"][3])
-    joined_entries = rows(result["together"][3])
+    natural_entries = entries(result["naturals"][3])
+    joined_entries = entries(result["together"][3])
     expect(all(entry in joined_entries for entry in natural_entries) and
            len([entry for entry in joined_entries if entry in natural_entries]) == len(natural_entries),
            "explicitly shared signature origins survive composition once")
-    joined_rules = rows(result["together-core"][5])
+    joined_rules = entries(result["together-core"][5])
     context_rule = (Symbol("RewriteRule"), StringLiteral("UnderSuccessor"),
                     list_value(binding("source"), binding("target")),
                     list_value((Symbol("Congruence"), var("source"), var("target"))),
                     pattern("NatS", var("source")), pattern("NatS", var("target")))
-    expect(joined_rules[:2] == rows(arithmetic_rules) and joined_rules[2] == context_rule,
+    expect(joined_rules[:2] == entries(arithmetic_rules) and joined_rules[2] == context_rule,
            "composition retains the exact premise and binding declarations")
     expect(terms("zero") == [], "an irreducible term has a complete empty result, not a rejection")
     expect(terms("sum") == [(Symbol("NatS"), (Symbol("NatZ"),))] and
@@ -308,7 +308,7 @@ def rewrite_bundle_controls(binary, language, output, reader_artifact,
            "the disjoint sequence bundle retains the tested arithmetic reduction and trace")
     expect(result["no-implicit-context"] == result["independent-no-context"],
            "disjoint composition does not insert the contextual rule")
-    expect([rule[1] for rule in rows(result["independent-core"][5])] ==
+    expect([rule[1] for rule in entries(result["independent-core"][5])] ==
            [StringLiteral("AddZero"), StringLiteral("AddSuccessor"), StringLiteral("JoinEmpty")],
            "the independent join contains exactly its declared rules and no context bundle")
     expect(result["sum-pattern"] ==
@@ -330,12 +330,12 @@ def rewrite_bundle_controls(binary, language, output, reader_artifact,
     expect(terms("two-paths") == [(Symbol("NatS"), (Symbol("NatZ"),))] * 2 and
            [trace("two-paths", i)[2] for i in range(2)] == [StringLiteral("AddZero"), StringLiteral("AddZeroAgain")],
            "equal-valued independent rules retain source order and multiplicity")
-    duplicate_rules = [entry for entry in rows(result["duplicate"][3])
+    duplicate_rules = [entry for entry in entries(result["duplicate"][3])
                        if headed(entry[3], "ModuleRewriteV1", 4)]
     view = result["rule-view"]
     expect(headed(view, "ModuleRewriteRulesV1", 2) and view[1] == result["duplicate-core"] and
-           [row[2] for row in rows(view[2])] == rows(view[1][5]) and
-           [row[1] for row in rows(view[2])] == [entry[1] for entry in duplicate_rules],
+           [entry[2] for entry in entries(view[2])] == entries(view[1][5]) and
+           [entry[1] for entry in entries(view[2])] == [entry[1] for entry in duplicate_rules],
            "chainer rule observation retains the exact core, source origins, order and multiplicity")
     expect([entry[3][1] for entry in duplicate_rules] ==
            [StringLiteral("AddZero"), StringLiteral("AddSuccessor"), StringLiteral("AddZeroAgain")] and
@@ -369,7 +369,7 @@ def rewrite_bundle_controls(binary, language, output, reader_artifact,
     sources = projected_entry[2]
     expect(len(sources) == 4 and sources[0][1:4] == (0, -1, -1) and
            sources[0][4] == (Symbol("LbnfSourceSpanV1"), 0, 11, 0, 11) and
-           [row[1:4] for row in sources[1:]] == [(1, 0, 0), (2, 1, 0), (3, 1, 1)],
+           [entry[1:4] for entry in sources[1:]] == [(1, 0, 0), (2, 1, 0), (3, 1, 1)],
            "compact source-map edges recover every typed term position without retaining the AST")
     duplicate_entries = result["duplicate-projected"][1]
     expect(len(duplicate_entries) == 2 and duplicate_entries[0] == duplicate_entries[1],
@@ -457,13 +457,13 @@ def mixed_profile_controls(binary, language, output):
               if headed(v, "MixedConsumerProfileV1", 4)]
     if len(result) != 1:
         raise AssertionError((language, "mixed consumer record", result))
-    row = result[0]
-    assert headed(row[1], "LangDef:TermAdmitted", 0), row
-    assert row[2] == (Symbol("S"), (Symbol("Z"),)), row
-    assert headed(row[3], "LangDef:ContextualTermResults", 2), row
-    assert row[3][1] == Symbol("LangDef:ContextComplete"), row
-    assert headed(row[3][2], "LangDef:ContextualTermResult", 2) and row[3][2][1] == (Symbol("Z"),), row
-    assert headed(row[4], "LangDef:TermRejected", 2) and row[4][1] == Symbol("unsupported_profile"), row
+    entry = result[0]
+    assert headed(entry[1], "LangDef:TermAdmitted", 0), entry
+    assert entry[2] == (Symbol("S"), (Symbol("Z"),)), entry
+    assert headed(entry[3], "LangDef:ContextualTermResults", 2), entry
+    assert entry[3][1] == Symbol("LangDef:ContextComplete"), entry
+    assert headed(entry[3][2], "LangDef:ContextualTermResult", 2) and entry[3][2][1] == (Symbol("Z"),), entry
+    assert headed(entry[4], "LangDef:TermRejected", 2) and entry[4][1] == Symbol("unsupported_profile"), entry
     hostile = [v for v in run(binary, language, output, "mixed-consumer-hostile",
                               prefix + HOSTILE_CONSTRUCTORS + '(= (S $x) corrupted-term)\n' + body)
                if headed(v, "MixedConsumerProfileV1", 4)]

@@ -69,9 +69,9 @@
 ;    value holds is collected without any answer showing it.  SWI-PeTTa's
 ;    names are text, so its spelled text reaches the space, which persists.
 ; SWI-PeTTa: (1)
-!(let* (($s (new-space)) ($_ (add-atom $s (row 1))) ($t (repr $s))
+!(let* (($s (new-space)) ($_ (add-atom $s (atom 1))) ($t (repr $s))
         ($spelled (atom_concat $t "")))
-   (collapse (match $spelled (row $x) $x)))
+   (collapse (match $spelled (atom $x) $x)))
 ; 8. An `if` whose branch has goals and a variable for its value keeps that
 ;    variable to the branch.  SWI-PeTTa's translator unifies the `if`'s output
 ;    with the variable itself, so the other branch's value must equal it too:
@@ -147,16 +147,16 @@
 !(collapse (visibility-apply visibility-step 1 0))
 ; SWI-PeTTa stable-fixed c3adb86 and e4e345f: (rejected)
 !(collapse (foldl visibility-step (1) 0))
-; 15. Rows that repeat one declaration are one declaration.  A call answers
-;     once for them in both implementations; SWI's get-type lists every row,
+; 15. Atoms that repeat one declaration are one declaration.  A call answers
+;     once for them in both implementations; SWI's get-type lists every atom,
 ;     CeTTa's lists the declaration once, so the version a typed relation
-;     keeps does not depend on a repeated row.
+;     keeps does not depend on a repeated atom.
 ;     Decided: Zar, 2026-11-05 ("duplicated declarations should probably be
 ;     idempotent. Different declarations are another matter").
-(: repeated-row (-> Number Number))
-(: repeated-row (-> Number Number))
+(: repeated-atom (-> Number Number))
+(: repeated-atom (-> Number Number))
 ; SWI-PeTTa: ((-> Number Number) (-> Number Number))
-!(collapse (get-type repeated-row))
+!(collapse (get-type repeated-atom))
 ; 16. The atom -inf is the constant minus infinity, the dual of inf: the
 ;     identity of max, as inf is of min.  SWI-PeTTa's reader leaves it an
 ;     atom its arithmetic evaluator rejects ('-inf'/0 is not a function), an
@@ -301,6 +301,26 @@
 ; SWI-PeTTa stable-fixed e4e345f and upstream: ((reading-direct 6))
 !(let $u (add-atom &self (= (reading-tabled $x) (reading-called $x)))
    (sort-atom (collapse (reading-tabled 6))))
+;     The body of an alternative a call keeps pending is decided when the
+;     call resumes it, here after the consumer of the first answer has added
+;     a marker and defined reading-resumed.  Both read the marker; SWI-PeTTa
+;     keeps the translation of (reading-resumed a) it made when the call was
+;     entered, while CeTTa decides it when the pending body is resumed.
+!(bind! &reading-seen (new-space))
+(= (reading-probe) (quote editor))
+(= (reading-probe)
+   (let* (($_ (println! entered-second))
+          ($marker (collapse (match &reading-seen marker found))))
+         (pair $marker (reading-resumed a))))
+; SWI-PeTTa stable-fixed e4e345f: (observed (changed (pair (found) (reading-resumed a))))
+!(observed (collapse (let $v (reading-probe)
+   (if (== $v editor)
+       (let* (($_ (println! consuming-first))
+              ($_ (add-atom &reading-seen marker))
+              ($_ (add-atom &self (= (reading-resumed $x) (reading-called $x)))))
+             changed)
+       $v))))
+!(fresh (collapse (reading-probe)))
 ; 23. pow-math keeps floating-point arithmetic in floats whenever either
 ;     operand is a float, while exact integer/rational powers stay exact
 ;     (so (pow-math 2 0) is 1, while (pow-math 2.718281828459045 0.0),

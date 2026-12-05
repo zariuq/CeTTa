@@ -1,4 +1,4 @@
-; A space new-space makes lives while something holds it: a row, a name or a
+; A space new-space makes lives while something holds it: an atom, a name or a
 ; state cell keeps it readable in later requests, after many dropped ones.
 (= (made $tag) (let $s (new-space) (let $u (add-atom $s (item $tag)) $s)))
 !(let $s (made a) (add-atom &self (kept $s)))

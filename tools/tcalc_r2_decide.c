@@ -63,7 +63,7 @@ static TcTerm field(TcTerms *t,TcTerm rule,const char *name) {
     }
     die("missing rule field"); return 0;
 }
-/* Every source space is an opaque term coordinate, not a shared global row. */
+/* Every source space is an opaque term coordinate, not a shared global occurrence. */
 static TcTerm placed(TcTerms *t,TcTerm pair) {
     if(tc_length(t,pair)!=2u) die("expected a placed term");
     TcTerm xs[3]={symbol(t,"at"),part(t,pair,0u),part(t,pair,1u)};
@@ -74,40 +74,40 @@ static TcTerm *patterns(TcTerms *t,TcTerm xs,uint32_t *n) {
     for(uint32_t i=0;i<*n;i++) out[i]=placed(t,part(t,xs,i+1u));
     return out;
 }
-typedef struct { TcOccurrence id; TcTerm term; } Row;
+typedef struct { TcOccurrence id; TcTerm term; } Occurrence;
 typedef struct {
-    Row *rows; size_t n; size_t commits;
+    Occurrence *occurrences; size_t n; size_t commits;
     const TcOccurrence *expected_taken; size_t expected_ntake;
     TcTerm *committed; size_t ncommitted;
     bool delta_matches;
 } Store;
 typedef struct { Store *store; size_t next; } Cursor;
-static void rows(TcTerms *t,Store *store,TcTerm xs) {
+static void occurrences(TcTerms *t,Store *store,TcTerm xs) {
     for(uint32_t i=0;i<tc_length(t,xs);i++) {
         TcTerm p=part(t,xs,i); TcOccurrence id=integer(t,part(t,p,0u));
         TcTerm fact=decode(t,part(t,p,1u));
         if(word(t,fact,"none")) continue;
         TcTerm term=placed(t,fact); size_t j=0;
-        for(;j<store->n;j++) if(store->rows[j].id==id) break;
-        if(j<store->n) {if(store->rows[j].term!=term) die("inconsistent occurrence receipt");continue;}
-        Row *grown=realloc(store->rows,(store->n+1u)*sizeof *grown); if(!grown)die("row allocation failed");
-        store->rows=grown; store->rows[store->n++]=(Row){id,term};
+        for(;j<store->n;j++) if(store->occurrences[j].id==id) break;
+        if(j<store->n) {if(store->occurrences[j].term!=term) die("inconsistent occurrence receipt");continue;}
+        Occurrence *grown=realloc(store->occurrences,(store->n+1u)*sizeof *grown); if(!grown)die("occurrence allocation failed");
+        store->occurrences=grown; store->occurrences[store->n++]=(Occurrence){id,term};
     }
 }
-static TcStoreStatus open_rows(void *opaque,const TcTerms *t,TcTerm p,void **cursor) {
+static TcStoreStatus open_occurrences(void *opaque,const TcTerms *t,TcTerm p,void **cursor) {
     (void)t;(void)p; Cursor *c=room(1,sizeof *c);c->store=opaque;*cursor=c;return TC_STORE_READY;
 }
-static TcStoreStatus next_row(void *opaque,TcOccurrence *id) {
+static TcStoreStatus next_occurrence(void *opaque,TcOccurrence *id) {
     Cursor *c=opaque;if(c->next==c->store->n)return TC_STORE_END;
-    *id=c->store->rows[c->next++].id;return TC_STORE_READY;
+    *id=c->store->occurrences[c->next++].id;return TC_STORE_READY;
 }
-static void close_rows(void *c){free(c);}
-static TcStoreStatus import_atom(void *opaque,TcDecideScope *scope,TcTerms *t,TcOccurrence id,TcTerm *row){
+static void close_occurrences(void *c){free(c);}
+static TcStoreStatus import_atom(void *opaque,TcDecideScope *scope,TcTerms *t,TcOccurrence id,TcTerm *occurrence){
     (void)scope;(void)t;Store *s=opaque;
-    for(size_t i=0;i<s->n;i++)if(s->rows[i].id==id){*row=s->rows[i].term;return TC_STORE_READY;}
+    for(size_t i=0;i<s->n;i++)if(s->occurrences[i].id==id){*occurrence=s->occurrences[i].term;return TC_STORE_READY;}
     return TC_STORE_INVALIDATED;
 }
-static TcCommitStatus commit_rows(void *opaque,const TcTerms *t,const TcOccurrence *take,size_t ntake,
+static TcCommitStatus commit_occurrences(void *opaque,const TcTerms *t,const TcOccurrence *take,size_t ntake,
                                   const TcTerm *made,size_t nmade){
     (void)t;
     Store *s=opaque;s->commits++;
@@ -181,8 +181,8 @@ int main(int argc,char **argv){
         fprintf(stderr,"r2-decide: receipt %zu, %zu:%zu %s\n",receipt,err.line,err.column,err.message);
         free(d.region);tc_terms_free(t);free(text);fclose(f);return 2;
       }
-      size_t nrows;const TcTerm *events=tc_program_atoms(packet,&nrows);
-    for(size_t event=0;event<nrows;event++){
+      size_t noccurrences;const TcTerm *events=tc_program_atoms(packet,&noccurrences);
+    for(size_t event=0;event<noccurrences;event++){
         TcTerm x=events[event];if(!headed(t,x,"R2Receipt"))continue;
         receipt++;
         TcTerm before=part(t,x,2u);
@@ -228,12 +228,12 @@ int main(int argc,char **argv){
         if(ask_ct)for(uint32_t i=1;i<tc_length(t,ct);i++){
             TcTerm p=part(t,ct,i),xs[2]={part(t,p,0u),part(t,p,1u)};
             checks[at++]=(TcCheck){.kind=TC_CHECK_COUNT,.left=placed(t,tc_expression(t,xs,2u)),.count=integer(t,part(t,p,2u))};}
-        Store store={0};rows(t,&store,part(t,before,5u));rows(t,&store,part(t,before,6u));
+        Store store={0};occurrences(t,&store,part(t,before,5u));occurrences(t,&store,part(t,before,6u));
         TcTerm ids=part(t,before,4u);size_t ns=tc_length(t,ids);TcOccurrence *selection=room(ns,sizeof *selection);
         for(size_t i=0;i<ns;i++)selection[i]=integer(t,part(t,ids,(uint32_t)i));
         store.expected_taken=selection;store.expected_ntake=ns>=r.takes?r.takes:SIZE_MAX;
         TcProgram *program=tc_program_new(t);if(!program || !tc_program_add_rule(program,&r))die("selected rule refused");
-        TcStoreOps ops={.store=&store,.open=open_rows,.next=next_row,.close=close_rows,.import=import_atom,.commit=commit_rows};
+        TcStoreOps ops={.store=&store,.open=open_occurrences,.next=next_occurrence,.close=close_occurrences,.import=import_atom,.commit=commit_occurrences};
         TcInterpretation how={.step=TC_STEP_ONE,.ask=TC_ASK_AFTER_TELLS,.store=TC_STORE_MULTISET,.matches=TC_MATCHES_SYMMETRIC,.backend=TC_BACKEND_C};
         const TcTerm *made=NULL;size_t nm=0;TcDecision decision=tc_decide(program,0u,&how,&ops,selection,ns,t,&made,&nm);
         if(decision!=TC_DECIDED_ADMITTED && decision!=TC_DECIDED_DECLINED && decision!=TC_DECIDED_INVALIDATED)
@@ -260,7 +260,7 @@ int main(int argc,char **argv){
             printf(" (event %zu) (rule ",receipt);tc_print(t,part(t,before,2u),stdout);
             printf(") (decision %d) (native ",decision);tc_print(t,answer,stdout);printf(") (made");
             for(size_t i=0;i<nm;i++){putchar(' ');tc_print(t,made[i],stdout);}puts("))");}
-        free(expected);free(selection);free(store.rows);free(store.committed);free(checks);free(tell);free(take);free(read);free(make);tc_program_free(program);
+        free(expected);free(selection);free(store.occurrences);free(store.committed);free(checks);free(tell);free(take);free(read);free(make);tc_program_free(program);
     }
       free(d.region);tc_program_free(packet);tc_terms_free(t);
     }

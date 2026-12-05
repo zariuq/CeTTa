@@ -23,12 +23,12 @@
        (let $dead (gc-wide-payload $n)
          (gc-burn-to (- $n 1) $then))))
 
-(gc-capture-row left alpha)
-(gc-capture-row right beta)
+(gc-capture-atom left alpha)
+(gc-capture-atom right beta)
 
 (= (gc-indirect-capture $n)
    (gc-burn-to $n
-     (let $pack ((gc-capture-row $k $v) (captured $k $v))
+     (let $pack ((gc-capture-atom $k $v) (captured $k $v))
        (let ($pattern $rest) (decons-atom $pack)
          (let ($result) $rest
            (match &self $pattern $result))))))

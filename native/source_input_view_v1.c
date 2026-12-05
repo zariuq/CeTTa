@@ -24,10 +24,10 @@ static Atom *error(Arena *a,Atom *head,const char *message) {
 static Atom *form(Arena *a,const char *head,Atom *value) {
     Atom *parts[]={atom_symbol(a,head),value};return atom_expr(a,parts,2u);
 }
-static SymbolId row_head(Atom *row) {
-    if(row&&row->kind==ATOM_SYMBOL)return row->sym_id;
-    if(row&&row->kind==ATOM_EXPR&&row->expr.len&&row->expr.elems[0]->kind==ATOM_SYMBOL)
-        return row->expr.elems[0]->sym_id;
+static SymbolId occurrence_head(Atom *atom) {
+    if(atom&&atom->kind==ATOM_SYMBOL)return atom->sym_id;
+    if(atom&&atom->kind==ATOM_EXPR&&atom->expr.len&&atom->expr.elems[0]->kind==ATOM_SYMBOL)
+        return atom->expr.elems[0]->sym_id;
     return SYMBOL_ID_NONE;
 }
 Atom *cetta_source_input_view_dispatch_v1(CettaLibraryContext *ctx,Arena *a,
@@ -54,10 +54,10 @@ Atom *cetta_source_input_view_dispatch_v1(CettaLibraryContext *ctx,Arena *a,
         InputView *view=nargs==1u?cetta_native_handle_get_owned(ctx,args[0],KIND):NULL;
         if(!view)return error(a,head,"expected a live captured input view");
         Atom *parts[]={atom_symbol(a,"SourceInputViewRecordV1"),
-            atom_int(a,(int64_t)view->snapshot.rows.ceiling),atom_int(a,(int64_t)view->candidates),atom_int(a,(int64_t)view->lent)};
+            atom_int(a,(int64_t)view->snapshot.cursor.ceiling),atom_int(a,(int64_t)view->candidates),atom_int(a,(int64_t)view->lent)};
         return atom_expr(a,parts,4u);
     }
-    if(!atom_is_symbol(head,"__cetta_lib_source_input_rows_v1"))return NULL;
+    if(!atom_is_symbol(head,"__cetta_lib_source_input_occurrences_v1"))return NULL;
     InputView *view=nargs==2u?cetta_native_handle_get_owned(ctx,args[0],KIND):NULL;
     Atom *names=nargs==2u?args[1]:NULL;
     if(!view||!names||names->kind!=ATOM_EXPR)return error(a,head,"expected an input view and a tuple of head names");
@@ -75,12 +75,12 @@ Atom *cetta_source_input_view_dispatch_v1(CettaLibraryContext *ctx,Arena *a,
     if(!space_head_snapshot_select(&view->snapshot,heads,count,&cursor)) {
         free(heads);return error(a,head,"captured input selection failed");
     }
-    Atom **values=NULL;size_t length=0,capacity=0;Atom *row=NULL;
+    Atom **values=NULL;size_t length=0,capacity=0;Atom *atom=NULL;
     view->candidates=0u;view->lent=0u;
     SpaceOccurrenceCursorStep step;
-    while((step=space_occurrence_cursor_next(&cursor,NULL,&row))==SPACE_OCCURRENCE_CURSOR_ITEM) {
+    while((step=space_occurrence_cursor_next(&cursor,NULL,&atom))==SPACE_OCCURRENCE_CURSOR_ITEM) {
         view->candidates++;
-        SymbolId actual=row_head(row);bool selected=false;
+        SymbolId actual=occurrence_head(atom);bool selected=false;
         for(size_t i=0;!selected&&i<count;i++)selected=actual==heads[i];
         if(!selected)continue;
         if(length==UINT32_MAX){step=SPACE_OCCURRENCE_CURSOR_INVALIDATED;break;}
@@ -90,7 +90,7 @@ Atom *cetta_source_input_view_dispatch_v1(CettaLibraryContext *ctx,Arena *a,
             Atom **grown=realloc(values,next*sizeof(*values));
             if(!grown){step=SPACE_OCCURRENCE_CURSOR_INVALIDATED;break;}values=grown;capacity=next;
         }
-        values[length++]=atom_deep_copy(a,row);view->lent++;
+        values[length++]=atom_deep_copy(a,atom);view->lent++;
     }
     space_occurrence_cursor_release(&cursor);free(heads);
     Atom *result=step==SPACE_OCCURRENCE_CURSOR_END?atom_expr(a,values,(CettaExprLen)length):

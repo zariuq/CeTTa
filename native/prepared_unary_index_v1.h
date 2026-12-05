@@ -8,7 +8,7 @@
  * key is (head, parent identity), not the hash of a recursively nested Atom.
  * Pointer memoization visits shared input once; structural keys also merge
  * equal addresses stored at different pointers. Neither table owns Atoms. */
-typedef struct { SymbolId head; uint32_t parent, row; } CettaPreparedUnaryNodeV1;
+typedef struct { SymbolId head; uint32_t parent, entry_index; } CettaPreparedUnaryNodeV1;
 typedef struct { const Atom *atom; uint32_t identity; bool pending; } CettaPreparedUnaryMemoV1;
 typedef struct {
     CettaPreparedUnaryNodeV1 *nodes;
@@ -115,10 +115,10 @@ static inline bool cpui_identity(CettaPreparedUnaryIndexV1 *index, const Atom *a
     }
     return true;
 }
-static inline bool cpui_bind(CettaPreparedUnaryIndexV1 *index, const Atom *atom, uint32_t row) {
+static inline bool cpui_bind(CettaPreparedUnaryIndexV1 *index, const Atom *atom, uint32_t entry_index) {
     uint32_t identity;
-    if (!cpui_identity(index, atom, &identity) || index->nodes[identity].row != UINT32_MAX) return false;
-    index->nodes[identity].row = row; return true;
+    if (!cpui_identity(index, atom, &identity) || index->nodes[identity].entry_index != UINT32_MAX) return false;
+    index->nodes[identity].entry_index = entry_index; return true;
 }
 /* The identity of a reference, recording nothing new when it is one unary
  * step above an address already seen: such references are typically built
@@ -137,9 +137,9 @@ static inline bool cpui_reference(CettaPreparedUnaryIndexV1 *index, const Atom *
     }
     return cpui_identity(index, atom, identity);
 }
-static inline bool cpui_row(CettaPreparedUnaryIndexV1 *index, const Atom *atom, uint32_t *row) {
+static inline bool cpui_entry(CettaPreparedUnaryIndexV1 *index, const Atom *atom, uint32_t *entry_index) {
     uint32_t identity;
-    if (!cpui_reference(index, atom, &identity) || index->nodes[identity].row == UINT32_MAX) return false;
-    *row = index->nodes[identity].row; return true;
+    if (!cpui_reference(index, atom, &identity) || index->nodes[identity].entry_index == UINT32_MAX) return false;
+    *entry_index = index->nodes[identity].entry_index; return true;
 }
 #endif

@@ -5,7 +5,7 @@ This accompanies 2026-10-08_he_modules_goal.txt. It is a proposed replacement ob
 
 Starting state and reusable evidence
 
-The existing NIK worktree is /home/aimama/aihub/hyperon/cetta-prime-nik-20260811 on branch oruzi-prime-nik-20260811, currently at Opt commit 1775a4b87804f3965b907e733f65722fe7b97689. The archived attempt is commit 06c16aafce12cbefcea3d08dfcf0ddab51cda4dd on failed/nik-native-he-module-20261008, in the existing cetta-nik-native-he-module-FAILED-20261008 worktree. Treat it as evidence and source material for individual changes, not as a patch set that must be restored.
+The existing NIK worktree is ../cetta-prime-nik-20260811 on branch oruzi-prime-nik-20260811, currently at Opt commit 1775a4b87804f3965b907e733f65722fe7b97689. The archived attempt is commit 06c16aafce12cbefcea3d08dfcf0ddab51cda4dd on failed/nik-native-he-module-20261008, in the existing cetta-nik-native-he-module-FAILED-20261008 worktree. Treat it as evidence and source material for individual changes, not as a patch set that must be restored.
 
 Pinned baseline executable inside NIK:
 .nik-module-qualification-20261007/cetta-opt-1775a4b8-20261008
@@ -14,8 +14,8 @@ SHA-256 e4493481824840ba794ff68d63896d52686491874b8908808f454a7bb365c24d.
 Identify the actual build used for each test. The runtime directory still contains objects from the archived attempt; the first fresh build must account for that, using the existing build system rather than trusting old outputs.
 
 Reference installations already available:
-- HE 0.2.10: /home/aimama/miniforge3/envs/hyperon/bin/python.
-- Fixed fork: /home/aimama/aihub/hyperon/hyperon-experimental/build/venv/bin/python.
+- HE 0.2.10: the hyperon environment's python.
+- Fixed fork: ../hyperon-experimental/build/venv/bin/python.
 Record the selected reference's identity when reusing or producing evidence; the fork checkout may have changed since older reports.
 
 Baseline entry points are the existing import/include/register/git-module and inventory services in src/library.c, and their dispatch handlers in src/eval.c. Small supporting edits in existing components are normal module implementation work. Choose changes by the behavior they implement rather than by a blanket ban on editing a particular file.

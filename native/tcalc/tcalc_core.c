@@ -748,9 +748,13 @@ typedef struct {
      * those they read, counted per member */
     Occurrences taken, read;
     /* step one: the firings met, kept while `derive` (below); and whether a
-     * shortcut, checked, ever found another successor than the full one */
+     * shortcut, compared, ever found another successor than the full one */
     Fired fired;
     bool derive, disagreed;
+    /* shortcuts checked or sampled: the observations of each kind met, and the
+     * verdicts of those compared (shortcut_compared, shortcut_verdict) */
+    uint64_t shortcut_met[TC_SHORTCUT_POINTS], shortcut_agreed[TC_SHORTCUT_POINTS],
+             shortcut_disagreements[TC_SHORTCUT_POINTS], shortcut_uncovered[TC_SHORTCUT_POINTS];
     TcTerm *key; size_t key_cap;   /* scratch: the atom terms of the match decided */
     /* the matches at it the discipline can use (match_from) */
     TcMember *member; size_t members, member_cap;
@@ -1281,6 +1285,28 @@ static bool append_made(Explorer *x, const TcStoredRule *r, uint32_t base) {
     return true;
 }
 
+/* ---- Shortcuts compared -------------------------------------------------------
+ * Whether the observation met now (a shortcut's answer, at `point`) is also
+ * computed in full and compared: always with shortcuts checked; with them
+ * sampled the first of the run and then every n-th, n the shortcut period;
+ * never otherwise. */
+static bool shortcut_compared(Explorer *x, TcShortcutPoint point) {
+    if (x->how.shortcuts == TC_SHORTCUTS_CHECKED) return true;
+    if (x->how.shortcuts != TC_SHORTCUTS_SAMPLED) return false;
+    uint32_t n = x->how.shortcut_period ? x->how.shortcut_period : 1;
+    return x->shortcut_met[point]++ % n == 0;
+}
+
+/* The verdict of a comparison at `point`: the shortcut's answer and the full
+ * computation's (UINT32_MAX: it ran out of memory, and no comparison was
+ * made).  Anything but agreement flags the outcomes. */
+static void shortcut_verdict(Explorer *x, TcShortcutPoint point, uint32_t full, uint32_t shortcut) {
+    if (full == UINT32_MAX) x->shortcut_uncovered[point]++;
+    else if (full != shortcut) x->shortcut_disagreements[point]++;
+    else { x->shortcut_agreed[point]++; return; }
+    x->disagreed = true;
+}
+
 /* ---- The state a firing reaches ---------------------------------------------
  * The view's atoms without the occurrences gone, with the made atoms x->next,
  * all under the solver's present assignments (Core.lean: Firing.result: the
@@ -1289,9 +1315,9 @@ static bool append_made(Explorer *x, const TcStoredRule *r, uint32_t base) {
  * map, changed along the paths of the atoms that left and arrived (path
  * copying: every other node is shared), its hash sum by their hashes; the atoms
  * with unknowns are resolved, those now fixed join the map, the rest are put
- * in canonical form.  With shortcuts checked the state is also computed in
- * full, every atom listed, resolved and put in canonical form and a map made of
- * them, and the two compared. */
+ * in canonical form.  With shortcuts checked (or sampled, at the states
+ * sampled) the state is also computed in full, every atom listed, resolved and
+ * put in canonical form and a map made of them, and the two compared. */
 
 /* An atom of fixed terms leaves (copies UINT32_MAX) or arrives (1) at the state
  * under construction; in a set store an atom present arrives as no change.
@@ -1449,9 +1475,9 @@ static uint32_t successor_state(Explorer *x, const Occurrence *gone, size_t ngon
     if (!ok || x->solver.failed || x->terms->failed) { trie_release(&x->trie, s.atoms); return UINT32_MAX; }
     uint32_t parent = x->view.state < VIEW_ONE ? x->view.state : UINT32_MAX;
     uint32_t q = state_close(x, s, parent);
-    if (x->how.shortcuts != TC_SHORTCUTS_CHECKED || q == UINT32_MAX) return q;
+    if (q == UINT32_MAX || !shortcut_compared(x, TC_SHORTCUT_STATE)) return q;
     uint32_t full = full_successor(x, gone, ngone);
-    if (full != q) x->disagreed = true;
+    shortcut_verdict(x, TC_SHORTCUT_STATE, full, q);
     return full;
 }
 
@@ -1742,6 +1768,15 @@ static uint32_t derived_successor(Explorer *x, uint32_t total) {
         !selections_fit(x, p, x->key, x->fire.takes, total, a_terms,
                         rule_at(&x->program, a_rule).takes, fired_terms(f, a)))
         return UINT32_MAX;
+#ifdef CETTA_MUTATION_TCALC_DERIVED_SUCCESSOR
+    /* The negative control of the comparison (test-tcalc-shortcuts-comparison):
+     * the first successor looked up is another state. */
+    static bool perturbed;
+    if (!perturbed) {
+        perturbed = true;
+        return target ? target - 1 : 1;
+    }
+#endif
     return target;
 }
 
@@ -1831,7 +1866,8 @@ static bool own_successors_read(TcStep step) { return step == TC_STEP_ONE || ste
 
 /* Admitted on its own: a member, with its successor when the step reads it,
  * looked up (the second order of an independent pair met before) or computed.
- * With shortcuts checked it is computed always, and compared. */
+ * With shortcuts checked (or sampled, at the successors sampled) one looked up
+ * is computed as well, and the two compared. */
 static bool tc_fire_admit(Explorer *x) {
     TcStoredRule r = x->fire;
     if (x->has_store) return store_admit(x, &r);
@@ -1843,9 +1879,10 @@ static bool tc_fire_admit(Explorer *x) {
         return true;
     }
     uint32_t succ = derived_successor(x, total);
-    if (succ == UINT32_MAX || x->how.shortcuts == TC_SHORTCUTS_CHECKED) {
+    bool compared = succ != UINT32_MAX && shortcut_compared(x, TC_SHORTCUT_SUCCESSOR);
+    if (succ == UINT32_MAX || compared) {
         uint32_t own = own_successor(x, &r);
-        if (succ != UINT32_MAX && own != succ) x->disagreed = true;
+        if (compared) shortcut_verdict(x, TC_SHORTCUT_SUCCESSOR, own, succ);
         succ = own;
     }
     if (succ == UINT32_MAX) return false;
@@ -2879,7 +2916,8 @@ static RunExpansion explore_state(void *lane, uint32_t q, RunGraph *g) {
     return ok ? RUN_EXPANDED : RUN_FAILED;
 }
 
-/* The work an exploration counted (tcalc_core.h), into its outcomes. */
+/* The work an exploration counted (tcalc_core.h), and the verdicts of the
+ * shortcuts it compared, into its outcomes. */
 static void count_work(TcOutcomes *o, const Explorer *x) {
     o->unifications = x->solver.unifications;
     o->atoms_met = x->met;
@@ -2888,6 +2926,11 @@ static void count_work(TcOutcomes *o, const Explorer *x) {
     o->patterns_tried = x->tried;
     o->identity_work = x->trie.compared + x->states.compared;
     o->indexes = x->places.met;
+    for (int p = 0; p < TC_SHORTCUT_POINTS; p++) {
+        o->shortcuts_agreed[p] = x->shortcut_agreed[p];
+        o->shortcuts_disagreements[p] = x->shortcut_disagreements[p];
+        o->shortcuts_uncovered[p] = x->shortcut_uncovered[p];
+    }
 }
 
 /* ---- Step every over a set store, in one store ------------------------------

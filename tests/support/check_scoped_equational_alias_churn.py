@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A write to a space with `=e` aliases costs eq:match nothing extra.
 
-The control: N rows (fact i (item i)), a row (Probe Cold) and (=e Cold Warm);
-then K steps, each adding an unrelated row and asking a ground eq:match for
+The control: N atoms (fact i (item i)), an atom (Probe Cold) and (=e Cold Warm);
+then K steps, each adding an unrelated atom and asking a ground eq:match for
 (Probe Warm), and the same with a plain match as the reference.  The cost of a
 step is measured as the time of K steps less the time of none, at two sizes.
 eq:match must stay within a fixed factor of plain match, and its cost per step
@@ -76,7 +76,7 @@ def main():
                 if per[(n, "eq")] > 5.0 * per[(n, "match")] + 50e-6:
                     failures.append(f"{dialect} N={n}: eq:match {per[(n, 'eq')] * 1e6:.1f} us/step "
                                     f"against match {per[(n, 'match')] * 1e6:.1f} us/step")
-            # No growth with N: sixteen times the rows, at most three times the step.
+            # No growth with N: sixteen times the atoms, at most three times the step.
             if per[(64000, "eq")] > 3.0 * per[(4000, "eq")] + 50e-6:
                 failures.append(f"{dialect}: eq:match per step grows with N: "
                                 f"{per[(4000, 'eq')] * 1e6:.1f} -> {per[(64000, 'eq')] * 1e6:.1f} us")

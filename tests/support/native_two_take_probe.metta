@@ -40,7 +40,7 @@
 !(add-atom &pm (pm:clause kind (s z) (pm:head (pm:items (node $V5 $V6) pm:nil)) (pm:lit node)))
 !(add-atom &pm (pm:clause kind (s (s z)) (pm:head (pm:items $V7 pm:nil)) (pm:lit something)))
 !(add-atom &pm (pm:clause pick z (pm:head (pm:items $V8 pm:nil)) (pm:if (pm:prim > (pm:items (pm:lit $V8) (pm:items (pm:lit 1) pm:nil))) (pm:lit $V8) pm:empty)))
-!(add-atom &pm (pm:clause sort-of z (pm:head (pm:items $V9 pm:nil)) (pm:case (pm:lit $V9) (pm:items (pm:row 1 (pm:lit one)) (pm:items (pm:row 2 (pm:lit two)) (pm:items (pm:row $V10 (pm:data many (pm:items (pm:lit $V10) pm:nil))) pm:nil))))))
+!(add-atom &pm (pm:clause sort-of z (pm:head (pm:items $V9 pm:nil)) (pm:case (pm:lit $V9) (pm:items (pm:branch 1 (pm:lit one)) (pm:items (pm:branch 2 (pm:lit two)) (pm:items (pm:branch $V10 (pm:data many (pm:items (pm:lit $V10) pm:nil))) pm:nil))))))
 !(add-atom &pm (pm:clause first-colour z (pm:head pm:nil) (pm:once (pm:call colour pm:nil))))
 !(add-atom &pm (pm:clause all-colours z (pm:head pm:nil) (pm:collapse (pm:call colour pm:nil))))
 !(add-atom &pm (pm:clause sign z (pm:head (pm:items $V11 pm:nil)) (pm:seq (pm:if (pm:prim > (pm:items (pm:lit $V11) (pm:items (pm:lit 0) pm:nil))) pm:cut pm:empty) (pm:lit positive))))

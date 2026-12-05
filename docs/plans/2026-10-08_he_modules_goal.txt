@@ -1,6 +1,6 @@
 /goal Finish and qualify CeTTa's HE module behavior from the Opt baseline, one coherent step at a time. Stop at the module milestone.
 
-Work in /home/aimama/aihub/hyperon/cetta-prime-nik-20260811 from Opt 1775a4b8. Read docs/plans/2026-10-08_he_modules_decisions.txt first. Draw tested ideas and fixtures from archived 06c16aaf, adapting them to the baseline.
+Work in ../cetta-prime-nik-20260811 from Opt 1775a4b8. Read docs/plans/2026-10-08_he_modules_decisions.txt first. Draw tested ideas and fixtures from archived 06c16aaf, adapting them to the baseline.
 
 Deliver import!, include, bind!, mod-space!, print-mods!, module-space-no-deps, register-module! and git-module!, together with module initialization, export, per-importer naming and dependency-space behavior. Include nested and Python-provided modules.
 

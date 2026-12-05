@@ -226,8 +226,8 @@ def route_environment(mode, reference):
 def coverage(case, native, reference):
     exact = {key: native.counters.get(key, 0) for key in ROUTE_COUNTERS.get(case.family, ())}
     confirmed = any(value > 0 and reference.counters.get(key, 0) == 0 for key, value in exact.items())
-    takeover = case.family == "row-takeover" and any(
-        re.fullmatch(r"space relations: [1-9][0-9]* rows move into relations", line) for line in native.diagnostics)
+    takeover = case.family == "occurrence-takeover" and any(
+        re.fullmatch(r"space relations: [1-9][0-9]* occurrences move into relations", line) for line in native.diagnostics)
     subroutes = [key.removeprefix("native-fold-") for key, value in exact.items()
                  if value > 0 and reference.counters.get(key, 0) == 0]
     return {"level": "route-counter-confirmed" if confirmed else "operation-trace-confirmed" if takeover else "unconfirmed",
@@ -241,7 +241,7 @@ def coverage(case, native, reference):
 def nonempty_witness(case, run, contracts):
     """Known positive schemas must actually produce their designated witness.
 
-    General filtered tests may legitimately reject every row. Saturation
+    General filtered tests may legitimately reject every atom. Saturation
     witnesses are final stored facts, not the potentially empty firing answers.
     This is a generator validity check, separate from native/reference equality.
     """
@@ -305,7 +305,7 @@ def evaluate_case(case, binary, mode, directory, options):
               "fold_oracles": fold_laws,
               "existence_oracles": existence_laws,
               "native": asdict(native), "reference": asdict(reference)}
-    if options.gdb_probe and case.family != "row-takeover":
+    if options.gdb_probe and case.family != "occurrence-takeover":
         probes, laws = [], []
         for is_reference, original in ((False, native), (True, reference)):
             traced = run_probe(case.family, options.expected_sha256, command + [str(path)],

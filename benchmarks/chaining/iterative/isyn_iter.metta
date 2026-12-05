@@ -1,5 +1,5 @@
 ;; Row 04 — Nil Geisweiller: iterative backward chaining (isyn around curried syn).
-;; Source: repos/ngeiswei-chaining-run/dtl/backward/curried.metta + utils.metta (inlined).
+;; Source: ngeiswei/chaining, dtl/backward/curried.metta + utils.metta (inlined).
 ;; Iterative chainer: each round reifies, adds proofs back to the space, recurses
 ;; — so later rounds re-use inferred (macro) proofs. Mutates &kb (side-effecting).
 ;; Contract: (isyn &kb d2 iter1 (: $prf C)) = (: ((ModusPonens bc) ((ModusPonens ab) a)) C).

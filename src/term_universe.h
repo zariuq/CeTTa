@@ -144,12 +144,12 @@ typedef struct {
 
 /* Reclamation.  An entry is reachable when a root holds it or a reachable
  * record has it as a child.  Roots are the ids a registered provider lists
- * at a safe point: a space lists its rows, and every other structure that
+ * at a safe point: a space lists its occurrences, and every other structure that
  * keeps ids beyond one call lists its own.
  *
  * Positive example:
  *   - A space registers itself when it attaches to the universe and lists
- *     its rows; an atom no row and no other provider reaches is unreachable.
+ *     its occurrences; an atom no occurrence and no other provider reaches is unreachable.
  *
  * Negative example:
  *   - A cache that keeps ids between calls without listing them, or without
@@ -164,7 +164,7 @@ typedef struct {
     TermUniverseRootProvider fn;
     void *ctx;
     /* A counted holder keeps a count on each id it holds (as a space does
-     * for its rows), so a counting collection need not list it; only the
+     * for its occurrences), so a counting collection need not list it; only the
      * tracing check does. */
     bool counted;
     /* Weak owner of the provider's ids. NULL denotes an external root. */
@@ -316,11 +316,11 @@ struct TermUniverse {
      * trigger collects once the entries made since reach the live count. */
     uint64_t collection_len_after;
     uint64_t collection_live_after;
-    /* Rows released since the last collection (spaces report them): an
+    /* Occurrences released since the last collection (spaces report them): an
      * estimate of the garbage made since. */
     uint64_t collection_released;
     /* A collection is due once the entries made since the last reach
-     * collection_due, the rows released reach collection_due_released, or
+     * collection_due, the occurrences released reach collection_due_released, or
      * the record bytes held exceed those held after the last by
      * collection_due_bytes. */
     uint64_t collection_due;
@@ -346,7 +346,7 @@ struct TermUniverse {
     size_t retired_support_len, retired_support_cap;
     /* Reference counts, while reclamation counts: one per entry, held by
      * each record that has the entry as a child and by counted holders (a
-     * space's rows).  UINT16_MAX saturates, and such an entry is kept. */
+     * space's occurrences).  UINT16_MAX saturates, and such an entry is kept. */
     bool counting;
     uint16_t *counts;
     size_t counts_cap;
@@ -791,7 +791,7 @@ static inline void term_universe_decode_top_level_begin(void) {
 /* A parallel worker leaves: what it published has been copied out of the
  * epochs, so its thread keeps none of them. */
 void term_universe_decode_worker_leave(void);
-/* A holder released COUNT references to entries: rows a space removed. */
+/* A holder released COUNT references to entries: occurrences a space removed. */
 static inline void term_universe_collection_note_released(
     TermUniverse *universe, uint64_t count) {
     if (universe)
@@ -851,7 +851,7 @@ static inline void term_universe_release(TermUniverse *universe, AtomId id) {
 /* Whether a safe point inside a statement should collect.  Counting, when
  * the candidates, the entries made since the last collection and those
  * whose count fell to zero, reach their due; tracing, when enough entries
- * were made, or enough rows released, since the last collection.  Cheap
+ * were made, or enough occurrences released, since the last collection.  Cheap
  * enough to ask at every step. */
 /* The record bytes a universe holds: its pool, less the freed records
  * kept for reuse and the holes left until compaction.  Only a collection
@@ -1185,7 +1185,7 @@ static inline bool tu_hdr_is_carrier(const TermUniverse *universe,
 
 bool tu_has_vars(const TermUniverse *universe, AtomId id);
 /* The record header of `id`, an id read from a record or from a space's
- * rows, which name this universe's entries: only an entry without a record
+ * occurrences, which name this universe's entries: only an entry without a record
  * has none.  Checked as tu_hdr checks in builds with collection checks. */
 static inline const CettaTermHdr *tu_hdr_stored_read(
     const TermUniverse *universe, AtomId id, bool held) {
@@ -1248,7 +1248,7 @@ AtomId tu_intern_int(TermUniverse *universe, int64_t value);
 AtomId tu_lookup_int(const TermUniverse *universe, int64_t value);
 /* Canonical scalar admission in input order, with bounded internal windows.
  * Duplicate values retain the same identity as singular admission. A false
- * result may have interned a prefix, but never publishes rows into a Space. */
+ * result may have interned a prefix, but never publishes occurrences into a Space. */
 bool tu_intern_ints(TermUniverse *universe, const int64_t *values,
                     size_t count, AtomId *ids);
 AtomId tu_intern_float(TermUniverse *universe, double value);
@@ -1269,10 +1269,10 @@ AtomId tu_expr_from_ids(TermUniverse *universe, const AtomId *child_ids,
  * made. */
 AtomId tu_expr_lookup_ids(const TermUniverse *universe,
                           const AtomId *child_ids, CettaExprLen arity);
-/* Canonical fixed-arity rows in input order. An optional presence mask skips
- * rows without reading their coordinates and returns NONE in those positions.
+/* Canonical fixed-arity occurrences in input order. An optional presence mask skips
+ * occurrences without reading their coordinates and returns NONE in those positions.
  * Failure retains admitted prefix identities, with remaining outputs NONE;
- * no Space rows are published. Coordinates must precede the call's admission. */
+ * no Space occurrences are published. Coordinates must precede the call's admission. */
 bool tu_exprs_from_ids(TermUniverse *universe, const AtomId *child_ids,
                        size_t count, CettaExprLen arity, const bool *present,
                        AtomId *ids);

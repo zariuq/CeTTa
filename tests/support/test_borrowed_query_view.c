@@ -18,8 +18,8 @@ static void compare(Space *space, Arena *arena, Atom **parts, CettaExprLen len) 
     ArenaMark mark = arena_mark(arena);
     assert(space_match_candidates_expression_coordinates64(space, parts, len, &borrowed, &actual));
     assert(arena_at_mark(arena, mark));
-    /* The index offers its rows in its own order: the candidates that match
-     * are exactly the rows a scan matches, each once. */
+    /* The index offers its atoms in its own order: the candidates that match
+     * are exactly the atoms a scan matches, each once. */
     CettaIndex *kept = malloc(sizeof(*kept) * (actual ? actual : 1u));
     CettaIndex kept_len = 0u;
     for (CettaIndex i = 0u; i < actual; i++) {
@@ -58,11 +58,11 @@ int main(void) {
     TermUniverse universe; term_universe_init(&universe);
     term_universe_set_persistent_arena(&universe, &arena);
     Space storage; Space *space = &storage; space_init_with_universe(space, &universe);
-    Atom *head = atom_symbol(&arena, "view-row");
+    Atom *head = atom_symbol(&arena, "view-atom");
     Atom *x = atom_var_with_id(&arena, "x", var_id_from_base(1201)), *y = atom_var_with_id(&arena, "y", var_id_from_base(1202));
     for (int i = 0; i < 100; i++) {
-        Atom *row = atom_expr3(&arena, head, atom_int(&arena, i % 17), atom_int(&arena, i % 17));
-        AtomId id = term_universe_store_atom_id(&universe, NULL, row);
+        Atom *atom = atom_expr3(&arena, head, atom_int(&arena, i % 17), atom_int(&arena, i % 17));
+        AtomId id = term_universe_store_atom_id(&universe, NULL, atom);
         assert(id != CETTA_ATOM_ID_NONE); space_add_atom_id(space, id);
     }
     Atom *open[] = {head, x, y}, *repeated[] = {head, x, x};
@@ -90,7 +90,7 @@ int main(void) {
     for (int iteration = 0; iteration < 1000; iteration++) {
         Arena temporary; arena_init(&temporary);
         Atom *parts[] = {
-            atom_symbol(&temporary, "view-row"),
+            atom_symbol(&temporary, "view-atom"),
             atom_int(&temporary, iteration % 17),
             atom_var_with_id(&temporary, "temporary", var_id_from_base(5000u + iteration)),
         };

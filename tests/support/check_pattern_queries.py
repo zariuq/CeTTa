@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Directional queries retain joint permissions, rows and occurrence bags."""
+"""Directional queries retain joint permissions, atoms and occurrence bags."""
 import argparse
 import os
 from pathlib import Path
@@ -40,20 +40,20 @@ def check(language, source, answers, **options):
 
 
 def images(query, template):
-    return f"(collapse (let (pat:hit $rows $w) {query} (pat:apply $w {template})))"
+    return f"(collapse (let (pat:hit $atoms $w) {query} (pat:apply $w {template})))"
 
 
 for language in ("he", "petta"):
     for reference in (False, True):
         options = dict(reference=reference)
-        rows = "(edge $stored b)\n(edge a b)\n(edge a b)\n"
-        check(language, rows + "!" + images("(pat:query &self match% (edge a $y))", "$y"),
+        atoms = "(edge $stored b)\n(edge a b)\n(edge a b)\n"
+        check(language, atoms + "!" + images("(pat:query &self match% (edge a $y))", "$y"),
               ["(b b)"], **options)
-        check(language, rows + "!(collapse (match &self (edge a $y) $y))", ["(b b b)"], **options)
+        check(language, atoms + "!(collapse (match &self (edge a $y) $y))", ["(b b b)"], **options)
         for policy in ("%match", "unify"):
-            check(language, rows + "!" + images(f"(pat:query &self {policy} (edge a b))", "hit"),
+            check(language, atoms + "!" + images(f"(pat:query &self {policy} (edge a b))", "hit"),
                   ["(hit hit hit)"], **options)
-        check(language, rows + "!" + images("(pat:query &self variant (edge $q b))", "hit"),
+        check(language, atoms + "!" + images("(pat:query &self variant (edge $q b))", "hit"),
               ["(hit)"], **options)
         check(language, "(p a) (p b) (q a) (q b)\n!" +
               images("(pat:query &self match% (, (p $x) (q $x)))", "$x"), ["(a b)"], **options)
@@ -65,7 +65,7 @@ for language in ("he", "petta"):
                   images(f"(pat:query &self match% {family})", "bad"), ["()"], **options)
         check(language, "(p $u) (q a)\n!" +
               images("(pat:query &self unify (, (p $x) (q $x)))", "$x"), ["(a)"], **options)
-        # Repeated query variables constrain a global bijection across rows.
+        # Repeated query variables constrain a global bijection across atoms.
         check(language, "(p $u) (q $v)\n!" +
               images("(pat:query &self variant (, (p $x) (q $x)))", "bad"), ["()"], **options)
         check(language, "(p $u) (q $v)\n!" +
@@ -78,14 +78,14 @@ for language in ("he", "petta"):
               images("(pat:query &self match% (f $x $x))", "hit"), ["(hit)"], **options)
         check(language, "(f $u $u) (f $u $v)\n!" +
               images("(pat:query &self %match (f a b))", "hit"), ["(hit)"], **options)
-        check(language, "(= (danger) (trace! forbidden boom))\n(row (danger))\n!" +
-              images("(pat:query &self match% (row $x))", "($x $x)"),
+        check(language, "(= (danger) (trace! forbidden boom))\n(atom (danger))\n!" +
+              images("(pat:query &self match% (atom $x))", "($x $x)"),
               ["(((danger) (danger)))"], **options)
-        # The selected original and instantiated rows are both usable.
+        # The selected original and instantiated atoms are both usable.
         check(language, "(edge $stored b)\n!(collapse (let "
-              "(pat:hit ((pat:row $id $raw $view)) $w) (pat:query &self %match (edge a b)) "
+              "(pat:hit ((pat:atom $id $raw $view)) $w) (pat:query &self %match (edge a b)) "
               "(pat:apply $w $raw)))", ["((edge a b))"], **options)
-        check(language, "(p a) (q a)\n(= (client $ignored) (let (pat:hit $rows $w) "
+        check(language, "(p a) (q a)\n(= (client $ignored) (let (pat:hit $atoms $w) "
               "(pat:query &self match% (, (p $x) (q $x))) (pat:apply $w (answer $x))))\n"
               "!(client first)\n!(client second)", ["(answer a)", "(answer a)"], **options)
 
@@ -116,8 +116,8 @@ for language in ("he", "petta"):
         check(language, '(p a)\n!(collapse (pat:match% &self (p $x) (found $x)))',
               ['((found a))'], profile=None)
 
-    # Equal rows remain distinguishable occurrences, stable within this read.
-    result = run(language, "(row a) (row a)\n!(pat:query &self match% (row a))")
+    # Equal atoms remain distinguishable occurrences, stable within this read.
+    result = run(language, "(atom a) (atom a)\n!(pat:query &self match% (atom a))")
     assert result.returncode == 0 and not result.stderr, result
     ids = re.findall(r"\(pat:occurrence (\d+) (\d+) (\d+)\)", result.stdout)
     assert len(ids) == 2 and ids[0][:2] == ids[1][:2] and ids[0][2] != ids[1][2], ids

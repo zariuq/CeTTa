@@ -50,7 +50,7 @@ int main(void) {
     assert(a != CETTA_ATOM_ID_NONE && b != CETTA_ATOM_ID_NONE);
     space_add_atom_id(&space, a);
 
-    /* Receipt reservation fails before the selected row can be published. */
+    /* Receipt reservation fails before the selected atom can be published. */
     uint8_t *mask = cetta_malloc(1u);
     mask[0] = 1u;
     SpaceStoreEffect effect;
@@ -70,7 +70,7 @@ int main(void) {
     space_store_receipt_dispose(&receipt);
 
     /* An append after preparation needs a larger mask.  Its allocation also
-     * finishes before publication, so failure leaves both rows intact. */
+     * finishes before publication, so failure leaves both atoms intact. */
     mask = cetta_malloc(1u);
     mask[0] = 1u;
     space_store_effect_init(&effect);
@@ -88,7 +88,7 @@ int main(void) {
            space_get_atom_id_at64(&space, 1u) == b);
     space_store_effect_dispose(&effect);
 
-    /* Physical-row preparation likewise refuses before either row changes. */
+    /* Physical-atom preparation likewise refuses before either atom changes. */
     CettaIndex selected_position = 0u;
     space_store_effect_init(&effect);
     revision = space_revision(&space);
@@ -101,32 +101,32 @@ int main(void) {
            space_get_atom_id_at64(&space, 1u) == b);
     space_store_effect_dispose(&effect);
 
-    /* Immediate mixed removal finishes its fallible row preparation before
-     * either the relation fact or its equal row copy can disappear. */
+    /* Immediate mixed removal finishes its fallible atom preparation before
+     * either the relation fact or its equal atom copy can disappear. */
     Space mixed;
     space_init_with_universe(&mixed, &universe);
     mixed.dense_from_first = true;
     Atom *edge_head_atom = atom_symbol(&scratch, "store-effect-allocation-edge");
     SymbolId edge = edge_head_atom->sym_id;
     AtomId edge_head = term_universe_store_atom_id(&universe, NULL, edge_head_atom);
-    Atom *row = atom_expr3(&scratch, edge_head_atom, a_atom, b_atom);
-    AtomId row_id = term_universe_store_atom_id(&universe, NULL, row);
+    Atom *atom = atom_expr3(&scratch, edge_head_atom, a_atom, b_atom);
+    AtomId atom_id = term_universe_store_atom_id(&universe, NULL, atom);
     AtomId columns[2] = {a, b};
-    assert(edge_head != CETTA_ATOM_ID_NONE && row_id != CETTA_ATOM_ID_NONE);
+    assert(edge_head != CETTA_ATOM_ID_NONE && atom_id != CETTA_ATOM_ID_NONE);
     assert(space_add_dense_tuples(&mixed, edge, edge_head, 2u, columns, 1u));
-    space_add_atom_id(&mixed, row_id);
+    space_add_atom_id(&mixed, atom_id);
     assert(space_dense_facts(&mixed) == 1u && space_length64(&mixed) == 2u);
     revision = space_revision(&mixed);
     refuse_fallible_allocation = true;
-    CettaCount rows = 99u;
+    CettaCount atom_count = 99u;
     assert(!space_remove_exact_ids_immediate(
-        &mixed, edge, &row_id, 1u, row, &removed, &rows));
-    assert(!refuse_fallible_allocation && removed == 0u && rows == 0u);
+        &mixed, edge, &atom_id, 1u, atom, &removed, &atom_count));
+    assert(!refuse_fallible_allocation && removed == 0u && atom_count == 0u);
     assert(space_dense_facts(&mixed) == 1u && space_length64(&mixed) == 2u &&
            space_revision(&mixed) == revision);
     assert(space_remove_exact_ids_immediate(
-        &mixed, edge, &row_id, 1u, row, &removed, &rows));
-    assert(removed == 2u && rows == 1u &&
+        &mixed, edge, &atom_id, 1u, atom, &removed, &atom_count));
+    assert(removed == 2u && atom_count == 1u &&
            space_dense_facts(&mixed) == 0u && space_length64(&mixed) == 0u);
     space_free(&mixed);
 

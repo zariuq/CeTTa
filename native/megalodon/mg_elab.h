@@ -125,8 +125,6 @@ typedef struct {
      * the count of conversions is then what Megalodon itself pays, proof
      * by proof. */
     bool reference_conversion;
-    /* Checking kernel mode (compiled MegalodonKernel.module, native oracle, or diff). */
-    MgKernelMode kernel_mode;
 } MgElabOptions;
 
 MgElab *mg_elab_new(const MgElabOptions *options);

@@ -47,7 +47,7 @@ tests/he_e1_kb_write.metta	he	metta	extended	main	native	test	golden	-
 tests/he_e2_states.metta	he	metta	extended	main	native	test	golden	-
 tests/he_e3_match_states.metta	he	metta	extended	main	native	test	golden	-
 tests/he_g1_docs.metta	he	metta	extended	main	native	test	golden	-
-tests/petta/path_index_open_heads.metta	petta	metta		main	native	test	golden	open rows of a head stay candidates after another head files open rows
+tests/petta/path_index_open_heads.metta	petta	metta		main	native	test	golden	open atoms of a head stay candidates after another head files open atoms
 tests/petta/source_budget_computed_pattern.metta	petta	metta		main	native	test	golden	computed-pattern effects and canonical source-budget prefixes
 tests/petta/source_budget_native_directive.metta	petta	metta		main	native	test	golden	native directive admission preserves canonical source budgets
 tests/prime/authored_frontier_chaining.metta	prime	metta		any	native	test-prime	golden	Prime authored bounded-chaining integration canary with independent kernel checking
@@ -306,13 +306,13 @@ tests/test_he_compat_syntax_regressions.metta	he	metta	extended	main	native	test
 tests/test_he_compiled_route.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_completion.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_context_space.metta	he	metta	extended	main	native	test	golden	-
-tests/test_he_deferred_rows.metta	he	metta	extended	main	native	test	golden	-
+tests/test_he_deferred_atoms.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_delayed_binding.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_error_before_syntax_fault.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_exact_index_removal.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_frame_schema_merge.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_frontier_algebra_regression.metta	he	metta	extended	main	native	test	golden	-
-tests/test_he_joint_rows.metta	he	metta	extended	main	native	test	golden	-
+tests/test_he_joint_solutions.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_let_star_malformed.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_let_star_prepared.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_library_collections.metta	he	metta	extended	main	native	test	golden	-
@@ -326,10 +326,10 @@ tests/test_he_match_instances.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_nested_binding_substitution_regression.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_nullary_call_types.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_number_counts.metta	he	metta	extended	main	native	test	golden	-
-tests/test_he_path_index_open_rows.metta	he	metta	extended	main	native	test	golden	-
+tests/test_he_path_index_open_atoms.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_path_index_swap_removal.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_patterned_declarations.metta	he	metta	extended	main	native	test	golden	-
-tests/test_he_program_rule_rows.metta	he	metta	extended	main	native	test	golden	-
+tests/test_he_program_rule_atoms.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_raise_completion.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_reader_naming.metta	he	metta	extended	main	native	test	golden	-
 tests/test_he_relay_delivery.metta	he	metta	extended	main	native	test	golden	-
@@ -362,8 +362,8 @@ tests/test_if_stdlib_lazy.metta	he	metta	extended	main	native	test	golden	-
 tests/test_import_act_module_syntax.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
 tests/test_import_arity.metta	he	metta	extended	main	native	test	golden	-
 tests/test_import_cycle.metta	he	metta	extended	main	native	test	golden	-
-tests/test_import_foreign_pkg_error.metta	he	metta	extended	python	native	test-python	golden	Python-enabled build golden regression
-tests/test_import_foreign_python_file.metta	he	metta	extended	python	native	test-python	golden	Python-enabled build golden regression
+tests/test_import_foreign_pkg_error.metta	he	metta	extended	python	native	test-python	golden	CPython build golden regression
+tests/test_import_foreign_python_file.metta	he	metta	extended	python	native	test-python	golden	CPython build golden regression
 tests/test_import_fresh_name_conformance.metta	he	metta	extended	main	native	test	golden	-
 tests/test_import_mask_libraries_and_modules.metta	he	metta	extended	main	native	test	golden	-
 tests/test_import_mask_module_then_library.metta	he	metta	extended	main	native	test	golden	-
@@ -518,7 +518,7 @@ tests/test_mork_recursive_bc_micro_regression.metta	he	metta	extended	pathmap	pa
 tests/test_mork_recursive_bc_regression.metta	he	metta	extended	pathmap	pathmap	test-pathmap-lane	golden	pathmap lane golden regression
 tests/test_mork_runtime_stats_isolation.metta	he	metta	extended	runtime-stats	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
 tests/test_mork_zipper_syntax.metta	he	metta	extended	mork	pathmap	test-backend-dedicated	golden	dedicated backend or bridge golden regression
-tests/test_namespace_sugar_guardrails.metta	he	metta	extended	python	native	test-python	golden	Python-enabled build golden regression
+tests/test_namespace_sugar_guardrails.metta	he	metta	extended	python	native	test-python	golden	CPython build golden regression
 tests/test_native_count_collapse_match_regression.metta	he	metta	extended	runtime-stats	native	test-runtime-stats-lane	golden	runtime-stats lane golden regression
 tests/test_nested_import_named_space_visibility_petta_repro.metta	he	metta	extended	main	native	test	diagnostic	cross-dialect witness for dependency-visible named-space queries
 tests/test_new_space_arity.metta	he	metta	extended	main	native	test	golden	-
@@ -581,7 +581,7 @@ tests/test_println_arity.metta	he	metta	extended	main	native	test	golden	-
 tests/test_println_syntax.metta	he	metta	extended	main	native	test	golden	-
 tests/test_println_unit_binding.metta	he	metta	extended	main	native	test	golden	-
 tests/test_provenance_library.metta	he	metta	extended	main	native	test	golden	-
-tests/test_py_ops_syntax.metta	he	metta	extended	python	native	test-python	golden	Python-enabled build golden regression
+tests/test_py_ops_syntax.metta	he	metta	extended	python	native	test-python	golden	CPython build golden regression
 tests/test_queue_space.metta	he	metta	extended	main	native	test	golden	-
 tests/test_queue_space_errors.metta	he	metta	extended	main	native	test	golden	-
 tests/test_quote.metta	he	metta	extended	main	native	test	golden	-

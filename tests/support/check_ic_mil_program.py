@@ -170,7 +170,7 @@ def main():
     add(f'(program-test:result {tensor(empty)} (ic:fit Source:MIL {tensor(empty)} {region} () 2048))',
         ['ProgramResult','true','4','0','0','RegionExhausted','IC:NoFault'])
 
-    # The negative-only query is evaluated even though it has no positive row.
+    # The negative-only query is evaluated even though it has no positive atom.
     pos=[(0,1.25)]*64;neg=[(9,19.0)]
     leak_doc=source_document('(= (ic-learned:leak $x) (superpose ((+ $x 1.25) (+ (* $x 2) 1))))')
     leak_bg=background_bytes(family([('ic-learned:leak','Number','Number')]),leak_doc)

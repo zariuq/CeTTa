@@ -1,6 +1,7 @@
 /* mm0_compiled_kernel.c - in-process C host driving MMBStream.module (cetta_mmb_reader)
  * and MM0Kernel.module over RcKernelHost with zero-copy MbExpr/MbExprList host views,
- * rc_kernel_mode.h (compiled default + diff/native-oracle), and RcHoleLedger integration.
+ * rc_kernel_mode.h (compiled default; checked and fast through the entry kernel.mm0 of
+ * checked execution), and RcHoleLedger integration.
  *
  * Included at the end of native/mm0/mm0_kernel_instance.c (after rc_kernel_instance.inc).
  */
@@ -36,29 +37,10 @@ extern const RcInstanceApi cetta_mmb_reader;
 #define MM0_HOLE_ID_BASE UINT32_C(0x1000000)
 #define MM0_MRM_BATCH 256u
 
-/* ── mode management (compiled default; MM0_KERNEL=diff|native-oracle) ── */
-
-static RcKernelMode g_mm0_mode = RC_KERNEL_COMPILED;
-static bool g_mm0_mode_set = false;
-static bool g_mm0_env_checked = false;
+/* ── mode (compiled default; the entry kernel.mm0 of checked execution) ── */
 
 static RcKernelMode mm0_resolve_mode(void) {
-    if (g_mm0_mode_set)
-        return g_mm0_mode;
-    if (!g_mm0_env_checked) {
-        g_mm0_env_checked = true;
-        RcKernelMode env_mode = RC_KERNEL_COMPILED;
-        if (!rc_kernel_mode_parse_env("MM0_KERNEL", "mm0", &env_mode)) {
-            abort();
-        }
-        g_mm0_mode = env_mode;
-    }
-    return g_mm0_mode;
-}
-
-void mm0_kernel_set_mode(RcKernelMode mode) {
-    g_mm0_mode = mode;
-    g_mm0_mode_set = true;
+    return rc_kernel_mode_of(CETTA_CHECK_KERNEL_MM0);
 }
 
 RcKernelMode mm0_kernel_get_mode(void) {
@@ -1434,6 +1416,8 @@ Mm0Status mm0_load_mmb(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
     RcKernelMode mode = mm0_resolve_mode();
     if (options && options->allow_holes) {
         /* Hole-aware mode is supported only on the compiled kernel. */
+        if (mode == RC_KERNEL_DIFF)
+            cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD, CETTA_CHECK_CAUSE_HOLES);
         return mm0_load_mmb_compiled_impl(NULL, theory, mmb, mmb_len, spec, spec_len, options, error);
     }
     if (mode == RC_KERNEL_NATIVE_ORACLE) {
@@ -1443,11 +1427,14 @@ Mm0Status mm0_load_mmb(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
         return mm0_load_mmb_compiled_impl(NULL, theory, mmb, mmb_len, spec, spec_len, options, error);
     }
 
-    /* RC_KERNEL_DIFF: run compiled and native oracle side by side; abort on any disagreement. */
+    /* RC_KERNEL_DIFF (kernel.mm0 checked): run compiled and native oracle side by side; abort on any
+     * disagreement.  A load either kernel could not finish (memory, interruption) says nothing of
+     * the other's and is not compared. */
     bool orig_nonempty = (theory && theory->norder != 0);
     Mm0Error comp_err = {0}, orac_err = {0};
     Mm0Status comp_st = mm0_load_mmb_compiled_impl(NULL, theory, mmb, mmb_len, spec, spec_len, options, &comp_err);
-    if (comp_st == MM0_INTERRUPTED) {
+    if (comp_st == MM0_INTERRUPTED || comp_st == MM0_NOMEM) {
+        cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD, CETTA_CHECK_CAUSE_RESOURCE);
         if (error) *error = comp_err;
         return comp_st;
     }
@@ -1466,12 +1453,21 @@ Mm0Status mm0_load_mmb(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
     } else {
         oracle_th = mm0_theory_new();
         if (!oracle_th) {
+            cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD,
+                                  CETTA_CHECK_CAUSE_RESOURCE);
             if (error) *error = comp_err;
             return MM0_NOMEM;
         }
         orac_st = mm0_load_mmb_native_oracle(oracle_th, mmb, mmb_len, spec, spec_len, orac_opt_ptr, &orac_err);
     }
+    if (orac_st == MM0_NOMEM) {
+        cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD, CETTA_CHECK_CAUSE_RESOURCE);
+        mm0_theory_free(oracle_th);
+        if (error) *error = comp_err;
+        return comp_st;
+    }
     if (comp_st != orac_st) {
+        cetta_check_disagree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD);
         fprintf(stderr, "mm0 diff mismatch: compiled=%s (%s) oracle=%s (%s)\n",
                 mm0_status_name(comp_st), comp_err.reason ? comp_err.reason : "",
                 mm0_status_name(orac_st), orac_err.reason ? orac_err.reason : "");
@@ -1481,11 +1477,13 @@ Mm0Status mm0_load_mmb(Mm0Theory *theory, const uint8_t *mmb, size_t mmb_len,
     if (comp_st == MM0_OK && oracle_th && (!options || !options->check_only)) {
         char diag[256] = {0};
         if (!mm0_theories_match(theory, oracle_th, diag, sizeof diag)) {
+            cetta_check_disagree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD);
             fprintf(stderr, "mm0 diff theory mismatch: %s\n", diag);
             mm0_theory_free(oracle_th);
             abort();
         }
     }
+    cetta_check_agree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_LOAD);
     mm0_theory_free(oracle_th);
     if (error) *error = comp_err;
     return comp_st;
@@ -1776,7 +1774,7 @@ bool mm0_compiled_session_fill_hole(Mm0CompiledSession *sess, uint32_t hole_id,
 
 
 /* =========================================================================
- * Phase B: Compiled Semantic Route Host Layer & MM0_KERNEL=diff Dispatcher
+ * Phase B: Compiled Semantic Route Host Layer & kernel.mm0 checked Dispatcher
  *
  * All logical checking (binders, dummies, variable/app typing, statements,
  * conversions, unfolding, fresh dummies, admissible substitution / DV,
@@ -1812,7 +1810,7 @@ struct Mm0CompiledThy {
     size_t cap_term_cost;
     Mm0ThmCost *thm_costs;
     size_t cap_thm_cost;
-    /* Shadow theory for MM0_KERNEL=diff (NULL in compiled / native-oracle) */
+    /* Shadow theory for kernel.mm0 checked (NULL in compiled / native-oracle) */
     Mm0Theory *diff_oracle_th;
     Mm0CompiledThy *next_thy;
 };
@@ -2338,7 +2336,7 @@ static Mm0CompiledThy *mmk_thy_sync_locked(Mm0Theory *theory) {
     return ct;
 }
 
-/* ── MM0_KERNEL=diff shadow theory cloning ────────────────────────────── */
+/* ── kernel.mm0 checked: shadow theory cloning ────────────────────────── */
 
 typedef struct { const Mm0Expr *src; Mm0Expr *dst; } Mm0CloneSlot;
 
@@ -2532,7 +2530,7 @@ struct Mm0Node {
     uint32_t sort;
     uint8_t var, bound;
     uint32_t head, nargs;
-    Mm0Node *oracle_node; /* shadow node in MM0_KERNEL=diff mode */
+    Mm0Node *oracle_node; /* shadow node under kernel.mm0 checked */
     Mm0Node *args[];
 };
 
@@ -2581,7 +2579,7 @@ struct Mm0Decl {
     size_t nrows, cap_rows;
     Mm0SemConvRec *convs;
     size_t nconvs, cap_convs;
-    /* MM0_KERNEL=diff shadow builder (NULL outside diff mode) */
+    /* kernel.mm0 checked: shadow builder (NULL outside diff mode) */
     Mm0Decl *oracle_decl;
     uint64_t oracle_serial;
     bool diff_desynced;
@@ -3038,17 +3036,36 @@ static bool mmk_build_theory_binders(Mm0Decl *d, uint32_t n, Mm0Binder **out, ui
     return true;
 }
 
-static bool mmk_diff_check_status(Mm0Decl *d, const char *op, Mm0Status comp_st, Mm0Status orac_st) {
-    if (d->diff_desynced) return true;
-    if (comp_st == MM0_INTERRUPTED) {
-        d->diff_desynced = true;
-        return true;
+/* kernel.mm0 checked runs each step of a declaration on the compiled kernel and on the native
+ * kernel's copy of the declaration.  Once that copy falls behind (memory, interruption) the
+ * declaration is not compared again: the step that lost it and every later step are counted as not
+ * covered. */
+static void mmk_diff_desync(Mm0Decl *d, CettaCheckPoint point) {
+    d->diff_desynced = true;
+    cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, point, CETTA_CHECK_CAUSE_RESOURCE);
+}
+
+/* Whether the native kernel runs this step too. */
+static bool mmk_diff_runs(Mm0Decl *d, CettaCheckPoint point) {
+    if (!d->diff_desynced) return d->oracle_decl != NULL;
+    cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, point, CETTA_CHECK_CAUSE_RESOURCE);
+    return false;
+}
+
+/* Compares the two kernels' statuses after a step; true when they were compared, and so are equal
+ * (a mismatch aborts). */
+static bool mmk_diff_statuses(Mm0Decl *d, CettaCheckPoint point, const char *op,
+                              Mm0Status comp_st, Mm0Status orac_st) {
+    if (d->diff_desynced) {
+        cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, point, CETTA_CHECK_CAUSE_RESOURCE);
+        return false;
     }
-    if (comp_st == MM0_NOMEM || orac_st == MM0_NOMEM) {
-        d->diff_desynced = true;
-        return true;
+    if (comp_st == MM0_INTERRUPTED || comp_st == MM0_NOMEM || orac_st == MM0_NOMEM) {
+        mmk_diff_desync(d, point);
+        return false;
     }
     if (comp_st != orac_st) {
+        cetta_check_disagree(CETTA_CHECK_KERNEL_MM0, point);
         fprintf(stderr, "mm0 semantic diff mismatch in %s: compiled=%s (%s) oracle=%s (%s)\n",
                 op, mm0_status_name(comp_st), d->error.reason ? d->error.reason : "",
                 mm0_status_name(orac_st),
@@ -3057,6 +3074,31 @@ static bool mmk_diff_check_status(Mm0Decl *d, const char *op, Mm0Status comp_st,
         abort();
     }
     return true;
+}
+
+static void mmk_diff_check_status(Mm0Decl *d, const char *op, Mm0Status comp_st, Mm0Status orac_st) {
+    if (mmk_diff_statuses(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP, op, comp_st, orac_st))
+        cetta_check_agree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_STEP);
+}
+
+/* A finished declaration: its status and, when both kernels admit it, the theory it extends. */
+static void mmk_diff_check_finish(Mm0Decl *d, const char *op, Mm0Status ost) {
+    if (!mmk_diff_statuses(d, CETTA_CHECK_POINT_KERNEL_MM0_FINISH, op, d->error.status, ost)) return;
+    if (d->error.status == MM0_OK) {
+        Mm0CompiledThy *ct = (Mm0CompiledThy *)d->theory->compiled;
+        char diag[256] = {0};
+        if (!ct || !ct->diff_oracle_th) {
+            cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_FINISH,
+                                  CETTA_CHECK_CAUSE_RESOURCE);
+            return;
+        }
+        if (!mm0_theories_match(d->theory, ct->diff_oracle_th, diag, sizeof diag)) {
+            cetta_check_disagree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_FINISH);
+            fprintf(stderr, "%s diff theory mismatch: %s\n", op, diag);
+            abort();
+        }
+    }
+    cetta_check_agree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_FINISH);
 }
 
 static Mm0Conv mmk_map_oracle_conv(const Mm0Decl *d, const Mm0Conv *c) {
@@ -3082,6 +3124,9 @@ Mm0Status mm0_add_sort(Mm0Theory *theory, const char *name, uint8_t mods, Mm0Err
     Mm0Error local = {.status = MM0_OK, .offset = -1};
     Mm0Error *volatile errp = error_in ? error_in : &local;
     *errp = (Mm0Error){.status = MM0_OK, .offset = -1};
+    /* kernel.mm0 checked: the native kernel's copy of the theory, taken before the compiled
+     * kernel's effect, to which the native kernel adds the same sort. */
+    Mm0Theory *oth = mode == RC_KERNEL_DIFF ? mmk_diff_oracle_theory(theory) : NULL;
 
     uint32_t existing;
     if (mods & ~0x0Fu) {
@@ -3141,20 +3186,25 @@ Mm0Status mm0_add_sort(Mm0Theory *theory, const char *name, uint8_t mods, Mm0Err
     }
 
     Mm0Status final_st = errp->status;
-    if (mode == RC_KERNEL_DIFF && final_st != MM0_NOMEM) {
-        Mm0Theory *oth = mmk_diff_oracle_theory(theory);
-        if (oth) {
-            if (final_st == MM0_OK && oth->nsorts == theory->nsorts) {
-                /* Already cloned from post-state; skip re-adding. */
-            } else {
-                Mm0Error oerr = {0};
-                Mm0Status ost = mm0_add_sort_native_oracle(oth, name, mods, &oerr);
-                if (ost != MM0_NOMEM && ost != final_st) {
-                    fprintf(stderr, "mm0_add_sort diff mismatch: compiled=%s oracle=%s\n",
-                            mm0_status_name(final_st), mm0_status_name(ost));
-                    abort();
-                }
-            }
+    if (mode == RC_KERNEL_DIFF) {
+        Mm0Error oerr = {0};
+        Mm0Status ost = oth && final_st != MM0_NOMEM ? mm0_add_sort_native_oracle(oth, name, mods, &oerr)
+                                                     : MM0_NOMEM;
+        char diag[256] = {0};
+        if (ost == MM0_NOMEM) {
+            cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_SORT,
+                                  CETTA_CHECK_CAUSE_RESOURCE);
+        } else if (ost != final_st) {
+            cetta_check_disagree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_SORT);
+            fprintf(stderr, "mm0_add_sort diff mismatch: compiled=%s oracle=%s\n",
+                    mm0_status_name(final_st), mm0_status_name(ost));
+            abort();
+        } else if (final_st == MM0_OK && !mm0_theories_match(theory, oth, diag, sizeof diag)) {
+            cetta_check_disagree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_SORT);
+            fprintf(stderr, "mm0_add_sort diff theory mismatch: %s\n", diag);
+            abort();
+        } else {
+            cetta_check_agree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_SORT);
         }
     }
     return final_st;
@@ -3258,7 +3308,7 @@ Mm0Status mm0_decl_resume(Mm0Decl *d, const Mm0Options *options) {
         mm0_steps_init(&d->steps, options);
         st = MM0_OK;
     }
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         Mm0Options oopts;
         const Mm0Options *op = options;
         if (options && options->poll) {
@@ -3356,7 +3406,7 @@ Mm0Status mm0_decl_binder(Mm0Decl *d, const char *name, uint32_t sort, bool boun
     } else {
         mmk_add_binder_compiled(d, name, sort, bound, false, deps, ndeps);
     }
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         Mm0Status ost = mm0_decl_binder_native_oracle(d->oracle_decl, name, sort, bound, deps, ndeps);
         mmk_diff_check_status(d, "mm0_decl_binder", d->error.status, ost);
     }
@@ -3367,7 +3417,7 @@ Mm0Status mm0_decl_dummy(Mm0Decl *d, const char *name, uint32_t sort) {
     if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
         return mm0_decl_dummy_native_oracle(d, name, sort);
     mmk_add_binder_compiled(d, name, sort, true, true, NULL, 0u);
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         Mm0Status ost = mm0_decl_dummy_native_oracle(d->oracle_decl, name, sort);
         mmk_diff_check_status(d, "mm0_decl_dummy", d->error.status, ost);
     }
@@ -3412,7 +3462,7 @@ Mm0Node *mm0_decl_var(Mm0Decl *d, uint32_t index) {
             rc_kh_unlock();
         }
     }
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         Mm0Node *on = mm0_decl_var_native_oracle(d->oracle_decl, index);
         mmk_diff_check_status(d, "mm0_decl_var", d->error.status, mm0_decl_error_native_oracle(d->oracle_decl)->status);
         if (res && on) res->oracle_node = on;
@@ -3485,12 +3535,12 @@ Mm0Node *mm0_decl_app(Mm0Decl *d, uint32_t term, Mm0Node *const *args, uint32_t 
             rc_kh_unlock();
         }
     }
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         Mm0Node *small[8];
         Mm0Node **oargs = NULL;
         if (args && nargs > 0u) {
             oargs = nargs <= 8u ? small : (Mm0Node **)malloc((size_t)nargs * sizeof *oargs);
-            if (!oargs) { d->diff_desynced = true; return res; }
+            if (!oargs) { mmk_diff_desync(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP); return res; }
             for (uint32_t i = 0; i < nargs; ++i) oargs[i] = mmk_map_oracle_node(args[i]);
         }
         Mm0Node *on = mm0_decl_app_native_oracle(d->oracle_decl, term, oargs, nargs);
@@ -3552,7 +3602,7 @@ Mm0Status mm0_decl_hyp(Mm0Decl *d, Mm0Node *hyp) {
             }
         }
     }
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         Mm0Status ost = mm0_decl_hyp_native_oracle(d->oracle_decl, mmk_map_oracle_node(hyp));
         mmk_diff_check_status(d, "mm0_decl_hyp", d->error.status, ost);
     }
@@ -3566,7 +3616,7 @@ Mm0Status mm0_decl_concl(Mm0Decl *d, Mm0Node *concl) {
         if (d->concl) mmk_decl_fail(d, MM0_MALFORMED, "a statement has one conclusion");
         else d->concl = concl;
     }
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         Mm0Status ost = mm0_decl_concl_native_oracle(d->oracle_decl, mmk_map_oracle_node(concl));
         mmk_diff_check_status(d, "mm0_decl_concl", d->error.status, ost);
     }
@@ -3628,7 +3678,7 @@ bool mm0_conv_refl(Mm0Decl *d, Mm0Node *e, Mm0Conv *out) {
             }
         }
     }
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         Mm0Conv oc = {0, 0};
         bool ook = mm0_conv_refl_native_oracle(d->oracle_decl, mmk_map_oracle_node(e), out ? &oc : NULL);
         mmk_diff_check_status(d, "mm0_conv_refl", d->error.status, mm0_decl_error_native_oracle(d->oracle_decl)->status);
@@ -3671,7 +3721,7 @@ bool mm0_conv_symm(Mm0Decl *d, const Mm0Conv *c, Mm0Conv *out) {
             }
         }
     }
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         Mm0Conv oc = {0, 0};
         bool ook = mm0_conv_symm_native_oracle(d->oracle_decl, c ? &mapped : NULL, out ? &oc : NULL);
         mmk_diff_check_status(d, "mm0_conv_symm", d->error.status, mm0_decl_error_native_oracle(d->oracle_decl)->status);
@@ -3721,7 +3771,7 @@ bool mm0_conv_trans(Mm0Decl *d, const Mm0Conv *first, const Mm0Conv *second, Mm0
             }
         }
     }
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         Mm0Conv oc = {0, 0};
         bool ook = mm0_conv_trans_native_oracle(d->oracle_decl, first ? &m1 : NULL,
                                                 second ? &m2 : NULL, out ? &oc : NULL);
@@ -3814,7 +3864,7 @@ bool mm0_conv_cong(Mm0Decl *d, uint32_t term, const Mm0Conv *children, uint32_t 
             }
         }
     }
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         Mm0Conv oc = {0, 0};
         bool ook = mm0_conv_cong_native_oracle(d->oracle_decl, term, children ? mapped : NULL, n, out ? &oc : NULL);
         mmk_diff_check_status(d, "mm0_conv_cong", d->error.status, mm0_decl_error_native_oracle(d->oracle_decl)->status);
@@ -3924,12 +3974,12 @@ bool mm0_conv_unfold(Mm0Decl *d, uint32_t term, Mm0Node *const *args, uint32_t n
             rc_kh_unlock();
         }
     }
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         Mm0Node *small[8];
         Mm0Node **oargs = NULL;
         if (args && nargs > 0u) {
             oargs = nargs <= 8u ? small : (Mm0Node **)malloc((size_t)nargs * sizeof *oargs);
-            if (!oargs) { d->diff_desynced = true; return ok; }
+            if (!oargs) { mmk_diff_desync(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP); return ok; }
             for (uint32_t i = 0; i < nargs; ++i) oargs[i] = mmk_map_oracle_node(args[i]);
         }
         Mm0Conv oc = {0, 0};
@@ -3991,7 +4041,7 @@ Mm0Status mm0_row_hyp(Mm0Decl *d, uint32_t hyp, Mm0Node *claim, uint32_t *row) {
             }
         }
     }
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         uint32_t orow = 0u;
         Mm0Status ost = mm0_row_hyp_native_oracle(d->oracle_decl, hyp, mmk_map_oracle_node(claim), row ? &orow : NULL);
         mmk_diff_check_status(d, "mm0_row_hyp", d->error.status, ost);
@@ -4039,7 +4089,7 @@ Mm0Status mm0_row_conv(Mm0Decl *d, const Mm0Conv *conv, uint32_t parent, Mm0Node
             }
         }
     }
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         uint32_t orow = 0u;
         Mm0Status ost = mm0_row_conv_native_oracle(d->oracle_decl, conv ? &mapped : NULL, parent,
                                                    mmk_map_oracle_node(claim), row ? &orow : NULL);
@@ -4173,12 +4223,12 @@ Mm0Status mm0_row_thm(Mm0Decl *d, uint32_t thm, Mm0Node *const *args, uint32_t n
             rc_kh_unlock();
         }
     }
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP)) {
         Mm0Node *small[8];
         Mm0Node **oargs = NULL;
         if (args && nargs > 0u) {
             oargs = nargs <= 8u ? small : (Mm0Node **)malloc((size_t)nargs * sizeof *oargs);
-            if (!oargs) { d->diff_desynced = true; return d->error.status; }
+            if (!oargs) { mmk_diff_desync(d, CETTA_CHECK_POINT_KERNEL_MM0_STEP); return d->error.status; }
             for (uint32_t i = 0; i < nargs; ++i) oargs[i] = mmk_map_oracle_node(args[i]);
         }
         uint32_t orow = 0u;
@@ -4365,18 +4415,10 @@ Mm0Status mm0_decl_finish_term(Mm0Decl *d, const char *name, uint32_t ret_sort,
     if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
         return mm0_decl_finish_term_native_oracle(d, name, ret_sort, ret_deps, nret_deps, index);
     mmk_finish_term_compiled(d, name, ret_sort, ret_deps, nret_deps, NULL, index);
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_FINISH)) {
         uint32_t oidx = 0u;
         Mm0Status ost = mm0_decl_finish_term_native_oracle(d->oracle_decl, name, ret_sort, ret_deps, nret_deps, index ? &oidx : NULL);
-        mmk_diff_check_status(d, "mm0_decl_finish_term", d->error.status, ost);
-        if (d->error.status == MM0_OK && ost == MM0_OK) {
-            Mm0CompiledThy *ct = (Mm0CompiledThy *)d->theory->compiled;
-            char diag[256] = {0};
-            if (ct && ct->diff_oracle_th && !mm0_theories_match(d->theory, ct->diff_oracle_th, diag, sizeof diag)) {
-                fprintf(stderr, "mm0_decl_finish_term diff theory mismatch: %s\n", diag);
-                abort();
-            }
-        }
+        mmk_diff_check_finish(d, "mm0_decl_finish_term", ost);
     }
     return d->error.status;
 }
@@ -4388,19 +4430,11 @@ Mm0Status mm0_decl_finish_def(Mm0Decl *d, const char *name, uint32_t ret_sort,
         return mm0_decl_finish_def_native_oracle(d, name, ret_sort, ret_deps, nret_deps, body, index);
     if (!body) mmk_decl_fail(d, MM0_MALFORMED, "missing definition body");
     else mmk_finish_term_compiled(d, name, ret_sort, ret_deps, nret_deps, body, index);
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_FINISH)) {
         uint32_t oidx = 0u;
         Mm0Status ost = mm0_decl_finish_def_native_oracle(d->oracle_decl, name, ret_sort, ret_deps, nret_deps,
                                                           mmk_map_oracle_node(body), index ? &oidx : NULL);
-        mmk_diff_check_status(d, "mm0_decl_finish_def", d->error.status, ost);
-        if (d->error.status == MM0_OK && ost == MM0_OK) {
-            Mm0CompiledThy *ct = (Mm0CompiledThy *)d->theory->compiled;
-            char diag[256] = {0};
-            if (ct && ct->diff_oracle_th && !mm0_theories_match(d->theory, ct->diff_oracle_th, diag, sizeof diag)) {
-                fprintf(stderr, "mm0_decl_finish_def diff theory mismatch: %s\n", diag);
-                abort();
-            }
-        }
+        mmk_diff_check_finish(d, "mm0_decl_finish_def", ost);
     }
     return d->error.status;
 }
@@ -4545,18 +4579,10 @@ Mm0Status mm0_decl_finish_axiom(Mm0Decl *d, const char *name, uint32_t *index) {
     if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
         return mm0_decl_finish_axiom_native_oracle(d, name, index);
     mmk_finish_assertion_compiled(d, name, true, 0u, index);
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_FINISH)) {
         uint32_t oidx = 0u;
         Mm0Status ost = mm0_decl_finish_axiom_native_oracle(d->oracle_decl, name, index ? &oidx : NULL);
-        mmk_diff_check_status(d, "mm0_decl_finish_axiom", d->error.status, ost);
-        if (d->error.status == MM0_OK && ost == MM0_OK) {
-            Mm0CompiledThy *ct = (Mm0CompiledThy *)d->theory->compiled;
-            char diag[256] = {0};
-            if (ct && ct->diff_oracle_th && !mm0_theories_match(d->theory, ct->diff_oracle_th, diag, sizeof diag)) {
-                fprintf(stderr, "mm0_decl_finish_axiom diff theory mismatch: %s\n", diag);
-                abort();
-            }
-        }
+        mmk_diff_check_finish(d, "mm0_decl_finish_axiom", ost);
     }
     return d->error.status;
 }
@@ -4565,18 +4591,10 @@ Mm0Status mm0_decl_finish_theorem(Mm0Decl *d, const char *name, uint32_t root, u
     if (mm0_resolve_mode() == RC_KERNEL_NATIVE_ORACLE)
         return mm0_decl_finish_theorem_native_oracle(d, name, root, index);
     mmk_finish_assertion_compiled(d, name, false, root, index);
-    if (d->oracle_decl && !d->diff_desynced) {
+    if (mmk_diff_runs(d, CETTA_CHECK_POINT_KERNEL_MM0_FINISH)) {
         uint32_t oidx = 0u;
         Mm0Status ost = mm0_decl_finish_theorem_native_oracle(d->oracle_decl, name, root, index ? &oidx : NULL);
-        mmk_diff_check_status(d, "mm0_decl_finish_theorem", d->error.status, ost);
-        if (d->error.status == MM0_OK && ost == MM0_OK) {
-            Mm0CompiledThy *ct = (Mm0CompiledThy *)d->theory->compiled;
-            char diag[256] = {0};
-            if (ct && ct->diff_oracle_th && !mm0_theories_match(d->theory, ct->diff_oracle_th, diag, sizeof diag)) {
-                fprintf(stderr, "mm0_decl_finish_theorem diff theory mismatch: %s\n", diag);
-                abort();
-            }
-        }
+        mmk_diff_check_finish(d, "mm0_decl_finish_theorem", ost);
     }
     return d->error.status;
 }

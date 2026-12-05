@@ -67,7 +67,7 @@
       }
     },
     "promoted_case_count": 266,
-    "report_path": "/home/zar/claude/hyperon/cetta-dtt-prime/tests/generated/he_compat/he_compat_broad_corpus_2026-06-07.json",
+    "report_path": "tests/generated/he_compat/he_compat_broad_corpus_2026-06-07.json",
     "serious_triage_count": 7,
     "source_summary": {
       "agree": 302,
@@ -998,7 +998,7 @@
           "nondet.visible-bag",
           "syntax.eval-bang"
         ],
-        "upstream_head": "Traceback (most recent call last):\n  File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"/home/zar/miniconda3"
+        "upstream_head": "Traceback (most recent call last):\n  File \"bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \""
       },
       {
         "category": "upstream-not-runnable",
@@ -1014,7 +1014,7 @@
           "nondet.visible-bag",
           "syntax.eval-bang"
         ],
-        "upstream_head": "Traceback (most recent call last):\n  File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"/home/zar/miniconda3"
+        "upstream_head": "Traceback (most recent call last):\n  File \"bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \""
       },
       {
         "category": "upstream-not-runnable",
@@ -1030,7 +1030,7 @@
           "nondet.visible-bag",
           "syntax.eval-bang"
         ],
-        "upstream_head": "Traceback (most recent call last):\n  File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"/home/zar/miniconda3"
+        "upstream_head": "Traceback (most recent call last):\n  File \"bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \""
       },
       {
         "category": "upstream-not-runnable",
@@ -1048,7 +1048,7 @@
           "syntax.eval-bang",
           "syntax.native-space"
         ],
-        "upstream_head": "Traceback (most recent call last):\n  File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"/home/zar/miniconda3"
+        "upstream_head": "Traceback (most recent call last):\n  File \"bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \""
       },
       {
         "category": "observed-agree",
@@ -3019,7 +3019,7 @@
           "nondet.visible-bag",
           "syntax.eval-bang"
         ],
-        "upstream_head": "Traceback (most recent call last):\n  File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"/home/zar/miniconda3"
+        "upstream_head": "Traceback (most recent call last):\n  File \"bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \""
       },
       {
         "category": "observed-agree",
@@ -4244,7 +4244,7 @@
           "nondet.visible-bag",
           "syntax.eval-bang"
         ],
-        "upstream_head": "Traceback (most recent call last):\n  File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"/home/zar/miniconda3"
+        "upstream_head": "Traceback (most recent call last):\n  File \"bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \""
       },
       {
         "category": "observed-agree",
@@ -4302,7 +4302,7 @@
           "nondet.visible-bag",
           "syntax.eval-bang"
         ],
-        "upstream_head": "Traceback (most recent call last):\n  File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"/home/zar/miniconda3"
+        "upstream_head": "Traceback (most recent call last):\n  File \"bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \""
       },
       {
         "category": "observed-agree",

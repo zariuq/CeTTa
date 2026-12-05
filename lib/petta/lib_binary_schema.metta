@@ -1,4 +1,4 @@
-; Schema-directed records over binary trees. A row is
+; Schema-directed records over binary trees. A record is
 ; (Binary:Form positive-integer constructor field-kinds).
 ; Kinds: Bytes, Text, Symbol, Natural, (Record constructor),
 ; (Vector kind), (Either constructors). Tag zero belongs to vectors.
@@ -11,17 +11,17 @@
 
 (= (binary-schema:find-name $schema $name)
    (if (== $schema ()) Binary:None
-     (let ($row $tail) (decons-atom $schema)
-       (case $row
+     (let ($record $tail) (decons-atom $schema)
+       (case $record
          (((Binary:Form $tag $constructor $fields)
-           (if (== $constructor $name) (Binary:Some $row)
+           (if (== $constructor $name) (Binary:Some $record)
              (binary-schema:find-name $tail $name))))))))
 (= (binary-schema:find-tag $schema $wanted)
    (if (== $schema ()) Binary:None
-     (let ($row $tail) (decons-atom $schema)
-       (case $row
+     (let ($record $tail) (decons-atom $schema)
+       (case $record
          (((Binary:Form $tag $constructor $fields)
-           (if (== $tag $wanted) (Binary:Some $row)
+           (if (== $tag $wanted) (Binary:Some $record)
              (binary-schema:find-tag $tail $wanted))))))))
 (= (binary-schema:member? $wanted $values)
    (if (== $values ()) False
@@ -32,8 +32,8 @@
 (= (binary-schema:shape? $schema)
    (if (== $schema ()) True
      (if (== (get-metatype $schema) Expression)
-       (let ($row $tail) (decons-atom $schema)
-         (case $row
+       (let ($record $tail) (decons-atom $schema)
+         (case $record
            (((Binary:Form $tag $constructor $fields)
              (if (binary-schema:shape? $tail)
               (if (binary-schema:natural? $tag)
@@ -66,14 +66,14 @@
    (if (== $kinds ()) True
      (let ($kind $tail) (decons-atom $kinds)
        (and (binary-schema:kind? $schema $kind) (binary-schema:kinds? $schema $tail)))))
-(= (binary-schema:rows? $schema $rows)
-   (if (== $rows ()) True
-     (let ($row $tail) (decons-atom $rows)
-       (case $row
+(= (binary-schema:records? $schema $records)
+   (if (== $records ()) True
+     (let ($record $tail) (decons-atom $records)
+       (case $record
          (((Binary:Form $tag $name $fields)
-           (and (binary-schema:kinds? $schema $fields) (binary-schema:rows? $schema $tail))))))))
+           (and (binary-schema:kinds? $schema $fields) (binary-schema:records? $schema $tail))))))))
 (= (binary-schema:valid? $schema)
-   (if (binary-schema:shape? $schema) (binary-schema:rows? $schema $schema) False))
+   (if (binary-schema:shape? $schema) (binary-schema:records? $schema $schema) False))
 
 (= (binary-schema:to-tree $schema $kind $value)
    (case $kind

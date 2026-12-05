@@ -1,6 +1,6 @@
 ;; A function parameter that every call passes the same name is a constant
 ;; of its call's version only when the name's effective type meets the
-;; parameter: the type a guard reads, not an authored row it outranks.
+;; parameter: the type a guard reads, not an authored atom it outranks.
 
 ;; Positive: a declared function passed at every call.
 (: inc (-> Number Number))
@@ -12,7 +12,7 @@
 !(collapse (cc-apply-outer 2))
 !(collapse (cc-apply inc 2))
 
-;; Negative: a truth value is Bool, whatever row is written for it.
+;; Negative: a truth value is Bool, whatever atom is written for it.
 (: true (-> $z Number))
 (: cc-inner (-> (-> $a Number) Number Number))
 (= (cc-inner $f $n) (if (== $n 0) 0 (cc-inner true (- $n 1))))
@@ -22,7 +22,7 @@
 !(collapse (cc-outer 2))
 !(collapse (cc-inner true 2))
 
-;; Negative: a value argument typed by its effective type, not a row.
+;; Negative: a value argument typed by its effective type, not an atom.
 (: false Number)
 (: cc-count (-> Number Number Number))
 (= (cc-count $x $n) (if (== $n 0) 0 (cc-count false (- $n 1))))

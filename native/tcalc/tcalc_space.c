@@ -540,10 +540,10 @@ static TcStoreStatus sp_open(void *store, const TcTerms *t, TcTerm pattern, void
     }
     TcStoreStatus status = TC_STORE_READY;
     for (;;) {
-        SpaceMatchScanRow offered = {0};
-        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &offered);
+        SpaceMatchScanOccurrence offered = {0};
+        SpaceMatchScanStep step = space_match_scan_next_occurrence(&scan, &offered);
         if (step == SPACE_MATCH_SCAN_END) break;
-        size_t at = step == SPACE_MATCH_SCAN_ROW && offered.id != CETTA_ATOM_ID_NONE
+        size_t at = step == SPACE_MATCH_SCAN_OCCURRENCE && offered.id != CETTA_ATOM_ID_NONE
                         ? sp_held_find(r, offered.id) : SIZE_MAX;
         if (at == SIZE_MAX) {   /* not an atom of the state the space holds */
             status = TC_STORE_INVALIDATED;

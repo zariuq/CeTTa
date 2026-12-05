@@ -5,9 +5,9 @@ a table keeps.  A relation is filled with 200,000 facts and emptied down to
 64, with relations from a head's 4,096th fact and from its first; its last
 renumbering (CETTA_SPACE_DENSE_TRACE) must report at most 64 KiB, where a
 relation kept at its high-water mark held its 200,000 facts' numbering and
-rows (8 to 12 MiB of peak).  The relation's own bytes are read because the
+atoms (8 to 12 MiB of peak).  The relation's own bytes are read because the
 process's peak also carries what the drain grows whatever form the facts
-take (the evaluation's arenas, the universe's count table): rows emptied
+take (the evaluation's arenas, the universe's count table): atoms emptied
 the same way peak higher still.
 
 Usage: check_relation_shrink.py CETTA

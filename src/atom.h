@@ -457,7 +457,7 @@ static inline bool atom_is_internal_tag(
  * cons cells, a Prolog compound, a partial application, a callable.  What it
  * spells is not its encoding (cons cells continue into their tail; a rest
  * stands for any number of elements), so no index prunes by the encoding:
- * at its place an index offers every row, as it does for a variable, and
+ * at its place an index offers every occurrence, as it does for a variable, and
  * the matcher decides.  tu_is_carrier asks the same of a stored term. */
 static inline bool atom_is_carrier(const Atom *atom) {
     return atom && atom->kind == ATOM_EXPR && atom->expr.len > 0u &&

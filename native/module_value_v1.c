@@ -309,33 +309,33 @@ static Atom *item(ModuleWorkV1 *work, Atom *node) {
 }
 
 static Atom *core_pattern(ModuleWorkV1 *w, Atom *node);
-static Atom *core_rows(ModuleWorkV1 *w, Atom *node, unsigned kind) {
-    ModuleValuesV1 rows = {0}; Atom *out = NULL, *list = ast_list(node);
+static Atom *core_entries(ModuleWorkV1 *w, Atom *node, unsigned kind) {
+    ModuleValuesV1 entries = {0}; Atom *out = NULL, *list = ast_list(node);
     while (module_form_v1(list, "LCons", 2u)) {
-        Atom *row = list->expr.elems[1], *args[2], *value = NULL;
-        if (kind < 2u && ast_args(w, row, "CoreParameter", args, 2u)) {
+        Atom *atom = list->expr.elems[1], *args[2], *value = NULL;
+        if (kind < 2u && ast_args(w, atom, "CoreParameter", args, 2u)) {
             Atom *name = module_text_v1(w, args[0]), *sort = module_text_v1(w, args[1]);
             Atom *fields[] = {name, module_make_v1(w->arena, "TBase", &sort, 1u)};
             value = module_make_v1(w->arena, kind ? "TypeBinding" : "TermSimple", fields, 2u);
-        } else if (kind == 2u && ast_args(w, row, "CoreTerminal", args, 1u)) {
+        } else if (kind == 2u && ast_args(w, atom, "CoreTerminal", args, 1u)) {
             Atom *value_text = module_text_v1(w, args[0]);
             value = module_make_v1(w->arena, "Terminal", &value_text, 1u);
-        } else if (kind == 2u && ast_args(w, row, "CoreArgument", args, 1u)) {
+        } else if (kind == 2u && ast_args(w, atom, "CoreArgument", args, 1u)) {
             Atom *name = module_text_v1(w, args[0]);
             value = module_make_v1(w->arena, "NonTerminal", &name, 1u);
-        } else if (kind == 3u && ast_args(w, row, "CoreCongruence", args, 2u)) {
+        } else if (kind == 3u && ast_args(w, atom, "CoreCongruence", args, 2u)) {
             Atom *fields[] = {core_pattern(w, args[0]), core_pattern(w, args[1])};
             value = module_make_v1(w->arena, "Congruence", fields, 2u);
-        } else if (kind == 3u && ast_args(w, row, "CoreRelation", args, 2u)) {
-            Atom *fields[] = {module_text_v1(w, args[0]), core_rows(w, args[1], 4u)};
+        } else if (kind == 3u && ast_args(w, atom, "CoreRelation", args, 2u)) {
+            Atom *fields[] = {module_text_v1(w, args[0]), core_entries(w, args[1], 4u)};
             value = module_make_v1(w->arena, "RelationQuery", fields, 2u);
-        } else if (kind == 4u) value = core_pattern(w, row);
-        if (!module_push_v1(w, &rows, value)) goto done;
+        } else if (kind == 4u) value = core_pattern(w, atom);
+        if (!module_push_v1(w, &entries, value)) goto done;
         list = list->expr.elems[2];
     }
-    if (atom_is_symbol(list, "LNil")) out = module_list_v1(w->arena, &rows);
+    if (atom_is_symbol(list, "LNil")) out = module_list_v1(w->arena, &entries);
 done:
-    module_clear_v1(&rows); return out;
+    module_clear_v1(&entries); return out;
 }
 
 static Atom *core_pattern(ModuleWorkV1 *w, Atom *node) {
@@ -346,7 +346,7 @@ static Atom *core_pattern(ModuleWorkV1 *w, Atom *node) {
         Atom *name = module_text_v1(w, args[0]);
         out = module_make_v1(w->arena, "FVar", &name, 1u);
     } else if (ast_args(w, node, "CoreConstructor", args, 2u)) {
-        Atom *fields[] = {module_text_v1(w, args[0]), core_rows(w, args[1], 4u)};
+        Atom *fields[] = {module_text_v1(w, args[0]), core_entries(w, args[1], 4u)};
         out = module_make_v1(w->arena, "PApp", fields, 2u);
     }
     --w->depth; return out;
@@ -356,7 +356,7 @@ static Atom *core_declaration(ModuleWorkV1 *w, Atom *node, unsigned kind) {
     Atom *args[5], *value = NULL;
     if (kind == 0u && ast_args(w, node, "CoreTypedTerm", args, 4u)) {
         Atom *fields[] = {module_text_v1(w, args[0]), module_text_v1(w, args[3]),
-            core_rows(w, args[1], 0u), core_rows(w, args[2], 2u),
+            core_entries(w, args[1], 0u), core_entries(w, args[2], 2u),
             atom_symbol(w->arena, "EvalNone"), atom_symbol(w->arena, "AlgebraNone")};
         value = module_make_v1(w->arena, "GrammarRuleV2", fields, 6u);
     } else if (kind == 3u) {
@@ -378,8 +378,8 @@ static Atom *core_declaration(ModuleWorkV1 *w, Atom *node, unsigned kind) {
     } else if (kind == 1u || kind == 2u) {
         bool conditional = ast_args(w, node, kind == 2u ? "CoreConditionalRewrite" : "CoreConditionalEquation", args, 5u);
         if (!conditional && !ast_args(w, node, kind == 2u ? "CoreTypedRewrite" : "CoreTypedEquation", args, 4u)) return NULL;
-        Atom *fields[] = {module_text_v1(w, args[0]), core_rows(w, args[1], 1u),
-            conditional ? core_rows(w, args[2], 3u) : atom_symbol(w->arena, "LNil"),
+        Atom *fields[] = {module_text_v1(w, args[0]), core_entries(w, args[1], 1u),
+            conditional ? core_entries(w, args[2], 3u) : atom_symbol(w->arena, "LNil"),
             core_pattern(w, args[conditional ? 3u : 2u]), core_pattern(w, args[conditional ? 4u : 3u]),
             atom_symbol(w->arena, "RuleBindingNone")};
         value = module_make_v1(w->arena, kind == 2u ? "ScopedRewriteRuleV1" : "ScopedEquationV1", fields, 6u);
@@ -505,25 +505,25 @@ done:
 }
 
 static Atom *builder(ModuleWorkV1 *work, Atom *node);
-static Atom *project_rows(ModuleWorkV1 *work, Atom *node, unsigned kind) {
+static Atom *project_entries(ModuleWorkV1 *work, Atom *node, unsigned kind) {
     ModuleValuesV1 values = {0};
     Atom *list = ast_list(node), *out = NULL;
     while (module_form_v1(list, "LCons", 2u)) {
-        Atom *value = list->expr.elems[1], *row = NULL, *args[4];
-        if (kind == 0u) row = definition(work, value);
-        else if (kind == 1u || kind == 2u) row = law(work, value, kind == 2u);
+        Atom *value = list->expr.elems[1], *atom = NULL, *args[4];
+        if (kind == 0u) atom = definition(work, value);
+        else if (kind == 1u || kind == 2u) atom = law(work, value, kind == 2u);
         else if (kind == 3u) {
             if (ast_args(work, value, "BaseExport", args, 1u)) {
                 Atom *type = category(work, args[0]);
                 Atom *fields[] = {type, type};
-                row = module_make_v1(work->arena, "ModuleExportV1", fields, 2u);
+                atom = module_make_v1(work->arena, "ModuleExportV1", fields, 2u);
             } else if (ast_args(work, value, "RenameExport", args, 2u)) {
                 Atom *fields[] = {category(work, args[0]), category(work, args[1])};
-                row = module_make_v1(work->arena, "ModuleExportV1", fields, 2u);
+                atom = module_make_v1(work->arena, "ModuleExportV1", fields, 2u);
             }
-            if (row) {
-                Atom *located[] = {module_site_v1(work, value->expr.elems[3], atom_symbol(work->arena, "export")), row};
-                row = module_make_v1(work->arena, "ModuleDeclarationV1", located, 2u);
+            if (atom) {
+                Atom *located[] = {module_site_v1(work, value->expr.elems[3], atom_symbol(work->arena, "export")), atom};
+                atom = module_make_v1(work->arena, "ModuleDeclarationV1", located, 2u);
             }
         } else if (kind == 4u) {
             if (ast_args(work, value, "SimpleRepl", args, 4u)) {
@@ -542,18 +542,18 @@ static Atom *project_rows(ModuleWorkV1 *work, Atom *node, unsigned kind) {
                     if (atom_is_symbol(numbers, "LNil")) {
                         Atom *fields[] = {module_list_v1(work->arena, &indices), label(work, args[1]),
                             category(work, args[2]), definition(work, args[3])};
-                        row = module_make_v1(work->arena, "ModuleReplacementV1", fields, 4u);
+                        atom = module_make_v1(work->arena, "ModuleReplacementV1", fields, 4u);
                     }
                 }
                 module_clear_v1(&indices);
             }
-        } else if (kind == 5u) row = builder(work, value);
-        else if (kind == 7u) row = core_declaration(work, value, 3u);
+        } else if (kind == 5u) atom = builder(work, value);
+        else if (kind == 7u) atom = core_declaration(work, value, 3u);
         else if (kind == 6u && ast_args(work, value, "VarDecl", args, 2u)) {
             Atom *fields[] = {module_text_v1(work, args[0]), path(work, args[1])};
-            row = module_make_v1(work->arena, "ModuleParameterV1", fields, 2u);
+            atom = module_make_v1(work->arena, "ModuleParameterV1", fields, 2u);
         }
-        if (!row || !module_push_v1(work, &values, row)) goto done;
+        if (!atom || !module_push_v1(work, &values, atom)) goto done;
         list = list->expr.elems[2];
     }
     if (atom_is_symbol(list, "LNil")) out = module_list_v1(work->arena, &values);
@@ -574,13 +574,13 @@ static Atom *builder(ModuleWorkV1 *work, Atom *node) {
         Atom *name = module_text_v1(work, args[0]);
         out = module_make_v1(work->arena, "ModuleRefV1", &name, 1u);
     } else if (ast_args(work, node, "TheoryInstCtor", args, 2u)) {
-        Atom *fields[] = {path(work, args[0]), project_rows(work, args[1], 5u)};
+        Atom *fields[] = {path(work, args[0]), project_entries(work, args[1], 5u)};
         out = module_make_v1(work->arena, "ModuleApplyV1", fields, 2u);
     } else if (ast_args(work, node, "TheoryInstFree", args, 1u)) {
         Atom *name = path(work, args[0]);
         out = module_make_v1(work->arena, "ModuleFreeV1", &name, 1u);
     } else if (ast_args(work, node, "TheoryInstAddTypes", args, 2u)) {
-        Atom *fields[] = {builder(work, args[0]), project_rows(work, args[1], 7u)};
+        Atom *fields[] = {builder(work, args[0]), project_entries(work, args[1], 7u)};
         out = module_make_v1(work->arena, "ModuleAddTypesV1", fields, 2u);
     } else if (ast_args(work, node, "TheoryInstRec", args, 3u)) {
         Atom *fields[] = {module_text_v1(work, args[0]), builder(work, args[1]), builder(work, args[2])};
@@ -598,7 +598,7 @@ static Atom *builder(ModuleWorkV1 *work, Atom *node) {
                 right = grammar[0];
             }
             Atom *base = builder(work, args[0]);
-            Atom *extension = i < 5u ? project_rows(work, right, (unsigned)i) : builder(work, right);
+            Atom *extension = i < 5u ? project_entries(work, right, (unsigned)i) : builder(work, right);
             Atom *fields[] = {base, extension};
             out = module_make_v1(work->arena, heads[i], fields, 2u);
             break;
@@ -628,12 +628,12 @@ bool cetta_module_value_v1_project(Arena *arena, Atom *source, Atom *ast,
     Atom *module_name = name(&work, args[1]);
     Atom *list = ast_list(args[0]);
     while (module_form_v1(list, "LCons", 2u)) {
-        Atom *row[2], *import = NULL;
-        if (ast_args(&work, list->expr.elems[1], "ImportModuleAs", row, 2u)) {
-            Atom *fields[] = {module_text_v1(&work, row[0]), module_text_v1(&work, row[1])};
+        Atom *atom[2], *import = NULL;
+        if (ast_args(&work, list->expr.elems[1], "ImportModuleAs", atom, 2u)) {
+            Atom *fields[] = {module_text_v1(&work, atom[0]), module_text_v1(&work, atom[1])};
             import = module_make_v1(arena, "ModuleImportAsV1", fields, 2u);
-        } else if (ast_args(&work, list->expr.elems[1], "ImportFromModule", row, 2u)) {
-            Atom *fields[] = {module_text_v1(&work, row[0]), module_text_v1(&work, row[1])};
+        } else if (ast_args(&work, list->expr.elems[1], "ImportFromModule", atom, 2u)) {
+            Atom *fields[] = {module_text_v1(&work, atom[0]), module_text_v1(&work, atom[1])};
             import = module_make_v1(arena, "ModuleImportFromV1", fields, 2u);
         }
         if (!module_push_v1(&work, &imports, import)) goto done;
@@ -642,18 +642,18 @@ bool cetta_module_value_v1_project(Arena *arena, Atom *source, Atom *ast,
     if (!atom_is_symbol(list, "LNil")) goto done;
     list = ast_list(args[2]);
     while (module_form_v1(list, "LCons", 2u)) {
-        Atom *node = list->expr.elems[1], *row[3];
-        if (ast_args(&work, node, "ProgTheoryDecl", row, 1u)) {
-            if (!ast_args(&work, row[0], "BaseTheoryDecl", row, 3u)) goto done;
-            Atom *fields[] = {name(&work, row[0]), project_rows(&work, row[1], 6u), builder(&work, row[2])};
+        Atom *node = list->expr.elems[1], *atom[3];
+        if (ast_args(&work, node, "ProgTheoryDecl", atom, 1u)) {
+            if (!ast_args(&work, atom[0], "BaseTheoryDecl", atom, 3u)) goto done;
+            Atom *fields[] = {name(&work, atom[0]), project_entries(&work, atom[1], 6u), builder(&work, atom[2])};
             Atom *theory = module_make_v1(arena, "ModuleTheoryV1", fields, 3u);
             for (size_t i = 0; i < theories.len; ++i)
                 if (theory && atom_eq(theories.items[i]->expr.elems[1], fields[0])) {
                     module_fail_v1(&work, "duplicate-theory", "A module cannot declare one theory name twice."); goto done;
                 }
             if (!module_push_v1(&work, &theories, theory)) goto done;
-        } else if (ast_args(&work, node, "ProgTheoryInst", row, 1u)) {
-            if (!module_push_v1(&work, &entries, builder(&work, row[0]))) goto done;
+        } else if (ast_args(&work, node, "ProgTheoryInst", atom, 1u)) {
+            if (!module_push_v1(&work, &entries, builder(&work, atom[0]))) goto done;
         } else {
             /* Other source programs remain explicitly available to later
              * consumers. The language-definition frontend never runs them. */
@@ -700,7 +700,7 @@ bool cetta_module_value_v1_finish_read(Arena *arena, Atom *source, Atom *result,
 typedef struct {
     ModuleWorkV1 w;
     Atom *owner;
-    ModuleValuesV1 path, rows;
+    ModuleValuesV1 path, entries;
     size_t cursor;
     bool reading;
 } ModuleOccurrenceWalk;
@@ -743,22 +743,22 @@ static Atom *walk_declaration(ModuleOccurrenceWalk *, Atom *);
 
 /* Compare meanings, not source-site numbers. The list macro label itself
  * includes its category: []{Nat} and []{Digit} are different keys. */
-static Atom *declaration_key(Atom *row, Atom **meaning) {
-    if (module_form_v1(row,"ModuleDeclarationV1",2u)) row=row->expr.elems[2];
-    if (module_form_v1(row,"ModuleCoreTermV1",1u) || module_form_v1(row,"ModuleCoreTypeV1",1u) ||
-        module_form_v1(row,"ModuleCoreRewriteV1",1u) || module_form_v1(row,"ModuleCoreEquationV1",1u))
-        row=row->expr.elems[1];
-    *meaning=row;
-    if (module_form_v1(row,"ModuleImportAsV1",2u)) return row->expr.elems[2];
-    if (module_form_v1(row,"ModuleTermV1",4u) || module_form_v1(row,"GrammarRuleV2",6u)) {
-        Atom *key=row->expr.elems[1];
+static Atom *declaration_key(Atom *atom, Atom **meaning) {
+    if (module_form_v1(atom,"ModuleDeclarationV1",2u)) atom=atom->expr.elems[2];
+    if (module_form_v1(atom,"ModuleCoreTermV1",1u) || module_form_v1(atom,"ModuleCoreTypeV1",1u) ||
+        module_form_v1(atom,"ModuleCoreRewriteV1",1u) || module_form_v1(atom,"ModuleCoreEquationV1",1u))
+        atom=atom->expr.elems[1];
+    *meaning=atom;
+    if (module_form_v1(atom,"ModuleImportAsV1",2u)) return atom->expr.elems[2];
+    if (module_form_v1(atom,"ModuleTermV1",4u) || module_form_v1(atom,"GrammarRuleV2",6u)) {
+        Atom *key=atom->expr.elems[1];
         if (module_string_v1(key) && !strcmp(key->ground.sval,"_")) return NULL;
         return key;
     }
-    if (module_form_v1(row,"ModuleRewriteV1",4u) || module_form_v1(row,"ScopedRewriteRuleV1",6u) ||
-        module_form_v1(row,"TypeDecl",2u) || module_form_v1(row,"ModuleImportFromV1",2u) ||
-        module_form_v1(row,"ModuleTheoryV1",3u)) return row->expr.elems[1];
-    if (module_form_v1(row,"ModuleExportV1",2u)) return row->expr.elems[2];
+    if (module_form_v1(atom,"ModuleRewriteV1",4u) || module_form_v1(atom,"ScopedRewriteRuleV1",6u) ||
+        module_form_v1(atom,"TypeDecl",2u) || module_form_v1(atom,"ModuleImportFromV1",2u) ||
+        module_form_v1(atom,"ModuleTheoryV1",3u)) return atom->expr.elems[1];
+    if (module_form_v1(atom,"ModuleExportV1",2u)) return atom->expr.elems[2];
     return NULL;
 }
 
@@ -814,7 +814,7 @@ Atom *module_declarations_v1(Arena *arena, Atom *presentation, uint32_t limit) {
 
 static bool occurrence_at_path(ModuleOccurrenceWalk *v, Atom *body) {
     Atom *coord = module_make_v1(v->w.arena, "module:at", v->path.items, v->path.len);
-    return module_push_v1(&v->w, &v->rows, module_make_v1(v->w.arena, v->owner->ground.sval,
+    return module_push_v1(&v->w, &v->entries, module_make_v1(v->w.arena, v->owner->ground.sval,
         (Atom *[]){coord,body}, 2u));
 }
 
@@ -826,12 +826,12 @@ static Atom *walk_field(ModuleOccurrenceWalk *v, Atom *field, bool nested) {
     for (;;) {
         Atom *item;
         if (v->reading) {
-            if (v->cursor == v->rows.len) break;
-            Atom *row=v->rows.items[v->cursor], *coord=row->expr.elems[1];
+            if (v->cursor == v->entries.len) break;
+            Atom *atom=v->entries.items[v->cursor], *coord=atom->expr.elems[1];
             if (!under_path(v, coord)) break;
             if (coord->expr.len != v->path.len + 2u ||
                 (uint64_t)coord->expr.elems[v->path.len+1u]->ground.ival != ordinal) goto done;
-            item=row->expr.elems[2]; ++v->cursor;
+            item=atom->expr.elems[2]; ++v->cursor;
         } else {
             if (atom_is_symbol(field,"LNil")) break;
             if (!module_form_v1(field,"LCons",2u)) goto done;
@@ -879,9 +879,9 @@ bool module_occurrences_v1(Arena *a, Atom *module, uint32_t limit, Atom **out, A
     ModuleOccurrenceWalk v={.w={.arena=a,.remaining=limit},.owner=module->expr.elems[2]};
     if (module_string_v1(v.owner) && strlen(v.owner->ground.sval)==atom_string_len(v.owner)) {
         Atom *root=walk_declaration(&v,module);
-        if (root && occurrence_at_path(&v,root)) *out=atom_expr(a,v.rows.items,(CettaExprLen)v.rows.len);
+        if (root && occurrence_at_path(&v,root)) *out=atom_expr(a,v.entries.items,(CettaExprLen)v.entries.len);
     }
-    module_clear_v1(&v.path); module_clear_v1(&v.rows);
+    module_clear_v1(&v.path); module_clear_v1(&v.entries);
     if (*out) return true;
     module_fail_v1(&v.w,"module-declarations","Invalid source module or declaration field.");
     *refusal=v.w.refusal; return false;
@@ -894,39 +894,39 @@ bool module_from_occurrences_v1(Arena *a, Atom *owner, Atom *const *atoms, size_
     if (!module_string_v1(owner) || strlen(owner->ground.sval)!=atom_string_len(owner)) goto done;
     bool historical=false;
     for (size_t i=0; i<count; ++i) {
-        Atom *row=atoms[i];
-        if (module_form_v1(row,owner->ground.sval,2u) && module_form_v1(row->expr.elems[1],"module:at",0u)
-            && module_form_v1(row->expr.elems[2],"ModuleValueV1",7u)) { historical=true;break; }
+        Atom *atom=atoms[i];
+        if (module_form_v1(atom,owner->ground.sval,2u) && module_form_v1(atom->expr.elems[1],"module:at",0u)
+            && module_form_v1(atom->expr.elems[2],"ModuleValueV1",7u)) { historical=true;break; }
     }
     if (!historical) return module_portable_from_occurrences_v1(a,owner,atoms,count,limit,out,refusal);
     for (size_t i=0; i<count; ++i) {
-        Atom *row=atoms[i];
-        if (!row || row->kind!=ATOM_EXPR || row->expr.len<2u ||
-            !atom_is_symbol(row->expr.elems[0],owner->ground.sval)) continue;
-        Atom *coord=row->expr.elems[1];
+        Atom *atom=atoms[i];
+        if (!atom || atom->kind!=ATOM_EXPR || atom->expr.len<2u ||
+            !atom_is_symbol(atom->expr.elems[0],owner->ground.sval)) continue;
+        Atom *coord=atom->expr.elems[1];
         if (coord->kind!=ATOM_EXPR || !coord->expr.len || !atom_is_symbol(coord->expr.elems[0],"module:at")) continue;
-        if (row->expr.len!=3u || coord->expr.len>MODULE_STRUCTURAL_DEPTH_V1+1u) goto done;
+        if (atom->expr.len!=3u || coord->expr.len>MODULE_STRUCTURAL_DEPTH_V1+1u) goto done;
         for (CettaExprIndex j=1u; j<coord->expr.len; ++j) {
             Atom *iota=coord->expr.elems[j];
             if (iota->kind!=ATOM_GROUNDED || iota->ground.gkind!=GV_INT || iota->ground.ival<0) goto done;
         }
-        if (!module_push_v1(&v.w,&v.rows,row)) goto done;
+        if (!module_push_v1(&v.w,&v.entries,atom)) goto done;
     }
-    qsort(v.rows.items,v.rows.len,sizeof(*v.rows.items),coordinate_order);
+    qsort(v.entries.items,v.entries.len,sizeof(*v.entries.items),coordinate_order);
     size_t kept=0;
-    for (size_t i=0;i<v.rows.len;++i) {
-        if (kept && !coordinate_order(&v.rows.items[kept-1],&v.rows.items[i])) {
-            if (!atom_eq(v.rows.items[kept-1]->expr.elems[2],v.rows.items[i]->expr.elems[2])) goto done;
-        } else v.rows.items[kept++]=v.rows.items[i];
+    for (size_t i=0;i<v.entries.len;++i) {
+        if (kept && !coordinate_order(&v.entries.items[kept-1],&v.entries.items[i])) {
+            if (!atom_eq(v.entries.items[kept-1]->expr.elems[2],v.entries.items[i]->expr.elems[2])) goto done;
+        } else v.entries.items[kept++]=v.entries.items[i];
     }
-    v.rows.len=kept; v.cursor=1u;
-    Atom *root=v.rows.items[0]->expr.elems[2];
+    v.entries.len=kept; v.cursor=1u;
+    Atom *root=v.entries.items[0]->expr.elems[2];
     if (module_form_v1(root,"ModuleValueV1",7u) && atom_eq(owner,root->expr.elems[2])) {
         Atom *loaded=walk_declaration(&v,root);
-        if (loaded && v.cursor==v.rows.len) *out=atom_deep_copy(a,loaded);
+        if (loaded && v.cursor==v.entries.len) *out=atom_deep_copy(a,loaded);
     }
 done:
-    module_clear_v1(&v.path); module_clear_v1(&v.rows);
+    module_clear_v1(&v.path); module_clear_v1(&v.entries);
     if (*out) return true;
     module_fail_v1(&v.w,"module-declarations","Malformed or conflicting source module declarations.");
     *refusal=v.w.refusal; return false;

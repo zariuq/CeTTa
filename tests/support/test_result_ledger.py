@@ -23,7 +23,7 @@ def record():
         evidence={'checks': dict(file='checks.json', sha256='c'*64)},
         qualifications=[dict(artifact='old', scope='full gate', status='passed', evidence=['checks']),
                         dict(artifact='new', scope='full gate', status='pending', evidence=[])],
-        results=[dict(id='duplicate-rows', task='two equal rows', observer='ordered_occurrences',
+        results=[dict(id='duplicate-atoms', task='two equal atoms', observer='ordered_occurrences',
             phase='query', quality='checked_samples', evidence=['checks'], comparison='matched',
             variants=[dict(name='baseline', artifact='old', correct='passed', trials=5,
                            contract_sha256='d'*64, metrics=dict(wall_s=2, peak_rss_mib=10)),

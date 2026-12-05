@@ -128,7 +128,7 @@ static void check_mutations(void) {
     assert(removed.items[0].rhs_plan->role == PETTA_PLAN_DATA);
     assert(saved.items[0].rhs_plan->role == PETTA_PLAN_STATIC_CALL);
 
-    /* Compact revalidated and newly appended rows together. */
+    /* Compact revalidated and newly appended atoms together. */
     add_atom(program, &space, prefix);
     add_atom(program, &space, prefix);
     add_atom(program, &space, future);

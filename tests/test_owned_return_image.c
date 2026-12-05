@@ -282,9 +282,9 @@ static void test_name_keys_and_resources(void) {
     CettaOwnedReturn failure = {
         .outcome = cetta_call_completed_value(atom_expr2(&source, space, unqualified)),
     };
-    CettaSharedReturnRow row = {.returned = &hidden};
-    assert(!cetta_shared_return_capture_image(&policy, &failure, &row));
-    assert(row.returned == &hidden && !row.owner && !row.release);
+    CettaSharedReturnEntry atom = {.returned = &hidden};
+    assert(!cetta_shared_return_capture_image(&policy, &failure, &atom));
+    assert(atom.returned == &hidden && !atom.owner && !atom.release);
     assert(resources->references == 2u && resources->retained == 2u && resources->released == 1u);
     arena_free(&source);
     release_resources(resources);

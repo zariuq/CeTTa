@@ -368,7 +368,7 @@ CettaProofNext cetta_proof_cursor_peek(CettaProofCursor *c,CettaProofBudget *bud
     if(c->finished)return CETTA_PROOF_END;
     if(c->pending) {
         if(!tick(budget))return CETTA_PROOF_PAUSED;
-        pending_view(c,out);return CETTA_PROOF_ROW;
+        pending_view(c,out);return CETTA_PROOF_ATOM;
     }
     for(;;) {
         if(!tick(budget))return CETTA_PROOF_PAUSED;
@@ -391,7 +391,7 @@ CettaProofNext cetta_proof_cursor_peek(CettaProofCursor *c,CettaProofBudget *bud
         ProofFrame *top=&c->frames[c->length-1u];
         if(top->node==0u) {
             if(c->token==UINT64_MAX)return CETTA_PROOF_CURSOR_INVALIDATED;
-            c->token++;c->pending=true;pending_view(c,out);return CETTA_PROOF_ROW;
+            c->token++;c->pending=true;pending_view(c,out);return CETTA_PROOF_ATOM;
         }
         if(top->edge==NO_EDGE) {
             c->length--;if(!c->length)c->active=false;continue;

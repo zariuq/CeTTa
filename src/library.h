@@ -207,10 +207,10 @@ typedef struct CettaLibraryContext {
     SpaceTheoryToken *transform_views;
     size_t transform_view_count;
     Arena transform_definitions;
-    Atom *transform_definition_rows;
+    Atom *transform_definition_atoms;
     bool transform_definitions_ready;
     SpaceReadToken transform_read;
-    CettaCount transform_scanned_rows;
+    CettaCount transform_scanned_atoms;
     bool transform_program_valid;
     char root_dir[4096];
     char working_dir[PATH_MAX];

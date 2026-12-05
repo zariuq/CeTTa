@@ -39,8 +39,8 @@
  * Propagates, and completed_outcomes_agree).  The first step meets every
  * match, by each rule's plan of no entry.  The step adds the atoms its matches
  * make that the store lacks; none: the store is the outcome.  With shortcuts
- * none every step meets every match; with them checked, both, and the atoms
- * they add compared.
+ * none every step meets every match; with them checked (or sampled, at the
+ * steps sampled), both, and the atoms they add compared.
  *
  * The states of the run are the stores after each step, as in the chain: the
  * run counts the first store and each store a step grows to, and spends one
@@ -561,16 +561,22 @@ static bool delta_loop(Explorer *x, const TcTerm *initial, size_t initials, TcOu
             *finished = true;
             break;
         }
-        TcShortcuts shortcuts = x->how.shortcuts;
-        if (!delta_step(x, shortcuts == TC_SHORTCUTS_NONE ? 0 : delta_lo)) return false;
-        if (shortcuts == TC_SHORTCUTS_CHECKED && delta_lo != 0) {   /* the step again, every match */
+        if (!delta_step(x, x->how.shortcuts == TC_SHORTCUTS_NONE ? 0 : delta_lo)) return false;
+        if (delta_lo != 0 && shortcut_compared(x, TC_SHORTCUT_DELTA_STEP)) {   /* the step again, every match */
             size_t n = x->next_len;
             TcTerm *by_delta = malloc((n ? n : 1) * sizeof *by_delta);
-            if (!by_delta) return false;
+            if (!by_delta) {
+                x->shortcut_uncovered[TC_SHORTCUT_DELTA_STEP]++;
+                return false;
+            }
             if (n) memcpy(by_delta, x->next, n * sizeof *by_delta);
             bool ok = delta_step(x, 0);
-            if (ok && (x->next_len != n || (n && memcmp(x->next, by_delta, n * sizeof *by_delta) != 0)))
+            if (!ok) x->shortcut_uncovered[TC_SHORTCUT_DELTA_STEP]++;
+            else if (x->next_len != n || (n && memcmp(x->next, by_delta, n * sizeof *by_delta) != 0)) {
+                x->shortcut_disagreements[TC_SHORTCUT_DELTA_STEP]++;
                 x->disagreed = true;
+            } else
+                x->shortcut_agreed[TC_SHORTCUT_DELTA_STEP]++;
             free(by_delta);
             if (!ok) return false;
         }

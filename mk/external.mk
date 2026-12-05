@@ -446,7 +446,7 @@ showcase-metamath-petta-memory-core: \
 		$(METAMATH_DIRECT_RUNTIME_LOCK_V1) \
 		$(METAMATH_DIRECT_RUNTIME_MANIFEST_V1) \
 		$(BIN)
-	@if [[ "$(ENABLE_PYTHON)" != 0 || "$(LIB_PROLOG_ENABLED)" != 0 ]]; then \
+	@if [[ "$(ENABLE_CPYTHON)" != 0 || "$(LIB_PROLOG_ENABLED)" != 0 ]]; then \
 		echo 'the direct PeTTa memory benchmark requires the C-only build'; \
 		exit 1; \
 	fi
@@ -680,7 +680,7 @@ showcase-metamath-set-mm:
 		showcase-metamath-set-mm-core
 
 showcase-metamath-set-mm-core: test-metamath-cogslt-langdef-v1
-	@if [[ "$(ENABLE_PYTHON)" != 0 || "$(LIB_PROLOG_ENABLED)" != 0 ]]; then \
+	@if [[ "$(ENABLE_CPYTHON)" != 0 || "$(LIB_PROLOG_ENABLED)" != 0 ]]; then \
 		echo 'the Metamath set.mm gate requires the C-only core build'; \
 		exit 1; \
 	fi
@@ -731,7 +731,7 @@ showcase-metamath-corpus-differential:
 showcase-metamath-corpus-differential-core: \
 		test-metamath-cogslt-langdef-v1 \
 		$(LANGDEF_IMPORT_VERDICT_DRIVER_V1)
-	@if [[ "$(ENABLE_PYTHON)" != 0 || "$(LIB_PROLOG_ENABLED)" != 0 ]]; then \
+	@if [[ "$(ENABLE_CPYTHON)" != 0 || "$(LIB_PROLOG_ENABLED)" != 0 ]]; then \
 		echo 'the Metamath corpus differential requires the C-only core build'; \
 		exit 1; \
 	fi
@@ -1496,9 +1496,11 @@ test-mm0-cogslt-term-environment-swi-compat-v1: \
 		MM0TermEnvironmentSWIAcceptedV1 \
 		MM0TermEnvironmentSWIPureTargetRefusedV1 \
 		MM0TermEnvironmentSWIDependentSignatureAcceptedV1; do \
-		rg -F -x -q "$$expected" "$$work/stdout"; \
+		rg -F -x -q "$$expected" "$$work/stdout" || \
+			{ echo "FAIL: SWI-PeTTa did not answer $$expected" >&2; exit 1; }; \
 	done; \
-	! rg -q 'Mismatch|partial|Error' "$$work/stdout"; \
+	! rg -q 'Mismatch|partial|Error' "$$work/stdout" || \
+		{ echo 'FAIL: the SWI-compatible MM0 term environment reported a mismatch, a partial answer or an error' >&2; exit 1; }; \
 	printf '%s\n' \
 		'(MM0TermEnvironmentSWICompatibilityV1Summary 3 0)'
 
@@ -2322,7 +2324,7 @@ qualify-json-projection-refinement-lean-v1:
 .PHONY: build-lang-compilers
 build-lang-compilers:
 	@set -eu; lean_root="$(METTAPEDIA_LEAN_ROOT)"; \
-	if test -z "$$lean_root"; then lean_root="$(abspath ../../Mettapedia/lean/mettapedia)"; fi; \
+	if test -z "$$lean_root"; then lean_root="$(METTAPEDIA_LEAN_AUTO_ROOT)"; fi; \
 	test -f "$$lean_root/lakefile.lean" || \
 		{ echo 'Set METTAPEDIA_LEAN_ROOT to the MeTTapedia Lean project' >&2; exit 2; }; \
 	python3 tools/build_lean_source_compilers.py --lean-root "$$lean_root" --output-dir runtime/lang

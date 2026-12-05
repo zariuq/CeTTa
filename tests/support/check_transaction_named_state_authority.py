@@ -62,7 +62,7 @@ CASES = (
 !(transaction (bind! fresh (new-state (pair state 41))))
 !(get-state fresh)
 """, ["true", "true", "(11)", "true", "(pair state 41)"]),
-    ("fresh outside owners survive failed transaction without its row writes",
+    ("fresh outside owners survive failed transaction without its atom writes",
      """!(bind! &saved (new-state 0))
 !(collapse (transaction (let $s (new-space)
   (let $_ (add-atom $s (key 11))

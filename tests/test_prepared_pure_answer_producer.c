@@ -2309,12 +2309,12 @@ static void test_temporary_space_cycles(void) {
         arena_init_detached(&reader);
         Space *left = make_temporary_space(&fixture, &values);
         Space *right = mode == 1u ? make_temporary_space(&fixture, &values) : left;
-        Atom *row = atom_expr(&values, (Atom *[]){
+        Atom *atom = atom_expr(&values, (Atom *[]){
             atom_symbol(&values, "edge"), atom_space(&values, right)}, 2u);
         if (mode == 8u)
-            row = atom_expr(&values, (Atom *[]){atom_symbol(&values, "="),
+            atom = atom_expr(&values, (Atom *[]){atom_symbol(&values, "="),
                 parse(&values, "(f)"), atom_space(&values, left)}, 3u);
-        assert(space_admit_atom(left, &values, row));
+        assert(space_admit_atom(left, &values, atom));
         if (mode == 8u)
             assert(space_equations_may_match_known_head(left,
                 parse(&values, "f")->sym_id));
@@ -2325,7 +2325,7 @@ static void test_temporary_space_cycles(void) {
         }
         AtomId id = space_get_atom_id_at(left, 0u);
         if (mode == 2u)
-            assert(space_admit_atom(left, &values, row));
+            assert(space_admit_atom(left, &values, atom));
         Space *pin_space = left;
         if (mode == 7u) {
             pin_space = make_temporary_space(&fixture, &values);
@@ -2335,7 +2335,7 @@ static void test_temporary_space_cycles(void) {
         Atom *view = mode == 4u
             ? term_universe_view_atom(&fixture.universe, &reader, id) : NULL;
         if (mode == 4u)
-            assert(view && atom_eq(view, row));
+            assert(view && atom_eq(view, atom));
         if (mode == 5u)
             assert(term_universe_add_root_provider(&fixture.universe,
                 resource_cycle_root, &id));

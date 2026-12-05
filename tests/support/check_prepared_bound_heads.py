@@ -207,7 +207,7 @@ HE_NATIVE_OBSERVERS = [
 # Held arguments: a body returns a parameter declared Atom, wraps it, binds
 # it, or returns it under another range.  (f a) reduces, so a held (f a)
 # that is evaluated answers 5.  Under an Atom range the body comes back as
-# written in both reference dialects, so those rows answer as the HE lane;
+# written in both reference dialects, so those atoms answer as the HE lane;
 # under the others Prime evaluates the body without demanding the fields of
 # a constructor, which HE evaluates, and only the routes are compared.
 PRIME_PRELUDE = """\

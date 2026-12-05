@@ -129,8 +129,8 @@ test-native-kernel-reference: $(KERNEL_BUILD)/test_reference
 
 $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE): | check-native-kernel-components
 
-$(KERNEL_BUILD)/test_transform_errors: tests/test_kernel_transform_errors.c src/transform_core.c $(KERNEL_MATCH_SRC) $(BUILD_CONFIG_HEADER)
-	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/transform_core.c $(KERNEL_MATCH_SRC) $(LDFLAGS)
+$(KERNEL_BUILD)/test_transform_errors: tests/test_kernel_transform_errors.c src/transform_core.c $(CHECKED_SRC) $(KERNEL_MATCH_SRC) $(BUILD_CONFIG_HEADER)
+	$(CC) $(CPPFLAGS) -DCETTA_TEST_HOOKS=1 -DCETTA_RUNTIME_STATS_IMPL=1 $(CFLAGS) -UNDEBUG -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $< src/transform_core.c $(CHECKED_SRC) $(KERNEL_MATCH_SRC) $(LDFLAGS)
 .PHONY: test-kernel-transform-errors
 test-kernel-transform-errors: $(KERNEL_BUILD)/test_transform_errors
 	@$<

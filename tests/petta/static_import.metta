@@ -1,15 +1,15 @@
 ; static-import! loads a data file as SWI-PeTTa's importer does, from its
-; .qlf, else its .pl, else its .metta converted to both, and its rows join
+; .qlf, else its .pl, else its .metta converted to both, and its atoms join
 ; the space they name.  The gate runs this twice in a fresh directory: cold,
 ; converting the .metta, and warm, loading the .qlf that made.
 !(import! &self (library lib_import))
 
-; A plain symbol names a space, created by its first rows; each row counts.
+; A plain symbol names a space, created by its first atoms; each atom counts.
 !(static-import! facts fixtures/static_import_edges)
 !(sort-atom (collapse (match facts (edge $x $y) ($x $y))))
 !(sort-atom (collapse (get-atoms facts)))
 
-; The rows are static data: adding or removing a row of their length is
+; The atoms are static data: adding or removing an atom of their length is
 ; refused as the reference's static predicate refuses it; other lengths
 ; are free.
 !(catch (add-atom facts (edge c d)))
@@ -23,7 +23,7 @@
 !(sort-atom (collapse (match facts (edge $x $y) ($x $y))))
 !(collapse (match others (edge $x $y) ($x $y)))
 
-; Strings, numbers and nested rows keep their values.
+; Strings, numbers and nested atoms keep their values.
 !(static-import! things fixtures/static_import_values)
 !(collapse (match things (item $s $n $f) ($s $n $f)))
 !(sort-atom (collapse (match things (pair $l $r) ($l $r))))
@@ -40,7 +40,7 @@
 !(sort-atom (collapse (match triples (edge $x $y $z) ($x $y $z))))
 
 ; A .pl file is consulted as it is, its library directives included; the
-; rows are the facts of the predicates it defines, none of a library's.
+; atoms are the facts of the predicates it defines, none of a library's.
 !(static-import! kb fixtures/static_import_library)
 !(sort-atom (collapse (match kb (edge $x $y) ($x $y))))
 !(sort-atom (collapse (get-atoms kb)))

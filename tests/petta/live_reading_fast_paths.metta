@@ -157,3 +157,13 @@
 (= (last26) 3)
 !(Destination (let $u (add-atom &self (= (first26) (add-atom &self (= (middle26) 5))))
                 (let (Pair $a $b $c) (Pair (first26) (middle26) (last26)) $b)))
+
+; A run-time translation decides at once only the parts reached before any
+; goal of the term runs.  A part a goal precedes is decided when it is
+; reached, even when an earlier translation found that same value call-free.
+(= (wrap27 $x) $x)
+!(let $d (box27 (late27))
+   (let $a (eval (wrap27 $d))
+     (CertifiedBehind (eval (let $u (add-atom &self (= (late27) 9)) $d)))))
+!(Front (eval (pair28 (late28) (add-atom &self (= (late28) 8)))))
+!(AfterGoal (eval (pair29 (add-atom &self (= (late29) 9)) (late29))))

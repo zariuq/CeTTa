@@ -334,11 +334,11 @@ TmProgram *tm_program(CettaLibraryContext *context, Space *space) {
         !abt_signature_add_fixed(&program->binders,
             symbol_intern_cstr(g_symbols, "lam"), 1, body_depth)) goto fail;
     program->token = token;
-    CettaCount rows = space_view_length64(space);
-    for (CettaIndex i = 0; i < rows; ++i) {
-        Atom *row = space_view_get_at64(space, i);
-        if (!row || row->kind != ATOM_EXPR || row->expr.len != 3 || !tm_named(row->expr.elems[0], ":")) continue;
-        Atom *owned = atom_deep_copy(&program->arena, row);
+    CettaCount occurrence_count = space_view_length64(space);
+    for (CettaIndex i = 0; i < occurrence_count; ++i) {
+        Atom *atom = space_view_get_at64(space, i);
+        if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != 3 || !tm_named(atom->expr.elems[0], ":")) continue;
+        Atom *owned = atom_deep_copy(&program->arena, atom);
         if (!owned) goto fail;
         Atom *type = owned->expr.elems[2];
         if (!admit_declaration(program, owned->expr.elems[1], type)) goto fail;

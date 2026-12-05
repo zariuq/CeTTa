@@ -20,23 +20,23 @@
 !(add-atom &idx (tag d blue))
 
 !(assertEqualToResult
-  (let $rows
+  (let $atoms
     (collapse
       (match &idx (edge $x b)
         (match &idx (tag $x red)
           (joined $x))))
-    (size-atom $rows))
+    (size-atom $atoms))
   (8))
 
 ; The identical second query must reuse its alpha-canonical plan and access
 ; paths rather than rescanning or rebuilding the counted store.
 !(assertEqualToResult
-  (let $rows
+  (let $atoms
     (collapse
       (match &idx (edge $left b)
         (match &idx (tag $left red)
           (joined $left))))
-    (size-atom $rows))
+    (size-atom $atoms))
   (8))
 
 ; Strict size over collapse is a lawful COUNT consumer. The indexed lane
@@ -60,12 +60,12 @@
 !(add-atom &idx (tag e red))
 !(remove-atom &idx (tag c red))
 !(assertEqualToResult
-  (let $rows
+  (let $atoms
     (collapse
       (match &idx (edge $person b)
         (match &idx (tag $person red)
           (joined $person))))
-    (size-atom $rows))
+    (size-atom $atoms))
   (8))
 
 !(add-atom &idx (pair a a))

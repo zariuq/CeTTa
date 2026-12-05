@@ -10,9 +10,7 @@ import tempfile
 import time
 
 CETTA = sys.argv[1] if len(sys.argv) > 1 else "./cetta"
-CPYTHON = sys.argv[2] if len(sys.argv) > 2 else (
-    "/home/aimama/aihub/scratch/cc-python-lang-20261113/cpython-3.15.2/bin/python3.15"
-)
+CPYTHON = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("CPYTHON", "python3")
 
 WORKLOADS = [
     ("empty", "pass\n"),

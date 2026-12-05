@@ -126,7 +126,7 @@
        (LCons ($n (case (gslt:find-binding $n $bindings) (((some (binding $x $ns $sorts $r)) $sorts) (none LNil))))
          (gslt:dependencies-of $rest $bindings))))))
 ; The first site on the left supplies the dependency order for both
-; kinds of row; a failed occurrence lookup does not yield a declaration.
+; kinds of atom; a failed occurrence lookup does not yield a declaration.
 (= (gslt:core-declaration $terms (equation $n $c $ps $l $r $b)) (gslt:binding-spec $terms $c $l $r))
 (= (gslt:core-declaration $terms (rewrite $n $c $ps $l $r $b)) (gslt:binding-spec $terms $c $l $r))
 (= (gslt:binding-spec $terms $c $l $r) (gslt:side-spec $terms $c $l $r LNil))
@@ -312,7 +312,7 @@
        (and (gslt:binder-free-list $args)
             (and (gslt:closed-inputs $l (gslt:names-list $args)) (gslt:declared-step-premises $l $ps))))
       ($other False))))
-; Binder-free source rows need no dependency declaration. Other rewrites
+; Binder-free source atoms need no dependency declaration. Other rewrites
 ; use the typed declaration at their two sides, or an affirmative capture
 ; check that also accounts for the sites introduced by premises.
 (= (gslt:rewrite-binding $lang $n $c $ps $l $r)

@@ -7,20 +7,20 @@
 
 /* Private adapter, available only in the evaluator's test-hook build. */
 extern bool cetta_test_transaction_state_views(Space *, Arena *, int64_t[8]);
-#include "proof_row.h"
+#include "proof_atom.h"
 #include "fallible_alloc.h"
 
 bool cetta_test_refuse_proof_materialization;
 unsigned cetta_test_refused_proof_materializations;
-CettaProofRowStatus __real_cetta_proof_row_materialize(TermUniverse *, const CettaProofRowLayout *,
-    const CettaProofWord *, CettaProofRowRetain, void *, AtomId *, CettaProofRowWork *);
-CettaProofRowStatus __wrap_cetta_proof_row_materialize(TermUniverse *u, const CettaProofRowLayout *layout,
-    const CettaProofWord *word, CettaProofRowRetain retain, void *ctx, AtomId *out, CettaProofRowWork *work) {
+CettaProofAtomStatus __real_cetta_proof_atom_materialize(TermUniverse *, const CettaProofAtomLayout *,
+    const CettaProofWord *, CettaProofAtomRetain, void *, AtomId *, CettaProofAtomWork *);
+CettaProofAtomStatus __wrap_cetta_proof_atom_materialize(TermUniverse *u, const CettaProofAtomLayout *layout,
+    const CettaProofWord *word, CettaProofAtomRetain retain, void *ctx, AtomId *out, CettaProofAtomWork *work) {
     if (cetta_test_refuse_proof_materialization) {
         ++cetta_test_refused_proof_materializations;
-        return CETTA_PROOF_ROW_CAPACITY;
+        return CETTA_PROOF_ATOM_CAPACITY;
     }
-    return __real_cetta_proof_row_materialize(u, layout, word, retain, ctx, out, work);
+    return __real_cetta_proof_atom_materialize(u, layout, word, retain, ctx, out, work);
 }
 #include "seal.h"
 #include "library.h"
@@ -322,7 +322,7 @@ int main(void) {
         assert(cetta_test_foreign_snapshot_universe(&root, true, persistent));
     }
     assert(cetta_test_foreign_snapshot_universe(&root, true, 2u));
-    puts("PASS: snapshots, persistent copies and real bind publication retain foreign term storage through copied wrappers and final row teardown");
+    puts("PASS: snapshots, persistent copies and real bind publication retain foreign term storage through copied wrappers and final atom teardown");
     puts("PASS: publication preserves Space/capture owners and independent State identities through the final reader release");
     space_free(&root);
     term_universe_free(&universe);

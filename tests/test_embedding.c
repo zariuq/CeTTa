@@ -43,7 +43,7 @@ static void *independent(void *opaque) {
     cetta_atom_t *answer = NULL;
     assert(cetta_embed_result_get(result, 0, &answer) == CETTA_OK);
     cetta_embed_result_release(result);
-    result = run(engine, "(row 1 first) (row 2 second) !(match &self (row $i $v) ($i $v))");
+    result = run(engine, "(atom 1 first) (atom 2 second) !(match &self (atom $i $v) ($i $v))");
     assert(cetta_embed_result_count(result) == 2);
     cetta_embed_result_release(result);
     for (unsigned i = 0; i < 20; ++i) {
@@ -226,12 +226,12 @@ static void public_spaces(void) {
     cetta_engine_t *engine = NULL, *foreign = NULL;
     assert(cetta_embed_engine_new(NULL, &engine) == CETTA_OK);
     assert(cetta_embed_engine_new(NULL, &foreign) == CETTA_OK);
-    cetta_result_t *definitions = run(engine, "(= (row $x) (add-atom &self executed))");
+    cetta_result_t *definitions = run(engine, "(= (atom $x) (add-atom &self executed))");
     cetta_embed_result_release(definitions);
     cetta_space_t *space = NULL, *alias = NULL;
     assert(cetta_embed_space_new(engine, &space) == CETTA_OK);
     cetta_atom_t *fact = NULL, *pattern = NULL, *space_atom = NULL;
-    const char *source = "(row 42)";
+    const char *source = "(atom 42)";
     assert(cetta_embed_parse(engine, source, strlen(source), &fact) == CETTA_OK);
     assert(cetta_embed_space_add_atom(space, fact) == CETTA_OK);
     assert(cetta_embed_space_add_atom(space, fact) == CETTA_OK);
@@ -241,7 +241,7 @@ static void public_spaces(void) {
     assert(cetta_embed_space_from_atom(foreign, space_atom, &alias) == CETTA_FOREIGN_ENGINE);
     assert(!alias);
     assert(cetta_embed_space_from_atom(engine, space_atom, &alias) == CETTA_OK);
-    assert(cetta_embed_parse(engine, "(row $x)", 8, &pattern) == CETTA_OK);
+    assert(cetta_embed_parse(engine, "(atom $x)", 8, &pattern) == CETTA_OK);
     cetta_query_t *query = NULL;
     assert(cetta_embed_space_match(space, pattern, NULL, NULL, &query) == CETTA_OK);
     cetta_embed_space_release(space);
@@ -307,7 +307,7 @@ static void public_spaces(void) {
     cetta_embed_engine_close(engine);
     cetta_embed_engine_release(engine);
     cetta_embed_engine_release(foreign);
-    formatted(answer, "(row 42)");
+    formatted(answer, "(atom 42)");
     cetta_embed_atom_release(answer);
     cetta_embed_atom_release(bindings);
 }

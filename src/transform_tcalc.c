@@ -1,4 +1,5 @@
 #include "transform_tcalc.h"
+#include "checked.h"
 #include "native/kernel/kernel.h"
 #include "../native/tcalc/tcalc_core.h"
 #include "space_match_scan.h"
@@ -532,10 +533,10 @@ static TcStoreStatus tftc_next(void *raw, TcOccurrence *out) {
         return TC_STORE_END;
     if (ctx->firing->spend && !ctx->firing->spend(ctx->firing->context, 1u))
         return TC_STORE_INTERRUPTED;
-    SpaceMatchScanRow read;
-    SpaceMatchScanStep step = space_match_scan_next_row(&cursor->scan, &read);
+    SpaceMatchScanOccurrence read;
+    SpaceMatchScanStep step = space_match_scan_next_occurrence(&cursor->scan, &read);
     if (step == SPACE_MATCH_SCAN_END) return TC_STORE_END;
-    if (step != SPACE_MATCH_SCAN_ROW) return TC_STORE_INVALIDATED;
+    if (step != SPACE_MATCH_SCAN_OCCURRENCE) return TC_STORE_INVALIDATED;
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_SCAN_OCCURRENCE);
     CettaIndex position = read.index;
     SpaceReadToken token = space_match_scan_read(&cursor->scan);
@@ -548,7 +549,7 @@ static TcStoreStatus tftc_next(void *raw, TcOccurrence *out) {
             return TC_STORE_READY;
         }
     }
-    Atom *atom = space_match_scan_row_stored(&cursor->scan, read);
+    Atom *atom = space_match_scan_occurrence_stored(&cursor->scan, read);
     if (!atom || !tftc_grow((void **)&ctx->occurrences, &ctx->occurrence_capacity,
                              ctx->occurrence_length + 1u, sizeof(*ctx->occurrences)))
         return TC_STORE_NO_MEMORY;
@@ -1169,7 +1170,7 @@ CettaTransformOutcome cetta_transform_tcalc_decide(void *unused, Arena *arena,
         const CettaTransformFiring *firing, Atom **error) {
     if (cetta_kernel_requested() == CETTA_KERNEL_X86 || cetta_transform_tcalc_terms())
         return tftc_terms_decide(unused, arena, firing, error);
-    bool compare_carriers = cetta_transform_tcalc_checking();
+    bool compare_carriers = CETTA_CHECK_ACTIVE(CETTA_CHECK_TRANSFORM_TCALC);
     *error = NULL;
     Explorer x = {.store = {.arena = arena, .firing = firing}, .outcome = CETTA_TRANSFORM_NONE};
     bool initialized = false;
@@ -1259,11 +1260,17 @@ done:
         if (firing->principal && !tftc_witnesses_current(firing) && checked != CETTA_TRANSFORM_ERROR) {
             result = CETTA_TRANSFORM_DECLINED;
         } else if (checked != result) {
+            cetta_check_disagree(CETTA_CHECK_TRANSFORM_TCALC, CETTA_CHECK_POINT_TRANSFORM_TCALC_CARRIER);
             result = CETTA_TRANSFORM_ERROR;
             x.store.error = checked == CETTA_TRANSFORM_ERROR ? reference_error
                 : atom_error(arena, firing->publication,
                     atom_symbol(arena, "TransformProtocolCarrierMismatch"));
+        } else {
+            cetta_check_agree(CETTA_CHECK_TRANSFORM_TCALC, CETTA_CHECK_POINT_TRANSFORM_TCALC_CARRIER);
         }
+    } else if (compare_carriers && (x.store.no_memory || result == CETTA_TRANSFORM_INTERRUPTED)) {
+        cetta_check_uncovered(CETTA_CHECK_TRANSFORM_TCALC, CETTA_CHECK_POINT_TRANSFORM_TCALC_CARRIER,
+                              CETTA_CHECK_CAUSE_RESOURCE);
     }
     tftc_close_all(&x.store);
     if (firing->principal && result != CETTA_TRANSFORM_ERROR && !tftc_witnesses_current(firing))
@@ -1274,5 +1281,10 @@ done:
                 x.store.error ? x.store.error : atom_symbol(arena, "OutOfMemory"));
     if (initialized) bindings_builder_free(&x.matching);
     free(x.store.locations); free(x.store.cursors); free(x.store.occurrences); free(x.store.selected);
+#ifdef CETTA_MUTATION_TRANSFORM_TCALC_ANSWERS_NONE
+    /* The negative control of the admission check (test-transform-tcalc-admission-mutation):
+     * the protocol answers no firing for a footprint it admits. */
+    if (result == CETTA_TRANSFORM_FIRED) result = CETTA_TRANSFORM_NONE;
+#endif
     return result;
 }

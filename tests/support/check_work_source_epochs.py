@@ -15,7 +15,7 @@ PROGRAM = r'''
 !(let* (($source (new-space)) ($other (new-space)) ($epoch (work:source-epoch $source)))
    (println! (SourceEpochCase 0 (work:source-status $source $epoch) (work:source-status $other $epoch))))
 !(let* (($source (new-space)) ($epoch (work:source-epoch $source))
-         ($added (add-atom $source (row 1))))
+         ($added (add-atom $source (atom 1))))
    (println! (SourceEpochCase 1 (work:source-status $source $epoch)
      (work:source-status $source (work:source-epoch $source)))))
 !(println! (SourceEpochCase 2 (work:source-epoch not-a-source)))

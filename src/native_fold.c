@@ -88,14 +88,14 @@ static bool native_fold_one_equation(
     Space *space, SymbolId head, Atom **body,
     VarId *accumulator, VarId *item) {
     size_t found = 0u;
-    /* The scan reads one space's rows: a module space's imports could add
+    /* The scan reads one space's occurrences: a module space's imports could add
        an equation for the head. */
     if (!space || !body || !accumulator || !item ||
         space_has_dependencies(space))
         return false;
-    CettaCount rows = space_length64(space);
-    for (CettaIndex row = 0u; row < rows; row++) {
-        Atom *fact = space_get_at64(space, row);
+    CettaCount occurrence_count = space_length64(space);
+    for (CettaIndex slot = 0u; slot < occurrence_count; slot++) {
+        Atom *fact = space_get_at64(space, slot);
         Atom *lhs = NULL;
         Atom *left = NULL;
         Atom *right = NULL;
@@ -513,7 +513,7 @@ static CettaNativeFoldRoute native_fold_route(
     if (!native_fold_column_of(patterns, pattern_count, templ->var_id,
                              &column_pattern, &column))
         return CETTA_NATIVE_FOLD_DECLINED;
-    /* A join's rows arrive without the authored order: only a consumer that
+    /* A join's occurrences arrive without the authored order: only a consumer that
      * observes the occurrence bag may read them. */
     if (contract.algebra != CETTA_OBSERVATION_ALGEBRA_COMMUTATIVE_FOLD)
         return CETTA_NATIVE_FOLD_DECLINED;

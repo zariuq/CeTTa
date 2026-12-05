@@ -178,11 +178,11 @@ int main(void) {
               &cetta_mm2_gslt_profile_v1, &arena,
               "(goal (Mammal Lassie)) "
               "(kb rule (-> (Dog $x) (Mammal $x))) "
-              "(exec (0 open-row) "
+              "(exec (0 open-fact) "
               "  (, (goal $c) (kb rule (-> $p $c))) "
               "  (O (+ (goal $p)) (+ (pending $p $c)) (- (goal $c))))",
               8u, &result),
-          "variable-bearing support row executes");
+          "variable-bearing support atom executes");
     CHECK(result_contains(&result, parse_one(&arena, "(goal (Dog Lassie))")) &&
               result_contains(
                   &result,
@@ -190,15 +190,15 @@ int main(void) {
                             "(pending (Dog Lassie) (Mammal Lassie))")) &&
               !result_contains(
                   &result, parse_one(&arena, "(goal (Mammal Lassie))")),
-          "stored variables unify bidirectionally with the query row");
+          "stored variables unify bidirectionally with the query atom");
     cetta_gslt_support_transform_result_free_v1(&result);
 
     CHECK(run_text(
               &cetta_mm2_gslt_profile_v1, &arena,
               "(p $z) "
-              "(exec (0 fresh-row) (, (p a) (p b)) (, (independent)))",
+              "(exec (0 fresh-atom) (, (p a) (p b)) (, (independent)))",
               8u, &result),
-          "reused open support row executes");
+          "reused open support atom executes");
     CHECK(result_contains(&result, parse_one(&arena, "(independent)")),
           "each relational use freshens stored variables independently");
     cetta_gslt_support_transform_result_free_v1(&result);
@@ -241,7 +241,7 @@ int main(void) {
               result_contains(&result, parse_one(&arena, "(greatest c)")) &&
               !result_contains(&result, parse_one(&arena, "(least b)")) &&
               !result_contains(&result, parse_one(&arena, "(greatest b)")),
-          "head and tail select structural extrema after staging all rows");
+          "head and tail select structural extrema after staging all atoms");
     cetta_gslt_support_transform_result_free_v1(&result);
 
     CHECK(run_text(
@@ -311,7 +311,7 @@ int main(void) {
           "declared pure operation with invalid data executes safely");
     CHECK(result.steps == 1u && !result_has_head(&result, "exec") &&
               !result_has_head(&result, "bad"),
-          "invalid pure data yields no row without becoming a runtime fault");
+          "invalid pure data yields no atom without becoming a runtime fault");
     cetta_gslt_support_transform_result_free_v1(&result);
 
     CHECK(run_text(

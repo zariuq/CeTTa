@@ -135,7 +135,7 @@ def helper_control(cetta, output):
     exports = [form for form in forms if isinstance(form, list) and form and form[0] == 'MILHelperExport']
     assert len(exports) == 1 and exports[0][4:6] == ['true', 'true'], exports
     export = exports[0]
-    text = bytes(int(row[1]) for row in export[6][3]).decode()
+    text = bytes(int(fact[1]) for fact in export[6][3]).decode()
     definition = parse_forms(text)[0]
     assert definition[:1] == ['='] and definition[1] == ['ic-learned:mil', '$p0'], definition
     # The background definition is emitted by native IC in this invocation,
@@ -241,13 +241,13 @@ def main():
                     f'({function} {bias} {sexpr(skeleton)}{suffix}))))')
         expected.append(reference(skeleton, target, declarations, primitives))
         if target is not None and not immutable:
-            rows = [['MIL.TypeRow', name, ['MIL.Rel', sort(source), sort(result)]]
+            facts = [['MIL.TypeFact', name, ['MIL.Rel', sort(source), sort(result)]]
                     for name, source, result in declarations]
             fields = '()'
             builders = []
-            for position, row in enumerate(reversed(rows)):
+            for position, fact in enumerate(reversed(facts)):
                 name = f'$mil-immutable-tail-{position}'
-                builders.append(f'({name} (cons-atom {sexpr(row)} {fields}))')
+                builders.append(f'({name} (cons-atom {sexpr(fact)} {fields}))')
                 fields = name
             vocabulary = f'(MIL.TypeVocabulary {fields})'
             if builders:
@@ -293,10 +293,10 @@ def main():
     forms = run(args.cetta, args.lang, text, args.output/'skeletons.metta')
     actual = [form for form in forms if isinstance(form, list) and form and form[0] == 'MILSkeletonCase']
     errors = []
-    for i, (wanted, row) in enumerate(itertools.zip_longest(expected, actual)):
+    for i, (wanted, fact) in enumerate(itertools.zip_longest(expected, actual)):
         got = Counter(sexpr(normalized(value) if args.lang == 'prime' else value)
-                      for value in row[2]) if row is not None else None
-        if wanted != got or (row is not None and row[1] != str(i)):
+                      for value in fact[2]) if fact is not None else None
+        if wanted != got or (fact is not None and fact[1] != str(i)):
             errors.append({'case': i, 'wanted': wanted, 'actual': got})
     helper = None if args.skip_helper or errors else helper_control(args.cetta, args.output)
     result = {'passed': not errors, 'checks': len(expected), 'observations': len(actual),

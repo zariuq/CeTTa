@@ -231,12 +231,27 @@ bool tc_program_flat(const TcProgram *program, char *why, size_t why_size);
  * (tc_outcomes_shortcuts_disagreed), and computes every successor also in
  * full: every atom listed, resolved and put in canonical form, compared with
  * the successor the shared store reaches by changing only the atoms that left
- * and arrived. */
+ * and arrived.  Sampled takes the shortcuts and compares as checked does at
+ * the first observation of each kind (TcShortcutPoint) and then at every n-th
+ * of a run, n the interpretation's shortcut_period; the outcomes are the full
+ * computation's wherever it ran. */
 typedef enum {
     TC_SHORTCUTS_TAKEN,
     TC_SHORTCUTS_NONE,
     TC_SHORTCUTS_CHECKED,
+    TC_SHORTCUTS_SAMPLED,
 } TcShortcuts;
+
+/* The observations a comparison of shortcuts makes: a successor looked up (the
+ * second order of an independent pair) against the one computed; a successor
+ * state built by changing the atoms that left and arrived against the one
+ * built in full; a step by delta against the step meeting every match. */
+typedef enum {
+    TC_SHORTCUT_SUCCESSOR,
+    TC_SHORTCUT_STATE,
+    TC_SHORTCUT_DELTA_STEP,
+    TC_SHORTCUT_POINTS
+} TcShortcutPoint;
 
 /* Not part of the interpretation either: where the atoms of fixed terms of
  * the state being expanded are read.  The exploration's states, their
@@ -298,6 +313,8 @@ typedef struct {
                                the first; rotating, the n-th at the n-th step,
                                counted round                                  */
     TcShortcuts shortcuts;  /* not an axis: how successors are found          */
+    uint32_t shortcut_period;   /* shortcuts sampled: compared at one
+                               observation in this many (0 or 1: each)        */
     const TcViewOps *view;  /* not an axis: the store the state expanded is
                                read from (above); NULL: the explorer's own
                                maps                                           */
@@ -382,9 +399,16 @@ bool tc_outcomes_cyclic(const TcOutcomes *outcomes);
 /* backend x86-flat: true when the decider gave no verdict on a firing (or the
  * interpretation was not one it decides); the outcomes are then incomplete. */
 bool tc_outcomes_decider_failed(const TcOutcomes *outcomes);
-/* Shortcuts checked: true when a shortcut found a successor other than the
- * full computation's (the outcomes are the full computation's). */
+/* Shortcuts checked or sampled: true when a shortcut found a successor other
+ * than the full computation's (the outcomes are the full computation's), or
+ * the full computation of a successor compared ran out of memory. */
 bool tc_outcomes_shortcuts_disagreed(const TcOutcomes *outcomes);
+/* Shortcuts checked or sampled: at each kind of observation, the comparisons
+ * that agreed, that disagreed, and that were not made because the full
+ * computation ran out of memory (never an agreement). */
+uint64_t tc_outcomes_shortcuts_agreed(const TcOutcomes *outcomes, TcShortcutPoint point);
+uint64_t tc_outcomes_shortcuts_disagreements(const TcOutcomes *outcomes, TcShortcutPoint point);
+uint64_t tc_outcomes_shortcuts_uncovered(const TcOutcomes *outcomes, TcShortcutPoint point);
 
 /* ---- A firing decided over a host's store ----------------------------------
  * The seam agreed with transform's owner (header v2, sha256 92d8e0b0...):

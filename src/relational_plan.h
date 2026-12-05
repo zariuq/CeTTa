@@ -7,7 +7,7 @@
 /* A prepared finite ground relation view. Keys borrow immutable coordinates
  * from one TermUniverse generation; tuple records own their key vectors and
  * physical occurrence ordinals. Complete cardinality retains only variables
- * shared between factors; repeated private variables remain row constraints.
+ * shared between factors; repeated private variables remain tuple constraints.
  * Preparation and execution require the same
  * serialized Space read contract as the ordinary native matcher. */
 typedef struct CettaRelationalPlan CettaRelationalPlan;
@@ -49,7 +49,7 @@ typedef struct {
     size_t variable_count;
     size_t source_variable_count;
     /* SIZE_MAX when no factor contains every retained coordinate. A covering
-     * factor bounds all surviving binding prefixes by its physical rows. */
+     * factor bounds all surviving binding prefixes by its physical occurrences. */
     size_t covering_factor;
     /* Owned buffer payloads, including spare capacity. The preparation
      * allowance also covers overlapping reallocations and sorting buffers.
@@ -58,7 +58,7 @@ typedef struct {
     size_t retained_bytes;
     size_t preparation_peak_bytes;
     uint64_t input_occurrences;
-    uint64_t scanned_rows;
+    uint64_t scanned_tuples;
 } CettaRelationalPlanInfo;
 
 typedef struct {
@@ -99,13 +99,13 @@ bool cetta_relational_patterns_cyclic(Atom *const *patterns, size_t count,
 size_t cetta_relational_plan_variable_index(
     const CettaRelationalPlan *plan, VarId id);
 /* One solution of an enumeration: VALUES assigns each plan variable, in the
- * plan's order, and WEIGHT counts the row combinations that give it,
- * duplicate rows included.  False stops the enumeration. */
+ * plan's order, and WEIGHT counts the tuple combinations that give it,
+ * duplicate tuples included.  False stops the enumeration. */
 typedef bool (*CettaRelationalVisit)(void *context, const AtomId *values,
                                      uint64_t weight);
 /* Visit each solution of a plan prepared with ADMIT_ENUMERATION once, with
  * its weight; COUNT_OUT receives the sum of the weights.  The plan holds the
- * rows it was prepared from, so the visitor may change the space without
+ * tuples it was prepared from, so the visitor may change the space without
  * changing the solutions still to come.  False when the plan is stale at the
  * start, a weight overflows, or the visitor stops; the visitor may then have
  * seen some solutions. */
@@ -118,7 +118,7 @@ bool cetta_relational_plan_enumerate(
  * unchanged. Free releases one handle and needs no live Space or universe. */
 bool cetta_relational_plan_retain(const CettaRelationalPlan *plan);
 /* Free needs no live Space or universe. Preparation never publishes atoms,
- * rows, bindings or a user-visible prefix. */
+ * tuples, bindings or a user-visible prefix. */
 void cetta_relational_plan_free(CettaRelationalPlan *plan);
 
 #endif

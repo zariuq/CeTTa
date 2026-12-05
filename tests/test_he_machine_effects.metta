@@ -15,7 +15,7 @@
 (= (seq $k) (let* (($a (add-atom &self (B $k))) ($b (remove-atom &self (B $k)))) (done $a $b)))
 !(seq 1)
 !(collapse (match &self (B $k) $k))
-; A conjunction pattern, rows taken before any template runs.
+; A conjunction pattern, atoms taken before any template runs.
 (C 1 one) (C 2 two) (D one 10) (D two 20)
 (= (join $k) (match &self (, (C $k $n) (D $n $v)) $v))
 !(join 2)
@@ -23,7 +23,7 @@
 !(let $answers (move-all) (sort-atom $answers))
 !(collapse (match &self (C $k $n) $k))
 !(let $answers (collapse (match &self (E $k $n) $k)) (sort-atom $answers))
-; An odd-even sort pass over the space, as the sort rows.
+; An odd-even sort pass over the space, as the sort atoms.
 (V 0 30) (V 1 10) (V 2 20)
 (next 0 1) (next 1 2)
 (= (swap $i $x $j $y)

@@ -17,34 +17,34 @@ typedef enum {
     CETTA_MORK_INDEXED_SPACE_STAT_QUERY_REVISION = 0,
     CETTA_MORK_INDEXED_SPACE_STAT_CATALOG_BUILT = 1,
     CETTA_MORK_INDEXED_SPACE_STAT_CATALOG_BUILDS = 2,
-    CETTA_MORK_INDEXED_SPACE_STAT_CATALOG_ROWS_SCANNED = 3,
+    CETTA_MORK_INDEXED_SPACE_STAT_CATALOG_ATOMS_SCANNED = 3,
     CETTA_MORK_INDEXED_SPACE_STAT_ACCESS_PATH_BUILDS = 4,
-    CETTA_MORK_INDEXED_SPACE_STAT_ACCESS_PATH_ROWS_INDEXED = 5,
+    CETTA_MORK_INDEXED_SPACE_STAT_ACCESS_PATH_ATOMS_INDEXED = 5,
     CETTA_MORK_INDEXED_SPACE_STAT_INCREMENTAL_UPDATES = 6,
     CETTA_MORK_INDEXED_SPACE_STAT_PLAN_BUILDS = 7,
     CETTA_MORK_INDEXED_SPACE_STAT_PLAN_CACHE_HITS = 8,
     CETTA_MORK_INDEXED_SPACE_STAT_REPLAY_COMPLETIONS = 9,
     CETTA_MORK_INDEXED_SPACE_STAT_REPLAY_HITS = 10,
-    CETTA_MORK_INDEXED_SPACE_STAT_REPLAY_ROWS_STORED = 11
+    CETTA_MORK_INDEXED_SPACE_STAT_REPLAY_ATOMS_STORED = 11
 } CettaMorkIndexedSpaceStat;
 
 typedef enum {
     CETTA_MORK_INDEXED_CURSOR_STAT_QUERY_REVISION = 0,
     CETTA_MORK_INDEXED_CURSOR_STAT_CATALOG_BUILDS = 1,
-    CETTA_MORK_INDEXED_CURSOR_STAT_CATALOG_ROWS_SCANNED = 2,
+    CETTA_MORK_INDEXED_CURSOR_STAT_CATALOG_ATOMS_SCANNED = 2,
     CETTA_MORK_INDEXED_CURSOR_STAT_ACCESS_PATH_BUILDS = 3,
-    CETTA_MORK_INDEXED_CURSOR_STAT_ACCESS_PATH_ROWS_INDEXED = 4,
+    CETTA_MORK_INDEXED_CURSOR_STAT_ACCESS_PATH_ATOMS_INDEXED = 4,
     CETTA_MORK_INDEXED_CURSOR_STAT_PLAN_BUILDS = 5,
     CETTA_MORK_INDEXED_CURSOR_STAT_PLAN_CACHE_HITS = 6,
     CETTA_MORK_INDEXED_CURSOR_STAT_TRIE_SEEKS = 7,
     CETTA_MORK_INDEXED_CURSOR_STAT_TRIE_DESCENTS = 8,
-    CETTA_MORK_INDEXED_CURSOR_STAT_ROWS_EMITTED = 9,
+    CETTA_MORK_INDEXED_CURSOR_STAT_ATOMS_EMITTED = 9,
     CETTA_MORK_INDEXED_CURSOR_STAT_MAX_FRAME_CELLS = 10,
-    CETTA_MORK_INDEXED_CURSOR_STAT_ROWS_AGGREGATED = 11,
+    CETTA_MORK_INDEXED_CURSOR_STAT_ATOMS_AGGREGATED = 11,
     CETTA_MORK_INDEXED_CURSOR_STAT_REPLAY_HIT = 12,
     CETTA_MORK_INDEXED_CURSOR_STAT_HAS_RESIDUAL = 13,
     CETTA_MORK_INDEXED_CURSOR_STAT_HAS_EXACT_PARTITION = 14,
-    CETTA_MORK_INDEXED_CURSOR_STAT_ROWS_AVAILABLE = 15
+    CETTA_MORK_INDEXED_CURSOR_STAT_ATOMS_AVAILABLE = 15
 } CettaMorkIndexedCursorStat;
 
 /*
@@ -68,7 +68,7 @@ Primary CeTTa bridge syntax:
 - cetta_mork_bridge_space_remove_expr_bytes_batch() consumes the same packet
   and preserves counted one-occurrence removal semantics in one transaction
 - cetta_mork_bridge_space_unique_size() reports unique structural support
-- query results cross back as binding/debug packets, not mirrored row ids
+- query results cross back as binding/debug packets, not mirrored atom ids
 
 Compatibility names remain only for text aliases:
 
@@ -76,7 +76,7 @@ Compatibility names remain only for text aliases:
 - cetta_mork_bridge_space_size() == cetta_mork_bridge_space_unique_size()
 
 The packet-binding exports below are the durable query seams. Future
-structured query entry points should stay semantic and never reintroduce row
+structured query entry points should stay semantic and never reintroduce atom
 slot provenance.
 */
 
@@ -119,7 +119,7 @@ bool cetta_mork_bridge_space_add_expr_bytes_batch(CettaMorkSpaceHandle *space,
                                                   const uint8_t *packet,
                                                   size_t len,
                                                   uint64_t *out_added);
-bool cetta_mork_bridge_space_add_logical_rows_from(CettaMorkSpaceHandle *dst,
+bool cetta_mork_bridge_space_add_logical_atoms_from(CettaMorkSpaceHandle *dst,
                                                    const CettaMorkSpaceHandle *src,
                                                    uint64_t *out_added);
 bool cetta_mork_bridge_space_add_sexpr(CettaMorkSpaceHandle *space,
@@ -147,7 +147,7 @@ bool cetta_mork_bridge_space_contains_expr_bytes(const CettaMorkSpaceHandle *spa
                                                  const uint8_t *expr_bytes,
                                                  size_t len,
                                                  bool *out_found);
-/* Structural occurrence count. Open stored rows may also unify with a
+/* Structural occurrence count. Open stored atoms may also unify with a
    ground query, so callers must establish an exact-ground match frontier. */
 bool cetta_mork_bridge_space_count_expr_bytes(const CettaMorkSpaceHandle *space,
                                               const uint8_t *expr_bytes,
@@ -175,15 +175,15 @@ bool cetta_mork_bridge_space_has_support_transform_work_v1(
 bool cetta_mork_bridge_space_dump(CettaMorkSpaceHandle *space,
                                   uint8_t **out_packet,
                                   size_t *out_len,
-                                  uint64_t *out_rows);
-bool cetta_mork_bridge_space_dump_expr_rows(CettaMorkSpaceHandle *space,
+                                  uint64_t *out_atoms);
+bool cetta_mork_bridge_space_dump_expr_atoms(CettaMorkSpaceHandle *space,
                                             uint8_t **out_packet,
                                             size_t *out_len,
-                                            uint64_t *out_rows);
-bool cetta_mork_bridge_space_dump_contextual_exact_rows(CettaMorkSpaceHandle *space,
+                                            uint64_t *out_atoms);
+bool cetta_mork_bridge_space_dump_contextual_exact_atoms(CettaMorkSpaceHandle *space,
                                                uint8_t **out_packet,
                                                size_t *out_len,
-                                               uint64_t *out_rows);
+                                               uint64_t *out_atoms);
 bool cetta_mork_bridge_space_join_into(CettaMorkSpaceHandle *dst,
                                        const CettaMorkSpaceHandle *src);
 CettaMorkSpaceHandle *cetta_mork_bridge_space_join(
@@ -260,12 +260,12 @@ bool cetta_mork_bridge_cursor_next_step(CettaMorkCursorHandle *cursor,
                                         bool *out_moved);
 bool cetta_mork_bridge_cursor_next_val(CettaMorkCursorHandle *cursor,
                                        bool *out_moved);
-bool cetta_mork_bridge_cursor_next_expr_rows(CettaMorkCursorHandle *cursor,
-                                             uint64_t max_rows,
+bool cetta_mork_bridge_cursor_next_expr_atoms(CettaMorkCursorHandle *cursor,
+                                             uint64_t max_atoms,
                                              uint64_t max_bytes,
                                              uint8_t **out_packet,
                                              size_t *out_len,
-                                             uint64_t *out_rows);
+                                             uint64_t *out_atoms);
 CettaMorkCursorHandle *cetta_mork_bridge_cursor_fork(
     const CettaMorkCursorHandle *cursor);
 CettaMorkSpaceHandle *cetta_mork_bridge_cursor_make_map(
@@ -432,18 +432,18 @@ bool cetta_mork_bridge_space_query_bindings(CettaMorkSpaceHandle *space,
                                            size_t len,
                                            uint8_t **out_packet,
                                            size_t *out_len,
-                                           uint64_t *out_rows);
+                                           uint64_t *out_atoms);
 bool cetta_mork_bridge_space_query_bindings_text(CettaMorkSpaceHandle *space,
                                                  const char *pattern_text,
                                                  uint8_t **out_packet,
                                                  size_t *out_len,
-                                                 uint64_t *out_rows);
+                                                 uint64_t *out_atoms);
 bool cetta_mork_bridge_space_query_bindings_query_only_v2(CettaMorkSpaceHandle *space,
                                           const uint8_t *pattern,
                                           size_t len,
                                           uint8_t **out_packet,
                                           size_t *out_len,
-                                          uint64_t *out_rows);
+                                          uint64_t *out_atoms);
 bool cetta_mork_bridge_query_cursor_new_query_only_v2(
     CettaMorkSpaceHandle *space,
     const uint8_t *pattern,
@@ -454,7 +454,7 @@ bool cetta_mork_bridge_space_query_bindings_multi_ref_v3(CettaMorkSpaceHandle *s
                                           size_t len,
                                           uint8_t **out_packet,
                                           size_t *out_len,
-                                          uint64_t *out_rows);
+                                          uint64_t *out_atoms);
 bool cetta_mork_bridge_query_cursor_new_multi_ref_v3(
     CettaMorkSpaceHandle *space,
     const uint8_t *pattern,
@@ -485,17 +485,17 @@ bool cetta_mork_bridge_query_cursor_count_remaining(
     uint64_t *out_count);
 void cetta_mork_bridge_query_cursor_free(CettaMorkQueryCursorHandle *cursor);
 bool cetta_mork_bridge_query_cursor_next(CettaMorkQueryCursorHandle *cursor,
-                                         uint64_t max_rows,
+                                         uint64_t max_atoms,
                                          uint64_t max_bytes,
                                          uint8_t **out_packet,
                                          size_t *out_len,
-                                         uint64_t *out_rows);
-bool cetta_mork_bridge_space_query_contextual_rows(CettaMorkSpaceHandle *space,
+                                         uint64_t *out_atoms);
+bool cetta_mork_bridge_space_query_contextual_solutions(CettaMorkSpaceHandle *space,
                                           const uint8_t *pattern,
                                           size_t len,
                                                    uint8_t **out_packet,
                                                    size_t *out_len,
-                                                   uint64_t *out_rows);
+                                                   uint64_t *out_atoms);
 
 CettaMorkProgramHandle *cetta_mork_bridge_program_new(void);
 void cetta_mork_bridge_program_free(CettaMorkProgramHandle *program);
@@ -507,7 +507,7 @@ bool cetta_mork_bridge_program_size(const CettaMorkProgramHandle *program,
                                     uint64_t *out_size);
 bool cetta_mork_bridge_program_dump(CettaMorkProgramHandle *program,
                                     uint8_t **out_packet, size_t *out_len,
-                                    uint64_t *out_rows);
+                                    uint64_t *out_atoms);
 
 CettaMorkContextHandle *cetta_mork_bridge_context_new(void);
 void cetta_mork_bridge_context_free(CettaMorkContextHandle *context);
@@ -527,7 +527,7 @@ bool cetta_mork_bridge_context_run(CettaMorkContextHandle *context,
                                    uint64_t steps, uint64_t *out_performed);
 bool cetta_mork_bridge_context_dump(CettaMorkContextHandle *context,
                                     uint8_t **out_packet, size_t *out_len,
-                                    uint64_t *out_rows);
+                                    uint64_t *out_atoms);
 
 void cetta_mork_bridge_bytes_free(uint8_t *data, size_t len);
 

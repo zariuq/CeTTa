@@ -2450,9 +2450,9 @@ static Atom *asp_distinct_value(Arena *a, Atom *groups, uint32_t nitems) {
     bool ok = group && clique;
     uint32_t i = 0u;
     for (uint32_t g = 0u; ok && g < ngroups; g++) {
-        Atom *row = groups->expr.elems[g];
-        for (CettaExprIndex k = 1u; ok && k < row->expr.len; k++) {
-            int64_t v = asp_value_id(&values, row->expr.elems[k]);
+        Atom *atom = groups->expr.elems[g];
+        for (CettaExprIndex k = 1u; ok && k < atom->expr.len; k++) {
+            int64_t v = asp_value_id(&values, atom->expr.elems[k]);
             ok = v >= 0;
             group[i] = g;
             clique[i++] = (uint32_t)v;

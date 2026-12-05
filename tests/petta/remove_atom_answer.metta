@@ -1,5 +1,5 @@
-; remove-atom answers true when it removed a row and false when none
-; matched, removing every row that does, as stable-fixed SWI-PeTTa
+; remove-atom answers true when it removed an atom and false when none
+; matched, removing every atom that does, as stable-fixed SWI-PeTTa
 ; answers: from facts, from facts a head keeps as a relation, with a
 ; variable in the removal, and for a definition.
 (r 1)

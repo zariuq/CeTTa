@@ -174,9 +174,9 @@ def main():
         ($mutated (add-atom $source (Block ("after") 0 2))))
    (== (postings:inspect-table $snapshot) (("before" ((0 (1)))))))
 '''
-    # Exact constructor matching ignores a wrong-width row; the optimized
+    # Exact constructor matching ignores a wrong-width atom; the optimized
     # attempt must decline before publishing, then the authored projection
-    # observes only valid rows. Both shorter and longer rows are adversarial.
+    # observes only valid atoms. Both shorter and longer atoms are adversarial.
     for row in ['(Block ("bad") 0)', '(Block ("bad") 0 1 extra)',
                 '(Block ("bad") 0 1 extra more)']:
         space_source += f'''!(let* (($s (new-space))

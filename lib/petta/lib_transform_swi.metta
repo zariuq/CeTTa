@@ -978,9 +978,9 @@
              (if (tf:refused $taken) $taken
                (let $made (__cetta_lib_transform_admit add-atom $s $v)
                  (if (tf:refused $made) $made
-                   (let $together (__cetta_lib_transform_admit add-atoms $s
-                                    (cons-atom (cons-atom $v ()) (cons-atom (cons-atom ($s $w) ()) ())))
-                     (if (tf:refused $together) $together (tf:admit-each-edit $more))))))))))))
+                   (let $question (cons-atom (cons-atom $v ()) (cons-atom (cons-atom ($s $w) ()) ()))
+                     (let $together (__cetta_lib_transform_admit add-atoms $s $question)
+                       (if (tf:refused $together) $together (tf:admit-each-edit $more)))))))))))))
 
 ; The edits written, after the takes: each (S W SKIP PAIRS), SKIP the edits of W in S
 ; before it that left W as it was, whose occurrences the write passes over.  One the
@@ -1098,25 +1098,62 @@
 (= (tf:made $instances (tf:into $comma $destination) $taken)
    (tf:make-all $destination (tf:split $comma $instances) () $taken))
 
-; Each of ATOMS added to D in turn; MADE those added, newest first.  An addition that
-; raises a refusal removes them again, stores back the copies TAKEN took, and is asked
-; again; otherwise the answer is how many were added.
+; Each of ATOMS added to D in turn, the host asked first what each addition does in D
+; (tf:makes): a refusal it answers stores back the copies TAKEN took and is the answer,
+; nothing added.  MADE those added, newest first, each with what its addition does.
+; An addition that raises a refusal takes back exactly what the additions before it
+; did, newest first, stores back the copies TAKEN took, and is asked again; otherwise
+; the answer is how many were added.
 (= (tf:make-all $d $atoms $made $taken)
+   (let $effects (tf:makes $d $atoms)
+     (if (tf:refused $effects)
+         (let $_back (tf:put-back $taken) $effects)
+         (tf:make-each $d $atoms $effects $made $taken))))
+
+; What adding ATOMS to D in turn does with each, (EFFECT ...): adds, holds (D, a map or
+; a set, holds it already), or (displaces ATOM) (a map's replace puts it in the place
+; of ATOM); () where each adds, and where the host leaves the question unanswered; the
+; refusal the host answers or raises where it refuses one.
+(= (tf:makes $d $atoms)
+   (let $question (cons-atom $atoms (cons-atom () ()))
+     (tf:makes-of (catch (__cetta_lib_transform_admit add-atoms $d $question)))))
+
+(= (tf:makes-of $answer)
+   (if (tf:refused $answer) $answer
+     (if (== (get-metatype $answer) Expression)
+         (if (== $answer ()) ()
+           (let ($head $effects) (decons-atom $answer)
+             (if (== $head makes) $effects ())))
+         ())))
+
+(= (tf:make-each $d $atoms $effects $made $taken)
    (if (== $atoms ()) (size-atom $made)
      (let ($i $more) (decons-atom $atoms)
-       (if (tf:refused (catch (add-atom $d $i)))
-           (let $_unmade (tf:unmake $d $made)
-             (let $_back (tf:put-back $taken) (add-atom $d $i)))
-           (tf:make-all $d $more (cons-atom $i $made) $taken)))))
+       (let ($e $later) (tf:next-make $effects)
+         (if (tf:refused (catch (add-atom $d $i)))
+             (let $_unmade (tf:unmake $d $made)
+               (let $_back (tf:put-back $taken) (add-atom $d $i)))
+             (tf:make-each $d $more $later (cons-atom ($i $e) $made) $taken))))))
 
-; One copy of each of ATOMS removed from D: its matching occurrences cleared, all but
-; one stored back.
-(= (tf:unmake $d $atoms)
-   (if (== $atoms ()) ()
-     (let ($i $more) (decons-atom $atoms)
-       (let $have (tf:stored $d $i)
-         (let $_r (tf:remove-matching $d $i)
-           (let $_b (tf:store-back $d $i (- $have 1)) (tf:unmake $d $more)))))))
+(= (tf:next-make $effects)
+   (if (== $effects ()) (adds ()) (decons-atom $effects)))
+
+; Each (ATOM EFFECT) of MADE taken back from D: one copy of an atom the addition added
+; removed (its matching occurrences cleared, all but one stored back), one D held
+; already kept, and the atom it displaced put back, which takes its place again.
+(= (tf:unmake $d $made)
+   (if (== $made ()) ()
+     (let ($m $more) (decons-atom $made)
+       (let ($i $e) $m
+         (let $_u (tf:unmake-one $d $i $e) (tf:unmake $d $more))))))
+
+(= (tf:unmake-one $d $i $e)
+   (case $e
+     ((holds ())
+      ((displaces $x) (add-atom $d $x))
+      ($_adds (let $have (tf:stored $d $i)
+                (let $_r (tf:remove-matching $d $i)
+                  (tf:store-back $d $i (- $have 1))))))))
 
 (= (tf:store-back $s $a $n)
    (if (<= $n 0) ()

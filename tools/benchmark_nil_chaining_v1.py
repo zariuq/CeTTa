@@ -75,7 +75,7 @@ def verify_identities(source_root: pathlib.Path) -> dict:
             )
         out[relative] = actual
     for name, _, _ladder in PETTA_FIXTURES.values():
-        out[str(FIXTURES / name)] = sha256(str(FIXTURES / name))
+        out[str((FIXTURES / name).relative_to(ROOT))] = sha256(str(FIXTURES / name))
     return out
 
 def run(cmd, timeout=600, cwd=None):
@@ -207,7 +207,7 @@ def main():
     ap.add_argument(
         "--source-root",
         type=pathlib.Path,
-        default=(ROOT / "../../repos/ngeiswei-chaining-run").resolve(),
+        default=(ROOT / "../chaining").resolve(),
     )
     ap.add_argument("--samples", type=int, default=9)
     ap.add_argument("--batches", type=int, nargs="+", default=[1, 11, 101, 501])

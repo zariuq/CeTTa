@@ -406,8 +406,8 @@ static CettaEvalCompletion eval_owned_residual_evaluate(
     return eval_completion_child_end(&episode);
 }
 
-/* The source evaluator has established these rows as values. Projection
- * retains each row's context and obligations; it never executes the value. */
+/* The source evaluator has established these atoms as values. Projection
+ * retains each atom's context and obligations; it never executes the value. */
 static inline CettaOwnedExecutionStep eval_owned_residual_project(
         EvalOwnedResidual *residual, Outcome *outcome,
         CettaOwnedReturn *returned, CettaEvalCompletion *completion) {

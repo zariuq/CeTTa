@@ -8,7 +8,7 @@ int main(void) {
     CettaProofBatchStore *store=store_new(d,&a,limits());CettaProofBatchView *old=NULL;
     assert(cetta_proof_batch_seal_rank(store,0u,&old)==CETTA_PROOF_BATCH_OK);
     assert(old->store_identity==UINT64_MAX-1u&&atomic_load(&next_identity)==UINT64_MAX);
-    CettaProofRowLayout l=layout(u,&a);AtomId root=key(u,&a,"(rows 2 (C (pair $x $x)))"),seed=key(u,&a,"I");
+    CettaProofAtomLayout l=layout(u,&a);AtomId root=key(u,&a,"(atoms 2 (C (pair $x $x)))"),seed=key(u,&a,"I");
     for(unsigned i=0u;i<4u;i++){
         CettaProofBatchStore *out=(void *)(uintptr_t)1u;
         assert(cetta_proof_batch_store_new(u,&l,root,seed,limits(),(CettaProofBatchLifetime){d,cetta_term_domain_retain,cetta_term_domain_release},&out)==CETTA_PROOF_BATCH_CAPACITY);

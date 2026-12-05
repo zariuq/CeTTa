@@ -110,13 +110,21 @@ notation/coercion elaboration, and lockstep unify-stream matching) and the
 semantic admission and proof-DAG route behind mm0:declare and mm0:prove
 (mm0_add_sort, mm0_decl_*, mm0_conv_*, mm0_row_*) execute through compiled GSLT
 modules over the same Thy table structure, keeping hash-consed semantic Expr
-strictly distinct from allocation-sensitive MbExpr. Mode selection via
-MM0_KERNEL or mm0_check --kernel= supports:
+strictly distinct from allocation-sensitive MbExpr. The verifier is the entry
+kernel.mm0 of checked execution (src/checked.h), set by CETTA_CHECK or
+--check (CeTTa and mm0_check alike):
 
-  (unset)        default rulec-compiled GSLT verifier
-                 (MM0Kernel.module + MMBStream.module + MM0Spec.module)
-  diff           run compiled and native-oracle verifiers in parallel; fail on any disagreement
-  native-oracle  hand-written C reference verifier
+  kernel.mm0=reference  the default, the rulec-compiled GSLT verifier
+                        (MM0Kernel.module + MMBStream.module + MM0Spec.module)
+  kernel.mm0=checked    run the compiled and the hand-written verifiers side
+                        by side, each load, sort, semantic step, finished
+                        declaration and specification step compared; abort
+                        on any disagreement
+  kernel.mm0=fast       the hand-written C verifier alone
+
+A step either verifier could not finish (memory, the step budget, an
+interruption) is counted as not covered, never as agreement; a hole-aware
+load, which only the compiled verifier admits, likewise.
 
 MMBStream.module decodes the MMB header, table entries, and proof/unify command
 streams. Matching mm0-c and the native MMB reader, the header reserved,

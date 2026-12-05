@@ -1,6 +1,6 @@
 ; A list spread over a match, `(let PAT (superpose LIST) (match S P T))`,
-; joined as a match over the list's rows: each row in its multiplicity,
-; under the match's bindings.  A short list is spread row by row.
+; joined as a match over the list's atoms: each atom in its multiplicity,
+; under the match's bindings.  A short list is spread atom by atom.
 (e a b)
 (e a c)
 (e b c)

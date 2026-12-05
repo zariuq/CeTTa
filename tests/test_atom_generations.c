@@ -168,8 +168,8 @@ int main(void) {
 
     /* Views over a nursery list whose elements are closed across the
      * generations: those elements depart as neutral children. */
-    Atom *rows[] = { young, young, atom_int(&nursery, 5), young };
-    Atom *table = atom_expr(&nursery, rows, 4u);
+    Atom *atoms[] = { young, young, atom_int(&nursery, 5), young };
+    Atom *table = atom_expr(&nursery, atoms, 4u);
     assert(generation_closed(table));
     for (CettaExprLen offset = 1u; offset < 4u; offset++) {
         Atom *suffix = atom_expr_suffix(&nursery, table, offset);

@@ -79,14 +79,14 @@ struct BindingsFrameRegistrationUndoEntry {
  * Captured binding images share the directory and each frame's slot storage.
  * A write detaches the directory and only the changed frame, matching the
  * copy-on-write image in BindingVersions.lean. The builder's LIFO undo log
- * records framed update history without manufacturing Binding rows.
+ * records framed update history without manufacturing Binding entries.
  */
 struct BindingsFrameIndex {
     _Atomic uint32_t references;
     uint64_t schema_revision;
-    /* Monotone logical time for authoritative slot writes.  Unlike row
+    /* Monotone logical time for authoritative slot writes.  Unlike entry
      * coordinates, this remains meaningful when a framed value has no
-     * generic Binding row.  Rollback restores each slot's prior version but
+     * generic Binding entry.  Rollback restores each slot's prior version but
      * never rewinds this clock, so a later write cannot be confused with a
      * discarded branch. */
     uint64_t write_clock;

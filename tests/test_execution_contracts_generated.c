@@ -12,7 +12,7 @@ _Thread_local BuiltinSyms g_builtin_syms;
 
 /* The head table is compiled from the spec; the test checks the compiled
  * algebra (join laws, classification) and that the heads the pull consumers
- * admit are present.  It deliberately does not pin the row count: adding a
+ * admit are present.  It deliberately does not pin the atom count: adding a
  * relational head to the spec must regenerate cleanly, not fail here. */
 static void test_operation_metadata(void) {
     const BuiltinSyms builtins = {
@@ -70,15 +70,15 @@ static void test_invocation_plans(void) {
         {22u, 1u, CETTA_INVOCATION_LIST_UNARY},
         {23u, 2u, CETTA_INVOCATION_RELATIONAL_MEMBER},
     };
-    for (unsigned row = 0u; row < sizeof(cases) / sizeof(*cases); row++)
+    for (unsigned atom_index = 0u; atom_index < sizeof(cases) / sizeof(*cases); atom_index++)
     for (unsigned arity = 0u; arity <= 256u; arity++) {
         CettaInvocationPlan plan = {255u, 254u, 253u};
         uint32_t before = cetta_invocation_plan_key(plan);
-        bool admitted = cetta_invocation_plan_decode(cases[row].head, arity, &plan, &builtins);
-        assert(admitted == (arity == cases[row].arity));
+        bool admitted = cetta_invocation_plan_decode(cases[atom_index].head, arity, &plan, &builtins);
+        assert(admitted == (arity == cases[atom_index].arity));
         if (admitted) {
-            assert(plan.operation == cases[row].operation && plan.first == 0u && plan.last == arity);
-            assert(cetta_invocation_plan_key(plan) == (cases[row].operation | arity << 16u));
+            assert(plan.operation == cases[atom_index].operation && plan.first == 0u && plan.last == arity);
+            assert(cetta_invocation_plan_key(plan) == (cases[atom_index].operation | arity << 16u));
         } else {
             assert(cetta_invocation_plan_key(plan) == before);
         }
@@ -123,7 +123,7 @@ static void test_control_operand_plans(void) {
     for (SymbolId head = 21u; head <= 30u; head++) {
         for (unsigned arity = 0u; arity <= 5u; arity++) {
             /* Independent source grammar: a let holds pattern, producer,
-             * body; chain holds producer, pattern, body. No generated row
+             * body; chain holds producer, pattern, body. No generated atom
              * is used to compute this reference. */
             unsigned operation = CETTA_CONTROL_NONE;
             unsigned source = 0u, first = 0u, last = 0u;
@@ -268,14 +268,14 @@ static void test_control_operand_plans(void) {
     }
 }
 
-static void test_query_head_rows(void) {
-    unsigned rows = 0u;
+static void test_query_head_atoms(void) {
+    unsigned atom_count = 0u;
     bool saw_match = false, saw_get_atoms = false, saw_mork_match = false;
     bool saw_get_type = false, saw_get_type_space = false;
     bool saw_add_atom = false, saw_remove_atom = false;
 #define COUNT_HEAD(head, effect) do { \
     assert((effect) != CETTA_GSLT_QUERY_EFFECT_PURE); \
-    rows++; \
+    atom_count++; \
     if (strcmp(#head, "add_atom") == 0) \
         saw_add_atom = (effect) == CETTA_GSLT_QUERY_EFFECT_WORLD_WRITE; \
     if (strcmp(#head, "remove_atom") == 0) \
@@ -288,7 +288,7 @@ static void test_query_head_rows(void) {
 } while (0);
     CETTA_GSLT_QUERY_EFFECT_HEAD_ROWS(COUNT_HEAD)
 #undef COUNT_HEAD
-    assert(rows >= 5u);
+    assert(atom_count >= 5u);
     assert(saw_match && saw_get_atoms && saw_mork_match);
     assert(saw_get_type && saw_get_type_space);
     assert(saw_add_atom && saw_remove_atom);
@@ -335,15 +335,15 @@ static void test_query_head_rows(void) {
            CETTA_GSLT_QUERY_EFFECT_PURE);
 }
 
-static void test_row_dispositions(void) {
-    assert(cetta_gslt_classify_streamed_row(false, false) ==
-           CETTA_GSLT_ROW_TRANSPORT_FAULT);
-    assert(cetta_gslt_classify_streamed_row(false, true) ==
-           CETTA_GSLT_ROW_TRANSPORT_FAULT);
-    assert(cetta_gslt_classify_streamed_row(true, true) ==
-           CETTA_GSLT_ROW_ADDITIVE_ZERO);
-    assert(cetta_gslt_classify_streamed_row(true, false) ==
-           CETTA_GSLT_ROW_CONTRIBUTE);
+static void test_atom_dispositions(void) {
+    assert(cetta_gslt_classify_streamed_solution(false, false) ==
+           CETTA_GSLT_SOLUTION_TRANSPORT_FAULT);
+    assert(cetta_gslt_classify_streamed_solution(false, true) ==
+           CETTA_GSLT_SOLUTION_TRANSPORT_FAULT);
+    assert(cetta_gslt_classify_streamed_solution(true, true) ==
+           CETTA_GSLT_SOLUTION_ADDITIVE_ZERO);
+    assert(cetta_gslt_classify_streamed_solution(true, false) ==
+           CETTA_GSLT_SOLUTION_CONTRIBUTE);
 }
 
 static void test_observation_and_lifetime(void) {
@@ -404,27 +404,27 @@ static void test_prepared_equation_admission(void) {
 }
 
 static void test_total_integer_heads(void) {
-    unsigned rows = 0u;
+    unsigned atom_count = 0u;
     bool saw_plus = false, saw_minus = false, saw_mul = false;
 #define COUNT_TOTAL_INTEGER_HEAD(field, arity) do { \
     assert((arity) == 2u); \
-    rows++; \
+    atom_count++; \
     if (strcmp(#field, "op_plus") == 0) saw_plus = true; \
     if (strcmp(#field, "op_minus") == 0) saw_minus = true; \
     if (strcmp(#field, "op_mul") == 0) saw_mul = true; \
 } while (0);
     CETTA_GSLT_TOTAL_INTEGER_HEAD_ROWS(COUNT_TOTAL_INTEGER_HEAD)
 #undef COUNT_TOTAL_INTEGER_HEAD
-    assert(rows == 3u);
+    assert(atom_count == 3u);
     assert(saw_plus && saw_minus && saw_mul);
 }
 
 static void test_generated_value_allocation(void) {
-    unsigned rows = 0u;
+    unsigned atom_count = 0u;
     bool saw_int = false, saw_float = false;
     bool saw_bigint = false, saw_rational = false;
 #define COUNT_ARENA_OWNED_GROUNDED(kind) do { \
-    rows++; \
+    atom_count++; \
     if (strcmp(#kind, "GV_INT") == 0) saw_int = true; \
     if (strcmp(#kind, "GV_FLOAT") == 0) saw_float = true; \
     if (strcmp(#kind, "GV_BIGINT") == 0) saw_bigint = true; \
@@ -433,16 +433,16 @@ static void test_generated_value_allocation(void) {
     CETTA_GSLT_ARENA_OWNED_GROUNDED_KIND_ROWS(
         COUNT_ARENA_OWNED_GROUNDED)
 #undef COUNT_ARENA_OWNED_GROUNDED
-    assert(rows == 4u);
+    assert(atom_count == 4u);
     assert(saw_int && saw_float && saw_bigint && saw_rational);
 }
 
 static void test_generated_resource_classification(void) {
-    unsigned grounded_rows = 0u;
+    unsigned grounded_atoms = 0u;
     bool saw_space = false, saw_state = false;
     bool saw_capture = false, saw_foreign = false, saw_bindings = false;
 #define COUNT_IDENTITY_GROUNDED(kind) do { \
-    grounded_rows++; \
+    grounded_atoms++; \
     if (strcmp(#kind, "GV_SPACE") == 0) saw_space = true; \
     if (strcmp(#kind, "GV_STATE") == 0) saw_state = true; \
     if (strcmp(#kind, "GV_CAPTURE") == 0) saw_capture = true; \
@@ -452,7 +452,7 @@ static void test_generated_resource_classification(void) {
     CETTA_GSLT_IDENTITY_BEARING_GROUNDED_KIND_ROWS(
         COUNT_IDENTITY_GROUNDED)
 #undef COUNT_IDENTITY_GROUNDED
-    assert(grounded_rows == 5u);
+    assert(grounded_atoms == 5u);
     assert(saw_space && saw_state && saw_capture && saw_foreign &&
            saw_bindings);
     assert(cetta_gslt_identity_bearing_grounded_kind(GV_SPACE));
@@ -471,12 +471,12 @@ static void test_generated_resource_classification(void) {
 }
 
 static void test_register_heads(void) {
-    unsigned rows = 0u;
+    unsigned atom_count = 0u;
     bool saw_plus = false, saw_minus = false;
     bool saw_mul = false, saw_eq = false;
 #define COUNT_REGISTER_HEAD(field, arity, result_kind, instruction) do { \
     assert((arity) == 2u); \
-    rows++; \
+    atom_count++; \
     if (strcmp(#field, "op_plus") == 0) { \
         saw_plus = true; \
         assert((result_kind) == CETTA_GSLT_REGISTER_RESULT_EXACT_INTEGER); \
@@ -500,7 +500,7 @@ static void test_register_heads(void) {
 } while (0);
     CETTA_GSLT_REGISTER_HEAD_ROWS(COUNT_REGISTER_HEAD)
 #undef COUNT_REGISTER_HEAD
-    assert(rows == 9u);
+    assert(atom_count == 9u);
     assert(saw_plus && saw_minus && saw_mul && saw_eq);
 }
 
@@ -599,13 +599,13 @@ static void test_generated_register_program(void) {
 }
 
 static void test_generated_fold_control_program(void) {
-    unsigned rows = 0u;
+    unsigned atom_count = 0u;
     bool saw_bind = false;
     bool saw_branch = false;
     bool saw_eval = false;
     bool saw_bind_sequence = false;
 #define COUNT_FOLD_CONTROL(field, arity, control) do { \
-    rows++; \
+    atom_count++; \
     if (strcmp(#field, "let") == 0) { \
         assert((arity) == 3u); \
         assert((control) == CETTA_GSLT_FOLD_CONTROL_BIND); \
@@ -629,12 +629,12 @@ static void test_generated_fold_control_program(void) {
 } while (0);
     CETTA_GSLT_FOLD_CONTROL_HEAD_ROWS(COUNT_FOLD_CONTROL)
 #undef COUNT_FOLD_CONTROL
-    assert(rows == 5u);
+    assert(atom_count == 5u);
     assert(saw_bind && saw_branch && saw_eval && saw_bind_sequence);
 }
 
 static void test_generated_prepared_intrinsic_program(void) {
-    unsigned rows = 0u;
+    unsigned atom_count = 0u;
     bool saw_division = false, saw_sort_numbers = false;
     bool saw_and = false, saw_or = false, saw_not = false;
     bool saw_intersection = false;
@@ -645,7 +645,7 @@ static void test_generated_prepared_intrinsic_program(void) {
     field, arity, discipline, instruction) do {                         \
     assert((discipline) ==                                              \
            CETTA_GSLT_PREPARED_PURE_INTRINSIC_OPERANDS_STRICT_ALL);     \
-    rows++;                                                             \
+    atom_count++;                                                             \
     if (strcmp(#field, "sort_numbers_atom") == 0) {                    \
         saw_sort_numbers = true;                                        \
         assert((arity) == 1u);                                          \
@@ -711,7 +711,7 @@ static void test_generated_prepared_intrinsic_program(void) {
     CETTA_GSLT_PREPARED_PURE_INTRINSIC_HEAD_ROWS(
         COUNT_PREPARED_INTRINSIC_HEAD)
 #undef COUNT_PREPARED_INTRINSIC_HEAD
-    assert(rows >= 15u);
+    assert(atom_count >= 15u);
     assert(saw_division && saw_sort_numbers && saw_remove_all);
     assert(saw_retain_top_k && saw_unkey);
     assert(saw_cons && saw_union);
@@ -1089,8 +1089,8 @@ int main(void) {
     test_call_preparation_plans();
     test_operation_metadata();
     test_control_operand_plans();
-    test_query_head_rows();
-    test_row_dispositions();
+    test_query_head_atoms();
+    test_atom_dispositions();
     test_observation_and_lifetime();
     test_prepared_equation_admission();
     test_total_integer_heads();

@@ -7,10 +7,12 @@ Status and reference
 This is a HOL Light kernel and checked proof-stream frontend backed by the
 rulec-compiled HOLLightKernel.module by default (hosted through the generic
 compiled-kernel component in native/rule_module/). The hand-written C
-implementation is retained strictly as a test-only oracle, selected only via
-HOL_KERNEL=diff (differential comparison against the compiled default) or
-HOL_KERNEL=native-oracle (oracle benchmarking); any other HOL_KERNEL value is
-rejected.
+implementation is retained strictly as a test-only oracle, selected only
+through the entry kernel.hol of checked execution (src/checked.h):
+kernel.hol=checked (both kernels on every operation, compared; a disagreement
+aborts) or kernel.hol=fast (the hand-written kernel alone, for oracle
+benchmarking), set by CETTA_CHECK or --check.  kernel.hol=reference is the
+default; any other mode is refused.
 The logical reference is HOL Light fusion.ml at revision
 924faf0c3471a04174ffdeb8576ce7cabcb92d64, byte-identical to fusion.ml at
 233b83c3202370e03c54de2bd090e4d34f677e91. Its SHA-256 is

@@ -1,7 +1,7 @@
 /*
  * A space keeps its generated name (space.h, name_supply.h) through every
  * operation that keeps the space: new contents (space_replace_contents) and
- * a removal of every row, which gives the space new, empty contents.  A name
+ * a removal of every atom, which gives the space new, empty contents.  A name
  * beyond the root block holds its block: the space holds it through those
  * operations and gives it back when it is freed.  The space whose contents
  * moved gains no name, and a space without one gains none.  Run once per
@@ -36,8 +36,8 @@ static bool keeps_name(const Space *space, CettaGeneratedName name) {
 }
 
 static bool holds_only(const Space *space, Atom *atom) {
-    Atom *row = space_length64(space) == 1u ? space_get_at64(space, 0u) : NULL;
-    return row && atom_eq(row, atom);
+    Atom *held = space_length64(space) == 1u ? space_get_at64(space, 0u) : NULL;
+    return held && atom_eq(held, atom);
 }
 
 int main(void) {
@@ -92,12 +92,12 @@ int main(void) {
     CHECK(!space_generated_name(&other, NULL),
           "the space the contents left gains no name");
 
-    uint8_t every_row[1] = {1u};
+    uint8_t every_atom[1] = {1u};
     CettaCount removed = 0u;
-    CHECK(space_remove_occurrence_mask_stable(&named, every_row, 1u,
+    CHECK(space_remove_occurrence_mask_stable(&named, every_atom, 1u,
                                               &removed) &&
               removed == 1u && space_length64(&named) == 0u,
-          "removing every row empties the space");
+          "removing every atom empties the space");
     CHECK(keeps_name(&named, name), "an emptied space keeps its name");
     CHECK(cetta_name_supply_live_blocks() == held,
           "an emptied space keeps its name's block (%llu alive)",

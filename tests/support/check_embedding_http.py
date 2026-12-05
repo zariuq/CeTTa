@@ -132,7 +132,7 @@ def main():
                 wanted=expected if language.startswith('petta') else '['+expected+']'
                 assert lines[-1:]==[wanted],(language,suffix,lines,stderr)
                 checks+=1
-        kinds=[row['kind'] for row in Provider.observations]
+        kinds=[record['kind'] for record in Provider.observations]
         assert kinds.count('document')==len(lanes) and kinds.count('query')==5*len(lanes),kinds
         checks+=1
     finally:

@@ -75,33 +75,57 @@ static void native_fixture_outcome(Arena *arena, CettaCallOutcome *outcome) {
     case 15:
     case 16: {
         Atom *quoted = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote), code);
-        Atom *rows = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote),
+        Atom *atoms = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote),
                                atom_expr2(arena, quoted, quoted));
-        *outcome = native_mode == 15u ? cetta_call_completed_value(rows)
-            : cetta_call_completed_frontier(atom_expr2(arena, rows, rows));
+        *outcome = native_mode == 15u ? cetta_call_completed_value(atoms)
+            : cetta_call_completed_frontier(atom_expr2(arena, atoms, atoms));
         break;
     }
     default: abort();
     }
 }
 
-bool __real_grounded_call(Arena *arena, Atom *head, Atom **args,
-                          uint32_t arity, CettaCallOutcome *outcome);
-bool __wrap_grounded_call(Arena *arena, Atom *head, Atom **args,
-                         uint32_t arity, CettaCallOutcome *outcome) {
-    if (!native_mode ||
-        (!atom_is_symbol_id(head, g_builtin_syms.readln_bang) &&
-         !atom_is_symbol_id(head, projection_head)))
-        return __real_grounded_call(arena, head, args, arity, outcome);
+/* Whether the fixture serves a grounded operation: readln! and the projected
+ * head, while a mode is set. */
+static bool native_fixture_serves(Atom *head) {
+    return native_mode &&
+        (atom_is_symbol_id(head, g_builtin_syms.readln_bang) ||
+         atom_is_symbol_id(head, projection_head));
+}
+
+static void native_fixture_call(Arena *arena, Atom *head,
+                                CettaCallOutcome *outcome) {
     ++native_calls;
     if (atom_is_symbol_id(head, projection_head))
         projection_calls++;
     /* A broken boundary must fail the count assertion rather than loop. */
     if (native_calls > 3u) {
         *outcome = cetta_call_interrupted();
-        return true;
+        return;
     }
     native_fixture_outcome(arena, outcome);
+}
+
+/* The evaluator enters a grounded operation through
+ * grounded_call_with_operand_types, other callers through grounded_call:
+ * the fixture meets both entrances. */
+bool __real_grounded_call(Arena *arena, Atom *head, Atom **args,
+                          uint32_t arity, CettaCallOutcome *outcome);
+bool __wrap_grounded_call(Arena *arena, Atom *head, Atom **args,
+                         uint32_t arity, CettaCallOutcome *outcome) {
+    if (!native_fixture_serves(head))
+        return __real_grounded_call(arena, head, args, arity, outcome);
+    native_fixture_call(arena, head, outcome);
+    return true;
+}
+bool __real_grounded_call_with_operand_types(Arena *arena, Atom *head,
+    Atom **args, uint32_t arity, bool checked, CettaCallOutcome *outcome);
+bool __wrap_grounded_call_with_operand_types(Arena *arena, Atom *head,
+    Atom **args, uint32_t arity, bool checked, CettaCallOutcome *outcome) {
+    if (!native_fixture_serves(head))
+        return __real_grounded_call_with_operand_types(arena, head, args,
+                                                       arity, checked, outcome);
+    native_fixture_call(arena, head, outcome);
     return true;
 }
 bool __real_cetta_library_call_native(CettaLibraryContext *context, Space *space,
@@ -110,15 +134,13 @@ bool __real_cetta_library_call_native(CettaLibraryContext *context, Space *space
 bool __wrap_cetta_library_call_native(CettaLibraryContext *context, Space *space,
     Arena *arena, Atom *head, Atom **arguments, uint32_t arity,
     CettaCallOutcome *outcome) {
-    if (!oem_native_fixture || !native_mode ||
-        !atom_is_symbol_id(head, g_builtin_syms.lib_str))
+    /* A library's native reaches only the libraries, never a grounded
+     * entrance: a projected library native is met here. */
+    if (!native_fixture_serves(head) && (!native_mode || !oem_native_fixture ||
+        !atom_is_symbol_id(head, g_builtin_syms.lib_str)))
         return __real_cetta_library_call_native(context, space, arena, head,
                                                  arguments, arity, outcome);
-    ++native_calls;
-    if (native_calls > 3u)
-        *outcome = cetta_call_interrupted();
-    else
-        native_fixture_outcome(arena, outcome);
+    native_fixture_call(arena, head, outcome);
     return true;
 }
 
@@ -201,7 +223,7 @@ static void release_capture(void *owner) {
  * environment. Production adapters also account for their own capabilities,
  * delayed services and any other roots outside this control's fragment. */
 static bool capture(void *context, const CettaOwnedReturn *borrowed,
-                    CettaSharedReturnRow *out) {
+                    CettaSharedReturnEntry *out) {
     Account *account = context;
     ++account->captures;
     if (account->refuse_capture)
@@ -238,7 +260,7 @@ static bool capture(void *context, const CettaOwnedReturn *borrowed,
         release_capture(captured);
         return false;
     }
-    *out = (CettaSharedReturnRow){
+    *out = (CettaSharedReturnEntry){
         .returned = &captured->returned, .owner = captured,
         .release = release_capture,
     };
@@ -258,7 +280,7 @@ static bool compatible(void *context) {
 }
 
 typedef struct {
-    const CettaOwnedReturn *rows[8];
+    const CettaOwnedReturn *atoms[8];
     uint64_t positions[8];
     size_t count;
     bool refuse;
@@ -278,14 +300,14 @@ static bool publish(void *context, uint64_t position,
     assert(recipient->count < 8u);
     Captured *captured = (Captured *)returned;
     ++captured->shares;
-    recipient->rows[recipient->count] = returned;
+    recipient->atoms[recipient->count] = returned;
     recipient->positions[recipient->count++] = position;
     return true;
 }
 
 static void release_recipient(Recipient *recipient) {
     for (size_t i = 0u; i < recipient->count; ++i)
-        release_capture((Captured *)recipient->rows[i]);
+        release_capture((Captured *)recipient->atoms[i]);
     recipient->count = 0u;
 }
 
@@ -394,7 +416,7 @@ static void test_refusal_and_owned_graph(void) {
     account.fail_log_reserve = true;
     assert(cetta_shared_return_producer_advance(producer, 1u) ==
            CETTA_SHARED_RETURN_CAPACITY);
-    assert(owned->has_pending && log_info(producer).rows == 0u);
+    assert(owned->has_pending && log_info(producer).entry_count == 0u);
     assert(account.next_calls == 1u && account.effects == 1u && account.freed == 1u);
     assert(cetta_shared_return_producer_advance(producer, 1u) == CETTA_SHARED_RETURN_PAUSED);
     assert(!owned->has_pending && owned->accepted == 1u);
@@ -425,17 +447,17 @@ static void test_refusal_and_owned_graph(void) {
     cetta_shared_return_producer_free(producer);
     assert(account.released == 1u && account.freed == 1u);
     for (size_t i = 0u; i < b.count; ++i) {
-        const CettaOwnedReturn *row = b.rows[i];
-        assert(row->outcome.kind == CETTA_CALL_SUSPENDED && row->outcome.delayed);
-        Captured *owner = (Captured *)row;
-        Atom *value = bindings_apply((Bindings *)row->environment,
-                                     &owner->arena, row->outcome.term);
+        const CettaOwnedReturn *atom = b.atoms[i];
+        assert(atom->outcome.kind == CETTA_CALL_SUSPENDED && atom->outcome.delayed);
+        Captured *owner = (Captured *)atom;
+        Atom *value = bindings_apply((Bindings *)atom->environment,
+                                     &owner->arena, atom->outcome.term);
         if (!value || strcmp(atom_to_string(&owner->arena, value), "(closure 7 7 7)"))
             fprintf(stderr, "captured environment result: %s\n",
                     value ? atom_to_string(&owner->arena, value) : "NULL");
         assert(strcmp(atom_to_string(&owner->arena, value), "(closure 7 7 7)") == 0);
-        value = bindings_apply((Bindings *)row->environment,
-                               &owner->arena, row->outcome.delayed);
+        value = bindings_apply((Bindings *)atom->environment,
+                               &owner->arena, atom->outcome.delayed);
         assert(strcmp(atom_to_string(&owner->arena, value), "(check 7)") == 0);
     }
     release_recipient(&b);
@@ -460,7 +482,7 @@ static void test_authority_and_detachment(void) {
         const CettaOwnedExecution *owned = cetta_shared_return_producer_execution(producer);
         assert(owned->has_pending == (phase != 0u));
         assert(account.next_calls == (phase == 0u ? 0u : 1u));
-        assert(log_info(producer).rows == 0u);
+        assert(log_info(producer).entry_count == 0u);
         assert(account.freed == (phase == 2u ? 1u : 0u));
         account.compatible = true;
         account.change_during_capture = false;
@@ -692,8 +714,8 @@ static void test_real_prepared_producer(void) {
     arena_free(&source);
     const char *expected[] = {"(pair 7 7)", "(pair 7 7)", "(pair 9 9)"};
     for (size_t i = 0u; i < b.count; ++i) {
-        Captured *owner = (Captured *)b.rows[i];
-        assert(strcmp(atom_to_string(&owner->arena, b.rows[i]->outcome.term), expected[i]) == 0);
+        Captured *owner = (Captured *)b.atoms[i];
+        assert(strcmp(atom_to_string(&owner->arena, b.atoms[i]->outcome.term), expected[i]) == 0);
         assert(b.positions[i] == i);
     }
     release_recipient(&a);
@@ -977,7 +999,7 @@ static void test_native_evaluator_boundary(bool oem) {
                  * occurrences, and PeTTa publishes all three. */
                 CettaCount expected_count = mode == 1u ? 1u : dialect ? 2u : 3u;
                 if (outcome.results.len != expected_count) {
-                    fprintf(stderr, "native boundary dialect=%u mode=%u rows=%llu\n",
+                    fprintf(stderr, "native boundary dialect=%u mode=%u atoms=%llu\n",
                             dialect, mode, (unsigned long long)outcome.results.len);
                     for (CettaCount i = 0u; i < outcome.results.len; i++) {
                         atom_print(outcome.results.items[i], stderr);
@@ -1056,7 +1078,7 @@ static void test_native_evaluator_boundary(bool oem) {
             puts("PASS: entered native once, collection and dynamic recovery observers preserve prefixes and error data");
         }
         native_mode = 0u;
-#if CETTA_BUILD_WITH_PYTHON
+#if CETTA_BUILD_WITH_CPYTHON
         if (!dialect) {
             /* PeTTa py-call accepts a call expression alone. No matching
              * clause is an entered zero-answer call, not the datum Empty. */
@@ -1203,7 +1225,7 @@ static void test_native_projection_consumers(void) {
     else
         assert(unsetenv("CETTA_PETTA_SEARCH_MACHINE") == 0);
     free(previous);
-    printf("PASS: %u native row, mutation and arity consumers preserve tagged returns without operand demand or replay\n", checks);
+    printf("PASS: %u native atom, mutation and arity consumers preserve tagged returns without operand demand or replay\n", checks);
 }
 
 static void test_prime_native_return_boundary(void) {
@@ -1741,8 +1763,8 @@ static bool prepared_native_call(void *context, Space *space, Arena *arena,
     else if (!native_mode || native_mode == 20u || (native_mode == 19u && native_calls <= 20000u))
         *outcome = cetta_call_completed_value(atom_int(arena, 7));
     else if (native_mode == 19u) {
-        Atom *rows[] = {atom_int(arena, 7), atom_int(arena, 7), atom_int(arena, 9)};
-        *outcome = cetta_call_completed_frontier(atom_expr(arena, rows, 3u));
+        Atom *atoms[] = {atom_int(arena, 7), atom_int(arena, 7), atom_int(arena, 9)};
+        *outcome = cetta_call_completed_frontier(atom_expr(arena, atoms, 3u));
     }
     else if (native_mode == 17u)
         *outcome = cetta_call_value(parse(arena, "(+ 4 5)"));

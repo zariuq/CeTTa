@@ -5,16 +5,35 @@
 
 /* ── Publishing an edit ──────────────────────────────────────────────────── */
 
+/* What a make of VERSION does in S once the occurrence holding HELD has
+ * left, as the space admits a firing's makes (space_admits_firing): only a
+ * set or a map adds nothing or displaces an atom. */
+static SpaceMake space_edit_make(Space *s, AtomId held, AtomId version) {
+    SpaceMake made = {SPACE_MAKE_ADDS, CETTA_ATOM_ID_NONE};
+    if (!space_is_set(s) && !space_is_map(s))
+        return made;
+    Atom *taken = term_universe_get_atom(s->native.universe, held);
+    Atom *make = term_universe_get_atom(s->native.universe, version);
+    size_t refused = 0u;
+    if (taken && make &&
+        !space_admits_firing(s, &taken, 1u, &make, 1u, &made, &refused))
+        made = (SpaceMake){SPACE_MAKE_ADDS, CETTA_ATOM_ID_NONE};
+    return made;
+}
+
 SpaceReplaceResult space_edit_occurrence(Space *s, CettaIndex position,
                                          AtomId expected,
                                          const CettaPartEdit *edits,
                                          size_t count,
                                          CettaPartStatus *part_out,
-                                         AtomId *version_out) {
+                                         AtomId *version_out,
+                                         SpaceMake *made_out) {
     if (part_out)
         *part_out = CETTA_PART_OK;
     if (version_out)
         *version_out = CETTA_ATOM_ID_NONE;
+    if (made_out)
+        *made_out = (SpaceMake){SPACE_MAKE_ADDS, CETTA_ATOM_ID_NONE};
     s = space_mutation_target(s);
     TermUniverse *universe = s ? s->native.universe : NULL;
     if (!universe)
@@ -35,8 +54,13 @@ SpaceReplaceResult space_edit_occurrence(Space *s, CettaIndex position,
     CettaPartStatus status =
         cetta_part_edit_batch(universe, held, edits, count, &version);
     SpaceReplaceResult result = SPACE_REPLACE_ERROR;
-    if (status == CETTA_PART_OK)
+    if (status == CETTA_PART_OK) {
+        SpaceMake made = made_out ? space_edit_make(s, held, version)
+            : (SpaceMake){SPACE_MAKE_ADDS, CETTA_ATOM_ID_NONE};
         result = space_replace_occurrence(s, position, held, version);
+        if (made_out && result == SPACE_REPLACE_MOVED)
+            *made_out = made;
+    }
     term_universe_collection_inhibit_leave(universe);
     if (part_out)
         *part_out = status;

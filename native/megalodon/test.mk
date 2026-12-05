@@ -19,7 +19,7 @@ MEGALODON_GSLT_READER_DEPS = $(MEGALODON_GSLT_NATIVE_C) $(MEGALODON_GSLT_READER_
 	native/rule_runtime/rc_rt.c native/rule_runtime/rc_rt.h \
 	native/rule_components/rc_atoms.c native/rule_components/rc_atoms.h
 MEGALODON_KERNEL_SRC = $(filter-out native/megalodon/mg_atom.c native/megalodon/mg_cetta_module.c,$(MEGALODON_SRC)) \
-	$(MEGALODON_GSLT_READER_SRC) $(MEGALODON_COMPILED_KERNEL_SRC) $(MEGALODON_ABY_SRC)
+	$(MEGALODON_GSLT_READER_SRC) $(MEGALODON_COMPILED_KERNEL_SRC) $(MEGALODON_ABY_SRC) $(CHECKED_SRC)
 MEGALODON_COMPILED_KERNEL_API = mg_ck_new mg_ck_free mg_ck_for_theory mg_ck_item_check \
 	mg_ck_item_check_deps mg_ck_check_theorem_proof mg_ck_check_theorem_proof_deps \
 	mg_ck_known_meta mg_ck_infer mg_ck_isprop mg_ck_conv \
@@ -35,7 +35,7 @@ MEGALODON_COMPILED_KERNEL_DEPS = $(MEGALODON_COMPILED_KERNEL_NAMES) $(MEGALODON_
 	native/rule_components/rc_set.c native/rule_components/rc_table.c \
 	native/rule_module/rc_kernel_mode.h native/rule_module/rc_kernel_host.h \
 	native/rule_module/rc_kernel_host.c native/rule_module/rc_kernel_instance.inc \
-	$(wildcard native/rule_components/*.h)
+	$(wildcard native/rule_components/*.h) $(CHECKED_DEPS)
 MGABY_GEN = native/megalodon_aby_module/generated
 MGABY_RULEC_OUTPUTS = $(MGABY_GEN)/mgaby_module.c $(MGABY_GEN)/mgaby_module_ids.h $(MGABY_GEN)/MegalodonAbySearch.dag $(MGABY_GEN)/census.txt
 $(MGABY_RULEC_OUTPUTS) &: $(MGABY_GEN)/MegalodonAbySearch.wire native/megalodon_aby_module/mgaby.bindings $(RULEC_TRACKED_DEPS) | $(RULEC_BIN) $(RULEC_VALIDATE_BIN)

@@ -169,7 +169,12 @@
 (: tf:take-all (-> Atom Atom %Undefined%))
 (: tf:add-each (-> Atom %Undefined%))
 (: tf:make-all (-> Atom Atom Atom Atom %Undefined%))
-(: tf:remove-each (-> Atom Atom %Undefined%))
+(: tf:makes (-> Atom Atom %Undefined%))
+(: tf:makes-of (-> Atom %Undefined%))
+(: tf:make-each (-> Atom Atom Atom Atom Atom %Undefined%))
+(: tf:next-make (-> Atom %Undefined%))
+(: tf:unmake-each (-> Atom Atom %Undefined%))
+(: tf:unmake (-> Atom Atom Atom %Undefined%))
 (: tf:match (-> Atom Atom Atom Atom Atom Atom %Undefined%))
 (: tf:part-pattern (-> Atom %Undefined%))
 (: tf:part-operands (-> Atom %Undefined%))
@@ -1025,13 +1030,14 @@
 
 ; The edits written, after the takes: each (S W SKIP PAIRS), SKIP the edits of W in S
 ; before it that left W as it was, whose occurrences the write passes over.  One the
-; space refuses undoes the edits before it and puts back what the takes took.
+; space refuses undoes the edits before it and puts back what the takes took, and the
+; firing answers the refusal as the native transform names it.
 (= (tf:edit-all $groups $takes $template)
    (if (tf:nil $groups) tf:edited-all
      (let $listed (tf:edit-list $groups ())
        (let ($answer) (collapse (__cetta_lib_part edit-all $listed))
          (if (tf:nil $answer) tf:edited-all
-           (let $_back (tf:add-each $takes) (Error $template $answer)))))))
+           (let $_back (tf:add-each $takes) (__cetta_lib_part refuse $template $answer)))))))
 
 (= (tf:edit-list $groups $done)
    (if (tf:nil $groups) ()
@@ -1146,22 +1152,64 @@
        (let ($_m $s $a) $e
          (let $_x (add-atom $s $a) (tf:add-each $more))))))
 
-; Each of ATOMS added to D in turn; MADE those added, newest first.  An addition
-; that answers an Error removes them again, puts back the copies TAKES took, and
-; answers the Error; otherwise the answer is how many were added.
+; Each of ATOMS added to D in turn, the host asked first what each addition does in D
+; (tf:makes): an Error it answers puts back the copies TAKES took and is the answer,
+; nothing added.  MADE those added, newest first, each with what its addition does.
+; An addition that answers an Error takes back exactly what the additions before it
+; did, newest first, puts back the copies TAKES took, and answers the Error; otherwise
+; the answer is how many were added.
 (= (tf:make-all $d $atoms $made $takes)
+   (let $effects (tf:makes $d $atoms)
+     (if-error $effects
+       (let $_back (tf:add-each $takes) $effects)
+       (tf:make-each $d $atoms $effects $made $takes))))
+
+; What adding ATOMS to D in turn does with each, (EFFECT ...): adds, holds (D, a map or
+; a set, holds it already), or (displaces ATOM) (a map's replace puts it in the place
+; of ATOM); () where each adds, and where the host leaves the question unanswered; the
+; Error the host answers where it refuses one.
+(= (tf:makes $d $atoms)
+   (let $question (tf:pair $atoms ())
+     (let ($answer) (collapse (__cetta_lib_transform_admit add-atoms $d $question))
+       (tf:makes-of $answer))))
+
+(= (tf:makes-of $answer)
+   (if-error $answer $answer
+     (if (== (get-metatype $answer) Expression)
+         (if (tf:nil $answer) ()
+           (let ($head $effects) (decons-atom $answer)
+             (if (== $head makes) $effects ())))
+         ())))
+
+(= (tf:make-each $d $atoms $effects $made $takes)
    (if (tf:nil $atoms) (size-atom $made)
      (let ($i $more) (decons-atom $atoms)
-       (let ($added) (collapse (add-atom $d $i))
-         (if-error $added
-           (let $_unmade (tf:remove-each $d $made)
-             (let $_back (tf:add-each $takes) $added))
-           (let $made2 (cons-atom $i $made) (tf:make-all $d $more $made2 $takes)))))))
+       (let ($e $later) (tf:next-make $effects)
+         (let ($added) (collapse (add-atom $d $i))
+           (if-error $added
+             (let $_unmade (tf:unmake-each $d $made)
+               (let $_back (tf:add-each $takes) $added))
+             (let $m (tf:pair $i $e)
+               (let $made2 (cons-atom $m $made)
+                 (tf:make-each $d $more $later $made2 $takes)))))))))
 
-(= (tf:remove-each $d $atoms)
-   (if (tf:nil $atoms) ()
-     (let ($i $more) (decons-atom $atoms)
-       (let $_x (remove-atom $d $i) (tf:remove-each $d $more)))))
+(= (tf:next-make $effects)
+   (if (tf:nil $effects) (tf:pair adds ()) (decons-atom $effects)))
+
+; Each (ATOM EFFECT) of MADE taken back from D: an atom the addition added is removed,
+; one D held already is kept, and the atom it displaced is put back, which takes its
+; place again.
+(= (tf:unmake-each $d $made)
+   (if (tf:nil $made) ()
+     (let ($m $more) (decons-atom $made)
+       (let ($i $e) $m
+         (let $_x (tf:unmake $d $i $e) (tf:unmake-each $d $more))))))
+
+(= (tf:unmake $d $i $e)
+   (case $e
+     ((holds ())
+      ((displaces $x) (add-atom $d $x))
+      ($_adds (remove-atom $d $i)))))
 
 (= (tf:firing-instances $firings)
    (if (tf:nil $firings) ()

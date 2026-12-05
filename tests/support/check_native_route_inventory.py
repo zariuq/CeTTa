@@ -26,7 +26,7 @@ def route_table():
         elif family in CHECKPOINTS:
             evidence = {"kind": "inlined-checkpoint", "owner": COLLECT,
                         "checkpoints": [dict(item) for item in CHECKPOINTS[family]]}
-        elif family == "row-takeover":
+        elif family == "occurrence-takeover":
             evidence = {"kind": "operation-trace", "symbols": ["space_dense_promote"]}
         else:
             raise AssertionError("route lacks an evidence contract: " + family)

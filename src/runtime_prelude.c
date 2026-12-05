@@ -89,7 +89,7 @@ static bool runtime_try_add_builtin_type_decls_direct(Space *space,
 /* he-prime typing ops: the declared types are what STAGE the term/type
  * arguments (Atom = arrives unreduced), so argument evaluation cannot run a
  * computation before the checker has ruled on its admissibility.  Space and
- * fuel arguments evaluate normally.  The rows double as the ops' visible
+ * fuel arguments evaluate normally.  The atoms double as the ops' visible
  * self-description; the chainer ignores them (arrow-typed declarations
  * without a chaining-rule marker are excluded from its index). */
 static void runtime_add_he_prime_typing_op_decls(Space *space, Arena *arena) {

@@ -363,13 +363,13 @@ static SubstNode *snode_get_slot(SubstNode *n, uint32_t edge) {
     return child;
 }
 
-/* A row's variables by slot: the number of a variable is the order of its
- * first occurrence, in the order the walk reads the row.  A row's first
+/* An atom's variables by slot: the number of a variable is the order of its
+ * first occurrence, in the order the walk reads the atom.  An atom's first
  * variables are kept inline, so most insertions allocate nothing. */
 enum { SNODE_SLOT_NAMES_INLINE = 16u };
 
 typedef struct {
-    VarId *vars;            /* inline_vars until a row has more variables */
+    VarId *vars;            /* inline_vars until an atom has more variables */
     uint32_t len, cap;
     VarId inline_vars[SNODE_SLOT_NAMES_INLINE];
 } SnodeSlotNames;
@@ -386,7 +386,7 @@ static void snode_slot_names_free(SnodeSlotNames *names) {
     snode_slot_names_init(names);
 }
 
-/* The edge of an occurrence of VAR_ID: the slot k again if the row has
+/* The edge of an occurrence of VAR_ID: the slot k again if the atom has
  * numbered it k, else a new slot, which numbers it next. */
 static bool snode_slot_edge(SnodeSlotNames *names, VarId var_id,
                             uint32_t *edge) {
@@ -660,7 +660,7 @@ void stree_bucket_free(SubstBucket *bucket) {
     bucket->count = 0;
 }
 
-/* A row is filed by its position alone, whether or not it has variables:
+/* An atom is filed by its position alone, whether or not it has variables:
  * its consumer renames it apart for each use, so the tree holds no frame
  * identity for it. */
 void stree_bucket_insert(SubstBucket *bucket, Atom *atom, CettaIndex atom_idx) {
@@ -792,10 +792,10 @@ void smset_free(SubstMatchSet *s) {
  * subterm.  A new slot keeps the query subterm it meets, and the slot met
  * again unifies that subterm with the one it meets now, in a table of the
  * query's own variables: every equation the walk imposes holds under any
- * unifier of the query with the row renamed apart, so the walk loses no row
- * that unifies.  The leaves the walk reaches are the selected rows.  The
+ * unifier of the query with the atom renamed apart, so the walk loses no atom
+ * that unifies.  The leaves the walk reaches are the selected atoms.  The
  * table only decides the walk: its bindings never leave it, since every
- * consumer matches each selected row again, renamed apart for that use (the
+ * consumer matches each selected atom again, renamed apart for that use (the
  * complete check, occurs included).                                      */
 
 /* The positions a walk selects: the caller's growable vector. */
@@ -803,7 +803,7 @@ typedef struct {
     CettaIndex **items;
     CettaIndex *len;
     CettaIndex *cap;
-} StreeRows;
+} StreeAtoms;
 
 /* Flat token for depth-first query encoding */
 typedef struct {
@@ -827,7 +827,7 @@ typedef struct {
     Atom *slot_inline[STREE_WALK_INLINE_SLOTS];
     BindingsBuilder bb;
     Arena *a;
-    StreeRows out;
+    StreeAtoms out;
 } StreeWalk;
 
 /* Forward declarations for mutual recursion */
@@ -835,8 +835,8 @@ static void st_flat_walk(SubstNode *node, CettaIndex idx, StreeWalk *w);
 static void st_flat_skip(SubstNode *node, CettaIndex remaining,
                          CettaIndex resume_idx, StreeWalk *w);
 
-/* Collect leaves: the rows filed under a node the whole query reached. */
-static void st_collect(SubstNode *node, StreeRows *out) {
+/* Collect leaves: the atoms filed under a node the whole query reached. */
+static void st_collect(SubstNode *node, StreeAtoms *out) {
     if (node->nleaves == 0u)
         return;
     if (node->nleaves > *out->cap - *out->len) {
@@ -1058,7 +1058,7 @@ static void st_follow_slot(SubstNode *child, uint32_t edge, Atom *value,
     }
 #ifdef STREE_MUTANT_IGNORE_REPEATED_SLOTS
     /* The unit test's mutant: a walk that never compares a repeated slot
-     * selects every row that unifies and more; the test must tell. */
+     * selects every atom that unifies and more; the test must tell. */
     st_flat_walk(child, next, w);
 #else
     uint32_t mark = bindings_builder_save(&w->bb);
@@ -1229,8 +1229,8 @@ static void st_flat_skip(SubstNode *node, CettaIndex remaining,
 /* ── Bucket-level query ────────────────────────────────────────────────── */
 
 void stree_query_bucket(SubstBucket *bucket, Arena *a, Atom *query,
-                        CettaIndex **rows, CettaIndex *nrows,
-                        CettaIndex *crows) {
+                        CettaIndex **atom_indices, CettaIndex *natoms,
+                        CettaIndex *catoms) {
     if (!bucket->root || bucket->count == 0) return;
     CettaIndex nflat = 0;
     if (!flat_token_count(query, &nflat) || nflat == 0)
@@ -1245,7 +1245,7 @@ void stree_query_bucket(SubstBucket *bucket, Arena *a, Atom *query,
         .nflat = nflat,
         .cslot = STREE_WALK_INLINE_SLOTS,
         .a = a,
-        .out = {.items = rows, .len = nrows, .cap = crows},
+        .out = {.items = atom_indices, .len = natoms, .cap = catoms},
     };
     w.slot_value = w.slot_inline;
     if (!bindings_builder_init(&w.bb, NULL)) {

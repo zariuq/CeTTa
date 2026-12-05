@@ -305,7 +305,7 @@ static void convention_trial(void) {
     CettaPartStatus status = CETTA_PART_OK;
     AtomId version = CETTA_ATOM_ID_NONE;
     assert(space_edit_occurrence(space, 1u, CETTA_ATOM_ID_NONE, first_port, 1u, &status,
-                                 &version) == SPACE_REPLACE_IN_PLACE);
+                                 &version, NULL) == SPACE_REPLACE_IN_PLACE);
     assert(version == term(&t, "(other blue)"));
     /* A part is replaced, never removed: an edit without a replacement is
      * refused, alone or in a batch, for a term and for an occurrence, and
@@ -317,7 +317,7 @@ static void convention_trial(void) {
     assert(cetta_part_edit(u, seeds, ROOT, CETTA_ATOM_ID_NONE, &none) == CETTA_PART_ABSENT);
     CettaPartEdit removal[2] = {{PATH(0), blue}, {PATH(1), CETTA_ATOM_ID_NONE}};
     assert(cetta_part_edit_batch(u, seeds, removal, 2u, &none) == CETTA_PART_ABSENT);
-    assert(space_edit_occurrence(space, 0u, seeds, removal, 2u, &status, &version) ==
+    assert(space_edit_occurrence(space, 0u, seeds, removal, 2u, &status, &version, NULL) ==
            SPACE_REPLACE_ERROR);
     assert(status == CETTA_PART_ABSENT && version == CETTA_ATOM_ID_NONE);
     assert(space_replace_occurrence(space, 0u, seeds, CETTA_ATOM_ID_NONE) == SPACE_REPLACE_ERROR);
@@ -796,7 +796,7 @@ static void vectors_trial(const char *path) {
         CettaPartStatus status = CETTA_PART_OK;
         AtomId version = CETTA_ATOM_ID_NONE;
         SpaceReplaceResult result =
-            space_edit_occurrence(space, 0u, seeds, batch, 2u, &status, &version);
+            space_edit_occurrence(space, 0u, seeds, batch, 2u, &status, &version, NULL);
         if (allow) {
             assert(result == SPACE_REPLACE_IN_PLACE && status == CETTA_PART_OK);
             assert(version == term(&t, "(pair blue red)"));
@@ -806,9 +806,9 @@ static void vectors_trial(const char *path) {
             space_add_atom_id(stepwise, seeds);
             space_add_atom_id(stepwise, marker);
             assert(space_edit_occurrence(stepwise, 0u, seeds, &actions[first], 1u, &status,
-                                         NULL) == SPACE_REPLACE_IN_PLACE);
+                                         NULL, NULL) == SPACE_REPLACE_IN_PLACE);
             assert(space_edit_occurrence(stepwise, 0u, CETTA_ATOM_ID_NONE, &actions[second],
-                                         1u, &status, NULL) == SPACE_REPLACE_IN_PLACE);
+                                         1u, &status, NULL, NULL) == SPACE_REPLACE_IN_PLACE);
             assert(space_get_atom_id_at64(stepwise, 0u) == version);
             assert(space_get_atom_id_at64(stepwise, 1u) == marker);
             allowed++;
@@ -920,13 +920,13 @@ static void replace_trial(SpaceKind kind) {
     assert(space_replace_occurrence(space, 99u, CETTA_ATOM_ID_NONE, old) == SPACE_REPLACE_ABSENT);
     CettaPartStatus status = CETTA_PART_OK;
     CettaPartEdit bad[1] = {{PATH(0, 3), term(&t, "blue")}};
-    assert(space_edit_occurrence(space, 0u, old, bad, 1u, &status, NULL) == SPACE_REPLACE_ERROR);
+    assert(space_edit_occurrence(space, 0u, old, bad, 1u, &status, NULL, NULL) == SPACE_REPLACE_ERROR);
     assert(status == CETTA_PART_ABSENT);
     assert(space_revision(space) == revision && space_prefix_epoch(space) == prefix);
     expect_sequence(&t, space, before, 6u);
     /* The occurrence at 0 is edited where it stands. */
     AtomId version = CETTA_ATOM_ID_NONE;
-    assert(space_edit_occurrence(space, 0u, old, to_blue, 1u, &status, &version) ==
+    assert(space_edit_occurrence(space, 0u, old, to_blue, 1u, &status, &version, NULL) ==
            SPACE_REPLACE_IN_PLACE);
     assert(status == CETTA_PART_OK && version == term(&t, "(pair blue seed)"));
     const char *after[6] = {"(pair blue seed)", before[1], before[2], before[3],
@@ -957,8 +957,8 @@ static void replace_trial(SpaceKind kind) {
     space_occurrence_cursor_release(&cursor);
     /* Both positions of the other pair in one batch, then a whole atom. */
     CettaPartEdit both[2] = {{PATH(1), term(&t, "red")}, {PATH(0), term(&t, "blue")}};
-    assert(space_edit_occurrence(space, 2u, CETTA_ATOM_ID_NONE, both, 2u, &status, &version) ==
-           SPACE_REPLACE_IN_PLACE);
+    assert(space_edit_occurrence(space, 2u, CETTA_ATOM_ID_NONE, both, 2u, &status, &version,
+                                 NULL) == SPACE_REPLACE_IN_PLACE);
     assert(version == term(&t, "(pair blue red)"));
     assert(space_replace_occurrence(space, 5u, term(&t, "(job c)"), term(&t, "(late 1)")) ==
            SPACE_REPLACE_IN_PLACE);
@@ -1088,7 +1088,7 @@ static void index_follow_trial(SpaceKind kind) {
     CettaPartStatus status = CETTA_PART_OK;
     AtomId held = space_get_atom_id_at64(space, 5u);
     assert(held == term(&t, "(fill 5 1)"));
-    assert(space_edit_occurrence(space, 5u, held, column, 1u, &status, NULL) ==
+    assert(space_edit_occurrence(space, 5u, held, column, 1u, &status, NULL, NULL) ==
            SPACE_REPLACE_IN_PLACE);
     assert(space_replace_occurrence(space, 17u, term(&t, "(fill 7 1)"), term(&t, "(late 7)")) ==
            SPACE_REPLACE_IN_PLACE);
@@ -1301,6 +1301,73 @@ static void replace_map_trial(void) {
     puts("PASS: in a map a version of the replaced atom's key stays where the atom stood and the key finds it; a version of another atom's key is refused before anything is taken under refuse and takes that atom's place under replace; a new key comes last");
 }
 
+/* What an edit's write did with its version, as space_edit_occurrence
+ * reports it for an undo: nothing to take back but the edit where the
+ * occurrence stays (SPACE_MAKE_ADDS); where it moves, a set that holds the
+ * version already adds nothing (SPACE_MAKE_HOLDS), and a map makes a
+ * version of another key as it adds an atom: last where no atom holds the
+ * key, nothing where the version holds it, and, under replace, in the place
+ * of the atom that holds it (SPACE_MAKE_DISPLACES, naming that atom).  A
+ * write the map refuses reports nothing. */
+static void edit_make_trial(void) {
+    Trial t;
+    trial_open(&t, "he");
+    CettaPartStatus status = CETTA_PART_OK;
+    SpaceMake made = {SPACE_MAKE_DISPLACES, CETTA_ATOM_ID_NONE};
+    CettaPartEdit to_blue[1] = {{PATH(0), term(&t, "blue")}};
+    CettaPartEdit to_red[1] = {{PATH(0), term(&t, "red")}};
+    Space *set = trial_space(&t, SPACE_KIND_SET);
+    add(&t, set, "(pair seed seed)");
+    add(&t, set, "(job a)");
+    add(&t, set, "(pair red seed)");
+    assert(space_edit_occurrence(set, 0u, term(&t, "(pair seed seed)"), to_blue, 1u,
+                                 &status, NULL, &made) == SPACE_REPLACE_IN_PLACE);
+    assert(made.effect == SPACE_MAKE_ADDS && made.displaced == CETTA_ATOM_ID_NONE);
+    made = (SpaceMake){SPACE_MAKE_DISPLACES, CETTA_ATOM_ID_NONE};
+    assert(space_edit_occurrence(set, 0u, term(&t, "(pair blue seed)"), to_red, 1u,
+                                 &status, NULL, &made) == SPACE_REPLACE_MOVED);
+    assert(made.effect == SPACE_MAKE_HOLDS);
+    const char *set_left[2] = {"(job a)", "(pair red seed)"};
+    expect_sequence(&t, set, set_left, 2u);
+
+    Space *map = trial_space(&t, SPACE_KIND_MAP);
+    add(&t, map, "(k 1)");
+    add(&t, map, "(j 2)");
+    add(&t, map, "(m 3)");
+    CettaPartEdit to_n5[1] = {{ROOT, term(&t, "(n 5)")}};
+    CettaPartEdit to_m3[1] = {{ROOT, term(&t, "(m 3)")}};
+    CettaPartEdit to_n6[1] = {{ROOT, term(&t, "(n 6)")}};
+    made = (SpaceMake){SPACE_MAKE_DISPLACES, CETTA_ATOM_ID_NONE};
+    assert(space_edit_occurrence(map, 1u, term(&t, "(j 2)"), to_n5, 1u, &status, NULL,
+                                 &made) == SPACE_REPLACE_MOVED);
+    assert(made.effect == SPACE_MAKE_ADDS);
+    assert(space_edit_occurrence(map, 0u, term(&t, "(k 1)"), to_m3, 1u, &status, NULL,
+                                 &made) == SPACE_REPLACE_MOVED);
+    assert(made.effect == SPACE_MAKE_HOLDS);
+    made = (SpaceMake){SPACE_MAKE_DISPLACES, CETTA_ATOM_ID_NONE};
+    space_match_backend_clear_error();
+    assert(space_edit_occurrence(map, 0u, term(&t, "(m 3)"), to_n6, 1u, &status, NULL,
+                                 &made) == SPACE_REPLACE_ERROR);
+    space_match_backend_clear_error();
+    assert(made.effect == SPACE_MAKE_ADDS);
+    const char *map_left[2] = {"(m 3)", "(n 5)"};
+    expect_sequence(&t, map, map_left, 2u);
+
+    Space *replacing = trial_space(&t, SPACE_KIND_MAP);
+    space_set_map_policy(replacing, SPACE_MAP_REPLACE);
+    add(&t, replacing, "(k 1)");
+    add(&t, replacing, "(j 2)");
+    add(&t, replacing, "(m 3)");
+    CettaPartEdit to_m4[1] = {{ROOT, term(&t, "(m 4)")}};
+    assert(space_edit_occurrence(replacing, 1u, term(&t, "(j 2)"), to_m4, 1u, &status,
+                                 NULL, &made) == SPACE_REPLACE_MOVED);
+    assert(made.effect == SPACE_MAKE_DISPLACES && made.displaced == term(&t, "(m 3)"));
+    const char *replaced[2] = {"(k 1)", "(m 4)"};
+    expect_sequence(&t, replacing, replaced, 2u);
+    trial_close(&t);
+    puts("PASS: an edit reports what its write did with the version: nothing to take back where the occurrence stays; where it moves, a set that held the version added nothing, and a map added it, held it already, or put it in the place of the atom of its key, which it names");
+}
+
 /* ── Containment through adds, removes and edits ─────────────────────────── */
 
 static uint64_t g_random = UINT64_C(0x2545f4914f6cdd1d);
@@ -1367,7 +1434,7 @@ static void containment_trial(SpaceKind kind, uint64_t seed) {
             CettaPartEdit one[1] = {{{&at, 1u}, random_term(&t, 2u)}};
             CettaPartStatus status = CETTA_PART_OK;
             SpaceReplaceResult result =
-                space_edit_occurrence(space, position, held, one, 1u, &status, NULL);
+                space_edit_occurrence(space, position, held, one, 1u, &status, NULL, NULL);
             if (status != CETTA_PART_OK) {
                 assert(result == SPACE_REPLACE_ERROR);
                 result = space_replace_occurrence(space, position, held,
@@ -1444,7 +1511,7 @@ static bool apply_operand_equation(Trial *t, SpaceEquationOccurrenceId id, Space
     if (!matched) return false;
     CettaPartEdit edit = {path, replacement};
     CettaPartStatus status;
-    return space_edit_occurrence(data, occurrence, before, &edit, 1u, &status, out) == SPACE_REPLACE_IN_PLACE
+    return space_edit_occurrence(data, occurrence, before, &edit, 1u, &status, out, NULL) == SPACE_REPLACE_IN_PLACE
         && status == CETTA_PART_OK;
 }
 
@@ -1486,7 +1553,7 @@ static void gslt_operand_equation_trial(void) {
 
     CettaPartEdit stale = {right, term(&t, "(ap \"Boom\" nil)")};
     CettaPartStatus status;
-    assert(space_edit_occurrence(data, 1u, before, &stale, 1u, &status, NULL) == SPACE_REPLACE_STALE);
+    assert(space_edit_occurrence(data, 1u, before, &stale, 1u, &status, NULL, NULL) == SPACE_REPLACE_STALE);
 
     Space *other_order = trial_space(&t, SPACE_KIND_ATOM);
     add(&t, other_order, root);
@@ -1549,6 +1616,7 @@ int main(int argc, char **argv) {
            g_followed_positions);
     replace_other_trial();
     replace_map_trial();
+    edit_make_trial();
     for (size_t k = 0u; k < sizeof(kinds) / sizeof(kinds[0]); k++)
         for (uint64_t seed = 1u; seed <= 4u; seed++)
             containment_trial(kinds[k].kind, seed * UINT64_C(0x9e3779b97f4a7c15) + k);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that a dense relation kept as bits grows by its bits, not by rows.
+"""Check that a dense relation kept as bits grows by its bits, not by atoms.
 
 usage: check_dense_scaling.py PROGRAM NODES [--answers-only]
 
@@ -54,19 +54,19 @@ def main():
             peaks.append(int(peak))
         growth[mode] = peaks[1] - peaks[0]
     if answers_only:
-        print('PASS: dense and row representations answer alike at both sizes; '
+        print('PASS: dense and atom representations answer alike at both sizes; '
               'RSS is qualified separately on the native executable')
         return 0
     if growth['off'] < FLOOR_KIB:
-        print(f"FAIL: as rows the peak grew only {growth['off']} KiB: the test "
+        print(f"FAIL: as atoms the peak grew only {growth['off']} KiB: the test "
               f"measures nothing")
         return 1
     if 3 * growth['on'] > growth['off']:
         print(f"FAIL: as bits the peak grew {growth['on']} KiB from {nodes} to "
-              f"{2 * nodes} nodes, against {growth['off']} KiB as rows")
+              f"{2 * nodes} nodes, against {growth['off']} KiB as atoms")
         return 1
     print(f"PASS: a dense relation grows by its bits: +{growth['on']} KiB as "
-          f"bits, +{growth['off']} KiB as rows, from {nodes} to {2 * nodes} "
+          f"bits, +{growth['off']} KiB as atoms, from {nodes} to {2 * nodes} "
           f"nodes")
     return 0
 

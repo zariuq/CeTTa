@@ -6,7 +6,7 @@ Usage: check_distinct_instances.py CETTA_STATS_BINARY
 Graphs of 60 and 120 nodes, each with 12 random successors; each program
 counts or spreads the ends of the two-step paths into a bag:
 - a guarded insert: an addition behind an absence guard that probes the
-  row it adds, into the guard's own bag, under a count.  It adds each
+  atom it adds, into the guard's own bag, under a count.  It adds each
   distinct instance once, as an addition into a set does, so the join by
   rows of bits sums out the variable the instance does not read and reads
   the guard once for each instance;

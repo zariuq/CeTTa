@@ -1,6 +1,6 @@
 #ifndef CETTA_PROOF_BATCHES_H
 #define CETTA_PROOF_BATCHES_H
-#include "proof_row.h"
+#include "proof_atom.h"
 
 /* All TU/pool ownership operations are caller-serialized, including final
  * view/cursor release. Atomic handle refs alone do not permit concurrent TU
@@ -36,7 +36,7 @@ typedef struct {
 
 typedef struct {
     uint32_t states, batches, max_rank;
-    uint64_t stored_rows, producer_offers, producer_occurrences, version;
+    uint64_t stored_atoms, producer_offers, producer_occurrences, version;
 } CettaProofBatchStats;
 /* Rank is generation from the seed, not the source decreasing counter. */
 typedef struct {
@@ -49,19 +49,19 @@ typedef struct {
 } CettaProofBatchGroup;
 typedef struct {
     uint32_t child_state;
-    uint64_t appended_rows, producer_occurrences;
+    uint64_t appended_atoms, producer_occurrences;
     bool duplicate;
 } CettaProofBatchOffer;
 typedef struct {
-    uint64_t appended_rows, producer_offers, producer_occurrences;
+    uint64_t appended_atoms, producer_offers, producer_occurrences;
     uint32_t new_states, new_batches;
 } CettaProofBatchResult;
 
 /* Exactly one closed scalar seed. Keys are complete alpha-canonical records;
  * the fixed layout erases one proof field while preserving whole-key aliases.
- * The admitted data fragment matches the ordinary proof-row decoder. */
+ * The admitted data fragment matches the ordinary proof-atom decoder. */
 CettaProofBatchStatus cetta_proof_batch_store_new(TermUniverse *,
-    const CettaProofRowLayout *, AtomId root_key, AtomId seed,
+    const CettaProofAtomLayout *, AtomId root_key, AtomId seed,
     CettaProofLimits, CettaProofBatchLifetime, CettaProofBatchStore **out);
 void cetta_proof_batch_store_release(CettaProofBatchStore *);
 CettaProofBatchStats cetta_proof_batch_store_stats(const CettaProofBatchStore *);
@@ -71,7 +71,7 @@ CettaProofBatchStats cetta_proof_batch_store_stats(const CettaProofBatchStore *)
 size_t cetta_proof_batch_store_retained_bytes(const CettaProofBatchStore *);
 bool cetta_proof_batch_store_matches_universe(const CettaProofBatchStore *, const TermUniverse *);
 /* Borrowed metadata under the same caller-serialized store lifetime. */
-const CettaProofRowLayout *cetta_proof_batch_store_layout(const CettaProofBatchStore *);
+const CettaProofAtomLayout *cetta_proof_batch_store_layout(const CettaProofBatchStore *);
 
 /* Optional fixed descending-counter certificate for source execution. A new
  * binding is permitted only while the store contains its sole seed. It
@@ -88,7 +88,7 @@ bool cetta_proof_batch_store_rank_generation(const CettaProofBatchStore *,
 /* Capture current groups without closing them, or freeze an input rank for
  * producers. Sealing is allocation-atomic and closes the whole rank. A new
  * contribution to a closed rank declines; an existing transition duplicate
- * still produces its frozen parent's count without appending rows. */
+ * still produces its frozen parent's count without appending atoms. */
 CettaProofBatchStatus cetta_proof_batch_capture_rank(CettaProofBatchStore *,
     uint32_t rank, CettaProofBatchView **out);
 CettaProofBatchStatus cetta_proof_batch_seal_rank(CettaProofBatchStore *,
@@ -101,14 +101,14 @@ uint64_t cetta_proof_batch_view_count(const CettaProofBatchView *);
 uint32_t cetta_proof_batch_view_groups(const CettaProofBatchView *);
 bool cetta_proof_batch_view_group(const CettaProofBatchView *, uint32_t,
     CettaProofBatchGroup *out);
-const CettaProofRowLayout *cetta_proof_batch_view_layout(const CettaProofBatchView *);
+const CettaProofAtomLayout *cetta_proof_batch_view_layout(const CettaProofBatchView *);
 bool cetta_proof_batch_view_current(const CettaProofBatchView *);
 
 /* Offers are authored-order PREPARATION only. Parents must come from a
  * sealed rank view of this store. Whole child keys are numbered by the caller
  * while its unifier bindings remain valid. Every fallible allocation/root
  * lease precedes commit. Failure poisons this transaction, never the store.
- * Duplicate offers return W producer occurrences and append no stored rows.
+ * Duplicate offers return W producer occurrences and append no stored atoms.
  * The caller must not expose provisional result counts before commit. */
 CettaProofBatchStatus cetta_proof_batch_begin(CettaProofBatchStore *,
     CettaProofBatchTransaction **out);
@@ -126,7 +126,7 @@ void cetta_proof_batch_transaction_release(CettaProofBatchTransaction *);
 
 #define CETTA_PROOF_BATCH_ALL_STATES UINT32_MAX
 typedef enum {
-    CETTA_PROOF_BATCH_ROW,
+    CETTA_PROOF_BATCH_ATOM,
     CETTA_PROOF_BATCH_PAUSED,
     CETTA_PROOF_BATCH_END,
     CETTA_PROOF_BATCH_CURSOR_INVALIDATED,
@@ -142,7 +142,7 @@ typedef struct {
  * Only selected languages are expanded. Skipped chunks/groups cost quota.
  * Source IDs are retained through the view. Pending labels stay borrowed
  * through pause/repeated peek until commit/free/storage reset. Generated
- * full rows must be adopted by the caller before committing the word. */
+ * full atoms must be adopted by the caller before committing the word. */
 CettaProofBatchStatus cetta_proof_batch_cursor_new(CettaProofBatchView *,
     uint32_t selected_state, CettaProofBatchCursor **out);
 CettaProofBatchNext cetta_proof_batch_cursor_peek(CettaProofBatchCursor *,
@@ -157,12 +157,12 @@ CettaProofBatchStatus cetta_proof_batch_cursor_restore(CettaProofBatchCursor *,
 void cetta_proof_batch_cursor_release(CettaProofBatchCursor *);
 
 /* Space storage adapters, declared here because they use the batch value
- * types. Promotion retains the existing physical seed row, adds no semantic
+ * types. Promotion retains the existing physical seed atom, adds no semantic
  * occurrence, and owns its new store. Append publishes only newly stored
  * support; duplicate producer results do not mutate the Space. The caller
  * still supplies source/effect authority before publication. */
 SpaceProofImageStatus space_promote_proof_seed(Space *,
-    const CettaProofRowLayout *, AtomId root_key, AtomId seed,
+    const CettaProofAtomLayout *, AtomId root_key, AtomId seed,
     CettaProofLimits, CettaProofBatchLifetime);
 /* Borrowed live store: caller keeps the Space and its serialized TU domain
  * throughout use. Read-only views returned by capture own their independent

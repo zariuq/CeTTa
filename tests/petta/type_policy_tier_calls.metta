@@ -48,7 +48,7 @@
 !(collapse (tier-infer-guard (tier-infer-app tier-infer-choice)))
 !(collapse (get-type (tier-infer-outer (tier-infer-app tier-infer-choice))))
 !(collapse (get-type (tier-infer-mono "bad")))
-!(collapse (let ((-> Number Result) Number) (get-type (tier-infer-mono 7)) Row))
+!(collapse (let ((-> Number Result) Number) (get-type (tier-infer-mono 7)) Record))
 !(collapse (get-type ($same $same)))
 !(collapse (get-type (tier-infer-mono $x)))
 ; A fresh request is bound after its candidate is produced, even when shared.
@@ -107,20 +107,20 @@
 !(tier-first-caller $free)
 
 ; Bound tuple requirements keep shared fields, branch order and open values.
-(: tier-row-choice Number)
-(: tier-row-choice String)
-(: tier-row-shared (-> ($t $t) Atom))
-(= (tier-row-shared $x) Accepted)
-(: tier-row-independent (-> ($a $b) Atom))
-(= (tier-row-independent $x) Accepted)
-!(collapse (tier-row-shared (tier-row-choice tier-row-choice)))
-!(collapse (tier-row-independent (tier-row-choice tier-row-choice)))
-!(collapse (tier-row-shared ($open tier-row-choice)))
-!(collapse (tier-row-shared (7 8)))
-!(collapse (tier-row-shared (7 "wrong")))
-!(collapse (tier-row-shared (7)))
-(: tier-row-constructor (-> Number Atom))
-!(collapse (tier-row-shared (tier-row-constructor 7)))
+(: tier-atom-choice Number)
+(: tier-atom-choice String)
+(: tier-atom-shared (-> ($t $t) Atom))
+(= (tier-atom-shared $x) Accepted)
+(: tier-atom-independent (-> ($a $b) Atom))
+(= (tier-atom-independent $x) Accepted)
+!(collapse (tier-atom-shared (tier-atom-choice tier-atom-choice)))
+!(collapse (tier-atom-independent (tier-atom-choice tier-atom-choice)))
+!(collapse (tier-atom-shared ($open tier-atom-choice)))
+!(collapse (tier-atom-shared (7 8)))
+!(collapse (tier-atom-shared (7 "wrong")))
+!(collapse (tier-atom-shared (7)))
+(: tier-atom-constructor (-> Number Atom))
+!(collapse (tier-atom-shared (tier-atom-constructor 7)))
 
 (= (get-type (TypedValue $x)) (progn (println! classifier) Foo))
 (: tier-authored (-> Foo Foo))
@@ -128,7 +128,7 @@
 (= (tier-classifier $free) (tier-authored (TypedValue 6)))
 !(collapse (tier-classifier $free))
 
-; A foreign import changes call ownership without changing equation rows.
+; A foreign import changes call ownership without changing equation atoms.
 ; Re-entering a previously compiled caller must consult the new authority.
 ; Without the provider these operations remain inert and ownership stays authored.
 (: tier_foreign_cached (-> %Undefined%))

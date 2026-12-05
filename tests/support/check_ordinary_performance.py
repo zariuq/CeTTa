@@ -94,11 +94,11 @@ def mutation_case(name, dialect, profile, operations):
                 layout_repeats)
 
 
-def add_program(dialect, rows, final):
+def add_program(dialect, atoms, final):
     lines = ["!(bind! &s (new-space))"]
     expected = [] if dialect == "petta" else [unit(dialect)]
-    for row in rows:
-        lines.append(f"!(add-atom &s {row})")
+    for atom in atoms:
+        lines.append(f"!(add-atom &s {atom})")
         expected.append(unit(dialect))
     lines.append(f"!{final}")
     return "\n".join(lines) + "\n", expected
@@ -119,8 +119,8 @@ def he_sorted(items):
     return sorted(items, key=lambda item: (len(item), item))
 
 
-def query_case(name, dialect, profile, rows, final, result):
-    source, expected = add_program(dialect, rows, final if isinstance(final, str) else final[0])
+def query_case(name, dialect, profile, atoms, final, result):
+    source, expected = add_program(dialect, atoms, final if isinstance(final, str) else final[0])
     finals = [final] if isinstance(final, str) else list(final)
     results = [result] if isinstance(result, str) else list(result)
     assert len(finals) == len(results)
@@ -132,14 +132,14 @@ def query_case(name, dialect, profile, rows, final, result):
 
 
 def join_case(name, dialect, profile, size, repeats):
-    """The join of SIZE link rows with SIZE right rows, REPEATS times."""
+    """The join of SIZE link atoms with SIZE right atoms, REPEATS times."""
     pairs = [f"({i} {i % 11})" for i in range(size)]
     joined = " ".join(pairs if dialect == "petta" else he_sorted(pairs))
-    rows = ([f"(link {i} {i + 1})" for i in range(size)] +
+    atoms = ([f"(link {i} {i + 1})" for i in range(size)] +
             [f"(right {i + 1} {i % 11})" for i in range(size)])
     query = finish_query(dialect, "(match &s (, (link $x $y) (right $y $z)) ($x $z))")
     result = f"({joined})" if dialect == "petta" else f"[({joined})]"
-    return query_case(name, dialect, profile, rows, [query] * repeats,
+    return query_case(name, dialect, profile, atoms, [query] * repeats,
                       [result] * repeats)
 
 
@@ -212,36 +212,36 @@ def cases(scale):
         profiles = ("default", "extended")
         for profile in profiles:
             yield mutation_case("add-only", dialect, profile,
-                                [f"add-atom &s (row {i})" for i in range(n)])
+                                [f"add-atom &s (atom {i})" for i in range(n)])
             yield mutation_case("add-remove-present", dialect, profile,
-                                [f"add-atom &s (row {i})" for i in range(n)] +
-                                [f"remove-atom &s (row {i})" for i in range(n - 1, -1, -1)])
+                                [f"add-atom &s (atom {i})" for i in range(n)] +
+                                [f"remove-atom &s (atom {i})" for i in range(n - 1, -1, -1)])
             yield mutation_case("remove-absent", dialect, profile,
-                                [f"add-atom &s (row {i})" for i in range(small)] +
+                                [f"add-atom &s (atom {i})" for i in range(small)] +
                                 [f"remove-atom &s (missing {i})" for i in range(small)])
         for profile in ("extended",):
             yield mutation_case("duplicate-open", dialect, profile,
                                 ["add-atom &s (edge $x 1)" for _ in range(small)] +
                                 ["remove-atom &s (edge $x 1)" for _ in range(small)])
-            rows = [f"(row {i} {i % 17})" for i in range(small)]
-            yield query_case("match-selective", dialect, profile, rows,
-                             finish_query(dialect, "(match &s (row 17 $v) $v)"),
+            atoms = [f"(atom {i} {i % 17})" for i in range(small)]
+            yield query_case("match-selective", dialect, profile, atoms,
+                             finish_query(dialect, "(match &s (atom 17 $v) $v)"),
                              "(0)" if dialect == "petta" else "[(0)]")
-            yield query_case("match-first", dialect, profile, rows,
-                             "(once (match &s (row 17 $v) $v))",
+            yield query_case("match-first", dialect, profile, atoms,
+                             "(once (match &s (atom 17 $v) $v))",
                              answer(dialect, "0"))
-            yield query_case("match-broad-collection", dialect, profile, rows,
-                             finish_query(dialect, "(match &s (row $k 3) $k)"),
+            yield query_case("match-broad-collection", dialect, profile, atoms,
+                             finish_query(dialect, "(match &s (atom $k 3) $k)"),
                              "(" + " ".join(str(i) for i in range(3, small, 17)) + ")"
                              if dialect == "petta" else
                              "[(" + " ".join(str(i) for i in range(3, small, 17)) + ")]")
             yield join_case("join", dialect, profile, small, 1)
-            # The same join ten times over the same rows: the join, not the
+            # The same join ten times over the same atoms: the join, not the
             # adds that make its space, is the work, so a cost a join gains
             # cannot hide behind adds that got cheaper.
             yield join_case("join-phase", dialect, profile, small, 10)
-            # Larger joins, where what a join pays per row outweighs what it
-            # pays once: a cost added to every row shows there first.
+            # Larger joins, where what a join pays per atom outweighs what it
+            # pays once: a cost added to every atom shows there first.
             for size in (2000 * scale, 4000 * scale):
                 yield join_case(f"join-phase-{size}", dialect, profile, size, 3)
             effect_results = " ".join("true" if dialect == "petta" else "()"
@@ -263,21 +263,21 @@ def correctness_cases():
     for dialect in ("he", "petta"):
         for profile in ("default", "extended"):
             yield mutation_case("control-mixed", dialect, profile, [
-                "add-atom &s (row 1)",
-                "add-atom &s (row 1)",
+                "add-atom &s (atom 1)",
+                "add-atom &s (atom 1)",
                 "remove-atom &s (absent 1)",
-                "remove-atom &s (row 1)",
-                "remove-atom &s (row 1)",
+                "remove-atom &s (atom 1)",
+                "remove-atom &s (atom 1)",
                 "add-atom &s (edge $x 1)",
                 "remove-atom &s (edge $x 1)",
             ])
             yield query_case("control-selective", dialect, profile,
-                             ["(row 17 0)", "(row 18 1)"],
-                             finish_query(dialect, "(match &s (row 17 $v) $v)"),
+                             ["(atom 17 0)", "(atom 18 1)"],
+                             finish_query(dialect, "(match &s (atom 17 $v) $v)"),
                              answer(dialect, "(0)"))
             yield query_case("control-first", dialect, profile,
-                             ["(row 17 0)", "(row 18 1)"],
-                             "(once (match &s (row 17 $v) $v))",
+                             ["(atom 17 0)", "(atom 18 1)"],
+                             "(once (match &s (atom 17 $v) $v))",
                              "[(once 0)]" if dialect == "he" and profile == "default"
                              else answer(dialect, "0"))
         yield query_case("control-join", dialect, "extended",
@@ -570,7 +570,7 @@ def self_test():
 def build_baseline(root, revision, work):
     full = subprocess.run(["git", "rev-parse", revision], cwd=root,
                           capture_output=True, text=True, check=True).stdout.strip()
-    directory = work / f"source-{full}"
+    directory = work / f"source-{full}-core"
     binary = directory / "cetta"
     stamp = directory / ".ordinary-baseline-built"
     if binary.is_file() and stamp.is_file() and stamp.read_text() == full + "\n":
@@ -588,7 +588,7 @@ def build_baseline(root, revision, work):
                    cwd=root, check=True)
     subprocess.run(["tar", "-xf", archive, "-C", directory], check=True)
     archive.unlink()
-    subprocess.run(["make", "-s", "BUILD=python", "ENABLE_RUNTIME_STATS=0",
+    subprocess.run(["make", "-s", "BUILD=core", "ENABLE_RUNTIME_STATS=0",
                     "BIN=cetta", "-j3", "cetta"], cwd=directory, check=True)
     stamp.write_text(full + "\n")
     return binary
@@ -711,7 +711,7 @@ def main():
         for case in selected:
             source = Path(temporary) / f"{case.name}.metta"
             source.write_text(case.source)
-            rows = []
+            atoms = []
 
             def batch():
                 """One balanced batch of matched pairs, or the reason none was taken.
@@ -733,10 +733,10 @@ def main():
                         for label, binary in order:
                             pair[label] = execute(binary, case, source, seed,
                                                   fixed_layout=args.fixed_layout,
-                                                  layout=len(rows))
+                                                  layout=len(atoms))
                         pairs.append((pair["baseline"], pair["candidate"]))
                         verdict, reason = compare_samples(case, pair["baseline"], pair["candidate"])
-                        rows.append({"seed": seed, "turn": turn, "validation": verdict,
+                        atoms.append({"seed": seed, "turn": turn, "validation": verdict,
                                      "validation_reason": reason,
                                      "baseline_seconds": pair["baseline"]["seconds"],
                                      "candidate_seconds": pair["candidate"]["seconds"],
@@ -776,7 +776,7 @@ def main():
                                           "expected_sha256": digest(case.expected),
                                           "layout_repeats": 1 if args.fixed_layout else case.layout_repeats,
                                           "verdict": verdict, "evidence": evidence,
-                                          "runs": rows}
+                                          "runs": atoms}
             (work / "ordinary-performance.json").write_text(json.dumps(report, indent=2) + "\n")
             def shown(metric, form):
                 detail = evidence.get(metric)

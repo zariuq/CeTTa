@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A read gives the same answer whether a head's facts are rows or a relation.
+"""A read gives the same answer whether a head's facts are atoms or a relation.
 
 Relations take a head's facts from SPACE_DENSE_THRESHOLD facts on (or from
 the first under CETTA_SPACE_DENSE=eager).  Each program below asks one
@@ -79,7 +79,7 @@ def main():
     if failures:
         print(f"FAIL: {failures} of {runs} reads changed across the relation threshold")
         return 1
-    print(f"PASS: {runs} native reads answer alike as rows and as relations, "
+    print(f"PASS: {runs} native reads answer alike as atoms and as relations, "
           f"at {THRESHOLD - 1} and {THRESHOLD} facts, dense off, default and eager")
     return 0
 

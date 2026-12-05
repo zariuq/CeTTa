@@ -9,13 +9,13 @@
 #include "symbol.h"
 #include "tests/test_runtime_stats_stubs.h"
 
-/* The substitution tree's variable edges are slots, numbered by a row's
- * first occurrences.  Rows that differ only in their variables' names share
- * one path.  A query may name a stored row's own variables and still meets
- * the row (the walk keeps no row variable).  A slot met again must meet a
+/* The substitution tree's variable edges are slots, numbered by an atom's
+ * first occurrences.  Atoms that differ only in their variables' names share
+ * one path.  A query may name a stored atom's own variables and still meets
+ * the atom (the walk keeps no atom variable).  A slot met again must meet a
  * subterm that unifies with the one its first occurrence met: a walk that
- * ignored repeated slots would still select every row that unifies, and the
- * checks below of rows that do not unify tell it apart. */
+ * ignored repeated slots would still select every atom that unifies, and the
+ * checks below of atoms that do not unify tell it apart. */
 
 static Arena g_arena;
 static int g_failures;
@@ -61,14 +61,14 @@ static size_t node_count(const SubstNode *n) {
     return count;
 }
 
-/* Whether QUERY selects the row at POSITION from BUCKET. */
+/* Whether QUERY selects the atom at POSITION from BUCKET. */
 static bool selects(SubstBucket *bucket, Atom *query, CettaIndex position) {
-    CettaIndex *rows = NULL, nrows = 0u, crows = 0u;
-    stree_query_bucket(bucket, &g_arena, query, &rows, &nrows, &crows);
+    CettaIndex *atom_indices = NULL, natoms = 0u, catoms = 0u;
+    stree_query_bucket(bucket, &g_arena, query, &atom_indices, &natoms, &catoms);
     bool found = false;
-    for (CettaIndex i = 0u; i < nrows; i++)
-        found = found || rows[i] == position;
-    free(rows);
+    for (CettaIndex i = 0u; i < natoms; i++)
+        found = found || atom_indices[i] == position;
+    free(atom_indices);
     return found;
 }
 
@@ -79,11 +79,11 @@ static void expect(bool ok, const char *what) {
     }
 }
 
-static void check_selection(Atom *row, Atom *query, bool selected,
+static void check_selection(Atom *atom, Atom *query, bool selected,
                             const char *what) {
     SubstBucket bucket;
     stree_bucket_init(&bucket);
-    stree_bucket_insert(&bucket, row, 7u);
+    stree_bucket_insert(&bucket, atom, 7u);
     expect(selects(&bucket, query, 7u) == selected, what);
     stree_bucket_free(&bucket);
 }
@@ -99,13 +99,13 @@ int main(void) {
     g_var_intern = &var_intern;
     arena_init(&g_arena);
 
-    /* Sharing: 40 rows (q $xI $yI $zI rI), each with its own variables,
-     * file under one path of slots as rows that share their names do. */
-    enum { ROWS = 40 };
+    /* Sharing: 40 atoms (q $xI $yI $zI rI), each with its own variables,
+     * file under one path of slots as atoms that share their names do. */
+    enum { ATOMS = 40 };
     SubstBucket own, shared;
     stree_bucket_init(&own);
     stree_bucket_init(&shared);
-    for (int i = 0; i < ROWS; i++) {
+    for (int i = 0; i < ATOMS; i++) {
         char x[16], y[16], z[16], r[16];
         snprintf(x, sizeof x, "x%d", i);
         snprintf(y, sizeof y, "y%d", i);
@@ -116,11 +116,11 @@ int main(void) {
         stree_bucket_insert(&shared, ex(5, sym("q"), var("x"), var("y"), var("z"),
                                         sym(r)), (CettaIndex)i);
     }
-    /* root, arity 5, q, three new slots, then one node per row's symbol */
-    expect(node_count(own.root) == 6u + ROWS,
-           "rows that differ in their variables' names share a path");
+    /* root, arity 5, q, three new slots, then one node per atom's symbol */
+    expect(node_count(own.root) == 6u + ATOMS,
+           "atoms that differ in their variables' names share a path");
     expect(node_count(own.root) == node_count(shared.root),
-           "the rows' names do not change the tree");
+           "the atoms' names do not change the tree");
     stree_bucket_free(&own);
     stree_bucket_free(&shared);
 
@@ -134,11 +134,11 @@ int main(void) {
            "a repeated slot is part of the path, its first occurrence's number");
     stree_bucket_free(&repeats);
 
-    /* D2: a query that names the row's own variables still meets the row. */
+    /* D2: a query that names the atom's own variables still meets the atom. */
     check_selection(ex(5, sym("q"), var("v"), var("w"), var("w"), sym("m")),
                     ex(5, sym("q"), sym("kc"), ex(2, sym("fz"), var("v")),
                        ex(2, sym("fz"), sym("kb")), var("m")),
-                    true, "a query naming the row's variables meets the row");
+                    true, "a query naming the atom's variables meets the atom");
     check_selection(ex(3, sym("fq"), var("u"),
                        ex(4, sym("h2"), var("v"), var("w"), var("w"))),
                     ex(3, sym("fq"), var("o"),
@@ -147,7 +147,7 @@ int main(void) {
                     true, "an equation's left side meets a call that names its variables");
     check_selection(ex(3, sym("p"), var("v"), var("v")),
                     ex(3, sym("p"), var("v"), ex(2, sym("f"), var("v"))),
-                    true, "the row's variable met as a query variable is no binding");
+                    true, "the atom's variable met as a query variable is no binding");
 
     /* A slot met again must meet a subterm that unifies with the first. */
     check_selection(ex(3, sym("p"), var("x"), var("x")),
@@ -180,13 +180,13 @@ int main(void) {
                     ex(4, sym("r"), var("q"), sym("a"), sym("b")), false,
                     "a slot first met under a query variable compares its later meetings");
 
-    /* A row with more slots than the walk keeps inline: the slot 17 met
+    /* An atom with more slots than the walk keeps inline: the slot 17 met
      * again is compared after the table has grown. */
     {
-        Atom *row_items[12], *hit_items[12], *miss_items[12];
-        Atom *row_args[12], *hit_args[12], *miss_args[12];
+        Atom *atom_items[12], *hit_items[12], *miss_items[12];
+        Atom *atom_args[12], *hit_args[12], *miss_args[12];
         int n = 0;
-        row_items[n] = hit_items[n] = miss_items[n] = sym("w");
+        atom_items[n] = hit_items[n] = miss_items[n] = sym("w");
         n++;
         /* (w (t $v0 .. $v4) (t $v5 .. $v9) (t $v10 .. $v14) (t $v15 .. $v19) $v17) */
         for (int g = 0; g < 4; g++) {
@@ -194,26 +194,26 @@ int main(void) {
                 char name[8], value[8];
                 snprintf(name, sizeof name, "v%d", g * 5 + j);
                 snprintf(value, sizeof value, "a%d", g * 5 + j);
-                row_args[j] = var(name);
+                atom_args[j] = var(name);
                 hit_args[j] = sym(value);
                 miss_args[j] = sym(value);
             }
-            row_items[n] = ex(6, sym("t"), row_args[0], row_args[1], row_args[2],
-                              row_args[3], row_args[4]);
+            atom_items[n] = ex(6, sym("t"), atom_args[0], atom_args[1], atom_args[2],
+                              atom_args[3], atom_args[4]);
             hit_items[n] = ex(6, sym("t"), hit_args[0], hit_args[1], hit_args[2],
                               hit_args[3], hit_args[4]);
             miss_items[n] = ex(6, sym("t"), miss_args[0], miss_args[1], miss_args[2],
                                miss_args[3], miss_args[4]);
             n++;
         }
-        row_items[n] = var("v17");
+        atom_items[n] = var("v17");
         hit_items[n] = sym("a17");
         miss_items[n] = sym("b");
         n++;
-        Atom *row = atom_expr(&g_arena, row_items, (CettaExprLen)n);
-        check_selection(row, atom_expr(&g_arena, hit_items, (CettaExprLen)n), true,
+        Atom *atom = atom_expr(&g_arena, atom_items, (CettaExprLen)n);
+        check_selection(atom, atom_expr(&g_arena, hit_items, (CettaExprLen)n), true,
                         "the slot 17 met again agrees past the inline table");
-        check_selection(row, atom_expr(&g_arena, miss_items, (CettaExprLen)n), false,
+        check_selection(atom, atom_expr(&g_arena, miss_items, (CettaExprLen)n), false,
                         "the slot 17 met again is compared past the inline table");
     }
 
@@ -231,6 +231,6 @@ int main(void) {
         return 1;
     }
     printf("PASS: substitution-tree slots share paths, keep a query's names apart "
-           "from rows and compare repeated slots\n");
+           "from atoms and compare repeated slots\n");
     return 0;
 }

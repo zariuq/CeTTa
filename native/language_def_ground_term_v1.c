@@ -1937,10 +1937,10 @@ bool cetta_language_def_ground_term_v1_project_ast(
             node->term = atom_expr(arena, elements, (CettaExprLen)n);
             if (!node->term) goto resource;
         }
-        Atom *row[] = {atom_symbol(arena, "LangDef:TermSourceV1"), atom_int(arena, (int64_t)i),
+        Atom *atom[] = {atom_symbol(arena, "LangDef:TermSourceV1"), atom_int(arena, (int64_t)i),
             atom_int(arena, node->parent == UINT32_MAX ? -1 : (int64_t)node->parent),
             atom_int(arena, node->slot == UINT32_MAX ? -1 : (int64_t)node->slot), node->span, node->position};
-        sources[i] = atom_expr(arena, row, 6u);
+        sources[i] = atom_expr(arena, atom, 6u);
         if (!sources[i]) goto resource;
     }
     Atom *source_map = atom_expr(arena, sources, (CettaExprLen)len);

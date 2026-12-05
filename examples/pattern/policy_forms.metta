@@ -27,7 +27,7 @@
 !(collapse
    (pat:%match &self (edge a b) $stored $stored))
 !(collapse
-   (let (pat:hit ((pat:row $occurrence $original $view)) $w)
+   (let (pat:hit ((pat:atom $occurrence $original $view)) $w)
         (query-with &self (protect query) (edge a b))
      (pat:apply $w $original)))
 

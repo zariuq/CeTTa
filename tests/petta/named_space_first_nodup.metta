@@ -2,7 +2,7 @@
 !(add-atom-nodup &first-set (pair a b))
 !(add-atom-nodup &first-set (pair a b))
 !(test (collapse (match &first-set (pair $x $y) (pair $x $y))) ((pair a b)))
-(= (insert-once $space $row) (add-atom-nodup $space $row))
+(= (insert-once $space $atom) (add-atom-nodup $space $atom))
 !(insert-once &parameter-set (pair c d))
 !(insert-once &parameter-set (pair c d))
 !(test (collapse (match &parameter-set $x $x)) ((pair c d)))

@@ -275,16 +275,16 @@
         ($other (LangArgumentErrorV1 OutputPolicy $other))))
      (LangArgumentErrorV1 SpaceInput $input)))
 (= (lang-internal:captured-invoke $components $input $sink $budget $source)
-   (let $rows (lang-internal:capture-for $components $input)
+   (let $occurrences (lang-internal:capture-for $components $input)
      (case $source
        (((LangProgramV1 $plan)
-          (lang-internal:open-program $components $plan $sink $rows $budget))
+          (lang-internal:open-program $components $plan $sink $occurrences $budget))
         ((SourceFile $path)
           (let $text (fs:read-text $path)
-            (lang-internal:begin-read $components (SourceTextV1 (SourceFile $path) $text) $sink $rows $budget)))
+            (lang-internal:begin-read $components (SourceTextV1 (SourceFile $path) $text) $sink $occurrences $budget)))
         ((SourceTextV1 $origin $text)
-          (lang-internal:begin-read $components (SourceTextV1 $origin $text) $sink $rows $budget))
-        ($text (lang-internal:begin-read $components (SourceTextV1 SourceInlineV1 $text) $sink $rows $budget))))))
+          (lang-internal:begin-read $components (SourceTextV1 $origin $text) $sink $occurrences $budget))
+        ($text (lang-internal:begin-read $components (SourceTextV1 SourceInlineV1 $text) $sink $occurrences $budget))))))
 
 (= (lang-internal:json-field $object $key)
    (case (json:get-first $object $key)
@@ -306,7 +306,7 @@
      (LangInvocationV1 $owner (LangComponentsV1 $module $parser $compiler $compiler-data $execution))
      (SourceTextV1 $origin $text)
      $sink
-     $rows
+     $occurrences
      $work
      $results
      $depth)
@@ -322,36 +322,36 @@
          (((SourceParseV1 0 $accepted $values $forest)
              (case (langdef:source-plan-evidence $forest)
                (((SourceParserEvidenceV1 $forest-wire $identity-wire)
-                  (LangStepV1 (LangVerifyV1 $language $source $sink $rows $values $forest $forest-wire $identity-wire 1)))
+                  (LangStepV1 (LangVerifyV1 $language $source $sink $occurrences $values $forest $forest-wire $identity-wire 1)))
                 ($other (lang-internal:diagnostic $source $other)))))
            ((SourceParseV1 2 $accepted $values $forest)
              (LangStepV1
-               (LangReadV1 $language $source $sink $rows (* $work 2) $results $depth $forest)))
+               (LangReadV1 $language $source $sink $occurrences (* $work 2) $results $depth $forest)))
            ((SourceParseV1 3 $accepted $values $forest)
              (LangStepV1
-               (LangReadV1 $language $source $sink $rows $work $results (* $depth 2) $forest)))
+               (LangReadV1 $language $source $sink $occurrences $work $results (* $depth 2) $forest)))
            ((SourceParseV1 4 $accepted $values $forest)
              (LangStepV1
-               (LangReadV1 $language $source $sink $rows $work (* $results 2) $depth $forest)))
+               (LangReadV1 $language $source $sink $occurrences $work (* $results 2) $depth $forest)))
            ($other (LangSourceReadV1 $source $other)))))))
 
 ; The package's checker verifies completeness independently of recognition.
 ; The same boundary handles empty, singleton and ambiguous catalogues.
 (= (lang-internal:verify
      (LangInvocationV1 $owner (LangComponentsV1 $module $parser $compiler $compiler-data $execution))
-     (SourceTextV1 $origin $text) $sink $rows $values $forest $forest-wire $identity-wire $rounds)
+     (SourceTextV1 $origin $text) $sink $occurrences $values $forest $forest-wire $identity-wire $rounds)
    (case $compiler
      (((LangMettaCompilerV1 $space)
         (lang-internal:read-selected
           (LangInvocationV1 $owner (LangComponentsV1 $module $parser $compiler $compiler-data $execution))
-          (SourceTextV1 $origin $text) $sink $rows $values $forest))
+          (SourceTextV1 $origin $text) $sink $occurrences $values $forest))
       ($native
         (lang-internal:verify-native
           (LangInvocationV1 $owner (LangComponentsV1 $module $parser $compiler $compiler-data $execution))
-          (SourceTextV1 $origin $text) $sink $rows $values $forest $forest-wire $identity-wire $rounds)))))
+          (SourceTextV1 $origin $text) $sink $occurrences $values $forest $forest-wire $identity-wire $rounds)))))
 (= (lang-internal:verify-native
      (LangInvocationV1 $owner (LangComponentsV1 $module $parser $compiler $compiler-data $execution))
-     (SourceTextV1 $origin $text) $sink $rows $values $forest $forest-wire $identity-wire $rounds)
+     (SourceTextV1 $origin $text) $sink $occurrences $values $forest $forest-wire $identity-wire $rounds)
    (let* (($language (LangInvocationV1 $owner (LangComponentsV1 $module $parser $compiler $compiler-data $execution)))
           ($source (SourceTextV1 $origin $text))
           ($operation (lang-internal:field $compiler-data "verify"))
@@ -361,21 +361,21 @@
      (case $reply
        (((LangReplyV1 $result)
           (case (lang-internal:json-field $result "status")
-            (("verified" (lang-internal:read-selected $language $source $sink $rows $values $forest))
-             ("pending" (LangStepV1 (LangVerifyV1 $language $source $sink $rows $values $forest $forest-wire $identity-wire (* $rounds 2))))
+            (("verified" (lang-internal:read-selected $language $source $sink $occurrences $values $forest))
+             ("pending" (LangStepV1 (LangVerifyV1 $language $source $sink $occurrences $values $forest $forest-wire $identity-wire (* $rounds 2))))
              ($other (LangProtocolErrorV1 SourceVerification $other)))))
         ($other (lang-internal:diagnostic $source $other))))))
 
 (= (lang-internal:read-selected
      (LangInvocationV1 $owner (LangComponentsV1 $module $parser $compiler $compiler-data $execution))
-     (SourceTextV1 $origin $text) $sink $rows $values $forest)
+     (SourceTextV1 $origin $text) $sink $occurrences $values $forest)
    (case (lang-internal:selected-request $execution $values)
      (((SourceSelectedV1 $packet)
         (case $compiler
           (((LangMettaCompilerV1 $space)
              (lang-internal:read-metta
                (LangInvocationV1 $owner (LangComponentsV1 $module $parser $compiler $compiler-data $execution))
-               (SourceTextV1 $origin $text) $sink $rows $packet))
+               (SourceTextV1 $origin $text) $sink $occurrences $packet))
            ($native
         (let* (($source (SourceTextV1 $origin $text))
                ($separator (lang-internal:field $compiler-data "namespaceSeparator"))
@@ -388,7 +388,7 @@
                  (LangStaticNativeV1 $source $forest $read)
                  (lang-internal:prepare
                  (LangInvocationV1 $owner (LangComponentsV1 $module $parser $compiler $compiler-data $execution))
-                 $source $sink $rows $forest $read)))
+                 $source $sink $occurrences $forest $read)))
              ($other (lang-internal:diagnostic $source $other)))))))))
       ($other (LangSourceReadV1 (SourceTextV1 $origin $text) (SelectedCatalogueV1 $other))))))
 
@@ -396,7 +396,7 @@
 ; functions, which answer (LangReplyV1 value) or (LangSourceErrorV1 message).
 (= (lang-internal:read-metta
      (LangInvocationV1 $owner (LangComponentsV1 $module $parser (LangMettaCompilerV1 $space) $compiler-data $execution))
-     $source $sink $rows $packet)
+     $source $sink $occurrences $packet)
    (let $compiler (LangMettaCompilerV1 $space)
    (case (lang-internal:metta-call $compiler $compiler-data "read" ($packet))
      (((LangReplyV1 $program)
@@ -404,30 +404,30 @@
           (((LangReplyV1 $names)
              (if (== $sink LangCompileOnlyV1)
                (LangStaticMettaV1 $source $space $program $names)
-               (lang-internal:prepare-metta $owner $source $space $compiler-data $program $names $rows $sink)))
+               (lang-internal:prepare-metta $owner $source $space $compiler-data $program $names $occurrences $sink)))
            ($other (lang-internal:diagnostic $source $other)))))
       ($other (lang-internal:diagnostic $source $other))))))
 
-(= (lang-internal:prepare-metta $owner $source $space $compiler-data $program $names $rows $sink)
-   (case (lang-internal:select-inputs $rows $names)
+(= (lang-internal:prepare-metta $owner $source $space $compiler-data $program $names $occurrences $sink)
+   (case (lang-internal:select-inputs $occurrences $names)
      (((SourceInputFieldsV1 $facts)
         (case (lang-internal:metta-call (LangMettaCompilerV1 $space) $compiler-data "prepare" ($program $facts))
           (((LangReplyV1 (MettaPreparedV1 $run $dictionary))
-             (LangStepV1 (LangPortExecutionV1 $owner $source $space $program $dictionary $run $sink $rows)))
+             (LangStepV1 (LangPortExecutionV1 $owner $source $space $program $dictionary $run $sink $occurrences)))
            ($other (lang-internal:diagnostic $source $other)))))
       ($other (lang-internal:diagnostic $source $other)))))
 
 (= (lang-internal:open-program
-      (LangInvocationV1 $owner $components) $plan $sink $rows $budget)
+      (LangInvocationV1 $owner $components) $plan $sink $occurrences $budget)
    (case (__cetta_lib_module_program_data_v1 $owner $plan)
      (((LangStaticNativeV1 $source $forest $read)
         (lang-internal:start-units (LangPrepareNativeV1 (LangInvocationV1 $owner $components)
-          $source $sink $rows $forest $read) $budget))
+          $source $sink $occurrences $forest $read) $budget))
       ((LangStaticMettaV1 $source $space $program $names)
         (case $components (((LangComponentsV1 $module $parser $compiler $data $execution)
-          (lang-internal:start-units (LangPrepareMettaV1 $owner $source $space $data $program $names $rows $sink) $budget)))))
+          (lang-internal:start-units (LangPrepareMettaV1 $owner $source $space $data $program $names $occurrences $sink) $budget)))))
       ((LangRecompileSourceV1 $source)
-        (lang-internal:begin-read (LangInvocationV1 $owner $components) $source $sink $rows $budget))
+        (lang-internal:begin-read (LangInvocationV1 $owner $components) $source $sink $occurrences $budget))
       ($other $other))))
 
 ; A package port reads the whole selected catalogue and applies its own
@@ -466,16 +466,16 @@
    (case (langdef:capture-input-view $input)
      (((SourceInputViewV1 $view) (SourceInputViewV1 $view))
       (SourceInputCopyV1
-        (SourceInputRowsV1 (lang-internal:freeze-inputs (collapse (get-atoms $input)))))
+        (SourceInputOccurrencesV1 (lang-internal:freeze-inputs (collapse (get-atoms $input)))))
       ($other (LangSourceErrorV1 (InputCaptureV1 $other))))))
 (= (lang-internal:select-inputs $captured $names)
    (case $captured
-     (((SourceInputRowsV1 $rows)
-        (lang-internal:input-rows $rows (str:set $names)))
+     (((SourceInputOccurrencesV1 $occurrences)
+        (lang-internal:input-occurrences $occurrences (str:set $names)))
       ((SourceInputViewV1 $view)
-        (case (langdef:input-view-rows $view $names)
+        (case (langdef:input-view-occurrences $view $names)
           (((Error $call $reason) (LangSourceErrorV1 (InputCaptureV1 $reason)))
-           ($rows (lang-internal:input-rows (lang-internal:freeze-inputs $rows) (str:set $names))))))
+           ($occurrences (lang-internal:input-occurrences (lang-internal:freeze-inputs $occurrences) (str:set $names))))))
       ((SourceOccurrenceViewV1 $view)
         (case (langdef:occurrence-select $view $names)
           (((SourceOccurrencesV1 $records) (SourceInputFieldsV1 $records))
@@ -483,10 +483,10 @@
            ($other (LangSourceErrorV1 (InputCaptureV1 $other))))))
       ($other (LangSourceErrorV1 (InputCaptureV1 $other))))))
 
-; Freeze only the primitive row input port, before placing a snapshot in a
+; Freeze only the primitive occurrence input port, before placing a snapshot in a
 ; resumable cursor. Logical variables never become variables of that cursor.
 ; Unsupported fields are retained as errors keyed by their relation; unrelated
-; rows are ignored once the package declares its input heads.
+; occurrences are ignored once the package declares its input heads.
 (= (lang-internal:freeze-values $values)
    (case $values
      ((() (SourceInputFieldsV1 ""))
@@ -499,43 +499,43 @@
               (((SourceInputFieldsV1 $rest) (SourceInputFieldsV1 (str:concat " " (str:concat $text $rest))))
                ($other $other))))
           (SourceInputFieldsErrorV1 (get-metatype $head))))
-      ($other (SourceInputFieldsErrorV1 ImproperRow)))))
-(= (lang-internal:freeze-row $row)
-   (case (get-metatype $row)
+      ($other (SourceInputFieldsErrorV1 ImproperOccurrence)))))
+(= (lang-internal:freeze-occurrence $occurrence)
+   (case (get-metatype $occurrence)
      ((Expression
-        (if (== $row ()) SourceUnrelatedRowV1
-          (let ($head $tail) (decons-atom $row)
+        (if (== $occurrence ()) SourceUnrelatedOccurrenceV1
+          (let ($head $tail) (decons-atom $occurrence)
             (if (== (get-metatype $head) Symbol)
               (let $name (str:symbol->string $head)
                 (case (lang-internal:freeze-values $tail)
                   (((SourceInputFieldsV1 $text)
                      (SourceCapturedInputV1 $name (str:concat "(" (str:concat $name (str:concat $text ")\n")))))
                    ($other (SourceCapturedInputErrorV1 $name $other)))))
-              SourceUnrelatedRowV1))))
+              SourceUnrelatedOccurrenceV1))))
       (Symbol
-        (let $name (str:symbol->string $row)
+        (let $name (str:symbol->string $occurrence)
           (SourceCapturedInputV1 $name (str:concat $name "\n"))))
-      ($other SourceUnrelatedRowV1))))
-(= (lang-internal:freeze-inputs $rows)
-   (case $rows
+      ($other SourceUnrelatedOccurrenceV1))))
+(= (lang-internal:freeze-inputs $occurrences)
+   (case $occurrences
      ((() ())
       ((cons $head $tail)
-        (cons-atom (lang-internal:freeze-row $head) (lang-internal:freeze-inputs $tail))))))
-(= (lang-internal:input-row $row $heads)
-   (case $row
+        (cons-atom (lang-internal:freeze-occurrence $head) (lang-internal:freeze-inputs $tail))))))
+(= (lang-internal:input-occurrence $occurrence $heads)
+   (case $occurrence
      (((SourceCapturedInputV1 $name $text)
         (SourceInputFieldsV1 (if (str:is-set-member $heads $name) $text "")))
       ((SourceCapturedInputErrorV1 $name $why)
         (if (str:is-set-member $heads $name)
           (LangSourceErrorV1 (NonPrimitiveInputV1 $name $why)) (SourceInputFieldsV1 "")))
       ($other (SourceInputFieldsV1 "")))))
-(= (lang-internal:input-rows $rows $heads)
-   (case $rows
+(= (lang-internal:input-occurrences $occurrences $heads)
+   (case $occurrences
      ((() (SourceInputFieldsV1 ""))
       ((cons $head $tail)
-        (case (lang-internal:input-row $head $heads)
+        (case (lang-internal:input-occurrence $head $heads)
           (((SourceInputFieldsV1 $first)
-             (case (lang-internal:input-rows $tail $heads)
+             (case (lang-internal:input-occurrences $tail $heads)
                (((SourceInputFieldsV1 $rest) (SourceInputFieldsV1 (str:concat $first $rest)))
                 ($other $other))))
            ($other $other)))))))
@@ -544,7 +544,7 @@
      (LangInvocationV1 $owner (LangComponentsV1 $module $parser $compiler $compiler-data $execution))
      $source
      $sink
-     $rows
+     $occurrences
      $forest
      $read)
    (let*
@@ -553,7 +553,7 @@
        ($input-names (lang-internal:json-array (lang-internal:json-field $read "inputs")))
        ($operation (lang-internal:field $compiler-data "prepare")))
      (case
-       (lang-internal:select-inputs $rows $input-names)
+       (lang-internal:select-inputs $occurrences $input-names)
        (((SourceInputFieldsV1 $facts)
            (let
              $response
@@ -571,7 +571,7 @@
                       ($status
                         (case (lang-internal:field $execution "profile")
                           (("prepared-port-v1"
-                             (lang-internal:start-port $owner $source $sink $wire $prepared $rows))
+                             (lang-internal:start-port $owner $source $sink $wire $prepared $occurrences))
                            ($profile
                              (lang-internal:start
                                $owner
@@ -667,14 +667,14 @@
 (= (lang-internal:unit $state)
    (case
      $state
-     (((LangPrepareNativeV1 $language $source $sink $rows $forest $read)
-         (lang-internal:prepare $language $source $sink $rows $forest $read))
-       ((LangPrepareMettaV1 $owner $source $space $data $program $names $rows $sink)
-         (lang-internal:prepare-metta $owner $source $space $data $program $names $rows $sink))
-       ((LangReadV1 $language $source $sink $rows $work $results $depth $forest)
-         (lang-internal:read $language $source $sink $rows $work $results $depth))
-       ((LangVerifyV1 $language $source $sink $rows $values $forest $forest-wire $identity-wire $rounds)
-         (lang-internal:verify $language $source $sink $rows $values $forest $forest-wire $identity-wire $rounds))
+     (((LangPrepareNativeV1 $language $source $sink $occurrences $forest $read)
+         (lang-internal:prepare $language $source $sink $occurrences $forest $read))
+       ((LangPrepareMettaV1 $owner $source $space $data $program $names $occurrences $sink)
+         (lang-internal:prepare-metta $owner $source $space $data $program $names $occurrences $sink))
+       ((LangReadV1 $language $source $sink $occurrences $work $results $depth $forest)
+         (lang-internal:read $language $source $sink $occurrences $work $results $depth))
+       ((LangVerifyV1 $language $source $sink $occurrences $values $forest $forest-wire $identity-wire $rounds)
+         (lang-internal:verify $language $source $sink $occurrences $values $forest $forest-wire $identity-wire $rounds))
        ((LangExecutionV1 $language $source $forest $program $wire $dictionary $machine $sink)
          (let
            $answers
@@ -891,9 +891,9 @@
      ((() (LangStepV1 (LangPublicationV1 $destination $tail $outputs)))
       ($refusal (LangPublicationErrorV1 $destination $head $tail $outputs $refusal)))))
 
-(= (lang-internal:begin-read $language $source $sink $rows $budget)
+(= (lang-internal:begin-read $language $source $sink $occurrences $budget)
  (lang-internal:start-units
-   (LangReadV1 $language $source $sink $rows 4000000 65536 4096 NoSourceForestV1) $budget))
+   (LangReadV1 $language $source $sink $occurrences 4000000 65536 4096 NoSourceForestV1) $budget))
 (= (lang-internal:start-units $state $budget)
  (let $cursor (langdef:source-cursor (LangCursorStateV1 $state))
    (lang-internal:work $cursor $budget)))

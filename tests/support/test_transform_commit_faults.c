@@ -17,7 +17,11 @@
  * left.  Into a map or a set space, whose admission foresees what each make
  * does, the undo takes away only what a make added: a make the space held
  * already is passed over, and the atom a make displaced (a map's replace) is
- * put back in its place. */
+ * put back in its place.  A firing that edits parts of atoms (transform_core.h,
+ * parts) is undone by what each edit's write did: an occurrence edited where
+ * it stands holds its atom there again, however the space then stores it,
+ * and one the write moved loses the version, unless the space held it
+ * already, gets back the atom the version displaced, and gets its atom back. */
 #include "../../src/embedding.c"
 #include "transform_core.h"
 #ifdef NDEBUG
@@ -27,6 +31,7 @@
 
 typedef struct {
     Space *space;
+    Space *other;           /* the space &m names, or NULL */
     Arena *errors;
     size_t calls, fail_at;  /* removal calls; the refused one, 0 for none */
     size_t add_calls, add_fail_at; /* additions; the refused one, 0 for none */
@@ -50,45 +55,50 @@ static Atom *refusal(Store *store, Atom *atom) {
     return atom_error(store->errors, atom, atom_symbol(store->errors, "TestRefusal"));
 }
 
+static Space *space_of(Store *store, Atom *reference) {
+    return store->other && reference && atom_is_symbol(reference, "&m")
+        ? store->other : store->space;
+}
+
 static bool resolve(void *context, Atom *reference, Space **space) {
-    (void)reference;
-    *space = ((Store *)context)->space;
+    *space = space_of(context, reference);
     return true;
 }
 
-static void remove_copies(Store *store, Atom *atom, size_t copies) {
+/* COPIES of ATOM removed from SPACE: false where it holds fewer, which the
+ * host refuses, as PeTTa's take of copies the space does not hold. */
+static bool remove_copies(Store *store, Space *space, Atom *atom, size_t copies) {
     for (size_t i = 0u; i < copies; i++) {
-        assert(space_remove(store->space, atom));
+        if (!space_remove(space, atom))
+            return false;
         store->removed++;
     }
+    return true;
 }
 
 static Atom *remove_one(void *context, Atom *reference, Atom *atom) {
-    (void)reference;
     Store *store = context;
-    if (++store->calls == store->fail_at)
+    if (++store->calls == store->fail_at ||
+        !remove_copies(store, space_of(store, reference), atom, 1u))
         return refusal(store, atom);
-    remove_copies(store, atom, 1u);
     return NULL;
 }
 
 static Atom *take(void *context, Atom *reference, Atom *atom, size_t copies) {
-    (void)reference;
     Store *store = context;
-    if (++store->calls == store->fail_at)
+    if (++store->calls == store->fail_at ||
+        !remove_copies(store, space_of(store, reference), atom, copies))
         return refusal(store, atom);
-    remove_copies(store, atom, copies);
     return NULL;
 }
 
 static Atom *add(void *context, Atom *reference, Atom *atom) {
-    (void)reference;
     Store *store = context;
     store->add_calls++;
     if (store->add_calls == store->add_fail_at ||
         store->add_calls == store->add_fail_again_at)
         return refusal(store, atom);
-    space_add(store->space, atom);
+    space_add(space_of(store, reference), atom);
     store->added++;
     return NULL;
 }
@@ -116,22 +126,22 @@ static Atom *admit_take(void *context, Atom *reference, Atom *atom) {
         ? refusal(store, atom) : NULL;
 }
 
-/* The makes into the store's map or set, foreseen as the space admits them
- * (space_admits_firing): a refused one is the firing's answer, and the
- * space's holds and displacements are the makes' effects. */
+/* The makes into the map or set REFERENCE names, foreseen as the space
+ * admits them (space_admits_firing): a refused one is the firing's answer,
+ * and the space's holds and displacements are the makes' effects. */
 static Atom *admit_makes(void *context, Atom *reference, Atom *const *made,
                          size_t made_count, const CettaTransformTake *takes,
                          size_t take_count, CettaTransformMake *effects) {
-    (void)reference;
     Store *store = context;
+    Space *space = space_of(store, reference);
     Atom **gone = calloc(take_count ? take_count : 1u, sizeof(*gone));
     SpaceMake *foreseen = calloc(made_count ? made_count : 1u, sizeof(*foreseen));
     assert(gone && foreseen);
     size_t gone_count = 0u, refused = 0u;
     for (size_t j = 0u; j < take_count; j++)
-        if (takes[j].space == store->space)
+        if (takes[j].space == space)
             gone[gone_count++] = takes[j].atom;
-    bool admitted = space_admits_firing(store->space, gone, gone_count, made,
+    bool admitted = space_admits_firing(space, gone, gone_count, made,
                                         made_count, foreseen, &refused);
     Atom *answer = admitted ? NULL : refusal(store, made[refused]);
     for (size_t i = 0u; admitted && i < made_count; i++) {
@@ -140,7 +150,7 @@ static Atom *admit_makes(void *context, Atom *reference, Atom *const *made,
         else if (foreseen[i].effect == SPACE_MAKE_DISPLACES)
             effects[i] = (CettaTransformMake){CETTA_TRANSFORM_MAKE_DISPLACES,
                 atom_deep_copy(store->errors, term_universe_get_atom(
-                    store->space->native.universe, foreseen[i].displaced))};
+                    space->native.universe, foreseen[i].displaced))};
     }
     free(gone);
     free(foreseen);
@@ -175,10 +185,9 @@ static Atom *commit_take(void *context, void *handle) {
     Store *store = context;
     Prepared *prepared = handle;
     Atom *error = NULL;
-    if (++store->calls == store->fail_at)
+    if (++store->calls == store->fail_at ||
+        !remove_copies(store, store->space, prepared->atom, prepared->copies))
         error = refusal(store, prepared->atom);
-    else
-        remove_copies(store, prepared->atom, prepared->copies);
     store->committed++;
     free(prepared);
     return error;
@@ -627,6 +636,86 @@ static void into_lost_trial(CettaTransformDialect dialect, bool stays, size_t re
     trial_close(&t);
 }
 
+/* The atoms SPACE holds are EXPECTED, in their order where ORDERED, else
+ * each once. */
+static void expect_held(Trial *t, Space *space, const char *const *expected,
+                        size_t len, bool ordered) {
+    assert(space_length64(space) == len);
+    for (CettaIndex i = 0u; i < len; i++) {
+        Atom *atom = parse_one(&t->request, expected[i]);
+        assert(ordered ? atom_alpha_eq(space_get_at64(space, i), atom)
+                       : stored(space, atom) == 1u);
+    }
+}
+
+/* A firing that edits parts of atoms in a set space, &self, and in a map
+ * space of policy replace, &m, whose last edit is refused at its write: the
+ * first of the map's two edits puts its version, of the key of the second's
+ * atom, in that atom's place, so the second finds no occurrence.  The set
+ * holds (n a), (n h), (n c) and (n y); its edits are (n a) to (n x) where it
+ * stands, (n c) to (n a) where it stands, the set holding (n a) no longer,
+ * and (n h) to (n y), which the set holds already, so that the occurrence
+ * only leaves.  The undo, newest first: (j 2) back in the place of (j 9),
+ * and (k 1) back; (n h) back, (n y) kept; (n c) back for (n a), which no
+ * longer stands where it was written (the occurrence of (n h) left before
+ * it), so it is taken away and (n c) made; and (n a) back where (n x)
+ * stands.  Each space holds what it held, the map in its order.  FAULT
+ * refuses the removal of (n a): the set holds it still when (n x) is
+ * restored, so the restore only takes (n x) away, and the error lists (n a)
+ * as left, and nothing else. */
+static void edit_trial(CettaTransformDialect dialect, bool fault) {
+    Trial t;
+    trial_open(&t, dialect, "(session)");
+    Space *set = calloc(1u, sizeof(*set));
+    Space *map = calloc(1u, sizeof(*map));
+    assert(set && map);
+    space_init_with_universe(set, t.store.space->native.universe);
+    set->kind = SPACE_KIND_SET;
+    space_init_with_universe(map, t.store.space->native.universe);
+    map->kind = SPACE_KIND_MAP;
+    space_set_map_policy(map, SPACE_MAP_REPLACE);
+    t.store.space = set;
+    t.store.other = map;
+    const char *set_held[] = {"(n a)", "(n h)", "(n c)", "(n y)"};
+    const char *map_held[] = {"(k 1)", "(j 2)", "(m 3)"};
+    for (size_t i = 0u; i < 4u; i++)
+        space_add(set, parse_one(&t.engine->persistent, set_held[i]));
+    for (size_t i = 0u; i < 3u; i++)
+        space_add(map, parse_one(&t.engine->persistent, map_held[i]));
+    t.host.parts = true;
+    t.host.admit_makes = admit_makes;
+    t.store.fail_at = fault ? 1u : 0u;
+    Atom *answer = NULL;
+    CettaTransformOutcome outcome = trial_fire(&t,
+        "(tf:fire &self ((take (part:match a)) (take (part:match c)) (take (part:match h)) "
+        "(take &m (part:match (k 1))) (take &m (part:match (j 2)))) (, x a y (j 9) (k 8)))",
+        &answer);
+    assert(outcome == CETTA_TRANSFORM_ERROR && answer && atom_is_error(answer));
+    /* The removal of (n a), and the additions of (j 2), (k 1), (n h) and
+     * (n c). */
+    assert(t.store.calls == 1u && t.store.add_calls == 4u);
+    Atom *refused = parse_one(&t.request, "(PartEditRefused absent)");
+    if (!fault) {
+        assert(!cetta_transform_error_undo_incomplete(answer));
+        assert(atom_alpha_eq(answer->expr.elems[2], refused));
+    } else {
+        Atom *cause = answer->expr.elems[2]->expr.elems[1];
+        assert(atom_is_error(cause) && atom_alpha_eq(cause->expr.elems[2], refused));
+        assert(undone(&t, answer, "left", "(n a)") == 1u);
+        assert(undone_entries(answer, 2) == 0u && undone_entries(answer, 3) == 1u);
+    }
+    const char *map_after[] = {"(j 2)", "(m 3)", "(k 1)"};
+    expect_held(&t, set, set_held, 4u, false);
+    expect_held(&t, map, map_after, 3u, true);
+    if (!fault)
+        assert(atom_alpha_eq(space_get_at64(set, 0u), parse_one(&t.request, "(n a)")));
+    space_free(set);
+    free(set);
+    space_free(map);
+    free(map);
+    trial_close(&t);
+}
+
 int main(void) {
     struct { CettaTransformDialect dialect; bool prepare; const char *name; } routes[] = {
         {CETTA_TRANSFORM_DIALECT_HE, false, "HE removals of one copy"},
@@ -695,5 +784,12 @@ int main(void) {
                 into_lost_trial(dialect, stays != 0, refuse);
     }
     puts("PASS: a copy the host does not take back, at each of 3 restoring additions alone and in pairs, and a made atom it does not give up, are named in the firing's error with the error it met, and the store differs from the one the firing found by exactly those, in HE and PeTTa");
+    for (int d = 0; d < 2; d++) {
+        CettaTransformDialect dialect = d ? CETTA_TRANSFORM_DIALECT_PETTA
+                                          : CETTA_TRANSFORM_DIALECT_HE;
+        edit_trial(dialect, false);
+        edit_trial(dialect, true);
+    }
+    puts("PASS: a firing that edits parts in a set and a map space, refused at its last write, is undone by what each write did, in HE and PeTTa: a version the set held already kept, a displaced atom back in its place, an occurrence that moved since its write restored by a take and a make; a restore that finds its atom held already only takes the version away, and the error names no atom the store does not hold");
     return 0;
 }

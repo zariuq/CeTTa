@@ -505,7 +505,9 @@ struct MgTheory {
      * instead of lazy conversion; both give the same verdicts. */
     bool reference_conversion;
     /* Active checking backend: compiled MegalodonKernel.module, native oracle,
-     * or differential (both, refusing on any disagreement). */
+     * or differential (both, refusing on any disagreement), taken when the
+     * theory is made from the entry kernel.mg of checked execution
+     * (reference, fast, checked; src/checked.h). */
     MgKernelMode kernel_mode;
     MgCkState *ck;
     /* Teardown: no operation may use the theory once closed. */

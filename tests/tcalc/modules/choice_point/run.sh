@@ -103,7 +103,7 @@ run_prog "cp_incomparable_bare_argmax_refused_retains_slot" \
                   bea)))))
    (result \$r (collapse (get-atoms &slot)) (collapse (get-atoms &log))))"
 
-# 1b. Pure powerset collect-join surfaces both warranted options as the joint
+# 1b. Pure powerset collect-join returns both warranted options as the joint
 #     ideal {ari, bea} without spending the slot; attaching a live slot-taking
 #     plan to collect-join MUST be refused so the unattainable joint ideal
 #     cannot silently execute on a single slot.

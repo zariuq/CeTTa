@@ -101,8 +101,8 @@ def parse_args() -> argparse.Namespace:
                         help="candidate total wall-clock budget, including builds (default: 20)")
     parser.add_argument("--jobs", type=int,
                         help="candidate CLI build jobs (default: 2); suite gates at a time (default: 3)")
-    parser.add_argument("--build", default=os.environ.get("BUILD", "python"),
-                        choices=("core", "python", "mork", "main", "pathmap", "full"),
+    parser.add_argument("--build", default=os.environ.get("BUILD", "core"),
+                        choices=("core", "cpython", "mork", "main", "pathmap", "full"),
                         help="candidate CLI configuration (default: python)")
     parser.add_argument("--target", action="append", default=[],
                         help="candidate or suite: run only this test-* target; repeat as needed")

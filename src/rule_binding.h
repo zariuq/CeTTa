@@ -14,7 +14,7 @@ enum {
     CETTA_RULE_SYNTAX_DIRECTIONAL = 2u,
     /* A qualifier of the forms above, not a form: a rule's left side is an
      * application of a symbol.  PeTTa defines a function only from
-     * `(= (F args...) body)` with F a symbol; any other such row is a fact
+     * `(= (F args...) body)` with F a symbol; any other such atom is a fact
      * of its space, read by match and never called. */
     CETTA_RULE_SYNTAX_NAMED_HEAD = 4u,
     /* A qualifier of the forms above: ground `(=e lhs rhs)` aliases in the

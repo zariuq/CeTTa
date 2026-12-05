@@ -1,5 +1,5 @@
 ;; Rows 05/06/07 — Nil Geisweiller: deep propositional-calculus theorems.
-;; Source: repos/ngeiswei-chaining-run/experimental/backward-via-forward/bfc-xp.metta
+;; Source: ngeiswei/chaining, experimental/backward-via-forward/bfc-xp.metta
 ;;   (obc = size-optimized backward chainer; obfc = optimized backward-via-forward).
 ;; Both are self-contained (axioms ax-1/ax-2/ax-3 + mp matched directly in the
 ;; equations, no KB space needed). Łukasiewicz axioms; naive bc would not

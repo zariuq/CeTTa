@@ -4,7 +4,7 @@
 ; axiom's variables and the goal's meet both ways), each round counted.
 ; The rounds bind a depth by a pure function (upto) before each match.  By
 ; the time the set holds the subgoals counted toward a relation, later ones
-; go to it, so later rounds read rows and kept facts together;
+; go to it, so later rounds read atoms and kept facts together;
 ; the same variable across legs; the occurs check; a step whose effects
 ; meet its own reads; an atom whose equality is not its identity.
 (axiom 1 (> $p (> $s $p)))
@@ -44,7 +44,7 @@
          (fill-u (+ $k 1) $n))))
 !(fill-u 0 6)
 ; additions, which the joins over facts holding variables make before any
-; count gives the relation back to the rows:
+; count gives the relation back to the atoms:
 ; a variable shared by two holes of one fact, the occurs check, and a
 ; template naming the pattern's variables in another order
 !(bind! &hits (new-space set))
@@ -64,7 +64,7 @@
 ; the occurs check: no fact (link k (pair (f v) v)) meets (link k (pair $q (f $q)))
 !(size-atom (collapse (match &u (link $k (pair $q (f $q))) t)))
 ; a chain whose additions meet a later read of its own, which PeTTa reads
-; afresh for each row before it: the ordinary path answers
+; afresh for each atom before it: the ordinary path answers
 !(bind! &w (new-space set))
 !(add-atom &w (seed 0 a))
 !(add-atom &w (seed 0 b))
@@ -106,8 +106,8 @@
 !(size-atom (collapse (match &pp (fact $k $p $q) (add-atom &kk (fact $k $p $q)))))
 !(size-atom (collapse (match &kk (fact $k $p $q) (add-atom &twice (twice $k $q $q)))))
 !(sort-atom (collapse (match &twice (twice $k (> a b) (> $u $v)) ($k $u $v))))
-; a set holding a fact as a row, its head's later facts in a relation:
-; the join's instance, a variant of that row, is not added again
+; a set holding a fact as an atom, its head's later facts in a relation:
+; the join's instance, a variant of that atom, is not added again
 !(bind! &once (new-space set))
 !(add-atom &once (deep 0 (> $a $b)))
 !(add-atom &once (deep 1 (> $a $b)))

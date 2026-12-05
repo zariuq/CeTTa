@@ -1,1 +1,1 @@
---prove-aby --aby=diff --kernel=diff
+--prove-aby --aby=diff --check kernel.mg=checked

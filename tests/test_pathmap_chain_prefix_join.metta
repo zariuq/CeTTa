@@ -5,7 +5,7 @@
 !(add-atoms &data ((edge a b) (edge a b) (edge b c) (edge c d) (edge c e) (edge d f)))
 !(reset-runtime-stats!)
 
-; Each of the two (edge a b) rows reaches every extension.
+; Each of the two (edge a b) atoms reaches every extension.
 !(assertEqualToResult
   (match &data (edge $x $y)
     (match &data (edge $y $z)

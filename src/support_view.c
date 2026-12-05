@@ -142,7 +142,7 @@ typedef struct {
     CettaExecDirective *rules;
     uint32_t *rule_key;
     uint32_t nrules;
-    /* Every row of every directive over the view is a recorded derivation
+    /* Every solution of every directive over the view is a recorded derivation
      * whose head the view holds: the view is a fixpoint of its own rounds. */
     bool closed;
     Arena arena;
@@ -415,7 +415,7 @@ static bool sv_var_occurs(Atom *atom, VarId id) {
     return false;
 }
 
-/* Every variable of `t` is bound by a row of the directive's query. */
+/* Every variable of `t` is bound by a solution of the directive's query. */
 static bool sv_vars_bound(Atom *t, const CettaExecDirective *rule) {
     if (!atom_has_vars(t))
         return true;
@@ -679,11 +679,11 @@ typedef struct {
     Atom *error;
 } SvRound;
 
-/* A row of a directive: its body atoms and every template instance are
+/* A solution of a directive: its body atoms and every template instance are
  * numbered, each derivation not recorded before is recorded in the log, and
  * each head the view does not hold is to be published. */
 static bool sv_visit(void *context, const CettaExecDirective *rule,
-                     Bindings *row) {
+                     Bindings *solution) {
     SvRound *r = context;
     SvCache *c = r->c;
     uint32_t key = c->rule_key[rule - c->rules];
@@ -694,14 +694,14 @@ static bool sv_visit(void *context, const CettaExecDirective *rule,
         r->body_cap = n;
     }
     for (uint32_t i = 0u; i < n; i++) {
-        Atom *instance = bindings_apply(row, r->a, rule->patterns[i]);
+        Atom *instance = bindings_apply(solution, r->a, rule->patterns[i]);
         r->body[i] = instance && !atom_has_vars(instance)
             ? sv_atom_intern(c, instance) : SV_NONE;
         if (r->body[i] == SV_NONE)
             return false;
     }
     for (CettaExprLen t = 0u; t < rule->ntemplates; t++) {
-        Atom *instance = bindings_apply(row, r->a, rule->templates[t]);
+        Atom *instance = bindings_apply(solution, r->a, rule->templates[t]);
         uint32_t head = instance && !atom_has_vars(instance)
             ? sv_atom_intern(c, instance) : SV_NONE;
         bool fresh = false;
@@ -727,8 +727,8 @@ static bool sv_visit(void *context, const CettaExecDirective *rule,
 }
 
 /* Rounds until one publishes nothing: the first over the whole view when it
- * is not known to be closed, else over the rows reading `seed`; after that
- * over the rows reading what the previous round published.  The atoms
+ * is not known to be closed, else over the solutions reading `seed`; after that
+ * over the solutions reading what the previous round published.  The atoms
  * published are appended to `added`. */
 static bool sv_saturate(SvCache *c, Arena *a, const CettaSupportHost *host,
                         Atom *view_ref, Atom *log_ref, Space *view,
@@ -748,7 +748,7 @@ static bool sv_saturate(SvCache *c, Arena *a, const CettaSupportHost *host,
         }
         r.pending.len = 0u;
         for (uint32_t i = 0u; ok && i < c->nrules; i++)
-            ok = cetta_exec_directive_rows(view, full ? NULL : &delta, a,
+            ok = cetta_exec_directive_solutions(view, full ? NULL : &delta, a,
                                            &c->rules[i], sv_visit, &r);
         if (!full)
             space_free(&delta);
@@ -781,8 +781,8 @@ typedef struct {
     Space *view, *log;
 } SvHandle;
 
-/* A space whose rows this realization reads as they are: not the program,
- * and not an attached compiled space, whose rows are materialized by the
+/* A space whose solutions this realization reads as they are: not the program,
+ * and not an attached compiled space, whose solutions are materialized by the
  * first write the library's own path makes. */
 static bool sv_space_readable(Space *program, Space *space) {
     return space && space != program &&

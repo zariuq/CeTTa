@@ -133,7 +133,7 @@ typedef struct {
 /* The candidate-local realization of BindingVersions.ExclusiveRegion.  The
  * immutable schema is borrowed from the compiled equation.  `values` is the
  * direct current image for rule slots. `writes` preserves their exact order
- * without manufacturing Binding rows; only an exceptional write to an outer
+ * without manufacturing Binding entries; only an exceptional write to an outer
  * frame carries a payload in the write log.  Neither array is visible through
  * Bindings until publication. */
 struct BindingsExclusiveFrame {
@@ -695,8 +695,8 @@ bool bindings_builder_aliases_normalized_since(
         first_entry > builder->current.len)
         return false;
     const Bindings *bindings = &builder->current;
-    for (uint32_t row = first_entry; row < bindings->len; row++) {
-        const Binding *binding = bindings_entry_at(bindings, row);
+    for (uint32_t entry_index = first_entry; entry_index < bindings->len; entry_index++) {
+        const Binding *binding = bindings_entry_at(bindings, entry_index);
         if (!bindings_alias_keeps_caller_identity(binding->var_id, binding->value,
                 identity, cross_frame_alias))
             return false;
@@ -1387,10 +1387,10 @@ static void bindings_lookup_index_release(BindingsLookupIndex *index) {
 
 
 /* Frame ownership is part of a contextual variable's identity, not a
- * property of one particular binding row.  Operations which compose or
+ * property of one particular binding entry.  Operations which compose or
  * extract substitutions therefore carry the registered frame schemas even
  * when some of their slots are currently unbound.  Slots are current-value
- * authority; chronological rows belong only to unframed variables. */
+ * authority; chronological entries belong only to unframed variables. */
 
 
 static bool bindings_value_collect_frame_ids(
@@ -2314,8 +2314,8 @@ bool bindings_iterator_next(BindingsIterator *iterator, Binding *binding_out) {
     if (!iterator || !iterator->bindings || !binding_out)
         return false;
     const Bindings *bindings = iterator->bindings;
-    if (iterator->row < bindings->len) {
-        *binding_out = *bindings_entry_at(bindings, iterator->row++);
+    if (iterator->entry_index < bindings->len) {
+        *binding_out = *bindings_entry_at(bindings, iterator->entry_index++);
         assert(!binding_id_has_frame(binding_out->var_id));
         return true;
     }
@@ -4054,10 +4054,10 @@ bool bindings_invalidate_after_key_rewrite(Bindings *bindings) {
         return false;
     /* External translation can rewrite both a key and its value. Admit the
      * translated value's context before publishing the key. Consume framed
-     * rows here, in order; duplicate imported keys leave the newest value in
+     * entries here, in order; duplicate imported keys leave the newest value in
      * their unique slot. Subsequent clone and rollback preserve this inventory. */
-    for (uint32_t row = 0u; row < bindings->len; row++) {
-        Binding item = bindings->entries[row];
+    for (uint32_t entry_index = 0u; entry_index < bindings->len; entry_index++) {
+        Binding item = bindings->entries[entry_index];
         if (!bindings_frame_index_prepare_value_context(
                 bindings, NULL, &item.value, true))
             return false;
@@ -4070,9 +4070,9 @@ bool bindings_invalidate_after_key_rewrite(Bindings *bindings) {
             return false;
     }
     uint32_t kept = 0u;
-    for (uint32_t row = 0u; row < bindings->len; row++) {
-        if (!binding_id_has_frame(bindings->entries[row].var_id))
-            bindings->entries[kept++] = bindings->entries[row];
+    for (uint32_t entry_index = 0u; entry_index < bindings->len; entry_index++) {
+        if (!binding_id_has_frame(bindings->entries[entry_index].var_id))
+            bindings->entries[kept++] = bindings->entries[entry_index];
     }
     bindings->len = kept;
     bindings->cycle_state = !bindings_has_bound_values(bindings)
@@ -4269,7 +4269,7 @@ static Atom *epoch_var_atom(Arena *a, Atom *var, CettaFrameIdentity epoch) {
 }
 
 /* The write itself, after admission: a framed variable goes to its slot,
- * an unframed one to a new row. */
+ * an unframed one to a new entry. */
 static bool bindings_add_inplace_write(
         Bindings *b, VarId var_id, SymbolId spelling, Atom *name_key,
         BindingValue val, bool framed) {
@@ -4327,7 +4327,7 @@ static bool bindings_add_inplace_internal(Bindings *b, VarId var_id,
     } else if (b->len != 0u) {
         /* An empty substitution proves freshness.  In particular, answer
          * publication starts with an empty external image, so constructing
-         * its first row does not need to build or consult a lookup index. */
+         * its first entry does not need to build or consult a lookup index. */
         existing_idx = bindings_lookup_index(b, var_id);
         existing = existing_idx >= 0
             ? bindings_entry_at(b, (uint32_t)existing_idx)->value
@@ -4651,7 +4651,7 @@ bool bindings_try_merge_live(Bindings *dst, const Bindings *src) {
     bindings_assert_no_private_variant_slots(dst);
     bindings_assert_no_private_variant_slots(src);
     /* A shared immutable directory is the same complete framed snapshot,
-     * not merely equal-valued data. With no flat rows, constraints or Prime
+     * not merely equal-valued data. With no flat entries, constraints or Prime
      * state, and the identical owner chain, live merge has nothing to add.
      * Preserve every frame, context tag and version without enumerating it. */
     if (dst && dst->len == 0u && src->len == 0u &&
@@ -6496,8 +6496,8 @@ void binding_set_free(BindingSet *bs) {
 
 static CettaCount binding_set_capacity_limit(void) {
     size_t limit = SIZE_MAX / sizeof(Bindings);
-    if ((uint64_t)limit > CETTA_BINDING_SET_MAX_ROWS)
-        return CETTA_BINDING_SET_MAX_ROWS;
+    if ((uint64_t)limit > CETTA_BINDING_SET_MAX_SOLUTIONS)
+        return CETTA_BINDING_SET_MAX_SOLUTIONS;
     return (CettaCount)limit;
 }
 
@@ -7279,8 +7279,8 @@ bool bindings_builder_visit_bound_since(
     bool (*visit)(void *context, VarId var), void *context) {
     if (!bb || !visit)
         return false;
-    for (uint32_t row = since.entries; row < bb->current.len; row++) {
-        if (!visit(context, bindings_entry_at(&bb->current, row)->var_id))
+    for (uint32_t entry_index = since.entries; entry_index < bb->current.len; entry_index++) {
+        if (!visit(context, bindings_entry_at(&bb->current, entry_index)->var_id))
             return false;
     }
     for (uint32_t index = since.frame_writes; index < bb->frame_undo_len;
@@ -7489,7 +7489,7 @@ static bool bindings_builder_add_id_internal_with_cycle_evidence(
     if (authoritative_value_out) {
         *authoritative_value_out = val;
     }
-    /* The generic row is the authority only for this unframed variable. */
+    /* The generic entry is the authority only for this unframed variable. */
     return true;
 }
 
@@ -8833,7 +8833,7 @@ static BindingsReachability bindings_value_reaches_var(
         int32_t index = -1;
         if (framed) {
             /* Frame slots are current-value authority, but they are not
-             * justified by a chronological row prefix. */
+             * justified by a chronological entry prefix. */
             closed_immutable = false;
         } else {
             index = bindings_lookup_index(bindings, current);
@@ -9830,7 +9830,7 @@ static bool bindings_projection_append_entry(
     if (!src || !dst || !binding)
         return false;
     /* Framed variables are copied from their authoritative slots below.
-     * A stale compatibility row must not re-enter the projected image. */
+     * A stale compatibility entry must not re-enter the projected image. */
     if (bindings_frame_index_owns_id(src, binding->var_id))
         return true;
     BindingValue value = binding->value;
@@ -12034,7 +12034,7 @@ static inline bool bindings_dereference_step(
  * Failure categories partition the counted invocations; an after-bind failure
  * is still a matching failure, not evidence that an equation body was run. */
 typedef struct {
-    uint32_t row_len;
+    uint32_t entry_len;
     uint32_t staged_len;
     uint64_t frame_write_clock;
 } MatchWriteStamp;
@@ -12042,7 +12042,7 @@ typedef struct {
 static MatchWriteStamp match_write_stamp(
         const Bindings *bindings, uint32_t staged_len) {
     return (MatchWriteStamp){
-        .row_len = bindings ? bindings->len : 0u,
+        .entry_len = bindings ? bindings->len : 0u,
         .staged_len = staged_len,
         .frame_write_clock = bindings && bindings->frame_index
             ? bindings->frame_index->write_clock : 0u,
@@ -12051,7 +12051,7 @@ static MatchWriteStamp match_write_stamp(
 
 static bool match_write_stamp_changed(
         MatchWriteStamp start, MatchWriteStamp end) {
-    return start.row_len != end.row_len ||
+    return start.entry_len != end.entry_len ||
         start.staged_len != end.staged_len ||
         start.frame_write_clock != end.frame_write_clock;
 }
@@ -14979,7 +14979,7 @@ typedef struct {
 
 /* Scoped to one synchronous closed-ground comparison and one TermUniverse.
  * No variable binding, source epoch or mutable resource can be memoized here.
- * Repeated graph pairs skip construction work, not stored row occurrences. */
+ * Repeated graph pairs skip construction work, not stored entry occurrences. */
 typedef struct {
     StoredGroundPair local[64];
     StoredGroundPair *slots;

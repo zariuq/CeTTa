@@ -1,5 +1,6 @@
 #include "transform_core.h"
 
+#include "checked.h"
 #include "match.h"
 #include "native/kernel/kernel.h"
 #include "native_query.h"
@@ -962,11 +963,11 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
     bool lends_kept = f->borrow_match && space_match_scan_lends_kept(&scan);
     for (;;) {
         if (!tf_spend(f)) { status = TF_INTERRUPTED; break; }
-        SpaceMatchScanRow occurrence;
-        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &occurrence);
+        SpaceMatchScanOccurrence occurrence;
+        SpaceMatchScanStep step = space_match_scan_next_occurrence(&scan, &occurrence);
         if (step == SPACE_MATCH_SCAN_END)
             break;
-        if (step != SPACE_MATCH_SCAN_ROW) {
+        if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
             status = f->effects ? TF_ERROR : TF_FAIL;
             break;
         }
@@ -975,7 +976,7 @@ static TfStatus tf_each_match(TfFire *f, Space *space, Atom *pattern,
             tf_pretest_refuses(pretest, space_match_scan_universe(&scan),
                                occurrence.id))
             continue;
-        Atom *candidate = space_match_scan_row_stored(&scan, occurrence);
+        Atom *candidate = space_match_scan_occurrence_stored(&scan, occurrence);
         CettaIndex position = f->borrow_match ? occurrence.index : 0u;
         if (!candidate || (exact && !atom_alpha_eq(candidate, resolved)))
             continue;
@@ -1282,15 +1283,15 @@ static TfStatus tf_each_part(TfFire *f, const TfConjunct *c, TfVisit visit,
     TfStatus status = TF_CONTINUE;
     for (;;) {
         if (!tf_spend(f)) { status = TF_INTERRUPTED; break; }
-        SpaceMatchScanRow occurrence;
-        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &occurrence);
+        SpaceMatchScanOccurrence occurrence;
+        SpaceMatchScanStep step = space_match_scan_next_occurrence(&scan, &occurrence);
         if (step == SPACE_MATCH_SCAN_END)
             break;
-        if (step != SPACE_MATCH_SCAN_ROW) {
+        if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
             status = f->effects ? TF_ERROR : TF_FAIL;
             break;
         }
-        Atom *candidate = space_match_scan_row_stored(&scan, occurrence);
+        Atom *candidate = space_match_scan_occurrence_stored(&scan, occurrence);
         if (!candidate || (whole && !atom_alpha_eq(candidate, whole)))
             continue;
         /* An address binds the stored atom: one that holds a variable has
@@ -2165,11 +2166,11 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
             failure = TF_INTERRUPTED;
             break;
         }
-        SpaceMatchScanRow occurrence;
+        SpaceMatchScanOccurrence occurrence;
         SpaceMatchScanStep step = c->space
-            ? space_match_scan_next_row(&level->active, &occurrence)
+            ? space_match_scan_next_occurrence(&level->active, &occurrence)
             : SPACE_MATCH_SCAN_END;
-        if (step != SPACE_MATCH_SCAN_ROW && step != SPACE_MATCH_SCAN_END) {
+        if (step != SPACE_MATCH_SCAN_OCCURRENCE && step != SPACE_MATCH_SCAN_END) {
             failure = TF_FAIL;
             break;
         }
@@ -2191,7 +2192,7 @@ CettaTransformOutcome cetta_transform_candidate_cursor_next(
         }
         cetta_runtime_stats_add(
             CETTA_RUNTIME_COUNTER_TRANSFORM_CURSOR_SCAN_OCCURRENCE, 1u);
-        Atom *candidate = space_match_scan_row_stored(&level->active, occurrence);
+        Atom *candidate = space_match_scan_occurrence_stored(&level->active, occurrence);
         if (transform_trace()) {
             fprintf(stderr, "[transform] candidate cursor occurrence %zu ", at);
             atom_print(candidate, stderr);
@@ -3065,15 +3066,15 @@ static TfStatus tf_each_copy(TfFire *f, Space *space, Atom *atom,
     TfStatus status = TF_CONTINUE;
     for (;;) {
         if (!tf_spend(f)) { status = TF_INTERRUPTED; break; }
-        SpaceMatchScanRow occurrence;
-        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &occurrence);
+        SpaceMatchScanOccurrence occurrence;
+        SpaceMatchScanStep step = space_match_scan_next_occurrence(&scan, &occurrence);
         if (step == SPACE_MATCH_SCAN_END)
             break;
-        if (step != SPACE_MATCH_SCAN_ROW) {
+        if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
             status = f->effects ? TF_ERROR : TF_FAIL;
             break;
         }
-        Atom *candidate = space_match_scan_row_stored(&scan, occurrence);
+        Atom *candidate = space_match_scan_occurrence_stored(&scan, occurrence);
         if (candidate && (tf_exact_occurrences(f) ?
                 atom_eq(candidate, atom) : atom_alpha_eq(candidate, atom)) &&
             ++(*count) == limit)
@@ -3349,11 +3350,14 @@ typedef struct {
     Atom **paths;          /* the parts taken, and what fills each */
     Atom **made;
     size_t count;
-    CettaTransformMake effect;
-    /* The write: the occurrence's position, what it held and holds. */
+    /* The write: the occurrence's position, what it held and holds, what
+     * the write did with the version where the space moved the occurrence
+     * (space_edit_occurrence), and the atom it displaced. */
     SpaceReplaceResult result;
     CettaIndex position;
     AtomId held, written;
+    SpaceMake make;
+    Atom *displaced;
 } TfEdit;
 
 typedef struct {
@@ -3419,12 +3423,12 @@ static bool tf_edit_occurrence(TfFire *f, Space *target, Atom *atom,
         return false;
     CettaIndex own = space_imported_length(target);
     bool found = false;
-    SpaceMatchScanRow occurrence;
+    SpaceMatchScanOccurrence occurrence;
     while (!found &&
-           space_match_scan_next_row(&scan, &occurrence) == SPACE_MATCH_SCAN_ROW) {
+           space_match_scan_next_occurrence(&scan, &occurrence) == SPACE_MATCH_SCAN_OCCURRENCE) {
         if (occurrence.index < own)
             continue;
-        Atom *stored = space_match_scan_row_stored(&scan, occurrence);
+        Atom *stored = space_match_scan_occurrence_stored(&scan, occurrence);
         if (!stored || !(tf_exact_occurrences(f) ? atom_eq(stored, atom)
                                                  : atom_alpha_eq(stored, atom)))
             continue;
@@ -3520,8 +3524,7 @@ static TfStatus tf_edits_prepare(TfFire *f, const TfFootprint *fp,
             edits[len] = (TfEdit){.space = parts[i]->space,
                 .space_ref = parts[i]->space_ref, .atom = parts[i]->atom,
                 .paths = arena_alloc(a, sizeof(Atom *) * n),
-                .made = arena_alloc(a, sizeof(Atom *) * n),
-                .effect = {CETTA_TRANSFORM_MAKE_ADDS, NULL}};
+                .made = arena_alloc(a, sizeof(Atom *) * n)};
             if (!edits[len].paths || !edits[len].made)
                 return f->effects ? TF_ERROR : TF_FAIL;
             len++;
@@ -3556,7 +3559,10 @@ static TfStatus tf_edits_prepare(TfFire *f, const TfFootprint *fp,
     }
     /* Every write admitted before the first: the take of each occurrence's
      * atom and the make of its version, then the versions made into each
-     * space together, after the firing's takes. */
+     * space together, after the firing's takes.  What each write then does
+     * with its version its write reports (tf_edits_write): the edits of one
+     * space are written in turn, so a version can meet an atom an edit
+     * before it has not yet replaced. */
     for (size_t e = 0u; e < len; e++) {
         Atom *refusal = f->host->admit_take
             ? f->host->admit_take(f->host->context, edits[e].space_ref, edits[e].atom) : NULL;
@@ -3577,8 +3583,7 @@ static TfStatus tf_edits_prepare(TfFire *f, const TfFootprint *fp,
         Atom **versions = arena_alloc(a, sizeof(*versions) * len);
         CettaTransformMake *effects = arena_alloc(a, sizeof(*effects) * len);
         CettaTransformTake *takes = arena_alloc(a, sizeof(*takes) * (g->len + len + 1u));
-        size_t *index = arena_alloc(a, sizeof(*index) * len);
-        if (!versions || !effects || !takes || !index)
+        if (!versions || !effects || !takes)
             return f->effects ? TF_ERROR : TF_FAIL;
         size_t count = 0u, take_count = 0u;
         for (size_t i = 0u; i < g->len; i++)
@@ -3590,7 +3595,6 @@ static TfStatus tf_edits_prepare(TfFire *f, const TfFootprint *fp,
                 continue;
             takes[take_count++] = (CettaTransformTake){edits[d].space, edits[d].atom, 1u};
             effects[count] = (CettaTransformMake){CETTA_TRANSFORM_MAKE_ADDS, NULL};
-            index[count] = d;
             versions[count++] = edits[d].version;
         }
         Atom *refusal = f->host->admit_makes(f->host->context, edits[e].space_ref,
@@ -3600,8 +3604,6 @@ static TfStatus tf_edits_prepare(TfFire *f, const TfFootprint *fp,
             f->error = refusal;
             return TF_ERROR;
         }
-        for (size_t i = 0u; i < count; i++)
-            edits[index[i]].effect = effects[i];
     }
     /* And each has an occurrence of its own space to be written in: an
      * occurrence read from a module the space imports is not its own. */
@@ -3621,37 +3623,47 @@ static TfStatus tf_edits_prepare(TfFire *f, const TfFootprint *fp,
     return TF_CONTINUE;
 }
 
-/* The DONE edits made undone, newest first: an occurrence edited where it
- * stands holds its atom again there; one the space moved (a take of it and
- * a make of its version) loses the version, unless the space held it
- * already, gets back the atom the version displaced, and gets its atom
- * back.  What a space refuses is noted, as the firing's other undoes note
- * it (tf_undo_incomplete). */
+/* The DONE edits made undone, newest first, by what each write did: an
+ * occurrence edited where it stands holds its atom again there, however
+ * the space then stores it (a set that holds the atom again keeps that
+ * copy, and the occurrence only leaves).  Otherwise, the occurrence moved
+ * by its write or no longer found where it stood, the version leaves,
+ * unless the write added nothing; the atom it displaced (a map's replace)
+ * comes back in its place, which takes the version's; and the occurrence's
+ * atom comes back.  What a space refuses is noted, as the firing's other
+ * undoes note it (tf_undo_incomplete); ROOM is the room both lists need,
+ * those undoes included. */
 static void tf_edits_undo(TfFire *f, TfEdits *edits, size_t done,
-                          TfUndone *lost, TfUndone *left) {
+                          size_t room, TfUndone *lost, TfUndone *left) {
     const CettaTransformHost *host = f->host;
     for (size_t e = done; e-- > 0u;) {
         TfEdit *edit = &edits->items[e];
         if (edit->result == SPACE_REPLACE_UNCHANGED)
             continue;
-        if (edit->result == SPACE_REPLACE_IN_PLACE &&
-            space_replace_occurrence(space_mutation_target(edit->space),
-                                     edit->position, edit->written,
-                                     edit->held) == SPACE_REPLACE_IN_PLACE)
-            continue;
-        if (edit->effect.effect != CETTA_TRANSFORM_MAKE_HOLDS) {
+        if (edit->result == SPACE_REPLACE_IN_PLACE) {
+            SpaceReplaceResult restored = space_replace_occurrence(
+                space_mutation_target(edit->space), edit->position,
+                edit->written, edit->held);
+            if (restored == SPACE_REPLACE_IN_PLACE ||
+                restored == SPACE_REPLACE_MOVED ||
+                restored == SPACE_REPLACE_UNCHANGED)
+                continue;
+        }
+        bool moved = edit->result == SPACE_REPLACE_MOVED;
+        if (moved && edit->make.effect == SPACE_MAKE_DISPLACES) {
+            if (host->add_atom(host->context, edit->space_ref, edit->displaced)) {
+                tf_undone_note(f, lost, room, edit->space_ref, edit->displaced, 1u);
+                tf_undone_note(f, left, room, edit->space_ref, edit->version, 1u);
+            }
+        } else if (!moved || edit->make.effect != SPACE_MAKE_HOLDS) {
             Atom *error = host->dialect == CETTA_TRANSFORM_DIALECT_HE || !host->take_atom
                 ? host->remove_atom(host->context, edit->space_ref, edit->version)
                 : host->take_atom(host->context, edit->space_ref, edit->version, 1u);
             if (error)
-                tf_undone_note(f, left, edits->len, edit->space_ref, edit->version, 1u);
+                tf_undone_note(f, left, room, edit->space_ref, edit->version, 1u);
         }
-        if (edit->effect.effect == CETTA_TRANSFORM_MAKE_DISPLACES &&
-            host->add_atom(host->context, edit->space_ref, edit->effect.displaced))
-            tf_undone_note(f, lost, 2u * edits->len, edit->space_ref,
-                           edit->effect.displaced, 1u);
         if (host->add_atom(host->context, edit->space_ref, edit->atom))
-            tf_undone_note(f, lost, 2u * edits->len, edit->space_ref, edit->atom, 1u);
+            tf_undone_note(f, lost, room, edit->space_ref, edit->atom, 1u);
     }
 }
 
@@ -3677,7 +3689,17 @@ static TfStatus tf_edits_write(TfFire *f, const TfGroups *g, Atom **taken,
             CettaPartStatus part = CETTA_PART_STORAGE;
             if (tf_edit_batch(f->scratch, u, edit, &batch))
                 edit->result = space_edit_occurrence(target, edit->position,
-                    edit->held, batch, edit->count, &part, &edit->written);
+                    edit->held, batch, edit->count, &part, &edit->written,
+                    &edit->make);
+            /* The atom the version displaced, read before anything can
+             * collect it; without room for it, the undo removes the
+             * version, as where the write added it. */
+            edit->displaced = NULL;
+            if (edit->result == SPACE_REPLACE_MOVED &&
+                edit->make.effect == SPACE_MAKE_DISPLACES &&
+                !(edit->displaced = term_universe_copy_atom(
+                      u, f->scratch, edit->make.displaced)))
+                edit->make = (SpaceMake){SPACE_MAKE_ADDS, CETTA_ATOM_ID_NONE};
             term_universe_collection_inhibit_leave(u);
             why = part != CETTA_PART_OK ? cetta_part_status_name(part)
                 : edit->result == SPACE_REPLACE_ABSENT ? "absent"
@@ -3690,7 +3712,7 @@ static TfStatus tf_edits_write(TfFire *f, const TfGroups *g, Atom **taken,
             continue;
         /* Refused: everything the commit did is undone. */
         TfUndone lost = {0}, left = {0};
-        tf_edits_undo(f, edits, e, &lost, &left);
+        tf_edits_undo(f, edits, e, 2u * edits->len + g->len, &lost, &left);
         size_t last = g->len ? g->len - 1u : 0u;
         if (g->len)
             tf_restore_taken(f, g, taken, last,
@@ -4178,17 +4200,22 @@ static bool tf_protocol_try(TfFire *f, const TfFootprint *fp, TfGroups *groups,
         outcome = f->host->decide_firing(f->host->context, f->scratch, &firing, &f->error);
         if (outcome == CETTA_TRANSFORM_FIRED && firing.checks_before_tells)
             f->used_early_checks = true;
-        if (outcome == CETTA_TRANSFORM_NONE && cetta_transform_tcalc_checking()) {
+        /* Checked execution (transform.tcalc): a footprint the protocol
+         * answers no firing for is validated by the host as well. */
+        if (outcome == CETTA_TRANSFORM_NONE && CETTA_CHECK_ACTIVE(CETTA_CHECK_TRANSFORM_TCALC)) {
             bool host_valid = false;
             TfStatus host_status = tf_valid(f, groups, false, &host_valid);
             if (host_status == TF_CONTINUE && host_valid) {
+                cetta_check_disagree(CETTA_CHECK_TRANSFORM_TCALC, CETTA_CHECK_POINT_TRANSFORM_TCALC_ADMISSION);
                 f->error = atom_error(f->answer_arena, f->template_atom,
                     atom_symbol(f->answer_arena, "TransformProtocolHostAdmissionMismatch"));
                 outcome = CETTA_TRANSFORM_ERROR;
-            } else if (host_status == TF_INTERRUPTED) {
-                outcome = CETTA_TRANSFORM_INTERRUPTED;
-            } else if (host_status != TF_CONTINUE) {
-                outcome = CETTA_TRANSFORM_ERROR;
+            } else if (host_status == TF_CONTINUE) {
+                cetta_check_agree(CETTA_CHECK_TRANSFORM_TCALC, CETTA_CHECK_POINT_TRANSFORM_TCALC_ADMISSION);
+            } else {
+                cetta_check_uncovered(CETTA_CHECK_TRANSFORM_TCALC, CETTA_CHECK_POINT_TRANSFORM_TCALC_ADMISSION,
+                                      CETTA_CHECK_CAUSE_RESOURCE);
+                outcome = host_status == TF_INTERRUPTED ? CETTA_TRANSFORM_INTERRUPTED : CETTA_TRANSFORM_ERROR;
             }
         }
     }
@@ -4369,7 +4396,7 @@ static TfStatus tf_candidate(TfFire *f, TfEntries *kernel, TfFiring *firings,
     /* Open-atom selection also prepares the host's exact removal, which the
      * commit reuses. Preserve that preparation rather than merely avoiding
      * its admission recount. */
-    bool host_validated = !f->borrow_match || cetta_transform_tcalc_checking();
+    bool host_validated = !f->borrow_match || CETTA_CHECK_ACTIVE(CETTA_CHECK_TRANSFORM_TCALC);
     if (!host_validated)
         for (size_t i = 0u; i < g.len; i++)
             if (g.groups[i].entry->access == TF_TAKE && atom_has_vars(g.groups[i].entry->atom)) {

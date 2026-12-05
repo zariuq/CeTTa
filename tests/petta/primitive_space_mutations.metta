@@ -1,4 +1,4 @@
-; Primitive occurrences and expression rows occupy distinct shapes.
+; Primitive occurrences and expression atoms occupy distinct shapes.
 !(add-atom &mixed 42)
 !(add-atom &mixed 42)
 !(add-atom &mixed (42))
@@ -24,7 +24,7 @@
 !(test (collapse (match &mixed (42) found)) (found))
 !(test (collapse (match &mixed (#primitive $x) $x)) (42))
 
-; Removing a row does not remove an unrelated stored primitive.
+; Removing an atom does not remove an unrelated stored primitive.
 !(add-atom &mixed 7)
 !(test (remove-atom &mixed (#primitive $x)) True)
 !(test (size-atom (collapse (get-atoms &mixed))) 2)

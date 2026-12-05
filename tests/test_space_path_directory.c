@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { HEADS = 128, ROWS = 33 };
+enum { HEADS = 128, ATOMS = 33 };
 
 static Atom *read_atom(Arena *arena, const char *text) {
     size_t pos = 0u;
@@ -18,27 +18,27 @@ static Atom *read_atom(Arena *arena, const char *text) {
     return atom;
 }
 
-static void check_rows(Space *space, CettaIndex *positions, CettaCount count,
+static void check_atoms(Space *space, CettaIndex *positions, CettaCount count,
                         SymbolId head, const SymbolId *values, bool extra) {
     assert(count == 11u + (extra ? 1u : 0u));
-    bool seen[ROWS + 1] = {0};
+    bool seen[ATOMS + 1] = {0};
     for (CettaCount i = 0u; i < count; i++) {
-        Atom *row = space_get_at64(space, positions[i]);
-        assert(row && row->kind == ATOM_EXPR && row->expr.len == 4u);
-        assert(atom_is_symbol_id(row->expr.elems[0], head));
-        assert(row->expr.elems[1]->kind == ATOM_GROUNDED &&
-            row->expr.elems[1]->ground.gkind == GV_INT &&
-            row->expr.elems[1]->ground.ival == 1);
+        Atom *atom = space_get_at64(space, positions[i]);
+        assert(atom && atom->kind == ATOM_EXPR && atom->expr.len == 4u);
+        assert(atom_is_symbol_id(atom->expr.elems[0], head));
+        assert(atom->expr.elems[1]->kind == ATOM_GROUNDED &&
+            atom->expr.elems[1]->ground.gkind == GV_INT &&
+            atom->expr.elems[1]->ground.ival == 1);
         unsigned j = 0u;
-        while (j <= ROWS && !atom_is_symbol_id(row->expr.elems[2], values[j]))
+        while (j <= ATOMS && !atom_is_symbol_id(atom->expr.elems[2], values[j]))
             j++;
-        assert(j <= ROWS && !seen[j]);
-        assert(j == ROWS ? extra : j % 3u == 1u);
+        assert(j <= ATOMS && !seen[j]);
+        assert(j == ATOMS ? extra : j % 3u == 1u);
         seen[j] = true;
     }
-    for (unsigned j = 0u; j < ROWS; j++)
+    for (unsigned j = 0u; j < ATOMS; j++)
         assert(seen[j] == (j % 3u == 1u));
-    assert(seen[ROWS] == extra);
+    assert(seen[ATOMS] == extra);
     free(positions);
 }
 
@@ -56,14 +56,14 @@ static void query(Space *space, Arena *scratch, unsigned h, SymbolId head,
         : space_path_index_lead_candidates(space, pattern, build, &positions, &count);
     assert(got == expected);
     if (got)
-        check_rows(space, positions, count, head, values, extra);
+        check_atoms(space, positions, count, head, values, extra);
     else
         free(positions);
     arena_reset(scratch, mark);
 }
 
-/* A lookup no symbol heads reads the index of every row by the value alone:
- * every head's rows holding 1 there, and EXTRA rows more. */
+/* A lookup no symbol heads reads the index of every atom by the value alone:
+ * every head's atoms holding 1 there, and EXTRA atoms more. */
 static void query_any_head(Space *space, Arena *scratch, unsigned extra) {
     ArenaMark mark = arena_mark(scratch);
     Atom *pattern = read_atom(scratch, "($directory-any 1 $value $tail)");
@@ -73,13 +73,13 @@ static void query_any_head(Space *space, Arena *scratch, unsigned extra) {
     assert(count == HEADS * 11u + extra);
     unsigned keyed = 0u;
     for (CettaIndex i = 0u; i < count; i++) {
-        Atom *row = space_get_at64(space, positions[i]);
-        assert(row);
+        Atom *atom = space_get_at64(space, positions[i]);
+        assert(atom);
         if (i)
             assert(positions[i - 1u] < positions[i]);
-        keyed += row->kind == ATOM_EXPR && row->expr.len == 4u &&
-            row->expr.elems[1]->kind == ATOM_GROUNDED &&
-            row->expr.elems[1]->ground.ival == 1;
+        keyed += atom->kind == ATOM_EXPR && atom->expr.len == 4u &&
+            atom->expr.elems[1]->kind == ATOM_GROUNDED &&
+            atom->expr.elems[1]->ground.ival == 1;
     }
     assert(keyed == HEADS * 11u);
     free(positions);
@@ -92,7 +92,7 @@ static void exercise_mutations(Space *space, Arena *scratch,
     char text[128];
     for (unsigned h = 0u; h < HEADS; h += 7u) {
         ArenaMark mark = arena_mark(scratch);
-        snprintf(text, sizeof(text), "(directory-h%u 1 directory-r%u tail)", h, ROWS);
+        snprintf(text, sizeof(text), "(directory-h%u 1 directory-r%u tail)", h, ATOMS);
         Atom *extra = read_atom(scratch, text);
         assert(space_admit_atom(space, space->native.universe->persistent_arena, extra));
         query(space, scratch, h, heads[h], values, false, false, true, true);
@@ -105,7 +105,7 @@ static void exercise_mutations(Space *space, Arena *scratch,
     const unsigned moved_heads[] = {11u, 93u};
     for (unsigned i = 0u; i < 2u; i++) {
         char text[128];
-        snprintf(text, sizeof(text), "(directory-h%u 1 directory-r%u tail)", moved_heads[i], ROWS);
+        snprintf(text, sizeof(text), "(directory-h%u 1 directory-r%u tail)", moved_heads[i], ATOMS);
         extras[i] = read_atom(scratch, text);
         assert(space_admit_atom(space, space->native.universe->persistent_arena, extras[i]));
     }
@@ -120,7 +120,7 @@ static void exercise_unknown_heads(Space *space, Arena *scratch,
                                     const SymbolId *heads, const SymbolId *values) {
     const char *forms[] = {
         "($directory-open-head 1 directory-r33 tail)",
-        "$directory-open-row",
+        "$directory-open-atom",
     };
     for (unsigned form = 0u; form < 2u; form++) {
         ArenaMark mark = arena_mark(scratch);
@@ -141,10 +141,10 @@ static void exercise_unknown_heads(Space *space, Arena *scratch,
                 assert(ordinary);
                 unsigned named = 0u, unknown = 0u;
                 for (CettaCount i = 0u; i < count; i++) {
-                    Atom *row = space_get_at64(space, positions[i]);
-                    assert(row);
-                    if (row->kind == ATOM_VAR || (row->kind == ATOM_EXPR &&
-                        row->expr.len != 0u && row->expr.elems[0]->kind == ATOM_VAR)) {
+                    Atom *atom = space_get_at64(space, positions[i]);
+                    assert(atom);
+                    if (atom->kind == ATOM_VAR || (atom->kind == ATOM_EXPR &&
+                        atom->expr.len != 0u && atom->expr.elems[0]->kind == ATOM_VAR)) {
                         unknown++;
                     } else {
                         assert(named < 11u);
@@ -152,7 +152,7 @@ static void exercise_unknown_heads(Space *space, Arena *scratch,
                     }
                 }
                 assert(named == 11u && unknown == 1u);
-                check_rows(space, ordinary, named, heads[h], values, false);
+                check_atoms(space, ordinary, named, heads[h], values, false);
                 free(positions);
             }
         }
@@ -166,12 +166,12 @@ static void exercise_shared_budget(TermUniverse *universe, Arena *scratch) {
     Space space;
     space_init_with_universe(&space, universe);
     SymbolId head = symbol_intern_cstr(g_symbols, "directory-budget");
-    for (unsigned row = 0u; row < FACTS; row++) {
+    for (unsigned atom_index = 0u; atom_index < FACTS; atom_index++) {
         ArenaMark mark = arena_mark(scratch);
         Atom *parts[DIMENSIONS + 1u];
         parts[0] = atom_symbol_id(scratch, head);
         for (unsigned col = 1u; col <= DIMENSIONS; col++)
-            parts[col] = atom_int(scratch, (int64_t)row * 16 + col);
+            parts[col] = atom_int(scratch, (int64_t)atom_index * 16 + col);
         assert(space_admit_atom(&space, universe->persistent_arena,
                                 atom_expr(scratch, parts, DIMENSIONS + 1u)));
         arena_reset(scratch, mark);
@@ -197,9 +197,9 @@ static void exercise_shared_budget(TermUniverse *universe, Arena *scratch) {
         assert(space_path_index_lead_candidates(&space,
             atom_expr(scratch, parts, DIMENSIONS + 1u), true, &positions, &count));
         assert(count == 1u);
-        Atom *row = space_get_at64(&space, positions[0]);
-        assert(row && row->kind == ATOM_EXPR && row->expr.len == DIMENSIONS + 1u);
-        assert(row->expr.elems[bound]->ground.ival == (int64_t)bound * 7 * 16 + bound);
+        Atom *atom_index = space_get_at64(&space, positions[0]);
+        assert(atom_index && atom_index->kind == ATOM_EXPR && atom_index->expr.len == DIMENSIONS + 1u);
+        assert(atom_index->expr.elems[bound]->ground.ival == (int64_t)bound * 7 * 16 + bound);
         CettaSpacePathIndexInfo info;
         assert(space_path_indexes_info(&space, &info));
         assert(info.retained_bytes <= info.budget_bytes);
@@ -213,7 +213,7 @@ static void exercise_shared_budget(TermUniverse *universe, Arena *scratch) {
         arena_reset(scratch, mark);
     }
     assert(retired && held);
-    /* The first index has retired; its copied result still names its row. */
+    /* The first index has retired; its copied result still names its atom. */
     Atom *first = space_get_at64(&space, held[0]);
     assert(first && first->kind == ATOM_EXPR && first->expr.elems[1]->ground.ival == 113);
     free(held);
@@ -240,18 +240,18 @@ int main(void) {
     term_universe_set_persistent_arena(&universe, &persistent);
     Space space;
     space_init_with_universe(&space, &universe);
-    SymbolId heads[HEADS], values[ROWS + 1];
+    SymbolId heads[HEADS], values[ATOMS + 1];
     char text[128];
     for (unsigned h = 0u; h < HEADS; h++) {
         snprintf(text, sizeof(text), "directory-h%u", h);
         heads[h] = symbol_intern_cstr(&symbols, text);
     }
-    for (unsigned j = 0u; j <= ROWS; j++) {
+    for (unsigned j = 0u; j <= ATOMS; j++) {
         snprintf(text, sizeof(text), "directory-r%u", j);
         values[j] = symbol_intern_cstr(&symbols, text);
     }
     for (unsigned h = 0u; h < HEADS; h++) {
-        for (unsigned j = 0u; j < ROWS; j++) {
+        for (unsigned j = 0u; j < ATOMS; j++) {
             ArenaMark mark = arena_mark(&scratch);
             snprintf(text, sizeof(text), "(directory-h%u %u directory-r%u tail)", h, j % 3u, j);
             assert(space_admit_atom(&space, &persistent, read_atom(&scratch, text)));

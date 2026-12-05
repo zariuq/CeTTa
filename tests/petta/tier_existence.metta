@@ -1,4 +1,4 @@
-; Whether a match has a row, observed as (== () (collapse (once (match ...)))):
+; Whether a match has an atom, observed as (== () (collapse (once (match ...)))):
 ; a membership question inside relations, over a named space, the program's
 ; own space, patterns with and without variables, and either side of ==.
 
@@ -32,7 +32,7 @@
 !(has-fact 2)
 
 ; A template that is not a constant stays whole: the one answer is the
-; template of one matching row, whichever row that is.
+; template of one matching atom, whichever atom that is.
 (= (one-b) (let $one (collapse (once (match &dup (s (b $n)) $n)))
              (and (== (size-atom $one) 1) (once (is-member (car-atom $one) (1 2))))))
 !(one-b)

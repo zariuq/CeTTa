@@ -1,7 +1,7 @@
 ; Set or multiset theta-subsumption of signed first-order clauses.
 ; Literals use (pos atom) or (neg atom). Equality is an ordinary predicate;
 ; this adapter does not add equality reasoning or reverse an equality literal.
-; A target clause is one scoped term, not a space of separately freshened rows.
+; A target clause is one scoped term, not a space of separately freshened atoms.
 !(import! &self pat)
 (: pat:subsume (-> Atom Atom Atom %Undefined%))
 (= (pat:subsume $policy $general $specific)

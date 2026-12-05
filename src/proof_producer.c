@@ -163,7 +163,7 @@ CettaProofProducerStatus cetta_proof_producer_prepare(
     if (!out || !q || !q->patterns || !q->pattern_count ||
         q->pattern_count > CETTA_PROOF_SOURCE_MAX ||
         q->consumer != CETTA_NATIVE_QUERY_EFFECTS || !q->effects ||
-        q->effect_count != 1u || !q->apply || q->rows || q->guard_space ||
+        q->effect_count != 1u || !q->apply || q->atoms || q->guard_space ||
         q->guard_pattern || q->else_atom || q->else_empty || q->filter_count ||
         q->inert_head_count || q->distinct_key || q->afresh || !q->template_atom)
         return declined(why, CETTA_PROOF_REASON_QUERY);

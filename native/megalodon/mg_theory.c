@@ -123,6 +123,7 @@ MgTheory *mg_theory_new(MgProfileTag profile, const char *revision_label,
         return NULL;
     }
     memset(t, 0, sizeof(*t));
+    t->kernel_mode = rc_kernel_mode_of(CETTA_CHECK_KERNEL_MG);
     if (pthread_mutex_init(&t->lock, NULL) != 0) {
         mg_sys_free(t);
         *status = MG_NOMEM;
@@ -407,6 +408,16 @@ static bool deps_equal(const MgKnownDeps *a, const MgKnownDeps *b) {
     return true;
 }
 
+/* kernel.mg checked (src/checked.h) runs each check on the compiled kernel and on the native one,
+ * which answers.  An undecided outcome on either side (a budget, an interruption, memory,
+ * capacity) says nothing of the other's acceptance: the check is not covered. */
+static bool mg_diff_covered(CettaCheckPoint point, MgStatus st_ck, MgStatus st_nat) {
+    if (!mg_status_undecided(st_ck) && !mg_status_undecided(st_nat))
+        return true;
+    cetta_check_uncovered(CETTA_CHECK_KERNEL_MG, point, CETTA_CHECK_CAUSE_RESOURCE);
+    return false;
+}
+
 static bool deps_copy(const MgKnownDeps *src, MgKnownDeps *dst) {
     memset(dst, 0, sizeof(*dst));
     if (src->axiom_count) {
@@ -610,8 +621,11 @@ MgStatus mg_check_theorem_proof_deps(MgCheck *c, MgTm *claim, MgPf *proof,
     }
     if (t->kernel_mode == MG_KERNEL_DIFF) {
         MgCkState *ck = theory_ck(t);
-        if (!ck)
+        if (!ck) {
+            cetta_check_uncovered(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_THEOREM,
+                                  CETTA_CHECK_CAUSE_RESOURCE);
             return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
+        }
         MgCheck c_ck = *c;
         MgBudget b_ck;
         mg_budget_init(&b_ck, 0);
@@ -622,7 +636,9 @@ MgStatus mg_check_theorem_proof_deps(MgCheck *c, MgTm *claim, MgPf *proof,
         MgStatus st_nat = check_theorem_proof_native(c, claim, proof);
         if (st_nat == MG_OK && out_deps)
             st_nat = compute_proof_deps_native(c->env, proof, &deps_nat);
-        if ((st_ck == MG_OK) != (st_nat == MG_OK) && st_nat != MG_EXHAUSTED) {
+        bool covered = mg_diff_covered(CETTA_CHECK_POINT_KERNEL_MG_THEOREM, st_ck, st_nat);
+        if (covered && (st_ck == MG_OK) != (st_nat == MG_OK)) {
+            cetta_check_disagree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_THEOREM);
             fprintf(stderr, "DIFF MISMATCH thm_check: compiled=%s (%s) native=%s (%s)\n",
                     mg_status_name(st_ck), c_ck.reason ? c_ck.reason : "",
                     mg_status_name(st_nat), c->reason ? c->reason : "");
@@ -630,7 +646,8 @@ MgStatus mg_check_theorem_proof_deps(MgCheck *c, MgTm *claim, MgPf *proof,
             mg_known_deps_free(&deps_nat);
             return mg_fail(c, MG_REFUSED, "compiled/native kernel disagreement"), MG_REFUSED;
         }
-        if (st_ck == MG_OK && st_nat == MG_OK && out_deps && !deps_equal(&deps_ck, &deps_nat)) {
+        if (covered && st_ck == MG_OK && st_nat == MG_OK && out_deps && !deps_equal(&deps_ck, &deps_nat)) {
+            cetta_check_disagree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_THEOREM);
             fprintf(stderr, "DIFF MISMATCH thm_check deps: compiled=(ax=%u,h=%u) native=(ax=%u,h=%u)\n",
                     deps_ck.axiom_count, deps_ck.hole_count,
                     deps_nat.axiom_count, deps_nat.hole_count);
@@ -638,6 +655,8 @@ MgStatus mg_check_theorem_proof_deps(MgCheck *c, MgTm *claim, MgPf *proof,
             mg_known_deps_free(&deps_nat);
             return mg_fail(c, MG_REFUSED, "compiled/native kernel dependency disagreement"), MG_REFUSED;
         }
+        if (covered)
+            cetta_check_agree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_THEOREM);
         mg_known_deps_free(&deps_ck);
         if (out_deps && st_nat == MG_OK)
             *out_deps = deps_nat;
@@ -824,8 +843,11 @@ MgStatus mg_item_check_deps(MgCheck *c, const MgItem *item, MgKnownDeps *out_dep
     }
     if (t->kernel_mode == MG_KERNEL_DIFF) {
         MgCkState *ck = theory_ck(t);
-        if (!ck)
+        if (!ck) {
+            cetta_check_uncovered(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_ITEM,
+                                  CETTA_CHECK_CAUSE_RESOURCE);
             return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
+        }
         MgCheck c_ck = *c;
         MgBudget b_ck;
         mg_budget_init(&b_ck, 0);
@@ -834,7 +856,9 @@ MgStatus mg_item_check_deps(MgCheck *c, const MgItem *item, MgKnownDeps *out_dep
         MgKnownDeps deps_ck = {0}, deps_nat = {0};
         MgStatus st_ck = mg_ck_item_check_deps(ck, &c_ck, item, want_deps ? &deps_ck : NULL);
         MgStatus st_nat = item_check_native_deps(c, item, want_deps ? &deps_nat : NULL);
-        if ((st_ck == MG_OK) != (st_nat == MG_OK) && st_nat != MG_EXHAUSTED) {
+        bool covered = mg_diff_covered(CETTA_CHECK_POINT_KERNEL_MG_ITEM, st_ck, st_nat);
+        if (covered && (st_ck == MG_OK) != (st_nat == MG_OK)) {
+            cetta_check_disagree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_ITEM);
             const MgName *nm = item ? mg_name_get(&t->store, item->name) : NULL;
             fprintf(stderr, "DIFF MISMATCH item kind=%d name=%s: compiled=%s (%s) native=%s (%s)\n",
                     item ? (int)item->kind : -1, nm ? nm->text : "",
@@ -844,7 +868,8 @@ MgStatus mg_item_check_deps(MgCheck *c, const MgItem *item, MgKnownDeps *out_dep
             mg_known_deps_free(&deps_nat);
             return mg_fail(c, MG_REFUSED, "compiled/native kernel disagreement"), MG_REFUSED;
         }
-        if (want_deps && st_ck == MG_OK && st_nat == MG_OK && !deps_equal(&deps_ck, &deps_nat)) {
+        if (covered && want_deps && st_ck == MG_OK && st_nat == MG_OK && !deps_equal(&deps_ck, &deps_nat)) {
+            cetta_check_disagree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_ITEM);
             const MgName *nm = item ? mg_name_get(&t->store, item->name) : NULL;
             fprintf(stderr, "DIFF MISMATCH item deps kind=%d name=%s: compiled=(ax=%u,h=%u) native=(ax=%u,h=%u)\n",
                     (int)item->kind, nm ? nm->text : "",
@@ -854,6 +879,8 @@ MgStatus mg_item_check_deps(MgCheck *c, const MgItem *item, MgKnownDeps *out_dep
             mg_known_deps_free(&deps_nat);
             return mg_fail(c, MG_REFUSED, "compiled/native kernel dependency disagreement"), MG_REFUSED;
         }
+        if (covered)
+            cetta_check_agree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_ITEM);
         mg_known_deps_free(&deps_ck);
         if (out_deps && st_nat == MG_OK)
             *out_deps = deps_nat;
@@ -1187,15 +1214,20 @@ MgStatus mg_theory_known_meta(MgTheory *t, uint32_t name,
     }
     if (t->kernel_mode == MG_KERNEL_DIFF) {
         MgCkState *ck = theory_ck(t);
-        if (!ck)
+        if (!ck) {
+            cetta_check_uncovered(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_KNOWN,
+                                  CETTA_CHECK_CAUSE_RESOURCE);
             return MG_NOMEM;
+        }
         MgCheck c_ck = c;
         MgKnownAuth auth_ck = MG_AUTH_THM, auth_nat = MG_AUTH_THM;
         MgKnownDeps deps_ck = {0}, deps_nat = {0};
         MgStatus st_ck = mg_ck_known_meta(ck, &c_ck, name, &auth_ck, &deps_ck);
         MgStatus st_nat = known_meta_native(c.env, name, &auth_nat, &deps_nat);
-        if ((st_ck == MG_OK) != (st_nat == MG_OK) ||
-            (st_ck == MG_OK && (auth_ck != auth_nat || !deps_equal(&deps_ck, &deps_nat)))) {
+        bool covered = mg_diff_covered(CETTA_CHECK_POINT_KERNEL_MG_KNOWN, st_ck, st_nat);
+        if (covered && ((st_ck == MG_OK) != (st_nat == MG_OK) ||
+                        (st_ck == MG_OK && (auth_ck != auth_nat || !deps_equal(&deps_ck, &deps_nat))))) {
+            cetta_check_disagree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_KNOWN);
             fprintf(stderr, "DIFF MISMATCH known_meta name=%u: compiled=%s(auth=%d,ax=%u,h=%u) native=%s(auth=%d,ax=%u,h=%u)\n",
                     name, mg_status_name(st_ck), (int)auth_ck, deps_ck.axiom_count, deps_ck.hole_count,
                     mg_status_name(st_nat), (int)auth_nat, deps_nat.axiom_count, deps_nat.hole_count);
@@ -1203,6 +1235,8 @@ MgStatus mg_theory_known_meta(MgTheory *t, uint32_t name,
             mg_known_deps_free(&deps_nat);
             return MG_REFUSED;
         }
+        if (covered)
+            cetta_check_agree(CETTA_CHECK_KERNEL_MG, CETTA_CHECK_POINT_KERNEL_MG_KNOWN);
         mg_known_deps_free(&deps_ck);
         if (st_nat == MG_OK) {
             if (out_auth)

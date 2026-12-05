@@ -76,11 +76,7 @@ const char *hol_reason_name(HolReason r) {
 HolKernel *hol_kernel_new(const HolConfig *cfg) {
     HolKernel *k = (HolKernel *)calloc(1, sizeof *k);
     if (!k) return NULL;
-    k->kernel_mode = RC_KERNEL_COMPILED;
-    if (!rc_kernel_mode_parse_env("HOL_KERNEL", "hol-kernel", &k->kernel_mode)) {
-        free(k);
-        return NULL;
-    }
+    k->kernel_mode = rc_kernel_mode_of(CETTA_CHECK_KERNEL_HOL);
     k->tag = tag_acquire();
     if (!k->tag) { free(k); return NULL; }
     k->hash_mask = (cfg && cfg->use_hash_mask) ? cfg->hash_mask : 0xffffffffu;

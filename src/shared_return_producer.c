@@ -4,13 +4,13 @@
 #include <stdlib.h>
 
 bool cetta_shared_return_capture_image(
-    void *context, const CettaOwnedReturn *borrowed, CettaSharedReturnRow *out) {
+    void *context, const CettaOwnedReturn *borrowed, CettaSharedReturnEntry *out) {
     if (!out)
         return false;
     CettaOwnedReturnImage *image = cetta_owned_return_image_capture(borrowed, context);
     if (!image)
         return false;
-    *out = (CettaSharedReturnRow){
+    *out = (CettaSharedReturnEntry){
         .returned = cetta_owned_return_image_view(image),
         .owner = image, .release = cetta_owned_return_image_release,
     };
@@ -34,7 +34,7 @@ static void clear_moved_execution(CettaOwnedExecution *execution) {
 }
 
 CettaSharedReturnProducer *cetta_shared_return_producer_new(
-    CettaOwnedExecution *execution, size_t consumers, size_t row_limit,
+    CettaOwnedExecution *execution, size_t consumers, size_t entry_limit,
     CettaSharedReturnCapture capture, CettaSharedReturnCompatible compatible,
     void *context) {
     if (!execution || !execution->computation || !execution->next ||
@@ -43,7 +43,7 @@ CettaSharedReturnProducer *cetta_shared_return_producer_new(
     CettaSharedReturnProducer *producer = malloc(sizeof(*producer));
     if (!producer)
         return NULL;
-    CettaOccurrenceLog *log = cetta_occurrence_log_new(consumers, row_limit);
+    CettaOccurrenceLog *log = cetta_occurrence_log_new(consumers, entry_limit);
     if (!log) {
         free(producer);
         return NULL;
@@ -71,25 +71,25 @@ static bool capture_return(void *context, const CettaOwnedReturn *returned) {
         producer->refusal = CETTA_SHARED_RETURN_CONTEXT_REFUSED;
         return false;
     }
-    CettaSharedReturnRow row = {0};
-    if (!producer->capture(producer->context, returned, &row)) {
+    CettaSharedReturnEntry entry = {0};
+    if (!producer->capture(producer->context, returned, &entry)) {
         producer->refusal = CETTA_SHARED_RETURN_CAPTURE_REFUSED;
         return false;
     }
     if (!producer->compatible(producer->context)) {
-        if (row.release)
-            row.release(row.owner);
+        if (entry.release)
+            entry.release(entry.owner);
         producer->refusal = CETTA_SHARED_RETURN_CONTEXT_REFUSED;
         return false;
     }
-    CettaOccurrenceAdmission admission = row.returned
-        ? cetta_occurrence_log_append(producer->log, (CettaOccurrenceRow){
-            .value = row.returned, .owner = row.owner, .release = row.release,
+    CettaOccurrenceAdmission admission = entry.returned
+        ? cetta_occurrence_log_append(producer->log, (CettaOccurrenceEntry){
+            .value = entry.returned, .owner = entry.owner, .release = entry.release,
         }) : CETTA_OCCURRENCE_APPEND_INVALID;
     if (admission == CETTA_OCCURRENCE_APPENDED)
         return true;
-    if (row.release)
-        row.release(row.owner);
+    if (entry.release)
+        entry.release(entry.owner);
     producer->refusal = admission == CETTA_OCCURRENCE_BACKPRESSURE
         ? CETTA_SHARED_RETURN_BACKPRESSURE
         : admission == CETTA_OCCURRENCE_CAPACITY
@@ -139,7 +139,7 @@ CettaSharedReturnStep cetta_shared_return_producer_advance(
     }
     if (!active)
         return CETTA_SHARED_RETURN_NO_CONSUMERS;
-    uint64_t room = (uint64_t)(info.limit - info.rows);
+    uint64_t room = (uint64_t)(info.limit - info.entry_count);
     if (!room)
         return CETTA_SHARED_RETURN_BACKPRESSURE;
     uint64_t remaining = UINT64_MAX - producer->execution.accepted;

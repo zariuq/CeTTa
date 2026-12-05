@@ -267,7 +267,7 @@ def acceptance(binary):
                           ("transform-cursor-close", 1),
                           ("transform-cursor-candidate", 1),
                           ("space-pinned-occurrences-detach", 0),
-                          ("space-pinned-occurrences-detached-row", 0)):
+                          ("space-pinned-occurrences-detached-occurrence", 0)):
         if counters.get(key) != expected:
             raise AssertionError(f"destination write {key}: expected {expected}, got {counters.get(key)}")
     print("PASS: a first-answer self-destination write closes its reader without detaching 99 unread occurrences")

@@ -39,8 +39,8 @@ bool cetta_json_direct_v1_scalar_array(const uint8_t *bytes, size_t len,
     CettaJsonScalarConsumerV1 consume, void *context, bool *found,
     CettaJsonRuntimeV1Status *status, char *error, size_t error_size);
 
-/* The value is borrowed until consume returns. Each row has a separate arena;
- * a consumer retaining a value must copy it. Rows already delivered survive a
+/* The value is borrowed until consume returns. Each record has a separate arena;
+ * a consumer retaining a value must copy it. Records already delivered survive a
  * later parse failure. Empty lines are ignored. No whole-file allocation. */
 typedef bool (*CettaJsonLineConsumerV1)(void *context, Atom *value, size_t line);
 bool cetta_json_direct_v1_lines(FILE *input, bool ordinary, bool petta_booleans,

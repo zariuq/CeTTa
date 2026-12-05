@@ -3,12 +3,12 @@
  *
  *   gslt_tcalc_answers_v1 PROGRAM.tcalc RECORDED.tcalc
  *
- * RECORDED holds rows read after the program's own: (demand CALL) asks a call,
+ * RECORDED holds atoms read after the program's own: (demand CALL) asks a call,
  * (petta-answers CALL (answer OUT ...) ...) is what another dialect answered
  * it, and (out-of-domain CALL REASON) is a call outside the relations'
  * declared domain, asked of neither.  The program runs as tcalc-direct reads
  * it (step every over a set store), and each call's answers, the outcome's
- * rows (value CALL OUT ...), must be the recorded answers, as a set: terms
+ * atoms (value CALL OUT ...), must be the recorded answers, as a set: terms
  * are compared by identity in the one term table both were read into.  Prints
  * a line per call and exits 1 on any difference. */
 #include "tcalc_core.h"
@@ -32,9 +32,9 @@ static char *slurp(const char *path, size_t *n) {
     return text;
 }
 
-static bool head_is(const TcTerms *t, TcTerm row, const char *name) {
-    if (tc_kind(t, row) != TC_EXPRESSION || tc_length(t, row) == 0) return false;
-    TcTerm h = tc_item(t, row, 0);
+static bool head_is(const TcTerms *t, TcTerm atom, const char *name) {
+    if (tc_kind(t, atom) != TC_EXPRESSION || tc_length(t, atom) == 0) return false;
+    TcTerm h = tc_item(t, atom, 0);
     size_t n = 0;
     const char *b = tc_kind(t, h) == TC_SYMBOL ? tc_bytes(t, h, &n) : NULL;
     return b && n == strlen(name) && memcmp(b, name, n) == 0;
@@ -70,11 +70,11 @@ int main(int argc, char **argv) {
         return 1;
     }
     size_t n = 0;
-    const TcTerm *rows = tc_outcome_atoms(o, 0, &n);
+    const TcTerm *atoms = tc_outcome_atoms(o, 0, &n);
     TcTerm answer = tc_symbol(terms, "answer", 6);
     size_t agree = 0, differ = 0, outside = 0;
     for (size_t i = 0; i < n; i++) {
-        TcTerm r = rows[i];
+        TcTerm r = atoms[i];
         if (head_is(terms, r, "out-of-domain") && tc_length(terms, r) == 3) {
             printf("out of domain: ");
             print_head(terms, tc_item(terms, r, 1));
@@ -88,7 +88,7 @@ int main(int argc, char **argv) {
         TcTerm call = tc_item(terms, r, 1);
         size_t expected = tc_length(terms, r) - 2, met = 0, found = 0;
         for (size_t j = 0; j < n; j++) {   /* this call's values, each as (answer OUT ...) */
-            TcTerm v = rows[j];
+            TcTerm v = atoms[j];
             if (!head_is(terms, v, "value") || tc_length(terms, v) < 2 || tc_item(terms, v, 1) != call) continue;
             uint32_t len = tc_length(terms, v) - 1;
             TcTerm *items = malloc(len * sizeof *items);

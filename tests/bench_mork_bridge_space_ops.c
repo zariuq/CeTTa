@@ -165,7 +165,7 @@ static void assert_space_size(CettaMorkSpaceHandle *space, uint64_t expected,
 }
 
 static double run_space_dump_packet_mode(CettaMorkSpaceHandle *space,
-                                         uint64_t expected_rows,
+                                         uint64_t expected_atoms,
                                          int repeat,
                                          size_t *out_packet_len) {
     double total_seconds = 0.0;
@@ -173,14 +173,14 @@ static double run_space_dump_packet_mode(CettaMorkSpaceHandle *space,
     for (int rep = 0; rep < repeat; rep++) {
         uint8_t *packet = NULL;
         size_t len = 0;
-        uint64_t rows = 0;
+        uint64_t atom_count = 0;
         uint64_t started = monotonic_ns();
-        if (!cetta_mork_bridge_space_dump(space, &packet, &len, &rows))
+        if (!cetta_mork_bridge_space_dump(space, &packet, &len, &atom_count))
             fail_bridge("cetta_mork_bridge_space_dump");
         uint64_t finished = monotonic_ns();
-        if ((uint64_t)rows != expected_rows || len == 0 || !packet) {
+        if ((uint64_t)atom_count != expected_atoms || len == 0 || !packet) {
             fprintf(stderr, "error: dump packet returned rows=%" PRIu64 ", len=%zu\n",
-                    rows, len);
+                    atom_count, len);
             exit(1);
         }
         packet_len = len;
@@ -193,7 +193,7 @@ static double run_space_dump_packet_mode(CettaMorkSpaceHandle *space,
 }
 
 static double run_act_dump_mode(CettaMorkSpaceHandle *space,
-                                uint64_t expected_rows,
+                                uint64_t expected_atoms,
                                 const char *path,
                                 int repeat) {
     double total_seconds = 0.0;
@@ -207,9 +207,9 @@ static double run_act_dump_mode(CettaMorkSpaceHandle *space,
             fail_bridge("cetta_mork_bridge_space_dump_act_file");
         }
         uint64_t finished = monotonic_ns();
-        if (saved != expected_rows) {
+        if (saved != expected_atoms) {
             fprintf(stderr, "error: ACT dump saved %" PRIu64 ", expected %" PRIu64 "\n",
-                    saved, expected_rows);
+                    saved, expected_atoms);
             exit(1);
         }
         total_seconds += (double)(finished - started) / 1000000000.0;
@@ -218,7 +218,7 @@ static double run_act_dump_mode(CettaMorkSpaceHandle *space,
 }
 
 static double run_act_load_mode(const char *path,
-                                uint64_t expected_rows,
+                                uint64_t expected_atoms,
                                 int repeat) {
     double total_seconds = 0.0;
     for (int rep = 0; rep < repeat; rep++) {
@@ -234,12 +234,12 @@ static double run_act_load_mode(const char *path,
             fail_bridge("cetta_mork_bridge_space_load_act_file");
         }
         uint64_t finished = monotonic_ns();
-        if (loaded != expected_rows) {
+        if (loaded != expected_atoms) {
             fprintf(stderr, "error: ACT load loaded %" PRIu64 ", expected %" PRIu64 "\n",
-                    loaded, expected_rows);
+                    loaded, expected_atoms);
             exit(1);
         }
-        assert_space_size(space, expected_rows, "ACT load size");
+        assert_space_size(space, expected_atoms, "ACT load size");
         cetta_mork_bridge_space_free(space);
         total_seconds += (double)(finished - started) / 1000000000.0;
     }
@@ -252,7 +252,7 @@ static double run_space_new_mode(const char *ctx,
                                      const CettaMorkSpaceHandle *),
                                  const CettaMorkSpaceHandle *lhs,
                                  const CettaMorkSpaceHandle *rhs,
-                                 uint64_t expected_rows,
+                                 uint64_t expected_atoms,
                                  int repeat) {
     double total_seconds = 0.0;
     for (int rep = 0; rep < repeat; rep++) {
@@ -262,7 +262,7 @@ static double run_space_new_mode(const char *ctx,
         if (!out)
             fail_bridge(ctx);
         uint64_t finished = monotonic_ns();
-        assert_space_size(out, expected_rows, ctx);
+        assert_space_size(out, expected_atoms, ctx);
         cetta_mork_bridge_space_free(out);
         total_seconds += (double)(finished - started) / 1000000000.0;
     }
@@ -274,7 +274,7 @@ static double run_space_into_mode(const char *ctx,
                                                const CettaMorkSpaceHandle *),
                                   const CettaMorkSpaceHandle *lhs,
                                   const CettaMorkSpaceHandle *rhs,
-                                  uint64_t expected_rows,
+                                  uint64_t expected_atoms,
                                   int repeat) {
     double total_seconds = 0.0;
     for (int rep = 0; rep < repeat; rep++) {
@@ -285,7 +285,7 @@ static double run_space_into_mode(const char *ctx,
         if (!call(dst, rhs))
             fail_bridge(ctx);
         uint64_t finished = monotonic_ns();
-        assert_space_size(dst, expected_rows, ctx);
+        assert_space_size(dst, expected_atoms, ctx);
         cetta_mork_bridge_space_free(dst);
         total_seconds += (double)(finished - started) / 1000000000.0;
     }
@@ -299,12 +299,12 @@ int main(int argc, char **argv) {
     size_t n = 100000;
     int repeat = 3;
     size_t overlap = 0;
-    uint64_t lhs_rows = 0;
-    uint64_t rhs_rows = 0;
-    uint64_t join_rows = 0;
-    uint64_t meet_rows = 0;
-    uint64_t subtract_rows = 0;
-    uint64_t restrict_rows = 0;
+    uint64_t lhs_atoms = 0;
+    uint64_t rhs_atoms = 0;
+    uint64_t join_atoms = 0;
+    uint64_t meet_atoms = 0;
+    uint64_t subtract_atoms = 0;
+    uint64_t restrict_atoms = 0;
     size_t packet_len = 0;
     char act_path[256];
     CettaMorkSpaceHandle *lhs = NULL;
@@ -331,12 +331,12 @@ int main(int argc, char **argv) {
     }
 
     overlap = n / 2u;
-    lhs_rows = (uint64_t)n;
-    rhs_rows = (uint64_t)n;
-    join_rows = (uint64_t)(n + n - overlap);
-    meet_rows = (uint64_t)overlap;
-    subtract_rows = (uint64_t)(n - overlap);
-    restrict_rows = (uint64_t)overlap;
+    lhs_atoms = (uint64_t)n;
+    rhs_atoms = (uint64_t)n;
+    join_atoms = (uint64_t)(n + n - overlap);
+    meet_atoms = (uint64_t)overlap;
+    subtract_atoms = (uint64_t)(n - overlap);
+    restrict_atoms = (uint64_t)overlap;
 
     init_symbols(&symbols);
     friend_sym = symbol_intern_cstr(g_symbols, "friend");
@@ -344,8 +344,8 @@ int main(int argc, char **argv) {
 
     lhs = build_friend_space_range(n, 0, friend_sym, sam_sym);
     rhs = build_friend_space_range(n, (int64_t)overlap, friend_sym, sam_sym);
-    assert_space_size(lhs, lhs_rows, "lhs size");
-    assert_space_size(rhs, rhs_rows, "rhs size");
+    assert_space_size(lhs, lhs_atoms, "lhs size");
+    assert_space_size(rhs, rhs_atoms, "rhs size");
 
     snprintf(act_path, sizeof(act_path), "runtime/bench_mork_bridge_space_ops_%zu.act", n);
     if (!cetta_mork_bridge_space_dump_act_file(lhs,
@@ -363,7 +363,7 @@ int main(int argc, char **argv) {
                                                NULL)) {
         fail_bridge("initial ACT load");
     }
-    assert_space_size(verify, lhs_rows, "initial ACT load size");
+    assert_space_size(verify, lhs_atoms, "initial ACT load size");
     cetta_mork_bridge_space_free(verify);
 
     printf("%-22s %10s %10s %10s %10s %10s\n",
@@ -373,124 +373,124 @@ int main(int argc, char **argv) {
            "----------", "----------", "----------");
 
     {
-        double avg = run_space_dump_packet_mode(lhs, lhs_rows, repeat, &packet_len);
+        double avg = run_space_dump_packet_mode(lhs, lhs_atoms, repeat, &packet_len);
         printf("%-22s %10" PRIu64 " %10s %10" PRIu64 " %10zu %10.6f\n",
                "space-dump-packet",
-               lhs_rows,
+               lhs_atoms,
                "-",
-               lhs_rows,
+               lhs_atoms,
                packet_len,
                avg);
     }
     printf("%-22s %10" PRIu64 " %10s %10" PRIu64 " %10s %10.6f\n",
            "act-dump-file",
-           lhs_rows,
+           lhs_atoms,
            "-",
-           lhs_rows,
+           lhs_atoms,
            "-",
-           run_act_dump_mode(lhs, lhs_rows, act_path, repeat));
+           run_act_dump_mode(lhs, lhs_atoms, act_path, repeat));
     printf("%-22s %10s %10s %10" PRIu64 " %10s %10.6f\n",
            "act-load-file",
            "-",
            "-",
-           lhs_rows,
+           lhs_atoms,
            "-",
-           run_act_load_mode(act_path, lhs_rows, repeat));
+           run_act_load_mode(act_path, lhs_atoms, repeat));
     printf("%-22s %10" PRIu64 " %10" PRIu64 " %10" PRIu64 " %10s %10.6f\n",
            "space-join-new",
-           lhs_rows,
-           rhs_rows,
-           join_rows,
+           lhs_atoms,
+           rhs_atoms,
+           join_atoms,
            "-",
            run_space_new_mode("cetta_mork_bridge_space_join",
                               cetta_mork_bridge_space_join,
                               lhs,
                               rhs,
-                              join_rows,
+                              join_atoms,
                               repeat));
     printf("%-22s %10" PRIu64 " %10" PRIu64 " %10" PRIu64 " %10s %10.6f\n",
            "space-join-into",
-           lhs_rows,
-           rhs_rows,
-           join_rows,
+           lhs_atoms,
+           rhs_atoms,
+           join_atoms,
            "-",
            run_space_into_mode("cetta_mork_bridge_space_join_into",
                                cetta_mork_bridge_space_join_into,
                                lhs,
                                rhs,
-                               join_rows,
+                               join_atoms,
                                repeat));
     printf("%-22s %10" PRIu64 " %10" PRIu64 " %10" PRIu64 " %10s %10.6f\n",
            "space-meet-new",
-           lhs_rows,
-           rhs_rows,
-           meet_rows,
+           lhs_atoms,
+           rhs_atoms,
+           meet_atoms,
            "-",
            run_space_new_mode("cetta_mork_bridge_space_meet",
                               cetta_mork_bridge_space_meet,
                               lhs,
                               rhs,
-                              meet_rows,
+                              meet_atoms,
                               repeat));
     printf("%-22s %10" PRIu64 " %10" PRIu64 " %10" PRIu64 " %10s %10.6f\n",
            "space-meet-into",
-           lhs_rows,
-           rhs_rows,
-           meet_rows,
+           lhs_atoms,
+           rhs_atoms,
+           meet_atoms,
            "-",
            run_space_into_mode("cetta_mork_bridge_space_meet_into",
                                cetta_mork_bridge_space_meet_into,
                                lhs,
                                rhs,
-                               meet_rows,
+                               meet_atoms,
                                repeat));
     printf("%-22s %10" PRIu64 " %10" PRIu64 " %10" PRIu64 " %10s %10.6f\n",
            "space-subtract-new",
-           lhs_rows,
-           rhs_rows,
-           subtract_rows,
+           lhs_atoms,
+           rhs_atoms,
+           subtract_atoms,
            "-",
            run_space_new_mode("cetta_mork_bridge_space_subtract",
                               cetta_mork_bridge_space_subtract,
                               lhs,
                               rhs,
-                              subtract_rows,
+                              subtract_atoms,
                               repeat));
     printf("%-22s %10" PRIu64 " %10" PRIu64 " %10" PRIu64 " %10s %10.6f\n",
            "space-subtract-into",
-           lhs_rows,
-           rhs_rows,
-           subtract_rows,
+           lhs_atoms,
+           rhs_atoms,
+           subtract_atoms,
            "-",
            run_space_into_mode("cetta_mork_bridge_space_subtract_into",
                                cetta_mork_bridge_space_subtract_into,
                                lhs,
                                rhs,
-                               subtract_rows,
+                               subtract_atoms,
                                repeat));
     printf("%-22s %10" PRIu64 " %10" PRIu64 " %10" PRIu64 " %10s %10.6f\n",
            "space-restrict-new",
-           lhs_rows,
-           rhs_rows,
-           restrict_rows,
+           lhs_atoms,
+           rhs_atoms,
+           restrict_atoms,
            "-",
            run_space_new_mode("cetta_mork_bridge_space_restrict",
                               cetta_mork_bridge_space_restrict,
                               lhs,
                               rhs,
-                              restrict_rows,
+                              restrict_atoms,
                               repeat));
     printf("%-22s %10" PRIu64 " %10" PRIu64 " %10" PRIu64 " %10s %10.6f\n",
            "space-restrict-into",
-           lhs_rows,
-           rhs_rows,
-           restrict_rows,
+           lhs_atoms,
+           rhs_atoms,
+           restrict_atoms,
            "-",
            run_space_into_mode("cetta_mork_bridge_space_restrict_into",
                                cetta_mork_bridge_space_restrict_into,
                                lhs,
                                rhs,
-                               restrict_rows,
+                               restrict_atoms,
                                repeat));
 
     cetta_mork_bridge_space_free(lhs);
