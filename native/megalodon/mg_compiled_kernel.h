@@ -48,6 +48,11 @@ MgTm *mg_ck_tm_normalize(MgCkState *ck, MgCheck *c, MgTm *m);
 MgStatus mg_ck_infer_proof(MgCkState *ck, MgCheck *c, MgCtx *ctx, MgPf *proof,
                            bool reference_mode, MgTm **out_prop);
 
+/* Local lazy inference. Each recursive proof operand has already been
+ * issued in its retained premise context. No proof tree enters this API. */
+MgStatus mg_ck_lcf_step(MgCkState *ck, MgCheck *c, MgWitness *w, MgCtx *ctx,
+                        const MgJudgment *premises, uint32_t count, MgJudgment *out);
+
 MgCkStats mg_ck_stats(const MgCkState *ck);
 void mg_ck_stats_reset(MgCkState *ck);
 void mg_ck_set_timing(bool on);

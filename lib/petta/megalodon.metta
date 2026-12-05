@@ -136,3 +136,6 @@
 (= (mg:auto-hyps $theory $context $goal $depth $lemmas $rest $index) (if (== $rest ()) (mg:auto-lemmas $theory $context $goal $depth $lemmas (cdr-atom $lemmas)) (let $found (collapse (mg:apply $theory $context $goal (From.hyp $index) (Tac.auto $depth $lemmas))) (if (== $found ()) (mg:auto-hyps $theory $context $goal $depth $lemmas (cdr-atom $rest) (+ $index 1)) (car-atom $found)))))
 (= (mg:auto-lemmas $theory $context $goal $depth $lemmas $rest) (if (== $rest ()) (empty) (let $found (collapse (mg:apply $theory $context $goal (From.known (car-atom $rest)) (Tac.auto $depth $lemmas))) (if (== $found ()) (mg:auto-lemmas $theory $context $goal $depth $lemmas (cdr-atom $rest)) (car-atom $found)))))
 (= (mg:prove-by $theory $name $claim $tactic) (let $found (collapse (mg:run $tactic $theory (mg:empty-context) $claim)) (if (== $found ()) (Error (mg:prove-by $name $claim) (MegalodonUnproved "the tactic found no proof")) (mg:publish-claim $theory (car-atom $found) $name $claim))))
+(= (mg:tcalc $theory) (__cetta_lib_megalodon_tcalc $theory))
+(= (mg:tcalc-cite $session $theorem) (__cetta_lib_megalodon_tcalc-cite $session $theorem))
+(= (mg:tcalc-theorem $proof) (__cetta_lib_megalodon_tcalc-theorem $proof))

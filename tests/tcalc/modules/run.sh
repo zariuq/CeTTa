@@ -122,6 +122,14 @@ else
     printf '%s\n' "$out"; fail=1
 fi
 
+# The compiled kernel and its Transform image must be readings of the same
+# authored revision; the module regeneration command produces both digests.
+mg_digest=$(sed -n '1s/^; source-digest //p' native/megalodon_module/generated/MegalodonKernel.wire)
+if [ -z "$mg_digest" ] || [ "$(head -n 1 "$here/megalodon_kernel.tcalc")" != "; source-digest $mg_digest" ]; then
+    echo "FAIL: compiled and Transform Megalodon kernels have different module digests" >&2
+    exit 1
+fi
+
 # Megalodon: calls captured from mgmodule now, and the recorded proof checks
 $cc -O2 -std=gnu11 -o "$work/cap_tcalc" "$here/cap_tcalc.c"
 mkdir -p "$work/megalodon"

@@ -6,12 +6,12 @@
 ; tcalc:cek-must-emitted GOAL FUEL MODULE THEORY LIBRARY STEM SORT START
 !(import! &self "tcalc_gslt_cek_occurrences.metta")
 
-(= (must:goal $goal $lang $grammar $sort)
+(= (must:goal $goal $lang $sort)
    (case $goal
      ((any-value (Ok any-value))
       ((value $text)
-       (let $p (gslt:read-term (gslt:pattern-reader) $lang $text)
-         (if (occ:closed-at $grammar $sort $p) (Ok (exact (gslt:encode $p)))
+       (let $p (occ:read-object $lang $text)
+         (if (occ:object-at $lang $sort $p) (Ok (exact (gslt:encode $p)))
              (tcalc:must-refused goal-at-sort (at $sort $p)))))
       ($other (tcalc:must-refused goal $other)))))
 
@@ -79,23 +79,33 @@
                       (none (tcalc:must-refused invalid-cycle $p))))))))))))
         ($other (tcalc:must-refused origin $origins))))))
 
-; Cardinality all suppresses observer halts, so a finished table contains
-; every successor of every reachable physical state. The query's own value
-; predicate is read above; the ordinary observer target is the start.
-(= (must:run $lang $state $start $done $goal $fuel)
-   (let $read (Obs (LCons (term $start) LNil) any may =>* none $fuel all verdict raw none)
-     (case (gslt:obs-text $read 1 $lang LNil $state $start LNil)
-       (((Text $text raw)
-         (if (== $fuel 0) (tcalc:must pending)
-           (let* (($forms (parse (str:concat "(" (str:concat (gslt:obs-after-first-line $text) ")"))))
-                  ($out (tcalc:outcomes (quote $forms) "")))
-             (case $out
-               (((Error $source $why) (tcalc:must-refused native-table $why))
-                ($result (case (gslt:obs-ran (gslt:tuple-list $result))
-                           (((Ran $rows True $marks) (must:closed $done $goal $rows))
-                            ((Ran $rows False $marks) (tcalc:must pending))))))))))
-        ($bad $bad)))))
-(= (must:installed $g $fuel $lang $stem $sort $start)
+(= (must:observation $target $fuel)
+   (observe (target $target) (fuel $fuel) (cardinality all) (search raw)))
+
+; Preserve the generated control, including any private closed-step table.
+; A separately authored physical module has its own layout and initial term.
+(= (must:prepare $lang (some $control) $stem $sort $start $fuel)
+   (cek:prepare-control (must:observation (value $start) $fuel) $lang $control $sort $start))
+(= (must:prepare $lang none $stem $sort $start $fuel)
+   (let* (($eval (format-args "{}Eval_{}" ($stem $sort)))
+          ($halt (format-args "{}Halt_{}" ($stem $sort)))
+          ($initial (format-args "\"{}\"({}, \"{}\")" ($eval $start $halt))))
+     (cek:prepare-language (must:observation (term $initial) $fuel) $lang (str:concat $stem "State") $initial)))
+
+; Cardinality all asks for the closed physical graph, without observer halts.
+(= (must:run $prepared $done $goal)
+   (case $prepared
+     (((Prepared $read $text)
+       (let* (($forms (parse (str:concat "(" (str:concat (gslt:obs-after-first-line $text) ")"))))
+              ($out (tcalc:outcomes (quote $forms) "")))
+         (case $out
+           (((Error $source $why) (tcalc:must-refused native-table $why))
+            ($result (case (gslt:obs-ran (gslt:tuple-list $result))
+                       (((Ran $rows True $marks) (must:closed $done $goal $rows))
+                        ((Ran $rows False $marks) (tcalc:must pending)))))))))
+      ($bad $bad))))
+
+(= (must:installed $g $fuel $lang $control $stem $sort $start)
    (case $lang
      (((language $n $sorts $grammar $equations $rules)
        (if (not (occ:natural $fuel)) (tcalc:must-refused fuel $fuel)
@@ -108,22 +118,21 @@
            (if (and (must:constructor $grammar $eval $state (LCons $sort (LCons $kont LNil)))
                   (and (must:constructor $grammar $halt $kont LNil)
                        (must:constructor $grammar $done $state (LCons $sort LNil))))
-               (let $input (gslt:read-term (gslt:pattern-reader) $lang $start)
-                 (if (occ:closed-at $grammar $sort $input)
-                     (case (must:goal $g $lang $grammar $sort)
-                       (((Ok $goal) (must:run $lang $state
-                          (gslt:show (apply $eval (LCons $input (LCons (apply $halt LNil) LNil)))) $done $goal $fuel))
+               (let $input (occ:read-object $lang $start)
+                 (if (occ:object-at $lang $sort $input)
+                     (case (must:goal $g $lang $sort)
+                       (((Ok $goal)
+                         (if (== $fuel 0) (tcalc:must pending)
+                             (must:run (must:prepare $lang $control $stem $sort (gslt:show $input) $fuel) $done $goal)))
                         ($bad $bad)))
                      (tcalc:must-refused start-at-sort (at $sort $input))))
                (tcalc:must-refused layout (at $stem $sort))))))))))
 (= (tcalc:cek-must-emitted $goal $fuel $path $theory $library $stem $sort $start)
    (case (gslt:read-module-in $path $theory $library)
-     (((gslt:language $lang) (must:installed $goal $fuel $lang $stem $sort $start))
+     (((gslt:language $lang) (must:installed $goal $fuel $lang none $stem $sort $start))
       ($bad $bad))))
 (= (tcalc:cek-must $goal $fuel $path $theory $library $strategy $sort $start)
-   (case (gslt:read-module-in $path $theory $library)
-     (((gslt:language $source)
-       (case (cek:generate $source $strategy)
-         (((Generated $lang $control) (must:installed $goal $fuel $lang "Cek" $sort $start))
-          ($bad $bad))))
+   (case (tcalc:cek-generate $path $theory $library $strategy)
+     (((tcalc:cek-generated $lang $control $names $count)
+       (must:installed $goal $fuel $lang (some $control) "Cek" $sort $start))
       ($bad $bad))))

@@ -41,17 +41,19 @@
 ;         if x ~> y then C(.., v.., x, ..) ~> C(.., v.., y, ..)
 ;     each rule whose left side applies C with a variable at a strict position: the variable
 ;         instantiated by each value of its sort, with fresh generated variable names
-; Any non-variable pattern standing at a strict position of an outer redex must be headed by a
-; declared value constructor of that position's sort (otherwise it would bypass strict evaluation).
+; If a demanded operand's sort has no declared values, the root rule cannot fire. Check its
+; original clause before discarding it. The contextual rules can still evaluate the operand.
+; On a potentially returning head, a concrete strict pattern must be headed by a value.
 ; Refused: unknown or repeated declaration keys; undeclared
-; or duplicated value/strict constructors; a constructor declared both value and strict; empty,
+; or duplicated value/strict constructors; a constructor declared both value and strict;
 ; repeated, out-of-range or binder-holding strict positions; a strict operand whose pattern head is
-; not a declared value; a bare-variable rule bypassing strict evaluation; a strict sort with no
-; declared value constructor where instantiation is needed; a value/strict constructor whose
+; not a declared value on a possibly returning head; a bare-variable rule bypassing strict
+; evaluation; a value/strict constructor whose
 ; arguments are not terms or single binders; a module rule with a step premise; or any rule-name
 ; collision.
 
 !(import! &self "tcalc_gslt_observe.metta")
+!(import! &self "tcalc_gslt_strategy.metta")
 
 (= (control:refused $why $what) (tcalc:control-refused $why $what))
 
@@ -176,9 +178,10 @@
 
 ; ---- the operations ----
 (= (tcalc:control-generate $path $theory $library $decl)
-   (case (gslt:read-module-in $path $theory $library)
-     (((gslt:language $lang) (control:install (control:generate $lang $decl)))
-      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what)))))
+   (case (strategy:read-execution $path $theory $library $decl)
+     (((execution $lang $selected) (control:install (control:generate $lang $selected)))
+      ((gslt:refused $why $what) (tcalc:gslt-refused $why $what))
+      ((strategy:error $why $where) (control:refused "invalid Strategy selection" ($why $where))))))
 
 ; the generated language is installed by the module compiler: its refusal is the generation's
 (= (control:install $generated)
@@ -193,6 +196,13 @@
       ($refused $refused))))
 
 (= (control:generate $lang $decl)
+   (if (== (get-type $decl) String)
+       (case (strategy:elaborate $lang $decl)
+         (((Ok $resolved) (control:generate-declaration $lang $resolved))
+          ((strategy:error $why $where) (control:refused "invalid Strategy block" ($why $where)))))
+       (control:generate-declaration $lang $decl)))
+
+(= (control:generate-declaration $lang $decl)
    (if (and (== (get-metatype $decl) Expression) (not (== $decl ())))
        (let ($head $tail) (decons-atom $decl)
          (if (== $head agenda) (control:agenda-entries $lang (gslt:tuple-list $tail))
@@ -373,7 +383,7 @@
                          (((Ok ok)
                            (case (control:check-eval-equations $eqs $values)
                              (((Ok ok)
-                               (case (control:guard-rules $rules $strs $vals $values)
+                               (case (control:guard-rules $rules $lang $strs $vals $values)
                                  (((Ok $guarded)
                                    (control:finish-evaluation $name $sorts $grules $eqs $guarded $strs $vals))
                                   ($bad $bad))))
@@ -387,7 +397,11 @@
 (= (control:check-values LNil $grules) (Ok LNil))
 (= (control:check-values (LCons $v $vs) $grules)
    (case (control:find-grule $v $grules)
-     ((none (control:refused "a value constructor the module does not declare" $v))
+     ((none (if (and (== (get-metatype $v) Expression) (not (== $v ())))
+                (case (gslt:tuple-list $v)
+                  (((LCons value-at $fields) (control:refused "recursive value fields require the linear or CEK lowering" $v))
+                   ($other (control:refused "a value constructor the module does not declare" $v))))
+                (control:refused "a value constructor the module does not declare" $v)))
       ((some (grule $l $c $ps $b $r))
        (if (gslt:eval-parameters $ps)
            (case (control:check-values $vs $grules) (((Ok $rest) (Ok (LCons (Value $l $c $ps) $rest))) ($bad $bad)))
@@ -398,30 +412,24 @@
 (= (control:check-stricts (LCons $s $ss) $grules $values $seen)
    (case $s
      (((LCons $c $positions)
-       (if (== $positions LNil) (control:refused "a strict declaration names at least one position" $c)
        (if (control:member $c $seen) (control:refused "a strict constructor declared twice" $c)
        (if (control:member $c $values) (control:refused "a constructor declared both value and strict" $c)
          (case (control:find-grule $c $grules)
            ((none (control:refused "a strict constructor the module does not declare" $c))
             ((some (grule $l $cat $ps $b $r))
+             (if (== $positions LNil)
+                 (control:check-stricts $ss $grules $values (LCons $c $seen))
              (if (not (gslt:eval-parameters $ps))
                  (control:refused "a strict constructor whose arguments are not terms or single binders" $c)
              (case (control:first-dup $positions LNil)
                (((some $dup) (control:refused "a strict declaration repeats a position" (Pt $c $dup)))
                 (none
-                 (case (control:check-positions $c $positions $ps)
+                 (case (gslt:check-eval-positions tcalc:control-refused $c $positions $ps)
                    (((Ok ok)
                      (case (control:check-stricts $ss $grules $values (LCons $c $seen))
                        (((Ok $rest) (Ok (LCons (Strict $c $ps $positions) $rest))) ($bad $bad))))
                     ($bad $bad))))))))))))))
       ($o (control:refused "a strict declaration is (strict C I ...)" $s)))))
-(= (control:check-positions $c LNil $ps) (Ok ok))
-(= (control:check-positions $c (LCons $i $is) $ps)
-   (if (or (< $i 0) (>= $i (control:length $ps)))
-       (control:refused "a strict position out of range" (Pt $c $i))
-       (case (control:nth $ps $i)
-         (((psimple $n $t) (control:check-positions $c $is $ps))
-          ($o (control:refused "a strict position holding a binder" (Pt $c $i)))))))
 
 (= (control:no-step-premises LNil) (Ok ok))
 (= (control:no-step-premises (LCons $r $rs))
@@ -506,23 +514,26 @@
       ($other (control:check-eval-equations $eqs $values)))))
 
 ; -- redexes guarded: declared value heads must be irreducible; strict operands must be fvars or values
-(= (control:guard-rules LNil $strs $vals $values) (Ok LNil))
-(= (control:guard-rules (LCons $r $rs) $strs $vals $values)
-   (case (control:guard-rule $r $strs $vals $values)
+(= (control:guard-rules LNil $lang $strs $vals $values) (Ok LNil))
+(= (control:guard-rules (LCons $r $rs) $lang $strs $vals $values)
+   (case (control:guard-rule $r $lang $strs $vals $values)
      (((Ok $here)
-       (case (control:guard-rules $rs $strs $vals $values)
+       (case (control:guard-rules $rs $lang $strs $vals $values)
          (((Ok $rest) (Ok (control:append $here $rest))) ($bad $bad))))
       ($bad $bad))))
-(= (control:guard-rule $r $strs $vals $values)
+(= (control:guard-rule $r $lang $strs $vals $values)
    (case $r
      (((rewrite $l $ctx $ps (apply $c $args) $rhs $b)
        (if (control:member $c $values)
            (control:refused "a value constructor has a root rewrite rule" (Pt $l $c))
            (case (control:strict-of $c $strs)
              (((some (Strict $c2 $params $positions))
-               (case (control:guarded-vars $l $args $params $positions $vals)
-                 (((Ok $gvars) (control:instantiate (LCons $r LNil) $gvars $vals))
-                  ($bad $bad))))
+               (case (gslt:unreturning-slot $params $positions $vals)
+                 (((some $blocked)
+                   (case (gslt:check-unused-rule $lang $r) (((Ok ok) (Ok LNil)) ($bad $bad))))
+                  (none (case (control:guarded-vars $l $args $params $positions $vals)
+                          (((Ok $gvars) (control:instantiate (LCons $r LNil) $gvars $vals))
+                           ($bad $bad)))))))
               (none (Ok (LCons $r LNil)))))))
       ((rewrite $l $ctx $ps (fvar $x) $rhs $b)
        (control:refused "a bare-variable rule bypasses strict evaluation" $l))
@@ -547,10 +558,7 @@
 ; every rule of RULES with each guarded variable instantiated by each value of its sort
 (= (control:instantiate $rules LNil $vals) (Ok $rules))
 (= (control:instantiate $rules (LCons (GVar $x $sort $i) $gs) $vals)
-   (let $matching (control:values-of-sort $sort $vals)
-     (if (== $matching LNil)
-         (control:refused "no value constructor declared for a strict position's sort" $sort)
-         (control:instantiate (control:instantiate-var $rules $x $i $matching) $gs $vals))))
+   (control:instantiate (control:instantiate-var $rules $x $i (control:values-of-sort $sort $vals)) $gs $vals))
 (= (control:instantiate-var LNil $x $i $values) LNil)
 (= (control:instantiate-var (LCons $r $rs) $x $i $values)
    (control:append (control:instantiate-rule $r $x $i $values) (control:instantiate-var $rs $x $i $values)))

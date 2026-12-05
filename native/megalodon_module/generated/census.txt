@@ -1,18 +1,18 @@
 rule census of Kernel, theory Kernel
 
-sorts 35; constructors 248 (data 96, judgments 152); rules 741; premises 801
+sorts 36; constructors 262 (data 98, judgments 164); rules 773; premises 831
 mode: every judgment (in, ..., in) -> out; every premise source has its inputs bound (checked)
-judgments det 46 (205 rules), semidet 106 (536 rules); groups covering every input 140 of 152
-share of rules in det judgments: 27.7%; judgments whose determinism is not established (an overlap not shown exclusive): 0 (0 rules)
-premises with a refutable target (a constructor pattern or a bound variable that can fail): 181 of 801
+judgments det 52 (217 rules), semidet 112 (556 rules); groups covering every input 152 of 164
+share of rules in det judgments: 28.1%; judgments whose determinism is not established (an overlap not shown exclusive): 0 (0 rules)
+premises with a refutable target (a constructor pattern or a bound variable that can fail): 181 of 831
 premise targets that test a variable already bound (an equality test): 24
 overlapping left sides in one judgment: 55 pairs; shown exclusive by their premises: 55 (by lockstep targets 40, by evaluated guards 15); not shown: 0
 relation premises (queries of the module's relations): 2, of which 0 bind a variable; judgments with one that binds (possibly several answers): 0
-rules whose last premise is a tail call: 242; recursive judgments (self or mutual): 99
+rules whose last premise is a tail call: 260; recursive judgments (self or mutual): 108
 rules in functional form (calls nested in a right side or a premise's arguments, read call by value): 0, their calls made premises: 0
 rules whose recursion passes its result to a wrapper (tail recursion modulo the wrapper: the wrapper's frame pushed, no C stack): 0
 
-dispatch-group sizes (rules per judgment): 1:24 2:38 3:18 4-5:21 6-9:21 10-16:29 17-32:0 >32:1
+dispatch-group sizes (rules per judgment): 1:26 2:45 3:20 4-5:21 6-9:21 10-16:30 17-32:0 >32:1
 
 largest dispatch groups:
   judgment                         rules arity    class  nodes  tests max-test argument sorts
@@ -38,11 +38,11 @@ largest dispatch groups:
   tm.fv                               10     1      det     11      1        1 Tm
   tm.isprop                           10     4  semidet     11      1        1 Thy,Nat,TpList,Tm
   tm.isprop.env                       10     4  semidet     11      1        1 TermEnv,Nat,TpList,Tm
-  tm.mentions                         10     2      det     11      1        1 Name,Tm
   tm.nf                               10     1  semidet     11      1        1 Tm
   tm.prot                             10     1  semidet     11      1        1 Tm
+  tm.reaches.ds.go                    10     4  semidet     11      1        1 Decls,Name,NameSet,Tm
 
-premise data flow: 176 later premises read an earlier premise's output, 190 read only the left side; at most 9 premises in a rule
+premise data flow: 188 later premises read an earlier premise's output, 190 read only the left side; at most 9 premises in a rule
 
 judgments whose arguments are names or numerals only (candidates for native primitives):
   nat.add                      numerals    2 rules  (det)
@@ -139,7 +139,7 @@ justified blocks (the judgment's rules are the contract):
   name set union         ns.union                       1  proved   (memo)                         ns.union is a function of two interned radix NameSet tries: memo_sound, memo2_sound; trusted: rc_memo.c is the model
   proof dependencies     pf.deps                        8  proved   (memo)                         pf.deps is a function of an interned KnownTrie and proof: memo_sound, memo2_sound; trusted: rc_memo.c is the model
   name set union fast path ns.union                       1  proved   law ns.union(x,x)=x, unit ns.nil; radixTrie_joinUnit_sound (HOLLight/RuleModuleJoinLaws.lean), nsHas_union_iff (Megalodon/RuleModuleHoleSoundness.lean)
-sorts with a native representation: 31
+sorts with a native representation: 32
   Nat        unary
   Name       intern
   Names      intern
@@ -171,3 +171,4 @@ sorts with a native representation: 31
   Spine      intern
   Whnf       intern
   WhClass    intern
+  ReachRes   intern

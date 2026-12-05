@@ -752,6 +752,150 @@ static void test_identities(void) {
            "the realization unfolds to its body");
 }
 
+/* ── cyclic-realization refusal & acyclic-realization acceptance ───────── */
+
+static void test_realization_acyclicity(void) {
+    static const MgKernelMode modes[] = {
+        MG_KERNEL_COMPILED,
+        MG_KERNEL_DIFF,
+        MG_KERNEL_NATIVE_ORACLE,
+    };
+    static const char *const H_D1 =
+        "0000000000000000000000000000000000000000000000000000000000000001";
+    static const char *const H_D2 =
+        "0000000000000000000000000000000000000000000000000000000000000002";
+    static const char *const H_D3 =
+        "0000000000000000000000000000000000000000000000000000000000000003";
+    static const char *const H_X_CYC2 =
+        "6b62c2316e10a70f36f85da71991015046f37e7702ecfdef3a5b166bbd659fab";
+    static const char *const H_Y =
+        "0000000000000000000000000000000000000000000000000000000000000010";
+    static const char *const H_D_ACYC =
+        "0000000000000000000000000000000000000000000000000000000000000011";
+    static const char *const FALSE_TM = "(Tm.all (Tp.prop) (Tm.db 0))";
+
+    /* Precompute content identities for the longer cycle and acyclic controls. */
+    char h_x_cyc4[65], h_x_acyc[65];
+    char body_cyc2[256], body_cyc4[256], body_acyc[256];
+    snprintf(body_cyc2, sizeof body_cyc2, "(Tm.imp (Tm.named \"%s\") %s)", H_D1, FALSE_TM);
+    snprintf(body_cyc4, sizeof body_cyc4, "(Tm.imp (Tm.named \"%s\") %s)", H_D3, FALSE_TM);
+    snprintf(body_acyc, sizeof body_acyc, "(Tm.imp (Tm.named \"%s\") %s)", H_Y, FALSE_TM);
+    {
+        fresh_theory(MG_PROFILE_EGAL);
+        MgBudget b;
+        mg_budget_init(&b, 0);
+        MgCheck c;
+        mg_check_init(&c, mg_theory_snapshot(T), &b, NULL);
+        MgHash h2, h4, ha;
+        char hex2[65];
+        EXPECT(mg_hash_identity(&c, TM(body_cyc2), 0, true, &h2) == MG_OK &&
+                   (mg_hash_hex(&h2, hex2), strcmp(hex2, H_X_CYC2) == 0),
+               "two-definition cycle content hash matches fixture");
+        EXPECT(mg_hash_identity(&c, TM(body_cyc4), 0, true, &h4) == MG_OK,
+               "longer-cycle content hash computed");
+        mg_hash_hex(&h4, h_x_cyc4);
+        EXPECT(mg_hash_identity(&c, TM(body_acyc), 0, true, &ha) == MG_OK,
+               "acyclic-realization content hash computed");
+        mg_hash_hex(&ha, h_x_acyc);
+    }
+
+    char curry_pf[512];
+    snprintf(curry_pf, sizeof curry_pf,
+             "(Pf.proofApp (Pf.proofLam (Tm.named \"%s\") (Pf.proofApp (Pf.hyp 0) (Pf.hyp 0))) "
+             "(Pf.proofLam (Tm.named \"%s\") (Pf.proofApp (Pf.hyp 0) (Pf.hyp 0))))",
+             H_X_CYC2, H_D1);
+
+    char cycle_lib[2048];
+    snprintf(cycle_lib, sizeof cycle_lib,
+             "(Megalodon.library (format 1) (profile \"Egal\") (label \"native\"))\n"
+             "(Megalodon.parameter \"%s\" (Tp.prop))\n"
+             "(Megalodon.definition \"%s\" (Tp.prop) (Tm.named \"%s\"))\n"
+             "(Megalodon.definition \"%s\" (Tp.prop) %s)\n"
+             "(Megalodon.theorem \"everything\" %s (tree %s))\n",
+             H_X_CYC2, H_D1, H_X_CYC2, H_X_CYC2, body_cyc2, FALSE_TM, curry_pf);
+
+    for (size_t mi = 0; mi < sizeof modes / sizeof modes[0]; ++mi) {
+        MgKernelMode mode = modes[mi];
+
+        /* Control 1: two-definition realization cycle refused. */
+        fresh_theory(MG_PROFILE_EGAL);
+        T->kernel_mode = mode;
+        mg_theory_associate_parameter(T, NM(H_X_CYC2), TP("(Tp.prop)"));
+        EXPECT(admit(MG_ITEM_PARAMETER, H_X_CYC2, "(Tp.prop)", NULL, NULL) == MG_OK,
+               "cyc2: param X admitted");
+        char ref_x2[128];
+        snprintf(ref_x2, sizeof ref_x2, "(Tm.named \"%s\")", H_X_CYC2);
+        EXPECT(admit(MG_ITEM_DEFINITION, H_D1, "(Tp.prop)", ref_x2, NULL) == MG_OK,
+               "cyc2: def D := X admitted");
+        EXPECT(admit(MG_ITEM_DEFINITION, H_X_CYC2, "(Tp.prop)", body_cyc2, NULL) == MG_REFUSED,
+               "cyc2: cyclic realization X := (D -> False) refused");
+        EXPECT(admit(MG_ITEM_THEOREM, "everything", NULL, FALSE_TM, curry_pf) == MG_REFUSED,
+               "cyc2: Curry proof of False refused");
+
+        /* Control 2: longer realization cycle (D1->X, D2->D1, D3->D2, X->D3->False) refused. */
+        fresh_theory(MG_PROFILE_EGAL);
+        T->kernel_mode = mode;
+        mg_theory_associate_parameter(T, NM(h_x_cyc4), TP("(Tp.prop)"));
+        EXPECT(admit(MG_ITEM_PARAMETER, h_x_cyc4, "(Tp.prop)", NULL, NULL) == MG_OK,
+               "cyc4: param X admitted");
+        char ref_x4[128], ref_d1[128], ref_d2[128];
+        snprintf(ref_x4, sizeof ref_x4, "(Tm.named \"%s\")", h_x_cyc4);
+        snprintf(ref_d1, sizeof ref_d1, "(Tm.named \"%s\")", H_D1);
+        snprintf(ref_d2, sizeof ref_d2, "(Tm.named \"%s\")", H_D2);
+        EXPECT(admit(MG_ITEM_DEFINITION, H_D1, "(Tp.prop)", ref_x4, NULL) == MG_OK,
+               "cyc4: def D1 := X admitted");
+        EXPECT(admit(MG_ITEM_DEFINITION, H_D2, "(Tp.prop)", ref_d1, NULL) == MG_OK,
+               "cyc4: def D2 := D1 admitted");
+        EXPECT(admit(MG_ITEM_DEFINITION, H_D3, "(Tp.prop)", ref_d2, NULL) == MG_OK,
+               "cyc4: def D3 := D2 admitted");
+        EXPECT(admit(MG_ITEM_DEFINITION, h_x_cyc4, "(Tp.prop)", body_cyc4, NULL) == MG_REFUSED,
+               "cyc4: 4-definition cyclic realization X := (D3 -> False) refused");
+
+        /* Control 3: saved-theory route (mg_library_load) refused. */
+        fresh_theory(MG_PROFILE_EGAL);
+        T->kernel_mode = mode;
+        MgImportPolicy pol = {0};
+        MgBudget b;
+        mg_budget_init(&b, 0);
+        MgImportReport rep;
+        MgStatus lst = mg_library_load(T, cycle_lib, strlen(cycle_lib),
+                                       "cycle.mglib", &pol, &b, &rep);
+        EXPECT(lst == MG_REFUSED && rep.stopped && rep.theorems == 0u,
+               "saved-theory cyclic realization refused");
+        EXPECT(mg_env_lookup_quiet(mg_theory_snapshot(T), NM("everything"), MG_NS_KNOWN) == NULL,
+               "saved-theory False theorem not admitted");
+
+        /* Control 4: legitimate acyclic realization of a parameter already mentioned
+         * by an earlier definition accepted, and conversion works in both lazy and
+         * reference modes. */
+        fresh_theory(MG_PROFILE_EGAL);
+        T->kernel_mode = mode;
+        mg_theory_associate_parameter(T, NM(H_Y), TP("(Tp.prop)"));
+        mg_theory_associate_parameter(T, NM(h_x_acyc), TP("(Tp.prop)"));
+        EXPECT(admit(MG_ITEM_PARAMETER, H_Y, "(Tp.prop)", NULL, NULL) == MG_OK,
+               "acyc: param Y admitted");
+        EXPECT(admit(MG_ITEM_PARAMETER, h_x_acyc, "(Tp.prop)", NULL, NULL) == MG_OK,
+               "acyc: param X admitted");
+        char ref_xa[128], claim_lr[512], claim_rl[512], pf_lr[256], pf_rl[512];
+        snprintf(ref_xa, sizeof ref_xa, "(Tm.named \"%s\")", h_x_acyc);
+        EXPECT(admit(MG_ITEM_DEFINITION, H_D_ACYC, "(Tp.prop)", ref_xa, NULL) == MG_OK,
+               "acyc: earlier def D := X admitted");
+        EXPECT(admit(MG_ITEM_DEFINITION, h_x_acyc, "(Tp.prop)", body_acyc, NULL) == MG_OK,
+               "acyc: acyclic realization X := (Y -> False) accepted");
+        snprintf(claim_lr, sizeof claim_lr, "(Tm.imp (Tm.named \"%s\") %s)", H_D_ACYC, body_acyc);
+        snprintf(claim_rl, sizeof claim_rl, "(Tm.imp %s (Tm.named \"%s\"))", body_acyc, H_D_ACYC);
+        snprintf(pf_lr, sizeof pf_lr, "(Pf.proofLam (Tm.named \"%s\") (Pf.hyp 0))", H_D_ACYC);
+        snprintf(pf_rl, sizeof pf_rl, "(Pf.proofLam %s (Pf.hyp 0))", body_acyc);
+        EXPECT(admit(MG_ITEM_THEOREM, "D_to_body", NULL, claim_lr, pf_lr) == MG_OK,
+               "acyc: D -> (Y -> False) checked lazily");
+        EXPECT(admit(MG_ITEM_THEOREM, "body_to_D", NULL, claim_rl, pf_rl) == MG_OK,
+               "acyc: (Y -> False) -> D checked lazily");
+        T->reference_conversion = true;
+        EXPECT(admit(MG_ITEM_THEOREM, "D_to_body_ref", NULL, claim_lr, pf_lr) == MG_OK,
+               "acyc: D -> (Y -> False) checked in reference mode");
+    }
+}
+
 /* ── hole-hypothesis semantics, fill-hole upgrade, cyclic-fill refusal ─── */
 
 static bool elab_string_doc(MgElab *e, const char *doc) {
@@ -1151,6 +1295,7 @@ static void test_aby_policy_and_gslt(void) {
 int main(void) {
     A = mg_sx_arena_new();
     test_identities();
+    test_realization_acyclicity();
     test_interning();
     test_store_marks();
     test_mathdata_examples();

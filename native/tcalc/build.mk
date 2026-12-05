@@ -10,7 +10,7 @@ TCALC_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_surface
 TCALC_OWNERSHIP = cd native/tcalc && $(CESTA) export-c --std=c11 tcalc_core.cesta
 TCALC_OWNERSHIP_FLAGS = -- -I. -D_POSIX_C_SOURCE=200809L
 # The MeTTa module, its proof guest sessions, and native CeTTa spaces link into the host.
-SRC += $(TCALC_SRC) native/tcalc/tcalc_cetta_module.c native/tcalc/guest_session.c native/tcalc/guest_manifest.c native/tcalc/tcalc_space.c
+SRC += $(TCALC_SRC) native/tcalc/tcalc_cetta_module.c native/tcalc/guest_session.c native/megalodon/mg_live_guest.c native/tcalc/guest_manifest.c native/tcalc/tcalc_space.c
 
 # Pinned starting theories use the JSON value reader in every build.
 ifeq ($(ENABLE_JSON_GSLT),0)
@@ -290,6 +290,8 @@ test-tcalc-occurrence-answers: $(BIN)
 	@diff -u tests/tcalc/modules/occurrences/answers.expected "$(TCALC_TEST_DIR)/occurrence-answers.out"
 	@$(abspath $(BIN)) tests/tcalc/modules/occurrences/query-witnesses.metta > "$(TCALC_TEST_DIR)/query-witnesses.out"
 	@diff -u tests/tcalc/modules/occurrences/query-witnesses.expected "$(TCALC_TEST_DIR)/query-witnesses.out"
+	@$(abspath $(BIN)) tests/tcalc/modules/occurrences/space-answers.metta > "$(TCALC_TEST_DIR)/space-answers.out"
+	@diff -u tests/tcalc/modules/occurrences/space-answers.expected "$(TCALC_TEST_DIR)/space-answers.out"
 
 .PHONY: test-tcalc-cek test-tcalc-cek-must
 test-tcalc-cek: $(BIN)
@@ -335,8 +337,8 @@ BRIDGE_LDFLAGS += $(TCALC_GUEST_ARCHIVE)
 else ifneq ($(and $(filter x86_64,$(shell uname -m)),$(wildcard $(TCALC_GUEST_ROOT)/guest-providers.mk)),)
 TCALC_HOST_GUEST_ARCHIVE := $(TCALC_GUEST_BUILD)/libtcalc_guests.a
 TCALC_HOST_GUEST_INPUTS := $(addprefix $(TCALC_GUEST_ROOT)/,guest-providers.mk tcalc.c tcalc.h tc_guest.h dk_guest.h tc_stack_guard.h \
-  mg_tcalc.c mg_live.inc mg_state.inc mg_provider.inc mg_content.inc mg_setmm_types.inc tc_sha256.h \
-  dk_tcalc.c dk_live.inc dk_state.inc dk_provider.inc compiled/ordinary_flat_cesta_runtime.S \
+  mg_tcalc.c mg_live.inc mg_state.inc mg_provider.inc mg_content.inc mg_index.inc mg_setmm_types.inc tc_sha256.h \
+  dk_tcalc.c dk_live.inc dk_state.inc dk_provider.inc dk_rule_equality.inc dk_rule_obligations.inc compiled/ordinary_flat_cesta_runtime.S \
   compiled/ordinary_flat_cesta_linked.text compiled/ordinary_flat_adapter.h tisa/tc_theory_inspect.h)
 $(TCALC_HOST_GUEST_ARCHIVE): $(TCALC_HOST_GUEST_INPUTS) native/tcalc/tc_guest.h
 	cmp native/tcalc/tc_guest.h $(TCALC_GUEST_ROOT)/tc_guest.h
@@ -346,6 +348,16 @@ BRIDGE_LDFLAGS += $(TCALC_HOST_GUEST_ARCHIVE)
 else
 SRC += native/tcalc/guest_provider_loader.c
 endif
-.PHONY: test-tcalc-live-guests
+TCALC_TEST_DIALECTS = $(if $(filter 0,$(ENABLE_LANG_PRIME)),--language petta --language he)
+STOCK_DEDUKTI ?= dk
+STOCK_MEGALODON ?= megalodon
+.PHONY: test-tcalc-live-guests test-tcalc-dedukti-source test-tcalc-hotg-source
+test-tcalc-hotg-source: $(BIN)
+	python3 tests/tcalc/test_hotg_source.py --cetta "$(BIN)" --stock-megalodon "$(STOCK_MEGALODON)" $(TCALC_TEST_DIALECTS)
+
+test-tcalc-dedukti-source: $(BIN)
+	python3 tests/tcalc/test_dedukti_source.py --cetta "$(BIN)" --stock-dk "$(STOCK_DEDUKTI)" \
+		$(TCALC_TEST_DIALECTS) $(if $(DEDUKTI_EXAMPLES),--upstream-examples "$(DEDUKTI_EXAMPLES)")
+
 test-tcalc-live-guests: $(BIN)
-	python3 tests/tcalc/test_live_guests.py --cetta "$(BIN)" --tcalc "$(TCALC_GUEST_ROOT)" $(if $(filter 0,$(ENABLE_LANG_PRIME)),--language petta --language he)
+	python3 tests/tcalc/test_live_guests.py --cetta "$(BIN)" --tcalc "$(TCALC_GUEST_ROOT)" $(TCALC_TEST_DIALECTS)

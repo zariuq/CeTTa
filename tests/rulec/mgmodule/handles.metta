@@ -29,3 +29,6 @@
 !(mgm:call (thy.term (mgm:handle 2) (nm.i (nm.nil))))
 !(mgm:hold (thy (prims.nil) (names.nil) (ds.nil) (ss.nil)))
 !(mgm:call (thy.fresh-term (mgm:handle 3) (nm.i (nm.nil))))
+; The same name is present on the left branch and absent on the right.
+!(mgm:call (ns.has (ns.node (bool.f) (ns.node (bool.t) (ns.nil) (ns.nil)) (ns.nil)) (nm.o (nm.nil))))
+!(mgm:call (ns.has (ns.node (bool.f) (ns.node (bool.t) (ns.nil) (ns.nil)) (ns.nil)) (nm.i (nm.nil))))

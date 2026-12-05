@@ -766,3 +766,24 @@ executor rebuilds the resulting digit term and charges the original number of
 firings. An intervening budget cut, a competing rule or a request for individual
 firing records uses ordinary rule execution. TCalcSpec.LeanRules.BinaryProduct
 relates the packed calculation to the authored constructor rules.
+
+
+10. Ordered results in the paper front end
+------------------------------------------
+
+A direct judgment can return a value and its evidence in one call.
+
+    (mode evaluates (in $term) (out $value $evidence) export)
+
+The flat answer is (val-evaluates $term $value $evidence). Call premises may
+match each output, including using the same variable in several positions.
+An optional :match-via declaration applies to the preceding output field.
+
+The binder backend packs several outputs into one private arena value. The
+native caller can check its arity with tb_has_results and read its fields
+with tb_result_field. Publication requires all the fields of the result.
+An admission can check the outputs against its request before it advances
+the state token. The existing strategy and explicit continuation adapters
+use their existing single-result protocols.
+
+    sh tests/rulec/returns/run.sh RULEC CETTA OUTPUT

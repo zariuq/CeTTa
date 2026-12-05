@@ -438,6 +438,7 @@ int hk_decl_standard(HolKernel *k, HolDecl *d); /* 1 yes, 0 no, -1 error */
 int hk_env_digest(HolKernel *k, HolDecl *env, uint64_t *out); /* 0, or -1 with status */
 
 /* ---- gc and handles (hol_gc.c) ------------------------------------------------ */
+HolKernel *hk_kernel_new_mode(const HolConfig *cfg, RcKernelMode mode);
 void hk_mark_type(HolKernel *k, HolType *t);
 void hk_mark_term(HolKernel *k, HolTerm *t);
 void hk_mark_thm(HolKernel *k, HolThm *t);

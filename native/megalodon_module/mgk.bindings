@@ -38,6 +38,7 @@
 (rep "Spine" intern)
 (rep "Whnf" intern)
 (rep "WhClass" intern)
+(rep "ReachRes" intern)
 
 ; naturals: immediates (the unary view: UNat.toNat_ofNat, UNat.ofNat_toNat, Unary.tag_eq_z_iff,
 ; Unary.tag_eq_s_iff, Unary.succ_refines)

@@ -846,3 +846,14 @@
      (if (== $found ())
          (Error (mg:prove-by $name $claim) (MegalodonUnproved "the tactic found no proof"))
          (mg:publish-claim $theory (car-atom $found) $name $claim))))
+
+; Three Tier-0 views of an existing Megalodon theory and its theorem handles.
+(: __cetta_lib_megalodon_tcalc (-> Atom Atom))
+(= (mg:tcalc $theory)
+   (function (chain (eval (__cetta_lib_megalodon_tcalc $theory)) $result (return $result))))
+(: __cetta_lib_megalodon_tcalc-cite (-> Atom Atom Atom))
+(= (mg:tcalc-cite $session $theorem)
+   (function (chain (eval (__cetta_lib_megalodon_tcalc-cite $session $theorem)) $result (return $result))))
+(: __cetta_lib_megalodon_tcalc-theorem (-> Atom Atom))
+(= (mg:tcalc-theorem $proof)
+   (function (chain (eval (__cetta_lib_megalodon_tcalc-theorem $proof)) $result (return $result))))

@@ -16,7 +16,7 @@ def query(bindings, result):
     return f"!(import! &self tcalc)\n!(let* ({pairs}) {result})\n"
 
 
-def observed(binary, env, lang, program):
+def observed(binary, env, lang, program, imports=1):
     cmd = [binary, "--quiet", "--lang", lang]
     if isinstance(program, Path):
         cmd.append(program)
@@ -25,9 +25,9 @@ def observed(binary, env, lang, program):
     run = subprocess.run(cmd, capture_output=True, text=True, cwd=ROOT, env=env, timeout=60, check=True)
     lines = run.stdout.strip().splitlines()
     if lang == "petta":
-        if lines[:1] != ["true"]:
+        if lines[:imports] != ["true"] * imports:
             raise ValueError(f"{lang}: import failed {lines}")
-        lines = lines[1:]
+        lines = lines[imports:]
     if len(lines) != 1:
         raise ValueError(f"{lang}: expected a single answer {lines}")
     answer = lines[0]
@@ -38,8 +38,8 @@ def observed(binary, env, lang, program):
     return answer.replace("True", "true").replace("False", "false")
 
 
-def check(binary, env, lang, program, expected):
-    answer = observed(binary, env, lang, program)
+def check(binary, env, lang, program, expected, imports=1):
+    answer = observed(binary, env, lang, program, imports)
     if answer != expected:
         raise AssertionError(f"{lang}: expected {expected!r}, got {answer!r}")
 
@@ -105,6 +105,13 @@ def main():
                   "!(import! &self tcalc)\n!(mg:tcalc)",
                   '(tcalc:refused "initial guest theory")' if args.transport == "native" else
                   '(tcalc:unavailable "cannot open Megalodon/HOTG")')
+            check(binary, sealed, lang, Path("examples/tcalc_hotg_theory.metta"),
+                  "(checked-source (same-occurrence true) (parent true) (axiom-support ()) "
+                  "(published true) (same-proposition true))", imports=2)
+            foreign = '(tcalc:refused "Megalodon theorem unavailable in this theory")'
+            separate = '(tcalc:refused "expected a view of the receiving Megalodon theory")'
+            check(binary, sealed, lang, Path("tests/tcalc/guest_theory_authority.metta"),
+                  f"(authority {foreign} {separate} {foreign})", imports=2)
             check(binary, sealed, lang, shared, shared_answer)
             check(binary, dict(sealed, TCALC_DK_BIN=str(dead), TCALC_GUEST_TRANSPORT="worker"), lang,
                   query([("s", "dk:tcalc"), ("a", "tcalc:node $s EMPTY ()")], "(dropped $a (tcalc:node $s KIND ()))"),

@@ -76,6 +76,7 @@
 (= (hol:graph-same $left $right) (function (case (__cetta_lib_hol_graph-same $left $right) (($result (return $result))))))
 (= (hol:collect $origin) (function (case (__cetta_lib_hol_graph-collect $origin) (($result (return $result))))))
 (= (hol:graph-stats $origin) (function (case (__cetta_lib_hol_graph-stats $origin) (($result (return $result))))))
+(= (hol:graph-physical-stats $origin) (function (case (__cetta_lib_hol_graph-physical-stats $origin) (($result (return $result))))))
 (= (hol:graph-ports $theorem) (function (case (__cetta_lib_hol_graph-ports $theorem) (($result (return $result))))))
 (= (hol:graph-dest-eq $term) (function (case (__cetta_lib_hol_graph-dest-eq $term) (($result (return $result))))))
 (= (hol:graph-dest-lam $term) (function (case (__cetta_lib_hol_graph-dest-lam $term) (($result (return $result))))))

@@ -3,6 +3,8 @@
 #endif
 #include "mg_core.h"
 #include "mg_compiled_kernel.h"
+#include "mg_binder_kernel.h"
+#include "mg_paper_kernel.h"
 #include "mg_profiles.h"
 #include "mg_library.h"
 #include "mg_hash.h"
@@ -93,6 +95,10 @@ bool mg_decl_also_named(const MgDecl *d, const char *source_name) {
 static void theory_free(MgTheory *t) {
     mg_ck_free(t->ck);
     t->ck = NULL;
+    mg_bk_free(t->bk);
+    t->bk = NULL;
+    mg_pk_free(t->pk);
+    t->pk = NULL;
     for (uint64_t i = 0; i < t->decl_len; ++i)
         decl_free(t->decls[i]);
     mg_sys_free(t->decls);
@@ -608,6 +614,18 @@ MgStatus mg_check_theorem_proof_deps(MgCheck *c, MgTm *claim, MgPf *proof,
             return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
         return mg_ck_check_theorem_proof_deps(ck, c, claim, proof, out_deps);
     }
+    if (t->kernel_mode == MG_KERNEL_TCALC_BINDER) {
+        MgBkState *bk = mg_bk_for_theory(t);
+        if (!bk)
+            return mg_fail(c, MG_NOMEM, "binder kernel state"), MG_NOMEM;
+        return mg_bk_check_theorem_proof_deps(bk, c, claim, proof, out_deps);
+    }
+    if (t->kernel_mode == MG_KERNEL_PAPER) {
+        MgPkState *pk = mg_pk_for_theory(t);
+        if (!pk)
+            return mg_fail(c, MG_NOMEM, "paper kernel state"), MG_NOMEM;
+        return mg_pk_check_theorem_proof_deps(pk, c, claim, proof, out_deps);
+    }
     if (t->kernel_mode == MG_KERNEL_DIFF) {
         MgCkState *ck = theory_ck(t);
         if (!ck)
@@ -653,6 +671,90 @@ MgStatus mg_check_theorem_proof_deps(MgCheck *c, MgTm *claim, MgPf *proof,
 
 MgStatus mg_check_theorem_proof(MgCheck *c, MgTm *claim, MgPf *proof) {
     return mg_check_theorem_proof_deps(c, claim, proof, NULL);
+}
+
+/* True when TARGET is reachable from BODY by zero or more unfoldings of
+ * visible term definitions in ENV.  Sets *NOMEM on allocation failure. */
+static bool term_reaches_name(MgEnv env, const MgTm *body, uint32_t target, bool *nomem) {
+    *nomem = false;
+    MgFootprint seen;
+    mg_footprint_init(&seen);
+    MgFootprint batch;
+    mg_footprint_init(&batch);
+    uint32_t *stack = NULL;
+    size_t sp = 0, cap = 0;
+    bool reached = false;
+
+    if (!mg_footprint_add_term(&batch, body)) {
+        *nomem = true;
+        goto done;
+    }
+    for (uint32_t i = 0; i < batch.len; ++i) {
+        uint32_t sym = (uint32_t)(batch.items[i] >> 1);
+        if (sym == target) {
+            reached = true;
+            goto done;
+        }
+        if (!mg_footprint_add(&seen, sym, MG_NS_TERM)) {
+            *nomem = true;
+            goto done;
+        }
+        if (sp == cap) {
+            size_t nc = cap ? cap * 2u : 32u;
+            uint32_t *g = mg_sys_realloc(stack, sizeof(*g) * nc);
+            if (!g) {
+                *nomem = true;
+                goto done;
+            }
+            stack = g;
+            cap = nc;
+        }
+        stack[sp++] = sym;
+    }
+
+    while (sp > 0u) {
+        uint32_t cur = stack[--sp];
+        const MgDecl *d = mg_env_lookup_quiet(env, cur, MG_NS_TERM);
+        if (!d || d->kind != MG_DECL_DEFINITION || !d->def)
+            continue;
+        batch.len = 0;
+        batch.nomem = false;
+        if (!mg_footprint_add_term(&batch, d->def)) {
+            *nomem = true;
+            goto done;
+        }
+        for (uint32_t i = 0; i < batch.len; ++i) {
+            uint32_t sym = (uint32_t)(batch.items[i] >> 1);
+            if (sym == target) {
+                reached = true;
+                goto done;
+            }
+            uint32_t before = seen.len;
+            if (!mg_footprint_add(&seen, sym, MG_NS_TERM)) {
+                *nomem = true;
+                goto done;
+            }
+            if (seen.len != before) {
+                if (sp == cap) {
+                    size_t nc = cap ? cap * 2u : 32u;
+                    uint32_t *g = mg_sys_realloc(stack, sizeof(*g) * nc);
+                    if (!g) {
+                        *nomem = true;
+                        goto done;
+                    }
+                    stack = g;
+                    cap = nc;
+                }
+                stack[sp++] = sym;
+            }
+        }
+    }
+
+done:
+    mg_sys_free(stack);
+    mg_footprint_free(&batch);
+    mg_footprint_free(&seen);
+    return reached;
 }
 
 static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
@@ -713,20 +815,15 @@ static MgStatus item_check_native_deps(MgCheck *c, const MgItem *item,
                               "the parameter's name is not the identity of this body"),
                       MG_REFUSED);
         if (realizing) {
-            /* Definitions stay acyclic: a body naming the parameter it would
-             * realize unfolds to that parameter again.  (Its identity is the
-             * name only when the body is the name itself, at its own type
-             * variables: then it is the same object, and nothing unfolds.) */
-            MgFootprint names;
-            mg_footprint_init(&names);
-            bool listed = mg_footprint_add_term(&names, item->body);
-            bool cyclic = listed && mg_footprint_has(&names, item->name, MG_NS_TERM);
-            mg_footprint_free(&names);
-            if (!listed)
+            /* Definitions stay acyclic: a body reaching the parameter it would
+             * realize through definitions would unfold back to that parameter. */
+            bool nomem = false;
+            bool cyclic = term_reaches_name(c->env, item->body, item->name, &nomem);
+            if (nomem)
                 return mg_fail(c, MG_NOMEM, "allocation"), MG_NOMEM;
             if (cyclic)
                 return mg_fail(c, MG_REFUSED,
-                               "the body names the parameter it would realize"),
+                               "the body reaches the parameter it would realize"),
                        MG_REFUSED;
         }
         return MG_OK;
@@ -821,6 +918,18 @@ MgStatus mg_item_check_deps(MgCheck *c, const MgItem *item, MgKnownDeps *out_dep
         if (!ck)
             return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
         return mg_ck_item_check_deps(ck, c, item, out_deps);
+    }
+    if (t->kernel_mode == MG_KERNEL_TCALC_BINDER) {
+        MgBkState *bk = mg_bk_for_theory(t);
+        if (!bk)
+            return mg_fail(c, MG_NOMEM, "binder kernel state"), MG_NOMEM;
+        return mg_bk_item_check_deps(bk, c, item, out_deps);
+    }
+    if (t->kernel_mode == MG_KERNEL_PAPER) {
+        MgPkState *pk = mg_pk_for_theory(t);
+        if (!pk)
+            return mg_fail(c, MG_NOMEM, "paper kernel state"), MG_NOMEM;
+        return mg_pk_item_check_deps(pk, c, item, out_deps);
     }
     if (t->kernel_mode == MG_KERNEL_DIFF) {
         MgCkState *ck = theory_ck(t);
@@ -1184,6 +1293,18 @@ MgStatus mg_theory_known_meta(MgTheory *t, uint32_t name,
         if (!ck)
             return MG_NOMEM;
         return mg_ck_known_meta(ck, &c, name, out_auth, out_deps);
+    }
+    if (t->kernel_mode == MG_KERNEL_TCALC_BINDER) {
+        MgBkState *bk = mg_bk_for_theory(t);
+        if (!bk)
+            return MG_NOMEM;
+        return mg_bk_known_meta(bk, &c, name, out_auth, out_deps);
+    }
+    if (t->kernel_mode == MG_KERNEL_PAPER) {
+        MgPkState *pk = mg_pk_for_theory(t);
+        if (!pk)
+            return MG_NOMEM;
+        return mg_pk_known_meta(pk, &c, name, out_auth, out_deps);
     }
     if (t->kernel_mode == MG_KERNEL_DIFF) {
         MgCkState *ck = theory_ck(t);

@@ -198,6 +198,14 @@ void err(const Rule *r, const char *fmt, ...);
 int sort_id(const char *s);
 Pat *pat_from(Sx *x, Rule *r);
 void load_wire(const char *path);
+void load_tcalc_demand(const char *path);
+void write_wire_file(const char *path);
+void compile_tcalc_binder(const char *const *inputs, int ninputs, const char *bindings_path,
+                          const char *emit_c_path, const char *emit_h_path,
+                          const char *binder_rt_inc);
+void compile_tcalc_paper(const char *input_path, const char *emit_flat_tcalc,
+                         const char *emit_bindings, const char *emit_c_path,
+                         const char *emit_h_path, const char *binder_rt_inc);
 void flatten_calls(void);
 extern int n_flattened_rules, n_flattened_calls;
 bool pat_has_judgment(const Pat *p);

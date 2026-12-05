@@ -150,6 +150,12 @@ bool mg_thm_valid_in(const MgThm *thm, MgEnv env);
 MgStatus mg_thm_step(MgTheory *theory, const MgWitness *w, MgCtx *ctx,
                      MgThm *const *premises, uint32_t count,
                      MgBudget *budget, const char **reason, MgThm **out);
+/* The caller also states the result context. Minimal witnesses on a compiled
+ * lazy theory check the nonrecursive premises of the corresponding authored
+ * rule on the retained operands. A completed witness keeps its usual checks. */
+MgStatus mg_thm_step_at(MgTheory *theory, const MgWitness *w, MgCtx *ctx,
+                        MgThm *const *premises, uint32_t count,
+                        MgBudget *budget, const char **reason, MgThm **out);
 /* A checked proof tree in an explicitly supplied context. */
 MgStatus mg_thm_check_tree(MgTheory *theory, MgCtx *ctx, MgPf *proof,
                            MgBudget *budget, const char **reason,

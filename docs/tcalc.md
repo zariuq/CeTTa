@@ -1510,7 +1510,27 @@ The response `(tcalc:answers VALUES STATUS)` reports `satisfied` when the
 requested quota has been met, `exhausted` after closing every remaining branch,
 and `pending` when further work is outstanding. For a looping branch beside
 two proofs of Answer, taking two can be satisfied while all remains pending.
-The entry accepts closed constructor inputs. A range-restricted first-order
+The entry checks closed constructor inputs at the submitted sort, including bound
+variables under constructor binding fields. The must query uses the same check
+for its input and its requested value. In `MixedRulePlacements.module`,
+`Start(B)` returns `Result(B), Result(A), Result(B)` in source order. The
+same module returns the identity abstraction `Under(^.#0)` from
+`Pair(Under(^.#0),B)`. Writing that input binder as `^x.x` gives the same
+answer. A single binder with index 1 is out of scope.
+For a premise-free rule that needs a substitution or index shift, the
+occurrence query runs the generated `instantiate` or `lift` goals with the
+ordinary Transform scope clauses. Each guest rule has its own output
+relation. In `SharedLambdaBody.module`, two rules apply when the bodies of
+the two lambdas agree. The all-answers query returns `Ok` twice, and
+unequal bodies give an exhausted empty answer list. A beta loop can keep
+an empty answer list pending.
+
+The clause representation uses `ask` as a data constructor. If the calling
+space gives `ask` an executable meaning, import the compiler into a named
+space and evaluate its query there with `(metta QUERY %Undefined% SPACE)`.
+The runnable example is `tests/tcalc/modules/occurrences/space-answers.metta`.
+
+A range-restricted first-order
 contraction can have a sequence of positive external query premises. An
 optional final argument supplies an ordered, complete provider snapshot:
 
@@ -1533,8 +1553,12 @@ known values from earlier layers remain available. A request still open
 at the first frontier with a matching query-bearing contraction becomes
 pending. A terminal input can therefore exhaust immediately, and a zero
 quota is already satisfied. Built-in equality, collection
-permutations, binding operations and nested premise proofs requiring
-auxiliary witnesses have separate evidence requirements. The ordinary
+permutations, binding operations and mixed auxiliary witnesses have separate evidence requirements.
+For constructor rules whose recursive premises step captured operands, the
+guest answer table records a rule ordinal and the ordered keys of its children.
+Two proofs with the same result remain distinct, including in a conjunction
+that joins on one output. A head can be a declared value for the caller while
+a rule premise still asks for its raw guest reducts. The ordinary
 reach query continues to observe distinct endpoints.
 
 MeTTapedia's `QueryOccurrences.derive_exact` recovers the ordered source
@@ -1556,6 +1580,212 @@ corresponding contextual steps and value guards. The resulting program uses the
 ordinary GSLT-to-tcalc compiler. The control fixtures include the same lambda
 rules under different argument orders and different observations of one branching
 proof search.
+
+### Writing a term evaluation strategy
+
+A sequential Strategy block refers to fields as they are named in the guest
+theory. Pass the block as a string to `tcalc:cek-observe`, `tcalc:cek-answers`
+or `tcalc:control-observe` in the declaration argument. For example:
+
+```text
+Strategy CallByValue for Lambda {
+  Value { Lam(_); Ok; }
+  Eval  { seq App(function, argument); }
+}
+```
+
+Here `Lam(_)` accepts a lambda with any body. The wildcard count is checked
+against the constructor's arity. The function field is evaluated before the
+argument field. Writing `seq App(function);` gives call by name on the same
+beta theory. If the signature puts `argument` first and `function` second,
+the latter declaration resolves to slot 1 and continues to demand the function.
+An unknown or ambiguous field is a generation error. A binder field requires
+its own semantics and is refused by `seq`. A standalone string supplies one block for
+the selected theory. The equivalent positional declarations below can also
+be passed as ordinary MeTTa atoms. A block kept in its own file can be
+passed as `(fs:read-text "CallByName.strategy")` from its directory.
+
+You can also write the evaluation contexts themselves.
+
+```text
+Strategy CallByValue for Lambda {
+  Value { Lam(_); Ok; }
+  Focus {
+    App(Value, ■);
+    App(■, _);
+  }
+}
+```
+
+A hole `■` selects an operand that still needs evaluation. `Value` requires
+that operand to have returned a declared value. A wildcard `_` leaves the
+field alone, including any binder it contains. The first clause above can
+select the argument only after the function has returned. Both clause orders
+derive the same left-to-right sequence. To obtain call by name, keep only
+`App(■, _);`. For right-to-left call by value, use `App(_, ■);` and
+`App(■, Value);`. Separate constructors can have different sequences.
+
+Each clause has the arity of its constructor and exactly one hole. Both the
+hole and every field tested with `Value` must be ordinary fields. The
+sequential compiler counts each written clause occurrence. With
+`App(■, _);` and `App(_, ■);`, two clauses can act when fields 0 and 1
+are pending. The diagnostic reports that pair. With `App(■, Value);` and
+`App(Value, ■);`, neither can act in that state. The diagnostic lists the
+settled fields of a witness, here the empty list. These witnesses concern
+field readiness. Realizing a particular witness as a closed guest term also
+depends on the guest grammar. A theory path can be qualified, as in
+`for u.Lambda`, and guillemets quote an identifier such as `«apply-term»`.
+
+### Selecting a strategy from its module
+
+Place a `Strategy` block inside the `Module` braces, after the theory
+definitions and before the optional `theory` entry. A module can declare
+several strategies for one theory.
+
+```text
+  Strategy ByValue for Lambda {
+    Value { Lam(_); Ok; }
+    Eval { seq App(function, argument); }
+  }
+  Strategy ByName for Lambda {
+    Value { Lam(_); Ok; }
+    Focus { App(■, _); }
+  }
+  theory Lambda()
+```
+
+Pass `(strategy "ByName")` in the same argument as a standalone strategy.
+The following example runs the completed module from the CeTTa checkout.
+
+```sh
+./cetta -e '!(import! &self "lib/tcalc_gslt_cek.metta")' \
+  -e '!(tcalc:cek-observe (observe (target (value "\"Ok\"")) (fuel 4000))
+          "tests/tcalc/modules/cek/LocalStrategies.module" "" LNil
+          (strategy "ByName") "Term" "\"App\"(\"Lam\"(^. \"Ok\"), \"App\"(\"Ok\", \"Ok\"))")'
+```
+
+This returns `(observed yes)`. Selecting `ByValue` returns `(observed no)`.
+The reference also works with the congruence and linear generators, answer
+and must queries, and `(focus (cek (strategy "ByName")))` in an execution
+profile. The explicit theory argument can be a qualified path such as
+`"base.Lambda"`.
+
+`(tcalc:module-strategies PATH)` inspects the ordered declarations as
+`NamedStrategy` or `FocusStrategy` data. It requires no evaluator and
+performs no field resolution. Lookup uses the selected theory and local
+strategy name together. A missing reference reports its key; an ambiguous
+one also reports its occurrence count. An ill-typed field gives a diagnostic
+when its block is selected. Plain `gslt:read-module` and `tcalc:theory-def`
+load the theory with no strategy selected. Imports bring theory definitions
+into scope. A strategy for `base.Lambda` lives in the document that writes
+that block. Each evaluation call reads the root presentation and its strategy
+catalogue from the same parsed document.
+
+For recursive data, mark each field that must itself contain a value. The
+following strategy returns a pair after visiting its right field and then
+its left. An envelope may carry an unevaluated annotation.
+
+```text
+Strategy RightFirst for Data {
+  Value { Ok; Pair(Value, Value); Envelope(Value, _); }
+  Eval { seq Pair(right, left); seq Envelope(payload); seq Use(item); }
+}
+```
+
+The CEK and linear generators accept these value patterns with either named
+demand or a sequential family of one-hole contexts. For each data head the
+demand order must cover exactly its required fields. The CEK generator
+uses the existing continuation frames to visit them. The linear generator
+emits a recursive value judgment. It also checks a constructed strict
+operand in a guest rule, so `Use(Pair(Ok, Stuck))` cannot match its way past
+an unfinished pair. In the example, `Pair(Fork, Ok)` can return while a
+sibling computation keeps taking the `Spin` rule. The first-answer query
+succeeds, the exhaustive query remains pending at its bound, and the
+all-runs eventual-value query finds the avoiding cycle. The example runs from `tests/tcalc/modules/cek/RecursiveValues.module`.
+
+Counting transitions along the CEK observer path includes the final halt.
+For an already-ready value, `Ok` takes 2 transitions, `Pair(Ok, Ok)` takes 7,
+and `Envelope(Ok, annotation)` takes 5 regardless of the annotation. The
+raw Transform work budget counts different operations. MeTTapedia's
+`metta/gslt/tools/check_native_value_returns.py` checks the value and frame
+rules emitted by a live CeTTa binary against the selected strategy.
+
+From a MeTTapedia checkout with the checker's Lean modules built, run the
+following command with the path to the CeTTa executable.
+
+```sh
+python3 metta/gslt/tools/check_native_value_returns.py path/to/cetta \
+  metta/gslt/examples/evaluation/RecursiveValues.module Term RightFirst LeftFirst Mixed
+```
+
+The occurrence query `tcalc:cek-answers` measures breadth in guest
+contractions. In `tests/tcalc/modules/cek/PublicationOrder.module`, both
+alternatives require one guest rewrite. The envelope comes first in rule
+order even when the pair reaches its CEK publication in fewer transitions.
+A caller that enumerates raw CEK states breadth-first gets the pair first.
+
+Pass `(limits FRONTIERS WORK)` in the breadth argument to bound how much
+native work is spent opening each frontier. The usual integer argument
+sets only the breadth allowance and uses the runtime's default work
+budget. A work cut preserves the ordered answers from earlier frontiers
+and reports `pending`. A finite demand satisfied by that prefix reports
+`satisfied`. A zero work allowance opens no frontier. Use an optional
+final integer on `tcalc:cek-replay` to bound the work of each replayed
+frontier. An exhausted replay allowance reports `tcalc:replay-pending`.
+
+The `tcalc:cek-must` query loads the same generated strategy and private
+tables as `tcalc:cek-observe`. Its work budget covers the construction
+of the full reachable graph. A completed graph supports a universal
+verdict and, for a negative, a path to an avoiding terminal or a path
+with a nonempty avoiding cycle.
+
+Pass the strategy to the generator alongside the source module. For the lambda
+example, `(evaluation (values "Lam" "Ok") (strict "App" 0 1))` declares that
+`Lam` and `Ok` are values by their outer constructor. The numbers are zero-based
+operand positions. On `App`, evaluate the function (0), then the argument (1).
+Once both are values, the application is ready for its root rewrite. Write
+`(strict "App" 1 0)` to reverse that order, or `(strict "App" 0)` to demand
+only the function. For a known non-value constructor, an empty row such as
+`(strict "App")` has the same effect as omitting the row. Its label must still be unique.
+The source module supplies the rewrite rules in all three cases.
+
+Run this example from the CeTTa checkout. It asks whether `(λx. Ok) (Ok Ok)`
+can reach `Ok` under two strategies over the same beta rule.
+
+```sh
+./cetta -e '!(import! &self "lib/tcalc_gslt_cek.metta")' \
+  -e '(= (ask-ok $strategy)
+         (tcalc:cek-observe (observe (target (value "\"Ok\"")) (fuel 4000))
+           "tests/tcalc/modules/control/CallByValue.module" "" LNil
+           $strategy "Term" "\"App\"(\"Lam\"(^. \"Ok\"), \"App\"(\"Ok\", \"Ok\"))"))' \
+  -e '!(ask-ok (evaluation (values "Lam" "Ok") (strict "App" 0 1)))' \
+  -e '!(ask-ok (evaluation (values "Lam" "Ok") (strict "App" 0)))'
+```
+
+After the import returns `true`, the first query returns `(observed no)`.
+It demands `Ok Ok`, a stuck application. The second returns `(observed yes)`.
+It fires the outer beta rule, whose body discards the argument.
+
+A sort may have no declared values. In `UnreturningOperand.module`, `Tick`
+steps to `Still` and `Work` steps to `Done`. With
+`(evaluation (values "Done" "Ok") (strict "Pair" 0 1))`, `Pair(Tick,Work)`
+reaches `Pair(Still,Work)`. The first operand cannot return a value of its
+sort, so the second operand stays at `Work` and the pair cannot fire its
+root rule. Reversing the order exposes `Pair(Tick,Done)` first. Adding
+`"Still"` to the values allows the root rule to return `Ok`.
+
+The execution profile interface in `lib/tcalc_gslt_profile.metta` accepts
+the same call-by-name order as the focus of a profile.
+
+```metta
+(exec-profile (focus (cek (values "Lam" "Ok") (strict "App" 0)))
+              (valuation boolean) (resolver first-commit) (effects pure))
+```
+
+Pair this data with the theory using `tcalc:profile-def`. Use
+`tcalc:profile-observe` to ask what the focused computation reaches.
+`tcalc:profile-resolve` is a separate call that applies the declared policy
+to the alternatives supplied by its caller.
 
 A binding field may give its domain and body sort explicitly. For example,
 `^body:[Key -> Expr]` binds a `Key` in a body of sort `Expr`. The control and

@@ -235,6 +235,28 @@
 (= (gslt:eval-parameters (LCons $p $ps))
    (if (== (gslt:eval-slot $p) none) False (gslt:eval-parameters $ps)))
 
+; A strict slot is a nonnegative integer indexing an ordinary base-sort operand.
+(= (gslt:check-eval-positions $refusal $head LNil $params) (Ok ok))
+(= (gslt:check-eval-positions $refusal $head (LCons $i $more) $params)
+   (if (langdef:host-value? "unsigned" $i)
+       (case (gslt:nth $params $i)
+         ((none ($refusal "a strict position out of range" (Pt $head $i)))
+          ((some (psimple $name (tbase $sort))) (gslt:check-eval-positions $refusal $head $more $params))
+          ((some $other) ($refusal "a strict position holding a binder" (Pt $head $i)))))
+       ($refusal "a strict position must be a nonnegative integer" (Pt $head $i))))
+
+; On checked strict positions, report the first operand whose sort cannot return
+; a value. Evaluation may still step inside that operand.
+(= (gslt:sort-has-value $sort LNil) False)
+(= (gslt:sort-has-value $sort (LCons (Value $c $s $ps) $vs))
+   (if (== $s $sort) True (gslt:sort-has-value $sort $vs)))
+(= (gslt:unreturning-slot $params LNil $values) none)
+(= (gslt:unreturning-slot $params (LCons $i $is) $values)
+   (let (some (psimple $name (tbase $sort))) (gslt:nth $params $i)
+     (if (gslt:sort-has-value $sort $values)
+         (gslt:unreturning-slot $params $is $values)
+         (some (Pt $i $sort)))))
+
 ; a type as a term (a type term with no unknowns): (tc NAME), (ta HEAD ARGS)
 (= (gslt:type-term $t)
    (case $t

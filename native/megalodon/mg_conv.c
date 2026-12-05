@@ -3,6 +3,8 @@
 #endif
 #include "mg_core.h"
 #include "mg_compiled_kernel.h"
+#include "mg_binder_kernel.h"
+#include "mg_paper_kernel.h"
 
 #include <string.h>
 
@@ -435,6 +437,18 @@ MgStatus mg_conv(MgCheck *c, MgTm *a, MgTm *b, bool *equal) {
         if (!ck)
             return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
         return mg_ck_conv_typed(ck, c, a, b, equal);
+    }
+    if (t->kernel_mode == MG_KERNEL_TCALC_BINDER) {
+        MgBkState *bk = mg_bk_for_theory(t);
+        if (!bk)
+            return mg_fail(c, MG_NOMEM, "binder kernel state"), MG_NOMEM;
+        return mg_bk_conv_typed(bk, c, a, b, equal);
+    }
+    if (t->kernel_mode == MG_KERNEL_PAPER) {
+        MgPkState *pk = mg_pk_for_theory(t);
+        if (!pk)
+            return mg_fail(c, MG_NOMEM, "paper kernel state"), MG_NOMEM;
+        return mg_pk_conv_typed(pk, c, a, b, equal);
     }
     Conv v = {.c = c};
     bool r = conv_rec(&v, a, b);
@@ -1072,6 +1086,10 @@ MgStatus mg_step_lazy(MgCheck *c, MgWitness *w, MgCtx *ctx,
             mg_fail(c, MG_MALFORMED, "type application needs a type");
             break;
         }
+        if (!mg_tp_plain_wf(w->type,p[0].ctx->depth)) {
+            lazy_refuse(c,"ill-formed type argument");
+            break;
+        }
         if (w->body && w->body != q->f) {
             MgTm *stated = mg_tm_tall(s, w->body);
             if (!stated) {
@@ -1161,6 +1179,18 @@ MgStatus mg_infer_proof_lazy(MgCheck *c, MgCtx *ctx, MgPf *proof, MgTm **prop) {
         if (!ck)
             return mg_fail(c, MG_NOMEM, "compiled kernel state"), MG_NOMEM;
         return mg_ck_infer_proof(ck, c, ctx, proof, false, prop);
+    }
+    if (t->kernel_mode == MG_KERNEL_TCALC_BINDER) {
+        MgBkState *bk = mg_bk_for_theory(t);
+        if (!bk)
+            return mg_fail(c, MG_NOMEM, "binder kernel state"), MG_NOMEM;
+        return mg_bk_infer_proof(bk, c, ctx, proof, prop);
+    }
+    if (t->kernel_mode == MG_KERNEL_PAPER) {
+        MgPkState *pk = mg_pk_for_theory(t);
+        if (!pk)
+            return mg_fail(c, MG_NOMEM, "paper kernel state"), MG_NOMEM;
+        return mg_pk_infer_proof(pk, c, ctx, proof, prop);
     }
     if (!mg_ctx_formed(c, ctx))
         return c->status;

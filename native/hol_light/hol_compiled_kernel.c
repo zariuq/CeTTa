@@ -823,11 +823,11 @@ HolType *hol_ck_mk_type_in(HolCkState *ck, HolKernel *k, HolDecl *env, HolName n
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_mk_type, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res) {
@@ -879,11 +879,11 @@ HolType *hol_ck_type_subst(HolCkState *ck, HolKernel *k, const HolTyPair *p, siz
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_type_subst, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (res) {
@@ -917,11 +917,11 @@ int hol_ck_tyvars_exact(HolCkState *ck, HolKernel *k, HolType *ty, HolVec *out) 
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_tyvars, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (res) {
@@ -965,7 +965,7 @@ HolTerm *hol_ck_mk_const_in(HolCkState *ck, HolKernel *k, HolDecl *env, HolName 
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *opt = rc_call(C_hl_get_const_type, gargs);
     T *inst_ty = NULL;
     if (opt && RC_TAG_intern(opt) == C_hl_some_ty) {
@@ -979,7 +979,7 @@ HolTerm *hol_ck_mk_const_in(HolCkState *ck, HolKernel *k, HolDecl *env, HolName 
     }
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!opt || RC_TAG_intern(opt) != C_hl_some_ty) {
@@ -1025,11 +1025,11 @@ HolTerm *hol_ck_mk_const_at(HolCkState *ck, HolKernel *k, HolDecl *env, HolName 
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_mk_const_at, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res) {
@@ -1071,11 +1071,11 @@ HolTerm *hol_ck_tm_comb(HolCkState *ck, HolKernel *k, HolTerm *f, HolTerm *x) {
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_mk_comb, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res) {
@@ -1115,11 +1115,11 @@ HolTerm *hol_ck_tm_abs(HolCkState *ck, HolKernel *k, HolTerm *v, HolTerm *body) 
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_mk_abs, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res) {
@@ -1160,11 +1160,11 @@ HolType *hol_ck_type_of(HolCkState *ck, HolKernel *k, HolTerm *tm) {
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_type_of, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (res) {
@@ -1197,11 +1197,11 @@ int hol_ck_alphaorder(HolCkState *ck, HolKernel *k, HolTerm *a, HolTerm *b, int 
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_alphaorder, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (res) {
@@ -1234,11 +1234,11 @@ int hol_ck_vfree_in(HolCkState *ck, HolKernel *k, HolTerm *v, HolTerm *tm) {
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_vfree_in, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (res)
@@ -1269,11 +1269,11 @@ int hol_ck_freesin(HolCkState *ck, HolKernel *k, HolTerm *const *acc, size_t n, 
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_freesin, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (res)
@@ -1305,11 +1305,11 @@ int hol_ck_frees_exact(HolCkState *ck, HolKernel *k, HolTerm *tm, HolVec *out) {
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_frees, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (res) {
@@ -1350,11 +1350,11 @@ int hol_ck_type_vars_in_term_exact(HolCkState *ck, HolKernel *k, HolTerm *tm, Ho
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_type_vars_in_term, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (res) {
@@ -1396,7 +1396,7 @@ HolTerm *hol_ck_variant(HolCkState *ck, HolKernel *k, HolTerm *const *avoid, siz
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = NULL;
     if (v->kind == HOL_TM_VAR) {
         res = rc_call(C_hl_variant, margs);
@@ -1409,7 +1409,7 @@ HolTerm *hol_ck_variant(HolCkState *ck, HolKernel *k, HolTerm *const *avoid, siz
     }
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res) {
@@ -1456,11 +1456,11 @@ static HolTerm *hol_ck_vsubst_run(HolCkState *ck, HolKernel *k, const HolTmPair 
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_vsubst, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res || RC_TAG_symbolic(res) == C_hl_vs_bad) {
@@ -1511,11 +1511,11 @@ static HolTerm *hol_ck_inst_run(HolCkState *ck, HolKernel *k, const HolTyPair *p
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_inst, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (res) {
@@ -1563,11 +1563,11 @@ HolThm *hol_ck_REFL(HolCkState *ck, HolKernel *k, HolTerm *tm) {
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_REFL, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (res) {
@@ -1605,11 +1605,11 @@ static HolThm *hck_binary_kr(HolCkState *ck, HolKernel *k, int judgment,
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(judgment, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res) {
@@ -1665,11 +1665,11 @@ HolThm *hol_ck_ABS(HolCkState *ck, HolKernel *k, HolTerm *v, HolThm *th) {
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_ABS, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res || RC_TAG_symbolic(res) == C_hl_fail) {
@@ -1709,11 +1709,11 @@ HolThm *hol_ck_BETA(HolCkState *ck, HolKernel *k, HolTerm *tm) {
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_BETA, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res || RC_TAG_symbolic(res) == C_hl_fail) {
@@ -1750,11 +1750,11 @@ HolThm *hol_ck_ASSUME(HolCkState *ck, HolKernel *k, HolTerm *tm) {
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_ASSUME, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res || RC_TAG_symbolic(res) == C_hl_fail) {
@@ -1794,11 +1794,11 @@ HolThm *hol_ck_DEDUCT_ANTISYM_RULE(HolCkState *ck, HolKernel *k, HolThm *a, HolT
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_DEDUCT_ANTISYM_RULE, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (res) {
@@ -1835,11 +1835,11 @@ static HolThm *hol_ck_INST_TYPE_run(HolCkState *ck, HolKernel *k, const HolTyPai
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_INST_TYPE, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (res) {
@@ -1886,11 +1886,11 @@ static HolThm *hol_ck_INST_run(HolCkState *ck, HolKernel *k, const HolTmPair *p,
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_INST, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res || RC_TAG_symbolic(res) == C_hl_fail) {
@@ -1944,11 +1944,11 @@ bool hol_ck_check_new_type(HolCkState *ck, HolKernel *k, HolDecl *env, HolName n
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_new_type, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res || RC_TAG_symbolic(res) == C_hl_thy_fail) {
@@ -1987,11 +1987,11 @@ bool hol_ck_check_new_constant(HolCkState *ck, HolKernel *k, HolDecl *env, HolNa
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_new_constant, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res || RC_TAG_symbolic(res) == C_hl_thy_fail) {
@@ -2032,18 +2032,18 @@ bool hol_ck_check_new_axiom(HolCkState *ck, HolKernel *k, HolDecl *env, HolTerm 
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_new_axiom, margs);
     if (!res || RC_TAG_symbolic(res) == C_hl_thy_thm_fail) {
         ck->stats.module_ns += rc_kh_now_ns() - te1;
-        ck->stats.rule_apps += rc_kh_count_total() - r0;
+        ck->stats.rule_apps += hol_rule_applications - r0;
         ++ck->stats.calls;
         hk_fail(k, HOL_REFUSED, res ? map_reason(RC_KID_symbolic(res, 0)) : HOL_R_AXIOM_NOT_BOOL);
         goto done;
     }
     if (env->policy == HOL_AXIOMS_SEALED) {
         ck->stats.module_ns += rc_kh_now_ns() - te1;
-        ck->stats.rule_apps += rc_kh_count_total() - r0;
+        ck->stats.rule_apps += hol_rule_applications - r0;
         ++ck->stats.calls;
         hk_fail(k, HOL_POLICY, HOL_R_AXIOM_POLICY);
         goto done;
@@ -2070,7 +2070,7 @@ bool hol_ck_check_new_axiom(HolCkState *ck, HolKernel *k, HolDecl *env, HolTerm 
     }
     g_hck_cur_env = env;
     ck->stats.module_ns += rc_kh_now_ns() - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (env->policy == HOL_AXIOMS_STANDARD && auth == 0) {
@@ -2110,11 +2110,11 @@ bool hol_ck_check_new_definition(HolCkState *ck, HolKernel *k, HolDecl *env, Hol
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_new_basic_definition, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res || RC_TAG_symbolic(res) == C_hl_thy_thm_fail) {
@@ -2172,11 +2172,11 @@ bool hol_ck_check_new_type_definition(HolCkState *ck, HolKernel *k, HolDecl *env
 
     if (!hck_budget_begin(k))
         goto done;
-    uint64_t r0 = rc_kh_count_total();
+    uint64_t r0 = hol_rule_applications;
     T *res = rc_call(C_hl_new_basic_type_definition, margs);
     uint64_t tm1 = rc_kh_now_ns();
     ck->stats.module_ns += tm1 - te1;
-    ck->stats.rule_apps += rc_kh_count_total() - r0;
+    ck->stats.rule_apps += hol_rule_applications - r0;
     ++ck->stats.calls;
 
     if (!res) {

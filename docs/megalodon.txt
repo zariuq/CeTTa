@@ -9,6 +9,28 @@ collections, the rows the native tools print are the rows `megalodon -sexprinfo`
 prints, failures and exit statuses included. Checking runs no OCaml, Python or
 outside prover.
 
+
+Using a checked theory from Tier-0
+---------------------------------
+
+Import the megalodon and tcalc MeTTa libraries. Given the theory returned
+by mg:check-document, (mg:tcalc $theory) opens a session on that theory.
+(tcalc:view $session dag), (tcalc:view $session flat) and
+(tcalc:view $session frames) provide direct citations, registers and
+call/return frames over the same store.
+
+(mg:tcalc-cite $session $thm) lends an existing Megalodon theorem to the
+session. (mg:tcalc-theorem $proof) returns the original retained theorem
+object, which can go straight into mg:term-app or mg:publish. Both
+crossings check ownership and whether the theorem is still valid after
+changes to the theory. Declarations and grants use the theory's existing
+Megalodon operations. The nullary (mg:tcalc) opens an independent Egal
+session with its own starting manifest.
+
+examples/tcalc_hotg_theory.metta reads Subq_refl from a source document,
+specializes it in two views, checks its parent occurrence and publishes
+the result back into the same theory.
+
 Checking a document
 -------------------
 

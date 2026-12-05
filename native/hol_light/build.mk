@@ -22,7 +22,7 @@ HOL_COMPILED_KERNEL_DEPS = $(HOL_COMPILED_KERNEL_NAMES) \
 
 HOL_LIGHT_CORE_SRC = $(addprefix native/hol_light/,hol_core.c hol_env.c hol_gc.c hol_api.c hol_print.c hol_export.c hol_stream.c) \
 	$(HOL_COMPILED_KERNEL_SRC)
-SRC += $(HOL_LIGHT_CORE_SRC) native/hol_light/hol_cetta_module.c native/hol_light/hol_tcalc_graph.c native/kernel/proof_worker.c native/hol_light/hol_cli.c
+SRC += $(HOL_LIGHT_CORE_SRC) native/hol_light/hol_cetta_module.c native/hol_light/hol_tcalc_graph.c native/hol_light/hol_graph_store.c native/hol_light/hol_physical.c native/kernel/proof_worker.c native/hol_light/hol_cli.c
 
 .PRECIOUS: $(HOL_COMPILED_KERNEL_NAMES)
 
@@ -65,16 +65,14 @@ test-hol-light-host: $(BIN) tests/hol_light/test_host.py
 test-hol-tcalc-graph: $(BIN) tests/hol_light/test_tcalc_graph.py
 	python3 tests/hol_light/test_tcalc_graph.py --cetta "$(BIN)" --worker "$(or $(TCALC_HOL_BIN),hol_tcalc)" $(if $(filter 0,$(ENABLE_LANG_PRIME)),--language petta --language he)
 
-ifneq ($(strip $(TCALC_HOL_BIN)),)
 test-hol-light-host: test-hol-tcalc-graph
-endif
 
 HOL_LIGHT_BRIDGE_TEST_BIN = runtime/test_hol_bridge-$(BUILD_OBJ_TAG)
-HOL_LIGHT_BRIDGE_SRC = native/hol_light/hol_cetta_module.c native/hol_light/hol_tcalc_graph.c native/kernel/proof_worker.c native/hol_light/hol_cli.c \
-	src/seal.c src/native_handle.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c
+HOL_LIGHT_BRIDGE_SRC = native/hol_light/hol_cetta_module.c native/hol_light/hol_tcalc_graph.c native/hol_light/hol_graph_store.c native/hol_light/hol_physical.c native/kernel/proof_worker.c native/hol_light/hol_cli.c \
+	native/tcalc/tcalc_core.export.c src/seal.c src/native_handle.c src/u64_index.c src/gslt_u32_index_v1.c src/atom.c $(SYMBOL_STANDALONE_SRC) src/binding/frame_identity.c
 $(HOL_LIGHT_BRIDGE_TEST_BIN): tests/hol_light/test_bridge.c tests/hol_light/test_util.h $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(HOL_LIGHT_HEADERS) $(BUILD_CONFIG_HEADER)
 	@mkdir -p runtime
-	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_TEST_HOOKS -I. -Inative/hol_light -ffunction-sections -fdata-sections -Wl,--gc-sections \
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DCETTA_TEST_HOOKS -I. -Inative/hol_light -ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=hol_EQ_MP \
 		-o $@ $< $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(LDFLAGS)
 
 .PHONY: test-hol-light-bridge
@@ -83,7 +81,7 @@ test-hol-light-bridge: $(HOL_LIGHT_BRIDGE_TEST_BIN)
 
 $(HOL_LIGHT_BRIDGE_TEST_BIN)-sanitized: tests/hol_light/test_bridge.c tests/hol_light/test_util.h $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(HOL_LIGHT_HEADERS) $(BUILD_CONFIG_HEADER)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -O1 -g -DCETTA_TEST_HOOKS -I. -Inative/hol_light \
-		-ffunction-sections -fdata-sections -Wl,--gc-sections \
+		-ffunction-sections -fdata-sections -Wl,--gc-sections,--wrap=hol_EQ_MP \
 		-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer \
 		-o $@ $< $(HOL_LIGHT_CORE_SRC) $(HOL_LIGHT_BRIDGE_SRC) $(LDFLAGS)
 

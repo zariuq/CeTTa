@@ -898,7 +898,10 @@ MgStatus mg_ck_item_check_deps(MgCkState *ck, MgCheck *c, const MgItem *item,
         if (c->status == MG_OK) {
             const char *why = "refused by compiled kernel module";
             if (item->kind == MG_ITEM_PARAMETER || item->kind == MG_ITEM_DEFINITION) {
-                if (!mg_theory_name_fresh(c->env.theory, item->name, MG_NS_TERM))
+                if (id_known)
+                    why = id_ok ? "definition realization refused"
+                                : "the parameter's name is not the identity of this body";
+                else if (!mg_theory_name_fresh(c->env.theory, item->name, MG_NS_TERM))
                     why = "name is not fresh";
             } else if (item->kind == MG_ITEM_KNOWN || item->kind == MG_ITEM_HOLE) {
                 if (!mg_theory_name_fresh(c->env.theory, item->name, MG_NS_KNOWN))
@@ -1479,5 +1482,140 @@ MgStatus mg_ck_infer_proof(MgCkState *ck, MgCheck *c, MgCtx *ctx, MgPf *proof,
 done:
     ck_finish_call_locked(rc_kh_fail_msg() != NULL);
     rc_kh_unlock();
+    return status;
+}
+
+/* The nonrecursive parts of MegalodonKernel's eight LAZY rules. A recursive
+   pf.lazy premise is supplied by its retained, validated theorem occurrence.
+   All other judgments below run the generated module on its native views.
+   WhClass is a runtime value; take its native children before the next call. */
+static bool ck_lcf_true(T *v) { return v && RC_TAG_symbolic(v)==C_bool_t; }
+
+static T *ck_lcf_conclude(MgCkState *ck,MgWitness *w,MgCtx *ctx,const MgJudgment *p) {
+    T *d=RC_IMM(ctx->depth), *ts=enc_tplist(ck,ctx->terms), *hs=RC_HOST_VAL(ctx->hyps);
+    if (w->rule==MG_RULE_HYP || w->rule==MG_RULE_KNOWN) {
+        T *leaf=w->rule==MG_RULE_HYP ? RC_MK1_s_Pf(C_Pf_hyp,RC_IMM(w->index))
+                                    : RC_MK1_s_Pf(C_Pf_known,enc_name(ck,w->name));
+        return rc_call(C_pf_check_lazy,(T *[]){ck->thy_val,enc_ctx(ck,ctx),leaf});
+    }
+    if (!ck_lcf_true(rc_call(C_ctx_safe,(T *[]){enc_ctx(ck,ctx)})) ||
+        !rc_call(C_tms_formed_env,(T *[]){ck->tenv_val,d,ts,hs})) return NULL;
+    switch (w->rule) {
+    case MG_RULE_TERM_APP: {
+        T *arg=enc_tm(ck,w->arg);
+        if (!ck_lcf_true(rc_call(C_tm_prot,(T *[]){arg}))) return NULL;
+        T *wh=rc_call(C_whnf_head,(T *[]){ck->tt_val,enc_tm(ck,p[0].prop)});
+        if (!wh || RC_TAG_s_WhClass(wh)!=C_whc_all) return NULL;
+        T *domain=RC_KID_s_WhClass(wh,0), *body=RC_KID_s_WhClass(wh,1);
+        if (rc_call(C_tm_infer_env,(T *[]){ck->tenv_val,d,ts,arg})!=domain) return NULL;
+        w->type=RC_HOST_PTR(domain); w->body=RC_HOST_PTR(body);
+        return rc_call(C_tm_inst,(T *[]){RC_IMM(0),arg,body});
+    }
+    case MG_RULE_PROOF_APP: {
+        T *wh=rc_call(C_whnf_head,(T *[]){ck->tt_val,enc_tm(ck,p[0].prop)});
+        if (!wh || RC_TAG_s_WhClass(wh)!=C_whc_imp) return NULL;
+        T *domain=RC_KID_s_WhClass(wh,0), *range=RC_KID_s_WhClass(wh,1);
+        if (!ck_lcf_true(rc_call(C_conv_lazy,(T *[]){ck->tt_val,enc_tm(ck,p[1].prop),domain}))) return NULL;
+        w->domain=RC_HOST_PTR(domain);
+        return range;
+    }
+    case MG_RULE_PROOF_LAM: {
+        MgCtx *inner=p[0].ctx;
+        if (!inner->hyps || ctx->depth!=inner->depth || ctx->terms!=inner->terms ||
+            ctx->hyps!=inner->hyps->tail) return NULL;
+        T *source=enc_tm(ck,w->source), *actual=enc_tm(ck,inner->hyps->head);
+        if (!ck_lcf_true(rc_call(C_tm_prot,(T *[]){source}))) return NULL;
+        T *type=rc_call(C_tm_infer_env,(T *[]){ck->tenv_val,d,ts,source});
+        if (!type || RC_TAG_s_Tp(type)!=C_Tp_prop) return NULL;
+        /* The native LCF accepts a convertible spelling of the discharged
+           assumption. Keep the actual inner hypothesis in the result. */
+        if (source!=actual && !ck_lcf_true(rc_call(C_conv_lazy,(T *[]){ck->tt_val,source,actual}))) return NULL;
+        return RC_MK2_s_Tm(C_Tm_imp,actual,enc_tm(ck,p[0].prop));
+    }
+    case MG_RULE_TERM_LAM: {
+        T *type=enc_tp(ck,w->type);
+        if (!ck_lcf_true(rc_call(C_tp_plain,(T *[]){d,type}))) return NULL;
+        T *shifted=rc_call(C_tms_shift1,(T *[]){hs});
+        MgCtx *inner=p[0].ctx;
+        if (!shifted || inner->depth!=ctx->depth || !inner->terms ||
+            inner->terms->head!=w->type || inner->terms->tail!=ctx->terms ||
+            shifted!=RC_HOST_VAL(inner->hyps)) return NULL;
+        return RC_MK2_s_Tm(C_Tm_all,type,enc_tm(ck,p[0].prop));
+    }
+    case MG_RULE_TYPE_APP: {
+        T *type=enc_tp(ck,w->type);
+        if (!ck_lcf_true(rc_call(C_tp_plain,(T *[]){d,type}))) return NULL;
+        T *wh=rc_call(C_whnf_head,(T *[]){ck->tt_val,enc_tm(ck,p[0].prop)});
+        if (!wh || RC_TAG_s_WhClass(wh)!=C_whc_tall) return NULL;
+        T *body=RC_KID_s_WhClass(wh,0);
+        w->body=RC_HOST_PTR(body);
+        return rc_call(C_tm_tinst,(T *[]){RC_IMM(0),type,body});
+    }
+    case MG_RULE_TYPE_LAM:
+        if (ctx->terms || ctx->hyps || ctx->depth==UINT32_MAX ||
+            p[0].ctx->depth!=ctx->depth+1 || p[0].ctx->terms || p[0].ctx->hyps) return NULL;
+        return RC_MK1_s_Tm(C_Tm_typeAll,enc_tm(ck,p[0].prop));
+    default: return NULL;
+    }
+}
+
+MgStatus mg_ck_lcf_step(MgCkState *ck,MgCheck *c,MgWitness *w,MgCtx *ctx,
+                        const MgJudgment *premises,uint32_t count,MgJudgment *out) {
+    if (!ck || !c || !w || !out || !ctx || !ctx->safe || count>2 || (count && !premises))
+        return MG_MALFORMED;
+    if (w->body || w->domain || (!!w->arg != (w->rule==MG_RULE_TERM_APP)) ||
+        (!!w->source != (w->rule==MG_RULE_PROOF_LAM)) ||
+        (!!w->type != (w->rule==MG_RULE_TERM_LAM || w->rule==MG_RULE_TYPE_APP))) return MG_MALFORMED;
+
+    for (uint32_t i=0;i<count;++i)
+        if (!mg_judgment_safe(premises[i])) return MG_MALFORMED;
+    unsigned required;
+    switch (w->rule) {
+    case MG_RULE_HYP: case MG_RULE_KNOWN: required=0; break;
+    case MG_RULE_PROOF_APP: required=2; break;
+    case MG_RULE_TERM_APP: case MG_RULE_PROOF_LAM: case MG_RULE_TERM_LAM:
+    case MG_RULE_TYPE_APP: case MG_RULE_TYPE_LAM: required=1; break;
+    default: return MG_MALFORMED;
+    }
+    if (required!=count || (w->rule==MG_RULE_TERM_APP && !w->arg) ||
+        (w->rule==MG_RULE_PROOF_LAM && !w->source) ||
+        ((w->rule==MG_RULE_TERM_LAM || w->rule==MG_RULE_TYPE_APP) && !w->type)) return MG_REFUSED;
+    if (w->rule==MG_RULE_KNOWN && !mg_env_lookup_quiet(c->env,w->name,MG_NS_KNOWN)) return MG_REFUSED;
+    if ((w->rule==MG_RULE_TERM_APP || w->rule==MG_RULE_PROOF_APP || w->rule==MG_RULE_TYPE_APP) &&
+        premises[0].ctx!=ctx) return MG_REFUSED;
+    if (w->rule==MG_RULE_PROOF_APP && premises[1].ctx!=ctx) {
+        bool same=false;
+        MgStatus st=mg_ctx_conv(c,ctx,premises[1].ctx,&same);
+        if (st!=MG_OK || !same) return st==MG_OK ? MG_REFUSED : st;
+    }
+    rc_kh_lock();
+    ck_init_runtime_locked();
+    rc_kh_call_begin_locked();
+    g_ck_cur_check=c;
+    g_ck_cur_store=&c->env.theory->store;
+    g_ck_cur_item=NULL;
+    MgStatus status=MG_OK;
+    if (setjmp(rc_kh_jmp)!=0) {
+        status=ck_fail_status(c);
+    } else {
+        rc_kh_jmp_arm_locked();
+        ck_sync(ck,c->env);
+        if (!ck_budget_begin(c)) status=c->status;
+        else {
+            uint64_t before=rc_kh_count_total(), start=rc_kh_now_ns();
+            T *value=ck_lcf_conclude(ck,w,ctx,premises);
+            ck->stats.module_ns+=rc_kh_now_ns()-start;
+            ck->stats.rule_apps+=rc_kh_count_total()-before;
+            ++ck->stats.calls;
+            if (value) {
+                MgJudgment j={ctx,dec_tm(ck,&c->env.theory->store,value)};
+                if (!mg_judgment_safe(j) || !mg_witness_safe(w)) status=MG_REFUSED;
+                else *out=j;
+            } else status=c->status==MG_OK ? MG_REFUSED : c->status;
+        }
+    }
+    ck_finish_call_locked(rc_kh_fail_msg()!=NULL);
+    rc_kh_unlock();
+    if (status!=MG_OK && c->status==MG_OK) mg_fail(c,status,"local compiled proof step");
     return status;
 }

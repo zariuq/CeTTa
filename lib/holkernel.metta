@@ -295,6 +295,10 @@
 (: __cetta_lib_hol_graph-stats (-> Atom Atom))
 (= (hol:graph-stats $origin)
    (function (chain (eval (__cetta_lib_hol_graph-stats $origin)) $result (return $result))))
+(: hol:graph-physical-stats (-> %Undefined% Atom))
+(: __cetta_lib_hol_graph-physical-stats (-> Atom Atom))
+(= (hol:graph-physical-stats $origin)
+   (function (chain (eval (__cetta_lib_hol_graph-physical-stats $origin)) $result (return $result))))
 
 (: hol:graph-ports (-> %Undefined% Atom))
 (: __cetta_lib_hol_graph-ports (-> Atom Atom))

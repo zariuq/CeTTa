@@ -221,9 +221,13 @@ run_prefix "refused_bare_var_rule" "(tcalc:cek-refused \"a bare-variable rule by
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-generate \"$ctrl/refused_eval_bare_var.module\" \"\" LNil (evaluation (values \"Done\") (strict \"F\" 0)))"
 
-run_prefix "refused_step_premise" "(tcalc:cek-refused \"a module rule with a step premise beside an evaluation declaration\"" \
+run_prefix "descending_step_premise" "(tcalc:cek-generated" \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-generate \"$ctrl/refused_eval_has_step.module\" \"\" LNil (evaluation (values \"Ok\") (strict \"App\" 0)))"
+
+run_prefix "refused_nondescending_request" "(tcalc:cek-refused \"a recursive guest request must step a captured operand\"" \
+"!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
+!(tcalc:cek-generate \"$cek/NonDescendingRequest.module\" \"\" LNil (evaluation (values \"Ok\")))"
 
 run_prefix "refused_value_equation" "(tcalc:cek-refused \"an equation rewrites a declared value constructor\"" \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
@@ -241,9 +245,16 @@ run_prefix "refused_binder_strict_pos" "(tcalc:cek-refused \"a strict position h
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
 !(tcalc:cek-generate \"$cek/MultiSortLet.module\" \"\" LNil (evaluation (values \"Zero\") (strict \"Let\" 1)))"
 
-run_prefix "refused_no_value_for_strict_sort" "(tcalc:cek-refused \"no value constructor declared for a strict position's sort\"" \
+check_diff unreturning_literal_pattern '(observed no)' "$cek/MultiSortLet.module" \
+    '(evaluation (values "Zero") (strict "If" 0))' Exp \
+    '"\"If\"(\"True\",\"Zero\",\"Zero\")"' '"\"Zero\""' 4000
+
+run_prefix repeated_empty_demand '(tcalc:cek-refused "a strict constructor declared twice"' \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
-!(tcalc:cek-generate \"$cek/MultiSortLet.module\" \"\" LNil (evaluation (values \"Zero\") (strict \"If\" 0)))"
+!(tcalc:cek-generate \"$cek/MultiSortLet.module\" \"\" LNil (evaluation (values \"Zero\") (strict \"If\") (strict \"If\" 0)))"
+run_prefix unknown_empty_demand '(tcalc:cek-refused "a strict constructor the module does not declare"' \
+"!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
+!(tcalc:cek-generate \"$cek/MultiSortLet.module\" \"\" LNil (evaluation (values \"Zero\") (strict \"Missing\")))"
 
 run_prefix "refused_start_sort_outside" "(tcalc:cek-refused \"a start sort outside the CEK evaluation declaration\"" \
 "!(import! &self \"$root/lib/tcalc_gslt_cek.metta\")
@@ -526,6 +537,23 @@ for reading in raw cek; do
     run_use duplicate_capture "$reading" "$refused" '(cu:images (bvar 0) (bvar 0))' "$compound" "$original" "$identity"
     run_use outside_capture "$reading" "$refused" '(LCons (bvar 2) LNil)' "$inside1" "$original" "$identity"
 done
+
+for fixture in named_strategies focus_strategies local_strategies recursive_values publication_order relocated_fields capture_replay local_words value_root_patterns nonlinear_roots premise_value_roots; do
+    if "$bin" "$cek/$fixture.metta" > "$work/$fixture.out" &&
+       diff -u "$cek/$fixture.expected" "$work/$fixture.out"; then
+        PASS=$((PASS + 1))
+    else
+        echo "FAIL [$fixture]"
+        FAIL=$((FAIL + 1))
+    fi
+done
+
+if python3 "$cek/check_local_word_machines.py" "$bin" "$work"; then
+    PASS=$((PASS + 1))
+else
+    echo "FAIL [local strategy machines]"
+    FAIL=$((FAIL + 1))
+fi
 
 if [ "$FAIL" -ne 0 ]; then
     echo "FAIL: CEK refocusing suite ($PASS passed, $FAIL failed)"

@@ -458,12 +458,77 @@ typedef struct {
 
 #include "../rule_module/rc_kernel_mode.h"
 
-typedef RcKernelMode MgKernelMode;
-#define MG_KERNEL_COMPILED RC_KERNEL_COMPILED
-#define MG_KERNEL_NATIVE_ORACLE RC_KERNEL_NATIVE_ORACLE
-#define MG_KERNEL_DIFF RC_KERNEL_DIFF
+typedef enum {
+    MG_KERNEL_COMPILED = RC_KERNEL_COMPILED,
+    MG_KERNEL_NATIVE_ORACLE = RC_KERNEL_NATIVE_ORACLE,
+    MG_KERNEL_DIFF = RC_KERNEL_DIFF,
+    MG_KERNEL_TCALC_BINDER = 3,
+    MG_KERNEL_PAPER = 4
+} MgKernelMode;
+
+static inline const char *mg_kernel_mode_name(MgKernelMode mode) {
+    switch (mode) {
+    case MG_KERNEL_COMPILED: return "compiled";
+    case MG_KERNEL_NATIVE_ORACLE: return "native-oracle";
+    case MG_KERNEL_DIFF: return "diff";
+    case MG_KERNEL_TCALC_BINDER: return "tcalc-binder";
+    case MG_KERNEL_PAPER: return "paper";
+    }
+    return "unknown";
+}
+
+/* Parse a Megalodon kernel-mode string.  Plain "native" is intentionally rejected. */
+static inline bool mg_kernel_mode_parse_value(const char *val, MgKernelMode *out) {
+    if (!val || !out)
+        return false;
+    if (strcmp(val, "compiled") == 0) {
+        *out = MG_KERNEL_COMPILED;
+        return true;
+    }
+    if (strcmp(val, "tcalc-binder") == 0) {
+        *out = MG_KERNEL_TCALC_BINDER;
+        return true;
+    }
+    if (strcmp(val, "paper") == 0) {
+        *out = MG_KERNEL_PAPER;
+        return true;
+    }
+    if (strcmp(val, "diff") == 0) {
+        *out = MG_KERNEL_DIFF;
+        return true;
+    }
+    if (strcmp(val, "native-oracle") == 0) {
+        *out = MG_KERNEL_NATIVE_ORACLE;
+        return true;
+    }
+    return false;
+}
+
+static inline bool mg_kernel_mode_parse_flag(const char *arg, MgKernelMode *out) {
+    static const char prefix[] = "--kernel=";
+    if (!arg || strncmp(arg, prefix, sizeof(prefix) - 1u) != 0)
+        return false;
+    return mg_kernel_mode_parse_value(arg + (sizeof(prefix) - 1u), out);
+}
+
+static inline bool mg_kernel_mode_parse_env(const char *env_var, const char *tool_name,
+                                            MgKernelMode *out) {
+    if (!env_var || !out)
+        return true;
+    const char *v = getenv(env_var);
+    if (!v || !*v)
+        return true;
+    if (mg_kernel_mode_parse_value(v, out))
+        return true;
+    fprintf(stderr,
+            "%s: unknown %s='%s' (expected 'compiled', 'tcalc-binder', 'paper', 'diff', or 'native-oracle')\n",
+            tool_name ? tool_name : "kernel", env_var, v);
+    return false;
+}
 
 typedef struct MgCkState MgCkState;
+typedef struct MgBkState MgBkState;
+typedef struct MgPkState MgPkState;
 
 typedef struct {
     MgDecl *decl;
@@ -504,10 +569,14 @@ struct MgTheory {
     /* Decide theorem items by full normal forms (the reference algorithm)
      * instead of lazy conversion; both give the same verdicts. */
     bool reference_conversion;
-    /* Active checking backend: compiled MegalodonKernel.module, native oracle,
-     * or differential (both, refusing on any disagreement). */
+    /* Active checking backend: compiled MegalodonKernel.module (default),
+     * opt-in rulec --tcalc-binder / --tcalc-paper compiled binder kernels,
+     * native oracle, or differential (compiled vs native, refusing on any
+     * disagreement). */
     MgKernelMode kernel_mode;
     MgCkState *ck;
+    MgBkState *bk;
+    MgPkState *pk;
     /* Teardown: no operation may use the theory once closed. */
     bool closed;
 };

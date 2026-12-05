@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "hol_cetta_module.h"
+#include "hol_kernel.h"
 #include "hol_tcalc_graph.h"
 #include "library.h"
 #include "runtime_names.h"
@@ -62,8 +63,39 @@ static void *concurrent_checks(void *data) {
     return NULL;
 }
 
+/* A faulty issuer returns an actual theorem for a different sequent. The
+   selected Transform rule still has to protect the public theorem store. */
+static bool substitute_eq_mp;
+HolStatus __real_hol_EQ_MP(HolKernel *,HolRef,HolRef,HolRef *);
+HolStatus __wrap_hol_EQ_MP(HolKernel *k,HolRef eq,HolRef p,HolRef *out) {
+    return substitute_eq_mp ? hol_ref_dup(k,eq,out) : __real_hol_EQ_MP(k,eq,p,out);
+}
+
+static void graph_physical_result(void) {
+    const char *transport=getenv("TCALC_HOL_TRANSPORT");
+    if (transport && !strcmp(transport,"worker")) return;
+    SECTION("Transform commit checks the independent compiled result");
+    Atom *s=cetta_hol_graph_dispatch(&arena,"tcalc",(Atom *[]){sym("sealed")},1);
+    Atom *d=cetta_hol_graph_dispatch(&arena,"view",(Atom *[]){s,sym("dag")},2);
+    Atom *ty=cetta_hol_graph_dispatch(&arena,"type",(Atom *[]){s,str("bool"),atom_expr(&arena,NULL,0)},3);
+    Atom *x=cetta_hol_graph_dispatch(&arena,"var",(Atom *[]){s,str("p"),ty},3);
+    Atom *one=atom_expr(&arena,&x,1);
+    Atom *premise=cetta_hol_graph_dispatch(&arena,"infer",(Atom *[]){d,sym("ASSUME"),one},3);
+    Atom *equality=cetta_hol_graph_dispatch(&arena,"infer",(Atom *[]){d,sym("REFL"),one},3);
+    Atom *args[]={d,sym("EQ_MP"),atom_expr(&arena,(Atom *[]){equality,premise},2)};
+    substitute_eq_mp=true;
+    Atom *wrong=cetta_hol_graph_dispatch(&arena,"infer",args,3);
+    substitute_eq_mp=false;
+    Atom *counts=cetta_hol_graph_dispatch(&arena,"stats",&s,1);
+    CHECK(tag(wrong,"hol:error") && counts->kind==ATOM_EXPR && counts->expr.elems[0]->ground.ival==2);
+    Atom *right=cetta_hol_graph_dispatch(&arena,"infer",args,3);
+    Atom *concl=cetta_hol_graph_dispatch(&arena,"concl",&right,1);
+    Atom *same=cetta_hol_graph_dispatch(&arena,"same",(Atom *[]){x,concl},2);
+    CHECK(same->kind==ATOM_GROUNDED && same->ground.bval);
+}
 static void graph_root_lifetime(void) {
-    if (!getenv("TCALC_HOL_BIN")) return;
+    const char *transport=getenv("TCALC_HOL_TRANSPORT");
+    if (transport && !strcmp(transport,"worker") && !getenv("TCALC_HOL_BIN")) return;
     SECTION("managed Transform graph seal lifetime");
     Arena temporary;
     arena_init_detached(&temporary);
@@ -77,6 +109,14 @@ static void graph_root_lifetime(void) {
     Atom *z2=cetta_hol_graph_dispatch(&arena,"var",(Atom *[]){s,str("z"),ty},3);
     Atom *zid=cetta_hol_graph_dispatch(&arena,"id",&z1,1);
     Atom *p_args=atom_expr(&temporary,(Atom *[]){p},1), *q_args=atom_expr(&temporary,(Atom *[]){q},1);
+    /* A client that cannot receive the seal must not leave a theorem behind. */
+    Atom *before=cetta_hol_graph_dispatch(&temporary,"stats",&s,1);
+    cetta_seal_test_fail_allocation(1);
+    Atom *failed=cetta_hol_graph_dispatch(&temporary,"infer",(Atom *[]){v,sym("ASSUME"),q_args},3);
+    Atom *after=cetta_hol_graph_dispatch(&temporary,"stats",&s,1);
+    CHECK(tag(failed,"hol:error") && before->kind==ATOM_EXPR && before->expr.len==3 &&
+          after->kind==ATOM_EXPR && after->expr.len==3 &&
+          before->expr.elems[0]->ground.ival==after->expr.elems[0]->ground.ival);
     Atom *dead=cetta_hol_graph_dispatch(&temporary,"infer",(Atom *[]){v,sym("ASSUME"),q_args},3);
     Atom *r=cetta_hol_graph_dispatch(&temporary,"infer",(Atom *[]){v,sym("REFL"),p_args},3);
     Atom *rid=cetta_hol_graph_dispatch(&arena,"id",&r,1);
@@ -320,6 +360,7 @@ int main(int argc, char **argv) {
     }
 
     graph_root_lifetime();
+    graph_physical_result();
     arena_free(&arena);
     CHECK(live_values() == 0);
     free(host);

@@ -356,6 +356,25 @@ void read_blocks(const char *path) {
         if (*p != '(') continue;
         Sx *x = sx_read(&p);
         if (!x) continue;
+        if (sx_head(x, "sort-of")) {
+            if (x->n != 3) die("%s: (sort-of SORT CTOR)", path);
+            const char *sname = sx_str(x->v[1], "sort");
+            const char *cname = sx_str(x->v[2], "constructor");
+            int c = map_get(&ctor_map, cname);
+            if (c < 0) die("%s: sort-of: unknown constructor %s", path, cname);
+            int s = ctors[c].sort;
+            for (int s2 = 0; s2 < nsorts; s2++)
+                if (s2 != s && !strcmp(sorts[s2].name, sname))
+                    die("%s: sort-of: sort name %s already assigned to another sort", path, sname);
+            free(sorts[s].name);
+            sorts[s].name = xstrdup(sname);
+            for (size_t mi = 0; mi < sort_map.cap; mi++) free(sort_map.keys[mi]);
+            free(sort_map.keys);
+            free(sort_map.vals);
+            memset(&sort_map, 0, sizeof sort_map);
+            for (int s2 = 0; s2 < nsorts; s2++) map_put(&sort_map, sorts[s2].name, s2);
+            continue;
+        }
         if (sx_head(x, "rep")) {
             if (x->n < 3) die("%s: (rep SORT KIND PARAM...)", path);
             const char *sname = sx_str(x->v[1], "sort");

@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "mg_session.h"
+#include "mg_compiled_kernel.h"
 
 #include "mg_library.h"
 
@@ -584,11 +585,12 @@ bool mg_thm_valid_in(const MgThm *thm, MgEnv env) {
                                    (MgEnv){thm->theory, thm->rev}, env);
 }
 
-MgStatus mg_thm_step(MgTheory *theory, const MgWitness *w, MgCtx *ctx,
+static MgStatus issue_lcf(bool stated_context, MgTheory *theory, const MgWitness *w, MgCtx *ctx,
                      MgThm *const *premises, uint32_t count,
                      MgBudget *budget, const char **reason, MgThm **out) {
+    if (!out) return MG_MALFORMED;
     *out = NULL;
-    if (count > 2u)
+    if (!theory || !w || (count && !premises) || (stated_context && !ctx) || count > 2u)
         return MG_MALFORMED;
     MgEnv env = mg_theory_snapshot(theory);
     MgJudgment pj[2];
@@ -614,8 +616,24 @@ MgStatus mg_thm_step(MgTheory *theory, const MgWitness *w, MgCtx *ctx,
     MgCheck c;
     mg_check_init(&c, env, budget, NULL);
     MgJudgment concl;
-    MgStatus st = lazy ? mg_step_lazy(&c, &filled, ctx, pj, count, &concl)
-                       : mg_step(&c, &filled, ctx, pj, count, &concl);
+    MgStatus st;
+    bool minimal = !w->domain && !w->body &&
+                   (!!w->arg == (w->rule == MG_RULE_TERM_APP)) &&
+                   (!!w->source == (w->rule == MG_RULE_PROOF_LAM)) &&
+                   (!!w->type == (w->rule == MG_RULE_TERM_LAM || w->rule == MG_RULE_TYPE_APP));
+    if (stated_context && lazy && minimal && theory->kernel_mode == MG_KERNEL_COMPILED) {
+        MgCkState *ck = mg_ck_for_theory(theory);
+        st = ck ? mg_ck_lcf_step(ck,&c,&filled,ctx,pj,count,&concl) : MG_NOMEM;
+    } else if (stated_context && (!ctx || !mg_ctx_formed(&c,ctx))) {
+        st = c.status==MG_OK ? MG_REFUSED : c.status;
+    } else {
+        st = lazy ? mg_step_lazy(&c, &filled, ctx, pj, count, &concl)
+                  : mg_step(&c, &filled, ctx, pj, count, &concl);
+    }
+    if (st == MG_OK && stated_context && concl.ctx != ctx) {
+        mg_fail(&c,MG_REFUSED,"conclusion belongs to another context");
+        st = MG_REFUSED;
+    }
     if (st != MG_OK) {
         if (reason)
             *reason = c.reason;
@@ -641,6 +659,18 @@ MgStatus mg_thm_step(MgTheory *theory, const MgWitness *w, MgCtx *ctx,
     t->premise_count = count;
     *out = t;
     return MG_OK;
+}
+
+MgStatus mg_thm_step(MgTheory *theory, const MgWitness *w, MgCtx *ctx,
+                     MgThm *const *premises, uint32_t count,
+                     MgBudget *budget, const char **reason, MgThm **out) {
+    return issue_lcf(false,theory,w,ctx,premises,count,budget,reason,out);
+}
+
+MgStatus mg_thm_step_at(MgTheory *theory, const MgWitness *w, MgCtx *ctx,
+                        MgThm *const *premises, uint32_t count,
+                        MgBudget *budget, const char **reason, MgThm **out) {
+    return issue_lcf(true,theory,w,ctx,premises,count,budget,reason,out);
 }
 
 MgStatus mg_thm_check_tree(MgTheory *theory, MgCtx *ctx, MgPf *proof,

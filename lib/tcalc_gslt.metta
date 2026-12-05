@@ -293,6 +293,16 @@
      (((Ok $clauses) (Ok (gslt:append $clauses (gslt:append (gslt:search-clauses $policies $lang) (gslt:allocation-clauses $policies $lang)))))
       ($refused $refused))))
 
+; A dead root still has to be a legal source rule. Check its original binding
+; declaration and clause before a strategy erases the rule or guards it.
+(= (gslt:check-unused-rule $lang $rule)
+   (case $rule
+     (((rewrite $name $ctx $ps $l $r unreadBinding) (gslt:refusal declaredBinding $name))
+      ($source
+       (case (gslt:rule-clause (gslt:erase-rule (gslt:declare-rewrite $lang $source)))
+         (((Ok $clause) (Ok ok))
+          ((Refusal $class $name) (gslt:refusal $class $name))))))))
+
 ; ---- the checks of a search by representatives, run on the program's own clauses ----
 ; Every equation oriented by the measure; every critical pair joined: from each overlap, each
 ; equation step (in either direction, at any place, a law of collections among them) keeps the
@@ -439,8 +449,6 @@
       ((smaller $c $d) (gslt:term-vars $d (gslt:term-vars $c LNil))))))
 ; the values of a stage atom: the unknowns bound so far (the reversed accumulator, read in order)
 (= (gslt:values $acc) (gslt:list-to-tuple (gslt:reverse $acc)))
-(= (gslt:list-to-tuple LNil) ())
-(= (gslt:list-to-tuple (LCons $x $xs)) (cons-atom $x (gslt:list-to-tuple $xs)))
 (= (gslt:stage-atom $key $j $acc)
    (cons-atom (str:string->symbol (format-args "{}/{}" ($key $j))) (gslt:values $acc)))
 ; the rules of one clause: (Rules RULES) or (Unmoded KEY)

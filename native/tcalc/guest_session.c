@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "guest_session.h"
+#include "../megalodon/mg_live_guest.h"
 #include "guest_manifest.h"
 #include "../kernel/proof_worker.h"
 #include "seal.h"
@@ -176,16 +177,74 @@ static Value *get(Atom *a) {
 
 static bool control(Kind k) { return k == ROOT || k == DAG || k == FLAT || k == FRAMES; }
 
+static Session *new_session(Guest guest) {
+    Session *s = calloc(1, sizeof *s);
+    if (!s) return NULL;
+    if (pthread_mutex_init(&s->lock, NULL)) {
+        free(s);
+        return NULL;
+    }
+    atomic_init(&s->references, 1);
+    s->guest = guest;
+    return s;
+}
+
+static Atom *opened(Arena *a, Session *s) {
+    Atom *out = box(a, s, (Slot){ROOT, 0});
+    session_drop(s);
+    return out ? out : resource(a);
+}
+
+Atom *tcalc_guest_attach_mg(Arena *a, struct MgTheory *theory) {
+    Session *s = new_session(HOTG);
+    if (!s) return resource(a);
+    s->provider = mg_live_guest_provider();
+    TcGuestStatus status = mg_live_guest_open(theory, &s->owner);
+    if (status == TCG_OK) return opened(a, s);
+    session_drop(s);
+    if (status == TCG_INCOMPLETE) return resource(a);
+    if (status == TCG_REFUSED) return refused(a, "Megalodon theory");
+    return message(a, "tcalc:unavailable", "Megalodon theory unavailable");
+}
+
+Atom *tcalc_guest_cite_mg(Arena *a, Atom *origin, struct MgThm *theorem) {
+    Value *v = get(origin);
+    if (!v || !control(v->slot.kind) || v->session->provider != mg_live_guest_provider())
+        return refused(a, "expected a view of the receiving Megalodon theory");
+    Session *s = v->session;
+    pthread_mutex_lock(&s->lock);
+    Atom *out = NULL;
+    TcGuestStatus status = TCG_UNAVAILABLE;
+    if (s->owner) {
+        out = box(a, s, (Slot){PROOF, 0});
+        status = out ? mg_live_guest_import(s->owner, theorem, &get(out)->slot.id) : TCG_INCOMPLETE;
+    }
+    pthread_mutex_unlock(&s->lock);
+    if (status == TCG_OK) return out;
+    if (status == TCG_INCOMPLETE) return resource(a);
+    if (status == TCG_REFUSED) return refused(a, "Megalodon theorem unavailable in this theory");
+    return message(a, "tcalc:unavailable", "Megalodon session unavailable");
+}
+
+TcGuestStatus tcalc_guest_export_mg(Atom *proof, struct MgThm **theorem) {
+    *theorem = NULL;
+    Value *v = get(proof);
+    if (!v || v->slot.kind != PROOF || v->session->provider != mg_live_guest_provider())
+        return TCG_REFUSED;
+    Session *s = v->session;
+    pthread_mutex_lock(&s->lock);
+    TcGuestStatus status = s->owner ? mg_live_guest_export(s->owner, v->slot.id, theorem) : TCG_UNAVAILABLE;
+    pthread_mutex_unlock(&s->lock);
+    return status;
+}
+
 static Atom *open_session(Arena *a, Guest guest) {
     const char *transport = getenv("TCALC_GUEST_TRANSPORT");
     bool legacy = transport && !strcmp(transport,"worker");
     if (transport && *transport && !legacy && strcmp(transport,"native"))
         return refused(a,"unknown guest transport");
-    Session *s = calloc(1,sizeof *s);
+    Session *s = new_session(guest);
     if (!s) return resource(a);
-    if (pthread_mutex_init(&s->lock,NULL)) { free(s); return resource(a); }
-    atomic_init(&s->references,1);
-    s->guest = guest;
     TcGuestStatus status = TCG_UNAVAILABLE;
     const char *profile = guest == HOTG ? "egal" : getenv("TCALC_DK_PROFILE");
     if (!profile || !*profile) profile = "lf";
@@ -213,9 +272,7 @@ static Atom *open_session(Arena *a, Guest guest) {
         if (status == TCG_REFUSED) return refused(a,"initial guest theory");
         return message(a,"tcalc:unavailable",guest == HOTG ? "cannot open Megalodon/HOTG" : "cannot open Dedukti");
     }
-    Atom *out = box(a,s,(Slot){ROOT,0});
-    session_drop(s);
-    return out ? out : resource(a);
+    return opened(a, s);
 }
 
 static const Operation *lookup(Guest guest, Action action, const char *name) {

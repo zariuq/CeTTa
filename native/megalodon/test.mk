@@ -24,9 +24,13 @@ MEGALODON_COMPILED_KERNEL_API = mg_ck_new mg_ck_free mg_ck_for_theory mg_ck_item
 	mg_ck_item_check_deps mg_ck_check_theorem_proof mg_ck_check_theorem_proof_deps \
 	mg_ck_known_meta mg_ck_infer mg_ck_isprop mg_ck_conv \
 	mg_ck_conv_typed mg_ck_tm_nf mg_ck_tm_normalize mg_ck_infer_proof \
-	mg_ck_stats mg_ck_stats_reset mg_ck_set_timing mg_ck_dump_profile
+	mg_ck_stats mg_ck_stats_reset mg_ck_set_timing mg_ck_dump_profile mg_ck_lcf_step
 MEGALODON_COMPILED_KERNEL_DEPS = $(MEGALODON_COMPILED_KERNEL_NAMES) $(MEGALODON_ABY_DEPS) \
 	native/megalodon/mg_compiled_kernel.c native/megalodon/mg_compiled_kernel.h \
+	native/megalodon/mg_binder_kernel.c native/megalodon/mg_binder_kernel.h \
+	native/megalodon/generated/mg_binder_gen.c native/megalodon/generated/mg_binder_gen.h \
+	native/megalodon/mg_paper_kernel.c native/megalodon/mg_paper_kernel.h \
+	native/megalodon/generated/mg_paper_gen.c native/megalodon/generated/mg_paper_gen.h \
 	native/megalodon/mg_host_views.inc \
 	native/megalodon_module/generated/mgk_module.c native/megalodon_module/generated/mgk_module_ids.h \
 	native/rule_runtime/rc_rt.c native/rule_runtime/rc_rt.h \
@@ -76,6 +80,16 @@ $(addprefix $(MEGALODON_TEST_DIR)/,$(addsuffix _sanitized,$(MEGALODON_UNITS))): 
 		$(MEGALODON_TEST_DIR)/%_sanitized: tests/megalodon/%.c $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) \
 		$(MEGALODON_GSLT_READER_DEPS) $(MEGALODON_COMPILED_KERNEL_DEPS) | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_SANITIZE_CFLAGS) -I. -Inative/megalodon $< $(MEGALODON_KERNEL_SRC) -o $@
+
+# Borrowed theory handles are exercised against the ordinary Megalodon LCF.
+MG_LIVE_GUEST_TEST_SRC = tests/megalodon/test_mg_live_guest.c native/megalodon/mg_live_guest.c
+$(MEGALODON_TEST_DIR)/test_mg_live_guest: $(MG_LIVE_GUEST_TEST_SRC) $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) native/tcalc/tc_guest.h $(MEGALODON_COMPILED_KERNEL_DEPS) $(MEGALODON_GSLT_READER_DEPS) | $(MEGALODON_TEST_DIR)
+	$(CC) $(MEGALODON_TEST_CFLAGS) -I. -Inative/megalodon $(MG_LIVE_GUEST_TEST_SRC) $(MEGALODON_KERNEL_SRC) -o $@
+
+.PHONY: test-megalodon-live-guest
+test-megalodon-live-guest: $(MEGALODON_TEST_DIR)/test_mg_live_guest
+	$(MEGALODON_TEST_DIR)/test_mg_live_guest
+test-megalodon-core: test-megalodon-live-guest
 
 .PHONY: test-megalodon test-megalodon-core test-megalodon-sanitized test-megalodon-metta \
 	megalodon-tools

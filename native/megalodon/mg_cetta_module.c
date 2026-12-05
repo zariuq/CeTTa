@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "mg_cetta_module.h"
+#include "../tcalc/guest_session.h"
 
 #include "eval.h"
 #include "library.h"
@@ -2526,6 +2527,9 @@ static bool op_check_document(const Call *c) {
         } else if (strcmp(name, "aby-mode") == 0 && text_arg(o->expr.elems[1], val, sizeof val)) {
             if (!mg_aby_mode_parse_value(val, &j.options.aby_mode))
                 return raise_kind(c, "MegalodonMalformed", "unknown aby-mode (gslt, diff, native-oracle)");
+        } else if (strcmp(name, "kernel-mode") == 0 && text_arg(o->expr.elems[1], val, sizeof val)) {
+            if (!mg_kernel_mode_parse_value(val, &j.options.kernel_mode))
+                return raise_kind(c, "MegalodonMalformed", "unknown kernel-mode (compiled, tcalc-binder, paper, diff, native-oracle)");
         } else {
             return invalid(c, usage);
         }
@@ -2660,7 +2664,35 @@ static bool op_type_binder(const Call *c) { return op_binder(c, 2); }
 static bool op_import_sexpr(const Call *c) { return op_import(c, false); }
 static bool op_load_library(const Call *c) { return op_import(c, true); }
 
+/* These calls share the owning theory's checked theorem objects across the
+   Megalodon and Tier-0 brands. The native caller still validates both seals. */
+static bool op_tcalc(const Call *c) {
+    MgTheory *t = c->nargs == 1u ? theory_of(c->args[0]) : NULL;
+    if (!t) return invalid(c, "(mg:tcalc THEORY)");
+    return value(c, tcalc_guest_attach_mg(c->a, t));
+}
+
+static bool op_tcalc_cite(const Call *c) {
+    if (c->nargs != 2u) return invalid(c, "(mg:tcalc-cite SESSION THEOREM)");
+    MgThm *thm = theorem_of(c->args[1]);
+    if (!thm) return not_theorem(c);
+    return value(c, tcalc_guest_cite_mg(c->a, c->args[0], thm));
+}
+
+static bool op_tcalc_theorem(const Call *c) {
+    if (c->nargs != 1u) return invalid(c, "(mg:tcalc-theorem PROOF)");
+    MgThm *thm = NULL;
+    switch (tcalc_guest_export_mg(c->args[0], &thm)) {
+    case TCG_OK: return theorem_value(c, thm);
+    case TCG_INCOMPLETE: return outcome(c, MG_CAPACITY, "theorem export resource limit");
+    case TCG_UNAVAILABLE: return outcome(c, MG_CAPACITY, "Megalodon session unavailable");
+    case TCG_REFUSED: return outcome(c, MG_REFUSED, "expected a live proof of the receiving theory");
+    }
+    return invalid(c, "(mg:tcalc-theorem PROOF)");
+}
+
 static const OpEntry g_ops[] = {
+    {"tcalc", op_tcalc}, {"tcalc-cite", op_tcalc_cite}, {"tcalc-theorem", op_tcalc_theorem},
     {"gslt-tokens", op_gslt_tokens},
     {"gslt-items", op_gslt_items},
     {"check-document", op_check_document},

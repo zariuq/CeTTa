@@ -22,6 +22,11 @@ int rulec_main(int argc, char **argv) {
         return 0;
     }
     const char *wire = NULL, *census = NULL, *census_tsv = NULL, *dag = NULL, *emit = NULL, *emit_h = NULL;
+    const char *emit_wire = NULL;
+    const char *binder_inputs[16]; int nbinder_inputs = 0;
+    const char *binder_rt = NULL;
+    const char *emit_flat_tcalc = NULL, *emit_bindings = NULL;
+    bool input_tcalc = false, input_tcalc_binder = false, input_tcalc_paper = false;
     const char *tcalc_step = NULL, *emit_tcalc = NULL;
     const char *native_sorts[16]; int nns = 0;
     const char *native_op_specs[64]; int nos = 0;
@@ -32,6 +37,13 @@ int rulec_main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--dag") && i + 1 < argc) dag = argv[++i];
         else if (!strcmp(argv[i], "--emit") && i + 1 < argc) emit = argv[++i];
         else if (!strcmp(argv[i], "--emit-h") && i + 1 < argc) emit_h = argv[++i];
+        else if (!strcmp(argv[i], "--emit-wire") && i + 1 < argc) emit_wire = argv[++i];
+        else if (!strcmp(argv[i], "--tcalc")) input_tcalc = true;
+        else if (!strcmp(argv[i], "--tcalc-binder")) input_tcalc_binder = true;
+        else if (!strcmp(argv[i], "--tcalc-paper")) input_tcalc_paper = true;
+        else if (!strcmp(argv[i], "--emit-flat-tcalc") && i + 1 < argc) emit_flat_tcalc = argv[++i];
+        else if (!strcmp(argv[i], "--emit-bindings") && i + 1 < argc) emit_bindings = argv[++i];
+        else if (!strcmp(argv[i], "--binder-rt") && i + 1 < argc) binder_rt = argv[++i];
         else if (!strcmp(argv[i], "--emit-tcalc-step") && i + 2 < argc) {
             tcalc_step = argv[++i];
             emit_tcalc = argv[++i];
@@ -58,15 +70,33 @@ int rulec_main(int argc, char **argv) {
                 *eq = 0;
                 layer_name[nlayers] = t; layer_first[nlayers++] = eq + 1;
             }
-        } else if (argv[i][0] != '-' && !wire) wire = argv[i];
+        } else if (argv[i][0] != '-') {
+            if (!wire) wire = argv[i];
+            if (nbinder_inputs < 16) binder_inputs[nbinder_inputs++] = argv[i];
+            else die("too many input files");
+        }
         else die("usage: rulec WIRE [--emit-tcalc-catalogue FILE | --emit-tcalc-native ENTRY FILE] or rulec WIRE [--census F] [--census-tsv F] [--dag F] [--emit F.c] [--emit-h F.h] [--emit-tcalc-step JUDGMENT FILE] [--layers L=label,...] [--safepoint J] [--functional] [--native-sort S=kind(...)] [--native-op J=fn[:why]]");
     }
+    if (input_tcalc_paper) {
+        if (!wire || nbinder_inputs != 1) die("tcalc-paper: expected exactly one input file");
+        compile_tcalc_paper(wire, emit_flat_tcalc, emit_bindings, emit, emit_h, binder_rt);
+        rulec_die_jump = NULL;
+        return 0;
+    }
+    if (input_tcalc_binder) {
+        compile_tcalc_binder(binder_inputs, nbinder_inputs, blocks_file, emit, emit_h, binder_rt);
+        rulec_die_jump = NULL;
+        return 0;
+    }
     if (!wire) die("no wire file");
-    load_wire(wire);
+    if (nbinder_inputs > 1) die("multiple input files require --tcalc-binder");
+    if (input_tcalc) load_tcalc_demand(wire);
+    else load_wire(wire);
     flatten_calls();
     check_heads();
     for (int i = 0; i < nns; i++) parse_native_sort(native_sorts[i]);
     if (blocks_file) read_blocks(blocks_file);
+    if (emit_wire) write_wire_file(emit_wire);
     check_rules();
     if (nerrors) { fprintf(stderr, "rulec: %d check failures; nothing emitted\n", nerrors); rulec_die_jump = NULL; return 1; }
     check_reps();

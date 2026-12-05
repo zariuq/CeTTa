@@ -26,6 +26,14 @@ rm -rf "$STAGE"
 mkdir -p "$WORK" "$SG"
 $CC -O2 -o "$WORK/rulec" "$ROOT"/tools/rulec/compiler/*.c
 $CC -O2 -o "$WORK/rulec_validate" "$ROOT/tools/rulec/rulec_validate.c"
+# Both readers start from exactly the same bytes, even if the authored file
+# changes while the compiled and Transform presentations are being generated.
+cp "$MODULE" "$STAGE/MegalodonKernel.module"
+MODULE="$STAGE/MegalodonKernel.module"
+printf '!(import! &self "%s")\n!(tcalc:module-write "%s" "Kernel" "%s")\n' \
+  "$ROOT/lib/tcalc_modules.metta" "$MODULE" "$STAGE/kernel.tcalc" > "$WORK/transform.metta"
+"$CETTA" "$WORK/transform.metta" > "$WORK/transform.out"
+test -s "$STAGE/kernel.tcalc" || { cat "$WORK/transform.out" >&2; exit 1; }
 printf '!(import! &self "%s")\n!(wire:dump "%s" "Kernel")\n' "$ROOT/tools/rulec/dump_wire.metta" "$MODULE" > "$WORK/dump.metta"
 "$CETTA" "$WORK/dump.metta" | grep '^(' > "$WORK/MegalodonKernel.wire"
 SHA=$(sha256sum "$MODULE" | cut -d' ' -f1)
@@ -43,5 +51,7 @@ sh "$ROOT/tools/rulec/instance_names.sh" "$STAGE/native/megalodon_module/mgm_ins
 # the core rows with the module's digest: the build regenerates the rulec outputs from them (build.mk)
 { echo "; source-digest $SHA"; cat "$WORK/MegalodonKernel.wire"; } > "$SG/MegalodonKernel.wire"
 cp "$SG/mgk_module.c" "$SG/mgk_module_ids.h" "$SG/mgk_instance_names.h" "$SG/MegalodonKernel.dag" "$SG/census.txt" "$SG/MegalodonKernel.wire" "$GEN/"
+{ echo "; source-digest $SHA"; cat "$STAGE/kernel.tcalc"; } > "$STAGE/MegalodonKernel.tcalc"
+sh "$ROOT/tools/generated_artifact.sh" publish "$STAGE/MegalodonKernel.tcalc" "$ROOT/tests/tcalc/modules/megalodon_kernel.tcalc"
 rm -rf "$STAGE"
 echo "regenerated $GEN from module SHA-256 $SHA"

@@ -891,6 +891,8 @@ MEGALODON_SRC = native/megalodon/mg_store.c native/megalodon/mg_ops.c \
 	native/megalodon/mg_upstream.c native/megalodon/mg_elab.c \
 	native/megalodon/mg_proof.c native/megalodon/mg_type_megaauto.c \
 	native/megalodon/mg_aby.c native/megalodon/mg_run.c \
+	native/megalodon/mg_binder_kernel.c \
+	native/megalodon/mg_paper_kernel.c \
 	native/rule_module/rc_hole_ledger.c \
 	native/megalodon/mg_atom.c native/megalodon/mg_cetta_module.c
 SRC += $(MEGALODON_SRC)

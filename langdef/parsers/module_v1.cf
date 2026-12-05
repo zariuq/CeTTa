@@ -14,6 +14,41 @@ token QuotedName '«' (char - ["»"])* '»' ;
 
 MFile . ModuleFile ::= [Import] "Module" Ident "{" [TheoryDecl] Entry "}" ;
 
+
+-- Strategy declarations belong to the module, alongside its theories. Alphabetic
+-- keywords are checked in their declaration positions so they remain guest names.
+MFileAttached . ModuleFile ::= [Import] "Module" Ident "{" [TheoryDecl] AttachedStrategy [AttachedStrategy] Entry "}" ;
+terminator AttachedStrategy "" ;
+LocalStrategy . AttachedStrategy ::= Ident StrategyName Ident TheoryPath "{" Ident "{" [ValueHead] "}" Ident "{" [StrategyDirective] "}" "}" ;
+NormalWords . AttachedStrategy ::= Ident StrategyName Ident TheoryPath "{" [LocalWordRow] "}" ;
+ValuedWords . AttachedStrategy ::= Ident StrategyName Ident TheoryPath "{" Ident "{" [ValueHead] "}" [LocalWordRow] "}" ;
+LocalWord . LocalWordRow ::= StrategyName ":" [LocalWordItem] ;
+terminator LocalWordRow ";" ;
+PlainVisit . LocalVisit ::= StrategyName ;
+UsingVisit . LocalVisit ::= StrategyName "@" StrategyName ;
+WordVisit . LocalWordItem ::= LocalVisit ;
+WordGuard . LocalWordItem ::= LocalVisit Ident StrategyName Ident StrategyName ;
+separator LocalWordItem "," ;
+Identifier . StrategyName ::= Ident ;
+QuotedIdentifier . StrategyName ::= QuotedName ;
+TheoryName . TheoryPath ::= [StrategyName] ;
+separator nonempty StrategyName "." ;
+NullaryValue . ValueHead ::= StrategyName ;
+HeadValue . ValueHead ::= StrategyName "(" [Wild] ")" ;
+terminator ValueHead ";" ;
+Wildcard . Wild ::= "_" ;
+LocalRequired . Wild ::= Ident ;
+separator nonempty Wild "," ;
+LocalSeq . StrategyDirective ::= Ident StrategyName "(" [Selector] ")" ;
+Context . StrategyDirective ::= StrategyName "(" [ContextMark] ")" ;
+terminator StrategyDirective ";" ;
+FieldName . Selector ::= StrategyName ;
+separator Selector "," ;
+Hole . ContextMark ::= "■" ;
+LocalGuard . ContextMark ::= Ident ;
+AnyField . ContextMark ::= "_" ;
+separator ContextMark "," ;
+
 MImport . Import ::= "import" String "as" Ident ;
 terminator Import "" ;
 

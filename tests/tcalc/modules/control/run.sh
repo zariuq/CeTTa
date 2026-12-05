@@ -292,10 +292,10 @@ run_expr ref_eval_dup_values \
     "(tcalc:control-generate \"$lambda\" \"\" LNil (evaluation (values \"Lam\") (values \"Ok\") (strict \"App\" 0)))" \
     '(tcalc:control-refused "an evaluation declaration repeats (values ...)" *)'
 
-# An empty value set is meaningful. This particular strict rule requires Lam to be a value.
-run_expr ref_eval_strict_head_outside_empty_values \
-    "(tcalc:control-generate \"$lambda\" \"\" LNil (evaluation (values) (strict \"App\" 0)))" \
-    '(tcalc:control-refused "a strict operand whose pattern head is not a declared value" *)'
+# Without a Term value the function can still step, but the strict beta rule cannot fire.
+run_expr unreturning_function_keeps_context \
+    "(let (tcalc:control-generated \$l \$c \$rs \$n) (tcalc:control-generate \"$lambda\" \"\" LNil (evaluation (values) (strict \"App\" 0))) \$rs)" \
+    '(LCons "App/eval0" LNil)'
 
 guards="$here/ValueGuards.module"
 three='(evaluation (values "A" "B") (strict "Three" 0 1 2))'

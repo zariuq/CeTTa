@@ -79,6 +79,7 @@ int main(int argc, char **argv) {
     for (int fi = 5; fi < argc; fi++) {
         FILE *f = fopen(argv[fi], "r");
         if (!f) { perror(argv[fi]); return 2; }
+        int initial_calls = calls;
         for (int i = 1; i < nnode; i++) { free(node[i].ctor); free(node[i].kid); free(node[i].text); }
         nnode = 1;   /* node ids start at 1; slot 0 is never used */
         for (int i = 0; i < nrel; i++) { free(rel[i].name); free(rel[i].ids); }
@@ -159,9 +160,14 @@ int main(int argc, char **argv) {
             }
         }
         free(line);
+        if (ferror(f)) { perror(argv[fi]); fclose(f); return 2; }
         fclose(f);
+        if (initial_calls == calls) {
+            fprintf(stderr, "cap_tcalc: no calls to compare in %s\n", argv[fi]);
+            return 2;
+        }
     }
     printf("%s: calls %d: agree %d, differ %d, several values %d, unfinished %d; captured errors %d\n",
            name, calls, agree, differ, several, unfinished, errors);
-    return differ || several || unfinished;
+    return differ || several || unfinished || errors;
 }
