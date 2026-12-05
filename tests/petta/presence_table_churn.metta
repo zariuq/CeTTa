@@ -1,6 +1,6 @@
 ; A set over ids far into a large universe keeps its keys as a table: adds,
 ; removals that shift later keys back, re-adds and duplicates answer as a set.
-(= (pad $n) (if (== $n 0) done (let $u (add-atom &self (pad-row $n)) (pad (- $n 1)))))
+(= (pad $n) (if (== $n 0) done (let $u (add-atom &self (pad-atom $n)) (pad (- $n 1)))))
 !(pad 20000)
 !(bind! &s (new-space set))
 (= (fill $i $n) (if (> $i $n) done (let $u (add-atom &s (r $i)) (fill (+ $i 1) $n))))

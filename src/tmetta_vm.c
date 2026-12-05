@@ -2121,15 +2121,15 @@ static bool prepare_match(TmMachine *machine, TmBranch *branch,
     for (CettaIndex index = 0; ok; ++index) {
         Atom *stored = NULL;
         if (borrowed) {
-            SpaceMatchScanRow read;
-            SpaceMatchScanStep next = space_match_scan_next_row(&scan, &read);
+            SpaceMatchScanOccurrence read;
+            SpaceMatchScanStep next = space_match_scan_next_occurrence(&scan, &read);
             if (next == SPACE_MATCH_SCAN_END) break;
-            if (next != SPACE_MATCH_SCAN_ROW) {
+            if (next != SPACE_MATCH_SCAN_OCCURRENCE) {
                 machine->episode.completion = CETTA_EVAL_INCOMPLETE_INVALIDATED;
                 ok = false;
                 break;
             }
-            stored = space_match_scan_row_stored(&scan, read);
+            stored = space_match_scan_occurrence_stored(&scan, read);
         } else {
             if (index == length) break;
             stored = space_view_get_at64(space, index);

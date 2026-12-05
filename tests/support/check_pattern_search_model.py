@@ -18,7 +18,7 @@ binary = str(args.binary.resolve())
 corpus = json.loads(args.corpus.read_text())
 assert corpus["schema"] == 1
 cases = corpus["cases"]
-assert {row["mode"] for row in cases} == {"match%", "%match", "variant"}
+assert {case["mode"] for case in cases} == {"match%", "%match", "variant"}
 
 
 def alpha(text):
@@ -66,10 +66,10 @@ for language in ("he", "petta"):
             # A nonmatching anchor creates an empty PeTTa named space as well.
             # It occupies position zero in both dialects.
             source += "!(add-atom &oracle pat:oracle-anchor)\n"
-            source += "".join(f"!(add-atom &oracle {row})\n" for row in case["rows"])
-            source += ("!(collapse (let (pat:hit $rows $w) "
+            source += "".join(f"!(add-atom &oracle {atom})\n" for atom in case["atoms"])
+            source += ("!(collapse (let (pat:hit $atoms $w) "
                        f"(pat:query &oracle {case['mode']} (, {patterns})) "
-                       f"(pat:observed $rows (pat:apply $w (patterns {patterns})))))")
+                       f"(pat:observed $atoms (pat:apply $w (patterns {patterns})))))")
             result = subprocess.run([binary, "--lang", language, "--profile", "extended", "-e", source],
                                     env=env, text=True, capture_output=True, timeout=45)
             assert result.returncode == 0 and not result.stderr and "Error" not in result.stdout, (
@@ -85,6 +85,6 @@ for language in ("he", "petta"):
 # An occurrence list and its aliases are part of the observation, not noise.
 assert alpha("(p $x $x)") != alpha("(p $x $y)")
 assert alpha("(p $x $y $x)") != alpha("(p $x $y $y)")
-assert ["(row 1 a)", "(row 2 a)"] != ["(row 1 a)"]
-assert ["(row 1 a)", "(row 2 b)"] != ["(row 2 b)", "(row 1 a)"]
+assert ["(atom 1 a)", "(atom 2 a)"] != ["(atom 1 a)"]
+assert ["(atom 1 a)", "(atom 2 b)"] != ["(atom 2 b)", "(atom 1 a)"]
 print(f"PASS: {checked} native/reference joins and {observed_hits} exact ordered hit observations")

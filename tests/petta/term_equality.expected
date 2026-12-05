@@ -17,6 +17,10 @@ true
 (nan-left ())
 true
 true
+(nan-remove true)
+(nan-removed ())
+true
+true
 true
 true
 true

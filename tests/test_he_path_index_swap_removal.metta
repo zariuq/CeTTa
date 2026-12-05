@@ -1,5 +1,5 @@
-; Position indexes follow unordered removal: the removed row leaves its
-; posting and the last row moves to its place; every other row still
+; Position indexes follow unordered removal: the removed atom leaves its
+; posting and the last atom moves to its place; every other atom still
 ; answers, once.
 (k a 1)
 (k b 2)
@@ -13,15 +13,15 @@
 (k h 1)
 !(let $answers (collapse (match &self (k $x 1) $x)) (sort-atom $answers))
 !(let $answers (collapse (match &self (k $x 2) $x)) (sort-atom $answers))
-; Remove from the middle: the last row moves.
+; Remove from the middle: the last atom moves.
 !(remove-atom &self (k c 1))
 !(let $answers (collapse (match &self (k $x 1) $x)) (sort-atom $answers))
-; Empty a key, then give it a row again.
+; Empty a key, then give it an atom again.
 !(remove-atom &self (k d 3))
 !(collapse (match &self (k $x 3) $x))
 !(add-atom &self (k d2 3))
 !(let $answers (collapse (match &self (k $x 3) $x)) (sort-atom $answers))
-; Remove the last row itself, and an open row.
+; Remove the last atom itself, and an open atom.
 !(remove-atom &self (k d2 3))
 !(remove-atom &self (k open $v))
 !(let $answers (collapse (match &self (k $x 1) $x)) (sort-atom $answers))

@@ -13,7 +13,7 @@
  * Implements the Lean-proved contract in
  * Mettapedia.GSLT.Contracts.ScopedAliasDispatch and
  * Mettapedia.GSLT.Contracts.LiveTheoryProjections:
- *   - `(=e lhs rhs)` rows remain stored as ordinary raw atoms in the Space.
+ *   - `(=e lhs rhs)` atoms remain stored as ordinary raw atoms in the Space.
  *   - Active-equation emptiness is read from the compiled alias table
  *     (`active_edge_count > 0`), never from `equational_revision == 0`
  *     (`empty_after_edit`: install+remove leaves empty content at revision 2).
@@ -28,7 +28,7 @@ struct SpaceAliasTable;
 
 void space_alias_table_free(struct SpaceAliasTable *table);
 
-/* Process-wide counter incremented only when an `=e` row (or opaque external
+/* Process-wide counter incremented only when an `=e` atom (or opaque external
  * backend write) is published.  While zero, every Space in the process is
  * guaranteed free of `=e` aliases, collapsing all alias guards to one branch. */
 extern _Atomic uint64_t cetta_space_global_equational_epoch;

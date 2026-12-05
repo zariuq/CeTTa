@@ -7,7 +7,7 @@ are, so every relation stays a relation, and removes them; collecting at
 every safe point, its last collection finds at most 64 live entries more
 than a program that computes the same integers and stores nothing (a
 relation holding every id it had seen kept 20,039 more).  With relations
-off, rows hold the same facts, and the two programs must agree as well, or
+off, atoms hold the same facts, and the two programs must agree as well, or
 the comparison measures nothing.
 
 Usage: check_relation_release.py CETTA

@@ -21,7 +21,7 @@
          (case (ic-guided:uncons (cdr-atom $forests))
            (((IC:Columns $heads $tails)
              (IC:Columns (cons-atom (car-atom $first) $heads) (cons-atom (cdr-atom $first) $tails)))
-            ($empty-row IC:None)))))))
+            ($empty-atom IC:None)))))))
 
 (= (ic-guided:term $signature $role $sort $depth (IC:HoleState $position $holes) $environment $sources)
    (if (< $position 9223372036854775807)

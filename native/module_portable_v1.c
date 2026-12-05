@@ -14,11 +14,11 @@ static Atom *field(Atom *record, const char *key) {
     if (!record || record->kind != ATOM_EXPR || !record->expr.len || !atom_is_symbol(record->expr.elems[0], "Record")) return NULL;
     Atom *found = NULL;
     for (CettaExprIndex i = 1; i < record->expr.len; ++i) {
-        Atom *row = record->expr.elems[i];
-        if (!module_form_v1(row, "Field", 2u)) return NULL;
-        if (string_is(row->expr.elems[1], key)) {
+        Atom *atom = record->expr.elems[i];
+        if (!module_form_v1(atom, "Field", 2u)) return NULL;
+        if (string_is(atom->expr.elems[1], key)) {
             if (found) return NULL;
-            found = row->expr.elems[2];
+            found = atom->expr.elems[2];
         }
     }
     return found;
@@ -33,9 +33,9 @@ static bool record_keys(Atom *record, const char *const *keys, size_t n) {
 
 static bool declares_envelope(Atom *record) {
     for (CettaExprIndex i = 1; i < record->expr.len; ++i) {
-        Atom *row = record->expr.elems[i];
-        if (module_form_v1(row, "Field", 2u) && string_is(row->expr.elems[1], "mettail") &&
-            string_is(row->expr.elems[2], "module/1")) return true;
+        Atom *atom = record->expr.elems[i];
+        if (module_form_v1(atom, "Field", 2u) && string_is(atom->expr.elems[1], "mettail") &&
+            string_is(atom->expr.elems[2], "module/1")) return true;
     }
     return false;
 }
@@ -49,12 +49,12 @@ static Atom *observed_field(Arena *arena, Atom *record, Atom *name) {
         return atom_symbol(arena, "ModuleValueMalformedV1");
     Atom *found = NULL;
     for (CettaExprIndex i = 1; i < record->expr.len; ++i) {
-        Atom *row = record->expr.elems[i];
-        if (!module_form_v1(row, "Field", 2u) || !text(row->expr.elems[1]))
+        Atom *atom = record->expr.elems[i];
+        if (!module_form_v1(atom, "Field", 2u) || !text(atom->expr.elems[1]))
             return atom_symbol(arena, "ModuleValueMalformedV1");
-        if (atom_eq(row->expr.elems[1], name)) {
+        if (atom_eq(atom->expr.elems[1], name)) {
             if (found) return atom_symbol(arena, "ModuleValueMalformedV1");
-            found = row->expr.elems[2];
+            found = atom->expr.elems[2];
         }
     }
     if (!found) return atom_symbol(arena, "ModuleValueAbsentV1");
@@ -336,7 +336,7 @@ static Atom *envelope_lists(Arena *a, Atom *record, Atom *deps, Atom *exports) {
 bool module_portable_occurrences_v1(Arena *a, Atom *m, uint32_t limit,
                                     Atom **out, Atom **refusal) {
     ModuleWorkV1 w = {.arena = a, .remaining = limit};
-    ModuleValuesV1 rows = {0};
+    ModuleValuesV1 entries = {0};
     *out = NULL; *refusal = NULL;
     if (!module_form_v1(m, "ModulePortableValueV1", 2u) || !text(m->expr.elems[1])) goto bad;
     Atom *record = m->expr.elems[2], *owner = field(record, "name");
@@ -346,22 +346,22 @@ bool module_portable_occurrences_v1(Arena *a, Atom *m, uint32_t limit,
     Atom *shape = envelope_lists(a, record, empty, empty);
     Atom *header = module_make_v1(a, "ModulePortableValueV1", (Atom *[]){m->expr.elems[1], shape}, 2u);
     Atom *at = module_make_v1(a, "module:at", NULL, 0u);
-    if (!module_push_v1(&w, &rows, module_make_v1(a, owner->ground.sval, (Atom *[]){at, header}, 2u))) goto bad;
+    if (!module_push_v1(&w, &entries, module_make_v1(a, owner->ground.sval, (Atom *[]){at, header}, 2u))) goto bad;
     const char *keys[] = {"dependencies", "exports"};
     for (size_t k = 0; k < 2; ++k) {
         Atom *list = field(record, keys[k]);
         for (CettaExprIndex i = 1u; i < list->expr.len; ++i) {
             Atom *coord = module_make_v1(a, "module:at",
                 (Atom *[]){atom_string(a, keys[k]), atom_int(a, i - 1u)}, 2u);
-            if (!module_push_v1(&w, &rows, module_make_v1(a, owner->ground.sval,
+            if (!module_push_v1(&w, &entries, module_make_v1(a, owner->ground.sval,
                     (Atom *[]){coord, list->expr.elems[i]}, 2u))) goto bad;
         }
     }
-    *out = atom_expr(a, rows.items, (CettaExprLen)rows.len);
-    module_clear_v1(&rows);
+    *out = atom_expr(a, entries.items, (CettaExprLen)entries.len);
+    module_clear_v1(&entries);
     return *out != NULL;
 bad:
-    module_clear_v1(&rows);
+    module_clear_v1(&entries);
     module_fail_v1(&w, "module-declarations", "Expected a named portable module envelope.");
     *refusal = w.refusal;
     return false;
@@ -376,19 +376,19 @@ bool module_portable_from_occurrences_v1(Arena *a, Atom *owner, Atom *const *ato
     *out = NULL; *refusal = NULL;
     if (!identifier(owner)) goto bad;
     for (size_t i = 0; i < count; ++i) {
-        Atom *row = atoms[i];
-        if (!sequence(row, owner->ground.sval) || row->expr.len < 2u) continue;
-        Atom *coord = row->expr.elems[1];
+        Atom *atom = atoms[i];
+        if (!sequence(atom, owner->ground.sval) || atom->expr.len < 2u) continue;
+        Atom *coord = atom->expr.elems[1];
         if (!sequence(coord, "module:at")) continue;
-        if (row->expr.len != 3u || !module_spend_v1(&w)) goto bad;
+        if (atom->expr.len != 3u || !module_spend_v1(&w)) goto bad;
         if (coord->expr.len == 1u) {
-            if (root && !atom_eq(root, row->expr.elems[2])) goto bad;
-            root = row->expr.elems[2];
+            if (root && !atom_eq(root, atom->expr.elems[2])) goto bad;
+            root = atom->expr.elems[2];
         } else {
             if (coord->expr.len != 3u) goto bad;
             size_t k = string_is(coord->expr.elems[1], "dependencies") ? 0u :
                        string_is(coord->expr.elems[1], "exports") ? 1u : 2u;
-            if (k == 2u || !module_push_v1(&w, &groups[k], row)) goto bad;
+            if (k == 2u || !module_push_v1(&w, &groups[k], atom)) goto bad;
         }
     }
     if (!module_form_v1(root, "ModulePortableValueV1", 2u) || !text(root->expr.elems[1])) goto bad;
@@ -404,11 +404,11 @@ bool module_portable_from_occurrences_v1(Arena *a, Atom *owner, Atom *const *ato
         if (n && !items) goto bad;
         size_t width = 0u;
         for (size_t i = 0; i < n; ++i) {
-            Atom *row = groups[k].items[i], *index = row->expr.elems[1]->expr.elems[2];
+            Atom *atom = groups[k].items[i], *index = atom->expr.elems[1]->expr.elems[2];
             if (index->kind != ATOM_GROUNDED || index->ground.gkind != GV_INT ||
                 index->ground.ival < 0 || (uint64_t)index->ground.ival >= n) { free(items); goto bad; }
             size_t pos = (size_t)index->ground.ival;
-            Atom *value = row->expr.elems[2];
+            Atom *value = atom->expr.elems[2];
             if (items[pos] && !atom_eq(items[pos], value)) { free(items); goto bad; }
             items[pos] = value;
             if (pos >= width) width = pos + 1u;

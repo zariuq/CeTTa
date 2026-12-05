@@ -891,7 +891,7 @@ static Atom *eval_work_take(Space *space, Arena *a, Atom *call,
     return atom_expr(a, parts, 3u);
 }
 
-/* A constant scalar template produces one answer per matching row in both
+/* A constant scalar template produces one answer per matching atom in both
  * dialects. In particular, neither an open template nor a callable tree is
  * admitted by this law. The general producer interprets those templates. */
 static bool eval_work_factor_count_source(EvalWork *work,

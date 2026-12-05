@@ -1,0 +1,86 @@
+true
+true
+(part:at (pair seed seed) (1))
+true
+true
+(found)
+true
+(found found found)
+red
+(pair seed (box red))
+((pair seed (box red)) (pair seed (box blue)))
+1
+(Error (part:at (pair seed seed) (3)) "no part at the path")
+(Error (part:at (pair seed seed) (1 1)) "no part at the path")
+(Error (part:at (pair seed seed) (0)) "no part at the path")
+(Error (part:at (pair seed seed) x) "a path is a list of positions")
+(Error (part:replace (pair seed seed) (3) blue) "no part at the path")
+(refused "the path steps into a part kept whole")
+2
+1
+true
+true
+true
+(((pair seed seed) (1)) ((pair seed seed) (2)))
+(((vec 1 1.0) (1)))
+((vec 1 1.0))
+1099511627776
+(overflow "more paths than 64 bits count")
+true
+true
+true
+((pair seed seed) (box (pair seed red)))
+((box (pair seed red)))
+true
+((box (pair seed red)) (seed))
+((box (pair seed red)))
+((pair grown red))
+((box (pair grown red)) (seed))
+()
+((box (pair grown red)))
+true
+((twig seed))
+true
+true
+true
+(blue red)
+((first) (pair blue red) (last))
+((green ((pair blue red) (2))))
+((first) (pair blue (green ((pair blue red) (2)))) (last))
+(refused (, x y) (PartTakesMakes 1 2))
+(refused x PartTakeIntoDestination)
+((first) (pair blue (green ((pair blue red) (2)))) (last))
+true
+true
+(sprout sprout sprout sprout)
+((pair sprout sprout) (pair sprout sprout))
+true
+((cell 5 5))
+((cell 5 5))
+true
+true
+true
+true
+(refused (remove-atom &v (vault seed)) (SealFault head-sealed))
+((coin 1) (vault seed) (coin 2))
+((took 1))
+true
+true
+true
+true
+true
+true
+(((= (g) seed) (2)))
+(((box red) ()))
+(red)
+(found found)
+(((box red) (1)))
+(sprout)
+((box blue))
+((= (f $V0) $V0) (= (g) sprout) (box blue) (box $V1) (crate (box $V2)) (pair red $V3))
+true
+true
+(blue blue)
+((pair blue $V0) (= (h $V1) (box blue $V1)))
+()
+((pair blue $V0) (= (h $V1) (box blue $V1)))

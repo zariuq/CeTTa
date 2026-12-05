@@ -103,7 +103,7 @@
   (99 BINDINGS_LOOP_CALL_PARSE "bindings-loop-call-parse")
   (100 BINDINGS_LOOP_CALL_UNIFY "bindings-loop-call-unify")
   (101 BINDINGS_LOOP_CALL_NATIVE_QUERY "bindings-loop-call-native-query")
-  (102 BINDINGS_LOOP_CALL_MORK_DIRECT_ROW "bindings-loop-call-mork-direct-row")
+  (102 BINDINGS_LOOP_CALL_MORK_DIRECT_SOLUTION "bindings-loop-call-mork-direct-solution")
   (103 BINDINGS_LOOP_CALL_MORK_CONJ_MERGE "bindings-loop-call-mork-conj-merge")
   (104 BINDINGS_LOOP_CALL_MORK_CONJ_DIRECT "bindings-loop-call-mork-conj-direct")
   (105 BINDINGS_LOOP_CALL_IMPORTED_EXACT "bindings-loop-call-imported-exact")
@@ -157,7 +157,7 @@
   (153 QUERY_EPISODE_PROMOTED_ANSWER_BYTES "query-episode-promoted-answer-bytes")
   (154 QUERY_EPISODE_DELAYED_OUTCOME_SURVIVOR_COUNT "query-episode-delayed-outcome-survivor-count")
   (155 PATHMAP_PROJECTION_CAPTURE "pathmap-projection-capture")
-  (156 PATHMAP_PROJECTION_ROWS "pathmap-projection-rows")
+  (156 PATHMAP_PROJECTION_ATOMS "pathmap-projection-atoms")
   (157 PATHMAP_SHADOW_REFRESH "pathmap-shadow-refresh")
   (158 PATHMAP_SHADOW_REFRESH_ATOMS "pathmap-shadow-refresh-atoms")
   (159 PATHMAP_MATERIALIZE_NATIVE "pathmap-materialize-native")
@@ -280,7 +280,7 @@
   (276 MATCH_NATIVE_PROBE "match-native-probe")
   (277 MATCH_NATIVE_TRIE_LOOKUP "match-native-trie-lookup")
   (278 MATCH_NATIVE_CANDIDATES "match-native-candidates")
-  (279 MATCH_SMSET_ROWS "match-smset-rows")
+  (279 MATCH_SMSET_SOLUTIONS "match-smset-solutions")
   ; MAM loop-body view: a user-function call whose head has exactly one
   ; equation in a clean single-head bucket (the necessary condition for the
   ; deterministic-tail loop lane).  ELIGIBLE counts such calls; CALLS counts
@@ -300,16 +300,16 @@
   (290 LIB_PROLOG_PREPARE "lib-prolog-prepare")
   (291 PATHMAP_INDEXED_QUERY "pathmap-indexed-query")
   (292 PATHMAP_INDEXED_CATALOG_BUILD "pathmap-indexed-catalog-build")
-  (293 PATHMAP_INDEXED_CATALOG_ROW_SCAN "pathmap-indexed-catalog-row-scan")
+  (293 PATHMAP_INDEXED_CATALOG_ENTRY_SCAN "pathmap-indexed-catalog-entry-scan")
   (294 PATHMAP_INDEXED_ACCESS_PATH_BUILD "pathmap-indexed-access-path-build")
-  (295 PATHMAP_INDEXED_ACCESS_PATH_ROW "pathmap-indexed-access-path-row")
+  (295 PATHMAP_INDEXED_ACCESS_PATH_ENTRY "pathmap-indexed-access-path-entry")
   (296 PATHMAP_INDEXED_PLAN_BUILD "pathmap-indexed-plan-build")
   (297 PATHMAP_INDEXED_PLAN_CACHE_HIT "pathmap-indexed-plan-cache-hit")
   (298 PATHMAP_INDEXED_TRIE_SEEK "pathmap-indexed-trie-seek")
   (299 PATHMAP_INDEXED_TRIE_DESCENT "pathmap-indexed-trie-descent")
-  (300 PATHMAP_INDEXED_ROW_EMIT "pathmap-indexed-row-emit")
+  (300 PATHMAP_INDEXED_SOLUTION_EMIT "pathmap-indexed-solution-emit")
   (301 PATHMAP_INDEXED_FRAME_CELL_PEAK "pathmap-indexed-frame-cell-peak")
-  (302 PATHMAP_INDEXED_ROW_AGGREGATE "pathmap-indexed-row-aggregate")
+  (302 PATHMAP_INDEXED_SOLUTION_AGGREGATE "pathmap-indexed-solution-aggregate")
   (303 PATHMAP_INDEXED_COUNT_PUSHDOWN "pathmap-indexed-count-pushdown")
   (304 PATHMAP_INDEXED_REPLAY_HIT "pathmap-indexed-replay-hit")
   (305 PATHMAP_BATCH_MUTATION_CALL "pathmap-batch-mutation-call")
@@ -319,11 +319,11 @@
   (309 PATHMAP_BATCH_CLONE_NS "pathmap-batch-clone-ns")
   (310 PATHMAP_BATCH_FFI_NS "pathmap-batch-ffi-ns")
   (311 PATHMAP_PULL_MATCH_RUN "pathmap-pull-match-run")
-  (312 PATHMAP_PULL_MATCH_ROW "pathmap-pull-match-row")
+  (312 PATHMAP_PULL_MATCH_SOLUTION "pathmap-pull-match-solution")
   (313 PATHMAP_PULL_MATCH_GENERATED_OUTCOME "pathmap-pull-match-generated-outcome")
   (314 PATHMAP_PULL_MATCH_GENERATED_OUTCOME_PEAK "pathmap-pull-match-generated-outcome-peak")
   (315 PATHMAP_PULL_ATOMS_RUN "pathmap-pull-atoms-run")
-  (316 PATHMAP_PULL_ATOMS_ROW "pathmap-pull-atoms-row")
+  (316 PATHMAP_PULL_ATOMS_OCCURRENCE "pathmap-pull-atoms-occurrence")
   (317 PATHMAP_DIRECT_TRANSFER_CALL "pathmap-direct-transfer-call")
   (318 PATHMAP_DIRECT_TRANSFER_OCCURRENCE "pathmap-direct-transfer-occurrence")
   (319 PATHMAP_DIRECT_TRANSFER_PUBLICATION "pathmap-direct-transfer-publication")
@@ -440,8 +440,8 @@
   (430 PRIME_NEED_CARRIER_AUDIT "prime-need-carrier-audit")
   (431 NIK_TYPED_APPLICABILITY_CANDIDATE_REFUTED "nik-typed-applicability-candidate-refuted")
   (432 DECLARED_TYPE_INDEXED_LOOKUP "declared-type-indexed-lookup")
-  (433 DECLARED_TYPE_INDEXED_ROW "declared-type-indexed-row")
-  (434 DECLARED_TYPE_FULL_SCAN_ROW "declared-type-full-scan-row")
+  (433 DECLARED_TYPE_INDEXED_OCCURRENCE "declared-type-indexed-occurrence")
+  (434 DECLARED_TYPE_FULL_SCAN_OCCURRENCE "declared-type-full-scan-occurrence")
   (435 NIK_TYPED_APPLICABILITY_CANDIDATE_TESTED "nik-typed-applicability-candidate-tested")
   (436 PETTA_EQUATION_TEMPLATE_C0_ADMISSION_ATTEMPT "petta-equation-template-c0-admission-attempt")
   (437 PETTA_EQUATION_TEMPLATE_C0_ARTIFACT_BUILT "petta-equation-template-c0-artifact-built")
@@ -544,7 +544,7 @@
   (534 PREPARED_PURE_CALL_NEGATIVE_CACHE_STORE "prepared-pure-call-negative-cache-store")
   (535 PRIME_EVAL_STACK_FRAME_LET "prime-eval-stack-frame-let")
   (536 MATCH_FLAT_COUNT_ADMISSION "match-flat-count-admission")
-  (537 MATCH_FLAT_COUNT_ROWS_EXAMINED "match-flat-count-rows-examined")
+  (537 MATCH_FLAT_COUNT_OCCURRENCES_EXAMINED "match-flat-count-occurrences-examined")
   (538 PRIME_EVAL_STACK_SUPPORT_PROJECTION_QUERY "prime-eval-stack-support-projection-query")
   (539 PRIME_EVAL_STACK_SUPPORT_PROJECTION_APPLIED "prime-eval-stack-support-projection-applied")
   (540 PRIME_EVAL_STACK_SUPPORT_PROJECTION_FALLBACK "prime-eval-stack-support-projection-fallback")
@@ -721,30 +721,30 @@
   (711 PETTA_ALGEBRA_HOMOMORPHIC_REGION_REPRESENTATION_ELISION "petta-algebra-homomorphic-region-representation-elision")
   (712 NATIVE_PATTERN_INDEX_COLD_BUILD "native-pattern-index-cold-build")
   (713 NATIVE_PATTERN_INDEX_DIRTY_REBUILD "native-pattern-index-dirty-rebuild")
-  (714 NATIVE_PATTERN_INDEX_BUILD_ROW "native-pattern-index-build-row")
+  (714 NATIVE_PATTERN_INDEX_BUILD_OCCURRENCE "native-pattern-index-build-occurrence")
   (715 NATIVE_SUBSTITUTION_INDEX_COLD_BUILD "native-substitution-index-cold-build")
   (716 NATIVE_SUBSTITUTION_INDEX_DIRTY_REBUILD "native-substitution-index-dirty-rebuild")
-  (717 NATIVE_SUBSTITUTION_INDEX_BUILD_ROW "native-substitution-index-build-row")
+  (717 NATIVE_SUBSTITUTION_INDEX_BUILD_OCCURRENCE "native-substitution-index-build-occurrence")
   (718 NATIVE_PATTERN_INDEX_INCREMENTAL_ADD "native-pattern-index-incremental-add")
   (719 NATIVE_SUBSTITUTION_INDEX_INCREMENTAL_ADD "native-substitution-index-incremental-add")
   (720 NATIVE_MATCH_INDEX_REMOVE_NOTE "native-match-index-remove-note")
   (721 NATIVE_MATCH_INDEX_REMOVE_DIRTY_TRANSITION "native-match-index-remove-dirty-transition")
   (722 SPACE_SHALLOW_CLONE_CALL "space-shallow-clone-call")
-  (723 SPACE_SHALLOW_CLONE_ROW "space-shallow-clone-row")
+  (723 SPACE_SHALLOW_CLONE_OCCURRENCE "space-shallow-clone-occurrence")
   (724 PETTA_TRANSACTION_BEGIN "petta-transaction-begin")
   (725 PETTA_TRANSACTION_SPACE_CLONE "petta-transaction-space-clone")
-  (726 PETTA_TRANSACTION_SPACE_CLONE_ROW "petta-transaction-space-clone-row")
+  (726 PETTA_TRANSACTION_SPACE_CLONE_OCCURRENCE "petta-transaction-space-clone-occurrence")
   (727 PETTA_TRANSACTION_COMMIT "petta-transaction-commit")
   (728 PETTA_TRANSACTION_ROLLBACK "petta-transaction-rollback")
   (729 PETTA_TRANSACTION_DIRTY_SPACE_COMMIT "petta-transaction-dirty-space-commit")
   (730 SPACE_STABLE_MASK_CONTRACTION "space-stable-mask-contraction")
-  (731 SPACE_STABLE_MASK_SOURCE_ROW "space-stable-mask-source-row")
+  (731 SPACE_STABLE_MASK_SOURCE_OCCURRENCE "space-stable-mask-source-occurrence")
   (732 SPACE_STABLE_MASK_REMOVED_OCCURRENCE "space-stable-mask-removed-occurrence")
-  (733 SPACE_STABLE_MASK_RETAINED_ROW_COPY "space-stable-mask-retained-row-copy")
+  (733 SPACE_STABLE_MASK_RETAINED_OCCURRENCE_COPY "space-stable-mask-retained-occurrence-copy")
   (734 SPACE_STABLE_COORDINATE_TRANSPORT_ATTEMPT "space-stable-coordinate-transport-attempt")
   (735 SPACE_STABLE_COORDINATE_TRANSPORT_COMMIT "space-stable-coordinate-transport-commit")
   (736 SPACE_STABLE_COORDINATE_TRANSPORT_DECLINE "space-stable-coordinate-transport-decline")
-  (737 SPACE_STABLE_COORDINATE_TRANSPORT_SOURCE_ROW "space-stable-coordinate-transport-source-row")
+  (737 SPACE_STABLE_COORDINATE_TRANSPORT_SOURCE_OCCURRENCE "space-stable-coordinate-transport-source-occurrence")
   (738 SPACE_STABLE_COORDINATE_TRANSPORT_REMOVED_LEAF "space-stable-coordinate-transport-removed-leaf")
   (739 SPACE_STABLE_COORDINATE_TRANSPORT_RETAINED_MOVE "space-stable-coordinate-transport-retained-move")
   (740 NATIVE_STALE_INDEX_AMORTIZED_REBUILD "native-stale-index-amortized-rebuild")
@@ -804,7 +804,7 @@
   (794 PREPARED_PURE_ANSWER_PRODUCER_TAIL_CALL "prepared-pure-answer-producer-tail-call")
   (795 PREPARED_PURE_ANSWER_PRODUCER_RESOURCE_DECLINE "prepared-pure-answer-producer-resource-decline")
   (796 HE_UNARY_MARKER_INDEX_LOOKUP "he-unary-marker-index-lookup")
-  (797 HE_UNARY_MARKER_FALLBACK_ROW "he-unary-marker-fallback-row")
+  (797 HE_UNARY_MARKER_FALLBACK_OCCURRENCE "he-unary-marker-fallback-occurrence")
   (798 MATCH_WORKLIST_FRAME_ELIDED "match-worklist-frame-elided")
   (799 PREPARED_PURE_PRECHECK_SHAPE "prepared-pure-precheck-shape")
   (800 PREPARED_PURE_PRECHECK_OPEN "prepared-pure-precheck-open")
@@ -841,7 +841,7 @@
   (831 BINDINGS_FRAME_STORAGE_DETACH "bindings-frame-storage-detach")
   (832 BINDINGS_FRAME_STORAGE_COPIED_SLOT "bindings-frame-storage-copied-slot")
   (833 BINDINGS_FRAME_REGISTRATION "bindings-frame-registration")
-  (834 BINDINGS_FRAME_CLAIMED_GENERIC_ROW "bindings-frame-claimed-generic-row")
+  (834 BINDINGS_FRAME_CLAIMED_GENERIC_ENTRY "bindings-frame-claimed-generic-entry")
   (835 BINDINGS_FRAME_COUNT_PEAK "bindings-frame-count-peak")
   (836 BINDINGS_FRAME_STORAGE_ALLOC "bindings-frame-storage-alloc")
   (837 BINDINGS_FRAME_STORAGE_REUSE "bindings-frame-storage-reuse")
@@ -890,7 +890,7 @@
   (880 MATCH_GROUND_BIND_COMMIT "match-ground-bind-commit")
   (881 MATCH_GROUND_BIND_DECLINE "match-ground-bind-decline")
   (882 SPACE_PINNED_OCCURRENCES_DETACH "space-pinned-occurrences-detach")
-  (883 SPACE_PINNED_OCCURRENCES_DETACHED_ROW "space-pinned-occurrences-detached-row")
+  (883 SPACE_PINNED_OCCURRENCES_DETACHED_OCCURRENCE "space-pinned-occurrences-detached-occurrence")
   (884 PETTA_ANSWER_PRODUCER_CHOICE "petta-answer-producer-choice")
   (885 PETTA_ANSWER_PRODUCER_ANSWER "petta-answer-producer-answer")
   (886 PETTA_ANSWER_PRODUCER_HANDOFF "petta-answer-producer-handoff")
@@ -952,31 +952,31 @@
   (935 MATCH_PATH_COUNT_ADMISSION "match-path-count-admission")
   (936 PETTA_CONJUNCTION_COUNT_FOLD "petta-conjunction-count-fold")
   (937 MATCH_RELATIONAL_COUNT_ADMISSION "match-relational-count-admission")
-  (938 MATCH_RELATIONAL_PREPARE_ROWS "match-relational-prepare-rows")
+  (938 MATCH_RELATIONAL_PREPARE_TUPLES "match-relational-prepare-tuples")
   (939 MATCH_RELATIONAL_KEY_SEEKS "match-relational-key-seeks")
   (940 MATCH_RELATIONAL_PREFIXES "match-relational-prefixes")
   (941 MATCH_POSITION_INDEX_BUILD "match-position-index-build")
-  (942 MATCH_POSITION_INDEX_BUILD_ROW "match-position-index-build-row")
+  (942 MATCH_POSITION_INDEX_BUILD_OCCURRENCE "match-position-index-build-occurrence")
   (943 MATCH_POSITION_INDEX_LOOKUP "match-position-index-lookup")
   (944 MATCH_POSITION_INDEX_KEY_PROBE "match-position-index-key-probe")
   (945 MATCH_POSITION_INDEX_CANDIDATE "match-position-index-candidate")
   (946 MATCH_POSITION_INDEX_BROAD_DECLINE "match-position-index-broad-decline")
-  (947 MATCH_POSITION_INDEX_APPEND_ROW "match-position-index-append-row")
+  (947 MATCH_POSITION_INDEX_APPEND_OCCURRENCE "match-position-index-append-occurrence")
   (948 MATCH_POSITION_INDEX_ALLOC_BYTES "match-position-index-alloc-bytes")
   (949 MATCH_POSITION_INDEX_FREE_BYTES "match-position-index-free-bytes")
-  (950 SPACE_MARKED_ROW "space-marked-row")
+  (950 SPACE_MARKED_OCCURRENCE "space-marked-occurrence")
   (951 SPACE_MARK_SETTLE "space-mark-settle")
-  (952 SPACE_MARK_SETTLE_ROW "space-mark-settle-row")
+  (952 SPACE_MARK_SETTLE_OCCURRENCE "space-mark-settle-occurrence")
   ; The slot arrays of binding frames that are allocated now (values
   ; and write versions, a spare's included), and their peak.
   (953 BINDINGS_FRAME_STORAGE_BYTES "bindings-frame-storage-bytes")
   (954 BINDINGS_FRAME_STORAGE_BYTES_PEAK "bindings-frame-storage-bytes-peak")
-  (955 OPEN_EQUATION_JOINT_ROWS_COMPLETED "open-equation-joint-rows-completed")
-  (956 OPEN_EQUATION_JOINT_ROWS_DECLINED "open-equation-joint-rows-declined")
+  (955 OPEN_EQUATION_JOINT_SOLUTIONS_COMPLETED "open-equation-joint-solutions-completed")
+  (956 OPEN_EQUATION_JOINT_SOLUTIONS_DECLINED "open-equation-joint-solutions-declined")
   (957 PETTA_TRANSLATION_VALUE_NODE "petta-translation-value-node")
   (958 PETTA_TRANSLATION_VALUE_REUSE "petta-translation-value-reuse")
   (959 OPEN_EQUATION_PROGRAM_COMPILE "open-equation-program-compile")
-  (960 OPEN_EQUATION_PROGRAM_APPEND_ROW "open-equation-program-append-row")
+  (960 OPEN_EQUATION_PROGRAM_APPEND_ATOM "open-equation-program-append-atom")
   (961 OPEN_EQUATION_PROGRAM_HOST_READ "open-equation-program-host-read")
   (962 OPEN_EQUATION_PROGRAM_HOST_REUSE "open-equation-program-host-reuse")
   (963 OPEN_EQUATION_PROGRAM_SPACE_REUSE "open-equation-program-space-reuse")
@@ -1184,13 +1184,13 @@
   ; list is built flat, so only a list whose tail was open when it was built
   ; is read this way.
   (1079 PETTA_LIST_CELLS_FLATTENED "petta-list-cells-flattened")
-  ; The ordered rows of each head and length that a query selecting by its
-  ; head alone reads lazily: indexes built, rows they were built over,
-  ; cursors that read one, and rows those cursors offered.
+  ; The ordered occurrences of each head and length that a query selecting by its
+  ; head alone reads lazily: indexes built, occurrences they were built over,
+  ; cursors that read one, and occurrences those cursors offered.
   (1080 SPACE_HEAD_INDEX_BUILD "space-head-index-build")
-  (1081 SPACE_HEAD_INDEX_BUILD_ROW "space-head-index-build-row")
+  (1081 SPACE_HEAD_INDEX_BUILD_OCCURRENCE "space-head-index-build-occurrence")
   (1082 SPACE_HEAD_INDEX_CURSOR "space-head-index-cursor")
-  (1083 SPACE_HEAD_INDEX_ROW "space-head-index-row")
+  (1083 SPACE_HEAD_INDEX_OCCURRENCE "space-head-index-occurrence")
   ; Slots a table keyed by atoms passes before it meets its key or an empty
   ; slot: unique-atom, and the answer tables of tabled and memoized calls.
   (1084 ATOM_TABLE_KEY_PROBE "atom-table-key-probe")
@@ -1198,10 +1198,10 @@
   ; observer that takes every answer, and the answers they gave.
   (1085 NATIVE_QUERY_ADMISSION "native-query-admission")
   (1086 NATIVE_QUERY_ANSWER "native-query-answer")
-  ; The candidate rows the native query path's index loops read.
-  (1087 NATIVE_QUERY_LOOP_ROW "native-query-loop-row")
+  ; The candidate occurrences the native query path's index loops read.
+  (1087 NATIVE_QUERY_LOOP_OCCURRENCE "native-query-loop-occurrence")
   ; Conjunctions over dense binary relations joined by rows of bits, and the
-  ; machine words those rows gave.
+  ; machine words those occurrences gave.
   (1088 DENSE_RELATION_ADMISSION "dense-relation-admission")
   (1089 DENSE_RELATION_WORD "dense-relation-word")
   ; The instances the native query path made for its effects.
@@ -1265,7 +1265,7 @@
   (1120 TRANSFORM_TAKE_PREPARED "transform-take-prepared")
   (1121 TRANSFORM_TAKE_REUSED "transform-take-reused")
   (1122 TRANSFORM_TAKE_PREPARATION_DECLINED "transform-take-preparation-declined")
-  ; Resumable entry proposals: their lifecycle, actual candidate/row work,
+  ; Resumable entry proposals: their lifecycle, actual candidate/occurrence work,
   ; one guide allocation per published candidate, and accounted cursor bytes.
   (1123 TRANSFORM_CURSOR_OPEN "transform-cursor-open")
   (1124 TRANSFORM_CURSOR_CLOSE "transform-cursor-close")
@@ -1274,26 +1274,26 @@
   (1127 TRANSFORM_CURSOR_PROPOSAL_ALLOC "transform-cursor-proposal-alloc")
   (1128 TRANSFORM_CURSOR_ACCOUNTED_BYTES_PEAK "transform-cursor-accounted-bytes-peak")
   (1129 TRANSFORM_CURSOR_OWNED_BYTES_PEAK "transform-cursor-owned-bytes-peak")
-  ; A priority space's order index (space.c, "Order index"): rows taken in and
+  ; A priority space's order index (space.c, "Order index"): occurrences taken in and
   ; given up one at a time, the term comparisons that placed them, whole
-  ; rebuilds from the rows and the rows they read, rows renumbered with a
-  ; contraction, and index rows copied for a detached reader.
+  ; rebuilds from the occurrences and the occurrences they read, occurrences renumbered with a
+  ; contraction, and index occurrences copied for a detached reader.
   (1130 SPACE_ORDER_INSERT "space-order-insert")
   (1131 SPACE_ORDER_REMOVE "space-order-remove")
   (1132 SPACE_ORDER_COMPARE "space-order-compare")
   (1133 SPACE_ORDER_REBUILD "space-order-rebuild")
-  (1134 SPACE_ORDER_REBUILD_ROW "space-order-rebuild-row")
-  (1135 SPACE_ORDER_TRANSPORT_ROW "space-order-transport-row")
-  (1136 SPACE_ORDER_COPY_ROW "space-order-copy-row")
-  ; Readers left on their Space's rows by a removal that only marks rows: views
-  ; frozen so, rows marked while one was, and frozen views a later rewrite of
-  ; the rows made copy them after all.
+  (1134 SPACE_ORDER_REBUILD_OCCURRENCE "space-order-rebuild-occurrence")
+  (1135 SPACE_ORDER_TRANSPORT_OCCURRENCE "space-order-transport-occurrence")
+  (1136 SPACE_ORDER_COPY_OCCURRENCE "space-order-copy-occurrence")
+  ; Readers left on their Space's occurrences by a removal that only marks occurrences: views
+  ; frozen so, occurrences marked while one was, and frozen views a later rewrite of
+  ; the occurrences made copy them after all.
   (1137 SPACE_READER_FREEZE "space-reader-freeze")
   (1138 SPACE_READER_FROZEN_MARK "space-reader-frozen-mark")
   (1139 SPACE_READER_FROZEN_COPY "space-reader-frozen-copy")
-  ; Work a cursor does before the rows it yields: rows an ordered walk
+  ; Work a cursor does before the occurrences it yields: occurrences an ordered walk
   ; reaches or passes, and facts of a relation gathered for a cursor.
-  (1140 SPACE_ORDER_WALK_ROW "space-order-walk-row")
+  (1140 SPACE_ORDER_WALK_OCCURRENCE "space-order-walk-occurrence")
   (1141 SPACE_KEPT_GATHER_FACT "space-kept-gather-fact")
   ; Readers that read a space as it stood when they began (the later patterns
   ; of a conjunctive match): readers begun, writes journalled while one was
@@ -1316,27 +1316,27 @@
   ; the rho lane's structural order: pairs of nodes compared, and nodes hashed.
   (1156 RHO_ORDER_VISIT "rho-order-visit")
   (1157 RHO_HASH_VISIT "rho-hash-visit")
-  ; a space's rows read for a pattern (space_occurrence_cursor_init, or a
-  ; read begun again from its start): the reads opened, and the rows they
-  ; offer to be unified with the pattern.  Rows per read is the work an index
+  ; a space's occurrences read for a pattern (space_occurrence_cursor_init, or a
+  ; read begun again from its start): the reads opened, and the occurrences they
+  ; offer to be unified with the pattern.  Occurrences per read is the work an index
   ; leaves to unification.
   (1158 SPACE_OCCURRENCE_CURSOR_OPEN "space-occurrence-cursor-open")
-  (1159 SPACE_OCCURRENCE_CURSOR_ROW "space-occurrence-cursor-row")
+  (1159 SPACE_OCCURRENCE_CURSOR_OCCURRENCE "space-occurrence-cursor-occurrence")
   ; The compiled open tier's work: equation bodies it enters, and the
   ; expression nodes of host terms it admits on entry.
   (1160 OPEN_EQUATION_ACTIVATION "open-equation-activation")
   (1161 OPEN_EQUATION_TERM_ADMISSION_NODE "open-equation-term-admission-node")
-  ; A native space's reads of its substitution tree: the rows the tree
-  ; selects for a query, and the named rows a reader matches against its
+  ; A native space's reads of its substitution tree: the occurrences the tree
+  ; selects for a query, and the named occurrences a reader matches against its
   ; query, each renamed apart for that use.
-  (1162 MATCH_NATIVE_SUBST_TREE_ROW "match-native-subst-tree-row")
-  (1163 MATCH_NATIVE_ROW_REMATCH "match-native-row-rematch")
-  ; A tcalc run whose rows live in a native CeTTa space (--lang tcalc
+  (1162 MATCH_NATIVE_SUBST_TREE_OCCURRENCE "match-native-subst-tree-occurrence")
+  (1163 MATCH_NATIVE_OCCURRENCE_REMATCH "match-native-occurrence-rematch")
+  ; A tcalc run whose occurrences live in a native CeTTa space (--lang tcalc
   ; --space-engine native): the states it expanded with the space holding
-  ; their rows, the rows the space added and removed to hold each in turn,
-  ; the patterns read through the space's scan and the rows those scans
+  ; their occurrences, the occurrences the space added and removed to hold each in turn,
+  ; the patterns read through the space's scan and the occurrences those scans
   ; offered, and the firings tcalc admitted over the space.  tcalc's own
-  ; maps of rows: the rows they held when an exploration ended.
+  ; maps of occurrences: the occurrences they held when an exploration ended.
   (1164 TCALC_SPACE_STATE "tcalc-space-state")
   (1165 TCALC_SPACE_OCCURRENCE_ADD "tcalc-space-occurrence-add")
   (1166 TCALC_SPACE_OCCURRENCE_REMOVE "tcalc-space-occurrence-remove")

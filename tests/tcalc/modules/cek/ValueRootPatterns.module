@@ -1,0 +1,34 @@
+Module ValueRootPatterns {
+  Theory Palette() {
+    Types { Term; Color; }
+    Terms {
+      "Red" . |- "red" : Color;
+      "Blue" . |- "blue" : Color;
+      "Green" . |- "green" : Color;
+      "Paint" . |- "paint" : Color;
+      "Shade" . inner:Color |- "shade" inner : Color;
+      "First" . |- "first" : Term;
+      "Second" . |- "second" : Term;
+      "Choose" . left:Color, right:Color |- "choose" left right : Term;
+      "Box" . item:Color |- "box" item : Term;
+      "Hold" . item:Color |- "hold" item : Term;
+    }
+    Equations {}
+    Rewrites {
+      Hidden : "First" ~> "Second";
+      ColorReady : "Paint" ~> "Red";
+      LeftRed : "Choose"("Red",cekK) ~> "First";
+      AlsoLeftRed : "Choose"("Red",x) ~> "First";
+      RightBlue : "Choose"(x,"Blue") ~> "Second";
+      DeepRed : "Choose"("Shade"("Red"),dv0) ~> "Box"(dv0);
+      Unhold : "Hold"("Blue") ~> "First";
+    }
+  }
+  Strategy Inspect for Palette {
+    Value { Red; Blue; Green; Shade(_); First; Second; Choose(Value,_); Hold(_); Box(_); }
+    First: ;
+    Choose: left, root;
+    Hold: root;
+  }
+  theory Palette()
+}

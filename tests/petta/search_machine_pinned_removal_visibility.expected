@@ -10,7 +10,7 @@ true
 (seen ((other keep)))
 (seen ((other keep)))
 true
-(listed ((row a)))
+(listed ((atom a)))
 (answers (two))
 true
 true

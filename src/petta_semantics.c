@@ -2101,7 +2101,7 @@ enum { PETTA_MATCH_INDEX_DEPTH = 256u };
  * since its elements may be chains too.  A chain whose tail is not a complete
  * list may spell lists of any length, so it is read as a fresh wildcard of
  * its own, as is a part past the depth bound; either clears *EXACT.  The
- * pattern's other parts select rows as they would in a flat key.  NULL only
+ * pattern's other parts select atoms as they would in a flat key.  NULL only
  * when allocation fails. */
 static Atom *petta_match_index_part(Arena *arena, Atom *part,
                                     uint32_t depth, bool *exact) {
@@ -2136,7 +2136,7 @@ static Atom *petta_match_index_part(Arena *arena, Atom *part,
     }
     return rebuilt ? atom_expr(arena, rebuilt, part->expr.len) : part;
 wildcard:
-    /* The wildcard is the index's alone: the rows it offers are unified
+    /* The wildcard is the index's alone: the atoms it offers are unified
      * with the original pattern, whose cells keep their bindings
      * (MatchIndexProjection). */
     *exact = false;

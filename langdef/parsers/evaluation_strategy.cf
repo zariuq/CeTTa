@@ -1,0 +1,32 @@
+entrypoints StrategyBlock ;
+
+comment "--" ;
+comment "{-" "-}" ;
+token QuotedName '«' (char - ["»"])* '»' ;
+
+NamedStrategy . StrategyBlock ::= "Strategy" StrategyName "for" TheoryPath "{" "Value" "{" [ValueHead] "}" "Eval" "{" [Sequence] "}" "}" ;
+FocusStrategy . StrategyBlock ::= "Strategy" StrategyName "for" TheoryPath "{" "Value" "{" [ValueHead] "}" "Focus" "{" [ContextRow] "}" "}" ;
+
+Identifier . StrategyName ::= Ident ;
+QuotedIdentifier . StrategyName ::= QuotedName ;
+FocusIdentifier . StrategyName ::= "Focus" ;
+TheoryName . TheoryPath ::= [StrategyName] ;
+separator nonempty StrategyName "." ;
+
+NullaryValue . ValueHead ::= StrategyName ;
+HeadValue . ValueHead ::= StrategyName "(" [Wild] ")" ;
+terminator ValueHead ";" ;
+Wildcard . Wild ::= "_" ;
+Required . Wild ::= "Value" ;
+separator nonempty Wild "," ;
+Seq . Sequence ::= "seq" StrategyName "(" [Selector] ")" ;
+terminator Sequence ";" ;
+FieldName . Selector ::= StrategyName ;
+separator Selector "," ;
+
+Context . ContextRow ::= StrategyName "(" [Mark] ")" ;
+terminator ContextRow ";" ;
+Hole . Mark ::= "■" ;
+Settled . Mark ::= "Value" ;
+AnyField . Mark ::= "_" ;
+separator Mark "," ;

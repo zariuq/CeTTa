@@ -7,35 +7,35 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* An order over the rows of a store: a weight-balanced search tree whose
- * nodes are the row numbers themselves, so a row is found without a search
+/* An order over the slots of a store: a weight-balanced search tree whose
+ * nodes are the slot numbers themselves, so a slot is found without a search
  * and nothing is allocated for one beyond its slot.  The tree holds the
- * rows given to it and compares them through its caller; rows the caller's
- * order does not separate stand in row order.  Every operation is
- * logarithmic in the rows held, in the worst case; none moves a row.
+ * slots given to it and compares them through its caller; slots the caller's
+ * order does not separate stand in slot order.  Every operation is
+ * logarithmic in the slots held, in the worst case; none moves a slot.
  *
  * Balance is Adams' as corrected by Hirai and Yamamoto (delta 3, gamma 2):
- * neither subtree of a node holds more than three times the other's rows,
- * two rows or fewer always passing. */
+ * neither subtree of a node holds more than three times the other's slots,
+ * two slots or fewer always passing. */
 
 #define CETTA_ORDER_NONE UINT32_MAX
 
 typedef struct {
     uint32_t left, right, parent;
-    /* The rows of this node's subtree; 0 for a row the tree does not hold. */
+    /* The slots of this node's subtree; 0 for a slot the tree does not hold. */
     uint32_t size;
 } CettaOrderNode;
 
 typedef struct {
-    CettaOrderNode *nodes; /* by row */
+    CettaOrderNode *nodes; /* by slot */
     uint32_t cap;
     uint32_t root;
     uint32_t least;
     uint32_t count;
 } CettaOrder;
 
-/* Whether row A stands before (negative), with (zero) or after (positive)
- * row B.  False when the order of the two could not be found. */
+/* Whether slot A stands before (negative), with (zero) or after (positive)
+ * slot B.  False when the order of the two could not be found. */
 typedef bool (*CettaOrderCompare)(void *context, uint32_t a, uint32_t b,
                                   int *order);
 
@@ -56,22 +56,22 @@ static inline void cetta_order_clear(CettaOrder *o) {
     o->count = 0u;
 }
 
-static inline bool cetta_order_holds(const CettaOrder *o, uint32_t row) {
-    return row < o->cap && o->nodes[row].size != 0u;
+static inline bool cetta_order_holds(const CettaOrder *o, uint32_t slot) {
+    return slot < o->cap && o->nodes[slot].size != 0u;
 }
 
 static inline uint32_t cetta_order_size_(const CettaOrder *o, uint32_t n) {
     return n == CETTA_ORDER_NONE ? 0u : o->nodes[n].size;
 }
 
-/* Room for rows [0, rows). */
-static inline bool cetta_order_reserve(CettaOrder *o, uint64_t rows) {
-    if (rows <= o->cap)
+/* Room for slots [0, slots). */
+static inline bool cetta_order_reserve(CettaOrder *o, uint64_t slot_count) {
+    if (slot_count <= o->cap)
         return true;
-    if (rows >= CETTA_ORDER_NONE)
+    if (slot_count >= CETTA_ORDER_NONE)
         return false;
     uint64_t cap = o->cap ? o->cap : 16u;
-    while (cap < rows)
+    while (cap < slot_count)
         cap *= 2u;
     if (cap >= CETTA_ORDER_NONE)
         cap = CETTA_ORDER_NONE - 1u;
@@ -161,13 +161,13 @@ static inline void cetta_order_rebalance_up_(CettaOrder *o, uint32_t n) {
         n = o->nodes[cetta_order_balance_(o, n)].parent;
 }
 
-/* Take ROW into the order.  False, with the order unchanged, when there is
+/* Take SLOT into the order.  False, with the order unchanged, when there is
  * no room for it, it is held already, or a comparison could not be made. */
-static inline bool cetta_order_insert(CettaOrder *o, uint32_t row,
+static inline bool cetta_order_insert(CettaOrder *o, uint32_t slot,
                                       CettaOrderCompare compare,
                                       void *context) {
-    if (!cetta_order_reserve(o, (uint64_t)row + 1u) ||
-        o->nodes[row].size != 0u)
+    if (!cetta_order_reserve(o, (uint64_t)slot + 1u) ||
+        o->nodes[slot].size != 0u)
         return false;
     uint32_t parent = CETTA_ORDER_NONE;
     uint32_t at = o->root;
@@ -175,10 +175,10 @@ static inline bool cetta_order_insert(CettaOrder *o, uint32_t row,
     bool to_left = false;
     while (at != CETTA_ORDER_NONE) {
         int order = 0;
-        if (!compare(context, row, at, &order))
+        if (!compare(context, slot, at, &order))
             return false;
         if (order == 0)
-            order = row < at ? -1 : 1;
+            order = slot < at ? -1 : 1;
         parent = at;
         to_left = order < 0;
         if (to_left) {
@@ -188,17 +188,17 @@ static inline bool cetta_order_insert(CettaOrder *o, uint32_t row,
             leftmost = false;
         }
     }
-    o->nodes[row] = (CettaOrderNode){
+    o->nodes[slot] = (CettaOrderNode){
         .left = CETTA_ORDER_NONE, .right = CETTA_ORDER_NONE,
         .parent = parent, .size = 1u};
     if (parent == CETTA_ORDER_NONE)
-        o->root = row;
+        o->root = slot;
     else if (to_left)
-        o->nodes[parent].left = row;
+        o->nodes[parent].left = slot;
     else
-        o->nodes[parent].right = row;
+        o->nodes[parent].right = slot;
     if (leftmost)
-        o->least = row;
+        o->least = slot;
     o->count++;
     cetta_order_rebalance_up_(o, parent);
     return true;
@@ -217,34 +217,34 @@ static inline uint32_t cetta_order_rightmost_(const CettaOrder *o,
     return n;
 }
 
-/* The least row held; none when the order is empty. */
+/* The least slot held; none when the order is empty. */
 static inline uint32_t cetta_order_least(const CettaOrder *o) {
     return o->least;
 }
 
-/* The row after ROW, which the order holds; none after the greatest. */
-static inline uint32_t cetta_order_next(const CettaOrder *o, uint32_t row) {
-    if (o->nodes[row].right != CETTA_ORDER_NONE)
-        return cetta_order_leftmost_(o, o->nodes[row].right);
-    uint32_t parent = o->nodes[row].parent;
-    while (parent != CETTA_ORDER_NONE && o->nodes[parent].right == row) {
-        row = parent;
-        parent = o->nodes[row].parent;
+/* The slot after SLOT, which the order holds; none after the greatest. */
+static inline uint32_t cetta_order_next(const CettaOrder *o, uint32_t slot) {
+    if (o->nodes[slot].right != CETTA_ORDER_NONE)
+        return cetta_order_leftmost_(o, o->nodes[slot].right);
+    uint32_t parent = o->nodes[slot].parent;
+    while (parent != CETTA_ORDER_NONE && o->nodes[parent].right == slot) {
+        slot = parent;
+        parent = o->nodes[slot].parent;
     }
     return parent;
 }
 
-/* Give up ROW, which the order holds. */
-static inline void cetta_order_remove(CettaOrder *o, uint32_t row) {
-    if (!cetta_order_holds(o, row))
+/* Give up SLOT, which the order holds. */
+static inline void cetta_order_remove(CettaOrder *o, uint32_t slot) {
+    if (!cetta_order_holds(o, slot))
         return;
-    if (o->least == row)
-        o->least = cetta_order_next(o, row);
-    CettaOrderNode x = o->nodes[row];
+    if (o->least == slot)
+        o->least = cetta_order_next(o, slot);
+    CettaOrderNode x = o->nodes[slot];
     uint32_t start;
     if (x.left == CETTA_ORDER_NONE || x.right == CETTA_ORDER_NONE) {
         uint32_t child = x.left != CETTA_ORDER_NONE ? x.left : x.right;
-        cetta_order_hang_(o, x.parent, row, child);
+        cetta_order_hang_(o, x.parent, slot, child);
         start = x.parent;
     } else {
         /* The neighbour from the larger side takes its place. */
@@ -255,32 +255,32 @@ static inline void cetta_order_remove(CettaOrder *o, uint32_t row) {
         uint32_t y_parent = o->nodes[y].parent;
         uint32_t y_child = from_left ? o->nodes[y].left : o->nodes[y].right;
         cetta_order_hang_(o, y_parent, y, y_child);
-        start = y_parent == row ? y : y_parent;
-        /* ROW's links as they stand now that Y has left its subtree. */
-        x = o->nodes[row];
+        start = y_parent == slot ? y : y_parent;
+        /* SLOT's links as they stand now that Y has left its subtree. */
+        x = o->nodes[slot];
         o->nodes[y].left = x.left;
         o->nodes[y].right = x.right;
         if (x.left != CETTA_ORDER_NONE)
             o->nodes[x.left].parent = y;
         if (x.right != CETTA_ORDER_NONE)
             o->nodes[x.right].parent = y;
-        cetta_order_hang_(o, x.parent, row, y);
+        cetta_order_hang_(o, x.parent, slot, y);
         o->nodes[y].size = x.size;
     }
-    o->nodes[row] = (CettaOrderNode){0};
+    o->nodes[slot] = (CettaOrderNode){0};
     o->count--;
     cetta_order_rebalance_up_(o, start);
 }
 
-/* Whether a row stands before (negative), with (zero) or after (positive) a
+/* Whether a slot stands before (negative), with (zero) or after (positive) a
  * key the caller holds.  False when the two could not be compared. */
-typedef bool (*CettaOrderProbe)(void *context, uint32_t row, int *order);
+typedef bool (*CettaOrderProbe)(void *context, uint32_t slot, int *order);
 
-/* The first row not before the key; none when every row is before it.
+/* The first slot not before the key; none when every slot is before it.
  * False when a comparison could not be made. */
 static inline bool cetta_order_lower_bound(const CettaOrder *o,
                                            CettaOrderProbe probe,
-                                           void *context, uint32_t *row_out) {
+                                           void *context, uint32_t *slot_out) {
     uint32_t found = CETTA_ORDER_NONE;
     uint32_t at = o->root;
     while (at != CETTA_ORDER_NONE) {
@@ -294,40 +294,40 @@ static inline bool cetta_order_lower_bound(const CettaOrder *o,
             at = o->nodes[at].right;
         }
     }
-    *row_out = found;
+    *slot_out = found;
     return true;
 }
 
-static inline uint32_t cetta_order_rank(const CettaOrder *o, uint32_t row);
+static inline uint32_t cetta_order_rank(const CettaOrder *o, uint32_t slot);
 static inline uint32_t cetta_order_select(const CettaOrder *o, uint32_t rank);
 
-/* The first row not before the key, sought from ROW, a held row before it:
- * by ranks doubling away from ROW, then halving, so it costs about twice the
- * logarithm of the rows between them in comparisons, however many the order
- * holds; the row after ROW, then the greatest row, are tried first, so the
- * key past ROW's successor, or past every row, costs one or two.  False when
+/* The first slot not before the key, sought from SLOT, a held slot before it:
+ * by ranks doubling away from SLOT, then halving, so it costs about twice the
+ * logarithm of the slots between them in comparisons, however many the order
+ * holds; the slot after SLOT, then the greatest slot, are tried first, so the
+ * key past SLOT's successor, or past every slot, costs one or two.  False when
  * a comparison could not be made. */
 static inline bool cetta_order_lower_bound_from(const CettaOrder *o,
                                                 CettaOrderProbe probe,
-                                                void *context, uint32_t row,
-                                                uint32_t *row_out) {
-    uint32_t next = cetta_order_next(o, row);
+                                                void *context, uint32_t slot,
+                                                uint32_t *slot_out) {
+    uint32_t next = cetta_order_next(o, slot);
     int order = 1;
     if (next != CETTA_ORDER_NONE && !probe(context, next, &order))
         return false;
     if (order >= 0) {
-        *row_out = next;
+        *slot_out = next;
         return true;
     }
     if (!probe(context, cetta_order_rightmost_(o, o->root), &order))
         return false;
     if (order < 0) {
-        *row_out = CETTA_ORDER_NONE;
+        *slot_out = CETTA_ORDER_NONE;
         return true;
     }
-    /* The row after ROW is before the key and the greatest row is not: the
-     * key stands at an offset from ROW in (1, span - 1]. */
-    uint64_t base = cetta_order_rank(o, row);
+    /* The slot after SLOT is before the key and the greatest slot is not: the
+     * key stands at an offset from SLOT in (1, span - 1]. */
+    uint64_t base = cetta_order_rank(o, slot);
     uint64_t span = (uint64_t)o->count - base;
     uint64_t before = 1u, after = 2u;
     while (after < span - 1u) {
@@ -351,24 +351,24 @@ static inline bool cetta_order_lower_bound_from(const CettaOrder *o,
         else
             before = mid;
     }
-    *row_out = cetta_order_select(o, (uint32_t)(base + after));
+    *slot_out = cetta_order_select(o, (uint32_t)(base + after));
     return true;
 }
 
-/* How many held rows stand before ROW, which the order holds. */
-static inline uint32_t cetta_order_rank(const CettaOrder *o, uint32_t row) {
-    uint32_t rank = cetta_order_size_(o, o->nodes[row].left);
-    uint32_t parent = o->nodes[row].parent;
+/* How many held slots stand before SLOT, which the order holds. */
+static inline uint32_t cetta_order_rank(const CettaOrder *o, uint32_t slot) {
+    uint32_t rank = cetta_order_size_(o, o->nodes[slot].left);
+    uint32_t parent = o->nodes[slot].parent;
     while (parent != CETTA_ORDER_NONE) {
-        if (o->nodes[parent].right == row)
+        if (o->nodes[parent].right == slot)
             rank += cetta_order_size_(o, o->nodes[parent].left) + 1u;
-        row = parent;
-        parent = o->nodes[row].parent;
+        slot = parent;
+        parent = o->nodes[slot].parent;
     }
     return rank;
 }
 
-/* The row with RANK rows before it; none when the order holds no more. */
+/* The slot with RANK slots before it; none when the order holds no more. */
 static inline uint32_t cetta_order_select(const CettaOrder *o,
                                           uint32_t rank) {
     uint32_t at = o->root;
@@ -386,29 +386,29 @@ static inline uint32_t cetta_order_select(const CettaOrder *o,
     return CETTA_ORDER_NONE;
 }
 
-static inline uint32_t cetta_order_build_(CettaOrder *o, const uint32_t *rows,
+static inline uint32_t cetta_order_build_(CettaOrder *o, const uint32_t *slots,
                                           uint32_t lo, uint32_t hi,
                                           uint32_t parent) {
     if (lo >= hi)
         return CETTA_ORDER_NONE;
     uint32_t mid = lo + (hi - lo) / 2u;
-    uint32_t n = rows[mid];
+    uint32_t n = slots[mid];
     o->nodes[n].parent = parent;
     o->nodes[n].size = hi - lo;
-    o->nodes[n].left = cetta_order_build_(o, rows, lo, mid, n);
-    o->nodes[n].right = cetta_order_build_(o, rows, mid + 1u, hi, n);
+    o->nodes[n].left = cetta_order_build_(o, slots, lo, mid, n);
+    o->nodes[n].right = cetta_order_build_(o, slots, mid + 1u, hi, n);
     return n;
 }
 
-/* Hold exactly ROWS, COUNT distinct rows below LIMIT given in their order.
+/* Hold exactly SLOTS, COUNT distinct slots below LIMIT given in their order.
  * False, leaving the order empty, when there is no room. */
-static inline bool cetta_order_build(CettaOrder *o, const uint32_t *rows,
+static inline bool cetta_order_build(CettaOrder *o, const uint32_t *slots,
                                      uint32_t count, uint64_t limit) {
     cetta_order_clear(o);
     if (!cetta_order_reserve(o, limit))
         return false;
-    o->root = cetta_order_build_(o, rows, 0u, count, CETTA_ORDER_NONE);
-    o->least = count ? rows[0] : CETTA_ORDER_NONE;
+    o->root = cetta_order_build_(o, slots, 0u, count, CETTA_ORDER_NONE);
+    o->least = count ? slots[0] : CETTA_ORDER_NONE;
     o->count = count;
     return true;
 }
@@ -430,22 +430,22 @@ static inline bool cetta_order_copy(CettaOrder *dst, const CettaOrder *src) {
     return true;
 }
 
-/* Renumber the rows held: row R becomes TARGET[R], which keeps their order
- * (a row with TARGET[R] == GONE is given up first).  SOURCE rows are read,
- * LIMIT is one past the greatest new row.  False, leaving the order empty,
+/* Renumber the slots held: slot R becomes TARGET[R], which keeps their order
+ * (a slot with TARGET[R] == GONE is given up first).  SOURCE slots are read,
+ * LIMIT is one past the greatest new slot.  False, leaving the order empty,
  * without room. */
 static inline bool cetta_order_transport(CettaOrder *o, const uint64_t *target,
                                          uint64_t source, uint64_t gone,
                                          uint64_t limit) {
     uint32_t reach = source < o->cap ? (uint32_t)source : o->cap;
-    for (uint32_t row = 0u; row < reach; row++) {
-        if (o->nodes[row].size != 0u && target[row] == gone)
-            cetta_order_remove(o, row);
+    for (uint32_t slot = 0u; slot < reach; slot++) {
+        if (o->nodes[slot].size != 0u && target[slot] == gone)
+            cetta_order_remove(o, slot);
     }
-    /* A row past the rows read is not renumbered: the caller reads them all. */
-    for (uint32_t row = reach; row < o->cap; row++) {
-        if (o->nodes[row].size != 0u)
-            cetta_order_remove(o, row);
+    /* A slot past the slots read is not renumbered: the caller reads them all. */
+    for (uint32_t slot = reach; slot < o->cap; slot++) {
+        if (o->nodes[slot].size != 0u)
+            cetta_order_remove(o, slot);
     }
     if (limit >= CETTA_ORDER_NONE) {
         cetta_order_clear(o);
@@ -461,11 +461,11 @@ static inline bool cetta_order_transport(CettaOrder *o, const uint64_t *target,
     }
 #define CETTA_ORDER_MOVED_(n) \
     ((n) == CETTA_ORDER_NONE ? CETTA_ORDER_NONE : (uint32_t)target[(n)])
-    for (uint32_t row = 0u; row < reach; row++) {
-        const CettaOrderNode *node = &o->nodes[row];
+    for (uint32_t slot = 0u; slot < reach; slot++) {
+        const CettaOrderNode *node = &o->nodes[slot];
         if (node->size == 0u)
             continue;
-        nodes[target[row]] = (CettaOrderNode){
+        nodes[target[slot]] = (CettaOrderNode){
             .left = CETTA_ORDER_MOVED_(node->left),
             .right = CETTA_ORDER_MOVED_(node->right),
             .parent = CETTA_ORDER_MOVED_(node->parent),

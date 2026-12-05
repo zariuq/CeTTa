@@ -1,6 +1,6 @@
 ;; Processes in a set space (MM2's process calculus bench at 20 + 20): a send
 ;; meets a receive with the same channel and payload, a parallel composition
-;; runs both sides.  The set knows which processes it holds by keys no row
+;; runs both sides.  The set knows which processes it holds by keys no atom
 ;; holds, so collections inside the rounds must keep those keys, or variants
 ;; added later are taken for new processes and the space grows.
 !(bind! &p (new-space set))

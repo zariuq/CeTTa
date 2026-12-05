@@ -1,0 +1,5 @@
+true
+(satisfied (deep))
+(exhausted (deep wide))
+(satisfied (deep))
+(exhausted (deep leaf))

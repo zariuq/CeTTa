@@ -463,7 +463,7 @@ static bool layer_controls(Arena *arena) {
         atom_eq(transported->expr.elems[2], layer->expr.elems[2]) &&
         atom_eq(transported->expr.elems[1],
             layer->expr.elems[2]->expr.elems[1]->expr.elems[2]),
-        "transport owns the target core and retains the exact shared rows after source teardown");
+        "transport owns the target core and retains the exact shared atoms after source teardown");
     return ok;
 }
 

@@ -73,7 +73,7 @@
       (callback TcStoreCopies (field TcStoreOps copies) (opaque 0) (nullable 0))
       (callback RunExpand (targets explore_state))
       (record TcInterpretation (field region (borrow read nullable) (count regions))
-        (field flat (callback TcDecide nullable)))
+        (field flat (callback TcDecide nullable)) (field view (borrow read nullable)))
       (record TcStoreOps (field store (opaque nullable)) (field open (callback TcStoreOpen nullable))
         (field next (callback TcStoreNext nullable)) (field close (callback TcStoreClose nullable))
         (field import (callback TcStoreImport nullable)) (field commit (callback TcStoreCommit nullable))

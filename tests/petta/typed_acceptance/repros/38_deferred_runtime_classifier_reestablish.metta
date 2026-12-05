@@ -1,5 +1,5 @@
 ; A relational proof receipt is invalid after any Space mutation.  An
-; unrelated row leaves the classifier valid, so the value still succeeds,
+; unrelated atom leaves the classifier valid, so the value still succeeds,
 ; but only after a new relational proof is established.
 
 (= (get-type foo) RuntimeOnly)

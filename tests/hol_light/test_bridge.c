@@ -1,6 +1,7 @@
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
+#include "checked.h"
 #include "hol_cetta_module.h"
 #include "hol_kernel.h"
 #include "hol_tcalc_graph.h"
@@ -341,22 +342,21 @@ int main(int argc, char **argv) {
     }
 
     SECTION("compiled HOLLightKernel.module is active by default");
-    const char *hol_env = getenv("HOL_KERNEL");
-    if (!hol_env || strcmp(hol_env, "native-oracle") != 0)
+    if (cetta_check_mode(CETTA_CHECK_KERNEL_HOL) != CETTA_CHECK_MODE_FAST)
         CHECK(cetta_hol_test_compiled_calls(k) > 0);
 
-    SECTION("HOL_KERNEL=native is rejected as a non-peer mode");
+    SECTION("kernel.hol=native is refused: the native kernel is no peer mode");
     {
-        char *saved = hol_env ? strdup(hol_env) : NULL;
-        CHECK(setenv("HOL_KERNEL", "native", 1) == 0);
-        Atom *rejected = call("kernel", NULL, 0);
-        CHECK(tag(rejected, "hol:error"));
-        if (saved) {
-            CHECK(setenv("HOL_KERNEL", saved, 1) == 0);
-            free(saved);
-        } else {
-            CHECK(unsetenv("HOL_KERNEL") == 0);
+        CettaCheckMode before = cetta_check_mode(CETTA_CHECK_KERNEL_HOL);
+        FILE *quiet = tmpfile();
+        CHECK(quiet != NULL);
+        if (quiet) {
+            CHECK(!cetta_check_configure("kernel.hol=native", "test", quiet));
+            CHECK(!cetta_check_configure("kernel.hol=native-oracle", "test", quiet));
+            fclose(quiet);
         }
+        CHECK(cetta_check_mode(CETTA_CHECK_KERNEL_HOL) == before);
+        CHECK(handle(call("kernel", NULL, 0), "hol-kernel"));
     }
 
     graph_root_lifetime();

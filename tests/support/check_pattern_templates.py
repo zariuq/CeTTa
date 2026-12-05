@@ -58,9 +58,9 @@ cases = [
      ['(((p $u) (q $v)))']),
     ('!(pat:match% &self (,) identity)\n!(pat:%match &self (,) $stored $stored)',
      ['identity', '()']),
-    ('(row $s)\n!(collapse (pat:%match &self (row $q) $q bad))', ['()']),
-    ('(row $s)\n'
-     '!(let $answer (pat:%match &self (row $q) $stored selected) (after $answer $q))',
+    ('(atom $s)\n!(collapse (pat:%match &self (atom $q) $q bad))', ['()']),
+    ('(atom $s)\n'
+     '!(let $answer (pat:%match &self (atom $q) $stored selected) (after $answer $q))',
      ['(after selected $q)']),
     ('(p a)\n!(let $answer (pat:match% &self (p $x) selected) (after $answer $x))',
      ['(after selected a)']),

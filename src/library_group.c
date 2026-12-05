@@ -26,13 +26,13 @@ bool cetta_group_sum_call(Arena *a,Atom *head,Atom **args,uint32_t nargs,CettaCa
     bool blocked=atom_is_symbol_id(head,g_builtin_syms.lib_list_group_sums_blocks);
     if(!blocked && !atom_is_symbol_id(head,g_builtin_syms.lib_list_group_sums)) return false;
     if(eval_native_interrupted()) { *out=cetta_call_interrupted(); return true; }
-    Atom *const *rows; CettaExprLen length;
+    Atom *const *atoms; CettaExprLen length;
     Group *groups=NULL; size_t *slots=NULL,used=0; Atom **flat=NULL;
     const char *reference=getenv("CETTA_GROUP_SUM_REFERENCE");
     if(reference && *reference && strcmp(reference,"0")) goto fallback;
-    if(nargs!=1 || !atom_sequence_view(args[0],&rows,&length)) goto fallback;
+    if(nargs!=1 || !atom_sequence_view(args[0],&atoms,&length)) goto fallback;
     if(blocked) {
-        Atom *const *blocks=rows; CettaExprLen blocks_length=length; size_t total=0;
+        Atom *const *blocks=atoms; CettaExprLen blocks_length=length; size_t total=0;
         for(size_t i=0;i<blocks_length;i++) {
             Atom *const *items; CettaExprLen n;
             if(!atom_sequence_view(blocks[i],&items,&n) || n>SIZE_MAX-total) goto fallback;
@@ -47,7 +47,7 @@ bool cetta_group_sum_call(Arena *a,Atom *head,Atom **args,uint32_t nargs,CettaCa
             if(n) memcpy(flat+next,items,(size_t)n*sizeof(*flat));
             next+=(size_t)n;
         }
-        rows=flat; length=total;
+        atoms=flat; length=total;
     }
     if(length>SIZE_MAX/sizeof(Group) || length>SIZE_MAX/2) goto fallback;
     for(size_t i=0;i<length;i++) {
@@ -55,7 +55,7 @@ bool cetta_group_sum_call(Arena *a,Atom *head,Atom **args,uint32_t nargs,CettaCa
             free(flat); *out=cetta_call_interrupted(); return true;
         }
         Atom *const *pair; CettaExprLen n;
-        if(!atom_sequence_view(rows[i],&pair,&n) || n!=2 || !pair[0] ||
+        if(!atom_sequence_view(atoms[i],&pair,&n) || n!=2 || !pair[0] ||
             !(pair[0]->flags&ATOM_FLAG_TERM_STABLE) || atom_has_vars(pair[0]) || atom_structural_may_have_nan(pair[0]) ||
             atom_tree_any(pair[0],promoted_numeric_key,NULL) ||
             !pair[1] || pair[1]->kind!=ATOM_GROUNDED ||
@@ -72,7 +72,7 @@ bool cetta_group_sum_call(Arena *a,Atom *head,Atom **args,uint32_t nargs,CettaCa
     if(!slots || (length && !groups)) goto fallback;
     for(size_t i=0;i<length;i++) {
         if((i&1023u)==0u && eval_native_interrupted()) { free(slots); free(groups); free(flat); *out=cetta_call_interrupted(); return true; }
-        Atom *const *pair=NULL; CettaExprLen n=0; (void)atom_sequence_view(rows[i],&pair,&n);
+        Atom *const *pair=NULL; CettaExprLen n=0; (void)atom_sequence_view(atoms[i],&pair,&n);
         size_t slot=key_slot(pair[0],capacity-1);
         while(slots[slot] && !atom_eq(groups[slots[slot]-1].key,pair[0])) slot=(slot+1)&(capacity-1);
         if(!slots[slot]) { groups[used].key=pair[0]; slots[slot]=++used; }

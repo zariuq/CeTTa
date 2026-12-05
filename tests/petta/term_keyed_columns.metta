@@ -1,6 +1,6 @@
 ; A column holding a nested constant, here a level spelled (S (S ... Z)),
-; selects its rows by that constant's term, as deep as the levels go; the
-; rows of a level, their counts and the joins from a level answer as the
+; selects its atoms by that constant's term, as deep as the levels go; the
+; atoms of a level, their counts and the joins from a level answer as the
 ; facts say.
 
 !(bind! &t (new-space set))
@@ -19,7 +19,7 @@
 
 !(fill 0 14)
 
-; A deep level selects its own rows only.
+; A deep level selects its own atoms only.
 !(collapse (match &t (rung (S (S (S (S (S (S (S (S (S (S (S Z))))))))))) $x) $x))
 !(collapse (match &t (rung (S (S Z)) $x) $x))
 !(collapse (match &t (rung Z $x) $x))
@@ -35,7 +35,7 @@
 !(collapse (match &t (, (rung (S (S (S (S (S (S (S (S (S Z))))))))) $x) (next 9 $k)) ($x $k)))
 !(size-atom (collapse (match &t (, (rung $l $x) (next $k $j)) t)))
 
-; A variable before a level: the level still selects its own rows.
+; A variable before a level: the level still selects its own atoms.
 (= (hold $k $n)
    (if (>= $k $n)
        ()
@@ -50,7 +50,7 @@
 !(size-atom (collapse (match &t (held $x (S (S (S (S (S (S (S (S (S (S (S (S (S (S (S Z)))))))))))))))) t)))
 !(size-atom (collapse (match &t (, (held $x $l) (rung $l $x)) t)))
 
-; The levels in a stack, which reads its rows in turn: each level compares
+; The levels in a stack, which reads its atoms in turn: each level compares
 ; equal to itself alone, however deep.
 !(bind! &s (new-space stack))
 

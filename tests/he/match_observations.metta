@@ -1,5 +1,5 @@
 ; Observations of a match: a first answer, presence and absence, a count.
-; Rows past MATCH_TRIE_THRESHOLD are read through the space's indexes.
+; Atoms past MATCH_TRIE_THRESHOLD are read through the space's indexes.
 (e 3 (val 1))
 (e 4 (val 2))
 (e 3 (val 3))
@@ -19,7 +19,7 @@
 (e 3 (val 17))
 (e 4 (val 18))
 
-; once stops at the first answer, in the order the space's rows stand.
+; once stops at the first answer, in the order the space's atoms stand.
 !(once (match &self (e 3 $v) $v))
 !(once (match &self (e 9 $v) $v))
 
@@ -37,19 +37,19 @@
 !(let $r (case (collapse (match &self (e 3 $v) yes)) ((() none) ($q some))) ($r $q))
 !(let $r (case (collapse (match &self (e 9 $v) yes)) (($q some) (() none))) ($r $q))
 
-; A template with a nested call is evaluated at every row.
+; A template with a nested call is evaluated at every atom.
 (= (f) (let $u (add-atom &self (seen f)) 1))
 !(== (collapse (match &self (e 3 $v) (pair (f) $v))) ())
 !(collapse (match &self (seen $x) $x))
 
-; A later row's value is a call with an effect: it is evaluated.
+; A later atom's value is a call with an effect: it is evaluated.
 (g 1 (val 1))
 (g 1 (mark))
 (= (mark) (let $u (add-atom &self (marked)) done))
 !(== (collapse (match &self (g 1 $v) $v)) ())
 !(collapse (match &self (marked) yes))
 
-; A row's value is evaluated: a call with two answers counts twice, and
+; An atom's value is evaluated: a call with two answers counts twice, and
 ; Empty, alone or inside an expression, has none.
 (h 1 (k))
 (h 1 (val 1))

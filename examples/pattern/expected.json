@@ -102,7 +102,7 @@
     ],
     "petta": [
       "true",
-      "()",
+      "true",
       "((inference induction (Inheritance A B) (evidence (ca cb)) (inputs ((stv 0.5 0.1) (stv 0.75 0.2) (stv 0.5 0.3)) ((stv 0.5 0.5) (stv 0.5 0.75))) (stv 0.5 0.3333333333333333)) (inference induction (Inheritance A B) (evidence (ca cb)) (inputs ((stv 0.5 0.1) (stv 0.75 0.2) (stv 0.5 0.3)) ((stv 0.5 0.5) (stv 0.5 0.75))) (stv 0.5 0.3333333333333333)))",
       "((inference abduction (Inheritance A B) (evidence (ac bc)) (inputs ((stv 0.5 0.1) (stv 0.75 0.2) (stv 0.5 0.3)) ((stv 0.5 0.5) (stv 0.5 0.75))) (stv 0.6666666666666666 0.3333333333333333)))",
       "()",

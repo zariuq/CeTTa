@@ -9,12 +9,12 @@ parser = argparse.ArgumentParser()
 parser.add_argument('binary', type=Path)
 binary = str(parser.parse_args().binary.resolve())
 checks = 0
-rows = ''.join(f'(p {n})\n' for n in range(96))
-open_rows = ''.join(f'(p $stored{n})\n' for n in range(96))
+atoms = ''.join(f'(p {n})\n' for n in range(96))
+open_atoms = ''.join(f'(p $stored{n})\n' for n in range(96))
 queries = (
-    (rows, '(pat:query &self match% (p $x))'),
-    (rows, '(pat:match% &self (p $x) $x)'),
-    (open_rows, '(pat:%match &self (p a) $stored $stored)'),
+    (atoms, '(pat:query &self match% (p $x))'),
+    (atoms, '(pat:match% &self (p $x) $x)'),
+    (open_atoms, '(pat:%match &self (p a) $stored $stored)'),
 )
 
 for facts, query in queries:

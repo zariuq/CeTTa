@@ -194,7 +194,7 @@ static bool module_match_answers(Space *space, Arena *arena,
     return strcmp(rendered, expected) == 0;
 }
 
-/* PATTERN's rows as the occurrence cursor lends them, each matched: their
+/* PATTERN's atoms as the occurrence cursor lends them, each matched: their
  * instances, in the cursor's order. */
 static bool module_cursor_answers(Space *space, Arena *arena,
                                   const char *pattern, const char *expected) {
@@ -209,16 +209,16 @@ static bool module_cursor_answers(Space *space, Arena *arena,
     CettaCount count = 0u;
     bool ended = false;
     for (;;) {
-        Atom *row = NULL;
+        Atom *atom = NULL;
         SpaceOccurrenceCursorStep step =
-            space_occurrence_cursor_next(&cursor, NULL, &row);
+            space_occurrence_cursor_next(&cursor, NULL, &atom);
         if (step != SPACE_OCCURRENCE_CURSOR_ITEM) {
             ended = step == SPACE_OCCURRENCE_CURSOR_END;
             break;
         }
         Bindings b;
         bindings_init(&b);
-        if (row && count < 16u && match_atoms(query, row, &b, arena))
+        if (atom && count < 16u && match_atoms(query, atom, &b, arena))
             answers[count++] = bindings_apply(&b, arena, query);
         bindings_free(&b);
     }
@@ -448,14 +448,14 @@ static bool space_module_dependency_contract(void) {
     MODULE_CHECK(!space_remove(&top, module_atom(&scratch, "(dep-fact a)")));
     MODULE_CHECK(space_length64(&a_mod) == 5u);
 
-    /* The occurrence cursor reads as match does: the space's own rows, then
-     * each dependency's own rows past its imported prefix. */
+    /* The occurrence cursor reads as match does: the space's own atoms, then
+     * each dependency's own atoms past its imported prefix. */
     MODULE_CHECK(module_cursor_answers(&top, &scratch, "(dep-fact $x)",
                                        "(dep-fact top) (dep-fact a) "
                                        "(dep-fact d)"));
 
     /* Accelerators over one space's storage decline.  The native query
-     * engine answers a space of its own rows, and declines one with
+     * engine answers a space of its own atoms, and declines one with
      * dependencies. */
     uint64_t native_answers = 0u;
     MODULE_CHECK(module_native_query(&a_mod, &scratch, "(dep-fact $x)",
@@ -1307,18 +1307,18 @@ static bool registry_read_id_contract(void) {
  * reference does not inspect candidate coordinates or the removal mask. */
 static void test_petta_removal_candidates(void) {
     static const char *patterns[] = {
-        "(row $x 7)", "(row 2 7)", "(row $same $same)",
-        "(row 2 7.0)", "(row $x (nested 7))", "((key nested) 7)",
-        "(row \"seven\" $x)", "($a $b $c)", "(absent 123)",
-        "(row 1000 1001)", "(= (removal-definition $x) $rhs)",
+        "(atom $x 7)", "(atom 2 7)", "(atom $same $same)",
+        "(atom 2 7.0)", "(atom $x (nested 7))", "((key nested) 7)",
+        "(atom \"seven\" $x)", "($a $b $c)", "(absent 123)",
+        "(atom 1000 1001)", "(= (removal-definition $x) $rhs)",
         "(: removal-definition $type)"
     };
     static const char *extra[] = {
-        "(row 2 7)", "(row 2 7)", "(row $same $same)",
-        "(row 2 $free)", "$whole", "(row 2 7.0)",
-        "(row 2 7 extra)", "(row 2 (nested 7))", "((key nested) 7)",
-        "(row \"seven\" 7)", "(row True 7)", "(other 2 7)",
-        "(row 1000 1001)", "(= (removal-definition $x) (value $x))",
+        "(atom 2 7)", "(atom 2 7)", "(atom $same $same)",
+        "(atom 2 $free)", "$whole", "(atom 2 7.0)",
+        "(atom 2 7 extra)", "(atom 2 (nested 7))", "((key nested) 7)",
+        "(atom \"seven\" 7)", "(atom True 7)", "(other 2 7)",
+        "(atom 1000 1001)", "(= (removal-definition $x) (value $x))",
         "(: removal-definition (-> Atom Atom))"
     };
     for (unsigned format = 0u; format < 2u; format++) {
@@ -1346,7 +1346,7 @@ static void test_petta_removal_candidates(void) {
                 registry_bind_id(&registry, g_builtin_syms.self,
                                  atom_space(&persistent, &space));
                 for (int index = 0; index < 32; index++) {
-                    Atom *parts[] = {atom_symbol(&persistent, "row"),
+                    Atom *parts[] = {atom_symbol(&persistent, "atom"),
                         atom_int(&persistent, index), atom_int(&persistent, index % 5)};
                     space_add(&space, atom_expr(&persistent, parts, 3u));
                 }
@@ -1356,10 +1356,10 @@ static void test_petta_removal_candidates(void) {
                     space_match_native_ensure_trie(&space);
                 Atom *pattern = module_atom(&persistent, patterns[query]);
                 /* Repeat after contraction, then after an append: a retired
-                 * candidate index must never conceal a new matching row. */
+                 * candidate index must never conceal a new matching atom. */
                 for (unsigned phase = 0u; phase < 3u; phase++) {
                     if (phase == 2u)
-                        space_add(&space, module_atom(&persistent, "(row 2 7)"));
+                        space_add(&space, module_atom(&persistent, "(atom 2 7)"));
                     AtomId retained[64];
                     CettaCount count = 0u;
                     CettaCount original = space_length64(&space);

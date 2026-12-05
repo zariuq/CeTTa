@@ -6,7 +6,7 @@ from pathlib import Path
 
 from test_parser_artifacts_v1 import run, prime_built
 from test_composable_syntax_v1 import form, lets, text
-from test_module_values_v1 import HOSTILE_CONSTRUCTORS, rows
+from test_module_values_v1 import HOSTILE_CONSTRUCTORS, entries
 from test_lbnf_values_v1 import headed
 from gslt2parse_schema_v1 import StringLiteral, Symbol, parse_sexprs
 
@@ -87,13 +87,13 @@ def controls(binary, language, output):
 
     expect(headed(result["core"], "GSLTLanguageDefWireV1", 5), "source binding reaches core")
     expect(result["core"] == result["prepared-core"], "parser compilation does not change binding authority")
-    binders = [r for r in rows(result["core"][3]) if r[1] == StringLiteral("Lam")]
+    binders = [r for r in entries(result["core"][3]) if r[1] == StringLiteral("Lam")]
     parameter = (Symbol("TermAbstractionNamed"), (Symbol("BSome"), StringLiteral("x")),
                  StringLiteral("argument:1"), (Symbol("TArrow"),
                  (Symbol("TBase"), StringLiteral("Name")), (Symbol("TBase"), StringLiteral("Expr"))))
-    expect(len(binders) == 1 and rows(binders[0][3]) == [parameter],
+    expect(len(binders) == 1 and entries(binders[0][3]) == [parameter],
            "spelling field becomes declared binder domain, not a second object argument")
-    expect((Symbol("SyntaxNonTerminal"), StringLiteral("x")) in rows(binders[0][4]),
+    expect((Symbol("SyntaxNonTerminal"), StringLiteral("x")) in entries(binders[0][4]),
            "source binder spelling is retained as notation metadata")
     expect(headed(result["parsed"], "ParserAcceptedV1", 2), "binding concrete syntax parses")
     expect(result["parsed"] == result["repeated"] == result["restored-parse"], "live/repeated/restored parser agreement")
@@ -102,8 +102,8 @@ def controls(binary, language, output):
                         ("free", "scope_mismatch"), ("metadata", "representation_mismatch"),
                         ("schema", "representation_mismatch")):
         expect(headed(result[key], "LangDef:TermRejected", 2) and result[key][1] == Symbol(status), key)
-    renamed_rows = [r for r in rows(result["renamed-core"][3]) if r[1] == StringLiteral("Abs")]
-    expect(len(renamed_rows) == 1 and renamed_rows[0][3] == binders[0][3], "replacement retains binding domain and body")
+    renamed_entries = [r for r in entries(result["renamed-core"][3]) if r[1] == StringLiteral("Abs")]
+    expect(len(renamed_entries) == 1 and renamed_entries[0][3] == binders[0][3], "replacement retains binding domain and body")
     expect(headed(result["renamed-admitted"], "LangDef:TermAdmitted", 0), "renamed binding constructor remains usable")
     for key in ("missing-core", "ambiguous-core", "binding-tuple-core"):
         expect(headed(result[key], "ModuleRefusedV1", 3) and result[key][1] == Symbol("unresolved-binding-elaboration"), key)
@@ -182,11 +182,11 @@ def projections(binary, language, output):
     record = "(ModuleNamedProjectionV1 " + " ".join("$" + key for key in names) + ")"
     prefix = '!(import! &self ' + text(str(ROOT / "lib/lib_module.metta")) + ')\n'
     body = "!" + lets(bindings, "(function (return " + record + "))") + "\n"
-    result_rows = [v for v in run(binary, language, output, "named-projection", prefix + body)
+    result_entries = [v for v in run(binary, language, output, "named-projection", prefix + body)
                    if headed(v, "ModuleNamedProjectionV1", len(names))]
-    if len(result_rows) != 1:
-        raise AssertionError((language, "named projection record", result_rows))
-    results = dict(zip(names, result_rows[0][1:]))
+    if len(result_entries) != 1:
+        raise AssertionError((language, "named projection record", result_entries))
+    results = dict(zip(names, result_entries[0][1:]))
     count = 0
 
     def expect(condition, label):
@@ -220,17 +220,17 @@ def projections(binary, language, output):
     expect(headed(results["bad-batch"], "LangDef:ProjectionRejectedV1", 4) and results["bad-batch"][2] == 1,
            "a malformed second alternative refuses the whole batch at its occurrence")
     sources = results["outer"][1][0][2]
-    binders = [row for row in sources if headed(row, "LangDef:BinderSourceV1", 4)]
-    expect(len(binders) == 2 and {row[2] for row in binders} == {StringLiteral("x"), StringLiteral("y")},
+    binders = [entry for entry in sources if headed(entry, "LangDef:BinderSourceV1", 4)]
+    expect(len(binders) == 2 and {entry[2] for entry in binders} == {StringLiteral("x"), StringLiteral("y")},
            "binder spelling occurrences and source spans survive semantic argument removal")
-    expect(all(headed(row[3], "LbnfSourceSpanV1", 4) and headed(row[4], "LbnfTokenPositionV1", 2)
-               for row in binders), "position tokens retain binder coordinates")
+    expect(all(headed(entry[3], "LbnfSourceSpanV1", 4) and headed(entry[4], "LbnfTokenPositionV1", 2)
+               for entry in binders), "position tokens retain binder coordinates")
     hostile = HOSTILE_CONSTRUCTORS + '(= (PApp $h $a) corrupted-pattern)\n' \
         '(= (PLam $n $b) corrupted-lambda)\n(= (Var $n) corrupted-index)\n' \
         '(= (LangDef:NamedTokensV1 $x) corrupted-profile)\n'
     replay = [v for v in run(binary, language, output, "named-projection-hostile", prefix + hostile + body)
               if headed(v, "ModuleNamedProjectionV1", len(names))]
-    expect(replay == result_rows, "host equations cannot evaluate profiles or projected patterns")
+    expect(replay == result_entries, "host equations cannot evaluate profiles or projected patterns")
     example = (ROOT / "examples/module_binding_values_v1.metta").read_text().replace(
         '"../lib/lib_module.metta"', text(str(ROOT / "lib/lib_module.metta")))
     demo = [v for v in run(binary, language, output, "binding-example", example)

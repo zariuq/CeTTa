@@ -97,8 +97,8 @@ def load_contract(
     if languages != [(schema.Symbol("RhoCalc"),)]:
         raise GateFailure("abstract projection does not name exactly RhoCalc")
 
-    sort_rows = facts(abstract, "rho-sort", 2)
-    sorts = {(symbol(row[0], "sort"), symbol(row[1], "carrier")) for row in sort_rows}
+    sort_facts = facts(abstract, "rho-sort", 2)
+    sorts = {(symbol(fact[0], "sort"), symbol(fact[1], "carrier")) for fact in sort_facts}
     if sorts != {("Proc", "ast"), ("Name", "ast")}:
         raise GateFailure(f"abstract sort inventory changed: {sorted(sorts)}")
 
@@ -160,18 +160,18 @@ def load_contract(
         raise GateFailure("runtime ABI version is not exactly v1")
 
     shapes: dict[str, RuntimeShape] = {}
-    for row in facts(runtime, "rho-runtime-shape", 5):
-        constructor = symbol(row[0], "runtime constructor")
+    for fact in facts(runtime, "rho-runtime-shape", 5):
+        constructor = symbol(fact[0], "runtime constructor")
         if constructor in shapes:
             raise GateFailure(f"duplicate runtime mapping for {constructor}")
         child_count: int | str
         binder_index: int | str
-        child_count = row[3] if isinstance(row[3], int) else symbol(row[3], "child count")
-        binder_index = row[4] if isinstance(row[4], int) else symbol(row[4], "binder index")
+        child_count = fact[3] if isinstance(fact[3], int) else symbol(fact[3], "child count")
+        binder_index = fact[4] if isinstance(fact[4], int) else symbol(fact[4], "binder index")
         shapes[constructor] = RuntimeShape(
             constructor,
-            symbol(row[1], "runtime shape kind"),
-            symbol(row[2], "runtime head"),
+            symbol(fact[1], "runtime shape kind"),
+            symbol(fact[2], "runtime head"),
             child_count,
             binder_index,
         )

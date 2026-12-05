@@ -1,5 +1,5 @@
 ; In ai a refuted pure call is not run, so the divergence of the call it
-; would run is not observed: each row answers nothing at once.  The
+; would run is not observed: each atom answers nothing at once.  The
 ; default profile runs that call, which does not terminate.
 (: List (-> Type Type))
 (: Nil (List $a))

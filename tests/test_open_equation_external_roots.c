@@ -57,12 +57,12 @@ static void test_retired_opaque_image(bool nested) {
     arena_init_detached(&cursor.names);
     Atom *cell = oem_new_cell(&cursor);
     assert(cell && cursor.cell_len == 1u);
-    SpaceOccurrenceCursor rows;
-    assert(space_occurrence_cursor_init(&input, cell, &rows));
+    SpaceOccurrenceCursor occurrences;
+    assert(space_occurrence_cursor_init(&input, cell, &occurrences));
     AtomId offered = CETTA_ATOM_ID_NONE;
-    assert(space_occurrence_cursor_next_id(&rows, NULL, &offered) ==
+    assert(space_occurrence_cursor_next_id(&occurrences, NULL, &offered) ==
            SPACE_OCCURRENCE_CURSOR_ITEM && offered == id);
-    /* Use the production stored-row importer and unifier. It acquires the
+    /* Use the production stored-atom importer and unifier. It acquires the
      * scoped image and binds the actual cursor cell to that outside value. */
     assert(oem_try_stored(&cursor, cell, &universe, offered) == OEM_RUN_CALLED);
     Atom *root = oem_deref(&cursor, cell);
@@ -72,7 +72,7 @@ static void test_retired_opaque_image(bool nested) {
         external_root_retain, external_root_release));
     /* The producing match is complete and its source Space retires; only
      * the cursor cell's scoped import remains an observer of the image. */
-    space_occurrence_cursor_release(&rows);
+    space_occurrence_cursor_release(&occurrences);
     space_free(&input);
     assert(universe.root_provider_len == 0u && !persistent.finalizers);
     arena_free(&source);

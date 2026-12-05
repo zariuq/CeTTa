@@ -45,8 +45,8 @@
 
 #include <stdlib.h>
 
-/* Keep mm0_spec.c's implementation intact as the native oracle (for MM0_KERNEL=diff
- * and MM0_KERNEL=native-oracle); public mm0_spec_* entry points dispatch from
+/* Keep mm0_spec.c's implementation intact as the native oracle (for kernel.mm0
+ * checked and fast); public mm0_spec_* entry points dispatch from
  * native/mm0/mm0_spec_compiled.c (rulec-compiled MM0Spec.module). */
 #define mm0_spec_new     mm0_spec_new_native_oracle
 #define mm0_spec_free    mm0_spec_free_native_oracle

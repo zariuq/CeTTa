@@ -273,7 +273,7 @@ static RevisionedSpaceWorldV1 *revisioned_space_append_world_v1(
     return world;
 }
 
-static Atom *revisioned_space_stored_row_v1(
+static Atom *revisioned_space_stored_atom_v1(
     CettaGsltRevisionedSpaceProviderV1 *provider,
     Arena *arena,
     Atom *occurrence,
@@ -295,11 +295,11 @@ static bool revisioned_space_import_program_v1(
            atom_is_symbol(
                cursor->expr.elems[0],
                provider->schema.program_cons_constructor)) {
-        Atom *row = revisioned_space_stored_row_v1(
+        Atom *atom = revisioned_space_stored_atom_v1(
             provider, &provider->storage_arena,
             cursor->expr.elems[1], cursor->expr.elems[2]);
-        if (!row || !space_admit_atom(
-                space, &provider->storage_arena, row)) {
+        if (!atom || !space_admit_atom(
+                space, &provider->storage_arena, atom)) {
             revisioned_space_error_v1(
                 error, error_size,
                 "cannot import one authored program occurrence into Space");
@@ -427,11 +427,11 @@ typedef struct {
     bool fault;
 } RevisionedSpaceMemberVisitorV1;
 
-static bool revisioned_space_member_visit_v1(Atom *row, void *raw_context) {
+static bool revisioned_space_member_visit_v1(Atom *atom, void *raw_context) {
     RevisionedSpaceMemberVisitorV1 *visitor = raw_context;
-    if (!visitor || !row || row->kind != ATOM_EXPR || row->expr.len != 3u ||
+    if (!visitor || !atom || atom->kind != ATOM_EXPR || atom->expr.len != 3u ||
         !atom_is_symbol(
-            row->expr.elems[0],
+            atom->expr.elems[0],
             visitor->provider->schema.stored_occurrence_constructor)) {
         if (visitor)
             visitor->fault = true;
@@ -439,8 +439,8 @@ static bool revisioned_space_member_visit_v1(Atom *row, void *raw_context) {
     }
     Atom *arguments[] = {
         atom_deep_copy(visitor->answer_arena, visitor->world_token),
-        atom_deep_copy(visitor->answer_arena, row->expr.elems[1]),
-        atom_deep_copy(visitor->answer_arena, row->expr.elems[2]),
+        atom_deep_copy(visitor->answer_arena, atom->expr.elems[1]),
+        atom_deep_copy(visitor->answer_arena, atom->expr.elems[2]),
     };
     Atom *answer = revisioned_space_expr_v1(
         visitor->answer_arena,
@@ -518,8 +518,8 @@ static CettaGsltProviderOutcomeV1 revisioned_space_member_query_v1(
     } else {
         for (CettaIndex index = 0u;
              index < logical_count && !visitor.fault; index++) {
-            Atom *row = space_get_at64(world->space, index);
-            if (!revisioned_space_member_visit_v1(row, &visitor))
+            Atom *atom = space_get_at64(world->space, index);
+            if (!revisioned_space_member_visit_v1(atom, &visitor))
                 break;
         }
     }
@@ -708,12 +708,12 @@ static CettaGsltProviderOutcomeV1 revisioned_space_candidate_query_v1(
         &scratch, &variables, goal->expr.elems[2], 0u);
     Atom *occurrence_variable = atom_var_with_id(
         &scratch, "gslt-occurrence", fresh_var_id());
-    Atom *row_arguments[] = {occurrence_variable, candidate_pattern};
-    Atom *row_pattern = revisioned_space_expr_v1(
+    Atom *atom_arguments[] = {occurrence_variable, candidate_pattern};
+    Atom *atom_pattern = revisioned_space_expr_v1(
         &scratch, provider->schema.stored_occurrence_constructor,
-        row_arguments, 2u);
+        atom_arguments, 2u);
     free(variables.items);
-    if (!candidate_pattern || !occurrence_variable || !row_pattern) {
+    if (!candidate_pattern || !occurrence_variable || !atom_pattern) {
         arena_free(&scratch);
         revisioned_space_error_v1(
             error, error_size,
@@ -748,18 +748,18 @@ static CettaGsltProviderOutcomeV1 revisioned_space_candidate_query_v1(
     space_match_backend_clear_error();
     SpaceMatchPullVisitResult direct =
         space_match_backend_try_visit_bindings_indexed(
-            world->space, &scratch, row_pattern,
+            world->space, &scratch, atom_pattern,
             revisioned_space_candidate_visit_v1, &visitor);
     if (direct == SPACE_MATCH_PULL_VISIT_DECLINED) {
         SubstMatchSet matches;
         smset_init(&matches);
-        space_subst_query(world->space, &scratch, row_pattern, &matches);
+        space_subst_query(world->space, &scratch, atom_pattern, &matches);
         for (CettaIndex index = 0u;
              index < matches.len && !visitor.fault && !visitor.limited;
              index++) {
             Bindings bindings;
             if (space_subst_match_with_seed(
-                    world->space, row_pattern, &matches.items[index],
+                    world->space, atom_pattern, &matches.items[index],
                     NULL, &scratch, &bindings)) {
                 (void)revisioned_space_candidate_visit_v1(
                     &bindings, &visitor);
@@ -861,13 +861,13 @@ static CettaGsltProviderOutcomeV1 revisioned_space_emit_query_v1(
             emitted_arguments, 2u);
         Space *child_space = revisioned_space_clone_world_v1(
             provider, parent->space, error, error_size);
-        Atom *stored_row = revisioned_space_stored_row_v1(
+        Atom *stored_atom = revisioned_space_stored_atom_v1(
             provider, &provider->storage_arena,
             emitted_occurrence, stored_value);
         if (!stored_event || !stored_parent || !stored_value ||
-            !emitted_occurrence || !child_space || !stored_row ||
+            !emitted_occurrence || !child_space || !stored_atom ||
             !space_admit_atom(
-                child_space, &provider->storage_arena, stored_row)) {
+                child_space, &provider->storage_arena, stored_atom)) {
             if (child_space) {
                 space_free(child_space);
                 free(child_space);

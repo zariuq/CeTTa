@@ -50,17 +50,17 @@ uint32_t cetta_pattern_operation_arity(SymbolId head) {
 }
 
 CettaTermMatchStatus cetta_pattern_bind_retrieval(Arena *arena,
-    Atom *patterns, Atom *rows, Atom *stored_output, bool conjunction,
+    Atom *patterns, Atom *atoms, Atom *stored_output, bool conjunction,
     BindingsBuilder *builder) {
     size_t count = patterns->expr.len;
-    if (rows->expr.len != count) return CETTA_TERM_MATCH_INVALID;
+    if (atoms->expr.len != count) return CETTA_TERM_MATCH_INVALID;
     CettaTermMatchPair *pairs = arena_alloc(arena,
         (count + (stored_output ? 1u : 0u)) * sizeof(*pairs));
     for (size_t i = 0u; i < count; ++i)
         pairs[i] = (CettaTermMatchPair){patterns->expr.elems[i],
-            stored_output ? patterns->expr.elems[i] : rows->expr.elems[i]};
+            stored_output ? patterns->expr.elems[i] : atoms->expr.elems[i]};
     if (stored_output) {
-        Atom *value = conjunction ? rows : rows->expr.elems[0];
+        Atom *value = conjunction ? atoms : atoms->expr.elems[0];
         pairs[count++] = (CettaTermMatchPair){stored_output, value};
     }
     return cetta_pattern_bind_many(arena, pairs, count, builder);
@@ -96,16 +96,16 @@ static CettaCallOutcome pattern_solve(Arena *arena, Atom *head,
     else if (atom_is_symbol(arguments[0], "%match")) mode = CETTA_TERM_MATCH_REVERSE;
     else if (atom_is_symbol(arguments[0], "variant")) mode = CETTA_TERM_MATCH_VARIANT;
     else return pattern_fault(arena, head, arguments, count, "UnknownMatchingPolicy");
-    Atom *const *rows;
+    Atom *const *atoms;
     CettaExprLen length;
-    if (!atom_sequence_view(arguments[1], &rows, &length))
+    if (!atom_sequence_view(arguments[1], &atoms, &length))
         return pattern_fault(arena, head, arguments, count, "ExpectedConstraintPairs");
     CettaTermMatchPair *pairs = length
         ? arena_alloc(arena, (size_t)length * sizeof(*pairs)) : NULL;
     for (CettaExprIndex i = 0u; i < length; ++i) {
         Atom *const *items;
         CettaExprLen arity;
-        if (!atom_sequence_view(rows[i], &items, &arity) || arity != 2u)
+        if (!atom_sequence_view(atoms[i], &items, &arity) || arity != 2u)
             return pattern_fault(arena, head, arguments, count, "ExpectedConstraintPairs");
         pairs[i] = (CettaTermMatchPair){items[0], items[1]};
     }

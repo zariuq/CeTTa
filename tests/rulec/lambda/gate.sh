@@ -2,7 +2,7 @@
 # The lambda-calculus client of rulec's generic components (Lambda.module): the module compiled with
 # every rule as written (no binding table) and compiled through the components (lambda.bindings)
 # give expected.txt on every case of cases.txt, and in check mode every component call and kept
-# result equals its rules.  CeTTa's own reader prints the module's rows.
+# result equals its rules.  CeTTa's own reader prints the module's atoms.
 #   sh tests/rulec/lambda/gate.sh [CETTA-BINARY]        (from the CeTTa root)
 set -eu
 L=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$L/../../.." && pwd)

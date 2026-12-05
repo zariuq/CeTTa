@@ -8,8 +8,8 @@ true
 (after-refusal (2))
 (by-key (3))
 (by-value (pear))
-(all-rows ((apple 1) (pear 2) (plum 3)))
-(no-row ())
+(all-atoms ((apple 1) (pear 2) (plum 3)))
+(no-atom ())
 true
 (removed ((apple 1) (plum 3)))
 true
@@ -62,6 +62,6 @@ true
 true
 true
 true
-(strict-rows ((x 10) (y 2)))
+(strict-atoms ((x 10) (y 2)))
 done
 (spaces-held 6000 0)

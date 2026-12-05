@@ -119,10 +119,10 @@ static bool agree(const CettaJsonRuntimeV1 *runtime, const uint8_t *bytes,size_t
     arena_free(&arena); return ok;
 }
 
-typedef struct { Arena kept; Atom *copy; unsigned rows; size_t last; } Consumer;
+typedef struct { Arena kept; Atom *copy; unsigned records; size_t last; } Consumer;
 static bool consume(void *context, Atom *value,size_t line) {
     Consumer *c=context;
-    c->rows++; c->last=line; c->copy=atom_deep_copy(&c->kept,value); return c->copy!=NULL;
+    c->records++; c->last=line; c->copy=atom_deep_copy(&c->kept,value); return c->copy!=NULL;
 }
 
 typedef struct {
@@ -562,7 +562,7 @@ static void unit(const CettaJsonRuntimeV1 *runtime) {
     if(stream) {
         fputs("1\n\n{\"x\":\"\\u0000\"}\n[1,]\n2\n",stream); rewind(stream);
         CHECK(!cetta_json_direct_v1_lines(stream,true,false,32,consume,&c,&failed_line,error,sizeof(error)));
-        CHECK(c.rows==2 && c.last==3 && failed_line==4 && c.copy!=NULL);
+        CHECK(c.records==2 && c.last==3 && failed_line==4 && c.copy!=NULL);
         uint8_t *encoded=NULL; size_t len=0; CettaJsonValueV1Status s;
         CHECK(cetta_json_value_v1_emit(c.copy,true,1000,32,1000,&encoded,&len,&s,error,sizeof(error)) &&
               len==strlen("{\"x\":\"\\u0000\"}") && !memcmp(encoded,"{\"x\":\"\\u0000\"}",len));
@@ -614,18 +614,18 @@ static bool corpus(const CettaJsonRuntimeV1 *runtime,const char *directory,bool 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec+t.tv_nsec/1e9; }
 static bool lines(const CettaJsonRuntimeV1 *runtime,const char *path,bool compare) {
     FILE *stream=fopen(path,"rb"); if(!stream) return false;
-    char *line=NULL; size_t capacity=0,rows=0,bytes=0,peak=0; ssize_t n;
+    char *line=NULL; size_t capacity=0,record_count=0,bytes=0,peak=0; ssize_t n;
     double start=now(); bool ok=true;
     while((n=getline(&line,&capacity,stream))>=0) {
-        bytes+=(size_t)n; rows++;
+        bytes+=(size_t)n; record_count++;
         if(compare) {
-            if(!agree(runtime,(const uint8_t *)line,(size_t)n)) { fprintf(stderr,"row %zu\n",rows); ok=false; break; }
-            if(rows%1000==0) { fprintf(stderr,"checked %zu rows\n",rows); fflush(stderr); }
+            if(!agree(runtime,(const uint8_t *)line,(size_t)n)) { fprintf(stderr,"record %zu\n",record_count); ok=false; break; }
+            if(record_count%1000==0) { fprintf(stderr,"checked %zu records\n",record_count); fflush(stderr); }
         } else {
             Arena arena; arena_init(&arena); Atom *value=NULL; char error[256];
             bool accepted=cetta_json_direct_v1_parse(&arena,(const uint8_t *)line,(size_t)n,true,false,0,&value,NULL,error,sizeof(error));
             if(arena.live_bytes>peak) peak=arena.live_bytes;
-            if(!accepted) { fprintf(stderr,"row %zu: %s\n",rows,error); ok=false; }
+            if(!accepted) { fprintf(stderr,"record %zu: %s\n",record_count,error); ok=false; }
             arena_free(&arena); if(!accepted) break;
         }
     }
@@ -641,7 +641,7 @@ static bool lines(const CettaJsonRuntimeV1 *runtime,const char *path,bool compar
             if(sscanf(entry,"VmHWM: %ld kB",&peak_rss)==1) break;
         fclose(status);
     }
-    printf("{\"rows\":%zu,\"bytes\":%zu,\"seconds\":%.6f,\"peak_rss_kib\":%ld,\"peak_value_bytes\":%zu,\"agreement\":%s}\n",rows,bytes,now()-start,peak_rss,peak,compare?"true":"false");
+    printf("{\"records\":%zu,\"bytes\":%zu,\"seconds\":%.6f,\"peak_rss_kib\":%ld,\"peak_value_bytes\":%zu,\"agreement\":%s}\n",record_count,bytes,now()-start,peak_rss,peak,compare?"true":"false");
     free(line); fclose(stream); return ok;
 }
 

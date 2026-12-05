@@ -73,7 +73,7 @@ def main():
             expected = ['true' if petta else '[True]'] * len(expressions)
             if language == 'prime':
                 # Prime's total structural equality distinguishes a Float
-                # revision from an Int. Native admission declines that row.
+                # revision from an Int. Native admission declines that atom.
                 expected[5] = '[False]'
             assert result.returncode == 0 and result.stdout.splitlines()[-len(expected):] == expected, (
                 language, reference, fuel, result.stdout[-2500:], result.stderr[-1500:])

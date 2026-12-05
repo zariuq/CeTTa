@@ -1070,8 +1070,8 @@ typedef struct {
     size_t nstates, capstates;
     const char **space_names;
     size_t nspaces, capspaces;
-    /* spaces a program imports a file into, (import! &NAME FILE): the file's facts their first rows */
-    struct { const char *name; Atom *rows; } *space_inits;
+    /* spaces a program imports a file into, (import! &NAME FILE): the file's facts their first atoms */
+    struct { const char *name; Atom *facts; } *space_inits;
     size_t nspace_inits, capspace_inits;
     const Atom **facts;
     size_t nfacts, capfacts;
@@ -1163,7 +1163,7 @@ static bool fc_is_pattern_ctor(const FnCV1 *fc, const char *name, size_t arity) 
 /* a directive of a program: a state or a space it binds */
 static bool fc_is_var(const Atom *a);
 /* the facts of the file a program imports into its space NAME, (import! &NAME MODULE), MODULE a
- * file beside the program's PATH (MODULE.metta), are the space's first rows */
+ * file beside the program's PATH (MODULE.metta), are the space's first atoms */
 static bool fc_space_import(FnCV1 *fc, const char *name, const Atom *module, const char *path) {
     if (module->kind != ATOM_SYMBOL) return true;
     const char *mod = atom_name_cstr((Atom *)module);
@@ -1174,7 +1174,7 @@ static bool fc_space_import(FnCV1 *fc, const char *name, const Atom *module, con
     int n = parse_metta_file(file, &fc->arena, &atoms);
     free(file);
     if (n < 0) return true;   /* a module no file holds: a library's, which the space reads nothing of */
-    Atom **rows = arena_alloc(&fc->arena, (size_t)(n ? n : 1) * sizeof *rows);
+    Atom **facts = arena_alloc(&fc->arena, (size_t)(n ? n : 1) * sizeof *facts);
     size_t nr = 0;
     for (int i = 0; i < n; i++) {
         const Atom *x = atoms[i];
@@ -1182,7 +1182,7 @@ static bool fc_space_import(FnCV1 *fc, const char *name, const Atom *module, con
         if (x->kind == ATOM_EXPR && x->expr.len > 0 && x->expr.elems[0]->kind == ATOM_SYMBOL &&
             !fc_is_var(x->expr.elems[0]) && strcmp(atom_name_cstr(x->expr.elems[0]), "=") != 0 &&
             strcmp(atom_name_cstr(x->expr.elems[0]), ":") != 0)
-            rows[nr++] = (Atom *)x;
+            facts[nr++] = (Atom *)x;
     }
     if (fc->nspace_inits == fc->capspace_inits) {
         size_t cap = fc->capspace_inits ? 2u * fc->capspace_inits : 8u;
@@ -1192,7 +1192,7 @@ static bool fc_space_import(FnCV1 *fc, const char *name, const Atom *module, con
         fc->capspace_inits = cap;
     }
     fc->space_inits[fc->nspace_inits].name = name;
-    fc->space_inits[fc->nspace_inits].rows = atom_expr(&fc->arena, rows, (CettaExprLen)nr);
+    fc->space_inits[fc->nspace_inits].facts = atom_expr(&fc->arena, facts, (CettaExprLen)nr);
     fc->nspace_inits++;
     return true;
 }
@@ -1333,8 +1333,8 @@ static bool fc_load(FnCV1 *fc) {
             d->n++;
         }
     }
-    /* the spaces' first rows: the function metta:space-init of a space's name, which the space's
-     * first use asks (rc_metta_effects.h): the rows as data */
+    /* the spaces' first atoms: the function metta:space-init of a space's name, which the space's
+     * first use asks (rc_metta_effects.h): the atoms as data */
     if (fc->nspace_inits) {
         if (fc->ndefs == fc->capdefs) {
             size_t cap = fc->capdefs ? 2u * fc->capdefs : 256u;
@@ -1353,7 +1353,7 @@ static bool fc_load(FnCV1 *fc) {
         Atom *quote = atom_symbol(&fc->arena, "quote");
         for (size_t i = 0; i < fc->nspace_inits; i++) {
             Atom *hd[2] = {head_sym, atom_symbol(&fc->arena, fc->space_inits[i].name)};
-            Atom *q[2] = {quote, fc->space_inits[i].rows};
+            Atom *q[2] = {quote, fc->space_inits[i].facts};
             d->heads[d->n] = atom_expr(&fc->arena, hd, 2u);
             d->bodies[d->n] = atom_expr(&fc->arena, q, 2u);
             d->n++;
@@ -3188,7 +3188,7 @@ static int fc_expr(FnCV1 *fc, FnRuleV1 *r, const Atom *e, RBufV1 *out) {
     if (!strcmp(name, "change-state!") && arity == 2u && argv[0]->kind == ATOM_SYMBOL && fc_state(fc, atom_name_cstr(argv[0])) >= 0)
         return fc_effect(fc, r, "metta:change-state!#2", "rc_metta_change_state", "a state of the programs (rc_metta_effects.h)",
                          (const Atom *const *)argv, 2u, 1u, out);
-    /* a space's first use asks its first rows (metta:space-init) */
+    /* a space's first use asks its first atoms (metta:space-init) */
     if ((!strcmp(name, "add-atom") || !strcmp(name, "remove-atom")) && arity == 2u && argv[0]->kind == ATOM_SYMBOL &&
         fc_space(fc, atom_name_cstr(argv[0]))) {
         FnDefV1 *init = fc_def(fc, "metta:space-init", 1u);

@@ -2138,9 +2138,22 @@ static uint32_t atom_hash_leaf_compute(Atom *a) {
     case ATOM_GROUNDED:
         h = ((h << 5) + h) ^ (uint32_t)a->ground.gkind;
         switch (a->ground.gkind) {
-        case GV_INT: h = ((h << 5) + h) ^ (uint32_t)(a->ground.ival & 0xFFFFFFFF); break;
-        case GV_FLOAT: { union { double d; uint64_t u; } conv; conv.d = a->ground.fval;
-                         h = ((h << 5) + h) ^ (uint32_t)(conv.u & 0xFFFFFFFF); break; }
+        /* Both halves of a number's 64 bits are mixed in: the low half
+         * alone gives all floats of few significant bits (1.0, 2.0, 0.5,
+         * ...) one hash, and the integers 1 and 1 + 2^32 one hash. */
+        case GV_INT: {
+            uint64_t bits = (uint64_t)a->ground.ival;
+            h = ((h << 5) + h) ^ (uint32_t)(bits & 0xFFFFFFFFu);
+            h = ((h << 5) + h) ^ (uint32_t)(bits >> 32);
+            break;
+        }
+        case GV_FLOAT: {
+            union { double d; uint64_t u; } conv;
+            conv.d = a->ground.fval;
+            h = ((h << 5) + h) ^ (uint32_t)(conv.u & 0xFFFFFFFFu);
+            h = ((h << 5) + h) ^ (uint32_t)(conv.u >> 32);
+            break;
+        }
         case GV_BOOL: h = ((h << 5) + h) ^ (uint32_t)a->ground.bval; break;
         case GV_STRING: {
             const char *p = a->ground.sval;

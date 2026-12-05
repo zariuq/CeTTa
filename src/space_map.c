@@ -11,7 +11,7 @@ struct SpaceMapShape {
     const SpaceMapShape *parent; /* NULL for a one-key shape */
     uint32_t id;
     uint32_t arity;
-    AtomId keys[]; /* in order: the key of row k is keys[k] */
+    AtomId keys[]; /* in order: the key of the atom at place k is keys[k] */
 };
 
 /* Every shape, by its parent and its last key: open addressing, linear
@@ -126,7 +126,7 @@ size_t space_map_shapes_interned(void) {
 
 typedef struct {
     AtomId key; /* CETTA_ATOM_ID_NONE for an empty slot */
-    AtomId row;
+    AtomId atom;
     CettaIndex pos;
 } SpaceMapEntry;
 
@@ -193,12 +193,12 @@ static SpaceMapEntry *space_map_slot(const SpaceMapIndex *m, AtomId key) {
     }
 }
 
-bool space_map_index_find(const SpaceMapIndex *m, AtomId key, AtomId *row,
+bool space_map_index_find(const SpaceMapIndex *m, AtomId key, AtomId *atom,
                           CettaIndex *pos) {
     if (m->shaped) {
         for (uint32_t k = 0; m->shape && k < m->shape->arity; k++)
             if (m->shape->keys[k] == key) {
-                *row = CETTA_ATOM_ID_NONE;
+                *atom = CETTA_ATOM_ID_NONE;
                 *pos = k;
                 return true;
             }
@@ -207,7 +207,7 @@ bool space_map_index_find(const SpaceMapIndex *m, AtomId key, AtomId *row,
     const SpaceMapEntry *e = space_map_slot(m, key);
     if (!e)
         return false;
-    *row = e->row;
+    *atom = e->atom;
     *pos = e->pos;
     return true;
 }
@@ -235,11 +235,11 @@ static bool space_map_grow(SpaceMapIndex *m) {
     return true;
 }
 
-bool space_map_index_put(SpaceMapIndex *m, AtomId key, AtomId row,
+bool space_map_index_put(SpaceMapIndex *m, AtomId key, AtomId atom,
                          CettaIndex pos) {
     SpaceMapEntry *e = space_map_slot(m, key);
     if (e) {
-        e->row = row;
+        e->atom = atom;
         e->pos = pos;
         return true;
     }
@@ -249,13 +249,13 @@ bool space_map_index_put(SpaceMapIndex *m, AtomId key, AtomId row,
     size_t at = space_map_home(m, key);
     while (m->slots[at].key != CETTA_ATOM_ID_NONE)
         at = (at + 1u) & m->mask;
-    m->slots[at] = (SpaceMapEntry){key, row, pos};
+    m->slots[at] = (SpaceMapEntry){key, atom, pos};
     m->count++;
     return true;
 }
 
 bool space_map_index_append(SpaceMapIndex *m, AtomId key, bool named,
-                            AtomId row, CettaIndex pos) {
+                            AtomId atom, CettaIndex pos) {
     if (m->shaped) {
         uint32_t arity = m->shape ? m->shape->arity : 0u;
         const SpaceMapShape *child =
@@ -266,18 +266,18 @@ bool space_map_index_append(SpaceMapIndex *m, AtomId key, bool named,
         m->shape = child;
         return true;
     }
-    return space_map_index_put(m, key, row, pos);
+    return space_map_index_put(m, key, atom, pos);
 }
 
-void space_map_index_replace(SpaceMapIndex *m, AtomId key, AtomId row) {
+void space_map_index_replace(SpaceMapIndex *m, AtomId key, AtomId atom) {
     if (m->shaped)
         return;
     SpaceMapEntry *e = space_map_slot(m, key);
     if (e)
-        e->row = row;
+        e->atom = atom;
 }
 
-bool space_map_index_remove(SpaceMapIndex *m, AtomId key, AtomId row) {
+bool space_map_index_remove(SpaceMapIndex *m, AtomId key, AtomId atom) {
     if (m->shaped)
         return false;
     m->places_current = false;
@@ -290,7 +290,7 @@ bool space_map_index_remove(SpaceMapIndex *m, AtomId key, AtomId row) {
         if (m->slots[at].key == key)
             break;
     }
-    if (m->slots[at].row != row)
+    if (m->slots[at].atom != atom)
         return true;
     /* Backward-shift deletion keeps every probe sequence unbroken. */
     size_t hole = at;
@@ -508,7 +508,7 @@ static bool space_map_slots_reindex(SpaceMapSlots *m, uint32_t cap) {
     return true;
 }
 
-/* A table's holes closed up: the rows keep their order. */
+/* A table's holes closed up: the atoms keep their order. */
 static bool space_map_slots_close_up(SpaceMapSlots *m) {
     Atom **parts = space_map_slots_base(m);
     uint32_t to = 0u;
@@ -670,7 +670,7 @@ bool space_map_slots_remove_at(SpaceMapSlots *m, uint32_t pos) {
     for (uint32_t k = 0; k < m->width; k++)
         base[(size_t)pos * m->width + k] = NULL;
     m->count--;
-    /* No hole stands last: the extent ends at the last row. */
+    /* No hole stands last: the extent ends at the last atom. */
     while (m->extent > 0u && m->keys[m->extent - 1u] == CETTA_ATOM_ID_NONE)
         m->extent--;
     return true;

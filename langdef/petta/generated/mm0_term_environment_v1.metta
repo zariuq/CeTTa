@@ -367,8 +367,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=8 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-sort-lookup-tail-v1 target=mode relation=MM0SortLookupV1 input=110 functional=semidet
 (= (gslt:fn:MM0SortLookupV1:110 $name (cons MM0SortEntriesConsV1 (cons (cons MM0SortEntryV1 (cons $other (cons $modifiers (cons $firstPosition ())))) (cons $rest ()))))
    (let $_ (gslt:different (different $name $other))
-   (let (cons gslt:result:MM0SortLookupV1:110 (cons $result ())) (gslt:fn:MM0SortLookupV1:110 $name $rest)
-   (quote (gslt:result:MM0SortLookupV1:110 $result)))))
+   (gslt:fn:MM0SortLookupV1:110 $name $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=9 source-presentation=MM0SortEnvironmentV1 source-rule=mm0-sort-entries-append-nil-v1 target=mode relation=MM0SortEntriesAppendV1 input=110 functional=semidet
 (= (gslt:fn:MM0SortEntriesAppendV1:110 MM0SortEntriesNilV1 $entry)
@@ -390,8 +389,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=22 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-name-lookup-tail-v1 target=mode relation=MM0NameLookupV1 input=110 functional=semidet
 (= (gslt:fn:MM0NameLookupV1:110 $name (cons cons (cons $other (cons $rest ()))))
    (let $_ (gslt:different (different $name $other))
-   (let (cons gslt:result:MM0NameLookupV1:110 (cons $result ())) (gslt:fn:MM0NameLookupV1:110 $name $rest)
-   (quote (gslt:result:MM0NameLookupV1:110 $result)))))
+   (gslt:fn:MM0NameLookupV1:110 $name $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=23 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-list-append-nil-v1 target=mode relation=MM0ListAppendV1 input=110 functional=semidet
 (= (gslt:fn:MM0ListAppendV1:110 nil $right)
@@ -413,8 +411,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=27 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-declaration-lookup-tail-v1 target=mode relation=MM0DeclarationLookupV1 input=110 functional=semidet
 (= (gslt:fn:MM0DeclarationLookupV1:110 $name (cons MM0DeclarationEntriesConsV1 (cons (cons MM0TermEntryV1 (cons $other (cons $signature (cons $firstPosition (cons $source ()))))) (cons $rest ()))))
    (let $_ (gslt:different (different $name $other))
-   (let (cons gslt:result:MM0DeclarationLookupV1:110 (cons $result ())) (gslt:fn:MM0DeclarationLookupV1:110 $name $rest)
-   (quote (gslt:result:MM0DeclarationLookupV1:110 $result)))))
+   (gslt:fn:MM0DeclarationLookupV1:110 $name $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=28 source-presentation=MM0TermEnvironmentV1 source-rule=mm0-declaration-entries-append-nil-v1 target=mode relation=MM0DeclarationEntriesAppendV1 input=110 functional=semidet
 (= (gslt:fn:MM0DeclarationEntriesAppendV1:110 MM0DeclarationEntriesNilV1 $entry)

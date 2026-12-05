@@ -77,6 +77,11 @@ bool cetta_prepared_pure_parameter_range(Space *space, SymbolId head,
 bool cetta_prepared_pure_value_signature(
     Space *space, SymbolId head, CettaExprLen arity, bool *checks_range,
     bool *structural_range);
+/* Whether `head` takes every argument as a value and answers a value it is
+ * given no type for, so that the machine gives it the syntax an argument of
+ * range Atom answers (a callee of that syntax). */
+bool cetta_prepared_pure_head_takes_values(Space *space, SymbolId head,
+                                           CettaExprLen arity);
 /* Authored dialect restrictions are shared by source admission, lowering
  * and execution. Unscoped intrinsics retain their existing policy. */
 bool cetta_prepared_pure_intrinsic_scope_supported(SymbolId head, CettaExprLen arity);

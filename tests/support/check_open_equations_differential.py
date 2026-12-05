@@ -812,10 +812,10 @@ CLASSICS = [
 !(proof 3 (, (Atom a) (, $x (Atom c))))
 !(proof 2 $w)
 """,
-    # Matches over spaces on the tier: rows with variables are freshened per
+    # Matches over spaces on the tier: atoms with variables are freshened per
     # match, a conjunction matches its patterns in turn, a template may call
     # a relation that matches again, a named space is read like `&self`, a
-    # reference that names no space has no rows, and rows added by an answer
+    # reference that names no space has no atoms, and atoms added by an answer
     # are invisible to the match that was already running.
     """!(bind! &kb2 (new-space))
 !(add-atom &kb2 (p z 7))
@@ -923,7 +923,7 @@ CLASSICS = [
     # partial application, a symbol with equations) and is data otherwise.
     # A ground add-atom is admitted as the machine admits it, a program
     # change included; a let binder only counting operations read takes its
-    # producer's count, and a counted match yields its rows' number.
+    # producer's count, and a counted match yields its atoms' number.
     """(= (f $x) (fa $x))
 (= (g $x) (gb $x))
 (= (h $x) ((f $x) (g $x)))
@@ -943,7 +943,7 @@ CLASSICS = [
 (= (appnd $x) ((two $x) $x))
 (= (ad $x) (let $_ (add-atom &self (item $x)) (collapse (match &self (item $y) $y))))
 (= (adm $x) (let $_ (add-atom &self (= (gen $x) made)) (gen $x)))
-(= (rows) (match &self (item $y) $y))
+(= (atoms) (match &self (item $y) $y))
 (= (cnt) (let $items (collapse (match &self (item $y) $y)) (length $items)))
 (= (cnt2) (let* (($a (collapse (superpose (1 2 3)))) ($b (size-atom $a))) ($b (length $a))))
 (= (nocnt) (let $items (collapse (superpose (1 2))) (pair (length $items) $items)))
@@ -956,8 +956,8 @@ CLASSICS = [
 !(appnd q)
 !(ad 1)
 !(adm 5)
-!(length (collapse (rows)))
-!(let $_ (add-atom &self (item 1)) (length (collapse (rows))))
+!(length (collapse (atoms)))
+!(let $_ (add-atom &self (item 1)) (length (collapse (atoms))))
 !(cnt)
 !(cnt2)
 !(nocnt)

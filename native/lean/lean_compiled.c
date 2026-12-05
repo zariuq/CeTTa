@@ -287,22 +287,22 @@ static TcTerm symbol_key(LeanCompiled *c, uint32_t symbol) {
     return name ? tc_symbol(tc_compiled_terms(c->session), name, strlen(name)) : 0;
 }
 
-static bool find(void *state, uint32_t space, uint32_t head, tr_term key, tr_term *row) {
+static bool find(void *state, uint32_t space, uint32_t head, tr_term key, tr_term *atom) {
     LeanCompiled *c = state;
     TcTerm first = import_term(c, key);
     TcTerm symbol = symbol_key(c, head);
     if ((!first && key) || !symbol) return false;
     TcTerm term = tc_compiled_find(c->session, space, symbol, first);
-    *row = term ? export_term(c, term) : TR_NONE;
-    return !term || *row != TR_NONE;
+    *atom = term ? export_term(c, term) : TR_NONE;
+    return !term || *atom != TR_NONE;
 }
 
-static bool list(void *state, uint32_t space, uint32_t head, tr_term **rows, size_t *count) {
+static bool list(void *state, uint32_t space, uint32_t head, tr_term **atoms, size_t *count) {
     LeanCompiled *c = state;
     TcTerm key = symbol_key(c, head);
     if (!key) return false;
     size_t n = tc_compiled_count_head(c->session, space, key);
-    *rows = NULL;
+    *atoms = NULL;
     *count = n;
     if (!n) return true;
     tr_term *found = malloc(n * sizeof *found);
@@ -314,7 +314,7 @@ static bool list(void *state, uint32_t space, uint32_t head, tr_term **rows, siz
             return false;
         }
     }
-    *rows = found;
+    *atoms = found;
     return true;
 }
 

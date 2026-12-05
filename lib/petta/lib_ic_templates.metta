@@ -1,6 +1,6 @@
 ; Ranked templates use the existing canonical-schema representation:
 ; (IC:Node operator-index children), (IC:Hole role index).
-; Signature rows are (IC:Operator result-sort ((IC:Slot role sort) ...)).
+; Signature entries are (IC:Operator result-sort ((IC:Slot role sort) ...)).
 ; The operator index is its position in that ordered signature. These values
 ; are syntax, not executable calls. Interpreting bound-variable holes requires
 ; the scoped adapter; an encoded binder record alone grants no such permission.
@@ -26,8 +26,8 @@
 (= (ic-template:signature? $signature)
    (if (== $signature ()) True
      (if (== (get-metatype $signature) Expression)
-       (let ($row $tail) (decons-atom $signature)
-         (case $row
+       (let ($entry $tail) (decons-atom $signature)
+         (case $entry
            (((IC:Operator $sort $slots)
              (and (== (get-metatype $sort) Symbol)
                (and (ic-template:slots? $slots) (ic-template:signature? $tail))))
@@ -37,8 +37,8 @@
 ; Called only after validating an exact nonnegative machine integer.
 (= (ic-template:operator $signature $index)
    (if (== $signature ()) IC:None
-     (let ($row $tail) (decons-atom $signature)
-       (if (== $index 0) (IC:Some $row)
+     (let ($entry $tail) (decons-atom $signature)
+       (if (== $index 0) (IC:Some $entry)
          (ic-template:operator $tail (- $index 1))))))
 
 (= (ic-template:lookup $environment $role $index)

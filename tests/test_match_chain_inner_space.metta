@@ -7,7 +7,7 @@
 (deeper outside)
 (spaceref &other)
 
-; The inner space is the outer row's binding.
+; The inner space is the outer atom's binding.
 !(match &self (spaceref $s) (match $s (fact $x) $x))
 ; The same read through let.
 !(match &self (spaceref $s) (let $sp $s (match $sp (fact $x) $x)))
@@ -18,7 +18,7 @@
 ; An inner self reference still joins the chain.
 !(collapse (match &self (fact $x) (match &self (deeper $w) ($x $w))))
 
-; Rows that select different spaces, a computed space, an unbound space,
+; Atoms that select different spaces, a computed space, an unbound space,
 ; a static cross-space chain and an insertion between read windows.
 !(bind! &red (new-space))
 !(bind! &blue (new-space))

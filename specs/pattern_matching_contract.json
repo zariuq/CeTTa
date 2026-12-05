@@ -46,7 +46,7 @@
         "policy",
         "pattern or comma conjunction"
       ],
-      "result": "pat:hit containing ordered pat:row occurrence/original/instantiated triples and one witness."
+      "result": "pat:hit containing ordered pat:atom occurrence/original/instantiated triples and one witness."
     },
     "pat:match%": {
       "arguments": [

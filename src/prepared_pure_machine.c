@@ -1025,18 +1025,18 @@ static bool prepared_pure_metatype_name(const Atom *type);
 /* Whether `head` with `arity` arguments, a head without equations, is an HE
  * constructor the machine builds with a typing check: exactly one declared
  * type, a function type of that arity whose parameters are no metatype, so
- * that HE computes every argument as the untyped build does, and no type row
- * but that declaration.  The build's check counts typings, and a row on an
+ * that HE computes every argument as the untyped build does, and no type atom
+ * but that declaration.  The build's check counts typings, and an atom on an
  * application, (: (Box 1 "s") T) next to (: Box (-> $t $t R)), counts
  * whatever the arguments, while HE checks them against the constructor's
- * type; such a head is HE's to build.  A row added later advances the
+ * type; such a head is HE's to build.  An atom added later advances the
  * declaration revision, so the program is prepared again. */
 bool cetta_prepared_pure_he_checked_constructor(Space *space, SymbolId head,
                                                 CettaExprLen arity) {
     if (!space || head == SYMBOL_ID_NONE || arity == 0u || arity > 64u ||
         !eval_current_language_id ||
         eval_current_language_id() != CETTA_LANGUAGE_HE ||
-        !space_type_rows_only_declare(space, head))
+        !space_type_atoms_only_declare(space, head))
         return false;
     Arena scratch;
     arena_init(&scratch);
@@ -1119,13 +1119,13 @@ static bool prepared_pure_value_typing_nests_undefined(
  * `formal`, as HE's argument check reads it: one of the value's types
  * unifies with the formal (an untyped value's %Undefined% does).  A typing
  * naming %Undefined% below its top is HE's to read. */
-/* Whether a type row may type an expression node of `value`: HE checks
- * such a value at a formal by the first typing that unifies, which a row
+/* Whether a type atom may type an expression node of `value`: HE checks
+ * such a value at a formal by the first typing that unifies, which an atom
  * may give, and then checks the node's own application at that instance. */
-static bool prepared_pure_value_row_typed(const CettaPreparedPureProgram *program,
+static bool prepared_pure_value_atom_typed(const CettaPreparedPureProgram *program,
                                           Atom *value) {
     return value && value->kind == ATOM_EXPR &&
-        !space_type_rows_free_below(program->space, value);
+        !space_type_atoms_free_below(program->space, value);
 }
 
 static bool prepared_pure_he_value_has_type(
@@ -1138,13 +1138,13 @@ static bool prepared_pure_he_value_has_type(
         prepared_pure_value_typing_nests_undefined(program, arena, value))
         return false;
     /* A typing the store keeps vouches that no node of the value is typed
-     * by a row on an expression; any other value is walked. */
+     * by an atom on an expression; any other value is walked. */
     if (space_type_stamps_has_type(program->space, arena, value, formal))
         return true;
     int unifies = space_type_stamps_unifies(program->space, arena, value, formal);
     if (unifies >= 0)
         return unifies > 0;
-    if (prepared_pure_value_row_typed(program, value))
+    if (prepared_pure_value_atom_typed(program, value))
         return false;
     Atom **types = NULL;
     uint32_t count = get_atom_types(program->space, arena, value, &types);
@@ -3522,9 +3522,9 @@ static Atom *prepared_pure_he_range_instance(
         int count = space_type_stamps_types(program->space, scratch,
                                             arguments[i], &types);
         if (count < 0) {
-            /* A value the store keeps no typing for may hold a node a row
+            /* A value the store keeps no typing for may hold a node an atom
              * types as an expression, which is HE's to check. */
-            if (prepared_pure_value_row_typed(program, arguments[i])) {
+            if (prepared_pure_value_atom_typed(program, arguments[i])) {
                 ok = false;
                 break;
             }
@@ -5530,6 +5530,11 @@ static bool prepared_pure_head_takes_values(
             return false;
     }
     return true;
+}
+
+bool cetta_prepared_pure_head_takes_values(Space *space, SymbolId head,
+                                           CettaExprLen arity) {
+    return prepared_pure_head_takes_values(space, head, arity);
 }
 
 /* g's parameters from `next` on: each argument but the one that answers
@@ -12016,7 +12021,7 @@ static CettaPreparedPureProgram *prepared_pure_program_new(
     space_theory_atomic_clock_guard_capture(&program->source_theory, space);
     program->equation_projection = space_equation_token(space);
     program->source_atoms = space_read_token(space);
-    program->source_atom_count = space_rule_rows64(space);
+    program->source_atom_count = space_rule_occurrences64(space);
     program->source_module_dep_epoch =
         atomic_load_explicit(&space->module_dependency_epoch, memory_order_relaxed);
     program->read_heads = program->read_heads_inline;
@@ -12300,7 +12305,7 @@ static bool prepared_pure_compile_closed_entry_call(
             program->entry_head = head;
         return compiled;
     }
-    /* Generated value rows are expressions, not equation-defined entry
+    /* Generated value atoms are expressions, not equation-defined entry
      * relations.  Let compile_eval lower their concrete occurrences. */
     if (prepared_pure_register_program(
             program, head, arity, NULL, NULL) ||
@@ -13405,12 +13410,12 @@ static bool prepared_pure_slot_field(const CettaPreparedPureProgram *program,
     return found;
 }
 
-/* The one function type a constructor's only type rows declare, or NULL. */
+/* The one function type a constructor's only type atoms declare, or NULL. */
 static Atom *prepared_pure_constructor_type(
     const CettaPreparedPureProgram *program, Arena *scratch, Atom *head,
     size_t length) {
     if (!head || head->kind != ATOM_SYMBOL ||
-        !space_type_rows_only_declare(program->space, head->sym_id))
+        !space_type_atoms_only_declare(program->space, head->sym_id))
         return NULL;
     Atom **types = NULL;
     uint32_t count = get_atom_types(program->space, scratch, head, &types);
@@ -13427,7 +13432,7 @@ static Atom *prepared_pure_constructor_type(
  *   - a slot the equation binds to a whole argument at a closed checked
  *     formal: that formal;
  *   - a slot bound to field k of such an argument, matched by a constructor
- *     C whose only rows declare one function type (-> T1 .. Tm R): Tk under
+ *     C whose only atoms declare one function type (-> T1 .. Tm R): Tk under
  *     the unifier of R with the formal (inversion of C's typing);
  *   - a literal with one type;
  *   - a checked build of such a constructor over children of known types:
@@ -14821,8 +14826,8 @@ static bool prepared_pure_code_liveness(
     CettaPreparedPureProgram *program, uint32_t start, uint32_t end,
     uint32_t register_count) {
     size_t words = register_count / 64u + 1u;
-    size_t rows = (size_t)(end - start) + 1u;
-    uint64_t *live_in = calloc(rows * words, sizeof(*live_in));
+    size_t atom_count = (size_t)(end - start) + 1u;
+    uint64_t *live_in = calloc(atom_count * words, sizeof(*live_in));
     uint64_t *out = malloc(words * sizeof(*out));
     if (!live_in || !out) {
         free(out);
@@ -14988,7 +14993,7 @@ static bool prepared_pure_code_enterable(
 }
 
 /* Where register `reg` of an equation's compiled match comes from when the
- * key row `keys` (at the first `positions` arguments) has been admitted:
+ * key atom `keys` (at the first `positions` arguments) has been admitted:
  * argument `reg`, or field `*field_out` of the argument `*source_out`
  * whose key's expression test loaded it.  False for any other register. */
 static bool prepared_pure_ready_register_source(
@@ -15018,7 +15023,7 @@ static bool prepared_pure_ready_register_source(
     return false;
 }
 
-/* Whether `op` is a test that admitting the key row `keys` has decided:
+/* Whether `op` is a test that admitting the key atom `keys` has decided:
  * an argument's symbol, or the length of an argument's expression with the
  * test of its head that follows it. */
 static bool prepared_pure_code_key_op(
@@ -15044,7 +15049,7 @@ static bool prepared_pure_code_key_op(
     return true;
 }
 
-/* Record how a call enters `equation`, whose group's key row `keys` at the
+/* Record how a call enters `equation`, whose group's key atom `keys` at the
  * first `positions` arguments has been admitted (none for a head's only
  * equation).  The compact form binds each variable from an argument or a
  * field of one when every other op of the compiled match is a test the
@@ -16481,7 +16486,7 @@ bool cetta_prepared_pure_program_refresh(
     uint64_t clock = space_global_program_epoch();
     SpaceTheoryToken now_theory = space_theory_token(space);
     SpaceReadToken now_atoms = space_read_token(space);
-    CettaCount count = space_rule_rows64(space);
+    CettaCount count = space_rule_occurrences64(space);
     uint64_t dep_epoch = atomic_load_explicit(
         &space->module_dependency_epoch, memory_order_relaxed);
     SpaceHeadSetStamp next_stamp = program->head_stamp;

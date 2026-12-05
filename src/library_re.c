@@ -675,9 +675,9 @@ static bool word_ranges(Arena *work, Atom *words, CettaReRangeV1 **out, size_t *
     size_t i = 0;
     Atom *l = words;
     for (; i < n; ++i, l = l->expr.elems[2]) {
-        Atom *row = l->expr.elems[1]; size_t low, high;
-        if (!row || row->kind != ATOM_EXPR || row->expr.len != 3u || !atom_is_symbol(row->expr.elems[0], "re:range") ||
-            !nonnegative(row->expr.elems[1], &low) || !nonnegative(row->expr.elems[2], &high) ||
+        Atom *atom = l->expr.elems[1]; size_t low, high;
+        if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != 3u || !atom_is_symbol(atom->expr.elems[0], "re:range") ||
+            !nonnegative(atom->expr.elems[1], &low) || !nonnegative(atom->expr.elems[2], &high) ||
             low > 0x10ffffu || high > 0x10ffffu) return false;
         ranges[i] = (CettaReRangeV1){(uint32_t)low, (uint32_t)high};
     }
@@ -708,7 +708,7 @@ static Atom *compile_pattern(CettaLibraryContext *ctx, Arena *a, Arena *work,
     CettaReRangeV1 *word = NULL; size_t word_len = 0;
     if (words) {
         if (!word_ranges(work, words, &word, &word_len) || word_len > UINT32_MAX)
-            return failure(a, "re:invalid-argument", "expected a word class of (re:range LOW HIGH) rows");
+            return failure(a, "re:invalid-argument", "expected a word class of (re:range LOW HIGH) entries");
     } else {
         UnicodeV1Ranges word_view;
         if (!unicode_v1_lexical_class("RegexWord", &word_view) || word_view.len > UINT32_MAX ||
@@ -732,16 +732,16 @@ static Atom *compile_pattern(CettaLibraryContext *ctx, Arena *a, Arena *work,
         bool *seen = arena_alloc(work, (n + 1u) * sizeof(*seen));
         memset(seen, 0, (n + 1u) * sizeof(*seen));
         for (list = groups; !atom_is_symbol(list, "LNil"); list = list->expr.elems[2]) {
-            Atom *row = list->expr.elems[1];
-            if (!row || row->kind != ATOM_EXPR || row->expr.len != 3 || !atom_is_symbol(row->expr.elems[0], "re:group") ||
-                row->expr.elems[1]->kind != ATOM_GROUNDED || row->expr.elems[1]->ground.gkind != GV_INT ||
-                row->expr.elems[1]->ground.ival < 1 || (uint64_t)row->expr.elems[1]->ground.ival >= group_len || !string(row->expr.elems[2]) ||
-                memchr(row->expr.elems[2]->ground.sval, 0, atom_string_len(row->expr.elems[2])))
+            Atom *atom = list->expr.elems[1];
+            if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != 3 || !atom_is_symbol(atom->expr.elems[0], "re:group") ||
+                atom->expr.elems[1]->kind != ATOM_GROUNDED || atom->expr.elems[1]->ground.gkind != GV_INT ||
+                atom->expr.elems[1]->ground.ival < 1 || (uint64_t)atom->expr.elems[1]->ground.ival >= group_len || !string(atom->expr.elems[2]) ||
+                memchr(atom->expr.elems[2]->ground.sval, 0, atom_string_len(atom->expr.elems[2])))
                 return failure(a, "re:invalid-argument", "expected a regex operation and inert operand tuple");
-            uint32_t group = (uint32_t)row->expr.elems[1]->ground.ival;
+            uint32_t group = (uint32_t)atom->expr.elems[1]->ground.ival;
             if (seen[group]) return failure(a, "re:invalid-argument", "expected a regex operation and inert operand tuple");
             seen[group] = true;
-            names[group] = atom_string_len(row->expr.elems[2]) ? row->expr.elems[2]->ground.sval : NULL;
+            names[group] = atom_string_len(atom->expr.elems[2]) ? atom->expr.elems[2]->ground.sval : NULL;
         }
     }
     bool ok = cetta_re_v1_compiler_load(&compiler, error, sizeof(error)) &&

@@ -1,0 +1,16 @@
+Module SharedLambdaBody {
+  Theory Agreement() {
+    Types { Term; }
+    Terms {
+      "Lam" . ^body:[Term] |- "lam" body : Term;
+      "Agree" . f:Term, g:Term, a:Term |- "agree" f g a : Term;
+      "Ok" . |- "ok" : Term;
+    }
+    Equations {}
+    Rewrites {
+      "Shared" . argument:Term |- "Agree"("Lam"(^.body), "Lam"(^.body), argument) ~> [argument/#0]body;
+      "SharedAgain" . argument:Term |- "Agree"("Lam"(^.body), "Lam"(^.body), argument) ~> [argument/#0]body;
+    }
+  }
+  theory Agreement()
+}

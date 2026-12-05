@@ -1,0 +1,15 @@
+true
+(Ok (evaluation (values "Lam" "Ok") (strict "App" 0 1)))
+(Ok (evaluation (values "Lam" "Ok") (strict "App" 1 0)))
+(observed yes)
+(observed yes)
+(observed no)
+(observed no)
+(strategy:error unknown-field ("App" "callee"))
+(strategy:error repeated-field ("App" "function"))
+(strategy:error binding-field ("Lam" "body"))
+(strategy:error theory ("Other" "Lambda"))
+(strategy:error value-arity "Lam")
+(strategy:error unknown-constructor "Ap")
+(strategy:error ambiguous-field ("Pair" "part"))
+syntax-rejected

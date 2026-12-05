@@ -1,6 +1,6 @@
-; Lookups keyed by ground terms: rows whose key column holds a term, rows
+; Lookups keyed by ground terms: atoms whose key column holds a term, atoms
 ; whose key column holds a term with variables (which match by
-; unification), numbers inside terms, and keys no row holds.
+; unification), numbers inside terms, and keys no atom holds.
 !(bind! &fm (new-space))
 !(add-atom &fm (memo q1 (cell a (cell b nil)) 2 found-ab))
 !(add-atom &fm (memo q1 (cell a nil) 2 found-a))

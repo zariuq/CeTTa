@@ -28,11 +28,13 @@ MM0 = ROOT / "native" / "mm0"
 TESTS = ROOT / "tests" / "mm0"
 FIX = TESTS / "fixtures"
 CORE = ["mm0_base.c", "mm0_mmb.c", "mm0_spec.c", "mm0_semantic.c"]
+# The compiled kernel, and the checked-execution registry from which both kernels take their mode.
 COMPILED = [
     ROOT / "native" / "mm0" / "mm0_kernel_instance.c",
     ROOT / "native" / "mm0" / "mm0_spec_instance.c",
     ROOT / "native" / "mmb_reader_module" / "mrm_instance.c",
     ROOT / "native" / "rule_module" / "rc_hole_ledger.c",
+    ROOT / "src" / "checked.c",
 ]
 
 MMB, SPEC, SEM, MOD = "mm0_mmb.c", "mm0_spec.c", "mm0_semantic.c", "mm0_cetta_module.c"
@@ -170,13 +172,16 @@ MUTANTS = [
     ("spec-notation-unused", SPEC, 'if (!used[i]) good = fail(s, MM0_REFUSED, "notation does not use every variable");',
      "(void)i;"),
     ("spec-prefix-twice", SPEC, 'ENSURE(s->tokens[token].prefix == NO_INDEX, "token already has a prefix notation");\n'
-     "        Literal", "Literal"),
+     "        ENSURE(s->tokens[token].infix", "ENSURE(s->tokens[token].infix"),
     ("spec-infix-twice", SPEC, 'ENSURE(s->tokens[token].infix == NO_INDEX, "token already has an infix notation");', "(void)0;"),
     ("spec-infix-binary", SPEC, 'ENSURE(nargs == 2, "expected a binary operator");', "(void)0;"),
     ("spec-precedence-mismatch", SPEC, 'ENSURE(t->prec == p, "precedence mismatch");', "(void)0;"),
     ("spec-associativity", SPEC, 'ENSURE(s->prec_assoc[i].rassoc == rassoc, "precedence level is both left and right assoc");',
      "(void)0;"),
-    ("spec-coercion-type", SPEC, "ENSURE(term_arg_sort(tables, term, 0) == s1 &&", "ENSURE(1 || term_arg_sort(tables, term, 0) == s1 &&"),
+    ("spec-coercion-type", SPEC, "term_arg_sort(tables, term, 0) == s1 &&\n"
+     "           (term_sortbyte(tables, term) & 0x7Fu) == s2,",
+     "(1 || (term_arg_sort(tables, term, 0) == s1 &&\n"
+     "           (term_sortbyte(tables, term) & 0x7Fu) == s2)),"),
     ("spec-coercion-cycle", SPEC, 'ENSURE(coe[(size_t)s2 * n + s1].tag == COE_EMPTY, "coercion cycle detected");', "(void)0;"),
     ("spec-coercion-diamond", SPEC, 'ENSURE(find(s->component, s1) != find(s->component, s2), "coercion diamond detected");',
      "(void)0;"),
@@ -285,11 +290,10 @@ def run(cmd, cwd=None, stdin=None, timeout=300, env=None):
 
 
 def kernel_env(file):
+    """A mutant of the native kernel runs on it alone (kernel.mm0=fast); the others on the
+    compiled kernel, the default."""
     env = dict(os.environ)
-    if file in (MMB, SPEC, SEM):
-        env["MM0_KERNEL"] = "native-oracle"
-    else:
-        env.pop("MM0_KERNEL", None)
+    env["CETTA_CHECK"] = "kernel.mm0=fast" if file in (MMB, SPEC, SEM) else "kernel.mm0=reference"
     return env
 
 
@@ -442,7 +446,7 @@ def main():
                           ["-o", str(base / prog)])
             if rc != 0:
                 raise SystemExit("baseline link failed:\n" + out)
-        for label, env in (("compiled", kernel_env(MOD)), ("native-oracle", kernel_env(MMB))):
+        for label, env in (("kernel.mm0=reference", kernel_env(MOD)), ("kernel.mm0=fast", kernel_env(MMB))):
             failing = core_tests(base, env=env)
             if failing:
                 raise SystemExit(f"the unmutated build ({label}) fails {failing}")

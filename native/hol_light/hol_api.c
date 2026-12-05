@@ -74,15 +74,13 @@ const char *hol_reason_name(HolReason r) {
 }
 
 HolKernel *hol_kernel_new(const HolConfig *cfg) {
-    RcKernelMode mode=RC_KERNEL_COMPILED;
-    if (!rc_kernel_mode_parse_env("HOL_KERNEL","hol-kernel",&mode)) return NULL;
-    return hk_kernel_new_mode(cfg,mode);
+    return hk_kernel_new_mode(cfg, rc_kernel_mode_of(CETTA_CHECK_KERNEL_HOL));
 }
 
 HolKernel *hk_kernel_new_mode(const HolConfig *cfg, RcKernelMode mode) {
     HolKernel *k = (HolKernel *)calloc(1, sizeof *k);
     if (!k) return NULL;
-    k->kernel_mode=mode;
+    k->kernel_mode = mode;
     k->tag = tag_acquire();
     if (!k->tag) { free(k); return NULL; }
     k->hash_mask = (cfg && cfg->use_hash_mask) ? cfg->hash_mask : 0xffffffffu;

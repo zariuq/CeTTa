@@ -22,6 +22,8 @@
 [(nan-take ())]
 [(nan-read ())]
 [(nan-left ((p NaN)))]
+[(nan-remove ())]
+[(nan-kept ((p NaN)))]
 [()]
 [()]
 [()]

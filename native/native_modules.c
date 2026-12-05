@@ -1,5 +1,6 @@
 #include "native/native_modules.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -1224,19 +1225,6 @@ maybe_gll_forest_data:
     }
 }
 
-static bool native_module_loaded(const CettaLibraryContext *ctx,
-                                 const CettaNativeBuiltinModule *mod) {
-    uint32_t i;
-
-    if (!ctx || !mod || !mod->name)
-        return false;
-    for (i = 0; i < ctx->loaded_module_len; i++) {
-        if (strcmp(ctx->loaded_modules[i]->display_name, mod->name) == 0)
-            return true;
-    }
-    return false;
-}
-
 /* A langdef native answers data: a parse, a forest, a handle, an
  * inspection or a refusal.  It reports that answer as a completed value, so
  * no dialect interprets it again.  Interpretation in the library is
@@ -1364,6 +1352,38 @@ static const CettaNativeBuiltinModule g_native_modules[] = {
 #endif
 };
 
+enum {
+    NATIVE_MODULE_COUNT =
+        (int)(sizeof(g_native_modules) / sizeof(g_native_modules[0])),
+};
+_Static_assert(NATIVE_MODULE_COUNT <= 32,
+               "a set of modules is one 32-bit mask, a bit per descriptor");
+
+/* Whether a module of MOD's name was loaded: MOD's bit of the context's
+ * record of them, which cetta_native_modules_note_loaded keeps. */
+static bool native_module_loaded(const CettaLibraryContext *ctx,
+                                 const CettaNativeBuiltinModule *mod) {
+    return ctx && mod &&
+           ((ctx->native_modules_loaded >> (mod - g_native_modules)) & 1u) != 0u;
+}
+
+/* The native modules a loaded module names: a module of the name NAME is
+ * loaded when a loaded module's display name is NAME. */
+void cetta_native_modules_note_loaded(CettaLibraryContext *ctx) {
+    if (!ctx)
+        return;
+    uint32_t loaded = 0u;
+    for (uint32_t m = 0u; m < ctx->loaded_module_len; m++) {
+        const char *name = ctx->loaded_modules[m]->display_name;
+        for (uint32_t i = 0u; i < (uint32_t)NATIVE_MODULE_COUNT; i++) {
+            if (g_native_modules[i].name &&
+                strcmp(name, g_native_modules[i].name) == 0)
+                loaded |= UINT32_C(1) << i;
+        }
+    }
+    ctx->native_modules_loaded = loaded;
+}
+
 uint64_t cetta_native_module_available_mask(const CettaLibraryContext *ctx,
     uint64_t active_mask, uint64_t requested_mask) {
     if (!ctx) return 0u;
@@ -1383,21 +1403,146 @@ uint64_t cetta_native_module_available_mask(const CettaLibraryContext *ctx,
     return available;
 }
 
+/* ── Builtin words ─────────────────────────────────────────────────────────
+ * A module lists the evaluator controls its import enables (builtin_words).
+ * Each listed word is resolved once, when the table below is made, to its
+ * owners: the modules listing it, one bit per descriptor.  A check then
+ * finds the word by one probe, bounded by the longest listed word, and asks
+ * only whether one of its owners is imported or loaded. */
+
+/* The next word of a module's list at *CURSOR, as the list separates them
+ * (by spaces), with its length; NULL at the list's end. */
+static const char *native_builtin_word_next(const char **cursor,
+                                            size_t *length) {
+    const char *word = *cursor;
+    if (!word || !*word)
+        return NULL;
+    *length = strcspn(word, " ");
+    const char *next = word + *length;
+    while (*next == ' ') next++;
+    *cursor = next;
+    return word;
+}
+
+/* The modules listing NAME, of LENGTH bytes, read from the lists
+ * themselves: what the table answers by one probe. */
+static uint32_t native_builtin_word_owners_listed(const char *name,
+                                                  size_t length) {
+    uint32_t owners = 0u;
+    for (uint32_t i = 0u; i < (uint32_t)NATIVE_MODULE_COUNT; i++) {
+        const char *cursor = g_native_modules[i].builtin_words;
+        const char *word;
+        size_t word_length;
+        while ((word = native_builtin_word_next(&cursor, &word_length)))
+            if (word_length == length && memcmp(word, name, length) == 0)
+                owners |= UINT32_C(1) << i;
+    }
+    return owners;
+}
+
+/* A power of two; the table is complete while the listed words fill at most
+ * half of it. */
+enum { NATIVE_BUILTIN_WORD_SLOTS = 64 };
+
+typedef struct {
+    /* Open addressing by the word's hash.  A word points into its module's
+     * list; NULL marks an empty slot. */
+    struct {
+        const char *word;
+        size_t length;
+        uint32_t owners;
+    } slots[NATIVE_BUILTIN_WORD_SLOTS];
+    size_t longest;
+    /* The first bytes of the listed words, one bit each: a name beginning
+     * with any other byte is no listed word. */
+    uint64_t first[4];
+    /* Every listed word found room.  Otherwise a check reads the lists. */
+    bool complete;
+} NativeBuiltinWords;
+
+static NativeBuiltinWords g_native_builtin_words;
+static pthread_once_t g_native_builtin_words_once = PTHREAD_ONCE_INIT;
+static atomic_bool g_native_builtin_words_ready;
+
+static size_t native_builtin_word_home(const char *bytes, size_t length) {
+    uint64_t h = UINT64_C(0xcbf29ce484222325);
+    for (size_t i = 0u; i < length; i++)
+        h = (h ^ (unsigned char)bytes[i]) * UINT64_C(0x100000001b3);
+    return (size_t)(h ^ (h >> 29)) & (NATIVE_BUILTIN_WORD_SLOTS - 1u);
+}
+
+static void native_builtin_words_make(void) {
+    NativeBuiltinWords *words = &g_native_builtin_words;
+    size_t placed = 0u;
+    words->complete = true;
+    for (uint32_t i = 0u; i < (uint32_t)NATIVE_MODULE_COUNT; i++) {
+        const char *cursor = g_native_modules[i].builtin_words;
+        const char *word;
+        size_t length;
+        while ((word = native_builtin_word_next(&cursor, &length))) {
+            size_t at = native_builtin_word_home(word, length);
+            while (words->slots[at].word &&
+                   (words->slots[at].length != length ||
+                    memcmp(words->slots[at].word, word, length) != 0))
+                at = (at + 1u) & (NATIVE_BUILTIN_WORD_SLOTS - 1u);
+            if (!words->slots[at].word) {
+                if (placed == NATIVE_BUILTIN_WORD_SLOTS / 2u) {
+                    words->complete = false;
+                    continue;
+                }
+                placed++;
+                words->slots[at].word = word;
+                words->slots[at].length = length;
+            }
+            words->slots[at].owners |= UINT32_C(1) << i;
+            if (length > words->longest)
+                words->longest = length;
+            unsigned char first = length ? (unsigned char)word[0] : 0u;
+            words->first[first >> 6] |= UINT64_C(1) << (first & 63u);
+        }
+    }
+    atomic_store_explicit(&g_native_builtin_words_ready, true,
+                          memory_order_release);
+}
+
+/* The modules listing NAME among their builtin words. */
+static uint32_t native_builtin_word_owners(const char *name) {
+    if (!atomic_load_explicit(&g_native_builtin_words_ready,
+                              memory_order_acquire))
+        pthread_once(&g_native_builtin_words_once, native_builtin_words_make);
+    const NativeBuiltinWords *words = &g_native_builtin_words;
+    if (!words->complete)
+        return native_builtin_word_owners_listed(name, strlen(name));
+    unsigned char first = (unsigned char)name[0];
+    if (((words->first[first >> 6] >> (first & 63u)) & 1u) == 0u)
+        return 0u;
+    size_t length = 0u;
+    while (name[length]) {
+        if (++length > words->longest)
+            return 0u;
+    }
+    for (size_t at = native_builtin_word_home(name, length);;
+         at = (at + 1u) & (NATIVE_BUILTIN_WORD_SLOTS - 1u)) {
+        if (!words->slots[at].word)
+            return 0u;
+        if (words->slots[at].length == length &&
+            memcmp(words->slots[at].word, name, length) == 0)
+            return words->slots[at].owners;
+    }
+}
+
+/* A word is enabled when a module listing it is imported (its bit of
+ * ACTIVE_MASK) or loaded, at the moment of the call: a module loaded later
+ * in a session enables its words from then on. */
 bool cetta_native_module_builtin_enabled(CettaLibraryContext *ctx,
     uint64_t active_mask, const char *name) {
     if (!ctx || !name) return false;
-    size_t length = strlen(name);
-    for (size_t i = 0; i < sizeof(g_native_modules) / sizeof(g_native_modules[0]); i++) {
-        const CettaNativeBuiltinModule *module = &g_native_modules[i];
-        if (!module->builtin_words ||
-            (!(active_mask & module->import_bit) && !native_module_loaded(ctx, module))) continue;
-        const char *word = module->builtin_words;
-        while (*word) {
-            size_t count = strcspn(word, " ");
-            if (count == length && !memcmp(word, name, count)) return true;
-            word += count;
-            while (*word == ' ') word++;
-        }
+    for (uint32_t owners = native_builtin_word_owners(name); owners;
+         owners &= owners - 1u) {
+        const CettaNativeBuiltinModule *module =
+            &g_native_modules[__builtin_ctz(owners)];
+        if ((active_mask & module->import_bit) || native_module_loaded(ctx, module))
+            return true;
     }
     return false;
 }
@@ -1477,13 +1622,6 @@ static void native_module_petta_outcome(Arena *a, CettaCallOutcome *out) {
             out->term = rebuilt;
     }
 }
-
-enum {
-    NATIVE_MODULE_COUNT =
-        (int)(sizeof(g_native_modules) / sizeof(g_native_modules[0])),
-};
-_Static_assert(NATIVE_MODULE_COUNT <= 32,
-               "a head's candidate modules are one 32-bit mask");
 
 /* The modules a call's head may reach, in table order: each whose prefix
  * begins the head's name, and each that keeps its ordinary dispatch policy

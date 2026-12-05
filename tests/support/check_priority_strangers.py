@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
-"""Reads, takes and removals of a space whatever its rows hold.
+"""Reads, takes and removals of a space whatever its atoms hold.
 
 A PeTTa list is stored in several forms: a plain expression, cons cells with
 an open tail or an improper end, a list value, a list pattern with a rest.
 A partial application is a value that is no list.  A priority space's order
-reads each form as the value it spells, so a search places every row however
+reads each form as the value it spells, so a search places every atom however
 it is stored.  The general indexes of an atom space (the trie, the path and
-head indexes, the native query engine) read a row stored as cells as standing
-for anything at its place, and leave it to the matcher.  A row with more
+head indexes, the native query engine) read an atom stored as cells as standing
+for anything at its place, and leave it to the matcher.  An atom with more
 variables than an ordering key names, or with a variable deeper than one
 reads, is ordered without a key.
 
 The store holds plain atoms, atoms with variables, keys that stand after a
-variable, and odd rows in counts with no limit: none, one, 17, 100.  They
-stand under the heads the patterns ask for and away from them; a row is
+variable, and odd atoms in counts with no limit: none, one, 17, 100.  They
+stand under the heads the patterns ask for and away from them; an atom is
 itself an open list; a rest stands where an inner list ends and where the
-list holding it ends at the same node.  Odd rows are added and removed
+list holding it ends at the same node.  Odd atoms are added and removed
 between reads.  Every directive is run on a strict priority space, a full
 one, an atom space with its general indexes and a strict atom space, each as
 it ships and with a collection at every opportunity.  The reference is a
-strict atom space read with the native query engine off: every row read by
+strict atom space read with the native query engine off: every atom read by
 the matcher.  Every answer is a bag: each must equal the reference's,
 variables named by first occurrence, since a run names them.
 """
@@ -44,7 +44,7 @@ def petta_odd(rng):
         "!(let $l (cons-atom %d $t) (add-atom &p (zz $l)))" % key,
         # An open list, then a key after it.
         "!(let $l (cons-atom %d (cons-atom 2 $t)) (add-atom &p (k $l 5)))" % key,
-        # A row that is itself an open list, and one whose rest stands
+        # An atom that is itself an open list, and one whose rest stands
         # where the outer list ends, after an inner list.
         "!(let $l (cons-atom zz (cons-atom %d $t)) (add-atom &p $l))" % key,
         "!(let $l (cons-atom job (cons-atom (n (%d)) $t)) (add-atom &p $l))" % key,
@@ -96,11 +96,11 @@ def program(rng, lang, kind, size, odd):
     for atom in store:
         lines.append("!(add-atom &p %s)" % atom)
 
-    def odd_row():
+    def odd_atom():
         return petta_odd(rng) if lang == "petta" and rng.random() < 0.85 else keyless(rng)
 
     for _ in range(odd):
-        lines.append(odd_row())
+        lines.append(odd_atom())
     key = rng.randrange(4)
     reads = ["(job $j)", "(job $a $b)", "(k $y 5)", "(k a $n)", "(zz $z)",
              "(job %d)" % rng.randrange(size), "(k $y %d)" % rng.randrange(8),
@@ -132,8 +132,8 @@ def program(rng, lang, kind, size, odd):
         elif roll < 0.75:
             lines.append("!(r %d (remove-atom &p %s))" % (tag, rng.choice(store + [pattern])))
         elif roll < 0.85 and odd:
-            # Churn: an odd row joins between reads.
-            lines.append(odd_row())
+            # Churn: an odd atom joins between reads.
+            lines.append(odd_atom())
             tag -= 1
         else:
             lines.append("!(r %d (size-atom (collapse (get-atoms &p))))" % tag)
@@ -244,8 +244,8 @@ def main():
                                 print("  atom    :", atom[tag][:400])
                                 return 1
                             checked += 1
-    print("PASS: priority and atom spaces holding rows of every stored form, in counts "
-          "up to 100, answer reads, takes and removals as a space read row by row does, "
+    print("PASS: priority and atom spaces holding atoms of every stored form, in counts "
+          "up to 100, answer reads, takes and removals as a space read atom by atom does, "
           "strict and full, as shipped and collecting at every opportunity: %d answers, "
           "PeTTa and HE" % checked)
     return 0

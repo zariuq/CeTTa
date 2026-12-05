@@ -1,0 +1,1050 @@
+/*
+ * mg_paper_kernel.c - In-process C adapter wiring the rulec --tcalc-paper
+ * compiled 72-rule declarative Megalodon kernel
+ * (tests/megalodon/megalodon_paper.tcalc) into MgTheory's opt-in
+ * MG_KERNEL_PAPER mode.
+ *
+ * Each MgTheory gets its own isolated append-only mgp_Ctx (protected by a
+ * per-theory mutex); adding theorems extends the indexed store tables in place
+ * with zero recompilation, and parameter realization atomically bumps
+ * store_epoch so cached conversion / WHNF results stay sound.
+ */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "mg_paper_kernel.h"
+#include "mg_hash.h"
+#include "generated/mg_paper_gen.c"
+
+#include <pthread.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Host-injected constant tags (strictly disjoint from generated mgp_TAG_*). */
+#define MGPK_TAG_OUT   ((uint16_t)1000u)
+#define MGPK_TAG_CONST ((uint16_t)1001u)
+#define MGPK_TAG_IDX   ((uint16_t)1002u)
+#define MGPK_SCRATCH_ID UINT32_C(0x1FFFFF00)
+
+enum { PK_TP = 1, PK_TM = 2, PK_HYP = 3 };
+
+typedef struct {
+    bool active;
+    TbTerm name;
+    TbTerm tp;
+    TbTerm body;
+} PkIdHook;
+
+struct MgPkState {
+    pthread_mutex_t mu;
+    mgp_Ctx ctx;
+    bool initialized;
+    PkIdHook idh;
+
+    uint64_t theory_identity;
+    uint64_t synced_rev;
+    uint64_t synced_decl_len;
+    uint32_t synced_assoc_len;
+    uint32_t synced_withdrawal_len;
+    uint32_t synced_fill_len;
+    uint32_t step;
+    uint32_t scratch_seq;
+
+    /* Speculative admission accepted by mg_pk_item_check_deps awaiting commit. */
+    bool has_pending;
+    uint32_t pending_name;
+    MgItemKind pending_kind;
+    uint64_t pending_base_rev;
+};
+
+static pthread_mutex_t g_pk_init_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static bool pk_host_identity(void *ud, TbTerm n, TbTerm tp, TbTerm body) {
+    const PkIdHook *h = (const PkIdHook *)ud;
+    return h && h->active && h->name == n && h->tp == tp && h->body == body;
+}
+
+/* ── term constructors ────────────────────────────────────────────────── */
+
+static inline TbTerm pk_fv_i(TbStore *S, uint32_t i) {
+    return tb_mk1(S, mgp_TAG_fv_1, tb_mk1(S, MGPK_TAG_IDX, tb_int_checked(i)));
+}
+static inline TbTerm pk_const(TbStore *S, uint32_t id) {
+    return tb_mk1(S, MGPK_TAG_CONST, tb_int_checked(id));
+}
+static inline uint32_t pk_dec_const(const TbStore *S, TbTerm t) {
+    if (!TB_IS_NODE(t) || S->nodes[t].tag != MGPK_TAG_CONST) return 0u;
+    return TB_INT_VAL(S->nodes[t].k[0]);
+}
+static inline TbTerm pk_out(TbStore *S, uint32_t kind, uint32_t idx) {
+    return tb_mk1(S, mgp_TAG_fv_1, tb_mk2(S, MGPK_TAG_OUT, TB_INT(kind), tb_int_checked(idx)));
+}
+static inline TbTerm pk_lv(TbStore *S, uint32_t d) {
+    return tb_mk1(S, mgp_TAG_fv_1, tb_mk1(S, mgp_TAG_lv_1, tb_int_checked(d)));
+}
+static inline TbTerm pk_named(TbStore *S, uint32_t id) {
+    return tb_mk1(S, mgp_TAG_Named_1, pk_const(S, id));
+}
+
+/* ── 3-sort de Bruijn <-> unified lam / level encoder & decoder ───────── */
+
+typedef struct {
+    uint8_t  kind[512];
+    TbTerm   open_val[512]; /* TB_NONE => bound by lam (^d); else free context level */
+    uint32_t len;
+} PkBind;
+
+static inline bool pkb_push_lam(PkBind *b, uint8_t k) {
+    if (b->len >= 512u) return false;
+    b->kind[b->len] = k;
+    b->open_val[b->len] = TB_NONE;
+    b->len++;
+    return true;
+}
+
+static inline bool pkb_push_open(PkBind *b, uint8_t k, TbTerm val) {
+    if (b->len >= 512u) return false;
+    b->kind[b->len] = k;
+    b->open_val[b->len] = val;
+    b->len++;
+    return true;
+}
+
+static inline void pkb_pop(PkBind *b) { b->len--; }
+
+static TbTerm pkb_lookup(TbStore *S, const PkBind *b, uint8_t k, uint32_t idx) {
+    uint32_t seen = 0u;
+    uint32_t lam_depth = 0u;
+    for (uint32_t i = 0u; i < b->len; i++) {
+        uint32_t pos = b->len - 1u - i;
+        if (b->kind[pos] == k) {
+            if (seen == idx) {
+                return b->open_val[pos] != TB_NONE ? b->open_val[pos] : tb_bvar_checked(lam_depth);
+            }
+            seen++;
+        }
+        if (b->open_val[pos] == TB_NONE) lam_depth++;
+    }
+    return pk_out(S, k, idx - seen);
+}
+
+static TbTerm pk_enc_tp(TbStore *S, PkBind *b, const MgTp *tp) {
+    if (!tp) return TB_NONE;
+    switch (tp->tag) {
+    case MG_TP_VAR:  return pkb_lookup(S, b, PK_TP, tp->n);
+    case MG_TP_PROP: return mgp_SYM_Prop_5;
+    case MG_TP_BASE: return tb_mk1(S, mgp_TAG_Base_1, pk_fv_i(S, tp->n));
+    case MG_TP_ARR: {
+        TbTerm ea = pk_enc_tp(S, b, tp->a);
+        TbTerm eb = pk_enc_tp(S, b, tp->b);
+        return (ea && eb) ? tb_mk2(S, mgp_TAG_Arr_2, ea, eb) : TB_NONE;
+    }
+    case MG_TP_ALL: {
+        if (!pkb_push_lam(b, PK_TP)) return TB_NONE;
+        TbTerm body = pk_enc_tp(S, b, tp->a);
+        pkb_pop(b);
+        return body ? tb_mk1(S, mgp_TAG_Forall_1, tb_mk_lam(S, body)) : TB_NONE;
+    }
+    default: return TB_NONE;
+    }
+}
+
+static TbTerm pk_enc_tm(TbStore *S, PkBind *b, const MgTm *m) {
+    if (!m) return TB_NONE;
+    switch (m->tag) {
+    case MG_TM_DB:   return pkb_lookup(S, b, PK_TM, m->n);
+    case MG_TM_NAME: return pk_named(S, m->n);
+    case MG_TM_PRIM: return tb_mk1(S, mgp_TAG_Prim_1, pk_fv_i(S, m->n));
+    case MG_TM_AP: {
+        TbTerm ef = pk_enc_tm(S, b, m->f), ex = pk_enc_tm(S, b, m->x);
+        return (ef && ex) ? tb_mk2(S, mgp_TAG_App_2, ef, ex) : TB_NONE;
+    }
+    case MG_TM_LAM: {
+        TbTerm ea = pk_enc_tp(S, b, m->tp);
+        if (!ea || !pkb_push_lam(b, PK_TM)) return TB_NONE;
+        TbTerm body = pk_enc_tm(S, b, m->f);
+        pkb_pop(b);
+        return body ? tb_mk2(S, mgp_TAG_Lam_2, ea, tb_mk_lam(S, body)) : TB_NONE;
+    }
+    case MG_TM_IMP: {
+        TbTerm ep = pk_enc_tm(S, b, m->f), eq = pk_enc_tm(S, b, m->x);
+        return (ep && eq) ? tb_mk2(S, mgp_TAG_Imp_2, ep, eq) : TB_NONE;
+    }
+    case MG_TM_ALL: {
+        TbTerm ea = pk_enc_tp(S, b, m->tp);
+        if (!ea || !pkb_push_lam(b, PK_TM)) return TB_NONE;
+        TbTerm body = pk_enc_tm(S, b, m->f);
+        pkb_pop(b);
+        return body ? tb_mk2(S, mgp_TAG_All_2, ea, tb_mk_lam(S, body)) : TB_NONE;
+    }
+    case MG_TM_TAP: {
+        TbTerm ef = pk_enc_tm(S, b, m->f), ea = pk_enc_tp(S, b, m->tp);
+        return (ef && ea) ? tb_mk2(S, mgp_TAG_TypeApp_2, ef, ea) : TB_NONE;
+    }
+    case MG_TM_TLAM: {
+        if (!pkb_push_lam(b, PK_TP)) return TB_NONE;
+        TbTerm body = pk_enc_tm(S, b, m->f);
+        pkb_pop(b);
+        return body ? tb_mk1(S, mgp_TAG_TypeLam_1, tb_mk_lam(S, body)) : TB_NONE;
+    }
+    case MG_TM_TALL: {
+        if (!pkb_push_lam(b, PK_TP)) return TB_NONE;
+        TbTerm body = pk_enc_tm(S, b, m->f);
+        pkb_pop(b);
+        return body ? tb_mk1(S, mgp_TAG_TypeAll_1, tb_mk_lam(S, body)) : TB_NONE;
+    }
+    default: return TB_NONE;
+    }
+}
+
+static TbTerm pk_enc_pf(TbStore *S, PkBind *b, const MgPf *p, bool *had_gpa) {
+    if (!p) return TB_NONE;
+    switch (p->tag) {
+    case MG_PF_GPA:
+        if (had_gpa) *had_gpa = true;
+        return TB_NONE;
+    case MG_PF_HYP:
+        return tb_mk1(S, mgp_TAG_Hyp_1, pkb_lookup(S, b, PK_HYP, p->n));
+    case MG_PF_KNOWN:
+        return tb_mk1(S, mgp_TAG_Known_1, pk_const(S, p->n));
+    case MG_PF_TMAP: {
+        TbTerm ep = pk_enc_pf(S, b, p->p, had_gpa), et = pk_enc_tm(S, b, p->t);
+        return (ep && et) ? tb_mk2(S, mgp_TAG_TermApp_2, ep, et) : TB_NONE;
+    }
+    case MG_PF_PFAP: {
+        TbTerm ep = pk_enc_pf(S, b, p->p, had_gpa), eq = pk_enc_pf(S, b, p->q, had_gpa);
+        return (ep && eq) ? tb_mk2(S, mgp_TAG_ProofApp_2, ep, eq) : TB_NONE;
+    }
+    case MG_PF_PLAM: {
+        TbTerm et = pk_enc_tm(S, b, p->t);
+        if (!et || !pkb_push_lam(b, PK_HYP)) return TB_NONE;
+        TbTerm body = pk_enc_pf(S, b, p->p, had_gpa);
+        pkb_pop(b);
+        return body ? tb_mk2(S, mgp_TAG_ProofLam_2, et, tb_mk_lam(S, body)) : TB_NONE;
+    }
+    case MG_PF_TLAM: {
+        TbTerm ea = pk_enc_tp(S, b, p->tp);
+        if (!ea || !pkb_push_lam(b, PK_TM)) return TB_NONE;
+        TbTerm body = pk_enc_pf(S, b, p->p, had_gpa);
+        pkb_pop(b);
+        return body ? tb_mk2(S, mgp_TAG_TermLam_2, ea, tb_mk_lam(S, body)) : TB_NONE;
+    }
+    case MG_PF_TPAP: {
+        TbTerm ep = pk_enc_pf(S, b, p->p, had_gpa), ea = pk_enc_tp(S, b, p->tp);
+        return (ep && ea) ? tb_mk2(S, mgp_TAG_PfTypeApp_2, ep, ea) : TB_NONE;
+    }
+    case MG_PF_TPLAM: {
+        if (!pkb_push_lam(b, PK_TP)) return TB_NONE;
+        TbTerm body = pk_enc_pf(S, b, p->p, had_gpa);
+        pkb_pop(b);
+        return body ? tb_mk1(S, mgp_TAG_PfTypeLam_1, tb_mk_lam(S, body)) : TB_NONE;
+    }
+    default: return TB_NONE;
+    }
+}
+
+typedef struct {
+    TbTerm depth;
+    TbTerm D;
+    TbTerm G;
+    TbTerm H;
+} PkEnv;
+
+/* Build separate (D, G, H) contexts + monotonic fresh level + PkBind. */
+static bool pk_build_env(TbStore *S, PkBind *b, uint32_t depth,
+                         const MgTpList *terms, const MgTmList *hyps, PkEnv *out) {
+    b->len = 0u;
+    TbTerm D = mgp_SYM_nil_4;
+    TbTerm G = mgp_SYM_nil_4;
+    TbTerm H = mgp_SYM_nil_4;
+    uint32_t d = 0u;
+
+    for (uint32_t i = 0u; i < depth; i++) {
+        TbTerm lv = pk_lv(S, d++);
+        if (!pkb_push_open(b, PK_TP, lv)) return false;
+        D = tb_mk2(S, mgp_TAG_cons_2, lv, D);
+    }
+
+    uint32_t nt = mg_tplist_len(terms);
+    const MgTp *tps_s[64];
+    const MgTp **tps = nt <= 64u ? tps_s : (const MgTp **)malloc(nt * sizeof(*tps));
+    if (!tps) return false;
+    {
+        const MgTpList *cur = terms;
+        for (uint32_t i = 0u; i < nt; i++) {
+            tps[nt - 1u - i] = cur->head;
+            cur = cur->tail;
+        }
+    }
+    for (uint32_t i = 0u; i < nt; i++) {
+        TbTerm et = pk_enc_tp(S, b, tps[i]);
+        TbTerm lv = pk_lv(S, d++);
+        if (!et || !pkb_push_open(b, PK_TM, lv)) {
+            if (tps != tps_s) free(tps);
+            return false;
+        }
+        G = tb_mk3(S, mgp_TAG_bind_3, lv, et, G);
+    }
+    if (tps != tps_s) free(tps);
+
+    uint32_t nh = mg_tmlist_len(hyps);
+    const MgTm *hps_s[64];
+    const MgTm **hps = nh <= 64u ? hps_s : (const MgTm **)malloc(nh * sizeof(*hps));
+    if (!hps) return false;
+    {
+        const MgTmList *cur = hyps;
+        for (uint32_t i = 0u; i < nh; i++) {
+            hps[nh - 1u - i] = cur->head;
+            cur = cur->tail;
+        }
+    }
+    for (uint32_t i = 0u; i < nh; i++) {
+        TbTerm ep = pk_enc_tm(S, b, hps[i]);
+        TbTerm hv = pk_lv(S, d++);
+        if (!ep || !pkb_push_open(b, PK_HYP, hv)) {
+            if (hps != hps_s) free(hps);
+            return false;
+        }
+        H = tb_mk3(S, mgp_TAG_bind_3, hv, ep, H);
+    }
+    if (hps != hps_s) free(hps);
+
+    out->depth = tb_int_checked(d);
+    out->D = D;
+    out->G = G;
+    out->H = H;
+    return true;
+}
+
+static bool pkb_dec_bvar(const PkBind *b, uint32_t target_lam_d, uint8_t want_k, uint32_t *out_idx) {
+    uint32_t seen = 0u, lam_d = 0u;
+    for (uint32_t i = 0u; i < b->len; i++) {
+        uint32_t pos = b->len - 1u - i;
+        if (b->open_val[pos] == TB_NONE) {
+            if (lam_d == target_lam_d) {
+                if (b->kind[pos] != want_k) return false;
+                *out_idx = seen;
+                return true;
+            }
+            lam_d++;
+        }
+        if (b->kind[pos] == want_k) seen++;
+    }
+    return false;
+}
+
+static bool pkb_dec_open(const PkBind *b, TbTerm fv_node, uint8_t want_k, uint32_t *out_idx) {
+    uint32_t seen = 0u;
+    for (uint32_t i = 0u; i < b->len; i++) {
+        uint32_t pos = b->len - 1u - i;
+        if (b->kind[pos] == want_k) {
+            if (b->open_val[pos] == fv_node) { *out_idx = seen; return true; }
+            seen++;
+        }
+    }
+    return false;
+}
+
+static MgTp *pk_dec_tp(const TbStore *S, MgStore *ms, PkBind *b, TbTerm t) {
+    if (t == mgp_SYM_Prop_5) return mg_tp_prop(ms);
+    if (TB_IS_BVAR(t)) {
+        uint32_t idx = 0u;
+        return pkb_dec_bvar(b, TB_BVAR_VAL(t), PK_TP, &idx) ? mg_tp_var(ms, idx) : NULL;
+    }
+    if (!TB_IS_NODE(t)) return NULL;
+    const TbNode *nd = &S->nodes[t];
+    switch (nd->tag) {
+    case mgp_TAG_fv_1: {
+        uint32_t idx = 0u;
+        return pkb_dec_open(b, t, PK_TP, &idx) ? mg_tp_var(ms, idx) : NULL;
+    }
+    case mgp_TAG_Base_1: {
+        TbTerm fv = nd->k[0];
+        if (!TB_IS_NODE(fv) || S->nodes[fv].tag != mgp_TAG_fv_1) return NULL;
+        TbTerm ix = S->nodes[fv].k[0];
+        if (!TB_IS_NODE(ix) || S->nodes[ix].tag != MGPK_TAG_IDX) return NULL;
+        return mg_tp_base(ms, TB_INT_VAL(S->nodes[ix].k[0]));
+    }
+    case mgp_TAG_Arr_2: {
+        MgTp *a = pk_dec_tp(S, ms, b, nd->k[0]);
+        MgTp *r = a ? pk_dec_tp(S, ms, b, nd->k[1]) : NULL;
+        return r ? mg_tp_arr(ms, a, r) : NULL;
+    }
+    case mgp_TAG_Forall_1: {
+        TbTerm lm = nd->k[0];
+        if (!TB_IS_NODE(lm) || S->nodes[lm].tag != TB_TAG_LAM) return NULL;
+        if (!pkb_push_lam(b, PK_TP)) return NULL;
+        MgTp *body = pk_dec_tp(S, ms, b, S->nodes[lm].k[0]);
+        pkb_pop(b);
+        return body ? mg_tp_all(ms, body) : NULL;
+    }
+    default:
+        return NULL;
+    }
+}
+
+static MgTm *pk_dec_tm(const TbStore *S, MgStore *ms, PkBind *b, TbTerm t) {
+    if (TB_IS_BVAR(t)) {
+        uint32_t idx = 0u;
+        return pkb_dec_bvar(b, TB_BVAR_VAL(t), PK_TM, &idx) ? mg_tm_db(ms, idx) : NULL;
+    }
+    if (!TB_IS_NODE(t)) return NULL;
+    const TbNode *nd = &S->nodes[t];
+    switch (nd->tag) {
+    case mgp_TAG_fv_1: {
+        uint32_t idx = 0u;
+        return pkb_dec_open(b, t, PK_TM, &idx) ? mg_tm_db(ms, idx) : NULL;
+    }
+    case mgp_TAG_Named_1: {
+        uint32_t id = pk_dec_const(S, nd->k[0]);
+        return id ? mg_tm_name(ms, id) : NULL;
+    }
+    case mgp_TAG_Prim_1: {
+        TbTerm fv = nd->k[0];
+        if (!TB_IS_NODE(fv) || S->nodes[fv].tag != mgp_TAG_fv_1) return NULL;
+        TbTerm ix = S->nodes[fv].k[0];
+        if (!TB_IS_NODE(ix) || S->nodes[ix].tag != MGPK_TAG_IDX) return NULL;
+        return mg_tm_prim(ms, TB_INT_VAL(S->nodes[ix].k[0]));
+    }
+    case mgp_TAG_App_2: {
+        MgTm *f = pk_dec_tm(S, ms, b, nd->k[0]);
+        MgTm *x = f ? pk_dec_tm(S, ms, b, nd->k[1]) : NULL;
+        return x ? mg_tm_ap(ms, f, x) : NULL;
+    }
+    case mgp_TAG_Imp_2: {
+        MgTm *p = pk_dec_tm(S, ms, b, nd->k[0]);
+        MgTm *q = p ? pk_dec_tm(S, ms, b, nd->k[1]) : NULL;
+        return q ? mg_tm_imp(ms, p, q) : NULL;
+    }
+    case mgp_TAG_Lam_2:
+    case mgp_TAG_All_2: {
+        MgTp *tp = pk_dec_tp(S, ms, b, nd->k[0]);
+        TbTerm lm = nd->k[1];
+        if (!tp || !TB_IS_NODE(lm) || S->nodes[lm].tag != TB_TAG_LAM) return NULL;
+        if (!pkb_push_lam(b, PK_TM)) return NULL;
+        MgTm *body = pk_dec_tm(S, ms, b, S->nodes[lm].k[0]);
+        pkb_pop(b);
+        if (!body) return NULL;
+        return nd->tag == mgp_TAG_Lam_2 ? mg_tm_lam(ms, tp, body) : mg_tm_all(ms, tp, body);
+    }
+    case mgp_TAG_TypeApp_2: {
+        MgTm *f = pk_dec_tm(S, ms, b, nd->k[0]);
+        MgTp *tp = f ? pk_dec_tp(S, ms, b, nd->k[1]) : NULL;
+        return tp ? mg_tm_tap(ms, f, tp) : NULL;
+    }
+    case mgp_TAG_TypeLam_1:
+    case mgp_TAG_TypeAll_1: {
+        TbTerm lm = nd->k[0];
+        if (!TB_IS_NODE(lm) || S->nodes[lm].tag != TB_TAG_LAM) return NULL;
+        if (!pkb_push_lam(b, PK_TP)) return NULL;
+        MgTm *body = pk_dec_tm(S, ms, b, S->nodes[lm].k[0]);
+        pkb_pop(b);
+        if (!body) return NULL;
+        return nd->tag == mgp_TAG_TypeLam_1 ? mg_tm_tlam(ms, body) : mg_tm_tall(ms, body);
+    }
+    default:
+        return NULL;
+    }
+}
+
+/* ── dependency list export ───────────────────────────────────────────── */
+
+static int pk_cmp_u32(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+static bool pk_copy_rel_list(const TbStore *S, const TbRelMap *rm, TbTerm key,
+                             uint32_t **out_arr, uint32_t *out_cnt) {
+    const TbList *l = tb_relmap_get(rm, key);
+    uint32_t n = l ? l->len : 0u;
+    *out_arr = NULL;
+    *out_cnt = 0u;
+    if (n == 0u) return true;
+    uint32_t *arr = (uint32_t *)mg_sys_alloc(n * sizeof(uint32_t));
+    if (!arr) return false;
+    uint32_t m = 0u;
+    for (uint32_t i = 0u; i < n; i++) {
+        uint32_t id = pk_dec_const(S, l->items[i]);
+        if (id != 0u) arr[m++] = id;
+    }
+    if (m > 1u) {
+        qsort(arr, m, sizeof(uint32_t), pk_cmp_u32);
+        uint32_t u = 1u;
+        for (uint32_t i = 1u; i < m; i++)
+            if (arr[i] != arr[u - 1u]) arr[u++] = arr[i];
+        m = u;
+    }
+    if (m == 0u) { mg_sys_free(arr); return true; }
+    *out_arr = arr;
+    *out_cnt = m;
+    return true;
+}
+
+static bool pk_fill_deps(const mgp_Ctx *ctx, TbTerm key, MgKnownDeps *out_deps) {
+    if (!out_deps) return true;
+    memset(out_deps, 0, sizeof *out_deps);
+    if (!pk_copy_rel_list(&ctx->S, &ctx->rel_known_dep_ax, key, &out_deps->axioms, &out_deps->axiom_count))
+        return false;
+    if (!pk_copy_rel_list(&ctx->S, &ctx->rel_known_dep_hole, key, &out_deps->holes, &out_deps->hole_count)) {
+        mg_known_deps_free(out_deps);
+        return false;
+    }
+    return true;
+}
+
+/* ── incremental append-only theory sync ──────────────────────────────── */
+
+static bool pk_is_reserved(const MgTheory *t, uint32_t id) {
+    const MgName *nm = mg_name_get(&t->store, id);
+    if (!nm) return false;
+    for (uint32_t i = 0u; i < t->reserved_len; i++)
+        if (strcmp(nm->text, t->reserved[i]) == 0) return true;
+    return false;
+}
+
+static bool pk_decl_matches_pending(const MgPkState *pk, const MgDecl *d) {
+    if (!pk->has_pending || d->name != pk->pending_name) return false;
+    switch (pk->pending_kind) {
+    case MG_ITEM_PARAMETER:  return d->kind == MG_DECL_PARAMETER;
+    case MG_ITEM_DEFINITION: return d->kind == MG_DECL_DEFINITION;
+    case MG_ITEM_KNOWN:      return d->kind == MG_DECL_AXIOM;
+    case MG_ITEM_HOLE:       return d->kind == MG_DECL_HOLE;
+    case MG_ITEM_THEOREM:    return d->kind == MG_DECL_THEOREM;
+    default: return false;
+    }
+}
+
+static void pk_install_dep_lists(mgp_Ctx *ctx, TbTerm cid,
+                                 const uint32_t *axs, uint32_t nax,
+                                 const uint32_t *hls, uint32_t nhl) {
+    TbStore *S = &ctx->S;
+    for (uint32_t i = 0u; i < nax; i++)
+        tb_relmap_add(&ctx->rel_known_dep_ax, cid, pk_const(S, axs[i]));
+    for (uint32_t i = 0u; i < nhl; i++) {
+        TbTerm hcid = pk_const(S, hls[i]);
+        if (tb_map_get(&ctx->map_known_auth, hcid) == mgp_SYM_thm_8) {
+            tb_relmap_union(&ctx->rel_known_dep_ax, cid, hcid);
+            tb_relmap_union(&ctx->rel_known_dep_hole, cid, hcid);
+        } else {
+            tb_relmap_add(&ctx->rel_known_dep_hole, cid, hcid);
+        }
+    }
+}
+
+/* Install an already-admitted MgDecl directly into the append-only store tables. */
+static void pk_install_decl(MgPkState *pk, const MgDecl *d, uint64_t rev) {
+    mgp_Ctx *ctx = &pk->ctx;
+    TbStore *S = &ctx->S;
+    PkBind b = {0};
+    TbTerm cid = pk_const(S, d->name);
+    TbTerm rank = tb_int_checked(pk->step++);
+    ctx->state_slot_0 = tb_int_checked(pk->step);
+
+    switch (d->kind) {
+    case MG_DECL_PARAMETER: {
+        TbTerm et = pk_enc_tp(S, &b, d->type);
+        tb_map_put(&ctx->map_term_type, cid, et);
+        tb_map_put(&ctx->map_entry, pk_named(S, d->name), mgp_SYM_none_0);
+        break;
+    }
+    case MG_DECL_DEFINITION: {
+        TbTerm et = pk_enc_tp(S, &b, d->type);
+        TbTerm eb = pk_enc_tm(S, &b, d->def);
+        TbTerm nm = pk_named(S, d->name);
+        if (tb_map_get(&ctx->map_entry, nm) == mgp_SYM_none_0) {
+            tb_map_del(&ctx->map_entry, nm);
+            if (++S->store_epoch == 0u) S->store_epoch = 1u;
+        }
+        tb_map_put(&ctx->map_term_type, cid, et);
+        tb_map_put(&ctx->map_entry, nm, tb_mk2(S, mgp_TAG_body_2, rank, eb));
+        break;
+    }
+    case MG_DECL_AXIOM: {
+        TbTerm ep = pk_enc_tm(S, &b, d->prop);
+        tb_map_put(&ctx->map_known_prop, cid, ep);
+        tb_map_put(&ctx->map_known_auth, cid, mgp_SYM_axiom_6);
+        tb_relmap_add(&ctx->rel_known_dep_ax, cid, cid);
+        break;
+    }
+    case MG_DECL_HOLE: {
+        TbTerm ep = pk_enc_tm(S, &b, d->prop);
+        tb_map_put(&ctx->map_known_prop, cid, ep);
+        if (d->filled_rev <= rev) {
+            tb_map_put(&ctx->map_known_auth, cid, mgp_SYM_thm_8);
+            pk_install_dep_lists(ctx, cid, d->fill_axioms, d->fill_axiom_count,
+                                 d->fill_holes, d->fill_hole_count);
+        } else {
+            tb_map_put(&ctx->map_known_auth, cid, mgp_SYM_hole_7);
+            tb_relmap_add(&ctx->rel_known_dep_hole, cid, cid);
+        }
+        break;
+    }
+    case MG_DECL_THEOREM: {
+        TbTerm ep = pk_enc_tm(S, &b, d->prop);
+        tb_map_put(&ctx->map_known_prop, cid, ep);
+        tb_map_put(&ctx->map_known_auth, cid, mgp_SYM_thm_8);
+        if (d->filled_rev <= rev) {
+            pk_install_dep_lists(ctx, cid, d->fill_axioms, d->fill_axiom_count,
+                                 d->fill_holes, d->fill_hole_count);
+        } else {
+            pk_install_dep_lists(ctx, cid, d->known_axioms, d->known_axiom_count,
+                                 d->known_holes, d->known_hole_count);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+static void pk_reset(MgPkState *pk) {
+    if (pk->initialized) mgp_free(&pk->ctx);
+    mgp_init(&pk->ctx, 1024u);
+    pk->ctx.S.memo_mask = 0x1Fu;
+    pk->ctx.state_slot_0 = TB_INT(0u);
+    pk->ctx.host_ud = &pk->idh;
+    pk->ctx.rel_identity = pk_host_identity;
+    pk->initialized = true;
+    pk->synced_rev = 0u;
+    pk->synced_decl_len = 0u;
+    pk->synced_assoc_len = 0u;
+    pk->synced_withdrawal_len = 0u;
+    pk->synced_fill_len = 0u;
+    pk->step = 0u;
+    pk->scratch_seq = 0u;
+    pk->has_pending = false;
+}
+
+static void pk_sync(MgPkState *pk, MgEnv env) {
+    const MgTheory *t = env.theory;
+    uint64_t rev = env.rev;
+
+    bool full_reset = !pk->initialized ||
+                      pk->theory_identity != t->identity ||
+                      rev < pk->synced_rev ||
+                      t->withdrawal_len != pk->synced_withdrawal_len ||
+                      t->fill_len != pk->synced_fill_len;
+
+    if (!full_reset && pk->has_pending) {
+        if (pk->synced_decl_len < t->decl_len &&
+            t->decls[pk->synced_decl_len]->added_rev <= rev &&
+            t->decls[pk->synced_decl_len]->removed_rev > rev &&
+            pk_decl_matches_pending(pk, t->decls[pk->synced_decl_len])) {
+            pk->synced_decl_len++;
+            pk->has_pending = false;
+        } else {
+            full_reset = true;
+        }
+    }
+
+    if (full_reset) {
+        pk_reset(pk);
+        pk->theory_identity = t->identity;
+        PkBind b = {0};
+        for (uint32_t i = 0u; i < t->prim_len; i++) {
+            if (!t->prims[i]) continue;
+            tb_map_put(&pk->ctx.map_prim_type, pk_fv_i(&pk->ctx.S, i),
+                       pk_enc_tp(&pk->ctx.S, &b, t->prims[i]));
+        }
+        pk->synced_withdrawal_len = t->withdrawal_len;
+        pk->synced_fill_len = t->fill_len;
+    }
+
+    PkBind b = {0};
+    for (uint32_t i = pk->synced_assoc_len; i < t->assoc_len; i++) {
+        const MgAssociation *a = &t->assoc[i];
+        TbTerm cid = pk_const(&pk->ctx.S, a->name);
+        if (a->ns == MG_NS_TERM)
+            tb_map_put(&pk->ctx.map_sel_param, cid, pk_enc_tp(&pk->ctx.S, &b, a->type));
+        else
+            tb_map_put(&pk->ctx.map_sel_known, cid, pk_enc_tm(&pk->ctx.S, &b, a->prop));
+    }
+    pk->synced_assoc_len = t->assoc_len;
+
+    while (pk->synced_decl_len < t->decl_len) {
+        const MgDecl *d = t->decls[pk->synced_decl_len];
+        if (d->added_rev > rev) break;
+        if (d->removed_rev > rev) pk_install_decl(pk, d, rev);
+        pk->synced_decl_len++;
+    }
+    pk->synced_rev = rev;
+}
+
+static void pk_budget_begin(MgPkState *pk, MgCheck *c) {
+    pk->ctx.S.exhausted = false;
+    pk->ctx.S.work_used = 0u;
+    if (c && c->budget && c->budget->work_limit) {
+        uint64_t rem = c->budget->work_used < c->budget->work_limit
+                           ? c->budget->work_limit - c->budget->work_used
+                           : 1u;
+        pk->ctx.S.work_limit = rem > (UINT64_MAX / 64u) ? UINT64_MAX : rem * 64u;
+    } else {
+        pk->ctx.S.work_limit = 0u;
+    }
+}
+
+static void pk_budget_end(MgPkState *pk, MgCheck *c) {
+    if (c && c->budget && pk->ctx.S.work_used) {
+        uint64_t charge = (pk->ctx.S.work_used + 63u) / 64u;
+        if (charge == 0u) charge = 1u;
+        c->budget->work_used += charge;
+        if (pk->ctx.S.exhausted || (c->budget->work_limit && c->budget->work_used >= c->budget->work_limit)) {
+            c->budget->stop = MG_EXHAUSTED;
+            mg_fail(c, MG_EXHAUSTED, "budget");
+        }
+    }
+    pk->ctx.S.work_limit = 0u;
+}
+
+static bool pk_name_withdrawn(MgEnv env, uint32_t name, uint8_t ns) {
+    const MgTheory *t = env.theory;
+    for (uint64_t i = 0u; i < t->decl_len; i++) {
+        const MgDecl *d = t->decls[i];
+        if (d->added_rev > env.rev) break;
+        if (d->ns == ns && d->name == name && d->removed_rev <= env.rev) return true;
+    }
+    return false;
+}
+
+/* ── public API ───────────────────────────────────────────────────────── */
+
+MgPkState *mg_pk_new(void) {
+    MgPkState *pk = (MgPkState *)mg_sys_alloc(sizeof *pk);
+    if (!pk) return NULL;
+    memset(pk, 0, sizeof *pk);
+    pthread_mutex_init(&pk->mu, NULL);
+    return pk;
+}
+
+void mg_pk_free(MgPkState *pk) {
+    if (!pk) return;
+    if (pk->initialized) mgp_free(&pk->ctx);
+    pthread_mutex_destroy(&pk->mu);
+    mg_sys_free(pk);
+}
+
+MgPkState *mg_pk_for_theory(MgTheory *t) {
+    if (!t) return NULL;
+    pthread_mutex_lock(&g_pk_init_mu);
+    if (!t->pk) t->pk = mg_pk_new();
+    MgPkState *pk = t->pk;
+    pthread_mutex_unlock(&g_pk_init_mu);
+    return pk;
+}
+
+MgStatus mg_pk_item_check_deps(MgPkState *pk, MgCheck *c, const MgItem *item,
+                               MgKnownDeps *out_deps) {
+    if (out_deps) memset(out_deps, 0, sizeof *out_deps);
+    if (!pk || !c || !item || !c->env.theory) return MG_MALFORMED;
+    if (c->budget && !mg_budget_poll(c->budget))
+        return mg_fail(c, c->budget->stop, "budget"), c->budget->stop;
+
+    bool is_realize = false, id_ok = false;
+    if (item->kind == MG_ITEM_DEFINITION && item->name && item->type && item->body &&
+        !mg_theory_name_fresh(c->env.theory, item->name, MG_NS_TERM)) {
+        const MgName *n = mg_name_get(&c->env.theory->store, item->name);
+        const MgDecl *p = n ? n->decl[MG_NS_TERM] : NULL;
+        if (p && p->kind == MG_DECL_PARAMETER && !n->realization &&
+            mg_env_decl_visible(c->env, p) && p->type == item->type) {
+            is_realize = true;
+            id_ok = mg_hash_names_definition(c, item->name, item->type, item->body);
+            if (c->status != MG_OK) return c->status;
+        }
+    }
+
+    pthread_mutex_lock(&pk->mu);
+    pk_sync(pk, c->env);
+    pk_budget_begin(pk, c);
+
+    TbStore *S = &pk->ctx.S;
+    PkBind b = {0};
+    TbTerm sk = tb_int_checked(pk->step);
+    TbTerm sn = tb_int_checked(pk->step + 1u);
+    bool ok = false;
+    bool had_gpa = false;
+    MgStatus st = MG_OK;
+
+    switch (item->kind) {
+    case MG_ITEM_PARAMETER:
+        if (!item->name || !item->type || pk_is_reserved(c->env.theory, item->name) ||
+            pk_name_withdrawn(c->env, item->name, MG_NS_TERM)) {
+            st = MG_REFUSED; break;
+        }
+        ok = mgp_act_adm_param(&pk->ctx, sk, sn, pk_const(S, item->name), pk_enc_tp(S, &b, item->type));
+        if (ok) { pk->step++; pk->has_pending = true; pk->pending_name = item->name; pk->pending_kind = item->kind; pk->pending_base_rev = c->env.rev; }
+        break;
+
+    case MG_ITEM_DEFINITION: {
+        if (!item->name || !item->type || !item->body ||
+            !mg_tm_protected(item->body) || pk_is_reserved(c->env.theory, item->name) ||
+            pk_name_withdrawn(c->env, item->name, MG_NS_TERM)) {
+            st = MG_REFUSED; break;
+        }
+        TbTerm cid = pk_const(S, item->name);
+        TbTerm et = pk_enc_tp(S, &b, item->type);
+        TbTerm eb = pk_enc_tm(S, &b, item->body);
+        if (is_realize) {
+            pk->idh = (PkIdHook){id_ok, cid, et, eb};
+            ok = mgp_act_adm_realize(&pk->ctx, sk, sn, cid, et, eb);
+            pk->idh.active = false;
+        } else {
+            ok = mgp_act_adm_def(&pk->ctx, sk, sn, cid, et, eb);
+        }
+        if (ok) { pk->step++; pk->has_pending = true; pk->pending_name = item->name; pk->pending_kind = item->kind; pk->pending_base_rev = c->env.rev; }
+        break;
+    }
+
+    case MG_ITEM_KNOWN:
+        if (!item->name || !item->prop || !mg_tm_protected(item->prop) ||
+            pk_is_reserved(c->env.theory, item->name) ||
+            pk_name_withdrawn(c->env, item->name, MG_NS_KNOWN)) {
+            st = MG_REFUSED; break;
+        }
+        ok = mgp_act_adm_axiom(&pk->ctx, sk, sn, pk_const(S, item->name), pk_enc_tm(S, &b, item->prop));
+        if (ok) { pk->step++; pk->has_pending = true; pk->pending_name = item->name; pk->pending_kind = item->kind; pk->pending_base_rev = c->env.rev; }
+        break;
+
+    case MG_ITEM_HOLE:
+        if (!item->name || !item->prop || !mg_tm_protected(item->prop) ||
+            pk_is_reserved(c->env.theory, item->name) ||
+            pk_name_withdrawn(c->env, item->name, MG_NS_KNOWN)) {
+            st = MG_REFUSED; break;
+        }
+        ok = mgp_act_adm_hole(&pk->ctx, sk, sn, pk_const(S, item->name), pk_enc_tm(S, &b, item->prop));
+        if (ok) { pk->step++; pk->has_pending = true; pk->pending_name = item->name; pk->pending_kind = item->kind; pk->pending_base_rev = c->env.rev; }
+        break;
+
+    case MG_ITEM_THEOREM: {
+        if (!item->name || !item->prop || !item->proof ||
+            !mg_tm_protected(item->prop) || !item->proof->payload_protected ||
+            pk_name_withdrawn(c->env, item->name, MG_NS_KNOWN)) {
+            st = MG_MALFORMED; break;
+        }
+        if (pk_is_reserved(c->env.theory, item->name)) { st = MG_REFUSED; break; }
+        TbTerm cid = pk_const(S, item->name);
+        TbTerm ep = pk_enc_tm(S, &b, item->prop);
+        TbTerm epf = pk_enc_pf(S, &b, item->proof, &had_gpa);
+        if (had_gpa || !ep || !epf) { st = MG_MALFORMED; break; }
+        ok = mgp_act_adm_thm(&pk->ctx, sk, sn, cid, ep, epf);
+        if (ok) {
+            pk->step++;
+            pk->has_pending = true;
+            pk->pending_name = item->name;
+            pk->pending_kind = item->kind;
+            pk->pending_base_rev = c->env.rev;
+            if (!pk_fill_deps(&pk->ctx, cid, out_deps)) st = MG_NOMEM;
+        }
+        break;
+    }
+
+    case MG_ITEM_FILL_HOLE: {
+        if (!item->name || !item->proof || !item->proof->payload_protected) {
+            st = MG_MALFORMED; break;
+        }
+        const MgName *n = mg_name_get(&c->env.theory->store, item->name);
+        const MgDecl *h = n ? n->decl[MG_NS_KNOWN] : NULL;
+        if (!h || h->kind != MG_DECL_HOLE || h->added_rev > c->env.rev ||
+            h->removed_rev <= c->env.rev || h->filled_rev <= c->env.rev) {
+            st = MG_REFUSED; break;
+        }
+        TbTerm ep = pk_enc_tm(S, &b, h->prop);
+        TbTerm epf = pk_enc_pf(S, &b, item->proof, &had_gpa);
+        if (had_gpa || !ep || !epf) { st = MG_MALFORMED; break; }
+        ok = tb_is_closed(S, ep) && tb_is_closed(S, epf) &&
+             mgp_fn_ask_checks_pf(&pk->ctx, TB_INT(0u), mgp_SYM_nil_4, mgp_SYM_nil_4, mgp_SYM_nil_4, epf, ep);
+        if (ok) {
+            TbTerm tmpk = pk_const(S, MGPK_SCRATCH_ID + (pk->scratch_seq++ & 0xFFu));
+            TbList *la = tb_relmap_slot(&pk->ctx.rel_known_dep_ax, tmpk);
+            TbList *lh = tb_relmap_slot(&pk->ctx.rel_known_dep_hole, tmpk);
+            la->len = 0u; lh->len = 0u;
+            mgp_col_pf_collect(&pk->ctx, tmpk, epf);
+            TbTerm hcid = pk_const(S, item->name);
+            const TbList *hl = tb_relmap_get(&pk->ctx.rel_known_dep_hole, tmpk);
+            for (uint32_t i = 0u; hl && i < hl->len; i++) {
+                if (hl->items[i] == hcid) { ok = false; break; }
+            }
+            if (ok && !pk_fill_deps(&pk->ctx, tmpk, out_deps)) st = MG_NOMEM;
+        }
+        break;
+    }
+
+    case MG_ITEM_CONJECTURE: {
+        if (!item->prop || !mg_tm_protected(item->prop)) { st = MG_MALFORMED; break; }
+        TbTerm ep = pk_enc_tm(S, &b, item->prop);
+        ok = ep && tb_is_closed(S, ep) && mgp_act_adm_conj(&pk->ctx, sk, sn, ep);
+        if (ok) pk->step++;
+        break;
+    }
+
+    default:
+        st = MG_MALFORMED;
+        break;
+    }
+
+    pk_budget_end(pk, c);
+    bool exh = pk->ctx.S.exhausted;
+    pthread_mutex_unlock(&pk->mu);
+
+    if (exh) {
+        mg_known_deps_free(out_deps);
+        return MG_EXHAUSTED;
+    }
+    if (st != MG_OK) {
+        mg_known_deps_free(out_deps);
+        return mg_fail(c, st, "paper kernel refused item"), st;
+    }
+    if (!ok) {
+        mg_known_deps_free(out_deps);
+        return mg_fail(c, MG_REFUSED, "paper kernel refused item"), MG_REFUSED;
+    }
+    return MG_OK;
+}
+
+MgStatus mg_pk_check_theorem_proof_deps(MgPkState *pk, MgCheck *c,
+                                        MgTm *claim, MgPf *proof,
+                                        MgKnownDeps *out_deps) {
+    if (out_deps) memset(out_deps, 0, sizeof *out_deps);
+    if (!pk || !c || !claim || !proof || !c->env.theory) return MG_MALFORMED;
+    if (!mg_tm_protected(claim) || !proof->payload_protected)
+        return mg_fail(c, MG_MALFORMED, "outside protected fragment"), MG_MALFORMED;
+
+    pthread_mutex_lock(&pk->mu);
+    pk_sync(pk, c->env);
+    pk_budget_begin(pk, c);
+
+    TbStore *S = &pk->ctx.S;
+    PkBind b = {0};
+    bool had_gpa = false;
+    TbTerm ep = pk_enc_tm(S, &b, claim);
+    TbTerm epf = pk_enc_pf(S, &b, proof, &had_gpa);
+    bool ok = !had_gpa && ep && epf && tb_is_closed(S, ep) && tb_is_closed(S, epf) &&
+              mgp_fn_ask_is_prop(&pk->ctx, TB_INT(0u), mgp_SYM_nil_4, mgp_SYM_nil_4, ep) &&
+              mgp_fn_ask_checks_pf(&pk->ctx, TB_INT(0u), mgp_SYM_nil_4, mgp_SYM_nil_4, mgp_SYM_nil_4, epf, ep);
+    bool deps_ok = true;
+    if (ok && out_deps) {
+        TbTerm tmpk = pk_const(S, MGPK_SCRATCH_ID + (pk->scratch_seq++ & 0xFFu));
+        tb_relmap_slot(&pk->ctx.rel_known_dep_ax, tmpk)->len = 0u;
+        tb_relmap_slot(&pk->ctx.rel_known_dep_hole, tmpk)->len = 0u;
+        mgp_col_pf_collect(&pk->ctx, tmpk, epf);
+        deps_ok = pk_fill_deps(&pk->ctx, tmpk, out_deps);
+    }
+    pk_budget_end(pk, c);
+    bool exh = pk->ctx.S.exhausted;
+    pthread_mutex_unlock(&pk->mu);
+
+    if (exh) { mg_known_deps_free(out_deps); return MG_EXHAUSTED; }
+    if (had_gpa) return mg_fail(c, MG_MALFORMED, "gpa unsupported"), MG_MALFORMED;
+    if (!ok) return mg_fail(c, MG_REFUSED, "paper kernel refused proof"), MG_REFUSED;
+    if (!deps_ok) return mg_fail(c, MG_NOMEM, "deps"), MG_NOMEM;
+    return MG_OK;
+}
+
+MgStatus mg_pk_known_meta(MgPkState *pk, MgCheck *c, uint32_t name,
+                          MgKnownAuth *out_auth, MgKnownDeps *out_deps) {
+    if (out_deps) memset(out_deps, 0, sizeof *out_deps);
+    if (!pk || !c || !c->env.theory || !name) {
+        if (c) mg_fail(c, MG_REFUSED, "unknown known");
+        return MG_REFUSED;
+    }
+
+    pthread_mutex_lock(&pk->mu);
+    pk_sync(pk, c->env);
+    TbTerm cid = pk_const(&pk->ctx.S, name);
+    TbTerm auth = tb_map_get(&pk->ctx.map_known_auth, cid);
+    if (auth == TB_NONE) {
+        pthread_mutex_unlock(&pk->mu);
+        mg_fail(c, MG_REFUSED, "unknown known");
+        return MG_REFUSED;
+    }
+    if (out_auth) {
+        if (auth == mgp_SYM_axiom_6) *out_auth = MG_AUTH_AXIOM;
+        else if (auth == mgp_SYM_hole_7) *out_auth = MG_AUTH_HOLE;
+        else *out_auth = MG_AUTH_THM;
+    }
+    bool ok = pk_fill_deps(&pk->ctx, cid, out_deps);
+    pthread_mutex_unlock(&pk->mu);
+    return ok ? MG_OK : MG_NOMEM;
+}
+
+MgStatus mg_pk_conv_typed(MgPkState *pk, MgCheck *c, MgTm *a, MgTm *b, bool *equal) {
+    if (!pk || !c || !a || !b || !equal) return MG_MALFORMED;
+    pthread_mutex_lock(&pk->mu);
+    pk_sync(pk, c->env);
+    pk_budget_begin(pk, c);
+    PkBind bnd = {0};
+    TbTerm ea = pk_enc_tm(&pk->ctx.S, &bnd, a);
+    TbTerm eb = pk_enc_tm(&pk->ctx.S, &bnd, b);
+    TbTerm res = (ea && eb) ? mgp_fn_compare(&pk->ctx, ea, eb) : TB_NONE;
+    pk_budget_end(pk, c);
+    bool exh = pk->ctx.S.exhausted;
+    pthread_mutex_unlock(&pk->mu);
+    if (exh) return MG_EXHAUSTED;
+    if (res == mgp_SYM_yes_2) { *equal = true; return MG_OK; }
+    if (res == mgp_SYM_no_3) { *equal = false; return MG_OK; }
+    *equal = false;
+    return MG_OK;
+}
+
+MgTp *mg_pk_infer(MgPkState *pk, MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m) {
+    if (!pk || !c || !m || !c->env.theory) return NULL;
+    pthread_mutex_lock(&pk->mu);
+    pk_sync(pk, c->env);
+    pk_budget_begin(pk, c);
+    PkBind bnd = {0};
+    PkEnv env;
+    bool eok = pk_build_env(&pk->ctx.S, &bnd, depth, terms, NULL, &env);
+    TbTerm em = eok ? pk_enc_tm(&pk->ctx.S, &bnd, m) : TB_NONE;
+    TbTerm rt = (em && tb_is_closed(&pk->ctx.S, em))
+                    ? mgp_fn_ask_has_type(&pk->ctx, env.depth, env.D, env.G, em)
+                    : TB_NONE;
+    MgTp *out = rt ? pk_dec_tp(&pk->ctx.S, &c->env.theory->store, &bnd, rt) : NULL;
+    pk_budget_end(pk, c);
+    pthread_mutex_unlock(&pk->mu);
+    if (!out && c->status == MG_OK) mg_fail(c, MG_REFUSED, "paper infer refused");
+    return out;
+}
+
+bool mg_pk_isprop(MgPkState *pk, MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m) {
+    if (!pk || !c || !m || !c->env.theory) return false;
+    pthread_mutex_lock(&pk->mu);
+    pk_sync(pk, c->env);
+    pk_budget_begin(pk, c);
+    PkBind bnd = {0};
+    PkEnv env;
+    bool eok = pk_build_env(&pk->ctx.S, &bnd, depth, terms, NULL, &env);
+    TbTerm em = eok ? pk_enc_tm(&pk->ctx.S, &bnd, m) : TB_NONE;
+    bool ok = em && tb_is_closed(&pk->ctx.S, em) &&
+              mgp_fn_ask_is_prop(&pk->ctx, env.depth, env.D, env.G, em);
+    pk_budget_end(pk, c);
+    pthread_mutex_unlock(&pk->mu);
+    if (!ok && c->status == MG_OK) mg_fail(c, MG_REFUSED, "paper isprop refused");
+    return ok;
+}
+
+MgStatus mg_pk_infer_proof(MgPkState *pk, MgCheck *c, MgCtx *ctx, MgPf *proof, MgTm **out_prop) {
+    if (!pk || !c || !ctx || !proof || !out_prop || !c->env.theory) return MG_MALFORMED;
+    *out_prop = NULL;
+    if (!mg_ctx_formed(c, ctx)) return c->status;
+    pthread_mutex_lock(&pk->mu);
+    pk_sync(pk, c->env);
+    pk_budget_begin(pk, c);
+    PkBind bnd = {0};
+    PkEnv env;
+    bool had_gpa = false;
+    bool eok = pk_build_env(&pk->ctx.S, &bnd, ctx->depth, ctx->terms, ctx->hyps, &env);
+    TbTerm epf = eok ? pk_enc_pf(&pk->ctx.S, &bnd, proof, &had_gpa) : TB_NONE;
+    TbTerm rp = (!had_gpa && epf && tb_is_closed(&pk->ctx.S, epf))
+                    ? mgp_fn_ask_proves(&pk->ctx, env.depth, env.D, env.G, env.H, epf)
+                    : TB_NONE;
+    MgTm *out = rp ? pk_dec_tm(&pk->ctx.S, &c->env.theory->store, &bnd, rp) : NULL;
+    pk_budget_end(pk, c);
+    bool exh = pk->ctx.S.exhausted;
+    pthread_mutex_unlock(&pk->mu);
+    if (exh) return MG_EXHAUSTED;
+    if (had_gpa) return mg_fail(c, MG_MALFORMED, "gpa unsupported"), MG_MALFORMED;
+    if (!out) return mg_fail(c, MG_REFUSED, "paper proof infer refused"), MG_REFUSED;
+    *out_prop = out;
+    return MG_OK;
+}

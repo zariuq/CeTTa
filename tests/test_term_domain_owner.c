@@ -74,7 +74,7 @@ static void capture_one(const DomainCapture *capture, AtomId root, AtomId seed) 
            == CETTA_PROOF_OK);
     CettaProofBudget budget = {64u, 0u};
     CettaProofWord word;
-    assert(cetta_proof_cursor_peek(cursor, &budget, &word) == CETTA_PROOF_ROW);
+    assert(cetta_proof_cursor_peek(cursor, &budget, &word) == CETTA_PROOF_ATOM);
     assert(word.state_key == root && word.seed == seed && !word.label_count);
     assert(cetta_proof_cursor_commit(cursor, word.token));
     assert(cetta_proof_cursor_peek(cursor, &budget, &word) == CETTA_PROOF_END);
@@ -105,7 +105,7 @@ static void captured_lifetime(TermUniverseStoreFormat format) {
         &witness, witness_keep, witness_drop, sizeof(witness), sizeof(witness)));
     Arena syntax;
     arena_init_detached(&syntax);
-    AtomId root = key(observed_universe, parse(&syntax, "(rows 2 (C (pair $x $x)))"));
+    AtomId root = key(observed_universe, parse(&syntax, "(atoms 2 (C (pair $x $x)))"));
     AtomId seed = key(observed_universe, parse(&syntax, "I"));
     DomainCapture old = capture_new(domain, root, seed);
     capture_one(&old, root, seed);
@@ -144,7 +144,7 @@ static void captured_lifetime(TermUniverseStoreFormat format) {
     cetta_term_domain_leave(&outer);
     cetta_term_domain_release(prior);
     assert(!g_symbols && !g_var_intern && !g_hashcons);
-    printf("PASS: %s physical domain keeps a one-row capture while 4096 later Space rows retire; nested globals and real destruction match\n",
+    printf("PASS: %s physical domain keeps a one-atom capture while 4096 later Space atoms retire; nested globals and real destruction match\n",
         format == TERM_UNIVERSE_STORE_FORMAT_COMPACT32_V1 ? "compact" : "wide");
 }
 
@@ -163,7 +163,7 @@ static void storage_reset(TermUniverseStoreFormat format) {
     TermUniverse *u = cetta_term_domain_universe(domain);
     Arena syntax;
     arena_init_detached(&syntax);
-    AtomId root = key(u, parse(&syntax, "(rows 2 (C (pair $x $x)))"));
+    AtomId root = key(u, parse(&syntax, "(atoms 2 (C (pair $x $x)))"));
     AtomId seed = key(u, parse(&syntax, "I"));
     DomainCapture old = capture_new(domain, root, seed);
     uint64_t epoch = u->storage_epoch, instance = u->instance_id;

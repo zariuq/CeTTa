@@ -263,7 +263,7 @@ RC_HEAP_OP T *rc_host_heap_omap_len_2(T *h, T *idv) {
     if (!rc_heap_id(idv, &id) || !mutstore_omap_len(st, id, &n)) return rc_heap_bad_id("heap:omap-len", idv);
     return rc_bridge_mk_int((int64_t)n);
 }
-/* a key only looked up: an atom of the scratch arena (a container loaded from an image reads its rows
+/* a key only looked up: an atom of the scratch arena (a container loaded from an image reads its atoms
  * at its first lookup by key, which an integer's lookup without an atom would not do) */
 static bool rc_heap_lookup(CettaMutStore *st, uint64_t id, T *key, bool orig, Atom **out) {
     ArenaMark mark;
@@ -331,7 +331,7 @@ static T *rc_heap_entries(CettaMutStore *st, T *idv, int which, T *head, const c
         if (!mutstore_omap_entry_at(st, id, i, &k, &o, &v)) continue;
         if (which == 1) buf[m++] = rc_heap_read(o);
         else if (which == 2) buf[m++] = rc_heap_read(v);
-        else { T *row[3] = {head, rc_heap_read(o), rc_heap_read(v)}; buf[m++] = rc_metta_expression(NULL, row, 3u); }
+        else { T *elems[3] = {head, rc_heap_read(o), rc_heap_read(v)}; buf[m++] = rc_metta_expression(NULL, elems, 3u); }
     }
     T *r = rc_metta_expression(NULL, buf, (uint32_t)m);
     free(buf);
@@ -355,8 +355,8 @@ RC_HEAP_OP T *rc_host_heap_omap_pop_last_4(T *h, T *idv, T *dflt, T *head) {
     Atom *o, *v;
     if (!st) return NULL;
     if (!rc_heap_id(idv, &id) || !mutstore_omap_pop_last(st, id, &o, &v)) return dflt;
-    T *row[3] = {head, rc_heap_read(o), rc_heap_read(v)};
-    return rc_metta_expression(NULL, row, 3u);
+    T *elems[3] = {head, rc_heap_read(o), rc_heap_read(v)};
+    return rc_metta_expression(NULL, elems, 3u);
 }
 /* the keys (HEAD ARG1 X), in order */
 RC_HEAP_OP T *rc_host_heap_omap_bucket_4(T *h, T *idv, T *head, T *arg1) {

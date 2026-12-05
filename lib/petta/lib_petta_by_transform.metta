@@ -15,17 +15,17 @@
 ;                             state (the SWI variant of pt:read instead starts
 ;                             each leg when reached)
 ;   (pt:get-atoms S)          one firing that reads every atom
-;   (pt:add-atom S A)         an empty row that makes A in S
+;   (pt:add-atom S A)         an empty solution that makes A in S
 ;   (pt:remove-atom S A)      remove every occurrence that unifies with A
-;   (pt:superpose (a b c))    an empty row with one instance per element
-;   (pt:empty)                an empty row with no instance
+;   (pt:superpose (a b c))    an empty solution with one instance per element
+;   (pt:empty)                an empty solution with no instance
 ;   (pt:let P E B)            every answer of E met with P, then B
 ;   (pt:let* ((P E) ...) B)   the same for each pair, in order
 ;   (pt:if C T E)             C's answer, and the branch whose guard holds
 ;   (pt:when C T)             the same without an else branch
 ;   (pt:fresh)                a fresh name: a stored counter taken and made again
-;   (pt:case E ((P B) ...))   E's answer stored once; a row fires when its pattern
-;                             meets it and no earlier row's does
+;   (pt:case E ((P B) ...))   E's answer stored once; a branch fires when its pattern
+;                             meets it and no earlier branch's does
 ;   (pt:collapse E)           every answer of E made under a fresh name, then one
 ;                             firing that takes them all
 ;   (pt:once E)               the first answer of E
@@ -33,7 +33,7 @@
 ;   (pt:call (F A ...))       a read of F's rules whose head meets the call, each
 ;                             body run by the caller
 ;
-; A firing hands the caller a row of bindings, and the caller binds them:
+; A firing hands the caller a tuple of bindings, and the caller binds them:
 ;
 ;   (pt:read S P)             a read of P that binds P's variables in the caller,
 ;                             once for each match: one firing at the call reads
@@ -47,7 +47,7 @@
 ;   (pt:apply F VALUES)       a read of F's rule heads that meet the values; the
 ;                             caller runs (pt:body KEY (pt:args VALUE ...)) for each
 ;
-; The row is (pt:row V ...), the variables of the pattern, so the instance is
+; The solution is (pt:solution V ...), the variables of the pattern, so the instance is
 ; data whatever the values are: a value that is itself an expression is not
 ; evaluated again, and a value in a position the template holds is not quoted.
 ; The forms above that take code as an argument (pt:let, pt:if, pt:case,
@@ -78,7 +78,7 @@
 (= (pt:list3 $a $b $c) (cons-atom $a (cons-atom $b (cons-atom $c ()))))
 (= (pt:list4 $a $b $c $d) (cons-atom $a (cons-atom $b (cons-atom $c (cons-atom $d ())))))
 
-;; ---- rows -------------------------------------------------------------------------
+;; ---- solutions -------------------------------------------------------------------------
 
 ; The variables of a term, each once, in order of first appearance.
 (= (pt:seen $variable $variables)
@@ -107,7 +107,7 @@
    (if (== $items ()) $onto
      (let ($item $more) (decons-atom $items) (pt:reversed $more (cons-atom $item $onto)))))
 
-(= (pt:row-of $term) (cons-atom pt:row (pt:reversed (pt:variables-onto $term ()) ())))
+(= (pt:solution-of $term) (cons-atom pt:solution (pt:reversed (pt:variables-onto $term ()) ())))
 
 ;; ---- reads ------------------------------------------------------------------------
 
@@ -135,7 +135,7 @@
 ; PeTTa's match answers from the store as it is when the match is called: what
 ; the code that consumes its answers writes in between does not change them.
 ; So a read is one firing at the call, of every match (all); one branch for
-; each match would be validated again when its turn comes, and a row the
+; each match would be validated again when its turn comes, and an atom the
 ; consumer removed meanwhile would be missed.
 (= (pt:conjunction? $p)
    (if (== (pt:kind $p) Expression)
@@ -163,16 +163,16 @@
        (get-atoms $space)))
 
 ; A read that binds the pattern's variables in the caller: the firing answers
-; the row of their values, and the row is met with the pattern's own.  PeTTa
+; the solution of their values, and the solution is met with the pattern's own.  PeTTa
 ; reads a conjunction at one snapshot in the CeTTa variant. In the SWI
 ; variant each leg starts as its preceding leg reaches it.
 (= (pt:read $space $pattern)
    (if (is-space $space)
        (if (and (== (pt:variant) swi) (pt:conjunction? $pattern))
            (pt:read-parts $space (cdr-atom $pattern))
-           (let $row (pt:row-of $pattern)
+           (let $solution (pt:solution-of $pattern)
              (let $source (pt:every (pt:source $pattern))
-               (let $row (transform $space $source $row) True))))
+               (let $solution (transform $space $source $solution) True))))
        (match $space $pattern True)))
 
 (= (pt:read-parts $space $parts)
@@ -277,7 +277,7 @@
 
 ;; ---- binding ----------------------------------------------------------------------
 
-; Every answer of the expression is one row.
+; Every answer of the expression is one solution.
 (: pt:let (-> Atom Atom Atom %Undefined%))
 (= (pt:let $pattern $expression $body)
    (transform &self (all (let $pattern $expression)) $body))
@@ -309,15 +309,15 @@
    (transform &self (all (let $c $condition))
      (transform &self (let True (== $c True)) $then)))
 
-; The value is stored once under a fresh name.  Row i fires when its pattern
-; meets the value and no earlier row's pattern does: first match as a match and
-; an absence.  The row that fires takes the value; a last firing takes it when
-; no row did.  The rows' firings are built as data and then offered together.
-(= (pt:case-firings $name $rows $earlier)
-   (if (== $rows ())
+; The value is stored once under a fresh name.  Branch i fires when its pattern
+; meets the value and no earlier branch's pattern does: first match as a match and
+; an absence.  The branch that fires takes the value; a last firing takes it when
+; no branch did.  The branches' firings are built as data and then offered together.
+(= (pt:case-firings $name $branches $earlier)
+   (if (== $branches ())
        (cons-atom (pt:list2 pt:case-unmatched $name) ())
-     (let ($row $more) (decons-atom $rows)
-       (let ($pattern $body) $row
+     (let ($branch $more) (decons-atom $branches)
+       (let ($pattern $body) $branch
          (let $here (pt:list3 pt:value $name $pattern)
            (let $sources (cons-atom , (cons-atom (pt:list2 take $here) $earlier))
              (let $firing (pt:list4 transform &pt-work $sources $body)
@@ -329,43 +329,43 @@
    (transform &pt-work (take (pt:value $name $any)) (,)))
 
 (: pt:case-value (-> %Undefined% Atom %Undefined%))
-(= (pt:case-value $value $rows)
+(= (pt:case-value $value $branches)
    (let $name (pt:fresh)
      (let $made (transform &pt-work (let $v (quote $value)) (pt:value $name $v) &pt-work)
-       (let $firings (pt:case-firings $name $rows ())
+       (let $firings (pt:case-firings $name $branches ())
          (let $template (cons-atom , $firings)
            (transform &self () $template))))))
 
-; A row (Empty BODY) is taken when the expression has no answer at all.  With
-; such a row the answers are collected first, by one firing, and the rows are
+; A branch (Empty BODY) is taken when the expression has no answer at all.  With
+; such a branch the answers are collected first, by one firing, and the branches are
 ; then offered each answer in turn; without one, each answer is offered as it
 ; is found.
 (: pt:case (-> Atom Atom %Undefined%))
-(= (pt:case $expression $rows)
-   (let (pt:rows $plain $empty) (pt:case-rows $rows)
+(= (pt:case $expression $branches)
+   (let (pt:branches $plain $empty) (pt:case-branches $branches)
      (if (== $empty pt:none)
          (transform &self (all (let $value $expression)) (pt:case-value $value $plain))
          (let (pt:some $body) $empty
            (let $answers (pt:collapse $expression)
              (pt:case-answers $answers $plain $body))))))
 
-; (pt:rows PLAIN EMPTY): the rows without the Empty row, and (pt:some BODY) for
-; the first Empty row, or pt:none.
-(: pt:case-rows (-> Atom %Undefined%))
-(= (pt:case-rows $rows)
-   (if (== $rows ()) (pt:rows () pt:none)
-     (let ($row $more) (decons-atom $rows)
-       (let (pt:rows $plain $empty) (pt:case-rows $more)
-         (let ($pattern $body) $row
+; (pt:branches PLAIN EMPTY): the branches without the Empty branch, and (pt:some BODY) for
+; the first Empty solution, or pt:none.
+(: pt:case-branches (-> Atom %Undefined%))
+(= (pt:case-branches $branches)
+   (if (== $branches ()) (pt:branches () pt:none)
+     (let ($branch $more) (decons-atom $branches)
+       (let (pt:branches $plain $empty) (pt:case-branches $more)
+         (let ($pattern $body) $branch
            (if (== $pattern Empty)
-               (pt:rows $plain (pt:list2 pt:some $body))
-               (pt:rows (cons-atom $row $plain) $empty)))))))
+               (pt:branches $plain (pt:list2 pt:some $body))
+               (pt:branches (cons-atom $branch $plain) $empty)))))))
 
 (: pt:case-answers (-> %Undefined% Atom Atom %Undefined%))
-(= (pt:case-answers $answers $rows $body)
+(= (pt:case-answers $answers $branches $body)
    (if (== $answers ())
        (transform &self () $body)
-       (let $value (superpose $answers) (pt:case-value $value $rows))))
+       (let $value (superpose $answers) (pt:case-value $value $branches))))
 
 ;; ---- equations --------------------------------------------------------------------
 

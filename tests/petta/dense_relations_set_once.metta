@@ -1,4 +1,4 @@
-; A set holds a fact once, as a row or in its relation: facts a relation
+; A set holds a fact once, as an atom or in its relation: facts a relation
 ; holds, added again where it takes none, are not added twice, and a read
 ; of the set by position meets every fact once.
 (edge 2 1)

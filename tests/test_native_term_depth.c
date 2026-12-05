@@ -150,9 +150,9 @@ static void controls(Arena *arena) {
     Atom *dag = atom_expr3(arena, head, shared, shared);
     Atom *renamed = rename_vars(arena, dag, (CettaFrameIdentity){23u});
     assert(renamed && renamed->expr.elems[1] == renamed->expr.elems[2]);
-    Atom *row = renamed->expr.elems[1];
-    assert(var_id_eq(row->expr.elems[1]->var_id, var_epoch_id(x->var_id, (CettaFrameIdentity){23u})));
-    assert(row->expr.elems[1] == row->expr.elems[2]);
+    Atom *atom = renamed->expr.elems[1];
+    assert(var_id_eq(atom->expr.elems[1]->var_id, var_epoch_id(x->var_id, (CettaFrameIdentity){23u})));
+    assert(atom->expr.elems[1] == atom->expr.elems[2]);
     assert(rename_vars_only(arena, dag, y) == dag);
     assert(rename_vars_except(arena, dag, x) == dag);
     assert(atom_freshen_epoch(arena, atom_expr2(arena, head, one), (CettaFrameIdentity){23u})

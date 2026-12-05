@@ -20,7 +20,7 @@
 
 ; Another query head retains its own declared protocol and shared variables.
 !(collapse
-   (let (pat:hit $rows $w) (pat:query &facts match% (edge a $y))
+   (let (pat:hit $atoms $w) (pat:query &facts match% (edge a $y))
       (pat:apply $w (destination $y))))
 
 ; Pattern controls retain held branches while consuming prepared subjects.

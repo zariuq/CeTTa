@@ -1,0 +1,18 @@
+import "LocalStrategies.module" as left
+import "ReorderedApplication.module" as right
+
+Module LocalArgumentOrders {
+  Strategy ByName for left.Lambda {
+    Value { Lam(_); Ok; } Eval { seq App(function); }
+  }
+  Strategy ByName for right.Lambda {
+    Value { Lam(_); Ok; } Eval { seq App(function); }
+  }
+  Strategy ByValue for left.Lambda {
+    Value { Lam(_); Ok; } Eval { seq App(function, argument); }
+  }
+  Strategy ByValue for right.Lambda {
+    Value { Lam(_); Ok; } Eval { seq App(function, argument); }
+  }
+  theory left.Lambda()
+}

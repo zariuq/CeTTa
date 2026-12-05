@@ -297,11 +297,11 @@ static bool map_read(Atom *mapping, SourceMap *map, bool *allocation) {
     if (map->run_len && !map->runs) { *allocation = true; return false; }
     size_t scalar = 0u, byte = 0u, original_end = 0u;
     for (size_t i = 0u; i < map->run_len; ++i) {
-        Atom *row = list->expr.elems[i]; SourceRun *r = &map->runs[i];
-        if (!form(row, "re:source-run-v1", 6u) ||
-            !number(row->expr.elems[1], &r->scalar) || !number(row->expr.elems[2], &r->byte) ||
-            !number(row->expr.elems[3], &r->original_scalar) || !number(row->expr.elems[4], &r->original_byte) ||
-            !number(row->expr.elems[5], &r->scalars) || !number(row->expr.elems[6], &r->bytes) ||
+        Atom *atom = list->expr.elems[i]; SourceRun *r = &map->runs[i];
+        if (!form(atom, "re:source-run-v1", 6u) ||
+            !number(atom->expr.elems[1], &r->scalar) || !number(atom->expr.elems[2], &r->byte) ||
+            !number(atom->expr.elems[3], &r->original_scalar) || !number(atom->expr.elems[4], &r->original_byte) ||
+            !number(atom->expr.elems[5], &r->scalars) || !number(atom->expr.elems[6], &r->bytes) ||
             !r->scalars || r->scalar != scalar || r->byte != byte ||
             r->original_scalar < original_end || r->original_scalar > original_count ||
             r->scalars > original_count - r->original_scalar || r->scalars > cleaned_count - scalar ||

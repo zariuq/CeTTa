@@ -54,8 +54,8 @@ int main(void) {
     space_init(&root);
     space_init(&sibling);
     space_init(&module);
-    Atom *row = atom_symbol(&arena, "source-row");
-    space_add(&root, row);
+    Atom *atom = atom_symbol(&arena, "source-atom");
+    space_add(&root, atom);
     space_init_overlay(&overlay, &root);
     space_init_overlay(&nested, &overlay);
     Atom *epoch = capture(&arena, &root);
@@ -76,7 +76,7 @@ int main(void) {
     assert(atom_is_symbol(status(&arena, &root, epoch), "Work:Changed"));
     assert(atom_is_symbol(status(&arena, &overlay, overlay_epoch), "Work:Current"));
     assert(atom_is_symbol(status(&arena, &nested, nested_epoch), "Work:Current"));
-    assert(space_remove(&root, row));
+    assert(space_remove(&root, atom));
     assert(space_revision(&overlay) == overlay_revision);
     assert(space_revision(&nested) == nested_revision);
     assert(atom_is_symbol(status(&arena, &overlay, overlay_epoch), "Work:Changed"));
@@ -86,7 +86,7 @@ int main(void) {
     epoch = capture(&arena, &root);
     overlay_epoch = capture(&arena, &overlay);
     nested_epoch = capture(&arena, &nested);
-    space_add(&module, atom_symbol(&arena, "imported-row"));
+    space_add(&module, atom_symbol(&arena, "imported-atom"));
     assert(atom_is_symbol(status(&arena, &root, epoch), "Work:Changed"));
     assert(atom_is_symbol(status(&arena, &overlay, overlay_epoch), "Work:Changed"));
     assert(atom_is_symbol(status(&arena, &nested, nested_epoch), "Work:Changed"));

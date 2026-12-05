@@ -51,9 +51,9 @@ static void he_canonical_resume_pattern_retrieval(HeCanonicalFrame *frame, Symbo
     }
     Outcome *hit = &frame->work.items[frame->head_index++];
     Atom *records = hit->atom->expr.elems[1];
-    Atom **rows = records->expr.len ? arena_alloc(a, (size_t)records->expr.len * sizeof(*rows)) : NULL;
+    Atom **atoms = records->expr.len ? arena_alloc(a, (size_t)records->expr.len * sizeof(*atoms)) : NULL;
     for (CettaExprIndex i = 0u; i < records->expr.len; ++i)
-        rows[i] = records->expr.elems[i]->expr.elems[2];
+        atoms[i] = records->expr.elems[i]->expr.elems[2];
     bool conjunction = atom_head_symbol_id(frame->live[0]) == g_builtin_syms.comma;
     Atom *patterns = conjunction
         ? atom_expr(a, frame->live[0]->expr.elems + 1u, frame->live[0]->expr.len - 1u)
@@ -64,7 +64,7 @@ static void he_canonical_resume_pattern_retrieval(HeCanonicalFrame *frame, Symbo
         return;
     }
     CettaTermMatchStatus status = cetta_pattern_bind_retrieval(a, patterns,
-        atom_expr(a, rows, records->expr.len), frame->live[1], conjunction, &builder);
+        atom_expr(a, atoms, records->expr.len), frame->live[1], conjunction, &builder);
     if (status == CETTA_TERM_MATCH_OK)
         he_canonical_push(HE_CANONICAL_CALLER, frame->space, a,
             expr_arg(frame->atom, reverse ? 3u : 2u), frame->type, frame->fuel,

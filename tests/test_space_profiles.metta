@@ -1,5 +1,5 @@
 ; A space is made strict or full.  A strict space keeps only what its kind
-; needs and reads its rows for a general match; a full one keeps the general
+; needs and reads its atoms for a general match; a full one keeps the general
 ; indexes too.  Stacks, queues and priority spaces are strict unless made
 ; full, the other kinds full unless made strict.  Every operation answers
 ; alike in both: a read answers the same bag (compared here sorted, since no
@@ -48,8 +48,8 @@
               (let $others (collapse (match &stack-full (item 25 $p) $p)) (sort-atom $others)))
 !(assertEqual (let $answers (collapse (match &stack (item 26 (parity 0)) found)) (sort-atom $answers))
               (let $others (collapse (match &stack-full (item 26 (parity 0)) found)) (sort-atom $others)))
-!(assertEqual (let $answers (collapse (match &stack $row $row)) (sort-atom $answers))
-              (let $others (collapse (match &stack-full $row $row)) (sort-atom $others)))
+!(assertEqual (let $answers (collapse (match &stack $atom $atom)) (sort-atom $answers))
+              (let $others (collapse (match &stack-full $atom $atom)) (sort-atom $others)))
 !(remove-atom &stack (item 13 (parity 1)))
 !(remove-atom &stack-full (item 13 (parity 1)))
 !(assertEqual (let $answers (collapse (get-atoms &stack)) (sort-atom $answers))
@@ -96,10 +96,10 @@
               (let $others (collapse (match &prio-full (item $k (parity 1)) $k)) (sort-atom $others)))
 !(assertEqual (let $answers (collapse (match &prio (item 26 (parity 0)) found)) (sort-atom $answers))
               (let $others (collapse (match &prio-full (item 26 (parity 0)) found)) (sort-atom $others)))
-!(assertEqual (let $answers (collapse (match &prio $row $row)) (sort-atom $answers))
-              (let $others (collapse (match &prio-full $row $row)) (sort-atom $others)))
-!(assertEqual (let $answers (collapse (match &prio $row $row)) (sort-atom $answers))
-              (let $others (collapse (match &prio-down $row $row)) (sort-atom $others)))
+!(assertEqual (let $answers (collapse (match &prio $atom $atom)) (sort-atom $answers))
+              (let $others (collapse (match &prio-full $atom $atom)) (sort-atom $others)))
+!(assertEqual (let $answers (collapse (match &prio $atom $atom)) (sort-atom $answers))
+              (let $others (collapse (match &prio-down $atom $atom)) (sort-atom $others)))
 !(remove-atom &prio (item 13 (parity 1)))
 !(remove-atom &prio-full (item 13 (parity 1)))
 !(remove-atom &prio-down (item 13 (parity 1)))

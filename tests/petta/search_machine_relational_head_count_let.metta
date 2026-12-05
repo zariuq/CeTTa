@@ -3,7 +3,7 @@
 ; against the call's.  Its body then runs like the body of a structurally
 ; matched head.  A let whose binder no use reads runs its collapse for the
 ; answers' effects alone, and a let that only counts them reads the count.
-; Collapse of no answers is (), so each body answers once.  The rows cross
+; Collapse of no answers is (), so each body answers once.  The atoms cross
 ; three head shapes, (cons $p $rest), ($p) and (a $p), with inner bodies that
 ; fail through their producer or through an argument, and with inner bodies
 ; that do not fail that way.

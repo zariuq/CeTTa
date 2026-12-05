@@ -1,0 +1,33 @@
+import "../control/CallByValue.module" as calculus
+import "../control/ShortCircuit.module" as bools
+import "RelocatedCaptures.module" as data
+
+Module LocalEvaluationWords {
+  Strategy ByName for calculus.Lambda {}
+  Strategy ByValue for calculus.Lambda { App: function, argument, root; }
+  Strategy HeadSpine for calculus.Lambda { Lam: body; }
+  Strategy Applicative for calculus.Lambda { App: function, argument, root; Lam: body; }
+  Strategy Normal for calculus.Lambda { App: function@ByName, root, function, argument; Lam: body; }
+  Strategy HybridNormal for calculus.Lambda { App: function@HeadSpine, root, function, argument; Lam: body; }
+  Strategy HybridApplicative for calculus.Lambda {
+    App: function@ByValue, function unless function is Lam, argument, root; Lam: body;
+  }
+  Strategy Short for bools.Bool {}
+  Strategy Eager for bools.Bool { And: left, right, root; }
+  Strategy Early for bools.Bool { And: left, root, right, root; }
+  Strategy Data for data.Before {
+    Value { Ok; Pair(Value, Value); Envelope(Value, _); }
+    Pick: root;
+  }
+  Strategy Retry for data.Before {
+    Value { Ok; Pair(Value, Value); Envelope(Value, _); }
+    Same: root, item, root;
+  }
+  Strategy BadField for data.Before { Pick: missing, root; }
+  Strategy BadMode for data.Before { Pick: item@Ghost, root; }
+  Strategy StopAtTick for data.Before { Value { Tick; Ok; Pair(_, _); } Eval {} }
+  Strategy ReturnTick for data.Before { Value { Tick; Ok; Pair(_, _); } Tick: ; }
+  Strategy TryTick for data.Before { Value { Tick; Ok; Pair(_, _); } Tick: root; }
+  Strategy DefaultTick for data.Before { Value { Tick; Ok; Pair(_, _); } }
+  theory calculus.Lambda()
+}

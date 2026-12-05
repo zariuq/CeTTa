@@ -3,14 +3,14 @@
  *   - the programs' states, (bind! &NAME (new-state INIT)) at a program's top level:
  *     (get-state &NAME) the value last set, or the state's INIT (metta:state-init#1 of the name)
  *     when none was; (change-state! &NAME V) sets V and answers the state's name;
- *   - the programs' spaces, (bind! &NAME (new-space)): (add-atom &NAME A) keeps the row A, and
- *     (collapse (match &NAME PATTERN TEMPLATE)) answers TEMPLATE for each row PATTERN matches, in
- *     the rows' order (the rows are ground; PATTERN's variables, written (%var K), bind their parts);
+ *   - the programs' spaces, (bind! &NAME (new-space)): (add-atom &NAME A) keeps the atom A, and
+ *     (collapse (match &NAME PATTERN TEMPLATE)) answers TEMPLATE for each atom PATTERN matches, in
+ *     the atoms' order (the atoms are ground; PATTERN's variables, written (%var K), bind their parts);
  *   - (collapse (gslt:entry:ENTRY (quote CONFIG))): the module's entry ENTRY run on CONFIG in a heap
  *     of its own (a run that collects at its safepoint never moves what the caller holds), its value
  *     V answered as ((gslt:result:ENTRY V)), or () when the run has none;
  *   - (__cetta_lib_NAME ARGS...): a native operation of CeTTa's system and fs libraries.
- * A value kept beyond a call (a state's, a space's row) is a static term, made once (rc_make_static:
+ * A value kept beyond a call (a state's, a space's atom) is a static term, made once (rc_make_static:
  * what it shares with other static terms is not copied again).  And the module's values as CeTTa's
  * atoms, for a native store that keeps atoms: rc_metta_lift reads an atom as a static term, the same
  * term for the same atom each time (kept by the atom's address), and rc_metta_lower writes a term as
@@ -199,40 +199,40 @@ RC_METTA_OP T *rc_metta_change_state(T *name, T *value) {
 }
 
 /* ---- the programs' spaces ----
- * A space keeps its rows in order (a removed row leaves a hole, NULL) and an index of them by
- * their structural hash, so a match by a ground pattern (one of no placeholder) reads only the rows
+ * A space keeps its atoms in order (a removed atom leaves a hole, NULL) and an index of them by
+ * their structural hash, so a match by a ground pattern (one of no placeholder) reads only the atoms
  * equal to it, as a membership asks. */
 
 typedef struct {
     SymbolId sym;
-    T **rows;
+    T **atoms;
     size_t n, cap, live;
-    uint32_t *index;        /* open addressing over the rows' hashes: a row's position plus one, 0 empty */
+    uint32_t *index;        /* open addressing over the atoms' hashes: an atom's position plus one, 0 empty */
     uint64_t *index_hash;
     size_t index_cap, index_used;
 } RcMettaSpace;
 static RcMettaSpace *rc_metta_spaces;
 static size_t rc_metta_nspaces, rc_metta_capspaces;
 
-static void rc_metta_index_put(RcMettaSpace *sp, size_t row, uint64_t h);
+static void rc_metta_index_put(RcMettaSpace *sp, size_t at, uint64_t h);
 static uint64_t rc_metta_hash(const T *x);
 static int rc_metta_space_init_judgment = -2;
-/* a space's first rows: those of the file its program imports into it (metta:space-init#1 of its
+/* a space's first atoms: those of the file its program imports into it (metta:space-init#1 of its
  * name, an expression of them), none when it imports none */
 static void rc_metta_space_init(RcMettaSpace *sp, T *name) {
     if (rc_metta_space_init_judgment == -2) rc_metta_space_init_judgment = rc_bridge_judgment_of("metta:space-init#1");
     if (rc_metta_space_init_judgment < 0) return;
     T *args[1] = {name};
-    T *rows = rc_call(rc_metta_space_init_judgment, args);
-    int64_t n = rows && rows != RC_STOPPED ? rc_metta_len(rows) : -1;
+    T *first = rc_call(rc_metta_space_init_judgment, args);
+    int64_t n = first && first != RC_STOPPED ? rc_metta_len(first) : -1;
     if (n <= 0) return;
-    sp->rows = (T **)malloc((size_t)n * sizeof *sp->rows);
-    if (!sp->rows) abort();
+    sp->atoms = (T **)malloc((size_t)n * sizeof *sp->atoms);
+    if (!sp->atoms) abort();
     sp->cap = (size_t)n;
     for (int64_t i = 0; i < n; i++) {
-        T *row = rc_make_static(rc_metta_at(rows, (uint32_t)i));
-        sp->rows[sp->n] = row;
-        rc_metta_index_put(sp, sp->n, rc_metta_hash(row));
+        T *kept = rc_make_static(rc_metta_at(first, (uint32_t)i));
+        sp->atoms[sp->n] = kept;
+        rc_metta_index_put(sp, sp->n, rc_metta_hash(kept));
         sp->n++;
         sp->live++;
     }
@@ -294,7 +294,7 @@ static uint64_t rc_metta_hash(const T *x) {
     return h;
 }
 
-static void rc_metta_index_put(RcMettaSpace *sp, size_t row, uint64_t h) {
+static void rc_metta_index_put(RcMettaSpace *sp, size_t at, uint64_t h) {
     if (2u * (sp->index_used + 1u) > sp->index_cap) {
         size_t cap = sp->index_cap ? 2u * sp->index_cap : 64u;
         uint32_t *ix = (uint32_t *)calloc(cap, sizeof *ix);
@@ -315,11 +315,11 @@ static void rc_metta_index_put(RcMettaSpace *sp, size_t row, uint64_t h) {
     }
     size_t j = (size_t)h & (sp->index_cap - 1u);
     while (sp->index[j]) j = (j + 1u) & (sp->index_cap - 1u);
-    sp->index[j] = (uint32_t)row + 1u;
+    sp->index[j] = (uint32_t)at + 1u;
     sp->index_hash[j] = h;
     sp->index_used++;
 }
-/* the index made again from the rows that are there (after removals) */
+/* the index made again from the atoms that are there (after removals) */
 static void rc_metta_index_rebuild(RcMettaSpace *sp) {
     free(sp->index);
     free(sp->index_hash);
@@ -327,7 +327,7 @@ static void rc_metta_index_rebuild(RcMettaSpace *sp) {
     sp->index_hash = NULL;
     sp->index_cap = sp->index_used = 0;
     for (size_t i = 0; i < sp->n; i++)
-        if (sp->rows[i]) rc_metta_index_put(sp, i, rc_metta_hash(sp->rows[i]));
+        if (sp->atoms[i]) rc_metta_index_put(sp, i, rc_metta_hash(sp->atoms[i]));
 }
 
 RC_METTA_OP T *rc_metta_space_add(T *name, T *atom) {
@@ -335,20 +335,20 @@ RC_METTA_OP T *rc_metta_space_add(T *name, T *atom) {
     if (!sp) return NULL;
     if (sp->n == sp->cap) {
         size_t cap = sp->cap ? 2u * sp->cap : 16u;
-        T **g = (T **)realloc(sp->rows, cap * sizeof *g);
+        T **g = (T **)realloc(sp->atoms, cap * sizeof *g);
         if (!g) abort();
-        sp->rows = g;
+        sp->atoms = g;
         sp->cap = cap;
     }
-    T *row = rc_make_static(atom);
-    sp->rows[sp->n] = row;
-    rc_metta_index_put(sp, sp->n, rc_metta_hash(row));
+    T *kept = rc_make_static(atom);
+    sp->atoms[sp->n] = kept;
+    rc_metta_index_put(sp, sp->n, rc_metta_hash(kept));
     sp->n++;
     sp->live++;
     return rc_metta_true();
 }
 
-/* (remove-atom &NAME ATOM): every row equal to ATOM removed, as the PeTTa lane removes them */
+/* (remove-atom &NAME ATOM): every atom equal to ATOM removed, as the PeTTa lane removes them */
 RC_METTA_OP T *rc_metta_space_remove(T *name, T *atom) {
     RcMettaSpace *sp = rc_metta_space(name);
     if (!sp) return NULL;
@@ -356,16 +356,16 @@ RC_METTA_OP T *rc_metta_space_remove(T *name, T *atom) {
     bool removed = false;
     for (size_t j = sp->index_cap ? (size_t)h & (sp->index_cap - 1u) : 0u; sp->index_cap && sp->index[j];
          j = (j + 1u) & (sp->index_cap - 1u)) {
-        size_t row = sp->index[j] - 1u;
-        if (sp->index_hash[j] != h || !sp->rows[row] || !rc_atoms_equal(sp->rows[row], atom)) continue;
-        sp->rows[row] = NULL;
+        size_t at = sp->index[j] - 1u;
+        if (sp->index_hash[j] != h || !sp->atoms[at] || !rc_atoms_equal(sp->atoms[at], atom)) continue;
+        sp->atoms[at] = NULL;
         sp->live--;
         removed = true;
     }
     if (removed) {
-        /* the holes closed up, the rows' order kept */
+        /* the holes closed up, the atoms' order kept */
         size_t k = 0;
-        for (size_t i = 0; i < sp->n; i++) if (sp->rows[i]) sp->rows[k++] = sp->rows[i];
+        for (size_t i = 0; i < sp->n; i++) if (sp->atoms[i]) sp->atoms[k++] = sp->atoms[i];
         sp->n = k;
         rc_metta_index_rebuild(sp);
     }
@@ -381,19 +381,19 @@ static int64_t rc_metta_placeholder(const T *x) {
     int64_t k;
     return rc_atoms_int_of(x->k[0], (uint16_t)rc_bridge_c_int, &k) && k >= 0 && k < 64 ? k : -1;
 }
-/* PATTERN matched against the ground ROW, its placeholders bound in B */
-static bool rc_metta_match_row(const T *p, T *row, T **b) {
+/* PATTERN matched against the ground ATOM, its placeholders bound in B */
+static bool rc_metta_match_atom(const T *p, T *atom, T **b) {
     int64_t k = rc_metta_placeholder(p);
     if (k >= 0) {
-        if (b[k]) return rc_atoms_equal(b[k], row);
-        b[k] = row;
+        if (b[k]) return rc_atoms_equal(b[k], atom);
+        b[k] = atom;
         return true;
     }
-    int64_t np = rc_metta_len(p), nr = rc_metta_len(row);
-    if (np < 0 || nr < 0) return rc_atoms_equal(p, row);
+    int64_t np = rc_metta_len(p), nr = rc_metta_len(atom);
+    if (np < 0 || nr < 0) return rc_atoms_equal(p, atom);
     if (np != nr) return false;
     for (int64_t i = 0; i < np; i++)
-        if (!rc_metta_match_row(rc_metta_at(p, (uint32_t)i), rc_metta_at(row, (uint32_t)i), b)) return false;
+        if (!rc_metta_match_atom(rc_metta_at(p, (uint32_t)i), rc_metta_at(atom, (uint32_t)i), b)) return false;
     return true;
 }
 /* TEMPLATE with its placeholders replaced by their values */
@@ -431,13 +431,13 @@ RC_METTA_OP T *rc_metta_space_match(T *name, T *pattern, T *tmpl) {
     size_t n = 0, cap = 0;
     T **out = NULL;
     if (!rc_metta_has_placeholder(pattern)) {
-        /* a ground pattern: the rows equal to it, in their order */
+        /* a ground pattern: the atoms equal to it, in their order */
         uint64_t h = rc_metta_hash(pattern);
         size_t hits = 0;
         for (size_t j = sp->index_cap ? (size_t)h & (sp->index_cap - 1u) : 0u; sp->index_cap && sp->index[j];
              j = (j + 1u) & (sp->index_cap - 1u)) {
-            size_t row = sp->index[j] - 1u;
-            if (sp->index_hash[j] == h && sp->rows[row] && rc_atoms_equal(sp->rows[row], pattern)) hits++;
+            size_t at = sp->index[j] - 1u;
+            if (sp->index_hash[j] == h && sp->atoms[at] && rc_atoms_equal(sp->atoms[at], pattern)) hits++;
         }
         T **all = hits ? (T **)malloc(hits * sizeof *all) : NULL;
         if (hits && !all) abort();
@@ -448,7 +448,7 @@ RC_METTA_OP T *rc_metta_space_match(T *name, T *pattern, T *tmpl) {
     }
     for (size_t i = 0; i < sp->n; i++) {
         T *b[64] = {0};
-        if (!rc_metta_match_row(pattern, sp->rows[i], b)) continue;
+        if (!rc_metta_match_atom(pattern, sp->atoms[i], b)) continue;
         if (n == cap) {
             cap = cap ? 2u * cap : 8u;
             T **g = (T **)realloc(out, cap * sizeof *g);
@@ -521,8 +521,8 @@ RC_METTA_OP T *rc_metta_nested_entry(T *entry, T *config) {
         T *v0 = rc_call(j, args0);
         if (!v0 || v0 == RC_STOPPED) return rc_bridge_empty_expr();
         T *one0[2] = {wrap, v0};
-        T *row0 = rc_metta_expression(NULL, one0, 2u);
-        return rc_metta_expression(NULL, &row0, 1u);
+        T *answer0 = rc_metta_expression(NULL, one0, 2u);
+        return rc_metta_expression(NULL, &answer0, 1u);
     }
     RcHeap *h = &rc_metta_nest_heaps[rc_metta_nest_depth++];
     bool (*stop)(void) = rc_stop_hook;
@@ -541,8 +541,8 @@ RC_METTA_OP T *rc_metta_nested_entry(T *entry, T *config) {
         T *copy = rc_metta_copy_in(v, &seen);
         rc_ptr_clear(&seen);
         T *one[2] = {wrap, copy};
-        T *row = rc_metta_expression(NULL, one, 2u);
-        result = rc_metta_expression(NULL, &row, 1u);
+        T *answer = rc_metta_expression(NULL, one, 2u);
+        result = rc_metta_expression(NULL, &answer, 1u);
     } else result = rc_bridge_empty_expr();
     /* the nested heap emptied for the next run at this depth (its chunks kept) */
     rc_heap_swap(h);
@@ -596,7 +596,7 @@ RC_METTA_OP void rc_metta_effects_reset(void) {
     rc_metta_states = NULL;
     rc_metta_nstates = rc_metta_capstates = 0;
     for (size_t i = 0; i < rc_metta_nspaces; i++) {
-        free(rc_metta_spaces[i].rows);
+        free(rc_metta_spaces[i].atoms);
         free(rc_metta_spaces[i].index);
         free(rc_metta_spaces[i].index_hash);
     }

@@ -42,14 +42,14 @@
 (= (by-pattern) (let $a (stuck) (let (+ 5 1) $a $a)))
 !(by-pattern)
 
-; A stored row with variables gives a stuck call with a fresh variable, which a
+; A stored atom with variables gives a stuck call with a fresh variable, which a
 ; later pattern binds.
-(row (pair $v (+ $v 1)))
-(= (getrow) (match &self (row $x) $x))
-(= (use-row) (let (pair 5 $s) (getrow) $s))
-!(use-row)
-(= (use-row-case) (case (getrow) (((pair 7 $s) $s))))
-!(use-row-case)
+(atom (pair $v (+ $v 1)))
+(= (getatom) (match &self (atom $x) $x))
+(= (use-atom) (let (pair 5 $s) (getatom) $s))
+!(use-atom)
+(= (use-atom-case) (case (getatom) (((pair 7 $s) $s))))
+!(use-atom-case)
 
 ; Several values for the later binding, a quoted value, a variable that stays
 ; unbound, and the error of a bad later binding.

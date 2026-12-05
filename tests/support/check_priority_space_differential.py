@@ -19,7 +19,7 @@ atom, the atoms beginning with one, two or a nested ground element, the
 atoms a pattern open at its front selects, one of each, and takes: of one
 ground atom, and of every atom a pattern meets.  Half the programs also hold atoms a variable begins, which sort
 before every other expression and which a keyed read matches too; there
-the space cannot search its order for a pattern and reads it row by row.
+the space cannot search its order for a pattern and reads it atom by atom.
 """
 import functools
 import os
@@ -96,8 +96,8 @@ def compare(left, right):
 KEY = functools.cmp_to_key(compare)
 
 
-def random_atom(rng, open_rows=False):
-    kind = rng.randrange(13 if open_rows else 12)
+def random_atom(rng, open_atoms=False):
+    kind = rng.randrange(13 if open_atoms else 12)
     payload = sym("p%d" % rng.randrange(6))
     if kind == 12:
         return expr(VAR, payload)
@@ -132,7 +132,7 @@ def two(atom):
     return klass(atom) == 5 and len(atom[1]) == 2
 
 
-def program(rng, profile, steps, grow, open_rows=False):
+def program(rng, profile, steps, grow, open_atoms=False):
     """The program's lines and the answers the model gives, by tag."""
     lines = ["!(bind! &p (new-space priority%s))" % (" full" if profile == "full" else "")]
     expected = {}
@@ -152,7 +152,7 @@ def program(rng, profile, steps, grow, open_rows=False):
     for step in range(steps):
         roll = rng.random()
         if not model.atoms or roll < grow:
-            atom = random_atom(rng, open_rows)
+            atom = random_atom(rng, open_atoms)
             model.add(atom)
             lines.append("!(add-atom &p %s)" % show(atom))
         elif roll < grow + 0.10:
@@ -238,7 +238,7 @@ def program(rng, profile, steps, grow, open_rows=False):
             # dialect's rule for takes, not the space's order, so the
             # programs holding such atoms take nothing.
             hits = [a for a in model.atoms if two(a)]
-            if hits and not open_rows:
+            if hits and not open_atoms:
                 chosen = rng.choice(hits)
                 model.atoms.remove(chosen)
                 ask("(once (transform &p (take %s) (took %s)))" % (show(chosen), show(chosen)),
@@ -247,7 +247,7 @@ def program(rng, profile, steps, grow, open_rows=False):
             # Take every atom under one key.
             key = rng.randrange(-4, 12)
             hits = [a for a in model.atoms if two(a) and a[1][0] == key]
-            if not open_rows:
+            if not open_atoms:
                 for hit in hits:
                     model.atoms.remove(hit)
                 ask("(collapse (transform &p (take (%d $v)) (took %d $v)))" % (key, key),
@@ -342,20 +342,20 @@ def main():
     rounds = int(sys.argv[2]) if len(sys.argv) > 2 else 6
     checked = 0
     for seed in range(rounds):
-        # Small spaces, spaces past the row-reading threshold, and spaces
+        # Small spaces, spaces past the atom-reading threshold, and spaces
         # that shrink through many removals.
         for steps, grow in ((40, 0.45), (260, 0.62), (400, 0.40)):
-            for profile, open_rows in (("strict", False), ("full", False),
+            for profile, open_atoms in (("strict", False), ("full", False),
                                        ("strict", True), ("full", True)):
-                rng = random.Random(seed * 7919 + steps + (1 if open_rows else 0))
-                lines, expected = program(rng, profile, steps, grow, open_rows)
+                rng = random.Random(seed * 7919 + steps + (1 if open_atoms else 0))
+                lines, expected = program(rng, profile, steps, grow, open_atoms)
                 for lang in ("petta", "he"):
                     code, answers, stderr = run(binary, lang, lines)
                     for tag in sorted(expected):
                         if not agrees(expected[tag], answers.get(tag)):
                             print("FAIL: seed %d, %d steps, %s%s, %s, answer %d" %
                                   (seed, steps, profile,
-                                   " with open atoms" if open_rows else "", lang, tag))
+                                   " with open atoms" if open_atoms else "", lang, tag))
                             print("  asked   :", [l for l in lines if l.startswith("!(r %d " % tag)][0])
                             print("  model   :", expected[tag][1])
                             print("  engine  :", answers.get(tag))

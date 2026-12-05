@@ -1,0 +1,20 @@
+Module UnreturningOperand {
+  Theory PairDemand() {
+    Types { Left; Right; Result; }
+    Terms {
+      "Tick" . |- "tick" : Left;
+      "Still" . |- "still" : Left;
+      "Work" . |- "work" : Right;
+      "Done" . |- "done" : Right;
+      "Pair" . left:Left, right:Right |- "pair" left right : Result;
+      "Ok" . |- "ok" : Result;
+    }
+    Equations {}
+    Rewrites {
+      TickOnce : "Tick" ~> "Still";
+      Finish : "Work" ~> "Done";
+      Return : "Pair"(x, y) ~> "Ok";
+    }
+  }
+  theory PairDemand()
+}

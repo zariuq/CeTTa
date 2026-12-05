@@ -165,9 +165,9 @@ static Atom *refusal_add_equation(Space *space, Arena *owner, const char *text) 
     PettaProgram *program = g_library_context->petta_program;
     const PettaPlanNode *plan = petta_program_plan_dynamic_add(program, equation);
     assert(plan);
-    CettaCount row = space_length64(space);
+    CettaCount atom_index = space_length64(space);
     space_add(space, equation);
-    Atom *stored = space_get_at64(space, row);
+    Atom *stored = space_get_at64(space, atom_index);
     assert(petta_program_note_add(program, space, stored, plan));
     return stored;
 }
@@ -531,9 +531,9 @@ static bool fixture_conditional_return(Arena *arena, Atom *head,
     conditional_calls++;
     Atom *value = atom_int(arena, 9);
     if (conditional_shape) {
-        Atom *row = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote), value);
-        Atom *rows = conditional_shape == 1u ? atom_expr2(arena, row, row) : atom_unit(arena);
-        value = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote), rows);
+        Atom *atom = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote), value);
+        Atom *atoms = conditional_shape == 1u ? atom_expr2(arena, atom, atom) : atom_unit(arena);
+        value = atom_expr2(arena, atom_symbol_id(arena, g_builtin_syms.quote), atoms);
     }
     *outcome = cetta_call_suspended(value, opaque_check
         ? atom_symbol(arena, "opaque-client-check")
@@ -1097,31 +1097,31 @@ static unsigned residual_completion_controls(void) {
             "(function (return (readln!)))", "(quote Empty)", "\"Empty\""};
         for (unsigned item = 0u; item < sizeof(data)/sizeof(*data); item++)
         for (unsigned delayed = 0u; delayed < 2u; delayed++) {
-            OutcomeSet rows;
-            outcome_set_init(&rows);
+            OutcomeSet atoms;
+            outcome_set_init(&atoms);
             Bindings environment;
             bindings_init(&environment);
             Atom *datum = fixture_atom(&arena, data[item]);
-            outcome_set_add(&rows, datum, &environment);
+            outcome_set_add(&atoms, datum, &environment);
             Atom *pending = atom_expr2(&arena, atom_symbol(&arena, "check"), datum);
-            rows.items[0].delayed = delayed ? pending : NULL;
+            atoms.items[0].delayed = delayed ? pending : NULL;
             EvalOwnedAnswers answers = {.space = &space};
             EvalOwnedResidual residual = {.answers = &answers, .arena = &arena};
             CettaOwnedReturn returned = {0};
             CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
             residual_native_calls = 0u;
             CettaOwnedExecutionStep step = eval_owned_residual_project(
-                &residual, &rows.items[0], &returned, &completion);
+                &residual, &atoms.items[0], &returned, &completion);
             if (language && item == 0u) assert(step == CETTA_OWNED_EXECUTION_PAUSED);
             else {
                 assert(step == CETTA_OWNED_EXECUTION_RETURN &&
                     returned.outcome.term == datum &&
-                    returned.environment == &rows.items[0].env &&
+                    returned.environment == &atoms.items[0].env &&
                     returned.outcome.delayed == (delayed ? pending : NULL) &&
                     returned.outcome.kind == (delayed ? CETTA_CALL_SUSPENDED : CETTA_CALL_VALUE));
             }
             assert(completion == CETTA_EVAL_COMPLETE && !residual_native_calls);
-            outcome_set_free(&rows);
+            outcome_set_free(&atoms);
             bindings_free(&environment);
             checks++;
         }
@@ -1180,11 +1180,11 @@ static unsigned native_completion_episode_controls(void) {
             residual_stop_packet = stop == 2u ? (entered ? 1u : 2u) : 0u;
             residual_native_calls = 0u;
             Atom *call = fixture_atom(&arena, "(readln!)");
-            Atom *rows = atom_expr2(&arena, call, call);
+            Atom *atoms = atom_expr2(&arena, call, call);
             CettaOwnedReturn packet = {.outcome = entered == 2u
                 ? cetta_call_completed_value(call)
-                : entered == 3u ? cetta_call_completed_frontier(rows)
-                : cetta_call_expression_frontier(rows)};
+                : entered == 3u ? cetta_call_completed_frontier(atoms)
+                : cetta_call_expression_frontier(atoms)};
             CettaInvocation invocation = {.head = binding_value_from_atom(call->expr.elems[0])};
             CettaOwnedExecution execution;
             bool callers = false;
@@ -1412,8 +1412,8 @@ static unsigned prepared_machine_consumers(CettaLibraryContext *library,
             prepared_calls = prepared_effects = 0u;
             metta_eval_outcome(space, arena, NULL, call, -1, &observation);
             unsigned answers = 0u;
-            for (CettaCount row = 0u; row < observation.results.len; row++)
-                answers += !atom_is_error(observation.results.items[row]);
+            for (CettaCount atom_index = 0u; atom_index < observation.results.len; atom_index++)
+                answers += !atom_is_error(observation.results.items[atom_index]);
             if (observation.completion != expected_completion || answers)
                 fprintf(stderr, "evaluated completion mode=%u tail=%u completion=%u expected=%u answers=%u results=%" PRIu64 "\n",
                     mode, tail, observation.completion, expected_completion, answers,
@@ -1438,14 +1438,14 @@ static unsigned prepared_machine_consumers(CettaLibraryContext *library,
         /* Collection between pulls keeps the remaining duplicate answers. */
         PettaMachine machine;
         assert(petta_machine_init(&machine, space, arena, call, NULL, &host));
-        for (unsigned row = 0u; row < 4u; row++) {
+        for (unsigned atom_index = 0u; atom_index < 4u; atom_index++) {
             Atom *answer = NULL;
             Bindings environment;
             PettaMachineStep step = petta_machine_next(&machine, &answer, &environment);
-            assert(step == (row == 3u ? PETTA_MACHINE_STEP_EXHAUSTED : PETTA_MACHINE_STEP_ANSWER));
+            assert(step == (atom_index == 3u ? PETTA_MACHINE_STEP_EXHAUSTED : PETTA_MACHINE_STEP_ANSWER));
             if (step == PETTA_MACHINE_STEP_ANSWER) {
                 Atom *value = bindings_apply_if_vars(&environment, arena, answer);
-                assert(atom_eq(value, fixture_atom(arena, row == 2u ? "(Box 9 9)" : "(Box 7 7)")));
+                assert(atom_eq(value, fixture_atom(arena, atom_index == 2u ? "(Box 9 9)" : "(Box 7 7)")));
             }
             bindings_free(&environment);
         }
@@ -1473,9 +1473,9 @@ static unsigned prepared_machine_consumers(CettaLibraryContext *library,
     bindings_free(&environment);
     assert(prepared_calls == 2u && prepared_attempts == 0u);
     petta_machine_destroy(&second);
-    for (unsigned row = 0u; row < 3u; row++) {
+    for (unsigned atom_index = 0u; atom_index < 3u; atom_index++) {
         PettaMachineStep step = petta_machine_next(&first, &answer, &environment);
-        assert(step == (row == 2u ? PETTA_MACHINE_STEP_EXHAUSTED : PETTA_MACHINE_STEP_ANSWER));
+        assert(step == (atom_index == 2u ? PETTA_MACHINE_STEP_EXHAUSTED : PETTA_MACHINE_STEP_ANSWER));
         bindings_free(&environment);
     }
     assert(prepared_calls == 2u && prepared_attempts == 0u);
@@ -5859,7 +5859,7 @@ static void he_plan_same_results(Arena *arena, OutcomeSet *left, OutcomeSet *rig
                 assert(key);
                 if (!atom_eq(bindings_apply_if_vars(&restored.items[j].env, arena, key),
                         atom_int(arena, j < 2u ? 1 : 2)))
-                    fprintf(stderr, "HE restored image=%u row=%" PRIu64 " env=%s parent=%s key=%s\n",
+                    fprintf(stderr, "HE restored image=%u atom=%" PRIu64 " env=%s parent=%s key=%s\n",
                         image, (uint64_t)j,
                         atom_to_string(arena, bindings_to_atom(arena, &restored.items[j].env)),
                         atom_to_string(arena, bindings_to_atom(arena, &parent->env)),
@@ -6054,8 +6054,8 @@ static unsigned he_instruction_plan_controls(void) {
          1u, CETTA_CONTROL_RETURN_SCOPE, false},
         {"(function (return (readln!)))", "(eval (return (readln!)))",
          {"(readln!)"}, 1u, CETTA_CONTROL_RETURN_SCOPE, false},
-        {"(collapse-bind (eval (he-row $key)))",
-         "(collect-carrier (eval (he-row $key)))", {NULL},
+        {"(collapse-bind (eval (he-atom $key)))",
+         "(collect-carrier (eval (he-atom $key)))", {NULL},
          1u, CETTA_CONTROL_COLLECT, true},
     };
     CettaLibraryContext *library = calloc(1u, sizeof(*library));
@@ -6071,9 +6071,9 @@ static unsigned he_instruction_plan_controls(void) {
     space_init_with_universe(&space, &universe);
     space_add(&space, fixture_atom(&arena, "(= (he-add-one 99) 100)"));
     space_add(&space, fixture_atom(&arena, "(= (he-three) 3)"));
-    space_add(&space, fixture_atom(&arena, "(= (he-row 1) 7)"));
-    space_add(&space, fixture_atom(&arena, "(= (he-row 1) 7)"));
-    space_add(&space, fixture_atom(&arena, "(= (he-row 2) 8)"));
+    space_add(&space, fixture_atom(&arena, "(= (he-atom 1) 7)"));
+    space_add(&space, fixture_atom(&arena, "(= (he-atom 1) 7)"));
+    space_add(&space, fixture_atom(&arena, "(= (he-atom 2) 8)"));
     unsigned checks = 0u;
     const unsigned budgets[] = {0u, 1u, 4u, 16u, 512u};
     prepared_fixture = true;
@@ -6246,7 +6246,11 @@ static void he_completion_consume(Space *space, Arena *arena, Atom *source,
         bindings_init(&env);
         if (he_eval_typed_instruction(space, arena, source, expected, -1,
                 prefix, true, allow_tail, &next, &type, &env, outcomes))
-            metta_call_impl(space, arena, next, type, -1, true, &env, -1, outcomes);
+            metta_call_impl(space, arena, next, type, -1, true, &env,
+#if CETTA_PRIME_EVAL_STACK
+                            -1,
+#endif
+                            outcomes);
         bindings_free(&env);
         return;
     }
@@ -6276,7 +6280,7 @@ static unsigned he_instruction_completion_controls(bool receipts) {
         unsigned count;
         bool effect;
     } cases[] = {
-        {"(eval (completion-row))", {"7", "7", "7",
+        {"(eval (completion-atom))", {"7", "7", "7",
             "(Error 7 (BadType Expression Number))"}, 3u, false},
         {"(eval (completion-empty))", {NULL}, 0u, false},
         {"(eval (completion-missing))", {"(completion-missing)"}, 1u, false},
@@ -6310,8 +6314,8 @@ static unsigned he_instruction_completion_controls(bool receipts) {
         space_init(&space);
         const char *declarations[] = {
             "(: function (-> Atom Atom))", "(: return (-> $t $t))",
-            "(= (completion-row) 7)", "(= (completion-row) 7)",
-            "(= (completion-row) 9)", "(= (completion-empty) Empty)",
+            "(= (completion-atom) 7)", "(= (completion-atom) 7)",
+            "(= (completion-atom) 9)", "(= (completion-empty) Empty)",
             "(= (completion-open 5) (Box 5))",
             "(= (completion-tick) (add-atom &self completion-effect))",
         };
@@ -7221,9 +7225,9 @@ static void add_document_equation(Space *space, Arena *owner, const char *text) 
     PettaProgram *program = g_library_context->petta_program;
     const PettaPlanNode *plan = petta_program_plan_dynamic_add(program, equation);
     assert(plan);
-    CettaCount row = space_length64(space);
+    CettaCount atom_index = space_length64(space);
     space_add(space, equation);
-    assert(petta_program_note_add(program, space, space_get_at64(space, row), plan));
+    assert(petta_program_note_add(program, space, space_get_at64(space, atom_index), plan));
 }
 
 /* A native's raise inside the body of a callable applied through a variable
@@ -9975,15 +9979,15 @@ static unsigned live_source_caller_controls(void) {
     unsigned checks = 0u;
     for (unsigned known = 0u; known < 2u; known++)
     for (unsigned data = 0u; data < 2u; data++) {
-        char name[96], root[96], rows[2][384], declaration[192], query[128];
+        char name[96], root[96], atom_count[2][384], declaration[192], query[128];
         snprintf(name, sizeof(name), "caller-born-%u-%u", known, data);
         snprintf(root, sizeof(root), "caller-owner-%u-%u", known, data);
-        snprintf(rows[0], sizeof(rows[0]), "(= (%s $x) (let $v (__cetta_lib_json_parse_v1 $x) (%s $v (Pair $v $v))))", root, name);
-        snprintf(rows[1], sizeof(rows[1]), "(= (%s $a $b) 42)", name);
+        snprintf(atom_count[0], sizeof(atom_count[0]), "(= (%s $x) (let $v (__cetta_lib_json_parse_v1 $x) (%s $v (Pair $v $v))))", root, name);
+        snprintf(atom_count[1], sizeof(atom_count[1]), "(= (%s $a $b) 42)", name);
         /* Callability is established when the caller is installed. */
         for (unsigned remaining = 1u + known; remaining > 0u; remaining--) {
-            unsigned row = remaining - 1u;
-            Atom *equation = fixture_atom(&source, rows[row]);
+            unsigned atom_index = remaining - 1u;
+            Atom *equation = fixture_atom(&source, atom_count[atom_index]);
             const PettaPlanNode *plan = petta_program_plan_dynamic_add(library->petta_program, equation);
             assert(plan);
             space_add(&space, equation);
@@ -11370,7 +11374,7 @@ static unsigned metered_activation_controls(void) {
 
 typedef struct {
     Arena owner;
-    ResultSet values, rows;
+    ResultSet values, atoms;
     uint64_t spent, remaining;
     CettaEvalCompletion completion;
 } CallbackSourceObservation;
@@ -11379,7 +11383,7 @@ static void callback_source_observe(const char *text, unsigned budget,
                                     bool callback, CallbackSourceObservation *observed) {
     arena_init(&observed->owner);
     result_set_init(&observed->values);
-    result_set_init(&observed->rows);
+    result_set_init(&observed->atoms);
     CettaLibraryContext *library = calloc(1u, sizeof(*library));
     assert(library);
     CettaLibraryContext *previous_library = g_library_context;
@@ -11440,7 +11444,7 @@ static void callback_source_observe(const char *text, unsigned budget,
         result_set_add(&observed->values,
             atom_deep_copy(&observed->owner, values.items[index]));
     for (CettaCount index = 1u; index < space_length64(&space); index++)
-        result_set_add(&observed->rows,
+        result_set_add(&observed->atoms,
             atom_deep_copy(&observed->owner, space_get_at64(&space, index)));
     result_set_free(&values);
     g_eval_completion_tracker = previous_episode;
@@ -11459,7 +11463,7 @@ static void callback_source_observe(const char *text, unsigned budget,
 
 static void callback_source_observation_free(CallbackSourceObservation *observed) {
     result_set_free(&observed->values);
-    result_set_free(&observed->rows);
+    result_set_free(&observed->atoms);
     arena_free(&observed->owner);
 }
 
@@ -11484,11 +11488,11 @@ static unsigned callback_source_entry_controls(void) {
         callback_source_observe(sources[source], budget, true, &callback);
         assert(callback.completion == reference.completion &&
                callback.spent == reference.spent && callback.remaining == reference.remaining);
-        assert(callback.values.len == reference.values.len && callback.rows.len == reference.rows.len);
+        assert(callback.values.len == reference.values.len && callback.atoms.len == reference.atoms.len);
         for (CettaCount index = 0u; index < callback.values.len; index++)
             assert(atom_alpha_eq(callback.values.items[index], reference.values.items[index]));
-        for (CettaCount index = 0u; index < callback.rows.len; index++)
-            assert(atom_alpha_eq(callback.rows.items[index], reference.rows.items[index]));
+        for (CettaCount index = 0u; index < callback.atoms.len; index++)
+            assert(atom_alpha_eq(callback.atoms.items[index], reference.atoms.items[index]));
         /* These expected observations are independent of the canonical twin.
          * They reject omitted entry, precharging, and effects before payment. */
         if (source == 0u) {
@@ -11497,13 +11501,13 @@ static unsigned callback_source_entry_controls(void) {
             assert(callback.values.len == (budget < 2u ? 0u : 1u));
         }
         if (budget < 2u)
-            assert(callback.rows.len == 0u);
+            assert(callback.atoms.len == 0u);
         if (source == 8u && budget == 10000u)
-            assert(callback.rows.len == 1u);
+            assert(callback.atoms.len == 1u);
         if (source == 9u && budget == 10000u)
-            assert(callback.rows.len == 2u);
+            assert(callback.atoms.len == 2u);
         if (source == 11u)
-            assert(callback.rows.len == 0u);
+            assert(callback.atoms.len == 0u);
         if (budget == 10000u) {
             const char *expected[] = {"7", "5", "5", NULL, "7",
                 "(println! held-callback-data)", "(Pair $x $x)",

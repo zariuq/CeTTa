@@ -4,9 +4,9 @@
 
 (: __cetta_lib_list_group_sums (-> Atom Atom))
 (: __cetta_lib_list_group_sums_blocks (-> Atom Atom))
-(= (list:group-sums-number-blocks $blocks) (let $items (tuple:from $blocks) (case (__cetta_lib_list_group_sums_blocks $items) (((List:GroupedSums $rows) $rows) ($other (let $flat (foldl-atom $items () $out $block (union-atom $out $block)) (let $fallback-rows (list:group-sums-number-reference $flat) $fallback-rows)))))))
-(= (list:group-sums-number $entries) (let $items (tuple:from $entries) (case (__cetta_lib_list_group_sums $items) (((List:GroupedSums $rows) $rows) ($other (let $fallback-rows (list:group-sums-number-reference $items) $fallback-rows))))))
-(= (list:group-sums-number-reference $entries) (let* (($all-keys (map-atom $entries $row (car-atom $row))) ($keys (unique-atom $all-keys))) (map-atom $keys $key (let* (($rows (filter-atom $entries $row (let $row-key (car-atom $row) (== $row-key $key)))) ($amount (foldl-atom $rows 0 $total $row (let $value (index-atom $row 1) (+ $total $value))))) ($key $amount)))))
+(= (list:group-sums-number-blocks $blocks) (let $items (tuple:from $blocks) (case (__cetta_lib_list_group_sums_blocks $items) (((List:GroupedSums $sums) $sums) ($other (let $flat (foldl-atom $items () $out $block (union-atom $out $block)) (let $fallback-sums (list:group-sums-number-reference $flat) $fallback-sums)))))))
+(= (list:group-sums-number $entries) (let $items (tuple:from $entries) (case (__cetta_lib_list_group_sums $items) (((List:GroupedSums $sums) $sums) ($other (let $fallback-sums (list:group-sums-number-reference $items) $fallback-sums))))))
+(= (list:group-sums-number-reference $entries) (let* (($all-keys (map-atom $entries $entry (car-atom $entry))) ($keys (unique-atom $all-keys))) (map-atom $keys $key (let* (($keyed (filter-atom $entries $entry (let $entry-key (car-atom $entry) (== $entry-key $key)))) ($amount (foldl-atom $keyed 0 $total $entry (let $value (index-atom $entry 1) (+ $total $value))))) ($key $amount)))))
 (: __cetta_lib_list_factorize (-> Atom Atom))
 (= (list:factorize $xs) (let $items (tuple:from $xs) (case (__cetta_lib_list_factorize $items) (((List:Factorization $keys $codes $firsts) (List:Factorization $keys $codes $firsts)) ($other (let $answer (list:factorize-reference $items) $answer))))))
 (= (list:factorize-reference $xs) (list-internal:factorize (tuple:from $xs) 0 () () ()))

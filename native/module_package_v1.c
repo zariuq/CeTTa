@@ -110,14 +110,14 @@ static bool byte_witness(Closure *c, Atom *root, Atom *bytes, Atom *commitment) 
 static Atom *catalog_dependency(Closure *c, const char *wanted, Atom *commitment, Atom **witness) {
     Atom *env=c->environment,*root=NULL,*owner=NULL,*refusal=NULL;
     for (CettaExprIndex i=1;i<env->expr.len;++i) {
-        Atom *row=env->expr.elems[i],*v=row;
-        bool header=row->kind==ATOM_EXPR && row->expr.len==3u && module_form_v1(row->expr.elems[1],"module:at",0u);
-        if(header)v=row->expr.elems[2];
+        Atom *atom=env->expr.elems[i],*v=atom;
+        bool header=atom->kind==ATOM_EXPR && atom->expr.len==3u && module_form_v1(atom->expr.elems[1],"module:at",0u);
+        if(header)v=atom->expr.elems[2];
         if(!module_form_v1(v,"ModulePortableValueV1",2u)||!text(v->expr.elems[1])||
            !origin_equal(v->expr.elems[1]->ground.sval,wanted))continue;
         if(header) {
             Atom *named=field(c->arena,v->expr.elems[2],"name");
-            if(!text(named)||!atom_is_symbol(row->expr.elems[0],named->ground.sval))continue;
+            if(!text(named)||!atom_is_symbol(atom->expr.elems[0],named->ground.sval))continue;
             if(owner && !atom_eq(owner,named))return NULL;
             owner=named;
         } else if(atom_is_symbol(env->expr.elems[0],"ModuleMembersV1")) {
@@ -129,9 +129,9 @@ static Atom *catalog_dependency(Closure *c, const char *wanted, Atom *commitment
                                                      1000000u,&root,&refusal))return NULL;
     if(!root)return NULL;
     for(CettaExprIndex i=1;i<env->expr.len;++i) {
-        Atom *row=env->expr.elems[i];
-        if(module_form_v1(row,"SourceTextV1",2u) && atom_eq(row->expr.elems[1],root->expr.elems[1]) &&
-           byte_witness(c,root,row->expr.elems[2],commitment)) { *witness=row;return root; }
+        Atom *atom=env->expr.elems[i];
+        if(module_form_v1(atom,"SourceTextV1",2u) && atom_eq(atom->expr.elems[1],root->expr.elems[1]) &&
+           byte_witness(c,root,atom->expr.elems[2],commitment)) { *witness=atom;return root; }
     }
     Atom *canonical=NULL;
     if(cetta_module_portable_v1_write(c->arena,root,1000000u,&canonical,&refusal) &&

@@ -1,6 +1,7 @@
 /* mm0_spec_compiled.c - thin host adapter driving rulec-compiled MM0Spec.module
- * for .mm0 specification reading, with MM0_KERNEL={compiled(default), diff, native-oracle}
- * dispatch against mm0_spec.c (*_native_oracle).
+ * for .mm0 specification reading, dispatching on the entry kernel.mm0 of checked
+ * execution (reference: compiled, the default; checked; fast) against mm0_spec.c
+ * (*_native_oracle).
  *
  * Included at the end of native/mm0/mm0_spec_instance.c.
  */
@@ -65,6 +66,7 @@ struct Mm0Spec {
     const char **var_buf;
     size_t var_cap;
     bool oom;               /* sticky OOM from release GC */
+    bool diff_desynced;     /* diff: a step either reader could not finish; not compared again */
     T *state;               /* SpecState value inside MM0Spec.module */
 };
 
@@ -358,32 +360,53 @@ static bool mms_extract_names(Mm0Spec *s, T *decl_sym, T *vnames_list, Mm0SpecNa
     return true;
 }
 
-static void mms_diff_check_names(const char *op, Mm0Status cst, const Mm0SpecNames *cn,
+/* kernel.mm0 checked: a step either reader could not finish (memory, the step budget,
+ * interruption) says nothing of the other's.  It is counted as not covered, and the readers,
+ * no longer in step, are not compared again. */
+static bool mms_diff_resource(Mm0Status st) {
+    return st == MM0_NOMEM || st == MM0_LIMIT || st == MM0_INTERRUPTED;
+}
+
+static void mms_diff_lost(Mm0Spec *s) {
+    s->diff_desynced = true;
+    cetta_check_uncovered(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_SPEC, CETTA_CHECK_CAUSE_RESOURCE);
+}
+
+static void mms_diff_check_names(Mm0Spec *s, const char *op, Mm0Status cst, const Mm0SpecNames *cn,
                                  Mm0Status ost, const Mm0SpecNames *on,
                                  const Mm0Error *ce, const Mm0Error *oe) {
+    if (s->diff_desynced || mms_diff_resource(cst) || mms_diff_resource(ost)) {
+        mms_diff_lost(s);
+        return;
+    }
     if (cst != ost) {
-        fprintf(stderr, "MM0_KERNEL=diff spec %s status mismatch: compiled=%s (%s) oracle=%s (%s)\n",
+        cetta_check_disagree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_SPEC);
+        fprintf(stderr, "kernel.mm0=checked spec %s status mismatch: compiled=%s (%s) oracle=%s (%s)\n",
                 op, mm0_status_name(cst), ce && ce->reason ? ce->reason : "",
                 mm0_status_name(ost), oe && oe->reason ? oe->reason : "");
         abort();
     }
-    if (cst != MM0_OK || !cn || !on) return;
-    if (cn->name_len != on->name_len ||
-        (cn->name_len && memcmp(cn->name, on->name, cn->name_len) != 0) ||
-        cn->var_count != on->var_count) {
-        fprintf(stderr, "MM0_KERNEL=diff spec %s name/var_count mismatch: compiled=%.*s(%zu) oracle=%.*s(%zu)\n",
-                op, (int)cn->name_len, cn->name ? cn->name : "", cn->var_count,
-                (int)on->name_len, on->name ? on->name : "", on->var_count);
-        abort();
-    }
-    for (size_t i = 0; i < cn->var_count; ++i) {
-        const char *a = cn->var_names[i], *b = on->var_names[i];
-        if ((a == NULL) != (b == NULL) || (a && b && strcmp(a, b) != 0)) {
-            fprintf(stderr, "MM0_KERNEL=diff spec %s var[%zu] mismatch: compiled=%s oracle=%s\n",
-                    op, i, a ? a : "(null)", b ? b : "(null)");
+    if (cst == MM0_OK && cn && on) {
+        if (cn->name_len != on->name_len ||
+            (cn->name_len && memcmp(cn->name, on->name, cn->name_len) != 0) ||
+            cn->var_count != on->var_count) {
+            cetta_check_disagree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_SPEC);
+            fprintf(stderr, "kernel.mm0=checked spec %s name/var_count mismatch: compiled=%.*s(%zu) oracle=%.*s(%zu)\n",
+                    op, (int)cn->name_len, cn->name ? cn->name : "", cn->var_count,
+                    (int)on->name_len, on->name ? on->name : "", on->var_count);
             abort();
         }
+        for (size_t i = 0; i < cn->var_count; ++i) {
+            const char *a = cn->var_names[i], *b = on->var_names[i];
+            if ((a == NULL) != (b == NULL) || (a && b && strcmp(a, b) != 0)) {
+                cetta_check_disagree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_SPEC);
+                fprintf(stderr, "kernel.mm0=checked spec %s var[%zu] mismatch: compiled=%s oracle=%s\n",
+                        op, i, a ? a : "(null)", b ? b : "(null)");
+                abort();
+            }
+        }
     }
+    cetta_check_agree(CETTA_CHECK_KERNEL_MM0, CETTA_CHECK_POINT_KERNEL_MM0_SPEC);
 }
 
 static void mms_extra_roots(int major, T *(*evac)(T *x)) {
@@ -538,7 +561,10 @@ Mm0Status mm0_spec_sort(Mm0Spec *s, const MmbTables *tables, uint32_t index,
         return mm0_spec_sort_native_oracle(s->oracle, tables, index, names, error);
 
     Mm0Status step_st = mms_check_step(s, error);
-    if (step_st != MM0_OK) return step_st;
+    if (step_st != MM0_OK) {
+        if (s->mode == RC_KERNEL_DIFF && s->oracle) mms_diff_lost(s);
+        return step_st;
+    }
 
     Mm0Status cst = MM0_OK;
     g_mms_jmp_active = true;
@@ -561,7 +587,7 @@ Mm0Status mm0_spec_sort(Mm0Spec *s, const MmbTables *tables, uint32_t index,
         Mm0SpecNames onames = {0};
         Mm0Error oerr = {.status = MM0_OK, .offset = -1};
         Mm0Status ost = mm0_spec_sort_native_oracle(s->oracle, tables, index, &onames, &oerr);
-        mms_diff_check_names("sort", cst, names, ost, &onames, error, &oerr);
+        mms_diff_check_names(s, "sort", cst, names, ost, &onames, error, &oerr);
     }
     return cst;
 }
@@ -572,7 +598,10 @@ Mm0Status mm0_spec_term(Mm0Spec *s, const MmbTables *tables, uint32_t index,
         return mm0_spec_term_native_oracle(s->oracle, tables, index, names, error);
 
     Mm0Status step_st = mms_check_step(s, error);
-    if (step_st != MM0_OK) return step_st;
+    if (step_st != MM0_OK) {
+        if (s->mode == RC_KERNEL_DIFF && s->oracle) mms_diff_lost(s);
+        return step_st;
+    }
 
     uint32_t nargs = mm0_le16(tables->term_table + 8 * (size_t)index);
     uint8_t sortbyte = tables->term_table[8 * (size_t)index + 2];
@@ -616,7 +645,7 @@ Mm0Status mm0_spec_term(Mm0Spec *s, const MmbTables *tables, uint32_t index,
         Mm0SpecNames onames = {0};
         Mm0Error oerr = {.status = MM0_OK, .offset = -1};
         Mm0Status ost = mm0_spec_term_native_oracle(s->oracle, tables, index, &onames, &oerr);
-        mms_diff_check_names("term", cst, names, ost, &onames, error, &oerr);
+        mms_diff_check_names(s, "term", cst, names, ost, &onames, error, &oerr);
     }
     return cst;
 }
@@ -627,7 +656,10 @@ Mm0Status mm0_spec_thm(Mm0Spec *s, const MmbTables *tables, uint32_t index, bool
         return mm0_spec_thm_native_oracle(s->oracle, tables, index, axiom, names, error);
 
     Mm0Status step_st = mms_check_step(s, error);
-    if (step_st != MM0_OK) return step_st;
+    if (step_st != MM0_OK) {
+        if (s->mode == RC_KERNEL_DIFF && s->oracle) mms_diff_lost(s);
+        return step_st;
+    }
 
     uint32_t nargs = mm0_le16(tables->thm_table + 8 * (size_t)index);
     const uint8_t *raw_args = tables->file + mm0_le32(tables->thm_table + 8 * (size_t)index + 4);
@@ -664,7 +696,7 @@ Mm0Status mm0_spec_thm(Mm0Spec *s, const MmbTables *tables, uint32_t index, bool
         Mm0SpecNames onames = {0};
         Mm0Error oerr = {.status = MM0_OK, .offset = -1};
         Mm0Status ost = mm0_spec_thm_native_oracle(s->oracle, tables, index, axiom, &onames, &oerr);
-        mms_diff_check_names("thm", cst, names, ost, &onames, error, &oerr);
+        mms_diff_check_names(s, "thm", cst, names, ost, &onames, error, &oerr);
     }
     return cst;
 }
@@ -674,7 +706,10 @@ Mm0Status mm0_spec_finish(Mm0Spec *s, const MmbTables *tables, Mm0Error *error) 
         return mm0_spec_finish_native_oracle(s->oracle, tables, error);
 
     Mm0Status step_st = mms_check_step(s, error);
-    if (step_st != MM0_OK) return step_st;
+    if (step_st != MM0_OK) {
+        if (s->mode == RC_KERNEL_DIFF && s->oracle) mms_diff_lost(s);
+        return step_st;
+    }
 
     Mm0Status cst = MM0_OK;
     g_mms_jmp_active = true;
@@ -713,7 +748,7 @@ Mm0Status mm0_spec_finish(Mm0Spec *s, const MmbTables *tables, Mm0Error *error) 
     if (s->mode == RC_KERNEL_DIFF && s->oracle) {
         Mm0Error oerr = {.status = MM0_OK, .offset = -1};
         Mm0Status ost = mm0_spec_finish_native_oracle(s->oracle, tables, &oerr);
-        mms_diff_check_names("finish", cst, NULL, ost, NULL, error, &oerr);
+        mms_diff_check_names(s, "finish", cst, NULL, ost, NULL, error, &oerr);
     }
     return cst;
 }

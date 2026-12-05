@@ -1,0 +1,78 @@
+!(import! &self "../../../../lib/tcalc_gslt_cek.metta")
+!(import! &self "../../../../lib/tcalc_gslt_control.metta")
+
+(= (focus-lambda $body)
+   (str:concat "Strategy Order for Lambda { Value { Lam(_); Ok; } Focus { " (str:concat $body " } }")))
+(= (focus-lower $path $block)
+   (case (gslt:read-module-in $path "" LNil) (((gslt:language $lang) (strategy:elaborate $lang $block)))))
+(= (focus-beta $rows)
+   (tcalc:cek-observe (observe (target (value "\"Ok\"")) (fuel 4000))
+     "tests/tcalc/modules/control/CallByValue.module" "" LNil (focus-lambda $rows) "Term"
+     "\"App\"(\"Lam\"(^. \"Ok\"), \"App\"(\"Ok\", \"Ok\"))"))
+(= (focus-order $rows)
+   (focus-lower "tests/tcalc/modules/control/CallByValue.module" (focus-lambda $rows)))
+!(focus-order "App(■,_); App(Value,■);")
+!(focus-order "App(Value,■); App(■,_);")
+!(focus-order "App(■,Value); App(_,■);")
+!(focus-beta "App(■,_);")
+!(focus-beta "App(Value,■); App(■,_);")
+!(focus-beta "App(■,Value); App(_,■);")
+!(focus-order "App(■,_); App(_,■);")
+!(focus-order "App(■,_); App(■,_);")
+!(focus-order "App(■,Value); App(Value,■);")
+!(focus-order "App(Value,■);")
+!(focus-order "App(_,Value);")
+!(focus-order "App(■,■);")
+!(focus-order "App(■);")
+!(focus-order "Lam(■);")
+!(focus-order "Ap(■,_);")
+!(focus-order "")
+
+(= (focus-boolean $rows)
+   (tcalc:control-observe (observe (target (term "\"And\"(\"False\",\"Boom\")")) (fuel 4000))
+     "tests/tcalc/modules/control/ShortCircuit.module" "" LNil
+     (str:concat "Strategy S for Bool { Value { True; False; Boom; } Focus { " (str:concat $rows " } }"))
+     "Exp" "\"And\"(\"False\",\"Loop\")"))
+!(focus-boolean "And(■,_);")
+!(focus-boolean "And(Value,■); And(■,_);")
+
+(= (two-orders) "Strategy Two for TwoOrders { Value { Done; } Focus {
+    RightFirst(■,Value); LeftFirst(Value,■); RightFirst(_,■); LeftFirst(■,_); } }")
+(= (focus-ports $start $target)
+   (tcalc:control-observe (observe (target (term $target)) (fuel 4000))
+     "tests/tcalc/modules/cek/PortOrders.module" "" LNil (two-orders) "Term" $start))
+!(focus-ports "\"LeftFirst\"(\"Stuck\",\"Work\")" "\"LeftFirst\"(\"Stuck\",\"Done\")")
+!(focus-ports "\"RightFirst\"(\"Stuck\",\"Work\")" "\"RightFirst\"(\"Stuck\",\"Done\")")
+!(focus-lower "tests/tcalc/modules/cek/BindingBodySorts.module"
+  "Strategy S for Typed { Value { K; } Focus { Keep(■,_); } }")
+!(focus-lower "tests/tcalc/modules/cek/BindingBodySorts.module"
+  "Strategy S for Typed { Value { K; } Focus { Keep(■,Value); } }")
+
+; A reserved or qualified name in the signature still resolves by its spelling.
+(= (legacy-focus-language)
+   (language "X.Y" (LCons "Term" LNil)
+      (LCons (grule "Focus" "Term" (LCons (psimple "Focus" (tbase "Term")) LNil) none wrapped)
+      (LCons (grule "with-dash" "Term" LNil none wrapped) LNil)) LNil LNil))
+!(strategy:elaborate (legacy-focus-language) "Strategy Focus for X.Y { Value { «with-dash»; } Eval { seq Focus(Focus); } }")
+!(strategy:elaborate (legacy-focus-language) "Strategy S for X.Y { Value { «with-dash»; } Focus { Focus(■); } }")
+
+; Both lambda operands can reduce. Observe which intermediate application exists.
+(= (focus-work) "\"App\"(\"Lam\"(^. \"Ok\"), \"Ok\")")
+(= (focus-app $f $x) (format-args "\"App\"({}, {})" ($f $x)))
+(= (focus-intermediate $rows $target)
+   (tcalc:control-observe (observe (target (term $target)) (fuel 4000))
+     "tests/tcalc/modules/control/CallByValue.module" "" LNil (focus-lambda $rows) "Term"
+     (focus-app (focus-work) (focus-work))))
+!(focus-intermediate "App(Value,■); App(■,_);" (focus-app "\"Ok\"" (focus-work)))
+!(focus-intermediate "App(Value,■); App(■,_);" (focus-app (focus-work) "\"Ok\""))
+!(focus-intermediate "App(■,Value); App(_,■);" (focus-app "\"Ok\"" (focus-work)))
+!(focus-intermediate "App(■,Value); App(_,■);" (focus-app (focus-work) "\"Ok\""))
+
+(= (focus-triple $rows)
+    (strategy:elaborate (language "Product" (LCons "Term" LNil)
+      (LCons (grule "Tri" "Term" (LCons (psimple "a" (tbase "Term")) (LCons (psimple "b" (tbase "Term"))
+        (LCons (psimple "c" (tbase "Term")) LNil))) none wrapped) LNil) LNil LNil)
+      (str:concat "Strategy P for Product { Value {} Focus { " (str:concat $rows " } }"))))
+!(focus-triple "Tri(Value,Value,■); Tri(■,Value,_); Tri(_,■,_);")
+!(focus-triple "Tri(■,_,_); Tri(Value,■,Value); Tri(Value,Value,■);")
+!(focus-triple "Tri(■,_,_); Tri(Value,■,_); Tri(_,Value,■);")

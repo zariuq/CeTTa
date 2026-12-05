@@ -7,6 +7,7 @@
 #include "tcalc_syntax.h"
 #include "tcalc_x86.h"
 #include "../kernel/kernel.h"
+#include "../../src/checked.h"
 #include "../../src/runner.h"
 
 #include <inttypes.h>
@@ -188,6 +189,44 @@ static void print_interpretation(const TcProgram *program, const TcInterpretatio
  * runner has none. */
 void cetta_tcalc_note_stored_atoms(uint64_t atoms) __attribute__((weak));
 
+/* How successors are found: the entry tcalc.shortcuts of checked execution
+ * (src/checked.h).  fast takes the shortcuts (the default), reference computes
+ * every successor in full, checked does both and compares them, sampled:N does
+ * so at one observation in N.  The output is the same, but for a disagreement,
+ * which a compared run reports; the gates run every fixture checked. */
+static void shortcuts_chosen(TcInterpretation *how) {
+    how->shortcuts = TC_SHORTCUTS_TAKEN;
+    if (!CETTA_CHECK_ACTIVE(CETTA_CHECK_TCALC_SHORTCUTS)) return;
+    switch (cetta_check_mode(CETTA_CHECK_TCALC_SHORTCUTS)) {
+    case CETTA_CHECK_MODE_REFERENCE: how->shortcuts = TC_SHORTCUTS_NONE; break;
+    case CETTA_CHECK_MODE_CHECKED: how->shortcuts = TC_SHORTCUTS_CHECKED; break;
+    case CETTA_CHECK_MODE_SAMPLED:
+        how->shortcuts = TC_SHORTCUTS_SAMPLED;
+        how->shortcut_period = cetta_check_period(CETTA_CHECK_TCALC_SHORTCUTS);
+        break;
+    default: break;
+    }
+}
+
+/* The verdicts of the shortcuts a run compared, counted for the report of
+ * checked execution. */
+static void shortcuts_counted(const TcOutcomes *o) {
+    if (!CETTA_CHECK_ACTIVE(CETTA_CHECK_TCALC_SHORTCUTS)) return;
+    static const CettaCheckPoint point[TC_SHORTCUT_POINTS] = {
+        [TC_SHORTCUT_SUCCESSOR] = CETTA_CHECK_POINT_TCALC_SHORTCUTS_SUCCESSOR,
+        [TC_SHORTCUT_STATE] = CETTA_CHECK_POINT_TCALC_SHORTCUTS_STATE,
+        [TC_SHORTCUT_DELTA_STEP] = CETTA_CHECK_POINT_TCALC_SHORTCUTS_DELTA_STEP,
+    };
+    for (int p = 0; p < TC_SHORTCUT_POINTS; p++) {
+        cetta_check_count(CETTA_CHECK_TCALC_SHORTCUTS, point[p], CETTA_CHECK_VERDICT_AGREE, CETTA_CHECK_CAUSE_COUNT,
+                          tc_outcomes_shortcuts_agreed(o, (TcShortcutPoint)p));
+        cetta_check_count(CETTA_CHECK_TCALC_SHORTCUTS, point[p], CETTA_CHECK_VERDICT_DISAGREE,
+                          CETTA_CHECK_CAUSE_COUNT, tc_outcomes_shortcuts_disagreements(o, (TcShortcutPoint)p));
+        cetta_check_count(CETTA_CHECK_TCALC_SHORTCUTS, point[p], CETTA_CHECK_VERDICT_UNCOVERED,
+                          CETTA_CHECK_CAUSE_RESOURCE, tc_outcomes_shortcuts_uncovered(o, (TcShortcutPoint)p));
+    }
+}
+
 /* Runs one interpretation and prints it.  Returns false when memory ran out. */
 static bool run_one(TcProgram *program, const TcInterpretation *how, TcSurface surface,
                     FILE *out) {
@@ -230,6 +269,7 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcSurface s
     for (size_t i = 0; text && i < n; i++) free(text[i]);
     free(text);
     bool complete = tc_outcomes_complete_memory(o) && !tc_outcomes_decider_failed(o);
+    shortcuts_counted(o);
     tc_outcomes_free(o);
     return ok && complete;
 }
@@ -320,20 +360,6 @@ static void run_close(Run *run) {
     tc_terms_free(run->terms);
 }
 
-/* CETTA_TCALC_SHORTCUTS: taken (unset: the default), none (every successor
- * computed in full: the reference) or checked (both, compared).  The output is
- * the same, but for a disagreement, which a checked run reports; the gates run
- * every fixture checked.  False for any other value. */
-static bool shortcuts_requested(TcShortcuts *shortcuts, FILE *err) {
-    const char *setting = getenv("CETTA_TCALC_SHORTCUTS");
-    *shortcuts = TC_SHORTCUTS_TAKEN;
-    if (!setting || !*setting || strcmp(setting, "taken") == 0) return true;
-    if (strcmp(setting, "none") == 0) { *shortcuts = TC_SHORTCUTS_NONE; return true; }
-    if (strcmp(setting, "checked") == 0) { *shortcuts = TC_SHORTCUTS_CHECKED; return true; }
-    fprintf(err, "error: CETTA_TCALC_SHORTCUTS is taken, none or checked, not %s\n", setting);
-    return false;
-}
-
 /* Reads the program and settles its interpretation.  0, or the exit status of
  * a refusal (2) or of memory running out (1) with the reason written to err,
  * the run then closed already. */
@@ -345,8 +371,7 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
         return 2;
     }
     Profile profile;
-    TcShortcuts shortcuts;
-    if (!parse_profile(profile_text, &profile, err) || !shortcuts_requested(&shortcuts, err))
+    if (!parse_profile(profile_text, &profile, err))
         return 2;
     if (version && *version && strcmp(version, TCALC_VERSION) != 0) {
         fprintf(err, "error: this core implements tcalc@%s, not tcalc@%s\n", TCALC_VERSION, version);
@@ -390,8 +415,8 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
                   : d->has_schedule ? d->schedule : RUN_SCHEDULE_CANONICAL,
         .budget = profile.has_budget ? profile.budget : d->has_budget ? d->budget : TCALC_DEFAULT_BUDGET,
         .region = region, .regions = regions,
-        .shortcuts = shortcuts,
     };
+    shortcuts_chosen(&run->how);
     run->every_step = profile.all_steps || (!profile.has_step && !d->has_step);
     if (!status && run->how.backend == TC_BACKEND_X86_FLAT) {   /* a flat decider decides single firings */
         char why[200];
@@ -524,6 +549,7 @@ static bool step_action(Run *run, void *env, FILE *out) {
                     tc_outcomes_finished(o) ? "true" : "false",
                     tc_outcomes_shortcuts_disagreed(o) ? " (shortcuts disagreed)" : "");
     ok = ok && tc_outcomes_complete_memory(o);
+    shortcuts_counted(o);
     tc_outcomes_free(o);
     return ok;
 }
@@ -552,7 +578,8 @@ static bool query_action(Run *run, void *env, FILE *out) {
     if (!o) return false;
     TcInterpretation one = {.step = TC_STEP_ONE, .ask = run->how.ask, .store = TC_STORE_MULTISET,
                             .matches = TC_MATCHES_SYMMETRIC, .budget = 1, .backend = TC_BACKEND_C,
-                            .observe = TC_OBSERVE_OUTCOMES, .shortcuts = run->how.shortcuts};
+                            .observe = TC_OBSERVE_OUTCOMES, .shortcuts = run->how.shortcuts,
+                            .shortcut_period = run->how.shortcut_period};
     size_t n = tc_outcomes_count(o);
     char **line = calloc(n ? n : 1, sizeof *line);
     bool ok = line != NULL;
@@ -566,6 +593,7 @@ static bool query_action(Run *run, void *env, FILE *out) {
             TcOutcomes *s = tc_successors(reader, &one, &atoms[j], 1);
             ok = s != NULL && tc_outcomes_complete_memory(s);
             if (ok && tc_outcomes_count(s) > 0) chosen[k++] = atoms[j];
+            if (s) shortcuts_counted(s);
             tc_outcomes_free(s);
         }
         char *all = ok ? atoms_text(run->terms, atoms, m, run->surface) : NULL;
@@ -588,6 +616,7 @@ static bool query_action(Run *run, void *env, FILE *out) {
     for (size_t i = 0; line && i < n; i++) free(line[i]);
     free(line);
     ok = ok && tc_outcomes_complete_memory(o);
+    shortcuts_counted(o);
     tc_outcomes_free(o);
     return ok;
 }

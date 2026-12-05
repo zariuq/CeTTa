@@ -287,7 +287,7 @@ typedef struct {
      * (petta_semantics_runtime_head). */
     bool forms_are_written_syntax;
     /* Optional query union uses the ordinary ordered choice trail.  A pipe
-     * in a base-profile pattern remains literal row syntax. */
+     * in a base-profile pattern remains literal atom syntax. */
     bool additive_match_queries;
     /* Syntax admitted by this execution view; zero is the ordinary dialect.
      * Each resulting candidate carries its own head-binding policy. */
@@ -382,14 +382,14 @@ typedef struct {
     bool (*grounded_call)(void *context, Space *space, Arena *arena,
         Atom *head, Atom **arguments, uint32_t argument_count,
         CettaCallOutcome *outcome);
-    /* Optional language-owned rows of a match over the machine's space. A
+    /* Optional language-owned atoms of a match over the machine's space. A
      * language that matches by its own rules (numeric coherence, completed
-     * snapshots) supplies every row before any template runs; each template
-     * is then instantiated by its row and evaluated as source. */
-    bool (*match_rows)(void *context, Space *space, Arena *arena,
-        Atom *pattern, BindingSet *rows);
-    /* Optional: the same rows given directly as instances of the template, in
-     * row order. False declines without effect; the rows are then taken. */
+     * snapshots) supplies every atom before any template runs; each template
+     * is then instantiated by its atom and evaluated as source. */
+    bool (*match_atoms)(void *context, Space *space, Arena *arena,
+        Atom *pattern, BindingSet *atoms);
+    /* Optional: the same atoms given directly as instances of the template, in
+     * atom order. False declines without effect; the atoms are then taken. */
     bool (*match_instances)(void *context, Space *space, Arena *arena,
         Atom *pattern, Atom *template, Atom ***instances, CettaIndex *count);
     /* Optional: a language that completes every producer before its caller
@@ -400,7 +400,7 @@ typedef struct {
         Atom *call);
     /* Authority for authored equations sharing an intrinsic head. APPEND
      * enumerates the intrinsic first; OWNED selects this space's equations;
-     * PROTECTED retains rows as data without executing them. */
+     * PROTECTED retains atoms as data without executing them. */
     /* Whether running an occurrence, or the goals it runs before child
      * BEFORE_CHILD, may change the program
      * (petta_program_occurrence_may_change_program).  An output projection
@@ -566,7 +566,7 @@ typedef struct {
         PettaMachineBorrowedItemConsumer consume_item,
         void *consumer_context);
     /* Consume a private let-bound pure collection directly into a data
-     * append. The host stages all rows before publication; false leaves the
+     * append. The host stages all atoms before publication; false leaves the
      * original let authoritative, including effects and visible bindings. */
     bool (*append_private_collection)(
         void *context, Space *space, Arena *arena,
@@ -589,7 +589,7 @@ typedef struct {
     /*
      * `add-atom` after the space argument is a value and the payload has
      * been substituted: a ground payload, or one holding variables where
-     * the set keeps the row as its alpha key (space_keys_open_row).  The host owns storage, typing, and program
+     * the set keeps the atom as its alpha key (space_keys_open_occurrence).  The host owns storage, typing, and program
      * observation through the shared admit authority.  Returning false
      * declines to ordinary host evaluation.  On true, `*result` is the
      * language success value or an error atom. True commits entry; a

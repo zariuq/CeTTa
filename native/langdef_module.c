@@ -9550,7 +9550,7 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
         SpaceReadToken version = space_read_token(theory.space);
         if (space_head_snapshot_init(theory.space, &snapshot)) {
             SpaceOccurrenceCursor cursor;
-            ok = linking ? space_occurrence_cursor_clone(&snapshot.rows, &cursor) :
+            ok = linking ? space_occurrence_cursor_clone(&snapshot.cursor, &cursor) :
                 space_head_snapshot_select(&snapshot, &requested, 1u, &cursor);
             if (ok) {
                 Atom *row;

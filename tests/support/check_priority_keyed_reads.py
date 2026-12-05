@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Reads of a priority space by any pattern, against a model by unification.
 
-A priority space answers a pattern from its order: the rows that begin with
-the pattern's ground front, at whatever depth that front ends, and the rows
+A priority space answers a pattern from its order: the atoms that begin with
+the pattern's ground front, at whatever depth that front ends, and the atoms
 that hold a variable where the front has a term.  This check knows nothing
 of that.  Its model is a list of atoms sorted by the standard order of terms
 and a unifier, written apart from the engine: a pattern's answers are its

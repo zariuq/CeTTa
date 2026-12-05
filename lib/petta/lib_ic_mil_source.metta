@@ -1,6 +1,6 @@
 ; Explicit source-backed MIL vocabulary. Preparation compiles lexical closures
 ; from a checked library prefix, never installs equations and never runs bodies.
-; The portable SB1 dictionary charges source, reader, constructors and type rows.
+; The portable SB1 dictionary charges source, reader, constructors and type facts.
 ; Execution and example testing remain ordinary relational MeTTa operations.
 !(import! &self (library lib_ic_library_transfer))
 !(import! &self (library lib_binary_value))
@@ -44,7 +44,7 @@
            (((Binary:TreeBytes $bytes) (MIL.SourceBytes $bytes)) ($failed $failed)))))
       ($invalid (MIL.SourceRefused InvalidLibrary)))))
 
-; Constructor rows describe data positions, not arbitrary external calls.
+; Constructor facts describe data positions, not arbitrary external calls.
 ; The current source view is checked for equations overriding these heads.
 (= (mil-source:constructors? $constructors $seen)
    (if (== (binary:value-kind $constructors) Expression)
@@ -55,29 +55,29 @@
              (and (not (syntax:intrinsic-head? (binary:from-symbol-utf8 (binary:utf8 $name))))
               (and (binary:unsigned? $arity)
                (and (not (binary-schema:member? $name $seen))
-                 (and (not (foldl-atom (mil-source:operations) False $found $row
-                               (or $found (== $name (car-atom $row)))))
+                 (and (not (foldl-atom (mil-source:operations) False $found $fact
+                               (or $found (== $name (car-atom $fact)))))
                    (mil-source:constructors? (cdr-atom $constructors) (cons-atom $name $seen))))))))
           ($invalid False)))) False))
-(= (mil-source:constructor-rows $constructors)
-   (map-atom $constructors $row
-     (case $row (((MIL.SourceConstructor $name $arity) ($name $arity))))))
-(= (mil-source:helper-rows $forms)
-   (if (== $forms ()) (MIL.SourceRows ())
-     (case ((source-library:parse-clause (car-atom $forms)) (mil-source:helper-rows (cdr-atom $forms)))
-       ((((IC:Some (Library:Clause $names $head $left $body $arity)) (MIL.SourceRows $later))
+(= (mil-source:constructor-facts $constructors)
+   (map-atom $constructors $fact
+     (case $fact (((MIL.SourceConstructor $name $arity) ($name $arity))))))
+(= (mil-source:helper-facts $forms)
+   (if (== $forms ()) (MIL.SourceFacts ())
+     (case ((source-library:parse-clause (car-atom $forms)) (mil-source:helper-facts (cdr-atom $forms)))
+       ((((IC:Some (Library:Clause $names $head $left $body $arity)) (MIL.SourceFacts $later))
          (case $head
            (((Syntax:Literal Symbol $bytes)
-             (let $row ((binary:from-utf8 $bytes) $arity)
-               (MIL.SourceRows (cons-atom $row $later)))))))
+             (let $fact ((binary:from-utf8 $bytes) $arity)
+               (MIL.SourceFacts (cons-atom $fact $later)))))))
         ($invalid (MIL.SourceRefused Definitions))))))
-(= (mil-source:distinct-heads? $rows $seen)
-   (if (== $rows ()) True
-     (case (car-atom $rows)
+(= (mil-source:distinct-heads? $facts $seen)
+   (if (== $facts ()) True
+     (case (car-atom $facts)
        ((($name $arity)
          (and (mil-source:name? $name)
            (and (not (binary-schema:member? $name $seen))
-             (mil-source:distinct-heads? (cdr-atom $rows) (cons-atom $name $seen)))))))))
+             (mil-source:distinct-heads? (cdr-atom $facts) (cons-atom $name $seen)))))))))
 
 ; Admission follows code/value roles. Unknown operations and binding forms are
 ; refused. The admitted thunk has no binders; quotation is retained verbatim.
@@ -261,15 +261,15 @@
 (= (mil-source:overridden? $reader $name $arity)
    (or (mil-source:overridden-at? $reader $name $arity False)
      (mil-source:overridden-at? $reader $name 0 True)))
-(= (mil-source:standard? $reader $rows)
-   (if (== $rows ()) True
-     (case (car-atom $rows)
+(= (mil-source:standard? $reader $facts)
+   (if (== $facts ()) True
+     (case (car-atom $facts)
        ((($name $arity)
          (and (not (mil-source:overridden? $reader $name $arity))
-           (mil-source:standard? $reader (cdr-atom $rows))))))))
-(= (mil-source:frame-rows $helpers)
+           (mil-source:standard? $reader (cdr-atom $facts))))))))
+(= (mil-source:frame-facts $helpers)
    (union-atom (("let" 3) ("MIL.SourceCallables" 1) ("true" 0) ("false" 0))
-     (map-atom $helpers $row (case $row ((($name $arity) ("MIL.Args" $arity)))))))
+     (map-atom $helpers $fact (case $fact ((($name $arity) ("MIL.Args" $arity)))))))
 (= (mil-source:bindings $entries $bindings $seen)
    (if (== (binary:value-kind $bindings) Expression)
      (if (== $bindings ()) (MIL.SourceTypes ())
@@ -279,7 +279,7 @@
              (case ((mil-source:entry $entries $name)
                     (mil-source:bindings $entries (cdr-atom $bindings) (cons-atom $name $seen)))
                ((((MIL.SourceEntry $index $n $names $body $arity $ready $offset) (MIL.SourceTypes $later))
-                 (MIL.SourceTypes (cons-atom (MIL.TypeRow (MIL.SourceRef $index) (MIL.Rel $input $output)) $later)))
+                 (MIL.SourceTypes (cons-atom (MIL.TypeFact (MIL.SourceRef $index) (MIL.Rel $input $output)) $later)))
                 ($invalid (MIL.SourceRefused Binding))))))
           ($invalid (MIL.SourceRefused Binding))))) (MIL.SourceRefused Binding)))
 (= (mil-source:publish $guards $family $document $types $result)
@@ -313,13 +313,13 @@
    (case ($family $document)
      ((((MIL.SourceFamily $constructors $bindings) (Syntax:Document "ST1" $reader $forms))
        (if (and (source-library:current-reader? $reader) (mil-source:constructors? $constructors ()))
-         (case (mil-source:helper-rows $forms)
-           (((MIL.SourceRows $helpers)
-             (let* (($data (mil-source:constructor-rows $constructors))
+         (case (mil-source:helper-facts $forms)
+           (((MIL.SourceFacts $helpers)
+             (let* (($data (mil-source:constructor-facts $constructors))
                     ($operations (union-atom (mil-source:operations) (union-atom $data $helpers))))
                (if (and (not (== $forms ())) (mil-source:distinct-heads? $operations ()))
                  (if (mil-source:standard? $reader
-                       (union-atom (mil-source:frame-rows $helpers) (union-atom $data (mil-source:operations))))
+                       (union-atom (mil-source:frame-facts $helpers) (union-atom $data (mil-source:operations))))
                    (mil-source:prepare-entries $guards $family $document $reader $operations $data $bindings $forms)
                    (MIL.SourceRefused NonstandardOperators))
                  (MIL.SourceRefused Names))))

@@ -1,4 +1,4 @@
-; A match publishes its rows' template results as one producer: an error
+; A match publishes its atoms' template results as one producer: an error
 ; beside a success is dropped, its effects all happen before its consumer
 ; runs, and the variables it binds stay bound where its caller sees them.
 (op (+ 1 2))
@@ -10,7 +10,7 @@
 (= (only-errors) (collapse (match &self (op (+ $a)) (+ $a))))
 !(only-errors)
 
-; An effect in the template happens for every row before the consumer reads.
+; An effect in the template happens for every atom before the consumer reads.
 (p 1)
 (p 2)
 (= (f) (let $r (match &self (p $x) (add-atom &self (q $x)))

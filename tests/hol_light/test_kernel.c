@@ -1146,7 +1146,12 @@ static void test_fuel_interrupt(void) {
 /* Pin the weighted rule count and interrupt cadence of the hosted-view kernel.
  * The substitution walks f applied 3000 times. Exactly the indicated fuel
  * completes it; one unit less interrupts the very same call. The poll count
- * also observes unweighted rule firings (one poll every 1024 raw firings). */
+ * also observes unweighted rule firings (one poll every 1024 raw firings).
+ * Fuel counts the steps of the kernel that runs (hol_set_fuel), so the
+ * numbers pinned are the compiled kernel's, the default; every kernel keeps
+ * the law at its own least fuel: under kernel.hol=fast the native kernel's
+ * steps, and under kernel.hol=checked the compiled kernel's charge, which
+ * decides the outcome there, while the native kernel's run polls too. */
 static uint64_t g_fuel_polls;
 static bool counting_poll(void *context) {
     (void)context;
@@ -1179,10 +1184,23 @@ static HolStatus fuel_exact_run(uint64_t fuel, uint64_t *polls, HolReason *why) 
 
 static void test_fuel_exact(void) {
     SECTION("fuel-exact");
-    uint64_t polls;
+    uint64_t polls, unmetered;
     HolReason why;
-    CHECK(fuel_exact_run(12007, &polls, &why) == HOL_OK && polls == 30);
-    CHECK(fuel_exact_run(12006, &polls, &why) == HOL_INTERRUPTED && why == HOL_R_FUEL && polls == 30);
+    CHECK(fuel_exact_run(0, &unmetered, &why) == HOL_OK);
+    /* The least fuel that completes the call. */
+    uint64_t least = 1u, most = UINT64_C(1) << 24;
+    while (least < most) {
+        uint64_t mid = least + (most - least) / 2u;
+        if (fuel_exact_run(mid, &polls, &why) == HOL_OK)
+            most = mid;
+        else
+            least = mid + 1u;
+    }
+    CHECK(fuel_exact_run(least, &polls, &why) == HOL_OK && polls == unmetered);
+    CHECK(fuel_exact_run(least - 1u, &polls, &why) == HOL_INTERRUPTED && why == HOL_R_FUEL &&
+          polls == unmetered);
+    if (rc_kernel_mode_of(CETTA_CHECK_KERNEL_HOL) == RC_KERNEL_COMPILED)
+        CHECK(least == 12007 && unmetered == 30);
 }
 
 static void *deep_thread(void *arg) {

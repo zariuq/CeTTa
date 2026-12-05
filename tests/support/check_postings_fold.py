@@ -94,7 +94,7 @@ def main():
           ((2 (Summary 1 0.25)) (3 (Summary 1 0.25))
            (-2 (Summary 1 -1.0)) (-3 (Summary 1 -1.0)))))''')
     # Column observation retains first-group order, field dtypes and scalar
-    # bits. It is the ordinary row observation followed by typed construction.
+    # bits. It is the ordinary atom observation followed by typed construction.
     column_blocks = '((("a" "a") 9 0) (("b") -2 0) (("a") 9 3))'
     for queries, bound in [('()', 4), ('(("a" 0.25) ("b" 0.5))', 0),
                            ('(("a" 0.25) ("b" 0.5))', 1),

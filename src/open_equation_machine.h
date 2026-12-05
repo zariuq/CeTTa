@@ -143,10 +143,10 @@ typedef struct {
      * them too. */
     bool bounded_collections;
     /* HE's reading of a match: its results are its template's instances,
-     * each evaluated whole.  The region's code for a template takes a
-     * row's values as they are, which agrees while no value could reduce;
-     * each match leg keeps its own source, which the host evaluates for a
-     * row whose values could (`value_reducible`). */
+     * each evaluated whole.  The region's code for a template takes an
+     * atom's values as they are, which agrees while no value could reduce;
+     * each match leg keeps its own source, which the host evaluates for an
+     * atom whose values could (`value_reducible`). */
     bool evaluates_instances;
     /* Collect reusable read certificates when this host expects program or
      * foreign-authority changes. Without them, whole-revision validation is
@@ -210,8 +210,8 @@ bool cetta_open_equation_program_is_current(
 typedef struct {
     const CettaOpenEquationProgram *program;
     SpaceTheoryToken program_token;
-    SpaceReadToken rows;
-    CettaCount row_count;
+    SpaceReadToken atoms;
+    CettaCount atom_count;
     SpaceHeadSetStamp head_stamp;
     uint8_t disjoint_refreshes;
 } CettaOpenEquationRead;
@@ -281,10 +281,10 @@ typedef enum {
     CETTA_OPEN_EQUATION_FAULT,
 } CettaOpenEquationStep;
 
-/* A `match` over a space in an equation body is a choice over the rows the
+/* A `match` over a space in an equation body is a choice over the atoms the
  * space's index offers for the pattern, snapshotted when the match runs
- * (the logical-update view): each row's variables are freshened, the row is
- * unified with the pattern, and the rest of the body runs once per row that
+ * (the logical-update view): each atom's variables are freshened, the atom is
+ * unified with the pattern, and the rest of the body runs once per atom that
  * unifies.  A space the region cannot read exactly (an overlay, a
  * non-native backend, a named space with a schema) stops the cursor with a
  * handoff. */
@@ -376,7 +376,7 @@ typedef struct {
                            const CettaInvocation *invocation, bool admitted,
                            CettaCallOutcome *outcome);
     /* The search machine's own path for `(add-atom space payload)` with a
-     * ground payload, or one holding variables where the set keeps the row
+     * ground payload, or one holding variables where the set keeps the atom
      * as its alpha key, which it takes once the call's arguments are values:
      * the payload joins `target` and `result_out` is the host's result or
      * error, built in `arena`.  False where the machine would evaluate the
@@ -402,7 +402,7 @@ typedef struct {
     /* Only how many answers the cursor publishes is observed: each answer's
      * multiplicity, not its value.  A match that ends the call's own
      * answer, with a data template, then publishes one answer for all its
-     * rows, weighted by their count, as the host's count fold does. */
+     * atoms, weighted by their count, as the host's count fold does. */
     bool count_only;
     /* A bounded run, for a strategy that restarts the call: at most this
      * many activations (0: no budget), after which the cursor stops with a
@@ -438,10 +438,10 @@ typedef struct {
      * and whose body has no answers still gives the call no value.  False:
      * such a call fails, as PeTTa's does. */
     bool unmatched_call_is_value;
-    /* Under `evaluates_instances`: whether a stored row holds a part the
+    /* Under `evaluates_instances`: whether a stored atom holds a part the
      * language would evaluate further (an expression the program can
-     * reduce, or a variable).  NULL: no row is checked. */
-    bool (*value_reducible)(void *context, Space *space, Atom *row);
+     * reduce, or a variable).  NULL: no atom is checked. */
+    bool (*value_reducible)(void *context, Space *space, Atom *atom);
     /* HE's error is a value that replaces the evaluation reading it, and
      * that a completed producer drops beside a success; the region keeps
      * PeTTa's reading.  An error a host goal answers, or one the region
@@ -466,8 +466,8 @@ typedef struct {
      * first type its formal meets, and leaves a value with none to the
      * host's check, which raises the language's type error. */
     bool call_contracts;
-    /* With `raises_he_errors`, a conjunction's rows complete before its
-     * template runs: a leg with more than one row and legs after it goes to
+    /* With `raises_he_errors`, a conjunction's atoms complete before its
+     * template runs: a leg with more than one atom and legs after it goes to
      * the host, which completes the conjunction from that leg on. */
     bool completes_producers;
     /* With `withdraws_on_error`: a collected tuple that `value_reducible`
@@ -584,7 +584,7 @@ bool cetta_open_equation_cursor_pending_above(
     const CettaOpenEquationCursor *cursor, uint32_t base);
 
 /* The multiplicity of the answer just published: 1, or under
- * `runtime.count_only` the number of rows a terminal match counted, which
+ * `runtime.count_only` the number of atoms a terminal match counted, which
  * sets `folded_out`. */
 uint64_t cetta_open_equation_cursor_answer_weight(
     const CettaOpenEquationCursor *cursor, bool *folded_out);
@@ -619,7 +619,7 @@ typedef enum {
     CETTA_OPEN_EQUATION_HOST_YIELD,
     CETTA_OPEN_EQUATION_HOST_ABORT_COLLECTION,
     CETTA_OPEN_EQUATION_HOST_READY_MATCH,
-    CETTA_OPEN_EQUATION_HOST_READY_MATCH_ROW,
+    CETTA_OPEN_EQUATION_HOST_READY_MATCH_ATOM,
     CETTA_OPEN_EQUATION_HOST_READY_FOLD,
     /* The native already ran. The host consumes its tagged return packet;
      * this mode never interprets or invokes an original application. */

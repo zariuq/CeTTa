@@ -34,6 +34,7 @@
 #include "foreign_provider.h"
 #include "library_pattern.h"
 #include "library_binary.h"
+#include "he_macro_expansion.h"
 #include "he_typing.h"
 #include "he_typing_authority.h"
 #include "he_type_policy.h"
@@ -65,6 +66,7 @@
 #include "native/native_modules.h"
 #include "native/tcalc/tcalc_cetta_module.h"
 #include "library_transform.h"
+#include "space_parts.h"
 #include "space_match_scan.h"
 /* Standalone evaluator clients need not link optional library modules. */
 extern bool cetta_native_module_builtin_enabled(struct CettaLibraryContext *,
@@ -1567,7 +1569,7 @@ static __thread TempSpaceSet g_made_spaces_fallback, g_listed_spaces_fallback;
  * (ArenaHeldResources): atom_space takes a hold in its arena, and the reset
  * or free that drops the arena's atoms of the space releases it.  At a safe
  * point (eval_release_temporary_spaces) a space no arena holds is freed; one
- * an arena still holds, a row's copy in the persistent arena for instance,
+ * an arena still holds, an atom's copy in the persistent arena for instance,
  * stays until its last hold goes, which queues it for a later safe point.
  * The record outlives the space, so a hold released after an owner freed the
  * space (a branch, the session's end) finds it gone. */
@@ -2704,16 +2706,16 @@ static bool prime_need_explicit_suspension_origin(Atom *atom,
         *out_origin = origin;
     return true;
 }
-static bool emit_unquoted_mork_rows(Space *s, Arena *a, SymbolId internal_head_id,
+static bool emit_unquoted_mork_atoms(Space *s, Arena *a, SymbolId internal_head_id,
                                     uint32_t nargs,
-                                    Atom **args, bool evaluate_rows, int fuel,
+                                    Atom **args, bool evaluate_atoms, int fuel,
                                     OutcomeSet *os);
-static bool emit_direct_mork_match_rows(Space *s, Arena *a, Atom *syntax_atom,
+static bool emit_direct_mork_match_atoms(Space *s, Arena *a, Atom *syntax_atom,
                                         Atom **args, int fuel,
                                         OutcomeSet *os);
 static bool hyperpose_thread_barrier_head(SymbolId head_id, Atom *head);
 static bool eval_head_enters_prolog_engine(Atom *head);
-static bool emit_direct_mork_atoms_rows(Space *s, Arena *a, Atom *syntax_atom,
+static bool emit_direct_mork_atoms(Space *s, Arena *a, Atom *syntax_atom,
                                         Atom **args, int fuel,
                                         OutcomeSet *os);
 
@@ -2929,10 +2931,10 @@ static bool emit_generic_mork_handle_atoms_syntax(
     if (!generic_mork_handle_sugar_allowed(s, a, space_arg, fuel)) {
         return false;
     }
-    if (emit_direct_mork_atoms_rows(s, a, syntax_atom, args, fuel, os)) {
+    if (emit_direct_mork_atoms(s, a, syntax_atom, args, fuel, os)) {
         return true;
     }
-    return emit_unquoted_mork_rows(s, a, g_builtin_syms.lib_mork_space_atoms,
+    return emit_unquoted_mork_atoms(s, a, g_builtin_syms.lib_mork_space_atoms,
                                    1, args, false, fuel, os);
 }
 
@@ -2942,10 +2944,10 @@ static bool emit_generic_mork_handle_match_syntax(
     if (!generic_mork_handle_sugar_allowed(s, a, args[0], fuel)) {
         return false;
     }
-    if (emit_direct_mork_match_rows(s, a, syntax_atom, args, fuel, os)) {
+    if (emit_direct_mork_match_atoms(s, a, syntax_atom, args, fuel, os)) {
         return true;
     }
-    return emit_unquoted_mork_rows(s, a, g_builtin_syms.lib_mork_space_match,
+    return emit_unquoted_mork_atoms(s, a, g_builtin_syms.lib_mork_space_match,
                                    3, args, true, fuel, os);
 }
 
@@ -3473,7 +3475,7 @@ static Atom *space_compare_atom(const Space *space, Arena *dst, Atom *src) {
 
 /* Match standardization epochs are query-local tags, not stored identity.
    Removal must recover the stored base VarId instead of alpha-canonicalizing
-   distinct variable-bearing rows into the same structural shape. */
+   distinct variable-bearing atoms into the same structural shape. */
 static Atom *space_remove_compare_rewrite_var(Arena *dst, Atom *src_var,
                                               void *ctx) {
     (void)ctx;
@@ -3501,7 +3503,7 @@ static Atom *space_remove_compare_atom(const Space *space, Arena *dst,
 }
 
 /* Stored primitive values and empty expressions use the same selection as
- * nonempty rows. Root variables are handled by the caller. */
+ * nonempty atoms. Root variables are handled by the caller. */
 static Atom *petta_space_remove_request_pattern(Arena *arena, Atom *value) {
     if (!arena || !value)
         return NULL;
@@ -3509,7 +3511,7 @@ static Atom *petta_space_remove_request_pattern(Arena *arena, Atom *value) {
 }
 
 /* A completed PeTTa selection retained through one uninterrupted publication.
- * The mask and row copies are owned by the primitive; derived-view metadata is
+ * The mask and atom copies are owned by the primitive; derived-view metadata is
  * still notified after publication, exactly as in the immediate path. */
 typedef struct {
     Space *space;
@@ -3550,9 +3552,9 @@ static void petta_space_prepared_removal_dispose(
  * internal bulk contractions notify it that all selected copies went. */
 static void petta_space_remove_observe(
         Space *space, Atom *pattern, PettaProgram *program,
-        Atom **removed_atoms, CettaCount removed_row_len,
+        Atom **removed_atoms, CettaCount removed_atom_len,
         CettaCount removed, bool take) {
-    for (CettaCount index = 0u; index < removed_row_len; index++) {
+    for (CettaCount index = 0u; index < removed_atom_len; index++) {
         Atom *removed_atom = removed_atoms ? removed_atoms[index] : pattern;
         petta_specializer_note_mutation(space, removed_atom);
         if (program && take)
@@ -3560,9 +3562,9 @@ static void petta_space_remove_observe(
         else if (program)
             petta_program_note_remove_all(program, space, removed_atom);
     }
-    /* A relation-only removal has no row receipt.  When rows went as well,
+    /* A relation-only removal has no atom receipt.  When atoms went as well,
      * their notifications already carry the one public removal. */
-    if (removed_row_len == 0u && removed != 0u) {
+    if (removed_atom_len == 0u && removed != 0u) {
         petta_specializer_note_mutation(space, pattern);
         if (program && take)
             petta_program_note_remove_one(program, space, pattern);
@@ -3574,7 +3576,7 @@ static void petta_space_remove_observe(
 static bool petta_space_remove_effect_publish(
         Space *space, Atom *pattern, PettaProgram *program,
         SpaceStoreEffect *effect, Atom **removed_atoms,
-        CettaCount removed_row_len, CettaCount *removed_out, bool take) {
+        CettaCount removed_atom_len, CettaCount *removed_out, bool take) {
     if (removed_out)
         *removed_out = 0u;
     CettaCount removed = 0u;
@@ -3586,7 +3588,7 @@ static bool petta_space_remove_effect_publish(
                effect->selected_len == 0u && removed == 0u);
     if (ok)
         petta_space_remove_observe(space, pattern, program, removed_atoms,
-                                   removed_row_len, removed, take);
+                                   removed_atom_len, removed, take);
     if (removed_out)
         *removed_out = removed;
     return ok;
@@ -3603,7 +3605,7 @@ static bool petta_space_prepared_removal_publish(
 }
 
 /* One prepared occurrence contraction, then every derived execution view
- * (specializer, program) told of each removed row.  Takes the mask and receipt. */
+ * (specializer, program) told of each removed atom.  Takes the mask and receipt. */
 static bool petta_space_remove_masked(
         Space *space, uint8_t *remove_mask, CettaCount logical_len,
         Atom **removed_atoms, CettaCount receipt_len, Atom *dense_atom,
@@ -3626,7 +3628,7 @@ static bool petta_space_remove_masked(
 /* PeTTa selection uses unifiability, with independently freshened stored
  * variables. Public removal removes every matching occurrence; exact takes
  * use the same pinned-receipt machinery with an explicit copy count. */
-static bool petta_space_remove_linear_row_pattern(const Atom *pattern) {
+static bool petta_space_remove_linear_atom_pattern(const Atom *pattern) {
     if (!pattern || pattern->kind != ATOM_EXPR || pattern->expr.len == 0u ||
         pattern->expr.len > 16u)
         return false;
@@ -3645,15 +3647,15 @@ static bool petta_space_remove_linear_row_pattern(const Atom *pattern) {
 typedef struct {
     CettaIndex position;
     Atom *atom;
-} PettaRemovedRow;
+} PettaRemovedAtom;
 
-static int petta_removed_row_compare(const void *left, const void *right) {
-    CettaIndex a = ((const PettaRemovedRow *)left)->position;
-    CettaIndex b = ((const PettaRemovedRow *)right)->position;
+static int petta_removed_atom_compare(const void *left, const void *right) {
+    CettaIndex a = ((const PettaRemovedAtom *)left)->position;
+    CettaIndex b = ((const PettaRemovedAtom *)right)->position;
     return (a > b) - (a < b);
 }
 
-/* Order a removal receipt by position, keeping each row with its atom. */
+/* Order a removal receipt by position, keeping each position with its atom. */
 static void petta_removal_receipt_sort(CettaIndex *positions, Atom **atoms,
                                        CettaCount len) {
     bool ascending = true;
@@ -3661,15 +3663,15 @@ static void petta_removal_receipt_sort(CettaIndex *positions, Atom **atoms,
         ascending = positions[i - 1u] < positions[i];
     if (ascending)
         return;
-    PettaRemovedRow *rows = cetta_malloc((size_t)len * sizeof(*rows));
+    PettaRemovedAtom *removed = cetta_malloc((size_t)len * sizeof(*removed));
     for (CettaCount i = 0u; i < len; i++)
-        rows[i] = (PettaRemovedRow){positions[i], atoms[i]};
-    qsort(rows, (size_t)len, sizeof(*rows), petta_removed_row_compare);
+        removed[i] = (PettaRemovedAtom){positions[i], atoms[i]};
+    qsort(removed, (size_t)len, sizeof(*removed), petta_removed_atom_compare);
     for (CettaCount i = 0u; i < len; i++) {
-        positions[i] = rows[i].position;
-        atoms[i] = rows[i].atom;
+        positions[i] = removed[i].position;
+        atoms[i] = removed[i].atom;
     }
-    free(rows);
+    free(removed);
 }
 
 static int petta_take_position_compare(const void *left, const void *right) {
@@ -3677,7 +3679,7 @@ static int petta_take_position_compare(const void *left, const void *right) {
     return (a > b) - (a < b);
 }
 
-/* *removed_out: how much went, rows and the bits a relation keeps for a
+/* *removed_out: how much went, atoms and the bits a relation keeps for a
  * ground fact counted apiece; nonzero exactly when the removal took
  * something, which is PeTTa's answer.
  *
@@ -3686,7 +3688,7 @@ static int petta_take_position_compare(const void *left, const void *right) {
  * the same but for the names of its variables), a relation's fact of a
  * ground pattern being its one further copy, and an atom the pattern only
  * unifies with stays.  Where the space holds fewer, nothing leaves and
- * *removed_out is zero.  *copies_out, when asked, is how many rows are the
+ * *removed_out is zero.  *copies_out, when asked, is how many atoms are the
  * pattern. */
 static bool petta_space_remove_pattern_impl(
         Space *space, Atom *pattern, PettaProgram *program,
@@ -3713,25 +3715,25 @@ static bool petta_space_remove_pattern_impl(
     AtomId take_id = take && ground && space->native.universe
         ? term_universe_lookup_atom_id(space->native.universe, pattern)
         : CETTA_ATOM_ID_NONE;
-    /* The copies of a ground atom are the rows holding its stored term,
+    /* The copies of a ground atom are the atoms holding its stored term,
      * which a space's exact index files. */
     if (take && !prepared && take_id != CETTA_ATOM_ID_NONE &&
         pattern->kind == ATOM_EXPR && pattern->expr.len != 0u &&
         pattern->expr.elems[0]->kind == ATOM_SYMBOL) {
-        CettaCount removed = 0u, removed_rows = 0u;
+        CettaCount removed = 0u, removed_occurrences = 0u;
         if (space_take_exact_id(space, pattern->expr.elems[0]->sym_id,
                                 take_id, pattern, take_copies, &removed,
-                                &removed_rows)) {
+                                &removed_occurrences)) {
             if (removed != 0u)
                 petta_space_remove_observe(space, pattern, program, NULL,
-                                           removed_rows, removed, true);
+                                           removed_occurrences, removed, true);
             if (removed_out)
                 *removed_out = removed;
             return true;
         }
     }
-    /* A ground pattern unifies with exactly the rows equal to it when no
-     * row of its head holds a variable.  Prepare the exact rows and any
+    /* A ground pattern unifies with exactly the atoms equal to it when no
+     * atom of its head holds a variable.  Prepare the exact atoms and any
      * relation-held fact together; neither publishes before the other. */
     if (!take && ground && pattern->kind == ATOM_EXPR &&
         pattern->expr.len != 0u && space->native.universe &&
@@ -3742,12 +3744,12 @@ static bool petta_space_remove_pattern_impl(
             space_exact_head_certified(space, pattern->expr.elems[0]->sym_id);
         if (exact_empty || id != CETTA_ATOM_ID_NONE) {
             if (!prepared && !exact_empty) {
-                CettaCount removed = 0u, removed_rows = 0u;
+                CettaCount removed = 0u, removed_occurrences = 0u;
                 if (space_remove_exact_ids_immediate(
                         space, pattern->expr.elems[0]->sym_id, &id, 1u,
-                        pattern, &removed, &removed_rows)) {
+                        pattern, &removed, &removed_occurrences)) {
                     petta_space_remove_observe(space, pattern, program, NULL,
-                                               removed_rows, removed, false);
+                                               removed_occurrences, removed, false);
                     if (removed_out)
                         *removed_out = removed;
                     return true;
@@ -3765,14 +3767,14 @@ static bool petta_space_remove_pattern_impl(
                 if (prepared) {
                     prepared->effect = effect;
                     prepared->effect_prepared = true;
-                    prepared->receipt_len = effect.remove_row_len;
+                    prepared->receipt_len = effect.remove_occurrence_len;
                     if (removed_out)
                         *removed_out = effect.selected_len;
                     return true;
                 }
                 bool ok = petta_space_remove_effect_publish(
                     space, pattern, program, &effect, NULL,
-                    effect.remove_row_len, removed_out, false);
+                    effect.remove_occurrence_len, removed_out, false);
                 space_store_effect_dispose(&effect);
                 return ok;
             }
@@ -3781,7 +3783,7 @@ static bool petta_space_remove_pattern_impl(
                 return false;
         }
     }
-    bool linear = !take && petta_space_remove_linear_row_pattern(pattern);
+    bool linear = !take && petta_space_remove_linear_atom_pattern(pattern);
     if (logical_len > SIZE_MAX / sizeof(Atom *))
         return false;
 
@@ -3808,11 +3810,11 @@ static bool petta_space_remove_pattern_impl(
      * the full logical scan until they supply that coordinate contract. */
     bool indexed = pattern->kind == ATOM_EXPR && pattern->expr.len != 0u &&
         !space->overlay_base && !space_has_dependencies(space) &&
-        !space_match_reads_rows(space, logical_len) &&
+        !space_match_reads_occurrences(space, logical_len) &&
         (space->match_backend.kind == SPACE_ENGINE_NATIVE ||
          space->match_backend.kind == SPACE_ENGINE_NATIVE_CANDIDATE_EXACT);
     if (indexed) {
-        /* A constructor with only free argument positions is a broad row
+        /* A constructor with only free argument positions is a broad atom
          * scan. Collecting its frontier adds work before the same matching
          * pass, so retain the direct scan for that access shape. */
         bool constrained_argument = false;
@@ -3826,22 +3828,22 @@ static bool petta_space_remove_pattern_impl(
     }
     CettaIndex *candidates = NULL;
     CettaCount candidate_len = 0u;
-    /* A priority space finds a ground pattern's rows through its order: the
-     * rows equal to it, which are what a take takes, and all a removal
-     * removes where no row with a variable may match it too. */
+    /* A priority space finds a ground pattern's atoms through its order: the
+     * atoms equal to it, which are what a take takes, and all a removal
+     * removes where no atom with a variable may match it too. */
     if (ground && space_is_priority(space) &&
         (take ? space_priority_equal_positions(space, pattern, &candidates,
                                                &candidate_len)
               : space_priority_exact_positions(space, pattern, &candidates,
                                                &candidate_len)))
         indexed = true;
-    /* A take of an atom with variables takes the rows that are that atom:
+    /* A take of an atom with variables takes the atoms that are that atom:
      * they stand together under its key. */
     else if (!ground && take && space_is_priority(space) &&
              space_priority_alike_positions(space, pattern, &candidates,
                                             &candidate_len))
         indexed = true;
-    /* Any other pattern: the rows of the order's ranges for it, or of an
+    /* Any other pattern: the atoms of the order's ranges for it, or of an
      * index that hands over fewer. */
     else if (space_is_priority(space) &&
              space_priority_candidates(space, pattern, &candidates,
@@ -3876,7 +3878,7 @@ static bool petta_space_remove_pattern_impl(
             break;
         CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
         AtomId atom_id = space_get_atom_id_at64(space, index);
-        /* A take of a ground atom reads the row's stored term alone: one
+        /* A take of a ground atom reads the atom's stored term alone: one
          * stored term is one atom. */
         if (take && take_id != CETTA_ATOM_ID_NONE &&
             atom_id != CETTA_ATOM_ID_NONE) {
@@ -3967,7 +3969,7 @@ static bool petta_space_remove_pattern_impl(
         *copies_out = copies;
     Atom *dense_atom = ground ? pattern : NULL;
     if (take) {
-        /* Rows first; a relation's fact of a ground atom is one further
+        /* Atoms first; a relation's fact of a ground atom is one further
          * copy.  Fewer copies than taken: nothing leaves. */
         if (receipt_len == take_copies) {
             dense_atom = NULL;
@@ -3977,19 +3979,19 @@ static bool petta_space_remove_pattern_impl(
             return true;
         }
     }
-    /* An open pattern has no separate relation selection: if no row unified,
+    /* An open pattern has no separate relation selection: if no atom unified,
      * the removal is the ordinary empty observation.  A ground pattern may
-     * still select a relation-backed fact not visited by the row index. */
+     * still select a relation-backed fact not visited by the atom index. */
     if (receipt_len == 0u && !ground) {
         free(removed_atoms);
         free(removed_positions);
         return true;
     }
-    /* An index offers its rows in its own order; the receipt is read by
+    /* An index offers its atoms in its own order; the receipt is read by
      * ascending position. */
     if (indexed)
         petta_removal_receipt_sort(removed_positions, removed_atoms, receipt_len);
-    /* Data rows are marked and contracted later in one pass; other rows,
+    /* Data atoms are marked and contracted later in one pass; other atoms,
      * and spaces without marks, contract at once.  Both routes prepare the
      * relation selection, if any remains, beneath the same effect. */
     SpaceStoreEffect positions_effect;
@@ -4058,10 +4060,10 @@ static bool petta_space_remove_pattern_all(
         space, pattern, program, NULL, removed_out, 0u, NULL);
 }
 
-/* The rows of one length, all but the first `keep` of them, removed as
+/* The atoms of one length, all but the first `keep` of them, removed as
  * pattern removals do: a static-import! load redefining
  * the predicate they are. */
-static bool petta_space_remove_rows_of_length(
+static bool petta_space_remove_atoms_of_length(
         Space *space, CettaExprLen length, CettaCount keep,
         PettaProgram *program) {
     if (!space)
@@ -4081,13 +4083,13 @@ static bool petta_space_remove_rows_of_length(
     CettaCount receipt_len = 0u;
     CettaCount seen = 0u;
     for (CettaIndex index = 0u; index < logical_len; index++) {
-        Atom *row = space_get_at64(space, index);
-        if (!row || row->kind != ATOM_EXPR || row->expr.len != length)
+        Atom *atom = space_get_at64(space, index);
+        if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != length)
             continue;
         if (seen++ < keep)
             continue;
         remove_mask[index] = 1u;
-        removed_atoms[receipt_len++] = row;
+        removed_atoms[receipt_len++] = atom;
     }
     if (receipt_len == 0u) {
         free(removed_atoms);
@@ -4710,6 +4712,17 @@ static bool grounded_dispatch_accepts_data_arg(Atom *head, uint32_t arg_index) {
         return true;
     const char *name =
         head_id == SYMBOL_ID_NONE ? NULL : symbol_bytes(g_symbols, head_id);
+    /* A write's admission (__cetta_lib_transform_admit OP SPACE ATOM) holds
+     * the write's name and its atom as the write holds its atom: data, never
+     * evaluated.  The space is evaluated as the write evaluates it. */
+    if (name && arg_index != 1u && name[0] == '_' &&
+        strcmp(name, "__cetta_lib_transform_admit") == 0)
+        return true;
+    /* The module part's operands are atoms and paths, read as data; a space
+     * operand is resolved by the operation. */
+    if (name && arg_index >= 1u && name[0] == '_' &&
+        strcmp(name, "__cetta_lib_part") == 0)
+        return true;
     if (name && name[0] == '_' && cetta_syntax_gslt_data_arg_v1 &&
         cetta_syntax_gslt_data_arg_v1(name, arg_index))
         return true;
@@ -5394,7 +5407,7 @@ static bool eval_native_invocation_on(Space *s, Arena *a,
     }
     /* `size` is STRICT: it evaluates its (collapse …) argument and counts the
      * resulting tuple.  When the argument is (collapse MATCH) we evaluate the
-     * match as a stream and count the rows without ever materializing the
+     * match as a stream and count the atoms without ever materializing the
      * tuple.  This shared direct path does not force `size-atom`; PeTTa gives
      * that spelling source-occurrence value demand in its relational machine,
      * while HE retains its own syntax-observation contract. */
@@ -6855,7 +6868,7 @@ static bool petta_form_mentions_lambda(const TermUniverse *universe,
  * aliases the alias variable, the inner pattern, and the scrutinee slot
  * into ONE cell before branch dispatch, so the structural test stays in
  * PATTERN position: a shape mismatch falls through to the next case branch
- * (or match row), never failing the committed branch body.  Mirror that
+ * (or match atom), never failing the committed branch body.  Mirror that
  * exactly: the pattern node (@ V P) becomes P — the structural
  * discriminator — and the consumer's template wraps in (let V P ...),
  * rebuilding the matched subject from P's now-bound fields to bind the
@@ -8020,7 +8033,7 @@ static bool he_reject_written_call_type(
 
 /* HE's check of an if condition against Bool, given the condition's types.
  * Each concrete type that is not Bool is its own failed branch with its own
- * error, in the typing's order (an application's own rows first); a
+ * error, in the typing's order (an application's own atoms first); a
  * grounded condition with no concrete type reports one.  True when the
  * condition is rejected and its errors were added. */
 static bool eval_if_condition_rejected(Space *s, Arena *a, Atom *call,
@@ -8387,27 +8400,27 @@ typedef struct {
     Atom *error;
     bool emit_result;
     /* The call's value where the language decides it from the effect:
-     * PeTTa's remove-atom is true when it removed a row, false when none. */
+     * PeTTa's remove-atom is true when it removed an atom, false when none. */
     Atom *answer;
 } EvalSpaceMutationEffect;
 
 static Atom *space_term_universe_or_symbol_error(
     Arena *a, Atom *call, Space *space, const char *fallback_symbol);
 
-/* The rows static-import! loaded, by space and length: as the reference's
- * consulted predicates Space/Length are static, adding or removing a row of
+/* The atoms static-import! loaded, by space and length: as the reference's
+ * consulted predicates Space/Length are static, adding or removing an atom of
  * such a length raises permission_error(modify, static_procedure, ...).
- * `kept` counts the rows of that length the space held before its first
+ * `kept` counts the atoms of that length the space held before its first
  * import, which stay first while the predicate is multifile. */
 typedef struct {
     uint64_t space_instance;
     SymbolId space_name;
     CettaExprLen length;
     CettaCount kept;
-} PettaStaticRows;
+} PettaStaticAtoms;
 
 typedef struct {
-    PettaStaticRows *rows;
+    PettaStaticAtoms *atoms;
     uint32_t len;
     uint32_t cap;
 } PettaStaticImports;
@@ -8416,13 +8429,13 @@ static void petta_static_imports_free(void *opaque) {
     PettaStaticImports *imports = opaque;
     if (!imports)
         return;
-    free(imports->rows);
+    free(imports->atoms);
     free(imports);
 }
 
-/* The static rows of one space and length, noted on their first import with
- * the rows of that length the space already held. */
-static PettaStaticRows *petta_static_rows_entry(Space *space, SymbolId name,
+/* The static atoms of one space and length, noted on their first import with
+ * the atoms of that length the space already held. */
+static PettaStaticAtoms *petta_static_atoms_entry(Space *space, SymbolId name,
                                                 CettaExprLen length) {
     CettaLibraryContext *context = g_library_context;
     if (!context || !space)
@@ -8436,70 +8449,70 @@ static PettaStaticRows *petta_static_rows_entry(Space *space, SymbolId name,
     }
     uint64_t space_inst = space_instance_id(space);
     for (uint32_t i = 0u; i < imports->len; i++) {
-        if (imports->rows[i].space_instance == space_inst &&
-            imports->rows[i].length == length)
-            return &imports->rows[i];
+        if (imports->atoms[i].space_instance == space_inst &&
+            imports->atoms[i].length == length)
+            return &imports->atoms[i];
     }
     if (imports->len == imports->cap) {
         uint32_t next = imports->cap ? imports->cap * 2u : 4u;
         if (next <= imports->cap)
             return NULL;
-        imports->rows = cetta_realloc(imports->rows,
-                                      sizeof(*imports->rows) * next);
+        imports->atoms = cetta_realloc(imports->atoms,
+                                      sizeof(*imports->atoms) * next);
         imports->cap = next;
     }
     CettaCount kept = 0u;
     CettaCount logical_len = space_length64(space);
     for (CettaIndex index = 0u; index < logical_len; index++) {
-        Atom *row = space_get_at64(space, index);
-        if (row && row->kind == ATOM_EXPR && row->expr.len == length)
+        Atom *atom = space_get_at64(space, index);
+        if (atom && atom->kind == ATOM_EXPR && atom->expr.len == length)
             kept++;
     }
-    imports->rows[imports->len] = (PettaStaticRows){
+    imports->atoms[imports->len] = (PettaStaticAtoms){
         .space_instance = space_inst,
         .space_name = name,
         .length = length,
         .kept = kept,
     };
-    return &imports->rows[imports->len++];
+    return &imports->atoms[imports->len++];
 }
 
-/* The static rows a PeTTa mutation of a row of this length in this space
+/* The static atoms a PeTTa mutation of an atom of this length in this space
  * meets; NULL when it meets none. */
-static const PettaStaticRows *petta_static_rows_met(Space *space, Atom *row) {
+static const PettaStaticAtoms *petta_static_atoms_met(Space *space, Atom *atom) {
     const PettaStaticImports *imports = g_library_context
         ? g_library_context->petta_static_imports : NULL;
-    if (!imports || !imports->len || !space || !row ||
-        row->kind != ATOM_EXPR ||
+    if (!imports || !imports->len || !space || !atom ||
+        atom->kind != ATOM_EXPR ||
         eval_current_language_id() != CETTA_LANGUAGE_PETTA)
         return NULL;
     uint64_t space_inst = space_instance_id(space);
     for (uint32_t i = 0u; i < imports->len; i++) {
-        const PettaStaticRows *rows = &imports->rows[i];
-        if (rows->space_instance == space_inst &&
-            rows->length == row->expr.len)
-            return rows;
+        const PettaStaticAtoms *atoms = &imports->atoms[i];
+        if (atoms->space_instance == space_inst &&
+            atoms->length == atom->expr.len)
+            return atoms;
     }
     return NULL;
 }
 
-/* The error a PeTTa mutation of a static-imported row meets, raised; NULL
- * when the row is not one. */
-static Atom *petta_static_rows_refusal(Arena *arena, Space *space,
-                                       Atom *row, const char *predicate) {
-    const PettaStaticRows *rows = arena ? petta_static_rows_met(space, row)
+/* The error a PeTTa mutation of a static-imported atom meets, raised; NULL
+ * when the atom is not one. */
+static Atom *petta_static_atoms_refusal(Arena *arena, Space *space,
+                                       Atom *atom, const char *predicate) {
+    const PettaStaticAtoms *atoms = arena ? petta_static_atoms_met(space, atom)
                                         : NULL;
-    if (!rows)
+    if (!atoms)
         return NULL;
     Atom *error = petta_semantics_static_procedure_error(
-        arena, rows->space_name, (int64_t)rows->length, predicate);
+        arena, atoms->space_name, (int64_t)atoms->length, predicate);
     if (error)
         petta_eval_raise(error);
     return error;
 }
 
-/* The addition itself, without the refusal of static rows: a static-import!
- * load writes the rows its consult defines through it. */
+/* The addition itself, without the refusal of static atoms: a static-import!
+ * load writes the atoms its consult defines through it. */
 static inline __attribute__((always_inline))
 EvalSpaceMutationEffect eval_apply_space_addition_unchecked_static_from_source(
         Space *target, Arena *arena, Arena *source_arena, Atom *call, Atom *payload,
@@ -8574,8 +8587,8 @@ EvalSpaceMutationEffect eval_apply_space_addition_unchecked_static_from_source(
     Atom *definition_error = eval_petta_builtin_definition_error(
         arena, g_registry, target, payload);
     if (definition_error) {
-        /* The reference stores the row before attempting to assert its
-         * compiled clause. Catch observes the row but cannot execute it. */
+        /* The reference stores the atom before attempting to assert its
+         * compiled clause. Catch observes the atom but cannot execute it. */
         effect.error = definition_error;
         petta_eval_raise(definition_error);
         return effect;
@@ -8619,6 +8632,82 @@ static __attribute__((noinline, cold)) Atom *eval_check_head_seal_slow(
     return err;
 }
 
+/* CETTA_DIAG_SPACE_WRITE_REFUSE_AT=N, for fault-injection tests of the undo
+ * a refused write starts: the N-th write a program asks of a space, counted
+ * from 1, is refused.  The writes counted are the additions and removals of
+ * add-atom and remove-atom on every route that makes them (a program's own,
+ * a transform's, the written libraries'), and the written libraries' part
+ * edits.  The same write (its kind, space and atom) is refused again each
+ * time it is asked, as a space that refuses a write refuses it when asked
+ * again; every other write is made.  The refusal is (Error CALL
+ * DiagnosticWriteRefused), raised in PeTTa as its write refusals are, and
+ * each is reported on stderr.  Unset or 0, nothing is refused; the count is
+ * the program's, in a run of one thread. */
+typedef enum {
+    EVAL_DIAG_WRITE_ADD,
+    EVAL_DIAG_WRITE_REMOVE,
+    EVAL_DIAG_WRITE_EDIT,
+} EvalDiagWrite;
+
+static struct {
+    int armed; /* -1 not yet read, 0 off, 1 on */
+    uint64_t at, count;
+    Space *space;
+    EvalDiagWrite kind;
+    Atom *atom;
+    Arena arena;
+} g_eval_diag_write_fault = {.armed = -1};
+
+static __attribute__((noinline, cold)) bool eval_diag_write_refused_slow(
+        Space *space, EvalDiagWrite kind, Atom *atom) {
+    if (g_eval_diag_write_fault.armed < 0) {
+        const char *setting = getenv("CETTA_DIAG_SPACE_WRITE_REFUSE_AT");
+        char *end = NULL;
+        unsigned long long at = setting && *setting
+            ? strtoull(setting, &end, 10) : 0ull;
+        g_eval_diag_write_fault.at = end && *end == '\0' ? (uint64_t)at : 0u;
+        g_eval_diag_write_fault.armed = g_eval_diag_write_fault.at != 0u;
+        if (!g_eval_diag_write_fault.armed)
+            return false;
+        arena_init(&g_eval_diag_write_fault.arena);
+    }
+    uint64_t n = ++g_eval_diag_write_fault.count;
+    bool again = g_eval_diag_write_fault.atom &&
+        g_eval_diag_write_fault.space == space &&
+        g_eval_diag_write_fault.kind == kind &&
+        atom_eq(g_eval_diag_write_fault.atom, atom);
+    if (n == g_eval_diag_write_fault.at) {
+        g_eval_diag_write_fault.space = space;
+        g_eval_diag_write_fault.kind = kind;
+        g_eval_diag_write_fault.atom =
+            atom_deep_copy(&g_eval_diag_write_fault.arena, atom);
+    } else if (!again) {
+        return false;
+    }
+    static const char *const kinds[] = {"add", "remove", "edit"};
+    fprintf(stderr, "[diag] write %llu refused%s: %s ",
+            (unsigned long long)n, again ? " again" : "", kinds[kind]);
+    atom_print(atom, stderr);
+    fputc('\n', stderr);
+    return true;
+}
+
+static inline bool eval_diag_write_refused(Space *space, EvalDiagWrite kind,
+                                           Atom *atom) {
+    if (__builtin_expect(g_eval_diag_write_fault.armed == 0, 1))
+        return false;
+    return eval_diag_write_refused_slow(space, kind, atom);
+}
+
+static __attribute__((noinline, cold)) Atom *eval_diag_write_refusal(
+        Arena *arena, Atom *call) {
+    Atom *error = atom_error(arena, call,
+                             atom_symbol(arena, "DiagnosticWriteRefused"));
+    if (error && eval_current_language_id() == CETTA_LANGUAGE_PETTA)
+        petta_eval_raise(error);
+    return error;
+}
+
 static inline __attribute__((always_inline))
 EvalSpaceMutationEffect eval_apply_space_addition(
         Space *target, Arena *arena, Atom *call, Atom *payload,
@@ -8643,12 +8732,18 @@ EvalSpaceMutationEffect eval_apply_space_addition(
                 .emit_result = true,
             };
     }
-    /* A row static-import! loaded is static data. */
-    Atom *static_refusal = petta_static_rows_refusal(
+    /* An atom static-import! loaded is static data. */
+    Atom *static_refusal = petta_static_atoms_refusal(
         arena, target, payload, "assertz");
     if (static_refusal)
         return (EvalSpaceMutationEffect){
             .error = static_refusal,
+            .emit_result = true,
+        };
+    if (__builtin_expect(eval_diag_write_refused(
+            target, EVAL_DIAG_WRITE_ADD, payload), 0))
+        return (EvalSpaceMutationEffect){
+            .error = eval_diag_write_refusal(arena, call),
             .emit_result = true,
         };
     /* Spelling through a renamed view can reach a module with its own
@@ -8688,11 +8783,16 @@ static EvalSpaceMutationEffect eval_apply_space_removal(
             return effect;
         }
     }
-    /* A row static-import! loaded is static data. */
-    Atom *static_refusal = petta_static_rows_refusal(
+    /* An atom static-import! loaded is static data. */
+    Atom *static_refusal = petta_static_atoms_refusal(
         arena, target, payload, "retract");
     if (static_refusal) {
         effect.error = static_refusal;
+        return effect;
+    }
+    if (__builtin_expect(eval_diag_write_refused(
+            target, EVAL_DIAG_WRITE_REMOVE, payload), 0)) {
+        effect.error = eval_diag_write_refusal(arena, call);
         return effect;
     }
     Atom *comparison = space_remove_compare_atom(target, arena, payload);
@@ -8732,7 +8832,13 @@ static EvalSpaceMutationEffect eval_apply_space_removal(
         return effect;
     }
 
-    AtomId remove_id = target && target->native.universe
+    /* The very term, found by its id, is equal to itself, but under HE not
+     * when it may hold a NaN, which equals nothing (interning keeps one id
+     * for one NaN's bits): there HE's own comparison in space_remove
+     * decides. */
+    AtomId remove_id = target && target->native.universe &&
+            !(language_id == CETTA_LANGUAGE_HE &&
+              atom_structural_may_have_nan(comparison))
         ? term_universe_lookup_atom_id(target->native.universe, comparison)
         : CETTA_ATOM_ID_NONE;
     for (CettaCount copy = 0u; copy < (take_copies ? take_copies : 1u);
@@ -14104,7 +14210,7 @@ typedef struct {
         Space *space;
         CettaMorkSpaceHandle *mork_bridge;
     } source;
-    /* A space match whose rows are read through the shared scan
+    /* A space match whose atoms are read through the shared scan
      * (space_match_scan), the space's native engine; otherwise through the
      * PathMap engine's indexed visit. */
     bool scanned;
@@ -14121,9 +14227,9 @@ typedef struct {
     bool gc_safe_static_branches;
     /* Set by the consumer before the preflight: it keeps each answer it
      * visits and stops at a bound (a first answer, a finite prefix), so no
-     * effect of its own runs between two rows of a match, and a match of a
-     * native space is read one row at a time, as far as the bound.  A
-     * consumer of every answer reads every row: the match's own route
+     * effect of its own runs between two atoms of a match, and a match of a
+     * native space is read one atom at a time, as far as the bound.  A
+     * consumer of every answer reads every atom: the match's own route
      * answers them. */
     bool consumer_reads_prefix;
 } DirectWalkPreflight;
@@ -14239,7 +14345,7 @@ static bool expression_may_run_relational(Space *space, Atom *root) {
     return false;
 }
 
-/* A space match the walk can read row by row: through the PathMap engine's
+/* A space match the walk can read atom by atom: through the PathMap engine's
  * indexed visit, or, for a consumer that keeps a first answer or a finite
  * prefix (READS_PREFIX), through the shared scan of a native space
  * (*OUT_SCANNED). */
@@ -14287,7 +14393,7 @@ static bool direct_outcome_walk_space_match_parts(
     }
     /* Relational may-effects compose through every wrapper.  Pulling an outer
        factor when its template may run another relation would execute that
-       relation once per row and bypass the conjunction planner. */
+       relation once per atom and bypass the conjunction planner. */
     Atom *templ = resolve_registry_refs(a, atom->expr.elems[3]);
     if (expression_may_run_relational(s, templ)) {
         return false;
@@ -14451,56 +14557,56 @@ static bool direct_outcome_walk_space_superpose_emit_branch(
     return keep_going;
 }
 
-static bool direct_outcome_walk_space_superpose_row(
-    Arena *row_arena, Atom *row, const Bindings *env, void *ctx) {
+static bool direct_outcome_walk_space_superpose_atom(
+    Arena *atom_arena, Atom *atom, const Bindings *env, void *ctx) {
     DirectWalkSpaceSuperposeCtx *superpose = ctx;
-    (void)row_arena;
+    (void)atom_arena;
     (void)env;
 
-    if (!superpose || !row || superpose->walk->stopped)
+    if (!superpose || !atom || superpose->walk->stopped)
         return false;
     /* `collapse` retains producer errors only when there is no ordinary
-       producer value.  Delay them until that fact is known; ordinary rows
+       producer value.  Delay them until that fact is known; ordinary atoms
        may be evaluated immediately because the admitted get-atoms cursor is
        an immutable snapshot. */
-    if (atom_is_error(row)) {
-        result_set_add(&superpose->source_errors, row);
+    if (atom_is_error(atom)) {
+        result_set_add(&superpose->source_errors, atom);
         return true;
     }
     superpose->has_non_error_source = true;
     return direct_outcome_walk_space_superpose_emit_branch(
-        superpose, row);
+        superpose, atom);
 }
 
-static bool direct_outcome_walk_mork_row(const Bindings *bindings, void *ctx) {
+static bool direct_outcome_walk_mork_atom(const Bindings *bindings, void *ctx) {
     DirectWalkMorkCtx *mork = ctx;
     if (mork->walk->stopped)
         return false;
 
     Bindings empty;
     bindings_init(&empty);
-    Atom *row = bindings_apply_if_vars(bindings, mork->arena, mork->templ);
+    Atom *atom = bindings_apply_if_vars(bindings, mork->arena, mork->templ);
     OutcomeSet inner;
     outcome_set_init(&inner);
-    eval_for_caller(mork->space, mork->arena, NULL, row, mork->fuel,
+    eval_for_caller(mork->space, mork->arena, NULL, atom, mork->fuel,
                     &empty, false, &inner);
     bool keep_going = direct_outcome_walk_visit_inner(mork->walk, mork->arena, &inner);
     outcome_set_free(&inner);
     return keep_going;
 }
 
-static bool direct_outcome_walk_space_match_row(
+static bool direct_outcome_walk_space_match_atom(
     const Bindings *bindings, void *ctx) {
     DirectWalkSpaceMatchCtx *match = ctx;
     OutcomeSet inner;
 
     if (match->walk->stopped)
         return false;
-    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PATHMAP_PULL_MATCH_ROW);
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PATHMAP_PULL_MATCH_SOLUTION);
     outcome_set_init(&inner);
-    /* This is the ordinary non-preserving match law: apply the row bindings
+    /* This is the ordinary non-preserving match law: apply the atom bindings
        while evaluating the template, then expose exactly the resulting atom
-       bag to the consumer.  The row itself is never materialized as an
+       bag to the consumer.  The atom itself is never materialized as an
        intermediate Outcome in the enclosing match. */
     eval_for_caller(match->space, match->arena, NULL, match->templ,
                     match->fuel, bindings, false, &inner);
@@ -14552,7 +14658,7 @@ static bool direct_outcome_walk_space_match(
     SpaceMatchPullVisitResult indexed_result =
         space_match_backend_try_visit_bindings_indexed(
             match_space, a, pattern,
-            direct_outcome_walk_space_match_row, &match);
+            direct_outcome_walk_space_match_atom, &match);
     if (indexed_result == SPACE_MATCH_PULL_VISIT_COMPLETE || walk.stopped)
         return true;
 
@@ -14572,7 +14678,7 @@ static bool direct_outcome_walk_space_match(
     }
 
     /* The relation-sensitive index rejected the fragment before opening a
-       cursor (for example, a relevant stored wildcard/non-ground row).  The
+       cursor (for example, a relevant stored wildcard/non-ground atom).  The
        ordinary evaluator remains the semantic oracle and is safe to run
        because the pull visitor has observed no prefix. */
     OutcomeSet inner;
@@ -14583,21 +14689,21 @@ static bool direct_outcome_walk_space_match(
     return walk.stopped || ok;
 }
 
-static bool direct_outcome_walk_space_atoms_row(Atom *atom, void *ctx) {
+static bool direct_outcome_walk_space_atoms_visit(Atom *atom, void *ctx) {
     DirectWalkSpaceAtomsCtx *atoms = ctx;
     Bindings empty;
     Atom *item;
 
     if (!atoms || !atoms->walk || atoms->walk->stopped || !atom)
         return false;
-    /* A consumer may change resource redirects between rows. Each callback
+    /* A consumer may change resource redirects between atoms. Each callback
      * therefore starts its own interpretation context; a batch snapshot may
      * share a session only while no consumer runs. */
     item = payload_rebind_resources(atoms->arena, atom);
     if (!item)
         return false;
 
-    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PATHMAP_PULL_ATOMS_ROW);
+    cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PATHMAP_PULL_ATOMS_OCCURRENCE);
     /* Compatibility lanes treat Empty as an internal no-result sentinel.
        Prime stores and streams it as ordinary data. */
     if (eval_current_language_id() != CETTA_LANGUAGE_PRIME &&
@@ -14643,7 +14749,7 @@ static bool direct_outcome_walk_space_atoms(
     arena_set_runtime_kind(&scratch, CETTA_ARENA_RUNTIME_KIND_SCRATCH);
     cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PATHMAP_PULL_ATOMS_RUN);
     result = space_match_backend_try_visit_atoms_direct(
-        atoms_space, &scratch, direct_outcome_walk_space_atoms_row, &atoms);
+        atoms_space, &scratch, direct_outcome_walk_space_atoms_visit, &atoms);
     arena_free(&scratch);
 
     if (result == SPACE_MATCH_PULL_VISIT_COMPLETE || walk.stopped)
@@ -14700,7 +14806,7 @@ static bool direct_outcome_walk_space_superpose(
     };
     result_set_init(&superpose.source_errors);
     bool ok = direct_outcome_walk_space_atoms(
-        s, a, stream, fuel, direct_outcome_walk_space_superpose_row,
+        s, a, stream, fuel, direct_outcome_walk_space_superpose_atom,
         &superpose, &source_visited);
 
     if (ok && !walk.stopped && !superpose.has_non_error_source) {
@@ -14746,10 +14852,10 @@ static bool direct_outcome_walk_mork_match(Space *s, Arena *a, int fuel,
         atom_is_symbol_id(pattern->expr.elems[0], g_builtin_syms.comma)) {
         return space_match_backend_mork_visit_conjunction_direct(
             bridge, a, pattern->expr.elems + 1, pattern->expr.len - 1, NULL,
-            direct_outcome_walk_mork_row, &mork);
+            direct_outcome_walk_mork_atom, &mork);
     }
     return space_match_backend_mork_visit_bindings_direct(
-        bridge, a, pattern, direct_outcome_walk_mork_row, &mork);
+        bridge, a, pattern, direct_outcome_walk_mork_atom, &mork);
 }
 
 typedef struct {
@@ -15093,7 +15199,7 @@ static CettaCount outcome_set_visit_ordered(Arena *a, OutcomeSet *inner,
 
 /* KEEPS_ANSWERS: VISITOR only keeps the answers it visits, or stops at
  * one, so no effect of its own runs between two answers; with a DEMAND of a
- * first answer or a finite prefix, the walk reads a match's rows as far as
+ * first answer or a finite prefix, the walk reads a match's atoms as far as
  * the visitor takes them. */
 static CettaCount metta_eval_bind_visit_demand(
         Space *s, Arena *a, Atom *atom, int fuel,
@@ -19588,7 +19694,7 @@ static PreparedFoldResult prepared_map_single_result(
 }
 
 /* Map a pure numeric projection and fold its values through Number's
- * additive monoid without materializing either the key row or intermediate
+ * additive monoid without materializing either the key atom or intermediate
  * accumulator Atoms.  The scalar carrier refuses before publication on
  * overflow, non-numbers, exceptional PeTTa floats, or number kinds outside
  * its exact Int/Float fragment; the authored fold then remains authoritative
@@ -19709,7 +19815,7 @@ static PreparedFoldResult prepared_retain_top_k_by_number_single_result(
  * source occurrence, and stable selection retains exactly the occurrences
  * whose value is the language's true datum.  The Boolean observation is
  * consumed in the map's resettable nursery rather than materialized as an
- * intermediate row.  Selected source references remain private scratch data
+ * intermediate atom.  Selected source references remain private scratch data
  * until one final deep copy, so a refusal cannot expose a prefix.  The map
  * owns all difficult admission obligations (purity, unique result, revision
  * pinning and cancellation), and the ordinary existential filter remains the
@@ -21245,15 +21351,15 @@ static bool atom_is_default_add_atoms_fold_equation(Atom *atom) {
     Atom *space_arg = expr_arg(lhs, 0);
     Atom *tuple_arg = expr_arg(lhs, 1);
     Atom *unit_arg = expr_arg(rhs, 1);
-    Atom *row_var = expr_arg(rhs, 3);
+    Atom *atom_var = expr_arg(rhs, 3);
     Atom *body = expr_arg(rhs, 4);
     return atom_eq(expr_arg(rhs, 0), tuple_arg) &&
            unit_arg->kind == ATOM_EXPR && unit_arg->expr.len == 0 &&
-           row_var->kind == ATOM_VAR &&
+           atom_var->kind == ATOM_VAR &&
            expr_head_is_id(body, g_builtin_syms.add_atom) &&
            expr_nargs(body) == 2 &&
            atom_eq(expr_arg(body, 0), space_arg) &&
-           atom_eq(expr_arg(body, 1), row_var);
+           atom_eq(expr_arg(body, 1), atom_var);
 }
 
 static bool atom_is_add_atoms_equation(Atom *atom) {
@@ -21490,7 +21596,7 @@ static bool emit_add_atoms_from_evaluated_tuple(
 
     /* PeTTa equations and declarations have a second, program-owned catalog.
      * Their sequential observer is semantically visible (including an error
-     * after an earlier row was stored), so only ordinary data enters the
+     * after an earlier atom was stored), so only ordinary data enters the
      * atomic batch. */
     bool metadata = false;
     if (eval_current_language_id() == CETTA_LANGUAGE_PETTA) {
@@ -22541,7 +22647,7 @@ static Atom *he_snapshot_variable(Arena *arena, Atom *source, void *inventory) {
                                     he_snapshot_new_variable, NULL);
 }
 
-static Atom *he_snapshot_open_row(Arena *arena, Atom *source) {
+static Atom *he_snapshot_open_atom(Arena *arena, Atom *source) {
     CettaVarMap inventory;
     cetta_var_map_init(&inventory);
     Atom *opened = cetta_atom_rewrite_vars(arena, source,
@@ -22576,7 +22682,7 @@ static PettaSpaceAtomSnapshotStatus petta_space_atom_snapshot_capture(
         arena, sizeof(*items) * (size_t)own_len) : NULL;
     AtomDeepCopySession *session = atom_deep_copy_session_new_mapped(
         arena, payload_rebind_leaf, NULL);
-    const bool schematic_rows = eval_current_language_id() == CETTA_LANGUAGE_HE;
+    const bool schematic_atoms = eval_current_language_id() == CETTA_LANGUAGE_HE;
     PettaSpaceAtomSnapshotStatus status = PETTA_SPACE_ATOM_SNAPSHOT_OK;
     /* A listing answers a bag, in a priority space as in any other: its
      * atoms by position. */
@@ -22592,8 +22698,8 @@ static PettaSpaceAtomSnapshotStatus petta_space_atom_snapshot_capture(
         /* Each HE retrieval opens the full identity inventory apart, with
          * source spellings retained. Fresh global identities need no printed
          * activation suffix and keep different source frames distinct. */
-        if (items[index] && schematic_rows && atom_has_vars(items[index]))
-            items[index] = he_snapshot_open_row(arena, items[index]);
+        if (items[index] && schematic_atoms && atom_has_vars(items[index]))
+            items[index] = he_snapshot_open_atom(arena, items[index]);
         if (!items[index]) {
             status = PETTA_SPACE_ATOM_SNAPSHOT_OUT_OF_MEMORY;
             break;
@@ -23860,12 +23966,12 @@ static __attribute__((noinline, cold)) Atom *runtime_stats_inventory_atom(
 static bool is_function_type(Atom *a) {
     /* HE uses (-> (->)) for zero-argument functions, so a valid function type
        can have just the arrow head plus a return type.
-       Determinism-annotated arrows (`-[mode]->`) are
-       deliberately NOT function types here: in the reference, runtime
-       callability is decided by a head's equations, and a mode arrow on a
-       equationless head declares a CONSTRUCTOR's field types (the chainer
-       types `:` and its record heads this way).  The relational machine
-       recognizes mode arrows itself, gated on live equations. */
+       Determinism-annotated arrows (`-[mode]->`) are not function types: in
+       every PeTTa profile they are ordinary data that type no call and hold
+       no argument (tests/petta/typing_forms_stay_data.metta), so a head's
+       calls are typed by its plain arrows alone (petta_type_call_plan), and
+       its equations decide whether it is callable.  Upstream's typed line,
+       which gives mode arrows meaning, is not a contract CeTTa runs. */
     return he_type_call_open(a, NULL);
 }
 
@@ -28014,8 +28120,24 @@ static bool eval_transform_head(SymbolId head, CettaExprLen arity) {
         cetta_transform_native_call_head(head, arity);
 }
 
+/* CETTA_TRANSFORM_NATIVE=0: the native transform declines every call, so a
+ * transform runs as the program's own equations write it.  The routes that
+ * run the transform libraries written in MeTTa set it: under an extended
+ * profile, whose signature runs transform natively, the libraries' calls
+ * would otherwise be the native's. */
+static bool eval_transform_native_declined(void) {
+    static _Thread_local int declined = -1;
+    if (declined < 0) {
+        const char *setting = getenv("CETTA_TRANSFORM_NATIVE");
+        declined = setting && strcmp(setting, "0") == 0;
+    }
+    return declined != 0;
+}
+
 static bool eval_transform_native_admitted(Space *s,
                                            CettaTransformDialect dialect) {
+    if (eval_transform_native_declined())
+        return false;
     if (eval_transform_in_profile_signature(dialect))
         return true;
     if (!g_library_context)
@@ -28108,7 +28230,7 @@ static bool eval_transform_prepare_take(void *context, Atom *space_ref,
     payload = payload ? petta_flatten_closed_open_cons(a, payload) : NULL;
     /* The prepared selection publishes past remove-atom's contract
      * (eval_apply_space_removal), so it is offered only where that contract
-     * admits the removal: a head seal the writer does not hold, or rows a
+     * admits the removal: a head seal the writer does not hold, or atoms a
      * static import loaded, keep the ordinary take, which refuses as
      * remove-atom does. */
     const char *seal_reason = NULL;
@@ -28116,7 +28238,7 @@ static bool eval_transform_prepare_take(void *context, Atom *space_ref,
         (space_theory_any_head_authority_seals_active() &&
          !space_theory_atom_check_head_seal(
              target, payload, g_authorized_head_seal_facet, &seal_reason)) ||
-        petta_static_rows_met(target, payload))
+        petta_static_atoms_met(target, payload))
         return false;
     Atom *comparison = payload
         ? space_remove_compare_atom(target, a, payload) : NULL;
@@ -28217,7 +28339,7 @@ static Atom *eval_transform_admit_add(void *context, Atom *space_ref,
      * name holds as it is (not through MORK's namespace, no name import-as!
      * gave, no view linked into it), no head seal in force, and in PeTTa an
      * atom that is no variable, no definition, no cyclic term and no static
-     * row.  Anything else is asked as the contract asks it, below. */
+     * atom.  Anything else is asked as the contract asks it, below. */
     Space *named = NULL;
     if (!space_theory_any_head_authority_seals_active() &&
         (petta ? eval_transform_resolve_space(context, space_ref, &named)
@@ -28228,7 +28350,7 @@ static Atom *eval_transform_admit_add(void *context, Atom *space_ref,
         (!petta ||
          (atom->kind == ATOM_EXPR && !petta_program_is_equation(atom) &&
           !atom_structural_has_rational(atom) &&
-          !petta_static_rows_met(named, atom))))
+          !petta_static_atoms_met(named, atom))))
         return NULL;
     Atom *call = atom_expr3(a, atom_symbol_id(a, g_builtin_syms.add_atom),
                             space_ref, atom);
@@ -28280,7 +28402,7 @@ static Atom *eval_transform_admit_add(void *context, Atom *space_ref,
     if (space_theory_any_head_authority_seals_active() &&
         (refusal = eval_check_head_seal_slow(target, a, call, payload)))
         return refusal;
-    if ((refusal = petta_static_rows_refusal(a, target, payload, "assertz")))
+    if ((refusal = petta_static_atoms_refusal(a, target, payload, "assertz")))
         return refusal;
     if (petta && atom_structural_has_rational(payload)) {
         refusal = petta_semantics_cyclic_term_error(a, "system", "assertz", 1);
@@ -28294,6 +28416,219 @@ static Atom *eval_transform_admit_add(void *context, Atom *space_ref,
         petta_eval_raise(refusal);
         return refusal;
     }
+    return NULL;
+}
+
+/* The refusal (remove-atom SPACE ATOM) answers, decided before anything is
+ * removed, as eval_space_mutation_contract_kind and eval_apply_space_removal
+ * decide it, in their order: a firing asks it of every atom it takes before
+ * it takes any (transform_core.h, admit_take), so a refused take changes
+ * nothing.  A refusal is answered, and raised in PeTTa, as the removal would
+ * answer and raise it.  NULL where the contract admits the removal as far as
+ * is known before removing: a removal the MORK route makes, a space PeTTa
+ * names into being, and a failure as the removal is made (an atom that
+ * cannot be made data, an attached store that cannot be made ready, an
+ * allocation, a copy gone since the firing's validation) are decided when
+ * the removal is made, and the commit then restores what it took. */
+static Atom *eval_transform_admit_take(void *context, Atom *space_ref,
+                                       Atom *atom) {
+    EvalLibraryHost *host = context;
+    Arena *a = host->arena;
+    bool petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+    /* Where nothing can refuse the removal it is admitted unasked: no head
+     * seal in force, in PeTTa no static atoms in the session, and a space
+     * the name holds as it is (no name import-as! gave, not through MORK's
+     * namespace).  Anything else is asked as the contract asks it, below. */
+    Space *named = NULL;
+    if (!space_theory_any_head_authority_seals_active() &&
+        !(petta && g_library_context &&
+          g_library_context->petta_static_imports) &&
+        (petta ? eval_transform_resolve_space(context, space_ref, &named)
+               : eval_transform_resolve_space_he(context, space_ref, &named)) &&
+        named && !named->renamed_view &&
+        named->match_backend.kind != SPACE_ENGINE_MORK &&
+        space_mutation_target(named)->match_backend.kind != SPACE_ENGINE_MORK)
+        return NULL;
+    Atom *call = atom_expr3(a, atom_symbol_id(a, g_builtin_syms.remove_atom),
+                            space_ref, atom);
+    Bindings empty;
+    bindings_init(&empty);
+    Atom *payload = prime_need_persist_data(a, atom, &empty);
+    payload = payload ? petta_flatten_closed_open_cons(a, payload) : NULL;
+    if (!call || !payload)
+        return NULL;
+    if (generic_mork_handle_sugar_allowed(host->root, a, space_ref, host->fuel))
+        return NULL;
+    Atom *refusal = guard_mork_handle_syntax(
+        host->root, a, call, space_ref, host->fuel, "remove-atom",
+        "mork:remove-atom");
+    if (refusal)
+        return refusal;
+    Space *target = resolve_single_space_arg_write_spelled(
+        host->root, a, space_ref, host->fuel, &payload);
+    if (!target) {
+        if (petta && space_ref->kind == ATOM_SYMBOL &&
+            !registry_lookup_id(g_registry, space_ref->sym_id))
+            return NULL;
+        if (petta) {
+            refusal = petta_semantics_space_write_error(a, space_ref, payload,
+                                                        true);
+            petta_eval_raise(refusal);
+            return refusal;
+        }
+        return space_arg_error(
+            a, call, "remove-atom expects a space as the first argument");
+    }
+    refusal = guard_mork_space_syntax(a, call, target, "remove-atom",
+                                      "mork:remove-atom");
+    if (refusal)
+        return refusal;
+    if (target->renamed_view) {
+        refusal = eval_import_as_write_refusal(target, a, call, payload, true);
+        if (refusal)
+            return refusal;
+    }
+    target = eval_write_target_spelled(target, a, &payload);
+    if (!target)
+        return NULL;
+    if (space_theory_any_head_authority_seals_active() &&
+        (refusal = eval_check_head_seal_slow(target, a, call, payload)))
+        return refusal;
+    return petta_static_atoms_refusal(a, target, payload, "retract");
+}
+
+/* The refusal the atoms a firing makes into SPACE answer together, decided
+ * before anything is taken (transform_core.h, admit_makes): a map space
+ * holds one atom for each key, so under its refuse policy a make is refused
+ * where another atom holds its key once the firing's takes from the map
+ * have left it and the atoms made before it have come (space_admits_firing).
+ * The refusal is the one add-atom answers for that make, (Error (add-atom
+ * SPACE ATOM) DuplicateKey).  NULL where every make is admitted, and where
+ * SPACE is not the space the name holds as it is (a view, MORK's namespace),
+ * whose writes decide.  EFFECTS receives what a map or a set does with each
+ * admitted make: holds it already, or (a map's replace) puts it in the place
+ * of the atom that held its key. */
+static Atom *eval_transform_admit_makes(void *context, Atom *space_ref,
+                                        Atom *const *made, size_t made_count,
+                                        const CettaTransformTake *takes,
+                                        size_t take_count,
+                                        CettaTransformMake *effects) {
+    EvalLibraryHost *host = context;
+    Arena *a = host->arena;
+    bool petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+    Space *named = NULL;
+    if (made_count == 0u ||
+        !(petta ? eval_transform_resolve_space(context, space_ref, &named)
+                : eval_transform_resolve_space_he(context, space_ref, &named)) ||
+        !named || named->renamed_view || eval_space_links_import_as_views(named) ||
+        named->match_backend.kind == SPACE_ENGINE_MORK)
+        return NULL;
+    Space *map = space_mutation_target(named);
+    if (!map || !(space_is_map(map) || space_is_set(map)) || !map->native.universe)
+        return NULL;
+    /* Each make as the write stores it, and the atoms taken from the space. */
+    Atom **stored = arena_alloc(a, sizeof(*stored) * made_count);
+    Atom **gone = arena_alloc(a, sizeof(*gone) * (take_count ? take_count : 1u));
+    SpaceMake *foreseen = arena_alloc(a, sizeof(*foreseen) * made_count);
+    if (!stored || !gone || !foreseen)
+        return NULL;
+    Bindings empty;
+    bindings_init(&empty);
+    for (size_t i = 0u; i < made_count; i++) {
+        Atom *payload = prime_need_persist_data(a, made[i], &empty);
+        stored[i] = payload ? petta_flatten_closed_open_cons(a, payload) : NULL;
+        if (!stored[i])
+            return NULL;
+    }
+    size_t gone_count = 0u;
+    for (size_t j = 0u; j < take_count; j++)
+        if (takes[j].space && takes[j].atom &&
+            space_mutation_target(takes[j].space) == map)
+            gone[gone_count++] = takes[j].atom;
+    size_t refused = 0u;
+    if (!space_admits_firing(map, gone, gone_count, stored, made_count,
+                             foreseen, &refused)) {
+        Atom *call = atom_expr3(a, atom_symbol_id(a, g_builtin_syms.add_atom),
+                                space_ref, made[refused]);
+        return call ? space_backend_or_symbol_error(a, call, "DuplicateKey") : NULL;
+    }
+    for (size_t i = 0u; effects && i < made_count; i++) {
+        if (foreseen[i].effect == SPACE_MAKE_HOLDS) {
+            effects[i] = (CettaTransformMake){CETTA_TRANSFORM_MAKE_HOLDS, NULL};
+        } else if (foreseen[i].effect == SPACE_MAKE_DISPLACES) {
+            Atom *held = term_universe_get_atom(map->native.universe,
+                                                foreseen[i].displaced);
+            Atom *displaced = held ? atom_deep_copy(a, held) : NULL;
+            if (displaced)
+                effects[i] = (CettaTransformMake){CETTA_TRANSFORM_MAKE_DISPLACES,
+                                                  displaced};
+        }
+    }
+    return NULL;
+}
+
+/* (__cetta_lib_transform_admit add-atoms SPACE (ATOMS TAKES)): the same
+ * question asked by a transform library written in MeTTa, ATOMS the atoms its
+ * firing makes into SPACE in their order and TAKES its takes, each (FROM
+ * ATOM) with FROM the space it leaves.  NULL for a question of another
+ * shape, which asks nothing.  Where every make is admitted, *MAKES_OUT is
+ * what they will do, for the undo of a make refused at its write: NULL
+ * where each adds its atom, else (makes EFFECT ...), one EFFECT for each
+ * make in order: adds, holds (a map or a set holds it already), or
+ * (displaces ATOM) (a map's replace puts it in the place of ATOM). */
+static Atom *eval_transform_admit_makes_listed(EvalLibraryHost *host,
+                                               Atom *space_ref, Atom *question,
+                                               Atom **makes_out) {
+    *makes_out = NULL;
+    if (!question || question->kind != ATOM_EXPR || question->expr.len != 2u ||
+        question->expr.elems[0]->kind != ATOM_EXPR ||
+        question->expr.elems[1]->kind != ATOM_EXPR)
+        return NULL;
+    Atom *atoms = question->expr.elems[0], *listed = question->expr.elems[1];
+    bool petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+    CettaTransformTake *takes = arena_alloc(
+        host->arena, sizeof(*takes) * (listed->expr.len ? listed->expr.len : 1u));
+    if (!takes)
+        return NULL;
+    size_t take_count = 0u;
+    for (CettaExprLen i = 0u; i < listed->expr.len; i++) {
+        Atom *take = listed->expr.elems[i];
+        Space *from = NULL;
+        if (take->kind != ATOM_EXPR || take->expr.len != 2u)
+            return NULL;
+        if (petta ? eval_transform_resolve_space(host, take->expr.elems[0], &from)
+                  : eval_transform_resolve_space_he(host, take->expr.elems[0], &from))
+            takes[take_count++] = (CettaTransformTake){from, take->expr.elems[1], 1u};
+    }
+    size_t count = atoms->expr.len;
+    CettaTransformMake *effects = arena_alloc(
+        host->arena, sizeof(*effects) * (count ? count : 1u));
+    if (!effects)
+        return NULL;
+    for (size_t i = 0u; i < count; i++)
+        effects[i] = (CettaTransformMake){CETTA_TRANSFORM_MAKE_ADDS, NULL};
+    Atom *refusal = eval_transform_admit_makes(host, space_ref, atoms->expr.elems,
+                                               count, takes, take_count, effects);
+    bool adds = true;
+    for (size_t i = 0u; i < count; i++)
+        adds = adds && effects[i].effect == CETTA_TRANSFORM_MAKE_ADDS;
+    if (refusal || adds)
+        return refusal;
+    Arena *a = host->arena;
+    Atom **elems = arena_alloc(a, sizeof(*elems) * (count + 1u));
+    if (!elems || !(elems[0] = atom_symbol(a, "makes")))
+        return NULL;
+    for (size_t i = 0u; i < count; i++) {
+        const CettaTransformMake *e = &effects[i];
+        elems[i + 1u] = e->effect == CETTA_TRANSFORM_MAKE_HOLDS
+            ? atom_symbol(a, "holds")
+            : e->effect == CETTA_TRANSFORM_MAKE_DISPLACES
+            ? atom_expr2(a, atom_symbol(a, "displaces"), e->displaced)
+            : atom_symbol(a, "adds");
+        if (!elems[i + 1u])
+            return NULL;
+    }
+    *makes_out = atom_expr(a, elems, (CettaExprLen)(count + 1u));
     return NULL;
 }
 
@@ -28843,11 +29178,17 @@ static CettaTransformHost eval_transform_host(
     return (CettaTransformHost){
         .context = context,
         .dialect = dialect,
+        /* A read or take of (part:match P) reads parts where the session
+         * imported the module part. */
+        .parts = g_library_context &&
+            (g_library_context->active_mask & CETTA_LIBRARY_PART) != 0u,
         .resolve_space = he ? eval_transform_resolve_space_he
                             : eval_transform_resolve_space,
         .remove_atom = eval_transform_remove,
         .add_atom = eval_transform_add,
         .admit_add = eval_transform_admit_add,
+        .admit_take = eval_transform_admit_take,
+        .admit_makes = eval_transform_admit_makes,
         .take_atom = eval_transform_take,
         .prepare_take = eval_transform_prepare_take,
         .commit_take = eval_transform_commit_take,
@@ -28933,6 +29274,606 @@ static bool eval_transform_first_instance(
     return published;
 }
 
+bool cetta_eval_transform_admit_call(Space *space, Arena *a, Atom *head,
+                                     Atom **args, uint32_t nargs,
+                                     CettaCallOutcome *out) {
+    if (nargs != 3u || !head || head->kind != ATOM_SYMBOL || !space || !a ||
+        !out || !args || !args[0] || !args[1] || !args[2])
+        return false;
+    const char *name = symbol_bytes(g_symbols, head->sym_id);
+    if (!name || strcmp(name, "__cetta_lib_transform_admit") != 0)
+        return false;
+    bool add = atom_is_symbol_id(args[0], g_builtin_syms.add_atom);
+    const char *op = args[0]->kind == ATOM_SYMBOL
+        ? symbol_bytes(g_symbols, args[0]->sym_id) : NULL;
+    bool adds = !add && op && strcmp(op, "add-atoms") == 0;
+    if (!add && !adds && !atom_is_symbol_id(args[0], g_builtin_syms.remove_atom))
+        return false;
+    EvalLibraryHost host = {.root = space, .arena = a, .fuel = -1,
+                            .refusal = "TransformMutationRefused"};
+    Atom *makes = NULL;
+    Atom *refusal = adds ? eval_transform_admit_makes_listed(&host, args[1], args[2], &makes)
+        : add ? eval_transform_admit_add(&host, args[1], args[2])
+              : eval_transform_admit_take(&host, args[1], args[2]);
+    /* A refusal PeTTa raises is raised by the call; one it answers, and
+     * every refusal in HE, is the call's value.  PeTTa's add-atom raises a
+     * key a map holds already, so the question of a firing's makes raises
+     * it as the write would. */
+    Atom *raised = petta_eval_take_raise();
+    if (!raised && adds && refusal &&
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA)
+        raised = refusal;
+    if (raised)
+        *out = cetta_call_raised(raised);
+    else
+        *out = cetta_call_completed_value(refusal ? refusal
+                                          : makes ? makes : atom_unit(a));
+    return true;
+}
+
+/* ── The module part (lib/part.metta) ──────────────────────────────────────
+ * (__cetta_lib_part OP ARGS...) is the part: operation OP of a session that
+ * imported the module.  Terms are read in the term universe of the space
+ * that evaluates the call, by the primitives of term_parts.h and
+ * space_parts.h; answers are copies in the call's arena.
+ *
+ * A path is a list of positions counted as index-atom counts an
+ * expression's elements: 1 is the first element after the head, and the
+ * head, at 0, is no part.  term_parts.h numbers ports, the elements after
+ * the head, from 0: position K is port K - 1.  A path that does not exist,
+ * or that steps into a part the universe keeps whole, answers an error
+ * value. */
+
+typedef struct {
+    Space *space;
+    Arena *arena;
+    TermUniverse *universe;
+    const char *op;
+    Atom **args;            /* the operands, after the operation's name */
+    uint32_t nargs;
+} EvalPartCall;
+
+/* (Error (part:OP OPERANDS...) REASON). */
+static Atom *eval_part_error(const EvalPartCall *call, const char *reason) {
+    Arena *a = call->arena;
+    size_t len = strlen(call->op) + 6u;
+    char *name = arena_alloc(a, len);
+    Atom **elems = arena_alloc(a, sizeof(*elems) * ((size_t)call->nargs + 1u));
+    if (!name || !elems)
+        return NULL;
+    snprintf(name, len, "part:%s", call->op);
+    elems[0] = atom_symbol(a, name);
+    for (uint32_t i = 0u; i < call->nargs; i++)
+        elems[i + 1u] = call->args[i];
+    Atom *called = atom_expr(a, elems, (CettaExprLen)call->nargs + 1u);
+    return called ? atom_error(a, called, atom_string(a, reason)) : NULL;
+}
+
+typedef enum {
+    EVAL_PART_PATH_READ = 0,
+    EVAL_PART_PATH_MALFORMED, /* no list of integers */
+    EVAL_PART_PATH_NONE,      /* a position below 1: a head, or nothing */
+    EVAL_PART_PATH_STORAGE,
+} EvalPartPathRead;
+
+/* PATH, a list of positions, as the ports term_parts.h reads. */
+static EvalPartPathRead eval_part_path_read(Arena *a, Atom *path,
+                                            CettaPartPath *out) {
+    *out = (CettaPartPath){NULL, 0u};
+    if (!path || path->kind != ATOM_EXPR)
+        return EVAL_PART_PATH_MALFORMED;
+    CettaExprLen len = path->expr.len;
+    CettaExprIndex *ports = len ? arena_alloc(a, sizeof(*ports) * len) : NULL;
+    if (len && !ports)
+        return EVAL_PART_PATH_STORAGE;
+    EvalPartPathRead read = EVAL_PART_PATH_READ;
+    for (CettaExprLen i = 0u; i < len; i++) {
+        Atom *position = path->expr.elems[i];
+        if (!position || position->kind != ATOM_GROUNDED ||
+            position->ground.gkind != GV_INT)
+            return EVAL_PART_PATH_MALFORMED;
+        if (position->ground.ival < 1)
+            read = EVAL_PART_PATH_NONE;
+        else
+            ports[i] = (CettaExprIndex)(position->ground.ival - 1);
+    }
+    *out = (CettaPartPath){ports, (size_t)len};
+    return read;
+}
+
+/* The answer a refused read or edit gives. */
+static Atom *eval_part_refused(const EvalPartCall *call, EvalPartPathRead read,
+                               CettaPartStatus status) {
+    if (read == EVAL_PART_PATH_MALFORMED)
+        return eval_part_error(call, "a path is a list of positions");
+    if (read == EVAL_PART_PATH_NONE || status == CETTA_PART_ABSENT)
+        return eval_part_error(call, "no part at the path");
+    if (status == CETTA_PART_WHOLE)
+        return eval_part_error(call, strcmp(call->op, "at") == 0
+            ? "the path steps into a part kept whole"
+            : "the path steps into a part kept whole, or the edit would make one");
+    return eval_part_error(call, "the part could not be stored");
+}
+
+static Atom *eval_part_copy(const EvalPartCall *call, AtomId id) {
+    Atom *answer = term_universe_copy_atom(call->universe, call->arena, id);
+    return answer ? answer : eval_part_error(call, "the part could not be read");
+}
+
+/* (part:at A PATH): the part of A at PATH. */
+static Atom *eval_part_at(const EvalPartCall *call) {
+    if (call->nargs != 2u)
+        return eval_part_error(call, "wrong number of arguments");
+    CettaPartPath path;
+    EvalPartPathRead read = eval_part_path_read(call->arena, call->args[1], &path);
+    if (read != EVAL_PART_PATH_READ)
+        return eval_part_refused(call, read, CETTA_PART_OK);
+    AtomId term = term_universe_store_atom_id(call->universe, NULL, call->args[0]);
+    AtomId part = CETTA_ATOM_ID_NONE;
+    CettaPartStatus status = term == CETTA_ATOM_ID_NONE ? CETTA_PART_STORAGE
+        : cetta_part_at(call->universe, term, path, &part);
+    return status == CETTA_PART_OK ? eval_part_copy(call, part)
+                                   : eval_part_refused(call, read, status);
+}
+
+/* (part:replace A PATH X): A with X at PATH, everything else shared. */
+static Atom *eval_part_replace(const EvalPartCall *call) {
+    if (call->nargs != 3u)
+        return eval_part_error(call, "wrong number of arguments");
+    CettaPartPath path;
+    EvalPartPathRead read = eval_part_path_read(call->arena, call->args[1], &path);
+    if (read != EVAL_PART_PATH_READ)
+        return eval_part_refused(call, read, CETTA_PART_OK);
+    AtomId term = term_universe_store_atom_id(call->universe, NULL, call->args[0]);
+    AtomId replacement =
+        term_universe_store_atom_id(call->universe, NULL, call->args[2]);
+    AtomId version = CETTA_ATOM_ID_NONE;
+    CettaPartStatus status =
+        term == CETTA_ATOM_ID_NONE || replacement == CETTA_ATOM_ID_NONE
+        ? CETTA_PART_STORAGE
+        : cetta_part_edit(call->universe, term, path, replacement, &version);
+    return status == CETTA_PART_OK ? eval_part_copy(call, version)
+                                   : eval_part_refused(call, read, status);
+}
+
+/* (part:count A X): how many paths lead from A to a part the dialect's
+ * equality holds equal to X, counted over shared parts, never enumerated. */
+static Atom *eval_part_count(const EvalPartCall *call) {
+    if (call->nargs != 2u)
+        return eval_part_error(call, "wrong number of arguments");
+    AtomId term = term_universe_store_atom_id(call->universe, NULL, call->args[0]);
+    AtomId part = term_universe_store_atom_id(call->universe, NULL, call->args[1]);
+    CettaPartPathCount count = {0u, false};
+    if (term == CETTA_ATOM_ID_NONE || part == CETTA_ATOM_ID_NONE ||
+        !cetta_part_path_count_equal(
+            call->universe, cetta_term_equality_of(eval_current_language_id()),
+            term, part, &count))
+        return eval_part_error(call, "the paths could not be counted");
+    if (count.overflow)
+        return eval_part_error(call, "more paths than 64 bits count");
+    if (count.paths <= (uint64_t)INT64_MAX)
+        return atom_int(call->arena, (int64_t)count.paths);
+    char digits[24];
+    snprintf(digits, sizeof(digits), "%" PRIu64, count.paths);
+    return atom_bigint(call->arena, digits);
+}
+
+/* (part:containing SPACE X): the atoms of SPACE's own occurrences that
+ * reach a part the dialect's equality holds equal to X, X itself included,
+ * one for each occurrence, in the occurrences' order (space_parts.h). */
+static Atom *eval_part_containing(const EvalPartCall *call) {
+    if (call->nargs != 2u)
+        return eval_part_error(call, "wrong number of arguments");
+    EvalLibraryHost host = {.root = call->space, .arena = call->arena,
+                            .fuel = -1, .refusal = "PartRefused"};
+    Space *target = NULL;
+    bool petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+    if (!(petta ? eval_transform_resolve_space(&host, call->args[0], &target)
+                : eval_transform_resolve_space_he(&host, call->args[0], &target)))
+        return eval_part_error(call, "expects a space");
+    TermUniverse *universe = target ? target->native.universe : NULL;
+    if (!universe)
+        return atom_unit(call->arena); /* an empty location holds nothing */
+    term_universe_collection_inhibit_enter(universe);
+    AtomId part = term_universe_store_atom_id(universe, NULL, call->args[1]);
+    CettaIndex *positions = NULL;
+    CettaCount count = 0u;
+    bool found = part != CETTA_ATOM_ID_NONE &&
+        space_containing_equal(
+            target, cetta_term_equality_of(eval_current_language_id()), part,
+            &positions, &count);
+    Atom *answer = NULL;
+    if (found) {
+        Atom **atoms = arena_alloc(call->arena, sizeof(*atoms) * (count ? count : 1u));
+        bool copied = atoms != NULL;
+        for (CettaCount i = 0u; copied && i < count; i++) {
+            Atom *stored = space_get_at64(target, positions[i]);
+            atoms[i] = stored ? atom_deep_copy(call->arena, stored) : NULL;
+            copied = atoms[i] != NULL;
+        }
+        answer = !copied ? NULL
+            : count ? atom_expr(call->arena, atoms, (CettaExprLen)count)
+                    : atom_unit(call->arena);
+    }
+    free(positions);
+    term_universe_collection_inhibit_leave(universe);
+    return answer ? answer
+                  : eval_part_error(call, "the occurrences could not be read");
+}
+
+/* (__cetta_lib_part parts A): every part of A with its path, (PATH PART),
+ * in preorder: A itself at the empty path first, then each element after
+ * the head, its parts in turn.  A part held at several paths is listed at
+ * each.  (__cetta_lib_part parts A HEAD) lists each as (HEAD PATH PART): a
+ * library whose dialect evaluates the values superpose gives (HE's) names
+ * a constructor that keeps them data, since a part may be a call.  The
+ * written transform libraries read parts by it, and meet only those of
+ * which (__cetta_lib_part ground PART) is True: the parts that hold no
+ * variable, all a one-way match may meet (transform_core.h, parts).  The
+ * answer is the part's flag, where a walk of the part written in HE would
+ * take a subterm headed by Error for an error and answer that. */
+typedef struct {
+    AtomId node;
+    const CettaTermHdr *header;
+    CettaExprLen ports;
+    CettaExprIndex next;
+} EvalPartFrame;
+
+static Atom *eval_part_parts(const EvalPartCall *call) {
+    if (call->nargs != 1u && call->nargs != 2u)
+        return eval_part_error(call, "wrong number of arguments");
+    Atom *head = call->nargs == 2u ? call->args[1] : NULL;
+    TermUniverse *u = call->universe;
+    Arena *a = call->arena;
+    AtomId root = term_universe_store_atom_id(u, NULL, call->args[0]);
+    if (root == CETTA_ATOM_ID_NONE)
+        return eval_part_error(call, "the parts could not be read");
+    Atom **items = NULL;
+    size_t len = 0u, cap = 0u;
+    EvalPartFrame *stack = NULL;
+    Atom **positions = NULL;
+    size_t depth = 0u, stack_cap = 0u;
+    bool ok = true;
+    AtomId node = root;
+    for (;;) {
+        /* Emit NODE at the path of the frames above it. */
+        Atom *path = depth ? atom_expr(a, positions, (CettaExprLen)depth)
+                           : atom_unit(a);
+        Atom *part = path ? term_universe_copy_atom(u, a, node) : NULL;
+        Atom *pair = !part ? NULL
+            : head ? atom_expr3(a, head, path, part) : atom_expr2(a, path, part);
+        if (!pair) { ok = false; break; }
+        if (len == cap) {
+            size_t next = cap ? cap * 2u : 16u;
+            Atom **grown = realloc(items, next * sizeof(*grown));
+            if (!grown) { ok = false; break; }
+            items = grown;
+            cap = next;
+        }
+        items[len++] = pair;
+        const CettaTermHdr *header = NULL;
+        CettaExprLen ports = 0u;
+        if (cetta_part_node_ports(u, node, &header, &ports) && ports != 0u) {
+            if (depth == stack_cap) {
+                size_t next = stack_cap ? stack_cap * 2u : 16u;
+                EvalPartFrame *grown = realloc(stack, next * sizeof(*grown));
+                Atom **grown_positions = grown
+                    ? realloc(positions, next * sizeof(*grown_positions)) : NULL;
+                if (grown)
+                    stack = grown;
+                if (!grown || !grown_positions) { ok = false; break; }
+                positions = grown_positions;
+                stack_cap = next;
+            }
+            stack[depth] = (EvalPartFrame){node, header, ports, 0u};
+            positions[depth] = NULL;
+            depth++;
+        }
+        /* The next port of the deepest frame with one left. */
+        while (depth > 0u && stack[depth - 1u].next == stack[depth - 1u].ports)
+            depth--;
+        if (depth == 0u)
+            break;
+        EvalPartFrame *frame = &stack[depth - 1u];
+        CettaExprIndex port = frame->next++;
+        positions[depth - 1u] = atom_int(a, (int64_t)port + 1);
+        node = cetta_part_port_child(u, frame->header, port);
+        if (!positions[depth - 1u] || node == CETTA_ATOM_ID_NONE) { ok = false; break; }
+    }
+    Atom *answer = !ok ? NULL : len ? atom_expr(a, items, (CettaExprLen)len)
+                                    : atom_unit(a);
+    free(items);
+    free(stack);
+    free(positions);
+    return answer ? answer : eval_part_error(call, "the parts could not be read");
+}
+
+/* (__cetta_lib_part edit-all EDITS): the takes of parts a firing of a
+ * transform library written in MeTTa writes, after its admissions and its
+ * other takes.  Each of EDITS is (SPACE ATOM SKIP ((PATH MADE) ...)): the
+ * occurrence of SPACE's own (not read from a module it imports) that is, by
+ * position, the first to hold ATOM after SKIP others is edited where it
+ * stands, each PATH filled by its MADE, in one batch (space_edit_occurrence),
+ * as the native transform writes them.  One the space refuses at its write
+ * undoes the edits before it, newest first, by what each write did, as the
+ * native transform undoes them, and the answer is (PartEditRefused WHY);
+ * where a space refuses a step of that undo in turn, the answer is
+ * (TransformUndoIncomplete (PartEditRefused WHY) (lost ENTRY ...) (left
+ * ENTRY ...)), each ENTRY (SPACE ATOM COPIES): the atoms not put back, and
+ * the versions not taken away.  Otherwise the answer is ().
+ * (__cetta_lib_part admit-edits EDITS) asks it first, writing nothing: each
+ * edit has an occurrence of its own, the K-th edit of an atom in a space
+ * the K-th, and its batch applies. */
+typedef struct {
+    Space *target;
+    Atom *space_ref, *atom, *version, *displaced;
+    CettaIndex position;
+    AtomId held, written;
+    SpaceReplaceResult result;
+    SpaceMake make;
+} EvalPartEdit;
+
+static Atom *eval_part_edit_refused(Arena *a, const char *why) {
+    Atom *reason[2] = {atom_symbol(a, "PartEditRefused"), atom_symbol(a, why)};
+    return reason[0] && reason[1] ? atom_expr(a, reason, 2u) : NULL;
+}
+
+/* (NAME (SPACE ATOM 1) ...) of the LEN atoms noted. */
+static Atom *eval_part_undone_list(Arena *a, const char *name, Atom **space_refs,
+                                   Atom **atoms, size_t len) {
+    Atom **elems = arena_alloc(a, sizeof(*elems) * (len + 1u));
+    if (!elems || !(elems[0] = atom_symbol(a, name)))
+        return NULL;
+    for (size_t i = 0u; i < len; i++)
+        if (!(elems[i + 1u] = atom_expr3(a, space_refs[i], atoms[i],
+                                          atom_int(a, 1))))
+            return NULL;
+    return atom_expr(a, elems, (CettaExprLen)(len + 1u));
+}
+
+static Atom *eval_part_edit_all(const EvalPartCall *call, bool write) {
+    if (call->nargs != 1u || call->args[0]->kind != ATOM_EXPR)
+        return eval_part_error(call, "wrong number of arguments");
+    Arena *a = call->arena;
+    Atom *listed = call->args[0];
+    EvalLibraryHost host = {.root = call->space, .arena = a, .fuel = -1,
+                            .refusal = "TransformMutationRefused"};
+    bool petta = eval_current_language_id() == CETTA_LANGUAGE_PETTA;
+    EvalPartEdit *done = arena_alloc(a, sizeof(*done) * (listed->expr.len + 1u));
+    if (!done)
+        return NULL;
+    const char *why = NULL;
+    size_t count = 0u;
+    for (CettaExprLen e = 0u; !why && e < listed->expr.len; e++) {
+        Atom *edit = listed->expr.elems[e];
+        Space *space = NULL;
+        if (edit->kind != ATOM_EXPR || edit->expr.len != 4u ||
+            edit->expr.elems[2]->kind != ATOM_GROUNDED ||
+            edit->expr.elems[2]->ground.gkind != GV_INT ||
+            edit->expr.elems[3]->kind != ATOM_EXPR ||
+            !(petta ? eval_transform_resolve_space(&host, edit->expr.elems[0], &space)
+                    : eval_transform_resolve_space_he(&host, edit->expr.elems[0], &space)) ||
+            !space) {
+            why = "absent";
+            break;
+        }
+        EvalPartEdit *it = &done[count];
+        *it = (EvalPartEdit){.target = space_mutation_target(space),
+                             .space_ref = edit->expr.elems[0],
+                             .atom = edit->expr.elems[1],
+                             .result = SPACE_REPLACE_ERROR};
+        TermUniverse *u = it->target ? it->target->native.universe : NULL;
+        int64_t skip = edit->expr.elems[2]->ground.ival;
+        if (!write) {
+            /* Nothing written yet: the K-th edit of an atom in a space needs
+             * its K-th occurrence. */
+            skip = 0;
+            for (CettaExprLen d = 0u; d < e; d++) {
+                Atom *before = listed->expr.elems[d];
+                skip += before->kind == ATOM_EXPR && before->expr.len == 4u &&
+                    atom_eq(before->expr.elems[0], edit->expr.elems[0]) &&
+                    atom_alpha_eq(before->expr.elems[1], it->atom) ? 1 : 0;
+            }
+        }
+        bool found = false;
+        SpaceMatchScan scan;
+        CettaIndex own = it->target ? space_imported_length(it->target) : 0u;
+        if (u && space_match_scan_open(&scan, it->target, a, it->atom,
+                                       SPACE_MATCH_SCAN_INDEX_ORDER, NULL) ==
+                     SPACE_MATCH_CURSOR_READY) {
+            SpaceMatchScanOccurrence occurrence;
+            while (!found && space_match_scan_next_occurrence(&scan, &occurrence) ==
+                                 SPACE_MATCH_SCAN_OCCURRENCE) {
+                Atom *stored = space_match_scan_occurrence_stored(&scan, occurrence);
+                if (occurrence.index < own || !stored ||
+                    !atom_alpha_eq(stored, it->atom) || skip-- > 0)
+                    continue;
+                it->position = occurrence.index;
+                it->held = occurrence.id != CETTA_ATOM_ID_NONE ? occurrence.id
+                    : space_get_atom_id_at64(it->target, occurrence.index);
+                found = true;
+            }
+            space_match_scan_release(&scan);
+        }
+        Atom *parts = edit->expr.elems[3];
+        CettaPartEdit *batch = parts->expr.len
+            ? arena_alloc(a, sizeof(*batch) * parts->expr.len) : NULL;
+        CettaPartStatus status = found && (batch || !parts->expr.len)
+            ? CETTA_PART_OK : CETTA_PART_ABSENT;
+        if (u)
+            term_universe_collection_inhibit_enter(u);
+        for (CettaExprLen k = 0u; status == CETTA_PART_OK && k < parts->expr.len; k++) {
+            Atom *pair = parts->expr.elems[k];
+            if (pair->kind != ATOM_EXPR || pair->expr.len != 2u ||
+                eval_part_path_read(a, pair->expr.elems[0], &batch[k].path) !=
+                    EVAL_PART_PATH_READ ||
+                (batch[k].replacement = term_universe_store_atom_id(
+                     u, NULL, pair->expr.elems[1])) == CETTA_ATOM_ID_NONE)
+                status = CETTA_PART_ABSENT;
+        }
+        if (!write) {
+            /* Asked only: the batch built, nothing written. */
+            AtomId version = CETTA_ATOM_ID_NONE;
+            if (status == CETTA_PART_OK)
+                status = cetta_part_edit_batch(u, it->held, batch,
+                                               parts->expr.len, &version);
+            if (status != CETTA_PART_OK)
+                why = cetta_part_status_name(status);
+        } else {
+            if (status == CETTA_PART_OK &&
+                !eval_diag_write_refused(it->target, EVAL_DIAG_WRITE_EDIT,
+                                         it->atom))
+                it->result = space_edit_occurrence(it->target, it->position,
+                                                   it->held, batch,
+                                                   parts->expr.len, &status,
+                                                   &it->written, &it->make);
+            if (it->result == SPACE_REPLACE_IN_PLACE ||
+                it->result == SPACE_REPLACE_MOVED ||
+                it->result == SPACE_REPLACE_UNCHANGED) {
+                it->version = term_universe_copy_atom(u, a, it->written);
+                /* The atom the version displaced, read before anything can
+                 * collect it; without room for it, the undo removes the
+                 * version, as where the write added it. */
+                if (it->result == SPACE_REPLACE_MOVED &&
+                    it->make.effect == SPACE_MAKE_DISPLACES &&
+                    !(it->displaced = term_universe_copy_atom(
+                          u, a, it->make.displaced)))
+                    it->make = (SpaceMake){SPACE_MAKE_ADDS, CETTA_ATOM_ID_NONE};
+                count++;
+            } else {
+                why = status != CETTA_PART_OK ? cetta_part_status_name(status)
+                    : it->result == SPACE_REPLACE_STALE ? "stale" : "refused";
+            }
+        }
+        if (u)
+            term_universe_collection_inhibit_leave(u);
+    }
+    if (!why)
+        return atom_unit(a);
+    /* Undone, newest first, by what each write did (tf_edits_undo): where it
+     * stands, however the space then stores the atom, or else as a take of
+     * the version, unless the write added nothing, the displaced atom put
+     * back in its place, and a make of the atom.  PeTTa takes the one copy
+     * the write made, as its remove-atom would remove every copy. */
+    Atom **lost_spaces = arena_alloc(a, sizeof(Atom *) * (2u * count + 1u));
+    Atom **lost = arena_alloc(a, sizeof(Atom *) * (2u * count + 1u));
+    Atom **left_spaces = arena_alloc(a, sizeof(Atom *) * (count + 1u));
+    Atom **left = arena_alloc(a, sizeof(Atom *) * (count + 1u));
+    if (!lost_spaces || !lost || !left_spaces || !left)
+        return NULL;
+    size_t lost_len = 0u, left_len = 0u;
+    for (size_t e = count; e-- > 0u;) {
+        EvalPartEdit *it = &done[e];
+        if (it->result == SPACE_REPLACE_UNCHANGED)
+            continue;
+        if (it->result == SPACE_REPLACE_IN_PLACE) {
+            SpaceReplaceResult restored = space_replace_occurrence(
+                it->target, it->position, it->written, it->held);
+            if (restored == SPACE_REPLACE_IN_PLACE ||
+                restored == SPACE_REPLACE_MOVED ||
+                restored == SPACE_REPLACE_UNCHANGED)
+                continue;
+        }
+        bool moved = it->result == SPACE_REPLACE_MOVED;
+        if (moved && it->make.effect == SPACE_MAKE_DISPLACES) {
+            if (eval_transform_add(&host, it->space_ref, it->displaced)) {
+                lost_spaces[lost_len] = it->space_ref;
+                lost[lost_len++] = it->displaced;
+                if (it->version) {
+                    left_spaces[left_len] = it->space_ref;
+                    left[left_len++] = it->version;
+                }
+            }
+        } else if (it->version && (!moved || it->make.effect != SPACE_MAKE_HOLDS) &&
+                   (petta ? eval_transform_take(&host, it->space_ref, it->version, 1u)
+                          : eval_transform_remove(&host, it->space_ref, it->version))) {
+            left_spaces[left_len] = it->space_ref;
+            left[left_len++] = it->version;
+        }
+        if (eval_transform_add(&host, it->space_ref, it->atom)) {
+            lost_spaces[lost_len] = it->space_ref;
+            lost[lost_len++] = it->atom;
+        }
+    }
+    Atom *refused = eval_part_edit_refused(a, why);
+    if (!lost_len && !left_len)
+        return refused;
+    Atom *lost_list = eval_part_undone_list(a, "lost", lost_spaces, lost, lost_len);
+    Atom *left_list = eval_part_undone_list(a, "left", left_spaces, left, left_len);
+    Atom *name = atom_symbol(a, "TransformUndoIncomplete");
+    return refused && lost_list && left_list && name
+        ? atom_expr(a, (Atom *[]){name, refused, lost_list, left_list}, 4u)
+        : name;
+}
+
+static Atom *eval_part_firing_refused(Arena *a, Atom *template_atom, Atom *reason) {
+    if (reason->kind == ATOM_EXPR && reason->expr.len == 4u &&
+        atom_is_symbol(reason->expr.elems[0], "TransformUndoIncomplete")) {
+        Atom *cause = atom_error(a, template_atom, reason->expr.elems[1]);
+        Atom *elems[4] = {reason->expr.elems[0], cause, reason->expr.elems[2],
+                          reason->expr.elems[3]};
+        reason = cause ? atom_expr(a, elems, 4u) : reason;
+    }
+    return atom_error(a, template_atom, reason);
+}
+
+bool cetta_eval_part_call(Space *space, Arena *a, Atom *head, Atom **args,
+                          uint32_t nargs, CettaCallOutcome *out) {
+    if (!head || head->kind != ATOM_SYMBOL || !a || !out || (nargs && !args))
+        return false;
+    const char *name = symbol_bytes(g_symbols, head->sym_id);
+    if (!name || name[0] != '_' || strcmp(name, "__cetta_lib_part") != 0)
+        return false;
+    const char *op = nargs && args[0] && args[0]->kind == ATOM_SYMBOL
+        ? symbol_bytes(g_symbols, args[0]->sym_id) : NULL;
+    EvalPartCall call = {space, a, space ? space->native.universe : NULL,
+                         op ? op : "unknown", nargs ? args + 1 : NULL,
+                         nargs ? nargs - 1u : 0u};
+    Atom *answer = NULL;
+    if (!call.universe) {
+        answer = eval_part_error(&call, "no term universe");
+    } else {
+        term_universe_collection_inhibit_enter(call.universe);
+        answer = !op ? eval_part_error(&call, "unknown part operation")
+            : strcmp(op, "at") == 0 ? eval_part_at(&call)
+            : strcmp(op, "replace") == 0 ? eval_part_replace(&call)
+            : strcmp(op, "count") == 0 ? eval_part_count(&call)
+            : strcmp(op, "containing") == 0 ? eval_part_containing(&call)
+            : strcmp(op, "parts") == 0 ? eval_part_parts(&call)
+            : strcmp(op, "ground") == 0 && call.nargs == 1u
+                ? atom_bool(a, !atom_has_vars(call.args[0]))
+            : strcmp(op, "edit-all") == 0 ? eval_part_edit_all(&call, true)
+            : strcmp(op, "admit-edits") == 0 ? eval_part_edit_all(&call, false)
+            : strcmp(op, "on") == 0 && call.nargs == 0u ? atom_bool(a, true)
+            : strcmp(op, "refuse") == 0 && call.nargs == 2u
+                ? eval_part_firing_refused(a, call.args[0], call.args[1])
+            : eval_part_error(&call, "unknown part operation");
+        term_universe_collection_inhibit_leave(call.universe);
+    }
+    /* (__cetta_lib_part refuse TEMPLATE REASON): a library's firing refused
+     * as the native transform refuses it, (Error TEMPLATE REASON) answered in
+     * HE and raised in PeTTa; where REASON is an undo's
+     * (TransformUndoIncomplete CAUSE LOST LEFT), the error the firing met is
+     * (Error TEMPLATE CAUSE), as the native transform names it. */
+    if (answer && op && strcmp(op, "refuse") == 0 && call.nargs == 2u &&
+        eval_current_language_id() == CETTA_LANGUAGE_PETTA)
+        *out = cetta_call_raised(answer);
+    else
+        *out = answer ? cetta_call_completed_value(answer) : cetta_call_interrupted();
+    return true;
+}
+
+/* The error a firing answers is the error PeTTa raises.  A firing that
+ * could not undo all it had done answers that in place of the error it met
+ * (cetta_transform_error_undo_incomplete), which a host call may have left
+ * pending: the firing's answer is then the pending error, whatever was. */
+static void eval_transform_raise(Atom *error) {
+    if (cetta_transform_error_undo_incomplete(error))
+        petta_eval_restore_raise(error);
+    else
+        petta_eval_raise(error);
+}
+
 typedef struct {
     EvalLibraryHost context;
     CettaTransformHost host;
@@ -28990,8 +29931,12 @@ static EvalTransformProducer *eval_transform_producer_open(
         ((target->kind == ATOM_GROUNDED && (he || target->ground.gkind == GV_SPACE)) ||
          (!he && target->kind == ATOM_SYMBOL && atom_name_cstr(target)[0] == '&'));
     Atom *sources = NULL, *instance = NULL;
+    /* A transform that takes parts makes its instances, as data, into the
+     * parts it takes: its template is not protected for the caller. */
+    bool protect = producer->caller &&
+        !(producer->host.parts && cetta_transform_sources_take_parts(args[2]));
     if (!cetta_transform_prepare(&producer->source, args[2], args[3], dialect,
-            producer->caller, producer->host.evaluate_bound != NULL,
+            protect, producer->host.evaluate_bound != NULL,
             &sources, &instance, &producer->error)) {
         if (producer->error)
             return producer;
@@ -29030,6 +29975,8 @@ static CettaOwnedExecutionStep eval_transform_producer_next(void *context,
     }
     bool he = producer->host.dialect == CETTA_TRANSFORM_DIALECT_HE;
     if (step == CETTA_TRANSFORM_ERROR) {
+        if (!he && cetta_transform_error_undo_incomplete(value))
+            petta_eval_restore_raise(value);
         *returned = (CettaOwnedReturn){
             .outcome = he ? cetta_call_completed_value(value) : cetta_call_raised(value),
             .environment = &producer->environment,
@@ -29091,7 +30038,7 @@ static bool eval_try_transform_run(Space *space, Arena *arena, Atom *call,
             break;
         }
         if (returned.outcome.kind == CETTA_CALL_RAISED) {
-            petta_eval_raise(answer);
+            eval_transform_raise(answer);
             break;
         }
         Bindings frame;
@@ -29251,7 +30198,7 @@ static bool eval_try_transform_fire(Space *s, Arena *a, Atom *atom, int fuel,
             bindings_init(&empty);
             outcome_set_add(os, answer, &empty);
         } else {
-            petta_eval_raise(answer);
+            eval_transform_raise(answer);
         }
         return true;
     }
@@ -29265,7 +30212,7 @@ static bool eval_try_transform_fire(Space *s, Arena *a, Atom *atom, int fuel,
 
 static Atom *eval_closure_check_write(Arena *a, Space *space, Atom *call, Atom *fact) {
     Atom *fault = eval_check_head_seal_slow(space, a, call, fact);
-    if (!fault) fault = petta_static_rows_refusal(a, space, fact, "assertz");
+    if (!fault) fault = petta_static_atoms_refusal(a, space, fact, "assertz");
     return fault;
 }
 
@@ -31506,7 +32453,7 @@ typedef struct {
     Atom *name_key;
     /* Cache of the visible-var presentation atom (the projected-binding key).
      * These keys are query-invariant, so building them once and reusing across
-     * the per-row projection loop removes ~len atom allocations per matched row
+     * the per-atom projection loop removes ~len atom allocations per matched atom
      * (the measured match-chain projection churn).  Validated against the arena
      * the cache was built in, so a differently-arena'd reuse rebuilds safely. */
     Atom *presentation_cache;
@@ -31785,7 +32732,7 @@ static __attribute__((unused)) bool project_match_visible_bindings(Arena *a,
             continue;
         }
         /* The visible-var key is query-invariant; build it once and reuse the
-         * cached atom across matched rows (validated against this arena). */
+         * cached atom across matched atoms (validated against this arena). */
         MatchVisibleVarRef *vitem = &visible->items[i];
         Atom *visible_var;
         if (vitem->presentation_cache && vitem->presentation_arena == a) {
@@ -32339,8 +33286,8 @@ static void match_chain_note_eval_live_delta(const Arena *a,
 /* Whether running the bodies of a nested match in another order than the
  * source schedule, or reading its later legs before its earlier bodies run,
  * can change what it answers.  That holds unless every body is shown to
- * change nothing and read nothing: then each body's answers depend on its row
- * alone.  A body's syntax does not show it.  The rows' values are evaluated
+ * change nothing and read nothing: then each body's answers depend on its atom
+ * alone.  A body's syntax does not show it.  The atoms' values are evaluated
  * too (data is code: a matched (add-atom ...) runs), syntax can be rearranged
  * into calls, and a variable at a call's head runs whichever equation it
  * unifies with.  So a body is shown pure only as a ground term every one of
@@ -32350,7 +33297,7 @@ static void match_chain_note_eval_live_delta(const Arena *a,
  * which is shown pure in turn, its variables bound by its left side or a let.
  * Authored heads are decided together with the heads they call, as the
  * greatest fixed point of that graph, and kept per program.  A template,
- * before its rows are known, may hold variables away from heads. */
+ * before its atoms are known, may hold variables away from heads. */
 enum {
     MATCH_PURITY_MAX_DEPTH = 256u,
 };
@@ -32785,12 +33732,12 @@ static bool match_term_pure_in(Space *space, Atom *term, bool template_vars) {
     return pure;
 }
 
-/* A body of a match, instantiated by its row, shown pure. */
+/* A body of a match, instantiated by its atom, shown pure. */
 static bool match_body_shown_pure(Space *space, Atom *body) {
     return match_term_pure_in(space, body, false);
 }
 
-/* A match's body template, before its rows are known: each row's body may
+/* A match's body template, before its atoms are known: each atom's body may
  * yet be shown pure. */
 static bool match_template_may_be_pure(Space *space, Atom *body) {
     return match_term_pure_in(space, body, true);
@@ -32842,7 +33789,7 @@ static bool match_result_targets_any_query_space(Space *target,
 }
 
 /* A fused chain read on the condition that no body touches anything: each
- * row's body is checked before it runs, and the first one not shown pure
+ * atom's body is checked before it runs, and the first one not shown pure
  * stops the run.  Every body run until then answered and did nothing else,
  * so the caller drops those answers and runs the chain on the source
  * schedule. */
@@ -32858,7 +33805,7 @@ static void match_outcomes_truncate(OutcomeSet *os, CettaCount len) {
         os->len = len;
 }
 
-/* Run a row's body at once.  A write takes effect when it runs; a removal
+/* Run an atom's body at once.  A write takes effect when it runs; a removal
  * from a space the match reads names the stored atom by its source
  * variables.  A write to another space defers that space's secondary index
  * upkeep until the match finishes. */
@@ -32905,7 +33852,7 @@ static void match_result_apply_emit(
     if (!targets_query_space)
         (void)deferred_space_set_add(deferred_spaces, target);
     /* Substituting visible syntax does not substitute an opaque saved
-     * binding or Need reference. Keep the matched row active through
+     * binding or Need reference. Keep the matched atom active through
      * execution; only the publication boundary may discard it. */
     const Bindings *continuation_env =
         eval_current_language_id() == CETTA_LANGUAGE_PRIME ||
@@ -32925,8 +33872,8 @@ static void match_result_apply_emit(
         arena_reset(scratch, mark);
 }
 
-/* One row's body of a fused chain, run at once; with preserved bindings it
- * runs in the row's environment. */
+/* One atom's body of a fused chain, run at once; with preserved bindings it
+ * runs in the atom's environment. */
 static void match_chain_run_body(
     Space *s, Arena *a, int fuel, OutcomeSet *os,
     DeferredSpaceSet *deferred_spaces,
@@ -34165,37 +35112,37 @@ static bool petta_try_boolean_relation(
         0u, evaluated, &base, NULL, fuel, &tuples, NULL, 0u, NULL, NULL);
     bindings_free(&base);
 
-    static const bool unary_rows[2][2] = {
+    static const bool unary_atoms[2][2] = {
         {true, false},
         {false, true},
     };
-    static const bool and_rows[4][3] = {
+    static const bool and_atoms[4][3] = {
         {true, true, true},
         {true, false, false},
         {false, true, false},
         {false, false, false},
     };
-    static const bool or_rows[4][3] = {
+    static const bool or_atoms[4][3] = {
         {true, true, true},
         {true, false, true},
         {false, true, true},
         {false, false, false},
     };
-    static const bool xor_rows[4][3] = {
+    static const bool xor_atoms[4][3] = {
         {true, true, false},
         {true, false, true},
         {false, true, true},
         {false, false, false},
     };
 
-    const bool (*binary_rows)[3] = NULL;
+    const bool (*binary_atoms)[3] = NULL;
     if (expected_arity == 2u) {
         SymbolId head = call->expr.elems[0]->sym_id;
-        binary_rows = head == g_builtin_syms.op_and
-            ? and_rows
+        binary_atoms = head == g_builtin_syms.op_and
+            ? and_atoms
             : head == g_builtin_syms.op_or
-                ? or_rows
-                : xor_rows;
+                ? or_atoms
+                : xor_atoms;
     }
 
     for (CettaCount tuple_index = 0u;
@@ -34215,8 +35162,8 @@ static bool petta_try_boolean_relation(
             continue;
         }
 
-        uint32_t row_count = expected_arity == 1u ? 2u : 4u;
-        for (uint32_t row = 0u; row < row_count; row++) {
+        uint32_t atom_count = expected_arity == 1u ? 2u : 4u;
+        for (uint32_t atom_index = 0u; atom_index < atom_count; atom_index++) {
             Bindings trial;
             if (!bindings_clone(
                     &trial, &tuples.items[tuple_index].env)) {
@@ -34226,8 +35173,8 @@ static bool petta_try_boolean_relation(
             for (uint32_t argument = 0u;
                  argument < expected_arity; argument++) {
                 bool expected = expected_arity == 1u
-                    ? unary_rows[row][argument]
-                    : binary_rows[row][argument];
+                    ? unary_atoms[atom_index][argument]
+                    : binary_atoms[atom_index][argument];
                 Atom *value = bindings_apply_if_vars(
                     &trial, a, tuple->expr.elems[argument]);
                 Atom *truth =
@@ -34239,8 +35186,8 @@ static bool petta_try_boolean_relation(
             }
             if (matched) {
                 bool result = expected_arity == 1u
-                    ? unary_rows[row][1]
-                    : binary_rows[row][2];
+                    ? unary_atoms[atom_index][1]
+                    : binary_atoms[atom_index][2];
                 outcome_set_add(
                     outcomes,
                     petta_semantics_boolean_value(a, result),
@@ -34930,53 +35877,53 @@ static bool petta_try_relational_let(
 }
 
 /* A match's reading of a space through the shared scan (space_match_scan),
- * in the order a module space answers: its own rows, the rows it imported,
- * then each dependency's own rows, each in row order.  Each row is renamed
+ * in the order a module space answers: its own atoms, the atoms it imported,
+ * then each dependency's own atoms, each in atom order.  Each atom is renamed
  * apart by a frame identity of its own and matched against the pattern
  * under the seed's bindings, numbers comparing by value where the dialect
- * compares them so (match_atoms_atom_id_epoch).  A row's bindings are the
- * seed's and those the row adds. */
+ * compares them so (match_atoms_atom_id_epoch).  An atom's bindings are the
+ * seed's and those the atom adds. */
 typedef struct {
     Atom *pattern;
     const Bindings *seed;
     Arena *arena;
-    /* The bindings of the row met last: the reader's to move or free. */
+    /* The bindings of the atom met last: the reader's to move or free. */
     Bindings met;
 } MatchScanReader;
 
-static SpaceMatchRowVerdict match_scan_reader_try(
-    void *raw, const SpaceMatchScan *scan, SpaceMatchScanRow row) {
+static SpaceMatchOccurrenceVerdict match_scan_reader_try(
+    void *raw, const SpaceMatchScan *scan, SpaceMatchScanOccurrence occurrence) {
     MatchScanReader *reader = raw;
     const TermUniverse *universe = space_match_scan_universe(scan);
-    /* A row's own variables are renamed apart by a frame identity of the
-     * row's; a ground row has none to rename and takes none.  An identity
-     * a row that is not met took goes back with this scope. */
+    /* An atom's own variables are renamed apart by a frame identity of the
+     * atom's; a ground atom has none to rename and takes none.  An identity
+     * an atom that is not met took goes back with this scope. */
     CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
     CettaFrameIdentity epoch = CETTA_FRAME_IDENTITY_NONE;
-    if (tu_has_vars(universe, row.id) &&
+    if (tu_has_vars(universe, occurrence.id) &&
         !cetta_frame_identity_scope_try(&frame_identity_scope, &epoch))
-        return SPACE_MATCH_ROW_FAILED;
+        return SPACE_MATCH_OCCURRENCE_FAILED;
     Bindings bindings;
     bindings_init(&bindings);
     if ((reader->seed &&
          !bindings_try_merge_live(&bindings, reader->seed)) ||
-        !match_atoms_atom_id_epoch(reader->pattern, universe, row.id,
+        !match_atoms_atom_id_epoch(reader->pattern, universe, occurrence.id,
                                    &bindings, reader->arena, epoch)) {
         bindings_free(&bindings);
-        return SPACE_MATCH_ROW_UNMET;
+        return SPACE_MATCH_OCCURRENCE_UNMET;
     }
     bindings_move(&reader->met, &bindings);
-    return SPACE_MATCH_ROW_MET;
+    return SPACE_MATCH_OCCURRENCE_MET;
 }
 
-/* A match frame's scan of one pattern's rows, read as their bodies are
+/* A match frame's scan of one pattern's atoms, read as their bodies are
  * reached (the HE canonical driver's match frame). */
 typedef struct {
     SpaceMatchScan scan;
     MatchScanReader reader;
 } MatchScanState;
 
-/* Open SCAN over the rows of SPACE that PATTERN, under SEED, may meet;
+/* Open SCAN over the atoms of SPACE that PATTERN, under SEED, may meet;
  * READER is set to match them.  False when the space is not read by a scan
  * (another engine, an overlay) or the scan declines: the caller reads the
  * space otherwise, having read nothing. */
@@ -35002,16 +35949,16 @@ static bool match_scan_open(Space *space, Arena *a, Atom *pattern,
     return true;
 }
 
-/* The next row READER meets, its bindings moved to *OUT.  END when the
- * scan has read its last row; INVALIDATED when the space was rewritten
+/* The next atom READER meets, its bindings moved to *OUT.  END when the
+ * scan has read its last atom; INVALIDATED when the space was rewritten
  * under a reader that cannot read past it; FAILED when no frame identity
- * was left to rename a row apart. */
+ * was left to rename an atom apart. */
 static SpaceMatchScanStep match_scan_next(SpaceMatchScan *scan,
                                           MatchScanReader *reader,
                                           Bindings *out) {
     SpaceMatchScanStep step = space_match_scan_next(
         scan, NULL, match_scan_reader_try, reader, NULL);
-    if (step == SPACE_MATCH_SCAN_ROW)
+    if (step == SPACE_MATCH_SCAN_OCCURRENCE)
         bindings_move(out, &reader->met);
     return step;
 }
@@ -35022,10 +35969,10 @@ static CettaEvalCompletion match_scan_incompletion(SpaceMatchScanStep step) {
         ? CETTA_EVAL_INCOMPLETE_CAPACITY : CETTA_EVAL_INCOMPLETE_INVALIDATED;
 }
 
-/* Every row of SPACE that PATTERN meets under SEED, in the scan's order,
+/* Every atom of SPACE that PATTERN meets under SEED, in the scan's order,
  * as one binding set: false, with *OUT empty, when the space is not read by
  * a scan. */
-static bool match_scan_rows(Space *space, Arena *a, Atom *pattern,
+static bool match_scan_atoms(Space *space, Arena *a, Atom *pattern,
                             const Bindings *seed, BindingSet *out) {
     SpaceMatchScan scan;
     MatchScanReader reader;
@@ -35033,20 +35980,20 @@ static bool match_scan_rows(Space *space, Arena *a, Atom *pattern,
     if (!match_scan_open(space, a, pattern, seed, &scan, &reader))
         return false;
     for (;;) {
-        Bindings row;
-        SpaceMatchScanStep step = match_scan_next(&scan, &reader, &row);
-        if (step != SPACE_MATCH_SCAN_ROW) {
+        Bindings solution;
+        SpaceMatchScanStep step = match_scan_next(&scan, &reader, &solution);
+        if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
             space_match_scan_release(&scan);
             if (step == SPACE_MATCH_SCAN_END)
                 return true;
-            /* Nothing has run on the rows read: the caller reads the
+            /* Nothing has run on the atoms read: the caller reads the
              * space otherwise. */
             binding_set_free(out);
             binding_set_init(out);
             return false;
         }
-        if (!binding_set_push_move(out, &row))
-            bindings_free(&row);
+        if (!binding_set_push_move(out, &solution))
+            bindings_free(&solution);
     }
 }
 
@@ -35133,7 +36080,7 @@ static void match_chain_dfs(MatchChainDfsCtx *ctx, uint32_t si, Bindings *cur) {
     }
     Space *space = ctx->step_spaces[si];
     /* Each leg is a scan of its space, read as the walk reaches it: its
-     * rows extend the row of the legs before. */
+     * atoms extend the atom of the legs before. */
     SpaceMatchScan scan;
     MatchScanReader reader;
     if (match_scan_open(space, ctx->a, ctx->step_patterns[si], cur, &scan,
@@ -35141,7 +36088,7 @@ static void match_chain_dfs(MatchChainDfsCtx *ctx, uint32_t si, Bindings *cur) {
         while (!ctx->certificate->failed) {
             Bindings mb;
             SpaceMatchScanStep step = match_scan_next(&scan, &reader, &mb);
-            if (step != SPACE_MATCH_SCAN_ROW) {
+            if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
                 if (step != SPACE_MATCH_SCAN_END)
                     eval_mark_interrupted(match_scan_incompletion(step));
                 break;
@@ -35180,14 +36127,14 @@ typedef struct {
     Space *query_space;
     bool preserve_bindings;
     MatchChainCertificate *certificate;
-    /* Where set, each row's body is kept here, to run after the read. */
+    /* Where set, each atom's body is kept here, to run after the read. */
     OutcomeSet *collected;
     DeferredSpaceSet *deferred_spaces;
     MatchResultDirectEvalScratch *direct_scratch;
     uint32_t factor_count;
 } PathmapConjunctionStreamCtx;
 
-static bool pathmap_conjunction_stream_row(
+static bool pathmap_conjunction_stream_atom(
     const Bindings *bindings, void *raw_ctx) {
     PathmapConjunctionStreamCtx *ctx = raw_ctx;
     CETTA_GSLT_OWNED_BINDINGS(projected);
@@ -35260,10 +36207,10 @@ static bool match_query_append(BindingSet *dst, const BindingSet *src) {
     return true;
 }
 
-/* A match the direct walk reads through the shared scan: each row's body is
- * evaluated when its row is reached and its answers visited at once, so a
- * consumer that stops at an answer reads no row after it.  The answers are
- * those the match gives, in its order: the template under each row's
+/* A match the direct walk reads through the shared scan: each atom's body is
+ * evaluated when its atom is reached and its answers visited at once, so a
+ * consumer that stops at an answer reads no atom after it.  The answers are
+ * those the match gives, in its order: the template under each atom's
  * visible bindings, evaluated with those bindings kept. */
 static bool direct_outcome_walk_space_scan(
     Space *s, Arena *a, Atom *atom, int fuel,
@@ -35272,7 +36219,7 @@ static bool direct_outcome_walk_space_scan(
     MatchScanReader reader;
     if (!match_scan_open(prepared->source.space, a, prepared->pattern, NULL,
                          &scan, &reader)) {
-        /* No row is read yet: the evaluator reads the match. */
+        /* No atom is read yet: the evaluator reads the match. */
         OutcomeSet inner;
         outcome_set_init(&inner);
         metta_eval_bind(s, a, atom, fuel, &inner);
@@ -35285,18 +36232,18 @@ static bool direct_outcome_walk_space_scan(
     bool readable = collect_match_visible_vars_rec(prepared->pattern,
                                                    &visible);
     while (readable && !walk->stopped) {
-        Bindings row;
-        SpaceMatchScanStep step = match_scan_next(&scan, &reader, &row);
-        if (step != SPACE_MATCH_SCAN_ROW) {
+        Bindings solution;
+        SpaceMatchScanStep step = match_scan_next(&scan, &reader, &solution);
+        if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
             /* The read could not go on: the match cannot be completed. */
             if (step != SPACE_MATCH_SCAN_END)
                 eval_mark_interrupted(match_scan_incompletion(step));
             break;
         }
         __attribute__((cleanup(bindings_free))) Bindings projected;
-        bool shown = project_match_visible_bindings(a, &visible, &row,
+        bool shown = project_match_visible_bindings(a, &visible, &solution,
                                                     &projected);
-        bindings_free(&row);
+        bindings_free(&solution);
         if (!shown)
             continue;
         cetta_runtime_stats_inc(
@@ -35315,12 +36262,12 @@ static bool direct_outcome_walk_space_scan(
     return true;
 }
 
-/* The rows of one pattern of a match under SEED, read whole: through the
+/* The atoms of one pattern of a match under SEED, read whole: through the
  * shared scan where the space admits one, through its engine's query
  * otherwise. */
-static void match_leg_rows(Space *space, Arena *a, Atom *pattern,
+static void match_leg_atoms(Space *space, Arena *a, Atom *pattern,
                            const Bindings *seed, BindingSet *out) {
-    if (!match_scan_rows(space, a, pattern, seed, out))
+    if (!match_scan_atoms(space, a, pattern, seed, out))
         space_query_conjunction(space, a, &pattern, 1u, seed, out);
 }
 
@@ -35329,13 +36276,13 @@ static void match_leg_rows(Space *space, Arena *a, Atom *pattern,
  * Comma threads each factor through the preceding factor's bindings.  Pipe
  * evaluates every disjunct from the same seed and concatenates the resulting
  * bags in declaration order.  Each atomic leaf is read whole
- * (match_leg_rows); a flat conjunction over a space the scan does not read
+ * (match_leg_atoms); a flat conjunction over a space the scan does not read
  * keeps that engine's own conjunction; only nested connective structure is
  * interpreted here. */
 static bool match_query_bindings(Space *space, Arena *a, Atom *pattern,
                                  const Bindings *seed, BindingSet *out) {
     if (!match_pattern_is_connective(pattern)) {
-        match_leg_rows(space, a, pattern, seed, out);
+        match_leg_atoms(space, a, pattern, seed, out);
         return true;
     }
 
@@ -35370,10 +36317,10 @@ static bool match_query_bindings(Space *space, Arena *a, Atom *pattern,
         for (CettaExprIndex i = 1u; i < pattern->expr.len; i++) {
             BindingSet next;
             binding_set_init(&next);
-            for (CettaIndex row = 0u; row < current.len; row++) {
+            for (CettaIndex atom_index = 0u; atom_index < current.len; atom_index++) {
                 BindingSet factor;
                 if (!match_query_bindings(space, a, pattern->expr.elems[i],
-                                          &current.items[row], &factor)) {
+                                          &current.items[atom_index], &factor)) {
                     binding_set_free(&next);
                     binding_set_free(&current);
                     return false;
@@ -35535,7 +36482,7 @@ static bool match_chain_run_uncertified(
                                os, false);
 }
 
-/* A match call: one complete read of its space when it runs, its rows'
+/* A match call: one complete read of its space when it runs, its atoms'
  * bodies in the read's order, each to completion, a match in a body read
  * when its branch is reached, every write at once.  A nested chain is fused
  * past its second leg only on a certificate (MatchChainCertificate);
@@ -35553,7 +36500,7 @@ handle_match_scheduled(Space *s, Arena *a, Atom *atom, int fuel,
     if (atom_head_symbol_id(atom) != g_builtin_syms.match) return false;
 
     /* A two-argument match is a sourced conjunction.  Each factor names its
-     * own space; bindings are threaded through the factors, and all rows are
+     * own space; bindings are threaded through the factors, and all atoms are
      * collected before the template is evaluated. */
     if (nargs == 2) {
         Atom *conj = resolve_registry_refs(a, expr_arg(atom, 0));
@@ -35608,7 +36555,7 @@ handle_match_scheduled(Space *s, Arena *a, Atom *atom, int fuel,
             binding_set_init(&next2);
             for (CettaIndex bi = 0; bi < cur2.len; bi++) {
                 BindingSet legout;
-                match_leg_rows(legs[li], a, pats[li], &cur2.items[bi],
+                match_leg_atoms(legs[li], a, pats[li], &cur2.items[bi],
                                &legout);
                 for (CettaIndex mi = 0; mi < legout.len; mi++)
                     binding_set_push(&next2, &legout.items[mi]);
@@ -35759,7 +36706,7 @@ handle_match_scheduled(Space *s, Arena *a, Atom *atom, int fuel,
     {
         #define MAX_IMPORTED_SAME_SPACE_CHAIN 32
         /* The indexed cursor is an accelerator, not a planning boundary.  If
-           it declines the exact flat fragment before emitting a row, retain
+           it declines the exact flat fragment before emitting an atom, retain
            the complete nested chain for the global planner below; that planner
            can still reorder a selective factor from another space ahead of a
            large same-space subchain. */
@@ -35798,8 +36745,8 @@ handle_match_scheduled(Space *s, Arena *a, Atom *atom, int fuel,
                  residual_head == g_builtin_syms.mork_remove_atom) &&
                 match_result_target_space(residual_body, a) == ms;
             /* The indexed conjunction reads every leg before any body runs:
-             * a chain whose bodies are shown pure, row by row.  A single
-             * removal of the rows it reads is read first and then run, so
+             * a chain whose bodies are shown pure, atom by atom.  A single
+             * removal of the atoms it reads is read first and then run, so
              * that each removal names its stored atom. */
             bool certified_chain = nsame >= 2 && certify &&
                 match_template_may_be_pure(s, residual_body);
@@ -35834,7 +36781,7 @@ handle_match_scheduled(Space *s, Arena *a, Atom *atom, int fuel,
                 SpaceMatchPullVisitResult stream_result =
                     space_match_backend_try_visit_conjunction_indexed(
                         ms, a, same_space_patterns, nsame, NULL,
-                        pathmap_conjunction_stream_row, &stream_ctx);
+                        pathmap_conjunction_stream_atom, &stream_ctx);
                 if (certificate.failed) {
                     outcome_set_free(&collected);
                     match_visible_var_set_free(&visible);
@@ -35843,13 +36790,13 @@ handle_match_scheduled(Space *s, Arena *a, Atom *atom, int fuel,
                         os, answered);
                 }
                 if (stream_result != SPACE_MATCH_PULL_VISIT_DECLINED) {
-                    Bindings no_row;
-                    bindings_init(&no_row);
+                    Bindings no_atom;
+                    bindings_init(&no_atom);
                     for (CettaCount ci = 0u; ci < collected.len; ci++)
                         eval_for_caller(
                             s, a, NULL, collected.items[ci].atom, fuel,
                             preserve_bindings ? &collected.items[ci].env
-                                              : &no_row,
+                                              : &no_atom,
                             preserve_bindings, os);
                     outcome_set_free(&collected);
                     if (stream_result == SPACE_MATCH_PULL_VISIT_TERMINATED) {
@@ -35905,14 +36852,14 @@ handle_match_scheduled(Space *s, Arena *a, Atom *atom, int fuel,
             bodies[nsteps++] = body;
         }
 
-        /* Reading a later leg before an earlier row's body runs, or the legs
+        /* Reading a later leg before an earlier atom's body runs, or the legs
          * in another order than written, is the source schedule only where
          * no body touches anything.  A chain of more than two legs runs on a
          * certificate where its template may be pure; any other fuses two
          * legs, and each later leg is a match of its own, read when its
          * branch is reached.  Two fused legs are the source schedule: the
-         * second is read for each row of the first when that row is
-         * reached, completely, before the row's bodies run. */
+         * second is read for each atom of the first when that atom is
+         * reached, completely, before the atom's bodies run. */
         bool pure_template = certify && nsteps > 1u &&
             match_template_may_be_pure(s, body);
         if (nsteps > 2u && !pure_template) {
@@ -35966,9 +36913,9 @@ handle_match_scheduled(Space *s, Arena *a, Atom *atom, int fuel,
             return true;
         }
 
-        /* One pattern: its rows are read through a scan, each row's body
-         * run when the row is reached.  The scan reads the space as it
-         * stood when the match began, as a read of every row would,
+        /* One pattern: its atoms are read through a scan, each atom's body
+         * run when the atom is reached.  The scan reads the space as it
+         * stood when the match began, as a read of every atom would,
          * whatever the bodies write. */
         if (nsteps == 1u) {
             SpaceMatchScan scan;
@@ -35976,10 +36923,10 @@ handle_match_scheduled(Space *s, Arena *a, Atom *atom, int fuel,
             if (match_scan_open(steps[0].space, a, steps[0].pattern, NULL,
                                 &scan, &reader)) {
                 for (;;) {
-                    Bindings row;
+                    Bindings solution;
                     SpaceMatchScanStep step =
-                        match_scan_next(&scan, &reader, &row);
-                    if (step != SPACE_MATCH_SCAN_ROW) {
+                        match_scan_next(&scan, &reader, &solution);
+                    if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
                         /* The read could not go on: the match cannot be
                          * completed. */
                         if (step != SPACE_MATCH_SCAN_END)
@@ -35989,7 +36936,7 @@ handle_match_scheduled(Space *s, Arena *a, Atom *atom, int fuel,
                     }
                     __attribute__((cleanup(bindings_free)))
                     Bindings projected;
-                    if (project_match_visible_bindings(a, &visible, &row,
+                    if (project_match_visible_bindings(a, &visible, &solution,
                                                        &projected)) {
                         cetta_runtime_stats_inc(
                             CETTA_RUNTIME_COUNTER_BINDINGS_APPLY_EVAL_CHAIN_BODY);
@@ -35998,7 +36945,7 @@ handle_match_scheduled(Space *s, Arena *a, Atom *atom, int fuel,
                             &direct_scratch, &projected, body, query_spaces,
                             nsteps, preserve_bindings, NULL);
                     }
-                    bindings_free(&row);
+                    bindings_free(&solution);
                 }
                 space_match_scan_release(&scan);
                 match_visible_var_set_free(&visible);
@@ -36023,22 +36970,22 @@ handle_match_scheduled(Space *s, Arena *a, Atom *atom, int fuel,
             uint32_t nnext = 0, cnext = 1;
             for (uint32_t bi = 0; bi < ncur; bi++) {
                 cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_BINDINGS_APPLY_EVAL_CHAIN_STEP);
-                /* The leg's rows under the row of the legs before, read
+                /* The leg's atoms under the atom of the legs before, read
                  * whole (match_query_bindings: the shared scan). */
-                BindingSet rows;
+                BindingSet solutions;
                 (void)match_query_bindings(step->space, a, step->pattern,
-                                           &cur_binds[bi], &rows);
-                for (CettaIndex ri = 0; ri < rows.len; ri++) {
+                                           &cur_binds[bi], &solutions);
+                for (CettaIndex ri = 0; ri < solutions.len; ri++) {
                     if (nnext >= cnext &&
                         !bindings_array_grow(&next_binds, nnext, &cnext,
                                              next_inline))
                         break;
-                    bindings_move(&next_binds[nnext++], &rows.items[ri]);
+                    bindings_move(&next_binds[nnext++], &solutions.items[ri]);
                     cetta_runtime_stats_update_max(
                         CETTA_RUNTIME_COUNTER_MATCH_CHAIN_FRONTIER_BINDINGS_PEAK,
                         nnext);
                 }
-                binding_set_free(&rows);
+                binding_set_free(&solutions);
             }
             bindings_array_release(cur_binds, ncur, cur_inline);
             cur_binds = next_binds;
@@ -36057,15 +37004,15 @@ handle_match_scheduled(Space *s, Arena *a, Atom *atom, int fuel,
                 cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_BINDINGS_APPLY_EVAL_CHAIN_LAST);
                 /* The read is complete before its first body runs
                  * (match_query_bindings: the shared scan). */
-                BindingSet rows;
+                BindingSet solutions;
                 (void)match_query_bindings(last->space, a, last->pattern,
-                                           &cur_binds[bi], &rows);
-                for (CettaIndex ri = 0; ri < rows.len && !certificate.failed;
+                                           &cur_binds[bi], &solutions);
+                for (CettaIndex ri = 0; ri < solutions.len && !certificate.failed;
                      ri++) {
                     __attribute__((cleanup(bindings_free))) Bindings projected;
                     size_t project_before = a ? a->live_bytes : 0;
                     if (!project_match_visible_bindings(a, &visible,
-                                                        &rows.items[ri],
+                                                        &solutions.items[ri],
                                                         &projected))
                         continue;
                     match_chain_note_eval_live_delta(
@@ -36081,7 +37028,7 @@ handle_match_scheduled(Space *s, Arena *a, Atom *atom, int fuel,
                         preserve_bindings, &certificate);
                     match_chain_note_progress(nsteps, "materialized-query");
                 }
-                binding_set_free(&rows);
+                binding_set_free(&solutions);
             }
         } else {
             for (uint32_t bi = 0; bi < ncur; bi++) {
@@ -36123,7 +37070,7 @@ static bool handle_match(Space *s, Arena *a, Atom *atom, int fuel,
 }
 
 static void emit_unquoted_mork_value(Space *space, Arena *arena, Atom *payload,
-        bool evaluate_rows, int fuel, const Bindings *environment,
+        bool evaluate_atoms, int fuel, const Bindings *environment,
         OutcomeSet *outcomes) {
     if (atom_is_error(payload)) {
         emit_completed_native_value(space, arena, payload, NULL, environment, outcomes);
@@ -36137,20 +37084,20 @@ static void emit_unquoted_mork_value(Space *space, Arena *arena, Atom *payload,
         return;
     }
     for (CettaExprIndex index = 0u; index < payload->expr.len; index++) {
-        Atom *row = payload->expr.elems[index];
-        if (row->kind == ATOM_EXPR && row->expr.len == 2u &&
-            atom_is_symbol_id(row->expr.elems[0], g_builtin_syms.quote))
-            row = row->expr.elems[1];
-        if (evaluate_rows)
-            eval_for_caller(space, arena, NULL, row, fuel, environment, false, outcomes);
+        Atom *atom = payload->expr.elems[index];
+        if (atom->kind == ATOM_EXPR && atom->expr.len == 2u &&
+            atom_is_symbol_id(atom->expr.elems[0], g_builtin_syms.quote))
+            atom = atom->expr.elems[1];
+        if (evaluate_atoms)
+            eval_for_caller(space, arena, NULL, atom, fuel, environment, false, outcomes);
         else
-            outcome_set_add(outcomes, row, environment);
+            outcome_set_add(outcomes, atom, environment);
     }
 }
 
-static bool emit_unquoted_mork_rows(Space *s, Arena *a, SymbolId internal_head_id,
+static bool emit_unquoted_mork_atoms(Space *s, Arena *a, SymbolId internal_head_id,
                                     uint32_t nargs,
-                                    Atom **args, bool evaluate_rows, int fuel,
+                                    Atom **args, bool evaluate_atoms, int fuel,
                                     OutcomeSet *os) {
     Bindings _empty;
     bindings_init(&_empty);
@@ -36176,7 +37123,7 @@ static bool emit_unquoted_mork_rows(Space *s, Arena *a, SymbolId internal_head_i
     while (cetta_call_return_next(&cursor, &returned, &completion) ==
            CETTA_OWNED_EXECUTION_RETURN) {
         CettaCount previous = os->len;
-        emit_unquoted_mork_value(s, a, returned.outcome.term, evaluate_rows,
+        emit_unquoted_mork_value(s, a, returned.outcome.term, evaluate_atoms,
                                   fuel, returned.environment, os);
         if (returned.outcome.kind == CETTA_CALL_SUSPENDED)
             for (CettaCount index = previous; index < os->len; index++)
@@ -36210,7 +37157,7 @@ static bool direct_mork_emit_atom(Atom *atom, void *ctx) {
     return true;
 }
 
-static bool emit_direct_mork_atoms_rows(Space *s, Arena *a, Atom *syntax_atom,
+static bool emit_direct_mork_atoms(Space *s, Arena *a, Atom *syntax_atom,
                                         Atom **args, int fuel,
                                         OutcomeSet *os) {
     (void)s;
@@ -36251,18 +37198,18 @@ static bool emit_direct_mork_atoms_rows(Space *s, Arena *a, Atom *syntax_atom,
     return true;
 }
 
-static bool direct_mork_emit_row(const Bindings *bindings, void *ctx) {
+static bool direct_mork_emit_solution(const Bindings *bindings, void *ctx) {
     DirectMorkEmitCtx *emit = ctx;
     Bindings empty_bindings;
     bindings_init(&empty_bindings);
-    Atom *row = bindings_apply_if_vars(bindings, emit->arena, emit->templ);
-    eval_for_caller(emit->space, emit->arena, NULL, row, emit->fuel,
+    Atom *atom = bindings_apply_if_vars(bindings, emit->arena, emit->templ);
+    eval_for_caller(emit->space, emit->arena, NULL, atom, emit->fuel,
                     &empty_bindings, false, emit->outcomes);
     bindings_free(&empty_bindings);
     return true;
 }
 
-static bool emit_direct_mork_match_rows(Space *s, Arena *a, Atom *syntax_atom,
+static bool emit_direct_mork_match_atoms(Space *s, Arena *a, Atom *syntax_atom,
                                         Atom **args, int fuel,
                                         OutcomeSet *os) {
     Bindings empty;
@@ -36291,7 +37238,7 @@ static bool emit_direct_mork_match_rows(Space *s, Arena *a, Atom *syntax_atom,
         atom_is_symbol_id(pattern->expr.elems[0], g_builtin_syms.comma)) {
         bool ok = space_match_backend_mork_visit_conjunction_direct(
             bridge, a, pattern->expr.elems + 1, pattern->expr.len - 1, NULL,
-            direct_mork_emit_row, &emit);
+            direct_mork_emit_solution, &emit);
         if (!ok) {
             const char *err = cetta_mork_bridge_last_error();
             outcome_set_add(os,
@@ -36306,7 +37253,7 @@ static bool emit_direct_mork_match_rows(Space *s, Arena *a, Atom *syntax_atom,
     }
 
     bool ok = space_match_backend_mork_visit_bindings_direct(
-        bridge, a, pattern, direct_mork_emit_row, &emit);
+        bridge, a, pattern, direct_mork_emit_solution, &emit);
     if (!ok) {
         const char *err = cetta_mork_bridge_last_error();
         outcome_set_add(os,
@@ -36415,7 +37362,7 @@ static bool count_template_units(Space *s, Arena *a, Atom *templ,
     return true;
 }
 
-static bool count_mork_match_row(const Bindings *bindings, void *ctx) {
+static bool count_mork_match_atom(const Bindings *bindings, void *ctx) {
     MatchCountCtx *count = ctx;
     uint64_t units = 0;
     if (!count_template_units(count->space, count->arena, count->templ, bindings,
@@ -36463,10 +37410,10 @@ static bool try_count_mork_match_collapse(Space *s, Arena *a, Atom *match_atom,
         atom_is_symbol_id(pattern->expr.elems[0], g_builtin_syms.comma)) {
         ok = space_match_backend_mork_visit_conjunction_direct(
             bridge, a, pattern->expr.elems + 1, pattern->expr.len - 1, NULL,
-            count_mork_match_row, &ctx);
+            count_mork_match_atom, &ctx);
     } else {
         ok = space_match_backend_mork_visit_bindings_direct(
-            bridge, a, pattern, count_mork_match_row, &ctx);
+            bridge, a, pattern, count_mork_match_atom, &ctx);
     }
     if (!ok || ctx.unsupported)
         return false;
@@ -36490,19 +37437,19 @@ static bool count_projected_template(Arena *a, MatchVisibleVarSet *visible,
 }
 
 /*
- * COUNT may count rows in place of the template's answers only when every
- * row gives exactly one, independently of its bindings: the template is data
- * under every row's bindings (match_template_is_data_at_every_row) for each
- * pattern whose rows bind it.  A row's value is itself evaluated, so a
+ * COUNT may count atoms in place of the template's answers only when every
+ * atom gives exactly one, independently of its bindings: the template is data
+ * under every atom's bindings (match_template_is_data_at_every_atom) for each
+ * pattern whose atoms bind it.  An atom's value is itself evaluated, so a
  * variable template needs every value it reads certified as data.  The
  * variables must all come from the match producer; otherwise an unbound
  * outer variable remains an observable dependency and direct counting is not
  * licensed.
  */
-static bool match_template_is_data_at_every_row(
+static bool match_template_is_data_at_every_atom(
     Space *s, Arena *a, Space *ms, Atom *pattern, Atom *templ, int fuel);
 
-static bool count_template_is_one_at_every_row(
+static bool count_template_is_one_at_every_atom(
     Space *s, Arena *a, Space *ms, Atom *const *patterns,
     CettaExprLen npatterns, Atom *templ,
     const MatchVisibleVarSet *visible, int fuel) {
@@ -36511,7 +37458,7 @@ static bool count_template_is_one_at_every_row(
          !atom_refs_only_match_visible_vars(templ, visible)))
         return false;
     for (CettaExprIndex i = 0u; i < npatterns; i++) {
-        if (!match_template_is_data_at_every_row(s, a, ms, patterns[i],
+        if (!match_template_is_data_at_every_atom(s, a, ms, patterns[i],
                                                  templ, fuel))
             return false;
     }
@@ -36528,7 +37475,7 @@ typedef struct {
     bool unsupported;
 } GenericMatchCountCtx;
 
-static bool count_generic_direct_match_row(const Bindings *bindings, void *ctx) {
+static bool count_generic_direct_match_atom(const Bindings *bindings, void *ctx) {
     GenericMatchCountCtx *count = ctx;
     if (!count_projected_template(count->arena, count->visible, bindings,
                                   count->templ, count->space, count->fuel,
@@ -36656,15 +37603,15 @@ static bool atom_mentions_var(Atom *atom, VarId var) {
     return false;
 }
 
-/* ── Rows that are data ────────────────────────────────────────────────────
- * A match evaluates its template under each row's bindings, and HE evaluates
- * a value a row lends like any other atom: a row's value may be a call.  A
- * template that is data but for its variables is data under every row's
+/* ── Atoms that are data ────────────────────────────────────────────────────
+ * A match evaluates its template under each atom's bindings, and HE evaluates
+ * a value an atom lends like any other atom: an atom's value may be a call.  A
+ * template that is data but for its variables is data under every atom's
  * bindings exactly when every value a variable reads is data: each element
- * of each row the pattern selects, and each element of the pattern, which
- * reaches a variable through a row's own variable.  The certificate is kept
+ * of each atom the pattern selects, and each element of the pattern, which
+ * reaches a variable through an atom's own variable.  The certificate is kept
  * per pattern and space while neither the theory nor the space changes, so
- * an observation repeated over one state reads the rows once. */
+ * an observation repeated over one state reads the atoms once. */
 typedef struct {
     bool occupied;
     bool data;
@@ -36691,9 +37638,9 @@ static bool atom_elements_are_data(Space *s, Atom *atom, int fuel) {
     return true;
 }
 
-/* Every row a scan of PATTERN reads, read now: data where a variable of the
- * pattern reads it (the whole row for a variable pattern). */
-static bool match_rows_read_data(Space *s, Arena *a, Space *ms,
+/* Every atom a scan of PATTERN reads, read now: data where a variable of the
+ * pattern reads it (the whole atom for a variable pattern). */
+static bool match_atoms_read_data(Space *s, Arena *a, Space *ms,
                                  Atom *pattern, int fuel) {
     if (!atom_elements_are_data(s, pattern, fuel))
         return false;
@@ -36710,22 +37657,22 @@ static bool match_rows_read_data(Space *s, Arena *a, Space *ms,
     arena_set_hashcons(&scratch, NULL);
     bool data = true;
     for (;;) {
-        SpaceMatchScanRow row;
-        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &row);
+        SpaceMatchScanOccurrence occurrence;
+        SpaceMatchScanStep step = space_match_scan_next_occurrence(&scan, &occurrence);
         if (step == SPACE_MATCH_SCAN_END)
             break;
-        if (step != SPACE_MATCH_SCAN_ROW) {
+        if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
             data = false;
             break;
         }
         ArenaMark mark = arena_mark(&scratch);
-        Atom *atom = space_match_scan_row_view(&scan, &scratch, row);
-        bool row_data = atom &&
+        Atom *atom = space_match_scan_occurrence_view(&scan, &scratch, occurrence);
+        bool atom_data = atom &&
             (pattern->kind == ATOM_VAR
                  ? atom_is_single_result_data(s, atom, fuel)
                  : atom_elements_are_data(s, atom, fuel));
         arena_reset(&scratch, mark);
-        if (!row_data) {
+        if (!atom_data) {
             data = false;
             break;
         }
@@ -36736,9 +37683,9 @@ static bool match_rows_read_data(Space *s, Arena *a, Space *ms,
 }
 
 /* Whether every value a variable of PATTERN can read in MS is data, under
- * the theory of S (match_rows_read_data), certified for an observer of a
+ * the theory of S (match_atoms_read_data), certified for an observer of a
  * completed run: a caller with finite fuel observes each step instead. */
-static bool match_rows_certified_data(Space *s, Arena *a, Space *ms,
+static bool match_atoms_certified_data(Space *s, Arena *a, Space *ms,
                                       Atom *pattern, int fuel) {
     SpaceObserverKind requested =
         space_observer_from_fuel(SPACE_OBSERVER_COUNT, fuel);
@@ -36757,7 +37704,7 @@ static bool match_rows_certified_data(Space *s, Arena *a, Space *ms,
             space_region_guard_valid(&slot->guard, requested, s, ms, NULL))
             return slot->data;
     }
-    bool data = match_rows_read_data(s, a, ms, pattern, fuel);
+    bool data = match_atoms_read_data(s, a, ms, pattern, fuel);
     if (slot && space_region_guard_valid(&guard, requested, s, ms, NULL)) {
         *slot = (MatchDataCertificateSlot){
             .occupied = true,
@@ -36772,13 +37719,13 @@ static bool match_rows_certified_data(Space *s, Arena *a, Space *ms,
 }
 
 /* Whether a template, under ENV, gives one answer, itself, with no effect,
- * under every row of PATTERN in MS: data but for its variables, which read
- * values the rows certify as data. */
-static bool match_template_is_data_at_every_row(
+ * under every atom of PATTERN in MS: data but for its variables, which read
+ * values the atoms certify as data. */
+static bool match_template_is_data_at_every_atom(
     Space *s, Arena *a, Space *ms, Atom *pattern, Atom *templ, int fuel) {
     return atom_is_single_result_data(s, templ, fuel) &&
         (!atom_has_vars(templ) ||
-         match_rows_certified_data(s, a, ms, pattern, fuel));
+         match_atoms_certified_data(s, a, ms, pattern, fuel));
 }
 
 typedef enum {
@@ -36788,9 +37735,9 @@ typedef enum {
 } MatchPresence;
 
 /* Whether `(match S P T)`, read under ENV, has an answer: its scan stops at
- * the first row the pattern meets.  The stop is exact only where every
+ * the first atom the pattern meets.  The stop is exact only where every
  * template evaluation it skips is effect-free single-result data
- * (match_template_is_data_at_every_row); then that row's answer is its
+ * (match_template_is_data_at_every_atom); then that atom's answer is its
  * template under its bindings, returned in *FIRST.  S must name its space
  * directly, and match must be the builtin.  DECLINED having evaluated
  * nothing. */
@@ -36814,18 +37761,18 @@ static MatchPresence match_observe_presence(
     Atom *templ = bindings_apply_if_vars(
         env, a, resolve_registry_refs(a, match->expr.elems[3]));
     if (!pattern || !templ || match_pattern_is_connective(pattern) ||
-        !match_template_is_data_at_every_row(s, a, ms, pattern, templ, fuel))
+        !match_template_is_data_at_every_atom(s, a, ms, pattern, templ, fuel))
         return MATCH_PRESENCE_DECLINED;
     SpaceMatchScan scan;
     MatchScanReader reader;
     if (!match_scan_open(ms, a, pattern, NULL, &scan, &reader))
         return MATCH_PRESENCE_DECLINED;
-    Bindings row;
-    SpaceMatchScanStep step = match_scan_next(&scan, &reader, &row);
+    Bindings solution;
+    SpaceMatchScanStep step = match_scan_next(&scan, &reader, &solution);
     space_match_scan_release(&scan);
     if (step == SPACE_MATCH_SCAN_END)
         return MATCH_PRESENCE_ABSENT;
-    if (step != SPACE_MATCH_SCAN_ROW)
+    if (step != SPACE_MATCH_SCAN_OCCURRENCE)
         return MATCH_PRESENCE_DECLINED;
     MatchPresence presence = MATCH_PRESENCE_PRESENT;
     if (first_out) {
@@ -36833,7 +37780,7 @@ static MatchPresence match_observe_presence(
         match_visible_var_set_init(&visible);
         Bindings projected;
         if (collect_match_visible_vars_rec(pattern, &visible) &&
-            project_match_visible_bindings(a, &visible, &row, &projected)) {
+            project_match_visible_bindings(a, &visible, &solution, &projected)) {
             *first_out = bindings_apply_if_vars(&projected, a, templ);
             bindings_free(&projected);
         }
@@ -36841,7 +37788,7 @@ static MatchPresence match_observe_presence(
         if (!*first_out)
             presence = MATCH_PRESENCE_DECLINED;
     }
-    bindings_free(&row);
+    bindings_free(&solution);
     return presence;
 }
 
@@ -36973,7 +37920,7 @@ static bool try_count_generic_match_collapse(Space *s, Arena *a, Atom *match_ato
     ms = resolve_single_space_arg(s, a, space_ref, fuel);
     if (!ms)
         ms = s;
-    if (!ms || space_rows_in_kind_order(ms))
+    if (!ms || space_occurrences_in_kind_order(ms))
         return false;
     SpaceObserverKind requested =
         space_observer_from_fuel(SPACE_OBSERVER_COUNT, fuel);
@@ -36982,7 +37929,7 @@ static bool try_count_generic_match_collapse(Space *s, Arena *a, Atom *match_ato
     if (!space_region_guard_valid(&guard, requested, s, ms, NULL))
         return false;
     /* No engine-specific bail on variable templates: count_template_units is
-     * conservative (it counts a row only when the projected template is
+     * conservative (it counts an atom only when the projected template is
      * single-result data, otherwise the whole streamed count reports failure
      * and the caller falls back to materialize-then-count).  This lets the
      * native engine stream-count (friend $y $x)-shaped scans in O(1) memory. */
@@ -36996,7 +37943,7 @@ static bool try_count_generic_match_collapse(Space *s, Arena *a, Atom *match_ato
     }
     if (pattern->kind == ATOM_EXPR && pattern->expr.len >= 3 &&
         atom_is_symbol_id(pattern->expr.elems[0], g_builtin_syms.comma)) {
-        if (count_template_is_one_at_every_row(
+        if (count_template_is_one_at_every_atom(
                 s, a, ms, pattern->expr.elems + 1, pattern->expr.len - 1,
                 templ, &visible, fuel) &&
             space_match_count_conjunction64(
@@ -37015,7 +37962,7 @@ static bool try_count_generic_match_collapse(Space *s, Arena *a, Atom *match_ato
         binding_set_free(&matches);
     } else {
         CettaIndex examined = 0u;
-        bool unit_template = count_template_is_one_at_every_row(
+        bool unit_template = count_template_is_one_at_every_atom(
             s, a, ms, &pattern, 1u, templ, &visible, fuel);
         CountRegionPatternKey region_key;
         CountRegionCacheSlot *cache_slot = NULL;
@@ -37087,7 +38034,7 @@ static bool try_count_generic_match_collapse(Space *s, Arena *a, Atom *match_ato
             .unsupported = false,
         };
         if (space_match_backend_visit_bindings_direct(
-                ms, a, pattern, count_generic_direct_match_row, &direct_ctx)) {
+                ms, a, pattern, count_generic_direct_match_atom, &direct_ctx)) {
             match_visible_var_set_free(&visible);
             if (direct_ctx.unsupported)
                 return false;
@@ -37106,15 +38053,15 @@ static bool try_count_generic_match_collapse(Space *s, Arena *a, Atom *match_ato
             *out_count = direct_ctx.count;
             return true;
         }
-        /* Otherwise the rows are counted as the match reads them: each row
+        /* Otherwise the atoms are counted as the match reads them: each atom
          * a unit where its template is data, the count declined at the
          * first that is not. */
-        BindingSet rows;
-        match_leg_rows(ms, a, pattern, NULL, &rows);
-        for (CettaIndex i = 0; i < rows.len && ok; i++)
-            ok = count_projected_template(a, &visible, &rows.items[i], templ,
+        BindingSet solutions;
+        match_leg_atoms(ms, a, pattern, NULL, &solutions);
+        for (CettaIndex i = 0; i < solutions.len && ok; i++)
+            ok = count_projected_template(a, &visible, &solutions.items[i], templ,
                                           s, fuel, &count);
-        binding_set_free(&rows);
+        binding_set_free(&solutions);
         if (ok && cache_slot &&
             space_region_guard_valid(&cache_guard, requested,
                                      s, ms, NULL)) {
@@ -37147,7 +38094,7 @@ static bool eval_try_count_collapsed_match_source(
     bindings_init(&empty);
     if (!s || !a || !source || !*source || !out_count)
         return false;
-    /* Macro-step row counting scans rows in C without spending per-row source
+    /* Macro-step atom counting scans atoms in C without spending per-atom source
      * fuel ticks.  A bounded-fuel caller observes SPACE_OBSERVER_TIMED, which
      * the SPACE_OBSERVER_COUNT realization does not license. */
     if (!space_observer_licenses(
@@ -37179,7 +38126,7 @@ static bool eval_try_count_collapsed_match_source(
 
 /* Streamed count for the strict `size` consumer over a collapsed match or a
  * determinate equation chain that produces one.  Strict size consumes the
- * completed tuple only through cardinality, so rows may be folded directly
+ * completed tuple only through cardinality, so atoms may be folded directly
  * without materializing the O(N) tuple.  This entry point must not be reached
  * for `size-atom`: the caller guards on g_builtin_syms.size, and PeTTa's
  * value-demanded `size-atom` is owned by its occurrence-plan machine. */
@@ -39709,7 +40656,7 @@ handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
     }
     bool profile_disabled_whole_call_syntax =
         active_profile_disables_whole_call_syntax(head_id);
-    /* Strict `size` over (collapse MATCH): stream the rows and count without
+    /* Strict `size` over (collapse MATCH): stream the atoms and count without
      * materializing the tuple.  `size-atom` remains outside this shared
      * shortcut because its demand policy is language-profiled. */
     if (!profile_disabled_whole_call_syntax &&
@@ -39723,22 +40670,22 @@ handle_dispatch(Space *s, Arena *a, Atom *atom, Atom *etype, int fuel,
         }
     }
     if (head_id == g_builtin_syms.mork_get_atoms_syntax && nargs == 1) {
-        if (emit_direct_mork_atoms_rows(s, a, atom, atom->expr.elems + 1,
+        if (emit_direct_mork_atoms(s, a, atom, atom->expr.elems + 1,
                                         fuel, os)) {
             return true;
         }
-        if (emit_unquoted_mork_rows(s, a, g_builtin_syms.lib_mork_space_atoms,
+        if (emit_unquoted_mork_atoms(s, a, g_builtin_syms.lib_mork_space_atoms,
                                     nargs, atom->expr.elems + 1,
                                     false, fuel, os)) {
             return true;
         }
     }
     if (head_id == g_builtin_syms.mork_match_syntax && nargs == 3) {
-        if (emit_direct_mork_match_rows(s, a, atom, atom->expr.elems + 1,
+        if (emit_direct_mork_match_atoms(s, a, atom, atom->expr.elems + 1,
                                         fuel, os)) {
             return true;
         }
-        if (emit_unquoted_mork_rows(s, a, g_builtin_syms.lib_mork_space_match,
+        if (emit_unquoted_mork_atoms(s, a, g_builtin_syms.lib_mork_space_match,
                                     nargs, atom->expr.elems + 1,
                                     true, fuel, os)) {
             return true;
@@ -45306,7 +46253,7 @@ static Space *petta_eval_transaction_clone_local_space(
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_PETTA_TRANSACTION_SPACE_CLONE);
     cetta_runtime_stats_add(
-        CETTA_RUNTIME_COUNTER_PETTA_TRANSACTION_SPACE_CLONE_ROW,
+        CETTA_RUNTIME_COUNTER_PETTA_TRANSACTION_SPACE_CLONE_OCCURRENCE,
         space_length64(space));
     if (!petta_eval_transaction_reserve(
             (void **)&transaction->spaces,
@@ -46918,9 +47865,9 @@ static bool petta_eval_machine_library_function_current(
 }
 
 /*
- * Temp-row equation lifecycle for native named spaces.  On the reference
+ * Temp-atom equation lifecycle for native named spaces.  On the reference
  * runtime every space IS a Prolog dynamic predicate, so the chainer's temp
- * machinery asserts a row through the boundary (assertz/2 yields a clause
+ * machinery asserts an atom through the boundary (assertz/2 yields a clause
  * reference) and erases that reference when the query is cleared.  CeTTa's
  * PeTTa locations may be native objects whether their authored name is a
  * registry token or a plain symbol.  Their reads (match, folds, direct
@@ -47236,8 +48183,8 @@ static bool petta_token_space_boundary_try(
              inner->expr.elems[0]->sym_id, "assertz") ||
          at_start) &&
         (inner->expr.len == 2u || inner->expr.len == 3u)) {
-        /* The row: a compound Space(field ...), the value Predicate gives
-         * (&space field ...), as the reference asserts a space's rows. */
+        /* The atom: a compound Space(field ...), the value Predicate gives
+         * (&space field ...), as the reference asserts a space's atoms. */
         Atom *term = NULL;
         if (!petta_token_space_unwrap_predicate(
                 inner->expr.elems[1], &term) ||
@@ -47250,19 +48197,19 @@ static bool petta_token_space_boundary_try(
             ? inner->expr.elems[2] : NULL;
         if (ref_slot && ref_slot->kind != ATOM_VAR)
             return false;
-        Atom *row = atom_expr(
+        Atom *atom = atom_expr(
             arena, term->expr.elems + 1u, term->expr.len - 1u);
-        row = row
-            ? petta_flatten_closed_open_cons(arena, row) : NULL;
+        atom = atom
+            ? petta_flatten_closed_open_cons(arena, atom) : NULL;
         Space *target = payload_resolve_space_write(
             resolve_registry_space_payload(
                 g_registry,
                 resolve_registry_refs(
                     arena, term->expr.elems[0])));
-        if (!row || !target)
+        if (!atom || !target)
             return false;
         Arena *storage = eval_storage_arena(arena);
-        Atom *stored = atom_deep_copy(storage, row);
+        Atom *stored = atom_deep_copy(storage, atom);
         if (!stored)
             return false;
         Atom *success = petta_semantics_success_value(arena);
@@ -47441,31 +48388,31 @@ typedef struct {
     Atom *error;
 } PettaStaticImportSync;
 
-/* One predicate P/N a static-import! load changed: the rows of length N in
- * the space P names become its facts, after the rows that space held before
+/* One predicate P/N a static-import! load changed: the atoms of length N in
+ * the space P names become its facts, after the atoms that space held before
  * its first import, which a multifile predicate keeps and a redefinition
  * drops, as the reference's consult keeps or drops those clauses. */
 static bool petta_static_import_sync(void *context, Atom *target,
                                      CettaExprLen length, bool multifile,
                                      bool begin, TermUniverse **literal_universe,
-                                     const PettaLibplStaticRows *batch) {
+                                     const PettaLibplStaticAtoms *batch) {
     PettaStaticImportSync *sync = context;
     if (!target || target->kind != ATOM_SYMBOL)
         return false;
     Space *space = petta_static_import_target(sync->arena, target);
-    PettaStaticRows *entry = space
-        ? petta_static_rows_entry(space, target->sym_id, length) : NULL;
+    PettaStaticAtoms *entry = space
+        ? petta_static_atoms_entry(space, target->sym_id, length) : NULL;
     if (!entry)
         return false;
     if (begin && !multifile && entry->kept) {
-        /* The consult redefines the rows the space held, and says so. */
+        /* The consult redefines the atoms the space held, and says so. */
         petta_libpl_warn_redefined(g_library_context->lib_prolog,
                                    target->sym_id, length);
         entry->kept = 0u;
     }
     PettaProgram *program = g_library_context
         ? g_library_context->petta_program : NULL;
-    if (begin && !petta_space_remove_rows_of_length(
+    if (begin && !petta_space_remove_atoms_of_length(
             space, length, entry->kept, program))
         return false;
     if (begin) {
@@ -47492,7 +48439,7 @@ static bool petta_static_import_sync(void *context, Atom *target,
             continue;
         }
         Arena *source = batch->arena ? batch->arena : sync->arena;
-        Atom *flat = petta_flatten_closed_open_cons(source, batch->rows[i]);
+        Atom *flat = petta_flatten_closed_open_cons(source, batch->atoms[i]);
         /* Compiled equation plans retain their source syntax. Ordinary
          * facts are copied into space storage by admission below. */
         if (flat && program && petta_program_admits_equation(program, flat)) {
@@ -48625,7 +49572,7 @@ static PettaMachineBuiltinEquations petta_eval_machine_builtin_equations_uncache
         !petta_eval_machine_builtin_allowed(context, head))
         return PETTA_MACHINE_BUILTIN_EQUATIONS_NONE;
     /* A rejected self definition may still be present as queryable data.
-     * Its row never authorizes an executable alternative. */
+     * Its atom never authorizes an executable alternative. */
     if (eval_petta_builtin_definition_protected(g_registry, space, head, arity))
         return PETTA_MACHINE_BUILTIN_EQUATIONS_PROTECTED;
     if (petta_native_fallback_owned(space, head, arity))
@@ -49463,6 +50410,7 @@ typedef struct {
     void *grounded_signatures;
     void *symbol_callabilities;
     void *single_answer_decisions;
+    void *marks_decisions;
 } HeAdmissionCaches;
 static _Thread_local HeAdmissionCaches g_he_admission_caches;
 static pthread_key_t g_he_admission_caches_key;
@@ -49475,6 +50423,7 @@ static void he_admission_caches_release(void *unused) {
     free(g_he_admission_caches.grounded_signatures);
     free(g_he_admission_caches.symbol_callabilities);
     free(g_he_admission_caches.single_answer_decisions);
+    free(g_he_admission_caches.marks_decisions);
     g_he_admission_caches = (HeAdmissionCaches){0};
 }
 
@@ -49632,12 +50581,12 @@ static bool he_compiled_call_admitted(Space *space, Arena *arena, Atom *call,
                                       bool raises);
 static bool he_stream_value_inert(Space *space, const Atom *value);
 
-/* A stored row HE could evaluate further when a template instance holds
+/* A stored atom HE could evaluate further when a template instance holds
  * part of it, and a collected tuple it could evaluate further where a
  * binder instantiates it: anything its streaming rule does not call inert. */
-static bool he_open_row_reducible(void *context, Space *space, Atom *row) {
+static bool he_open_atom_reducible(void *context, Space *space, Atom *atom) {
     (void)context;
-    return !he_stream_value_inert(space, row);
+    return !he_stream_value_inert(space, atom);
 }
 static bool he_stream_head_admitted(Space *space, Arena *arena,
                                     SymbolId head, CettaExprLen arity);
@@ -49666,18 +50615,18 @@ static SymbolId he_machine_library_stream(void *context, Space *space,
     return he_library_stream_aggregate(space, call);
 }
 
-/* HE's match rows: the same complete query the canonical match frame reads. */
-static bool he_machine_match_rows(void *context, Space *space, Arena *arena,
-    Atom *pattern, BindingSet *rows) {
+/* HE's match atoms: the same complete query the canonical match frame reads. */
+static bool he_machine_match_atoms(void *context, Space *space, Arena *arena,
+    Atom *pattern, BindingSet *solutions) {
     (void)context;
-    return match_query_bindings(space, arena, pattern, NULL, rows);
+    return match_query_bindings(space, arena, pattern, NULL, solutions);
 }
 
-/* Rows as instances: a match whose conjuncts are flat and linear over ground
- * stored rows binds each variable to a stored child, so the join can carry
- * (variable, value) pairs and instantiate the template once per row, with the
- * stored values shared. The rows and their order are the general matcher's:
- * candidates come from the space's indexes in row order and each is checked
+/* Atoms as instances: a match whose conjuncts are flat and linear over ground
+ * stored atoms binds each variable to a stored child, so the join can carry
+ * (variable, value) pairs and instantiate the template once per atom, with the
+ * stored values shared. The atoms and their order are the general matcher's:
+ * candidates come from the space's indexes in atom order and each is checked
  * with HE's equality (numbers by value across representations). Anything
  * else declines before any instance is published. */
 typedef struct {
@@ -49800,11 +50749,11 @@ static int he_instance_term(HeInstanceJoin *join, const Atom *pattern,
     return 1;
 }
 
-static int he_instance_row(HeInstanceJoin *join, const Atom *conjunct,
-                           CettaIndex row) {
+static int he_instance_atom(HeInstanceJoin *join, const Atom *conjunct,
+                           CettaIndex atom_index) {
     size_t mark = join->bound;
     int matched = he_instance_term(join, conjunct,
-        space_get_atom_id_at64(join->space, row));
+        space_get_atom_id_at64(join->space, atom_index));
     if (matched <= 0)
         join->bound = mark;
     return matched;
@@ -49828,7 +50777,7 @@ static bool he_instance_join(HeInstanceJoin *join, CettaExprIndex index) {
     bool ok = true;
     for (CettaIndex at = 0u; ok && at < candidate_count; at++) {
         size_t mark = join->bound;
-        int matched = he_instance_row(join, conjunct, candidates[at]);
+        int matched = he_instance_atom(join, conjunct, candidates[at]);
         if (matched < 0)
             ok = false;
         else if (matched > 0)
@@ -49850,7 +50799,7 @@ static bool he_machine_match_instances(void *context, Space *space, Arena *arena
         return false;
     bool conjunction = atom_head_symbol_id(pattern) == g_builtin_syms.comma;
     CettaExprLen conjuncts = conjunction ? pattern->expr.len - 1u : 1u;
-    /* A variable is bound once along a row: the pattern's variables bound. */
+    /* A variable is bound once along an atom: the pattern's variables bound. */
     size_t slots = he_instance_var_occurrences(pattern);
     HeInstanceJoin join = {
         .space = space, .arena = arena,
@@ -50181,14 +51130,14 @@ static bool petta_eval_machine_admit_atom(
         space_match_backend_is_attached_compiled(space))
         return false;
     payload = petta_flatten_closed_open_cons(arena, payload);
-    /* A row with variables is added here only where the set keeps it as its
+    /* An atom with variables is added here only where the set keeps it as its
      * alpha key, which no naming of the variables changes: the caller's
      * names for them store what the ordinary add stores.  The reference
      * evaluation (cetta_native_query_enabled) adds it the ordinary way. */
     if (!payload ||
         (atom_has_vars(payload) &&
          (!cetta_native_query_enabled() ||
-          !space_keys_open_row(space, payload))))
+          !space_keys_open_occurrence(space, payload))))
         return false;
     EvalSpaceMutationEffect effect = eval_apply_space_addition(
         space, arena, call, payload, false);
@@ -50211,10 +51160,10 @@ static bool petta_eval_machine_admit_atom(
 }
 
 /* Many ground instances of one data template, which `add-atom` or
- * `remove-atom` would add or remove one at a time.  Each such change of a
- * row is judged by the row's head and length, so the template is judged
- * once for all of them: a row the change treats specially (an equation, a
- * type declaration, a static row, a typed program's row, a list carrier)
+ * `remove-atom` would add or remove one at a time.  Each such change of an
+ * atom is judged by the atom's head and length, so the template is judged
+ * once for all of them: an atom the change treats specially (an equation, a
+ * type declaration, a static atom, a typed program's atom, a list carrier)
  * declines, changing nothing. */
 static bool petta_eval_machine_admit_ground_instances(
     void *context, Space *space, Arena *arena, Atom *call, Atom **result) {
@@ -50228,15 +51177,15 @@ static bool petta_eval_machine_admit_ground_instances(
          !atom_is_symbol_id(call->expr.elems[0], g_builtin_syms.remove_atom)) ||
         eval_current_language_id() != CETTA_LANGUAGE_PETTA)
         return false;
-    Atom *row = call->expr.elems[2];
-    if (!row || row->kind != ATOM_EXPR || row->expr.len == 0u ||
-        row->expr.elems[0]->kind != ATOM_SYMBOL ||
-        row->expr.elems[0]->sym_id == g_builtin_syms.equals ||
-        row->expr.elems[0]->sym_id == g_builtin_syms.colon ||
-        atom_structural_has_rational(row) ||
-        atom_structural_may_have_list_carrier(row) ||
-        petta_program_atom_affects_metadata(row) ||
-        petta_static_rows_met(space, row) ||
+    Atom *atom = call->expr.elems[2];
+    if (!atom || atom->kind != ATOM_EXPR || atom->expr.len == 0u ||
+        atom->expr.elems[0]->kind != ATOM_SYMBOL ||
+        atom->expr.elems[0]->sym_id == g_builtin_syms.equals ||
+        atom->expr.elems[0]->sym_id == g_builtin_syms.colon ||
+        atom_structural_has_rational(atom) ||
+        atom_structural_may_have_list_carrier(atom) ||
+        petta_program_atom_affects_metadata(atom) ||
+        petta_static_atoms_met(space, atom) ||
         space_theory_any_head_authority_seals_active() ||
         space->overlay_base || space_mutation_target(space) != space ||
         space->renamed_view || eval_space_links_import_as_views(space) ||
@@ -50244,7 +51193,7 @@ static bool petta_eval_machine_admit_ground_instances(
         (space->match_backend.kind != SPACE_ENGINE_NATIVE &&
          space->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT))
         return false;
-    /* An addition answers true.  A removal answers whether it took a row,
+    /* An addition answers true.  A removal answers whether it took an atom,
      * which only its run decides: *RESULT stays NULL, and only a place
      * that drops the answer batches it. */
     if (atom_is_symbol_id(call->expr.elems[0], g_builtin_syms.remove_atom))
@@ -50270,7 +51219,7 @@ static bool petta_eval_machine_add_ground_instances(
     return true;
 }
 
-/* Each admitted instance removes every row that unifies with it, as a
+/* Each admitted instance removes every atom that unifies with it, as a
  * public remove-atom call does. */
 static bool petta_eval_machine_remove_ground_instances(
     void *context, Space *space, Atom *call, const AtomId *ids,
@@ -50389,7 +51338,7 @@ static bool petta_native_query_effect(void *context, Space *root,
         (!removal && !*answer))
         return false;
     /* Deferred removals compare ground instance ids for disjointness.
-     * An open stored row could unify with different ids, so it needs the
+     * An open stored atom could unify with different ids, so it needs the
      * ordinary, ordered selector instead of that ground-key argument. */
     if (removal && !space_exact_head_certified(
             target, call->expr.elems[2]->expr.elems[0]->sym_id))
@@ -50405,7 +51354,7 @@ static bool petta_native_query_effect(void *context, Space *root,
 
 enum { PETTA_NATIVE_QUERY_EFFECTS = 16u };
 
-/* Whether an instance of DATA could be a row PATTERN reads: they agree on
+/* Whether an instance of DATA could be an atom PATTERN reads: they agree on
  * length and head, and on every element both fix as atoms. */
 static bool petta_native_query_reads(Atom *pattern, Atom *data) {
     if (pattern->kind != ATOM_EXPR || data->kind != ATOM_EXPR)
@@ -50438,7 +51387,7 @@ static bool petta_native_region_answers_itself(Space *root, Atom *atom,
 static bool petta_native_query_defined(Space *root, SymbolId symbol);
 
 /* `answers_counted`: the query counts its answers without reading them
- * (no distinct key), so a removal may answer there: whether it took a row
+ * (no distinct key), so a removal may answer there: whether it took an atom
  * changes no count. */
 static bool petta_native_query_effects(
     void *context, Space *root, Arena *arena, Atom *template,
@@ -50564,7 +51513,7 @@ static bool petta_native_query_effects(
 }
 
 /* `(let P (superpose L) B)` with L an expression: B's answers for each
- * element of L that P meets, as a match of P over rows L would give them. */
+ * element of L that P meets, as a match of P over atoms L would give them. */
 static bool petta_native_query_listed(Atom *query) {
     return query->kind == ATOM_EXPR && query->expr.len == 4u &&
         atom_is_symbol_id(query->expr.elems[0], g_builtin_syms.let) &&
@@ -50608,7 +51557,7 @@ static bool petta_native_query_add_legs(Atom *pattern, Space *space,
 /* QUERY is `(match S P T)`, or a let over a superposed list
  * (petta_native_query_listed), with its bindings applied; PLAN its plan
  * when known.  The collection is the bag the ordinary path would gather: an
- * answer per solution and row combination, the template's instance or what
+ * answer per solution and atom combination, the template's instance or what
  * its effects answer, or, under COUNT_ONLY, their number.  DECLINED has done
  * nothing; FAILED may have made some effects. */
 /* Whether SYMBOL occurs in ATOM. */
@@ -50627,7 +51576,7 @@ static bool petta_native_query_mentions_symbol(Atom *atom, SymbolId symbol) {
 }
 
 /* Whether ROOT may have an equation for SYMBOL: its equation index holds
- * a row for the head, or an equation whose head is a variable, or an import
+ * an atom for the head, or an equation whose head is a variable, or an import
  * may. */
 static bool petta_native_query_defined(Space *root, SymbolId symbol) {
     return space_equations_may_match_known_head(root, symbol);
@@ -50936,7 +51885,7 @@ static Atom *petta_native_query_inline_core(Space *root, Arena *arena,
         : NULL;
 }
 
-/* The same for a call whose arguments are variables, which rows bind to
+/* The same for a call whose arguments are variables, which atoms bind to
  * data, or atoms, so the call answers what the body answers; TEST: the
  * call is a guard's test. */
 static Atom *petta_native_query_inline_as(Space *root, Arena *arena,
@@ -51154,7 +52103,7 @@ static size_t petta_native_region_occurrences(const Atom *atom,
 
 /* The rest of a region's scope, outside the atom a rewrite reads: whole
  * atoms, and a query outside its innermost template (the spaces and
- * patterns of a chain of matches, a listed query's pattern and rows).  A
+ * patterns of a chain of matches, a listed query's pattern and atoms).  A
  * rewrite that moves or drops the binding of a variable holds only if the
  * variable occurs nowhere in it.  A native query is a scope of its own: its
  * collection keeps no binding its answers made. */
@@ -51573,7 +52522,7 @@ static Atom *petta_native_region_destructured(Arena *arena, Atom *match,
 /* G9: `(match S Q[$x] ... (let P $x B))`, the innermost template of a chain
  * of nested matches destructuring $x, which occurs once in the patterns and
  * nowhere else in the query: P in the pattern, B the template.  PeTTa's let
- * unifies P with $x's value, the row's part at $x, as matching P in that
+ * unifies P with $x's value, the atom's part at $x, as matching P in that
  * place does.  NULL when no such let is there. */
 static Atom *petta_native_region_destructure(Space *root, Arena *arena,
                                              Atom *query) {
@@ -51637,7 +52586,7 @@ static bool petta_native_query_effect_checked(void *context, Space *root,
     if (!target ||
         petta_eval_machine_classify_host(context, root, call) ==
             PETTA_MACHINE_HOST_READY_OVERRIDE ||
-        petta_static_rows_met(target, call->expr.elems[2]) ||
+        petta_static_atoms_met(target, call->expr.elems[2]) ||
         target->overlay_base || space_mutation_target(target) != target ||
         space_match_backend_is_attached_compiled(target) ||
         (target->match_backend.kind != SPACE_ENGINE_NATIVE &&
@@ -51646,7 +52595,7 @@ static bool petta_native_query_effect_checked(void *context, Space *root,
     *answer = petta_semantics_success_value(arena);
     if (!*answer)
         return false;
-    /* Any theory-projection row (`=`, `=%`, `:`, `:<`, `=e`, `=e>`, `=e<`)
+    /* Any theory-projection atom (`=`, `=%`, `:`, `:<`, `=e`, `=e>`, `=e<`)
      * is refused via the single canonical classifier. */
     *effect = (CettaNativeQueryEffect){
         .removal = false,
@@ -51658,9 +52607,9 @@ static bool petta_native_query_effect_checked(void *context, Space *root,
     return true;
 }
 
-/* Whether an exact probe decides the guard: no row of the space holding a
+/* Whether an exact probe decides the guard: no atom of the space holding a
  * variable sits under the pattern's head, which the space's exact index
- * certifies, as it does for removals.  Such a row meets a probe by
+ * certifies, as it does for removals.  Such an atom meets a probe by
  * unification, which no lookup by id sees. */
 static bool petta_native_query_guard_certified(Space *space, Atom *pattern) {
     return pattern->kind == ATOM_EXPR && pattern->expr.len > 0u &&
@@ -51671,8 +52620,8 @@ static bool petta_native_query_guard_certified(Space *space, Atom *pattern) {
 /* `(case (match S P D) ((Empty THEN) ($v ELSE)))`, the clauses in either
  * order and $v in neither branch, over a set space S, a guard as the
  * emptiness test below is: the probe of P being exact (the caller certifies
- * it), the set holds the probed row at most once, so the case takes ELSE
- * once when it does and THEN when it does not.  A bag may hold the row
+ * it), the set holds the probed atom at most once, so the case takes ELSE
+ * once when it does and THEN when it does not.  A bag may hold the atom
  * twice, and the case answers ELSE once for each. */
 static bool petta_native_query_guard_case(void *context, Space *root,
                                           Arena *arena, Atom *body,
@@ -51726,7 +52675,7 @@ static bool petta_native_query_empty(Space *root, Atom *atom) {
 }
 
 /* A guard's test read as a conjunction (petta_native_query_conjunction):
- * the comparisons each solution meets, and the match no row of which may
+ * the comparisons each solution meets, and the match no atom of which may
  * meet it, if any. */
 typedef struct {
     CettaNativeQueryFilter filters[CETTA_NATIVE_QUERY_FILTERS];
@@ -51763,14 +52712,14 @@ static bool petta_native_query_exact(Space *root, Atom *atom) {
 
 /* Whether TEST, required to hold (HOLDS) or to fail, asks a conjunction of
  * comparisons of the solutions' values and at most one absence of a
- * match's rows, adding them to CONJ: `(and A B)` that holds, `(or A B)`
+ * match's atoms, adding them to CONJ: `(and A B)` that holds, `(or A B)`
  * that fails, `not` of a test, `(== A B)` or `(!= A B)` of variables and
  * atoms answered as they are and equal only to themselves
  * (petta_native_query_exact), one a variable, an order `(< A B)`, `(> A B)`,
  * `(<= A B)` or `(>= A B)` of variables and integers, one a variable, an
  * existence view of a match
  * (petta_semantics_existence_view: its collapse or its count against
- * nothing, once or not) asking that no row meet it, or a call of a
+ * nothing, once or not) asking that no atom meet it, or a call of a
  * function of one equation whose body is such a test.  No operation read
  * may be extended by an equation, and a comparison must be an operation
  * of the session (petta_native_comparison_is_operation). */
@@ -51873,7 +52822,7 @@ static bool petta_native_query_conjunction(Space *root, Arena *arena,
  * TEST, required to hold where the effects are X and to fail where they
  * are Y, read as a conjunction (petta_native_query_conjunction) into CONJ.
  * The effects may be such an `if` again whose other branch is the same,
- * its test joining the conjunction.  The match none of whose rows may meet
+ * its test joining the conjunction.  The match none of whose atoms may meet
  * it, if any, is the guard (*GUARD_SPACE, *GUARD_PATTERN), read on the
  * snapshot; the comparisons are the filters.  The case that
  * petta_native_query_guard_case reads is a guard too. */
@@ -51975,7 +52924,7 @@ static size_t petta_native_region_variable_count(const Atom *atom,
 /* `(match S P (let PAT T E))` for QUERY, the stream of a snapshot region
  * `(let $L (collapse (match S P T)) (let PAT (superpose $L) E))` whose $L
  * and whose match's variables are the query's own (petta_plan_mark_let_scope
- * over the query, a scope of its own): the collection reads every row
+ * over the query, a scope of its own): the collection reads every atom
  * before any E runs, as the match read on its snapshot does.  NULL
  * otherwise. */
 static Atom *petta_native_region_snapshot_stream(Space *root, Arena *arena,
@@ -52524,8 +53473,8 @@ static AtomId petta_region_key(PettaRegion *region, Atom *head,
     return best;
 }
 
-/* Whether a static premise, (static SPACE PATTERN), has no row or fact to
- * meet now: no row is a candidate and no relation may meet PATTERN.  The
+/* Whether a static premise, (static SPACE PATTERN), has no atom or fact to
+ * meet now: no atom is a candidate and no relation may meet PATTERN.  The
  * region does not write SPACE, or not PATTERN's relation of K, so it has
  * none through the run. */
 static bool petta_region_premise_empty(PettaRegion *region, Atom *premise) {
@@ -53122,11 +54071,11 @@ static bool petta_relax_analyse(PettaRelaxRegion *region, void *context,
         }
     }
     /* Both spaces plain native ones of one universe, the values' a set,
-     * and no row of the relation loaded statically. */
+     * and no atom of the relation loaded statically. */
     if (s->native.universe != w->native.universe || !s->native.universe ||
         !space_is_set(s) || space_has_dependencies(s) ||
         space_has_dependencies(w) || s->overlay_base || w->overlay_base ||
-        petta_static_rows_met(s, values))
+        petta_static_atoms_met(s, values))
         return false;
     *region = (PettaRelaxRegion){
         .s = s,
@@ -53362,15 +54311,15 @@ static CettaNativeQueryStatus petta_relaxation_region_run(
 }
 
 /* ── Listed matches ─────────────────────────────────────────────────────
- * `(let PAT (superpose (R1 ... Rk)) (match S P T))`: for each row, in its
+ * `(let PAT (superpose (R1 ... Rk)) (match S P T))`: for each atom, in its
  * multiplicity, PAT bound to it, the match's solutions under those
- * bindings.  The rows become facts `(listed-row R)` of a bag of their own,
- * and the query `(match ROWS (listed-row PAT) (match S P T))`, which the
- * native path joins as nested legs, the rows read as the let spreads them.
- * Declined where a row holds a variable or the joined query declines, and
- * for a list of fewer than PETTA_LISTED_MATCH_ROWS rows, which costs less
- * spread row by row than a bag set up and freed for it. */
-enum { PETTA_LISTED_MATCH_ROWS = 16u };
+ * bindings.  The atoms become facts `(listed-atom R)` of a bag of their own,
+ * and the query `(match ATOMS (listed-atom PAT) (match S P T))`, which the
+ * native path joins as nested legs, the atoms read as the let spreads them.
+ * Declined where an atom holds a variable or the joined query declines, and
+ * for a list of fewer than PETTA_LISTED_MATCH_ATOMS atoms, which costs less
+ * spread atom by atom than a bag set up and freed for it. */
+enum { PETTA_LISTED_MATCH_ATOMS = 16u };
 static CettaNativeQueryStatus petta_eval_machine_native_collect(
     void *context, Space *root, Arena *arena, Atom *query,
     const PettaPlanNode *plan, bool count_only, bool wrap_collection,
@@ -53379,12 +54328,12 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
 static CettaNativeQueryStatus petta_listed_match_run(
     void *context, Space *root, Arena *arena, Atom *query, bool count_only,
     bool wrap_collection, Atom **value) {
-    Atom *rows = query->expr.elems[2]->expr.elems[1];
-    Atom *tag = atom_symbol(arena, "listed-row");
+    Atom *atoms = query->expr.elems[2]->expr.elems[1];
+    Atom *tag = atom_symbol(arena, "listed-atom");
     if (!tag || petta_native_query_defined(root, tag->sym_id) ||
-        rows->kind != ATOM_EXPR || rows->expr.len < PETTA_LISTED_MATCH_ROWS ||
-        atom_has_vars(rows) ||
-        atom_structural_may_have_list_carrier(rows))
+        atoms->kind != ATOM_EXPR || atoms->expr.len < PETTA_LISTED_MATCH_ATOMS ||
+        atom_has_vars(atoms) ||
+        atom_structural_may_have_list_carrier(atoms))
         return CETTA_NATIVE_QUERY_DECLINED;
     Space *bag = cetta_malloc(sizeof(Space));
     if (!bag)
@@ -53398,18 +54347,18 @@ static CettaNativeQueryStatus petta_listed_match_run(
         return CETTA_NATIVE_QUERY_DECLINED;
     }
     bool ok = true;
-    for (CettaExprIndex i = 0u; ok && i < rows->expr.len; i++) {
-        Atom *fact = atom_expr2(arena, tag, rows->expr.elems[i]);
+    for (CettaExprIndex i = 0u; ok && i < atoms->expr.len; i++) {
+        Atom *fact = atom_expr2(arena, tag, atoms->expr.elems[i]);
         ok = fact != NULL;
         if (ok)
             space_add(bag, fact);
     }
-    Atom *row_pattern = ok ? atom_expr2(arena, tag, query->expr.elems[1])
+    Atom *atom_pattern = ok ? atom_expr2(arena, tag, query->expr.elems[1])
                            : NULL;
     Atom *parts[4] = {atom_symbol_id(arena, g_builtin_syms.match),
-                      atom_space(arena, bag), row_pattern,
+                      atom_space(arena, bag), atom_pattern,
                       query->expr.elems[3]};
-    Atom *joined = parts[0] && parts[1] && row_pattern
+    Atom *joined = parts[0] && parts[1] && atom_pattern
         ? atom_expr(arena, parts, 4u) : NULL;
     CettaNativeQueryStatus status = joined
         ? petta_eval_machine_native_collect(context, root, arena, joined,
@@ -53427,7 +54376,7 @@ static CettaNativeQueryStatus petta_listed_match_run(
  * is: for each solution of P, the number of solutions of Q under its
  * bindings, bound to $n, then BODY, additions the native path makes.  X
  * answers itself, so each solution of Q is one answer to count, and no
- * addition of BODY can be a row Q reads, so the counts do not depend on the
+ * addition of BODY can be an atom Q reads, so the counts do not depend on the
  * order the solutions take.  They are taken first: one native collection of
  * Q over S2, its solutions grouped by the values of P's variables Q names,
  * where each solution of P finds its count (none: zero).  BODY then runs
@@ -53543,7 +54492,7 @@ static CettaNativeQueryStatus petta_grouped_count_run(
         atom_mentions_var(match, n->var_id) ||
         atom_mentions_var(pattern, n->var_id))
         return CETTA_NATIVE_QUERY_DECLINED;
-    /* BODY's additions, none of which may be a row Q reads. */
+    /* BODY's additions, none of which may be an atom Q reads. */
     CettaNativeQueryEffect effects[PETTA_NATIVE_QUERY_EFFECTS];
     size_t effect_count = 0u;
     Atom *answer = NULL;
@@ -53619,10 +54568,10 @@ static CettaNativeQueryStatus petta_grouped_count_run(
         table[slot].count++;
     }
     /* Each solution of P with its count. */
-    Atom **rows = solutions->expr.len
-        ? arena_alloc(arena, sizeof(*rows) * (size_t)solutions->expr.len)
+    Atom **atoms = solutions->expr.len
+        ? arena_alloc(arena, sizeof(*atoms) * (size_t)solutions->expr.len)
         : NULL;
-    bool ok = !solutions->expr.len || rows;
+    bool ok = !solutions->expr.len || atoms;
     for (CettaExprIndex i = 0u; ok && i < solutions->expr.len; i++) {
         Atom *solution = solutions->expr.elems[i];
         if (solution->kind != ATOM_EXPR ||
@@ -53648,27 +54597,27 @@ static CettaNativeQueryStatus petta_grouped_count_run(
             parts[v + 1u] = solution->expr.elems[v + 1u];
         parts[var_count + 1u] = found <= (uint64_t)INT64_MAX
             ? atom_int(arena, (int64_t)found) : NULL;
-        rows[i] = key && parts[var_count + 1u]
+        atoms[i] = key && parts[var_count + 1u]
             ? atom_expr(arena, parts, (CettaExprLen)(var_count + 2u)) : NULL;
-        ok = rows[i] != NULL;
+        ok = atoms[i] != NULL;
     }
     free(table);
     if (!ok)
         return CETTA_NATIVE_QUERY_DECLINED;
-    /* BODY over the rows, as `(let (tag V... $n) (superpose ROWS) BODY)`. */
+    /* BODY over the atoms, as `(let (tag V... $n) (superpose ATOMS) BODY)`. */
     parts[0] = tag;
     for (size_t v = 0u; v < var_count; v++)
         parts[v + 1u] = vars[v];
     parts[var_count + 1u] = n;
-    Atom *row_pattern = atom_expr(arena, parts, (CettaExprLen)(var_count + 2u));
-    Atom *row_list = atom_expr(arena, rows, solutions->expr.len);
+    Atom *atom_pattern = atom_expr(arena, parts, (CettaExprLen)(var_count + 2u));
+    Atom *atom_list = atom_expr(arena, atoms, solutions->expr.len);
     Atom *spread[2] = {atom_symbol_id(arena, g_builtin_syms.superpose),
-                       row_list};
-    Atom *superposed = row_list && spread[0] ? atom_expr(arena, spread, 2u)
+                       atom_list};
+    Atom *superposed = atom_list && spread[0] ? atom_expr(arena, spread, 2u)
                                              : NULL;
     Atom *listed_parts[4] = {atom_symbol_id(arena, g_builtin_syms.let),
-                             row_pattern, superposed, body};
-    Atom *listed = row_pattern && superposed && listed_parts[0]
+                             atom_pattern, superposed, body};
+    Atom *listed = atom_pattern && superposed && listed_parts[0]
         ? atom_expr(arena, listed_parts, 4u) : NULL;
     if (!listed)
         return CETTA_NATIVE_QUERY_DECLINED;
@@ -53780,10 +54729,14 @@ static CettaNativeQueryStatus petta_eval_transform_collect(
     CettaTransformHost host = {
         .context = &context,
         .dialect = CETTA_TRANSFORM_DIALECT_PETTA,
+        .parts = g_library_context &&
+            (g_library_context->active_mask & CETTA_LIBRARY_PART) != 0u,
         .resolve_space = eval_transform_resolve_space,
         .remove_atom = eval_transform_remove,
         .add_atom = eval_transform_add,
         .admit_add = eval_transform_admit_add,
+        .admit_take = eval_transform_admit_take,
+        .admit_makes = eval_transform_admit_makes,
         .take_atom = eval_transform_take,
         .prepare_take = eval_transform_prepare_take,
         .commit_take = eval_transform_commit_take,
@@ -53800,7 +54753,7 @@ static CettaNativeQueryStatus petta_eval_transform_collect(
     if (outcome == CETTA_TRANSFORM_DECLINED)
         return CETTA_NATIVE_QUERY_DECLINED;
     if (outcome != CETTA_TRANSFORM_FIRED) {
-        petta_eval_raise(collection);
+        eval_transform_raise(collection);
         return CETTA_NATIVE_QUERY_FAILED;
     }
     if (count_only && count > (uint64_t)INT64_MAX)
@@ -53890,7 +54843,7 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
         return CETTA_NATIVE_QUERY_DECLINED;
     bool listed = petta_native_query_listed(query);
     /* A list spread over a match, `(let PAT (superpose (R...)) (match S P
-     * T))`: its rows, each `(listed-row R)` in a bag of their own, joined
+     * T))`: its atoms, each `(listed-atom R)` in a bag of their own, joined
      * with the match as nested legs (petta_listed_match_run). */
     if (listed && context &&
         petta_native_query_is_match(query->expr.elems[3]))
@@ -53921,7 +54874,7 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
         .pattern_count = 1u,
         .template_atom = template,
         .consumer = CETTA_NATIVE_QUERY_COLLECT,
-        .rows = listed ? query->expr.elems[2]->expr.elems[1] : NULL,
+        .atoms = listed ? query->expr.elems[2]->expr.elems[1] : NULL,
         .distinct_key = distinct_key,
     };
     if (!listed && pattern->kind == ATOM_EXPR && pattern->expr.len > 0u &&
@@ -54018,20 +54971,20 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
     }
     if (made) {
         /* PeTTa reads the first pattern of a conjunction once, before any
-         * effect, and each later one afresh for every row before it, after
-         * the effects of the rows already answered; the native path reads
-         * them all first.  The two agree when no effect changes a row a
+         * effect, and each later one afresh for every atom before it, after
+         * the effects of the atoms already answered; the native path reads
+         * them all first.  The two agree when no effect changes an atom a
          * pattern read: a pattern an effect may change is read afresh by
          * the run, which certifies that none did (CettaNativeQuery.afresh).
-         * A list's rows are a value, which no effect changes; its effects
+         * A list's atoms are a value, which no effect changes; its effects
          * name the universe. */
         if (listed)
             native.source = effects[0].target;
         for (size_t effect = 0u; !listed && effect < effect_count; effect++) {
-            /* A removal takes every row its instance meets, rows holding
+            /* A removal takes every atom its instance meets, atoms holding
              * variables too: removing (q 7) takes (q $z), which (q 5)
              * reads, though no instance of one is an instance of the
-             * other.  The space's exact index certifies that no such row
+             * other.  The space's exact index certifies that no such atom
              * is under the removal's head. */
             bool certified = !effects[effect].removal;
             for (size_t leg = 0u; leg < native.pattern_count; leg++) {
@@ -54049,10 +55002,10 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
                 certified = true;
             }
         }
-        /* A guard is read on the snapshot too: no effect may change a
-         * row it reads, and none may write the space whose equation was
+        /* A guard is read on the snapshot too: no effect may change an
+         * atom it reads, and none may write the space whose equation was
          * inlined. */
-        /* Adding exactly the row the guard probes into its space is an
+        /* Adding exactly the atom the guard probes into its space is an
          * insert (G10) under a count, and where the branches answer only
          * what the guard's variables make: then which solution meets an
          * instance first changes no answer. */
@@ -54120,7 +55073,7 @@ static CettaNativeQueryStatus petta_eval_machine_native_collect(
             heads.vars[heads.count++] = template->expr.elems[0];
             answers = true;
         }
-        /* A count of data answers has its own folds, which read rows: a
+        /* A count of data answers has its own folds, which read atoms: a
          * conjunction meeting a relation kept as bits is counted here, by
          * loops that read the bits, and so are nested matches, which those
          * folds, reading a flat conjunction, do not count. */
@@ -55771,7 +56724,7 @@ static bool petta_eval_machine_append_private_collection(
             *result = cetta_call_completed_value(atom_unit(arena));
             const char *debug = getenv("CETTA_COLLECTION_INGRESS_DEBUG");
             if (debug && *debug && strcmp(debug, "0"))
-                fprintf(stderr, "collection-ingress committed rows=%zu\n", ingress.length);
+                fprintf(stderr, "collection-ingress committed atoms=%zu\n", ingress.length);
         } else {
             *result = cetta_call_raised(space_term_universe_or_symbol_error(
                 arena, body, target, "AddAtomsFailed"));
@@ -56856,7 +57809,7 @@ static PettaMachineHost petta_eval_machine_host(
         .named_space_binding = active_builtin_allowed("new-space-kind"),
         .builtin_allowed = petta_eval_machine_builtin_allowed,
         .grounded_call = g_he_shared_execution ? he_machine_grounded_values : NULL,
-        .match_rows = g_he_shared_execution ? he_machine_match_rows : NULL,
+        .match_atoms = g_he_shared_execution ? he_machine_match_atoms : NULL,
         .stream_admitted = g_he_shared_execution ? he_machine_stream_admitted : NULL,
         .match_instances = g_he_shared_execution ? he_machine_match_instances : NULL,
         .if_keeps_undecided_call = g_he_shared_execution,
@@ -56865,7 +57818,7 @@ static PettaMachineHost petta_eval_machine_host(
         .collected_value_reducible = g_he_shared_execution &&
                 g_he_shared_execution_effect_free &&
                 g_he_shared_execution_rereads
-            ? he_open_row_reducible : NULL,
+            ? he_open_atom_reducible : NULL,
         .completion_streams_successes =
             g_he_shared_execution && g_he_shared_execution_effect_free,
         .stream_head_admitted = g_he_shared_execution
@@ -57244,7 +58197,7 @@ static __attribute__((noinline)) bool petta_eval_machine_run(
 
 /* A dialect's completed native-call boundary materializes its own answer
  * frontier. The relation itself stays in the shared occurrence machine;
- * PeTTa enters it directly and can stop/resume before later rows are visited. */
+ * PeTTa enters it directly and can stop/resume before later atoms are visited. */
 bool eval_pattern_query_ready(Space *space, Arena *arena, Atom *head,
     Atom **arguments, uint32_t count, CettaCallOutcome *out) {
     Atom **parts = arena_alloc(arena, ((size_t)count + 1u) * sizeof(*parts));
@@ -60168,9 +61121,35 @@ static Atom *prepared_pure_closed_result_copy(
     return copy;
 }
 
-static bool he_prepared_completion_admit(Space *, Arena *,
-    const CettaInvocation *, Atom *, bool, bool *);
-static void he_prepared_completion_finish(Arena *, OutcomeSet *, CettaCount, bool);
+/* The marks a prepared HE call's answers take (he_prepared_completion_admit).
+ * HE marks expressions alone, as it evaluates them: a symbol, a variable, a
+ * grounded value or the empty expression carries no mark on any route. */
+typedef enum {
+    /* The canonical evaluator answers the call. */
+    HE_PREPARED_MARKS_DECLINED = 0,
+    /* Each answer as the machine gives it. */
+    HE_PREPARED_MARKS_NONE,
+    /* Each answer marked at every node (he_completed_value). */
+    HE_PREPARED_MARKS_COMPLETED,
+    /* Each answer a call HE answered as itself, marked at its root alone
+     * (he_stuck_call_value). */
+    HE_PREPARED_MARKS_ROOT,
+} HePreparedMarks;
+
+static HePreparedMarks he_prepared_completion_admit(Space *, Arena *,
+    const CettaInvocation *, Atom *, bool);
+static void he_prepared_completion_finish(Arena *, OutcomeSet *, CettaCount,
+                                          HePreparedMarks);
+
+/* ANSWER with the marks MARKS gives it. */
+static Atom *he_prepared_marked_answer(Arena *arena, Atom *answer,
+                                       HePreparedMarks marks) {
+    if (marks == HE_PREPARED_MARKS_COMPLETED)
+        return he_completed_value(arena, answer);
+    if (marks == HE_PREPARED_MARKS_ROOT)
+        return he_stuck_call_value(arena, answer);
+    return answer;
+}
 
 #define MODULE_PURE_IMPORTER_SLOTS 8u
 #define MODULE_PURE_PROGRAM_CACHE_BOUND 128u
@@ -60690,10 +61669,16 @@ static bool prepared_pure_closed_invocation_try(
         cetta_runtime_stats_inc(CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_DECLINE);
         return false;
     }
-    bool he_completed_result = false;
-    if (language_id == CETTA_LANGUAGE_HE &&
-        !he_prepared_completion_admit(space, destination, &plan.invocation,
-            call, cache_entry_arguments_are_values, &he_completed_result)) {
+    HePreparedMarks he_marks = language_id == CETTA_LANGUAGE_HE
+        ? he_prepared_completion_admit(space, destination, &plan.invocation,
+                                       call, cache_entry_arguments_are_values)
+        : HE_PREPARED_MARKS_NONE;
+    if (he_marks == HE_PREPARED_MARKS_DECLINED) {
+        if (prepared_pure_precheck_debug_enabled())
+            prepared_pure_precheck_debug(
+                "the HE marks of its answers are not decided",
+                call ? call : cetta_invocation_materialize(
+                                  destination, &plan.invocation));
         cetta_prepared_pure_program_clear_closed_entry_call(program);
         if (module_shared_entry)
             module_shared_entry->in_use = false;
@@ -60747,9 +61732,10 @@ static bool prepared_pure_closed_invocation_try(
         *outcome = cetta_call_interrupted();
     else if (handled)
         *outcome = result ? cetta_call_completed_value(result) : returned;
-    if (he_completed_result && outcome->kind == CETTA_CALL_VALUE &&
+    if (outcome->kind == CETTA_CALL_VALUE &&
         !cetta_call_result_is_frontier(outcome->result_form))
-        outcome->term = he_completed_value(destination, outcome->term);
+        outcome->term = he_prepared_marked_answer(destination, outcome->term,
+                                                  he_marks);
     /* The typings the machine's checked builds kept travel with the value.
      * Admitting them reads the space's declaration words: the handback
      * re-enters the space's observation boundary. */
@@ -61105,12 +62091,15 @@ prepared_pure_closed_answers_execute(
     /* The call is read as the program runs it: its arguments as values
      * where the plan keeps them as they are, as source it first evaluates
      * otherwise. */
-    bool he_completed_result = false;
-    if (plan.language_id == CETTA_LANGUAGE_HE &&
-        !he_prepared_completion_admit(space, destination, NULL, call,
-                                      plan.cache_entry_arguments_are_values,
-                                      &he_completed_result))
+    HePreparedMarks he_marks = plan.language_id == CETTA_LANGUAGE_HE
+        ? he_prepared_completion_admit(space, destination, NULL, call,
+                                       plan.cache_entry_arguments_are_values)
+        : HE_PREPARED_MARKS_NONE;
+    if (he_marks == HE_PREPARED_MARKS_DECLINED) {
+        prepared_pure_precheck_debug(
+            "the HE marks of its answers are not decided", call);
         return CETTA_PREPARED_PURE_ANSWERS_DECLINED;
+    }
     CettaCount he_result_start = outcomes->len;
     if (!plan.cache_entry_arguments_are_values) {
         /* Evaluate the arguments first only for a relation whose answer
@@ -61403,8 +62392,8 @@ prepared_pure_closed_answers_execute(
             for (size_t index = 0u; index < buffer.len; index++) {
                 Atom *answer = published[index];
                 if (!atom_is_legacy_empty_sentinel(answer))
-                    published[count++] = he_completed_result
-                        ? he_completed_value(destination, answer) : answer;
+                    published[count++] = he_prepared_marked_answer(
+                        destination, answer, he_marks);
             }
             outcome_set_add(outcomes, atom_expr(destination, published, count), &empty);
         } else {
@@ -61430,7 +62419,7 @@ prepared_pure_closed_answers_execute(
         (result == CETTA_PREPARED_PURE_ANSWERS_COMPLETE ||
          result == CETTA_PREPARED_PURE_ANSWERS_STOPPED))
         he_prepared_completion_finish(destination, outcomes, he_result_start,
-                                      he_completed_result);
+                                      he_marks);
     free(buffer.items);
     return result;
 }
@@ -62441,7 +63430,7 @@ static CettaOpenEquationRuntime petta_eval_open_runtime(
         .builtin_allowed = petta_eval_machine_builtin_allowed,
         .function_registered = petta_eval_open_function_registered,
         .unmatched_call_is_value = he,
-        .value_reducible = he ? he_open_row_reducible : NULL,
+        .value_reducible = he ? he_open_atom_reducible : NULL,
         .withdraws_on_error = he && !raises,
         .withdraws_reducible_collections =
             he && !raises && g_he_shared_execution_rereads,
@@ -65286,18 +66275,18 @@ petta_lowered_to_shared_form:
 
     /* ── explicit mork: syntax reads ────────────────────────────────── */
     if (head_id == g_builtin_syms.mork_get_atoms_syntax && nargs == 1) {
-        if (emit_direct_mork_atoms_rows(s, a, atom, atom->expr.elems + 1,
+        if (emit_direct_mork_atoms(s, a, atom, atom->expr.elems + 1,
                                         fuel, os)) {
             return;
         }
-        if (emit_unquoted_mork_rows(s, a, g_builtin_syms.lib_mork_space_atoms,
+        if (emit_unquoted_mork_atoms(s, a, g_builtin_syms.lib_mork_space_atoms,
                                     nargs, atom->expr.elems + 1,
                                     false, fuel, os)) {
             return;
         }
     }
     if (head_id == g_builtin_syms.mork_match_syntax && nargs == 3) {
-        if (emit_unquoted_mork_rows(s, a, g_builtin_syms.lib_mork_space_match,
+        if (emit_unquoted_mork_atoms(s, a, g_builtin_syms.lib_mork_space_match,
                                     nargs, atom->expr.elems + 1,
                                     true, fuel, os)) {
             return;

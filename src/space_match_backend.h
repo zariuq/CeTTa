@@ -22,7 +22,7 @@ typedef enum {
     SPACE_ENGINE_MORK = 3,
 } SpaceEngine;
 
-/* The laws an engine's rows keep (space.h, "Kinds as plans over engines"):
+/* The laws an engine's atoms keep (space.h, "Kinds as plans over engines"):
  * a bag's, or a log's, insertion order with erasure closing up. */
 typedef enum {
     SPACE_LAWS_BAG = 0,
@@ -59,7 +59,7 @@ static inline bool space_engine_supports_exec(SpaceEngine engine) {
     return engine == SPACE_ENGINE_MORK;
 }
 
-/* The rows and match trie that live occurrence cursors drain.  While it is
+/* The atoms and match trie that live occurrence cursors drain.  While it is
  * the Space's current pinned view it borrows the Space's own storage. */
 typedef struct SpacePinnedOccurrences SpacePinnedOccurrences;
 
@@ -78,7 +78,7 @@ typedef struct {
     _Atomic uint32_t match_trie_pins;
     SpacePinnedOccurrences *pinned;
     /* Views a removal by marks froze and that are still read (space.c,
-     * "Frozen views"); the serial of the last such removal; and, by row, the
+     * "Frozen views"); the serial of the last such removal; and, by atom, the
      * serial of the removal that marked it while a view was frozen. */
     SpacePinnedOccurrences *frozen;
     uint32_t mark_serial;
@@ -91,12 +91,12 @@ typedef struct {
      * rent each has paid toward its next column's index; retired with the
      * path indexes. */
     CettaSpacePathShape *path_shapes;
-    /* Rows ordered reads walked for want of a position index: once they
-     * reach the space's rows, the next read that wants one builds it, so
-     * each build is paid for by that many rows walked
+    /* Atoms ordered reads walked for want of a position index: once they
+     * reach the space's atoms, the next read that wants one builds it, so
+     * each build is paid for by that many atoms walked
      * (space_path_index_offer). */
     CettaCount path_rent;
-    /* The rows of each head and length (space_path_index.h), and the
+    /* The atoms of each head and length (space_path_index.h), and the
      * retired ones cursors pinned to the current view still read. */
     _Atomic(CettaSpaceHeadIndex *) head_index;
     CettaSpaceHeadIndex *stale_head_indexes;
@@ -117,8 +117,8 @@ bool space_match_native_try_cold_candidates(
 void space_match_native_ensure_trie(Space *s);
 void space_match_native_pin_trie(Space *s);
 void space_match_native_unpin_trie(Space *s);
-/* Before the Space rewrites its rows, hand the current pinned view the rows
- * and trie its cursors captured.  The Space continues with its own rows and
+/* Before the Space rewrites its atoms, hand the current pinned view the atoms
+ * and trie its cursors captured.  The Space continues with its own atoms and
  * a trie rebuilt on demand; the cursors keep draining the captured bag. */
 void space_pinned_occurrences_detach(Space *s);
 /* Whether a cursor of the Space's current view reads the match trie's
@@ -211,7 +211,7 @@ typedef struct {
 
 typedef struct SpaceMatchBackendOps {
     const char *name;
-    /* The laws its rows keep: what plans it carries. */
+    /* The laws its atoms keep: what plans it carries. */
     SpaceLaws laws;
     /* Primary storage access seam.
        Positive example: a real backend-owned pathmap space can answer length
@@ -264,7 +264,7 @@ typedef struct SpaceMatchBackendOps {
     /* Exact COUNT without first forcing a borrowed source view.  Distinct
      * open query roots are admitted only when the observer proves their
      * bindings dead.  A backend may also existentially erase bindings made
-     * by stored rows, but it must preserve rigid-coordinate constraints,
+     * by stored atoms, but it must preserve rigid-coordinate constraints,
      * repeated stored-variable equality, and occurrence multiplicity. */
     bool (*count_flat_linear_view)(
         Space *s, Arena *scratch, const CettaGsltTermViewV1 *view,
@@ -272,7 +272,7 @@ typedef struct SpaceMatchBackendOps {
         uint64_t *count,
         CettaIndex *examined);
     /* Exact bag COUNT for a pure conjunction.  A realization may stream one
-     * binding path at a time or aggregate backend-native rows, but must retain
+     * binding path at a time or aggregate backend-native atoms, but must retain
      * occurrence multiplicity and every cross-leg variable constraint without
      * constructing the completed BindingSet.  False declines to the ordinary
      * conjunction evaluator. */
@@ -295,21 +295,21 @@ typedef struct {
 typedef bool (*CettaMorkBindingsVisitor)(const Bindings *bindings, void *ctx);
 typedef bool (*CettaMorkAtomVisitor)(Atom *atom, void *ctx);
 
-/* Interpretation of streamed-row-disposition after transport decoding.
-   CONTINUE covers both a contributed row and an additive-zero cyclic row;
+/* Interpretation of streamed-solution-disposition after transport decoding.
+   CONTINUE covers both a contributed atom and an additive-zero cyclic atom;
    STOP is deliberate consumer cancellation; FAULT is malformed transport. */
 typedef enum {
-    SPACE_MATCH_DECODED_ROW_CONTINUE = 0,
-    SPACE_MATCH_DECODED_ROW_STOP = 1,
-    SPACE_MATCH_DECODED_ROW_FAULT = 2,
-} SpaceMatchDecodedRowVisitResult;
+    SPACE_MATCH_DECODED_SOLUTION_CONTINUE = 0,
+    SPACE_MATCH_DECODED_SOLUTION_STOP = 1,
+    SPACE_MATCH_DECODED_SOLUTION_FAULT = 2,
+} SpaceMatchDecodedSolutionVisitResult;
 
-SpaceMatchDecodedRowVisitResult space_match_backend_visit_decoded_row(
-    bool decoded, Bindings *row, CettaMorkBindingsVisitor visitor, void *ctx);
+SpaceMatchDecodedSolutionVisitResult space_match_backend_visit_decoded_solution(
+    bool decoded, Bindings *solution, CettaMorkBindingsVisitor visitor, void *ctx);
 
 /* Result of a backend pull visitor.  DECLINED is the only state in which the
    caller may replay through the semantic oracle: no cursor was admitted and
-   no row was observed.  TERMINATED means that a cursor was admitted but
+   no atom was observed.  TERMINATED means that a cursor was admitted but
    traversal did not complete (either the visitor stopped or the backend
    failed), so replay could duplicate an observed prefix. */
 typedef enum {
@@ -350,7 +350,7 @@ typedef enum {
     SPACE_MATCH_BACKEND_ERROR_PACKET_TOO_LARGE = 2,
     SPACE_MATCH_BACKEND_ERROR_ALLOCATION_FAILED = 3,
     SPACE_MATCH_BACKEND_ERROR_STORAGE_INVALIDATED = 4,
-    /* A map space refusing an atom whose key another row holds. */
+    /* A map space refusing an atom whose key another atom holds. */
     SPACE_MATCH_BACKEND_ERROR_DUPLICATE_KEY = 5,
 } SpaceMatchBackendError;
 
@@ -389,12 +389,19 @@ void space_match_backend_note_add(Space *s, AtomId atom_id, Atom *atom,
 void space_match_backend_note_native_shadow_add(Space *s, AtomId atom_id,
                                                 CettaIndex atom_idx);
 void space_match_backend_note_remove(Space *s);
-/* Row `removed_row` was removed and the last row, `moved_from`, moved into
- * it: the native indexes follow both rows instead of being rebuilt. */
-void space_match_backend_note_swap_remove(Space *s, CettaIndex removed_row,
+/* Atom `removed_atom` was removed and the last atom, `moved_from`, moved into
+ * it: the native indexes follow both atoms instead of being rebuilt. */
+void space_match_backend_note_swap_remove(Space *s, CettaIndex removed_atom,
                                           AtomId removed_id,
                                           CettaIndex moved_from,
                                           AtomId moved_id);
+/* The occurrence stored at RAW, which held OLD_ID, holds NEW_ID now, and no
+ * other occurrence moved.  Each native index that follows occurrences by
+ * their place drops the one and takes the other there; an index that cannot
+ * is left for its next reader to build again.  Any other engine's indexes
+ * are left to be rebuilt, as after a removal. */
+void space_match_backend_note_replace(Space *s, CettaIndex raw,
+                                      AtomId old_id, AtomId new_id);
 SpaceBackendBatchResult
 space_match_backend_transport_stable_occurrence_coordinates(
     Space *s, const SpaceStableOccurrenceTransport *transport);
@@ -407,14 +414,14 @@ Atom *space_match_backend_candidate_at64(const Space *s, CettaIndex idx);
  * premise is unavailable and the ordinary matcher remains authoritative. */
 bool space_match_backend_ground_exact_exists_frontier(
     Space *s, Atom *pattern, bool *out_found);
-/* Whether a ground pattern matches an exact row only by being it.  Not so
+/* Whether a ground pattern matches an exact atom only by being it.  Not so
  * under HE for a pattern holding a number: HE numbers compare by value
  * across representations (1, 1.0, 2/2, a big integer), and NaN differs from
  * itself. */
 bool space_match_ground_pattern_matches_by_identity(const Atom *pattern);
-/* A ground pattern whose frontier holds only exact rows meets exactly its
- * own occurrences: the rows the exact index lists for it, ascending, physical
- * while rows are marked.  False when the pattern or the space cannot say so;
+/* A ground pattern whose frontier holds only exact atoms meets exactly its
+ * own occurrences: the atoms the exact index lists for it, ascending, physical
+ * while atoms are marked.  False when the pattern or the space cannot say so;
  * the ordinary candidate sources then answer. */
 bool space_match_native_exact_occurrences(Space *s, Atom *pattern,
                                           CettaIndex **out, CettaIndex *count);
@@ -425,10 +432,10 @@ const char *space_match_backend_kind_name(SpaceEngine kind);
 bool space_match_backend_kind_from_name(const char *name, SpaceEngine *out);
 const char *space_match_backend_unavailable_reason(SpaceEngine kind);
 bool space_match_backend_attach_act_file(Space *s, const char *path, uint64_t *out_loaded);
-/* Whether `s` keeps its rows only in a PathMap index the run forces
- * (CETTA_PATHMAP_QUERY_INDEX): a reader of native rows would build the
+/* Whether `s` keeps its atoms only in a PathMap index the run forces
+ * (CETTA_PATHMAP_QUERY_INDEX): a reader of native atoms would build the
  * native shadow that route avoids. */
-bool space_match_backend_index_forced_without_rows(const Space *s);
+bool space_match_backend_index_forced_without_atoms(const Space *s);
 bool space_match_backend_materialize_native_storage(Space *s,
                                                     Arena *persistent_arena);
 /* Compatibility name kept while callers migrate to the generic projection
@@ -445,7 +452,7 @@ bool space_match_backend_step(Space *s, Arena *persistent_arena,
 bool space_match_backend_is_attached_compiled(const Space *s);
 bool space_match_backend_bridge_space(Space *s,
                                       CettaMorkSpaceHandle **out_bridge);
-/* Clone a backend-primary snapshot without projecting its logical rows through
+/* Clone a backend-primary snapshot without projecting its logical atoms through
  * the native atom-id sequence. Returns false when the backend has no exact
  * persistent snapshot operation, so callers may use the generic clone path. */
 bool space_match_backend_snapshot_clone(Space *dst, Space *src);
@@ -464,7 +471,7 @@ SpaceBackendBatchResult space_match_backend_remove_atom_ids_batch_direct(
     uint64_t *out_removed);
 bool space_match_backend_truncate_direct(Space *s, uint32_t new_len);
 /* Main backend source/sink transfer seam.
-   Positive example: a resolved PathMap/MORK endpoint pair moving logical rows
+   Positive example: a resolved PathMap/MORK endpoint pair moving logical atoms
    without forcing an intermediate tuple or shadow copy.
    Negative example: each caller open-coding its own backend matrix or losing
    text-fallback information by collapsing everything to bool. */
@@ -503,7 +510,7 @@ bool space_match_backend_mork_visit_atoms_direct(
     Arena *scratch,
     CettaMorkAtomVisitor visitor,
     void *ctx);
-/* Exact ground PathMap atom pull.  The current expression-row cursor does not
+/* Exact ground PathMap atom pull.  The current expression-atom cursor does not
    carry the opening context required to preserve stored variable identity, so
    variable-bearing spaces decline to the materializing oracle. */
 bool space_match_backend_can_try_visit_atoms_direct(Space *s);
@@ -571,7 +578,7 @@ bool space_match_backend_mork_query_conjunction_direct(
 /*
  * Evaluate only the tuples newly enabled between an immutable PathMap
  * snapshot (`old`) and its additive descendant (`known`). The implementation
- * uses the disjoint first-delta partition and streams each exact bag row to
+ * uses the disjoint first-delta partition and streams each exact bag atom to
  * the visitor. False means that the snapshot lineage or query shape is not
  * admitted; callers retain their ordinary fixed-point evaluator as fallback.
  */

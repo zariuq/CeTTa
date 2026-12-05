@@ -112,8 +112,8 @@ def interned(cands):
 def table(source):
     if sys.version_info[:2] != (3, 15):
         raise SystemExit("needs CPython 3.15, not %d.%d" % sys.version_info[:2])
-    rows = ['(py:interned "%s")' % s for s in interned(candidates(source))]
-    return HEADER + "\n".join(rows) + "\n"
+    facts = ['(py:interned "%s")' % s for s in interned(candidates(source))]
+    return HEADER + "\n".join(facts) + "\n"
 
 
 def main(argv):

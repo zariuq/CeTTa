@@ -29,7 +29,7 @@
 (: Q (-> Atom Q))
 (= (mkq $x) (Q (+ $x 1)))
 !(mkq 1)
-; Two declared rows: HE selects among them, so the build is not the machine's.
+; Two declared atoms: HE selects among them, so the build is not the machine's.
 (: Two (-> Number Two))
 (: Two (-> String Two))
 (= (mk2 $x) (Two $x))

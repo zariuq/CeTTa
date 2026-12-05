@@ -50,7 +50,7 @@ endif
 # Without it the decider is absent and backend x86-flat says so.
 TCALC_X86_DIR = native/tcalc/x86
 TCALC_X86_OBJ = $(TCALC_X86_DIR)/ordinary_flat_cesta_runtime.o
-TCALC_COMPILED ?= ../../Mettapedia/MettaKernel/tcalc-compiled
+TCALC_COMPILED ?= ../MeTTapedia/MettaKernel/tcalc-compiled
 ifeq ($(shell uname -m),x86_64)
 TCALC_X86_LINK = $(TCALC_X86_OBJ)
 OBJ += $(TCALC_X86_OBJ)
@@ -69,20 +69,22 @@ $(TCALC_TEST_DIR):
 	mkdir -p $@
 
 # The core, the reader and the runner on their own, without the rest of CeTTa.
-$(TCALC_TEST_DIR)/tcalc_main: tests/tcalc/tcalc_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_X86_LINK) | $(TCALC_TEST_DIR)
-	$(CC) $(TCALC_TEST_CFLAGS) -Inative/tcalc $< $(TCALC_SRC) $(TCALC_X86_LINK) -o $@
+# The command line reads the entry tcalc.shortcuts of checked execution (src/checked.h).
+$(TCALC_TEST_DIR)/tcalc_main: tests/tcalc/tcalc_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS) $(TCALC_X86_LINK) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_TEST_CFLAGS) -Inative/tcalc $< $(TCALC_SRC) $(CHECKED_SRC) $(TCALC_X86_LINK) -o $@
 
-$(TCALC_TEST_DIR)/tcalc_main_sanitized: tests/tcalc/tcalc_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_X86_LINK) | $(TCALC_TEST_DIR)
-	$(CC) $(TCALC_SANITIZE_CFLAGS) -Inative/tcalc $< $(TCALC_SRC) $(TCALC_X86_LINK) -o $@
+$(TCALC_TEST_DIR)/tcalc_main_sanitized: tests/tcalc/tcalc_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS) $(TCALC_X86_LINK) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_SANITIZE_CFLAGS) -Inative/tcalc $< $(TCALC_SRC) $(CHECKED_SRC) $(TCALC_X86_LINK) -o $@
 
 # Each fixture's output, read by the standalone core (with sanitizers) and by
 # the cetta binary, must equal its .expected file: with the core's shortcuts
-# taken, and with them checked (CETTA_TCALC_SHORTCUTS=checked: every successor
-# also computed in full and compared, a disagreement reported in the output).
-# The harness is the one the rho lane's fixtures run under, tests/run_fixtures.sh.
+# taken, and with them checked (CETTA_CHECK=tcalc.shortcuts=checked: every
+# successor also computed in full and compared, a disagreement reported in the
+# output).  The harness is the one the rho lane's fixtures run under,
+# tests/run_fixtures.sh.
 define tcalc_check
 	@sh tests/run_fixtures.sh "tcalc, $(2)" "$(1)" \
-		CETTA_TCALC_SHORTCUTS=taken CETTA_TCALC_SHORTCUTS=checked -- $(TCALC_FIXTURES)
+		CETTA_CHECK=tcalc.shortcuts=fast CETTA_CHECK=tcalc.shortcuts=checked -- $(TCALC_FIXTURES)
 endef
 
 .PHONY: test-tcalc-core test-tcalc
@@ -125,6 +127,21 @@ test-tcalc-core: $(TCALC_TEST_DIR)/tcalc_main_sanitized $(TCALC_TEST_DIR)/tcalc_
 	@$(TCALC_TEST_DIR)/tcalc_allocation_faults
 	@$(TCALC_TEST_DIR)/tcalc_growth_test
 	@$(TCALC_TEST_DIR)/tcalc_growth_test step-one
+
+# The comparison of the shortcuts with the full computation fails when it must:
+# a runner whose first successor looked up is another state
+# (CETTA_MUTATION_TCALC_DERIVED_SUCCESSOR) reports the disagreement, checked and
+# sampled; the runner as built counts comparisons of every kind, all agreeing
+# (tests/tcalc/shortcuts_comparison.sh).
+TCALC_SHORTCUTS_MUTANT = $(TCALC_TEST_DIR)/tcalc_main_derived_successor_mutant
+$(TCALC_SHORTCUTS_MUTANT): tests/tcalc/tcalc_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS) $(TCALC_X86_LINK) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_TEST_CFLAGS) -DCETTA_MUTATION_TCALC_DERIVED_SUCCESSOR -Inative/tcalc $< $(TCALC_SRC) $(CHECKED_SRC) \
+		$(TCALC_X86_LINK) -o $@
+
+.PHONY: test-tcalc-shortcuts-comparison
+test-all: test-tcalc-shortcuts-comparison
+test-tcalc-shortcuts-comparison: $(TCALC_TEST_DIR)/tcalc_main $(TCALC_SHORTCUTS_MUTANT)
+	@sh tests/tcalc/shortcuts_comparison.sh $(TCALC_TEST_DIR)/tcalc_main $(TCALC_SHORTCUTS_MUTANT) $(TCALC_FIXTURES)
 
 # Growth gates (tests/tcalc/tcalc_growth_test.c): the work the core counts
 # (unifications, atoms met, atoms held, identity work, indexes held) at a size n
@@ -174,7 +191,7 @@ test-tcalc-space: $(BIN)
 .PHONY: test-tcalc-asan
 test-tcalc-asan:
 	@$(MAKE) -s BUILD=core ENABLE_SANITIZERS=1 SANITIZERS=address,undefined \
-		CETTA_PROVENANCE_ASSERT=1 ENABLE_PYTHON=0 ENABLE_LIB_PROLOG=0 \
+		CETTA_PROVENANCE_ASSERT=1 ENABLE_CPYTHON=0 ENABLE_LIB_PROLOG=0 \
 		ASAN_REPEATABLE=1 test-tcalc
 
 # backend x86-flat decides each flat fixture as the C core does: the same

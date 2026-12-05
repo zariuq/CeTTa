@@ -1,0 +1,18 @@
+Module ReorderedApplication {
+  Theory Lambda() {
+    Types {
+      Term;
+    }
+    Terms {
+      "Lam" . ^body:[Term] |- "lam" body : Term;
+      "App" . argument:Term, function:Term |- function argument : Term;
+      "Ok" .  |- "ok" : Term;
+    }
+    Equations {
+    }
+    Rewrites {
+      "Beta" . argument:Term |- "App"(argument, "Lam"(^.body)) ~> [argument/#0]body;
+    }
+  }
+  theory Lambda()
+}

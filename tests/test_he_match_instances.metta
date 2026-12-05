@@ -1,7 +1,7 @@
-; Match rows given as template instances inside called functions.
+; Match atoms given as template instances inside called functions.
 (edge a b) (edge b c) (edge a c) (edge c d) (edge a b)
 (w 1 (pt 10 20)) (w 2 (pt 30 40)) (w 1.0 (pt 50 60)) (w 3 three)
-(opn $z open-row)
+(opn $z open-fact)
 (= (succs $x) (collapse (match &self (edge $x $y) $y)))
 !(let $answers (succs a) (sort-atom $answers))
 !(succs d)
@@ -13,8 +13,8 @@
 !(nested 3)
 (= (loops) (collapse (match &self (edge $x $x) $x)))
 !(loops)
-(= (open-rows) (collapse (match &self ($h open-row) $h)))
-!(open-rows)
+(= (open-atoms) (collapse (match &self ($h open-fact) $h)))
+!(open-atoms)
 (= (keep-var $x) (collapse (match &self (edge $x $y) (pair $y $free))))
 !(let ((pair $a $b)) (keep-var b) ($a (get-metatype $b)))
 (= (count-edges) (let $edges (collapse (match &self (edge $x $y) ($x $y))) (size-atom $edges)))

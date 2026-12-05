@@ -125,7 +125,9 @@ typedef struct {
      * the count of conversions is then what Megalodon itself pays, proof
      * by proof. */
     bool reference_conversion;
-    /* Checking kernel mode (compiled MegalodonKernel.module, native oracle, or diff). */
+    /* Optional compiled binder kernel selector (MG_KERNEL_TCALC_BINDER or
+     * MG_KERNEL_PAPER).  MG_KERNEL_COMPILED (0, default) preserves the mode
+     * from checked execution entry kernel.mg (src/checked.h). */
     MgKernelMode kernel_mode;
 } MgElabOptions;
 

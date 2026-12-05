@@ -1,6 +1,6 @@
-; A match inside a match reads its space afresh for every row before it,
-; after the effects of the rows already answered.  Where no effect meets
-; such a read, the answers are those of reading the rows the query began
+; A match inside a match reads its space afresh for every atom before it,
+; after the effects of the atoms already answered.  Where no effect meets
+; such a read, the answers are those of reading the atoms the query began
 ; with; where one does, later reads see it.
 !(bind! &t (new-space set))
 !(bind! &b (new-space))
@@ -20,8 +20,8 @@
 !(size-atom (collapse (level 3)))
 !(collapse (match &t (val g4 0 $v) $v))
 !(collapse (match &t (val g4 1 $v) $v))
-; Each row's addition is read by the rows after it, whatever their order:
-; the first row's pattern on &t meets one fact, the second's two.
+; Each atom's addition is read by the atoms after it, whatever their order:
+; the first atom's pattern on &t meets one fact, the second's two.
 (k a 1) (k a 2) (pick a)
 !(add-atom &t (e a 0))
 !(add-atom &b (e a 0))
@@ -47,7 +47,7 @@
 !(add-atom &t (m 2 3))
 !(size-atom (collapse (match &t (m $x $y) (add-atom &t (m $y $x)))))
 !(size-atom (collapse (match &t (m $x $y) t)))
-; Removals of the facts each row reads, which a later row's read could
+; Removals of the facts each atom reads, which a later atom's read could
 ; meet.
 !(add-atom &t (r 1 p)) !(add-atom &t (r 2 p)) !(add-atom &t (r 2 q))
 (pick3 1) (pick3 2)

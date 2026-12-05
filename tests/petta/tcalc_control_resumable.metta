@@ -58,8 +58,8 @@
 !(restored-status (advance restored 100000))
 
 ; A reduction step closes a complementary literal on the current branch.
-; The first choice tentatively consumes a different row and binds x to a.
-; Failure of its continuation restores that row and leaves x free on the right.
+; The first choice tentatively consumes a different atom and binds x to a.
+; Failure of its continuation restores that atom and leaves x free on the right.
 !(bind! &path (new-space))
 !(add-atom &path (pos a))
 !(add-atom &path (pos b))

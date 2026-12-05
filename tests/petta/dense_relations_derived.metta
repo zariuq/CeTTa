@@ -2,7 +2,7 @@
 ; relation as bits, read back every way a program reads a relation: counts
 ; of the facts with either column fixed or both free, a conjunction over the
 ; derived relation, adds and removals by the program, and a relation of
-; three columns derived beside it, which stays rows.  Matches that list the
+; three columns derived beside it, which stays atoms.  Matches that list the
 ; facts come last, as does a number of another kind in a fixed column.
 !(bind! &d (new-space set))
 (= (edges $k $n)

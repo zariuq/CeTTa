@@ -31,6 +31,11 @@
 !(let $_ (translatePredicate (is $n nan)) (add-atom &f (p $n)))
 !(nan-take (collapse (transform &f (take (p $x)) (took))))
 !(nan-left (collapse (get-atoms &f)))
+; Two copies of it, each its bits: removal takes both, as SWI-PeTTa's does.
+!(let $_ (translatePredicate (is $n nan)) (add-atom &f (p $n)))
+!(let $_ (translatePredicate (is $n nan)) (add-atom &f (p $n)))
+!(nan-remove (let $_ (translatePredicate (is $n nan)) (remove-atom &f (p $n))))
+!(nan-removed (collapse (get-atoms &f)))
 
 ; A state is never merged with another.
 !(bind! &s (new-space))

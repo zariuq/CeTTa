@@ -31,7 +31,7 @@
 !(sub (a b c b) (b))
 (= (int $x $y) (intersection-atom $x $y))
 !(int (a b c) (c a d))
-; Nested collections through a recursion, as the level-wise closure rows.
+; Nested collections through a recursion, as the level-wise closure atoms.
 (= (successors $nodes)
    (let $found (collapse (let $x (superpose $nodes) (succ $x)))
         (unique-atom $found)))

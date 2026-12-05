@@ -2,7 +2,7 @@
 +++ b/examples/remove_atom_result.metta
 @@ -46,6 +46,9 @@
 -; Memoization still works when a definition exists only in another space.
--; Skipping legacy function cleanup on an absent &self row duplicates this clause.
+-; Skipping legacy function cleanup on an absent &self atom duplicates this clause.
 +; A removal in the caller's space leaves another space's memoized rule intact.
  !(import! &self (library lib_memo))
  !(add-atom &memo-other (= (answer-other $x) $x))

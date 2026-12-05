@@ -293,7 +293,7 @@ static void identical_snapshot_merge(void) {
           "the untouched value context agrees with general merge observation");
     CHECK(bindings_copy(&different, &alias) &&
           bindings_add_id(&different, var_id_from_base(33u), 0u, atom_int(&arena, 54)),
-          "add a generic row without changing the shared framed directory");
+          "add a generic entry without changing the shared framed directory");
     CHECK(different.frame_index == alias.frame_index && different.len == 1u,
           "matching framed backing does not establish whole-image identity");
     CHECK(bindings_try_merge_live(&original, &different) &&

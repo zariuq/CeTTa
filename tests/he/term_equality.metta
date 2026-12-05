@@ -34,6 +34,10 @@
 !(nan-take (collapse (transform &f (take (p $x)) (took $x))))
 !(nan-read (collapse (transform &f (read (p $x)) (read $x))))
 !(nan-left (collapse (get-atoms &f)))
+; Removal looks for an equal atom, and finds none: interning keeps one id
+; for one NaN's bits, but the NaN is still equal to nothing.
+!(nan-remove (let $nan (/ 0.0 0.0) (remove-atom &f (p $nan))))
+!(nan-kept (collapse (get-atoms &f)))
 
 ; A state is never merged with another: two cells holding equal values stay
 ; two atoms, each reading its own cell.

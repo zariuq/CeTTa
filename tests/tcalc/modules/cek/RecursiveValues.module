@@ -1,0 +1,54 @@
+Module RecursiveValues {
+  Theory Data() {
+    Types { Term; Flag; }
+    Terms {
+      "Ok" . |- "ok" : Term;
+      "Tick" . |- "tick" : Term;
+      "Tock" . |- "tock" : Term;
+      "Flip" . |- "flip" : Term;
+      "Fork" . |- "fork" : Term;
+      "Spin" . |- "spin" : Term;
+      "Stuck" . |- "stuck" : Term;
+      "Pair" . left:Term, right:Term |- "pair" left right : Term;
+      "Envelope" . payload:Term, note:Term |- "envelope" payload note : Term;
+      "Good" . |- "good" : Flag;
+      "Raise" . |- "raise" : Flag;
+      "Tagged" . flag:Flag, item:Term |- "tagged" flag item : Term;
+      "Lam" . ^body:[Term] |- "lam" body : Term;
+      "Use" . item:Term |- "use" item : Term;
+    }
+    Equations {}
+    Rewrites {
+      "FinishTick" . |- "Tick" ~> "Ok";
+      "UsePair" . x:Term, y:Term |- "Use"("Pair"(x,y)) ~> "Ok";
+      "FinishTock" . |- "Tock" ~> "Ok";
+      "FlipA" . |- "Flip" ~> "Ok";
+      "FlipB" . |- "Flip" ~> "Ok";
+      "RaiseFlag" . |- "Raise" ~> "Good";
+      "ForkSpin" . |- "Fork" ~> "Spin";
+      "ForkOk" . |- "Fork" ~> "Ok";
+      "RepeatSpin" . |- "Spin" ~> "Spin";
+    }
+  }
+  Strategy RightFirst for Data {
+    Value { Ok; Pair(Value, Value); Envelope(Value, _); }
+    Eval { seq Pair(right, left); seq Envelope(payload); seq Use(item); }
+  }
+  Strategy LeftFirst for Data {
+    Value { Ok; Pair(Value, Value); Envelope(Value, _); }
+    Focus { Pair(■, _); Pair(Value, ■); Envelope(■, _); Use(■); }
+  }
+  Strategy Incomplete for Data {
+    Value { Ok; Pair(Value, Value); }
+    Eval { seq Pair(left); }
+  }
+  Strategy Mixed for Data {
+    Value { Ok; Good; Tagged(Value, Value); Lam(_); }
+    Eval { seq Tagged(item, flag); }
+  }
+  Strategy BadBinder for Data {
+    Value { Ok; Lam(Value); }
+    Eval { seq Lam(body); }
+  }
+  theory Data()
+}

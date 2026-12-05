@@ -46,7 +46,7 @@ static Atom *make_edge_with_atom(Arena *a, SymbolId edge_sym,
 typedef struct {
     uint32_t visits;
     bool keep_going;
-} RowVisitProbe;
+} AtomVisitProbe;
 
 typedef struct {
     VarId query_var;
@@ -57,17 +57,17 @@ typedef struct {
     uint32_t visits;
 } OpeningCaptureProbe;
 
-static bool count_decoded_row(const Bindings *row, void *raw_probe) {
-    RowVisitProbe *probe = raw_probe;
-    assert(row != NULL);
+static bool count_decoded_atom(const Bindings *solution, void *raw_probe) {
+    AtomVisitProbe *probe = raw_probe;
+    assert(solution != NULL);
     probe->visits++;
     return probe->keep_going;
 }
 
 static bool inspect_opened_binder_shaped_payload(
-    const Bindings *row, void *raw_probe) {
+    const Bindings *solution, void *raw_probe) {
     OpeningCaptureProbe *probe = raw_probe;
-    Atom *payload = bindings_lookup_value_id((Bindings *)row, probe->query_var).skeleton;
+    Atom *payload = bindings_lookup_value_id((Bindings *)solution, probe->query_var).skeleton;
     assert(payload != NULL);
     assert(payload->kind == ATOM_EXPR && payload->expr.len == 3u);
     assert(atom_is_symbol_id(payload->expr.elems[0], probe->payload_sym));
@@ -145,20 +145,20 @@ static void test_indexed_opening_spelling_capture_fence(
     space_free(&space);
 }
 
-static void test_streamed_row_disposition(Arena *arena) {
+static void test_streamed_atom_disposition(Arena *arena) {
     Bindings valid;
     Bindings cyclic;
-    RowVisitProbe probe = {.visits = 0u, .keep_going = true};
-    SymbolId query_spelling = symbol_intern_cstr(g_symbols, "row-query");
-    SymbolId f_sym = symbol_intern_cstr(g_symbols, "row-f");
+    AtomVisitProbe probe = {.visits = 0u, .keep_going = true};
+    SymbolId query_spelling = symbol_intern_cstr(g_symbols, "atom-query");
+    SymbolId f_sym = symbol_intern_cstr(g_symbols, "atom-f");
     Atom *query = atom_var_with_spelling(arena, query_spelling, var_id_from_base(90001u));
     Atom *cyclic_value = atom_expr2(
         arena, atom_symbol_id(arena, f_sym), query);
 
     bindings_init(&valid);
     bindings_init(&cyclic);
-    /* The bind path refuses a closing edge, so a cyclic row for the decode
-     * boundary is built the way a decoded row can arrive: by a wholesale
+    /* The bind path refuses a closing edge, so a cyclic atom for the decode
+     * boundary is built the way a decoded atom can arrive: by a wholesale
      * value rewrite that bypasses admission. */
     assert(bindings_add_id(
         &cyclic, query->var_id, query->sym_id,
@@ -167,22 +167,22 @@ static void test_streamed_row_disposition(Arena *arena) {
         &cyclic, query->var_id, binding_value_from_atom(cyclic_value)));
     assert(bindings_has_loop(&cyclic));
 
-    assert(space_match_backend_visit_decoded_row(
-               false, &valid, count_decoded_row, &probe) ==
-           SPACE_MATCH_DECODED_ROW_FAULT);
+    assert(space_match_backend_visit_decoded_solution(
+               false, &valid, count_decoded_atom, &probe) ==
+           SPACE_MATCH_DECODED_SOLUTION_FAULT);
     assert(probe.visits == 0u);
-    assert(space_match_backend_visit_decoded_row(
-               true, &cyclic, count_decoded_row, &probe) ==
-           SPACE_MATCH_DECODED_ROW_CONTINUE);
+    assert(space_match_backend_visit_decoded_solution(
+               true, &cyclic, count_decoded_atom, &probe) ==
+           SPACE_MATCH_DECODED_SOLUTION_CONTINUE);
     assert(probe.visits == 0u);
-    assert(space_match_backend_visit_decoded_row(
-               true, &valid, count_decoded_row, &probe) ==
-           SPACE_MATCH_DECODED_ROW_CONTINUE);
+    assert(space_match_backend_visit_decoded_solution(
+               true, &valid, count_decoded_atom, &probe) ==
+           SPACE_MATCH_DECODED_SOLUTION_CONTINUE);
     assert(probe.visits == 1u);
     probe.keep_going = false;
-    assert(space_match_backend_visit_decoded_row(
-               true, &valid, count_decoded_row, &probe) ==
-           SPACE_MATCH_DECODED_ROW_STOP);
+    assert(space_match_backend_visit_decoded_solution(
+               true, &valid, count_decoded_atom, &probe) ==
+           SPACE_MATCH_DECODED_SOLUTION_STOP);
     assert(probe.visits == 2u);
 
     bindings_free(&cyclic);
@@ -301,7 +301,7 @@ static void test_ground_existence_stays_shadow_free(
     assert(!space.match_backend.pathmap.bridge.native_shadow_synced);
     assert(space.native.len == 0u);
 
-    /* Once a stored row contains a variable, structural membership no longer
+    /* Once a stored atom contains a variable, structural membership no longer
        decides ground match existence.  Declining must remain shadow-free. */
     Atom *open = make_edge_with_atom(
         arena, edge_sym,
@@ -344,7 +344,7 @@ static void test_native_fallback_index_append(Arena *arena,
     assert(built_trie != NULL);
 
     /* The substitution tree is built once the trie's candidates have cost
-     * as many matches as the tree has rows: the first query is answered
+     * as many matches as the tree has atoms: the first query is answered
      * from the trie and pays that rent, the second builds the tree. */
     space_subst_query(&space, arena, boxed, &matches);
     assert(matches.len == MATCH_TRIE_THRESHOLD + 1u);
@@ -410,7 +410,7 @@ static void test_ground_count_stays_shadow_free(
     space_free(&ordered);
 
     /* The same structural hit is not a complete relational frontier once
-       an open stored row exists; it can contribute another answer. */
+       an open stored atom exists; it can contribute another answer. */
     Atom *open = make_edge_with_atom(
         arena, edge_sym,
         atom_var_with_spelling(
@@ -450,24 +450,24 @@ static void test_fallback_bucket_lifetime(Arena *arena,
     Space payload;
     SubstMatchSet matches;
     space_init_with_universe(&payload, universe);
-    Atom *row = atom_expr2(arena, atom_symbol(arena, "fallback-cache"),
+    Atom *atom = atom_expr2(arena, atom_symbol(arena, "fallback-cache"),
                           atom_space(arena, &payload));
 
     space_init_with_universe(&space, universe);
     space.kind = SPACE_KIND_HASH;
     assert(space_match_backend_try_set(&space, SPACE_ENGINE_PATHMAP));
     assert(!space.match_backend.pathmap.bridge.flat_has_entries);
-    space_add(&space, row);
-    space_subst_query(&space, arena, row, &matches);
+    space_add(&space, atom);
+    space_subst_query(&space, arena, atom, &matches);
     assert(matches.len == 1u);
     smset_free(&matches);
     assert(space.match_backend.pathmap.bridge.flat_has_entries);
 
     /* An append into a resident fallback must retain its ownership bit.
        A destructive mutation must clear the entries, not only that bit. */
-    space_add(&space, row);
+    space_add(&space, atom);
     assert(space.match_backend.pathmap.bridge.flat_has_entries);
-    space_subst_query(&space, arena, row, &matches);
+    space_subst_query(&space, arena, atom, &matches);
     assert(matches.len == 2u);
     smset_free(&matches);
     assert(space_truncate64(&space, 0u));
@@ -476,8 +476,8 @@ static void test_fallback_bucket_lifetime(Arena *arena,
     assert(space.match_backend.pathmap.bridge.buckets == NULL);
     assert(space.match_backend.pathmap.bridge.wildcard.entries == NULL);
 
-    space_add(&space, row);
-    space_subst_query(&space, arena, row, &matches);
+    space_add(&space, atom);
+    space_subst_query(&space, arena, atom, &matches);
     assert(matches.len == 1u);
     smset_free(&matches);
     assert(space.match_backend.pathmap.bridge.flat_has_entries);
@@ -655,7 +655,7 @@ int main(int argc, char **argv) {
     d_sym = symbol_intern_cstr(g_symbols, "d");
     e_sym = symbol_intern_cstr(g_symbols, "e");
 
-    test_streamed_row_disposition(&arena);
+    test_streamed_atom_disposition(&arena);
 
     assert(space_match_backend_try_set(&space, SPACE_ENGINE_PATHMAP));
     id_ab = term_universe_store_atom_id(

@@ -841,27 +841,27 @@ void cetta_foreign_global_shutdown(void) {
 }
 
 typedef struct {
-    PyObject *rows;
+    PyObject *solutions;
     Arena *arena;
-} PythonDocumentRows;
+} PythonDocumentSolutions;
 
-static bool bridge_observe_document_row(void *context, const ResultSet *results) {
-    PythonDocumentRows *document = context;
-    PyObject *row = PyList_New(0);
-    if (!row)
+static bool bridge_observe_document_solution(void *context, const ResultSet *results) {
+    PythonDocumentSolutions *document = context;
+    PyObject *solution = PyList_New(0);
+    if (!solution)
         return false;
     for (CettaCount i = 0u; i < results->len; i++) {
         char *text = atom_to_string(document->arena, results->items[i]);
         PyObject *atom = text ? PyObject_CallFunction(g_bridge_cetta_atom_class, "s", text) : NULL;
-        if (!atom || PyList_Append(row, atom) != 0) {
+        if (!atom || PyList_Append(solution, atom) != 0) {
             Py_XDECREF(atom);
-            Py_DECREF(row);
+            Py_DECREF(solution);
             return false;
         }
         Py_DECREF(atom);
     }
-    bool ok = PyList_Append(document->rows, row) == 0;
-    Py_DECREF(row);
+    bool ok = PyList_Append(document->solutions, solution) == 0;
+    Py_DECREF(solution);
     return ok;
 }
 
@@ -901,11 +901,11 @@ static PyObject *bridge_run(PyObject *self, PyObject *args) {
         space = cetta_library_logical_module_space(context, space);
         Arena arena;
         arena_init(&arena);
-        PythonDocumentRows rows = {outer, &arena};
+        PythonDocumentSolutions solutions = {outer, &arena};
         Atom *error = NULL;
         bool ok = cetta_library_he_run_text(
             context, space, registry, text, &arena, eval_current_persistent_arena(),
-            bridge_observe_document_row, &rows, &error);
+            bridge_observe_document_solution, &solutions, &error);
         if (!ok && !PyErr_Occurred()) {
             char *detail = error ? atom_to_string(&arena, error) : NULL;
             PyErr_SetString(PyExc_RuntimeError, detail ? detail : "MeTTa document failed");
@@ -955,8 +955,8 @@ static PyObject *bridge_run(PyObject *self, PyObject *args) {
             PyErr_SetString(PyExc_RuntimeError,
                             detail ? detail : "MeTTa evaluation raised an error");
         } else {
-            PythonDocumentRows rows = {outer, &eval_arena};
-            ok = bridge_observe_document_row(&rows, &outcome.results);
+            PythonDocumentSolutions solutions = {outer, &eval_arena};
+            ok = bridge_observe_document_solution(&solutions, &outcome.results);
             if (!ok && !PyErr_Occurred())
                 PyErr_SetString(PyExc_RuntimeError, "MeTTa result could not be published");
         }

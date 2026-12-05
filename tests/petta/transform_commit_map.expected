@@ -1,0 +1,17 @@
+true
+true
+true
+true
+true
+(map-before ((coin 1) (coin 2)) ((k 0) (other 5)) ((picked 1)))
+(map-refused add-atom (k 1) DuplicateKey)
+(map-after ((coin 1) (coin 2)) ((k 0) (other 5)) ((picked 1)))
+(map-refused-twice add-atom (j 9) DuplicateKey)
+(map-after-twice ((coin 1) (coin 2)) ((k 0) (other 5)))
+(map-update (1))
+(map-after-update ((other 5) (k 9)))
+(map-same (1))
+(map-after-same ((other 5) (k 9)))
+true
+(map-replace (1))
+(map-after-replace ((coin 2)) ((k 1)))

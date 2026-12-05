@@ -1,16 +1,16 @@
 /* tcalc_rulebase.c - a rule base exported from the C engine's tables (one atom per declaration:
  * (rule ID NAME (holes ...) (take ...) (keep ...) (tell ...) (neq ...) (absent ...) (count ...)
  *  (op ...) (guard ...) (fresh ...) (inputs ...) (birth B) (make ...)), (fact ID SPACE TERM), and
- * declarations) written as tcalc@0.1 rules and rows.
+ * declarations) written as tcalc@0.1 rules and atoms.
  *
  *   tcalc_rulebase RULES-FILE > PROGRAM.tcalc
  *
- * A row of space S is (at sS TERM), so spaces stay apart and a pattern meets only rows of its space.
+ * An atom of space S is (at sS TERM), so spaces stay apart and a pattern meets only atoms of its space.
  * A rule rID reads its keeps, takes its takes, tells its equations, asks its absent and count queries
  * and makes its makes, each in its space; its holes are its variables ($hN as written).  The holes a
  * caller binds (inputs) are listed as "; inputs rID $hI ...", for a driver that fires the rule at a
  * named selection with those holes bound.  Hole sorts are not read: tcalc@0.1 matches untyped, so a
- * rule means the same only while every row is well sorted.
+ * rule means the same only while every atom is well sorted.
  *
  * A rule using a form tcalc@0.1 does not have is not written; it is listed as "; refused rID REASON"
  * and counted on stderr: disequations (neq), sealed operations (op) and guards (guard), a minted fresh
@@ -76,7 +76,7 @@ static void print(FILE *o, const Sx *x) {
     for (size_t i = 0; i < x->n; i++) { if (i) fputc(' ', o); print(o, x->item[i]); }
     fputc(')', o);
 }
-/* a pattern (SPACE TERM) as the row (at sSPACE TERM) */
+/* a pattern (SPACE TERM) as the atom (at sSPACE TERM) */
 static void placed(FILE *o, const Sx *p) {
     if (p->atom || p->n != 2 || !p->item[0]->atom) {
         fprintf(stderr, "tcalc_rulebase: a pattern is not (SPACE TERM)\n");
@@ -112,7 +112,7 @@ int main(int argc, char **argv) {
     fclose(f);
     at = text;
     size_t written = 0, refused = 0, count[NREASONS] = {0}, facts = 0;
-    printf("; a rule base read for tcalc@0.1: rows (at sSPACE TERM), holes as variables\n");
+    printf("; a rule base read for tcalc@0.1: atoms (at sSPACE TERM), holes as variables\n");
     for (Sx *x; (x = read_sx());) {
         if (head(x, "rule") && x->n >= 4) {
             const char *id = x->item[1]->atom ? x->item[1]->atom : "?";

@@ -318,7 +318,7 @@ lean-alignment-gslt2parse-he-reader-source-correspondence-v1:
 	@python3 tools/test_he_reader_source_correspondence_v1.py \
 		--he-root "$(GSLT2PARSE_HE_ROOT)" \
 		--cetta-root "$(CURDIR)" \
-		--mettapedia-root "$${METTAPEDIA_ROOT:-../../Mettapedia}"
+		--mettapedia-root "$${METTAPEDIA_ROOT:-../MeTTapedia}"
 
 lean-alignment-gslt2parse-rho-abstract-syntax-v1:
 	@test -f "$(METTAPEDIA_LEAN_CHECKOUT)/lakefile.lean" || { \
@@ -328,6 +328,6 @@ lean-alignment-gslt2parse-rho-abstract-syntax-v1:
 
 lean-lang-provider-coexistence: $(BIN)
 	@set -eu; lean_root="$(METTAPEDIA_LEAN_ROOT)"; \
-	if test -z "$$lean_root"; then lean_root="$(abspath ../../Mettapedia/lean/mettapedia)"; fi; \
+	if test -z "$$lean_root"; then lean_root="$(METTAPEDIA_LEAN_AUTO_ROOT)"; fi; \
 	work="$$(mktemp -d runtime/lang-provider-coexistence.XXXXXX)"; \
 	python3 tests/support/check_lang_provider_coexistence.py ./$(BIN) "$$work/checks" --lean-root "$$lean_root"

@@ -15,7 +15,7 @@ from compare_answers import TOKEN
 
 FAMILIES = (
     "scalar-fold", "filtered-match", "grouped-count", "listed-match",
-    "dead-rule", "kept-relation", "row-takeover", "open-join",
+    "dead-rule", "kept-relation", "occurrence-takeover", "open-join",
     "guard-batch", "arithmetic-fold", "saturation", "relaxation", "match-existence",
 )
 OBSERVERS = ("value", "tuple", "bag", "catch", "effect", "ordered")
@@ -41,7 +41,7 @@ SOURCE_ANCHORS = {
     "listed-match": ("src/eval.c", "petta_listed_match_run"),
     "dead-rule": ("src/eval.c", "petta_saturation_region_run"),
     "kept-relation": ("src/space.c", "space_dense_take_publishing"),
-    "row-takeover": ("src/space.c", "space_dense_take_over_rows"),
+    "occurrence-takeover": ("src/space.c", "space_dense_take_over_occurrences"),
     "open-join": ("src/native_open_query.c", "cetta_native_open_query_run"),
     "guard-batch": ("src/native_query.c", "cetta_native_query_run"),
     "arithmetic-fold": ("src/native_fold.c", "cetta_native_foldall"),
@@ -197,7 +197,7 @@ class Case:
         if self.producer not in ("scan", "run", "moments") or (self.family != "arithmetic-fold" and self.producer != "scan"):
             raise ValueError("producer does not belong to this region family")
         if self.fact_shape not in ("deep", "flat", "flat-star") or (self.fact_shape != "deep" and self.family not in
-                ("kept-relation", "guard-batch", "row-takeover")):
+                ("kept-relation", "guard-batch", "occurrence-takeover")):
             raise ValueError("fact shape does not belong to this region family")
         if not isinstance(self.history, int) or not 0 <= self.history <= 100000:
             raise ValueError("invalid history length")
@@ -306,8 +306,8 @@ class Case:
 
 def build_region(case):
     values = case.values
-    facts = [f"(row {v})" if not case.nested else f"(row (box {v}))" for v in values]
-    pattern = "(row $x)" if not case.nested else "(row (box $x))"
+    facts = [f"(record {v})" if not case.nested else f"(record (box {v}))" for v in values]
+    pattern = "(record $x)" if not case.nested else "(record (box $x))"
     code = case.expr.render()
     family = case.family
     if family == "match-existence":
@@ -328,7 +328,7 @@ def build_region(case):
         # additive in the accumulator, so cross-storage comparison is valid.
         template = "2" if case.producer == "run" else "$x"
         if case.producer == "moments":
-            # Two independent choice occurrences multiply every input row's
+            # Two independent choice occurrences multiply every input atom's
             # contribution. The step is additive, so only the bag matters.
             facts += ["(fold-choice left)", "(fold-choice right)"]
             pattern = f"(, {pattern} (fold-choice $choice))"
@@ -365,7 +365,7 @@ def build_region(case):
             return setup, f"(let $u (superpose ({listing})) (match &self (edge $u $v) (add-atom &listed-output (listed-hit $u $v))))", ["(collapse (match &listed-output (listed-hit $u $v) (listed-hit $u $v)))"]
         answer = "(listed-hit $u $v)" if case.tagged else "($u $v)"
         return setup, f"(let $u (superpose ({listing})) (match &self (edge $u $v) {answer}))", []
-    if family in ("kept-relation", "guard-batch", "row-takeover"):
+    if family in ("kept-relation", "guard-batch", "occurrence-takeover"):
         def kept(value):
             if case.fact_shape == "flat-star":
                 return f"(kept shared-key {value})"
@@ -375,7 +375,7 @@ def build_region(case):
                          f"!(size-atom (collapse (match &self {pattern} (add-atom &kept {kept('$x')}))))"]
         if case.boundary == "preheld-guard":
             setup += [f"!(add-atom &seen (seen {values[0]}))"]
-        if family == "row-takeover":
+        if family == "occurrence-takeover":
             # Promotion/read/removal history; actual take-over coverage must
             # come from a frozen implementation's route evidence.
             setup += [f"!(add-atom &kept {kept(values[0])})"]
@@ -424,9 +424,9 @@ def generate(seed, per_family, families=FAMILIES):
         for index in range(per_family):
             observer = OBSERVERS[index % len(OBSERVERS)]
             values = tuple(str(rng.randint(0, 3)) for _ in range(1 + index % 7))
-            if family in ("listed-match", "row-takeover") and index % 3 == 0:
+            if family in ("listed-match", "occurrence-takeover") and index % 3 == 0:
                 values *= 20
-            mixed = family in ("filtered-match", "grouped-count", "listed-match", "kept-relation", "guard-batch", "row-takeover", "open-join") and index % 3 == 1
+            mixed = family in ("filtered-match", "grouped-count", "listed-match", "kept-relation", "guard-batch", "occurrence-takeover", "open-join") and index % 3 == 1
             if mixed:
                 values = ("true", "1", "false", "0", "a", "1.0", "1")
             kind = "test" if family == "filtered-match" or (family == "scalar-fold" and index % 2 == 0) else "data"
@@ -442,7 +442,7 @@ def generate(seed, per_family, families=FAMILIES):
             if family == "filtered-match" and mixed:
                 expr = Expr("==", "test", (read("x"), integer(index % 2)))
             cases.append(Case(len(cases), family, observer, values, expr, index % 2 == 1,
-                              history=4098 if family == "row-takeover" and index == 0 else 0))
+                              history=4098 if family == "occurrence-takeover" and index == 0 else 0))
     # Fixed first-class regression controls are part of every scalar cohort.
     if "scalar-fold" in families:
         comparison = Expr("<", "test", (read("a"), read("x")))
@@ -470,10 +470,10 @@ def generate(seed, per_family, families=FAMILIES):
             for observer in OBSERVERS:
                 cases.append(Case(len(cases), "arithmetic-fold", observer, values, additive,
                                   producer=producer, negative=negative))
-    if "row-takeover" in families:
+    if "occurrence-takeover" in families:
         for fact_shape in ("flat", "flat-star"):
             for observer in OBSERVERS:
-                cases.append(Case(len(cases), "row-takeover", observer, ("0", "0", "1", "2"), integer(0),
+                cases.append(Case(len(cases), "occurrence-takeover", observer, ("0", "0", "1", "2"), integer(0),
                                   fact_shape=fact_shape, history=4098))
     # Collective regions must also be tested after their *result* flows to
     # each observer. Direct streaming contexts above intentionally remain:

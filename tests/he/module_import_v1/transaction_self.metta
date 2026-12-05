@@ -1,9 +1,9 @@
 !(import! &self mi_transaction_self)
-!(module-rows)
+!(module-atoms)
 !(tx-add after)
-!(module-rows)
+!(module-atoms)
 !(let $s (tx-self) (get-type $s))
 !(case (tx-reject) (((Error $call $reason) rejected) ($other unexpected)))
-!(module-rows)
-; The importer has not acquired the module's rows as its own stored atoms.
+!(module-atoms)
+; The importer has not acquired the module's atoms as its own stored atoms.
 !(collapse (get-atoms &self))

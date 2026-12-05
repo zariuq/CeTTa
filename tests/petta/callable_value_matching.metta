@@ -59,10 +59,10 @@
 !(collapse (let $f (matching-named 1) (progn (add-atom &matching-application-store (box $f)) (match &matching-application-store (box $g) ($g 2)))))
 
 ; Removal uses the same stored matcher and must preserve nominal identity.
-!(let $f (|-> ($a $b) (+ $a $b)) (progn (add-atom &matching-remove-closed (row $f)) (remove-atom &matching-remove-closed (row $f)) (collapse (get-atoms &matching-remove-closed))))
-!(let $f (|-> () 42) (progn (add-atom &matching-remove-nullary (row $f)) (remove-atom &matching-remove-nullary (row $f)) (collapse (get-atoms &matching-remove-nullary))))
-!(let $f (matching-named 1) (progn (add-atom &matching-remove-partial (row $f)) (remove-atom &matching-remove-partial (row $f)) (collapse (get-atoms &matching-remove-partial))))
-!(let (box $f) (matching-captured 2) (progn (add-atom &matching-remove-capture (row $f)) (remove-atom &matching-remove-capture (row $f)) (collapse (get-atoms &matching-remove-capture))))
-!(let $f (|-> ($a $b) (+ $a $b)) (progn (add-atom &matching-remove-vars (row (nested $f $x $x))) (match &matching-remove-vars (row $g) (progn (remove-atom &matching-remove-vars (row $g)) (collapse (get-atoms &matching-remove-vars))))))
-!(let $f (|-> ($x) $x) (let $g (|-> ($x) $x) (progn (add-atom &matching-remove-distinct (row $f)) (remove-atom &matching-remove-distinct (row $g)) (size-atom (collapse (get-atoms &matching-remove-distinct))))))
-!(let $f (matching-named 1) (progn (add-atom &matching-remove-data (row $f)) (remove-atom &matching-remove-data (row (quote (partial matching-named (1))))) (size-atom (collapse (get-atoms &matching-remove-data)))))
+!(let $f (|-> ($a $b) (+ $a $b)) (progn (add-atom &matching-remove-closed (atom $f)) (remove-atom &matching-remove-closed (atom $f)) (collapse (get-atoms &matching-remove-closed))))
+!(let $f (|-> () 42) (progn (add-atom &matching-remove-nullary (atom $f)) (remove-atom &matching-remove-nullary (atom $f)) (collapse (get-atoms &matching-remove-nullary))))
+!(let $f (matching-named 1) (progn (add-atom &matching-remove-partial (atom $f)) (remove-atom &matching-remove-partial (atom $f)) (collapse (get-atoms &matching-remove-partial))))
+!(let (box $f) (matching-captured 2) (progn (add-atom &matching-remove-capture (atom $f)) (remove-atom &matching-remove-capture (atom $f)) (collapse (get-atoms &matching-remove-capture))))
+!(let $f (|-> ($a $b) (+ $a $b)) (progn (add-atom &matching-remove-vars (atom (nested $f $x $x))) (match &matching-remove-vars (atom $g) (progn (remove-atom &matching-remove-vars (atom $g)) (collapse (get-atoms &matching-remove-vars))))))
+!(let $f (|-> ($x) $x) (let $g (|-> ($x) $x) (progn (add-atom &matching-remove-distinct (atom $f)) (remove-atom &matching-remove-distinct (atom $g)) (size-atom (collapse (get-atoms &matching-remove-distinct))))))
+!(let $f (matching-named 1) (progn (add-atom &matching-remove-data (atom $f)) (remove-atom &matching-remove-data (atom (quote (partial matching-named (1))))) (size-atom (collapse (get-atoms &matching-remove-data)))))

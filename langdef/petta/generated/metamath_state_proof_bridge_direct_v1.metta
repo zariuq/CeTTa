@@ -1860,8 +1860,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=5 source-presentation=RelationalStateTransitionCoreV1 source-rule=nat-compare-succ-succ-v1 target=mode relation=NatCompareV1 input=110 functional=semidet
 (= (gslt:fn:NatCompareV1:110 (cons NatSuccV1 (cons $a ())) (cons NatSuccV1 (cons $b ())))
-   (let (cons gslt:result:NatCompareV1:110 (cons $result ())) (gslt:fn:NatCompareV1:110 $a $b)
-   (quote (gslt:result:NatCompareV1:110 $result))))
+   (gslt:fn:NatCompareV1:110 $a $b))
 
 ; gslt-lowered-equation-v1 source-rewrite=8 source-presentation=RelationalStateTransitionCoreV1 source-rule=state-value-compare-equal-v1 target=mode relation=StateValueCompareV1 input=111 functional=semidet
 (= (gslt:fn:StateValueCompareV1:111 $value $value CompareEqualV1)
@@ -2077,8 +2076,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=50 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-tree-pop-v1 target=mode relation=ValuesViewV1 input=11 functional=semidet
 (= (gslt:fn:ValuesViewV1:11 (cons ValuesSequenceV1 (cons ValuesTreeEmptyV1 (cons (cons ValuesTreeStackConsV1 (cons $tree (cons $stack ()))) ()))) $view)
-   (let gslt:result:ValuesViewV1:11 (gslt:fn:ValuesViewV1:11 (quote (ValuesSequenceV1 $tree $stack)) $view)
-   (quote gslt:result:ValuesViewV1:11)))
+   (gslt:fn:ValuesViewV1:11 (quote (ValuesSequenceV1 $tree $stack)) $view))
 
 ; gslt-lowered-equation-v1 source-rewrite=51 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-tree-leaf-v1 target=mode relation=ValuesViewV1 input=11 functional=semidet
 (= (gslt:fn:ValuesViewV1:11 (cons ValuesSequenceV1 (cons (cons ValuesTreeLeafV1 (cons $value ())) (cons $stack ()))) (cons ValuesUnconsViewV1 (cons $value (cons (cons ValuesSequenceV1 (cons ValuesTreeEmptyV1 (cons $stack ()))) ()))))
@@ -2086,8 +2084,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=52 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-tree-node-v1 target=mode relation=ValuesViewV1 input=11 functional=semidet
 (= (gslt:fn:ValuesViewV1:11 (cons ValuesSequenceV1 (cons (cons ValuesTreeNodeV1 (cons $left (cons $right ()))) (cons $stack ()))) $view)
-   (let gslt:result:ValuesViewV1:11 (gslt:fn:ValuesViewV1:11 (quote (ValuesSequenceV1 $left (ValuesTreeStackConsV1 $right $stack))) $view)
-   (quote gslt:result:ValuesViewV1:11)))
+   (gslt:fn:ValuesViewV1:11 (quote (ValuesSequenceV1 $left (ValuesTreeStackConsV1 $right $stack))) $view))
 
 ; gslt-lowered-equation-v1 source-rewrite=46 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-list-empty-v1 target=mode relation=ValuesViewV1 input=01 functional=relational
 (= (gslt:mode:ValuesViewV1:01 ValuesEmptyViewV1)
@@ -2141,8 +2138,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=50 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-tree-pop-v1 target=mode relation=ValuesViewV1 input=10 functional=semidet
 (= (gslt:fn:ValuesViewV1:10 (cons ValuesSequenceV1 (cons ValuesTreeEmptyV1 (cons (cons ValuesTreeStackConsV1 (cons $tree (cons $stack ()))) ()))))
-   (let (cons gslt:result:ValuesViewV1:10 (cons $view ())) (gslt:fn:ValuesViewV1:10 (quote (ValuesSequenceV1 $tree $stack)))
-   (quote (gslt:result:ValuesViewV1:10 $view))))
+   (gslt:fn:ValuesViewV1:10 (quote (ValuesSequenceV1 $tree $stack))))
 
 ; gslt-lowered-equation-v1 source-rewrite=51 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-tree-leaf-v1 target=mode relation=ValuesViewV1 input=10 functional=semidet
 (= (gslt:fn:ValuesViewV1:10 (cons ValuesSequenceV1 (cons (cons ValuesTreeLeafV1 (cons $value ())) (cons $stack ()))))
@@ -2150,8 +2146,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=52 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-view-tree-node-v1 target=mode relation=ValuesViewV1 input=10 functional=semidet
 (= (gslt:fn:ValuesViewV1:10 (cons ValuesSequenceV1 (cons (cons ValuesTreeNodeV1 (cons $left (cons $right ()))) (cons $stack ()))))
-   (let (cons gslt:result:ValuesViewV1:10 (cons $view ())) (gslt:fn:ValuesViewV1:10 (quote (ValuesSequenceV1 $left (ValuesTreeStackConsV1 $right $stack))))
-   (quote (gslt:result:ValuesViewV1:10 $view))))
+   (gslt:fn:ValuesViewV1:10 (quote (ValuesSequenceV1 $left (ValuesTreeStackConsV1 $right $stack)))))
 
 ; gslt-lowered-equation-v1 source-rewrite=53 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-singleton-v1 target=mode relation=ValuesSingletonV1 input=10 functional=semidet
 (= (gslt:fn:ValuesSingletonV1:10 $values)
@@ -2242,8 +2237,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=68 source-presentation=RelationalStateTransitionCoreV1 source-rule=seen-lookup-miss-v1 target=mode relation=SeenLookupV1 input=111 functional=semidet
 (= (gslt:fn:SeenLookupV1:111 (cons SeenConsV1 (cons $other (cons $position (cons $rest ())))) $value $result)
    (let gslt:result:StateValueCompareV1:111 (gslt:fn:StateValueCompareV1:111 $value $other CompareDifferentV1)
-   (let gslt:result:SeenLookupV1:111 (gslt:fn:SeenLookupV1:111 $rest $value $result)
-   (quote gslt:result:SeenLookupV1:111))))
+   (gslt:fn:SeenLookupV1:111 $rest $value $result)))
 
 ; gslt-lowered-equation-v1 source-rewrite=66 source-presentation=RelationalStateTransitionCoreV1 source-rule=seen-lookup-nil-v1 target=mode relation=SeenLookupV1 input=110 functional=semidet
 (= (gslt:fn:SeenLookupV1:110 SeenNilV1 $value)
@@ -2257,8 +2251,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=68 source-presentation=RelationalStateTransitionCoreV1 source-rule=seen-lookup-miss-v1 target=mode relation=SeenLookupV1 input=110 functional=semidet
 (= (gslt:fn:SeenLookupV1:110 (cons SeenConsV1 (cons $other (cons $position (cons $rest ())))) $value)
    (let gslt:result:StateValueCompareV1:111 (gslt:fn:StateValueCompareV1:111 $value $other CompareDifferentV1)
-   (let (cons gslt:result:SeenLookupV1:110 (cons $result ())) (gslt:fn:SeenLookupV1:110 $rest $value)
-   (quote (gslt:result:SeenLookupV1:110 $result)))))
+   (gslt:fn:SeenLookupV1:110 $rest $value)))
 
 ; gslt-lowered-equation-v1 source-rewrite=69 source-presentation=RelationalStateTransitionCoreV1 source-rule=distinct-scan-nil-v1 target=mode relation=DistinctScanV1 input=1111 functional=semidet
 (= (gslt:fn:DistinctScanV1:1111 $values $index $seen DistinctOkV1)
@@ -2275,8 +2268,7 @@
 (= (gslt:fn:DistinctScanV1:1111 $values $index $seen $result)
    (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $value (cons $rest ()))) ())) (gslt:fn:ValuesViewV1:10 $values)
    (let gslt:result:SeenLookupV1:111 (gslt:fn:SeenLookupV1:111 $seen $value SeenAbsentV1)
-   (let gslt:result:DistinctScanV1:1111 (gslt:fn:DistinctScanV1:1111 $rest (quote (NatSuccV1 $index)) (quote (SeenConsV1 $value $index $seen)) $result)
-   (quote gslt:result:DistinctScanV1:1111)))))
+   (gslt:fn:DistinctScanV1:1111 $rest (quote (NatSuccV1 $index)) (quote (SeenConsV1 $value $index $seen)) $result))))
 
 ; gslt-lowered-equation-v1 source-rewrite=69 source-presentation=RelationalStateTransitionCoreV1 source-rule=distinct-scan-nil-v1 target=mode relation=DistinctScanV1 input=1110 functional=semidet
 (= (gslt:fn:DistinctScanV1:1110 $values $index $seen)
@@ -2293,8 +2285,7 @@
 (= (gslt:fn:DistinctScanV1:1110 $values $index $seen)
    (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $value (cons $rest ()))) ())) (gslt:fn:ValuesViewV1:10 $values)
    (let gslt:result:SeenLookupV1:111 (gslt:fn:SeenLookupV1:111 $seen $value SeenAbsentV1)
-   (let (cons gslt:result:DistinctScanV1:1110 (cons $result ())) (gslt:fn:DistinctScanV1:1110 $rest (quote (NatSuccV1 $index)) (quote (SeenConsV1 $value $index $seen)))
-   (quote (gslt:result:DistinctScanV1:1110 $result))))))
+   (gslt:fn:DistinctScanV1:1110 $rest (quote (NatSuccV1 $index)) (quote (SeenConsV1 $value $index $seen))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=72 source-presentation=RelationalStateTransitionCoreV1 source-rule=pairs-with-nil-v1 target=mode relation=PairsWithV1 input=110 functional=semidet
 (= (gslt:fn:PairsWithV1:110 $value $values)
@@ -2337,8 +2328,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=79 source-presentation=RelationalStateTransitionCoreV1 source-rule=values-lookup-succ-v1 target=mode relation=ValuesLookupV1 input=110 functional=semidet
 (= (gslt:fn:ValuesLookupV1:110 $values (cons NatSuccV1 (cons $index ())))
    (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $head (cons $rest ()))) ())) (gslt:fn:ValuesViewV1:10 $values)
-   (let (cons gslt:result:ValuesLookupV1:110 (cons $value ())) (gslt:fn:ValuesLookupV1:110 $rest $index)
-   (quote (gslt:result:ValuesLookupV1:110 $value)))))
+   (gslt:fn:ValuesLookupV1:110 $rest $index)))
 
 ; gslt-lowered-equation-v1 source-rewrite=80 source-presentation=RelationalStateTransitionCoreV1 source-rule=row-lookup-zero-v1 target=mode relation=RowLookupV1 input=110 functional=semidet
 (= (gslt:fn:RowLookupV1:110 (cons RowConsV1 (cons $value (cons $rest ()))) NatZeroV1)
@@ -2346,8 +2336,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=81 source-presentation=RelationalStateTransitionCoreV1 source-rule=row-lookup-succ-v1 target=mode relation=RowLookupV1 input=110 functional=semidet
 (= (gslt:fn:RowLookupV1:110 (cons RowConsV1 (cons $head (cons $rest ()))) (cons NatSuccV1 (cons $index ())))
-   (let (cons gslt:result:RowLookupV1:110 (cons $value ())) (gslt:fn:RowLookupV1:110 $rest $index)
-   (quote (gslt:result:RowLookupV1:110 $value))))
+   (gslt:fn:RowLookupV1:110 $rest $index))
 
 ; gslt-lowered-equation-v1 source-rewrite=82 source-presentation=RelationalStateTransitionCoreV1 source-rule=row-expr-eval-nil-v1 target=mode relation=RowExprEvalV1 input=11110 functional=semidet
 (= (gslt:fn:RowExprEvalV1:11110 StateRowNilV1 $occurrence $input $source)
@@ -2851,13 +2840,11 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=318 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-frame-project-variable-v1 target=mode relation=ProofTraceFrameProjectV1 input=111 functional=semidet
 (= (gslt:fn:ProofTraceFrameProjectV1:111 (cons ProofTraceFrameConsV1 (cons (cons ProofTraceFrameVariableV1 (cons $variable (cons $typecode ()))) (cons $rest ()))) (cons ProofAssertionListConsV1 (cons (cons ProofAssertionVariableV1 (cons $variable (cons $typecode ()))) (cons $variables ()))) $essentials)
-   (let gslt:result:ProofTraceFrameProjectV1:111 (gslt:fn:ProofTraceFrameProjectV1:111 $rest $variables $essentials)
-   (quote gslt:result:ProofTraceFrameProjectV1:111)))
+   (gslt:fn:ProofTraceFrameProjectV1:111 $rest $variables $essentials))
 
 ; gslt-lowered-equation-v1 source-rewrite=319 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-frame-project-essential-v1 target=mode relation=ProofTraceFrameProjectV1 input=111 functional=semidet
 (= (gslt:fn:ProofTraceFrameProjectV1:111 (cons ProofTraceFrameConsV1 (cons (cons ProofTraceFrameEssentialV1 (cons $template ())) (cons $rest ()))) $variables (cons ProofAssertionListConsV1 (cons (cons ProofAssertionEssentialV1 (cons $template ())) (cons $essentials ()))))
-   (let gslt:result:ProofTraceFrameProjectV1:111 (gslt:fn:ProofTraceFrameProjectV1:111 $rest $variables $essentials)
-   (quote gslt:result:ProofTraceFrameProjectV1:111)))
+   (gslt:fn:ProofTraceFrameProjectV1:111 $rest $variables $essentials))
 
 ; gslt-lowered-equation-v1 source-rewrite=323 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-frame-apply-result-nil-v1 target=mode relation=ProofTraceFrameApplyResultV1 input=110 functional=semidet
 (= (gslt:fn:ProofTraceFrameApplyResultV1:110 ProofTraceFrameNilV1 $stack)
@@ -2923,8 +2910,7 @@
 (= (gslt:fn:ProofTraceCheckEssentialsResultV1:1110 (cons ProofAssertionListConsV1 (cons (cons ProofAssertionEssentialV1 (cons $template ())) (cons $essentials ()))) (cons ProofAssertionListConsV1 (cons $actual (cons $actuals ()))) $environment)
    (let (cons gslt:result:ProofSequenceInstantiateV1:110 (cons $expected ())) (gslt:fn:ProofSequenceInstantiateV1:110 $template $environment)
    (let gslt:result:ProofSequenceCompareV1:111 (gslt:fn:ProofSequenceCompareV1:111 $expected $actual ProofSequenceEqualV1)
-   (let (cons gslt:result:ProofTraceCheckEssentialsResultV1:1110 (cons $result ())) (gslt:fn:ProofTraceCheckEssentialsResultV1:1110 $essentials $actuals $environment)
-   (quote (gslt:result:ProofTraceCheckEssentialsResultV1:1110 $result))))))
+   (gslt:fn:ProofTraceCheckEssentialsResultV1:1110 $essentials $actuals $environment))))
 
 ; gslt-lowered-equation-v1 source-rewrite=339 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-check-essentials-result-cons-different-v1 target=mode relation=ProofTraceCheckEssentialsResultV1 input=1110 functional=semidet
 (= (gslt:fn:ProofTraceCheckEssentialsResultV1:1110 (cons ProofAssertionListConsV1 (cons (cons ProofAssertionEssentialV1 (cons $template ())) (cons $essentials ()))) (cons ProofAssertionListConsV1 (cons $actual (cons $actuals ()))) $environment)
@@ -3095,8 +3081,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=373 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-saved-lookup-from-succ-v1 target=mode relation=ProofTraceSavedLookupFromV1 input=1110 functional=semidet
 (= (gslt:fn:ProofTraceSavedLookupFromV1:1110 $requested (cons ProofTraceNatSuccV1 (cons $index ())) (cons ProofTraceSavedConsV1 (cons $head (cons $rest ()))))
-   (let (cons gslt:result:ProofTraceSavedLookupFromV1:1110 (cons $result ())) (gslt:fn:ProofTraceSavedLookupFromV1:1110 $requested $index $rest)
-   (quote (gslt:result:ProofTraceSavedLookupFromV1:1110 $result))))
+   (gslt:fn:ProofTraceSavedLookupFromV1:1110 $requested $index $rest))
 
 ; gslt-lowered-equation-v1 source-rewrite=374 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-saved-lookup-from-missing-v1 target=mode relation=ProofTraceSavedLookupFromV1 input=1110 functional=semidet
 (= (gslt:fn:ProofTraceSavedLookupFromV1:1110 $requested $index ProofTraceSavedNilV1)
@@ -3112,8 +3097,7 @@
 
 ; gslt-lowered-equation-v1 source-rewrite=384 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-frame-stack-depth-cons-v1 target=mode relation=ProofTraceFrameStackDepthV1 input=110 functional=semidet
 (= (gslt:fn:ProofTraceFrameStackDepthV1:110 (cons ProofTraceFrameConsV1 (cons $entry (cons $frame-rest ()))) (cons ProofTraceStackConsV1 (cons $formula (cons $stack-rest ()))))
-   (let (cons gslt:result:ProofTraceFrameStackDepthV1:110 (cons $result ())) (gslt:fn:ProofTraceFrameStackDepthV1:110 $frame-rest $stack-rest)
-   (quote (gslt:result:ProofTraceFrameStackDepthV1:110 $result))))
+   (gslt:fn:ProofTraceFrameStackDepthV1:110 $frame-rest $stack-rest))
 
 ; gslt-lowered-equation-v1 source-rewrite=385 source-presentation=CertificateGSLTTraceSemanticsV1 source-rule=proof-trace-exec-state-result-nil-v1 target=mode relation=ProofTraceExecStateResultV1 input=11110 functional=relational
 (= (gslt:mode:ProofTraceExecStateResultV1:11110 $context ProofTraceNilV1 $stack $saved)
@@ -3437,8 +3421,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=453 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-all-different-cons-v1 target=mode relation=ProofTraceHeaderAllDifferentFromV1 input=11 functional=semidet
 (= (gslt:fn:ProofTraceHeaderAllDifferentFromV1:11 $label (cons ProofTraceLabelConsV1 (cons $head (cons $tail ()))))
    (let gslt:result:source-proof-trace-input-label-different-v1:11 (gslt:fn:source-proof-trace-input-label-different-v1:11 $label $head)
-   (let gslt:result:ProofTraceHeaderAllDifferentFromV1:11 (gslt:fn:ProofTraceHeaderAllDifferentFromV1:11 $label $tail)
-   (quote gslt:result:ProofTraceHeaderAllDifferentFromV1:11))))
+   (gslt:fn:ProofTraceHeaderAllDifferentFromV1:11 $label $tail)))
 
 ; gslt-lowered-equation-v1 source-rewrite=454 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-member-head-v1 target=mode relation=ProofTraceHeaderMemberV1 input=11 functional=relational
 (= (gslt:mode:ProofTraceHeaderMemberV1:11 $label (cons ProofTraceLabelConsV1 (cons $label (cons $tail ()))))
@@ -3468,8 +3451,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=459 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-lists-disjoint-cons-v1 target=mode relation=ProofTraceHeaderListsDisjointV1 input=11 functional=semidet
 (= (gslt:fn:ProofTraceHeaderListsDisjointV1:11 $initial (cons ProofTraceLabelConsV1 (cons $label (cons $explicit ()))))
    (let gslt:result:ProofTraceHeaderAllDifferentFromV1:11 (gslt:fn:ProofTraceHeaderAllDifferentFromV1:11 $label $initial)
-   (let gslt:result:ProofTraceHeaderListsDisjointV1:11 (gslt:fn:ProofTraceHeaderListsDisjointV1:11 $initial $explicit)
-   (quote gslt:result:ProofTraceHeaderListsDisjointV1:11))))
+   (gslt:fn:ProofTraceHeaderListsDisjointV1:11 $initial $explicit)))
 
 ; gslt-lowered-equation-v1 source-rewrite=460 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-header-admitted-v1 target=mode relation=ProofTraceHeaderAdmittedV1 input=11 functional=semidet
 (= (gslt:fn:ProofTraceHeaderAdmittedV1:11 $initial $explicit)
@@ -3522,8 +3504,7 @@
    (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
    (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
    (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $number ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
-   (let (cons gslt:result:ProofTraceDecodeFirstRefusalV1:1110 (cons $reason ())) (gslt:fn:ProofTraceDecodeFirstRefusalV1:1110 $codes ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1)
-   (quote (gslt:result:ProofTraceDecodeFirstRefusalV1:1110 $reason))))))))
+   (gslt:fn:ProofTraceDecodeFirstRefusalV1:1110 $codes ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=479 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-first-refusal-continuation-v1 target=mode relation=ProofTraceDecodeFirstRefusalV1 input=1110 functional=semidet
 (= (gslt:fn:ProofTraceDecodeFirstRefusalV1:1110 (cons ProofTraceCodeConsV1 (cons $code (cons $codes ()))) $accumulator $phase)
@@ -3531,15 +3512,13 @@
    (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-digit ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $digit)
    (let (cons gslt:result:ProofTraceNatAliasCanonicalV1:10 (cons $canonical-radix ())) (gslt:fn:ProofTraceNatAliasCanonicalV1:10 $radix)
    (let (cons gslt:result:ProofTraceNatMulAddV1:1110 (cons $next-accumulator ())) (gslt:fn:ProofTraceNatMulAddV1:1110 $canonical-radix $accumulator $canonical-digit)
-   (let (cons gslt:result:ProofTraceDecodeFirstRefusalV1:1110 (cons $reason ())) (gslt:fn:ProofTraceDecodeFirstRefusalV1:1110 $codes $next-accumulator ProofTracePhaseOpenIndexV1)
-   (quote (gslt:result:ProofTraceDecodeFirstRefusalV1:1110 $reason))))))))
+   (gslt:fn:ProofTraceDecodeFirstRefusalV1:1110 $codes $next-accumulator ProofTracePhaseOpenIndexV1))))))
 
 ; gslt-lowered-equation-v1 source-rewrite=480 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-first-refusal-save-valid-v1 target=mode relation=ProofTraceDecodeFirstRefusalV1 input=1110 functional=semidet
 (= (gslt:fn:ProofTraceDecodeFirstRefusalV1:1110 (cons ProofTraceCodeConsV1 (cons $code (cons $codes ()))) ProofTraceNatZeroV1 ProofTracePhaseJustCompletedV1)
    (let gslt:result:source-proof-trace-code-class-v1:11 (gslt:fn:source-proof-trace-code-class-v1:11 $code ProofTraceSaveCodeV1)
    (let (cons gslt:result:ProofTraceSavePhaseTransitionV1:10 (cons $next-phase ())) (gslt:fn:ProofTraceSavePhaseTransitionV1:10 ProofTracePhaseJustCompletedV1)
-   (let (cons gslt:result:ProofTraceDecodeFirstRefusalV1:1110 (cons $reason ())) (gslt:fn:ProofTraceDecodeFirstRefusalV1:1110 $codes ProofTraceNatZeroV1 $next-phase)
-   (quote (gslt:result:ProofTraceDecodeFirstRefusalV1:1110 $reason))))))
+   (gslt:fn:ProofTraceDecodeFirstRefusalV1:1110 $codes ProofTraceNatZeroV1 $next-phase))))
 
 ; gslt-lowered-equation-v1 source-rewrite=481 source-presentation=CertificateGSLTTraceCompilerV1 source-rule=proof-trace-decode-first-refusal-save-nonzero-v1 target=mode relation=ProofTraceDecodeFirstRefusalV1 input=1110 functional=semidet
 (= (gslt:fn:ProofTraceDecodeFirstRefusalV1:1110 (cons ProofTraceCodeConsV1 (cons $code (cons $codes ()))) (cons ProofTraceNatSuccV1 (cons $accumulator ())) $phase)
@@ -4005,8 +3984,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=598 source-presentation=RelationalStateProofBridgeV1 source-rule=state-proof-sequence-cons-v1 target=mode relation=StateProofSequenceV1 input=111 functional=semidet
 (= (gslt:fn:StateProofSequenceV1:111 $owner $values (cons ProofSequenceConsV1 (cons (cons ProofRelationalTokenV1 (cons $owner (cons $value ()))) (cons $sequence ()))))
    (let (cons gslt:result:ValuesViewV1:10 (cons (cons ValuesUnconsViewV1 (cons $value (cons $rest ()))) ())) (gslt:fn:ValuesViewV1:10 $values)
-   (let gslt:result:StateProofSequenceV1:111 (gslt:fn:StateProofSequenceV1:111 $owner $rest $sequence)
-   (quote gslt:result:StateProofSequenceV1:111))))
+   (gslt:fn:StateProofSequenceV1:111 $owner $rest $sequence)))
 
 ; gslt-lowered-equation-v1 source-rewrite=597 source-presentation=RelationalStateProofBridgeV1 source-rule=state-proof-sequence-nil-v1 target=mode relation=StateProofSequenceV1 input=110 functional=semidet
 (= (gslt:fn:StateProofSequenceV1:110 $owner $values)
@@ -5210,8 +5188,7 @@
 ; gslt-lowered-equation-v1 source-rewrite=209 source-presentation=RelationalStateRuntimeOccurrenceV1 source-rule=runtime-occurrence-role-tail-v1 target=mode relation=RuntimeRoleLookupV1 input=1100 functional=semidet
 (= (gslt:fn:RuntimeRoleLookupV1:1100 $role (cons StateRuntimeRolesConsV1 (cons $other (cons $values (cons $symbols (cons $rest ()))))))
    (let $_ (gslt:different (different $role $other))
-   (let (cons gslt:result:RuntimeRoleLookupV1:1100 (cons $outValues (cons $outSymbols ()))) (gslt:fn:RuntimeRoleLookupV1:1100 $role $rest)
-   (quote (gslt:result:RuntimeRoleLookupV1:1100 $outValues $outSymbols)))))
+   (gslt:fn:RuntimeRoleLookupV1:1100 $role $rest)))
 
 ; gslt-lowered-equation-v1 source-rewrite=171 source-presentation=RelationalStateTransitionCoreV1 source-rule=run-actions-after-step-accepted-v1 target=mode relation=RunActionsAfterStepV1 input=11111111000 functional=relational
 (= (gslt:mode:RunActionsAfterStepV1:11111111000 OutcomeAcceptedV1 $package $occurrence $before $middle $rest AcceptedV1 $stepHistory)

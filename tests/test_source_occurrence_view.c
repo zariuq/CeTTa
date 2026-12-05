@@ -45,7 +45,7 @@ static bool form(Atom *value, const char *name) {
     return value && value->kind == ATOM_EXPR && value->expr.len &&
         atom_is_symbol(value->expr.elems[0], name);
 }
-static Atom *row(Arena *arena, const char *name, int64_t number) {
+static Atom *atom(Arena *arena, const char *name, int64_t number) {
     Atom *parts[] = {atom_symbol(arena, name), atom_int(arena, number)};
     return atom_expr(arena, parts, 2u);
 }
@@ -59,9 +59,9 @@ static void init(Fixture *test, bool stack) {
     test->context = calloc(1, sizeof(*test->context));
     assert(test->context);
     test->context->native_handle_next_id = 1u;
-    space_add(&test->space, row(&test->arena, "p", 1));
-    space_add(&test->space, row(&test->arena, "unrelated", 7));
-    space_add(&test->space, row(&test->arena, "p", 1));
+    space_add(&test->space, atom(&test->arena, "p", 1));
+    space_add(&test->space, atom(&test->arena, "unrelated", 7));
+    space_add(&test->space, atom(&test->arena, "p", 1));
     assert(space_length64(&test->space) == 3u);
 }
 static void finish(Fixture *test) {
@@ -84,7 +84,7 @@ static Atom *capture(Fixture *test) {
     assert(form(captured, "SourceOccurrenceViewV1") && captured->expr.len == 2u);
     return captured->expr.elems[1];
 }
-static void select_rows(Fixture *test, Atom *view) {
+static void select_atoms(Fixture *test, Atom *view) {
     Atom *names[] = {atom_string(&test->arena, "p")};
     Atom *arguments[] = {view, atom_expr(&test->arena, names, 1u)};
     Atom *selected = invoke(test, "__cetta_lib_source_occurrence_select_v1", arguments, 2u);
@@ -92,7 +92,7 @@ static void select_rows(Fixture *test, Atom *view) {
     Atom *json = selected->expr.elems[1];
     assert(json->kind == ATOM_GROUNDED && json->ground.gkind == GV_STRING);
     if (!strstr(json->ground.sval, "\"integer\":\"1\""))
-        fprintf(stderr, "selected records: %s; rows=%llu\n", json->ground.sval,
+        fprintf(stderr, "selected records: %s; atoms=%llu\n", json->ground.sval,
             (unsigned long long)space_length64(&test->space));
     assert(strstr(json->ground.sval, "\"integer\":\"1\""));
     assert(!strstr(json->ground.sval, "\"integer\":\"9\""));
@@ -116,7 +116,7 @@ static void assert_refused(Atom *result, const char *reason) {
 }
 static void basic(bool stack) {
     Fixture test; init(&test, stack);
-    Atom *view = capture(&test); select_rows(&test, view);
+    Atom *view = capture(&test); select_atoms(&test, view);
     int64_t duplicate[] = {0, 0}, outside[] = {2}, negative[] = {-1}, second[] = {1};
     Space other; space_init_with_universe(&other, &test.universe);
     Atom *ordinal[] = {atom_int(&test.arena, 0)};
@@ -131,8 +131,8 @@ static void basic(bool stack) {
     assert(space_length64(&test.space) == 3u);
     assert(form(contract(&test, view, second, 1u), "SourceOccurrencesContractedV1"));
     assert(space_length64(&test.space) == 2u);
-    assert(atom_eq(space_get_at64(&test.space, 0u), row(&test.arena, "p", 1)));
-    assert(atom_eq(space_get_at64(&test.space, 1u), row(&test.arena, "unrelated", 7)));
+    assert(atom_eq(space_get_at64(&test.space, 0u), atom(&test.arena, "p", 1)));
+    assert(atom_eq(space_get_at64(&test.space, 1u), atom(&test.arena, "unrelated", 7)));
     assert_refused(contract(&test, view, second, 1u), "AlreadyContracted");
     assert(space_length64(&test.space) == 2u);
     finish(&test);
@@ -140,8 +140,8 @@ static void basic(bool stack) {
 static void snapshot(bool stack) {
     Fixture test; init(&test, stack);
     Atom *view = capture(&test);
-    space_add(&test.space, row(&test.arena, "p", 9));
-    select_rows(&test, view);
+    space_add(&test.space, atom(&test.arena, "p", 9));
+    select_atoms(&test, view);
     int64_t first[] = {0};
     assert_refused(contract(&test, view, first, 1u), "StaleCapture");
     assert(space_length64(&test.space) == 4u);
@@ -172,7 +172,7 @@ static void *contract_worker(void *raw) {
 }
 static void changed_while_waiting(SymbolTable *symbols, bool stack) {
     Fixture test; init(&test, stack);
-    Atom *view = capture(&test); select_rows(&test, view);
+    Atom *view = capture(&test); select_atoms(&test, view);
     Atom *ordinal[] = {atom_int(&test.arena, 0)};
     Race race = {.test = &test, .symbols = symbols, .builtins = g_builtin_syms,
         .head = atom_symbol(&test.arena, "__cetta_lib_source_occurrence_contract_v1"),
@@ -190,15 +190,15 @@ static void changed_while_waiting(SymbolTable *symbols, bool stack) {
     uint8_t mask[] = {1u, 0u, 0u};
     CettaCount removed = 0u;
     assert(space_remove_occurrence_mask_stable(&test.space, mask, 3u, &removed) && removed == 1u);
-    space_add(&test.space, row(&test.arena, "p", 9));
+    space_add(&test.space, atom(&test.arena, "p", 9));
     cetta_guard_section_end(&held);
     cetta_shared_transition_scope_leave();
     assert(pthread_join(worker, NULL) == 0);
     assert_refused(race.result, "StaleCapture");
     assert(space_length64(&test.space) == 3u);
-    assert(atom_eq(space_get_at64(&test.space, 0u), row(&test.arena, "unrelated", 7)));
-    assert(atom_eq(space_get_at64(&test.space, 1u), row(&test.arena, "p", 1)));
-    assert(atom_eq(space_get_at64(&test.space, 2u), row(&test.arena, "p", 9)));
+    assert(atom_eq(space_get_at64(&test.space, 0u), atom(&test.arena, "unrelated", 7)));
+    assert(atom_eq(space_get_at64(&test.space, 1u), atom(&test.arena, "p", 1)));
+    assert(atom_eq(space_get_at64(&test.space, 2u), atom(&test.arena, "p", 9)));
     arena_free(&race.result_arena); finish(&test);
 }
 static void counted_head(bool stack) {

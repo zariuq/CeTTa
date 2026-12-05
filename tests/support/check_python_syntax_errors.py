@@ -5,7 +5,7 @@
                                   [--timeout S] [--memory MIB] [--show N]
                                   [--report FILE]
 
-Each MANIFEST is a JSON list of {"file", "valid", "msg", "lineno", "offset"} rows
+Each MANIFEST is a JSON list of {"file", "valid", "msg", "lineno", "offset"} atoms
 (a corpus directory's manifest.json: what CPython says of each file, its
 parser, ast.parse, for the ast stage, and its symbol table pass,
 symtable.symtable, for the scope stage).  Each file is read with

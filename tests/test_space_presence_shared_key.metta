@@ -1,4 +1,4 @@
-; A bag may hold one key in two rows: after one goes, add-atom-nodup still
+; A bag may hold one key in two atoms: after one goes, add-atom-nodup still
 ; finds the other; after both go, it adds.
 !(bind! &b (new-space))
 !(add-atom &b (g 1))

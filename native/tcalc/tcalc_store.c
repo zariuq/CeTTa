@@ -1274,6 +1274,9 @@ struct TcOutcomes {
     uint64_t states, work;
     uint64_t unifications, atoms_met, matches, atoms_stored, patterns_tried, identity_work,
              indexes;   /* work counted */
+    uint64_t view_probes, own_probes;   /* the probes each store answered */
+    uint64_t shortcuts_agreed[TC_SHORTCUT_POINTS], shortcuts_disagreements[TC_SHORTCUT_POINTS],
+             shortcuts_uncovered[TC_SHORTCUT_POINTS];   /* the comparisons of shortcuts */
 };
 
 /* Lists a state's atoms (an outcome, a state of a run, or an ambiguous one),
@@ -1379,7 +1382,18 @@ uint64_t tc_outcomes_atoms_stored(const TcOutcomes *o) { return o->atoms_stored;
 uint64_t tc_outcomes_patterns_tried(const TcOutcomes *o) { return o->patterns_tried; }
 uint64_t tc_outcomes_identity_work(const TcOutcomes *o) { return o->identity_work; }
 uint64_t tc_outcomes_indexes(const TcOutcomes *o) { return o->indexes; }
+uint64_t tc_outcomes_view_probes(const TcOutcomes *o) { return o->view_probes; }
+uint64_t tc_outcomes_own_probes(const TcOutcomes *o) { return o->own_probes; }
 bool tc_outcomes_complete_memory(const TcOutcomes *o) { return o->memory_ok; }
 bool tc_outcomes_cyclic(const TcOutcomes *o) { return o->cyclic; }
 bool tc_outcomes_decider_failed(const TcOutcomes *o) { return o->decider_failed; }
 bool tc_outcomes_shortcuts_disagreed(const TcOutcomes *o) { return o->disagreed; }
+uint64_t tc_outcomes_shortcuts_agreed(const TcOutcomes *o, TcShortcutPoint p) {
+    return p < TC_SHORTCUT_POINTS ? o->shortcuts_agreed[p] : 0;
+}
+uint64_t tc_outcomes_shortcuts_disagreements(const TcOutcomes *o, TcShortcutPoint p) {
+    return p < TC_SHORTCUT_POINTS ? o->shortcuts_disagreements[p] : 0;
+}
+uint64_t tc_outcomes_shortcuts_uncovered(const TcOutcomes *o, TcShortcutPoint p) {
+    return p < TC_SHORTCUT_POINTS ? o->shortcuts_uncovered[p] : 0;
+}

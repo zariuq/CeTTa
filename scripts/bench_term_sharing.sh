@@ -7,7 +7,7 @@
 #
 # Usage:
 #   make bench-term-sharing
-#   CETTA_BIN=runtime/cetta-python-runtime-stats \
+#   CETTA_BIN=runtime/cetta-core-runtime-stats \
 #     ./scripts/bench_term_sharing.sh [quick|blowup|all]
 #
 # Modes:

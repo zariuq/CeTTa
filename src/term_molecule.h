@@ -126,7 +126,7 @@ CettaMolResult cetta_mol_align(CettaMolStore *store, CettaMol pattern,
 /* Cache an aligned hole's dereferenced bare cell only when it predates
  * LIFETIME and no binding has been added since that mark. The caller keeps
  * the prefix, its earlier bindings and the original parts' frames until
- * the plan is discarded; each row may undo to LIFETIME. Other holes retain
+ * the plan is discarded; each entry may undo to LIFETIME. Other holes retain
  * their original framed molecule. DECLINE leaves allocations for the
  * caller's mark to undo, as unification does. */
 CettaMolResult cetta_mol_aligned_stable_cells(CettaMolStore *store,

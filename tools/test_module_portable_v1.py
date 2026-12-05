@@ -8,7 +8,7 @@ from gslt2parse_schema_v1 import Symbol, StringLiteral, parse_sexprs, render
 from test_composable_syntax_v1 import form, lets, text
 from test_parser_artifacts_v1 import HOST_ENDPOINTS
 from test_lbnf_values_v1 import headed, output_values
-from test_module_values_v1 import rows
+from test_module_values_v1 import entries
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -111,12 +111,12 @@ def main():
             ("$theory", form("module:assemble", "$module", text("Example"), "LNil", "LNil", "OriginViewV1", text("typed:1"))),
         ]
         check("typed-equation-application", lets(typed, form("module:core", "$theory", text("Typed"))),
-            lambda value: headed(value, "LanguageDefV2", 5) and len(rows(value[2])) == 1 and
-                len(rows(value[3])) == 2 and len(rows(value[4])) == 1 and len(rows(value[5])) == 1 and
-                rows(value[4])[0][1] == StringLiteral("reflexive"))
+            lambda value: headed(value, "LanguageDefV2", 5) and len(entries(value[2])) == 1 and
+                len(entries(value[3])) == 2 and len(entries(value[4])) == 1 and len(entries(value[5])) == 1 and
+                entries(value[4])[0][1] == StringLiteral("reflexive"))
         check("typed-bundle", lets(typed, form("module:rewrite-rules", "$theory", text("Typed"))),
-            lambda value: headed(value, "ModuleRewriteRulesV1", 2) and len(rows(value[2])) == 1 and
-                rows(value[2])[0][2][1] == StringLiteral("step"))
+            lambda value: headed(value, "ModuleRewriteRulesV1", 2) and len(entries(value[2])) == 1 and
+                entries(value[2])[0][2][1] == StringLiteral("step"))
         check("typed-execution", lets(typed + [
             ("$core", form("module:core", "$theory", text("Typed"))),
             ("$authority", form("langdef:load-language-value", "$core")),

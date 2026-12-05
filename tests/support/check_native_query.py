@@ -4,29 +4,29 @@ on the ordinary one, and leaves the same spaces behind.
 
 Usage: check_native_query.py CETTA_BINARY [--programs N] [--seed S] [--stats]
 
-Each generated program holds a few small relations, with duplicate rows,
+Each generated program holds a few small relations, with duplicate atoms,
 loops and symbols, and collects matches over them: conjunctions of one to
 four patterns sharing variables, repeating a variable, fixing a constant;
-in some programs binary relations without duplicate rows, which the native
-path joins by rows of bits, and conjunctions over them alone; in some, rows
+in some programs binary relations without duplicate atoms, which the native
+path joins by rows of bits, and conjunctions over them alone; in some, atoms
 holding constructor patterns, which meet ground cells one way;
 templates that are data, nested data, a constant or a variable, or that add
 data into, or remove it from, a set space, a bag space or the matched space
 itself, alone or in let and let* sequences, some of which remove what others
 add, whose bodies are data or are themselves such effects, with the match's
 variables or ground; at top level, through a function whose one equation is
-the match, or inside a function's body.  Rows whose first column is a pair,
+the match, or inside a function's body.  Atoms whose first column is a pair,
 or a pair of pairs, meet patterns holding variables inside such terms,
 repeated within a term and across patterns, and fixing parts of them, which
-the native path matches part by part.  Rows holding variables or floats, at
+the native path matches part by part.  Atoms holding variables or floats, at
 top level or inside a pair, are among them: the native path declines those,
 and they must answer the same.  Matches inside matches, over the matched
 space, a bag or a set and sharing variables, are joined natively as one
-conjunction; where an effect may change a row a later one of them reads,
+conjunction; where an effect may change an atom a later one of them reads,
 which it reads afresh, the run makes its effects only if none met such a
-read, a removal included that takes a row holding a variable which a
+read, a removal included that takes an atom holding a variable which a
 pattern reads, though the two fix different atoms, and an addition the
-body makes into the inner match's space that a later outer row's read of
+body makes into the inner match's space that a later outer atom's read of
 it meets.  Variables are read outside
 the construct that binds them: a let's or a case clause's variable that
 the pattern binds first or an if branch reads, a let's variable read after
@@ -38,19 +38,19 @@ checking or passing their answers and arguments, where nothing reads the
 collection and where something does.  Functions of several equations
 whose heads hold atoms are called with one of those atoms, with none, with
 a variable and with a float beside an integer, some beside a head holding a
-variable, which meets every call.  Whether a match has a row is asked
-in every spelling, before adding the row, inside an equation and at top
+variable, which meets every call.  Whether a match has an atom is asked
+in every spelling, before adding the atom, inside an equation and at top
 level, as a test and as a case on once with an Empty arm, with controls that compare a count with 1 or read a template
-holding a variable.  Rows holding variables are added into a set and a bag
+holding a variable.  Atoms holding variables are added into a set and a bag
 from an equation and at top level: the template's own variables, one
-repeated, a caller's shared by two rows, one bound after the addition,
-payloads holding a call or a variable head, a list with an open tail, a
-row of 65 variables, and a value a row holding variables brought in, whose
+repeated, a caller's shared by two atoms, one bound after the addition,
+payloads holding a call or a variable head, a list with an open tail, an
+atom of 65 variables, and a value an atom holding variables brought in, whose
 variables a later pattern binds; then read where those variables stand.
-A let destructures a matched variable inside an equation over rows holding
+A let destructures a matched variable inside an equation over atoms holding
 variables, the variable read again in the body, passed in by the caller,
 or read nowhere else.  Templates are headed by a matched variable whose
-value is data in some rows and a function, a grounded operation, a form or
+value is data in some atoms and a function, a grounded operation, a form or
 an expression in others.  A collection's distinct
 elements, unique-atom over a collapse of a match, are spread into a bag or
 answered, counted or collected, from templates that drop, repeat or fix
@@ -70,7 +70,7 @@ explicitly ordered collection. A separate control allows either member of
 an unordered space while requiring its complete bag and ordered choices.
 With --stats, the binary is a runtime-stats build, and the native path must
 also have answered at least one collection per program on average, and
-joined by rows of bits in at least one program in five, rows it builds for
+joined by rows of bits in at least one program in five, atoms it builds for
 the join or the pairs of a relation the space keeps as bits, so that the
 agreement is not vacuous.
 """
@@ -91,9 +91,9 @@ def value(rng, nodes):
     return str(rng.randrange(nodes)) if rng.random() < 0.8 else rng.choice(SYMBOLS)
 
 
-def facts(rng, nodes, rows):
+def facts(rng, nodes, atoms):
     lines = []
-    for _ in range(rows):
+    for _ in range(atoms):
         kind = rng.random()
         if kind < 0.55:
             lines.append(f"(edge {value(rng, nodes)} {value(rng, nodes)})")
@@ -113,12 +113,12 @@ VARIABLES = ("$x", "$y", "$z", "$w")
 
 
 def binary_facts(rng, nodes):
-    """Two binary relations, each row once."""
-    rows = set()
+    """Two binary relations, each atom once."""
+    atoms = set()
     for _ in range(rng.randrange(3, 4 * nodes + 4)):
         head = "link" if rng.random() < 0.3 else "edge"
-        rows.add(f"({head} {value(rng, nodes)} {value(rng, nodes)})")
-    lines = sorted(rows)
+        atoms.add(f"({head} {value(rng, nodes)} {value(rng, nodes)})")
+    lines = sorted(atoms)
     rng.shuffle(lines)
     return lines
 
@@ -181,17 +181,17 @@ def data_template(rng, bound):
 
 
 def effect(rng, bound):
-    """A write of one row.  A variable is written inside a row, never bare:
-    a variable the match binds to an open row's variable is unbound, and
+    """A write of one atom.  A variable is written inside an atom, never bare:
+    a variable the match binds to an open atom's variable is unbound, and
     adding or removing an unbound variable is an instantiation error in
     PeTTa (SWI's assertz/retract), so the program would not run; bare, it
-    would also be a row every later pattern reads."""
+    would also be an atom every later pattern reads."""
     space = rng.choice(("&s", "&b", "&self"))
     data = data_template(rng, bound)
     kind = "remove-atom" if rng.random() < 0.4 else "add-atom"
     if rng.random() < 0.3 and bound:
-        # rows the match reads: removing them from the matched space changes
-        # what later rows of the conjunction read (adding them could make
+        # atoms the match reads: removing them from the matched space changes
+        # what later atoms of the conjunction read (adding them could make
         # the ordinary run grow without bound)
         data = "(edge " + " ".join(rng.choice(bound) for _ in range(2)) + ")"
         if space == "&self":
@@ -219,8 +219,8 @@ def program(rng):
              else facts(rng, nodes, rng.randrange(3, 16)))
     lines += ["!(bind! &s (new-space set))", "!(bind! &b (new-space))"]
     if rng.random() < 0.35:
-        # pairs a later query swaps: each row removes one and adds its
-        # mirror, which another row may have removed
+        # pairs a later query swaps: each atom removes one and adds its
+        # mirror, which another atom may have removed
         space = rng.choice(("&s", "&b"))
         lines.append(f"!(let $h (collapse (match &self (edge $x $y) (add-atom {space} (r $x $y)))) done)")
         lines.append(f"!(let $h (collapse (match &self (edge $x $y) (let* (($a (remove-atom {space} (r $x $y))) ($b (add-atom {space} (r $y $x)))) ok))) (size-atom $h))")
@@ -269,7 +269,7 @@ def program(rng):
             meets = names[0]
             body = effects(rng, names[:1])
         lines.append(f"!(let $l {source} (size-atom (collapse (let {meets} (superpose $l) {body}))))")
-    # Rows read one way: constructor patterns over ground cells, with a
+    # Atoms read one way: constructor patterns over ground cells, with a
     # variable shared between columns, repeated, nested, or left open.  Their
     # own relations and random stream leave the programs above as they were.
     extra = random.Random(nodes * 7919 + len(lines))
@@ -298,9 +298,9 @@ def program(rng):
                                for i in range(bodies.randrange(2, 4)))
             template = f"(let* ({binders}) {body})"
         lines.append(f"!(let $h (collapse (match &self {pattern} {template})) (sort-atom $h))")
-    # Rows whose first column is a term, and patterns holding variables
+    # Atoms whose first column is a term, and patterns holding variables
     # inside such terms: a variable repeated within a term or across
-    # patterns, a part the pattern fixes, a pair of pairs; among the rows,
+    # patterns, a part the pattern fixes, a pair of pairs; among the atoms,
     # one holding a variable and one holding a float inside a pair.  Their
     # own relation and random stream leave the programs above as they were.
     nested = random.Random(nodes * 104729 + len(lines))
@@ -335,7 +335,7 @@ def program(rng):
             lines.append(f"!(let $h (collapse (match &self {pattern} {template})) (sort-atom $h))")
     # Matches inside matches, over the matched space, a bag or a set,
     # sharing variables: the native path joins them as one conjunction, each
-    # pattern reading its own space, unless an effect may change a row one
+    # pattern reading its own space, unless an effect may change an atom one
     # reads.  Their own random stream leaves the programs above as they were.
     inner = random.Random(nodes * 1299709 + len(lines))
     if inner.random() < 0.6:
@@ -362,19 +362,19 @@ def program(rng):
                 lines.append(f"!(size-atom (collapse {match}))")
             else:
                 lines.append(f"!(let $h (collapse {match}) (sort-atom $h))")
-    # A row holding a variable that a removal takes though the removal and
-    # a pattern fix different atoms: (br $z) meets both (br 7), which a row
-    # removes, and (br 5), which the next row reads.  Their own random
+    # An atom holding a variable that a removal takes though the removal and
+    # a pattern fix different atoms: (br $z) meets both (br 7), which an atom
+    # removes, and (br 5), which the next atom reads.  Their own random
     # stream leaves the programs above as they were.
     bridge = random.Random(nodes * 2750159 + len(lines))
     if bridge.random() < 0.5:
         for _ in range(bridge.randrange(1, 4)):
             nested_form = bridge.random() < 0.5
             space = bridge.choice(("&self", "&b")) if nested_form else "&self"
-            rows = ["(br $z)", f"(br {bridge.randrange(nodes + 2)})"]
+            atoms = ["(br $z)", f"(br {bridge.randrange(nodes + 2)})"]
             if bridge.random() < 0.3:
-                rows.append("(br (pair $z 1))")
-            lines += [f"!(add-atom {space} {row})" for row in rows]
+                atoms.append("(br (pair $z 1))")
+            lines += [f"!(add-atom {space} {atom})" for atom in atoms]
             read, removed = bridge.sample(range(nodes + 2), 2)
             removal = f"(remove-atom {space} (br {removed}))"
             if nested_form:
@@ -382,9 +382,9 @@ def program(rng):
             else:
                 match = f"(match &self (, (edge $x $y) (br {read})) {removal})"
             lines.append(f"!(let $h (collapse {match}) (sort-atom $h))")
-    # A match inside a match whose body adds the row a later read of the
-    # inner match meets: the inner match is read for each outer row after
-    # the rows before it made their effects, so what one row adds the next
+    # A match inside a match whose body adds the atom a later read of the
+    # inner match meets: the inner match is read for each outer atom after
+    # the atoms before it made their effects, so what one atom adds the next
     # reads, along the edges.  The additions go to the inner match's space,
     # never the outer one's, so the run ends.  Their own random stream
     # leaves the programs above as they were.
@@ -402,7 +402,7 @@ def program(rng):
             lines.append(f"!(let $h (collapse (match {space} (g $a $b) ($a $b))) (sort-atom $h))")
     # Calls of a function of one equation that branches on an absence,
     # inside matches: a native join with a guard, unless an effect may
-    # change a row the guard reads, the function has another equation or a
+    # change an atom the guard reads, the function has another equation or a
     # declared type, the guard reads a variable no pattern binds, or an
     # instance added would be a rule.  Their own random stream leaves the
     # programs above as they were.
@@ -419,25 +419,25 @@ def program(rng):
         lines.append("!(size-atom (collapse (match &self (edge $x $y) (keepext $x $y &b))))")
     if guarded.random() < 0.6:
         lines.append("!(bind! &m (new-space set))")
-        # a bag holding a guard's row twice, which a case on its match
+        # a bag holding a guard's atom twice, which a case on its match
         # answers twice
         lines.append("!(bind! &bg (new-space))")
         for v in guarded.sample(range(nodes), guarded.randrange(1, nodes)):
             lines += [f"!(add-atom &bg (mark {v}))"] * guarded.choice((1, 2))
         for v in guarded.sample(range(nodes), guarded.randrange(1, nodes)):
             space = guarded.choice(("&self", "&m"))
-            row = f"(mark {v})"
-            lines.append(row if space == "&self" else f"!(add-atom &m {row})")
+            atom = f"(mark {v})"
+            lines.append(atom if space == "&self" else f"!(add-atom &m {atom})")
         if guarded.random() < 0.25:
             lines.append("(edge 0 (= (f $q) $q))")
-        # rows holding variables where a guard reads: they meet the guard's
+        # atoms holding variables where a guard reads: they meet the guard's
         # instances by unification, which no exact probe sees
         for _ in range(guarded.randrange(0, 3)):
-            open_row = guarded.choice(("(mark $any)", "(mark (pair $p 1))",
+            open_atom = guarded.choice(("(mark $any)", "(mark (pair $p 1))",
                                        f"(mark (got {guarded.randrange(nodes)} $q))"))
             space = guarded.choice(("&self", "&m", "&s"))
-            lines.append(open_row if space == "&self"
-                         else f"!(add-atom {space} {open_row})")
+            lines.append(open_atom if space == "&self"
+                         else f"!(add-atom {space} {open_atom})")
         for index in range(guarded.randrange(1, 4)):
             name = f"keep{index}"
             guard_space = guarded.choice(("&self", "&m", "&s", "&bg"))
@@ -501,7 +501,7 @@ def program(rng):
                 lines.append(f"!(size-atom (collapse {match}))")
             else:
                 lines.append(f"!(let $h (collapse {match}) (sort-atom $h))")
-        # a case on a match over a bag holding every probed row twice,
+        # a case on a match over a bag holding every probed atom twice,
         # which answers its default twice for each
         lines.append("!(bind! &bd (new-space))")
         for v in range(nodes):
@@ -509,8 +509,8 @@ def program(rng):
         lines.append("(= (keepbd $x $y $T) (case (match &bd (mark $y) t) "
                      "((Empty (add-atom $T (got $x $y))) ($_ done))))")
         lines.append("!(size-atom (collapse (match &self (edge $x $y) (keepbd $x $y &s))))")
-        # a guard over the bag its own branch writes, meeting the row it
-        # adds: on the ordinary path a later solution sees the row an
+        # a guard over the bag its own branch writes, meeting the atom it
+        # adds: on the ordinary path a later solution sees the atom an
         # earlier one added, so each target is added once
         lines.append("!(bind! &g (new-space))")
         lines.append("(= (firstseen $x $y) (if (== (collapse (match &g (seen $y) t)) ()) "
@@ -519,12 +519,12 @@ def program(rng):
                      "(edge $z $y) (firstseen $x $y)))))")
         lines.append("!(let $h (collapse (get-atoms &g)) (sort-atom $h))")
         if guarded.random() < 0.5:
-            # a guard over a space holding a row with a variable under the
-            # guard's head, the effect writing elsewhere: the row meets every
+            # a guard over a space holding an atom with a variable under the
+            # guard's head, the effect writing elsewhere: the atom meets every
             # instance by unification
-            open_row = guarded.choice(("(mark $any)", "(mark (pair $p 1))",
+            open_atom = guarded.choice(("(mark $any)", "(mark (pair $p 1))",
                                        f"(mark (got {guarded.randrange(nodes)} $q))"))
-            lines.append(f"!(add-atom &m {open_row})")
+            lines.append(f"!(add-atom &m {open_atom})")
             read = guarded.choice(("$x", "$y"))
             lines.append(f"(= (keepopen $x $y $T) (if (== (collapse (match &m "
                          f"(mark {read}) t)) ()) (add-atom $T (got $x $y)) done))")
@@ -562,15 +562,15 @@ def program(rng):
             lines.append(f"!{match}")
             lines.append("!(let $m seg-end $m)")
     # Folds over matches: a step that ignores its item folds the number of
-    # answers, so a generator adding or removing rows may run natively; a
+    # answers, so a generator adding or removing atoms may run natively; a
     # step reading its item folds the template's values.  Lambdas, builtin
     # operations and remainders, by literals or by what may be zero.  A
     # template that is a call of two answers gives two items a solution, and
-    # so does a row holding such a call, which the fold evaluates again.
+    # so does an atom holding such a call, which the fold evaluates again.
     fold = random.Random(nodes * 104729 + len(lines))
     if fold.random() < 0.6:
         lines.append("(= (fi $v) (superpose ($v $v)))")
-        # rows holding a call, which the fold's evaluation of each answer runs
+        # atoms holding a call, which the fold's evaluation of each answer runs
         lines += ["(= (fz $n) (superpose (a b)))", "(ec (fz 1))", "(ec plain)", "(ec 7)"]
         lines.append("!(foldall (|-> ($i $acc) (+ $acc 1)) (match &self (ec $c) $c) 0)")
         lines.append("!(foldall (|-> ($i $acc) (+ $acc 1)) (match &self (, (ec $c) (edge $x $y)) $c) 0)")
@@ -631,7 +631,7 @@ def program(rng):
             else:
                 lines.append(f"!(if (== (collapse {call}) ()) none some)")
     # Effects adding variable data outside guards: each instance is checked
-    # against PeTTa's rule and declaration heads, so a row holding an
+    # against PeTTa's rule and declaration heads, so an atom holding an
     # equation or a declaration makes the native path decline; and the
     # collect-then-superpose spelling, whose list is the snapshot.
     loose = random.Random(nodes * 130003 + len(lines))
@@ -643,7 +643,7 @@ def program(rng):
         lines.append(f"!(let $ps (collapse (match &self (, (edge $x $y) (edge $y $z)) (hop $x $z))) "
                      f"(size-atom (collapse (let $a (superpose $ps) (add-atom {target} $a)))))")
     # Collect-then-superpose: every read of the match happens before any
-    # effect, so effects may change the very rows the match reads, which a
+    # effect, so effects may change the very atoms the match reads, which a
     # native snapshot region must read as the list does; in a directive and
     # in an equation's body, collected, counted and streamed; and a list
     # read twice, which no region may take.
@@ -659,7 +659,7 @@ def program(rng):
                           "(size-atom (collapse (let $a (superpose $ps) (add-atom &q (q (s $a)))))))")
             elif form == 1:
                 # Which removal of a value answers false follows the order
-                # the space lists its rows in, which it does not promise:
+                # the space lists its atoms in, which it does not promise:
                 # the answers compare sorted.
                 region = ("(let $ps (collapse (match &q (q $x) $x)) "
                           "(sort-atom (collapse (let $a (superpose $ps) (remove-atom &q (q $a))))))")
@@ -687,7 +687,7 @@ def program(rng):
                 lines.append("!(let $m seg-end $m)")
         lines.append("!(let $h (collapse (get-atoms &q)) (sort-atom $h))")
     # Let chains: nested lets of effects, which the order of a removal and
-    # an addition of the same row makes observable, a let* holding a let,
+    # an addition of the same atom makes observable, a let* holding a let,
     # integer arithmetic a let binds before a match (and a float and an
     # overflow it must not fold), and a listed query's chain.
     chains = random.Random(nodes * 15485867 + len(lines))
@@ -723,7 +723,7 @@ def program(rng):
     # ...))` over a variable the pattern binds, which reads P in the
     # pattern when $x occurs nowhere else; collected, counted, and inside an
     # equation's body.  Controls: $x read again in B, a default that answers,
-    # P sharing a variable with the pattern, rows holding variables.
+    # P sharing a variable with the pattern, atoms holding variables.
     shapes = random.Random(nodes * 104659 + len(lines))
     if shapes.random() < 0.6:
         for i in range(shapes.randrange(3, 8)):
@@ -893,7 +893,7 @@ def program(rng):
                     lines.append(f"!(let $h (collapse {call}) (size-atom $h))")
                 else:
                     lines.append(f"!(let $h (collapse {call}) (sort-atom $h))")
-    # Whether a match has a row, in every spelling: before adding the row
+    # Whether a match has an atom, in every spelling: before adding the atom
     # into a set or a bag, inside an equation and at top level, compared
     # with () with and without once, counted against 0, by == and by !=;
     # and controls, a count compared with 1 and a template holding a
@@ -922,32 +922,32 @@ def program(rng):
             lines.append(f"!(let $h (collapse {top}) (size-atom $h))")
         lines.append("!(let $h (collapse (if (!= (collapse (match &self (edge $p $q) $q)) ()) yes no)) $h)")
         lines.append(f"!(if (!= (collapse (once (match &self (edge {exists.randrange(nodes)} $q) t))) ()) present absent)")
-    # Rows holding variables added into a set and a bag, from an equation and
+    # Atoms holding variables added into a set and a bag, from an equation and
     # at top level: the template's own variables, one repeated, a caller's
-    # shared by two rows, one bound after the addition, a payload holding a
+    # shared by two atoms, one bound after the addition, a payload holding a
     # call the addition never evaluates and one with a variable head, a list
-    # with an open tail, a row of 65 variables; then patterns that read
+    # with an open tail, an atom of 65 variables; then patterns that read
     # where the variables stand.
     admit = random.Random(zlib.crc32(("admit\n" + "\n".join(lines)).encode()))
     if admit.random() < 0.6:
         many = " ".join(f"$m{i}" for i in range(65))
-        lines += ["(= (ag $v) (+ $v 1))", "(fnrow ag)", "(fnrow 7)"]
-        # rows holding variables inside terms, which the native path
-        # declines: a second pattern binds a variable the first row brought
+        lines += ["(= (ag $v) (+ $v 1))", "(fnatom ag)", "(fnatom 7)"]
+        # atoms holding variables inside terms, which the native path
+        # declines: a second pattern binds a variable the first atom brought
         # in, and the addition must carry its value
-        lines += ["(vrow (p $q) 1)", "(vrow (p 4) 2)", "(vrow $q $q)",
+        lines += ["(vatom (p $q) 1)", "(vatom (p 4) 2)", "(vatom $q $q)",
                   "(vpair (p 5) 7)", "(vpair (p 4) 8)", "(vpair $r 9)"]
         bodies = [
-            "(match &self (vrow $vx $vy) (match &self (vpair $vx $vz) (add-atom $S (oh $vx $vz $f $x))))",
-            "(match &self (vrow $vx $vy) (match &self (vpair $vx $vz) (add-atom $S (oi $vx $vy $vz))))",
-            "(match &self (vrow $vx $vy) (let $u (add-atom $S (oj $vx $c)) (match &self (vpair $vx $vz) ok)))",
+            "(match &self (vatom $vx $vy) (match &self (vpair $vx $vz) (add-atom $S (oh $vx $vz $f $x))))",
+            "(match &self (vatom $vx $vy) (match &self (vpair $vx $vz) (add-atom $S (oi $vx $vy $vz))))",
+            "(match &self (vatom $vx $vy) (let $u (add-atom $S (oj $vx $c)) (match &self (vpair $vx $vz) ok)))",
             "(add-atom $S (oa $x $f))",
             "(add-atom $S (oa $f $f))",
             "(add-atom $S (oa (p $f) $y $g))",
             "(add-atom $S (oa $x (p $f $y)))",
             "(let* (($a (add-atom $S (ob $x $c))) ($b (add-atom $S (oc $c $y)))) ok)",
             "(add-atom $S (od (ag $x) $f))",
-            "(match &self (fnrow $h) (add-atom $S (od ($h $x) $f)))",
+            "(match &self (fnatom $h) (add-atom $S (od ($h $x) $f)))",
             "(let $l (cons-atom $x $f) (add-atom $S (oe $l)))",
             f"(add-atom $S (of $x {many}))",
             "(let $u (add-atom $S (og $x $f)) (let $f $y ok))",
@@ -976,7 +976,7 @@ def program(rng):
                 f"!(let $h (collapse (match {space} (oi (p 6) $u $w) $w)) (sort-atom $h))",
                 f"!(let $h (collapse (match {space} (oj (p 6) $u) t)) (size-atom $h))",
             ]
-    # A let destructuring a matched variable inside an equation over rows
+    # A let destructuring a matched variable inside an equation over atoms
     # holding variables, which the native path declines and the equation
     # compiler runs: the variable read again in the body, passed in by the
     # caller ground, open or apart, or read nowhere else.
@@ -1000,7 +1000,7 @@ def program(rng):
             for call in calls:
                 lines.append(f"!(let $h (collapse {call.format(i=i)}) (sort-atom $h))")
     # Templates headed by a matched variable, whose value is data in some
-    # rows and in others a function, one of no answer, a grounded
+    # atoms and in others a function, one of no answer, a grounded
     # operation, a form or an expression: collected alone, after a join,
     # counted, and collected then spread into effects.
     varhead = random.Random(zlib.crc32(("varhead\n" + "\n".join(lines)).encode()))
@@ -1008,11 +1008,11 @@ def program(rng):
         heads = ["vn1", "vn2", "7", "vf", "vg", "+", "if", "(p 1)"]
         chosen = varhead.sample(heads, varhead.randrange(1, 6))
         lines += ["(= (vf $x) (* $x 10))", "(= (vg $x) (empty))"]
-        lines += [f"(vrowh {h} {i % nodes})" for i, h in enumerate(chosen)]
-        lines.append("!(let $r (collapse (match &self (vrowh $h $v) ($h $v))) (sort-atom $r))")
-        lines.append("!(let $r (collapse (match &self (, (vrowh $h $v) (edge $v $w)) ($h $w))) (sort-atom $r))")
-        lines.append("!(let $ps (collapse (match &self (vrowh $h $v) ($h $v))) (size-atom $ps))")
-        lines.append("!(let $ps (collapse (match &self (vrowh $h $v) ($h $v))) (collapse (let ($h $v) (superpose $ps) (add-atom &s (vseen $h $v)))))")
+        lines += [f"(vatomh {h} {i % nodes})" for i, h in enumerate(chosen)]
+        lines.append("!(let $r (collapse (match &self (vatomh $h $v) ($h $v))) (sort-atom $r))")
+        lines.append("!(let $r (collapse (match &self (, (vatomh $h $v) (edge $v $w)) ($h $w))) (sort-atom $r))")
+        lines.append("!(let $ps (collapse (match &self (vatomh $h $v) ($h $v))) (size-atom $ps))")
+        lines.append("!(let $ps (collapse (match &self (vatomh $h $v) ($h $v))) (collapse (let ($h $v) (superpose $ps) (add-atom &s (vseen $h $v)))))")
         lines.append("!(let $r (collapse (match &s (vseen $h $v) ($h $v))) (sort-atom $r))")
     # A collection's distinct elements spread: unique-atom over a collapse
     # of a match, each element added into a bag or answered, counted or
@@ -1046,7 +1046,7 @@ def program(rng):
             pat, spread = "$a", distinct.choice(("(add-atom &u $a)", "(seen $a)",
                                                  "(add-atom &u (w $a))"))
             if template.startswith("$") and spread == "(add-atom &u $a)":
-                # an element may be an open row's variable, and PeTTa adds no
+                # an element may be an open atom's variable, and PeTTa adds no
                 # bare variable: its add-atom raises, as assertz does
                 spread = "(add-atom &u (w $a))"
             if template.startswith("(pr ") and distinct.random() < 0.2:
@@ -1065,11 +1065,11 @@ def program(rng):
                 lines.append(f"!(let $ps {elements} (collapse {spread}))")
         lines.append("!(let $h (collapse (get-atoms &u)) (sort-atom $h))")
     # Equations a round adds: a function the template calls gains an
-    # equation keyed by each row as the round runs, and PeTTa calls it in
-    # each later row with the equations the earlier rows added; the native
+    # equation keyed by each atom as the round runs, and PeTTa calls it in
+    # each later atom with the equations the earlier atoms added; the native
     # path, which reads the program once, declines a round adding one.  The
-    # call reads the key its own row adds, and the body is the key's, so the
-    # rows sharing a key answer alike whatever order they come in, which is
+    # call reads the key its own atom adds, and the body is the key's, so the
+    # atoms sharing a key answer alike whatever order they come in, which is
     # unobservable; a function no equation defined when the line was read
     # keeps its calls as data.
     # Controls: an argument of two answers, which PeTTa evaluates once

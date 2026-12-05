@@ -38,10 +38,10 @@ bool __wrap_cetta_mork_bridge_query_cursor_new_query_only_v2(
 
 bool __wrap_cetta_mork_bridge_space_query_bindings_query_only_v2(
     CettaMorkSpaceHandle *space, const uint8_t *pattern, size_t len,
-    uint8_t **out_packet, size_t *out_len, uint64_t *out_rows) {
+    uint8_t **out_packet, size_t *out_len, uint64_t *out_atoms) {
     packet_calls++;
     return __real_cetta_mork_bridge_space_query_bindings_query_only_v2(
-        space, pattern, len, out_packet, out_len, out_rows);
+        space, pattern, len, out_packet, out_len, out_atoms);
 }
 
 typedef struct {

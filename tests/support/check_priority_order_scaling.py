@@ -4,17 +4,17 @@ key shapes read in turn and however deep their keys stand.
 
 Usage: check_priority_order_scaling.py BINARY
 
-Counted in instructions (perf stat), at n and 2n rows:
-- drains of interleaved lanes, rows (k i (w i mod L)) taken lane after lane
+Counted in instructions (perf stat), at n and 2n atoms:
+- drains of interleaved lanes, atoms (k i (w i mod L)) taken lane after lane
   by a first answer, for 5, 8 and 16 lanes: a full space costs at most 1.5x
   a strict one, and each costs at most 2.3x at 2n what it costs at n;
-- keys at the 9th, 16th and 32nd element of rows sharing every element
+- keys at the 9th, 16th and 32nd element of atoms sharing every element
   before them, read by first answers: at most 2.3x at 2n;
-- a lane of 64 or 65 rows standing after every other row, read by first
-  answers in a full space: at most 2.3x at 2n, and the 65-row lane at most
-  1.5x the 64-row one.
+- a lane of 64 or 65 atoms standing after every other atom, read by first
+  answers in a full space: at most 2.3x at 2n, and the 65-atom lane at most
+  1.5x the 64-atom one.
 A memo of a few key shapes, a key prefix of a few elements, or a gather of
-an index's rows bounded by a constant makes one of them grow with the rows.
+an index's atoms bounded by a constant makes one of them grow with the atoms.
 """
 import os
 import subprocess
@@ -82,13 +82,13 @@ def check(binary, directory):
         for n, text in zip(SIZES, texts):
             answers, instructions = measure(binary, directory, f'{name}_{n}', text)
             if answers[-len(expected(n)):] != expected(n) or instructions is None:
-                failures.append(f'{name}, {n} rows: answered {answers[-3:]}')
+                failures.append(f'{name}, {n} atoms: answered {answers[-3:]}')
                 return None
             counts.append(instructions)
         ratio = counts[1] / counts[0]
         print(f'{name}: {counts[0]:,} -> {counts[1]:,} instructions ({ratio:.2f}x)')
         if ratio > LINEAR:
-            failures.append(f'{name}: {ratio:.2f}x from {SIZES[0]} to {SIZES[1]} rows')
+            failures.append(f'{name}: {ratio:.2f}x from {SIZES[0]} to {SIZES[1]} atoms')
         return counts
 
     for lanes in (5, 8, 16):
@@ -101,26 +101,26 @@ def check(binary, directory):
         if found['strict'] and found['full']:
             for n, strict, full in zip(SIZES, found['strict'], found['full']):
                 if full > PROFILE_RATIO * strict:
-                    failures.append(f'{lanes} lanes at {n} rows: full {full / strict:.2f}x strict')
+                    failures.append(f'{lanes} lanes at {n} atoms: full {full / strict:.2f}x strict')
     for element in (9, 16, 32):
         front = ''.join(f' s{j}' for j in range(1, element - 1))
         series(f'key at element {element}',
                [KEYS.format(front=front, n=n) for n in SIZES],
                lambda n: [str(n * (n + 1) // 2)])
     lane = {}
-    for rows in (64, 65):
-        lane[rows] = series(
-            f'late lane of {rows} rows',
-            [LATE_LANE.format(n=n, end=n + rows) for n in SIZES],
+    for atoms in (64, 65):
+        lane[atoms] = series(
+            f'late lane of {atoms} atoms',
+            [LATE_LANE.format(n=n, end=n + atoms) for n in SIZES],
             lambda n: [str(n)])
     if lane[64] and lane[65] and lane[65][1] > PROFILE_RATIO * lane[64][1]:
-        failures.append(f'late lane: 65 rows cost {lane[65][1] / lane[64][1]:.2f}x 64')
+        failures.append(f'late lane: 65 atoms cost {lane[65][1] / lane[64][1]:.2f}x 64')
     if failures:
         print('FAIL: ' + '; '.join(failures))
         return 1
     print('PASS: drains of 5, 8 and 16 interleaved lanes cost a full priority space '
           'at most 1.5x a strict one; lanes, keys at the 9th, 16th and 32nd '
-          'element and a late lane of 64 or 65 rows cost linear work')
+          'element and a late lane of 64 or 65 atoms cost linear work')
     return 0
 
 

@@ -1,20 +1,20 @@
 ; Functions added while the space keeps facts in relations.  The facts in
-; relations follow the rows, so a rule added later is a row placed before
+; relations follow the atoms, so a rule added later is an atom placed before
 ; them: every reader of the space's rules reads it, those that read the
 ; rules before it included.
 ;
 ; One fact, kept in a relation from the first under eager relations; then
 ; two functions, the second read after the first.
-(vrowh vf 0)
+(vatomh vf 0)
 !(add-atom &self (= (lf 9) 1))
 !(add-atom &self (= (lg 1) 5))
 !(collapse (lg 1))
 !(collapse (lf 9))
-; A relation formed past the threshold of rows by the program's own adds;
+; A relation formed past the threshold of atoms by the program's own adds;
 ; then a function read, and one added after it.
 (= (fill $n)
    (if (> $n 0)
-       (let $_ (add-atom &self (wrow $n)) (fill (- $n 1)))
+       (let $_ (add-atom &self (watom $n)) (fill (- $n 1)))
        done))
 !(add-atom &self (= (la 2) 3))
 !(fill 4200)
@@ -35,5 +35,5 @@
 !(size-atom (collapse (f 1)))
 !(size-atom (collapse (g 1)))
 ; The facts stay where they were.
-!(size-atom (collapse (match &self (wrow $n) $n)))
-!(size-atom (collapse (match &self (vrowh $a $b) $a)))
+!(size-atom (collapse (match &self (watom $n) $n)))
+!(size-atom (collapse (match &self (vatomh $a $b) $a)))

@@ -33,7 +33,8 @@ def main():
         "filename": {"src/" + "sur" + "face" + ".c": b"ordinary\n"},
         "unicode_lines": {"src/example.metta": ("\r\n\n\x85\u2028" + "ſur" + "face" + "\r\n").encode()},
         "ignored_bytes": {"src/example.metta": b"su\xffr" + b"face\n"},
-        "excluded": {"src/target/input.txt": b"sur" + b"face\n", "src/a.o": b"sur" + b"face\n"},
+        "excluded": {"src/target/input.txt": b"sur" + b"face\n", "src/a.o": b"sur" + b"face\n",
+                     "src/repos/upstream/input.metta": b"sur" + b"face\n"},
         "chunk_boundary": {"src/example.metta": b"x" * 65534 + ("ſur" + "face\n").encode()},
         "long_clean": {"src/example.metta": b"x" * 131073 + b"\n\nlast\n"},
         "many_lines": {"src/example.metta": b"ordinary line\n" * 10000},
@@ -144,7 +145,7 @@ def main():
                     observed.returncode, observed.stdout, observed.stderr)
                 if protected is None:
                     # Traversal order is unspecified between files. Keep exact
-                    # diagnostics, repeated occurrences and row order per path.
+                    # diagnostics, repeated occurrences and atom order per path.
                     def grouped(stderr):
                         lines = stderr.split(b"\n")
                         rows = {}

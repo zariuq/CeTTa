@@ -99,11 +99,13 @@ def join_program(n, mode="take", template="claimed"):
 def acceptance(binary):
     owned_peaks = []
     accounted_peaks = []
-    # TfFire holds one pointer to the all-extension binding image.  Each of
-    # the join's two levels holds two scans of its space: each an occurrence
-    # cursor, with a pointer to the composition of a space with dependencies,
-    # and the scan's universe, module-order reader and open state.
-    expected_owned_peak = 4064
+    # TfFire holds one pointer to the all-extension binding image, and one to
+    # the path of the part a match of parts is visiting; each footprint entry
+    # holds the path of a part it reads or takes.  Each of the join's two
+    # levels holds two scans of its space: each an occurrence cursor, with a
+    # pointer to the composition of a space with dependencies, and the
+    # scan's universe, module-order reader and open state.
+    expected_owned_peak = 4136
     for n in (200, 400):
         proc, counters = run(binary, join_program(n), f"join_{n}", stats=True)
         if proc.returncode != 0 or proc.stdout.splitlines()[-1] != "(claimed 0 0)":
@@ -129,7 +131,7 @@ def acceptance(binary):
         # not a copy of the stored atoms, so neither grows with the space.
         # The fixed firing record includes the matching-frame loan and
         # prepared destination bookkeeping. Vectors retain the same bounds.
-        expected_peaks = (expected_owned_peak, 4192)
+        expected_peaks = (expected_owned_peak, 4264)
         if (owned, peak) != expected_peaks:
             raise AssertionError(
                 f"cursor-owned vector accounting changed for n={n}: "
@@ -265,7 +267,7 @@ def acceptance(binary):
                           ("transform-cursor-close", 1),
                           ("transform-cursor-candidate", 1),
                           ("space-pinned-occurrences-detach", 0),
-                          ("space-pinned-occurrences-detached-row", 0)):
+                          ("space-pinned-occurrences-detached-occurrence", 0)):
         if counters.get(key) != expected:
             raise AssertionError(f"destination write {key}: expected {expected}, got {counters.get(key)}")
     print("PASS: a first-answer self-destination write closes its reader without detaching 99 unread occurrences")

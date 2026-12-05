@@ -16,7 +16,7 @@
 !(assertEqualToResult (insert-gamma-if-new) ())
 !(assertEqualToResult (space-len &h) (3))
 
-; An open stored row lies outside exact-membership admission.  The ordinary
+; An open stored atom lies outside exact-membership admission.  The ordinary
 ; matcher remains authoritative and observes that it covers the query.
 !(bind! &open-h (new-space hash))
 !(add-atom &open-h (seen $anything))

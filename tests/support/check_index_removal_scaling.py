@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Removing rows under a column index costs each removal a constant.
+"""Removing atoms under a column index costs each removal a constant.
 
-A space holds rows (p i k z) with k = i mod 2.  Lookups of (p $x k z) build
-the column index of k, whose two postings each hold half the rows.  The
-rows are then removed in ascending order, which takes the first position of
+A space holds atoms (p i k z) with k = i mod 2.  Lookups of (p $x k z) build
+the column index of k, whose two postings each hold half the atoms.  The
+atoms are then removed in ascending order, which takes the first position of
 a long posting each time: half of them, a lookup that must not meet the
-removed rows, then the rest.  The answers must be exact, and 8N rows must
-cost at most sixteen times N rows (linear work gives about eight, a posting
+removed atoms, then the rest.  The answers must be exact, and 8N atoms must
+cost at most sixteen times N atoms (linear work gives about eight, a posting
 shifted at each removal about sixty-four).
 
 Usage: check_index_removal_scaling.py CETTA
@@ -49,7 +49,7 @@ def run(cetta, n):
     lines = result.stdout.split()
     expected = ["done", "done", "done", "done", str(n // 4), "done", "0"]
     if result.returncode != 0 or lines != expected:
-        print(f"FAIL: {n} rows: exit {result.returncode}, answers {lines[:8]} "
+        print(f"FAIL: {n} atoms: exit {result.returncode}, answers {lines[:8]} "
               f"against {expected}; {result.stderr[-200:]}")
         sys.exit(1)
     return (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
@@ -61,10 +61,10 @@ def main():
     large = min(run(cetta, 256000) for _ in range(2))
     ratio = large / max(small, 0.01)
     if ratio > 16.0:
-        print(f"FAIL: 256,000 rows removed in {large:.2f} s against {small:.2f} s "
+        print(f"FAIL: 256,000 atoms removed in {large:.2f} s against {small:.2f} s "
               f"for 32,000 ({ratio:.1f}x)")
         sys.exit(1)
-    print(f"PASS: rows leave a column index in constant time: 256,000 removals "
+    print(f"PASS: atoms leave a column index in constant time: 256,000 removals "
           f"{large:.2f} s, 32,000 {small:.2f} s ({ratio:.1f}x)")
 
 

@@ -2,8 +2,8 @@
 """The natural ancestor query over a chain runs on the heap machines in both
 dialects with work and retained memory linear in the chain's length.
 Doubling the chain doubles the match lookups the query makes, through the
-position index or the decoded rows (PeTTa's natural query leaves the index
-at 4096 rows), and the peak bytes of the arenas its evaluation holds.  The
+position index or the decoded atoms (PeTTa's natural query leaves the index
+at 4096 atoms), and the peak bytes of the arenas its evaluation holds.  The
 negative control counts every node's ancestors, which is quadratic:
 doubling its chain quadruples its lookups, and the check must see that.
 Lookups, not key probes: a key probe also counts the collision steps of a

@@ -10,15 +10,15 @@
 (: langdef:source-plan-evidence (-> %Undefined% Atom))
 (= (langdef:source-plan-evidence $forest)
    (function (chain (eval (__cetta_lib_source_plan_evidence_v1 $forest)) $evidence (return $evidence))))
-(: __cetta_lib_source_input_rows_v1 (-> Atom Atom Atom))
+(: __cetta_lib_source_input_occurrences_v1 (-> Atom Atom Atom))
 (: __cetta_lib_source_input_record_v1 (-> Atom Atom))
 (: langdef:capture-input-view (-> %Undefined% Atom))
-(: langdef:input-view-rows (-> %Undefined% Atom Atom))
+(: langdef:input-view-occurrences (-> %Undefined% Atom Atom))
 (: langdef:input-view-record (-> %Undefined% Atom))
 (= (langdef:capture-input-view $space)
    (function (chain (eval (__cetta_lib_source_input_capture_v1 $space)) $view (return $view))))
-(= (langdef:input-view-rows $view $heads)
-   (function (chain (eval (__cetta_lib_source_input_rows_v1 $view $heads)) $rows (return $rows))))
+(= (langdef:input-view-occurrences $view $heads)
+   (function (chain (eval (__cetta_lib_source_input_occurrences_v1 $view $heads)) $occurrences (return $occurrences))))
 (= (langdef:input-view-record $view)
    (function (chain (eval (__cetta_lib_source_input_record_v1 $view)) $record (return $record))))
 ; An occurrence view keeps each captured occurrence's coordinate. Its one
@@ -34,7 +34,7 @@
 (= (langdef:capture-occurrences $space)
    (function (chain (eval (__cetta_lib_source_occurrence_capture_v1 $space)) $view (return $view))))
 (= (langdef:occurrence-select $view $heads)
-   (function (chain (eval (__cetta_lib_source_occurrence_select_v1 $view $heads)) $rows (return $rows))))
+   (function (chain (eval (__cetta_lib_source_occurrence_select_v1 $view $heads)) $occurrences (return $occurrences))))
 (= (langdef:occurrence-contract $view $space $ordinals)
    (function (chain (eval (__cetta_lib_source_occurrence_contract_v1 $view $space $ordinals)) $result (return $result))))
 (: __cetta_lib_source_cursor_new_v1 (-> Atom Atom))
@@ -455,30 +455,30 @@
 ; and explicit relation-provider receipts.  This low-level semantic boundary
 ; deliberately does not coerce ordinary guest atoms into Pattern values.
 (= (langdef:rewrite-pattern-at
-      $handle $context-fuel $work-limit $relation-rows $pattern)
+      $handle $context-fuel $work-limit $relation-occurrences $pattern)
    (function
      (case (__cetta_lib_language_def_rewrite_pattern_at
-             $handle $context-fuel $work-limit $relation-rows $pattern)
+             $handle $context-fuel $work-limit $relation-occurrences $pattern)
        (((return $result) (return $result))
         ($result (return $result))))))
 
 ; Typed convenience boundary over the same contextual relation.  The source
 ; guest term is admitted at source-category, every reduct is admitted at
 ; target-category, and the ordered result list retains multiplicity and proof
-; traces.  Relation rows remain exact Pattern data because their schemas are
+; traces.  Relation occurrences remain exact Pattern data because their schemas are
 ; declared by the relation provider rather than by one guest-term category.
 (= (langdef:rewrite-term-at
       $handle $source-category $target-category
-      $context-fuel $work-limit $relation-rows $term)
+      $context-fuel $work-limit $relation-occurrences $term)
    (function
      (case (__cetta_lib_language_def_rewrite_term_at
              $handle $source-category $target-category
-             $context-fuel $work-limit $relation-rows $term)
+             $context-fuel $work-limit $relation-occurrences $term)
        (((return $result) (return $result))
         ($result (return $result))))))
 
 ; The data variants use the same admission and contextual engines, but keep
-; term, Pattern and relation-row operands inert under host equations. Compute
+; term, Pattern and relation-occurrence operands inert under host equations. Compute
 ; those values with let/case before this handoff; use the operations above
 ; when operands are programs that should be interpreted first.
 ; Closed locally nameless Pattern admission uses the same core declarations.
@@ -502,21 +502,21 @@
 
 (: langdef:rewrite-pattern-at-data (-> %Undefined% %Undefined% %Undefined% Atom Atom Atom))
 (: __cetta_lib_language_def_rewrite_pattern_at_data (-> %Undefined% %Undefined% %Undefined% Atom Atom %Undefined%))
-(= (langdef:rewrite-pattern-at-data $handle $context-fuel $work-limit $relation-rows $pattern)
+(= (langdef:rewrite-pattern-at-data $handle $context-fuel $work-limit $relation-occurrences $pattern)
    (function
      (case (__cetta_lib_language_def_rewrite_pattern_at_data
-             $handle $context-fuel $work-limit $relation-rows $pattern)
+             $handle $context-fuel $work-limit $relation-occurrences $pattern)
        (((return $result) (return $result))
         ($result (return $result))))))
 
 (: langdef:rewrite-term-at-data (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom Atom Atom))
 (: __cetta_lib_language_def_rewrite_term_at_data (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom Atom %Undefined%))
 (= (langdef:rewrite-term-at-data $handle $source-category $target-category
-      $context-fuel $work-limit $relation-rows $term)
+      $context-fuel $work-limit $relation-occurrences $term)
    (function
      (case (__cetta_lib_language_def_rewrite_term_at_data
              $handle $source-category $target-category
-             $context-fuel $work-limit $relation-rows $term)
+             $context-fuel $work-limit $relation-occurrences $term)
        (((return $result) (return $result))
         ($result (return $result))))))
 

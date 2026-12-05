@@ -7,7 +7,7 @@ from gslt2parse_schema_v1 import StringLiteral, Symbol, Variable
 from test_composable_syntax_v1 import form, lets, text
 from test_lbnf_values_v1 import headed
 from module_chainer_v1 import export_rules
-from test_module_values_v1 import HOSTILE_CONSTRUCTORS, list_value, pattern, reader_load, rows
+from test_module_values_v1 import HOSTILE_CONSTRUCTORS, list_value, pattern, reader_load, entries
 from test_parser_artifacts_v1 import run, run_file, prime_built
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -138,14 +138,14 @@ def controls(binary, language, output):
     for name, expected in expected_lefts.items():
         core = result["$" + name + "-core"]
         expect(headed(core, "GSLTLanguageDefWireV1", 5), name + " reaches the existing core")
-        rule = rows(core[5])[0]
+        rule = entries(core[5])[0]
         expect(rule[2] == list_value(binding) and rule[4] == expected and rule[5] == var,
                name + " lowers to an independently specified rule, with no local hole in the law context")
-    simultaneous = rows(result["$Simultaneous-core"][5])[0]
+    simultaneous = entries(result["$Simultaneous-core"][5])[0]
     slot = (Symbol("FVar"), StringLiteral("slot"))
     expect(simultaneous[4] == pattern("NatAdd", pattern("NatS", slot), var) and
            simultaneous[5] == var and
-           [entry[1] for entry in rows(simultaneous[2])] == [StringLiteral("slot"), StringLiteral("value")],
+           [entry[1] for entry in entries(simultaneous[2])] == [StringLiteral("slot"), StringLiteral("value")],
            "replacement names remain ambient variables and are inserted once, not recursively substituted")
     for name, reason in (("MissingTarget", "unresolved-substitution-target"), ("WrongSort", "dangling-law-constructor")):
         value = result["$" + name + "-core"]
@@ -172,17 +172,17 @@ def controls(binary, language, output):
     expect(len(duplicate) == 4 and duplicate[2][1] == duplicate[3][1] and duplicate[2][2] != duplicate[3][2],
            "independent equal-result rules retain distinct traces")
     view = result["$rule-view"]
-    expect(headed(view, "ModuleRewriteRulesV1", 2) and len(rows(view[2])) == 2 and
-           rows(view[2])[0][1] != rows(view[2])[1][1], "chainer handoff retains distinct origins")
+    expect(headed(view, "ModuleRewriteRulesV1", 2) and len(entries(view[2])) == 2 and
+           entries(view[2])[0][1] != entries(view[2])[1][1], "chainer handoff retains distinct origins")
     tuple_core = result["$TupleSyntax-core"]
     expect(headed(tuple_core, "GSLTLanguageDefWireV1", 5), "a second independently authored module supplies tuple syntax")
     expect(tuple_core[4:6] == result["$NamedZero-core"][4:6], "tuple formation retains the inherited equations and rewrite rows exactly")
-    tuple_rule = next(rule for rule in rows(tuple_core[3]) if rule[1] == StringLiteral("NatPair"))
+    tuple_rule = next(rule for rule in entries(tuple_core[3]) if rule[1] == StringLiteral("NatPair"))
     expect(tuple_rule[2] == StringLiteral("$module:tuple:2:3:Nat:3:Nat;") and
-           [parameter[2] for parameter in rows(tuple_rule[3])] == [(Symbol("TBase"), StringLiteral("Nat"))] * 2,
+           [parameter[2] for parameter in entries(tuple_rule[3])] == [(Symbol("TBase"), StringLiteral("Nat"))] * 2,
            "tuple elaboration uses an ordinary sort and an ordered ordinary constructor signature")
-    unit_rule = next(rule for rule in rows(tuple_core[3]) if rule[1] == StringLiteral("UnitTuple"))
-    expect(unit_rule[2] == StringLiteral("$module:tuple:0;") and not rows(unit_rule[3]), "the empty tuple has a nullary signature")
+    unit_rule = next(rule for rule in entries(tuple_core[3]) if rule[1] == StringLiteral("UnitTuple"))
+    expect(unit_rule[2] == StringLiteral("$module:tuple:0;") and not entries(unit_rule[3]), "the empty tuple has a nullary signature")
     expect(result["$unit-term"] == (Symbol("UnitBox"), (Symbol("UnitTuple"),)) and
            result["$unit-admitted"] == (Symbol("LangDef:TermAdmitted"),),
            "empty tuple notation also parses, projects and admits through the core")
@@ -218,7 +218,7 @@ def handoff_example(binary, language, output):
     assert headed(step, "LangDef:ContextualTermResults", 2) and step[1] == Symbol("LangDef:ContextComplete"), step
     assert step[2][1] == (Symbol("NatS"), (Symbol("NatZ"),)), step
     assert first == repeated and headed(first, "ParserAcceptedV1", 2), (first, repeated)
-    assert view[1] == core and len(rows(view[2])) == 1, view
+    assert view[1] == core and len(entries(view[2])) == 1, view
     exported = export_rules(view, Variable("authority"), StringLiteral("derived"), Symbol("derivedKb"), Symbol("evidence"))
     assert len(exported) == 1, exported
     print(f"ModuleDerivedExampleSummary {language} 1 0")
@@ -334,8 +334,8 @@ def composed_controls(binary, language, output, baked=None):
         assert condition, (language, reason, result)
 
     expect(result["$erased"] == result["$core"], "layer union preserves the explicit target")
-    expect(len(rows(result["$decorated"][2])) == 2, "both independently authored fields retained")
-    expect(len(rows(result["$rules"][2])) == 2, "derived and binding rules exported explicitly")
+    expect(len(entries(result["$decorated"][2])) == 2, "both independently authored fields retained")
+    expect(len(entries(result["$rules"][2])) == 2, "derived and binding rules exported explicitly")
     for tag, _, _ in samples:
         expect(headed(result[f"${tag}-parsed"], "ParserAcceptedV1", 2), tag + " parsed")
         expect(result[f"${tag}-parsed"] == result[f"${tag}-again"] == result[f"${tag}-restored-parse"], tag + " reuse")

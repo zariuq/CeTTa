@@ -21,7 +21,7 @@
 [()]
 [True]
 [True, True]
-[(own-view-row 17), (own-view-row 19), (own-view-row 13), (own-view-row 11), (: own-view-type OwnType), (= (own-view-function) own-value)]
+[(own-view-atom 17), (own-view-atom 19), (own-view-atom 13), (own-view-atom 11), (: own-view-type OwnType), (= (own-view-function) own-value)]
 [()]
 [OwnType, AddedType]
 [()]

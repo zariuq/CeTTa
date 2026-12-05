@@ -477,7 +477,9 @@ static inline const char *mg_kernel_mode_name(MgKernelMode mode) {
     return "unknown";
 }
 
-/* Parse a Megalodon kernel-mode string.  Plain "native" is intentionally rejected. */
+/* Parse an opt-in Megalodon compiled kernel selector.
+ * The hand-written C oracle (checked/fast) is reached exclusively through the
+ * checked-execution registry entry kernel.mg (src/checked.h), not --kernel=. */
 static inline bool mg_kernel_mode_parse_value(const char *val, MgKernelMode *out) {
     if (!val || !out)
         return false;
@@ -493,15 +495,12 @@ static inline bool mg_kernel_mode_parse_value(const char *val, MgKernelMode *out
         *out = MG_KERNEL_PAPER;
         return true;
     }
-    if (strcmp(val, "diff") == 0) {
-        *out = MG_KERNEL_DIFF;
-        return true;
-    }
-    if (strcmp(val, "native-oracle") == 0) {
-        *out = MG_KERNEL_NATIVE_ORACLE;
-        return true;
-    }
     return false;
+}
+
+static inline bool mg_kernel_mode_conflicts_checked(MgKernelMode mode) {
+    return (mode == MG_KERNEL_TCALC_BINDER || mode == MG_KERNEL_PAPER) &&
+           rc_kernel_mode_of(CETTA_CHECK_KERNEL_MG) != RC_KERNEL_COMPILED;
 }
 
 static inline bool mg_kernel_mode_parse_flag(const char *arg, MgKernelMode *out) {
@@ -521,7 +520,8 @@ static inline bool mg_kernel_mode_parse_env(const char *env_var, const char *too
     if (mg_kernel_mode_parse_value(v, out))
         return true;
     fprintf(stderr,
-            "%s: unknown %s='%s' (expected 'compiled', 'tcalc-binder', 'paper', 'diff', or 'native-oracle')\n",
+            "%s: unknown %s='%s' (expected 'compiled', 'tcalc-binder', or 'paper'; "
+            "use CETTA_CHECK/kernel.mg for checked or fast)\n",
             tool_name ? tool_name : "kernel", env_var, v);
     return false;
 }
@@ -571,8 +571,9 @@ struct MgTheory {
     bool reference_conversion;
     /* Active checking backend: compiled MegalodonKernel.module (default),
      * opt-in rulec --tcalc-binder / --tcalc-paper compiled binder kernels,
-     * native oracle, or differential (compiled vs native, refusing on any
-     * disagreement). */
+     * native oracle, or differential (both, refusing on any disagreement).
+     * Initialized when the theory is made from the entry kernel.mg of checked
+     * execution (reference, fast, checked; src/checked.h). */
     MgKernelMode kernel_mode;
     MgCkState *ck;
     MgBkState *bk;

@@ -163,7 +163,7 @@ def main():
         !(intern-goal (Pet fido))
         !(get-state &counter)
 
-        ; Pattern-miner join via eq:match preserves duplicate evidence rows.
+        ; Pattern-miner join via eq:match preserves duplicate evidence atoms.
         !(collapse (eq:match &kb (Dog $x) (eq:match &kb (HasTail $x) $x)))
         ; Raw match remains strictly literal.
         !(collapse (match &kb (Dog fido) yes))
@@ -194,14 +194,14 @@ def main():
     #     and shorthand eq:norm / eq:same / eq:class.
     shorthand_prog = """
     (=e> Cold Cool Warm)
-    (Row Cold First)
-    (Row Warm Second)
+    (Record Cold First)
+    (Record Warm Second)
     (Pair Cold Warm)
-    (= (tagged-rows $tag)
-       (collapse (eq:match (Row Cool $v) ($tag $v))))
-    !(tagged-rows OK)
+    (= (tagged-atoms $tag)
+       (collapse (eq:match (Record Cool $v) ($tag $v))))
+    !(tagged-atoms OK)
     !(collapse (eq:match (Pair $x $x) $x))
-    !(let $k Hi (collapse (eq:match (Row Cold $v) ($k $v))))
+    !(let $k Hi (collapse (eq:match (Record Cold $v) ($k $v))))
     !(eq:norm Cold)
     !(eq:same Cold Warm)
     !(collapse (eq:class Cold))
@@ -233,10 +233,10 @@ def main():
 
     # 4. Negative controls: default & non-extended profiles leave =e and eq:* inert.
     for flags, expected_probe, expected_same, expected_match2 in [
-        (["--lang", "petta"], "(p2)", "(eq:same &self Cold Warm)", "(eq:match (Row Warm $V0) $V0)"),
-        (["--lang", "petta", "--profile", "ai"], "(p2)", "(eq:same &self Cold Warm)", "(eq:match (Row Warm $V0) $V0)"),
-        (["--lang", "he"], "[(p2)]", "[(eq:same ModuleSpace(GroundingSpace-top) Cold Warm)]", "[(eq:match (Row Warm $v) $v)]"),
-        (["--lang", "he", "--profile", "he-compat"], "[(p2)]", "[(eq:same ModuleSpace(GroundingSpace-top) Cold Warm)]", "[(eq:match (Row Warm $v) $v)]"),
+        (["--lang", "petta"], "(p2)", "(eq:same &self Cold Warm)", "(eq:match (Record Warm $V0) $V0)"),
+        (["--lang", "petta", "--profile", "ai"], "(p2)", "(eq:same &self Cold Warm)", "(eq:match (Record Warm $V0) $V0)"),
+        (["--lang", "he"], "[(p2)]", "[(eq:same ModuleSpace(GroundingSpace-top) Cold Warm)]", "[(eq:match (Record Warm $v) $v)]"),
+        (["--lang", "he", "--profile", "he-compat"], "[(p2)]", "[(eq:same ModuleSpace(GroundingSpace-top) Cold Warm)]", "[(eq:match (Record Warm $v) $v)]"),
     ]:
         got = run_cetta(
             cetta_bin,
@@ -245,10 +245,10 @@ def main():
             (=e Cold Warm)
             (= (probe Cold) p1)
             (= (probe Warm) p2)
-            (Row Cold First)
+            (Record Cold First)
             !(collapse (probe Warm))
             !(eq:same &self Cold Warm)
-            !(eq:match (Row Warm $v) $v)
+            !(eq:match (Record Warm $v) $v)
             """,
         )
         expect_lines(

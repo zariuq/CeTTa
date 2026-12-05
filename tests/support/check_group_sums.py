@@ -45,14 +45,14 @@ def main():
         library = '(library list)' if language.startswith('petta') else 'list'
         for reference in (False, True):
             calls = []
-            for index, rows in enumerate(datasets):
-                data = sexpr(rows)
-                large_reference = len(rows)>128 and not language.startswith('petta')
+            for index, tuples in enumerate(datasets):
+                data = sexpr(tuples)
+                large_reference = len(tuples)>128 and not language.startswith('petta')
                 if not large_reference:
-                    calls.append(f'!(let $rows{index} {data} '
-                        f'(== (list:group-sums-number $rows{index}) '
-                        f'(list:group-sums-number-reference $rows{index})))')
-                blocks = [rows[i:i+7] for i in range(0, len(rows), 7)]
+                    calls.append(f'!(let $tuples{index} {data} '
+                        f'(== (list:group-sums-number $tuples{index}) '
+                        f'(list:group-sums-number-reference $tuples{index})))')
+                blocks = [tuples[i:i+7] for i in range(0, len(tuples), 7)]
                 if not large_reference:
                     calls.append(f'!(== (list:group-sums-number-blocks {sexpr(blocks)}) (list:group-sums-number-reference {data}))')
                 if index == 4:  # Python merges integer and float keys.
@@ -60,15 +60,15 @@ def main():
                 if large_reference and reference:
                     continue
                 totals = {}
-                for key, value in rows:
+                for key, value in tuples:
                     totals[key] = totals.get(key, 0) + value
                 calls.append(f'!(== (list:group-sums-number {data}) {sexpr(list(totals.items()))})')
             for data in ('(("x" 9223372036854775807) ("x" 1))',
                          '(("x" 18446744073709551616))'):
                 calls.append(f'!(== (__cetta_lib_list_group_sums {data}) List:GroupSumsFallback)')
             calls.append('!(== (list:group-sums-number (((tuple "x") 2) ((tuple "x") 4))) (((tuple "x") 6)))')
-            probe = '!(case (__cetta_lib_list_group_sums (("x" 1))) (((List:GroupedSums $rows) "native") ($other "reference")))\n'
-            probe += '!(case (__cetta_lib_list_group_sums_blocks ((("x" 1)) ())) (((List:GroupedSums $rows) "native") ($other "reference")))\n'
+            probe = '!(case (__cetta_lib_list_group_sums (("x" 1))) (((List:GroupedSums $tuples) "native") ($other "reference")))\n'
+            probe += '!(case (__cetta_lib_list_group_sums_blocks ((("x" 1)) ())) (((List:GroupedSums $tuples) "native") ($other "reference")))\n'
             source = f'!(import! &self {library})\n' + probe + '\n'.join(calls)
             env = dict(os.environ, CETTA_GROUP_SUM_REFERENCE='1' if reference else '0')
             command = [str(args.cetta.resolve()), '--lang', language]

@@ -14,9 +14,9 @@
 ;               (Pf.typeLam D)
 ;   contexts    (Megalodon.context DEPTH (types A0 ..) (hypotheses H0 ..)),
 ;               innermost first
-;   rows        (Megalodon.row (Megalodon.judgment CONTEXT P) WITNESS
+;   atoms        (Megalodon.atom (Megalodon.judgment CONTEXT P) WITNESS
 ;                              (parents ADDRESS ..) ORIGIN),
-;               stored in a space as (Megalodon.node ADDRESS ROW)
+;               stored in a space as (Megalodon.node ADDRESS ATOM)
 ; Judgments: under lazy conversion (the default; see mg:set-conversion) a
 ; theorem states its judgment in source form, convertible to the reference
 ; rule's normal-form judgment, which is never built; every rule decides up
@@ -287,7 +287,7 @@
 (= (mg:is-valid $theorem)
    (function (chain (eval (__cetta_lib_megalodon_is-valid $theorem)) $result (return $result))))
 
-; Portable evidence: the derivation as ordinary rows.
+; Portable evidence: the derivation as ordinary atoms.
 (: mg:evidence (-> %Undefined% Atom))
 (: __cetta_lib_megalodon_evidence (-> Atom Atom))
 (= (mg:evidence $theorem)
@@ -347,19 +347,19 @@
 (= (mg:type-binder $theory $context)
    (function (chain (eval (__cetta_lib_megalodon_type-binder $theory $context)) $result (return $result))))
 
-; A retained checking session over the rows of SPACE (exact rows: each states its rule's reference judgment).
+; A retained checking session over the atoms of SPACE (exact atoms: each states its rule's reference judgment).
 (: mg:session-begin (-> %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_session-begin (-> Atom Atom Atom))
 (= (mg:session-begin $theory $space)
    (function (chain (eval (__cetta_lib_megalodon_session-begin $theory $space)) $result (return $result))))
 
-; The same with MODE exact or lazy (lazy rows state a formed judgment convertible to the rule's, as lazy evidence does).
+; The same with MODE exact or lazy (lazy atoms state a formed judgment convertible to the rule's, as lazy evidence does).
 (: mg:session-begin-mode (-> %Undefined% %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_session-begin-mode (-> Atom Atom Atom Atom))
 (= (mg:session-begin-mode $theory $space $mode)
    (function (chain (eval (__cetta_lib_megalodon_session-begin-mode $theory $space $mode)) $result (return $result))))
 
-; Check SCHEDULE's rows (bound and work limit 0 = unlimited).
+; Check SCHEDULE's atoms (bound and work limit 0 = unlimited).
 (: mg:session-advance (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_session-advance (-> Atom Atom Atom Atom Atom Atom))
 (= (mg:session-advance $session $space $schedule $bound $limit)
@@ -383,13 +383,13 @@
 (= (mg:session-is-done $session)
    (function (chain (eval (__cetta_lib_megalodon_session-is-done $session)) $result (return $result))))
 
-; A checked row's judgment.
+; A checked atom's judgment.
 (: mg:session-judgment (-> %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_session-judgment (-> Atom Atom Atom))
 (= (mg:session-judgment $session $address)
    (function (chain (eval (__cetta_lib_megalodon_session-judgment $session $address)) $result (return $result))))
 
-; Adopt the space's new revision if every checked row is unchanged.
+; Adopt the space's new revision if every checked atom is unchanged.
 (: mg:session-rebase (-> %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_session-rebase (-> Atom Atom Atom))
 (= (mg:session-rebase $session $space)

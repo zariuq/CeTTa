@@ -470,24 +470,24 @@ static void test_type_policy_component(Arena *arena) {
     puts("PASS: PeTTa type component separates literal demands, variants and bound queries");
 }
 
-static void test_type_bound_rows(Arena *arena) {
+static void test_type_bound_atoms(Arena *arena) {
     Space space;
     space_init(&space);
-    space_add(&space, parse_one(arena, "(: row-choice Number)"));
-    space_add(&space, parse_one(arena, "(: row-choice String)"));
-    space_add(&space, parse_one(arena, "(: row-dependent (-> Number Number))"));
+    space_add(&space, parse_one(arena, "(: atom-choice Number)"));
+    space_add(&space, parse_one(arena, "(: atom-choice String)"));
+    space_add(&space, parse_one(arena, "(: atom-dependent (-> Number Number))"));
     space_add(&space, parse_one(arena, "(: box (-> $a (Box $a)))"));
     const struct {
         const char *query;
         const char *expected;
     } cases[] = {
-        {"((row-choice row-choice) ($t $t))", "((Number Number) (String String))"},
-        {"((row-choice row-choice) ($a $b))",
+        {"((atom-choice atom-choice) ($t $t))", "((Number Number) (String String))"},
+        {"((atom-choice atom-choice) ($a $b))",
          "((Number Number) (Number String) (String Number) (String String))"},
-        {"(($open row-choice) ($t $t))", "((Number Number) (String String))"},
+        {"(($open atom-choice) ($t $t))", "((Number Number) (String String))"},
         {"(($shared 6) (Number $shared))", "((Number Number))"},
         {"((box $t) $t)", "((Box $fresh))"},
-        {"((row-dependent $shared) $shared)", "(Number)"},
+        {"((atom-dependent $shared) $shared)", "(Number)"},
         {"((6 7) (Number String))", "()"},
         {"((6 7) (Number))", "()"},
         {"(() ())", "(())"},
@@ -505,24 +505,24 @@ static void test_type_bound_rows(Arena *arena) {
             assert(atom_alpha_eq(answers[j], expected->expr.elems[j]));
         free(answers);
     }
-    /* An applicable function type suppresses the structural row even when
-     * its result does not match that row's incoming requirement. */
-    space_add(&space, parse_one(arena, "(: row-constructor (-> Number Atom))"));
+    /* An applicable function type suppresses the structural atom even when
+     * its result does not match that atom's incoming requirement. */
+    space_add(&space, parse_one(arena, "(: atom-constructor (-> Number Atom))"));
     Atom **answers = NULL;
     uint32_t count = 0u;
     assert(petta_type_intrinsic_answers(&space, arena,
-        parse_one(arena, "(row-constructor 6)"), parse_one(arena, "($a $b)"),
+        parse_one(arena, "(atom-constructor 6)"), parse_one(arena, "($a $b)"),
         &answers, &count, NULL));
     assert(count == 0u);
     free(answers);
     /* A successful function candidate never needs the argument's structural
-     * type product. The row below has more combinations than a result vector
+     * type product. The atom below has more combinations than a result vector
      * can represent, but the literal wildcard omits that premise. */
-    space_add(&space, parse_one(arena, "(: row-first (-> %Undefined% Number))"));
+    space_add(&space, parse_one(arena, "(: atom-first (-> %Undefined% Number))"));
     Atom *choices[33];
     for (size_t i = 0u; i < sizeof(choices) / sizeof(choices[0]); i++)
-        choices[i] = atom_symbol(arena, "row-choice");
-    Atom *wide = atom_expr2(arena, atom_symbol(arena, "row-first"),
+        choices[i] = atom_symbol(arena, "atom-choice");
+    Atom *wide = atom_expr2(arena, atom_symbol(arena, "atom-first"),
         atom_expr(arena, choices, sizeof(choices) / sizeof(choices[0])));
     assert(petta_type_intrinsic_answers(&space, arena, wide, NULL, &answers, &count, NULL));
     assert(count == 1u && atom_eq(answers[0], atom_symbol(arena, "Number")));
@@ -535,16 +535,16 @@ static void test_type_bound_rows(Arena *arena) {
     assert(wide_confirmation == CETTA_EVAL_COMPLETE && count == 0u);
     free(answers);
 
-    space_add(&space, parse_one(arena, "(: row-failure (-> String Number))"));
-    space_add(&space, parse_one(arena, "(: row-order (-> Number Number))"));
-    space_add(&space, parse_one(arena, "(: row-order (-> Number String))"));
-    space_add(&space, parse_one(arena, "(: (row-order 6) ExtraType)"));
+    space_add(&space, parse_one(arena, "(: atom-failure (-> String Number))"));
+    space_add(&space, parse_one(arena, "(: atom-order (-> Number Number))"));
+    space_add(&space, parse_one(arena, "(: atom-order (-> Number String))"));
+    space_add(&space, parse_one(arena, "(: (atom-order 6) ExtraType)"));
     const struct {
         const char *subject;
         const char *expected;
     } fresh_cases[] = {
-        {"(row-failure 6)", "(((-> String Number) Number))"},
-        {"(row-order 6)", "(Number String ExtraType)"},
+        {"(atom-failure 6)", "(((-> String Number) Number))"},
+        {"(atom-order 6)", "(Number String ExtraType)"},
     };
     for (size_t i = 0u; i < sizeof(fresh_cases) / sizeof(fresh_cases[0]); i++) {
         Atom *expected = parse_one(arena, fresh_cases[i].expected);
@@ -555,7 +555,7 @@ static void test_type_bound_rows(Arena *arena) {
             assert(atom_alpha_eq(answers[j], expected->expr.elems[j]));
         free(answers);
     }
-    /* A deterministic row consumes constant C stack even when every field
+    /* A deterministic atom consumes constant C stack even when every field
      * needs a bound query. Variable fields take the same iterative tail. */
     const CettaExprLen width = 50000u;
     Atom **values = malloc(sizeof(*values) * width);
@@ -589,7 +589,7 @@ static void test_type_bound_rows(Arena *arena) {
     assert(count == 1u && atom_eq(answers[0], wide_required));
     free(answers);
 
-    /* A mismatched ordinary row still checks its available prefix, but
+    /* A mismatched ordinary atom still checks its available prefix, but
      * must not allocate a copy of every successive suffix. An open source
      * field prevents a whole-query fact from hiding work on the second pass. */
     const CettaExprLen mismatch_width = 4096u;
@@ -614,11 +614,11 @@ static void test_type_bound_rows(Arena *arena) {
     }
     /* A cons prefix can finish in an ordinary tuple. Its tuple position
      * must survive each branch while later fields see shared refinements. */
-    Atom *shared = atom_var_with_id(arena, "row-tail-shared", fresh_var_id());
+    Atom *shared = atom_var_with_id(arena, "atom-tail-shared", fresh_var_id());
     Atom *mixed_required = petta_semantics_open_cons_value(
         arena, shared, atom_expr2(arena, shared, number));
     assert(petta_type_intrinsic_answers(&space, arena,
-        parse_one(arena, "(row-choice row-choice 6)"), mixed_required,
+        parse_one(arena, "(atom-choice atom-choice 6)"), mixed_required,
         &answers, &count, &completion));
     assert(completion == CETTA_EVAL_COMPLETE && count == 2u);
     assert(atom_alpha_eq(answers[0], parse_one(arena, "(Number Number Number)")));
@@ -627,7 +627,7 @@ static void test_type_bound_rows(Arena *arena) {
     free(requirements);
     free(values);
     space_free(&space);
-    puts("PASS: bound type rows preserve shared refinements and ordered alternatives");
+    puts("PASS: bound type atoms preserve shared refinements and ordered alternatives");
 }
 
 static void test_type_fact_reuse(Arena *arena) {
@@ -747,17 +747,17 @@ static void test_type_fact_reuse(Arena *arena) {
     assert(first_count == 1u && second_count == 1u);
     Atom **instances[] = {first, second};
     for (unsigned invocation = 0u; invocation < 2u; invocation++) {
-        Atom *row = instances[invocation][0];
-        assert(row->kind == ATOM_EXPR && row->expr.len == 3u);
+        Atom *atom = instances[invocation][0];
+        assert(atom->kind == ATOM_EXPR && atom->expr.len == 3u);
         for (CettaExprIndex position = 1u; position < 3u; position++) {
-            Atom *arrow = row->expr.elems[position];
+            Atom *arrow = atom->expr.elems[position];
             assert(arrow->kind == ATOM_EXPR && arrow->expr.len == 3u);
             assert(atom_is_symbol_id(arrow->expr.elems[0], g_builtin_syms.arrow));
             assert(arrow->expr.elems[1]->kind == ATOM_VAR);
             assert(atom_eq(arrow->expr.elems[1], arrow->expr.elems[2]));
         }
-        assert(!atom_eq(row->expr.elems[1]->expr.elems[1],
-                        row->expr.elems[2]->expr.elems[1]));
+        assert(!atom_eq(atom->expr.elems[1]->expr.elems[1],
+                        atom->expr.elems[2]->expr.elems[1]));
     }
     assert(atom_alpha_eq(first[0], second[0]));
     for (CettaExprIndex position = 1u; position < 3u; position++)
@@ -981,14 +981,14 @@ static void test_type_fact_retention(void) {
         atom_symbol(&arena, "RetainedFirst"),
         atom_symbol(&arena, "RetainedSecond"),
     };
-    for (unsigned row = 0u; row < 2u; row++) {
-        fields[0] = labels[row];
+    for (unsigned atom_index = 0u; atom_index < 2u; atom_index++) {
+        fields[0] = labels[atom_index];
         for (unsigned i = 0u; i < VARIABLES; i++) {
             Atom *variable = atom_var_with_id(&arena, "retained", fresh_var_id());
             fields[1u + 2u * i] = variable;
             fields[2u + 2u * i] = variable;
         }
-        schemes[row] = atom_expr(&arena, fields, FIELDS);
+        schemes[atom_index] = atom_expr(&arena, fields, FIELDS);
     }
     Atom *colon = atom_symbol(&arena, ":");
     /* Publish the entire declaration set before filling the cache. Neither
@@ -997,8 +997,8 @@ static void test_type_fact_retention(void) {
         char name[64];
         snprintf(name, sizeof(name), "type-retention-%u", i);
         subjects[i] = atom_symbol(&arena, name);
-        for (unsigned row = 0u; row < 2u; row++) {
-            Atom *declaration[] = {colon, subjects[i], schemes[row]};
+        for (unsigned atom_index = 0u; atom_index < 2u; atom_index++) {
+            Atom *declaration[] = {colon, subjects[i], schemes[atom_index]};
             space_add(&space, atom_expr(&arena, declaration, 3u));
         }
     }
@@ -1018,10 +1018,10 @@ static void test_type_fact_retention(void) {
         assert(petta_type_intrinsic_answers(&space, &arena, subjects[i], NULL,
                                             &types, &count, NULL));
         assert(count == 2u);
-        for (unsigned row = 0u; row < 2u; row++) {
-            Atom *type = types[row];
+        for (unsigned atom_index = 0u; atom_index < 2u; atom_index++) {
+            Atom *type = types[atom_index];
             assert(type->kind == ATOM_EXPR && type->expr.len == FIELDS);
-            assert(atom_eq(type->expr.elems[0], labels[row]));
+            assert(atom_eq(type->expr.elems[0], labels[atom_index]));
             for (unsigned field = 0u; field < VARIABLES; field++) {
                 Atom *left = type->expr.elems[1u + 2u * field];
                 Atom *right = type->expr.elems[2u + 2u * field];
@@ -1030,7 +1030,7 @@ static void test_type_fact_retention(void) {
                     assert(!atom_eq(left, type->expr.elems[2u * field - 1u]));
             }
             if (i == 0u)
-                retained[row] = type;
+                retained[atom_index] = type;
         }
         assert(!atom_eq(types[0]->expr.elems[1], types[1]->expr.elems[1]));
         free(types);
@@ -1058,20 +1058,20 @@ static void test_type_fact_retention(void) {
         assert(petta_type_intrinsic_answers(&space, &arena, subjects[0], NULL,
                                             &types, &count, NULL));
         assert(count == 2u);
-        for (unsigned row = 0u; row < 2u; row++) {
-            assert(atom_alpha_eq(retained[row], schemes[row]));
-            assert(atom_alpha_eq(retained[row], types[row]));
-            assert(!atom_eq(retained[row]->expr.elems[1], types[row]->expr.elems[1]));
-            assert(atom_eq(types[row]->expr.elems[1], types[row]->expr.elems[2]));
-            if (last_variable[row])
-                assert(!atom_eq(last_variable[row], types[row]->expr.elems[1]));
-            last_variable[row] = types[row]->expr.elems[1];
+        for (unsigned atom_index = 0u; atom_index < 2u; atom_index++) {
+            assert(atom_alpha_eq(retained[atom_index], schemes[atom_index]));
+            assert(atom_alpha_eq(retained[atom_index], types[atom_index]));
+            assert(!atom_eq(retained[atom_index]->expr.elems[1], types[atom_index]->expr.elems[1]));
+            assert(atom_eq(types[atom_index]->expr.elems[1], types[atom_index]->expr.elems[2]));
+            if (last_variable[atom_index])
+                assert(!atom_eq(last_variable[atom_index], types[atom_index]->expr.elems[1]));
+            last_variable[atom_index] = types[atom_index]->expr.elems[1];
         }
         free(types);
     }
     petta_type_facts_free_for_current_thread();
-    for (unsigned row = 0u; row < 2u; row++)
-        assert(atom_alpha_eq(retained[row], schemes[row]));
+    for (unsigned atom_index = 0u; atom_index < 2u; atom_index++)
+        assert(atom_alpha_eq(retained[atom_index], schemes[atom_index]));
     space_free(&space);
     arena_free(&arena);
 #if CETTA_BUILD_WITH_RUNTIME_STATS
@@ -1155,7 +1155,7 @@ static void test_type_stack_exhaustion(void) {
     Space space;
     space_init(&space);
     space_add(&space, parse_one(&arena, "(: deep-type (-> Number Number))"));
-    /* Two rows: the walk of a ground tree declines, so its bound check takes
+    /* Two atoms: the walk of a ground tree declines, so its bound check takes
      * the general path. */
     space_add(&space, parse_one(&arena, "(: deep-alt (-> Number Number))"));
     space_add(&space, parse_one(&arena, "(: deep-alt (-> String Number))"));
@@ -1188,7 +1188,7 @@ static void test_type_stack_exhaustion(void) {
         assert(count == 1u && atom_eq(types[0], number));
         free(types);
     }
-    /* A ground tree of one-row heads read at a closed type is walked with
+    /* A ground tree of one-atom heads read at a closed type is walked with
      * its own stack, whatever its depth: the bound check answers once, and
      * so does fresh inference, which checks the outer node's argument so. */
     for (unsigned int mode = 0u; mode < 2u; mode++) {
@@ -1497,15 +1497,15 @@ static bool collect_flat_fold_int(int64_t value, void *context) {
 static void test_flat_fold_overlay_admission(Arena *arena) {
     Space base, overlay;
     space_init(&base);
-    space_add(&base, parse_one(arena, "(fold-row 2)"));
-    Atom *pattern = parse_one(arena, "(fold-row $value)");
+    space_add(&base, parse_one(arena, "(fold-atom 2)"));
+    Atom *pattern = parse_one(arena, "(fold-atom $value)");
     int64_t sum = 0;
     assert(space_native_flat_pattern_each_int(
         &base, pattern, 1u, collect_flat_fold_int, &sum));
     assert(sum == 2);
 
     space_init_overlay(&overlay, &base);
-    space_add(&overlay, parse_one(arena, "(fold-row 3)"));
+    space_add(&overlay, parse_one(arena, "(fold-atom 3)"));
     assert(space_length64(&overlay) == 2u);
     sum = 0;
     assert(!space_native_flat_pattern_each_int(
@@ -1513,7 +1513,7 @@ static void test_flat_fold_overlay_admission(Arena *arena) {
     assert(sum == 0);
     space_free(&overlay);
     space_free(&base);
-    puts("PASS: native integer fold declines overlays before visiting rows");
+    puts("PASS: native integer fold declines overlays before visiting atoms");
 }
 
 static void test_search_context_checkpoint_capabilities(void) {
@@ -4113,11 +4113,11 @@ static void test_compiled_entry_joins(TermUniverse *universe, Arena *arena) {
 
 static void test_compiled_builtin_entry(TermUniverse *universe, Arena *arena) {
     const char *bodies[] = {
-        "(max 1 2)", "(Row (max 1 2))",
+        "(max 1 2)", "(Record (max 1 2))",
         "(progn (println! before-max) (max (+ 1 2) 2))",
-        "(progn (println! before-max) (Row (max (+ 1 2) 2)))",
+        "(progn (println! before-max) (Record (max (+ 1 2) 2)))",
     };
-    const char *results[] = {"2", "(Row 2)", "authored", "(Row authored)"};
+    const char *results[] = {"2", "(Record 2)", "authored", "(Record authored)"};
     for (unsigned test = 0u; test < 4u; test++) {
         PettaProgram *program = petta_program_new();
         assert(program);
@@ -4189,7 +4189,7 @@ static void test_compiled_builtin_entry(TermUniverse *universe, Arena *arena) {
             assert(test_open_cursor_value_continue(cursor, NULL, base,
                 &value, NULL) == CETTA_OPEN_EQUATION_ANSWER);
             assert(atom_alpha_eq(value, parse_one(&answers,
-                test == 0u ? "authored" : "(Row authored)")));
+                test == 0u ? "authored" : "(Record authored)")));
             assert(test_open_cursor_value_next(cursor, NULL, &value, NULL) ==
                    CETTA_OPEN_EQUATION_EXHAUSTED);
             cetta_open_equation_cursor_close(cursor);
@@ -4214,7 +4214,7 @@ static bool test_compiled_comparison_equations(
 static void test_compiled_comparison_entry(TermUniverse *universe,
                                             Arena *arena) {
     const char *conditions[] = {"(< 1 2)", "(< 2 1)", "(< (+ 1 2) 4)"};
-    const char *results[] = {"(Row yes)", "(Row no)", "(Row yes)"};
+    const char *results[] = {"(Record yes)", "(Record no)", "(Record yes)"};
     for (unsigned condition = 0u; condition < 3u; condition++) {
         for (unsigned scenario = 0u; scenario < 3u; scenario++) {
             PettaProgram *program = petta_program_new();
@@ -4222,7 +4222,7 @@ static void test_compiled_comparison_entry(TermUniverse *universe,
             Space space;
             space_init_with_universe(&space, universe);
             char source[256], equation[512];
-            snprintf(source, sizeof(source), "(if %s (Row yes) (Row no))",
+            snprintf(source, sizeof(source), "(if %s (Record yes) (Record no))",
                      conditions[condition]);
             if (scenario == 2u)
                 snprintf(equation, sizeof(equation),
@@ -4445,7 +4445,7 @@ static void test_compiled_dependency_appends(TermUniverse *universe, Arena *aren
             snprintf(declaration, sizeof(declaration), "(: independent-%u (-> Number Number))", i);
             space_add(&space, parse_one(arena, declaration));
             assert(cetta_open_equation_program_refresh(compiled, &space, &reads));
-            assert(reads.row_count == space_length64(&space));
+            assert(reads.atom_count == space_length64(&space));
             if (i == 0u) {
                 /* 1st disjoint refresh scans without allocating head_clocks. */
                 assert(space.head_clocks == NULL);
@@ -4469,8 +4469,8 @@ static void test_compiled_dependency_appends(TermUniverse *universe, Arena *aren
         assert(cetta_open_equation_program_refresh(compiled, &space, &reads));
 #if CETTA_BUILD_WITH_RUNTIME_STATS
         cetta_runtime_stats_snapshot(&after_disjoint);
-        assert(after_disjoint.counters[CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_APPEND_ROW] ==
-               after_arm.counters[CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_APPEND_ROW]);
+        assert(after_disjoint.counters[CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_APPEND_ATOM] ==
+               after_arm.counters[CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_APPEND_ATOM]);
 #endif
         /* Compound-subject type assignment on a watched head falls back to exact
          * atom scan, refreshes to true, and re-arms per-head version counters
@@ -4487,11 +4487,11 @@ static void test_compiled_dependency_appends(TermUniverse *universe, Arena *aren
             space_add(&space, parse_one(arena, extra));
         }
         assert(cetta_open_equation_program_refresh(compiled, &space, &reads));
-        assert(reads.row_count == space_length64(&space));
+        assert(reads.atom_count == space_length64(&space));
 #if CETTA_BUILD_WITH_RUNTIME_STATS
         cetta_runtime_stats_snapshot(&after_disjoint);
-        assert(after_disjoint.counters[CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_APPEND_ROW] ==
-               after_arm.counters[CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_APPEND_ROW]);
+        assert(after_disjoint.counters[CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_APPEND_ATOM] ==
+               after_arm.counters[CETTA_RUNTIME_COUNTER_OPEN_EQUATION_PROGRAM_APPEND_ATOM]);
         if (!stats_enabled)
             cetta_runtime_stats_disable();
 #endif
@@ -4522,7 +4522,7 @@ static void test_compiled_dependency_appends(TermUniverse *universe, Arena *aren
             space_init_with_universe(&space, universe);
         }
         assert(!cetta_open_equation_program_refresh(compiled, &space, &reads));
-        assert(reads.row_count == before.row_count);
+        assert(reads.atom_count == before.atom_count);
         assert(space_theory_token_eq(reads.program_token, before.program_token));
         cetta_open_equation_program_release(compiled);
         petta_program_free(program);
@@ -4614,7 +4614,7 @@ static void test_compiled_terminal_host(TermUniverse *universe, Arena *arena) {
     add_compiled_program_equation(program, &space, arena,
         "(= (terminal-middle $x) (Box (terminal-leaf $x)))");
     add_compiled_program_equation(program, &space, arena,
-        "(= (terminal-root $x) (Row (terminal-middle $x)))");
+        "(= (terminal-root $x) (Record (terminal-middle $x)))");
     add_compiled_program_equation(program, &space, arena,
         "(= (terminal-sharing (Pair $x $x)) (eval (Out $x)))");
     add_compiled_program_equation(program, &space, arena,
@@ -4671,7 +4671,7 @@ static void test_compiled_terminal_host(TermUniverse *universe, Arena *arena) {
     assert(atom_alpha_eq(goal, parse_one(&answers, "(eval opaque)")));
     assert(destination && destination->kind == ATOM_VAR);
     assert(atom_alpha_eq(query_values[0],
-        parse_one(&answers, "(Row (Box $result))")));
+        parse_one(&answers, "(Record (Box $result))")));
     Atom *inner = query_values[0]->expr.elems[1]->expr.elems[1];
     assert(inner->kind == ATOM_VAR && var_id_eq(inner->var_id, destination->var_id));
 
@@ -4688,7 +4688,7 @@ static void test_compiled_terminal_host(TermUniverse *universe, Arena *arena) {
     free(host_values);
     assert(test_open_cursor_value_continue(cursor, query_vars, base,
         &value, &query_values) == CETTA_OPEN_EQUATION_ANSWER);
-    assert(atom_alpha_eq(value, parse_one(&answers, "(Row (Box 17))")));
+    assert(atom_alpha_eq(value, parse_one(&answers, "(Record (Box 17))")));
     assert(atom_eq(query_values[0], value));
     assert(test_open_cursor_value_next(cursor, query_vars, &value,
         &query_values) == CETTA_OPEN_EQUATION_EXHAUSTED);
@@ -4703,7 +4703,7 @@ static void test_compiled_terminal_host(TermUniverse *universe, Arena *arena) {
         "(eval opaque)", "19");
     assert(test_open_cursor_value_continue(cursor, NULL, base,
         &value, NULL) == CETTA_OPEN_EQUATION_ANSWER);
-    assert(atom_alpha_eq(value, parse_one(&answers, "(Row (Box 19))")));
+    assert(atom_alpha_eq(value, parse_one(&answers, "(Record (Box 19))")));
     cetta_open_equation_cursor_close(cursor);
     cetta_open_equation_program_release(compiled);
 
@@ -7280,7 +7280,7 @@ static void test_notified_catalog_append(TermUniverse *universe, Arena *persiste
     assert(prior.len == 1u && atom_alpha_eq(prior.items[0].equation, first));
     petta_program_candidate_snapshot_lease_release(&prior);
 
-    /* A notification naming a different row cannot certify the live append. */
+    /* A notification naming a different atom cannot certify the live append. */
     Atom *phantom = parse_one(persistent, "(= (catalog-append phantom) absent)");
     const PettaPlanNode *phantom_plan = petta_program_plan_dynamic_add(program, phantom);
     Atom *actual = add_unregistered_equation(&space, persistent,
@@ -7310,7 +7310,7 @@ static void test_notified_catalog_append(TermUniverse *universe, Arena *persiste
     assert_catalog_occurrence_bag(program, &space, head, expected, 7u);
     assert(!petta_program_head_declared(program, symbol_intern_cstr(g_symbols, "catalog-orphan")));
 
-    /* A linked module changes the full view; own-row append evidence alone
+    /* A linked module changes the full view; own-atom append evidence alone
      * is insufficient for that view. */
     Space provider;
     space_init_with_universe(&provider, universe);
@@ -7325,7 +7325,7 @@ static void test_notified_catalog_append(TermUniverse *universe, Arena *persiste
     space_free(&space);
     space_free(&provider);
 
-    /* Identical source rows admitted before and after a new callable head
+    /* Identical source atoms admitted before and after a new callable head
      * retain the plan chosen for each occurrence. */
     Space meanings;
     space_init_with_universe(&meanings, universe);
@@ -7706,7 +7706,7 @@ static void test_program_revision_view_transport(
          " occurrences and falls back safely after mutation");
 }
 
-static void test_program_annotation_rows(
+static void test_program_annotation_atoms(
     TermUniverse *universe, Arena *persistent) {
     Space shared_space;
     space_init_with_universe(&shared_space, universe);
@@ -7719,16 +7719,16 @@ static void test_program_annotation_rows(
     assert(space_length64(&shared_space) == 1u);
     assert(space_get_at64(&shared_space, 0u) == ordinary_annotation);
     Atom *code_shaped = add_indexed_program_equation(program, &shared_space, persistent,
-        "(sidecar-row (+ 1 2))");
+        "(sidecar-atom (+ 1 2))");
     Atom *duplicate = add_indexed_program_equation(program, &shared_space, persistent,
-        "(sidecar-row (+ 1 2))");
+        "(sidecar-atom (+ 1 2))");
     assert(space_length64(&shared_space) == 3u && atom_eq(code_shaped, duplicate));
     assert(atom_eq(space_get_at64(&shared_space, 1u), code_shaped) &&
         atom_eq(space_get_at64(&shared_space, 2u), duplicate));
 
     petta_program_free(program);
     space_free(&shared_space);
-    puts("PASS: program annotations preserve source rows and duplicate occurrences");
+    puts("PASS: program annotations preserve source atoms and duplicate occurrences");
 }
 
 static void test_typed_data_purity_boundary(
@@ -10558,41 +10558,41 @@ static void test_checkpoint_goal_writes(
 static void test_choice_heap_instant_reclaiming(
     Space *space, Arena *persistent, Arena *answers) {
     enum {
-        ROW_COUNT = 512,
-        VARIABLE_ROW_COUNT = 32,
+        ATOM_COUNT = 512,
+        VARIABLE_ATOM_COUNT = 32,
         UNRELATED_COUNT = 1024,
     };
-    Atom *head = atom_symbol(persistent, "heap-row");
+    Atom *head = atom_symbol(persistent, "heap-atom");
     Atom *unrelated_head =
-        atom_symbol(persistent, "unrelated-heap-row");
+        atom_symbol(persistent, "unrelated-heap-atom");
     assert(head);
     assert(unrelated_head);
-    for (int64_t index = 0; index < ROW_COUNT; index++) {
+    for (int64_t index = 0; index < ATOM_COUNT; index++) {
         Atom *items[] = {
             head,
             atom_int(persistent, index),
         };
-        Atom *row = atom_expr(persistent, items, 2u);
-        assert(row);
-        space_add(space, row);
+        Atom *atom = atom_expr(persistent, items, 2u);
+        assert(atom);
+        space_add(space, atom);
     }
-    for (int64_t index = 0; index < VARIABLE_ROW_COUNT; index++) {
+    for (int64_t index = 0; index < VARIABLE_ATOM_COUNT; index++) {
         Atom *items[] = {
             head,
             atom_var(persistent, "stored-heap-value"),
         };
-        Atom *row = atom_expr(persistent, items, 2u);
-        assert(row);
-        space_add(space, row);
+        Atom *atom = atom_expr(persistent, items, 2u);
+        assert(atom);
+        space_add(space, atom);
     }
     for (int64_t index = 0; index < UNRELATED_COUNT; index++) {
         Atom *items[] = {
             unrelated_head,
             atom_int(persistent, index),
         };
-        Atom *row = atom_expr(persistent, items, 2u);
-        assert(row);
-        space_add(space, row);
+        Atom *atom = atom_expr(persistent, items, 2u);
+        assert(atom);
+        space_add(space, atom);
     }
     {
         Atom *duplicate_items[] = {
@@ -10606,13 +10606,13 @@ static void test_choice_heap_instant_reclaiming(
     }
     add_equation(
         space, persistent,
-        "(not-heap-row ignored)");
+        "(not-heap-atom ignored)");
 
     Atom *query = parse_one(
         answers,
         "(length"
         "  (collapse"
-        "    (match &self (heap-row $x) $x)))");
+        "    (match &self (heap-atom $x) $x)))");
     assert(query);
     PettaMachine machine;
     assert(petta_machine_init(
@@ -10626,7 +10626,7 @@ static void test_choice_heap_instant_reclaiming(
     assert(answer->ground.gkind == GV_INT);
     assert(
         answer->ground.ival ==
-        ROW_COUNT + VARIABLE_ROW_COUNT + 1);
+        ATOM_COUNT + VARIABLE_ATOM_COUNT + 1);
     bindings_free(&environment);
     assert(petta_machine_next(
                &machine, &answer, &environment) ==
@@ -10637,22 +10637,22 @@ static void test_choice_heap_instant_reclaiming(
     assert(petta_machine_stats(&machine, &stats));
     assert(
         stats.count_aggregate_answers ==
-        ROW_COUNT + VARIABLE_ROW_COUNT + 1u);
+        ATOM_COUNT + VARIABLE_ATOM_COUNT + 1u);
     assert(
         stats.match_candidates <
-        (uint64_t)(ROW_COUNT + UNRELATED_COUNT));
+        (uint64_t)(ATOM_COUNT + UNRELATED_COUNT));
     assert(
         stats.choice_heap_resets >=
-        ROW_COUNT + VARIABLE_ROW_COUNT);
+        ATOM_COUNT + VARIABLE_ATOM_COUNT);
     assert(stats.choice_heap_bytes_reclaimed > 0u);
     petta_machine_destroy(&machine);
 
     /* A stored variable is an activation-local slot, not a request to copy
-     * the whole stored row.  Every occurrence must still contribute one bag
+     * the whole stored atom.  Every occurrence must still contribute one bag
      * answer while the epoch view standardizes only the variable it touches. */
     query = parse_one(
         answers,
-        "(match &self (heap-row epoch-view-probe) epoch-view-hit)");
+        "(match &self (heap-atom epoch-view-probe) epoch-view-hit)");
     assert(query);
     assert(petta_machine_init(
         &machine, space, answers, query, NULL, NULL));
@@ -10670,11 +10670,11 @@ static void test_choice_heap_instant_reclaiming(
         bindings_free(&environment);
         epoch_view_answers++;
     }
-    assert(epoch_view_answers == VARIABLE_ROW_COUNT);
+    assert(epoch_view_answers == VARIABLE_ATOM_COUNT);
     assert(petta_machine_stats(&machine, &stats));
     assert(
         stats.match_candidate_epoch_views ==
-        VARIABLE_ROW_COUNT);
+        VARIABLE_ATOM_COUNT);
     petta_machine_destroy(&machine);
 }
 
@@ -10717,7 +10717,7 @@ static void test_same_machine_add_atom_ground_fact(
         .classify = test_admit_ground_atom_classify,
         .admit_atom = test_admit_ground_atom,
     };
-    Atom *query = parse_one(answers, "(add-atom &self (admit-row 7))");
+    Atom *query = parse_one(answers, "(add-atom &self (admit-atom 7))");
     assert(query);
     PettaMachine machine;
     assert(petta_machine_init(
@@ -10739,38 +10739,38 @@ static void test_same_machine_add_atom_ground_fact(
 
     add_equation(
         space, persistent,
-        "(= (admit-row-present)"
-        "   (match &self (admit-row $x) $x))");
+        "(= (admit-atom-present)"
+        "   (match &self (admit-atom $x) $x))");
     const char *present[] = {"7"};
     expect_answers(
-        space, answers, "(admit-row-present)", present, 1u);
+        space, answers, "(admit-atom-present)", present, 1u);
 }
 
 static void test_bound_match_candidate_snapshot(
     Space *space, Arena *persistent, Arena *answers) {
-    enum { ROW_COUNT = 512 };
-    Atom *head = atom_symbol(persistent, "bound-index-row");
+    enum { ATOM_COUNT = 512 };
+    Atom *head = atom_symbol(persistent, "bound-index-atom");
     assert(head);
-    for (int64_t index = 0; index < ROW_COUNT; index++) {
+    for (int64_t index = 0; index < ATOM_COUNT; index++) {
         Atom *items[] = {
             head,
             atom_int(persistent, index),
             atom_int(persistent, index * 10),
         };
-        Atom *row = atom_expr(persistent, items, 3u);
-        assert(row);
-        space_add(space, row);
+        Atom *atom = atom_expr(persistent, items, 3u);
+        assert(atom);
+        space_add(space, atom);
     }
     space_add(
         space,
-        parse_one(persistent, "(bound-index-row 7 duplicate)"));
+        parse_one(persistent, "(bound-index-atom 7 duplicate)"));
     space_add(
         space,
-        parse_one(persistent, "(bound-index-row $stored wildcard)"));
+        parse_one(persistent, "(bound-index-atom $stored wildcard)"));
     add_equation(
         space, persistent,
         "(= (bound-index-select $key)"
-        "   (match &self (bound-index-row $key $value) $value))");
+        "   (match &self (bound-index-atom $key $value) $value))");
 
     Atom *query = parse_one(answers, "(bound-index-select 7)");
     assert(query);
@@ -10794,7 +10794,7 @@ static void test_bound_match_candidate_snapshot(
              * start.  A later append belongs only to the next query. */
             after_snapshot = parse_one(
                 persistent,
-                "(bound-index-row 7 after-snapshot)");
+                "(bound-index-atom 7 after-snapshot)");
             assert(after_snapshot);
             space_add(space, after_snapshot);
         }
@@ -10817,7 +10817,7 @@ static void test_bound_match_candidate_snapshot(
         sizeof(next_expected) / sizeof(*next_expected));
 
     /* A removal changes the next logical snapshot and its trie projection,
-     * without changing occurrence order among the surviving rows. */
+     * without changing occurrence order among the surviving atoms. */
     assert(space_remove(space, after_snapshot));
     expect_answers(
         space, answers, "(bound-index-select 7)", expected,
@@ -10826,21 +10826,21 @@ static void test_bound_match_candidate_snapshot(
 
 static void test_match_prefix_cursor_reuse(
     Space *space, Arena *persistent, Arena *answers) {
-    Atom *head = atom_symbol(persistent, "prefix-share-row");
+    Atom *head = atom_symbol(persistent, "prefix-share-atom");
     assert(head);
-    enum { ROW_COUNT = 32 };
-    for (int64_t index = 0; index < ROW_COUNT; index++) {
+    enum { ATOM_COUNT = 32 };
+    for (int64_t index = 0; index < ATOM_COUNT; index++) {
         Atom *items[] = { head, atom_int(persistent, index) };
-        Atom *row = atom_expr(persistent, items, 2u);
-        assert(row);
-        space_add(space, row);
+        Atom *atom = atom_expr(persistent, items, 2u);
+        assert(atom);
+        space_add(space, atom);
     }
     add_equation(
         space, persistent,
         "(= (prefix-share $p)"
         "   (match &self $p (match &self $p 1)))");
     Atom *query = parse_one(
-        answers, "(prefix-share (prefix-share-row 1))");
+        answers, "(prefix-share (prefix-share-atom 1))");
     assert(query);
     PettaMachine machine;
     assert(petta_machine_init(
@@ -10864,28 +10864,28 @@ static void test_match_prefix_cursor_reuse(
 
 static void test_bound_match_in_flight_remove_invalidates_pin(
     Space *space, Arena *persistent, Arena *answers) {
-    Atom *head = atom_symbol(persistent, "in-flight-remove-row");
+    Atom *head = atom_symbol(persistent, "in-flight-remove-atom");
     assert(head);
-    Atom *first_row_items[] = {
+    Atom *first_atom_items[] = {
         head, atom_int(persistent, 1), atom_symbol(persistent, "first"),
     };
-    Atom *second_row_items[] = {
+    Atom *second_atom_items[] = {
         head, atom_int(persistent, 1), atom_symbol(persistent, "second"),
     };
-    Atom *third_row_items[] = {
+    Atom *third_atom_items[] = {
         head, atom_int(persistent, 1), atom_symbol(persistent, "third"),
     };
-    Atom *first_row = atom_expr(persistent, first_row_items, 3u);
-    Atom *second_row = atom_expr(persistent, second_row_items, 3u);
-    Atom *third_row = atom_expr(persistent, third_row_items, 3u);
-    assert(first_row && second_row && third_row);
-    space_add(space, first_row);
-    space_add(space, second_row);
-    space_add(space, third_row);
+    Atom *first_atom = atom_expr(persistent, first_atom_items, 3u);
+    Atom *second_atom = atom_expr(persistent, second_atom_items, 3u);
+    Atom *third_atom = atom_expr(persistent, third_atom_items, 3u);
+    assert(first_atom && second_atom && third_atom);
+    space_add(space, first_atom);
+    space_add(space, second_atom);
+    space_add(space, third_atom);
     add_equation(
         space, persistent,
         "(= (in-flight-remove-select $key)"
-        "   (match &self (in-flight-remove-row $key $value) $value))");
+        "   (match &self (in-flight-remove-atom $key $value) $value))");
 
     Atom *query = parse_one(answers, "(in-flight-remove-select 1)");
     assert(query);
@@ -10904,7 +10904,7 @@ static void test_bound_match_in_flight_remove_invalidates_pin(
      * Removal after capture is invisible to the in-flight cursor.  The next
      * query sees the survivor order.
      */
-    assert(space_remove(space, third_row));
+    assert(space_remove(space, third_atom));
     assert(petta_machine_next(
                &machine, &answer, &environment) ==
            PETTA_MACHINE_STEP_ANSWER);
@@ -10930,7 +10930,7 @@ static void test_bound_match_in_flight_remove_invalidates_pin(
 static void test_terminal_match_count_fold(
     Space *space, Arena *answers) {
     enum {
-        EXPECTED_ROWS = 512 + 32 + 1,
+        EXPECTED_ATOMS = 512 + 32 + 1,
     };
     PettaPlanNode template_children[2] = {
         {.role = PETTA_PLAN_VALUE},
@@ -10976,8 +10976,8 @@ static void test_terminal_match_count_fold(
         "(length"
         "  (collapse"
         "    (match &self"
-        "      (heap-row $x)"
-        "      (heap-row $x))))");
+        "      (heap-atom $x)"
+        "      (heap-atom $x))))");
     assert(query);
     PettaMachine machine;
     assert(petta_machine_init_with_plan(
@@ -10990,7 +10990,7 @@ static void test_terminal_match_count_fold(
            PETTA_MACHINE_STEP_ANSWER);
     assert(answer && answer->kind == ATOM_GROUNDED);
     assert(answer->ground.gkind == GV_INT);
-    assert(answer->ground.ival == EXPECTED_ROWS);
+    assert(answer->ground.ival == EXPECTED_ATOMS);
     bindings_free(&environment);
     assert(petta_machine_next(
                &machine, &answer, &environment) ==
@@ -11001,8 +11001,8 @@ static void test_terminal_match_count_fold(
     assert(stats.count_aggregate_match_folds == 1u);
     assert(
         stats.count_aggregate_match_answers ==
-        EXPECTED_ROWS);
-    assert(stats.count_aggregate_answers == EXPECTED_ROWS);
+        EXPECTED_ATOMS);
+    assert(stats.count_aggregate_answers == EXPECTED_ATOMS);
     assert(stats.count_aggregate_match_view_folds > 0u);
     assert(
         stats.count_aggregate_match_view_folds <=
@@ -11011,10 +11011,10 @@ static void test_terminal_match_count_fold(
 
     add_equation(
         space, answers,
-        "(error-data-row (Error source hidden))");
+        "(error-data-atom (Error source hidden))");
     add_equation(
         space, answers,
-        "(error-data-row ordinary)");
+        "(error-data-atom ordinary)");
     match_children[3] = (PettaPlanNode){
         .role = PETTA_PLAN_VALUE,
     };
@@ -11022,7 +11022,7 @@ static void test_terminal_match_count_fold(
         answers,
         "(length"
         "  (collapse"
-        "    (match &self (error-data-row $value) $value)))");
+        "    (match &self (error-data-atom $value) $value)))");
     assert(query);
     assert(petta_machine_init_with_plan(
         &machine, space, answers, query, &length_plan,
@@ -11082,7 +11082,7 @@ static void test_terminal_match_count_fold(
     bindings_free(&environment);
     assert(petta_machine_stats(&machine, &stats));
     /* A dynamic template can change answer multiplicity and classification,
-     * so only the enclosing count observer may aggregate its realized rows. */
+     * so only the enclosing count observer may aggregate its realized atoms. */
     assert(stats.count_aggregate_match_folds == 0u);
     assert(stats.count_aggregate_match_answers == 0u);
     assert(stats.count_aggregate_answers == 3u);
@@ -11101,7 +11101,7 @@ static void test_terminal_match_count_fold(
         answers,
         "(length"
         "  (collapse"
-        "    (match &self (heap-row $x) (empty))))");
+        "    (match &self (heap-atom $x) (empty))))");
     assert(query);
     assert(petta_machine_init_with_plan(
         &machine, space, answers, query, &length_plan,
@@ -14864,7 +14864,7 @@ int main(int argc, char **argv) {
     if (collection_only)
         goto release_owners;
     if (ledger_only) {
-        test_program_annotation_rows(&universe, &persistent);
+        test_program_annotation_atoms(&universe, &persistent);
         goto release_owners;
     }
     if (segments_only) {
@@ -14909,7 +14909,7 @@ int main(int argc, char **argv) {
         goto release_owners;
     test_transient_value_plan_lifetime();
     test_type_policy_component(&answers);
-    test_type_bound_rows(&answers);
+    test_type_bound_atoms(&answers);
     test_type_fact_reuse(&answers);
     test_type_fact_warm_boundary();
     test_type_fact_request_transport();
@@ -14990,7 +14990,7 @@ int main(int argc, char **argv) {
         &universe, &persistent);
     test_program_revision_view_transport(
         &universe, &persistent);
-    test_program_annotation_rows(&universe, &persistent);
+    test_program_annotation_atoms(&universe, &persistent);
     test_typed_data_purity_boundary(
         &universe, &persistent);
     test_compiled_module_view_callability(&universe, &persistent);

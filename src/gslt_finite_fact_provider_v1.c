@@ -21,8 +21,8 @@ typedef struct {
 
 typedef struct {
     CettaGsltFiniteFactRootKeyV1 key;
-    Atom **rows;
-    size_t row_count;
+    Atom **facts;
+    size_t fact_count;
 } CettaGsltFiniteFactGroupV1;
 
 typedef struct {
@@ -32,26 +32,26 @@ typedef struct {
 
 typedef struct {
     const CettaGsltProviderRequirementV1 *requirement;
-    Atom **rows;
-    size_t row_count;
+    Atom **facts;
+    size_t fact_count;
     uint32_t index_argument;
     CettaGsltFiniteFactGroupV1 *groups;
     size_t group_count;
-    Atom **indexed_rows;
+    Atom **indexed_facts;
     CettaGsltFiniteFactGroupSlotV1 *group_slots;
     size_t group_slot_count;
     _Atomic uint64_t queries;
     _Atomic uint64_t indexed_queries;
-    _Atomic uint64_t rows_considered;
-    _Atomic uint64_t rows_skipped;
+    _Atomic uint64_t facts_considered;
+    _Atomic uint64_t facts_skipped;
 } CettaGsltFiniteFactRelationV1;
 
 struct CettaGsltFiniteFactProviderSetV1 {
     CettaGsltProviderRegistryV1 registry;
     CettaGsltProviderV1 *providers;
     CettaGsltFiniteFactRelationV1 *relations;
-    Atom **rows;
-    size_t row_count;
+    Atom **facts;
+    size_t fact_count;
     size_t indexed_relations;
 };
 
@@ -115,10 +115,10 @@ static uint64_t finite_fact_root_key_hash_v1(
     return value ^ (value >> 31u);
 }
 
-static size_t finite_fact_slot_capacity_v1(size_t row_count) {
-    if (row_count == 0u || row_count > SIZE_MAX / 2u)
+static size_t finite_fact_slot_capacity_v1(size_t fact_count) {
+    if (fact_count == 0u || fact_count > SIZE_MAX / 2u)
         return 0u;
-    size_t required = row_count * 2u;
+    size_t required = fact_count * 2u;
     size_t capacity = 1u;
     while (capacity < required) {
         if (capacity > SIZE_MAX / 2u)
@@ -140,8 +140,8 @@ static size_t finite_fact_group_slot_v1(
 }
 
 static size_t finite_fact_distinct_roots_v1(
-    Atom *const *rows, size_t row_count, uint32_t argument) {
-    size_t slot_count = finite_fact_slot_capacity_v1(row_count);
+    Atom *const *facts, size_t fact_count, uint32_t argument) {
+    size_t slot_count = finite_fact_slot_capacity_v1(fact_count);
     if (!slot_count)
         return 0u;
     CettaGsltFiniteFactGroupSlotV1 *slots =
@@ -149,13 +149,13 @@ static size_t finite_fact_distinct_roots_v1(
     if (!slots)
         return 0u;
     size_t distinct = 0u;
-    for (size_t row = 0u; row < row_count; row++) {
+    for (size_t fact_index = 0u; fact_index < fact_count; fact_index++) {
         CettaGsltFiniteFactRootKeyV1 key;
-        if (!rows[row] || rows[row]->kind != ATOM_EXPR ||
-            !rows[row]->expr.elems ||
-            argument + 1u >= rows[row]->expr.len ||
+        if (!facts[fact_index] || facts[fact_index]->kind != ATOM_EXPR ||
+            !facts[fact_index]->expr.elems ||
+            argument + 1u >= facts[fact_index]->expr.len ||
             !finite_fact_root_key_v1(
-                rows[row]->expr.elems[argument + 1u], &key)) {
+                facts[fact_index]->expr.elems[argument + 1u], &key)) {
             distinct = 0u;
             break;
         }
@@ -171,7 +171,7 @@ static size_t finite_fact_distinct_roots_v1(
 
 static bool finite_fact_build_index_v1(
     CettaGsltFiniteFactRelationV1 *relation) {
-    if (!relation || !relation->requirement || relation->row_count < 2u ||
+    if (!relation || !relation->requirement || relation->fact_count < 2u ||
         relation->requirement->arity == 0u)
         return true;
     size_t best_distinct = 1u;
@@ -179,7 +179,7 @@ static bool finite_fact_build_index_v1(
     for (uint32_t argument = 0u;
          argument < relation->requirement->arity; argument++) {
         size_t distinct = finite_fact_distinct_roots_v1(
-            relation->rows, relation->row_count, argument);
+            relation->facts, relation->fact_count, argument);
         if (distinct > best_distinct) {
             best_distinct = distinct;
             best_argument = argument;
@@ -187,30 +187,30 @@ static bool finite_fact_build_index_v1(
     }
     if (best_distinct <= 1u)
         return true;
-    size_t slot_count = finite_fact_slot_capacity_v1(relation->row_count);
+    size_t slot_count = finite_fact_slot_capacity_v1(relation->fact_count);
     if (!slot_count || best_distinct > SIZE_MAX / sizeof(*relation->groups) ||
-        relation->row_count > SIZE_MAX / sizeof(*relation->indexed_rows) ||
+        relation->fact_count > SIZE_MAX / sizeof(*relation->indexed_facts) ||
         slot_count > SIZE_MAX / sizeof(*relation->group_slots))
         return false;
     relation->groups = calloc(best_distinct, sizeof(*relation->groups));
-    relation->indexed_rows =
-        malloc(relation->row_count * sizeof(*relation->indexed_rows));
+    relation->indexed_facts =
+        malloc(relation->fact_count * sizeof(*relation->indexed_facts));
     relation->group_slots = calloc(
         slot_count, sizeof(*relation->group_slots));
-    size_t *row_groups =
-        malloc(relation->row_count * sizeof(*row_groups));
-    if (!relation->groups || !relation->indexed_rows ||
-        !relation->group_slots || !row_groups) {
-        free(row_groups);
+    size_t *fact_groups =
+        malloc(relation->fact_count * sizeof(*fact_groups));
+    if (!relation->groups || !relation->indexed_facts ||
+        !relation->group_slots || !fact_groups) {
+        free(fact_groups);
         return false;
     }
     relation->group_slot_count = slot_count;
     relation->index_argument = best_argument;
-    for (size_t row = 0u; row < relation->row_count; row++) {
+    for (size_t fact_index = 0u; fact_index < relation->fact_count; fact_index++) {
         CettaGsltFiniteFactRootKeyV1 key;
         if (!finite_fact_root_key_v1(
-                relation->rows[row]->expr.elems[best_argument + 1u], &key)) {
-            free(row_groups);
+                relation->facts[fact_index]->expr.elems[best_argument + 1u], &key)) {
+            free(fact_groups);
             return false;
         }
         size_t slot = finite_fact_group_slot_v1(
@@ -219,7 +219,7 @@ static bool finite_fact_build_index_v1(
         if (relation->group_slots[slot].group_plus_one == 0u) {
             group = relation->group_count++;
             if (group >= best_distinct) {
-                free(row_groups);
+                free(fact_groups);
                 return false;
             }
             relation->group_slots[slot].key = key;
@@ -228,22 +228,22 @@ static bool finite_fact_build_index_v1(
         } else {
             group = relation->group_slots[slot].group_plus_one - 1u;
         }
-        row_groups[row] = group;
-        relation->groups[group].row_count++;
+        fact_groups[fact_index] = group;
+        relation->groups[group].fact_count++;
     }
     size_t offset = 0u;
     for (size_t group = 0u; group < relation->group_count; group++) {
-        size_t count = relation->groups[group].row_count;
-        relation->groups[group].rows = relation->indexed_rows + offset;
-        relation->groups[group].row_count = 0u;
+        size_t count = relation->groups[group].fact_count;
+        relation->groups[group].facts = relation->indexed_facts + offset;
+        relation->groups[group].fact_count = 0u;
         offset += count;
     }
-    for (size_t row = 0u; row < relation->row_count; row++) {
+    for (size_t fact_index = 0u; fact_index < relation->fact_count; fact_index++) {
         CettaGsltFiniteFactGroupV1 *group =
-            &relation->groups[row_groups[row]];
-        group->rows[group->row_count++] = relation->rows[row];
+            &relation->groups[fact_groups[fact_index]];
+        group->facts[group->fact_count++] = relation->facts[fact_index];
     }
-    free(row_groups);
+    free(fact_groups);
     return true;
 }
 
@@ -272,24 +272,24 @@ static bool finite_fact_error_v1(
 }
 
 static bool finite_fact_shape_v1(
-    const Atom *row, const CettaGsltProviderRequirementV1 *requirement) {
-    return row && requirement && row->kind == ATOM_EXPR &&
-        (uint64_t)row->expr.len == (uint64_t)requirement->arity + 1u &&
-        row->expr.elems[0] && row->expr.elems[0]->kind == ATOM_SYMBOL &&
-        strcmp(atom_name_cstr(row->expr.elems[0]),
+    const Atom *fact, const CettaGsltProviderRequirementV1 *requirement) {
+    return fact && requirement && fact->kind == ATOM_EXPR &&
+        (uint64_t)fact->expr.len == (uint64_t)requirement->arity + 1u &&
+        fact->expr.elems[0] && fact->expr.elems[0]->kind == ATOM_SYMBOL &&
+        strcmp(atom_name_cstr(fact->expr.elems[0]),
                requirement->relation) == 0;
 }
 
 static size_t finite_fact_requirement_v1(
     const CettaGsltProviderRequirementV1 *requirements,
     size_t requirement_count,
-    const Atom *row) {
-    if (!row || row->kind != ATOM_EXPR || row->expr.len == 0u ||
-        !row->expr.elems[0] ||
-        row->expr.elems[0]->kind != ATOM_SYMBOL)
+    const Atom *fact) {
+    if (!fact || fact->kind != ATOM_EXPR || fact->expr.len == 0u ||
+        !fact->expr.elems[0] ||
+        fact->expr.elems[0]->kind != ATOM_SYMBOL)
         return SIZE_MAX;
     for (size_t index = 0u; index < requirement_count; index++)
-        if (finite_fact_shape_v1(row, &requirements[index]))
+        if (finite_fact_shape_v1(fact, &requirements[index]))
             return index;
     return SIZE_MAX;
 }
@@ -309,8 +309,8 @@ static CettaGsltProviderOutcomeV1 finite_fact_query_v1(
             error, error_size, "invalid finite fact-provider query");
         return CETTA_GSLT_PROVIDER_FAULT;
     }
-    Atom *const *rows = relation->rows;
-    size_t row_count = relation->row_count;
+    Atom *const *facts = relation->facts;
+    size_t fact_count = relation->fact_count;
     bool indexed = false;
     if (relation->group_slots && goal->kind == ATOM_EXPR &&
         goal->expr.elems &&
@@ -321,28 +321,28 @@ static CettaGsltProviderOutcomeV1 finite_fact_query_v1(
             const CettaGsltFiniteFactGroupV1 *group =
                 finite_fact_find_group_v1(relation, &key);
             indexed = true;
-            rows = group ? group->rows : NULL;
-            row_count = group ? group->row_count : 0u;
+            facts = group ? group->facts : NULL;
+            fact_count = group ? group->fact_count : 0u;
         }
     }
     finite_fact_atomic_add_sat_v1(&relation->queries, 1u);
     finite_fact_atomic_add_sat_v1(
-        &relation->rows_considered, (uint64_t)row_count);
+        &relation->facts_considered, (uint64_t)fact_count);
     if (indexed) {
         finite_fact_atomic_add_sat_v1(&relation->indexed_queries, 1u);
         finite_fact_atomic_add_sat_v1(
-            &relation->rows_skipped,
-            (uint64_t)(relation->row_count - row_count));
+            &relation->facts_skipped,
+            (uint64_t)(relation->fact_count - fact_count));
     }
-    for (size_t index = 0u; index < row_count; index++) {
+    for (size_t index = 0u; index < fact_count; index++) {
         Bindings bindings;
         bindings_init(&bindings);
         bool matched = match_atoms(
-            (Atom *)goal, rows[index], &bindings, answer_arena);
+            (Atom *)goal, facts[index], &bindings, answer_arena);
         bindings_free(&bindings);
         if (!matched)
             continue;
-        Atom *answer = atom_deep_copy(answer_arena, rows[index]);
+        Atom *answer = atom_deep_copy(answer_arena, facts[index]);
         if (!answer ||
             !cetta_gslt_provider_answers_push_v1(answers, answer)) {
             cetta_gslt_provider_answers_free_v1(answers);
@@ -397,24 +397,24 @@ cetta_gslt_finite_fact_provider_set_create_borrowed_v1(
             }
         }
     }
-    size_t row_count = 0u;
+    size_t fact_count = 0u;
     for (size_t span = 0u; span < span_count; span++) {
-        if (spans[span].row_count > 0u && !spans[span].rows) {
+        if (spans[span].fact_count > 0u && !spans[span].facts) {
             finite_fact_error_v1(
                 error, error_size, "finite fact-provider span is absent");
             return NULL;
         }
-        if (spans[span].row_count > SIZE_MAX - row_count) {
+        if (spans[span].fact_count > SIZE_MAX - fact_count) {
             finite_fact_error_v1(
-                error, error_size, "finite fact-provider row bag is too large");
+                error, error_size, "finite fact-provider fact bag is too large");
             return NULL;
         }
-        row_count += spans[span].row_count;
+        fact_count += spans[span].fact_count;
     }
     if (requirement_count > SIZE_MAX / sizeof(CettaGsltProviderV1) ||
         requirement_count > SIZE_MAX /
             sizeof(CettaGsltFiniteFactRelationV1) ||
-        row_count > SIZE_MAX / sizeof(Atom *)) {
+        fact_count > SIZE_MAX / sizeof(Atom *)) {
         finite_fact_error_v1(
             error, error_size, "finite fact-provider index is too large");
         return NULL;
@@ -430,14 +430,14 @@ cetta_gslt_finite_fact_provider_set_create_borrowed_v1(
         ? calloc(requirement_count, sizeof(*set->providers)) : NULL;
     set->relations = requirement_count
         ? calloc(requirement_count, sizeof(*set->relations)) : NULL;
-    set->rows = row_count ? calloc(row_count, sizeof(*set->rows)) : NULL;
+    set->facts = fact_count ? calloc(fact_count, sizeof(*set->facts)) : NULL;
     size_t *counts = requirement_count
         ? calloc(requirement_count, sizeof(*counts)) : NULL;
     size_t *cursors = requirement_count
         ? calloc(requirement_count, sizeof(*cursors)) : NULL;
     if ((requirement_count > 0u &&
          (!set->providers || !set->relations || !counts || !cursors)) ||
-        (row_count > 0u && !set->rows)) {
+        (fact_count > 0u && !set->facts)) {
         finite_fact_error_v1(
             error, error_size, "cannot allocate finite fact-provider index");
         free(cursors);
@@ -448,15 +448,15 @@ cetta_gslt_finite_fact_provider_set_create_borrowed_v1(
 
     bool valid = true;
     for (size_t span = 0u; valid && span < span_count; span++) {
-        for (size_t row = 0u; valid && row < spans[span].row_count; row++) {
-            Atom *fact = spans[span].rows[row];
+        for (size_t fact_index = 0u; valid && fact_index < spans[span].fact_count; fact_index++) {
+            Atom *fact = spans[span].facts[fact_index];
             size_t requirement = finite_fact_requirement_v1(
                 requirements, requirement_count, fact);
             if (requirement == SIZE_MAX || atom_has_vars(fact)) {
                 valid = finite_fact_error_v1(
                     error, error_size,
-                    "finite fact-provider row %zu:%zu is open or undeclared",
-                    span, row);
+                    "finite fact-provider fact %zu:%zu is open or undeclared",
+                    span, fact_index);
                 break;
             }
             counts[requirement]++;
@@ -468,8 +468,8 @@ cetta_gslt_finite_fact_provider_set_create_borrowed_v1(
             &requirements[index];
         set->relations[index] = (CettaGsltFiniteFactRelationV1){
             .requirement = requirement,
-            .rows = set->rows ? set->rows + offset : NULL,
-            .row_count = counts[index],
+            .facts = set->facts ? set->facts + offset : NULL,
+            .fact_count = counts[index],
         };
         set->providers[index] = (CettaGsltProviderV1){
             .relation = requirement->relation,
@@ -482,18 +482,18 @@ cetta_gslt_finite_fact_provider_set_create_borrowed_v1(
         offset += counts[index];
     }
     for (size_t span = 0u; valid && span < span_count; span++) {
-        for (size_t row = 0u; row < spans[span].row_count; row++) {
-            Atom *fact = spans[span].rows[row];
+        for (size_t fact_index = 0u; fact_index < spans[span].fact_count; fact_index++) {
+            Atom *fact = spans[span].facts[fact_index];
             size_t requirement = finite_fact_requirement_v1(
                 requirements, requirement_count, fact);
             if (requirement == SIZE_MAX) {
                 valid = false;
                 break;
             }
-            set->rows[cursors[requirement]++] = fact;
+            set->facts[cursors[requirement]++] = fact;
         }
     }
-    set->row_count = row_count;
+    set->fact_count = fact_count;
     set->registry = (CettaGsltProviderRegistryV1){
         .providers = set->providers,
         .provider_count = requirement_count,
@@ -526,10 +526,10 @@ void cetta_gslt_finite_fact_provider_set_free_v1(
     for (size_t index = 0u;
          index < set->registry.provider_count; index++) {
         free(set->relations[index].group_slots);
-        free(set->relations[index].indexed_rows);
+        free(set->relations[index].indexed_facts);
         free(set->relations[index].groups);
     }
-    free(set->rows);
+    free(set->facts);
     free(set->relations);
     free(set->providers);
     free(set);
@@ -541,9 +541,9 @@ cetta_gslt_finite_fact_provider_set_registry_v1(
     return set ? &set->registry : NULL;
 }
 
-size_t cetta_gslt_finite_fact_provider_set_row_count_v1(
+size_t cetta_gslt_finite_fact_provider_set_fact_count_v1(
     const CettaGsltFiniteFactProviderSetV1 *set) {
-    return set ? set->row_count : 0u;
+    return set ? set->fact_count : 0u;
 }
 
 size_t cetta_gslt_finite_fact_provider_set_relation_count_v1(
@@ -564,8 +564,8 @@ bool cetta_gslt_finite_fact_provider_set_relation_view_v1(
         &set->relations[relation_index];
     *view = (CettaGsltFiniteFactRelationViewV1){
         .requirement = relation->requirement,
-        .rows = relation->rows,
-        .row_count = relation->row_count,
+        .facts = relation->facts,
+        .fact_count = relation->fact_count,
     };
     return true;
 }
@@ -587,16 +587,16 @@ void cetta_gslt_finite_fact_provider_set_stats_v1(
             &relation->queries, memory_order_relaxed);
         uint64_t indexed_queries = atomic_load_explicit(
             &relation->indexed_queries, memory_order_relaxed);
-        uint64_t rows_considered = atomic_load_explicit(
-            &relation->rows_considered, memory_order_relaxed);
-        uint64_t rows_skipped = atomic_load_explicit(
-            &relation->rows_skipped, memory_order_relaxed);
+        uint64_t facts_considered = atomic_load_explicit(
+            &relation->facts_considered, memory_order_relaxed);
+        uint64_t facts_skipped = atomic_load_explicit(
+            &relation->facts_skipped, memory_order_relaxed);
         stats->queries = finite_fact_add_sat_v1(stats->queries, queries);
         stats->indexed_queries = finite_fact_add_sat_v1(
             stats->indexed_queries, indexed_queries);
-        stats->rows_considered = finite_fact_add_sat_v1(
-            stats->rows_considered, rows_considered);
-        stats->rows_skipped = finite_fact_add_sat_v1(
-            stats->rows_skipped, rows_skipped);
+        stats->facts_considered = finite_fact_add_sat_v1(
+            stats->facts_considered, facts_considered);
+        stats->facts_skipped = finite_fact_add_sat_v1(
+            stats->facts_skipped, facts_skipped);
     }
 }

@@ -3,7 +3,7 @@
 #undef main
 
 /* Linker wrappers refuse only the temporary root-list allocation while a
- * real finalizer registers a detached captured-row provider. */
+ * real finalizer registers a detached captured-atom provider. */
 static TermUniverse *subject;
 static bool inside_registration, refuse_once, force_move;
 static size_t refused_size;
@@ -168,11 +168,11 @@ static void transfer_control(TermUniverseStoreFormat format, unsigned kind) {
     subject = NULL;
     for (unsigned i = 0u; i < owner.count; i++) {
         CettaIndex index = UINT64_MAX;
-        Atom *row = NULL;
-        assert(space_occurrence_cursor_next(&owner.captures[i], &index, &row)
+        Atom *atom = NULL;
+        assert(space_occurrence_cursor_next(&owner.captures[i], &index, &atom)
                == SPACE_OCCURRENCE_CURSOR_ITEM);
-        assert(index == 0u && row && atom_eq(row, owner.prefix[i][0]));
-        assert(space_occurrence_cursor_next(&owner.captures[i], &index, &row)
+        assert(index == 0u && atom && atom_eq(atom, owner.prefix[i][0]));
+        assert(space_occurrence_cursor_next(&owner.captures[i], &index, &atom)
                == SPACE_OCCURRENCE_CURSOR_END);
         space_occurrence_cursor_release(&owner.captures[i]);
         free(owner.spaces[i]);

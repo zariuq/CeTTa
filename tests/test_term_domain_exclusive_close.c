@@ -69,7 +69,7 @@ static void dispose_space(void *context) {
         p->space_live = false;
     }
 }
-static void row_finalizer(TermUniverseStoreFormat format, unsigned kind) {
+static void atom_finalizer(TermUniverseStoreFormat format, unsigned kind) {
     CettaTermDomain *domain = cetta_term_domain_new(format,
         TERM_UNIVERSE_COLLECTION_RECLAIM, false);
     CettaTermDomainScope scope = {0};
@@ -117,15 +117,15 @@ static void row_finalizer(TermUniverseStoreFormat format, unsigned kind) {
     assert(freed_universes == 1u && freed_symbols == 1u);
     observed_universe = NULL; observed_symbols = NULL;
     assert(!g_symbols && !g_var_intern && !g_hashcons);
-    printf("PASS: %s row-resource finalizer %s with capture publication and physical lifetime preserved\n",
+    printf("PASS: %s atom-resource finalizer %s with capture publication and physical lifetime preserved\n",
         format == TERM_UNIVERSE_STORE_FORMAT_COMPACT32_V1 ? "compact" : "wide",
         kind == 0u ? "refuses the closed owner" :
         kind == 1u ? "acquires a real lease on retained owner" : "declines reentrant close and acquires a capture");
 }
 int main(void) {
     for (unsigned kind = 0u; kind < 3u; kind++) {
-        row_finalizer(TERM_UNIVERSE_STORE_FORMAT_COMPACT32_V1, kind);
-        row_finalizer(TERM_UNIVERSE_STORE_FORMAT_WIDE64_V1, kind);
+        atom_finalizer(TERM_UNIVERSE_STORE_FORMAT_COMPACT32_V1, kind);
+        atom_finalizer(TERM_UNIVERSE_STORE_FORMAT_WIDE64_V1, kind);
     }
     return 0;
 }

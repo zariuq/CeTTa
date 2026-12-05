@@ -1,0 +1,860 @@
+; Binder-native Megalodon typing, beta-eta normal check, proof checking,
+; higher-order proof-redex inference, theory admission, acyclicity, and
+; transitive dependency closure.
+;
+; Loaded alongside unmodified native.tcalc (69 conversion rules on tcalc/reference).
+; Reuses native.tcalc's CekEval_Tm / Beta / TypeBeta / entry / compare "Tm" directly.
+; Uses de Bruijn levels (fv (lv d)) for linear O(depth) Skolem variables with
+; automatic cross-theorem set-store sharing, and 17-rule O(|term|) linear
+; abstraction via native (lam (@text ...)) for TermLam / TypeLam in infer position.
+
+(store set)
+(native-binder lam)
+
+; Base bound-variable witness for linear @text abstraction
+(is-bvar ^0)
+
+; ============================================================================
+; 1. Weak-head normal form with delta unfolding (4 rules sharing native.tcalc CEK keys)
+; ============================================================================
+(rule wh/start
+  (read (wh-ask $m))
+  (make (wh-watch $m (ap "CekEval_Tm" (cell $m (cell (ap "CekHalt_Tm" nil) nil))))
+        (at (ap "CekEval_Tm" (cell $m (cell (ap "CekHalt_Tm" nil) nil)))
+            (ap "CekEval_Tm" (cell $m (cell (ap "CekHalt_Tm" nil) nil))))))
+
+(rule wh/done
+  (read (wh-watch $m $k) (ended $k (done $v)))
+  (make (wh-res $m (done $v))))
+
+(rule wh/unfold
+  (read (wh-watch $m $k) (ended $k (stuck $h $sp)) (entry $h (body $rk $b)))
+  (make (wh-watch $m (ap "CekEval_Tm" (cell $b (cell $sp nil))))
+        (at (ap "CekEval_Tm" (cell $b (cell $sp nil)))
+            (ap "CekEval_Tm" (cell $b (cell $sp nil))))))
+
+(rule wh/stuck
+  (read (wh-watch $m $k) (ended $k (stuck $h $sp)) (entry $h none))
+  (make (wh-res $m (stuck $h $sp))))
+
+; ============================================================================
+; 2. Linear O(|t|) variable abstraction via native (lam (@text ...)) (17 rules)
+;    Used ONLY when Pf.termLam or Pf.typeLam appears in proof-inference position.
+; ============================================================================
+(rule lift/step
+  (read (ask-lift $r))
+  (make (lifted-wrap $r (lam $r))))
+(rule lift/unwrap
+  (read (lifted-wrap $r (lam (@text $r1))))
+  (make (val-lift $r $r1) (is-bvar $r1)))
+
+(rule abs/hit
+  (read (ask-abs $x $r $x))
+  (make (val-abs $x $r $x $r)))
+(rule abs/miss
+  (read (ask-abs $x $r (fv $y))) (check (/= $x (fv $y)))
+  (make (val-abs $x $r (fv $y) (fv $y))))
+(rule abs/bvar
+  (read (ask-abs $x $r $b) (is-bvar $b))
+  (make (val-abs $x $r $b $b)))
+(rule abs/prop
+  (read (ask-abs $x $r (ap "Prop" nil)))
+  (make (val-abs $x $r (ap "Prop" nil) (ap "Prop" nil))))
+(rule abs/base
+  (read (ask-abs $x $r (ap "Base" $i)))
+  (make (val-abs $x $r (ap "Base" $i) (ap "Base" $i))))
+(rule abs/prim
+  (read (ask-abs $x $r (ap "Prim" $i)))
+  (make (val-abs $x $r (ap "Prim" $i) (ap "Prim" $i))))
+(rule abs/named
+  (read (ask-abs $x $r (ap "Named" $n)))
+  (make (val-abs $x $r (ap "Named" $n) (ap "Named" $n))))
+
+; Binary non-binder constructors: App, Imp, Arr, TypeApp
+(rule abs/bin-ask
+  (read (ask-abs $x $r (ap $c (cell $a (cell $b nil)))))
+  (check (/= $c "Lam")) (check (/= $c "All"))
+  (make (ask-abs $x $r $a) (ask-abs $x $r $b)))
+(rule abs/bin-ret
+  (read (ask-abs $x $r (ap $c (cell $a (cell $b nil))))
+        (val-abs $x $r $a $a2) (val-abs $x $r $b $b2))
+  (check (/= $c "Lam")) (check (/= $c "All"))
+  (make (val-abs $x $r (ap $c (cell $a (cell $b nil)))
+                 (ap $c (cell $a2 (cell $b2 nil))))))
+
+; 2-arg binder constructors: Lam, All
+(rule abs/bind2-ask1
+  (read (ask-abs $x $r (ap $c (cell $a (cell (lam (@text $b)) nil)))))
+  (make (ask-lift $r) (ask-abs $x $r $a)))
+(rule abs/bind2-ask2
+  (read (ask-abs $x $r (ap $c (cell $a (cell (lam (@text $b)) nil))))
+        (val-lift $r $r1))
+  (make (ask-abs $x $r1 $b)))
+(rule abs/bind2-ret
+  (read (ask-abs $x $r (ap $c (cell $a (cell (lam (@text $b)) nil))))
+        (val-lift $r $r1) (val-abs $x $r $a $a2) (val-abs $x $r1 $b $b2))
+  (make (val-abs $x $r (ap $c (cell $a (cell (lam (@text $b)) nil)))
+                 (ap $c (cell $a2 (cell (lam (@text $b2)) nil))))))
+
+; 1-arg binder constructors: TypeLam, TypeAll, Forall
+(rule abs/bind1-ask1
+  (read (ask-abs $x $r (ap $c (cell (lam (@text $b)) nil))))
+  (make (ask-lift $r)))
+(rule abs/bind1-ask2
+  (read (ask-abs $x $r (ap $c (cell (lam (@text $b)) nil)))
+        (val-lift $r $r1))
+  (make (ask-abs $x $r1 $b)))
+(rule abs/bind1-ret
+  (read (ask-abs $x $r (ap $c (cell (lam (@text $b)) nil)))
+        (val-lift $r $r1) (val-abs $x $r1 $b $b2))
+  (make (val-abs $x $r (ap $c (cell (lam (@text $b)) nil))
+                 (ap $c (cell (lam (@text $b2)) nil)))))
+
+; ============================================================================
+; 3. Scoped contexts (zero shifting; tbind / mbind / hbind over nil)
+; ============================================================================
+(rule tctx/hit
+  (read (ask-tctx (tbind $a $e) $a))
+  (make (ok-tctx (tbind $a $e) $a)))
+(rule tctx/t-ask
+  (read (ask-tctx (tbind $b $e) $a)) (check (/= $a $b))
+  (make (ask-tctx $e $a)))
+(rule tctx/t-ret
+  (read (ask-tctx (tbind $b $e) $a) (ok-tctx $e $a)) (check (/= $a $b))
+  (make (ok-tctx (tbind $b $e) $a)))
+(rule tctx/m-ask
+  (read (ask-tctx (mbind $x $t $e) $a))
+  (make (ask-tctx $e $a)))
+(rule tctx/m-ret
+  (read (ask-tctx (mbind $x $t $e) $a) (ok-tctx $e $a))
+  (make (ok-tctx (mbind $x $t $e) $a)))
+(rule tctx/h-ask
+  (read (ask-tctx (hbind $h $p $e) $a))
+  (make (ask-tctx $e $a)))
+(rule tctx/h-ret
+  (read (ask-tctx (hbind $h $p $e) $a) (ok-tctx $e $a))
+  (make (ok-tctx (hbind $h $p $e) $a)))
+
+(rule mctx/hit
+  (read (ask-mctx (mbind $x $t $e) $x))
+  (make (val-mctx (mbind $x $t $e) $x $t)))
+(rule mctx/m-ask
+  (read (ask-mctx (mbind $y $t $e) $x)) (check (/= $x $y))
+  (make (ask-mctx $e $x)))
+(rule mctx/m-ret
+  (read (ask-mctx (mbind $y $t $e) $x) (val-mctx $e $x $r)) (check (/= $x $y))
+  (make (val-mctx (mbind $y $t $e) $x $r)))
+(rule mctx/t-ask
+  (read (ask-mctx (tbind $a $e) $x))
+  (make (ask-mctx $e $x)))
+(rule mctx/t-ret
+  (read (ask-mctx (tbind $a $e) $x) (val-mctx $e $x $r))
+  (make (val-mctx (tbind $a $e) $x $r)))
+(rule mctx/h-ask
+  (read (ask-mctx (hbind $h $p $e) $x))
+  (make (ask-mctx $e $x)))
+(rule mctx/h-ret
+  (read (ask-mctx (hbind $h $p $e) $x) (val-mctx $e $x $r))
+  (make (val-mctx (hbind $h $p $e) $x $r)))
+
+(rule hctx/hit
+  (read (ask-hctx (hbind $h $p $e) $h))
+  (make (val-hctx (hbind $h $p $e) $h $p)))
+(rule hctx/h-ask
+  (read (ask-hctx (hbind $g $p $e) $h)) (check (/= $h $g))
+  (make (ask-hctx $e $h)))
+(rule hctx/h-ret
+  (read (ask-hctx (hbind $g $p $e) $h) (val-hctx $e $h $r)) (check (/= $h $g))
+  (make (val-hctx (hbind $g $p $e) $h $r)))
+(rule hctx/m-ask
+  (read (ask-hctx (mbind $x $t $e) $h))
+  (make (ask-hctx $e $h)))
+(rule hctx/m-ret
+  (read (ask-hctx (mbind $x $t $e) $h) (val-hctx $e $h $r))
+  (make (val-hctx (mbind $x $t $e) $h $r)))
+(rule hctx/t-ask
+  (read (ask-hctx (tbind $a $e) $h))
+  (make (ask-hctx $e $h)))
+(rule hctx/t-ret
+  (read (ask-hctx (tbind $a $e) $h) (val-hctx $e $h $r))
+  (make (val-hctx (tbind $a $e) $h $r)))
+
+; strip-m: drop term variables and hypotheses (enforces protected fragment)
+(rule stripm/nil
+  (read (ask-stripm nil))
+  (make (val-stripm nil nil)))
+(rule stripm/t-ask
+  (read (ask-stripm (tbind $a $e)))
+  (make (ask-stripm $e)))
+(rule stripm/t-ret
+  (read (ask-stripm (tbind $a $e)) (val-stripm $e $e2))
+  (make (val-stripm (tbind $a $e) (tbind $a $e2))))
+(rule stripm/m-ask
+  (read (ask-stripm (mbind $x $t $e)))
+  (make (ask-stripm $e)))
+(rule stripm/m-ret
+  (read (ask-stripm (mbind $x $t $e)) (val-stripm $e $e2))
+  (make (val-stripm (mbind $x $t $e) $e2)))
+(rule stripm/h-ask
+  (read (ask-stripm (hbind $h $p $e)))
+  (make (ask-stripm $e)))
+(rule stripm/h-ret
+  (read (ask-stripm (hbind $h $p $e)) (val-stripm $e $e2))
+  (make (val-stripm (hbind $h $p $e) $e2)))
+
+; pure-tctx: true iff context contains only type binders (required for Pf.typeLam)
+(rule puret/nil
+  (read (ask-puret nil))
+  (make (ok-puret nil)))
+(rule puret/t-ask
+  (read (ask-puret (tbind $a $e)))
+  (make (ask-puret $e)))
+(rule puret/t-ret
+  (read (ask-puret (tbind $a $e)) (ok-puret $e))
+  (make (ok-puret (tbind $a $e))))
+
+; ============================================================================
+; 4. Type formation (tp-plain over $l, tp-poly over (env $d $l))
+; ============================================================================
+(rule tpp/prop
+  (read (ask-tp-plain $l (ap "Prop" nil)))
+  (make (ok-tp-plain $l (ap "Prop" nil))))
+
+(rule tpp/base
+  (read (ask-tp-plain $l (ap "Base" (cell (fv $i) nil))))
+  (make (ok-tp-plain $l (ap "Base" (cell (fv $i) nil)))))
+
+(rule tpp/var-ask
+  (read (ask-tp-plain $l (fv $a)))
+  (make (ask-tctx $l (fv $a))))
+(rule tpp/var-ret
+  (read (ask-tp-plain $l (fv $a)) (ok-tctx $l (fv $a)))
+  (make (ok-tp-plain $l (fv $a))))
+
+(rule tpp/arr-ask
+  (read (ask-tp-plain $l (ap "Arr" (cell $a (cell $b nil)))))
+  (make (ask-tp-plain $l $a) (ask-tp-plain $l $b)))
+(rule tpp/arr-ret
+  (read (ask-tp-plain $l (ap "Arr" (cell $a (cell $b nil))))
+        (ok-tp-plain $l $a) (ok-tp-plain $l $b))
+  (make (ok-tp-plain $l (ap "Arr" (cell $a (cell $b nil))))))
+
+(rule tpoly/forall-ask
+  (read (ask-tp-poly (env $d $l) (ap "Forall" (cell (lam (@apply $b ^0)) nil))))
+  (make (ask-tp-poly (env (s $d) (tbind (fv (lv $d)) $l)) (@apply $b (fv (lv $d))))))
+(rule tpoly/forall-ret
+  (read (ask-tp-poly (env $d $l) (ap "Forall" (cell (lam (@apply $b ^0)) nil)))
+        (ok-tp-poly (env (s $d) (tbind (fv (lv $d)) $l)) (@apply $b (fv (lv $d)))))
+  (make (ok-tp-poly (env $d $l) (ap "Forall" (cell (lam (@apply $b ^0)) nil)))))
+
+(rule tpoly/plain-ask
+  (read (ask-tp-poly (env $d $l) (ap $c $xs))) (check (/= $c "Forall"))
+  (make (ask-tp-plain $l (ap $c $xs))))
+(rule tpoly/plain-ret
+  (read (ask-tp-poly (env $d $l) (ap $c $xs)) (ok-tp-plain $l (ap $c $xs))) (check (/= $c "Forall"))
+  (make (ok-tp-poly (env $d $l) (ap $c $xs))))
+
+(rule tpoly/var-ask
+  (read (ask-tp-poly (env $d $l) (fv $a)))
+  (make (ask-tp-plain $l (fv $a))))
+(rule tpoly/var-ret
+  (read (ask-tp-poly (env $d $l) (fv $a)) (ok-tp-plain $l (fv $a)))
+  (make (ok-tp-poly (env $d $l) (fv $a))))
+
+; ============================================================================
+; 5. Term typing & protected fragment (tm-infer, tm-check, tm-isprop)
+; ============================================================================
+(rule infer/var-ask
+  (read (ask-infer (env $d $l) (fv $x)))
+  (make (ask-mctx $l (fv $x))))
+(rule infer/var-ret
+  (read (ask-infer (env $d $l) (fv $x)) (val-mctx $l (fv $x) $t))
+  (make (val-infer (env $d $l) (fv $x) $t)))
+
+(rule infer/prim
+  (read (ask-infer $e (ap "Prim" (cell $i nil))) (prim-type $i $t))
+  (make (val-infer $e (ap "Prim" (cell $i nil)) $t)))
+
+(rule infer/named
+  (read (ask-infer $e (ap "Named" (cell $n nil))) (term-type $n $t))
+  (make (val-infer $e (ap "Named" (cell $n nil)) $t)))
+
+(rule infer/app-ask
+  (read (ask-infer $e (ap "App" (cell $f (cell $x nil)))))
+  (make (ask-infer $e $f) (ask-infer $e $x)))
+(rule infer/app-ret
+  (read (ask-infer $e (ap "App" (cell $f (cell $x nil))))
+        (val-infer $e $f (ap "Arr" (cell $a (cell $b nil))))
+        (val-infer $e $x $a))
+  (make (val-infer $e (ap "App" (cell $f (cell $x nil))) $b)))
+
+(rule infer/imp-ask
+  (read (ask-infer $e (ap "Imp" (cell $p (cell $q nil)))))
+  (make (ask-infer $e $p) (ask-infer $e $q)))
+(rule infer/imp-ret
+  (read (ask-infer $e (ap "Imp" (cell $p (cell $q nil))))
+        (val-infer $e $p (ap "Prop" nil))
+        (val-infer $e $q (ap "Prop" nil)))
+  (make (val-infer $e (ap "Imp" (cell $p (cell $q nil))) (ap "Prop" nil))))
+
+(rule infer/lam-ask
+  (read (ask-infer (env $d $l) (ap "Lam" (cell $a (cell (lam (@apply $b ^0)) nil)))))
+  (make (ask-tp-plain $l $a)
+        (ask-infer (env (s $d) (mbind (fv (lv $d)) $a $l)) (@apply $b (fv (lv $d))))))
+(rule infer/lam-ret
+  (read (ask-infer (env $d $l) (ap "Lam" (cell $a (cell (lam (@apply $b ^0)) nil))))
+        (ok-tp-plain $l $a)
+        (val-infer (env (s $d) (mbind (fv (lv $d)) $a $l)) (@apply $b (fv (lv $d))) $r))
+  (make (val-infer (env $d $l) (ap "Lam" (cell $a (cell (lam (@apply $b ^0)) nil)))
+                   (ap "Arr" (cell $a (cell $r nil))))))
+
+(rule infer/all-ask
+  (read (ask-infer (env $d $l) (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil)))))
+  (make (ask-tp-plain $l $a)
+        (ask-infer (env (s $d) (mbind (fv (lv $d)) $a $l)) (@apply $b (fv (lv $d))))))
+(rule infer/all-ret
+  (read (ask-infer (env $d $l) (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil))))
+        (ok-tp-plain $l $a)
+        (val-infer (env (s $d) (mbind (fv (lv $d)) $a $l)) (@apply $b (fv (lv $d))) (ap "Prop" nil)))
+  (make (val-infer (env $d $l) (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil))) (ap "Prop" nil))))
+
+; TypeApp: protected fragment requires f closed in term variables (strip-m)
+(rule infer/tapp-ask1
+  (read (ask-infer (env $d $l) (ap "TypeApp" (cell $f (cell $a nil)))))
+  (make (ask-tp-plain $l $a) (ask-stripm $l)))
+(rule infer/tapp-ask2
+  (read (ask-infer (env $d $l) (ap "TypeApp" (cell $f (cell $a nil))))
+        (ok-tp-plain $l $a) (val-stripm $l $l0))
+  (make (ask-infer (env $d $l0) $f)))
+(rule infer/tapp-ret
+  (read (ask-infer (env $d $l) (ap "TypeApp" (cell $f (cell $a nil))))
+        (ok-tp-plain $l $a) (val-stripm $l $l0)
+        (val-infer (env $d $l0) $f (ap "Forall" (cell (lam (@apply $t ^0)) nil))))
+  (make (val-infer (env $d $l) (ap "TypeApp" (cell $f (cell $a nil))) (@apply $t $a))))
+
+; TypeAll: protected fragment requires body closed in term variables (strip-m)
+(rule infer/tall-ask1
+  (read (ask-infer (env $d $l) (ap "TypeAll" (cell (lam (@apply $b ^0)) nil))))
+  (make (ask-stripm $l)))
+(rule infer/tall-ask2
+  (read (ask-infer (env $d $l) (ap "TypeAll" (cell (lam (@apply $b ^0)) nil)))
+        (val-stripm $l $l0))
+  (make (ask-infer (env (s $d) (tbind (fv (lv $d)) $l0)) (@apply $b (fv (lv $d))))))
+(rule infer/tall-ret
+  (read (ask-infer (env $d $l) (ap "TypeAll" (cell (lam (@apply $b ^0)) nil)))
+        (val-stripm $l $l0)
+        (val-infer (env (s $d) (tbind (fv (lv $d)) $l0)) (@apply $b (fv (lv $d))) (ap "Prop" nil)))
+  (make (val-infer (env $d $l) (ap "TypeAll" (cell (lam (@apply $b ^0)) nil)) (ap "Prop" nil))))
+
+; tm-check: bidirectional checking for definition bodies (handles outer TypeLam)
+(rule tmcheck/tlam-ask1
+  (read (ask-tmcheck (env $d $l) (ap "TypeLam" (cell (lam (@apply $b ^0)) nil))
+                                 (ap "Forall" (cell (lam (@apply $t ^0)) nil))))
+  (make (ask-stripm $l)))
+(rule tmcheck/tlam-ask2
+  (read (ask-tmcheck (env $d $l) (ap "TypeLam" (cell (lam (@apply $b ^0)) nil))
+                                 (ap "Forall" (cell (lam (@apply $t ^0)) nil)))
+        (val-stripm $l $l0))
+  (make (ask-tmcheck (env (s $d) (tbind (fv (lv $d)) $l0))
+                     (@apply $b (fv (lv $d)))
+                     (@apply $t (fv (lv $d))))))
+(rule tmcheck/tlam-ret
+  (read (ask-tmcheck (env $d $l) (ap "TypeLam" (cell (lam (@apply $b ^0)) nil))
+                                 (ap "Forall" (cell (lam (@apply $t ^0)) nil)))
+        (val-stripm $l $l0)
+        (ok-tmcheck (env (s $d) (tbind (fv (lv $d)) $l0))
+                    (@apply $b (fv (lv $d)))
+                    (@apply $t (fv (lv $d)))))
+  (make (ok-tmcheck (env $d $l) (ap "TypeLam" (cell (lam (@apply $b ^0)) nil))
+                                (ap "Forall" (cell (lam (@apply $t ^0)) nil)))))
+
+(rule tmcheck/infer-ap-ask
+  (read (ask-tmcheck $e (ap $c $xs) $t)) (check (/= $c "TypeLam"))
+  (make (ask-infer $e (ap $c $xs))))
+(rule tmcheck/infer-ap-ret
+  (read (ask-tmcheck $e (ap $c $xs) $t) (val-infer $e (ap $c $xs) $t))
+  (check (/= $c "TypeLam"))
+  (make (ok-tmcheck $e (ap $c $xs) $t)))
+
+(rule tmcheck/infer-fv-ask
+  (read (ask-tmcheck $e (fv $x) $t))
+  (make (ask-infer $e (fv $x))))
+(rule tmcheck/infer-fv-ret
+  (read (ask-tmcheck $e (fv $x) $t) (val-infer $e (fv $x) $t))
+  (make (ok-tmcheck $e (fv $x) $t)))
+
+(rule isprop/ask
+  (read (ask-isprop $e $p))
+  (make (ask-infer $e $p)))
+(rule isprop/ret
+  (read (ask-isprop $e $p) (val-infer $e $p (ap "Prop" nil)))
+  (make (ok-isprop $e $p)))
+
+; ============================================================================
+; 6. Beta-eta normal form check for definitions (is-nf with linear levels)
+; ============================================================================
+(rule nf/fv   (read (ask-nf $d (fv $x))) (make (ok-nf $d (fv $x))))
+(rule nf/prim (read (ask-nf $d (ap "Prim" $i))) (make (ok-nf $d (ap "Prim" $i))))
+(rule nf/name (read (ask-nf $d (ap "Named" $n))) (make (ok-nf $d (ap "Named" $n))))
+
+(rule nf/app-fv-ask
+  (read (ask-nf $d (ap "App" (cell (fv $x) (cell $y nil)))))
+  (make (ask-nf $d $y)))
+(rule nf/app-fv-ret
+  (read (ask-nf $d (ap "App" (cell (fv $x) (cell $y nil)))) (ok-nf $d $y))
+  (make (ok-nf $d (ap "App" (cell (fv $x) (cell $y nil))))))
+
+(rule nf/app-ap-ask
+  (read (ask-nf $d (ap "App" (cell (ap $c $xs) (cell $y nil)))))
+  (check (/= $c "Lam"))
+  (make (ask-nf $d (ap $c $xs)) (ask-nf $d $y)))
+(rule nf/app-ap-ret
+  (read (ask-nf $d (ap "App" (cell (ap $c $xs) (cell $y nil))))
+        (ok-nf $d (ap $c $xs)) (ok-nf $d $y))
+  (check (/= $c "Lam"))
+  (make (ok-nf $d (ap "App" (cell (ap $c $xs) (cell $y nil))))))
+
+(rule nf/tapp-fv
+  (read (ask-nf $d (ap "TypeApp" (cell (fv $x) (cell $a nil)))))
+  (make (ok-nf $d (ap "TypeApp" (cell (fv $x) (cell $a nil))))))
+(rule nf/tapp-ap-ask
+  (read (ask-nf $d (ap "TypeApp" (cell (ap $c $xs) (cell $a nil)))))
+  (check (/= $c "TypeLam"))
+  (make (ask-nf $d (ap $c $xs))))
+(rule nf/tapp-ap-ret
+  (read (ask-nf $d (ap "TypeApp" (cell (ap $c $xs) (cell $a nil)))) (ok-nf $d (ap $c $xs)))
+  (check (/= $c "TypeLam"))
+  (make (ok-nf $d (ap "TypeApp" (cell (ap $c $xs) (cell $a nil))))))
+
+(rule nf/imp-ask
+  (read (ask-nf $d (ap "Imp" (cell $p (cell $q nil)))))
+  (make (ask-nf $d $p) (ask-nf $d $q)))
+(rule nf/imp-ret
+  (read (ask-nf $d (ap "Imp" (cell $p (cell $q nil)))) (ok-nf $d $p) (ok-nf $d $q))
+  (make (ok-nf $d (ap "Imp" (cell $p (cell $q nil))))))
+
+(rule nf/all-ask
+  (read (ask-nf $d (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil)))))
+  (make (ask-nf (s $d) (@apply $b (fv (nlv $d))))))
+(rule nf/all-ret
+  (read (ask-nf $d (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil))))
+        (ok-nf (s $d) (@apply $b (fv (nlv $d)))))
+  (make (ok-nf $d (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil))))))
+
+(rule nf/tall-ask
+  (read (ask-nf $d (ap "TypeAll" (cell (lam (@apply $b ^0)) nil))))
+  (make (ask-nf (s $d) (@apply $b (fv (nlv $d))))))
+(rule nf/tall-ret
+  (read (ask-nf $d (ap "TypeAll" (cell (lam (@apply $b ^0)) nil)))
+        (ok-nf (s $d) (@apply $b (fv (nlv $d)))))
+  (make (ok-nf $d (ap "TypeAll" (cell (lam (@apply $b ^0)) nil)))))
+
+(rule nf/lam-ask
+  (read (ask-nf $d (ap "Lam" (cell $a (cell (lam (@apply $b ^0)) nil)))))
+  (make (ask-nf (s $d) (@apply $b (fv (nlv $d))))
+        (ask-noeta-lam (fv (nlv $d)) (@apply $b (fv (nlv $d))))))
+(rule nf/lam-ret
+  (read (ask-nf $d (ap "Lam" (cell $a (cell (lam (@apply $b ^0)) nil))))
+        (ok-nf (s $d) (@apply $b (fv (nlv $d))))
+        (ok-noeta-lam (fv (nlv $d)) (@apply $b (fv (nlv $d)))))
+  (make (ok-nf $d (ap "Lam" (cell $a (cell (lam (@apply $b ^0)) nil))))))
+
+(rule nf/tlam-ask
+  (read (ask-nf $d (ap "TypeLam" (cell (lam (@apply $b ^0)) nil))))
+  (make (ask-nf (s $d) (@apply $b (fv (nlv $d))))
+        (ask-noeta-tlam (fv (nlv $d)) (@apply $b (fv (nlv $d))))))
+(rule nf/tlam-ret
+  (read (ask-nf $d (ap "TypeLam" (cell (lam (@apply $b ^0)) nil)))
+        (ok-nf (s $d) (@apply $b (fv (nlv $d))))
+        (ok-noeta-tlam (fv (nlv $d)) (@apply $b (fv (nlv $d)))))
+  (make (ok-nf $d (ap "TypeLam" (cell (lam (@apply $b ^0)) nil)))))
+
+; Non-eta checks
+(rule noeta-lam/fv  (read (ask-noeta-lam $x (fv $y))) (make (ok-noeta-lam $x (fv $y))))
+(rule noeta-lam/ap  (read (ask-noeta-lam $x (ap $c $xs))) (check (/= $c "App")) (make (ok-noeta-lam $x (ap $c $xs))))
+(rule noeta-lam/arg (read (ask-noeta-lam $x (ap "App" (cell $f (cell $y nil))))) (check (/= $y $x))
+  (make (ok-noeta-lam $x (ap "App" (cell $f (cell $y nil))))))
+(rule noeta-lam/occ-ask
+  (read (ask-noeta-lam $x (ap "App" (cell $f (cell $x nil)))))
+  (make (ask-occ $x $f)))
+(rule noeta-lam/occ-ret
+  (read (ask-noeta-lam $x (ap "App" (cell $f (cell $x nil)))) (ok-occ $x $f))
+  (make (ok-noeta-lam $x (ap "App" (cell $f (cell $x nil))))))
+
+(rule noeta-tlam/fv  (read (ask-noeta-tlam $a (fv $y))) (make (ok-noeta-tlam $a (fv $y))))
+(rule noeta-tlam/ap  (read (ask-noeta-tlam $a (ap $c $xs))) (check (/= $c "TypeApp")) (make (ok-noeta-tlam $a (ap $c $xs))))
+(rule noeta-tlam/arg (read (ask-noeta-tlam $a (ap "TypeApp" (cell $f (cell $b nil))))) (check (/= $b $a))
+  (make (ok-noeta-tlam $a (ap "TypeApp" (cell $f (cell $b nil))))))
+(rule noeta-tlam/occ-ask
+  (read (ask-noeta-tlam $a (ap "TypeApp" (cell $f (cell $a nil)))))
+  (make (ask-occ $a $f)))
+(rule noeta-tlam/occ-ret
+  (read (ask-noeta-tlam $a (ap "TypeApp" (cell $f (cell $a nil)))) (ok-occ $a $f))
+  (make (ok-noeta-tlam $a (ap "TypeApp" (cell $f (cell $a nil))))))
+
+; Positive occurrence check (opening inner binders with fixed dummy (fv occ-dummy) != (fv (nlv d)))
+(rule occ/hit (read (ask-occ $x $x)) (make (ok-occ $x $x)))
+(rule occ/app-ask (read (ask-occ $x (ap "App" (cell $f (cell $y nil))))) (make (ask-occ $x $f) (ask-occ $x $y)))
+(rule occ/app-l (read (ask-occ $x (ap "App" (cell $f (cell $y nil)))) (ok-occ $x $f)) (make (ok-occ $x (ap "App" (cell $f (cell $y nil))))))
+(rule occ/app-r (read (ask-occ $x (ap "App" (cell $f (cell $y nil)))) (ok-occ $x $y)) (make (ok-occ $x (ap "App" (cell $f (cell $y nil))))))
+(rule occ/imp-ask (read (ask-occ $x (ap "Imp" (cell $p (cell $q nil))))) (make (ask-occ $x $p) (ask-occ $x $q)))
+(rule occ/imp-l (read (ask-occ $x (ap "Imp" (cell $p (cell $q nil)))) (ok-occ $x $p)) (make (ok-occ $x (ap "Imp" (cell $p (cell $q nil))))))
+(rule occ/imp-r (read (ask-occ $x (ap "Imp" (cell $p (cell $q nil)))) (ok-occ $x $q)) (make (ok-occ $x (ap "Imp" (cell $p (cell $q nil))))))
+(rule occ/arr-ask (read (ask-occ $x (ap "Arr" (cell $a (cell $b nil))))) (make (ask-occ $x $a) (ask-occ $x $b)))
+(rule occ/arr-l (read (ask-occ $x (ap "Arr" (cell $a (cell $b nil)))) (ok-occ $x $a)) (make (ok-occ $x (ap "Arr" (cell $a (cell $b nil))))))
+(rule occ/arr-r (read (ask-occ $x (ap "Arr" (cell $a (cell $b nil)))) (ok-occ $x $b)) (make (ok-occ $x (ap "Arr" (cell $a (cell $b nil))))))
+(rule occ/tapp-ask (read (ask-occ $x (ap "TypeApp" (cell $f (cell $a nil))))) (make (ask-occ $x $f) (ask-occ $x $a)))
+(rule occ/tapp-l (read (ask-occ $x (ap "TypeApp" (cell $f (cell $a nil)))) (ok-occ $x $f)) (make (ok-occ $x (ap "TypeApp" (cell $f (cell $a nil))))))
+(rule occ/tapp-r (read (ask-occ $x (ap "TypeApp" (cell $f (cell $a nil)))) (ok-occ $x $a)) (make (ok-occ $x (ap "TypeApp" (cell $f (cell $a nil))))))
+(rule occ/lam-ask (read (ask-occ $x (ap "Lam" (cell $a (cell (lam (@apply $b ^0)) nil)))))
+  (make (ask-occ $x $a) (ask-occ $x (@apply $b (fv occ-dummy)))))
+(rule occ/lam-a (read (ask-occ $x (ap "Lam" (cell $a (cell (lam (@apply $b ^0)) nil)))) (ok-occ $x $a))
+  (make (ok-occ $x (ap "Lam" (cell $a (cell (lam (@apply $b ^0)) nil))))))
+(rule occ/lam-b (read (ask-occ $x (ap "Lam" (cell $a (cell (lam (@apply $b ^0)) nil)))) (ok-occ $x (@apply $b (fv occ-dummy))))
+  (make (ok-occ $x (ap "Lam" (cell $a (cell (lam (@apply $b ^0)) nil))))))
+(rule occ/all-ask (read (ask-occ $x (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil)))))
+  (make (ask-occ $x $a) (ask-occ $x (@apply $b (fv occ-dummy)))))
+(rule occ/all-a (read (ask-occ $x (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil)))) (ok-occ $x $a))
+  (make (ok-occ $x (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil))))))
+(rule occ/all-b (read (ask-occ $x (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil)))) (ok-occ $x (@apply $b (fv occ-dummy))))
+  (make (ok-occ $x (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil))))))
+(rule occ/tlam-ask (read (ask-occ $x (ap "TypeLam" (cell (lam (@apply $b ^0)) nil))))
+  (make (ask-occ $x (@apply $b (fv occ-dummy)))))
+(rule occ/tlam-ret (read (ask-occ $x (ap "TypeLam" (cell (lam (@apply $b ^0)) nil))) (ok-occ $x (@apply $b (fv occ-dummy))))
+  (make (ok-occ $x (ap "TypeLam" (cell (lam (@apply $b ^0)) nil)))))
+(rule occ/tall-ask (read (ask-occ $x (ap "TypeAll" (cell (lam (@apply $b ^0)) nil))))
+  (make (ask-occ $x (@apply $b (fv occ-dummy)))))
+(rule occ/tall-ret (read (ask-occ $x (ap "TypeAll" (cell (lam (@apply $b ^0)) nil))) (ok-occ $x (@apply $b (fv occ-dummy))))
+  (make (ok-occ $x (ap "TypeAll" (cell (lam (@apply $b ^0)) nil)))))
+(rule occ/forall-ask (read (ask-occ $x (ap "Forall" (cell (lam (@apply $b ^0)) nil))))
+  (make (ask-occ $x (@apply $b (fv occ-dummy)))))
+(rule occ/forall-ret (read (ask-occ $x (ap "Forall" (cell (lam (@apply $b ^0)) nil))) (ok-occ $x (@apply $b (fv occ-dummy))))
+  (make (ok-occ $x (ap "Forall" (cell (lam (@apply $b ^0)) nil)))))
+
+; ============================================================================
+; 7. Bidirectional proof checking & complete proof inference (pf-check, pf-infer)
+; ============================================================================
+(rule pfc/tlam-ask1
+  (read (ask-pfc (env $d $l) $claim (pf "TypeLam" (lam (@apply $pf ^0)))))
+  (make (ask-puret $l) (wh-ask $claim)))
+(rule pfc/tlam-ask2
+  (read (ask-pfc (env $d $l) $claim (pf "TypeLam" (lam (@apply $pf ^0))))
+        (ok-puret $l)
+        (wh-res $claim (done (ap "TypeAll" (cell (lam (@apply $p ^0)) nil)))))
+  (make (ask-pfc (env (s $d) (tbind (fv (lv $d)) $l))
+                 (@apply $p (fv (lv $d)))
+                 (@apply $pf (fv (lv $d))))))
+(rule pfc/tlam-ret
+  (read (ask-pfc (env $d $l) $claim (pf "TypeLam" (lam (@apply $pf ^0))))
+        (ok-puret $l)
+        (wh-res $claim (done (ap "TypeAll" (cell (lam (@apply $p ^0)) nil))))
+        (ok-pfc (env (s $d) (tbind (fv (lv $d)) $l))
+                (@apply $p (fv (lv $d)))
+                (@apply $pf (fv (lv $d)))))
+  (make (ok-pfc (env $d $l) $claim (pf "TypeLam" (lam (@apply $pf ^0))))))
+
+(rule pfc/mlam-ask1
+  (read (ask-pfc (env $d $l) $claim (pf "TermLam" $a (lam (@apply $pf ^0)))))
+  (make (ask-tp-plain $l $a) (wh-ask $claim)))
+(rule pfc/mlam-ask2
+  (read (ask-pfc (env $d $l) $claim (pf "TermLam" $a (lam (@apply $pf ^0))))
+        (ok-tp-plain $l $a)
+        (wh-res $claim (done (ap "All" (cell $a (cell (lam (@apply $p ^0)) nil))))))
+  (make (ask-pfc (env (s $d) (mbind (fv (lv $d)) $a $l))
+                 (@apply $p (fv (lv $d)))
+                 (@apply $pf (fv (lv $d))))))
+(rule pfc/mlam-ret
+  (read (ask-pfc (env $d $l) $claim (pf "TermLam" $a (lam (@apply $pf ^0))))
+        (ok-tp-plain $l $a)
+        (wh-res $claim (done (ap "All" (cell $a (cell (lam (@apply $p ^0)) nil)))))
+        (ok-pfc (env (s $d) (mbind (fv (lv $d)) $a $l))
+                (@apply $p (fv (lv $d)))
+                (@apply $pf (fv (lv $d)))))
+  (make (ok-pfc (env $d $l) $claim (pf "TermLam" $a (lam (@apply $pf ^0))))))
+
+(rule pfc/plam-ask1
+  (read (ask-pfc (env $d $l) $claim (pf "ProofLam" $p1 (lam (@apply $pf ^0)))))
+  (make (ask-isprop (env $d $l) $p1) (wh-ask $claim)))
+(rule pfc/plam-ask2
+  (read (ask-pfc (env $d $l) $claim (pf "ProofLam" $p1 (lam (@apply $pf ^0))))
+        (ok-isprop (env $d $l) $p1)
+        (wh-res $claim (done (ap "Imp" (cell $p2 (cell $q nil))))))
+  (make (compare "Tm" $p1 $p2)
+        (ask-pfc (env (s $d) (hbind (hv $d) $p1 $l)) $q (@apply $pf (hv $d)))))
+(rule pfc/plam-ret
+  (read (ask-pfc (env $d $l) $claim (pf "ProofLam" $p1 (lam (@apply $pf ^0))))
+        (ok-isprop (env $d $l) $p1)
+        (wh-res $claim (done (ap "Imp" (cell $p2 (cell $q nil)))))
+        (compared "Tm" $p1 $p2 yes)
+        (ok-pfc (env (s $d) (hbind (hv $d) $p1 $l)) $q (@apply $pf (hv $d))))
+  (make (ok-pfc (env $d $l) $claim (pf "ProofLam" $p1 (lam (@apply $pf ^0))))))
+
+; pf-check switch to pf-infer + conversion for elim forms
+(rule pfc/elim-ask1
+  (read (ask-pfc $e $claim (pf $k $x)))
+  (check (/= $k "TypeLam"))
+  (make (ask-pfi $e (pf $k $x))))
+(rule pfc/elim-ask1-b
+  (read (ask-pfc $e $claim (pf $k $x $y)))
+  (check (/= $k "TermLam")) (check (/= $k "ProofLam"))
+  (make (ask-pfi $e (pf $k $x $y))))
+(rule pfc/elim-ask2
+  (read (ask-pfc $e $claim $pf) (val-pfi $e $pf $got))
+  (make (compare "Tm" $got $claim)))
+(rule pfc/elim-ret
+  (read (ask-pfc $e $claim $pf) (val-pfi $e $pf $got) (compared "Tm" $got $claim yes))
+  (make (ok-pfc $e $claim $pf)))
+
+; Complete pf-infer rules (all 8 proof constructors!)
+(rule pfi/hyp-ask
+  (read (ask-pfi (env $d $l) (pf "Hyp" $h)))
+  (make (ask-hctx $l $h)))
+(rule pfi/hyp-ret
+  (read (ask-pfi (env $d $l) (pf "Hyp" $h)) (val-hctx $l $h $p))
+  (make (val-pfi (env $d $l) (pf "Hyp" $h) $p)))
+
+(rule pfi/known
+  (read (ask-pfi $e (pf "Known" $n)) (known-prop $n $p))
+  (make (val-pfi $e (pf "Known" $n) $p)))
+
+(rule pfi/tmap-ask1
+  (read (ask-pfi $e (pf "TermApp" $pf $m)))
+  (make (ask-pfi $e $pf) (ask-infer $e $m)))
+(rule pfi/tmap-ask2
+  (read (ask-pfi $e (pf "TermApp" $pf $m)) (val-pfi $e $pf $pd))
+  (make (wh-ask $pd)))
+(rule pfi/tmap-ret
+  (read (ask-pfi $e (pf "TermApp" $pf $m))
+        (val-pfi $e $pf $pd)
+        (wh-res $pd (done (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil)))))
+        (val-infer $e $m $a))
+  (make (val-pfi $e (pf "TermApp" $pf $m) (@apply $b $m))))
+
+(rule pfi/pfap-ask1
+  (read (ask-pfi $e (pf "ProofApp" $pf $f)))
+  (make (ask-pfi $e $pf)))
+(rule pfi/pfap-ask2
+  (read (ask-pfi $e (pf "ProofApp" $pf $f)) (val-pfi $e $pf $pd))
+  (make (wh-ask $pd)))
+(rule pfi/pfap-ask3
+  (read (ask-pfi $e (pf "ProofApp" $pf $f))
+        (val-pfi $e $pf $pd)
+        (wh-res $pd (done (ap "Imp" (cell $p (cell $q nil))))))
+  (make (ask-pfc $e $p $f)))
+(rule pfi/pfap-ret
+  (read (ask-pfi $e (pf "ProofApp" $pf $f))
+        (val-pfi $e $pf $pd)
+        (wh-res $pd (done (ap "Imp" (cell $p (cell $q nil)))))
+        (ok-pfc $e $p $f))
+  (make (val-pfi $e (pf "ProofApp" $pf $f) $q)))
+
+(rule pfi/tpap-ask1
+  (read (ask-pfi (env $d $l) (pf "TypeApp" $pf $a)))
+  (make (ask-tp-plain $l $a) (ask-pfi (env $d $l) $pf)))
+(rule pfi/tpap-ask2
+  (read (ask-pfi (env $d $l) (pf "TypeApp" $pf $a)) (ok-tp-plain $l $a) (val-pfi (env $d $l) $pf $pd))
+  (make (wh-ask $pd)))
+(rule pfi/tpap-ret
+  (read (ask-pfi (env $d $l) (pf "TypeApp" $pf $a))
+        (ok-tp-plain $l $a)
+        (val-pfi (env $d $l) $pf $pd)
+        (wh-res $pd (done (ap "TypeAll" (cell (lam (@apply $b ^0)) nil)))))
+  (make (val-pfi (env $d $l) (pf "TypeApp" $pf $a) (@apply $b $a))))
+
+(rule pfi/plam-ask
+  (read (ask-pfi (env $d $l) (pf "ProofLam" $p (lam (@apply $pf ^0)))))
+  (make (ask-isprop (env $d $l) $p)
+        (ask-pfi (env (s $d) (hbind (hv $d) $p $l)) (@apply $pf (hv $d)))))
+(rule pfi/plam-ret
+  (read (ask-pfi (env $d $l) (pf "ProofLam" $p (lam (@apply $pf ^0))))
+        (ok-isprop (env $d $l) $p)
+        (val-pfi (env (s $d) (hbind (hv $d) $p $l)) (@apply $pf (hv $d)) $q))
+  (make (val-pfi (env $d $l) (pf "ProofLam" $p (lam (@apply $pf ^0)))
+                 (ap "Imp" (cell $p (cell $q nil))))))
+
+(rule pfi/mlam-ask1
+  (read (ask-pfi (env $d $l) (pf "TermLam" $a (lam (@apply $pf ^0)))))
+  (make (ask-tp-plain $l $a)
+        (ask-pfi (env (s $d) (mbind (fv (lv $d)) $a $l)) (@apply $pf (fv (lv $d))))))
+(rule pfi/mlam-ask2
+  (read (ask-pfi (env $d $l) (pf "TermLam" $a (lam (@apply $pf ^0))))
+        (ok-tp-plain $l $a)
+        (val-pfi (env (s $d) (mbind (fv (lv $d)) $a $l)) (@apply $pf (fv (lv $d))) $q))
+  (make (ask-abs (fv (lv $d)) ^0 $q)))
+(rule pfi/mlam-ret
+  (read (ask-pfi (env $d $l) (pf "TermLam" $a (lam (@apply $pf ^0))))
+        (ok-tp-plain $l $a)
+        (val-pfi (env (s $d) (mbind (fv (lv $d)) $a $l)) (@apply $pf (fv (lv $d))) $q)
+        (val-abs (fv (lv $d)) ^0 $q $q2))
+  (make (val-pfi (env $d $l) (pf "TermLam" $a (lam (@apply $pf ^0)))
+                 (ap "All" (cell $a (cell (lam (@text $q2)) nil))))))
+
+(rule pfi/tlam-ask1
+  (read (ask-pfi (env $d $l) (pf "TypeLam" (lam (@apply $pf ^0)))))
+  (make (ask-puret $l)))
+(rule pfi/tlam-ask2
+  (read (ask-pfi (env $d $l) (pf "TypeLam" (lam (@apply $pf ^0))))
+        (ok-puret $l))
+  (make (ask-pfi (env (s $d) (tbind (fv (lv $d)) $l)) (@apply $pf (fv (lv $d))))))
+(rule pfi/tlam-ask3
+  (read (ask-pfi (env $d $l) (pf "TypeLam" (lam (@apply $pf ^0))))
+        (ok-puret $l)
+        (val-pfi (env (s $d) (tbind (fv (lv $d)) $l)) (@apply $pf (fv (lv $d))) $q))
+  (make (ask-abs (fv (lv $d)) ^0 $q)))
+(rule pfi/tlam-ret
+  (read (ask-pfi (env $d $l) (pf "TypeLam" (lam (@apply $pf ^0))))
+        (ok-puret $l)
+        (val-pfi (env (s $d) (tbind (fv (lv $d)) $l)) (@apply $pf (fv (lv $d))) $q)
+        (val-abs (fv (lv $d)) ^0 $q $q2))
+  (make (val-pfi (env $d $l) (pf "TypeLam" (lam (@apply $pf ^0)))
+                 (ap "TypeAll" (cell (lam (@text $q2)) nil)))))
+
+; ============================================================================
+; 8. Transitive dependencies (pf-collect + 2 Datalog rules)
+; ============================================================================
+(rule dep/known  (read (pf-collect $t (pf "Known" $k))) (make (pf-uses $t $k)))
+(rule dep/tmap   (read (pf-collect $t (pf "TermApp" $d $m))) (make (pf-collect $t $d)))
+(rule dep/pfap   (read (pf-collect $t (pf "ProofApp" $d $f))) (make (pf-collect $t $d) (pf-collect $t $f)))
+(rule dep/tpap   (read (pf-collect $t (pf "TypeApp" $d $a))) (make (pf-collect $t $d)))
+(rule dep/plam   (read (pf-collect $t (pf "ProofLam" $p (lam (@apply $d ^0))))) (make (pf-collect $t (@apply $d (hv dep)))))
+(rule dep/mlam   (read (pf-collect $t (pf "TermLam" $a (lam (@apply $d ^0))))) (make (pf-collect $t (@apply $d (fv dep)))))
+(rule dep/tlam   (read (pf-collect $t (pf "TypeLam" (lam (@apply $d ^0))))) (make (pf-collect $t (@apply $d (fv dep)))))
+
+(rule dep/ax-step   (read (pf-uses $t $k) (known-dep-ax $k $ax))  (make (known-dep-ax $t $ax)))
+(rule dep/hole-step (read (pf-uses $t $k) (known-dep-hole $k $h)) (make (known-dep-hole $t $h)))
+
+; ============================================================================
+; 9. Freshness, definition acyclicity, and sequential theory admission
+; ============================================================================
+(rule notin/nil (read (ask-notin $n nil)) (make (ok-notin $n nil)))
+(rule notin/ask (read (ask-notin $n (cell $m $r))) (check (/= $n $m)) (make (ask-notin $n $r)))
+(rule notin/ret (read (ask-notin $n (cell $m $r)) (ok-notin $n $r)) (check (/= $n $m))
+  (make (ok-notin $n (cell $m $r))))
+
+; Acyclicity check for realizing a parameter
+(rule noreach/fv   (read (ask-noreach $n (fv $x))) (make (ok-noreach $n (fv $x))))
+(rule noreach/prim (read (ask-noreach $n (ap "Prim" $i))) (make (ok-noreach $n (ap "Prim" $i))))
+(rule noreach/param
+  (read (ask-noreach $n (ap "Named" (cell $m nil))) (entry (ap "Named" (cell $m nil)) none))
+  (check (/= $n $m))
+  (make (ok-noreach $n (ap "Named" (cell $m nil)))))
+(rule noreach/def-ask
+  (read (ask-noreach $n (ap "Named" (cell $m nil))) (entry (ap "Named" (cell $m nil)) (body $rk $b)))
+  (check (/= $n $m))
+  (make (ask-noreach $n $b)))
+(rule noreach/def-ret
+  (read (ask-noreach $n (ap "Named" (cell $m nil))) (entry (ap "Named" (cell $m nil)) (body $rk $b))
+        (ok-noreach $n $b))
+  (check (/= $n $m))
+  (make (ok-noreach $n (ap "Named" (cell $m nil)))))
+(rule noreach/app-ask (read (ask-noreach $n (ap "App" (cell $f (cell $x nil)))))
+  (make (ask-noreach $n $f) (ask-noreach $n $x)))
+(rule noreach/app-ret (read (ask-noreach $n (ap "App" (cell $f (cell $x nil))))
+                            (ok-noreach $n $f) (ok-noreach $n $x))
+  (make (ok-noreach $n (ap "App" (cell $f (cell $x nil))))))
+(rule noreach/imp-ask (read (ask-noreach $n (ap "Imp" (cell $p (cell $q nil)))))
+  (make (ask-noreach $n $p) (ask-noreach $n $q)))
+(rule noreach/imp-ret (read (ask-noreach $n (ap "Imp" (cell $p (cell $q nil))))
+                            (ok-noreach $n $p) (ok-noreach $n $q))
+  (make (ok-noreach $n (ap "Imp" (cell $p (cell $q nil))))))
+(rule noreach/tapp-ask (read (ask-noreach $n (ap "TypeApp" (cell $f (cell $a nil)))))
+  (make (ask-noreach $n $f)))
+(rule noreach/tapp-ret (read (ask-noreach $n (ap "TypeApp" (cell $f (cell $a nil)))) (ok-noreach $n $f))
+  (make (ok-noreach $n (ap "TypeApp" (cell $f (cell $a nil))))))
+(rule noreach/lam-ask (read (ask-noreach $n (ap "Lam" (cell $a (cell (lam (@apply $b ^0)) nil)))))
+  (make (ask-noreach $n (@apply $b (fv nr-dummy)))))
+(rule noreach/lam-ret (read (ask-noreach $n (ap "Lam" (cell $a (cell (lam (@apply $b ^0)) nil))))
+                            (ok-noreach $n (@apply $b (fv nr-dummy))))
+  (make (ok-noreach $n (ap "Lam" (cell $a (cell (lam (@apply $b ^0)) nil))))))
+(rule noreach/all-ask (read (ask-noreach $n (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil)))))
+  (make (ask-noreach $n (@apply $b (fv nr-dummy)))))
+(rule noreach/all-ret (read (ask-noreach $n (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil))))
+                            (ok-noreach $n (@apply $b (fv nr-dummy))))
+  (make (ok-noreach $n (ap "All" (cell $a (cell (lam (@apply $b ^0)) nil))))))
+(rule noreach/tlam-ask (read (ask-noreach $n (ap "TypeLam" (cell (lam (@apply $b ^0)) nil))))
+  (make (ask-noreach $n (@apply $b (fv nr-dummy)))))
+(rule noreach/tlam-ret (read (ask-noreach $n (ap "TypeLam" (cell (lam (@apply $b ^0)) nil)))
+                             (ok-noreach $n (@apply $b (fv nr-dummy))))
+  (make (ok-noreach $n (ap "TypeLam" (cell (lam (@apply $b ^0)) nil)))))
+(rule noreach/tall-ask (read (ask-noreach $n (ap "TypeAll" (cell (lam (@apply $b ^0)) nil))))
+  (make (ask-noreach $n (@apply $b (fv nr-dummy)))))
+(rule noreach/tall-ret (read (ask-noreach $n (ap "TypeAll" (cell (lam (@apply $b ^0)) nil)))
+                             (ok-noreach $n (@apply $b (fv nr-dummy))))
+  (make (ok-noreach $n (ap "TypeAll" (cell (lam (@apply $b ^0)) nil)))))
+
+; Sequential admission steps: single live (adm-state K TERM_SEEN KNOWN_SEEN) taken on advance
+(rule adm/param-ask
+  (read (adm-state $k $ts $ks) (adm-param $k $next $n $a))
+  (make (ask-notin $n $ts) (ask-tp-poly (env z nil) $a)))
+(rule adm/param-ok
+  (take (adm-state $k $ts $ks))
+  (read (adm-param $k $next $n $a)
+        (sel-param $n $a) (ok-notin $n $ts) (ok-tp-poly (env z nil) $a))
+  (make (term-type $n $a)
+        (entry (ap "Named" (cell $n nil)) none)
+        (admitted $k $n)
+        (adm-state $next (cell $n $ts) $ks)))
+
+(rule adm/def-ask
+  (read (adm-state $k $ts $ks) (adm-def $k $next $n $a $b))
+  (make (ask-notin $n $ts) (ask-tp-poly (env z nil) $a) (ask-nf z $b) (ask-tmcheck (env z nil) $b $a)))
+(rule adm/def-ok
+  (take (adm-state $k $ts $ks))
+  (read (adm-def $k $next $n $a $b)
+        (ok-notin $n $ts) (ok-tp-poly (env z nil) $a) (ok-nf z $b) (ok-tmcheck (env z nil) $b $a))
+  (make (term-type $n $a)
+        (holds "defined" $k (cell $n (cell $b nil)))
+        (admitted $k $n)
+        (adm-state $next (cell $n $ts) $ks)))
+
+(rule adm/realize-ask
+  (read (adm-state $k $ts $ks) (adm-realize $k $next $n $a $b)
+        (term-type $n $a) (entry (ap "Named" (cell $n nil)) none) (identity $n $a $b))
+  (make (ask-tp-poly (env z nil) $a) (ask-nf z $b) (ask-tmcheck (env z nil) $b $a) (ask-noreach $n $b)))
+(rule adm/realize-ok
+  (take (adm-state $k $ts $ks) (entry (ap "Named" (cell $n nil)) none))
+  (read (adm-realize $k $next $n $a $b)
+        (term-type $n $a) (identity $n $a $b)
+        (ok-tp-poly (env z nil) $a) (ok-nf z $b) (ok-tmcheck (env z nil) $b $a) (ok-noreach $n $b))
+  (make (holds "defined" $k (cell $n (cell $b nil)))
+        (admitted $k $n)
+        (adm-state $next $ts $ks)))
+
+(rule adm/axiom-ask
+  (read (adm-state $k $ts $ks) (adm-axiom $k $next $n $p))
+  (make (ask-notin $n $ks) (ask-isprop (env z nil) $p)))
+(rule adm/axiom-ok
+  (take (adm-state $k $ts $ks))
+  (read (adm-axiom $k $next $n $p)
+        (sel-known $n $p) (ok-notin $n $ks) (ok-isprop (env z nil) $p))
+  (make (known-prop $n $p)
+        (known-auth $n axiom)
+        (known-dep-ax $n $n)
+        (admitted $k $n)
+        (adm-state $next $ts (cell $n $ks))))
+
+(rule adm/hole-ask
+  (read (adm-state $k $ts $ks) (adm-hole $k $next $n $p))
+  (make (ask-notin $n $ks) (ask-isprop (env z nil) $p)))
+(rule adm/hole-ok
+  (take (adm-state $k $ts $ks))
+  (read (adm-hole $k $next $n $p)
+        (ok-notin $n $ks) (ok-isprop (env z nil) $p))
+  (make (known-prop $n $p)
+        (known-auth $n hole)
+        (known-dep-hole $n $n)
+        (admitted $k $n)
+        (adm-state $next $ts (cell $n $ks))))
+
+(rule adm/thm-ask
+  (read (adm-state $k $ts $ks) (adm-thm $k $next $n $p $pf))
+  (make (ask-notin $n $ks) (ask-isprop (env z nil) $p) (ask-pfc (env z nil) $p $pf)))
+(rule adm/thm-ok
+  (take (adm-state $k $ts $ks))
+  (read (adm-thm $k $next $n $p $pf)
+        (ok-notin $n $ks) (ok-isprop (env z nil) $p) (ok-pfc (env z nil) $p $pf))
+  (make (known-prop $n $p)
+        (known-auth $n thm)
+        (pf-collect $n $pf)
+        (admitted $k $n)
+        (adm-state $next $ts (cell $n $ks))))

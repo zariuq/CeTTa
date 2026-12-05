@@ -7,7 +7,7 @@ from test_parser_artifacts_v1 import run, run_file, prime_built
 from test_composable_syntax_v1 import form, lets, text
 from test_lbnf_values_v1 import headed
 from gslt2parse_schema_v1 import Symbol
-from test_module_values_v1 import rows, reader_load
+from test_module_values_v1 import entries, reader_load
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -19,13 +19,13 @@ def handoff_example(binary, output, language):
     assert len(records) == 1, (language, records)
     extended, term, admission, steps, rules = records[0][1:]
     assert headed(extended, "ModuleExtendedLanguageV1", 2), extended
-    assert len(rows(extended[2])) == 2, extended
+    assert len(entries(extended[2])) == 2, extended
     assert term == (Symbol("NatAdd"), (Symbol("NatZ"),), (Symbol("NatS"), (Symbol("NatZ"),))), term
     assert admission == (Symbol("LangDef:TermAdmitted"),), admission
     assert headed(steps, "LangDef:ContextualTermResults", 2), steps
     assert steps[1] == Symbol("LangDef:ContextComplete"), steps
     assert steps[2][1] == (Symbol("NatS"), (Symbol("NatZ"),)), steps
-    assert headed(rules, "ModuleRewriteRulesV1", 2) and len(rows(rules[2])) == 2, rules
+    assert headed(rules, "ModuleRewriteRulesV1", 2) and len(entries(rules[2])) == 2, rules
     print(f"ModuleHandoffExampleSummary {language} 1 0")
 
 
@@ -127,16 +127,16 @@ def controls(binary, reader, output, language):
     assert result["both"] == result["over-same"], result
     assert result["both"] == result["over-different"], result
     assert result["foreign-notes"][1] == result["notes-core"], result
-    assert rows(result["foreign-notes"][2]) == rows(result["both"][2])[:1], result
+    assert entries(result["foreign-notes"][2]) == entries(result["both"][2])[:1], result
     for key in ("over-malformed", "over-malformed-wire"):
         assert headed(result[key], "ModuleRefusedV1", 3), (key, result[key])
         assert result[key][1] == Symbol("malformed-layer-base"), (key, result[key])
     assert headed(result["over-conflict"], "ModuleRefusedV1", 3), result
     assert result["over-conflict"][1] == Symbol("layer-origin-conflict"), result
     assert headed(result["both"], "ModuleExtendedLanguageV1", 2), result
-    assert len(rows(result["both"][2])) == 2, result
-    assert rows(result["note-fields"]) == [(Symbol("SourceNote"),)], result
-    assert rows(result["hint-fields"]) == [(Symbol("SearchDepth"),)], result
+    assert len(entries(result["both"][2])) == 2, result
+    assert entries(result["note-fields"]) == [(Symbol("SourceNote"),)], result
+    assert entries(result["hint-fields"]) == [(Symbol("SearchDepth"),)], result
     for key in ("wrong-field", "conflict", "mismatch", "missing", "law-layer"):
         assert headed(result[key], "ModuleRefusedV1", 3), (key, result[key])
     assert result["conflict"][1] == Symbol("layer-origin-conflict"), result
@@ -153,8 +153,8 @@ def controls(binary, reader, output, language):
     assert rewritten[1] == Symbol("LangDef:ContextComplete"), rewritten
     assert headed(rewritten[2], "LangDef:ContextualTermResult", 2) and \
         rewritten[2][1] == (Symbol("NatS"), (Symbol("NatZ"),)), rewritten
-    fields = rows(result["duplicate-fields"][2])[0][4]
-    assert rows(fields) == [(Symbol("SourceNote"),)] * 2, result
+    fields = entries(result["duplicate-fields"][2])[0][4]
+    assert entries(fields) == [(Symbol("SourceNote"),)] * 2, result
     hostile = ('(= (SourceNote) host-note)\n(= (SearchDepth) host-hint)\n'
                '(= (ModuleLayerV1 $k $s $c $d) host-layer)\n'
                '(= (ModuleExtendedLanguageV1 $c $l) host-language)\n')

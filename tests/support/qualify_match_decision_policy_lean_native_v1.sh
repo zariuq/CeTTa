@@ -121,7 +121,7 @@ require_case changed 'qualification follows a changed authored outcome after reg
 
 copy_case reordered
 # The answer-stream codec requires sorted input. Permute the already framed
-# result rows instead, where the semantic check explicitly permits reordering.
+# result atoms instead, where the semantic check explicitly permits reordering.
 # This fixture mutation only accepts the emitter's three-line fact layout;
 # the unchanged Lean source decoder still checks the resulting structured data.
 awk '
@@ -139,6 +139,6 @@ $0 == "  ))" {
 }
 { print }
 ' "$result" > "$evidence/reordered/$result"
-cmp -s "$result" "$evidence/reordered/$result" && fail 'row-order mutation did not apply'
+cmp -s "$result" "$evidence/reordered/$result" && fail 'atom-order mutation did not apply'
 require_case reordered 'table emission order is not mistaken for source occurrence multiplicity'
 printf '(MatchDecisionPolicyLeanNativeV1Summary %s 0)\n' "$checks"

@@ -23,7 +23,7 @@ from check_ic_search import check_controls
 from check_source_codec import reference, text_arg
 
 
-CORPORA = {'list-combinator', 'term-row', 'tensor-postings'}
+CORPORA = {'list-combinator', 'term-atom', 'tensor-postings'}
 
 
 def canonical_source(text):

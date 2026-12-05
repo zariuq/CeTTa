@@ -1,0 +1,14 @@
+Module NonDescendingRequest {
+  Theory Context() {
+    Types { Term; }
+    Terms {
+      "Ok" . |- "ok" : Term;
+      "Wrap" . x:Term |- "wrap" x : Term;
+    }
+    Equations {}
+    Rewrites {
+      Again : if "Wrap"(x) ~> y then "Wrap"(x) ~> y;
+    }
+  }
+  theory Context()
+}

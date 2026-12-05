@@ -1,0 +1,20 @@
+import "RecursiveValues.module" as data
+
+Module PublicationOrder {
+  Theory Race() {
+    data.Data() Terms {
+      "Race" . |- "race" : Term;
+      "Unequal" . |- "unequal" : Term;
+    } Rewrites {
+      DeepFirst : "Race" ~> "Envelope"("Envelope"("Ok", "Ok"), "Ok");
+      WideSecond : "Race" ~> "Pair"("Ok", "Ok");
+      DeepBeforeLeaf : "Unequal" ~> "Envelope"("Envelope"("Ok", "Ok"), "Ok");
+      LeafSecond : "Unequal" ~> "Ok";
+    }
+  }
+  Strategy Publish for Race {
+    Value { Ok; Envelope(Value, _); Pair(Value, Value); }
+    Eval { seq Envelope(payload); seq Pair(left, right); }
+  }
+  theory Race()
+}

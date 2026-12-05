@@ -11,8 +11,8 @@
 !(bind! &template-existence-space (new-space))
 !(add-atom &template-existence-space (key a))
 
-; A computed empty template suppresses the matching row.  Existence of the
-; row alone therefore cannot decide collapse emptiness.
+; A computed empty template suppresses the matching atom.  Existence of the
+; atom alone therefore cannot decide collapse emptiness.
 !(== ()
      (collapse
        (once
@@ -28,14 +28,14 @@
          (match &template-existence-space (value $item) $item))))
 
 ; Translation-time value authority is not enough when the resolved value is
-; the empty expression: the matching row emits no visible answer.
+; the empty expression: the matching atom emits no visible answer.
 (= (resolved-empty-template $Space $Pattern $Template)
    (== () (collapse (once (match $Space $Pattern $Template)))))
 !(resolved-empty-template
     &template-existence-space (key a) ())
 
 ; match reads a pattern headed by `,` as the conjunction of its parts, so a
-; ground one is no atom to look up: (, a b) has its row when a and b are
+; ground one is no atom to look up: (, a b) has its atom when a and b are
 ; stored, though (, a b) itself is not.
 !(bind! &connective-existence-space (new-space))
 !(add-atom &connective-existence-space a)

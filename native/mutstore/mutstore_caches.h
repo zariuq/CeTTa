@@ -24,7 +24,7 @@ typedef struct {
 
 /* A write site's cache: the step its last write took from the shape it saw,
  * `from` (NULL for no key yet).  `to` NULL: the key held at `slot`, its
- * value replaced; else the key appended, the shape becoming `to`, the row
+ * value replaced; else the key appended, the shape becoming `to`, the atom
  * holding `orig`, the key as the heap keeps it. */
 typedef struct {
     uint32_t store_gen;

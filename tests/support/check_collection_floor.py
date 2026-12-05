@@ -4,13 +4,13 @@
 Usage: check_collection_floor.py CETTA_BINARY
 
 A reclaiming universe's first collection waits for the floor's entries
-made, whatever its rows released; record bytes make a collection due as
+made, whatever its atoms released; record bytes make a collection due as
 entries do; and an eager universe collects from the machine's own safe
 points, on programs far below the floor.  Each program runs under
 CETTA_TERM_UNIVERSE_COLLECTION_TRACE=1, which reports every collection, and
 its answers must not depend on the pacing:
 
-  a program that adds 6,000 rows and removes them, 10,000-odd entries,
+  a program that adds 6,000 atoms and removes them, 10,000-odd entries,
   collects nothing by default, collects under reclaim-every and with the
   entry floor at 0, and answers alike under all three;
   a program whose statements hold 8 MB of strings in a few hundred entries
@@ -23,9 +23,9 @@ import sys
 import tempfile
 
 DRAIN = """!(bind! &d (new-space))
-(= (fill $n) (if (> $n 0) (let $u (add-atom &d (row $n)) (fill (- $n 1))) done))
+(= (fill $n) (if (> $n 0) (let $u (add-atom &d (atom $n)) (fill (- $n 1))) done))
 !(fill 6000)
-!(size-atom (collapse (match &d (row $x) (remove-atom &d (row $x)))))
+!(size-atom (collapse (match &d (atom $x) (remove-atom &d (atom $x)))))
 !(size-atom (collapse (get-atoms &d)))
 """
 

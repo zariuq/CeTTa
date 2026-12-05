@@ -2,7 +2,7 @@
 ; Use --profile extended in HE or PeTTa. The caller owns the space and
 ; serializes its mutations until the step completes. This library has no
 ; priority scheduler, deletion sinks, or concurrent publication protocol.
-; Keys select the first matching directive in the dialect's row order;
+; Keys select the first matching directive in the dialect's atom order;
 ; use unique keys when the selection must be independent of that order.
 ;
 ; A selected exec is data, including the patterns and templates it contains.
@@ -19,7 +19,7 @@
          (let $_ (add-atom-nodup $pending $head)
             (exec:emit $pending $tail)))))
 (= (exec:publish $facts $pending)
-   (collapse (match $pending $row (add-atom-nodup $facts $row))))
+   (collapse (match $pending $atom (add-atom-nodup $facts $atom))))
 
 ; All input matches complete into a private proposal space. The selected exec
 ; remains visible to its own input query, and is consumed before publication.

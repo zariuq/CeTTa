@@ -22,6 +22,17 @@
 ; a bag where the consumer takes every answer.  A take removes the copies the
 ; firing takes: stored atoms that are the taken atom, the same or the same but
 ; for the names of its variables, and no atom it only unifies with.
+; A firing's takes and makes commit together.  A take remove-atom would
+; refuse, or a make add-atom would refuse (a sealed head, a static atom, a
+; name the space may not spell), is refused before the firing takes
+; anything: the firing raises the refusal and the store is unchanged, every
+; occurrence in its position, so a later `once` chooses as it would have.  A
+; failure no check can foresee (an allocation as an atom is removed or added)
+; puts back the atoms the firing took, after the atoms that stayed.  An atom
+; the space does not take back, or a made atom the destination does not give
+; up, is never dropped silently: the firing then raises (Error TEMPLATE
+; (TransformUndoIncomplete CAUSE (lost (SPACE ATOM COPIES) ...) (left (SPACE
+; ATOM COPIES) ...))), CAUSE the error it met.
 ; When a take or destination transform supplies once's result, once selects
 ; its first successful firing and then seeks an answer in that firing's
 ; instances. A returned call or an identity let forwards the demand. When

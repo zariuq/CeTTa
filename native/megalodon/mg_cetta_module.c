@@ -2529,7 +2529,9 @@ static bool op_check_document(const Call *c) {
                 return raise_kind(c, "MegalodonMalformed", "unknown aby-mode (gslt, diff, native-oracle)");
         } else if (strcmp(name, "kernel-mode") == 0 && text_arg(o->expr.elems[1], val, sizeof val)) {
             if (!mg_kernel_mode_parse_value(val, &j.options.kernel_mode))
-                return raise_kind(c, "MegalodonMalformed", "unknown kernel-mode (compiled, tcalc-binder, paper, diff, native-oracle)");
+                return raise_kind(c, "MegalodonMalformed", "unknown kernel-mode (compiled, tcalc-binder, paper)");
+            if (mg_kernel_mode_conflicts_checked(j.options.kernel_mode))
+                return raise_kind(c, "MegalodonMalformed", "cannot combine kernel-mode tcalc-binder/paper with active kernel.mg checked or fast route");
         } else {
             return invalid(c, usage);
         }

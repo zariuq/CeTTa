@@ -1,0 +1,142 @@
+{- Dedukti's source syntax: the .dk files read by Dedukti 2.7 (commit 0b67dab),
+   whose grammar is parsing/menhir_parser.mly and whose tokens are
+   parsing/lexer.mll.  One production here for each alternative there, in the
+   same order; the labels name the alternatives.  Menhir's %inline definibility
+   is written out as five declaration rows, so that the grammar is LALR(1).
+
+     nat : Type.                         a declaration
+     def plus : nat -> nat -> nat.       a definable symbol
+     [n] plus 0 n --> n                  rewrite rules, one line ended by "."
+     [m, n] plus (S m) n --> S (plus m n).
+     def two := S (S 0).                 a definition (thm: an opaque one)
+     #EVAL plus two two.                 commands
+     #ASSERT plus two 0 == two.
+
+   Tokens, as Dedukti's lexer cuts them (longest match; on a tie the earlier
+   rule, so the fixed spellings win over identifiers):
+     an identifier is a run of ASCII letters, digits and _!?'+*~&^@=$%/<|-\>,
+     so a->b is one identifier and an arrow needs spaces around it;
+     A.b is a qualified identifier (a module name, a dot, an identifier);
+     {|any text on one line|} is an identifier too, alone or qualified;
+     (; ... ;) is a comment.
+   Two lexical features of Dedukti are not stated here yet, because a
+   module's token layer has no form for them: comments nested inside
+   comments, and pragmas (# followed by any text up to a dot and a blank). -}
+Module DkSyntax {
+  Theory Lexical() {
+    Empty Terms {
+      comment "(;" ";)" ;
+      token DkId (["abcdefghijklm"] | ["nopqrstuvwxyz"] | ["ABCDEFGHIJKLM"] | ["NOPQRSTUVWXYZ"] | digit
+                  | ["_!?'+*~&^@"] | ["=$%/<|-\\>"])+ ;
+      token DkQid (lower | upper | digit | '_')+ '.' (lower | upper | digit | ["_!?'+*~&^@"] | ["=$%/<|-\\>"])+ ;
+      token DkSid '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' ;
+      token DkQSid (["abcdefghijklm"] | ["nopqrstuvwxyz"] | ["ABCDEFGHIJKLM"] | ["NOPQRSTUVWXYZ"] | digit | '_')+
+                   '.' '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' ;
+      token DkSidQ '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' '.'
+                   (["abcdefghijklm"] | ["nopqrstuvwxyz"] | ["ABCDEFGHIJKLM"] | ["NOPQRSTUVWXYZ"] | digit
+                   | ["_!?'+*~&^@"] | ["=$%/<|-\\>"])+ ;
+      token DkSidQSid '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' '.'
+                      '{' '|' ((char - ["|\n"]) | ('|'+ (char - ["|}\n"])))* '|'+ '}' ;
+    }
+  }
+  Theory Lines(lex: Lexical) {
+    lex Terms {
+      DkFileLines . DkFile ::= [DkLine] ;
+      terminator DkLine "" ;
+
+      DkLineRules     . DkLine ::= [DkRule] "." ;
+      DkLineDef       . DkLine ::= "def" DkIdent [DkParam] DkOfType ":=" DkTerm "." ;
+      DkLineThm       . DkLine ::= "thm" DkIdent [DkParam] DkOfType ":=" DkTerm "." ;
+      DkLineDecl       . DkLine ::= DkIdent [DkParam] ":" DkTerm "." ;
+      DkLineDeclInj    . DkLine ::= "injective" DkIdent [DkParam] ":" DkTerm "." ;
+      DkLineDeclPrv    . DkLine ::= "private" DkIdent [DkParam] ":" DkTerm "." ;
+      DkLineDeclPrvInj . DkLine ::= "private" "injective" DkIdent [DkParam] ":" DkTerm "." ;
+      DkLineDeclDef    . DkLine ::= "def" DkIdent [DkParam] ":" DkTerm "." ;
+      DkLineDefAc     . DkLine ::= "defac" DkIdent "[" DkTerm "]" "." ;
+      DkLinePrvDefAc  . DkLine ::= "private" "defac" DkIdent "[" DkTerm "]" "." ;
+      DkLineDefAcu    . DkLine ::= "defacu" DkIdent "[" DkTerm "," DkTerm "]" "." ;
+      DkLinePrvDefAcu . DkLine ::= "private" "defacu" DkIdent "[" DkTerm "," DkTerm "]" "." ;
+      DkLineEval      . DkLine ::= "#EVAL" DkTerm "." ;
+      DkLineEvalCfg   . DkLine ::= "#EVAL" DkConfig DkTerm "." ;
+      DkLineInfer     . DkLine ::= "#INFER" DkTerm "." ;
+      DkLineInferCfg  . DkLine ::= "#INFER" DkConfig DkTerm "." ;
+      DkLineCheck     . DkLine ::= DkCheckWord DkATerm ":" DkTerm "." ;
+      DkLineConvert   . DkLine ::= DkCheckWord DkATerm "==" DkTerm "." ;
+      DkLinePrint     . DkLine ::= "#PRINT" String "." ;
+      DkLineGdt       . DkLine ::= "#GDT" DkName "." ;
+      DkLineName      . DkLine ::= "#NAME" DkIdent "." ;
+      DkLineRequire   . DkLine ::= DkRequireWord DkIdent "." ;
+
+      DkCheck       . DkCheckWord ::= "#CHECK" ;
+      DkCheckNot    . DkCheckWord ::= "#CHECKNOT" ;
+      DkAssert      . DkCheckWord ::= "#ASSERT" ;
+      DkAssertWord  . DkCheckWord ::= "assert" ;
+      DkAssertNot   . DkCheckWord ::= "#ASSERTNOT" ;
+      DkRequire     . DkRequireWord ::= "#REQUIRE" ;
+      DkRequireWord . DkRequireWord ::= "require" ;
+
+      DkConfigIds . DkConfig ::= "[" [DkIdent] "]" ;
+      separator nonempty DkIdent "," ;
+
+      DkNoType . DkOfType ::= ;
+      DkType   . DkOfType ::= ":" DkTerm ;
+
+      DkParamDecl . DkParam ::= "(" DkIdent ":" DkTerm ")" ;
+      terminator DkParam "" ;
+    }
+  }
+  Theory Rules(lex: Lexical) {
+    lex Terms {
+      DkRuleAnon  . DkRule ::= "[" [DkContextDecl] "]" DkTopPattern "-->" DkTerm ;
+      DkRuleNamed . DkRule ::= "{" DkName "}" "[" [DkContextDecl] "]" DkTopPattern "-->" DkTerm ;
+      separator nonempty DkRule "" ;
+
+      DkContextTyped . DkContextDecl ::= DkIdent ":" DkTerm ;
+      DkContextBare  . DkContextDecl ::= DkIdent ;
+      separator DkContextDecl "," ;
+
+      DkTopHead   . DkTopPattern ::= DkName [DkPatternWp] ;
+      DkTopParens . DkTopPattern ::= "(" DkTopPattern ")" [DkPatternWp] ;
+      terminator DkPatternWp "" ;
+
+      DkPatName      . DkPatternWp ::= DkName ;
+      DkPatCondition . DkPatternWp ::= "{" DkTerm "}" ;
+      DkPatParens    . DkPatternWp ::= "(" DkPattern ")" ;
+
+      DkPatLambda . DkPattern ::= DkIdent "=>" DkPattern ;
+      DkPatApp    . DkPattern ::= DkPatternWp [DkPatternWp] ;
+    }
+  }
+  Theory TermForms(lex: Lexical) {
+    lex Terms {
+      DkSQid   . DkSTerm ::= DkQualified ;
+      DkSId    . DkSTerm ::= DkIdent ;
+      DkSParen . DkSTerm ::= "(" DkTerm ")" ;
+      DkSType  . DkSTerm ::= "Type" ;
+
+      DkApp . DkATerm ::= DkSTerm [DkSTerm] ;
+      terminator DkSTerm "" ;
+
+      DkTermA        . DkTerm ::= DkATerm ;
+      DkPiNamed      . DkTerm ::= DkIdent ":" DkATerm "->" DkTerm ;
+      DkPiNamedParen . DkTerm ::= "(" DkIdent ":" DkATerm ")" "->" DkTerm ;
+      DkArrow        . DkTerm ::= DkATerm "->" DkTerm ;
+      DkLam          . DkTerm ::= DkIdent "=>" DkTerm ;
+      DkLamTyped     . DkTerm ::= DkIdent ":" DkATerm "=>" DkTerm ;
+      DkLet          . DkTerm ::= "(" DkIdent ":" DkATerm ":=" DkATerm ")" "=>" DkTerm ;
+
+      DkIdPlain . DkIdent ::= DkId ;
+      DkIdSid   . DkIdent ::= DkSid ;
+      DkQualPlain . DkQualified ::= DkQid ;
+      DkQualSid   . DkQualified ::= DkQSid ;
+      DkQualSidQ  . DkQualified ::= DkSidQ ;
+      DkQualSidQSid . DkQualified ::= DkSidQSid ;
+      DkNameId  . DkName ::= DkIdent ;
+      DkNameQid . DkName ::= DkQualified ;
+    }
+  }
+  Theory Syntax() {
+    let lex = Lexical() in ({ Lines(lex) \/ Rules(lex) \/ TermForms(lex) })
+  }
+  theory Syntax()
+}

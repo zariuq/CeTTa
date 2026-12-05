@@ -78,7 +78,7 @@ static Atom *answer_tail(CettaLibraryContext *context, Arena *arena, TmAnswers *
     tail->local_frames = backing->local_frames;
     tail->local_frame_count = backing->local_frame_count;
     tail->ordered = true;
-    /* This bank header is a read-only slice. The backing owner frees the rows. */
+    /* This bank header is a read-only slice. The backing owner frees the records. */
     tail->bank.items = source->bank.items + 1;
     tail->bank.len = source->bank.len - 1;
     return publish_answers(context, arena, tail);
@@ -104,15 +104,15 @@ static bool private_variable(const TmAnswers *answers, VarId id) {
 
 /* A closed answer can erase solved, closed assignments made entirely in its
  * private frames. Captured assignments and residual equations remain data. */
-static int plain_row(Arena *arena, const TmAnswers *answers, const AnswerRecord *row) {
-    if (atom_has_vars(row->result) || row->bindings.eq_len ||
-        bindings_prime_present(&row->bindings) || variant_instance_present(&row->variant))
+static int plain_record(Arena *arena, const TmAnswers *answers, const AnswerRecord *record) {
+    if (atom_has_vars(record->result) || record->bindings.eq_len ||
+        bindings_prime_present(&record->bindings) || variant_instance_present(&record->variant))
         return 0;
-    BindingsIterator iterator = {.bindings = &row->bindings};
+    BindingsIterator iterator = {.bindings = &record->bindings};
     Binding binding;
     while (bindings_iterator_next(&iterator, &binding)) {
         if (!private_variable(answers, binding.var_id)) return 0;
-        Atom *image = bindings_apply_value(&row->bindings, arena, binding.value);
+        Atom *image = bindings_apply_value(&record->bindings, arena, binding.value);
         if (!image) return -1;
         if (atom_has_vars(image)) return 0;
     }
@@ -141,8 +141,8 @@ bool tm_answers_project(CettaLibraryContext *context, Arena *arena, SymbolId hea
         reason = "ExpectedAnswerSequence";
     } else if (list || tuple) {
         for (CettaIndex i = 0; i < count; ++i) {
-            const AnswerRecord *row = answer_bank_get(&answers->bank, i);
-            int plain = plain_row(arena, answers, row);
+            const AnswerRecord *record = answer_bank_get(&answers->bank, i);
+            int plain = plain_record(arena, answers, record);
             if (plain < 0) return true;
             if (!plain) {
                 reason = "ConstrainedAnswerProjection";
@@ -150,11 +150,11 @@ bool tm_answers_project(CettaLibraryContext *context, Arena *arena, SymbolId hea
             }
         }
         if (!reason && count <= SIZE_MAX / sizeof(Atom *)) {
-            Atom **rows = count ? arena_alloc(arena, (size_t)count * sizeof *rows) : NULL;
-            if (count && !rows) return true;
+            Atom **atoms = count ? arena_alloc(arena, (size_t)count * sizeof *atoms) : NULL;
+            if (count && !atoms) return true;
             for (CettaIndex i = 0; i < count; ++i)
-                rows[i] = answer_bank_get(&answers->bank, i)->result;
-            value = list ? atom_list(arena, rows, count) : atom_expr(arena, rows, count);
+                atoms[i] = answer_bank_get(&answers->bank, i)->result;
+            value = list ? atom_list(arena, atoms, count) : atom_expr(arena, atoms, count);
         }
     } else {
         int64_t position = 0;
@@ -195,15 +195,15 @@ static Atom *order_record_key(Arena *arena, TmOrderKey *key, const AnswerRecord 
 static Atom *order_nested_key(Arena *arena, TmOrderKey *outer, const TmAnswers *answers) {
     CettaCount count = answers->bank.len;
     if (count > SIZE_MAX / sizeof(Atom *)) return NULL;
-    Atom **rows = count ? arena_alloc(arena, count * sizeof *rows) : NULL;
-    if (count && !rows) return NULL;
+    Atom **atoms = count ? arena_alloc(arena, count * sizeof *atoms) : NULL;
+    if (count && !atoms) return NULL;
     for (CettaIndex i = 0; i < count; ++i) {
         TmOrderKey key = {.context = outer->context, .answers = answers,
             .outer = outer, .unorderable = outer->unorderable, .depth = outer->depth + 1};
-        rows[i] = order_record_key(arena, &key, answer_bank_get(&answers->bank, i));
-        if (!rows[i]) return NULL;
+        atoms[i] = order_record_key(arena, &key, answer_bank_get(&answers->bank, i));
+        if (!atoms[i]) return NULL;
     }
-    Atom *contents = atom_expr(arena, rows, count);
+    Atom *contents = atom_expr(arena, atoms, count);
     if (contents && !answers->ordered)
         contents = cetta_term_msort_structural(arena, contents);
     if (!contents) return NULL;
@@ -299,7 +299,7 @@ static bool order_key_node(Arena *arena, Atom *source, Atom **view, bool *comple
             if (!private_variable(scope->answers, source->var_id)) continue;
             *view = cetta_var_map_lookup(&scope->slots, source->var_id);
             *complete = true;
-            /* A capture with no occurrence in its enclosing row needs a
+            /* A capture with no occurrence in its enclosing record needs a
              * joint scope for canonical ordering of the nested bags. */
             if (!*view) *key->unorderable = true;
             return *view != NULL;
@@ -328,7 +328,7 @@ static bool order_key_node(Arena *arena, Atom *source, Atom **view, bool *comple
 
 /* The binding image presents assignments and residual equalities as lists.
  * In the key they are conjunctions. Orient the symmetric equations, then
- * sort each list. The original row and its binding image remain intact. */
+ * sort each list. The original record and its binding image remain intact. */
 static Atom *order_knowledge_key(Arena *arena, Atom *image) {
     Atom *assignments = image->expr.elems[1];
     Atom *residuals = image->expr.elems[2];

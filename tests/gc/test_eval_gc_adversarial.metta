@@ -33,12 +33,12 @@
   (gc-open-tail $who 80)
   ((open-result $same)))
 
-(adv-row left alpha)
-(adv-row right beta)
+(adv-atom left alpha)
+(adv-atom right beta)
 
 (= (gc-open-match-after-tail $n)
    (if (== $n 0)
-       (match &self (adv-row $k $v) (out $k $v))
+       (match &self (adv-atom $k $v) (out $k $v))
        (let $dead (gc-payload $n)
          (gc-open-match-after-tail (- $n 1)))))
 
@@ -48,7 +48,7 @@
 
 (= (gc-closed-collapse-after-tail $n)
    (if (== $n 0)
-       (collapse (match &self (adv-row $k $v) (out $k $v)))
+       (collapse (match &self (adv-atom $k $v) (out $k $v)))
        (let $dead (gc-payload $n)
          (gc-closed-collapse-after-tail (- $n 1)))))
 

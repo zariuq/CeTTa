@@ -7699,7 +7699,7 @@
       "path": "tests/test_bigint_arithmetic_regression.metta",
       "upstream": {
         "bytes": 756,
-        "head": "Traceback (most recent call last):\n  File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"/home/zar/miniconda3",
+        "head": "Traceback (most recent call last):\n  File \"bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"",
         "observations": [
           {
             "kind": "line",
@@ -7707,7 +7707,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>"
+            "value": "File \"bin/metta\", line 6, in <module>"
           },
           {
             "kind": "line",
@@ -7719,7 +7719,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main"
+            "value": "File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main"
           },
           {
             "kind": "line",
@@ -7731,7 +7731,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run"
+            "value": "File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run"
           },
           {
             "kind": "line",
@@ -7739,7 +7739,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 224, in _run_check_for_error"
+            "value": "File \"lib/python3.12/site-packages/hyperon/runner.py\", line 224, in _run_check_for_error"
           },
           {
             "kind": "line",
@@ -7789,7 +7789,7 @@
       "path": "tests/test_bigint_fib100_regression.metta",
       "upstream": {
         "bytes": 758,
-        "head": "Traceback (most recent call last):\n  File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"/home/zar/miniconda3",
+        "head": "Traceback (most recent call last):\n  File \"bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"",
         "observations": [
           {
             "kind": "line",
@@ -7797,7 +7797,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>"
+            "value": "File \"bin/metta\", line 6, in <module>"
           },
           {
             "kind": "line",
@@ -7809,7 +7809,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main"
+            "value": "File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main"
           },
           {
             "kind": "line",
@@ -7821,7 +7821,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run"
+            "value": "File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run"
           },
           {
             "kind": "line",
@@ -7829,7 +7829,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 224, in _run_check_for_error"
+            "value": "File \"lib/python3.12/site-packages/hyperon/runner.py\", line 224, in _run_check_for_error"
           },
           {
             "kind": "line",
@@ -7888,7 +7888,7 @@
       "path": "tests/test_bigint_print_regression.metta",
       "upstream": {
         "bytes": 758,
-        "head": "Traceback (most recent call last):\n  File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"/home/zar/miniconda3",
+        "head": "Traceback (most recent call last):\n  File \"bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"",
         "observations": [
           {
             "kind": "line",
@@ -7896,7 +7896,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>"
+            "value": "File \"bin/metta\", line 6, in <module>"
           },
           {
             "kind": "line",
@@ -7908,7 +7908,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main"
+            "value": "File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main"
           },
           {
             "kind": "line",
@@ -7920,7 +7920,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run"
+            "value": "File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run"
           },
           {
             "kind": "line",
@@ -7928,7 +7928,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 224, in _run_check_for_error"
+            "value": "File \"lib/python3.12/site-packages/hyperon/runner.py\", line 224, in _run_check_for_error"
           },
           {
             "kind": "line",
@@ -7996,7 +7996,7 @@
       "path": "tests/test_bigint_storage_match_regression.metta",
       "upstream": {
         "bytes": 758,
-        "head": "Traceback (most recent call last):\n  File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"/home/zar/miniconda3",
+        "head": "Traceback (most recent call last):\n  File \"bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"",
         "observations": [
           {
             "kind": "line",
@@ -8004,7 +8004,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>"
+            "value": "File \"bin/metta\", line 6, in <module>"
           },
           {
             "kind": "line",
@@ -8016,7 +8016,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main"
+            "value": "File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main"
           },
           {
             "kind": "line",
@@ -8028,7 +8028,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run"
+            "value": "File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run"
           },
           {
             "kind": "line",
@@ -8036,7 +8036,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 224, in _run_check_for_error"
+            "value": "File \"lib/python3.12/site-packages/hyperon/runner.py\", line 224, in _run_check_for_error"
           },
           {
             "kind": "line",
@@ -19481,7 +19481,7 @@
       "path": "tests/test_integer_overflow_regression.metta",
       "upstream": {
         "bytes": 756,
-        "head": "Traceback (most recent call last):\n  File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"/home/zar/miniconda3",
+        "head": "Traceback (most recent call last):\n  File \"bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"",
         "observations": [
           {
             "kind": "line",
@@ -19489,7 +19489,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>"
+            "value": "File \"bin/metta\", line 6, in <module>"
           },
           {
             "kind": "line",
@@ -19501,7 +19501,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main"
+            "value": "File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main"
           },
           {
             "kind": "line",
@@ -19513,7 +19513,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run"
+            "value": "File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run"
           },
           {
             "kind": "line",
@@ -19521,7 +19521,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 224, in _run_check_for_error"
+            "value": "File \"lib/python3.12/site-packages/hyperon/runner.py\", line 224, in _run_check_for_error"
           },
           {
             "kind": "line",
@@ -28426,7 +28426,7 @@
       "path": "tests/test_rational_default_division_regression.metta",
       "upstream": {
         "bytes": 764,
-        "head": "Traceback (most recent call last):\n  File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"/home/zar/miniconda3",
+        "head": "Traceback (most recent call last):\n  File \"bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"",
         "observations": [
           {
             "kind": "line",
@@ -28434,7 +28434,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>"
+            "value": "File \"bin/metta\", line 6, in <module>"
           },
           {
             "kind": "line",
@@ -28446,7 +28446,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main"
+            "value": "File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main"
           },
           {
             "kind": "line",
@@ -28458,7 +28458,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run"
+            "value": "File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run"
           },
           {
             "kind": "line",
@@ -28466,7 +28466,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 224, in _run_check_for_error"
+            "value": "File \"lib/python3.12/site-packages/hyperon/runner.py\", line 224, in _run_check_for_error"
           },
           {
             "kind": "line",
@@ -28750,7 +28750,7 @@
       "path": "tests/test_rational_prefer_regression.metta",
       "upstream": {
         "bytes": 764,
-        "head": "Traceback (most recent call last):\n  File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"/home/zar/miniconda3",
+        "head": "Traceback (most recent call last):\n  File \"bin/metta\", line 6, in <module>\n    sys.exit(main())\n             ^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main\n    for result in metta.run(program):\n                  ^^^^^^^^^^^^^^^^^^\n  File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run\n    self._run_check_for_error()\n  File \"",
         "observations": [
           {
             "kind": "line",
@@ -28758,7 +28758,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/bin/metta\", line 6, in <module>"
+            "value": "File \"bin/metta\", line 6, in <module>"
           },
           {
             "kind": "line",
@@ -28770,7 +28770,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main"
+            "value": "File \"lib/python3.12/site-packages/hyperon/metta.py\", line 35, in main"
           },
           {
             "kind": "line",
@@ -28782,7 +28782,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run"
+            "value": "File \"lib/python3.12/site-packages/hyperon/runner.py\", line 210, in run"
           },
           {
             "kind": "line",
@@ -28790,7 +28790,7 @@
           },
           {
             "kind": "line",
-            "value": "File \"/home/zar/miniconda3/envs/hyperon/lib/python3.12/site-packages/hyperon/runner.py\", line 224, in _run_check_for_error"
+            "value": "File \"lib/python3.12/site-packages/hyperon/runner.py\", line 224, in _run_check_for_error"
           },
           {
             "kind": "line",
@@ -38232,7 +38232,7 @@
     "builds": "main",
     "lanes": "test,test-heavy,test-backend-dedicated,test-profiles,test-import-modes",
     "limit": 0,
-    "manifest": "/home/zar/claude/hyperon/cetta-dtt-prime/tests/test_manifest.tsv",
+    "manifest": "tests/test_manifest.tsv",
     "space_engines": "native",
     "targets": "golden",
     "timeout_seconds": 10
@@ -38247,5 +38247,5 @@
     "upstream-timeout": 4,
     "upstream_runnable": 364
   },
-  "upstream": "/home/zar/miniconda3/envs/hyperon/bin/metta"
+  "upstream": "bin/metta"
 }

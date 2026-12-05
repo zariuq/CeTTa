@@ -14,14 +14,14 @@
  *   - vec  : a dense mutable vector of atoms (a list)
  *   - omap : an insertion-ordered keyed container (a dict): a map space of
  *            CeTTa's space interface (space.h, SPACE_KIND_MAP, policy
- *            replace) whose rows are (KEY ORIGINAL VALUE), KEY the key's
+ *            replace) whose atoms are (KEY ORIGINAL VALUE), KEY the key's
  *            canonical form and ORIGINAL the key the container saw first
- *   - rec  : a record of named fields: a map space of rows (FIELD VALUE)
+ *   - rec  : a record of named fields: a map space of atoms (FIELD VALUE)
  *   - cell : one mutable atom
  *
  * The heap reads and writes its keyed containers by key, so it keeps their
- * rows in the slots of a map (space_map.h, the keyed engine) in one term
- * universe the heap owns: a write stores the row's parts, and containers of
+ * atoms in the slots of a map (space_map.h, the keyed engine) in one term
+ * universe the heap owns: a write stores the atom's parts, and containers of
  * the same named keys share one shape.  A container observed as a space
  * (mutstore_container_space) is a map space from then on, read and written
  * through the space interface.  An atom read from a container is stable for
@@ -145,13 +145,13 @@ size_t mutstore_gc_collect_ex(CettaMutStore *st,
                               const SymbolId *ref_heads, size_t n_ref_heads,
                               const SymbolId *ref_rec_fields, size_t n_ref_rec_fields);
 
-/* The heap as rows, in DST:
+/* The heap as atoms, in DST:
  *   (heap NEXT-ID ((NAME VALUE) ...) (OBJECT ...))
  * an OBJECT one of (ID vec (ITEM ...)), (ID omap ((KEY ORIGINAL VALUE) ...)),
  * (ID rec ((FIELD VALUE) ...)), (ID cell (VALUE)), ascending by id, each
- * container's rows in their order: what a reader that keeps its heap in
+ * container's atoms in their order: what a reader that keeps its heap in
  * spaces builds it from.  NULL when memory runs out. */
-Atom *mutstore_rows(Arena *dst, CettaMutStore *st);
+Atom *mutstore_atoms(Arena *dst, CettaMutStore *st);
 
 /* The binary snapshot (CMST v1): the atoms as a DAG, the roots, the
  * objects; a keyed container as its entries in order; then, when the heap

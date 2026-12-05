@@ -198,25 +198,25 @@ bool cetta_re_v1_compile_selected(CettaReCompilerV1 *c, Arena *arena, Atom *patt
     if (!count) return fault(error, size, "invalid instruction graph size");
     CettaPreparedUnaryIndexV1 addresses = {0};
     CettaReInstructionV1 *ops = calloc(count, sizeof(*ops));
-    Atom **rows = calloc(count, sizeof(*rows));
+    Atom **atoms = calloc(count, sizeof(*atoms));
     CettaReRangeV1 *classes = NULL; uint32_t class_len = 0, class_cap = 0, groups = 1u, entry = 0;
     uint32_t *ranks = NULL, *levels = NULL; CettaReFoldPairV1 *folds = NULL;
     uint32_t fold_len = 0; bool look = false, unicode_fold = false, lowercase_fold = false, ok = false;
-    if (!ops || !rows) goto done;
+    if (!ops || !atoms) goto done;
     for (uint32_t i = 0; i < count; ++i, list = list->expr.elems[2]) {
-        Atom *row = list->expr.elems[1]; rows[i] = row;
-        if (!row || row->kind != ATOM_EXPR || row->expr.len < 2u ||
-            !cpui_bind(&addresses, row->expr.elems[1], i)) goto done;
+        Atom *atom = list->expr.elems[1]; atoms[i] = atom;
+        if (!atom || atom->kind != ATOM_EXPR || atom->expr.len < 2u ||
+            !cpui_bind(&addresses, atom->expr.elems[1], i)) goto done;
     }
-    if (!atom_is_symbol(list, "LNil") || !cpui_row(&addresses, result->expr.elems[1], &entry)) goto done;
+    if (!atom_is_symbol(list, "LNil") || !cpui_entry(&addresses, result->expr.elems[1], &entry)) goto done;
     for (uint32_t i = 0; i < count; ++i) {
-        Atom *row = rows[i]; CettaReInstructionV1 *op = &ops[i]; Atom *target = NULL;
-        if (form(row, "re:match", 1u)) op->opcode = CETTA_RE_V1_MATCH;
-        else if (form(row, "re:fail", 1u)) op->opcode = CETTA_RE_V1_FAIL;
-        else if (form(row, "re:jump", 2u)) { op->opcode = CETTA_RE_V1_JUMP; target = row->expr.elems[2]; }
-        else if (form(row, "re:char", 3u)) {
-            op->opcode = CETTA_RE_V1_CHAR; target = row->expr.elems[3];
-            if (!number(row->expr.elems[2], &op->argument)) {
+        Atom *atom = atoms[i]; CettaReInstructionV1 *op = &ops[i]; Atom *target = NULL;
+        if (form(atom, "re:match", 1u)) op->opcode = CETTA_RE_V1_MATCH;
+        else if (form(atom, "re:fail", 1u)) op->opcode = CETTA_RE_V1_FAIL;
+        else if (form(atom, "re:jump", 2u)) { op->opcode = CETTA_RE_V1_JUMP; target = atom->expr.elems[2]; }
+        else if (form(atom, "re:char", 3u)) {
+            op->opcode = CETTA_RE_V1_CHAR; target = atom->expr.elems[3];
+            if (!number(atom->expr.elems[2], &op->argument)) {
                 if (status) *status = CETTA_DETERMINISTIC_EQUATION_V1_NO_RULE;
                 fault(error, size, "scalar payload needs a canonical bounded numeric interpretation"); goto done;
             }
@@ -224,34 +224,34 @@ bool cetta_re_v1_compile_selected(CettaReCompilerV1 *c, Arena *arena, Atom *patt
                 if (status) *status = CETTA_DETERMINISTIC_EQUATION_V1_NO_RULE;
                 fault(error, size, "literal needs a character interpretation outside the code points"); goto done;
             }
-        } else if (form(row, "re:any-at", 2u)) { op->opcode = CETTA_RE_V1_ANY; target = row->expr.elems[2]; }
-        else if (form(row, "re:class-at", 3u)) {
-            op->opcode = CETTA_RE_V1_CLASS; target = row->expr.elems[3]; op->argument = class_len;
-            if (!ranges(row->expr.elems[2], &classes, &class_len, &class_cap)) goto done;
+        } else if (form(atom, "re:any-at", 2u)) { op->opcode = CETTA_RE_V1_ANY; target = atom->expr.elems[2]; }
+        else if (form(atom, "re:class-at", 3u)) {
+            op->opcode = CETTA_RE_V1_CLASS; target = atom->expr.elems[3]; op->argument = class_len;
+            if (!ranges(atom->expr.elems[2], &classes, &class_len, &class_cap)) goto done;
             op->second = class_len - op->argument;
-        } else if (form(row, "re:split", 3u)) {
-            op->opcode = CETTA_RE_V1_SPLIT; target = row->expr.elems[2];
-            if (!cpui_row(&addresses, row->expr.elems[3], &op->second)) goto done;
-        } else if (form(row, "re:save", 4u)) {
-            uint32_t group = 0; op->opcode = CETTA_RE_V1_SAVE; target = row->expr.elems[4];
-            if (!number(row->expr.elems[2], &group) || !group || group >= UINT32_MAX / 2u) {
+        } else if (form(atom, "re:split", 3u)) {
+            op->opcode = CETTA_RE_V1_SPLIT; target = atom->expr.elems[2];
+            if (!cpui_entry(&addresses, atom->expr.elems[3], &op->second)) goto done;
+        } else if (form(atom, "re:save", 4u)) {
+            uint32_t group = 0; op->opcode = CETTA_RE_V1_SAVE; target = atom->expr.elems[4];
+            if (!number(atom->expr.elems[2], &group) || !group || group >= UINT32_MAX / 2u) {
                 if (status) *status = CETTA_DETERMINISTIC_EQUATION_V1_NO_RULE;
                 fault(error, size, "capture identity needs an explicit register layout"); goto done;
             }
-            if (!atom_is_symbol(row->expr.elems[3], "Start") && !atom_is_symbol(row->expr.elems[3], "End")) goto done;
-            op->argument = group * 2u + (atom_is_symbol(row->expr.elems[3], "End") ? 1u : 0u);
+            if (!atom_is_symbol(atom->expr.elems[3], "Start") && !atom_is_symbol(atom->expr.elems[3], "End")) goto done;
+            op->argument = group * 2u + (atom_is_symbol(atom->expr.elems[3], "End") ? 1u : 0u);
             if (group >= groups) groups = group + 1u;
-        } else if (form(row, "re:backref-at", 4u)) {
-            op->opcode = CETTA_RE_V1_BACKREF; target = row->expr.elems[4];
-            if (!number(row->expr.elems[2], &op->argument)) goto done;
-            Atom *comparison = row->expr.elems[3];
+        } else if (form(atom, "re:backref-at", 4u)) {
+            op->opcode = CETTA_RE_V1_BACKREF; target = atom->expr.elems[4];
+            if (!number(atom->expr.elems[2], &op->argument)) goto done;
+            Atom *comparison = atom->expr.elems[3];
             if (atom_is_symbol(comparison, "Exact")) op->second = 0u;
             else if (atom_is_symbol(comparison, "AsciiFold")) op->second = 1u;
             else if (atom_is_symbol(comparison, "UnicodeFold")) { op->second = 2u; unicode_fold = true; }
             else if (atom_is_symbol(comparison, "LowercaseFold")) { op->second = 2u; lowercase_fold = true; }
             else goto done;
-        } else if (form(row, "re:look-at", 4u)) {
-            Atom *kind = row->expr.elems[3]; target = row->expr.elems[4]; look = true;
+        } else if (form(atom, "re:look-at", 4u)) {
+            Atom *kind = atom->expr.elems[3]; target = atom->expr.elems[4]; look = true;
             bool atomic = atom_is_symbol(kind, "Atomic");
             bool ahead = atomic || atom_is_symbol(kind, "Ahead") || atom_is_symbol(kind, "NotAhead");
             bool behind = atom_is_symbol(kind, "Behind") || atom_is_symbol(kind, "NotBehind") ||
@@ -262,22 +262,22 @@ bool cetta_re_v1_compile_selected(CettaReCompilerV1 *c, Arena *arena, Atom *patt
                 atom_is_symbol(kind, "ReverseNotBehind") ? 1u : 0u) |
                 (atom_is_symbol(kind, "ReverseBehind") || atom_is_symbol(kind, "ReverseNotBehind") ? 2u : 0u) |
                 (atomic ? 4u : 0u);
-            if (!cpui_row(&addresses, row->expr.elems[2], &op->second)) goto done;
-        } else if (form(row, "re:group-at", 4u)) {
+            if (!cpui_entry(&addresses, atom->expr.elems[2], &op->second)) goto done;
+        } else if (form(atom, "re:group-at", 4u)) {
             /* (re:group-at AT GROUP YES NO): YES when GROUP has participated, else NO */
-            op->opcode = CETTA_RE_V1_GROUP_EXISTS; target = row->expr.elems[3];
-            if (!number(row->expr.elems[2], &op->argument) || !op->argument) {
+            op->opcode = CETTA_RE_V1_GROUP_EXISTS; target = atom->expr.elems[3];
+            if (!number(atom->expr.elems[2], &op->argument) || !op->argument) {
                 if (status) *status = CETTA_DETERMINISTIC_EQUATION_V1_NO_RULE;
                 fault(error, size, "a group condition needs a positive group"); goto done;
             }
-            if (!cpui_row(&addresses, row->expr.elems[4], &op->second)) goto done;
-        } else if (form(row, "re:assert-at", 3u)) {
+            if (!cpui_entry(&addresses, atom->expr.elems[4], &op->second)) goto done;
+        } else if (form(atom, "re:assert-at", 3u)) {
             static const char *names[] = {"text-start", "text-end", "line-start", "line-end", "word-boundary", "not-word-boundary",
                 "ascii-word-boundary", "not-ascii-word-boundary"};
-            op->opcode = CETTA_RE_V1_ASSERT; target = row->expr.elems[3];
+            op->opcode = CETTA_RE_V1_ASSERT; target = atom->expr.elems[3];
             const uint32_t assertion_count = (uint32_t)(sizeof(names) / sizeof(*names));
             op->argument = assertion_count;
-            Atom *name = row->expr.elems[2];
+            Atom *name = atom->expr.elems[2];
             for (uint32_t j = 0; j < assertion_count; ++j)
                 if (name->kind == ATOM_GROUNDED && name->ground.gkind == GV_STRING &&
                     atom_string_len(name) == strlen(names[j]) && !memcmp(name->ground.sval, names[j], strlen(names[j])))
@@ -287,7 +287,7 @@ bool cetta_re_v1_compile_selected(CettaReCompilerV1 *c, Arena *arena, Atom *patt
                 fault(error, size, "assertion payload needs its declared interpretation"); goto done;
             }
         } else goto done;
-        if (target && !cpui_row(&addresses, target, &op->next)) goto done;
+        if (target && !cpui_entry(&addresses, target, &op->next)) goto done;
     }
     if (declared_groups) { if (groups > declared_groups || source_groups > declared_groups) goto done; groups = declared_groups; }
     else if (source_groups > groups) groups = source_groups;
@@ -307,7 +307,7 @@ bool cetta_re_v1_compile_selected(CettaReCompilerV1 *c, Arena *arena, Atom *patt
             if (levels[i] > maximum) maximum = levels[i];
         }
         for (size_t i = 0; i < addresses.len; ++i)
-            if (addresses.nodes[i].row != UINT32_MAX) ranks[addresses.nodes[i].row] = maximum - levels[i];
+            if (addresses.nodes[i].entry_index != UINT32_MAX) ranks[addresses.nodes[i].entry_index] = maximum - levels[i];
     }
     if (unicode_fold && lowercase_fold) {
         if (status) *status = CETTA_DETERMINISTIC_EQUATION_V1_NO_RULE;
@@ -343,10 +343,10 @@ bool cetta_re_v1_compile_selected(CettaReCompilerV1 *c, Arena *arena, Atom *patt
         .fold_pairs = folds, .fold_pair_len = fold_len, .backtracking = backtracking};
     ok = cetta_re_v1_program(&spec, out, error, size);
 done:
-    if (!ok && (!ops || !rows || addresses.unavailable)) {
+    if (!ok && (!ops || !atoms || addresses.unavailable)) {
         if (status) *status = CETTA_DETERMINISTIC_EQUATION_V1_RESOURCE_LIMIT;
         fault(error, size, "instruction address storage allocation or capacity exhausted");
     }
     if (!ok && error && size && !error[0]) fault(error, size, "malformed authored instruction graph");
-    cpui_free(&addresses); free(ops); free(rows); free(classes); free(ranks); free(levels); free(folds); return ok;
+    cpui_free(&addresses); free(ops); free(atoms); free(classes); free(ranks); free(levels); free(folds); return ok;
 }

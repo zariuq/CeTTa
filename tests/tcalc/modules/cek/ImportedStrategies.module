@@ -1,0 +1,7 @@
+import "LocalStrategies.module" as base
+Module ImportedStrategies {
+  Strategy ImportedCBN for base.Lambda {
+    Value { Lam(_); Ok; } Eval { seq App(function); }
+  }
+  theory base.Lambda()
+}

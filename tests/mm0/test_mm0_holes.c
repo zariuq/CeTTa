@@ -11,7 +11,8 @@
  *   6. Anti-circular hole fills (self-loop and 2-cycle) refused by BOTH MM0Kernel and RcHoleLedger
  *   7. Valid fill upgrades ADMITTED and DEPENDENT theorems to VERIFIED without rechecking,
  *      with identical transitive (axioms, open_holes) from MM0Kernel.module and RcHoleLedger
- *   8. Kernel mode-switch controls via rc_kernel_mode.h (diff/native-oracle accepted; native refused)
+ *   8. Kernel mode controls through the entry kernel.mm0 of checked execution (checked, fast and
+ *      reference map to the kernel modes; native, compiled, diff and native-oracle refused)
  */
 #include "mm0.h"
 #include "mm0_kernel.h"
@@ -636,25 +637,33 @@ static void test_sorry_does_not_mask_faults(void) {
     }
 }
 
-/* ── Test 8: Kernel mode-switch controls (rc_kernel_mode.h) ────────────── */
+/* ── Test 8: Kernel mode controls (the entry kernel.mm0 of checked execution) ── */
 
+/* Runs last: it changes the entry's mode, and a mode set again starts its counts afresh. */
 static void test_mode_controls(void) {
-    RcKernelMode mode = RC_KERNEL_COMPILED;
-    CHECK(mm0_kernel_get_mode() == RC_KERNEL_COMPILED ||
-          mm0_kernel_get_mode() == RC_KERNEL_DIFF ||
-          mm0_kernel_get_mode() == RC_KERNEL_NATIVE_ORACLE,
+    RcKernelMode initial = mm0_kernel_get_mode();
+    CHECK(initial == RC_KERNEL_COMPILED || initial == RC_KERNEL_DIFF || initial == RC_KERNEL_NATIVE_ORACLE,
           "current kernel mode is valid");
-    CHECK(!rc_kernel_mode_parse_value("native", &mode), "plain 'native' rejected");
-    CHECK(!rc_kernel_mode_parse_value("compiled", &mode), "plain 'compiled' rejected");
-    CHECK(!rc_kernel_mode_parse_flag("--kernel=native", &mode), "--kernel=native rejected");
-    CHECK(rc_kernel_mode_parse_value("diff", &mode) && mode == RC_KERNEL_DIFF,
-          "'diff' accepted");
-    CHECK(rc_kernel_mode_parse_value("native-oracle", &mode) && mode == RC_KERNEL_NATIVE_ORACLE,
-          "'native-oracle' accepted");
-    CHECK(rc_kernel_mode_parse_flag("--kernel=diff", &mode) && mode == RC_KERNEL_DIFF,
-          "--kernel=diff accepted");
-    CHECK(rc_kernel_mode_parse_flag("--kernel=native-oracle", &mode) && mode == RC_KERNEL_NATIVE_ORACLE,
-          "--kernel=native-oracle accepted");
+    FILE *quiet = tmpfile();
+    CHECK(quiet != NULL, "a stream for the refusals");
+    if (!quiet) return;
+    CHECK(!cetta_check_configure("kernel.mm0=native", "test", quiet), "kernel.mm0=native refused");
+    CHECK(!cetta_check_configure("kernel.mm0=compiled", "test", quiet), "kernel.mm0=compiled refused");
+    CHECK(!cetta_check_configure("kernel.mm0=diff", "test", quiet), "kernel.mm0=diff refused");
+    CHECK(!cetta_check_configure("kernel.mm0=native-oracle", "test", quiet), "kernel.mm0=native-oracle refused");
+    CHECK(!cetta_check_configure("kernel.mm0=sampled:2", "test", quiet), "kernel.mm0 is never sampled");
+    CHECK(mm0_kernel_get_mode() == initial, "a refused setting changes nothing");
+    CHECK(cetta_check_configure("kernel.mm0=checked", "test", quiet) && mm0_kernel_get_mode() == RC_KERNEL_DIFF,
+          "kernel.mm0=checked runs both kernels");
+    CHECK(cetta_check_configure("kernel.mm0=fast", "test", quiet) &&
+          mm0_kernel_get_mode() == RC_KERNEL_NATIVE_ORACLE, "kernel.mm0=fast runs the native kernel alone");
+    CHECK(cetta_check_configure("kernel.mm0=reference", "test", quiet) &&
+          mm0_kernel_get_mode() == RC_KERNEL_COMPILED, "kernel.mm0=reference runs the compiled kernel");
+    fclose(quiet);
+    const char *restore = initial == RC_KERNEL_DIFF ? "kernel.mm0=checked"
+                        : initial == RC_KERNEL_NATIVE_ORACLE ? "kernel.mm0=fast" : "kernel.mm0=reference";
+    CHECK(cetta_check_configure(restore, "test", stderr) && mm0_kernel_get_mode() == initial,
+          "the mode the run started with is restored");
 }
 
 int main(void) {

@@ -98,16 +98,16 @@ def program(rng, index):
     builtins = [("+", ("+", "$i", "$a")), ("-", ("-", "$i", "$a")),
                 ("*", ("*", "$i", "$a")), ("%", ("%", "$i", "$a")),
                 ("min", ("min", "$i", "$a")), ("max", ("max", "$i", "$a"))]
-    rows = rng.randint(3, 40)
-    values = item_values(rng, rows)
-    for row, value in enumerate(values):
-        lines.append(f"(fd{index} {row} {value})")
-        lines.append(f"(fn{index} (at {row}) (val {value}))")
-    for row in range(rng.randint(2, 8)):
-        lines.append(f"(ja{index} k{row % 3} {row})")
-        lines.append(f"(jb{index} k{row % 3} {rng.randint(-5, 5)})")
-    # A three-pattern chain with duplicate rows and dangling keys.
-    for row in range(rng.randint(3, 10)):
+    atoms = rng.randint(3, 40)
+    values = item_values(rng, atoms)
+    for atom, value in enumerate(values):
+        lines.append(f"(fd{index} {atom} {value})")
+        lines.append(f"(fn{index} (at {atom}) (val {value}))")
+    for atom in range(rng.randint(2, 8)):
+        lines.append(f"(ja{index} k{atom % 3} {atom})")
+        lines.append(f"(jb{index} k{atom % 3} {rng.randint(-5, 5)})")
+    # A three-pattern chain with duplicate atoms and dangling keys.
+    for atom in range(rng.randint(3, 10)):
         lines.append(f"(ca{index} u{rng.randint(0, 3)} v{rng.randint(0, 3)})")
         lines.append(f"(cb{index} v{rng.randint(0, 3)} w{rng.randint(0, 3)} {rng.randint(-9, 9)})")
         lines.append(f"(cc{index} w{rng.randint(0, 4)} z{rng.randint(0, 2)})")

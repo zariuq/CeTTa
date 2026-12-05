@@ -87,11 +87,11 @@ static bool bridge_take_status_bool(const char *ctx, CettaMorkStatus st,
 
 static bool bridge_take_buffer(const char *ctx, CettaMorkBuffer buf,
                                uint8_t **out_packet, size_t *out_len,
-                               uint64_t *out_rows,
+                               uint64_t *out_atoms,
                                void (*free_bytes)(uint8_t *, size_t)) {
     *out_packet = NULL;
     *out_len = 0;
-    *out_rows = 0;
+    *out_atoms = 0;
     if (buf.code != 0) {
         if (buf.message && buf.message_len > 0)
             bridge_set_error_bytes(ctx, buf.message, buf.message_len);
@@ -107,7 +107,7 @@ static bool bridge_take_buffer(const char *ctx, CettaMorkBuffer buf,
         free_bytes(buf.message, buf.message_len);
     *out_packet = buf.data;
     *out_len = buf.len;
-    *out_rows = buf.count;
+    *out_atoms = buf.count;
     return true;
 }
 
@@ -228,7 +228,7 @@ extern CettaMorkStatus mork_cursor_prev_sibling_byte(CettaMorkCursorHandle *curs
 extern CettaMorkStatus mork_cursor_next_step(CettaMorkCursorHandle *cursor);
 extern CettaMorkStatus mork_cursor_next_val(CettaMorkCursorHandle *cursor);
 extern CettaMorkBuffer mork_cursor_next_expr_rows(CettaMorkCursorHandle *cursor,
-                                                  uint64_t max_rows,
+                                                  uint64_t max_atoms,
                                                   uint64_t max_bytes);
 extern CettaMorkCursorHandle *mork_cursor_fork(const CettaMorkCursorHandle *cursor);
 extern CettaMorkSpaceHandle *mork_cursor_make_map(const CettaMorkCursorHandle *cursor);
@@ -372,7 +372,7 @@ extern CettaMorkStatus mork_query_cursor_count_remaining(
 extern void mork_query_cursor_free(CettaMorkQueryCursorHandle *cursor)
     __attribute__((weak));
 extern CettaMorkBuffer mork_query_cursor_next(CettaMorkQueryCursorHandle *cursor,
-                                              uint64_t max_rows,
+                                              uint64_t max_atoms,
                                               uint64_t max_bytes)
     __attribute__((weak));
 extern CettaMorkBuffer mork_space_query_contextual_rows(CettaMorkSpaceHandle *space,
@@ -521,7 +521,7 @@ bool cetta_mork_bridge_space_normalize_expr_packet(
     size_t len,
     uint8_t **out_expr_bytes,
     size_t *out_expr_len) {
-    uint64_t rows = 0;
+    uint64_t atom_count = 0;
     if (!out_expr_bytes || !out_expr_len) {
         bridge_set_error("missing output for normalized MORK expression packet");
         return false;
@@ -535,7 +535,7 @@ bool cetta_mork_bridge_space_normalize_expr_packet(
     return bridge_take_buffer(
         "mork_space_normalize_expr_packet failed: ",
         mork_space_normalize_expr_packet(space, packet, len),
-        out_expr_bytes, out_expr_len, &rows, bridge_free_bytes);
+        out_expr_bytes, out_expr_len, &atom_count, bridge_free_bytes);
 }
 
 bool cetta_mork_bridge_space_add_expr_bytes(CettaMorkSpaceHandle *space,
@@ -593,11 +593,11 @@ bool cetta_mork_bridge_space_add_expr_bytes_batch(CettaMorkSpaceHandle *space,
                                     bridge_free_bytes);
 }
 
-bool cetta_mork_bridge_space_add_logical_rows_from(CettaMorkSpaceHandle *dst,
+bool cetta_mork_bridge_space_add_logical_atoms_from(CettaMorkSpaceHandle *dst,
                                                    const CettaMorkSpaceHandle *src,
                                                    uint64_t *out_added) {
     if (!dst || !src) {
-        bridge_set_error("cannot add logical rows between null MORK bridge spaces");
+        bridge_set_error("cannot add logical atoms between null MORK bridge spaces");
         return false;
     }
     if (!mork_space_add_logical_rows_from) {
@@ -799,37 +799,37 @@ bool cetta_mork_bridge_space_has_support_transform_work_v1(
 bool cetta_mork_bridge_space_dump(CettaMorkSpaceHandle *space,
                                   uint8_t **out_packet,
                                   size_t *out_len,
-                                  uint64_t *out_rows) {
+                                  uint64_t *out_atoms) {
     if (!space) {
         bridge_set_error("cannot dump null MORK bridge space");
         return false;
     }
     return bridge_take_buffer("mork_space_dump failed: ",
                               mork_space_dump(space),
-                              out_packet, out_len, out_rows,
+                              out_packet, out_len, out_atoms,
                               bridge_free_bytes);
 }
 
-bool cetta_mork_bridge_space_dump_expr_rows(CettaMorkSpaceHandle *space,
+bool cetta_mork_bridge_space_dump_expr_atoms(CettaMorkSpaceHandle *space,
                                             uint8_t **out_packet,
                                             size_t *out_len,
-                                            uint64_t *out_rows) {
+                                            uint64_t *out_atoms) {
     if (!space) {
-        bridge_set_error("cannot dump expr rows from null MORK bridge space");
+        bridge_set_error("cannot dump expr atoms from null MORK bridge space");
         return false;
     }
     return bridge_take_buffer("mork_space_dump_expr_rows failed: ",
                               mork_space_dump_expr_rows(space),
-                              out_packet, out_len, out_rows,
+                              out_packet, out_len, out_atoms,
                               bridge_free_bytes);
 }
 
-bool cetta_mork_bridge_space_dump_contextual_exact_rows(CettaMorkSpaceHandle *space,
+bool cetta_mork_bridge_space_dump_contextual_exact_atoms(CettaMorkSpaceHandle *space,
                                                uint8_t **out_packet,
                                                size_t *out_len,
-                                               uint64_t *out_rows) {
+                                               uint64_t *out_atoms) {
     if (!space) {
-        bridge_set_error("cannot dump contextual exact rows from null MORK bridge space");
+        bridge_set_error("cannot dump contextual exact atoms from null MORK bridge space");
         return false;
     }
     if (!mork_space_dump_contextual_exact_rows) {
@@ -838,7 +838,7 @@ bool cetta_mork_bridge_space_dump_contextual_exact_rows(CettaMorkSpaceHandle *sp
     }
     return bridge_take_buffer("mork_space_dump_contextual_exact_rows failed: ",
                               mork_space_dump_contextual_exact_rows(space),
-                              out_packet, out_len, out_rows,
+                              out_packet, out_len, out_atoms,
                               bridge_free_bytes);
 }
 
@@ -1244,19 +1244,19 @@ bool cetta_mork_bridge_cursor_next_val(CettaMorkCursorHandle *cursor,
                                    bridge_free_bytes);
 }
 
-bool cetta_mork_bridge_cursor_next_expr_rows(CettaMorkCursorHandle *cursor,
-                                             uint64_t max_rows,
+bool cetta_mork_bridge_cursor_next_expr_atoms(CettaMorkCursorHandle *cursor,
+                                             uint64_t max_atoms,
                                              uint64_t max_bytes,
                                              uint8_t **out_packet,
                                              size_t *out_len,
-                                             uint64_t *out_rows) {
+                                             uint64_t *out_atoms) {
     if (!cursor) {
-        bridge_set_error("cannot stream expr rows from null MORK cursor");
+        bridge_set_error("cannot stream expr atoms from null MORK cursor");
         return false;
     }
     return bridge_take_buffer("mork_cursor_next_expr_rows failed: ",
-                              mork_cursor_next_expr_rows(cursor, max_rows, max_bytes),
-                              out_packet, out_len, out_rows,
+                              mork_cursor_next_expr_rows(cursor, max_atoms, max_bytes),
+                              out_packet, out_len, out_atoms,
                               bridge_free_bytes);
 }
 
@@ -1926,7 +1926,7 @@ bool cetta_mork_bridge_space_query_bindings_text(CettaMorkSpaceHandle *space,
                                                  const char *pattern_text,
                                                  uint8_t **out_packet,
                                                  size_t *out_len,
-                                                 uint64_t *out_rows) {
+                                                 uint64_t *out_atoms) {
     if (!pattern_text) {
         bridge_set_error("cannot query null pattern text in MORK bridge space");
         return false;
@@ -1936,7 +1936,7 @@ bool cetta_mork_bridge_space_query_bindings_text(CettaMorkSpaceHandle *space,
                                                   strlen(pattern_text),
                                                   out_packet,
                                                   out_len,
-                                                  out_rows);
+                                                  out_atoms);
 }
 
 bool cetta_mork_bridge_space_query_bindings(CettaMorkSpaceHandle *space,
@@ -1944,10 +1944,10 @@ bool cetta_mork_bridge_space_query_bindings(CettaMorkSpaceHandle *space,
                                             size_t len,
                                             uint8_t **out_packet,
                                             size_t *out_len,
-                                            uint64_t *out_rows) {
+                                            uint64_t *out_atoms) {
     *out_packet = NULL;
     *out_len = 0;
-    *out_rows = 0;
+    *out_atoms = 0;
     if (!space) {
         bridge_set_error("cannot query null MORK bridge space");
         return false;
@@ -1967,7 +1967,7 @@ bool cetta_mork_bridge_space_query_bindings(CettaMorkSpaceHandle *space,
     bridge_free_bytes(buf.message, buf.message_len);
     *out_packet = buf.data;
     *out_len = buf.len;
-    *out_rows = buf.count;
+    *out_atoms = buf.count;
     return true;
 }
 
@@ -1976,10 +1976,10 @@ bool cetta_mork_bridge_space_query_bindings_query_only_v2(CettaMorkSpaceHandle *
                                                           size_t len,
                                                           uint8_t **out_packet,
                                                           size_t *out_len,
-                                                          uint64_t *out_rows) {
+                                                          uint64_t *out_atoms) {
     *out_packet = NULL;
     *out_len = 0;
-    *out_rows = 0;
+    *out_atoms = 0;
     if (!space) {
         bridge_set_error("cannot query null MORK bridge space");
         return false;
@@ -2005,7 +2005,7 @@ bool cetta_mork_bridge_space_query_bindings_query_only_v2(CettaMorkSpaceHandle *
     bridge_free_bytes(buf.message, buf.message_len);
     *out_packet = buf.data;
     *out_len = buf.len;
-    *out_rows = buf.count;
+    *out_atoms = buf.count;
     return true;
 }
 
@@ -2037,10 +2037,10 @@ bool cetta_mork_bridge_space_query_bindings_multi_ref_v3(CettaMorkSpaceHandle *s
                                                          size_t len,
                                                          uint8_t **out_packet,
                                                          size_t *out_len,
-                                                         uint64_t *out_rows) {
+                                                         uint64_t *out_atoms) {
     *out_packet = NULL;
     *out_len = 0;
-    *out_rows = 0;
+    *out_atoms = 0;
     if (!space) {
         bridge_set_error("cannot query null MORK bridge space");
         return false;
@@ -2066,7 +2066,7 @@ bool cetta_mork_bridge_space_query_bindings_multi_ref_v3(CettaMorkSpaceHandle *s
     bridge_free_bytes(buf.message, buf.message_len);
     *out_packet = buf.data;
     *out_len = buf.len;
-    *out_rows = buf.count;
+    *out_atoms = buf.count;
     return true;
 }
 
@@ -2201,13 +2201,13 @@ void cetta_mork_bridge_query_cursor_free(CettaMorkQueryCursorHandle *cursor) {
 }
 
 bool cetta_mork_bridge_query_cursor_next(CettaMorkQueryCursorHandle *cursor,
-                                         uint64_t max_rows,
+                                         uint64_t max_atoms,
                                          uint64_t max_bytes,
                                          uint8_t **out_packet,
                                          size_t *out_len,
-                                         uint64_t *out_rows) {
+                                         uint64_t *out_atoms) {
     if (!cursor) {
-        bridge_set_error("cannot stream query rows from null MORK query cursor");
+        bridge_set_error("cannot stream query atoms from null MORK query cursor");
         return false;
     }
     if (!mork_query_cursor_next) {
@@ -2215,20 +2215,20 @@ bool cetta_mork_bridge_query_cursor_next(CettaMorkQueryCursorHandle *cursor,
         return false;
     }
     return bridge_take_buffer("mork_query_cursor_next failed: ",
-                              mork_query_cursor_next(cursor, max_rows, max_bytes),
-                              out_packet, out_len, out_rows,
+                              mork_query_cursor_next(cursor, max_atoms, max_bytes),
+                              out_packet, out_len, out_atoms,
                               bridge_free_bytes);
 }
 
-bool cetta_mork_bridge_space_query_contextual_rows(CettaMorkSpaceHandle *space,
+bool cetta_mork_bridge_space_query_contextual_solutions(CettaMorkSpaceHandle *space,
                                                    const uint8_t *pattern,
                                                    size_t len,
                                                    uint8_t **out_packet,
                                                    size_t *out_len,
-                                                   uint64_t *out_rows) {
+                                                   uint64_t *out_atoms) {
     *out_packet = NULL;
     *out_len = 0;
-    *out_rows = 0;
+    *out_atoms = 0;
     if (!space) {
         bridge_set_error("cannot query null MORK bridge space");
         return false;
@@ -2254,7 +2254,7 @@ bool cetta_mork_bridge_space_query_contextual_rows(CettaMorkSpaceHandle *space,
     bridge_free_bytes(buf.message, buf.message_len);
     *out_packet = buf.data;
     *out_len = buf.len;
-    *out_rows = buf.count;
+    *out_atoms = buf.count;
     return true;
 }
 
@@ -2373,7 +2373,7 @@ typedef struct CettaMorkBridgeApi {
     CettaMorkStatus (*cursor_next_step)(CettaMorkCursorHandle *cursor);
     CettaMorkStatus (*cursor_next_val)(CettaMorkCursorHandle *cursor);
     CettaMorkBuffer (*cursor_next_expr_rows)(CettaMorkCursorHandle *cursor,
-                                             uint64_t max_rows,
+                                             uint64_t max_atoms,
                                              uint64_t max_bytes);
     CettaMorkCursorHandle *(*cursor_fork)(const CettaMorkCursorHandle *cursor);
     CettaMorkSpaceHandle *(*cursor_make_map)(const CettaMorkCursorHandle *cursor);
@@ -2496,7 +2496,7 @@ typedef struct CettaMorkBridgeApi {
         CettaMorkQueryCursorHandle *cursor);
     void (*query_cursor_free)(CettaMorkQueryCursorHandle *cursor);
     CettaMorkBuffer (*query_cursor_next)(CettaMorkQueryCursorHandle *cursor,
-                                         uint64_t max_rows,
+                                         uint64_t max_atoms,
                                          uint64_t max_bytes);
     CettaMorkBuffer (*space_query_contextual_rows)(CettaMorkSpaceHandle *space,
                                                    const uint8_t *pattern,
@@ -3114,7 +3114,7 @@ bool cetta_mork_bridge_space_normalize_expr_packet(
     size_t len,
     uint8_t **out_expr_bytes,
     size_t *out_expr_len) {
-    uint64_t rows = 0;
+    uint64_t atom_count = 0;
     if (!out_expr_bytes || !out_expr_len) {
         bridge_set_error("missing output for normalized MORK expression packet");
         return false;
@@ -3132,7 +3132,7 @@ bool cetta_mork_bridge_space_normalize_expr_packet(
     return bridge_take_buffer(
         "mork_space_normalize_expr_packet failed: ",
         g_mork_bridge_api.space_normalize_expr_packet(space, packet, len),
-        out_expr_bytes, out_expr_len, &rows, bridge_free_bytes);
+        out_expr_bytes, out_expr_len, &atom_count, bridge_free_bytes);
 }
 
 bool cetta_mork_bridge_space_add_expr_bytes(CettaMorkSpaceHandle *space,
@@ -3198,11 +3198,11 @@ bool cetta_mork_bridge_space_add_expr_bytes_batch(CettaMorkSpaceHandle *space,
                                     bridge_free_bytes);
 }
 
-bool cetta_mork_bridge_space_add_logical_rows_from(CettaMorkSpaceHandle *dst,
+bool cetta_mork_bridge_space_add_logical_atoms_from(CettaMorkSpaceHandle *dst,
                                                    const CettaMorkSpaceHandle *src,
                                                    uint64_t *out_added) {
     if (!dst || !src || !bridge_load_api()) {
-        bridge_set_error("cannot add logical rows between null or unavailable MORK bridge spaces");
+        bridge_set_error("cannot add logical atoms between null or unavailable MORK bridge spaces");
         return false;
     }
     if (!g_mork_bridge_api.space_add_logical_rows_from) {
@@ -3426,23 +3426,23 @@ bool cetta_mork_bridge_space_has_support_transform_work_v1(
 bool cetta_mork_bridge_space_dump(CettaMorkSpaceHandle *space,
                                   uint8_t **out_packet,
                                   size_t *out_len,
-                                  uint64_t *out_rows) {
+                                  uint64_t *out_atoms) {
     if (!space || !bridge_load_api()) {
         bridge_set_error("cannot dump null or unavailable MORK bridge space");
         return false;
     }
     return bridge_take_buffer("mork_space_dump failed: ",
                               g_mork_bridge_api.space_dump(space),
-                              out_packet, out_len, out_rows,
+                              out_packet, out_len, out_atoms,
                               bridge_free_bytes);
 }
 
-bool cetta_mork_bridge_space_dump_expr_rows(CettaMorkSpaceHandle *space,
+bool cetta_mork_bridge_space_dump_expr_atoms(CettaMorkSpaceHandle *space,
                                             uint8_t **out_packet,
                                             size_t *out_len,
-                                            uint64_t *out_rows) {
+                                            uint64_t *out_atoms) {
     if (!space || !bridge_load_api()) {
-        bridge_set_error("cannot dump expr rows from null or unavailable MORK bridge space");
+        bridge_set_error("cannot dump expr atoms from null or unavailable MORK bridge space");
         return false;
     }
     if (!g_mork_bridge_api.space_dump_expr_rows) {
@@ -3451,16 +3451,16 @@ bool cetta_mork_bridge_space_dump_expr_rows(CettaMorkSpaceHandle *space,
     }
     return bridge_take_buffer("mork_space_dump_expr_rows failed: ",
                               g_mork_bridge_api.space_dump_expr_rows(space),
-                              out_packet, out_len, out_rows,
+                              out_packet, out_len, out_atoms,
                               bridge_free_bytes);
 }
 
-bool cetta_mork_bridge_space_dump_contextual_exact_rows(CettaMorkSpaceHandle *space,
+bool cetta_mork_bridge_space_dump_contextual_exact_atoms(CettaMorkSpaceHandle *space,
                                                uint8_t **out_packet,
                                                size_t *out_len,
-                                               uint64_t *out_rows) {
+                                               uint64_t *out_atoms) {
     if (!space || !bridge_load_api()) {
-        bridge_set_error("cannot dump contextual exact rows from null or unavailable MORK bridge space");
+        bridge_set_error("cannot dump contextual exact atoms from null or unavailable MORK bridge space");
         return false;
     }
     if (!g_mork_bridge_api.space_dump_contextual_exact_rows) {
@@ -3469,7 +3469,7 @@ bool cetta_mork_bridge_space_dump_contextual_exact_rows(CettaMorkSpaceHandle *sp
     }
     return bridge_take_buffer("mork_space_dump_contextual_exact_rows failed: ",
                               g_mork_bridge_api.space_dump_contextual_exact_rows(space),
-                              out_packet, out_len, out_rows,
+                              out_packet, out_len, out_atoms,
                               bridge_free_bytes);
 }
 
@@ -4000,14 +4000,14 @@ bool cetta_mork_bridge_cursor_next_val(CettaMorkCursorHandle *cursor,
                                    bridge_free_bytes);
 }
 
-bool cetta_mork_bridge_cursor_next_expr_rows(CettaMorkCursorHandle *cursor,
-                                             uint64_t max_rows,
+bool cetta_mork_bridge_cursor_next_expr_atoms(CettaMorkCursorHandle *cursor,
+                                             uint64_t max_atoms,
                                              uint64_t max_bytes,
                                              uint8_t **out_packet,
                                              size_t *out_len,
-                                             uint64_t *out_rows) {
+                                             uint64_t *out_atoms) {
     if (!cursor || !bridge_load_api()) {
-        bridge_set_error("cannot stream expr rows from null or unavailable MORK cursor");
+        bridge_set_error("cannot stream expr atoms from null or unavailable MORK cursor");
         return false;
     }
     if (!g_mork_bridge_api.cursor_next_expr_rows) {
@@ -4016,8 +4016,8 @@ bool cetta_mork_bridge_cursor_next_expr_rows(CettaMorkCursorHandle *cursor,
     }
     return bridge_take_buffer("mork_cursor_next_expr_rows failed: ",
                               g_mork_bridge_api.cursor_next_expr_rows(
-                                  cursor, max_rows, max_bytes),
-                              out_packet, out_len, out_rows,
+                                  cursor, max_atoms, max_bytes),
+                              out_packet, out_len, out_atoms,
                               bridge_free_bytes);
 }
 
@@ -4881,7 +4881,7 @@ bool cetta_mork_bridge_space_query_bindings_text(CettaMorkSpaceHandle *space,
                                                  const char *pattern_text,
                                                  uint8_t **out_packet,
                                                  size_t *out_len,
-                                                 uint64_t *out_rows) {
+                                                 uint64_t *out_atoms) {
     if (!pattern_text) {
         bridge_set_error("cannot query null pattern text in MORK bridge space");
         return false;
@@ -4891,7 +4891,7 @@ bool cetta_mork_bridge_space_query_bindings_text(CettaMorkSpaceHandle *space,
                                                   strlen(pattern_text),
                                                   out_packet,
                                                   out_len,
-                                                  out_rows);
+                                                  out_atoms);
 }
 
 bool cetta_mork_bridge_space_query_bindings(CettaMorkSpaceHandle *space,
@@ -4899,10 +4899,10 @@ bool cetta_mork_bridge_space_query_bindings(CettaMorkSpaceHandle *space,
                                             size_t len,
                                             uint8_t **out_packet,
                                             size_t *out_len,
-                                            uint64_t *out_rows) {
+                                            uint64_t *out_atoms) {
     *out_packet = NULL;
     *out_len = 0;
-    *out_rows = 0;
+    *out_atoms = 0;
     if (!space || !bridge_load_api()) {
         bridge_set_error("cannot query null or unavailable MORK bridge space");
         return false;
@@ -4922,7 +4922,7 @@ bool cetta_mork_bridge_space_query_bindings(CettaMorkSpaceHandle *space,
     bridge_free_bytes(buf.message, buf.message_len);
     *out_packet = buf.data;
     *out_len = buf.len;
-    *out_rows = buf.count;
+    *out_atoms = buf.count;
     return true;
 }
 
@@ -4931,10 +4931,10 @@ bool cetta_mork_bridge_space_query_bindings_query_only_v2(CettaMorkSpaceHandle *
                                                           size_t len,
                                                           uint8_t **out_packet,
                                                           size_t *out_len,
-                                                          uint64_t *out_rows) {
+                                                          uint64_t *out_atoms) {
     *out_packet = NULL;
     *out_len = 0;
-    *out_rows = 0;
+    *out_atoms = 0;
     if (!space || !bridge_load_api()) {
         bridge_set_error("cannot query null or unavailable MORK bridge space");
         return false;
@@ -4961,7 +4961,7 @@ bool cetta_mork_bridge_space_query_bindings_query_only_v2(CettaMorkSpaceHandle *
     bridge_free_bytes(buf.message, buf.message_len);
     *out_packet = buf.data;
     *out_len = buf.len;
-    *out_rows = buf.count;
+    *out_atoms = buf.count;
     return true;
 }
 
@@ -4993,10 +4993,10 @@ bool cetta_mork_bridge_space_query_bindings_multi_ref_v3(CettaMorkSpaceHandle *s
                                                          size_t len,
                                                          uint8_t **out_packet,
                                                          size_t *out_len,
-                                                         uint64_t *out_rows) {
+                                                         uint64_t *out_atoms) {
     *out_packet = NULL;
     *out_len = 0;
-    *out_rows = 0;
+    *out_atoms = 0;
     if (!space || !bridge_load_api()) {
         bridge_set_error("cannot query null or unavailable MORK bridge space");
         return false;
@@ -5023,7 +5023,7 @@ bool cetta_mork_bridge_space_query_bindings_multi_ref_v3(CettaMorkSpaceHandle *s
     bridge_free_bytes(buf.message, buf.message_len);
     *out_packet = buf.data;
     *out_len = buf.len;
-    *out_rows = buf.count;
+    *out_atoms = buf.count;
     return true;
 }
 
@@ -5160,13 +5160,13 @@ void cetta_mork_bridge_query_cursor_free(CettaMorkQueryCursorHandle *cursor) {
 }
 
 bool cetta_mork_bridge_query_cursor_next(CettaMorkQueryCursorHandle *cursor,
-                                         uint64_t max_rows,
+                                         uint64_t max_atoms,
                                          uint64_t max_bytes,
                                          uint8_t **out_packet,
                                          size_t *out_len,
-                                         uint64_t *out_rows) {
+                                         uint64_t *out_atoms) {
     if (!cursor || !bridge_load_api()) {
-        bridge_set_error("cannot stream query rows from null or unavailable MORK query cursor");
+        bridge_set_error("cannot stream query atoms from null or unavailable MORK query cursor");
         return false;
     }
     if (!g_mork_bridge_api.query_cursor_next) {
@@ -5175,20 +5175,20 @@ bool cetta_mork_bridge_query_cursor_next(CettaMorkQueryCursorHandle *cursor,
     }
     return bridge_take_buffer("mork_query_cursor_next failed: ",
                               g_mork_bridge_api.query_cursor_next(
-                                  cursor, max_rows, max_bytes),
-                              out_packet, out_len, out_rows,
+                                  cursor, max_atoms, max_bytes),
+                              out_packet, out_len, out_atoms,
                               bridge_free_bytes);
 }
 
-bool cetta_mork_bridge_space_query_contextual_rows(CettaMorkSpaceHandle *space,
+bool cetta_mork_bridge_space_query_contextual_solutions(CettaMorkSpaceHandle *space,
                                                    const uint8_t *pattern,
                                                    size_t len,
                                                    uint8_t **out_packet,
                                                    size_t *out_len,
-                                                   uint64_t *out_rows) {
+                                                   uint64_t *out_atoms) {
     *out_packet = NULL;
     *out_len = 0;
-    *out_rows = 0;
+    *out_atoms = 0;
     if (!space || !bridge_load_api()) {
         bridge_set_error("cannot query null or unavailable MORK bridge space");
         return false;
@@ -5215,7 +5215,7 @@ bool cetta_mork_bridge_space_query_contextual_rows(CettaMorkSpaceHandle *space,
     bridge_free_bytes(buf.message, buf.message_len);
     *out_packet = buf.data;
     *out_len = buf.len;
-    *out_rows = buf.count;
+    *out_atoms = buf.count;
     return true;
 }
 
@@ -5274,17 +5274,17 @@ bool cetta_mork_bridge_program_size(const CettaMorkProgramHandle *program,
 
 bool cetta_mork_bridge_program_dump(CettaMorkProgramHandle *program,
                                     uint8_t **out_packet, size_t *out_len,
-                                    uint64_t *out_rows) {
+                                    uint64_t *out_atoms) {
     if (!program || !BRIDGE_PROGRAM_CONTEXT_AVAILABLE()) {
         *out_packet = NULL;
         *out_len = 0;
-        *out_rows = 0;
+        *out_atoms = 0;
         bridge_set_error("cannot dump null or unavailable MORK bridge program");
         return false;
     }
     return bridge_take_buffer("mork_program_dump failed: ",
                               BRIDGE_PROGRAM_DUMP(program),
-                              out_packet, out_len, out_rows,
+                              out_packet, out_len, out_atoms,
                               bridge_free_bytes);
 }
 
@@ -5382,17 +5382,17 @@ bool cetta_mork_bridge_context_run(CettaMorkContextHandle *context,
 
 bool cetta_mork_bridge_context_dump(CettaMorkContextHandle *context,
                                     uint8_t **out_packet, size_t *out_len,
-                                    uint64_t *out_rows) {
+                                    uint64_t *out_atoms) {
     if (!context || !BRIDGE_PROGRAM_CONTEXT_AVAILABLE()) {
         *out_packet = NULL;
         *out_len = 0;
-        *out_rows = 0;
+        *out_atoms = 0;
         bridge_set_error("cannot dump null or unavailable MORK bridge context");
         return false;
     }
     return bridge_take_buffer("mork_context_dump failed: ",
                               BRIDGE_CONTEXT_DUMP(context),
-                              out_packet, out_len, out_rows,
+                              out_packet, out_len, out_atoms,
                               bridge_free_bytes);
 }
 

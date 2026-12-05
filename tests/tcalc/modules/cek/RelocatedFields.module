@@ -1,0 +1,57 @@
+Module RelocatedFields {
+  Theory Before() {
+    Types { Term; }
+    Terms {
+      "Ok" . |- "ok" : Term;
+      "Tick" . |- "tick" : Term;
+      "Tock" . |- "tock" : Term;
+      "Stuck" . |- "stuck" : Term;
+      "Unpack" . item:Term |- "unpack" item : Term;
+      "Envelope" . payload:Term, annotation:Term |- "envelope" payload annotation : Term;
+      "Pair" . left:Term, right:Term |- "pair" left right : Term;
+    }
+    Equations {}
+    Rewrites {
+      "TickA" . |- "Tick" ~> "Ok";
+      "TickB" . |- "Tick" ~> "Ok";
+      "TockEnd" . |- "Tock" ~> "Ok";
+      "Unseal" . |- "Unpack"("Envelope"("Ok","Stuck")) ~> "Envelope"("Tick","Stuck");
+    }
+  }
+  Theory After() {
+    Types { Term; }
+    Terms {
+      "Ok" . |- "ok" : Term;
+      "Tick" . |- "tick" : Term;
+      "Tock" . |- "tock" : Term;
+      "Stuck" . |- "stuck" : Term;
+      "Unpack" . item:Term |- "unpack" item : Term;
+      "Envelope" . annotation:Term, payload:Term |- "envelope" annotation payload : Term;
+      "Pair" . right:Term, left:Term |- "pair" right left : Term;
+    }
+    Equations {}
+    Rewrites {
+      "TickA" . |- "Tick" ~> "Ok";
+      "TickB" . |- "Tick" ~> "Ok";
+      "TockEnd" . |- "Tock" ~> "Ok";
+      "Unseal" . |- "Unpack"("Envelope"("Stuck","Ok")) ~> "Envelope"("Stuck","Tick");
+    }
+  }
+  Strategy ByName for Before {
+    Value { Ok; Envelope(Value, _); Pair(Value, Value); }
+    Eval { seq Envelope(payload); seq Pair(right, left); }
+  }
+  Strategy ByName for After {
+    Value { Ok; Envelope(_, Value); Pair(Value, Value); }
+    Eval { seq Envelope(payload); seq Pair(right, left); }
+  }
+  Strategy ByFocus for Before {
+    Value { Ok; Envelope(Value, _); Pair(Value, Value); }
+    Focus { Envelope(■, _); Pair(■, _); Pair(Value, ■); }
+  }
+  Strategy ByFocus for After {
+    Value { Ok; Envelope(_, Value); Pair(Value, Value); }
+    Focus { Envelope(_, ■); Pair(_, ■); Pair(■, Value); }
+  }
+  theory Before()
+}

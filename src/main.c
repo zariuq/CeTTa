@@ -2,6 +2,7 @@
 #include "binding/frame_identity.h"
 #include "binding/frame_identity_diag.h"
 #include "atom.h"
+#include "checked.h"
 #include "state_cell.h"
 #include "u64_index.h"
 #include "run_cli.h"
@@ -903,10 +904,10 @@ static bool mm2_read_u32_be(const uint8_t *packet, size_t packet_len,
     return true;
 }
 
-static bool mm2_decode_expr_rows(Arena *arena,
+static bool mm2_decode_expr_atoms(Arena *arena,
                                  const uint8_t *packet,
                                  size_t packet_len,
-                                 uint64_t row_count,
+                                 uint64_t atom_count,
                                  Atom ***out_atoms,
                                  const char **out_error) {
     if (out_atoms)
@@ -914,27 +915,27 @@ static bool mm2_decode_expr_rows(Arena *arena,
     if (out_error)
         *out_error = NULL;
     if (!arena || (!packet && packet_len != 0u) || !out_atoms ||
-        row_count > SIZE_MAX / sizeof(Atom *)) {
+        atom_count > SIZE_MAX / sizeof(Atom *)) {
         if (out_error)
             *out_error = "invalid MM2 bridge observation packet";
         return false;
     }
 
-    Atom **atoms = row_count
-        ? cetta_malloc(sizeof(Atom *) * (size_t)row_count)
+    Atom **atoms = atom_count
+        ? cetta_malloc(sizeof(Atom *) * (size_t)atom_count)
         : NULL;
     size_t offset = 0u;
-    for (uint64_t row = 0u; row < row_count; row++) {
+    for (uint64_t atom_index = 0u; atom_index < atom_count; atom_index++) {
         uint32_t expr_len = 0u;
         if (!mm2_read_u32_be(packet, packet_len, &offset, &expr_len) ||
             expr_len == 0u || offset > packet_len ||
             (size_t)expr_len > packet_len - offset ||
             !cetta_mm2_bridge_expr_packet_to_atom(
                 arena, packet + offset, expr_len,
-                &atoms[(size_t)row], out_error)) {
+                &atoms[(size_t)atom_index], out_error)) {
             free(atoms);
             if (out_error && !*out_error)
-                *out_error = "malformed MM2 bridge observation row";
+                *out_error = "malformed MM2 bridge observation atom";
             return false;
         }
         offset += expr_len;
@@ -942,7 +943,7 @@ static bool mm2_decode_expr_rows(Arena *arena,
     if (offset != packet_len) {
         free(atoms);
         if (out_error)
-            *out_error = "MM2 bridge observation has trailing rows";
+            *out_error = "MM2 bridge observation has trailing atoms";
         return false;
     }
     *out_atoms = atoms;
@@ -987,7 +988,7 @@ static int run_mm2_program_via_mork(Arena *arena, Atom **atoms, int n,
     uint64_t size = 0;
     uint8_t *dump = NULL;
     size_t dump_len = 0;
-    uint64_t dump_rows = 0;
+    uint64_t dump_atoms = 0;
     int rc = 0;
 
     if (!cetta_mork_bridge_is_available()) {
@@ -1032,7 +1033,7 @@ static int run_mm2_program_via_mork(Arena *arena, Atom **atoms, int n,
         goto done;
     }
 
-    if (!cetta_mork_bridge_space_dump(space, &dump, &dump_len, &dump_rows)) {
+    if (!cetta_mork_bridge_space_dump(space, &dump, &dump_len, &dump_atoms)) {
         fprintf(stderr, "error: MM2 runtime could not dump final space: %s\n",
                 cetta_mork_bridge_last_error());
         rc = 1;
@@ -1043,7 +1044,7 @@ static int run_mm2_program_via_mork(Arena *arena, Atom **atoms, int n,
         rc = 1;
         goto done;
     }
-    (void)dump_rows;
+    (void)dump_atoms;
 
 done:
     cetta_mork_bridge_bytes_free(dump, dump_len);
@@ -1072,9 +1073,9 @@ static int run_mm2_program_via_gslt(
         uint64_t ignored = 0u;
         uint64_t performed = 0u;
         uint64_t final_size = 0u;
-        uint8_t *rows_packet = NULL;
-        size_t rows_packet_len = 0u;
-        uint64_t dump_rows = 0u;
+        uint8_t *atoms_packet = NULL;
+        size_t atoms_packet_len = 0u;
+        uint64_t dump_atoms = 0u;
         bool has_work = false;
         int physical_rc = 0;
         for (int index = 0; index < n; index++) {
@@ -1111,27 +1112,27 @@ static int run_mm2_program_via_gslt(
         } else {
             Atom **observed = NULL;
             const char *decode_error = NULL;
-            if (!cetta_mork_bridge_space_dump_expr_rows(
-                    space, &rows_packet, &rows_packet_len, &dump_rows)) {
+            if (!cetta_mork_bridge_space_dump_expr_atoms(
+                    space, &atoms_packet, &atoms_packet_len, &dump_atoms)) {
                 fprintf(stderr,
                         "error: MM2 GSLT physical observation failed: %s\n",
                         cetta_mork_bridge_last_error());
                 physical_rc = 1;
                 goto physical_done;
             }
-            if (dump_rows != final_size ||
-                !mm2_decode_expr_rows(
-                    arena, rows_packet, rows_packet_len, dump_rows,
+            if (dump_atoms != final_size ||
+                !mm2_decode_expr_atoms(
+                    arena, atoms_packet, atoms_packet_len, dump_atoms,
                     &observed, &decode_error)) {
                 fprintf(stderr,
                         "error: MM2 GSLT physical observation decode failed: %s\n",
-                        decode_error ? decode_error : "row count mismatch");
+                        decode_error ? decode_error : "atom count mismatch");
                 physical_rc = 1;
                 goto physical_done;
             }
-            for (uint64_t row = 0u; row < dump_rows; row++) {
+            for (uint64_t atom_index = 0u; atom_index < dump_atoms; atom_index++) {
                 Atom *syntax = cetta_mm2_canonical_syntax_atom(
-                    arena, observed[(size_t)row], &decode_error);
+                    arena, observed[(size_t)atom_index], &decode_error);
                 if (!syntax) {
                     fprintf(stderr,
                             "error: MM2 GSLT physical observation could not "
@@ -1155,7 +1156,7 @@ static int run_mm2_program_via_gslt(
         }
 
 physical_done:
-        cetta_mork_bridge_bytes_free(rows_packet, rows_packet_len);
+        cetta_mork_bridge_bytes_free(atoms_packet, atoms_packet_len);
         cetta_mork_bridge_space_free(space);
         return physical_rc;
     }
@@ -1211,7 +1212,7 @@ static int run_mm2_file_via_mork(const char *filepath, bool count_only,
     uint64_t size = 0;
     uint8_t *dump = NULL;
     size_t dump_len = 0;
-    uint64_t dump_rows = 0;
+    uint64_t dump_atoms = 0;
     int rc = 0;
 
     if (!cetta_mork_bridge_is_available()) {
@@ -1259,7 +1260,7 @@ static int run_mm2_file_via_mork(const char *filepath, bool count_only,
         goto done;
     }
 
-    if (!cetta_mork_bridge_space_dump(space, &dump, &dump_len, &dump_rows)) {
+    if (!cetta_mork_bridge_space_dump(space, &dump, &dump_len, &dump_atoms)) {
         fprintf(stderr, "error: MM2 runtime could not dump final space: %s\n",
                 cetta_mork_bridge_last_error());
         rc = 1;
@@ -1270,7 +1271,7 @@ static int run_mm2_file_via_mork(const char *filepath, bool count_only,
         rc = 1;
         goto done;
     }
-    (void)dump_rows;
+    (void)dump_atoms;
 
 done:
     cetta_mork_bridge_bytes_free(dump, dump_len);
@@ -1520,7 +1521,7 @@ static bool endpoint_resolve(CettaCliEndpoint *endpoint, const char *role,
         return false;
     }
     /* tcalc reads its own profile, a tuple of axis settings (see
-     * native/tcalc/tcalc_cli.h); its versions are rows like the others. */
+     * native/tcalc/tcalc_cli.h); its versions are atoms like the others. */
     if (endpoint->lang->id == CETTA_LANGUAGE_TCALC)
         return endpoint_resolve_version(endpoint, role);
     if (endpoint->profile_name) {
@@ -1913,7 +1914,7 @@ static void print_usage(FILE *out) {
     fputs("       --verified-tcalc selects checked mode with C11 and x86 comparisons\n", out);
     fputs("       cetta --lang tcalc[@0.1] [--profile 'step=one;ask=after-tells;store=multiset;matches=symmetric;budget=N'] <file.tcalc>\n", out);
     fputs("       cetta --lang tcalc [--syntax <tcalc|rho|chr>] <file.tcalc|file.rho|file.chr> # tcalc's own, f1r3lang or CHR notation\n", out);
-    fputs("       cetta --lang tcalc --space-engine native <file> # the states' rows in a native CeTTa space (step one, multiset store)\n", out);
+    fputs("       cetta --lang tcalc --space-engine native <file> # the states' atoms in a native CeTTa space (step one, multiset store)\n", out);
     fputs("       cetta --translate --lang tcalc [--syntax S] --lang tcalc --syntax <tcalc|rho|chr> <file> # the program in another notation\n", out);
     fputs("       note: tcalc is a moving target, a family of transform steps that differ in a few choices; a run prints\n"
           "             the point of the family it computed (its interpretation) before its outcomes, and with no step\n"
@@ -1963,6 +1964,7 @@ static void print_usage(FILE *out) {
     fputs("       cetta --lang mm2 --profile gslt [--space-engine <native|pathmap>] [--steps <n>] <file.mm2>\n", out);
     fputs("       cetta --space-engine <name> <file.metta>\n", out);
     fputs("       cetta --kernel <c|x86|hybrid> [--kernel-stats] <file>\n", out);
+    fputs("       cetta --check <SPEC> <file>      # run checked execution: SPEC = SETTING{,SETTING}, SETTING = MODE | ENTRY=MODE (also CETTA_CHECK)\n", out);
     fputs("       cetta --space-match-backend <name> <file.metta>   # alias for --space-engine\n", out);
     fputs("       cetta --lang <zero|subzero|gslt-il|zerouv|metta-interact> --gslt-realization <compiled-worklist|horn-oracle> <file.metta>\n", out);
     fputs("       cetta --lang zero <file.metta> # direct (eval subject) and (zero-query pattern template) requests; ! is not Zero syntax\n", out);
@@ -2154,7 +2156,7 @@ typedef struct {
     AtomId *atom_ids;
     int atom_count;
     /* The first form the run has yet to finish: forms before it ran, or
-     * were loaded into a space, which holds them as rows. */
+     * were loaded into a space, which holds them as atoms. */
     int atom_first;
     FILE *output_spool;
     Arena *arena;
@@ -2309,7 +2311,7 @@ static bool cetta_main_cleanup(CettaMainCleanup *cleanup) {
  * effects run. Both source bytes and constructor count can demand slices:
  * deep facts can make many temporary records from relatively few bytes.
  * Slices are bounded by parsed nodes as well as forms, so extra nesting
- * reduces their row count rather than increasing their temporary heap. */
+ * reduces their atom count rather than increasing their temporary heap. */
 enum {
     MAIN_PETTA_SLICE_FORMS = 1u << 18,
     MAIN_PETTA_SLICE_TOKENS = 1u << 16,
@@ -3172,6 +3174,15 @@ static int cetta_main(int argc, char **argv) {
             explicit_kernel = mode;
             continue;
         }
+        if (strcmp(argv[i], "--check") == 0 || strncmp(argv[i], "--check=", 8u) == 0) {
+            const char *spec = argv[i] + 8;
+            if (strcmp(argv[i], "--check") == 0) {
+                if (++i >= argc) { fputs("error: --check needs a specification, such as checked or kernel.hol=fast\n", stderr); return 2; }
+                spec = argv[i];
+            }
+            if (!cetta_check_configure(spec, "--check", stderr)) return 2;
+            continue;
+        }
         if (strncmp(argv[i], "--name-s", 8u) == 0 &&
             (strcmp(argv[i], "--name-supply") == 0 ||
              strncmp(argv[i], "--name-supply=", 14u) == 0 ||
@@ -3913,12 +3924,12 @@ static int cetta_main(int argc, char **argv) {
             free(inline_buf);
             return 2;
         }
-        /* --space-engine: the rows of the run's states live in a CeTTa space
+        /* --space-engine: the atoms of the run's states live in a CeTTa space
          * of that engine (native/tcalc/tcalc_space.c), not in tcalc's own
          * store. */
         if (space_engine_requested && space_engine != SPACE_ENGINE_NATIVE &&
             space_engine != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT) {
-            fprintf(stderr, "error: tcalc keeps its rows in a native CeTTa space; the %s engine is not one\n",
+            fprintf(stderr, "error: tcalc keeps its atoms in a native CeTTa space; the %s engine is not one\n",
                     space_match_backend_kind_name(space_engine));
             free(inline_buf);
             return 2;

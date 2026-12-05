@@ -89,6 +89,75 @@ first answering branch; it does not fire all branches and discard their later an
 uninterpreted head, so its argument evaluation can fire several branches. Candidate enumeration itself
 is still eager, so this is not a constant-memory cursor over a large join.
 
+Parts of atoms (import part)
+----------------------------
+
+    !(import! &self part)
+    (read (part:match P))        ; P at any part of a stored atom
+    (take (part:match P))        ; that part replaced where it stands
+    (part:match P $at)           ; $at is the address (ATOM PATH)
+
+The module part (lib/part.metta) names nothing until it is imported; before,
+(part:match P) is an ordinary pattern.  A read or a take of it meets every part
+of every stored atom of its space, at every path, the atom itself first, in
+preorder: a part held at two paths is met at each.  P is matched against the
+part as a read matches a stored atom, so each dialect's equality decides (HE's
+1 meets 1.0, PeTTa's does not).  A path is a list of positions counted as
+index-atom counts them: 1 is the first element after the head, which is no
+part.  A path does not enter an atom holding a space or a state, or a list.
+
+The match is one way: a variable of P or of $at binds only to a value, and a
+variable a stored atom holds is never bound.  A part that holds a variable is
+not met, since meeting it would narrow an unknown, which this match never
+does; its own parts that hold none are.  So the parts of an equation are
+read, and taken, where they are values, and never through its variables:
+
+    (= (f $x) $x)                ; (part:match seed) meets nothing here
+    (= (g) seed)                 ; and meets seed here, at (2)
+
+The address binds the stored atom, so with $at given an atom that holds a
+variable is not met at any part.
+
+A read of parts in a space of 64 atoms or more reads only the atoms the
+space's containment index says may hold a part P meets: those that hold P
+where P is ground, or a ground term P fixes at a position, or else an
+expression with P's head, and those holding a part the index keeps whole.
+It answers as reading every atom would, in the same order.
+CETTA_TRANSFORM_PARTS_NARROW=0 reads every atom; =1 narrows at any size.
+
+A read of a part reads its atom.  A take of a part removes nothing: the part
+is replaced where it stands by an atom the firing makes.  The atoms a firing
+makes (its template's instances, a comma template's parts) fill its takes of
+parts one each, in the order of its conjuncts, as data, as a destination
+receives them; they are also its answers.  A firing whose makes do not fill
+its takes one each answers (Error TEMPLATE (PartTakesMakes TAKES MAKES)), and
+one with a destination (Error TEMPLATE PartTakeIntoDestination): neither
+changes anything.  Parts taken from equal atoms are parts of as few
+occurrences as their paths allow, each joining the first whose parts are all
+apart from it, so (pair seed seed) becomes (pair blue red) in one firing:
+
+    !(transform &p (once (, (take (part:match seed)) (take (part:match seed))))
+                (, blue red))
+
+Each occurrence counts as one take of its atom when the firing is validated,
+with the atom's other takes and reads.  At the commit, after the firing's
+takes, each is edited by one batch at its paths, in place in the space's own
+storage; its writes are asked first, with the firing's other writes, as a take
+of the atom and a make of its new version, so a refused one (a sealed head)
+changes nothing.  The tcalc engine's protocol leaves firings of parts to the
+direct route.  absent, unique and collect read (part:match P) as an ordinary
+pattern.
+
+The module's other operations are values:
+
+    (part:at A PATH)             ; the part of A at PATH
+    (part:replace A PATH X)      ; A with X at PATH, all else shared
+    (part:count A X)             ; the paths from A to parts equal to X
+    (part:containing SPACE X)    ; the atoms of SPACE that hold such a part
+
+A path that does not exist answers an error value.  A count is made over
+shared parts, never by listing paths; one above 64 bits is an error.
+
 PeTTa routes and held values
 ----------------------------
 

@@ -26,14 +26,14 @@
     (Columns (Column id Nat) (Column code Identifier) (Column spelling Text) (Column definition Text))
     (Key id) (Unique code) (Unique spelling) (Dense id)
     (Rows
-      (Row 0 MULTISET "multiset" "a made row is a new occurrence (Core.lean)")
-      (Row 1 SET "set" "a made row already present adds nothing; a firing that changes nothing is no step")))
+      (Row 0 MULTISET "multiset" "a made atom is a new occurrence (Core.lean)")
+      (Row 1 SET "set" "a made atom already present adds nothing; a firing that changes nothing is no step")))
   (Table Matches
     (Columns (Column id Nat) (Column code Identifier) (Column spelling Text) (Column definition Text))
     (Key id) (Unique code) (Unique spelling) (Dense id)
     (Rows
-      (Row 0 SYMMETRIC "symmetric" "a match is its rule up to renaming and the bags of (pattern, row) pairs it takes and reads; decides every and unique only")
-      (Row 1 KEYS "keys" "a match is its rule and the rows selected for its patterns, in order (JointFirings: Member.key); decides every and unique only")))
+      (Row 0 SYMMETRIC "symmetric" "a match is its rule up to renaming and the bags of (pattern, atom) pairs it takes and reads; decides every and unique only")
+      (Row 1 KEYS "keys" "a match is its rule and the atoms selected for its patterns, in order (JointFirings: Member.key); decides every and unique only")))
   ; The choices of CeTTa's transform beside the shared ones above. transform and tcalc are moving
   ; targets: a family of transform steps that differ in these choices; each run is one point of it.
   (Table Engines
@@ -49,7 +49,7 @@
     (Rows
       (Row 0 STEP "step" "how many matches one step commits" "Steps")
       (Row 1 ASK "ask" "whether a firing's checks are asked before or after its own tells" "Asks")
-      (Row 2 STORE "store" "whether a made row already present adds an occurrence" "Stores")
+      (Row 2 STORE "store" "whether a made atom already present adds an occurrence" "Stores")
       (Row 3 MATCHES "matches" "what identifies a match, for every and unique" "Matches")
       (Row 4 REMOVAL "removal" "how many copies remove-atom removes" "Removals")
       (Row 5 CONJUNCTION "conjunction" "the state the legs of a conjunction read" "Conjunctions")
@@ -61,7 +61,7 @@
     (Key id) (Unique code) (Unique spelling) (Dense id)
     (Rows
       (Row 0 ONE "one" "remove-atom of an atom held several times removes one copy (HE)")
-      (Row 1 EVERY "every" "remove-atom removes every unifying row (PeTTa)")))
+      (Row 1 EVERY "every" "remove-atom removes every unifying atom (PeTTa)")))
   (Table Conjunctions
     (Columns (Column id Nat) (Column code Identifier) (Column spelling Text) (Column definition Text))
     (Key id) (Unique code) (Unique spelling) (Dense id)
@@ -72,14 +72,14 @@
     (Columns (Column id Nat) (Column code Identifier) (Column spelling Text) (Column definition Text))
     (Key id) (Unique code) (Unique spelling) (Dense id)
     (Rows
-      (Row 0 WHEN_ASKED "when-asked" "a branch fires when its answer is asked for, if the rows it read still hold")
+      (Row 0 WHEN_ASKED "when-asked" "a branch fires when its answer is asked for, if the atoms it read still hold")
       (Row 1 AT_CALL "at-call" "every branch is judged at the state of the call; a branch that takes nothing answers from it")))
   (Table Commas
     (Columns (Column id Nat) (Column code Identifier) (Column spelling Text) (Column definition Text))
     (Key id) (Unique code) (Unique spelling) (Dense id)
     (Rows
       (Row 0 ASSOCIATIVE "associative" "a nested comma is the associative conjunction, in every profile (Zar's ruling, 13 November 2026)")
-      (Row 1 LITERAL_INNER "literal-inner" "a nested comma leg is held as row data: the SWI-PeTTa host's behaviour, and no PeTTa law")))
+      (Row 1 LITERAL_INNER "literal-inner" "a nested comma leg is held as the atom's data: the SWI-PeTTa host's behaviour, and no PeTTa law")))
   (Table Dialects
     (Columns (Column id Nat) (Column code Identifier) (Column spelling Text) (Column definition Text))
     (Key id) (Unique code) (Unique spelling) (Dense id)

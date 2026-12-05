@@ -178,8 +178,10 @@
 (= (vocabulary:suffix $name $suffix)
   (and (not (== $name $suffix)) (str:ends-with $name $suffix)))
 
+; repos/ is where git-import! clones what a program imports (./repos under
+; the working directory): upstream text, not authored here.
 (= (vocabulary:entry $root $relative $name $count)
-  (if (fs:walk-excluded $name (".git" "__pycache__" "runtime" "target")) $count
+  (if (fs:walk-excluded $name (".git" "__pycache__" "repos" "runtime" "target")) $count
     (let $path (str:concat $root (str:concat "/" $relative))
       (case (fs:metadata $path no-follow)
         (((fs:info directory $size $identity)
@@ -199,7 +201,7 @@
 
 (= (vocabulary:directory-step $root $relative $owner $count)
  (if (< $count 0) $count
-  (case (fs:walk-next $owner no-follow (".git" "__pycache__" "runtime" "target"))
+  (case (fs:walk-next $owner no-follow (".git" "__pycache__" "repos" "runtime" "target"))
     (((fs:walk-entry $path $child-relative $name $hint $index)
       (let $child (str:concat $relative (str:concat "/" $child-relative))
           (case (fs:walk-metadata $owner follow)

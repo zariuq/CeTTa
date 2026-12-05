@@ -500,7 +500,7 @@ static void collect_term_symbols(const Atom *atom, SymbolId **syms,
     }
 }
 
-/* One equation between neighbours of an alias row.  PREFER says which side a
+/* One equation between neighbours of an alias atom.  PREFER says which side a
  * preference edge points to: none for `=e`, the right for `=e>`, the left
  * for `=e<`. */
 typedef enum {
@@ -753,7 +753,7 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
     /* The printed member of each class: among the members of the sink
      * components of the preference edges, the smallest, then the first in
      * the standard order of terms.  Without preference edges every member is
-     * its own sink.  Nothing depends on AtomIds, row order or unrelated rows. */
+     * its own sink.  Nothing depends on AtomIds, atom order or unrelated atoms. */
     bool *sink = alias_calloc(builder.node_len, sizeof(*sink));
     alias_preference_sinks(builder.node_len, pref_from, pref_to, pref_len, sink);
     free(pref_from);
@@ -1541,9 +1541,9 @@ bool space_alias_collect_head_rules(Space *s, SymbolId head,
     Atom *head_norm = space_alias_normalize_atom(s, &scratch, head_atom);
     CettaCount total = space_view_length64(s);
     for (CettaIndex i = 0u; i < total; i++) {
-        Atom *row = space_view_get_at64(s, i);
+        Atom *atom = space_view_get_at64(s, i);
         CettaRuleDescriptor rule;
-        if (!cetta_rule_view(row, admitted_forms, &rule))
+        if (!cetta_rule_view(atom, admitted_forms, &rule))
             continue;
         bool match_head = false;
         if (rule.head->kind == ATOM_VAR) {
@@ -1565,7 +1565,7 @@ bool space_alias_collect_head_rules(Space *s, SymbolId head,
             items = cetta_realloc(items, sizeof(*items) * next);
             cap = next;
         }
-        items[len++] = row;
+        items[len++] = atom;
     }
     arena_free(&scratch);
     *out_equations = items;
@@ -1573,16 +1573,16 @@ bool space_alias_collect_head_rules(Space *s, SymbolId head,
     return true;
 }
 
-/* ── Candidate Rows for eq:match ────────────────────────────────────────── */
+/* ── Candidate Atoms for eq:match ────────────────────────────────────────── */
 
-/* The rows that can equal an instance of a pattern modulo the classes, as a
+/* The atoms that can equal an instance of a pattern modulo the classes, as a
  * superset in the space's own order; the caller's modulo match decides each.
  *
- * Over atomic classes the quotient is free, so those rows are exactly the
- * rows matching one of the pattern's expansions: every aliased atom replaced
+ * Over atomic classes the quotient is free, so those atoms are exactly the
+ * atoms matching one of the pattern's expansions: every aliased atom replaced
  * by each member of its class.  Up to ALIAS_EXPANSION_LIMIT expansions are
  * asked of the space's index and merged by position, where positions are the
- * space's own row indices (alias_positions_global).  Otherwise one
+ * space's own atom indices (alias_positions_global).  Otherwise one
  * generalized pattern is asked, whose single scan keeps the space's order:
  * every subterm the classes can reach replaced by a fresh variable.  No index
  * of this module's own is kept, so a write costs nothing here. */
@@ -1590,7 +1590,7 @@ bool space_alias_collect_head_rules(Space *s, SymbolId head,
 
 typedef struct {
     CettaIndex position;
-    Atom *row;
+    Atom *atom;
 } AliasCandidate;
 
 typedef struct {
@@ -1599,20 +1599,20 @@ typedef struct {
 } AliasCandidates;
 
 static void alias_candidates_push(AliasCandidates *c, CettaIndex position,
-                                  Atom *row) {
+                                  Atom *atom) {
     if (c->len == c->cap) {
         c->cap = c->cap ? c->cap * 2u : 16u;
         c->items = cetta_realloc(c->items, sizeof(*c->items) * c->cap);
     }
-    c->items[c->len++] = (AliasCandidate){position, row};
+    c->items[c->len++] = (AliasCandidate){position, atom};
 }
 
-/* The rows a scan of the space selects for PATTERN, copied into ARENA.
+/* The atoms a scan of the space selects for PATTERN, copied into ARENA.
  * False when the scan declines or the view moves while it is read. */
 static bool alias_collect_selected(Space *s, Arena *arena, Atom *pattern,
                                    AliasCandidates *out) {
     if (!s->match_backend.ops)
-        return false; /* no cursor execution: the caller reads every row */
+        return false; /* no cursor execution: the caller reads every atom */
     SpaceMatchScan scan;
     if (space_match_scan_open(&scan, s, arena, pattern,
                               SPACE_MATCH_SCAN_INDEX_ORDER, NULL) !=
@@ -1620,18 +1620,18 @@ static bool alias_collect_selected(Space *s, Arena *arena, Atom *pattern,
         return false;
     bool ok = true;
     for (;;) {
-        SpaceMatchScanRow read;
-        SpaceMatchScanStep step = space_match_scan_next_row(&scan, &read);
+        SpaceMatchScanOccurrence read;
+        SpaceMatchScanStep step = space_match_scan_next_occurrence(&scan, &read);
         if (step == SPACE_MATCH_SCAN_END)
             break;
-        if (step != SPACE_MATCH_SCAN_ROW) {
+        if (step != SPACE_MATCH_SCAN_OCCURRENCE) {
             ok = false;
             break;
         }
-        Atom *row = space_match_scan_row_stored(&scan, read);
-        if (!row)
+        Atom *atom = space_match_scan_occurrence_stored(&scan, read);
+        if (!atom)
             continue;
-        Atom *copy = atom_deep_copy(arena, row);
+        Atom *copy = atom_deep_copy(arena, atom);
         if (!copy) {
             ok = false;
             break;
@@ -1741,7 +1741,7 @@ static Atom *alias_generalize(const Space *s, const SpaceAliasTable *t,
     return changed ? atom_expr(arena, elems, len) : pattern;
 }
 
-/* Whether scan positions name the space's own rows, comparable across scans
+/* Whether scan positions name the space's own atoms, comparable across scans
  * and in the space's order: no facts kept in relations (whose positions
  * count each scan's own kept facts), no composed members, and no kind that
  * orders its reads. */
@@ -1756,61 +1756,61 @@ static int alias_candidate_position_order(const void *left, const void *right) {
     return a < b ? -1 : a > b;
 }
 
-static bool alias_candidates_finish(AliasCandidates *c, Atom ***out_rows,
+static bool alias_candidates_finish(AliasCandidates *c, Atom ***out_atoms,
                                     size_t *out_count) {
     if (c->len == 0u) {
         free(c->items);
         return true;
     }
-    Atom **rows = cetta_malloc(sizeof(*rows) * c->len);
+    Atom **atoms = cetta_malloc(sizeof(*atoms) * c->len);
     for (size_t i = 0u; i < c->len; i++)
-        rows[i] = c->items[i].row;
-    *out_rows = rows;
+        atoms[i] = c->items[i].atom;
+    *out_atoms = atoms;
     *out_count = c->len;
     free(c->items);
     return true;
 }
 
-/* Every row of the view, as a last resort when the index declines. */
-static bool alias_all_rows(Space *s, Arena *arena, Atom ***out_rows,
+/* Every atom of the view, as a last resort when the index declines. */
+static bool alias_all_atoms(Space *s, Arena *arena, Atom ***out_atoms,
                            size_t *out_count) {
     CettaCount total = space_view_length64(s);
     if (total == 0u)
         return true;
-    Atom **rows = cetta_malloc(sizeof(*rows) * (size_t)total);
+    Atom **atoms = cetta_malloc(sizeof(*atoms) * (size_t)total);
     size_t owned = 0;
     for (CettaIndex i = 0u; i < total; i++) {
-        Atom *row = space_view_get_at64(s, i);
-        if (!row)
+        Atom *atom = space_view_get_at64(s, i);
+        if (!atom)
             continue;
-        Atom *copy = atom_deep_copy(arena, row);
+        Atom *copy = atom_deep_copy(arena, atom);
         if (!copy) {
-            free(rows);
+            free(atoms);
             return false;
         }
-        rows[owned++] = copy;
+        atoms[owned++] = copy;
     }
-    *out_rows = rows;
+    *out_atoms = atoms;
     *out_count = owned;
     return true;
 }
 
-static bool alias_candidate_rows(Space *s, Arena *arena, Atom *pattern,
-                                 Atom ***out_rows, size_t *out_count) {
-    if (out_rows)
-        *out_rows = NULL;
+static bool alias_candidate_atoms(Space *s, Arena *arena, Atom *pattern,
+                                 Atom ***out_atoms, size_t *out_count) {
+    if (out_atoms)
+        *out_atoms = NULL;
     if (out_count)
         *out_count = 0u;
-    if (!s || !arena || !pattern || !out_rows || !out_count)
+    if (!s || !arena || !pattern || !out_atoms || !out_count)
         return false;
     AliasCandidates found = {0};
     if (!space_has_active_equations(s)) {
-        /* No classes: the rows the pattern itself selects. */
+        /* No classes: the atoms the pattern itself selects. */
         if (!alias_collect_selected(s, arena, pattern, &found)) {
             free(found.items);
-            return alias_all_rows(s, arena, out_rows, out_count);
+            return alias_all_atoms(s, arena, out_atoms, out_count);
         }
-        return alias_candidates_finish(&found, out_rows, out_count);
+        return alias_candidates_finish(&found, out_atoms, out_count);
     }
     const SpaceAliasTable *t;
     Atom *selector = NULL;
@@ -1832,9 +1832,9 @@ static bool alias_candidate_rows(Space *s, Arena *arena, Atom *pattern,
     if (selector) {
         if (!alias_collect_selected(s, arena, selector, &found)) {
             free(found.items);
-            return alias_all_rows(s, arena, out_rows, out_count);
+            return alias_all_atoms(s, arena, out_atoms, out_count);
         }
-        return alias_candidates_finish(&found, out_rows, out_count);
+        return alias_candidates_finish(&found, out_atoms, out_count);
     }
     for (uint64_t e = 0u; e < expansions; e++) {
         Atom *expanded;
@@ -1848,7 +1848,7 @@ static bool alias_candidate_rows(Space *s, Arena *arena, Atom *pattern,
         }
         if (!alias_collect_selected(s, arena, expanded, &found)) {
             free(found.items);
-            return alias_all_rows(s, arena, out_rows, out_count);
+            return alias_all_atoms(s, arena, out_atoms, out_count);
         }
     }
     if (expansions > 1u && found.len > 1u) {
@@ -1862,7 +1862,7 @@ static bool alias_candidate_rows(Space *s, Arena *arena, Atom *pattern,
                 found.items[keep++] = found.items[i];
         found.len = keep;
     }
-    return alias_candidates_finish(&found, out_rows, out_count);
+    return alias_candidates_finish(&found, out_atoms, out_count);
 }
 
 bool space_alias_instantiate_matches(Space *s, Arena *arena, Atom *pattern,
@@ -1875,34 +1875,34 @@ bool space_alias_instantiate_matches(Space *s, Arena *arena, Atom *pattern,
     if (!s || !arena || !pattern || !template || !out || !out_count)
         return false;
     CETTA_SCOPED_SPACE_OBSERVE(match_cut, s);
-    Atom **rows = NULL;
+    Atom **atoms = NULL;
     size_t count = 0;
-    if (!alias_candidate_rows(s, arena, pattern, &rows, &count))
+    if (!alias_candidate_atoms(s, arena, pattern, &atoms, &count))
         return false;
 
-    /* Candidate rows already belong to arena, including the scan fallback.
+    /* Candidate atoms already belong to arena, including the scan fallback.
      * Compact the vector in place to hold their instantiated templates. */
     size_t found = 0;
     CETTA_FRAME_IDENTITY_SCOPE(frame_identity_scope);
     for (size_t i = 0; i < count; ++i) {
-        Atom *row = rows[i];
-        if (atom_has_vars(row)) {
+        Atom *atom = atoms[i];
+        if (atom_has_vars(atom)) {
             CettaFrameIdentity fresh =
                 cetta_frame_identity_scope_fresh(&frame_identity_scope);
-            row = atom_freshen_epoch(arena, row, fresh);
-            if (!row)
+            atom = atom_freshen_epoch(arena, atom, fresh);
+            if (!atom)
                 continue;
         }
         Bindings env;
         bindings_init(&env);
-        if (space_alias_match_pattern(s, arena, pattern, row, &env)) {
+        if (space_alias_match_pattern(s, arena, pattern, atom, &env)) {
             Atom *instance = bindings_apply_if_vars(&env, arena, template);
             if (instance)
-                rows[found++] = instance;
+                atoms[found++] = instance;
         }
         bindings_free(&env);
     }
-    *out = rows;
+    *out = atoms;
     *out_count = found;
     return true;
 }

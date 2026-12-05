@@ -57,10 +57,10 @@ PETTA_FOLD_EXPECTED = (
     ROOT / "tests" / "generated" / "determinate_fold_petta_fallback.expected"
 )
 
-# The C-side probe vocabulary for streamed rows.  The generator can compile a
-# row class only if it knows which probe observes it; anything else is a loud
+# The C-side probe vocabulary for streamed solutions.  The generator can compile a
+# solution class only if it knows which probe observes it; anything else is a loud
 # refusal, not a silent guess.
-ROW_CLASS_PROBES = {"malformed": "!decoded", "cyclic": "cyclic", "valid": None}
+SOLUTION_CLASS_PROBES = {"malformed": "!decoded", "cyclic": "cyclic", "valid": None}
 
 # Compiler backend for the register-expression GSLT.  The presentation names
 # semantic instructions; arithmetic ones are operations of the exact-integer
@@ -221,7 +221,7 @@ class Spec:
         self.digest = hashlib.sha256(text.encode()).hexdigest()
 
         effect = find_form(forms, "gslt", "relational-may-effect")
-        rows = find_form(forms, "gslt", "streamed-row-disposition")
+        solutions = find_form(forms, "gslt", "streamed-solution-disposition")
         observation = find_form(forms, "gslt", "observation-profile")
         lifetime = find_form(forms, "gslt", "resource-lifetime")
         prepared = find_form(forms, "gslt", "determinate-equation-continuation")
@@ -287,7 +287,7 @@ class Spec:
             raise SpecError("effect algebra must declare the unit value pure")
         self.effect_flags = [v for v in self.effect_values if v != "pure"]
 
-        self.row_values = declared_values(rows, "row disposition")
+        self.solution_values = declared_values(solutions, "solution disposition")
         self.visibility_values = declared_values(observation, "visibility")
         self.transitions = [atom_text(item[1], "lifetime transition")
                             for item in entries(lifetime, "transition")
@@ -834,15 +834,15 @@ class Spec:
                  "list-set", "read-term", "extension", "predicate-call"}):
             raise SpecError("invocation operations need distinct native body interpretations")
         self.invocation_heads, self.invocation_forms = [], []
-        invocation_entries = [(None, row) for row in entries(control_plans, "invocation-head")]
-        for row in entries(control_plans, "invocation-form"):
-            if len(row) != 7 or row[1] != "petta":
+        invocation_entries = [(None, solution) for solution in entries(control_plans, "invocation-head")]
+        for solution in entries(control_plans, "invocation-form"):
+            if len(solution) != 7 or solution[1] != "petta":
                 raise SpecError("an invocation form needs a registered dialect and layout")
-            invocation_entries.append(("petta", [row[0], *row[2:]]))
-        for dialect, row in invocation_entries:
-            if len(row) != 6:
+            invocation_entries.append(("petta", [solution[0], *solution[2:]]))
+        for dialect, solution in invocation_entries:
+            if len(solution) != 6:
                 raise SpecError("an invocation needs a head, arity, body and argument range")
-            name, arity, operation, first, last = [atom_text(x, "invocation field") for x in row[1:]]
+            name, arity, operation, first, last = [atom_text(x, "invocation field") for x in solution[1:]]
             field = symbol_fields.get(name) if dialect is None else "PETTA_FORM_" + c_enum(name)
             if (not field or operation not in self.invocation_operations or
                     (dialect is not None and field not in native_forms)):
@@ -854,10 +854,10 @@ class Spec:
                 raise SpecError("a strict invocation prepares exactly its admitted arguments")
             target = self.invocation_heads if dialect is None else self.invocation_forms
             target.append((name, field, arity, operation, first, last))
-        for rows in [self.invocation_heads, self.invocation_forms]:
-            if not rows or len({(field, arity) for _, field, arity, *_ in rows}) != len(rows):
+        for solutions in [self.invocation_heads, self.invocation_forms]:
+            if not solutions or len({(field, arity) for _, field, arity, *_ in solutions}) != len(solutions):
                 raise SpecError("invocation descriptors must be nonempty and unique")
-        if {row[3] for row in self.invocation_heads + self.invocation_forms} != set(self.invocation_operations):
+        if {solution[3] for solution in self.invocation_heads + self.invocation_forms} != set(self.invocation_operations):
             raise SpecError("every invocation body needs an admitted layout")
         for dialect, entry in control_entries:
             if len(entry) != 6 or not is_form(entry[4], "operands") or not is_form(entry[5], "fold"):
@@ -868,7 +868,7 @@ class Spec:
             if operation in {"sequence-first", "sequence-last"}:
                 raise SpecError("a variadic series needs its variadic-form descriptor")
             if operation in self.implicit_operations:
-                raise SpecError("an implicit operation needs occurrence admission, not a source-head row")
+                raise SpecError("an implicit operation needs occurrence admission, not a source-head solution")
             field = symbol_fields.get(name) if dialect is None else "PETTA_FORM_" + c_enum(name)
             if (not field or operation not in slot_shapes or
                     (dialect is not None and field not in native_forms)):
@@ -1031,21 +1031,21 @@ class Spec:
             raise SpecError(
                 "pattern-pair operands need the pattern-pair-operand-effect rule")
 
-        self.row_map: dict[str, str] = {}
-        for entry in entries(native, "row"):
+        self.solution_map: dict[str, str] = {}
+        for entry in entries(native, "solution"):
             if len(entry) != 3:
-                raise SpecError(f"malformed row entry: {sexpr(entry)}")
-            row_class = atom_text(entry[1], "row class")
-            disposition = atom_text(entry[2], "row disposition")
-            if row_class not in ROW_CLASS_PROBES:
+                raise SpecError(f"malformed solution entry: {sexpr(entry)}")
+            solution_class = atom_text(entry[1], "solution class")
+            disposition = atom_text(entry[2], "solution disposition")
+            if solution_class not in SOLUTION_CLASS_PROBES:
                 raise SpecError(
-                    f"no compilation scheme for row class {row_class}")
-            if disposition not in self.row_values:
-                raise SpecError(f"undeclared row disposition {disposition}")
-            self.row_map[row_class] = disposition
-        if set(self.row_map) != set(ROW_CLASS_PROBES):
+                    f"no compilation scheme for solution class {solution_class}")
+            if disposition not in self.solution_values:
+                raise SpecError(f"undeclared solution disposition {disposition}")
+            self.solution_map[solution_class] = disposition
+        if set(self.solution_map) != set(SOLUTION_CLASS_PROBES):
             raise SpecError(
-                f"native row interpretation incomplete: {sorted(self.row_map)}")
+                f"native solution interpretation incomplete: {sorted(self.solution_map)}")
 
         self.observations: dict[tuple[str, str], str] = {}
         self.events: list[str] = []
@@ -1317,11 +1317,11 @@ def render_header(spec: Spec) -> str:
     for index, value in enumerate(spec.effect_flags):
         effect_constants.append(
             f"    CETTA_GSLT_QUERY_EFFECT_{c_enum(value)} = 1u << {index},")
-    head_rows = " \\\n".join(
+    head_solutions = " \\\n".join(
         f"    X({field}, CETTA_GSLT_QUERY_EFFECT_{c_enum(effect)})"
         for _, field, effect in spec.heads
     )
-    opaque_expression_head_rows = " \\\n".join(
+    opaque_expression_head_solutions = " \\\n".join(
         f"    X({field})"
         for _, field in spec.opaque_expression_heads
     )
@@ -1329,7 +1329,7 @@ def render_header(spec: Spec) -> str:
         f"head == builtins->{field}"
         for _, field in spec.opaque_expression_heads
     )
-    matched_operand_rows = " \\\n".join(
+    matched_operand_solutions = " \\\n".join(
         f"    X({field}, {arity}u, {index}u, {language})"
         for field, arity, indices, language in spec.matched_operands
         for index in indices
@@ -1341,7 +1341,7 @@ def render_header(spec: Spec) -> str:
         for field, arity, indices, language in spec.matched_operands
         for index in indices
     ) or "false"
-    pattern_pair_operand_rows = " \\\n".join(
+    pattern_pair_operand_solutions = " \\\n".join(
         f"    X({field}, {arity}u, {index}u, {language})"
         for field, arity, index, language in spec.pattern_pair_operands
     )
@@ -1351,21 +1351,21 @@ def render_header(spec: Spec) -> str:
         f"operand_index == {index}u)"
         for field, arity, index, language in spec.pattern_pair_operands
     ) or "false"
-    total_integer_rows = " \\\n".join(
+    total_integer_solutions = " \\\n".join(
         f"    X({field}, {arity}u)"
         for _, field, arity in spec.total_integer_heads
     )
-    arena_owned_grounded_rows = " \\\n".join(
+    arena_owned_grounded_solutions = " \\\n".join(
         f"    X({kind})" for kind in spec.arena_owned_grounded_kinds
     )
-    identity_grounded_rows = " \\\n".join(
+    identity_grounded_solutions = " \\\n".join(
         f"    X({kind})" for kind in spec.identity_grounded_kind_tags
     )
     identity_grounded_cases = "\n".join(
         f"    case {kind}:\n        return true;"
         for kind in spec.identity_grounded_kind_tags
     )
-    thread_local_symbol_rows = " \\\n".join(
+    thread_local_symbol_solutions = " \\\n".join(
         f"    X({field})"
         for field in spec.thread_local_resource_symbol_fields
     )
@@ -1392,7 +1392,7 @@ def render_header(spec: Spec) -> str:
         f"        return true;"
         for instruction in spec.register_instructions
     )
-    register_head_rows = " \\\n".join(
+    register_head_solutions = " \\\n".join(
         f"    X({field}, {arity}u, "
         f"CETTA_GSLT_REGISTER_RESULT_{c_enum(result_kind)}, "
         f"CETTA_GSLT_REGISTER_INSTRUCTION_{c_enum(instruction)})"
@@ -1409,7 +1409,7 @@ def render_header(spec: Spec) -> str:
         for index, value in enumerate(
             spec.prepared_intrinsic_operand_disciplines)
     )
-    prepared_intrinsic_head_rows = " \\\n".join(
+    prepared_intrinsic_head_solutions = " \\\n".join(
         f"    X({field}, {arity}u, "
         f"CETTA_GSLT_PREPARED_PURE_INTRINSIC_OPERANDS_"
         f"{c_enum(discipline)}, "
@@ -1417,15 +1417,15 @@ def render_header(spec: Spec) -> str:
         for _, field, arity, discipline, instruction
         in spec.prepared_intrinsic_heads
     )
-    prepared_intrinsic_scope_rows = " \\\n".join(
+    prepared_intrinsic_scope_solutions = " \\\n".join(
         f"    X({field}, {arity}u, " + " | ".join(
             f"CETTA_GSLT_INTRINSIC_DIALECT_{c_enum(dialect)}" for dialect in dialects) + ")"
         for field, arity, dialects in spec.prepared_intrinsic_scopes
     )
     prepared_intrinsic_scope_macro = "#define CETTA_GSLT_PREPARED_PURE_INTRINSIC_SCOPE_ROWS(X)"
-    if prepared_intrinsic_scope_rows:
-        prepared_intrinsic_scope_macro += " \\\n" + prepared_intrinsic_scope_rows
-    sequence_value_constructor_rows = " \\\n".join(
+    if prepared_intrinsic_scope_solutions:
+        prepared_intrinsic_scope_macro += " \\\n" + prepared_intrinsic_scope_solutions
+    sequence_value_constructor_solutions = " \\\n".join(
         f"    X({field}, {arity_mask}u, {mask}u)"
         for _, field, arity_mask, mask in spec.sequence_value_constructor_heads
     )
@@ -1463,7 +1463,7 @@ def render_header(spec: Spec) -> str:
         f"    CETTA_GSLT_PATTERN_{c_enum(value)} = {index},"
         for index, value in enumerate(spec.pure_call_pattern_kinds)
     )
-    fold_control_rows = " \\\n".join(
+    fold_control_solutions = " \\\n".join(
         f"    X({field}, {arity}u, "
         f"CETTA_GSLT_FOLD_CONTROL_{c_enum(control)})"
         for _, field, arity, control in spec.fold_control_heads
@@ -1473,15 +1473,15 @@ def render_header(spec: Spec) -> str:
         for index, value in enumerate(spec.control_operations))
     def control_coordinate(value):
         return "CETTA_CONTROL_OPERAND_ABSENT" if value is None else f"{value}u"
-    control_plan_rows = " \\\n".join(
+    control_plan_solutions = " \\\n".join(
         f"    X({field}, {arity}u, CETTA_CONTROL_{c_enum(operation)}, " +
         ", ".join(control_coordinate(value) for value in coordinates) + ")"
         for _, field, arity, operation, coordinates, _ in spec.control_plans)
-    control_form_rows = " \\\n".join(
+    control_form_solutions = " \\\n".join(
         f"    X({field}, {arity}u, CETTA_CONTROL_{c_enum(operation)}, " +
         ", ".join(control_coordinate(value) for value in coordinates) + ")"
         for _, field, arity, operation, coordinates, _ in spec.control_forms)
-    variadic_form_rows = " ".join(
+    variadic_form_solutions = " ".join(
         f"X({field}, CETTA_CONTROL_{c_enum(operation)})"
         for _, field, operation in spec.variadic_forms)
     implicit_plan_definitions = "\n".join(
@@ -1497,19 +1497,19 @@ def render_header(spec: Spec) -> str:
         for index, (name, _) in enumerate(spec.sequence_orders))
     preparation_constants = "\n".join(
         f"    CETTA_CALL_PREP_{c_enum(name)} = 1u << {position}u,"
-        for name, position in sorted(spec.preparation_steps, key=lambda row: row[1]))
-    preparation_reverse_rows = " \\\n".join(
+        for name, position in sorted(spec.preparation_steps, key=lambda solution: solution[1]))
+    preparation_reverse_solutions = " \\\n".join(
         f"    X(CETTA_CALL_PREP_{c_enum(name)})"
-        for name, _ in sorted(spec.preparation_steps, key=lambda row: row[1], reverse=True))
+        for name, _ in sorted(spec.preparation_steps, key=lambda solution: solution[1], reverse=True))
     invocation_constants = "\n".join(
         f"    CETTA_INVOCATION_{c_enum(name)} = {index + 1},"
         for index, name in enumerate(spec.invocation_operations))
-    def invocation_rows(rows):
+    def invocation_solutions(solutions):
         return " \\\n".join(
             f"    X({field}, {arity}u, CETTA_INVOCATION_{c_enum(operation)}, {first}u, {last}u)"
-            for _, field, arity, operation, first, last in rows)
-    invocation_head_rows = invocation_rows(spec.invocation_heads)
-    invocation_form_rows = invocation_rows(spec.invocation_forms)
+            for _, field, arity, operation, first, last in solutions)
+    invocation_head_solutions = invocation_solutions(spec.invocation_heads)
+    invocation_form_solutions = invocation_solutions(spec.invocation_forms)
     sequence_order_cases = "\n".join(
         f"    case CETTA_SEQUENCE_{c_enum(name)}:\n"
         "        result = (CettaSequenceOrderPlan){.children = {" +
@@ -1552,21 +1552,21 @@ def render_header(spec: Spec) -> str:
         for instruction in spec.register_instructions
         if instruction in REGISTER_INSTRUCTION_ATOM_C
     )
-    row_constants = "\n".join(
-        f"    CETTA_GSLT_ROW_{c_enum(value)} = {index},"
-        for index, value in enumerate(spec.row_values)
+    solution_constants = "\n".join(
+        f"    CETTA_GSLT_SOLUTION_{c_enum(value)} = {index},"
+        for index, value in enumerate(spec.solution_values)
     )
     guarded: list[str] = []
     fallback: list[str] = []
-    for row_class, probe in ROW_CLASS_PROBES.items():
-        disposition = f"CETTA_GSLT_ROW_{c_enum(spec.row_map[row_class])}"
+    for solution_class, probe in SOLUTION_CLASS_PROBES.items():
+        disposition = f"CETTA_GSLT_SOLUTION_{c_enum(spec.solution_map[solution_class])}"
         if probe is None:
             fallback.append(f"    return {disposition};")
         else:
             guarded.append(f"    if ({probe})\n        return {disposition};")
     if len(fallback) != 1:
-        raise SpecError("exactly one row class must be the fallback probe")
-    row_body = "\n".join(guarded + fallback)
+        raise SpecError("exactly one solution class must be the fallback probe")
+    solution_body = "\n".join(guarded + fallback)
     event_constants = "\n".join(
         f"    CETTA_GSLT_OBSERVATION_{c_enum(event)} = {index},"
         for index, event in enumerate(spec.events)
@@ -1628,7 +1628,7 @@ def render_header(spec: Spec) -> str:
         f"    CETTA_EVAL_GC_FRAME_{c_enum(kind)} = {i},"
         for i, (kind, _) in enumerate(spec.root_frame_kinds)
     )
-    frame_kind_rows = " \\\n".join(
+    frame_kind_solutions = " \\\n".join(
         f"    X({kind}, {c_enum(kind)})"
         for kind, _ in spec.root_frame_kinds
     )
@@ -1698,7 +1698,7 @@ typedef enum {{
 }} CettaGsltQueryEffect;
 
 #define CETTA_GSLT_QUERY_EFFECT_HEAD_ROWS(X) \\
-{head_rows}
+{head_solutions}
 
 static inline CettaGsltQueryEffect cetta_gslt_query_effect_join(
     CettaGsltQueryEffect left, CettaGsltQueryEffect right) {{
@@ -1716,7 +1716,7 @@ static inline CettaGsltQueryEffect cetta_gslt_query_effect_join(
     CETTA_GSLT_QUERY_EFFECT_PURE
 
 #define CETTA_GSLT_OPAQUE_EXPRESSION_HEAD_ROWS(X) \
-{opaque_expression_head_rows}
+{opaque_expression_head_solutions}
 
 static inline bool cetta_gslt_query_effect_children_opaque(
     SymbolId head, const BuiltinSyms *builtins) {{
@@ -1725,9 +1725,9 @@ static inline bool cetta_gslt_query_effect_children_opaque(
 }}
 
 /* Operands a head compares with a pattern and never evaluates, in the
- * language each row names. */
+ * language each solution names. */
 #define CETTA_GSLT_MATCHED_OPERAND_ROWS(X) \
-{matched_operand_rows}
+{matched_operand_solutions}
 
 static inline bool cetta_gslt_query_effect_operand_matched(
     SymbolId head, uint32_t arity, uint32_t operand_index,
@@ -1740,7 +1740,7 @@ static inline bool cetta_gslt_query_effect_operand_matched(
  * matched and never evaluated; a value is evaluated where its pattern
  * matches, so its calls count. */
 #define CETTA_GSLT_PATTERN_PAIR_OPERAND_ROWS(X) \
-{pattern_pair_operand_rows}
+{pattern_pair_operand_solutions}
 
 static inline bool cetta_gslt_query_effect_operand_pattern_pairs(
     SymbolId head, uint32_t arity, uint32_t operand_index,
@@ -1751,18 +1751,18 @@ static inline bool cetta_gslt_query_effect_operand_pattern_pairs(
 }}
 
 #define CETTA_GSLT_TOTAL_INTEGER_HEAD_ROWS(X) \
-{total_integer_rows}
+{total_integer_solutions}
 
 /* Default construction keeps these generated leaf classes arena-owned.
  * Explicit publication may still hash-cons them through hashcons_get. */
 #define CETTA_GSLT_ARENA_OWNED_GROUNDED_KIND_ROWS(X) \
-{arena_owned_grounded_rows}
+{arena_owned_grounded_solutions}
 
 /* Executable resource-leaf classifiers generated from resource-lifetime.
  * Atom constructors fold these judgments into compositional summary bits;
  * evaluators consume the summaries without recursively rescanning terms. */
 #define CETTA_GSLT_IDENTITY_BEARING_GROUNDED_KIND_ROWS(X) \
-{identity_grounded_rows}
+{identity_grounded_solutions}
 
 static inline bool cetta_gslt_identity_bearing_grounded_kind(
     GroundedKind kind) {{
@@ -1774,7 +1774,7 @@ static inline bool cetta_gslt_identity_bearing_grounded_kind(
 }}
 
 #define CETTA_GSLT_THREAD_LOCAL_RESOURCE_SYMBOL_ROWS(X) \
-{thread_local_symbol_rows}
+{thread_local_symbol_solutions}
 
 static inline bool cetta_gslt_thread_local_resource_symbol(
     SymbolId symbol, const BuiltinSyms *builtins) {{
@@ -1807,7 +1807,7 @@ static inline bool cetta_gslt_register_operand_discipline(
 }}
 
 #define CETTA_GSLT_REGISTER_HEAD_ROWS(X) \
-{register_head_rows}
+{register_head_solutions}
 
 /* Decode immutable operation metadata. Dialect availability, source authority
  * and operand readiness are checked independently by each consumer. */
@@ -1846,7 +1846,7 @@ typedef enum {{
 {prepared_intrinsic_scope_macro}
 
 #define CETTA_GSLT_PREPARED_PURE_INTRINSIC_HEAD_ROWS(X) \
-{prepared_intrinsic_head_rows}
+{prepared_intrinsic_head_solutions}
 
 static inline bool cetta_gslt_prepared_intrinsic_program(
     SymbolId head, CettaExprLen arity,
@@ -1882,7 +1882,7 @@ static inline bool cetta_gslt_prepared_intrinsic_scope(
 }}
 
 #define CETTA_GSLT_SEQUENCE_VALUE_CONSTRUCTOR_ROWS(X) \
-{sequence_value_constructor_rows}
+{sequence_value_constructor_solutions}
 
 typedef enum {{
 {fold_control_constants}
@@ -2018,7 +2018,7 @@ static inline bool cetta_call_preparation_valid(CettaCallPreparationPlan plan) {
 }}
 
 #define CETTA_CALL_PREPARATION_REVERSE_ROWS(X) \
-{preparation_reverse_rows}
+{preparation_reverse_solutions}
 
 /* Argument preparation and body entry are independent of callee admission. */
 typedef enum {{
@@ -2043,10 +2043,10 @@ static inline uint32_t cetta_invocation_plan_key(CettaInvocationPlan plan) {{
 }}
 
 #define CETTA_INVOCATION_HEAD_ROWS(X) \
-{invocation_head_rows}
+{invocation_head_solutions}
 
 #define CETTA_PETTA_INVOCATION_FORM_ROWS(X) \
-{invocation_form_rows}
+{invocation_form_solutions}
 
 /* Refusal neither reads operands nor changes the supplied plan. */
 static inline bool cetta_invocation_plan_decode(
@@ -2083,14 +2083,14 @@ static inline uint32_t cetta_control_operation_key(CettaControlOperationPlan pla
 }}
 
 #define CETTA_CONTROL_PLAN_HEAD_ROWS(X) \
-{control_plan_rows}
+{control_plan_solutions}
 
 /* Dialect classification admits these forms before reading their operands.
  * The enum names are expanded only by the owning dialect adapter. */
 #define CETTA_PETTA_CONTROL_FORM_ROWS(X) \
-{control_form_rows}
+{control_form_solutions}
 
-#define CETTA_PETTA_VARIADIC_FORM_ROWS(X) {variadic_form_rows}
+#define CETTA_PETTA_VARIADIC_FORM_ROWS(X) {variadic_form_solutions}
 
 /* Arity admission performs no operand read. Refusal leaves the output intact. */
 static inline bool cetta_control_operation_decode(
@@ -2120,7 +2120,7 @@ static inline bool cetta_control_operation_lower_fold(
 
 /* The physical fold instruction inventory is derived from the same plans. */
 #define CETTA_GSLT_FOLD_CONTROL_HEAD_ROWS(X) \
-{fold_control_rows}
+{fold_control_solutions}
 
 static inline bool cetta_gslt_fold_control_program(
     SymbolId head, CettaExprLen arity, CettaGsltFoldControl *control_out,
@@ -2147,9 +2147,9 @@ typedef enum {{
 }} CettaEvalGcFrameKind;
 
 #define CETTA_EVAL_GC_FRAME_KIND_ROWS(X) \
-{frame_kind_rows}
+{frame_kind_solutions}
 
-/* Expanding these rows with C type emitters produces the root payload
+/* Expanding these solutions with C type emitters produces the root payload
  * structures themselves.  The presentation therefore owns both layout and
  * traversal order; the collector supplies only the representation
  * types and their language-ignorant visitors. */
@@ -2208,12 +2208,12 @@ static inline bool cetta_gslt_register_execute_binary(
 #endif
 
 typedef enum {{
-{row_constants}
-}} CettaGsltRowDisposition;
+{solution_constants}
+}} CettaGsltSolutionDisposition;
 
-static inline CettaGsltRowDisposition cetta_gslt_classify_streamed_row(
+static inline CettaGsltSolutionDisposition cetta_gslt_classify_streamed_solution(
     bool decoded, bool cyclic) {{
-{row_body}
+{solution_body}
 }}
 
 typedef enum {{
@@ -2357,7 +2357,7 @@ def render_fixture(spec: Spec) -> str:
         lines.extend([
             "",
             f"; A template running {name} is relational: the pull declines",
-            "; and the oracle answers per row.",
+            "; and the oracle answers per solution.",
             "!(collapse",
             "  (match &effect-space (left $name $key)",
             f"    {sexpr(template)}))",
@@ -2365,11 +2365,11 @@ def render_fixture(spec: Spec) -> str:
     lines.extend([
         "",
         "; A cyclic substitution is additive zero, not a transport fault.",
-        "!(bind! &row-space (new-space pathmap))",
-        "!(add-atom &row-space (edge $stored $stored))",
-        "!(add-atom &row-space (edge a (f a)))",
+        "!(bind! &solution-space (new-space pathmap))",
+        "!(add-atom &solution-space (edge $stored $stored))",
+        "!(add-atom &solution-space (edge a (f a)))",
         "!(assertEqualToResult",
-        "  (collapse (match &row-space (edge $query (f $query)) (ok $query)))",
+        "  (collapse (match &solution-space (edge $query (f $query)) (ok $query)))",
         "  (((ok a))))",
         "",
     ])

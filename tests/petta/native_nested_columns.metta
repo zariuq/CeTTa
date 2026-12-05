@@ -1,5 +1,5 @@
 ; Patterns holding variables inside a term, collected: matched part by part
-; on the native path, as on the ordinary one.  A row holding a variable, or
+; on the native path, as on the ordinary one.  An atom holding a variable, or
 ; a part that is not a value equal only to itself, inside such a term leaves
 ; the query to the ordinary path.
 (edge (pair 0 1) 2)

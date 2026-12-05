@@ -5,25 +5,25 @@ Usage: check_term_keyed_scaling.py CETTA_RUNTIME_STATS_BINARY
 
 Levels.  A set holds (rung L a), (rung L b), (held a L) and (held b L) for
 each level L from 0 to N - 1, spelled (S (S ... Z)), and (next k k+1) for
-each k.  Every level is then read by its term: its rows collected, counted,
+each k.  Every level is then read by its term: its atoms collected, counted,
 joined with next, and read and joined with a variable before the level.  At
-two sizes each walk answers two rows a level, and the candidate rows its
-reads offer and the rows its indexes take, per answer, do not grow with N: a
+two sizes each walk answers two atoms a level, and the candidate atoms its
+reads offer and the atoms its indexes take, per answer, do not grow with N: a
 column holding a ground term whose leaves are all symbols selects that
-term's rows however deep it is.  An index that cuts terms at a fixed depth
-offers every deeper level's rows to each read, and one keyed by a level's
+term's atoms however deep it is.  An index that cuts terms at a fixed depth
+offers every deeper level's atoms to each read, and one keyed by a level's
 deepest leaf builds an index per level.
 
 Compares.  A space holds (recv (ch L $x)) for M levels L from depth D, a set
 holds (send (ch K i)) for M other levels K, and every receive is matched
 against every send: the channel's open variable leaves each pair of levels
 to be compared.  From D to 4 D, the pairs of subterms compared per pair of
-rows do not grow: two such levels are unequal at once by their hashes, which
+atoms do not grow: two such levels are unequal at once by their hashes, which
 differ however the levels nest.  The same levels ending in a number instead
 of Z compare by walking, so their pairs must grow, or the test measures
 nothing.  These comparisons are read on the ordinary path, which reads the
 receives first, as written.  The native join reads the ground sends first
-and meets the receives by their rows, and compares no pair at either depth.
+and meets the receives by their atoms, and compares no pair at either depth.
 
 Rules.  A space holds a seed (: seed (Reach g0)) and, for each k, rules
 (: reach_k (-> (: $p (Reach gk)) (Reach gk+1))) and (: noise_k (-> (: $p
@@ -43,7 +43,7 @@ SIZES = (40, 160)
 DEPTHS = (64, 256)
 CHANNEL_LEVELS = 60
 RULE_COUNTS = (500, 2000)
-# Work per answer or per row at the larger size, against the smaller: at
+# Work per answer or per atom at the larger size, against the smaller: at
 # most this factor, plus one for rounding.
 GROWTH = 1.25
 
@@ -148,14 +148,14 @@ def main():
             for size in SIZES:
                 found = run(binary, work, f"{name}_{size}".replace(" ", "_"),
                             LEVELS.format(n=size, read=read), 2 * size)
-                rows = (found.get("match-native-candidates", 0) +
-                        found.get("match-position-index-build-row", 0))
-                per_answer.append(rows / (2 * size))
+                atoms = (found.get("match-native-candidates", 0) +
+                        found.get("match-position-index-build-occurrence", 0))
+                per_answer.append(atoms / (2 * size))
             if per_answer[1] > GROWTH * per_answer[0] + 1:
-                print(f"FAIL: levels {name}: {per_answer[0]:.1f} rows an answer "
+                print(f"FAIL: levels {name}: {per_answer[0]:.1f} atoms an answer "
                       f"at {SIZES[0]} levels, {per_answer[1]:.1f} at {SIZES[1]}")
                 return 1
-        compared_rows = CHANNEL_LEVELS * CHANNEL_LEVELS
+        compared_atoms = CHANNEL_LEVELS * CHANNEL_LEVELS
         pairs = {}
         for bottom in ("Z", "0"):
             pairs[bottom] = []
@@ -163,7 +163,7 @@ def main():
                 program = CHANNELS.format(bottom=bottom, m=CHANNEL_LEVELS, d=depth)
                 found = run(binary, work, f"channels_{bottom}_{depth}", program,
                             0, reference=True)
-                pairs[bottom].append(found.get("atom-compare-pair", 0) / compared_rows)
+                pairs[bottom].append(found.get("atom-compare-pair", 0) / compared_atoms)
                 native = run(binary, work, f"channels_{bottom}_{depth}_native",
                              program, 0).get("atom-compare-pair", 0)
                 if native:
@@ -172,11 +172,11 @@ def main():
                     return 1
         if pairs["0"][1] < 2 * pairs["0"][0] or pairs["0"][1] < DEPTHS[0]:
             print(f"FAIL: levels ending in a number compare {pairs['0'][0]:.1f} and "
-                  f"{pairs['0'][1]:.1f} pairs a row at depths {DEPTHS[0]} and "
+                  f"{pairs['0'][1]:.1f} pairs an atom at depths {DEPTHS[0]} and "
                   f"{DEPTHS[1]}: the test measures nothing")
             return 1
         if pairs["Z"][1] > GROWTH * pairs["Z"][0] + 1:
-            print(f"FAIL: levels compare {pairs['Z'][0]:.1f} pairs a pair of rows at depth "
+            print(f"FAIL: levels compare {pairs['Z'][0]:.1f} pairs a pair of atoms at depth "
                   f"{DEPTHS[0]} and {pairs['Z'][1]:.1f} at {DEPTHS[1]}")
             return 1
         for n in RULE_COUNTS:
@@ -189,10 +189,10 @@ def main():
     print(f"PASS: levels spelled as deep terms are collected, counted, joined, and "
           f"read and joined after a variable, with work per answer that does not "
           f"grow from {SIZES[0]} to {SIZES[1]} levels; they compare in joins with "
-          f"{pairs['Z'][0]:.1f} and {pairs['Z'][1]:.1f} pairs a pair of rows at depths "
+          f"{pairs['Z'][0]:.1f} and {pairs['Z'][1]:.1f} pairs a pair of atoms at depths "
           f"{DEPTHS[0]} and {DEPTHS[1]} ({pairs['0'][0]:.1f} and "
           f"{pairs['0'][1]:.1f} ending in a number); goals over {RULE_COUNTS[0]} and "
-          f"{RULE_COUNTS[1]} rules holding variables are offered their rows")
+          f"{RULE_COUNTS[1]} rules holding variables are offered their atoms")
     return 0
 
 

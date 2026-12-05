@@ -114,7 +114,7 @@ def documents():
     domains = ["Atom" if i in (0, 64, 69) else "Number" for i in range(70)]
     arguments = ["(+ 2 3)" if d == "Atom" else "6" for d in domains]
     source = ("(: typed-f (-> " + " ".join(domains) + " Atom))\n"
-              "(= (typed-f " + " ".join(parameters) + ") (Row " + " ".join(parameters) + "))\n"
+              "(= (typed-f " + " ".join(parameters) + ") (Record " + " ".join(parameters) + "))\n"
               "(= (composition-run $free) (typed-f " + " ".join(arguments) + "))\n"
               "!(composition-run $free)\n")
     yield "typed-arity-70", source, []
@@ -126,7 +126,7 @@ def documents():
             domains = ["Atom" if i == 0 else "Number" for i in range(arity)]
             arguments = ["(+ 2 3)" if d == "Atom" else "6" for d in domains]
             prefix = (f"(: {name} (-> " + " ".join(domains + ["%Undefined%"]) + "))\n"
-                      f"(= ({name} " + " ".join(parameters) + ") (Row " + " ".join(parameters) + "))\n")
+                      f"(= ({name} " + " ".join(parameters) + ") (Record " + " ".join(parameters) + "))\n")
             for position in ("tail", "field", "binding"):
                 body = f"({name} " + " ".join(arguments) + ")"
                 if position == "field":
@@ -138,16 +138,16 @@ def documents():
                 yield f"typed-registry-{name}-{arity}-{position}", source, [], profile
 
     source = ("(: min (-> Atom Atom Atom))\n(= (min $x $y) authored)\n"
-              "(= (composition-run $free) (Row (is-var $free) (min (+ 2 3) 7)))\n!(composition-run $free)\n")
+              "(= (composition-run $free) (Record (is-var $free) (min (+ 2 3) 7)))\n!(composition-run $free)\n")
     yield "extended-min", source, ["min/2"], "extended"
     source = ("(: chain (-> Number Number Number %Undefined%))\n"
               "(= (chain $x $y $z) authored)\n"
-              "(= (composition-run $free) (Row (is-var $free) (chain (+ 2 3) $v (Row $v))))\n"
+              "(= (composition-run $free) (Record (is-var $free) (chain (+ 2 3) $v (Record $v))))\n"
               "!(composition-run $free)\n")
     yield "owned-chain", source, ["chain/3"]
     source = ("(: fold-step (-> Number Number Number))\n"
               "(= (fold-step $item $acc) rejected)\n"
-              "(= (composition-run $free) (Row (is-var $free) (collapse (foldl fold-step (1) 0))))\n"
+              "(= (composition-run $free) (Record (is-var $free) (collapse (foldl fold-step (1) 0))))\n"
               "!(composition-run $free)\n")
     yield "fold-adapter-result-guard", source, ["foldl/3"]
 

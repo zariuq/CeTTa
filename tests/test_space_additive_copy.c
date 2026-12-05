@@ -87,7 +87,7 @@ static void dispose(Space *space) {
     free(space);
 }
 
-enum { RAW_ROWS = 1025u, PAIRS = 4200u, SOURCE_ROWS = RAW_ROWS + PAIRS + 2u };
+enum { RAW_ATOMS = 1025u, PAIRS = 4200u, SOURCE_ATOMS = RAW_ATOMS + PAIRS + 2u };
 
 static void test_compact_copy_and_failure(Arena *arena, bool wide) {
     Arena persistent;
@@ -101,32 +101,32 @@ static void test_compact_copy_and_failure(Arena *arena, bool wide) {
     space_init_with_universe(&source, &universe);
     SymbolId edge = symbol_intern_cstr(g_symbols, "copy-edge");
     SymbolId open = symbol_intern_cstr(g_symbols, "copy-open");
-    AtomId expected[SOURCE_ROWS * 2u], tuples[PAIRS * 2u];
+    AtomId expected[SOURCE_ATOMS * 2u], tuples[PAIRS * 2u];
     store_phase = "raw scalar setup";
-    for (size_t i = 0u; i < RAW_ROWS; i++) {
+    for (size_t i = 0u; i < RAW_ATOMS; i++) {
         expected[i] = store(&universe, atom_int(arena, (int64_t)i + 100000));
         space_add_atom_id(&source, expected[i]);
     }
     Atom *x = atom_var_with_spelling(arena,
         symbol_intern_cstr(g_symbols, "copy-x"), var_id_from_base(170001u));
     store_phase = "open fact setup";
-    expected[RAW_ROWS] = store(&universe, pair(arena, open, x, x));
-    space_add_atom_id(&source, expected[RAW_ROWS]);
+    expected[RAW_ATOMS] = store(&universe, pair(arena, open, x, x));
+    space_add_atom_id(&source, expected[RAW_ATOMS]);
     store_phase = "head and column setup";
     AtomId head = store(&universe, atom_symbol_id(arena, edge));
     for (size_t i = 0u; i < PAIRS; i++) {
         tuples[2u * i] = store(&universe, atom_int(arena, (int64_t)i));
         tuples[2u * i + 1u] = store(&universe, atom_int(arena, (int64_t)i + 1));
         AtomId parts[] = {head, tuples[2u * i], tuples[2u * i + 1u]};
-        expected[RAW_ROWS + 1u + i] = tu_expr_from_ids(&universe, parts, 3u);
-        assert(expected[RAW_ROWS + 1u + i] != CETTA_ATOM_ID_NONE);
+        expected[RAW_ATOMS + 1u + i] = tu_expr_from_ids(&universe, parts, 3u);
+        assert(expected[RAW_ATOMS + 1u + i] != CETTA_ATOM_ID_NONE);
     }
     assert(space_add_dense_tuples(&source, edge, head, 2u, tuples, PAIRS));
-    expected[SOURCE_ROWS - 1u] = expected[RAW_ROWS + 2u];
-    space_add_atom_id(&source, expected[SOURCE_ROWS - 1u]);
+    expected[SOURCE_ATOMS - 1u] = expected[RAW_ATOMS + 2u];
+    space_add_atom_id(&source, expected[SOURCE_ATOMS - 1u]);
     assert(space_dense_facts(&source) == PAIRS);
-    assert(space_length64(&source) == SOURCE_ROWS);
-    memcpy(expected + SOURCE_ROWS, expected, SOURCE_ROWS * sizeof(*expected));
+    assert(space_length64(&source) == SOURCE_ATOMS);
+    memcpy(expected + SOURCE_ATOMS, expected, SOURCE_ATOMS * sizeof(*expected));
     const uint64_t revision = source.revision, prefix = source.prefix_epoch;
     const uint64_t epoch = source.native.dense_epoch;
     const CettaCount raw_length = source.native.len;
@@ -168,7 +168,7 @@ static void test_compact_copy_and_failure(Arena *arena, bool wide) {
     assert(space_dense_facts(&source) == PAIRS);
     assert(source.native.atom_id_width_bits == 64u);
     assert(space_dense_facts(copy) != 0u);
-    assert_bag(copy, expected, SOURCE_ROWS * 2u);
+    assert_bag(copy, expected, SOURCE_ATOMS * 2u);
     Space empty;
     space_init_with_universe(&empty, &universe);
     Space *unique = NULL;
@@ -192,7 +192,7 @@ static void test_compact_copy_and_failure(Arena *arena, bool wide) {
     assert(captured_count == PAIRS + 1u);
     qsort(captured, captured_count, sizeof(*captured), compare_ids);
     AtomId original_edges[PAIRS + 1u];
-    memcpy(original_edges, expected + RAW_ROWS + 1u,
+    memcpy(original_edges, expected + RAW_ATOMS + 1u,
            sizeof(original_edges));
     qsort(original_edges, PAIRS + 1u, sizeof(*original_edges), compare_ids);
     assert(memcmp(captured, original_edges, sizeof(captured)) == 0);
@@ -206,11 +206,11 @@ static void test_compact_copy_and_failure(Arena *arena, bool wide) {
      * the original column IDs that the destination must still retain. */
     for (size_t i = 0u; i < PAIRS; i++) {
         AtomId parts[] = {head, tuples[2u * i], tuples[2u * i + 1u]};
-        expected[RAW_ROWS + 1u + i] = tu_expr_from_ids(&universe, parts, 3u);
-        assert(expected[RAW_ROWS + 1u + i] != CETTA_ATOM_ID_NONE);
+        expected[RAW_ATOMS + 1u + i] = tu_expr_from_ids(&universe, parts, 3u);
+        assert(expected[RAW_ATOMS + 1u + i] != CETTA_ATOM_ID_NONE);
     }
-    expected[SOURCE_ROWS - 1u] = expected[RAW_ROWS + 2u];
-    assert_bag(unique, expected, SOURCE_ROWS);
+    expected[SOURCE_ATOMS - 1u] = expected[RAW_ATOMS + 2u];
+    assert_bag(unique, expected, SOURCE_ATOMS);
     dispose(unique);
     space_free(&empty);
     term_universe_free(&universe);
@@ -232,11 +232,11 @@ static void test_live_order_and_unsupported(Arena *arena) {
     space_init_with_universe(&empty, &universe);
     space_init_with_universe(&queue, &universe);
     queue.kind = SPACE_KIND_QUEUE;
-    AtomId rows[70];
+    AtomId atom_ids[70];
     for (size_t i = 0u; i < 70u; i++) {
-        rows[i] = store(&universe, atom_int(arena, (int64_t)i));
-        space_add_atom_id(&source, rows[i]);
-        space_add_atom_id(&queue, rows[i]);
+        atom_ids[i] = store(&universe, atom_int(arena, (int64_t)i));
+        space_add_atom_id(&source, atom_ids[i]);
+        space_add_atom_id(&queue, atom_ids[i]);
     }
     CettaIndex removed[] = {1u, 17u};
     assert(space_remove_logical_positions(&source, removed, 2u));
@@ -252,10 +252,10 @@ static void test_live_order_and_unsupported(Arena *arena) {
     size_t at = 0u;
     for (size_t i = 0u; i < 70u; i++) {
         if (i != 1u && i != 17u)
-            assert(space_get_atom_id_at64(copy, at++) == rows[i]);
+            assert(space_get_atom_id_at64(copy, at++) == atom_ids[i]);
     }
     for (size_t i = 3u; i < 70u; i++)
-        assert(space_get_atom_id_at64(copy, at++) == rows[i]);
+        assert(space_get_atom_id_at64(copy, at++) == atom_ids[i]);
     assert(space_length64(copy) == at);
     dispose(copy);
 
