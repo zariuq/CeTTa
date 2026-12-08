@@ -1,0 +1,47 @@
+(store set)
+(prefix "relational_")
+(store-map published)
+(store-map slot epoch-on-take)
+(store-map permit)
+(admit-step replace $key $new)
+(admit-step merge $left $right $new)
+(mode choose (in $x) (out $value $evidence) nondet export)
+(mode relay (in $x) (out $evidence) nondet)
+(mode checked (in $x) (out $value $first $second) nondet export)
+(mode verify (in $x $evidence) export)
+(mode empty (in $x) (out $value) nondet export)
+(mode grow (in $x) (out $value) nondet export)
+
+(infer first-answer --- (choose A Wrong Initial))
+(infer second-answer --- (choose A Right First))
+(infer mutual-call (choose A Right First) --- (relay A Second))
+(infer mutual-return (relay A $p) --- (choose A Right $p))
+(infer duplicate (choose $x $v $p) --- (choose $x $v $p))
+(infer paired
+  (choose $x $value $first)
+  (check (= $value Right))
+  (choose $x $value $second)
+  ---
+  (checked $x $value $first $second))
+(infer witness (checked $x Right $p $p) --- (verify $x $p))
+(infer unproductive (empty $x $v) --- (empty $x $v))
+(infer here --- (grow $x $x))
+(infer beyond (grow (Next $x) $v) --- (grow $x $v))
+
+(admit save
+  (read (save $x $key $p))
+  (checked $x Right $p $p)
+  ---
+  (published $key $p))
+
+(infer replace
+  (take (slot $key $old))
+  (read (permit $key yes))
+  (absent (published $key $_))
+  (check (/= $old $new))
+  ---
+  (slot $key $new))
+(infer merge
+  (take (slot $left $_) (slot $right $_))
+  ---
+  (slot $left $new))

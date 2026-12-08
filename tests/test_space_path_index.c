@@ -1,8 +1,10 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "space.h"
+#include "space_match_backend.h"
 #include "space_path_index.h"
 #include "stats.h"
 #include "symbol.h"
@@ -754,6 +756,601 @@ static void test_image_whole_term_keys(TermUniverse *universe, Arena *arena) {
     puts("PASS: plain and image atoms select one whole-term key among 1000 and 4000 common-prefix atoms");
 }
 
+static void test_masked_projection(TermUniverse *universe, Arena *arena) {
+    Space space;
+    space_init_with_universe(&space, universe);
+    Atom *head = atom_symbol(arena, "masked-projection");
+    for (int64_t i = 0; i < 512; ++i)
+        add(&space, atom4(arena, head, atom_int(arena, i), atom_int(arena, i % 16),
+                         atom_int(arena, i / 16)));
+    Atom *seven = atom_int(arena, 7), *three = atom_int(arena, 3);
+    Atom *duplicate = atom4(arena, head, atom_int(arena, 55), seven, three);
+    Atom *output = atom_var(arena, "masked-result");
+    Atom *query = atom4(arena, head, output, seven, three);
+    add(&space, duplicate);
+    add(&space, atom4(arena, atom_symbol(arena, "masked-other-head"), output, seven, three));
+    add(&space, atom4(arena, head, output, atom_float(arena, 7.0), three));
+    add(&space, atom_var(arena, "masked-open-fact"));
+    const CettaExprIndex columns[] = {2, 3}, invalid[] = {3, 2};
+    assert(!space_path_index_prepare_projection(&space, invalid, 2));
+    assert(space_path_index_prepare_projection(&space, columns, 2));
+    space_match_native_ensure_trie(&space);
+    CettaIndex *positions = NULL, count = 0u;
+    assert(space_path_index_candidates(&space, query, &positions, &count));
+    assert(count <= 4u);
+    free(positions);
+    compare_reference(&space, arena, query);
+    add(&space, atom4(arena, head, atom_int(arena, 771), seven, three));
+    assert(space_remove(&space, duplicate));
+    compare_reference(&space, arena, query);
+
+    Atom *last = atom_int(arena, 19);
+    CettaIndex wide_start = space_length64(&space);
+    Atom *wide[] = {head, atom_int(arena, 71), seven, three, last};
+    add(&space, atom_expr(arena, wide, 5u));
+    wide[1] = atom_int(arena, 72);
+    wide[4] = atom_int(arena, 20);
+    add(&space, atom_expr(arena, wide, 5u));
+    wide[1] = atom_int(arena, 73);
+    wide[3] = atom_int(arena, 4);
+    wide[4] = last;
+    add(&space, atom_expr(arena, wide, 5u));
+    Atom *wide_pattern[] = {head, output, seven, three, last};
+    Atom *wide_query = atom_expr(arena, wide_pattern, 5u);
+    assert(space_path_index_candidates(&space, wide_query, &positions, &count));
+    size_t wide_candidates = 0u;
+    for (CettaCount i = 0u; i < count; ++i) {
+        if (positions[i] < wide_start) continue;
+        assert(positions[i] == wide_start + wide_candidates);
+        ++wide_candidates;
+    }
+    assert(wide_candidates == 2u);
+    CettaSpacePathIndexInfo info;
+    assert(space_path_indexes_info(&space, &info) && info.path_length == 2u);
+    free(positions);
+    compare_reference(&space, arena, wide_query);
+    space_free(&space);
+    puts("PASS: a prepared projection preserves ordinary matching after writes and also serves a wider bound mask");
+}
+
+typedef struct {
+    size_t count;
+    int64_t tuples[16][2];
+} ProjectedTuples;
+
+static bool projected_tuple(Atom *const *values, size_t count, void *ctx) {
+    ProjectedTuples *tuples = ctx;
+    assert(count == 2 && tuples->count < sizeof tuples->tuples / sizeof tuples->tuples[0]);
+    for (size_t i = 0; i < count; ++i) {
+        assert(values[i]->kind == ATOM_GROUNDED && values[i]->ground.gkind == GV_INT);
+        tuples->tuples[tuples->count][i] = values[i]->ground.ival;
+    }
+    ++tuples->count;
+    return true;
+}
+
+static void test_projected_conjunction(TermUniverse *universe, Arena *arena) {
+    Space space;
+    space_init_with_universe(&space, universe);
+    SymbolId r = symbol_intern_cstr(g_symbols, "projected-r");
+    SymbolId s = symbol_intern_cstr(g_symbols, "projected-s");
+    Atom *x = atom_var(arena, "project-x"), *y = atom_var(arena, "project-y");
+    Atom *z = atom_var(arena, "project-z"), *nine = atom_int(arena, 9);
+    Atom *duplicate = atom(arena, r, atom_int(arena, 2), nine);
+    add(&space, duplicate);
+    add(&space, atom(arena, r, atom_int(arena, 1), nine));
+    add(&space, duplicate);
+    add(&space, atom(arena, r, atom_int(arena, 3), atom_int(arena, 10)));
+    add(&space, atom(arena, s, nine, atom_int(arena, 7)));
+    add(&space, atom(arena, s, nine, atom_int(arena, 5)));
+    Atom *patterns[] = {atom(arena, r, x, y), atom(arena, s, y, z)};
+    VarId fields[] = {z->var_id, x->var_id};
+    ProjectedTuples tuples = {0};
+    assert(space_match_native_project_conjunction(&space, patterns, 2, fields, 2,
+                                                   projected_tuple, &tuples));
+    BindingSet reference;
+    space_query_conjunction(&space, arena, patterns, 2, NULL, &reference);
+    assert(tuples.count == 6 && reference.len == tuples.count);
+    for (size_t i = 0; i < tuples.count; ++i) {
+        Atom *left = bindings_apply(&reference.items[i], arena, z);
+        Atom *right = bindings_apply(&reference.items[i], arena, x);
+        assert(left->ground.ival == tuples.tuples[i][0] && right->ground.ival == tuples.tuples[i][1]);
+    }
+    binding_set_free(&reference);
+
+    SpaceHeadSnapshot saved;
+    assert(space_head_snapshot_init(&space, &saved));
+    ProjectedTuples captured = {0};
+    assert(space_match_native_project_snapshot(&saved, patterns, 2, fields, 2,
+                                                projected_tuple, &captured));
+    assert(captured.count == tuples.count &&
+           !memcmp(captured.tuples, tuples.tuples, tuples.count * sizeof tuples.tuples[0]));
+
+    SpaceMatchProjectionCursor *cursor =
+        space_match_projection_open(&saved, patterns, 2, fields, 2);
+    ProjectedTuples resumed = {0};
+    uint64_t used = 1u;
+    assert(cursor && space_match_projection_advance(cursor, 0, projected_tuple,
+        &resumed, &used) == SPACE_MATCH_PROJECTION_PAUSED && used == 0 && !resumed.count);
+    assert(space_match_projection_advance(cursor, 1, projected_tuple,
+        &resumed, &used) == SPACE_MATCH_PROJECTION_PAUSED && used == 1 && !resumed.count);
+
+    add(&space, atom(arena, r, atom_int(arena, 4), nine));
+    ProjectedTuples appended = {0};
+    assert(space_match_native_project_conjunction(&space, patterns, 2, fields, 2,
+                                                   projected_tuple, &appended));
+    assert(appended.count == 8);
+    assert(space_head_snapshot_prefix_intact(&saved));
+    captured = (ProjectedTuples){0};
+    assert(space_match_native_project_snapshot(&saved, patterns, 2, fields, 2,
+                                                projected_tuple, &captured));
+    assert(captured.count == tuples.count &&
+           !memcmp(captured.tuples, tuples.tuples, tuples.count * sizeof tuples.tuples[0]));
+    for (size_t attempts = 0u; resumed.count == 0u; ++attempts) {
+        assert(attempts < 16u && space_match_projection_advance(cursor, 1, projected_tuple,
+            &resumed, &used) == SPACE_MATCH_PROJECTION_PAUSED && used == 1);
+    }
+    assert(space_remove(&space, atom(arena, s, nine, atom_int(arena, 5))));
+    add(&space, atom(arena, s, nine, atom_int(arena, 100)));
+    assert(space_remove(&space, duplicate));
+    assert(!space_head_snapshot_prefix_intact(&saved));
+    SpaceMatchProjectionStatus status;
+    size_t passes = 0u;
+    do {
+        status = space_match_projection_advance(cursor, 1, projected_tuple, &resumed, &used);
+        assert(used == 1 && ++passes < 32u);
+    } while (status == SPACE_MATCH_PROJECTION_PAUSED);
+    assert(status == SPACE_MATCH_PROJECTION_DONE && resumed.count == tuples.count &&
+           !memcmp(resumed.tuples, tuples.tuples, tuples.count * sizeof tuples.tuples[0]));
+    assert(space_match_projection_advance(cursor, 1, projected_tuple,
+        &resumed, &used) == SPACE_MATCH_PROJECTION_DONE && used == 0);
+    space_match_projection_free(cursor);
+
+    add(&space, atom(arena, r, x, nine));
+    ProjectedTuples declined = {0};
+    assert(!space_match_native_project_conjunction(&space, patterns, 2, fields, 2,
+                                                    projected_tuple, &declined));
+    SpaceHeadSnapshot open;
+    assert(space_head_snapshot_init(&space, &open));
+    assert(!space_match_native_project_snapshot(&open, patterns, 2, fields, 2,
+                                                 projected_tuple, &declined));
+    cursor = space_match_projection_open(&open, patterns, 2, fields, 2);
+    assert(cursor);
+    declined = (ProjectedTuples){0};
+    assert(space_match_projection_advance(cursor, 64, projected_tuple,
+        &declined, &used) == SPACE_MATCH_PROJECTION_DECLINED);
+    assert(space_match_projection_advance(cursor, 1, projected_tuple,
+        &declined, &used) == SPACE_MATCH_PROJECTION_DECLINED && used == 0);
+    space_match_projection_free(cursor);
+    space_head_snapshot_release(&open);
+
+    captured = (ProjectedTuples){0};
+    assert(space_match_native_project_snapshot(&saved, patterns, 2, fields, 2,
+                                                projected_tuple, &captured));
+    assert(captured.count == tuples.count &&
+           !memcmp(captured.tuples, tuples.tuples, tuples.count * sizeof tuples.tuples[0]));
+    space_head_snapshot_release(&saved);
+    space_free(&space);
+    puts("PASS: projected conjunction preserves the captured order, duplicates and bindings across cuts and writes, and declines an open input");
+}
+
+static size_t projected_count(const ProjectedTuples *tuples, int64_t left, int64_t right) {
+    size_t count = 0u;
+    for (size_t i = 0u; i < tuples->count; ++i)
+        if (tuples->tuples[i][0] == left && tuples->tuples[i][1] == right)
+            ++count;
+    return count;
+}
+
+static bool count_projected_tuple(Atom *const *values, size_t count, void *ctx) {
+    assert(count == 2 && values[0] && values[1]);
+    ++*(size_t *)ctx;
+    return true;
+}
+
+static void test_metered_projection_build(TermUniverse *universe, Arena *arena) {
+    Space space;
+    space_init_with_universe(&space, universe);
+    Atom *head = atom_symbol(arena, "build-fact");
+    const CettaExprIndex columns[] = {2u, 3u};
+    for (int64_t i = 0u; i < 48; ++i)
+        add(&space, atom4(arena, head, atom_int(arena, i),
+            atom_int(arena, i % 3), atom_int(arena, i % 2)));
+
+    CettaSpaceProjectionBuild *build =
+        space_path_index_projection_build_open(&space, columns, 2u);
+    assert(build && space_path_index_projection_build_advance(&space, &build, 0u) == 0u);
+    assert(space_path_index_projection_build_advance(&space, &build, 1u) == 1u && build);
+    assert(space_path_index_projection_build_advance(&space, &build, 47u) == 47u && build);
+    CettaSpacePathIndexInfo info;
+    assert(!space_path_indexes_info(&space, &info));
+    assert(space_path_index_projection_build_advance(&space, &build, 1u) == 1u && !build);
+    assert(space_path_indexes_info(&space, &info) && info.index_count == 1u);
+    Atom *pattern = atom4(arena, head, atom_var(arena, "build-value"),
+        atom_int(arena, 1), atom_int(arena, 0));
+    CettaIndex *positions;
+    CettaCount count;
+    assert(space_path_index_candidates(&space, pattern, &positions, &count) && count == 8u);
+    for (CettaCount i = 0u; i < count; ++i) assert(positions[i] == 4u + 6u * i);
+    free(positions);
+
+    space_path_indexes_retire(&space);
+    build = space_path_index_projection_build_open(&space, columns, 2u);
+    assert(build && space_path_index_projection_build_advance(&space, &build, 48u) == 48u && build);
+    add(&space, atom4(arena, head, atom_int(arena, 48), atom_int(arena, 1), atom_int(arena, 0)));
+    assert(space_path_index_projection_build_advance(&space, &build, 1u) == 1u && !build);
+    assert(!space_path_indexes_info(&space, &info));
+
+    build = space_path_index_projection_build_open(&space, columns, 2u);
+    assert(build && space_path_index_projection_build_advance(&space, &build, 1u) == 1u && build);
+    assert(space_path_index_prepare_projection(&space, columns, 2u));
+    assert(space_path_index_projection_build_advance(&space, &build, 49u) == 49u && !build);
+    assert(space_path_indexes_info(&space, &info) && info.index_count == 1u);
+    assert(space_path_index_candidates(&space, pattern, &positions, &count) && count == 9u &&
+        positions[8] == 48u);
+    free(positions);
+    space_free(&space);
+    puts("PASS: composite posting construction pauses before publication and rejects an old revision");
+}
+
+static void test_projection_refinement(TermUniverse *universe, Arena *arena) {
+    Space space;
+    space_init_with_universe(&space, universe);
+    Atom *head = atom_symbol(arena, "refined-fact");
+    Atom *free_value = atom_var(arena, "refined-value");
+    Atom *zero = atom_int(arena, 0), *one = atom_int(arena, 1);
+    for (int64_t i = 0u; i < 16; ++i) {
+        Atom *parts[] = {head, atom_int(arena, i), zero, i & 2 ? one : zero, zero,
+                         i & 1 ? one : zero};
+        add(&space, atom_expr(arena, parts, 6u));
+    }
+
+    Atom *selector[] = {head, free_value, zero, free_value, free_value, free_value};
+    CettaIndex *positions;
+    CettaIndex count;
+    assert(space_path_index_lead_candidates(&space, atom_expr(arena, selector, 6u), true,
+        &positions, &count) && count == 16u);
+    free(positions);
+
+    Atom *pattern[] = {head, free_value, zero, zero, zero, zero};
+    Atom *query = atom_expr(arena, pattern, 6u);
+    enum { C2 = 1u << 2, C3 = 1u << 3, C4 = 1u << 4, C5 = 1u << 5 };
+    const uint32_t bound = C2 | C3 | C4 | C5;
+    assert(space_path_index_projection_refine(&space, query, bound, C5) == (C2 | C5));
+    assert(space_path_index_projection_refine(&space, query, bound, C2) == bound);
+    const CettaExprIndex narrow[] = {2u, 5u};
+    assert(space_path_index_prepare_projection(&space, narrow, 2u));
+    assert(space_path_index_candidates(&space, query, &positions, &count) && count == 8u);
+    free(positions);
+    assert(space_path_index_projection_refine(&space, query, bound, C3) == (C2 | C3 | C5));
+    const CettaExprIndex promoted[] = {2u, 3u, 5u};
+    assert(space_path_index_prepare_projection(&space, promoted, 3u));
+    assert(space_path_index_candidates(&space, query, &positions, &count) && count == 4u);
+    for (CettaCount i = 0u; i < count; ++i) assert(positions[i] == 4u * i);
+    free(positions);
+    compare_reference(&space, arena, query);
+    space_free(&space);
+    puts("PASS: a paid refinement adds an observed rejecting column to a resident posting");
+}
+
+static void test_projection_rent(TermUniverse *universe, Arena *arena, bool correlated,
+                                 bool truth_values) {
+    Space space;
+    space_init_with_universe(&space, universe);
+    Atom *inner = atom_symbol(arena, "rent-inner");
+    SymbolId outer = symbol_intern_cstr(g_symbols, "rent-outer");
+    Atom *seven = truth_values ? atom_bool(arena, true) : atom_int(arena, 7);
+    Atom *eight = truth_values ? atom_bool(arena, false) : atom_int(arena, 8);
+    Atom *three = truth_values ? eight : atom_int(arena, 3);
+    Atom *four = truth_values ? seven : atom_int(arena, 4);
+    for (int64_t i = 0u; i < 512; ++i) {
+        bool first = i < 256;
+        add(&space, atom4(arena, inner, atom_int(arena, i), first ? seven : eight,
+            first == correlated ? three : four));
+    }
+
+    SpaceHeadSnapshot snapshot;
+    SpaceMatchProjectionPrefix before;
+    assert(space_head_snapshot_init(&space, &snapshot));
+    assert(space_match_projection_prefix(&snapshot, &before));
+    space_head_snapshot_release(&snapshot);
+    Atom *x = atom_var(arena, "rent-x"), *y = atom_var(arena, "rent-y");
+    Atom *value = atom_var(arena, "rent-value");
+    Atom *patterns[] = {atom(arena, outer, x, y), atom4(arena, inner, value, x, y)};
+    VarId fields[] = {x->var_id, value->var_id};
+    Atom *new_atom = atom(arena, outer, seven, three);
+
+    add(&space, new_atom);
+    assert(space_head_snapshot_init(&space, &snapshot));
+    SpaceMatchProjectionCursor *cursor =
+        space_match_projection_open_delta(&snapshot, before, patterns, 2, fields, 2);
+    size_t answers = 0u;
+    uint64_t used;
+    assert(cursor && space_match_projection_advance(cursor, UINT64_MAX, count_projected_tuple,
+        &answers, &used) == SPACE_MATCH_PROJECTION_DONE);
+    assert(answers == (correlated ? 256u : 0u));
+    CettaSpacePathIndexInfo info;
+    assert(space_path_indexes_info(&space, &info) && info.path_length == 1u);
+    space_match_projection_free(cursor);
+    space_head_snapshot_release(&snapshot);
+
+    for (size_t i = 0u; i < 16u; ++i)
+        add(&space, new_atom);
+    assert(space_head_snapshot_init(&space, &snapshot));
+    cursor = space_match_projection_open_delta(&snapshot, before, patterns, 2, fields, 2);
+    answers = 0u;
+    uint64_t work = 0u;
+    SpaceMatchProjectionStatus status;
+    assert(cursor);
+    do {
+        status = space_match_projection_advance(cursor, 19u, count_projected_tuple, &answers, &used);
+        assert(used > 0u && used <= 19u);
+        work += used;
+    } while (status == SPACE_MATCH_PROJECTION_PAUSED);
+    assert(status == SPACE_MATCH_PROJECTION_DONE);
+    assert(answers == (correlated ? 17u * 256u : 0u));
+    assert(space_path_indexes_info(&space, &info) && info.path_length == (correlated ? 1u : 2u));
+    if (!correlated)
+        assert(info.key_kind == CETTA_SPACE_PATH_PREFIX_KEY && work > space_length64(&space) &&
+            work < 1026u + space_length64(&space));
+    space_match_projection_free(cursor);
+    space_head_snapshot_release(&snapshot);
+    space_free(&space);
+}
+
+typedef struct {
+    ProjectedTuples tuples;
+    CettaIndex occurrences[16][3];
+} ProjectedWitnesses;
+
+static bool projected_witness(Atom *const *values, size_t width,
+    const CettaIndex *occurrences, size_t count, void *ctx) {
+    ProjectedWitnesses *result = ctx;
+    size_t index = result->tuples.count;
+    assert(count == 3);
+    projected_tuple(values, width, &result->tuples);
+    memcpy(result->occurrences[index], occurrences, count * sizeof(*occurrences));
+    return true;
+}
+
+static void test_projection_smaller_tail(TermUniverse *universe, Arena *arena) {
+    Space space;
+    space_init_with_universe(&space, universe);
+    SymbolId r = symbol_intern_cstr(g_symbols, "triangle-r");
+    SymbolId s = symbol_intern_cstr(g_symbols, "triangle-s");
+    SymbolId t = symbol_intern_cstr(g_symbols, "triangle-t");
+    Atom *a = atom_int(arena, 2), *b = atom_int(arena, 7), *meet = atom_int(arena, 1024);
+    for (int64_t i = 0; i < 2048; ++i)
+        add(&space, atom(arena, s, b, atom_int(arena, i)));
+    add(&space, atom(arena, s, b, meet));
+    add(&space, atom(arena, t, a, meet));
+    add(&space, atom(arena, t, a, meet));
+
+    Atom *x = atom_var(arena, "triangle-x"), *y = atom_var(arena, "triangle-y");
+    Atom *z = atom_var(arena, "triangle-z");
+    Atom *patterns[] = {atom(arena, r, x, y), atom(arena, s, y, z), atom(arena, t, x, z)};
+    VarId fields[] = {x->var_id, z->var_id};
+    CettaIndex *positions;
+    CettaIndex length;
+    assert(space_path_index_lead_candidates(&space, atom(arena, t, a, z), true,
+        &positions, &length) && length == 2u);
+    free(positions);
+
+    SpaceHeadSnapshot snapshot;
+    SpaceMatchProjectionPrefix before;
+    assert(space_head_snapshot_init(&space, &snapshot));
+    assert(space_match_projection_prefix(&snapshot, &before));
+    space_head_snapshot_release(&snapshot);
+    add(&space, atom(arena, r, a, b));
+    CettaIndex inserted = space_length64(&space);
+    add(&space, atom(arena, t, a, meet));
+    for (int64_t i = 0; i < 2200; ++i)
+        add(&space, atom(arena, t, a, atom_int(arena, i + 10000)));
+
+    assert(space_head_snapshot_init(&space, &snapshot));
+    SpaceMatchProjectionCursor *cursor =
+        space_match_projection_open_delta(&snapshot, before, patterns, 3, fields, 2);
+    ProjectedWitnesses witnesses = {0};
+    uint64_t used;
+    assert(cursor && space_match_projection_advance_witnesses(cursor, 16u, projected_witness,
+        &witnesses, &used) == SPACE_MATCH_PROJECTION_PAUSED);
+    /* A small cut can fall in the ceiling searches. Once ready, the old T
+     * window drives the first four witnesses, even though its full posting
+     * is longer than S. */
+    assert(used == 16u && witnesses.tuples.count == 0u);
+    uint64_t first_witness = 16u;
+    while (!witnesses.tuples.count) {
+        assert(space_match_projection_advance_witnesses(cursor, 1u, projected_witness,
+            &witnesses, &used) == SPACE_MATCH_PROJECTION_PAUSED);
+        assert(used == 1u && ++first_witness < 64u);
+    }
+    assert(space_match_projection_advance_witnesses(cursor, UINT64_MAX, projected_witness,
+        &witnesses, &used) == SPACE_MATCH_PROJECTION_DONE);
+    for (size_t i = 0u; i < 4u; ++i)
+        assert(witnesses.occurrences[i][2] < before.ceiling);
+    assert(witnesses.tuples.count == 6u && projected_count(&witnesses.tuples, 2, 1024) == 6u);
+    for (size_t i = 0u; i < 6u; ++i) {
+        assert(witnesses.occurrences[i][0] == before.ceiling);
+        assert(witnesses.occurrences[i][1] == 1024u || witnesses.occurrences[i][1] == 2048u);
+        assert(i < 4u || witnesses.occurrences[i][2] == inserted);
+    }
+    CettaIndex expected[6][3];
+    memcpy(expected, witnesses.occurrences, sizeof(expected));
+    space_match_projection_free(cursor);
+
+    for (unsigned interruption = 0u; interruption < 2u; ++interruption) {
+        cursor = space_match_projection_open_delta(&snapshot, before, patterns, 3, fields, 2);
+        witnesses = (ProjectedWitnesses){0};
+        assert(cursor && space_match_projection_advance_witnesses(cursor, first_witness, projected_witness,
+            &witnesses, &used) == SPACE_MATCH_PROJECTION_PAUSED);
+        assert(used == first_witness && witnesses.tuples.count == 1u);
+        if (interruption == 0u) {
+            space_path_indexes_retire(&space);
+            assert(space_head_snapshot_prefix_intact(&snapshot));
+        } else {
+            assert(space_remove(&space, atom(arena, t, a, meet)));
+            assert(!space_head_snapshot_prefix_intact(&snapshot));
+        }
+        assert(space_match_projection_advance_witnesses(cursor, UINT64_MAX, projected_witness,
+            &witnesses, &used) == SPACE_MATCH_PROJECTION_DONE);
+        assert(witnesses.tuples.count == 6u && projected_count(&witnesses.tuples, 2, 1024) == 6u);
+        assert(memcmp(expected, witnesses.occurrences, sizeof(expected)) == 0);
+        space_match_projection_free(cursor);
+        if (interruption == 0u) {
+            assert(space_path_index_lead_candidates(&space, atom(arena, t, a, z), true,
+                &positions, &length) && length == 2203u);
+            free(positions);
+        }
+    }
+    space_head_snapshot_release(&snapshot);
+    space_free(&space);
+    puts("PASS: the smaller captured posting drives the join and preserves authored witness slots");
+}
+
+static void test_projected_insertion(TermUniverse *universe, Arena *arena) {
+    Space space;
+    space_init_with_universe(&space, universe);
+    SymbolId r = symbol_intern_cstr(g_symbols, "delta-r");
+    SymbolId s = symbol_intern_cstr(g_symbols, "delta-s");
+    Atom *x = atom_var(arena, "delta-x"), *y = atom_var(arena, "delta-y");
+    Atom *z = atom_var(arena, "delta-z"), *w = atom_var(arena, "delta-w");
+    Atom *patterns[] = {atom(arena, r, x, y), atom(arena, s, y, z), atom(arena, r, z, w)};
+    VarId fields[] = {x->var_id, w->var_id};
+    Atom *first = atom(arena, r, atom_int(arena, 1), atom_int(arena, 2));
+    Atom *middle = atom(arena, s, atom_int(arena, 2), atom_int(arena, 3));
+    add(&space, first);
+    add(&space, middle);
+    add(&space, atom(arena, r, atom_int(arena, 3), atom_int(arena, 4)));
+    SpaceHeadSnapshot old;
+    SpaceMatchProjectionPrefix prefix;
+    assert(space_head_snapshot_init(&space, &old));
+    assert(space_match_projection_prefix(&old, &prefix));
+
+    ProjectedTuples previous = {0}, delta = {0};
+    assert(space_match_native_project_snapshot(&old, patterns, 3, fields, 2,
+                                                projected_tuple, &previous));
+    assert(previous.count == 1 && projected_count(&previous, 1, 4) == 1);
+    SpaceMatchProjectionCursor *cursor =
+        space_match_projection_open_delta(&old, prefix, patterns, 3, fields, 2);
+    uint64_t used = 1u;
+    assert(cursor && space_match_projection_advance(cursor, 0, projected_tuple,
+        &delta, &used) == SPACE_MATCH_PROJECTION_DONE && used == 0 && !delta.count);
+    space_match_projection_free(cursor);
+    space_head_snapshot_release(&old);
+
+    add(&space, first);
+    add(&space, middle);
+    add(&space, atom(arena, r, atom_int(arena, 5), atom_int(arena, 2)));
+    add(&space, atom(arena, s, atom_int(arena, 2), atom_int(arena, 6)));
+    add(&space, atom(arena, r, atom_int(arena, 6), atom_int(arena, 7)));
+    SpaceHeadSnapshot updated;
+    assert(space_head_snapshot_init(&space, &updated));
+    ProjectedTuples complete = {0};
+    assert(space_match_native_project_snapshot(&updated, patterns, 3, fields, 2,
+                                                projected_tuple, &complete));
+    cursor = space_match_projection_open_delta(&updated, prefix, patterns, 3, fields, 2);
+    uint64_t uninterrupted;
+    ProjectedWitnesses positioned = {0};
+    assert(cursor && space_match_projection_advance_witnesses(cursor, UINT64_MAX, projected_witness,
+        &positioned, &uninterrupted) == SPACE_MATCH_PROJECTION_DONE);
+    delta = positioned.tuples;
+    assert(complete.count == 9 && delta.count == 8);
+    const CettaIndex authored_order[][3] = {
+        {3, 1, 2}, {5, 1, 2}, {0, 4, 2}, {3, 4, 2},
+        {5, 4, 2}, {0, 6, 7}, {3, 6, 7}, {5, 6, 7},
+    };
+    bool seen[8] = {0};
+    for (size_t i = 0u; i < delta.count; ++i) {
+        size_t expected = 0u;
+        while (expected < 8u && memcmp(positioned.occurrences[i], authored_order[expected],
+                                      sizeof authored_order[0]))
+            ++expected;
+        assert(expected < 8u && !seen[expected]);
+        seen[expected] = true;
+    }
+    assert(projected_count(&delta, 1, 4) == 3 && projected_count(&delta, 5, 4) == 2 &&
+           projected_count(&delta, 1, 7) == 2 && projected_count(&delta, 5, 7) == 1);
+    for (size_t i = 0; i < complete.count; ++i) {
+        int64_t left = complete.tuples[i][0], right = complete.tuples[i][1];
+        assert(projected_count(&complete, left, right) ==
+               projected_count(&previous, left, right) + projected_count(&delta, left, right));
+    }
+    assert(space_match_projection_advance(cursor, 1, projected_tuple, &delta, &used) ==
+        SPACE_MATCH_PROJECTION_DONE && used == 0 && delta.count == 8);
+    space_match_projection_free(cursor);
+
+    ProjectedTuples resumed = {0};
+    cursor = space_match_projection_open_delta(&updated, prefix, patterns, 3, fields, 2);
+    assert(cursor && space_match_projection_advance(cursor, 0, projected_tuple,
+        &resumed, &used) == SPACE_MATCH_PROJECTION_PAUSED && used == 0);
+    SpaceMatchProjectionStatus status;
+    uint64_t work = 0u;
+    do {
+        uint64_t allowance = work % 3u == 0u ? 1u : 7u;
+        status = space_match_projection_advance(cursor, allowance, projected_tuple, &resumed, &used);
+        assert(used > 0u && used <= allowance && work + used <= uninterrupted);
+        work += used;
+    } while (status == SPACE_MATCH_PROJECTION_PAUSED);
+    assert(status == SPACE_MATCH_PROJECTION_DONE && work == uninterrupted &&
+           resumed.count == delta.count &&
+           !memcmp(resumed.tuples, delta.tuples, delta.count * sizeof delta.tuples[0]));
+    space_match_projection_free(cursor);
+
+    resumed = (ProjectedTuples){0};
+    cursor = space_match_projection_open_delta(&updated, prefix, patterns, 3, fields, 2);
+    assert(cursor && space_match_projection_advance(cursor, 1, projected_tuple,
+        &resumed, &used) == SPACE_MATCH_PROJECTION_PAUSED && used == 1 && !resumed.count);
+    add(&space, atom(arena, r, atom_int(arena, 6), atom_int(arena, 8)));
+    assert(space_remove(&space, first));
+    assert(!space_head_snapshot_prefix_intact(&updated));
+    assert(space_match_projection_advance(cursor, UINT64_MAX, projected_tuple, &resumed, &used) ==
+        SPACE_MATCH_PROJECTION_DONE && resumed.count == delta.count &&
+        !memcmp(resumed.tuples, delta.tuples, delta.count * sizeof delta.tuples[0]));
+    space_match_projection_free(cursor);
+    space_head_snapshot_release(&updated);
+
+    SpaceHeadSnapshot rewritten;
+    assert(space_head_snapshot_init(&space, &rewritten));
+    assert(!space_match_projection_open_delta(&rewritten, prefix, patterns, 3, fields, 2));
+    space_head_snapshot_release(&rewritten);
+    space_free(&space);
+
+    space_init_with_universe(&space, universe);
+    for (int64_t i = 0; i < 2048; ++i)
+        add(&space, atom(arena, r, atom_int(arena, i), atom_int(arena, 0)));
+    assert(space_head_snapshot_init(&space, &old));
+    assert(!space_match_projection_open_delta(&old, prefix, patterns, 3, fields, 2));
+    assert(space_match_projection_prefix(&old, &prefix));
+    space_head_snapshot_release(&old);
+    add(&space, atom(arena, r, atom_int(arena, 2048), atom_int(arena, 1)));
+    assert(space_head_snapshot_init(&space, &updated));
+    VarId single_fields[] = {x->var_id, y->var_id};
+    size_t complete_count = 0u;
+    assert(space_match_projection_run(&updated, patterns, 1, single_fields, 2, UINT64_MAX,
+        count_projected_tuple, &complete_count, &used) == SPACE_MATCH_PROJECTION_DONE);
+    assert(complete_count == 2049 && used == 2050);
+    cursor = space_match_projection_open_delta(&updated, prefix, patterns, 1, single_fields, 2);
+    delta = (ProjectedTuples){0};
+    assert(cursor && space_match_projection_advance(cursor, 2, projected_tuple,
+        &delta, &used) == SPACE_MATCH_PROJECTION_DONE && used == 2);
+    assert(delta.count == 1 && projected_count(&delta, 2048, 1) == 1);
+    space_match_projection_free(cursor);
+    space_head_snapshot_release(&updated);
+
+    add(&space, w);
+    assert(space_head_snapshot_init(&space, &updated));
+    cursor = space_match_projection_open_delta(&updated, prefix, patterns, 1, single_fields, 2);
+    delta = (ProjectedTuples){0};
+    assert(cursor && space_match_projection_advance(cursor, UINT64_MAX, projected_tuple,
+        &delta, &used) == SPACE_MATCH_PROJECTION_DECLINED);
+    assert(space_match_projection_advance(cursor, 1, projected_tuple, &delta, &used) ==
+        SPACE_MATCH_PROJECTION_DECLINED && used == 0);
+    space_match_projection_free(cursor);
+    space_head_snapshot_release(&updated);
+    space_free(&space);
+    puts("PASS: append windows use the shared postings, preserve cross terms and pins, and seek past completed occurrences");
+}
+
 int main(void) {
     SymbolTable symbols;
     symbol_table_init(&symbols);
@@ -783,6 +1380,15 @@ int main(void) {
     test_bound_prefix(&universe, &scratch);
     test_captured_head_projection(&universe, &scratch);
     test_image_whole_term_keys(&universe, &scratch);
+    test_masked_projection(&universe, &scratch);
+    test_projected_conjunction(&universe, &scratch);
+    test_projected_insertion(&universe, &scratch);
+    test_metered_projection_build(&universe, &scratch);
+    test_projection_refinement(&universe, &scratch);
+    test_projection_rent(&universe, &scratch, false, false);
+    test_projection_rent(&universe, &scratch, true, false);
+    test_projection_rent(&universe, &scratch, false, true);
+    test_projection_smaller_tail(&universe, &scratch);
 #if CETTA_BUILD_WITH_RUNTIME_STATS
     CettaRuntimeStats stats;
     cetta_runtime_stats_snapshot(&stats);

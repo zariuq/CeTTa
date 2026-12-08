@@ -1,0 +1,80 @@
+(store set)
+(prefix "shared_premises_")
+(store-map proved)
+(signature (collection set :sort Hypotheses)
+           (collection subst :sort Substitution)
+           (ctor nil 0 :sort List)
+           (ctor cons 2 :sort List :fields (Atom List))
+           (carrier spine cons nil)
+           (carrier args subst)
+           (carrier set set))
+
+(host-rel set-of (in $set) (out $canonical))
+(host-rel union-of (in $left $right) (out $union))
+(host-rel remove-of (in $element $set) (out $rest))
+(host-rel singleton-of (in $element) (out $set))
+(host-rel member-of 2)
+(host-rel is-subst (in $subst $body) (out $result))
+(host-rel image-of (in $subst $set) (out $image))
+(host-rel is-abstract (in $name $body) (out $binder))
+(host-rel is-open (in $binder $argument) (out $body))
+(host-rel absent 2)
+(host-rel atom-kind 2)
+
+(mode item (in $t) (out $answer) nondet)
+(mode assumed-item (in $t) (out $answer))
+(family Items assumed-item)
+(mode scan-spine (in $xs $answer) export)
+(mode scan-args (in $xs $answer) export)
+(mode scan-set (in $xs $answer) export)
+(mode scan-scoped (in $xs) export)
+(mode scan-stored (in $xs $answer) export)
+
+(infer item/a-no     --- (item a no))
+(infer item/a-yes    --- (item a yes))
+(infer item/b-yes    --- (item b yes))
+
+(infer ordered-spine
+  (each $element $element (item $element $answer) :carrier cons)
+  --- (scan-spine $element $answer))
+
+(infer ordered-args
+  (each $element $xs (item $element $answer) :carrier subst)
+  --- (scan-args $xs $answer))
+
+(infer canonical-set
+  (each $element $xs (item $element $answer) :carrier set)
+  --- (scan-set $xs $answer))
+
+(infer scoped-spine
+  (each $element $xs (with (Items $element $element) (assumed-item $element $element)) :carrier cons)
+  (empty (Items))
+  --- (scan-scoped $xs))
+
+(infer stored-spine
+  (each $element $xs (proved $element $answer) :carrier cons)
+  --- (scan-stored $xs $answer))
+
+(admit check-hypotheses
+  (read (hypotheses $id $left $right $removed $expected))
+  (union-of $left $right $union)
+  (member-of $removed $union)
+  (singleton-of $removed (set $removed))
+  (remove-of $removed $union $rest)
+  (set-of $expected $rest)
+  (absent (proved $id $_))
+  ---------------------------------------------------
+  (proved $id $rest))
+
+(admit check-binding
+  (read (binding $id $name $body $subst $expected))
+  (atom-kind $name symbol)
+  (is-abstract $name $body $binder)
+  (is-open $binder b $opened)
+  (is-subst (subst (pair $name b)) $body $opened)
+  (is-subst $subst $opened $result)
+  (image-of $subst (set $opened $opened) (set $result))
+  (check (absent $name $result) (= $expected $result))
+  (absent (proved $id $_))
+  ---------------------------------------------------
+  (proved $id $result))

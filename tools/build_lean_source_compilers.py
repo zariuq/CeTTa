@@ -45,8 +45,8 @@ def write_atomic(path, text):
 def object_source_current(path):
     """Compare Lake's recorded C dependency hash, not timestamp ordering.
 
-    Cached external objects may have no source receipt. They remain usable;
-    an available receipt that contradicts the generated source is different.
+    Lake receipts from a relocated build still name C by its module path.
+    Cached external objects without a source receipt have unknown currentness.
     """
     source = Path(str(path).removesuffix('.o.export'))
     current_hash, receipt = Path(str(source) + '.hash'), Path(str(path) + '.trace')
@@ -54,9 +54,19 @@ def object_source_current(path):
         return None
     expected = current_hash.read_text().strip()
 
+    def module_path(path):
+        marker = '.lake/build/ir/'
+        directory, found, module = path.rpartition(marker)
+        if found and (not directory or directory.endswith('/')):
+            return ('module', module)
+        return ('file', path)
+
+    source_key = module_path(str(source))
+
     def recorded(value):
         if isinstance(value, list):
-            if len(value) == 2 and value[0] == str(source) and isinstance(value[1], str):
+            if (len(value) == 2 and isinstance(value[0], str) and isinstance(value[1], str)
+                    and module_path(value[0]) == source_key):
                 return value[1]
             for child in value:
                 found = recorded(child)

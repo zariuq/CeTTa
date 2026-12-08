@@ -85,6 +85,10 @@ static void expect_dead(CettaLibraryContext *ctx, uint64_t id) {
     assert(!cetta_native_handle_get(ctx, kind, id));
 }
 
+static void copy_integer(const void *resource, void *target) {
+    *(int *)target = *(const int *)resource;
+}
+
 static void exercise_payload_accounting(void) {
     enum { payload_bytes = 65536, copies = 128 };
     unsigned before_releases = atomic_load(&released);
@@ -296,6 +300,12 @@ int main(void) {
     assert(atom_eq(handle, printed));
     assert(!cetta_native_handle_get_owned(ctx, printed, kind));
     assert(!cetta_native_handle_get_owned(ctx, handle, "wrong-kind"));
+    int observed = 0;
+    assert(!cetta_native_handle_read_owned(ctx, printed, kind, copy_integer, &observed));
+    assert(!cetta_native_handle_read_owned(ctx, handle, "wrong-kind", copy_integer, &observed));
+    assert(observed == 0);
+    assert(cetta_native_handle_read_owned(ctx, handle, kind, copy_integer, &observed));
+    assert(observed == 42);
     arena_reset(&source, source_start);
     expect_dead(ctx, id);
     assert(released == 1);
@@ -367,6 +377,8 @@ int main(void) {
     handle = cetta_native_handle_owned_atom(ctx, &source, kind, id);
     assert(cetta_native_handle_close(ctx, kind, id));
     assert(!cetta_native_handle_get_owned(ctx, handle, kind));
+    assert(!cetta_native_handle_read_owned(ctx, handle, kind, copy_integer, &observed));
+    assert(observed == 42);
     assert(!cetta_native_handle_close(ctx, kind, id));
     copy = atom_deep_copy(&survivor, handle);
     assert(cetta_native_handle_arg(copy, kind, &decoded) && decoded == id);

@@ -1,0 +1,934 @@
+; =============================================================================
+; Metamath Zero (MM0) Proof Kernel — Declarative Paper Form
+; =============================================================================
+;
+; Acceptance target #3 of the declarative paper-kernel suite (zero C helpers
+; decide object-logic rules or .mm0/.mmu specification matching; dual execution
+; on compiled C11 and interpreted tcalc/reference flat Transform rules).
+; Checks paired (.mm0 specification + .mmu proof) files in full (and also
+; exposes explicit standalone --proof-only checking of .mmu proof streams).
+;
+; Primary references:
+;   [Car19] Carneiro, "Metamath Zero: Designing a Theorem Prover Prover",
+;           CICM 2020 (arXiv:1910.10703) & repos/mm0/mm0.md.
+;   [MMU]   repos/mm0/mm0-hs/README.md (uncompressed declarative .mmu format).
+;   [MP]    Mettapedia/Logic/TierZero/Adequacy/MM0Pres.lean (tier-0 MM0 rules).
+;   [MK]    Mettapedia/Languages/MM0/Kernel/{Typing,AdmissibleSubstitution,
+;           FreshDummies,FreeVariables,Unfolding,Conversion,Proof}.lean.
+;   [MOD]   Mettapedia/metta/gslt/module/MM0Kernel.module (1,129-row module).
+;
+; Reversible syntax notation (zero raw `lam`, `^0`, `@apply`, or `@text` in
+; authored rules; zero derivation IDs; zero C helpers decide typing, support,
+; free variables, conversion, or proofs):
+;   (h. body)       named binder notation -> nameless (lam body[h := ^0])
+;   ($p $h)         capture-avoiding substitution -> (@apply $p $h)
+;   (fresh $h P)    open :let proof binder at globally fresh hypothesis $h
+;                   (no output abstraction needed: conclusions are Exprs, so
+;                   zero @text abstraction rules are emitted!)
+;   (/= a b)        sound disequation guard
+;   (absent atom)   append-only namespace freshness check (zero `take` rules!)
+;
+; Explicit Part Classification (Logic vs Helpers; ZERO temp strategy rules!):
+;   Part 1. [GRAMMAR]  Signature (all constructors arity <= 3)
+;   Part 2. [LOGIC]    Expression typing, typed conversion witnesses (CRefl,
+;                      CSym, CTrans, CCong, CUnfold), & proof derivations
+;                      (PHyp, PLet [HOAS], PConv, PThm)
+;   Part 3. [LOGIC]    Context/dummy well-formedness, complete occurrence
+;                      support (absent-var), theorem substitution admissibility
+;                      (check-indep), fresh unfolding dummies (fresh-dummies),
+;                      & binder-sensitive def free variables (fv-sub via the
+;                      exact adjunction (A \ B) <= C  <=>  A <= B u C)
+;   Part 4. [LOGIC]    Append-only declaration admission (sort, term, def,
+;                      def-local, axiom, theorem, thm-local) with separate
+;                      namespaces (sort-def, term-ret, thm-decl), plus paired
+;                      .mm0 specification matching (spec-sort/term/def-abs/def/
+;                      axiom/theorem, spec-eof, & positional alpha-equivalence
+;                      catching blank-binder aliasing, MM0 issue #211)
+;   Part 5. [HELPERS]  Context/hyp/subst/renaming lookup, list membership &
+;                      disjointness, zipping, and simultaneous substitution
+;   Part 6. [DECLS]    Modes, selective pure memoization, & 18 store-maps
+;
+; Unlike Megalodon and Dedukti, MM0 has explicit conversion proof witnesses
+; (ConvWitness), so Part 6 needs NO hand-written normalization strategy.
+; Because all 14 admission rules are append-only (zero `take` rules), every
+; command reaches a full monotone fixpoint without self-re-triggering.
+; =============================================================================
+
+(store set)
+(native-binder lam)
+(prefix "mm0p_")
+
+; =============================================================================
+; Part 1. [GRAMMAR] Signature (all constructors arity <= 3, inline TbNode)
+; =============================================================================
+
+(signature
+  ;; Booleans, visibility, public declaration kinds, options, lists, pairs
+  (ctor tt       0 :sort Bool)
+  (ctor ff       0 :sort Bool)
+  (ctor v-pub    0 :sort Vis)
+  (ctor v-local  0 :sort Vis)
+  (ctor k-sort   0 :sort DKind)
+  (ctor k-term   0 :sort DKind)
+  (ctor k-def    0 :sort DKind)
+  (ctor k-ax     0 :sort DKind)
+  (ctor k-thm    0 :sort DKind)
+  (ctor p0       0 :sort Pos)
+  (ctor pitem    2 :sort PItem)   ; (pitem kind name)
+  (ctor nil      0 :sort List)
+  (ctor cons     2 :sort List)
+  (ctor lpair    2 :sort Pair)
+
+  ;; Binders, variable kinds, declarations (separate namespaces via store-maps)
+  (ctor b-bound  2 :sort Binder)  ; (b-bound var sort)
+  (ctor b-reg    3 :sort Binder)  ; (b-reg var sort deps)
+  (ctor bpair    2 :sort BPair)   ; (bpair binder expr)
+  (ctor hbind    3 :sort HCtx)    ; (hbind hyp-key expr rest)
+  (ctor hnil     0 :sort HCtx)
+  (ctor ret      2 :sort Ret)     ; (ret sort rdeps)
+  (ctor dbody    2 :sort DBody)   ; (dbody dummies expr)
+  (ctor tdecl    3 :sort TDecl)   ; (tdecl binders hyps concl)
+  (ctor tbody    2 :sort TBody)   ; (tbody dummies proof)
+  (ctor cres     3 :sort CRes)    ; (cres lhs rhs sort)
+
+  ;; First-order MM0 expressions (no binders inside Expr)
+  (ctor Var      1 :sort Expr)    ; (Var name)
+  (ctor TApp     2 :sort Expr)    ; (TApp term-sym args-list)
+
+  ;; Explicit conversion proof witnesses [MK: Conversion.ConvWitness]
+  (ctor CRefl    1 :sort Conv)    ; (CRefl expr)
+  (ctor CSym     1 :sort Conv)    ; (CSym conv)
+  (ctor CTrans   2 :sort Conv)    ; (CTrans c1 c2)
+  (ctor CCong    2 :sort Conv)    ; (CCong term-sym convs-list)
+  (ctor CUnfold  3 :sort Conv)    ; (CUnfold def-sym args-list dummy-imgs-list)
+
+  ;; Proof terms (HOAS native binder on PLet for :let hypothesis sharing)
+  (ctor PHyp     1 :sort Pf)      ; (PHyp sym) or (PHyp (fv lv)) — disjoint!
+  (ctor PLet     2 :sort Pf)      ; (PLet p1 (h. (p2 h)))
+  (ctor PConv    3 :sort Pf)      ; (PConv target-expr conv proof)
+  (ctor PThm     3 :sort Pf))     ; (PThm thm-sym args-list subproofs-list)
+
+; =============================================================================
+; Part 2. [LOGIC] Typing, Conversion Witnesses & Proof Derivations
+;         [MP: con, cvRefl, cvSymm, cvTrans, cvCong, unfold, conv, thm]
+;         [MK: Typing, Conversion, Unfolding, Proof]
+; =============================================================================
+
+;; 2a. Expression typing & binder fitting (saturated applications)
+(infer bv/var
+  (ctx-lookup $G $v (b-bound $v $s))
+  ----------------------------------
+  (is-bvar $G (Var $v) $s))
+
+(infer ty/bvar
+  (ctx-lookup $G $v (b-bound $v $s))
+  ----------------------------------
+  (has-sort $G (Var $v) $s))
+
+(infer ty/rvar
+  (ctx-lookup $G $v (b-reg $v $s $ds))
+  ------------------------------------
+  (has-sort $G (Var $v) $s))
+
+(infer ty/app
+  (term-args $c $bs)
+  (term-ret  $c (ret $s $rd))
+  (fits-args $G $args $bs)
+  -------------------------------
+  (has-sort $G (TApp $c $args) $s))
+
+(infer fit/bound
+  (is-bvar $G $e $s)
+  ---------------------------------
+  (fits-binder $G $e (b-bound $v $s)))
+
+(infer fit/reg
+  (has-sort $G $e $s)
+  -------------------------------------
+  (fits-binder $G $e (b-reg $v $s $ds)))
+
+(infer fits/nil
+  ---
+  (fits-args $G nil nil))
+
+(infer fits/cons
+  (fits-binder $G $e $b)
+  (fits-args $G $es $bs)
+  ---------------------------------------
+  (fits-args $G (cons $e $es) (cons $b $bs)))
+
+(infer stmt/ok
+  (has-sort $G $e $s)
+  (sort-prov $s tt)
+  ------------------
+  (is-stmt $G $e))
+
+;; 2b. Typed conversion witness checking [MK: Conversion.Converts]
+(infer cv/refl
+  (has-sort $G $e $s)
+  -------------------------------------
+  (conv-pf $G (CRefl $e) (cres $e $e $s)))
+
+(infer cv/sym
+  (conv-pf $G $c (cres $l $r $s))
+  -------------------------------------
+  (conv-pf $G (CSym $c) (cres $r $l $s)))
+
+(infer cv/trans
+  (conv-pf $G $c1 (cres $l $m $s))
+  (conv-pf $G $c2 (cres $m $r $s))
+  ------------------------------------------
+  (conv-pf $G (CTrans $c1 $c2) (cres $l $r $s)))
+
+(infer cv/cong
+  (term-args $c $bs)
+  (term-ret  $c (ret $s $rd))
+  (conv-args $G $cs $bs (lpair $ls $rs))
+  ---------------------------------------------------------------
+  (conv-pf $G (CCong $c $cs) (cres (TApp $c $ls) (TApp $c $rs) $s)))
+
+(infer cva/nil
+  ---
+  (conv-args $G nil nil (lpair nil nil)))
+
+(infer cva/cons
+  (conv-pf $G $c (cres $l $r $s))
+  (fits-binder $G $l $b)
+  (fits-binder $G $r $b)
+  (conv-args $G $cs $bs (lpair $ls $rs))
+  ---------------------------------------------------------------------------
+  (conv-args $G (cons $c $cs) (cons $b $bs) (lpair (cons $l $ls) (cons $r $rs))))
+
+;; Pure 1-step definition unfolding [MK: Unfolding.Unfolds, Conversion.unfold].
+;; Note: .mmu `(:unfold c args imgs cw)` desugars directly to
+;;       `(CTrans (CUnfold c args imgs) cw)`.
+(infer cv/unfold
+  (term-args $c $bs)
+  (term-ret  $c (ret $s $rd))
+  (def-body  $c (dbody $dms $body))
+  (fits-args $G $args $bs)
+  (fresh-dummies $G $args $dms $imgs)
+  (zip-bind-args $bs $args $sub1)
+  (zip-dum-imgs $dms $imgs $sub1 $sub)
+  (subst-expr $sub $body $rhs)
+  (has-sort $G $rhs $s)
+  ----------------------------------------------------------------
+  (conv-pf $G (CUnfold $c $args $imgs) (cres (TApp $c $args) $rhs $s)))
+
+;; 2c. Proof derivation [MK: Proof.Derives]
+(infer pf/hyp
+  (hyp-lookup $H $h $P)
+  --------------------------
+  (proves $G $H (PHyp $h) $P))
+
+;; Native HOAS binder scoping for :let hypothesis sharing (zero re-checking,
+;; zero shadowing bugs, zero @text abstraction since $P2 is an Expr).
+(infer pf/let
+  (proves $G $H $p1 $P1)
+  (fresh $h (proves $G (hbind $h $P1 $H) ($p2 $h) $P2))
+  -----------------------------------------------------
+  (proves $G $H (PLet $p1 (h. ($p2 h))) $P2))
+
+;; Conversion of a proved statement: in .mmu `(:conv tgt cw p)`,
+;; cw proves `tgt = src` at a provable sort and p proves `src`.
+(infer pf/conv
+  (conv-pf $G $cw (cres $tgt $src $s))
+  (sort-prov $s tt)
+  (proves $G $H $p $src)
+  -------------------------------------
+  (proves $G $H (PConv $tgt $cw $p) $tgt))
+
+;; Theorem / axiom instantiation with full admissible substitution check
+(infer pf/thm
+  (thm-decl $t (tdecl $bs $hyps $concl))
+  (fits-args $G $args $bs)
+  (zip-bind-args $bs $args $pairs)
+  (check-indep $G $pairs $pairs)
+  (subst-list $pairs $hyps $ihyps)
+  (check-pfs $G $H $subpfs $ihyps)
+  (subst-expr $pairs $concl $iconcl)
+  --------------------------------------------
+  (proves $G $H (PThm $t $args $subpfs) $iconcl))
+
+(infer pfs/nil
+  ---
+  (check-pfs $G $H nil nil))
+
+(infer pfs/cons
+  (proves $G $H $p $P)
+  (check-pfs $G $H $ps $Ps)
+  -------------------------------------------
+  (check-pfs $G $H (cons $p $ps) (cons $P $Ps)))
+
+; =============================================================================
+; Part 3. [LOGIC] Contexts, Support Independence, Fresh Dummies & Def Free Vars
+;         [MK: AdmissibleSubstitution, FreshDummies, FreeVariables]
+; =============================================================================
+
+;; 3a. Binder context, dummy context, return-dep & hypothesis well-formedness
+(infer wfc/nil
+  ---
+  (wf-ctx $seen $bnds nil))
+
+(infer wfc/bound
+  (not-in $v $seen)
+  (sort-strict $s ff)
+  (wf-ctx (cons $v $seen) (cons $v $bnds) $rest)
+  ----------------------------------------------
+  (wf-ctx $seen $bnds (cons (b-bound $v $s) $rest)))
+
+(infer wfc/reg
+  (not-in $v $seen)
+  (sort-def $s ok)
+  (subset-list $ds $bnds)
+  (wf-ctx (cons $v $seen) $bnds $rest)
+  ------------------------------------------------
+  (wf-ctx $seen $bnds (cons (b-reg $v $s $ds) $rest)))
+
+(infer wfd/nil
+  ---
+  (wf-dummies $seen nil))
+
+(infer wfd/cons
+  (not-in $d $seen)
+  (sort-strict $s ff)
+  (sort-free $s ff)
+  (wf-dummies (cons $d $seen) $rest)
+  ------------------------------------------------
+  (wf-dummies $seen (cons (b-bound $d $s) $rest)))
+
+(infer wfh/nil
+  ---
+  (wf-stmts $G nil))
+
+(infer wfh/cons
+  (is-stmt $G $e)
+  (wf-stmts $G $es)
+  -------------------------
+  (wf-stmts $G (cons $e $es)))
+
+(infer wfhb/nil
+  ---
+  (wf-hctx $G $seen hnil nil))
+
+(infer wfhb/cons
+  (not-in $h $seen)
+  (is-stmt $G $e)
+  (wf-hctx $G (cons $h $seen) $rest $es)
+  ---------------------------------------------------
+  (wf-hctx $G $seen (hbind $h $e $rest) (cons $e $es)))
+
+;; 3b. Complete target occurrence support [MK: Preterm.HasVar, MP: absentOk_enc]
+;;     Crucially does NOT drop occurrences under binding term constructors!
+(infer av/bound
+  (ctx-lookup $G $y (b-bound $y $s))
+  (check (/= $x $y))
+  ----------------------------------
+  (absent-var $G $x (Var $y)))
+
+(infer av/reg
+  (ctx-lookup $G $v (b-reg $v $s $ds))
+  (not-in $x $ds)
+  ------------------------------------
+  (absent-var $G $x (Var $v)))
+
+(infer av/app
+  (absent-var-list $G $x $args)
+  ----------------------------------
+  (absent-var $G $x (TApp $c $args)))
+
+(infer avl/nil
+  ---
+  (absent-var-list $G $x nil))
+
+(infer avl/cons
+  (absent-var $G $x $e)
+  (absent-var-list $G $x $es)
+  ----------------------------------
+  (absent-var-list $G $x (cons $e $es)))
+
+;; 3c. Admissible theorem substitution [MK: AdmissibleSubstitution.RowIndependent]
+;;     For every bound formal p -> img and every formal q -> e2 not depending on p
+;;     (whether q appears before or after p!), img is absent from support(e2).
+(infer ci/nil
+  ---
+  (check-indep $G nil $all))
+
+(infer ci/reg
+  (check-indep $G $rest $all)
+  ---------------------------------------------------------
+  (check-indep $G (cons (bpair (b-reg $q $s $ds) $e) $rest) $all))
+
+(infer ci/bound
+  (check-indep-row $G $p $img $all)
+  (check-indep $G $rest $all)
+  -----------------------------------------------------------------
+  (check-indep $G (cons (bpair (b-bound $p $s) (Var $img)) $rest) $all))
+
+(infer cir/nil
+  ---
+  (check-indep-row $G $p $img nil))
+
+(infer cir/self
+  (check-indep-row $G $p $img $rest)
+  -----------------------------------------------------------------
+  (check-indep-row $G $p $img (cons (bpair (b-bound $p $s) $e) $rest)))
+
+(infer cir/bnd-diff
+  (check (/= $p $q))
+  (absent-var $G $img $e)
+  (check-indep-row $G $p $img $rest)
+  -----------------------------------------------------------------
+  (check-indep-row $G $p $img (cons (bpair (b-bound $q $s) $e) $rest)))
+
+(infer cir/reg-dep
+  (in-list $p $ds)
+  (check-indep-row $G $p $img $rest)
+  --------------------------------------------------------------------
+  (check-indep-row $G $p $img (cons (bpair (b-reg $q $s $ds) $e) $rest)))
+
+(infer cir/reg-indep
+  (not-in $p $ds)
+  (absent-var $G $img $e)
+  (check-indep-row $G $p $img $rest)
+  --------------------------------------------------------------------
+  (check-indep-row $G $p $img (cons (bpair (b-reg $q $s $ds) $e) $rest)))
+
+;; 3d. Fresh unfolding dummy images [MK: FreshDummies]
+;;     Each dummy image is a bound var of the declared sort, fresh for all
+;;     arguments AND all earlier dummy images (preventing dummy collapse).
+(infer fd/nil
+  ---
+  (fresh-dummies $G $seen_exprs nil nil))
+
+(infer fd/cons
+  (is-bvar $G (Var $img) $s)
+  (absent-var-list $G $img $seen_exprs)
+  (fresh-dummies $G (cons (Var $img) $seen_exprs) $dms $imgs)
+  ------------------------------------------------------------------------
+  (fresh-dummies $G $seen_exprs (cons (b-bound $d $s) $dms) (cons $img $imgs)))
+
+;; 3e. Binder-sensitive definition body free variables [MK: FreeVariables]
+;;     Checks FV(G, e) <= allowed using (A \ B) <= C  <=>  A <= B u C:
+;;     bound formal images depended on by a regular slot are pushed into allowed.
+(infer fv/bound
+  (ctx-lookup $G $y (b-bound $y $s))
+  (in-list $y $allowed)
+  ----------------------------------
+  (fv-sub $G $allowed (Var $y)))
+
+(infer fv/reg
+  (ctx-lookup $G $v (b-reg $v $s $ds))
+  (subset-list $ds $allowed)
+  ------------------------------------
+  (fv-sub $G $allowed (Var $v)))
+
+(infer fv/app
+  (term-args $c $bs)
+  (term-ret  $c (ret $s $rdeps))
+  (zip-bind-args $bs $args $pairs)
+  (collect-imgs $pairs $rdeps $rimgs)
+  (subset-list $rimgs $allowed)
+  (fv-sub-args $G $pairs $allowed $pairs)
+  ---------------------------------------
+  (fv-sub $G $allowed (TApp $c $args)))
+
+(infer fva/nil
+  ---
+  (fv-sub-args $G $all $allowed nil))
+
+(infer fva/bound
+  (fv-sub-args $G $all $allowed $rest)
+  ---------------------------------------------------------------
+  (fv-sub-args $G $all $allowed (cons (bpair (b-bound $p $s) $e) $rest)))
+
+(infer fva/reg
+  (collect-imgs $all $ds $bimgs)
+  (append-list $bimgs $allowed $ext)
+  (fv-sub $G $ext $e)
+  (fv-sub-args $G $all $allowed $rest)
+  ------------------------------------------------------------------
+  (fv-sub-args $G $all $allowed (cons (bpair (b-reg $q $s $ds) $e) $rest)))
+
+; =============================================================================
+; Part 4. [LOGIC] Append-Only Theory Declaration Admission & .mm0 Spec Pairing
+;         (14 admit + 1 spec-eof infer, 0 takes; separate namespaces:
+;          sort-def, term-ret [term+def], thm-decl [ax+thm]; exact ordered
+;          1-to-1 public declaration chain p0 -> p_1 -> ... -> p_n.)
+; =============================================================================
+
+;; 4.0 Initialize empty public declaration & specification cursors at p0
+(admit mm0/begin
+  (absent (pub-inited ok $_old))
+  ---
+  (pub-inited ok ok)
+  (pub-at     p0 ok)
+  (spec-at    p0 ok))
+
+;; 4a. Sort declaration (public): (sort s [pure] [strict] [provable] [free])
+(admit mm0/sort
+  (pub-at $pp ok)
+  (absent (pub-past $pp $_old))
+  (absent (pub-at   $pq $_old))
+  (absent (sort-def $s  $_old))
+  ---
+  (sort-def    $s ok)
+  (sort-pure   $s $pure)
+  (sort-strict $s $strict)
+  (sort-prov   $s $prov)
+  (sort-free   $s $free)
+  (pub-past    $pp ok)
+  (pub-at      $pq ok)
+  (pub-link    $pp $pq)
+  (pub-item    $pq (pitem k-sort $s)))
+
+;; 4b. Primitive term constructor (public): (term c binders (ret-sort ret-deps))
+(admit mm0/term
+  (pub-at $pp ok)
+  (absent (pub-past $pp $_old))
+  (absent (pub-at   $pq $_old))
+  (absent (term-ret $c  $_old))
+  (wf-ctx nil nil $bs)
+  (sort-pure $rs ff)
+  (ctx-bounds $bs $bnds)
+  (subset-list $rdeps $bnds)
+  ---
+  (term-args $c $bs)
+  (term-ret  $c (ret $rs $rdeps))
+  (term-vis  $c v-pub)
+  (pub-past  $pp ok)
+  (pub-at    $pq ok)
+  (pub-link  $pp $pq)
+  (pub-item  $pq (pitem k-term $c)))
+
+;; 4c. Public definition: (def c binders (ret-sort ret-deps) dummies body)
+(admit mm0/def
+  (pub-at $pp ok)
+  (absent (pub-past $pp $_old))
+  (absent (pub-at   $pq $_old))
+  (absent (term-ret $c  $_old))
+  (wf-ctx nil nil $bs)
+  (sort-pure $rs ff)
+  (ctx-names $bs $names)
+  (ctx-bounds $bs $bnds)
+  (subset-list $rdeps $bnds)
+  (wf-dummies $names $dms)
+  (append-list $bs $dms $G)
+  (has-sort $G $body $rs)
+  (fv-sub $G $rdeps $body)
+  ---
+  (term-args $c $bs)
+  (term-ret  $c (ret $rs $rdeps))
+  (term-vis  $c v-pub)
+  (def-body  $c (dbody $dms $body))
+  (pub-past  $pp ok)
+  (pub-at    $pq ok)
+  (pub-link  $pp $pq)
+  (pub-item  $pq (pitem k-def $c)))
+
+;; 4c'. Local definition (omitted from public .mm0 specification chain)
+(admit mm0/def-local
+  (pub-inited ok ok)
+  (absent (term-ret $c $_old))
+  (wf-ctx nil nil $bs)
+  (sort-pure $rs ff)
+  (ctx-names $bs $names)
+  (ctx-bounds $bs $bnds)
+  (subset-list $rdeps $bnds)
+  (wf-dummies $names $dms)
+  (append-list $bs $dms $G)
+  (has-sort $G $body $rs)
+  (fv-sub $G $rdeps $body)
+  ---
+  (term-args $c $bs)
+  (term-ret  $c (ret $rs $rdeps))
+  (term-vis  $c v-local)
+  (def-body  $c (dbody $dms $body)))
+
+;; 4d. Axiom (public): (axiom t binders hyps concl)
+(admit mm0/axiom
+  (pub-at $pp ok)
+  (absent (pub-past $pp $_old))
+  (absent (pub-at   $pq $_old))
+  (absent (thm-decl $t  $_old))
+  (wf-ctx nil nil $bs)
+  (wf-stmts $bs $hyps)
+  (is-stmt $bs $concl)
+  ---
+  (thm-decl $t (tdecl $bs $hyps $concl))
+  (thm-vis  $t v-pub)
+  (pub-past $pp ok)
+  (pub-at   $pq ok)
+  (pub-link $pp $pq)
+  (pub-item $pq (pitem k-ax $t)))
+
+;; 4e. Public theorem: (theorem t binders named-hyps concl dummies proof)
+(admit mm0/theorem
+  (pub-at $pp ok)
+  (absent (pub-past $pp $_old))
+  (absent (pub-at   $pq $_old))
+  (absent (thm-decl $t  $_old))
+  (wf-ctx nil nil $bs)
+  (wf-hctx $bs nil $H $hyps)
+  (is-stmt $bs $concl)
+  (ctx-names $bs $names)
+  (wf-dummies $names $dms)
+  (append-list $bs $dms $G)
+  (proves $G $H $pf $concl)
+  ---
+  (thm-decl $t (tdecl $bs $hyps $concl))
+  (thm-vis  $t v-pub)
+  (pub-past $pp ok)
+  (pub-at   $pq ok)
+  (pub-link $pp $pq)
+  (pub-item $pq (pitem k-thm $t)))
+
+;; 4e'. Local theorem (omitted from public .mm0 specification chain)
+(admit mm0/thm-local
+  (pub-inited ok ok)
+  (absent (thm-decl $t $_old))
+  (wf-ctx nil nil $bs)
+  (wf-hctx $bs nil $H $hyps)
+  (is-stmt $bs $concl)
+  (ctx-names $bs $names)
+  (wf-dummies $names $dms)
+  (append-list $bs $dms $G)
+  (proves $G $H $pf $concl)
+  ---
+  (thm-decl $t (tdecl $bs $hyps $concl))
+  (thm-vis  $t v-local))
+
+;; 4f. Paired .mm0 specification matching (order-, kind-, name-, and alpha-exact)
+;;     Distinct fresh tokens for blank `_` binders ensure `(_ b: wff): $ b $ > $ b $`
+;;     cannot match `(axiom cast ((a wff ()) (b wff ())) (a) b)` (MM0 issue #211).
+(admit mm0/spec-sort
+  (spec-at $sp ok)
+  (absent (spec-past $sp $_old))
+  (pub-link $sp $sq)
+  (pub-item $sq (pitem k-sort $s))
+  (sort-pure   $s $pure)
+  (sort-strict $s $strict)
+  (sort-prov   $s $prov)
+  (sort-free   $s $free)
+  ---
+  (spec-past $sp ok)
+  (spec-at   $sq ok))
+
+(admit mm0/spec-term
+  (spec-at $sp ok)
+  (absent (spec-past $sp $_old))
+  (pub-link $sp $sq)
+  (pub-item $sq (pitem k-term $c))
+  (term-args $c $pbs)
+  (term-ret  $c (ret $rs $prdeps))
+  (wf-ctx nil nil $sbs)
+  (alpha-binders nil $sbs $pbs $ren)
+  (alpha-vars-sub $ren $srdeps $prdeps)
+  (alpha-vars-rev $ren $prdeps $srdeps)
+  ---
+  (spec-past $sp ok)
+  (spec-at   $sq ok))
+
+(admit mm0/spec-def-abs
+  (spec-at $sp ok)
+  (absent (spec-past $sp $_old))
+  (pub-link $sp $sq)
+  (pub-item $sq (pitem k-def $c))
+  (term-args $c $pbs)
+  (term-ret  $c (ret $rs $prdeps))
+  (wf-ctx nil nil $sbs)
+  (alpha-binders nil $sbs $pbs $ren)
+  (alpha-vars-sub $ren $srdeps $prdeps)
+  (alpha-vars-rev $ren $prdeps $srdeps)
+  ---
+  (spec-past $sp ok)
+  (spec-at   $sq ok))
+
+(admit mm0/spec-def
+  (spec-at $sp ok)
+  (absent (spec-past $sp $_old))
+  (pub-link $sp $sq)
+  (pub-item $sq (pitem k-def $c))
+  (term-args $c $pbs)
+  (term-ret  $c (ret $rs $prdeps))
+  (def-body  $c (dbody $pdms $pbody))
+  (wf-ctx nil nil $sbs)
+  (ctx-names $sbs $snames)
+  (wf-dummies $snames $sdms)
+  (alpha-binders nil $sbs $pbs $ren)
+  (alpha-vars-sub $ren $srdeps $prdeps)
+  (alpha-vars-rev $ren $prdeps $srdeps)
+  (alpha-expr-d $sdms $pdms (lpair $ren nil) $sbody $pbody $_st)
+  ---
+  (spec-past $sp ok)
+  (spec-at   $sq ok))
+
+(admit mm0/spec-axiom
+  (spec-at $sp ok)
+  (absent (spec-past $sp $_old))
+  (pub-link $sp $sq)
+  (pub-item $sq (pitem k-ax $t))
+  (thm-decl $t (tdecl $pbs $phyps $pconcl))
+  (wf-ctx nil nil $sbs)
+  (alpha-binders nil $sbs $pbs $ren)
+  (alpha-exprs-d nil nil (lpair $ren nil) $shyps $phyps $_s1)
+  (alpha-expr-d  nil nil (lpair $ren nil) $sconcl $pconcl $_s2)
+  ---
+  (spec-past $sp ok)
+  (spec-at   $sq ok))
+
+(admit mm0/spec-theorem
+  (spec-at $sp ok)
+  (absent (spec-past $sp $_old))
+  (pub-link $sp $sq)
+  (pub-item $sq (pitem k-thm $t))
+  (thm-decl $t (tdecl $pbs $phyps $pconcl))
+  (wf-ctx nil nil $sbs)
+  (alpha-binders nil $sbs $pbs $ren)
+  (alpha-exprs-d nil nil (lpair $ren nil) $shyps $phyps $_s1)
+  (alpha-expr-d  nil nil (lpair $ren nil) $sconcl $pconcl $_s2)
+  ---
+  (spec-past $sp ok)
+  (spec-at   $sq ok))
+
+;; 4g. Terminal bijection witness: spec cursor reached final public declaration
+(infer spec/eof
+  (spec-at $sp ok)
+  (absent (spec-past $sp $_old))
+  (pub-at  $sp ok)
+  (absent (pub-past  $sp $_old))
+  ---
+  (spec-eof $sp))
+
+;; 4h. Positional alpha-equivalence & injective dummy matching for .mm0 pairing
+(infer ab/nil
+  ---
+  (alpha-binders $ren nil nil $ren))
+
+(infer ab/bound
+  (alpha-binders (cons (lpair $sv $pv) $ren) $srs $prs $out)
+  ---
+  (alpha-binders $ren (cons (b-bound $sv $s) $srs) (cons (b-bound $pv $s) $prs) $out))
+
+(infer ab/reg
+  (alpha-vars-sub $ren $sds $pds)
+  (alpha-vars-rev $ren $pds $sds)
+  (alpha-binders (cons (lpair $sv $pv) $ren) $srs $prs $out)
+  ---
+  (alpha-binders $ren (cons (b-reg $sv $s $sds) $srs) (cons (b-reg $pv $s $pds) $prs) $out))
+
+(infer aed/bound
+  (ren-lookup $ren $sv $pv)
+  ---
+  (alpha-expr-d $sdms $pdms (lpair $ren $used) (Var $sv) (Var $pv) (lpair $ren $used)))
+
+(infer aed/dum
+  (ren-absent $ren $sv)
+  (dum-sort $sdms $sv $s)
+  (dum-sort $pdms $pv $s)
+  (not-in $pv $used)
+  ---
+  (alpha-expr-d $sdms $pdms (lpair $ren $used) (Var $sv) (Var $pv)
+                (lpair (cons (lpair $sv $pv) $ren) (cons $pv $used))))
+
+(infer aed/app
+  (alpha-exprs-d $sdms $pdms $st $sas $pas $out)
+  ---
+  (alpha-expr-d $sdms $pdms $st (TApp $c $sas) (TApp $c $pas) $out))
+
+(infer aesd/nil
+  ---
+  (alpha-exprs-d $sdms $pdms $st nil nil $st))
+
+(infer aesd/cons
+  (alpha-expr-d  $sdms $pdms $st  $se  $pe  $st1)
+  (alpha-exprs-d $sdms $pdms $st1 $ses $pes $out)
+  ---
+  (alpha-exprs-d $sdms $pdms $st (cons $se $ses) (cons $pe $pes) $out))
+
+(admit-step mm0/begin        $tag)
+(admit-step mm0/sort         (lpair $pp $pq) $s (lpair (lpair $pure $strict) (lpair $prov $free)))
+(admit-step mm0/term         (lpair $pp $pq) $c $bs (ret $rs $rdeps))
+(admit-step mm0/def          (lpair $pp $pq) $c $bs (ret $rs $rdeps) (dbody $dms $body))
+(admit-step mm0/def-local    $c $bs (ret $rs $rdeps) (dbody $dms $body))
+(admit-step mm0/axiom        (lpair $pp $pq) $t (tdecl $bs $hyps $concl))
+(admit-step mm0/theorem      (lpair $pp $pq) $t (tdecl $bs $H $concl) (tbody $dms $pf))
+(admit-step mm0/thm-local    $t (tdecl $bs $H $concl) (tbody $dms $pf))
+(admit-step mm0/spec-sort    (lpair $sp $sq) $s (lpair (lpair $pure $strict) (lpair $prov $free)))
+(admit-step mm0/spec-term    (lpair $sp $sq) $c $sbs (ret $rs $srdeps))
+(admit-step mm0/spec-def-abs (lpair $sp $sq) $c $sbs (ret $rs $srdeps))
+(admit-step mm0/spec-def     (lpair $sp $sq) $c $sbs (ret $rs $srdeps) (dbody $sdms $sbody))
+(admit-step mm0/spec-axiom   (lpair $sp $sq) $t (tdecl $sbs $shyps $sconcl))
+(admit-step mm0/spec-theorem (lpair $sp $sq) $t (tdecl $sbs $shyps $sconcl))
+
+; =============================================================================
+; Part 5. [HELPERS] Context/Hyp Lookups, Set/List Utilities & Substitution
+;         (ctx-lookup & hyp-lookup retire with family contexts; subst-expr
+;         retires with SignatureTraversal once lowered.)
+; =============================================================================
+
+;; 5a. Variable context lookup & projections
+(infer ctx/hit-b   --- (ctx-lookup (cons (b-bound $v $s) $rest) $v (b-bound $v $s)))
+(infer ctx/hit-r   --- (ctx-lookup (cons (b-reg $v $s $ds) $rest) $v (b-reg $v $s $ds)))
+(infer ctx/skip-b  (check (/= $v $w)) (ctx-lookup $rest $v $out)
+                   --- (ctx-lookup (cons (b-bound $w $s) $rest) $v $out))
+(infer ctx/skip-r  (check (/= $v $w)) (ctx-lookup $rest $v $out)
+                   --- (ctx-lookup (cons (b-reg $w $s $ds) $rest) $v $out))
+
+(infer cn/nil      --- (ctx-names nil nil))
+(infer cn/bound    (ctx-names $rest $ns) --- (ctx-names (cons (b-bound $v $s) $rest) (cons $v $ns)))
+(infer cn/reg      (ctx-names $rest $ns) --- (ctx-names (cons (b-reg $v $s $ds) $rest) (cons $v $ns)))
+
+(infer cb/nil      --- (ctx-bounds nil nil))
+(infer cb/bound    (ctx-bounds $rest $bs) --- (ctx-bounds (cons (b-bound $v $s) $rest) (cons $v $bs)))
+(infer cb/reg      (ctx-bounds $rest $bs) --- (ctx-bounds (cons (b-reg $v $s $ds) $rest) $bs))
+
+;; 5b. Hypothesis context lookup (handles both hname and HOAS fv keys)
+(infer hyp/hit     --- (hyp-lookup (hbind $h $P $rest) $h $P))
+(infer hyp/skip    (check (/= $h $k)) (hyp-lookup $rest $h $P)
+                   --- (hyp-lookup (hbind $k $Q $rest) $h $P))
+
+;; 5c. List membership, disjointness, inclusion & append
+(infer in/hit      --- (in-list $x (cons $x $xs)))
+(infer in/skip     (check (/= $x $y)) (in-list $x $xs) --- (in-list $x (cons $y $xs)))
+
+(infer nin/nil     --- (not-in $x nil))
+(infer nin/cons    (check (/= $x $y)) (not-in $x $xs) --- (not-in $x (cons $y $xs)))
+
+(infer sub/nil     --- (subset-list nil $ys))
+(infer sub/cons    (in-list $x $ys) (subset-list $xs $ys) --- (subset-list (cons $x $xs) $ys))
+
+(infer app/nil     --- (append-list nil $ys $ys))
+(infer app/cons    (append-list $xs $ys $zs) --- (append-list (cons $x $xs) $ys (cons $x $zs)))
+
+;; 5d. Zipping binders/dummies with argument expressions & collecting bound images
+(infer zba/nil     --- (zip-bind-args nil nil nil))
+(infer zba/cons    (zip-bind-args $bs $es $ps)
+                   --- (zip-bind-args (cons $b $bs) (cons $e $es) (cons (bpair $b $e) $ps)))
+
+(infer zdi/nil     --- (zip-dum-imgs nil nil $acc $acc))
+(infer zdi/cons    (zip-dum-imgs $dms $imgs (cons (bpair (b-bound $d $s) (Var $img)) $acc) $out)
+                   --- (zip-dum-imgs (cons (b-bound $d $s) $dms) (cons $img $imgs) $acc $out))
+
+(infer ci-img/nil  --- (collect-imgs $pairs nil nil))
+(infer ci-img/cons (sub-lookup $pairs $p (Var $img))
+                   (collect-imgs $pairs $ps $imgs)
+                   --- (collect-imgs $pairs (cons $p $ps) (cons $img $imgs)))
+
+;; 5e. Direct simultaneous expression substitution (no binders in Expr!)
+(infer slk/hit-b   --- (sub-lookup (cons (bpair (b-bound $v $s) $e) $rest) $v $e))
+(infer slk/hit-r   --- (sub-lookup (cons (bpair (b-reg $v $s $ds) $e) $rest) $v $e))
+(infer slk/skip-b  (check (/= $v $w)) (sub-lookup $rest $v $out)
+                   --- (sub-lookup (cons (bpair (b-bound $w $s) $e) $rest) $v $out))
+(infer slk/skip-r  (check (/= $v $w)) (sub-lookup $rest $v $out)
+                   --- (sub-lookup (cons (bpair (b-reg $w $s $ds) $e) $rest) $v $out))
+
+(infer se/var      (sub-lookup $sub $v $e) --- (subst-expr $sub (Var $v) $e))
+(infer se/app      (subst-list $sub $args $args2)
+                   --- (subst-expr $sub (TApp $c $args) (TApp $c $args2)))
+
+(infer sl/nil      --- (subst-list $sub nil nil))
+(infer sl/cons     (subst-expr $sub $e $e2) (subst-list $sub $es $es2)
+                   --- (subst-list $sub (cons $e $es) (cons $e2 $es2)))
+
+;; 5f. Renaming-table & dummy-sort lookup helpers for .mm0 spec alpha-matching
+(infer rlk/hit     --- (ren-lookup (cons (lpair $sv $pv) $rest) $sv $pv))
+(infer rlk/skip    (check (/= $sv $w)) (ren-lookup $rest $sv $pv)
+                   --- (ren-lookup (cons (lpair $w $q) $rest) $sv $pv))
+
+(infer rrlk/hit    --- (ren-rev-lookup (cons (lpair $sv $pv) $rest) $pv $sv))
+(infer rrlk/skip   (check (/= $pv $q)) (ren-rev-lookup $rest $pv $sv)
+                   --- (ren-rev-lookup (cons (lpair $w $q) $rest) $pv $sv))
+
+(infer rab/nil     --- (ren-absent nil $sv))
+(infer rab/cons    (check (/= $sv $w)) (ren-absent $rest $sv)
+                   --- (ren-absent (cons (lpair $w $q) $rest) $sv))
+
+(infer ds/hit      --- (dum-sort (cons (b-bound $d $s) $rest) $d $s))
+(infer ds/skip     (check (/= $d $w)) (dum-sort $rest $d $s)
+                   --- (dum-sort (cons (b-bound $w $s2) $rest) $d $s))
+
+(infer avs/nil     --- (alpha-vars-sub $ren nil $pds))
+(infer avs/cons    (ren-lookup $ren $sv $pv) (in-list $pv $pds) (alpha-vars-sub $ren $rest $pds)
+                   --- (alpha-vars-sub $ren (cons $sv $rest) $pds))
+
+(infer avr/nil     --- (alpha-vars-rev $ren nil $sds))
+(infer avr/cons    (ren-rev-lookup $ren $pv $sv) (in-list $sv $sds) (alpha-vars-rev $ren $rest $sds)
+                   --- (alpha-vars-rev $ren (cons $pv $rest) $sds))
+
+; =============================================================================
+; Part 6. [DECLS] Modes, Selective Pure Memoization & Store Declarations
+;         (SEPARATE from the logic; zero strategy provider rules needed!)
+; =============================================================================
+
+;; Logic modes
+(mode is-bvar         (in $G $e) (out $s) export)
+(mode has-sort        (in $G $e) (out $s) export (memo 4096 epoch))
+(mode fits-binder     (in $G $e $b))
+(mode fits-args       (in $G $args $bs))
+(mode is-stmt         (in $G $e) export)
+
+(mode conv-pf         (in $G $cw) (out $res) export (memo 2048 epoch))
+(mode conv-args       (in $G $cs $bs) (out $res))
+
+(mode proves          (in $G $H $pf) (out $P) export)
+(mode check-pfs       (in $G $H $ps $Ps))
+
+(mode wf-ctx          (in $seen $bnds $bs))
+(mode wf-dummies      (in $seen $dms))
+(mode wf-stmts        (in $G $es))
+(mode wf-hctx         (in $G $seen $H) (out $es))
+
+(mode absent-var      (in $G $x $e) (memo 4096 pure))
+(mode absent-var-list (in $G $x $es))
+(mode check-indep     (in $G $ps $all))
+(mode check-indep-row (in $G $p $img $all))
+(mode fresh-dummies   (in $G $seen_exprs $dms $imgs))
+(mode fv-sub          (in $G $allowed $e))
+(mode fv-sub-args     (in $G $all $allowed $ps))
+(mode spec-eof        (in $sp) export)
+(mode alpha-binders   (in $ren $sbs $pbs) (out $out))
+(mode alpha-expr-d    (in $sdms $pdms $st $se $pe) (out $out))
+(mode alpha-exprs-d   (in $sdms $pdms $st $ses $pes) (out $out))
+
+;; Helper modes
+(mode ctx-lookup      (in $G $v) (out $b))
+(mode ctx-names       (in $bs) (out $ns))
+(mode ctx-bounds      (in $bs) (out $bnds))
+(mode hyp-lookup      (in $H $h) (out $P))
+(mode in-list         (in $x $xs))
+(mode not-in          (in $x $xs))
+(mode subset-list     (in $xs $ys))
+(mode append-list     (in $xs $ys) (out $zs))
+(mode zip-bind-args   (in $bs $es) (out $ps))
+(mode zip-dum-imgs    (in $dms $imgs $acc) (out $out))
+(mode collect-imgs    (in $pairs $vs) (out $imgs))
+(mode sub-lookup      (in $sub $v) (out $e))
+(mode subst-expr      (in $sub $e) (out $out))
+(mode subst-list      (in $sub $es) (out $out))
+(mode ren-lookup      (in $ren $sv) (out $pv))
+(mode ren-rev-lookup  (in $ren $pv) (out $sv))
+(mode ren-absent      (in $ren $sv))
+(mode dum-sort        (in $dms $d) (out $s))
+(mode alpha-vars-sub  (in $ren $sds $pds))
+(mode alpha-vars-rev  (in $ren $pds $sds))
+
+;; Append-only indexed store tables (3 namespaces + ordered public/spec chain, 0 `take`!)
+(store-map sort-def)
+(store-map sort-pure)
+(store-map sort-strict)
+(store-map sort-prov)
+(store-map sort-free)
+(store-map term-args)
+(store-map term-ret)
+(store-map term-vis)
+(store-map def-body)
+(store-map thm-decl)
+(store-map thm-vis)
+(store-map pub-inited)
+(store-map pub-at)
+(store-map pub-past)
+(store-map pub-link)
+(store-map pub-item)
+(store-map spec-at)
+(store-map spec-past)

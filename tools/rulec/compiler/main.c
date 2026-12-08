@@ -26,7 +26,11 @@ int rulec_main(int argc, char **argv) {
     const char *binder_inputs[16]; int nbinder_inputs = 0;
     const char *binder_rt = NULL;
     const char *emit_flat_tcalc = NULL, *emit_bindings = NULL;
+    const char *emit_reference = NULL;
+    const char *emit_call_schedule = NULL;
     bool input_tcalc = false, input_tcalc_binder = false, input_tcalc_paper = false;
+    bool discard_step_outputs = false;
+    const char *split_command_input = NULL;
     const char *tcalc_step = NULL, *emit_tcalc = NULL;
     const char *native_sorts[16]; int nns = 0;
     const char *native_op_specs[64]; int nos = 0;
@@ -41,7 +45,11 @@ int rulec_main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--tcalc")) input_tcalc = true;
         else if (!strcmp(argv[i], "--tcalc-binder")) input_tcalc_binder = true;
         else if (!strcmp(argv[i], "--tcalc-paper")) input_tcalc_paper = true;
+        else if (!strcmp(argv[i], "--discard-step-outputs")) discard_step_outputs = true;
+        else if (!strcmp(argv[i], "--split-command-input") && i + 1 < argc) split_command_input = argv[++i];
         else if (!strcmp(argv[i], "--emit-flat-tcalc") && i + 1 < argc) emit_flat_tcalc = argv[++i];
+        else if (!strcmp(argv[i], "--emit-reference") && i + 1 < argc) emit_reference = argv[++i];
+        else if (!strcmp(argv[i], "--emit-call-schedule") && i + 1 < argc) emit_call_schedule = argv[++i];
         else if (!strcmp(argv[i], "--emit-bindings") && i + 1 < argc) emit_bindings = argv[++i];
         else if (!strcmp(argv[i], "--binder-rt") && i + 1 < argc) binder_rt = argv[++i];
         else if (!strcmp(argv[i], "--emit-tcalc-step") && i + 2 < argc) {
@@ -79,10 +87,16 @@ int rulec_main(int argc, char **argv) {
     }
     if (input_tcalc_paper) {
         if (!wire || nbinder_inputs != 1) die("tcalc-paper: expected exactly one input file");
-        compile_tcalc_paper(wire, emit_flat_tcalc, emit_bindings, emit, emit_h, binder_rt);
+        if (emit_call_schedule && !emit) die("--emit-call-schedule requires --emit");
+        compile_tcalc_paper(wire, emit_flat_tcalc, emit_bindings, emit, emit_h, binder_rt,
+                            emit_reference, emit_call_schedule, discard_step_outputs, split_command_input);
         rulec_die_jump = NULL;
         return 0;
     }
+    if (emit_reference) die("--emit-reference requires --tcalc-paper");
+    if (discard_step_outputs) die("--discard-step-outputs requires --tcalc-paper");
+    if (split_command_input) die("--split-command-input requires --tcalc-paper");
+    if (emit_call_schedule) die("--emit-call-schedule requires --tcalc-paper");
     if (input_tcalc_binder) {
         compile_tcalc_binder(binder_inputs, nbinder_inputs, blocks_file, emit, emit_h, binder_rt);
         rulec_die_jump = NULL;

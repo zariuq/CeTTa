@@ -4,6 +4,7 @@
 
 #include "space.h"
 #include "eval.h"
+#include "fallible_alloc.h"
 #include "lang.h"
 #include "mm2_lower.h"
 #include "mork_space_bridge_runtime.h"
@@ -12579,6 +12580,35 @@ typedef struct {
     Atom *value;
 } CettaFlatJoinBind;
 
+typedef struct {
+    const VarId *variables;
+    size_t width;
+    SpaceMatchProjectionVisit visit;
+    void *context;
+    SpaceMatchWitnessVisit witnesses;
+} CettaFlatJoinProjection;
+
+static Atom *cetta_flat_bind_value(const CettaFlatJoinBind *binds,
+                                   size_t bind_len, VarId id);
+
+static bool cetta_flat_scalar(const Atom *atom) {
+    return atom && (atom->kind == ATOM_SYMBOL ||
+        (atom->kind == ATOM_GROUNDED &&
+        (atom->ground.gkind == GV_INT || atom->ground.gkind == GV_STRING ||
+         atom->ground.gkind == GV_BOOL)));
+}
+
+static bool cetta_flat_projectable(const Atom *term, bool pattern) {
+    if (atom_is_carrier(term) || term->expr.elems[0]->kind != ATOM_SYMBOL)
+        return false;
+    for (CettaExprIndex i = 1u; i < term->expr.len; ++i) {
+        const Atom *cell = term->expr.elems[i];
+        if (!(pattern && cell->kind == ATOM_VAR) && !cetta_flat_scalar(cell))
+            return false;
+    }
+    return true;
+}
+
 static bool cetta_flat_join_pattern_ok(const Atom *pattern) {
     if (!pattern || pattern->kind != ATOM_EXPR ||
         pattern->expr.len == 0u ||
@@ -12641,10 +12671,392 @@ static Atom *cetta_flat_join_resolve(
     return atom_expr(arena, children, pattern->expr.len);
 }
 
-bool disc_count_flat_bound_vars(
-    const DiscNode *root, const Atom *pattern,
-    const VarId *bind_ids, Atom *const *bind_values, size_t bind_len,
-    CettaIndex *out_count);
+typedef struct {
+    uint32_t columns;
+    uint32_t rejected;
+    CettaCount refuted;
+} CettaProjectionRent;
+
+typedef enum {
+    CETTA_TAIL_START,
+    CETTA_TAIL_FIRST,
+    CETTA_TAIL_SECOND,
+    CETTA_TAIL_WALK,
+    CETTA_TAIL_ORDINARY,
+} CettaTailPhase;
+
+typedef struct {
+    CettaTailPhase phase;
+    CettaSpacePostingCursor postings[2];
+    CettaSpacePostingRead second;
+    CettaIndex first_unread;
+} CettaJoinTail;
+
+typedef struct {
+    SpaceMatchScan scans[CETTA_FLAT_JOIN_MAX_PATTERNS];
+    size_t bind_marks[CETTA_FLAT_JOIN_MAX_PATTERNS];
+    CettaIndex witnesses[CETTA_FLAT_JOIN_MAX_PATTERNS];
+    bool open[CETTA_FLAT_JOIN_MAX_PATTERNS];
+    CettaFlatJoinBind binds[CETTA_FLAT_JOIN_MAX_BINDS];
+    uint8_t output_slots[CETTA_FLAT_JOIN_MAX_BINDS];
+    bool output_slots_ready;
+    Space *space;
+    const SpaceHeadSnapshot *snapshot;
+    Atom *const *patterns;
+    size_t count, level, bind_len;
+    /* Each appended witness belongs to the last changed read in source order.
+     * That read drives the search. COUNT denotes an ordinary full read. */
+    size_t owner;
+    CettaIndex previous_ceiling;
+    bool swap_tail;
+    CettaJoinTail tail;
+    CettaProjectionRent rents[CETTA_FLAT_JOIN_MAX_PATTERNS];
+    CettaSpaceProjectionBuild *build;
+    Arena scratch;
+    ArenaMark scratch_origin;
+    uint64_t total;
+} CettaFlatJoin;
+
+struct SpaceMatchProjectionCursor {
+    CettaFlatJoin join;
+    const VarId *variables;
+    size_t width;
+    SpaceMatchProjectionStatus status;
+};
+
+typedef struct {
+    SpaceMatchProjectionStatus status;
+    uint64_t used;
+} CettaFlatJoinProgress;
+
+static void cetta_flat_join_init(CettaFlatJoin *join, Space *space,
+                                const SpaceHeadSnapshot *snapshot,
+                                Atom *const *patterns, size_t count) {
+    memset(join->open, 0, sizeof(join->open));
+    memset(join->rents, 0, sizeof(join->rents));
+    join->space = space;
+    join->snapshot = snapshot;
+    join->patterns = patterns;
+    join->count = count;
+    join->level = join->bind_len = 0u;
+    join->owner = count;
+    join->previous_ceiling = 0u;
+    join->swap_tail = false;
+    join->tail = (CettaJoinTail){0};
+    join->build = NULL;
+    join->output_slots_ready = false;
+    join->total = 0u;
+    arena_init(&join->scratch);
+    arena_set_runtime_kind(&join->scratch, CETTA_ARENA_RUNTIME_KIND_SCRATCH);
+    arena_set_hashcons(&join->scratch, NULL);
+    join->scratch_origin = arena_mark(&join->scratch);
+}
+
+static void cetta_flat_join_close(CettaFlatJoin *join) {
+    for (size_t i = 0u; i < join->count; ++i)
+        if (join->open[i]) space_match_scan_release(&join->scans[i]);
+    space_path_index_projection_build_free(join->build);
+    arena_free(&join->scratch);
+}
+
+/* Pay for a compound posting with candidates that its bound columns
+ * refuted. Buy between scans, where a new posting cannot change an active
+ * cursor's frontier. A contiguous prefix already has its own access path. */
+static void cetta_projection_price(CettaFlatJoin *join, const Atom *resolved,
+                                    CettaProjectionRent *rent) {
+    _Static_assert(CETTA_FLAT_JOIN_MAX_ARITY <= 32u, "projection column mask");
+    if (!space_path_index_may_select(resolved)) {
+        *rent = (CettaProjectionRent){0};
+        return;
+    }
+    uint32_t mask = 0u;
+    CettaExprIndex columns[CETTA_FLAT_JOIN_MAX_ARITY];
+    size_t count = 0u;
+    for (CettaExprIndex i = 1u; i < resolved->expr.len; ++i) {
+        if (resolved->expr.elems[i]->kind == ATOM_VAR) continue;
+        mask |= UINT32_C(1) << i;
+        columns[count++] = i;
+    }
+    if (count < 2u || columns[count - 1u] == count) mask = 0u;
+    if (rent->columns != mask) *rent = (CettaProjectionRent){.columns = mask};
+    if (rent->refuted && rent->refuted >= join->space->native.len) {
+        if (join->snapshot) {
+            uint32_t wanted = space_path_index_projection_refine(
+                join->space, resolved, mask, rent->rejected);
+            size_t width = 0u;
+            for (size_t field = 0u; field < count; ++field)
+                if ((wanted >> columns[field]) & 1u)
+                    columns[width++] = columns[field];
+            join->build = space_path_index_projection_build_open(join->space, columns, width);
+        } else {
+            (void)space_path_index_prepare_projection(join->space, columns, count);
+        }
+        rent->refuted = 0u;
+        rent->rejected = 0u;
+    }
+}
+
+static size_t cetta_join_read_at(const CettaFlatJoin *join, size_t level) {
+    if (join->owner == join->count) return level;
+    if (level == 0u) return join->owner;
+    return level <= join->owner ? level - 1u : level;
+}
+
+static CettaIndex cetta_join_ceiling(const CettaFlatJoin *join, size_t read) {
+    if (read > join->owner) return join->previous_ceiling;
+    return join->snapshot ? join->snapshot->cursor.ceiling : UINT64_MAX;
+}
+
+/* A single keyed projection that supplies only one new binding. Either
+ * partner can supply it, leaving the other as an exact membership read. */
+static bool cetta_join_partner(const CettaFlatJoin *join, size_t read, size_t binds,
+                              CettaSpacePostingRead *posting, VarId *unbound) {
+    const Atom *pattern = join->patterns[read];
+    *posting = (CettaSpacePostingRead){
+        .head = pattern->expr.elems[0]->sym_id, .length = pattern->expr.len,
+        .ceiling = cetta_join_ceiling(join, read),
+    };
+    bool free_column = false;
+    for (CettaExprIndex i = 1u; i < pattern->expr.len; ++i) {
+        Atom *part = pattern->expr.elems[i];
+        Atom *value = part->kind == ATOM_VAR
+            ? cetta_flat_bind_value(join->binds, binds, part->var_id) : part;
+        if (value) {
+            if (posting->key) return false;
+            posting->column = i;
+            posting->key = value;
+        } else {
+            if (free_column && !var_id_eq(*unbound, part->var_id)) return false;
+            *unbound = part->var_id;
+            free_column = true;
+        }
+    }
+    return posting->key && free_column;
+}
+
+static bool cetta_join_posting_reads(const CettaFlatJoin *join, size_t level, size_t binds,
+                                     CettaSpacePostingRead reads[2]) {
+    size_t partners[] = {cetta_join_read_at(join, level), cetta_join_read_at(join, level + 1u)};
+    VarId first, second;
+    return cetta_join_partner(join, partners[0], binds, &reads[0], &first) &&
+        cetta_join_partner(join, partners[1], binds, &reads[1], &second) &&
+        var_id_eq(first, second);
+}
+
+/* A preparation tick opens one posting or performs one ceiling comparison.
+ * The chosen read receives its ordinary scan ticks after the two seeks. */
+static bool cetta_join_prepare_tail(CettaFlatJoin *join, size_t level, size_t binds, bool indexed) {
+    CettaJoinTail *tail = &join->tail;
+    if (!indexed) tail->phase = CETTA_TAIL_ORDINARY;
+    if (tail->phase == CETTA_TAIL_ORDINARY) return false;
+    if (tail->phase == CETTA_TAIL_START) {
+        CettaSpacePostingRead reads[2];
+        if (!cetta_join_posting_reads(join, level, binds, reads)) {
+            tail->phase = CETTA_TAIL_ORDINARY;
+            return false;
+        }
+        bool opened = space_path_index_posting_open(join->space, &reads[0], &tail->postings[0]);
+        tail->phase = opened ? CETTA_TAIL_FIRST : CETTA_TAIL_ORDINARY;
+        tail->second = reads[1];
+        return true;
+    }
+    CettaSpacePostingCursor *posting = &tail->postings[tail->phase == CETTA_TAIL_FIRST ? 0u : 1u];
+    if (posting->lower != posting->upper) {
+        if (!space_path_index_posting_clip(join->space, posting))
+            tail->phase = CETTA_TAIL_ORDINARY;
+        return true;
+    }
+    if (tail->phase == CETTA_TAIL_FIRST) {
+        bool opened = space_path_index_posting_open(join->space, &tail->second, &tail->postings[1]);
+        tail->phase = opened ? CETTA_TAIL_SECOND : CETTA_TAIL_ORDINARY;
+        return true;
+    }
+    join->swap_tail = tail->postings[1].upper < tail->postings[0].upper;
+    size_t read = cetta_join_read_at(join, level + join->swap_tail);
+    join->rents[read] = (CettaProjectionRent){0};
+    space_match_scan_init_empty(&join->scans[level]);
+    join->open[level] = true;
+    join->bind_marks[level] = binds;
+    tail->phase = CETTA_TAIL_WALK;
+    tail->first_unread = 0u;
+    return false;
+}
+
+static CettaFlatJoinProgress cetta_flat_join_advance(
+    CettaFlatJoin *join, const CettaFlatJoinProjection *project, bool indexed,
+    bool count_trie, uint64_t allowance) {
+    Space *space = join->space;
+    Atom *const *patterns = join->patterns;
+    size_t level = join->level, bind_len = join->bind_len;
+    CettaFlatJoinBind *binds = join->binds;
+    uint64_t used = join->build
+        ? space_path_index_projection_build_advance(space, &join->build, allowance)
+        : 0u;
+    while (used < allowance) {
+        ++used;
+        bool tail_start = level != 0u && level + 2u == join->count;
+        if (tail_start && !join->open[level]) {
+            join->swap_tail = false;
+            if (project && join->owner < join->count &&
+                cetta_join_prepare_tail(join, level, bind_len, indexed))
+                continue;
+        }
+        size_t read_level = level;
+        if (join->swap_tail) {
+            if (tail_start) ++read_level;
+            else if (level + 1u == join->count) --read_level;
+        }
+        size_t read_at = cetta_join_read_at(join, read_level);
+        bool anchor = read_at == join->owner;
+        bool price = project && indexed && !anchor;
+        CettaProjectionRent *rent = &join->rents[read_at];
+        CettaIndex ceiling = cetta_join_ceiling(join, read_at);
+        Atom *pattern = patterns[read_at];
+        SpaceMatchScan *scan = &join->scans[level];
+        if (!join->open[level]) {
+            SpaceMatchCursorStatus status;
+            if (join->snapshot && (anchor || !indexed)) {
+                status = space_match_scan_open_snapshot(scan, join->snapshot, pattern,
+                    anchor ? join->previous_ceiling : 0u);
+            } else {
+                Arena *scratch = &join->scratch;
+                arena_reset(scratch, join->scratch_origin);
+                Atom *resolved = cetta_flat_join_resolve(scratch, pattern, binds, bind_len);
+                if (resolved && price) {
+                    cetta_projection_price(join, resolved, rent);
+                    if (join->build) {
+                        used += space_path_index_projection_build_advance(
+                            space, &join->build, allowance - used);
+                        continue;
+                    }
+                }
+                status = resolved ? space_match_scan_open(scan, space, scratch, resolved,
+                    project ? SPACE_MATCH_SCAN_MODULE_ORDER : SPACE_MATCH_SCAN_INDEX_ORDER,
+                    NULL) : SPACE_MATCH_CURSOR_FAILED;
+            }
+            if (status != SPACE_MATCH_CURSOR_READY) goto declined;
+            join->open[level] = true;
+            join->bind_marks[level] = bind_len;
+        }
+
+        SpaceMatchScanOccurrence occurrence = {0};
+        SpaceMatchScanStep step;
+        bool posting_walk = tail_start && join->tail.phase == CETTA_TAIL_WALK;
+        if (posting_walk) {
+            CettaJoinTail *tail = &join->tail;
+            CettaSpacePostingCursor *posting = &tail->postings[join->swap_tail];
+            CettaSpacePostingStep slot = posting->next == posting->upper
+                ? CETTA_SPACE_POSTING_END
+                : indexed ? space_path_index_posting_next(space, posting, &occurrence.index)
+                          : CETTA_SPACE_POSTING_STALE;
+            if (slot == CETTA_SPACE_POSTING_STALE) {
+                if (space_match_scan_open_snapshot(scan, join->snapshot, pattern,
+                        tail->first_unread) != SPACE_MATCH_CURSOR_READY)
+                    goto declined;
+                tail->phase = CETTA_TAIL_ORDINARY;
+                continue;
+            }
+            step = slot == CETTA_SPACE_POSTING_END ? SPACE_MATCH_SCAN_END : SPACE_MATCH_SCAN_OCCURRENCE;
+            if (slot == CETTA_SPACE_POSTING_ITEM)
+                tail->first_unread = occurrence.index + 1u;
+        } else step = space_match_scan_next_occurrence(scan, &occurrence);
+        if (step != SPACE_MATCH_SCAN_OCCURRENCE && step != SPACE_MATCH_SCAN_END)
+            goto declined;
+        if (step == SPACE_MATCH_SCAN_END || occurrence.index >= ceiling) {
+            space_match_scan_release(scan);
+            join->open[level] = false;
+            if (tail_start) join->tail.phase = CETTA_TAIL_START;
+            if (level == 0u)
+                return (CettaFlatJoinProgress){SPACE_MATCH_PROJECTION_DONE, used};
+            bind_len = join->bind_marks[--level];
+            continue;
+        }
+        Atom *fact = posting_walk ? space_occurrence_cursor_atom(
+            &join->snapshot->cursor, occurrence.index) : space_match_scan_occurrence_stored(scan, occurrence);
+        if (posting_walk && !fact) goto declined;
+        /* Stored variables can match this pattern and belong to general search. */
+        if (fact && fact->kind == ATOM_VAR) goto declined;
+        if (!fact || fact->kind != ATOM_EXPR || fact->expr.len != pattern->expr.len)
+            continue;
+        if (project ? !cetta_flat_projectable(fact, false) : atom_has_vars(fact))
+            goto declined;
+        size_t marked = bind_len;
+        bool matched = true;
+        CettaExprIndex column = 0u;
+        for (; matched && column < fact->expr.len; ++column) {
+            int bound = cetta_flat_join_bind(binds, &bind_len,
+                pattern->expr.elems[column], fact->expr.elems[column]);
+            if (bound < 0) goto declined;
+            matched = bound != 0;
+        }
+        if (!matched) {
+            if (price && rent->refuted < UINT64_MAX) {
+                uint32_t rejected = rent->columns & (UINT32_C(1) << (column - 1u));
+                if (rejected) {
+                    ++rent->refuted;
+                    rent->rejected |= rejected;
+                }
+            }
+            bind_len = marked;
+            continue;
+        }
+        if (project) join->witnesses[read_at] = occurrence.index;
+        if (level + 1u == join->count) {
+            if (project) {
+                if (!join->output_slots_ready) {
+                    /* Every successful path first binds the same variables
+                     * in pattern order, regardless of the fact values. */
+                    for (size_t i = 0u; i < project->width; ++i) {
+                        size_t slot = 0u;
+                        while (slot < bind_len && !var_id_eq(binds[slot].id, project->variables[i]))
+                            ++slot;
+                        if (slot == bind_len) goto declined;
+                        join->output_slots[i] = (uint8_t)slot;
+                    }
+                    join->output_slots_ready = true;
+                }
+                Atom *values[CETTA_FLAT_JOIN_MAX_BINDS];
+                for (size_t i = 0u; i < project->width; ++i)
+                    values[i] = binds[join->output_slots[i]].value;
+                bool accepted = project->witnesses
+                    ? project->witnesses(values, project->width, join->witnesses,
+                        join->count, project->context)
+                    : project->visit(values, project->width, project->context);
+                if (!accepted)
+                    return (CettaFlatJoinProgress){SPACE_MATCH_PROJECTION_STOPPED, used};
+            }
+            if (join->total == UINT64_MAX) goto declined;
+            ++join->total;
+            bind_len = marked;
+            continue;
+        }
+        /* A final wildcard contributes its trie cardinality. */
+        if (count_trie && level + 2u == join->count &&
+            space->match_backend.native.match_trie &&
+            !space->match_backend.native.match_trie_dirty) {
+            VarId bind_ids[CETTA_FLAT_JOIN_MAX_BINDS];
+            Atom *bind_values[CETTA_FLAT_JOIN_MAX_BINDS];
+            for (size_t i = 0u; i < bind_len; ++i) {
+                bind_ids[i] = binds[i].id;
+                bind_values[i] = binds[i].value;
+            }
+            CettaIndex subcount;
+            if (disc_count_flat_bound_vars(space->match_backend.native.match_trie,
+                    patterns[level + 1u], bind_ids, bind_values, bind_len, &subcount)) {
+                if (subcount > UINT64_MAX - join->total) goto declined;
+                join->total += (uint64_t)subcount;
+                bind_len = marked;
+                continue;
+            }
+        }
+        ++level;
+    }
+    join->level = level;
+    join->bind_len = bind_len;
+    return (CettaFlatJoinProgress){SPACE_MATCH_PROJECTION_PAUSED, used};
+declined:
+    return (CettaFlatJoinProgress){SPACE_MATCH_PROJECTION_DECLINED, used};
+}
 
 bool disc_project_flat_bound_column(
     Space *space, const DiscNode *root, const Atom *pattern,
@@ -12652,15 +13064,16 @@ bool disc_project_flat_bound_column(
     size_t column, uint64_t *count_out, __int128 *sum_out,
     int64_t *product_out, bool *product_ok);
 
-bool space_native_flat_conjunction_count(
+static bool cetta_flat_conjunction(
     Space *space, Atom *const *patterns, size_t pattern_count,
-    uint64_t *count_out) {
-    space_settle_marks(space);
+    uint64_t *count_out, const CettaFlatJoinProjection *project) {
     if (count_out)
         *count_out = 0u;
     if (!space || !patterns || !count_out || pattern_count == 0u ||
-        pattern_count > CETTA_FLAT_JOIN_MAX_PATTERNS ||
-        space->overlay_base || space->dep_count != 0u ||
+        pattern_count > CETTA_FLAT_JOIN_MAX_PATTERNS)
+        return false;
+    space_settle_marks(space);
+    if (space->overlay_base || space->dep_count != 0u ||
         (space->match_backend.kind != SPACE_ENGINE_NATIVE &&
          space->match_backend.kind != SPACE_ENGINE_NATIVE_CANDIDATE_EXACT))
         return false;
@@ -12668,17 +13081,18 @@ bool space_native_flat_conjunction_count(
      * a relation can meet; the scans read relations too. */
     bool atoms_only = true;
     for (size_t index = 0u; index < pattern_count; index++) {
-        if (!cetta_flat_join_pattern_ok(patterns[index]))
+        if (!cetta_flat_join_pattern_ok(patterns[index]) ||
+            (project && !cetta_flat_projectable(patterns[index], true)))
             return false;
-        atoms_only = atoms_only &&
-            !space_dense_may_meet(space, patterns[index]);
+        atoms_only = atoms_only && !space_dense_may_meet(space, patterns[index]);
     }
+    if (project && !atoms_only) return false;
 
     /* Two flat patterns: scan atoms in declaration order and sum the
      * second pattern from the trie.  The occurrence cursor's node-merge
      * is quadratic when a wildcard splits one leaf per node. */
-    space_match_native_ensure_trie(space);
-    if (pattern_count == 2u && atoms_only &&
+    if (!project) space_match_native_ensure_trie(space);
+    if (!project && pattern_count == 2u && atoms_only &&
         space->match_backend.native.match_trie &&
         !space->match_backend.native.match_trie_dirty) {
         CettaFlatJoinBind binds[CETTA_FLAT_JOIN_MAX_BINDS];
@@ -12741,138 +13155,192 @@ bool space_native_flat_conjunction_count(
         }
     }
 
-    Arena scratch;
-    arena_init(&scratch);
-    arena_set_runtime_kind(&scratch, CETTA_ARENA_RUNTIME_KIND_SCRATCH);
-    arena_set_hashcons(&scratch, NULL);
-    ArenaMark scratch_origin = arena_mark(&scratch);
-
-    SpaceMatchScan scans[CETTA_FLAT_JOIN_MAX_PATTERNS];
-    size_t bind_marks[CETTA_FLAT_JOIN_MAX_PATTERNS];
-    bool open[CETTA_FLAT_JOIN_MAX_PATTERNS];
-    memset(open, 0, sizeof(open));
-    CettaFlatJoinBind binds[CETTA_FLAT_JOIN_MAX_BINDS];
-    size_t bind_len = 0u;
-    uint64_t total = 0u;
-    bool admitted = true;
-    size_t level = 0u;
-
-    while (admitted) {
-        if (!open[level]) {
-            arena_reset(&scratch, scratch_origin);
-            Atom *resolved = cetta_flat_join_resolve(
-                &scratch, patterns[level], binds, bind_len);
-            if (!resolved ||
-                space_match_scan_open(&scans[level], space, &scratch,
-                                      resolved, SPACE_MATCH_SCAN_INDEX_ORDER,
-                                      NULL) != SPACE_MATCH_CURSOR_READY) {
-                admitted = false;
-                break;
-            }
-            open[level] = true;
-            bind_marks[level] = bind_len;
-        }
-
-        SpaceMatchScanOccurrence atom_index;
-        SpaceMatchScanStep step = space_match_scan_next_occurrence(&scans[level], &atom_index);
-        if (step != SPACE_MATCH_SCAN_OCCURRENCE && step != SPACE_MATCH_SCAN_END) {
-            admitted = false;
-            break;
-        }
-        if (step == SPACE_MATCH_SCAN_END) {
-            space_match_scan_release(&scans[level]);
-            open[level] = false;
-            if (level == 0u)
-                break;
-            level--;
-            bind_len = bind_marks[level];
-            continue;
-        }
-        Atom *fact = space_match_scan_occurrence_stored(&scans[level], atom_index);
-
-        /* A stored variable meets every pattern, and a variable-bearing
-         * atom of this shape can match.  Counting only ground atoms would
-         * drop them, so ordinary search owns them. */
-        if (fact && fact->kind == ATOM_VAR) {
-            admitted = false;
-            break;
-        }
-        if (!fact || fact->kind != ATOM_EXPR ||
-            fact->expr.len != patterns[level]->expr.len) {
-            continue;
-        }
-        if (atom_has_vars(fact)) {
-            admitted = false;
-            break;
-        }
-        size_t marked = bind_len;
-        bool matched = true;
-        for (CettaExprIndex column = 0u;
-             matched && column < fact->expr.len; column++) {
-            int bound = cetta_flat_join_bind(
-                binds, &bind_len,
-                patterns[level]->expr.elems[column],
-                fact->expr.elems[column]);
-            if (bound < 0) {
-                admitted = false;
-                matched = false;
-                break;
-            }
-            if (bound == 0) {
-                matched = false;
-                bind_len = marked;
-            }
-        }
-        if (!admitted)
-            break;
-        if (!matched)
-            continue;
-        if (level + 1u == pattern_count) {
-            if (total == UINT64_MAX) {
-                admitted = false;
-                break;
-            }
-            total++;
-            bind_len = marked;
-            continue;
-        }
-        /* The last pattern only contributes a cardinality.  A trailing
-         * wildcard run is a trie leaf sum, not another cursor per atom. */
-        if (level + 2u == pattern_count && atoms_only &&
-            space->match_backend.native.match_trie &&
-            !space->match_backend.native.match_trie_dirty) {
-            VarId bind_ids[CETTA_FLAT_JOIN_MAX_BINDS];
-            Atom *bind_values[CETTA_FLAT_JOIN_MAX_BINDS];
-            for (size_t bind = 0u; bind < bind_len; bind++) {
-                bind_ids[bind] = binds[bind].id;
-                bind_values[bind] = binds[bind].value;
-            }
-            CettaIndex subcount = 0u;
-            if (disc_count_flat_bound_vars(
-                    space->match_backend.native.match_trie,
-                    patterns[level + 1u], bind_ids, bind_values,
-                    bind_len, &subcount)) {
-                if (subcount > UINT64_MAX - total) {
-                    admitted = false;
-                    break;
-                }
-                total += (uint64_t)subcount;
-                bind_len = marked;
-                continue;
-            }
-        }
-        level++;
-    }
-
-    for (size_t index = 0u; index < pattern_count; index++) {
-        if (open[index])
-            space_match_scan_release(&scans[index]);
-    }
-    arena_free(&scratch);
-    if (!admitted)
-        return false;
-    *count_out = total;
+    CettaFlatJoin join;
+    cetta_flat_join_init(&join, space, NULL, patterns, pattern_count);
+    CettaFlatJoinProgress progress =
+        cetta_flat_join_advance(&join, project, true, !project && atoms_only, UINT64_MAX);
+    cetta_flat_join_close(&join);
+    if (progress.status != SPACE_MATCH_PROJECTION_DONE) return false;
+    *count_out = join.total;
     return true;
+}
+
+bool space_native_flat_conjunction_count(
+    Space *space, Atom *const *patterns, size_t pattern_count,
+    uint64_t *count_out) {
+    return cetta_flat_conjunction(space, patterns, pattern_count, count_out, NULL);
+}
+
+static bool cetta_flat_projection_live(const Space *space) {
+    return !space_is_ordered(space) && !space_imported_length(space) &&
+           !space_has_marks(space) && !space_reads_type_evidence(space);
+}
+
+bool space_match_native_project_conjunction(
+    Space *space, Atom *const *patterns, size_t count,
+    const VarId *variables, size_t width, SpaceMatchProjectionVisit visit, void *ctx) {
+    if (!space || !patterns || !count || count > CETTA_FLAT_JOIN_MAX_PATTERNS ||
+        !visit || (width && !variables) ||
+        width > CETTA_FLAT_JOIN_MAX_BINDS || !cetta_flat_projection_live(space)) return false;
+    CettaFlatJoinProjection project = {.variables = variables, .width = width,
+        .visit = visit, .context = ctx};
+    uint64_t matches;
+    space_dense_settle_for_patterns(space, patterns, (CettaExprLen)count);
+    CETTA_SCOPED_SPACE_OBSERVE(read, space);
+    if (!space_contains_only_exact_atoms(space)) return false;
+    return cetta_flat_conjunction(space, patterns, count, &matches, &project);
+}
+
+static bool cetta_flat_snapshot_admits(
+    const SpaceHeadSnapshot *snapshot, Atom *const *patterns, size_t count,
+    const VarId *variables, size_t width) {
+    if (!snapshot || !snapshot->heads || !snapshot->cursor.space || !patterns || !count ||
+        count > CETTA_FLAT_JOIN_MAX_PATTERNS || (width && !variables) ||
+        width > CETTA_FLAT_JOIN_MAX_BINDS) return false;
+    for (size_t i = 0u; i < count; ++i)
+        if (!cetta_flat_join_pattern_ok(patterns[i]) ||
+            !cetta_flat_projectable(patterns[i], true)) return false;
+    return true;
+}
+
+static bool cetta_flat_snapshot_indexed(const CettaFlatJoin *join) {
+    Space *space = join->space;
+    if (!space_head_snapshot_prefix_intact(join->snapshot) ||
+        !cetta_flat_projection_live(space) || !space_match_scan_reads_as_engine(space) ||
+        !space_contains_only_exact_atoms(space)) return false;
+    /* Dense facts can participate after the ordinary live path settles
+     * them. A captured input owns only its occurrences. */
+    for (size_t i = 0u; i < join->count; ++i)
+        if (space_dense_may_meet(space, join->patterns[i])) return false;
+    return true;
+}
+
+bool space_match_native_project_snapshot(
+    const SpaceHeadSnapshot *snapshot, Atom *const *patterns, size_t count,
+    const VarId *variables, size_t width, SpaceMatchProjectionVisit visit, void *ctx) {
+    return space_match_projection_run(snapshot, patterns, count, variables, width,
+                                      UINT64_MAX, visit, ctx, NULL) == SPACE_MATCH_PROJECTION_DONE;
+}
+
+SpaceMatchProjectionStatus space_match_projection_run(
+    const SpaceHeadSnapshot *snapshot, Atom *const *patterns, size_t count,
+    const VarId *variables, size_t width, uint64_t allowance,
+    SpaceMatchProjectionVisit visit, void *ctx, uint64_t *used) {
+    if (used) *used = 0u;
+    if (!visit || !cetta_flat_snapshot_admits(snapshot, patterns, count, variables, width))
+        return SPACE_MATCH_PROJECTION_DECLINED;
+    if (!allowance) return SPACE_MATCH_PROJECTION_PAUSED;
+    Space *space = snapshot->cursor.space;
+    CETTA_SCOPED_SPACE_OBSERVE(read, space);
+    CettaFlatJoin join;
+    cetta_flat_join_init(&join, space, snapshot, patterns, count);
+    CettaFlatJoinProjection project = {.variables = variables, .width = width,
+        .visit = visit, .context = ctx};
+    CettaFlatJoinProgress progress = cetta_flat_join_advance(
+        &join, &project, cetta_flat_snapshot_indexed(&join), false, allowance);
+    cetta_flat_join_close(&join);
+    if (used) *used = progress.used;
+    return progress.status;
+}
+
+SpaceMatchProjectionCursor *space_match_projection_open(
+    const SpaceHeadSnapshot *snapshot, Atom *const *patterns, size_t count,
+    const VarId *variables, size_t width) {
+    if (!cetta_flat_snapshot_admits(snapshot, patterns, count, variables, width)) return NULL;
+    SpaceMatchProjectionCursor *cursor = cetta_fallible_malloc(sizeof(*cursor));
+    if (!cursor) return NULL;
+    cetta_flat_join_init(&cursor->join, snapshot->cursor.space, snapshot, patterns, count);
+    cursor->variables = variables;
+    cursor->width = width;
+    cursor->status = SPACE_MATCH_PROJECTION_PAUSED;
+    return cursor;
+}
+
+bool space_match_projection_prefix(const SpaceHeadSnapshot *snapshot,
+                                     SpaceMatchProjectionPrefix *prefix) {
+    if (!prefix) return false;
+    *prefix = (SpaceMatchProjectionPrefix){0};
+    Space *space = snapshot ? snapshot->cursor.space : NULL;
+    if (!space) return false;
+    CETTA_SCOPED_SPACE_OBSERVE(read, space);
+    if (space->overlay_base || !space_head_snapshot_prefix_intact(snapshot) ||
+        !cetta_flat_projection_live(space))
+        return false;
+    *prefix = (SpaceMatchProjectionPrefix){
+        snapshot->cursor.read.instance_id, snapshot->cursor.read.prefix_epoch, snapshot->cursor.ceiling
+    };
+    return true;
+}
+
+bool space_match_projection_extends(const SpaceHeadSnapshot *snapshot,
+                                      SpaceMatchProjectionPrefix before) {
+    SpaceMatchProjectionPrefix after;
+    return before.instance_id && space_match_projection_prefix(snapshot, &after) &&
+        before.instance_id == after.instance_id && before.prefix_epoch == after.prefix_epoch &&
+        before.ceiling <= after.ceiling;
+}
+
+SpaceMatchProjectionCursor *space_match_projection_open_delta(
+    const SpaceHeadSnapshot *snapshot, SpaceMatchProjectionPrefix before,
+    Atom *const *patterns, size_t count, const VarId *variables, size_t width) {
+    if (!space_match_projection_extends(snapshot, before)) return NULL;
+    SpaceMatchProjectionCursor *cursor =
+        space_match_projection_open(snapshot, patterns, count, variables, width);
+    if (!cursor) return NULL;
+    cursor->join.owner = 0u;
+    cursor->join.previous_ceiling = before.ceiling;
+    if (before.ceiling == snapshot->cursor.ceiling) cursor->status = SPACE_MATCH_PROJECTION_DONE;
+    return cursor;
+}
+
+static SpaceMatchProjectionStatus cetta_projection_advance(
+    SpaceMatchProjectionCursor *cursor, uint64_t allowance,
+    CettaFlatJoinProjection project, uint64_t *used) {
+    if (used) *used = 0u;
+    if (!cursor || (!project.visit && !project.witnesses)) return SPACE_MATCH_PROJECTION_DECLINED;
+    if (!allowance || cursor->status != SPACE_MATCH_PROJECTION_PAUSED) return cursor->status;
+    CETTA_SCOPED_SPACE_OBSERVE(read, cursor->join.space);
+    project.variables = cursor->variables;
+    project.width = cursor->width;
+    CettaFlatJoin *join = &cursor->join;
+    bool indexed = cetta_flat_snapshot_indexed(join);
+    uint64_t remaining = allowance;
+    do {
+        CettaFlatJoinProgress progress =
+            cetta_flat_join_advance(join, &project, indexed, false, remaining);
+        remaining -= progress.used;
+        if (progress.status != SPACE_MATCH_PROJECTION_DONE || join->owner + 1u >= join->count) {
+            cursor->status = progress.status;
+            break;
+        }
+        ++join->owner;
+        join->level = join->bind_len = 0u;
+        join->swap_tail = false;
+        join->tail.phase = CETTA_TAIL_START;
+        join->output_slots_ready = false;
+    } while (remaining);
+    if (used) *used = allowance - remaining;
+    return cursor->status;
+}
+
+SpaceMatchProjectionStatus space_match_projection_advance(
+    SpaceMatchProjectionCursor *cursor, uint64_t allowance,
+    SpaceMatchProjectionVisit visit, void *ctx, uint64_t *used) {
+    CettaFlatJoinProjection project = {.visit = visit, .context = ctx};
+    return cetta_projection_advance(cursor, allowance, project, used);
+}
+
+SpaceMatchProjectionStatus space_match_projection_advance_witnesses(
+    SpaceMatchProjectionCursor *cursor, uint64_t allowance,
+    SpaceMatchWitnessVisit visit, void *ctx, uint64_t *used) {
+    CettaFlatJoinProjection project = {.context = ctx, .witnesses = visit};
+    return cetta_projection_advance(cursor, allowance, project, used);
+}
+
+void space_match_projection_free(SpaceMatchProjectionCursor *cursor) {
+    if (!cursor) return;
+    cetta_flat_join_close(&cursor->join);
+    free(cursor);
 }
 
 static bool cetta_i128_add(__int128 left, __int128 right, __int128 *out) {

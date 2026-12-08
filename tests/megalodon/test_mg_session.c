@@ -1280,6 +1280,74 @@ static void test_context_footprint(void) {
     store_free(&store);
 }
 
+static void test_replayed_publication_support(MgKernelMode mode) {
+    fresh_theory();
+    T->kernel_mode = mode;
+    parameter("q", "(Tp.prop)");
+    parameter("receipt-only", "(Tp.prop)");
+    axiom("grant", QP);
+    uint32_t hole = NM("pending");
+    uint32_t before_cache = NM("before-cache");
+    uint32_t name = NM("converted");
+    uint32_t receipt_only = NM("receipt-only");
+    EXPECT(mg_theory_associate_known(T, hole, TM(QP)) == MG_OK,
+           "select the pending proposition");
+    EXPECT(admit_item(MG_ITEM_HOLE, "pending", NULL, QP) == MG_OK,
+           "admit the pending proposition");
+
+    MgThm *premise = NULL;
+    const char *why = NULL;
+    MgPf *citation = mg_pf_known(&T->store, hole);
+    EXPECT(mg_thm_check_tree(T, T->store.ctx_empty, citation, NULL, &why, &premise) == MG_OK,
+           "check the citation of the pending proposition");
+    MgTm *detour = TM("(Tm.app (Tm.lam (Tp.prop) " QP ") (Tm.named \"receipt-only\"))");
+    MgTm *restated = TM("(Tm.app (Tm.lam (Tp.prop) (Tm.db 0)) " QP ")");
+    MgConversionStep steps[] = {
+        {.rule = MG_CONV_BETA, .backwards = true, .next = detour},
+        {.rule = MG_CONV_BETA, .next = TM(QP)},
+        {.rule = MG_CONV_BETA, .backwards = true, .next = restated},
+    };
+    MgConversionReceipt receipt = {.revision = T->rev, .steps = steps, .count = 3};
+    MgBudget limited;
+    mg_budget_init(&limited, 1);
+    EXPECT(mg_thm_publish_replayed(T, premise, name, restated, &receipt, &limited, &why, NULL)
+           == MG_EXHAUSTED && T->rev == receipt.revision,
+           "an exhausted conversion does not admit a theorem");
+
+    const MgDecl *published = NULL;
+    EXPECT(mg_thm_publish_replayed(T, premise, before_cache, restated, &receipt, NULL, &why, &published)
+           == MG_OK && published && mg_footprint_has(&published->deps, receipt_only, MG_NS_TERM),
+           "the receipt retains a declaration used only in an intermediate term");
+    receipt.revision = T->rev;
+    MgCheck check;
+    mg_check_init(&check, mg_theory_snapshot(T), NULL, NULL);
+    EXPECT(mg_check_proposition(&check, 0, NULL, detour), "warm the intermediate term's type check");
+    EXPECT(mg_thm_publish_replayed(T, premise, name, restated, &receipt, NULL, &why, &published)
+           == MG_OK && published && published->known_hole_count == 1 &&
+           published->known_holes[0] == hole && published->known_axiom_count == 0,
+           "replayed publication records the exact pending support");
+    EXPECT(published && mg_footprint_has(&published->deps, receipt_only, MG_NS_TERM),
+           "a warm cache retains the same receipt dependency");
+    mg_thm_release(premise);
+
+    MgPf *fill = mg_pf_known(&T->store, NM("grant"));
+    MgBudget unlimited;
+    mg_budget_init(&unlimited, 0);
+    EXPECT(mg_theory_fill_hole(T, &unlimited, hole, fill, 0, NULL) == MG_OK,
+           "resolve the pending proposition using the grant");
+    MgKnownDeps support = {0};
+    EXPECT(mg_theory_known_meta(T, name, NULL, &support) == MG_OK &&
+           support.hole_count == 0 && support.axiom_count == 1 &&
+           support.axioms[0] == NM("grant"),
+           "the resolved theorem carries precisely the grant used by the fill");
+    mg_known_deps_free(&support);
+    EXPECT(mg_theory_withdraw(T, receipt_only, MG_NS_TERM) == MG_OK &&
+           mg_theory_known_meta(T, before_cache, NULL, NULL) == MG_REFUSED &&
+           mg_theory_known_meta(T, name, NULL, NULL) == MG_REFUSED &&
+           mg_theory_known_meta(T, NM("grant"), NULL, NULL) == MG_OK,
+           "withdrawing a declaration used in the receipt withdraws its published theorem");
+}
+
 int main(void) {
     A = mg_sx_arena_new();
     test_schema_pause_resume();
@@ -1294,6 +1362,10 @@ int main(void) {
     test_rule_theorem_tree();
     test_allocation_failure();
     test_context_footprint();
+    test_replayed_publication_support(MG_KERNEL_NATIVE_ORACLE);
+    test_replayed_publication_support(MG_KERNEL_COMPILED);
+    test_replayed_publication_support(MG_KERNEL_TCALC_BINDER);
+    test_replayed_publication_support(MG_KERNEL_PAPER);
     if (T)
         mg_theory_release(T);
     mg_sx_arena_free(A);

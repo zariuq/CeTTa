@@ -181,4 +181,16 @@ MgStatus mg_thm_publish(MgTheory *theory, MgThm *thm, uint32_t name,
                         MgTm *claim, MgBudget *budget, const char **reason,
                         const MgDecl **out);
 
+typedef struct {
+    uint64_t revision;
+    const MgConversionStep *steps;
+    size_t count;
+} MgConversionReceipt;
+
+/* Publish using the supplied primitive conversion in the recorded revision.
+ * The ordinary theorem, authority, freshness and dependency checks apply. */
+MgStatus mg_thm_publish_replayed(MgTheory *theory, MgThm *thm, uint32_t name,
+                                 MgTm *claim, const MgConversionReceipt *receipt,
+                                 MgBudget *budget, const char **reason, const MgDecl **out);
+
 #endif /* CETTA_MEGALODON_SESSION_H */

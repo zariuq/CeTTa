@@ -19,7 +19,7 @@
  *   - SEPARATE strategy, store & step-trigger declarations (never baked into the rules):
  *       (strategy Name (kind weak-head) ...)
  *       (strategy Name (kind lazy-compare) ...)
- *       (mode Pred (in ...) [(out ...)] [(via Strat)] [export] [(memo Size pure|epoch)])
+ *       (mode Pred (in ...) [(out ...)] [(via Strat)] [export] [nondet] [(memo Size pure|epoch)])
  *       (store-set Pred Arity)
  *       (admit-step RuleName Pat1 ... PatK)
  *
@@ -66,7 +66,19 @@ static Sx *tp_sx_read(const char **pp) {
             if (*p == ')') { p++; break; }
             Sx *e = tp_sx_read(pp);
             p = *pp;
+            if (x->n > 0 && e->k == SX_SYM && strcmp(e->s, ",") == 0)
+                die("tcalc-paper: `,` is the tuple marker, not a symbol");
             VEC_PUSH(x->v, x->n, cap, e);
+        }
+        /* `,` is the generic-tuple marker: (, X ...) whose X is a list or a string literal is the tuple
+           that a list whose first item is a list or a string literal already is, (X ...), so the two
+           read alike; with a token first, (, a ...), the marker stays. */
+        if (x->n >= 2 && x->v[0]->k == SX_SYM && strcmp(x->v[0]->s, ",") == 0 &&
+            (x->v[1]->k == SX_LIST || x->v[1]->k == SX_STR)) {
+            free(x->v[0]->s);
+            free(x->v[0]);
+            memmove(x->v, x->v + 1, (size_t)(x->n - 1) * sizeof *x->v);
+            x->n--;
         }
     } else if (*p == '"') {
         p++;
@@ -138,7 +150,8 @@ static Sx *tp_list_new(int n) {
 }
 
 static Sx *tp_list2(Sx *a, Sx *b) { Sx *x = tp_list_new(2); x->v[0] = a; x->v[1] = b; return x; }
-static Sx *tp_list4(Sx *a, Sx *b, Sx *c, Sx *d) { Sx *x = tp_list_new(4); x->v[0] = a; x->v[1] = b; x->v[2] = c; x->v[3] = d; return x; }
+
+enum { TP_FRESH = SX_SCOPED_NAME + 1 };
 
 static Sx *tp_clone(const Sx *x) {
     if (!x) return NULL;
@@ -147,7 +160,7 @@ static Sx *tp_clone(const Sx *x) {
     c->n = x->n;
     if (x->k == SX_SYM || x->k == SX_STR) {
         c->s = xstrdup(x->s);
-    } else if (x->n > 0) {
+    } else if (x->k == SX_LIST && x->n > 0) {
         c->v = xmalloc((size_t)x->n * sizeof(Sx *));
         for (int i = 0; i < x->n; i++) c->v[i] = tp_clone(x->v[i]);
     }
@@ -157,7 +170,7 @@ static Sx *tp_clone(const Sx *x) {
 static bool tp_is_sym(const Sx *x, const char *s) { return x && x->k == SX_SYM && !strcmp(x->s, s); }
 static bool tp_head(const Sx *x, const char *s) { return x && x->k == SX_LIST && x->n > 0 && tp_is_sym(x->v[0], s); }
 static bool tp_is_var(const Sx *x) { return x && x->k == SX_SYM && x->s[0] == '$' && x->s[1] != '\0'; }
-static bool tp_is_wild(const Sx *x) { return x && x->k == SX_SYM && x->s[0] == '$' && x->s[1] == '_' && x->s[2] != '\0'; }
+static bool tp_is_wild(const Sx *x) { return x && x->k == SX_SYM && x->s[0] == '$' && x->s[1] == '_'; }
 
 static bool tp_is_bar(const Sx *x) {
     if (!x || x->k != SX_SYM || x->n < 3) return false;
@@ -171,6 +184,7 @@ static bool tp_sx_eq(const Sx *a, const Sx *b) {
     if (a == b) return true;
     if (!a || !b || a->k != b->k || a->n != b->n) return false;
     if (a->k == SX_SYM || a->k == SX_STR) return !strcmp(a->s, b->s);
+    if (a->k == TP_FRESH) return true;
     for (int i = 0; i < a->n; i++) if (!tp_sx_eq(a->v[i], b->v[i])) return false;
     return true;
 }
@@ -211,6 +225,8 @@ typedef struct {
     TPField fields[16];
     int nfields;
     bool abstractable;
+    bool function;
+    bool collection;
 } TPCtor;
 
 typedef struct {
@@ -236,6 +252,7 @@ typedef struct {
     bool uses_fresh;
     int memo_size;
     bool memo_epoch;
+    bool nondet;
 } TPMode;
 
 typedef struct {
@@ -244,8 +261,13 @@ typedef struct {
 } TPMap;
 
 typedef struct {
+    const char *name;
+    const char *predicate;
+} TPFamily;
+
+typedef struct {
     char *name;
-    int arity;
+    int arity, outputs;
 } TPHostRel;
 
 typedef struct {
@@ -299,6 +321,12 @@ typedef struct {
 } TPAdmitStep;
 
 typedef struct {
+    const char *sort, *induct, *check, *variables, *hypotheses;
+} TPInduction;
+
+typedef struct { const char *mode, *sort; } TPCongruence;
+
+typedef struct {
     char *name;
     bool is_admit;
     Sx **prems; int nprems;
@@ -315,6 +343,10 @@ typedef struct {
 
     TPCtor *ctors; int nctors, ccap;
     Map ctor_map;
+    int ncollections;
+    TcEachCarrier *carriers; int ncarriers, carrier_cap;
+    Map each_read_modes;
+    bool has_each;
 
     TPNotation *nots; int nnots, notcap;
 
@@ -326,6 +358,10 @@ typedef struct {
 
     TPMode *modes; int nmodes, mcap;
     Map mode_map;
+    TPFamily *families; int nfamilies, family_cap;
+    Map family_map;
+    TPInduction *inductions; int ninductions, induction_cap;
+    TPCongruence *congruences; int ncongruences, congruence_cap;
 
     TPMap *maps; int nmaps, mapcap;
     Map smap_map;
@@ -367,8 +403,13 @@ static bool tp_is_store_map(const TPProg *P, const char *pred) {
     return map_get((Map *)&P->smap_map, pred) >= 0;
 }
 
+static const TPHostRel *tp_host_rel(const TPProg *P, const char *pred) {
+    int id = map_get(&P->hrel_map, pred);
+    return id < 0 ? NULL : &P->hrels[id];
+}
+
 static bool tp_is_host_rel(const TPProg *P, const char *pred) {
-    return map_get((Map *)&P->hrel_map, pred) >= 0;
+    return tp_host_rel(P, pred) != NULL;
 }
 
 /* ---- variable sets & substitutions ---- */
@@ -400,20 +441,30 @@ static void vs_collect_nonwild(const Sx *x, VarSet *vs) {
         for (int i = 1; i < x->n; i++) vs_collect_nonwild(x->v[i], vs);
 }
 
-static bool vs_all_in(const Sx *x, const VarSet *vs) {
+static bool vars_in(const Sx *x, const VarSet *vs, bool wildcard) {
     if (!x) return true;
-    if (tp_is_var(x)) return tp_is_wild(x) || vs_has(vs, x->s);
+    if (tp_is_var(x)) return (wildcard && tp_is_wild(x)) || vs_has(vs, x->s);
     if (x->k == SX_LIST)
-        for (int i = 1; i < x->n; i++) if (!vs_all_in(x->v[i], vs)) return false;
+        for (int i = 1; i < x->n; i++) if (!vars_in(x->v[i], vs, wildcard)) return false;
     return true;
+}
+
+static bool vs_all_in(const Sx *x, const VarSet *vs) {
+    return vars_in(x, vs, true);
 }
 
 static Sx *tp_subst_var(const Sx *x, const char *vname, const Sx *rep) {
     if (!x) return NULL;
     if (tp_is_sym(x, vname)) return tp_clone(rep);
-    if (x->k == SX_LIST) {
+    if (x->k == SX_LIST && x->n) {
         Sx *r = tp_list_new(x->n);
         r->v[0] = tp_clone(x->v[0]);
+        if (tp_head(x, "each") && x->n >= 4 && tp_is_sym(x->v[1], vname)) {
+            r->v[1] = tp_clone(x->v[1]);
+            r->v[2] = tp_subst_var(x->v[2], vname, rep);
+            for (int i = 3; i < x->n; i++) r->v[i] = tp_clone(x->v[i]);
+            return r;
+        }
         for (int i = 1; i < x->n; i++) r->v[i] = tp_subst_var(x->v[i], vname, rep);
         return r;
     }
@@ -524,7 +575,7 @@ static bool tp_is_reserved_notation(const TPProg *P, const char *name, int arity
                        !strcmp(name, "<=") || !strcmp(name, ">") || !strcmp(name, ">=")))
         return true;
     const TPCtor *c = tp_get_ctor(P, name);
-    if (c && c->arity == arity) return true;
+    if (c && (c->collection || c->arity == arity)) return true;
     return false;
 }
 
@@ -690,9 +741,24 @@ static Sx *tp_expand_notations(TPProg *P, const Sx *x, const char **bnames, int 
     return r;
 }
 
+/* A bare wildcard has no identity shared with any other written wildcard. */
+static void tp_number_wildcards(TPProg *P, Sx *term) {
+    if (tp_is_sym(term, "$_")) {
+        char name[48];
+        snprintf(name, sizeof name, "$_anonymous_%d", P->gen_id++);
+        free(term->s);
+        term->s = xstrdup(name);
+        term->n = (int)strlen(name);
+    } else if (term->k == SX_LIST) {
+        for (int i = 1; i < term->n; ++i) tp_number_wildcards(P, term->v[i]);
+    }
+}
+
 static Sx *tp_desugar_term(TPProg *P, const Sx *x) {
-    if (P->nnots == 0) return tp_desugar_binders(x, P->binder, NULL, 0);
-    return tp_desugar_binders(tp_expand_notations(P, x, NULL, 0), P->binder, NULL, 0);
+    const Sx *expanded = P->nnots ? tp_expand_notations(P, x, NULL, 0) : x;
+    Sx *desugared = tp_desugar_binders(expanded, P->binder, NULL, 0);
+    tp_number_wildcards(P, desugared);
+    return desugared;
 }
 
 static void parse_notation(TPProg *P, const Sx *x) {
@@ -775,6 +841,14 @@ static Sx *tp_rewrite_store_set_prem(const TPProg *P, Sx *pr, const char *rname)
             pr->v[i] = tp_rewrite_store_set_prem(P, pr->v[i], rname);
         return pr;
     }
+    if (!strcmp(kw, "each") && pr->n >= 4) {
+        pr->v[3] = tp_rewrite_store_set_prem(P, pr->v[3], rname);
+        return pr;
+    }
+    if ((!strcmp(kw, "with") || !strcmp(kw, "reset")) && pr->n == 3) {
+        pr->v[2] = tp_rewrite_store_set_prem(P, pr->v[2], rname);
+        return pr;
+    }
     if (!strcmp(kw, "take") || !strcmp(kw, "read") || !strcmp(kw, "absent")) {
         for (int i = 1; i < pr->n; i++)
             pr->v[i] = tp_rewrite_store_set_atom(P, pr->v[i], rname);
@@ -813,13 +887,156 @@ static void rewrite_store_sets(TPProg *P) {
     }
 }
 
-static void apply_admit_steps(TPProg *P) {
+static int identifier_uses(const Sx *form, const char *name) {
+    if (form->k != SX_LIST) return form->s && !strcmp(form->s, name);
+    int uses = 0;
+    for (int i = 0; i < form->n; ++i)
+        uses += identifier_uses(form->v[i], name);
+    return uses;
+}
+
+static int admission_uses(const TPRule *rule, const TPAdmitStep *step, const char *name) {
+    int uses = 0;
+    for (int i = 0; i < step->npats; ++i) uses += identifier_uses(step->pats[i], name);
+    for (int i = 0; i < rule->nprems; ++i) uses += identifier_uses(rule->prems[i], name);
+    for (int i = 0; i < rule->nconcls; ++i) uses += identifier_uses(rule->concls[i], name);
+    return uses;
+}
+
+static bool prem_mentions_fresh(const Sx *pr, const TPProg *P, bool *calls_pred_uses_fresh);
+
+/* A command supplies the fields of a constructor pattern. The branch and all
+ * its premises remain the same; only its incoming product is absent in C. */
+typedef struct {
+    const char *name;
+    const char *head;
+    Sx *fields[32];
+    int nfields;
+} TPCommandArm;
+
+static bool command_fields(const TPProg *P, Sx *term, TPCommandArm *arm) {
+    if (tp_is_var(term) && !tp_is_wild(term)) {
+        if (arm->nfields == 32) return false;
+        arm->fields[arm->nfields++] = term;
+        return true;
+    }
+    if (term->k != SX_LIST || term->n < 2 || term->v[0]->k != SX_SYM) return false;
+    const TPCtor *c = tp_get_ctor(P, term->v[0]->s);
+    if (!c || c->arity != term->n - 1 || c->collection || c->function || !strcmp(c->name, P->binder))
+        return false;
+    for (int i = 1; i < term->n; ++i)
+        if (!command_fields(P, term->v[i], arm)) return false;
+    return true;
+}
+
+static void split_command_inputs(TPProg *P, const char *predicate) {
+    const TPMode *mode = tp_get_mode(P, predicate);
+    if (!mode || mode->in_arity != 1 || mode->out_arity != 1 || mode->nondet || mode->memo_size ||
+        mode->via_strat || mode->uses_fresh || (mode->match_via && mode->match_via[0]) ||
+        P->nraw || P->nstrats || P->nfamilies || P->ninductions || P->ncongruences || P->ncarriers)
+        die("tcalc-paper: %s needs a closed deterministic constructor dispatch", predicate);
+    const int original_rules = P->nrules, original_admissions = P->nasteps;
+    TPCommandArm *arms = xcalloc((size_t)original_rules + 1, sizeof *arms);
+    int narms = 0;
+    for (int i = 0; i < original_rules; ++i) {
+        TPRule rule = P->rules[i];
+        if (rule.is_admit || rule.nconcls != 1 || !tp_head(rule.concls[0], predicate)) continue;
+        Sx *conclusion = rule.concls[0];
+        TPCommandArm *arm = &arms[narms++];
+        if (conclusion->n != 3 || conclusion->v[1]->k != SX_LIST ||
+            !command_fields(P, conclusion->v[1], arm))
+            die("tcalc-paper: %s has a branch without a constructor product", predicate);
+        arm->head = conclusion->v[1]->v[0]->s;
+        for (int j = 0; j + 1 < narms; ++j)
+            if (!strcmp(arms[j].head, arm->head))
+                die("tcalc-paper: %s has overlapping constructor dispatch", predicate);
+        char name[96];
+        if (snprintf(name, sizeof name, "%s-fields-%s", predicate, arm->head) >= (int)sizeof name ||
+            tp_get_mode(P, name)) die("tcalc-paper: cannot name split branch for %s", rule.name);
+        arm->name = xstrdup(name);
+        TPMode branch = {.pred = xstrdup(name), .in_arity = arm->nfields, .out_arity = 1,
+                         .match_via = xcalloc(1, sizeof(const char *))};
+        map_put(&P->mode_map, branch.pred, P->nmodes);
+        VEC_PUSH(P->modes, P->nmodes, P->mcap, branch);
+        Sx *fields_conclusion = tp_list_new(arm->nfields + 2);
+        fields_conclusion->v[0] = tp_sym(name);
+        for (int j = 0; j < arm->nfields; ++j) fields_conclusion->v[j + 1] = arm->fields[j];
+        fields_conclusion->v[arm->nfields + 1] = conclusion->v[2];
+        rule.name = xstrdup(name);
+        rule.concls = xmalloc(sizeof *rule.concls);
+        rule.concls[0] = fields_conclusion;
+        VEC_PUSH(P->rules, P->nrules, P->rcap, rule);
+    }
+    if (!narms) die("tcalc-paper: %s has no constructor branches", predicate);
+
+    int generated = 0;
+    for (int i = 0; i < original_admissions; ++i) {
+        const TPAdmitStep step = P->asteps[i];
+        for (int j = 0; j < original_rules; ++j) {
+            const TPRule rule = P->rules[j];
+            if (strcmp(rule.name, step.rule_name)) continue;
+            bool fresh_names = false, calls_fresh = false;
+            for (int p = 0; p < rule.nprems; ++p)
+                fresh_names |= prem_mentions_fresh(rule.prems[p], P, &calls_fresh);
+            if (fresh_names) continue;
+            for (int p = 0; p < rule.nprems; ++p) {
+                const Sx *call = rule.prems[p];
+                if (!tp_head(call, predicate) || call->n != 3 || !tp_is_var(call->v[1]) ||
+                    tp_is_wild(call->v[1])) continue;
+                const char *parameter = call->v[1]->s;
+                int arg = -1;
+                for (int a = 0; a < step.npats; ++a)
+                    if (tp_is_sym(step.pats[a], parameter)) arg = a;
+                if (arg < 0 || admission_uses(&rule, &step, parameter) != 2) continue;
+                for (int a = 0; a < narms; ++a) {
+                    const TPCommandArm *arm = &arms[a];
+                    TPRule specialized = rule;
+                    char name[140];
+                    if (snprintf(name, sizeof name, "%s-%s", rule.name, arm->head) >= (int)sizeof name)
+                        die("tcalc-paper: cannot name split command for %s", rule.name);
+                    specialized.name = xstrdup(name);
+                    specialized.prems = xmalloc((size_t)rule.nprems * sizeof *rule.prems);
+                    memcpy(specialized.prems, rule.prems, (size_t)rule.nprems * sizeof *rule.prems);
+                    Sx *direct = tp_list_new(arm->nfields + 2);
+                    direct->v[0] = tp_sym(arm->name);
+                    direct->v[arm->nfields + 1] = call->v[2];
+                    specialized.prems[p] = direct;
+                    TPAdmitStep entry = {.rule_name = specialized.name, .npats = step.npats - 1 + arm->nfields};
+                    if (entry.npats > 32) die("tcalc-paper: too many split command fields");
+                    entry.pats = xmalloc((size_t)entry.npats * sizeof *entry.pats);
+                    int at = 0;
+                    for (int k = 0; k < step.npats; ++k) {
+                        if (k != arg) entry.pats[at++] = step.pats[k];
+                        else for (int f = 0; f < arm->nfields; ++f) {
+                            char fresh[40];
+                            do snprintf(fresh, sizeof fresh, "$rc_field_%d", P->gen_id++);
+                            while (admission_uses(&rule, &step, fresh));
+                            direct->v[f + 1] = entry.pats[at++] = tp_sym(fresh);
+                        }
+                    }
+                    /* apply_admit_steps owns and may replace the conclusion array. */
+                    specialized.concls = xmalloc((size_t)rule.nconcls * sizeof *rule.concls);
+                    memcpy(specialized.concls, rule.concls, (size_t)rule.nconcls * sizeof *rule.concls);
+                    VEC_PUSH(P->rules, P->nrules, P->rcap, specialized);
+                    VEC_PUSH(P->asteps, P->nasteps, P->astepcap, entry);
+                    ++generated;
+                }
+            }
+        }
+    }
+    free(arms);
+    if (!generated) die("tcalc-paper: %s has no single-use command inputs", predicate);
+}
+
+static void apply_admit_steps(TPProg *P, bool discard_step_outputs) {
     if (P->nasteps == 0) return;
     if (tp_is_store_map(P, "step-out"))
         die("tcalc-paper: store-map name 'step-out' is reserved when (admit-step ...) is used");
-    TPMap sm = {xstrdup("step-out"), false};
-    map_put(&P->smap_map, sm.name, P->nmaps);
-    VEC_PUSH(P->maps, P->nmaps, P->mapcap, sm);
+    if (!discard_step_outputs) {
+        TPMap sm = {xstrdup("step-out"), false};
+        map_put(&P->smap_map, sm.name, P->nmaps);
+        VEC_PUSH(P->maps, P->nmaps, P->mapcap, sm);
+    }
 
     bool *seen = xcalloc((size_t)(P->nrules > 0 ? P->nrules : 1), sizeof(bool));
     for (int i = 0; i < P->nasteps; i++) {
@@ -836,9 +1053,16 @@ static void apply_admit_steps(TPProg *P) {
         seen[ri] = true;
 
         TPRule *R = &P->rules[ri];
-        for (int j = 0; j < R->nprems; j++)
-            if (tp_head(R->prems[j], "read"))
-                die("tcalc-paper: admit-step rule '%s' already has an explicit (read ...) trigger", R->name);
+        for (int j = 0; j < R->nprems; j++) {
+            const Sx *premise = R->prems[j];
+            if (!tp_head(premise, "read")) continue;
+            for (int k = 1; k < premise->n; ++k) {
+                const Sx *atom = premise->v[k];
+                if (atom->k != SX_LIST || atom->n < 1 || atom->v[0]->k != SX_SYM ||
+                    !tp_is_store_map(P, atom->v[0]->s))
+                    die("tcalc-paper: admit-step rule '%s' already has an explicit (read ...) trigger", R->name);
+            }
+        }
         bool has_store_concl = false;
         int n_step_outs = 0;
         for (int j = 0; j < R->nconcls; j++) {
@@ -871,6 +1095,7 @@ static void apply_admit_steps(TPProg *P) {
         R->nprems++;
         R->is_admit = true;
 
+        if (discard_step_outputs) continue;
         Sx **nconcls = xmalloc((size_t)(R->nconcls + n_step_outs) * sizeof(Sx *));
         for (int j = 0; j < R->nconcls; j++) nconcls[j] = R->concls[j];
         int out_idx = 0;
@@ -895,14 +1120,14 @@ static void apply_admit_steps(TPProg *P) {
     free(seen);
 }
 
-static Sx *tp_depth_expr(int depth_inc) {
-    Sx *d = tp_sym("$d_");
+static Sx *tp_depth_expr(int depth_inc, bool admission) {
+    Sx *d = tp_sym(admission ? "z" : "$d_");
     for (int i = 0; i < depth_inc; i++) d = tp_list2(tp_sym("s"), d);
     return d;
 }
 
-static Sx *tp_fresh_fv(int depth_inc) {
-    return tp_list2(tp_sym("fv"), tp_list2(tp_sym("lv"), tp_depth_expr(depth_inc)));
+static Sx *tp_fresh_fv(int depth_inc, bool admission) {
+    return tp_list2(tp_sym("fv"), tp_list2(tp_sym("lv"), tp_depth_expr(depth_inc, admission)));
 }
 
 /* ---- flattened premise list for one infer/admit rule ---- */
@@ -912,18 +1137,16 @@ enum {
     FP_STORE_READ,   /* store-map or host-rel or raw read atom */
     FP_CHECK,        /* (check ...) guard */
     FP_ABSENT,       /* (absent ...) guard */
-    FP_ABS           /* generated (ask-abs x ^0 raw / val-abs x ^0 raw out) */
+    FP_ABS,          /* close a value returned from a fresh scope */
+    FP_EMPTY
 };
 
 typedef struct {
     int kind;
+    int level;
     Sx *atom;        /* for STORE_READ / CHECK / ABSENT */
-    const char *pred;/* for CALL */
-    Sx *ask_atom;    /* for CALL / ABS */
-    Sx *ans_atom;    /* for CALL / ABS */
-    Sx *in_args;     /* list of input expressions for readiness check */
-    int noutputs;    /* number of output patterns at the end of ans_atom */
-} FlatPrem;
+    TcPremiseCall call;
+} TPPremise;
 
 typedef struct {
     char *pvar;
@@ -931,20 +1154,374 @@ typedef struct {
 } AbsSub;
 
 typedef struct {
-    FlatPrem *p; int n, cap;
+    bool reference;
+    int fresh;
+    TPPremise *p; int n, cap;
     Sx **takes;  int ntakes, tcap;
     Sx **head_reads; int nhr, hrcap; /* explicit (read ...) atoms on admit rules */
     AbsSub *asubs; int nas, ascap;
-} FlatRule;
+    VarSet authored;
+    TcContextChange *scope; int nscope, scope_cap;
+} TPPremises;
 
 static void tp_emit_ask_ans_names(const char *pred, char *ask, size_t asz, char *ans, size_t bsz, int out_ar) {
     snprintf(ask, asz, "ask-%s", pred);
     snprintf(ans, bsz, "%s-%s", out_ar == 0 ? "ok" : "val", pred);
 }
 
-/* Recursively unwrap (fresh $x P1 ... Pk) and populate FlatRule. */
-static void flatten_prem(TPProg *P, FlatRule *fr, const Sx *pr, int depth_inc,
-                         bool is_admit, const VarSet *head_vars, const char *rname) {
+static TcPremiseCall make_call(const char *predicate, int ninputs, int noutputs) {
+    return (TcPremiseCall){
+        .predicate = predicate,
+        .inputs = ninputs ? xmalloc((size_t)ninputs * sizeof(Sx *)) : NULL,
+        .ninputs = ninputs,
+        .outputs = noutputs ? xmalloc((size_t)noutputs * sizeof(Sx *)) : NULL,
+        .noutputs = noutputs,
+    };
+}
+
+static int family_id(const TPProg *P, const Sx *atom, const char *rule) {
+    const char *name = sx_atom(atom, "context family");
+    int id = map_get(&P->family_map, name);
+    if (id < 0) die("tcalc-paper rule %s: unknown context family %s", rule, name);
+    return id;
+}
+
+static Sx *paper_apply(const char *head, int count, Sx *const *items) {
+    Sx *form = tp_list_new(count + 1);
+    form->v[0] = tp_sym(head);
+    for (int i = 0; i < count; ++i) form->v[i + 1] = items[i];
+    return form;
+}
+
+/* A persistent store lookup can answer a member call. Generate one
+ * read-only entry per store relation on the same private call interface. */
+static void lower_each_reads(TPProg *P, Sx *premise) {
+    if (tp_head(premise, "fresh")) {
+        for (int i = 2; i < premise->n; i++) lower_each_reads(P, premise->v[i]);
+        return;
+    }
+    if ((tp_head(premise, "with") || tp_head(premise, "reset")) && premise->n == 3) {
+        lower_each_reads(P, premise->v[2]);
+        return;
+    }
+    if (!tp_head(premise, "each") || (premise->n != 4 && premise->n != 6)) return;
+    if (tp_get_mode(P, "each") || tp_is_store_map(P, "each") || tp_is_host_rel(P, "each")) return;
+    P->has_each = true;
+    Sx *child = premise->v[3];
+    while ((tp_head(child, "with") || tp_head(child, "reset")) && child->n == 3)
+        child = child->v[2];
+    if (child->k != SX_LIST || child->n != 3 || child->v[0]->k != SX_SYM ||
+        !tp_is_store_map(P, child->v[0]->s)) return;
+    const char *pred = child->v[0]->s;
+    int index = map_get(&P->each_read_modes, pred);
+    if (index < 0) {
+        char name[48];
+        do {
+            snprintf(name, sizeof name, "@each_read_%d", P->gen_id++);
+        } while (tp_get_mode(P, name) || tp_is_store_map(P, name) || tp_is_host_rel(P, name));
+        TPMode mode = {.pred = xstrdup(name), .in_arity = 2};
+        index = P->nmodes;
+        map_put(&P->mode_map, mode.pred, index);
+        map_put(&P->each_read_modes, pred, index);
+        VEC_PUSH(P->modes, P->nmodes, P->mcap, mode);
+        Sx *ports[] = {tp_sym("$key"), tp_sym("$entry")};
+        TPRule rule = {.name = mode.pred, .nprems = 1, .nconcls = 1};
+        rule.prems = xmalloc(sizeof *rule.prems);
+        rule.concls = xmalloc(sizeof *rule.concls);
+        rule.prems[0] = paper_apply(pred, 2, ports);
+        rule.concls[0] = paper_apply(mode.pred, 2, ports);
+        VEC_PUSH(P->rules, P->nrules, P->rcap, rule);
+    }
+    child->v[0] = tp_sym(P->modes[index].pred);
+}
+
+/* An authored collection denotes one variadic term on the reference step.
+ * The native carrier uses a constructor over a cons spine so its arity does
+ * not grow with the number of members. The provider owns set canonicalization. */
+static const char collection_cell[] = "@collection-cell";
+static const char collection_end[] = "@collection-end";
+
+static Sx *pack_collection_term(TPProg *P, const Sx *term) {
+    const Sx *head = term->k == SX_LIST && term->n ? term->v[0] : term;
+    if (head->k == SX_SYM) {
+        if (tp_is_sym(head, collection_cell) || tp_is_sym(head, collection_end))
+            die("tcalc-paper: %s belongs to the collection carrier", head->s);
+        const TPCtor *ctor = tp_get_ctor(P, head->s);
+        if (ctor && ctor->collection) {
+            Sx *members = tp_sym(collection_end);
+            for (int i = term->k == SX_LIST ? term->n - 1 : 0; i > 0; i--)
+                members = paper_apply(collection_cell, 2,
+                    (Sx *[]){pack_collection_term(P, term->v[i]), members});
+            return paper_apply(ctor->name, 1, &members);
+        }
+    }
+    if (term->k != SX_LIST) return tp_clone(term);
+    Sx *out = tp_list_new(term->n);
+    for (int i = 0; i < term->n; i++)
+        out->v[i] = i == 0 && head->k == SX_SYM ? tp_clone(head) : pack_collection_term(P, term->v[i]);
+    return out;
+}
+
+static Sx **pack_collection_fields(TPProg *P, Sx *const *fields, int count, bool atoms) {
+    if (!count) return NULL;
+    Sx **out = xmalloc((size_t)count * sizeof *out);
+    for (int i = 0; i < count; i++) {
+        const Sx *src = fields[i];
+        if (!atoms || src->k != SX_LIST) {
+            out[i] = atoms ? tp_clone(src) : pack_collection_term(P, src);
+            continue;
+        }
+        out[i] = tp_list_new(src->n);
+        for (int j = 0; j < src->n; j++)
+            out[i]->v[j] = j == 0 ? tp_clone(src->v[j]) : pack_collection_term(P, src->v[j]);
+    }
+    return out;
+}
+
+static TcPremiseCall pack_collection_call(TPProg *P, TcPremiseCall call) {
+    call.inputs = pack_collection_fields(P, call.inputs, call.ninputs, false);
+    call.outputs = pack_collection_fields(P, call.outputs, call.noutputs, false);
+    if (call.kind == TC_PREMISE_EACH) call.collection = pack_collection_term(P, call.collection);
+    if (call.nscopes) {
+        TcContextChange *scopes = xmalloc((size_t)call.nscopes * sizeof *scopes);
+        for (int i = 0; i < call.nscopes; i++) {
+            scopes[i] = call.scopes[i];
+            scopes[i].inputs = pack_collection_fields(P, scopes[i].inputs, scopes[i].ninputs, false);
+            scopes[i].outputs = pack_collection_fields(P, scopes[i].outputs, scopes[i].noutputs, false);
+        }
+        call.scopes = scopes;
+    }
+    return call;
+}
+
+static TcPremisedRule *pack_collection_plans(TPProg *P, TcPremisedRule *plans) {
+    if (!P->ncollections || !P->nrules) return plans;
+    TcPremisedRule *out = xmalloc((size_t)P->nrules * sizeof *out);
+    for (int i = 0; i < P->nrules; i++) {
+        TcPremisedRule rule = plans[i];
+        rule.conclusion = pack_collection_call(P, rule.conclusion);
+        if (rule.ncalls) {
+            rule.calls = xmalloc((size_t)rule.ncalls * sizeof *rule.calls);
+            for (int j = 0; j < rule.ncalls; j++)
+                rule.calls[j] = pack_collection_call(P, plans[i].calls[j]);
+        }
+        rule.takes = pack_collection_fields(P, rule.takes, rule.ntakes, true);
+        rule.reads = pack_collection_fields(P, rule.reads, rule.nreads, true);
+        rule.checks = pack_collection_fields(P, rule.checks, rule.nchecks, true);
+        rule.absents = pack_collection_fields(P, rule.absents, rule.nabsents, true);
+        rule.makes = pack_collection_fields(P, rule.makes, rule.nmakes, true);
+        out[i] = rule;
+    }
+    return out;
+}
+
+static char *pack_collection_helpers(TPProg *P, char *source) {
+    if (!P->ncollections) return source;
+    char *result = NULL;
+    size_t size = 0;
+    FILE *stream = open_memstream(&result, &size);
+    if (!stream) die("tcalc-paper: open_memstream failed");
+    const char *cursor = source;
+    Sx *form;
+    while ((form = tp_sx_read(&cursor))) {
+        if (tp_head(form, "rule")) {
+            for (int i = 2; i < form->n; i++) {
+                Sx *part = form->v[i];
+                if (part->k != SX_LIST || part->n < 2) continue;
+                Sx **atoms = pack_collection_fields(P, part->v + 1, part->n - 1, true);
+                for (int j = 1; j < part->n; j++) part->v[j] = atoms[j - 1];
+                free(atoms);
+            }
+        }
+        tp_print_sx(stream, form);
+        fputc('\n', stream);
+    }
+    if (fclose(stream)) die("tcalc-paper: could not write native collection helper rules");
+    return result;
+}
+
+static void check_derived_mode(TPProg *P, const char *feature, const char *name, int inputs, int outputs) {
+    const TPMode *mode = tp_get_mode(P, name);
+    if (!mode || mode->in_arity != inputs || mode->out_arity != outputs)
+        die("tcalc-paper: %s needs %s with %d inputs and %d outputs", feature, name, inputs, outputs);
+}
+
+/* Constructor induction on an ordinary sorted signature. A case receives
+ * the motive at that constructor and the recursive fields it can cite.
+ * The matching hypothesis for each such field is bound around that case. */
+static void expand_inductions(TPProg *P) {
+    for (int i = 0; i < P->ninductions; ++i) {
+        const TPInduction *decl = &P->inductions[i];
+        check_derived_mode(P, "induction", decl->induct, 2, 1);
+        check_derived_mode(P, "induction", decl->check, 2, 1);
+        const char *variables = P->families[family_id(P, tp_sym(decl->variables), decl->sort)].predicate;
+        const char *hypotheses = P->families[family_id(P, tp_sym(decl->hypotheses), decl->sort)].predicate;
+        check_derived_mode(P, "induction", variables, 1, 1);
+        check_derived_mode(P, "induction", hypotheses, 1, 1);
+        char name[192];
+        snprintf(name, sizeof name, "%s/%s", decl->induct, decl->sort);
+        TPRule rule = {.name = xstrdup(name)};
+        Sx *cases = tp_sym("end");
+        int capacity = 0;
+        for (int j = P->nctors; j > 0; --j) {
+            const TPCtor *ctor = &P->ctors[j - 1];
+            if (ctor->function || !ctor->sort || strcmp(ctor->sort, decl->sort)) continue;
+            if (ctor->nfields != ctor->arity)
+                die("tcalc-paper: induction constructor %s needs the sorts of its fields", ctor->name);
+            Sx *fields[16];
+            Sx *recursive = tp_sym("nil");
+            for (int k = ctor->arity; k > 0; --k) {
+                if (ctor->fields[k - 1].is_bind)
+                    die("tcalc-paper: induction constructor %s needs an induction principle for its open field", ctor->name);
+                char field[48];
+                snprintf(field, sizeof field, "$induction_field_%d_%d", j, k - 1);
+                fields[k - 1] = tp_sym(field);
+                if (!strcmp(ctor->fields[k - 1].sort, decl->sort))
+                    recursive = paper_apply("cell", 2, (Sx *[]){fields[k - 1], recursive});
+            }
+            Sx *term = ctor->arity ? paper_apply(ctor->name, ctor->arity, fields) : tp_sym(ctor->name);
+            Sx *goal = paper_apply("@apply", 2, (Sx *[]){tp_sym("$induction_motive"), term});
+            char certificate[48];
+            snprintf(certificate, sizeof certificate, "$induction_case_%d", j);
+            Sx *result = tp_sym(certificate);
+            Sx *premise = paper_apply(decl->check, 3, (Sx *[]){goal, recursive, result});
+            for (int k = ctor->arity; k > 0; --k) {
+                const TPField *field = &ctor->fields[k - 1];
+                Sx *x = fields[k - 1];
+                if (!strcmp(field->sort, decl->sort)) {
+                    Sx *hypothesis = paper_apply("@apply", 2, (Sx *[]){tp_sym("$induction_motive"), x});
+                    Sx *assumption = paper_apply(decl->hypotheses, 2, (Sx *[]){x, hypothesis});
+                    premise = paper_apply("with", 2, (Sx *[]){assumption, premise});
+                }
+                Sx *variable = paper_apply(decl->variables, 2, (Sx *[]){x, tp_sym(field->sort)});
+                premise = paper_apply("with", 2, (Sx *[]){variable, premise});
+            }
+            for (int k = ctor->arity; k > 0; --k)
+                premise = paper_apply("fresh", 2, (Sx *[]){fields[k - 1], premise});
+            cases = paper_apply("case", 3, (Sx *[]){tp_sym(ctor->name), result, cases});
+            VEC_PUSH(rule.prems, rule.nprems, capacity, premise);
+        }
+        if (!rule.nprems) die("tcalc-paper: induction over %s needs constructors", decl->sort);
+        for (int j = 0; j < rule.nprems / 2; ++j) {
+            Sx *premise = rule.prems[j];
+            rule.prems[j] = rule.prems[rule.nprems - 1 - j];
+            rule.prems[rule.nprems - 1 - j] = premise;
+        }
+        Sx *motive = tp_list2(tp_sym(P->binder),
+            paper_apply("@apply", 2, (Sx *[]){tp_sym("$induction_motive"), tp_sym("^0")}));
+        Sx *proof = paper_apply("induction", 1, (Sx *[]){cases});
+        rule.concls = xmalloc(sizeof *rule.concls);
+        rule.concls[0] = paper_apply(decl->induct, 3, (Sx *[]){tp_sym(decl->sort), motive, proof});
+        rule.nconcls = 1;
+        VEC_PUSH(P->rules, P->nrules, P->rcap, rule);
+    }
+}
+
+static Sx *focus_binder(TPProg *P, const char *variable) {
+    return tp_list2(tp_sym(P->binder), paper_apply("@apply", 2, (Sx *[]){tp_sym(variable), tp_sym("^0")}));
+}
+
+/* A generated rule changes one field of a constructor. Its premise
+ * carries the original citation and its return records that field. */
+static void expand_congruences(TPProg *P) {
+    for (int i = 0; i < P->ncongruences; ++i) {
+        const TPCongruence *decl = &P->congruences[i];
+        check_derived_mode(P, "congruence", decl->mode, 3, 1);
+        bool declared = false;
+        for (int j = 0; j < P->nctors; ++j) {
+            const TPCtor *ctor = &P->ctors[j];
+            if (!ctor->sort || strcmp(ctor->sort, decl->sort)) continue;
+            declared = true;
+            if (ctor->nfields != ctor->arity)
+                die("tcalc-paper: congruence constructor %s needs declared fields", ctor->name);
+            for (int port = 0; port < ctor->arity; ++port) {
+                char label[256], index[32];
+                snprintf(label, sizeof label, "%s/%s/%d", decl->mode, ctor->name, port);
+                snprintf(index, sizeof index, "%d", port);
+                Sx *left[16], *right[16];
+                for (int k = 0; k < ctor->arity; ++k) {
+                    char name[40];
+                    snprintf(name, sizeof name, "$focus_sibling_%d", k);
+                    left[k] = right[k] = tp_sym(name);
+                }
+                bool bind = ctor->fields[port].is_bind;
+                Sx *a = tp_sym("$focus_before"), *b = tp_sym("$focus_after"), *proof = tp_sym("$focus_proof");
+                Sx *key = tp_sym("$focus_citation"), *x = tp_sym("$focus_name");
+                left[port] = bind ? focus_binder(P, a->s) : a;
+                right[port] = bind ? focus_binder(P, b->s) : b;
+                Sx *premise;
+                Sx *witness = proof;
+                if (bind) {
+                    Sx *aa = paper_apply("@apply", 2, (Sx *[]){a, x});
+                    Sx *bb = paper_apply("@apply", 2, (Sx *[]){b, x});
+                    Sx *pp = paper_apply("@apply", 2, (Sx *[]){proof, x});
+                    premise = paper_apply(decl->mode, 4, (Sx *[]){key, aa, bb, pp});
+                    premise = paper_apply("fresh", 2, (Sx *[]){x, premise});
+                    witness = focus_binder(P, proof->s);
+                } else premise = paper_apply(decl->mode, 4, (Sx *[]){key, a, b, proof});
+                Sx *result = paper_apply("congruence", 3, (Sx *[]){tp_sym(ctor->name), tp_sym(index), witness});
+                Sx *lhs = paper_apply(ctor->name, ctor->arity, left);
+                Sx *rhs = paper_apply(ctor->name, ctor->arity, right);
+                TPRule rule = {.name = xstrdup(label), .nprems = 1, .nconcls = 1};
+                rule.prems = xmalloc(sizeof *rule.prems);
+                rule.prems[0] = premise;
+                rule.concls = xmalloc(sizeof *rule.concls);
+                rule.concls[0] = paper_apply(decl->mode, 4, (Sx *[]){key, lhs, rhs, result});
+                VEC_PUSH(P->rules, P->nrules, P->rcap, rule);
+            }
+        }
+        if (!declared) die("tcalc-paper: congruence for undeclared sort %s", decl->sort);
+    }
+}
+
+static int *family_list(const TPProg *P, const Sx *list, const char *rule) {
+    if (list->k != SX_LIST) die("tcalc-paper rule %s: expected a list of context families", rule);
+    int *families = list->n ? xmalloc((size_t)list->n * sizeof *families) : NULL;
+    for (int i = 0; i < list->n; ++i) families[i] = family_id(P, list->v[i], rule);
+    return families;
+}
+
+/* An assumption is a ground instance of the judgment named by its family.
+ * Its output fields are inputs to the scope change, not bindings. */
+static TcContextChange scope_assumption(TPProg *P, const TPPremises *fr,
+                                        const Sx *atom, const char *rule) {
+    if (atom->k != SX_LIST || atom->n < 1)
+        die("tcalc-paper rule %s: expected (Family inputs ... outputs ...)", rule);
+    int family = family_id(P, atom->v[0], rule);
+    const TPMode *mode = tp_get_mode(P, P->families[family].predicate);
+    if (atom->n != 1 + mode->in_arity + mode->out_arity)
+        die("tcalc-paper rule %s: family %s expects %d inputs and %d outputs",
+            rule, P->families[family].name, mode->in_arity, mode->out_arity);
+    TcContextChange change = {.predicate = mode->pred, .family = family, .level = fr->fresh,
+        .ninputs = mode->in_arity, .noutputs = mode->out_arity};
+    TcPremiseCall terms = make_call(mode->pred, mode->in_arity, mode->out_arity);
+    change.inputs = terms.inputs;
+    change.outputs = terms.outputs;
+    for (int i = 1; i < atom->n; ++i) {
+        Sx *value = tp_clone(atom->v[i]);
+        for (int j = 0; j < fr->nas; ++j)
+            value = tp_subst_lam_abs(value, P->binder, fr->asubs[j].pvar, fr->asubs[j].absvar);
+        if (i <= change.ninputs) change.inputs[i - 1] = value;
+        else change.outputs[i - change.ninputs - 1] = value;
+    }
+    return change;
+}
+
+static TcEachCarrier each_carrier(const TPProg *P, const Sx *premise, const char *rule) {
+    if (premise->n == 4 && P->ncarriers == 1) return P->carriers[0];
+    if (premise->n == 6 && tp_is_sym(premise->v[4], ":carrier")) {
+        const char *name = sx_atom(premise->v[5], "each carrier");
+        for (int i = 0; i < P->ncarriers; i++)
+            if (!strcmp(P->carriers[i].head, name)) return P->carriers[i];
+        die("tcalc-paper rule %s: unknown each carrier %s", rule, name);
+    }
+    die("tcalc-paper rule %s: each needs one signature carrier or :carrier HEAD", rule);
+    abort();
+}
+
+/* Prepare the terms at a premise's input and return positions. */
+static void prepare_premise(TPProg *P, TPPremises *fr, const Sx *pr, int depth_inc,
+                            bool is_admit, const VarSet *head_vars, const char *rname) {
     if (pr->k != SX_LIST || pr->n < 1 || pr->v[0]->k != SX_SYM)
         die("tcalc-paper rule %s: malformed premise", rname);
     const char *kw = pr->v[0]->s;
@@ -952,13 +1529,85 @@ static void flatten_prem(TPProg *P, FlatRule *fr, const Sx *pr, int depth_inc,
         if (pr->n < 3 || !tp_is_var(pr->v[1]))
             die("tcalc-paper rule %s: (fresh $x P...) expects a variable and premise(s)", rname);
         const char *xv = pr->v[1]->s;
-        Sx *fv = tp_fresh_fv(depth_inc);
+        Sx *fv;
+        if (fr->reference) {
+            fv = xcalloc(1, sizeof *fv);
+            fv->k = TP_FRESH;
+            fv->n = fr->fresh++;
+        } else if (P->nfamilies) {
+            Sx *name = xcalloc(1, sizeof *name);
+            name->k = SX_SCOPED_NAME;
+            name->n = fr->fresh++;
+            fv = tp_list2(tp_sym("fv"), tp_list2(tp_sym("lv"), name));
+        } else {
+            fv = tp_fresh_fv(depth_inc, is_admit);
+        }
         for (int i = 2; i < pr->n; i++) {
             Sx *sub = tp_subst_var(pr->v[i], xv, fv);
-            flatten_prem(P, fr, sub, depth_inc + 1, is_admit, head_vars, rname);
+            prepare_premise(P, fr, sub, depth_inc + 1, is_admit, head_vars, rname);
         }
         return;
     }
+    bool declared = tp_get_mode(P, kw) || tp_is_store_map(P, kw) || tp_is_host_rel(P, kw);
+    if (!declared && !strcmp(kw, "each")) {
+        if ((pr->n != 4 && pr->n != 6) || !tp_is_var(pr->v[1]) || tp_is_wild(pr->v[1]))
+            die("tcalc-paper rule %s: (each $member collection premise [:carrier HEAD])", rname);
+        TcEachCarrier carrier = each_carrier(P, pr, rname);
+        const Sx *leaf = pr->v[3];
+        while ((tp_head(leaf, "with") || tp_head(leaf, "reset")) && leaf->n == 3)
+            leaf = leaf->v[2];
+        if (leaf->k != SX_LIST || !leaf->n || leaf->v[0]->k != SX_SYM ||
+            !tp_get_mode(P, leaf->v[0]->s))
+            die("tcalc-paper rule %s: each member must call a judgment", rname);
+
+        char name[48];
+        do {
+            snprintf(name, sizeof name, "$each_member_%d", P->gen_id++);
+        } while (vs_has(&fr->authored, name));
+        Sx *member = tp_sym(name);
+        Sx *child = tp_subst_var(pr->v[3], pr->v[1]->s, member);
+        int first = fr->n;
+        prepare_premise(P, fr, child, depth_inc, is_admit, head_vars, rname);
+        if (fr->n != first + 1 || fr->p[first].kind != FP_CALL)
+            die("tcalc-paper rule %s: each member needs one direct call with fixed return patterns", rname);
+        TcPremiseCall *call = &fr->p[first].call;
+        call->kind = TC_PREMISE_EACH;
+        call->carrier = carrier;
+        call->member = member;
+        call->collection = tp_clone(pr->v[2]);
+        for (int i = 0; i < fr->nas; i++)
+            call->collection = tp_subst_lam_abs(call->collection, P->binder, fr->asubs[i].pvar, fr->asubs[i].absvar);
+        return;
+    }
+    if (!declared && (!strcmp(kw, "with") || !strcmp(kw, "reset"))) {
+        if (pr->n != 3) die("tcalc-paper rule %s: %s expects a scope and a premise", rname, kw);
+        TcContextChange change = {0};
+        if (!strcmp(kw, "with")) change = scope_assumption(P, fr, pr->v[1], rname);
+        else {
+            change.families = family_list(P, pr->v[1], rname);
+            change.nfamilies = pr->v[1]->n;
+            if (!change.nfamilies) {
+                prepare_premise(P, fr, pr->v[2], depth_inc, is_admit, head_vars, rname);
+                return;
+            }
+        }
+        VEC_PUSH(fr->scope, fr->nscope, fr->scope_cap, change);
+        prepare_premise(P, fr, pr->v[2], depth_inc, is_admit, head_vars, rname);
+        --fr->nscope;
+        return;
+    }
+    if (!declared && !strcmp(kw, "empty")) {
+        if (pr->n != 2 || fr->nscope)
+            die("tcalc-paper rule %s: (empty (Family ...)) tests the current request context", rname);
+        TcPremiseCall test = {.kind = TC_PREMISE_EMPTY,
+            .families = family_list(P, pr->v[1], rname), .nfamilies = pr->v[1]->n};
+        if (!test.nfamilies) return;
+        TPPremise fp = {.kind = FP_EMPTY, .call = test};
+        VEC_PUSH(fr->p, fr->n, fr->cap, fp);
+        return;
+    }
+    if (fr->nscope && !tp_get_mode(P, kw))
+        die("tcalc-paper rule %s: a scoped premise must call a judgment", rname);
     if (!strcmp(kw, "take")) {
         if (!is_admit) die("tcalc-paper rule %s: (take ...) is only allowed in (admit ...)", rname);
         for (int i = 1; i < pr->n; i++)
@@ -970,7 +1619,7 @@ static void flatten_prem(TPProg *P, FlatRule *fr, const Sx *pr, int depth_inc,
             if (is_admit)
                 VEC_PUSH(fr->head_reads, fr->nhr, fr->hrcap, tp_clone(pr->v[i]));
             else {
-                FlatPrem fp = {.kind = FP_STORE_READ, .atom = tp_clone(pr->v[i])};
+                TPPremise fp = {.kind = FP_STORE_READ, .level = fr->fresh, .atom = tp_clone(pr->v[i])};
                 VEC_PUSH(fr->p, fr->n, fr->cap, fp);
             }
         }
@@ -978,20 +1627,28 @@ static void flatten_prem(TPProg *P, FlatRule *fr, const Sx *pr, int depth_inc,
     }
     if (!strcmp(kw, "check")) {
         for (int i = 1; i < pr->n; i++) {
-            FlatPrem fp = {.kind = FP_CHECK, .atom = tp_clone(pr->v[i])};
+            const Sx *condition = pr->v[i];
+            bool builtin = tp_head(condition, "=") || tp_head(condition, "/=") ||
+                tp_head(condition, "<") || tp_head(condition, "<=");
+            const TPHostRel *host = !builtin && condition->k == SX_LIST && condition->n && condition->v[0]->k == SX_SYM
+                ? tp_host_rel(P, condition->v[0]->s) : NULL;
+            if (host && (host->outputs || condition->n != host->arity + 1))
+                die("tcalc-paper rule %s: check %s requires %d inputs and no returns", rname, host->name, host->arity);
+            TPPremise fp = {.kind = host ? FP_STORE_READ : FP_CHECK,
+                .level = fr->fresh, .atom = tp_clone(condition)};
             VEC_PUSH(fr->p, fr->n, fr->cap, fp);
         }
         return;
     }
     if (!strcmp(kw, "absent")) {
         for (int i = 1; i < pr->n; i++) {
-            FlatPrem fp = {.kind = FP_ABSENT, .atom = tp_clone(pr->v[i])};
+            TPPremise fp = {.kind = FP_ABSENT, .level = fr->fresh, .atom = tp_clone(pr->v[i])};
             VEC_PUSH(fr->p, fr->n, fr->cap, fp);
         }
         return;
     }
     if (tp_is_store_map(P, kw) || tp_is_host_rel(P, kw)) {
-        FlatPrem fp = {.kind = FP_STORE_READ, .atom = tp_clone(pr)};
+        TPPremise fp = {.kind = FP_STORE_READ, .level = fr->fresh, .atom = tp_clone(pr)};
         VEC_PUSH(fr->p, fr->n, fr->cap, fp);
         return;
     }
@@ -1002,51 +1659,34 @@ static void flatten_prem(TPProg *P, FlatRule *fr, const Sx *pr, int depth_inc,
             rname, kw, M->in_arity + M->out_arity, pr->n - 1);
 
     /* Apply any earlier abstract substitutions to input args. */
-    char ask_nm[128], ans_nm[128];
-    tp_emit_ask_ans_names(kw, ask_nm, sizeof ask_nm, ans_nm, sizeof ans_nm, M->out_arity);
-
-    int extra_d = M->uses_fresh ? 1 : 0;
-    Sx *ask = tp_list_new(1 + extra_d + M->in_arity);
-    Sx *ans = tp_list_new(1 + extra_d + M->in_arity + M->out_arity);
-    Sx *ins = tp_list_new(1 + M->in_arity);
-    ask->v[0] = tp_sym(ask_nm);
-    ans->v[0] = tp_sym(ans_nm);
-    ins->v[0] = tp_sym("_ins");
-    int off = 1;
-    if (M->uses_fresh) {
-        Sx *d_arg = is_admit ? tp_sym("z") : tp_depth_expr(depth_inc);
-        if (is_admit && depth_inc > 0) {
-            d_arg = tp_sym("z");
-            for (int k = 0; k < depth_inc; k++) d_arg = tp_list2(tp_sym("s"), d_arg);
-        }
-        ask->v[off] = tp_clone(d_arg);
-        ans->v[off] = d_arg;
-        off++;
+    int extra_d = M->uses_fresh && !fr->reference ? 1 : 0;
+    TcPremiseCall call = make_call(M->pred, extra_d + M->in_arity, M->out_arity);
+    if (fr->nscope) {
+        call.nscopes = fr->nscope;
+        size_t bytes = (size_t)call.nscopes * sizeof *call.scopes;
+        call.scopes = xmalloc(bytes);
+        memcpy(call.scopes, fr->scope, bytes);
     }
+    if (extra_d) call.inputs[0] = tp_depth_expr(depth_inc, is_admit);
     for (int i = 0; i < M->in_arity; i++) {
         Sx *a = tp_clone(pr->v[1 + i]);
         for (int s = 0; s < fr->nas; s++)
             a = tp_subst_lam_abs(a, P->binder, fr->asubs[s].pvar, fr->asubs[s].absvar);
-        ask->v[off + i] = tp_clone(a);
-        ans->v[off + i] = tp_clone(a);
-        ins->v[1 + i] = a;
+        call.inputs[extra_d + i] = a;
     }
 
-    FlatPrem fp = {
-        .kind = FP_CALL,
-        .pred = M->pred,
-        .ask_atom = ask,
-        .ans_atom = ans,
-        .in_args = ins,
-        .noutputs = M->out_arity
-    };
+    TPPremise fp = {.kind = FP_CALL, .level = fr->fresh, .call = call};
     VEC_PUSH(fr->p, fr->n, fr->cap, fp);
 
     int first_abstraction = fr->nas;
     for (int i = 0; i < M->out_arity; i++) {
         const Sx *op = pr->v[1 + M->in_arity + i];
         const char *normalizer = M->match_via[i];
-        Sx **out = &ans->v[off + M->in_arity + i];
+        Sx **out = &call.outputs[i];
+        if (fr->reference && tp_head(op, "@apply") && op->n == 3 && op->v[2]->k == TP_FRESH) {
+            *out = tp_clone(op);
+            continue;
+        }
         /* A fresh output abstraction keeps the witness in its original scope. */
         if (depth_inc > 0 && tp_head(op, "@apply") && op->n == 3 &&
             tp_is_var(op->v[1]) && !tp_is_wild(op->v[1]) && !vs_has(head_vars, op->v[1]->s) &&
@@ -1065,42 +1705,24 @@ static void flatten_prem(TPProg *P, FlatRule *fr, const Sx *pr, int depth_inc,
                 abstracted = as.absvar;
             }
             P->needs_abs = true;
-            Sx *a_ask = tp_list4(tp_sym("ask-abs"), tp_clone(op->v[2]), tp_sym("^0"), tp_sym(raw_v));
-            Sx *a_ans = tp_list_new(5);
-            a_ans->v[0] = tp_sym("val-abs");
-            a_ans->v[1] = tp_clone(op->v[2]);
-            a_ans->v[2] = tp_sym("^0");
-            a_ans->v[3] = tp_sym(raw_v);
-            a_ans->v[4] = tp_sym(abstracted);
-            FlatPrem afp = {
-                .kind = FP_ABS,
-                .pred = "abs",
-                .ask_atom = a_ask,
-                .ans_atom = a_ans,
-                .in_args = tp_list2(tp_sym("_ins"), tp_sym(raw_v)),
-                .noutputs = 1
-            };
+            TcPremiseCall close = make_call("abs", 2, 1);
+            close.kind = TC_PREMISE_CLOSE;
+            close.inputs[0] = tp_clone(op->v[2]);
+            close.inputs[1] = *out;
+            close.outputs[0] = tp_sym(abstracted);
+            TPPremise afp = {.kind = FP_ABS, .call = close};
             VEC_PUSH(fr->p, fr->n, fr->cap, afp);
         } else if (normalizer && !tp_is_var(op)) {
             TPMode *WM = tp_get_mode(P, normalizer);
             if (!WM || WM->in_arity != 1 || WM->out_arity != 1 || WM->uses_fresh)
                 die("tcalc-paper mode %s: :match-via '%s' must be a unary 1-in 1-out mode", M->pred, normalizer);
-            char mv_v[64], wask[128], wans[128];
+            char mv_v[64];
             snprintf(mv_v, sizeof mv_v, "$mv_%d", P->gen_id++);
-            tp_emit_ask_ans_names(WM->pred, wask, sizeof wask, wans, sizeof wans, 1);
             *out = tp_sym(mv_v);
-            Sx *wn = tp_list_new(3);
-            wn->v[0] = tp_sym(wans);
-            wn->v[1] = tp_sym(mv_v);
-            wn->v[2] = tp_clone(op);
-            FlatPrem wfp = {
-                .kind = FP_CALL,
-                .pred = WM->pred,
-                .ask_atom = tp_list2(tp_sym(wask), tp_sym(mv_v)),
-                .ans_atom = wn,
-                .in_args = tp_list2(tp_sym("_ins"), tp_sym(mv_v)),
-                .noutputs = 1
-            };
+            TcPremiseCall match = make_call(WM->pred, 1, 1);
+            match.inputs[0] = *out;
+            match.outputs[0] = tp_clone(op);
+            TPPremise wfp = {.kind = FP_CALL, .level = fr->fresh, .call = match};
             VEC_PUSH(fr->p, fr->n, fr->cap, wfp);
         } else {
             *out = tp_clone(op);
@@ -1149,6 +1771,8 @@ static void emit_flat_rule(TPProg *P, FILE *o, const char *name,
 /* ---- generic weak-head CEK + lazy-comparison strategy emitter ---- */
 
 static void emit_ctor_pat(FILE *o, const TPCtor *c, const char *pfx, bool open_binders, const char *binder) {
+    if (c->collection)
+        die("tcalc-paper: a strategy constructor pattern needs fixed arity (%s)", c->name);
     if (c->arity == 0) { fputs(c->name, o); return; }
     fprintf(o, "(%s", c->name);
     for (int i = 0; i < c->arity; i++) {
@@ -1207,6 +1831,8 @@ static void emit_weak_head_strategy(TPProg *P, FILE *o, const TPStrat *S, const 
                 const char *hd = rw->lhs->v[1]->v[0]->s;
                 const TPCtor *hc = tp_get_ctor(P, hd);
                 if (!hc) die("tcalc-paper: unknown head ctor '%s' in rewrite '%s'", hd, rw->name);
+                if (hc->collection)
+                    die("tcalc-paper: an unmatched-head strategy guard needs fixed arity (%s)", hd);
                 fprintf(o, " (check (/= $h (%s", hd);
                 for (int a = 0; a < hc->arity; a++) fprintf(o, " $_u%d_%d", j, a);
                 fputs(")))", o);
@@ -1634,71 +2260,160 @@ static void emit_generic_abstract_rules(TPProg *P, FILE *o) {
 
 /* ---- staged demand lowering of (infer ...) and (admit ...) ---- */
 
-static void lower_rule(TPProg *P, FILE *o, const TPRule *R) {
-    FlatRule fr = {0};
-    VarSet known = {0};
-    Sx *head_ask = NULL;
-    Sx *concl_ans = NULL;
-    TPMode *HM = NULL;
+static void check_each_modes(const TcPremisedRule *plan, const TPPremises *fr) {
+    bool each = false;
+    for (int i = 0; i < plan->ncalls; i++) each |= plan->calls[i].kind == TC_PREMISE_EACH;
+    if (!each) return;
 
+    VarSet known = {0};
+    for (int i = 0; i < plan->conclusion.ninputs; i++)
+        vs_collect_nonwild(plan->conclusion.inputs[i], &known);
+    for (int i = 0; i < fr->nhr; i++) vs_collect_nonwild(fr->head_reads[i], &known);
+    for (int i = 0; i < fr->ntakes; i++) vs_collect_nonwild(fr->takes[i], &known);
+    for (int i = 0; i < fr->n; i++) {
+        const TPPremise *p = &fr->p[i];
+        const TcPremiseCall *call = &p->call;
+        if (p->kind == FP_STORE_READ) vs_collect_nonwild(p->atom, &known);
+        if (p->kind != FP_CALL && p->kind != FP_ABS) continue;
+        if (call->kind != TC_PREMISE_EACH) {
+            for (int j = 0; j < call->noutputs; j++) vs_collect_nonwild(call->outputs[j], &known);
+            continue;
+        }
+        bool ready = vars_in(call->collection, &known, false);
+        vs_add(&known, call->member->s);
+        for (int j = 0; j < call->ninputs; j++) ready &= vars_in(call->inputs[j], &known, false);
+        for (int j = 0; j < call->noutputs; j++) ready &= vars_in(call->outputs[j], &known, false);
+        for (int j = 0; j < call->nscopes; j++) {
+            const TcContextChange *scope = &call->scopes[j];
+            for (int k = 0; k < scope->ninputs; k++) ready &= vars_in(scope->inputs[k], &known, false);
+            for (int k = 0; k < scope->noutputs; k++) ready &= vars_in(scope->outputs[k], &known, false);
+        }
+        free(known.v[--known.n]);
+        if (!ready) die("tcalc-paper rule %s: each needs bound inputs, assumptions and expected replies", plan->label);
+    }
+    vs_free(&known);
+}
+
+static TPPremises prepare_rule(TPProg *P, const TPRule *R, TcPremisedRule *plan, bool reference) {
+    TPPremises fr = {.reference = reference};
+    VarSet head_vars = {0};
+    plan->label = R->name;
     if (!R->is_admit) {
         if (R->nconcls != 1 || R->concls[0]->k != SX_LIST || R->concls[0]->n < 1 || R->concls[0]->v[0]->k != SX_SYM)
             die("tcalc-paper rule %s: (infer ...) requires exactly 1 conclusion atom", R->name);
         const Sx *C = R->concls[0];
-        HM = tp_get_mode(P, C->v[0]->s);
-        if (!HM) die("tcalc-paper rule %s: conclusion predicate '%s' has no (mode ...)", R->name, C->v[0]->s);
-        if (C->n - 1 != HM->in_arity + HM->out_arity)
+        const TPMode *mode = tp_get_mode(P, C->v[0]->s);
+        if (!mode) die("tcalc-paper rule %s: conclusion predicate '%s' has no (mode ...)", R->name, C->v[0]->s);
+        if (C->n - 1 != mode->in_arity + mode->out_arity)
             die("tcalc-paper rule %s: conclusion '%s' expects %d args, got %d",
-                R->name, HM->pred, HM->in_arity + HM->out_arity, C->n - 1);
-        char ask_nm[128], ans_nm[128];
-        tp_emit_ask_ans_names(HM->pred, ask_nm, sizeof ask_nm, ans_nm, sizeof ans_nm, HM->out_arity);
-        int extra_d = HM->uses_fresh ? 1 : 0;
-        head_ask = tp_list_new(1 + extra_d + HM->in_arity);
-        concl_ans = tp_list_new(1 + extra_d + HM->in_arity + HM->out_arity);
-        head_ask->v[0] = tp_sym(ask_nm);
-        concl_ans->v[0] = tp_sym(ans_nm);
-        int off = 1;
-        if (HM->uses_fresh) {
-            head_ask->v[off] = tp_sym("$d_");
-            concl_ans->v[off] = tp_sym("$d_");
-            vs_add(&known, "$d_");
-            off++;
+                R->name, mode->pred, mode->in_arity + mode->out_arity, C->n - 1);
+        int depth_slot = mode->uses_fresh && !reference ? 1 : 0;
+        plan->conclusion = make_call(mode->pred, depth_slot + mode->in_arity, mode->out_arity);
+        if (depth_slot) {
+            plan->conclusion.inputs[0] = tp_sym("$d_");
+            vs_add(&head_vars, "$d_");
         }
-        for (int i = 0; i < HM->in_arity; i++) {
-            head_ask->v[off + i] = tp_clone(C->v[1 + i]);
-            concl_ans->v[off + i] = tp_clone(C->v[1 + i]);
-            vs_collect_nonwild(C->v[1 + i], &known);
+        for (int i = 0; i < mode->in_arity; i++) {
+            plan->conclusion.inputs[depth_slot + i] = C->v[1 + i];
+            vs_collect_nonwild(C->v[1 + i], &head_vars);
         }
-        for (int i = 0; i < HM->out_arity; i++)
-            concl_ans->v[off + HM->in_arity + i] = tp_clone(C->v[1 + HM->in_arity + i]);
+        for (int i = 0; i < mode->out_arity; i++)
+            plan->conclusion.outputs[i] = C->v[1 + mode->in_arity + i];
     }
 
+    if (P->ncarriers) {
+        for (int i = 0; i < R->nprems; i++) vs_collect_nonwild(R->prems[i], &fr.authored);
+        for (int i = 0; i < R->nconcls; i++) vs_collect_nonwild(R->concls[i], &fr.authored);
+    }
     for (int i = 0; i < R->nprems; i++)
-        flatten_prem(P, &fr, R->prems[i], 0, R->is_admit, &known, R->name);
+        prepare_premise(P, &fr, R->prems[i], 0, R->is_admit, &head_vars, R->name);
+    vs_free(&head_vars);
+    vs_free(&fr.authored);
 
     if (R->is_admit) {
+        plan->nmakes = R->nconcls;
+        plan->makes = xmalloc((size_t)plan->nmakes * sizeof(Sx *));
+        for (int i = 0; i < plan->nmakes; i++) plan->makes[i] = R->concls[i];
+    }
+    Sx **out = R->is_admit ? plan->makes : plan->conclusion.outputs;
+    int count = R->is_admit ? plan->nmakes : plan->conclusion.noutputs;
+    for (int i = 0; i < count; i++)
+        for (int s = 0; s < fr.nas; s++)
+            out[i] = tp_subst_lam_abs(out[i], P->binder, fr.asubs[s].pvar, fr.asubs[s].absvar);
+    plan->takes = fr.takes;
+    plan->ntakes = fr.ntakes;
+    plan->reads = fr.head_reads;
+    plan->nreads = fr.nhr;
+    plan->fresh_names = reference ? 0 : fr.fresh;
+    int read_cap = fr.hrcap, check_cap = 0, absent_cap = 0, call_cap = 0;
+    for (int i = 0; i < fr.n; i++) {
+        const TPPremise *p = &fr.p[i];
+        switch (p->kind) {
+        case FP_STORE_READ: VEC_PUSH(plan->reads, plan->nreads, read_cap, p->atom); break;
+        case FP_CHECK: VEC_PUSH(plan->checks, plan->nchecks, check_cap, p->atom); break;
+        case FP_ABSENT: VEC_PUSH(plan->absents, plan->nabsents, absent_cap, p->atom); break;
+        case FP_CALL:
+        case FP_ABS:
+        case FP_EMPTY: VEC_PUSH(plan->calls, plan->ncalls, call_cap, p->call); break;
+        }
+    }
+    check_each_modes(plan, &fr);
+    /* The comparison printer still needs the original prefix of command reads. */
+    fr.head_reads = plan->reads;
+    free(fr.scope);
+    return fr;
+}
+
+static Sx *demand_atom(const TcPremiseCall *call, bool returning) {
+    char ask[128], answer[128];
+    tp_emit_ask_ans_names(call->predicate, ask, sizeof ask, answer, sizeof answer, call->noutputs);
+    int count = returning ? call->noutputs : 0;
+    int ni = call->ninputs + (call->kind == TC_PREMISE_CLOSE);
+    Sx *atom = tp_list_new(1 + ni + count);
+    atom->v[0] = tp_sym(returning ? answer : ask);
+    if (call->kind == TC_PREMISE_CLOSE) {
+        atom->v[1] = call->inputs[0];
+        atom->v[2] = tp_sym("^0");
+        atom->v[3] = call->inputs[1];
+    } else {
+        for (int i = 0; i < call->ninputs; i++) atom->v[1 + i] = call->inputs[i];
+    }
+    for (int i = 0; i < count; i++) atom->v[1 + ni + i] = call->outputs[i];
+    return atom;
+}
+
+static bool call_inputs_known(const TPPremise *premise, const VarSet *known) {
+    for (int i = 0; i < premise->call.ninputs; i++)
+        if (!vs_all_in(premise->call.inputs[i], known)) return false;
+    return true;
+}
+
+/* The demand presentation is available as an explicit comparison output. */
+static void print_demand_rule(TPProg *P, FILE *o, const TcPremisedRule *plan, TPPremises fr) {
+    for (int i = 0; i < plan->ncalls; i++)
+        if (plan->calls[i].kind == TC_PREMISE_EACH)
+            die("tcalc-paper rule %s: each uses the direct paper call plan", plan->label);
+    VarSet known = {0};
+    bool admission = plan->conclusion.predicate == NULL;
+    if (admission) {
         for (int i = 0; i < fr.ntakes; i++) vs_collect_nonwild(fr.takes[i], &known);
         for (int i = 0; i < fr.nhr; i++) vs_collect_nonwild(fr.head_reads[i], &known);
-        for (int ci = 0; ci < R->nconcls; ci++)
-            for (int s = 0; s < fr.nas; s++)
-                R->concls[ci] = tp_subst_lam_abs(R->concls[ci], P->binder,
-                                                 fr.asubs[s].pvar, fr.asubs[s].absvar);
     } else {
-        for (int oi = concl_ans->n - HM->out_arity; oi < concl_ans->n; oi++)
-            for (int s = 0; s < fr.nas; s++)
-                concl_ans->v[oi] = tp_subst_lam_abs(concl_ans->v[oi], P->binder,
-                                                   fr.asubs[s].pvar, fr.asubs[s].absvar);
+        for (int i = 0; i < plan->conclusion.ninputs; i++)
+            vs_collect_nonwild(plan->conclusion.inputs[i], &known);
     }
 
     /* Greedy topological staging into ask stages + final ret/ok rule. */
-    bool done[64] = {0};
-    if (fr.n > 64) die("tcalc-paper rule %s: too many flattened premises", R->name);
-
-    Sx *cur_reads[64]; int ncr = 0;
-    Sx *cur_checks[64]; int ncc = 0;
-    Sx *cur_absents[32]; int nca = 0;
-    if (!R->is_admit) {
-        cur_reads[ncr++] = head_ask;
+    size_t count = (size_t)fr.n + 1;
+    bool *done = xcalloc(count, sizeof *done);
+    Sx **cur_reads = xcalloc(count + (size_t)fr.ntakes + (size_t)fr.nhr, sizeof *cur_reads);
+    Sx **cur_checks = xcalloc(count, sizeof *cur_checks);
+    Sx **cur_absents = xcalloc(count, sizeof *cur_absents);
+    Sx **wave_asks = xcalloc(count, sizeof *wave_asks);
+    int *wave_idx = xcalloc(count, sizeof *wave_idx);
+    int ncr = 0, ncc = 0, nca = 0;
+    if (!admission) {
+        cur_reads[ncr++] = demand_atom(&plan->conclusion, false);
     } else {
         for (int i = 0; i < fr.ntakes; i++) cur_reads[ncr++] = fr.takes[i];
         for (int i = 0; i < fr.nhr; i++) cur_reads[ncr++] = fr.head_reads[i];
@@ -1712,7 +2427,7 @@ static void lower_rule(TPProg *P, FILE *o, const TPRule *R) {
             absorbed = false;
             for (int i = 0; i < fr.n; i++) {
                 if (done[i]) continue;
-                FlatPrem *fp = &fr.p[i];
+                const TPPremise *fp = &fr.p[i];
                 if (fp->kind == FP_CHECK && vs_all_in(fp->atom, &known)) {
                     cur_checks[ncc++] = fp->atom;
                     done[i] = true;
@@ -1723,9 +2438,17 @@ static void lower_rule(TPProg *P, FILE *o, const TPRule *R) {
                     absorbed = true;
                 } else if (fp->kind == FP_STORE_READ) {
                     const char *sp = fp->atom->v[0]->s;
+                    const TPHostRel *host = tp_host_rel(P, sp);
                     bool ready = tp_is_store_map(P, sp)
                         ? vs_all_in(fp->atom->v[1], &known)
                         : vs_all_in(fp->atom, &known);
+                    if (host && host->outputs) {
+                        if (fp->atom->n != 1 + host->arity)
+                            die("tcalc-paper rule %s: %s expects %d arguments", plan->label, sp, host->arity);
+                        ready = true;
+                        for (int j = 1; j <= host->arity - host->outputs && ready; ++j)
+                            ready = vs_all_in(fp->atom->v[j], &known);
+                    }
                     if (ready) {
                         cur_reads[ncr++] = fp->atom;
                         vs_collect_nonwild(fp->atom, &known);
@@ -1737,13 +2460,12 @@ static void lower_rule(TPProg *P, FILE *o, const TPRule *R) {
         } while (absorbed);
 
         /* Collect all ready CALL / ABS premises for this wave. */
-        Sx *wave_asks[32]; int nwa = 0;
-        int wave_idx[32];
+        int nwa = 0;
         for (int i = 0; i < fr.n; i++) {
             if (done[i]) continue;
-            FlatPrem *fp = &fr.p[i];
-            if ((fp->kind == FP_CALL || fp->kind == FP_ABS) && vs_all_in(fp->in_args, &known)) {
-                wave_asks[nwa] = fp->ask_atom;
+            const TPPremise *fp = &fr.p[i];
+            if ((fp->kind == FP_CALL || fp->kind == FP_ABS) && call_inputs_known(fp, &known)) {
+                wave_asks[nwa] = demand_atom(&fp->call, false);
                 wave_idx[nwa] = i;
                 nwa++;
             }
@@ -1751,36 +2473,40 @@ static void lower_rule(TPProg *P, FILE *o, const TPRule *R) {
         if (nwa == 0) break;
         stage++;
         char rlbl[160];
-        snprintf(rlbl, sizeof rlbl, "%s/ask%d", R->name, stage);
+        snprintf(rlbl, sizeof rlbl, "%s/ask%d", plan->label, stage);
         emit_flat_rule(P, o, rlbl, NULL, 0, cur_reads, ncr, cur_checks, ncc,
                        cur_absents, nca, wave_asks, nwa);
         for (int w = 0; w < nwa; w++) {
-            FlatPrem *fp = &fr.p[wave_idx[w]];
-            cur_reads[ncr++] = fp->ans_atom;
-            for (int oi = fp->ans_atom->n - fp->noutputs; oi < fp->ans_atom->n; oi++)
-                vs_collect_nonwild(fp->ans_atom->v[oi], &known);
+            const TPPremise *fp = &fr.p[wave_idx[w]];
+            cur_reads[ncr++] = demand_atom(&fp->call, true);
+            for (int oi = 0; oi < fp->call.noutputs; oi++)
+                vs_collect_nonwild(fp->call.outputs[oi], &known);
             done[wave_idx[w]] = true;
         }
     }
 
     for (int i = 0; i < fr.n; i++)
-        if (!done[i]) die("tcalc-paper rule %s: premise %d has unschedulable/unbound inputs", R->name, i);
+        if (!done[i]) die("tcalc-paper rule %s: premise %d has unschedulable/unbound inputs", plan->label, i);
 
     char rlbl[160];
-    if (!R->is_admit) {
-        if (stage == 0) snprintf(rlbl, sizeof rlbl, "%s", R->name);
-        else snprintf(rlbl, sizeof rlbl, "%s/ret", R->name);
-        Sx *mk[1] = {concl_ans};
+    if (!admission) {
+        if (stage == 0) snprintf(rlbl, sizeof rlbl, "%s", plan->label);
+        else snprintf(rlbl, sizeof rlbl, "%s/ret", plan->label);
+        Sx *mk[1] = {demand_atom(&plan->conclusion, true)};
         emit_flat_rule(P, o, rlbl, NULL, 0, cur_reads, ncr, cur_checks, ncc,
                        cur_absents, nca, mk, 1);
     } else {
-        snprintf(rlbl, sizeof rlbl, "%s/ok", R->name);
+        snprintf(rlbl, sizeof rlbl, "%s/ok", plan->label);
         /* For final admit/ok rule, takes move from cur_reads[0..ntakes-1] into take clause. */
-        Sx *ok_reads[64]; int nor = 0;
-        for (int i = fr.ntakes; i < ncr; i++) ok_reads[nor++] = cur_reads[i];
-        emit_flat_rule(P, o, rlbl, fr.takes, fr.ntakes, ok_reads, nor,
-                       cur_checks, ncc, cur_absents, nca, R->concls, R->nconcls);
+        emit_flat_rule(P, o, rlbl, fr.takes, fr.ntakes, cur_reads + fr.ntakes, ncr - fr.ntakes,
+                       cur_checks, ncc, cur_absents, nca, plan->makes, plan->nmakes);
     }
+    free(done);
+    free(cur_reads);
+    free(cur_checks);
+    free(cur_absents);
+    free(wave_asks);
+    free(wave_idx);
     vs_free(&known);
 }
 
@@ -1790,6 +2516,11 @@ static bool prem_mentions_fresh(const Sx *pr, const TPProg *P, bool *calls_pred_
     if (!pr || pr->k != SX_LIST || pr->n < 1 || pr->v[0]->k != SX_SYM) return false;
     const char *kw = pr->v[0]->s;
     if (!strcmp(kw, "fresh")) return true;
+    if ((!strcmp(kw, "with") || !strcmp(kw, "reset")) && pr->n == 3 &&
+        map_get(&P->mode_map, kw) < 0)
+        return prem_mentions_fresh(pr->v[2], P, calls_pred_uses_fresh);
+    if (!strcmp(kw, "each") && (pr->n == 4 || pr->n == 6) && map_get(&P->mode_map, kw) < 0)
+        return prem_mentions_fresh(pr->v[3], P, calls_pred_uses_fresh);
     if (!strcmp(kw, "take") || !strcmp(kw, "read") || !strcmp(kw, "check") || !strcmp(kw, "absent"))
         return false;
     int mi = map_get((Map *)&P->mode_map, kw);
@@ -1823,18 +2554,43 @@ static void propagate_fresh(TPProg *P) {
 static void parse_signature(TPProg *P, const Sx *sig) {
     for (int i = 1; i < sig->n; i++) {
         const Sx *e = sig->v[i];
-        if (!tp_head(e, "ctor") || e->n < 3)
-            die("tcalc-paper: signature entry must be (ctor Name Arity ...)");
+        if (tp_head(e, "carrier")) {
+            TcEachCarrier carrier = {0};
+            if (e->n == 4 && tp_is_sym(e->v[1], "spine")) {
+                carrier.kind = TC_EACH_SPINE;
+                carrier.nil = sx_atom(e->v[3], "spine end");
+            } else if (e->n == 3 && tp_is_sym(e->v[1], "args")) {
+                carrier.kind = TC_EACH_ARGS;
+            } else if (e->n == 3 && tp_is_sym(e->v[1], "set") && tp_is_sym(e->v[2], "set")) {
+                carrier.kind = TC_EACH_SET;
+            } else die("tcalc-paper: carrier expects (carrier spine CONS NIL), (carrier args HEAD) or (carrier set set)");
+            carrier.head = sx_atom(e->v[2], "carrier head");
+            for (int j = 0; j < P->ncarriers; j++)
+                if (!strcmp(P->carriers[j].head, carrier.head))
+                    die("tcalc-paper: duplicate carrier %s", carrier.head);
+            VEC_PUSH(P->carriers, P->ncarriers, P->carrier_cap, carrier);
+            continue;
+        }
         TPCtor c = {0};
+        c.collection = tp_head(e, "collection");
+        c.function = tp_head(e, "function");
+        int first = c.collection ? 2 : 3;
+        if ((!c.collection && !tp_head(e, "ctor") && !c.function) || e->n < first)
+            die("tcalc-paper: signature entry must declare a constructor, function or collection");
         c.name = xstrdup(sx_atom(e->v[1], "ctor name"));
-        c.arity = atoi(sx_atom(e->v[2], "ctor arity"));
-        if (c.arity < 0 || c.arity > 16) die("tcalc-paper: ctor %s arity out of range", c.name);
-        for (int k = 3; k < e->n; k++) {
+        const TPCtor *prior = tp_get_ctor(P, c.name);
+        if (prior && (prior->collection || c.collection))
+            die("tcalc-paper: collection %s must have one signature entry", c.name);
+        if (!c.collection) {
+            c.arity = atoi(sx_atom(e->v[2], "ctor arity"));
+            if (c.arity < 0 || c.arity > 16) die("tcalc-paper: ctor %s arity out of range", c.name);
+        } else c.arity = -1;
+        for (int k = first; k < e->n; k++) {
             if (tp_is_sym(e->v[k], ":sort") && k + 1 < e->n) {
                 c.sort = xstrdup(sx_atom(e->v[++k], "sort"));
-            } else if (tp_is_sym(e->v[k], ":abs")) {
+            } else if (!c.collection && tp_is_sym(e->v[k], ":abs")) {
                 c.abstractable = true;
-            } else if (tp_is_sym(e->v[k], ":fields") && k + 1 < e->n && e->v[k + 1]->k == SX_LIST) {
+            } else if (!c.collection && tp_is_sym(e->v[k], ":fields") && k + 1 < e->n && e->v[k + 1]->k == SX_LIST) {
                 const Sx *fl = e->v[++k];
                 if (fl->n != c.arity)
                     die("tcalc-paper: ctor %s :fields length %d != arity %d", c.name, fl->n, c.arity);
@@ -1852,7 +2608,14 @@ static void parse_signature(TPProg *P, const Sx *sig) {
                 die("tcalc-paper: unknown attribute on ctor %s", c.name);
             }
         }
-        if (tp_find_notation(P, c.name, c.arity))
+        if (c.collection) {
+            if (!strcmp(c.name, collection_cell) || !strcmp(c.name, collection_end))
+                die("tcalc-paper: %s belongs to the collection carrier", c.name);
+            for (int n = 0; n < P->nnots; n++)
+                if (!strcmp(P->nots[n].name, c.name))
+                    die("tcalc-paper: collection %s collides with existing notation", c.name);
+            P->ncollections++;
+        } else if (tp_find_notation(P, c.name, c.arity))
             die("tcalc-paper: ctor '%s/%d' collides with an existing notation", c.name, c.arity);
         map_put(&P->ctor_map, c.name, P->nctors);
         VEC_PUSH(P->ctors, P->nctors, P->ccap, c);
@@ -1925,6 +2688,7 @@ static void parse_mode(TPProg *P, const Sx *x) {
     for (int i = 2; i < x->n; i++) {
         const Sx *cl = x->v[i];
         if (tp_is_sym(cl, "export")) { m.exported = true; continue; }
+        if (tp_is_sym(cl, "nondet")) { m.nondet = true; continue; }
         if (tp_head(cl, "in")) { m.in_arity = cl->n - 1; continue; }
         if (tp_head(cl, "out")) {
             if (saw_out) die("tcalc-paper mode %s: duplicate output declaration", m.pred);
@@ -1955,6 +2719,8 @@ static void parse_mode(TPProg *P, const Sx *x) {
     }
     if (m.via_strat && m.out_arity > 1)
         die("tcalc-paper mode %s: strategy adapter requires zero or one output", m.pred);
+    if (m.nondet && (m.via_strat || m.memo_size))
+        die("tcalc-paper mode %s: nondet already has a request table; use it for inference rules", m.pred);
     map_put(&P->mode_map, m.pred, P->nmodes);
     VEC_PUSH(P->modes, P->nmodes, P->mcap, m);
 }
@@ -1966,9 +2732,461 @@ static void write_string_file(const char *path, const char *buf, size_t len) {
     if (fclose(f) != 0) die("tcalc-paper: close failed on %s", path);
 }
 
+static void allow_assumptions(TPProg *P) {
+    for (int i = 0; i < P->nfamilies; ++i) {
+        const TPFamily *family = &P->families[i];
+        TPMode *mode = tp_get_mode(P, family->predicate);
+        if (!mode) die("tcalc-paper: family %s names unknown judgment %s", family->name, family->predicate);
+        if (mode->via_strat || mode->memo_size)
+            die("tcalc-paper: family %s needs an inference judgment with a context-keyed answer table",
+                family->name);
+        mode->nondet = true;
+    }
+}
+
+typedef struct {
+    Map names;
+    int *levels;
+    int nlocals, cap;
+    int *name_slots;
+    int nname_slots, name_cap;
+    bool native_fv;
+    const char *binder, *label;
+} RefLocals;
+
+static int ref_local(const Sx *term, int level, RefLocals *locals) {
+    bool wildcard = tp_is_wild(term);
+    int index = wildcard ? -1 : map_get(&locals->names, term->s);
+    if (index < 0) {
+        index = locals->nlocals;
+        VEC_PUSH(locals->levels, locals->nlocals, locals->cap, level);
+        if (!wildcard) map_put(&locals->names, term->s, index);
+    }
+    return index;
+}
+
+static Sx *ref_term(const Sx *term, int level, RefLocals *locals) {
+    if (term->k == TP_FRESH) {
+        char slot[32];
+        snprintf(slot, sizeof slot, "#%d", term->n);
+        return tp_sym(slot);
+    }
+    if (tp_is_var(term)) {
+        char slot[32];
+        snprintf(slot, sizeof slot, "$%d", ref_local(term, level, locals));
+        return tp_sym(slot);
+    }
+    if (term->k == SX_SYM && (term->s[0] == '@' || term->s[0] == '#') && isdigit((unsigned char)term->s[1]))
+        die("tcalc-paper rule %s: a generative name must come from fresh", locals->label);
+    if (term->k != SX_LIST) return tp_clone(term);
+    if (!term->n) die("tcalc-paper rule %s: empty term", locals->label);
+    /* The paper frontend reserves undeclared fv for the binding operation.
+     * The reference arena represents this constructor as a generative name. */
+    if (locals->native_fv && tp_head(term, "fv") && term->n == 2) {
+        const Sx *name = term->v[1];
+        Sx *slot = ref_term(name, level, locals);
+        if (name->k == TP_FRESH) return slot;
+        if (!tp_is_var(name)) die("tcalc-paper rule %s: fv expects a name variable", locals->label);
+        int index = atoi(slot->s + 1);
+        bool seen = false;
+        for (int i = 0; i < locals->nname_slots; i++) seen |= locals->name_slots[i] == index;
+        if (!seen) VEC_PUSH(locals->name_slots, locals->nname_slots, locals->name_cap, index);
+        return slot;
+    }
+    Sx *out = tp_list_new(term->n);
+    out->v[0] = tp_is_sym(term->v[0], locals->binder) ? tp_sym("lam") : tp_clone(term->v[0]);
+    int head_level = level;
+    if (tp_head(term, "@apply")) {
+        /* A metavariable being closed lies outside the names it abstracts. */
+        for (int i = 2; i < term->n; i++)
+            if (term->v[i]->k == TP_FRESH && term->v[i]->n < head_level) head_level = term->v[i]->n;
+    }
+    for (int i = 1; i < term->n; i++) out->v[i] = ref_term(term->v[i], i == 1 ? head_level : level, locals);
+    return out;
+}
+
+static void emit_ref_term(FILE *out, const Sx *term, int level, RefLocals *locals) {
+    char *text = NULL;
+    size_t count = 0;
+    FILE *buffer = open_memstream(&text, &count);
+    if (!buffer) die("tcalc-paper: open_memstream failed");
+    tp_print_sx(buffer, ref_term(term, level, locals));
+    fclose(buffer);
+    fputs("tc_parse_sexpr(ctx, ", out);
+    fput_cstring(out, text);
+    fputc(')', out);
+    free(text);
+}
+
+static void emit_ref_tuple(FILE *out, Sx *const *fields, int count, int level, RefLocals *locals) {
+    Sx *tuple = tp_list_new(count + 1);
+    tuple->v[0] = tp_sym("arguments");
+    for (int i = 0; i < count; i++) tuple->v[i + 1] = fields[i];
+    emit_ref_term(out, tuple, level, locals);
+    free(tuple->v);
+    free(tuple);
+}
+
+static void emit_ref_premise(FILE *out, TPProg *P, const TPPremise *p, RefLocals *locals) {
+    if (p->kind == FP_CALL) {
+        const TPMode *mode = tp_get_mode(P, p->call.predicate);
+        if (!mode) die("tcalc-paper rule %s: unknown reference judgment %s", locals->label, p->call.predicate);
+        const TcPremiseCall *call = &p->call;
+        bool each = call->kind == TC_PREMISE_EACH;
+        if (each) {
+            const TcEachCarrier *carrier = &call->carrier;
+            const char *kind = carrier->kind == TC_EACH_SPINE ? "TC_CARRIER_SPINE" :
+                carrier->kind == TC_EACH_SET ? "TC_CARRIER_SET" : "TC_CARRIER_ARGS";
+            fprintf(out, "{.kind = TC_CALL_EACH, .as.each = {.carrier = {.kind = %s, .head = ", kind);
+            fput_cstring(out, carrier->head);
+            if (carrier->nil) {
+                fputs(", .nil = ", out);
+                fput_cstring(out, carrier->nil);
+            }
+            fputs("}, .collection = ", out);
+            emit_ref_term(out, call->collection, p->level, locals);
+            fprintf(out, ", .member = %d, .judgment = %d, .input = ",
+                    ref_local(call->member, p->level, locals), (int)(mode - P->modes));
+        } else fprintf(out, "{.kind = TC_CALL_PREMISE, .as.call = {%d, ", (int)(mode - P->modes));
+        emit_ref_tuple(out, call->inputs, call->ninputs, p->level, locals);
+        fputs(each ? ", .output = " : ", ", out);
+        emit_ref_tuple(out, call->outputs, call->noutputs, p->level, locals);
+        fputs("}}", out);
+    } else if (p->kind == FP_CHECK && p->atom->n == 3 &&
+               (tp_head(p->atom, "=") || tp_head(p->atom, "/="))) {
+        fprintf(out, "{.kind = TC_CALL_GUARD, .as.test.guard = {.kind = %s, .a = ",
+                tp_head(p->atom, "=") ? "TR_G_EQUAL" : "TR_G_DIFFERENT");
+        emit_ref_term(out, p->atom->v[1], p->level, locals);
+        fputs(", .b = ", out);
+        emit_ref_term(out, p->atom->v[2], p->level, locals);
+        fputs("}}", out);
+    } else if (p->kind == FP_STORE_READ && !tp_is_host_rel(P, p->atom->v[0]->s)) {
+        fputs("{.kind = TC_CALL_READ, .as.read = {TR_SPACE_DEFAULT, ", out);
+        emit_ref_term(out, p->atom, p->level, locals);
+        fputs("}}", out);
+    } else if (p->kind == FP_STORE_READ) {
+        const TPHostRel *host = tp_host_rel(P, p->atom->v[0]->s);
+        if (p->atom->n != host->arity + 1)
+            die("tcalc-paper rule %s: %s expects %d arguments", locals->label, host->name, host->arity);
+        fputs("{.kind = TC_CALL_COMPUTE, .as.compute = {", out);
+        fput_cstring(out, p->atom->v[0]->s);
+        fputs(", ", out);
+        int inputs = host->arity - host->outputs;
+        emit_ref_tuple(out, &p->atom->v[1], inputs, p->level, locals);
+        if (host->outputs) {
+            fputs(", ", out);
+            emit_ref_tuple(out, &p->atom->v[1 + inputs], host->outputs, p->level, locals);
+            fputs("}}", out);
+        } else fputs(", tr_const(ctx, \"arguments\")}}", out);
+    } else if (p->kind == FP_ABSENT) {
+        fputs("{.kind = TC_CALL_GUARD, .as.test.guard = {.kind = TR_G_NONE, .a = ", out);
+        emit_ref_term(out, p->atom, p->level, locals);
+        fputs("}}", out);
+    } else {
+        die("tcalc-paper rule %s: reference plan needs an implementation for this premise", locals->label);
+    }
+}
+
+static void emit_ref_families(FILE *out, const int *families, int count, int goal, int scope) {
+    if (!count) return;
+    fprintf(out, "    static const uint32_t families_%d_%d[] = {", goal, scope);
+    for (int i = 0; i < count; ++i) fprintf(out, "%s%d", i ? ", " : "", families[i]);
+    fputs("};\n", out);
+}
+
+static void emit_ref_goal(FILE *out, TPProg *P, const TPPremise *p, RefLocals *locals, int ordinal) {
+    if (p->kind == FP_EMPTY) {
+        emit_ref_families(out, p->call.families, p->call.nfamilies, ordinal, 0);
+        fprintf(out, "    goals[%d] = (tc_call_goal){.kind = TC_CALL_EMPTY", ordinal);
+        if (p->call.nfamilies)
+            fprintf(out, ", .as.empty = {families_%d_0, %d}", ordinal, p->call.nfamilies);
+        fputs("};\n", out);
+        return;
+    }
+    fprintf(out, "    goals[%d] = (tc_call_goal)", ordinal);
+    emit_ref_premise(out, P, p, locals);
+    fputs(";\n", out);
+    if (p->kind != FP_CALL || !p->call.nscopes) return;
+    const char *field = p->call.kind == TC_PREMISE_EACH ? "each" : "call";
+    fprintf(out, "    tc_scope *scope%d = calloc(%d, sizeof *scope%d);\n"
+                 "    if (!scope%d) abort();\n"
+                 "    goals[%d].as.%s.scope = scope%d;\n"
+                 "    goals[%d].as.%s.nscope = %d;\n",
+            ordinal, p->call.nscopes, ordinal, ordinal,
+            ordinal, field, ordinal, ordinal, field, p->call.nscopes);
+    for (int i = 0; i < p->call.nscopes; ++i) {
+        const TcContextChange *scope = &p->call.scopes[i];
+        if (scope->predicate) {
+            const TPMode *mode = tp_get_mode(P, scope->predicate);
+            fprintf(out, "    scope%d[%d] = (tc_scope){.kind = TC_SCOPE_WITH, .with = {%d, %d, ",
+                    ordinal, i, scope->family, (int)(mode - P->modes));
+            emit_ref_tuple(out, scope->inputs, scope->ninputs, scope->level, locals);
+            fputs(", ", out);
+            emit_ref_tuple(out, scope->outputs, scope->noutputs, scope->level, locals);
+            fputs("}};\n", out);
+        } else {
+            emit_ref_families(out, scope->families, scope->nfamilies, ordinal, i);
+            fprintf(out, "    scope%d[%d] = (tc_scope){.kind = TC_SCOPE_RESET", ordinal, i);
+            if (scope->nfamilies)
+                fprintf(out, ", .families = families_%d_%d, .nfamilies = %d", ordinal, i, scope->nfamilies);
+            fputs("};\n", out);
+        }
+    }
+}
+
+static void emit_paper_reference(TPProg *P, const char *path) {
+    char *text = NULL;
+    size_t length = 0;
+    FILE *out = open_memstream(&text, &length);
+    if (!out) die("tcalc-paper: open_memstream failed");
+    fputs("/* Generated by rulec --tcalc-paper --emit-reference. */\n"
+          "#include \"tcalc_calls.h\"\n#include \"tcalc_engine.h\"\n"
+          "#include <stdlib.h>\n#include <string.h>\n\n", out);
+    fprintf(out, "tc_call_rule *%sreference(tr_ctx *ctx, size_t *count) {\n", P->prefix);
+    fputs("  (void)ctx;\n", out);
+    int total = P->nrules;
+    for (int i = 0; i < P->nmodes; i++) if (P->modes[i].via_strat) total++;
+    fprintf(out, "  *count = %d;\n  tc_call_rule *rules = calloc(*count + 1, sizeof *rules);\n"
+                 "  if (!rules) abort();\n", total);
+    Map commands = {0};
+    const char **command_names = NULL;
+    int ncommands = 0, command_cap = 0;
+    for (int i = 0; i < P->nrules; i++) {
+        const TPRule *rule = &P->rules[i];
+        TcPremisedRule plan = {0};
+        TPPremises premises = prepare_rule(P, rule, &plan, true);
+        RefLocals locals = {.binder = P->binder, .label = rule->name, .native_fv = !tp_get_ctor(P, "fv")};
+        fprintf(out, "  {\n    tc_call_rule *rule = &rules[%d];\n", i);
+        int extra = 0;
+        if (rule->is_admit) {
+            if (!premises.nhr) die("tcalc-paper rule %s: admission requires a command read", locals.label);
+            const Sx *command = premises.head_reads[0];
+            const char *name = command->v[0]->s;
+            int j = map_get(&commands, name);
+            if (j < 0) {
+                j = ncommands;
+                map_put(&commands, name, j);
+                VEC_PUSH(command_names, ncommands, command_cap, name);
+            }
+            fprintf(out, "    rule->admission = true;\n    rule->ntakes = %d;\n", plan.ntakes);
+            fprintf(out, "    rule->judgment = %d;\n    rule->input = ", P->nmodes + j);
+            emit_ref_tuple(out, &command->v[1], command->n - 1, 0, &locals);
+            extra = premises.ntakes + premises.nhr - 1;
+        } else {
+            const TPMode *mode = tp_get_mode(P, plan.conclusion.predicate);
+            fprintf(out, "    rule->judgment = %d;\n    rule->input = ", (int)(mode - P->modes));
+            emit_ref_tuple(out, plan.conclusion.inputs, plan.conclusion.ninputs, 0, &locals);
+        }
+        fputs(";\n", out);
+        if (extra || premises.n) {
+            fprintf(out, "    rule->ngoals = %d;\n    tc_call_goal *goals = malloc(sizeof *goals * rule->ngoals);\n"
+                         "    if (!goals) abort();\n    rule->goals = goals;\n", extra + premises.n);
+            for (int j = 0; j < extra; j++) {
+                Sx *atom = j < premises.ntakes ? premises.takes[j] : premises.head_reads[1 + j - premises.ntakes];
+                TPPremise read = {.kind = FP_STORE_READ, .atom = atom};
+                fprintf(out, "    goals[%d] = (tc_call_goal)", j);
+                emit_ref_premise(out, P, &read, &locals);
+                fputs(";\n", out);
+            }
+            for (int j = 0; j < premises.n; j++)
+                emit_ref_goal(out, P, &premises.p[j], &locals, extra + j);
+        }
+        fputs("    rule->output = ", out);
+        if (rule->is_admit) emit_ref_tuple(out, plan.makes, plan.nmakes, 0, &locals);
+        else emit_ref_tuple(out, plan.conclusion.outputs, plan.conclusion.noutputs, 0, &locals);
+        fprintf(out, ";\n    rule->locals = %d;\n    rule->fresh = %d;\n", locals.nlocals, premises.fresh);
+        if (premises.fresh && locals.nlocals) {
+            fputs("    static const uint32_t levels[] = {", out);
+            for (int j = 0; j < locals.nlocals; j++) fprintf(out, "%s%d", j ? ", " : "", locals.levels[j]);
+            fputs("};\n    rule->local_depths = levels;\n", out);
+        }
+        if (locals.nname_slots) {
+            int prior = extra + premises.n;
+            fprintf(out, "    rule->ngoals = %d;\n"
+                         "    tc_call_goal *typed = realloc((void *)rule->goals, sizeof *typed * rule->ngoals);\n"
+                         "    if (!typed) abort();\n    rule->goals = typed;\n", prior + locals.nname_slots);
+            for (int j = 0; j < locals.nname_slots; j++)
+                fprintf(out, "    typed[%d] = (tc_call_goal){.kind = TC_CALL_TERM_KIND, "
+                             ".as.shape = {TR_NAME, tr_local(ctx, %du)}};\n", prior + j, locals.name_slots[j]);
+        }
+        fputs("  }\n", out);
+        free(locals.levels);
+        free(locals.name_slots);
+        free(premises.p);
+    }
+    int next = P->nrules;
+    for (int i = 0; i < P->nmodes; i++) {
+        const TPMode *mode = &P->modes[i];
+        if (!mode->via_strat) continue;
+        fprintf(out, "  {\n    tc_call_rule *rule = &rules[%d];\n", next++);
+        fprintf(out, "    rule->judgment = %d;\n    rule->locals = %d;\n"
+                     "    rule->input = tr_app(ctx, tr_symbol(ctx, \"arguments\", %d), ",
+                i, mode->in_arity + mode->out_arity, mode->in_arity);
+        if (!mode->in_arity) fputs("NULL", out);
+        else {
+            fputs("(tr_term[]){", out);
+            for (int j = 0; j < mode->in_arity; j++) fprintf(out, "%str_local(ctx, %d)", j ? ", " : "", j);
+            fputc('}', out);
+        }
+        fprintf(out, ");\n    rule->output = tr_app(ctx, tr_symbol(ctx, \"arguments\", %d), ", mode->out_arity);
+        if (!mode->out_arity) fputs("NULL", out);
+        else {
+            fputs("(tr_term[]){", out);
+            for (int j = 0; j < mode->out_arity; j++)
+                fprintf(out, "%str_local(ctx, %d)", j ? ", " : "", mode->in_arity + j);
+            fputc('}', out);
+        }
+        fputs(");\n    rule->ngoals = 1;\n    tc_call_goal *goal = malloc(sizeof *goal);\n"
+              "    if (!goal) abort();\n    rule->goals = goal;\n"
+              "    *goal = (tc_call_goal){.kind = TC_CALL_COMPUTE, .as.compute = {", out);
+        fput_cstring(out, mode->via_strat);
+        fputs(", rule->input, rule->output}};\n  }\n", out);
+    }
+    fputs("  return rules;\n}\n\n", out);
+    if (P->nfamilies) {
+        fprintf(out, "void %sreference_free(tc_call_rule *rules, size_t count) {\n", P->prefix);
+        fputs("  for (size_t i = 0; i < count; ++i) {\n"
+              "    for (size_t j = 0; j < rules[i].ngoals; ++j)\n"
+              "      if (rules[i].goals[j].kind == TC_CALL_PREMISE)\n"
+              "        free((void *)rules[i].goals[j].as.call.scope);\n", out);
+        if (P->ncarriers)
+            fputs("      else if (rules[i].goals[j].kind == TC_CALL_EACH)\n"
+                  "        free((void *)rules[i].goals[j].as.each.scope);\n", out);
+        fputs("    free((void *)rules[i].goals);\n"
+              "  }\n"
+              "  free(rules);\n"
+              "}\n\n", out);
+    }
+    fprintf(out, "int %sreference_judgment(const char *name) {\n", P->prefix);
+    fputs("  (void)name;\n", out);
+    for (int i = 0; i < P->nmodes; i++) {
+        fputs("  if (!strcmp(name, ", out);
+        fput_cstring(out, P->modes[i].pred);
+        fprintf(out, ")) return %d;\n", i);
+    }
+    for (int i = 0; i < ncommands; i++) {
+        fputs("  if (!strcmp(name, ", out);
+        fput_cstring(out, command_names[i]);
+        fprintf(out, ")) return %d;\n", P->nmodes + i);
+    }
+    free(command_names);
+    fputs("  return -1;\n}\n", out);
+    if (fclose(out) != 0) die("tcalc-paper: cannot finalize reference plan");
+    write_string_file(path, text, length);
+    free(text);
+}
+
+static void emit_paper_bindings(TPProg *P, FILE *bo, const char *source,
+                                bool has_wh, bool has_lc, bool has_eta,
+                                const char *uf_pred, bool legacy_close, bool pack_collections) {
+    fprintf(bo, "; Bindings generated generically by rulec --tcalc-paper from %s\n", source);
+    fprintf(bo, "(prefix \"%s\")\n(unary \"z\" \"s\")\n", P->prefix);
+    if (legacy_close) fputs("(bvar-pred \"is-bvar\")\n", bo);
+    if (pack_collections && P->ncollections) {
+        fprintf(bo, "(data-head \"%s\" 2)\n(data-head \"%s\" 0)\n", collection_cell, collection_end);
+        for (int i = 0; i < P->nctors; i++) {
+            if (!P->ctors[i].collection) continue;
+            fputs("(data-head ", bo);
+            tp_print_sx(bo, &(Sx){.k = SX_STR, .s = P->ctors[i].name});
+            fputs(" 1)\n", bo);
+        }
+    }
+    for (int i = 0; i < P->nmaps; i++)
+        fprintf(bo, "(store-map \"%s\"%s)\n", P->maps[i].name, P->maps[i].epoch_on_take ? " epoch-on-take" : "");
+    for (int i = 0; i < P->nrels; i++)
+        fprintf(bo, "(rel-set \"%s\")\n", P->rels[i]);
+    for (int i = 0; i < P->nhrels; i++) {
+        const TPHostRel *host = &P->hrels[i];
+        if (host->outputs)
+            fprintf(bo, "(host-rel \"%s\" %d %d)\n", host->name, host->arity - host->outputs, host->outputs);
+        else fprintf(bo, "(host-rel \"%s\" %d)\n", host->name, host->arity);
+    }
+    if (uf_pred) fprintf(bo, "(forward \"%s\" 3)\n", uf_pred);
+    for (int i = 0; i < P->ncols; i++)
+        fprintf(bo, "(collect \"%s\" %d%s)\n", P->cols[i].pred, P->cols[i].arity, P->cols[i].exported ? " export" : "");
+    for (int i = 0; i < P->nclosures; i++)
+        fprintf(bo, "(closure \"%s\" \"%s\" \"%s\")\n", P->closures[i].rule, P->closures[i].edge_pred, P->closures[i].dst_rel);
+    if (P->state_tok_pred)
+        fprintf(bo, "(state-token \"%s\" %d)\n", P->state_tok_pred, P->state_tok_arity);
+    for (int i = 0; i < P->nignore_makes; i++)
+        fprintf(bo, "(ignore-make \"%s\")\n", P->ignore_makes[i]);
+    /* Admission actions inferred from first (read (cmd ...)) of each admit rule. */
+    for (int i = 0; i < P->nrules; i++) {
+        const TPRule *R = &P->rules[i];
+        if (!R->is_admit) continue;
+        for (int j = 0; j < R->nprems; j++) {
+            if (tp_head(R->prems[j], "read") && R->prems[j]->n >= 2 && R->prems[j]->v[1]->k == SX_LIST) {
+                const Sx *cmd = R->prems[j]->v[1];
+                fprintf(bo, "(action \"%s\" %d)\n", cmd->v[0]->s, cmd->n - 1);
+                break;
+            }
+        }
+    }
+    if (has_wh) {
+        fputs("(func \"at\" \"ended\" 2 1 dup-init)\n", bo);
+        for (int m = 0; m < P->nmodes; m++) {
+            if (P->modes[m].via_strat) {
+                int si = map_get(&P->strat_map, P->modes[m].via_strat);
+                if (si >= 0 && !P->strats[si].is_lazy_cmp) {
+                    fprintf(bo, "(state \"wh-watch\" 2 \"val-%s\")\n", P->modes[m].pred);
+                }
+            }
+        }
+    }
+    if (has_lc) {
+        if (has_eta) {
+            fputs("(func \"whole\" \"wholeres\" 2 1)\n", bo);
+            fputs("(state \"whole-go\" 4 \"wholeres\")\n", bo);
+        }
+        fputs("(func \"compare\" \"compared\" 2 1 export)\n", bo);
+        fputs("(state \"wait\" 4 \"compared\")\n", bo);
+        fputs("(state \"wait-left\" 4 \"compared\")\n", bo);
+        fputs("(state \"wait-right\" 4 \"compared\")\n", bo);
+        fputs("(state \"meet\" 4 \"compared\")\n", bo);
+        fputs("(state \"pairs\" 3 \"compared\")\n", bo);
+        fputs("(state \"spine\" 7 \"compared\")\n", bo);
+        fputs("(state \"along\" 8 \"compared\")\n", bo);
+        fputs("(state \"differ\" 5 \"compared\")\n", bo);
+    }
+    if (legacy_close) {
+        fputs("(func \"ask-lift\" \"val-lift\" 1 1)\n", bo);
+        fputs("(state \"lifted-wrap\" 2 \"val-lift\")\n", bo);
+        fputs("(func \"ask-abs\" \"val-abs\" 3 1)\n", bo);
+    }
+    for (int m = 0; m < P->nmodes; m++) {
+        const TPMode *M = &P->modes[m];
+        char ask_nm[128], ans_nm[128];
+        tp_emit_ask_ans_names(M->pred, ask_nm, sizeof ask_nm, ans_nm, sizeof ans_nm, M->out_arity);
+        int ia = M->in_arity + (M->uses_fresh ? 1 : 0);
+        fprintf(bo, "(func \"%s\" \"%s\" %d %d%s)\n", ask_nm, ans_nm, ia, M->out_arity, M->exported ? " export" : "");
+        if (M->nondet) fprintf(bo, "(nondet \"%s\")\n", ask_nm);
+        for (int i = 0; i < P->nfamilies; ++i) {
+            if (strcmp(M->pred, P->families[i].predicate)) continue;
+            fprintf(bo, "(assumed \"%s\" %d)\n", ask_nm, M->uses_fresh ? 1 : 0);
+            break;
+        }
+    }
+    for (int m = 0; m < P->nmodes; m++) {
+        const TPMode *M = &P->modes[m];
+        if (M->memo_size <= 0) continue;
+        char ask_nm[128], ans_nm[128];
+        tp_emit_ask_ans_names(M->pred, ask_nm, sizeof ask_nm, ans_nm, sizeof ans_nm, M->out_arity);
+        if (M->via_strat) {
+            int si = map_get(&P->strat_map, M->via_strat);
+            if (si >= 0 && P->strats[si].is_lazy_cmp) {
+                fprintf(bo, "(memo \"compare\" %d %s)\n", M->memo_size, M->memo_epoch ? "epoch" : "pure");
+                continue;
+            }
+        }
+        fprintf(bo, "(memo \"%s\" %d %s)\n", ask_nm, M->memo_size, M->memo_epoch ? "epoch" : "pure");
+    }
+}
+
 void compile_tcalc_paper(const char *input_path, const char *emit_flat_tcalc,
                          const char *emit_bindings, const char *emit_c_path,
-                         const char *emit_h_path, const char *binder_rt_inc) {
+                         const char *emit_h_path, const char *binder_rt_inc,
+                         const char *emit_reference_path, const char *emit_call_schedule,
+                         bool discard_step_outputs, const char *split_command_input) {
     TPProg P = {0};
     P.binder = xstrdup("lam");
     P.store_mode = xstrdup("set");
@@ -1980,6 +3198,9 @@ void compile_tcalc_paper(const char *input_path, const char *emit_flat_tcalc,
     for (;;) {
         Sx *x = tp_sx_read(&p);
         if (!x) break;
+        if (discard_step_outputs && identifier_uses(x, "step-out"))
+            die("tcalc-paper: cannot discard admission outputs while the input uses step-out");
+        if (x->k == SX_SYM && strcmp(x->s, ",") == 0) die("tcalc-paper: `,` is the tuple marker, not a symbol");
         if (tp_head(x, "store") && x->n == 2) {
             P.store_mode = xstrdup(sx_atom(x->v[1], "store"));
         } else if (tp_head(x, "native-binder") && x->n == 2) {
@@ -2022,8 +3243,16 @@ void compile_tcalc_paper(const char *input_path, const char *emit_flat_tcalc,
         } else if (tp_head(x, "rel-set") && x->n == 2) {
             char *nm = xstrdup(sx_atom(x->v[1], "rel-set"));
             VEC_PUSH(P.rels, P.nrels, P.relcap, nm);
-        } else if (tp_head(x, "host-rel") && x->n == 3) {
-            TPHostRel h = {xstrdup(sx_atom(x->v[1], "host-rel")), atoi(sx_atom(x->v[2], "arity"))};
+        } else if (tp_head(x, "host-rel") && (x->n == 3 || x->n == 4)) {
+            TPHostRel h = {.name = xstrdup(sx_atom(x->v[1], "host-rel"))};
+            if (x->n == 3) h.arity = atoi(sx_atom(x->v[2], "arity"));
+            else {
+                if (!tp_head(x->v[2], "in") || !tp_head(x->v[3], "out"))
+                    die("tcalc-paper: %s requires (in ...) and (out ...)", h.name);
+                h.outputs = x->v[3]->n - 1;
+                h.arity = x->v[2]->n - 1 + h.outputs;
+                if (h.outputs > UINT8_MAX) die("tcalc-paper: %s has too many host outputs", h.name);
+            }
             map_put(&P.hrel_map, h.name, P.nhrels);
             VEC_PUSH(P.hrels, P.nhrels, P.hrelcap, h);
         } else if (tp_head(x, "state-token") && x->n == 3) {
@@ -2083,15 +3312,75 @@ void compile_tcalc_paper(const char *input_path, const char *emit_flat_tcalc,
             parse_strategy(&P, x);
         } else if (tp_head(x, "mode")) {
             parse_mode(&P, x);
+        } else if (tp_head(x, "family") && x->n == 3) {
+            TPFamily family = {sx_atom(x->v[1], "family"), sx_atom(x->v[2], "family judgment")};
+            if (map_get(&P.family_map, family.name) >= 0)
+                die("tcalc-paper: duplicate family %s", family.name);
+            map_put(&P.family_map, family.name, P.nfamilies);
+            VEC_PUSH(P.families, P.nfamilies, P.family_cap, family);
+        } else if (tp_head(x, "induction") && x->n == 6) {
+            TPInduction induction = {sx_atom(x->v[1], "inductive sort"), sx_atom(x->v[2], "induction judgment"),
+                sx_atom(x->v[3], "case judgment"), sx_atom(x->v[4], "variable family"),
+                sx_atom(x->v[5], "hypothesis family")};
+            VEC_PUSH(P.inductions, P.ninductions, P.induction_cap, induction);
+        } else if (tp_head(x, "congruence") && x->n == 3) {
+            TPCongruence congruence = {sx_atom(x->v[1], "congruence judgment"), sx_atom(x->v[2], "congruence sort")};
+            VEC_PUSH(P.congruences, P.ncongruences, P.congruence_cap, congruence);
         } else {
             die("tcalc-paper: unrecognized top-level form");
         }
     }
     free(src);
 
+    const TPCtor *binder = tp_get_ctor(&P, P.binder);
+    if (binder && binder->collection)
+        die("tcalc-paper: collection %s collides with the native binder", binder->name);
+    for (int i = 0; i < P.ncarriers; i++) {
+        const TcEachCarrier *carrier = &P.carriers[i];
+        const TPCtor *head = tp_get_ctor(&P, carrier->head);
+        if (carrier->kind == TC_EACH_SPINE) {
+            const TPCtor *end = tp_get_ctor(&P, carrier->nil);
+            if (!head || head->arity != 2 || !end || end->arity != 0)
+                die("tcalc-paper: spine carrier needs declarations for %s/2 and %s/0", carrier->head, carrier->nil);
+        } else if (!head || !head->collection) {
+            die("tcalc-paper: carrier %s needs a collection declaration", carrier->head);
+        }
+    }
+    allow_assumptions(&P);
+    if (P.ninductions || P.ncongruences)
+        for (int i = 0; i < P.nctors; ++i)
+            if (tp_get_ctor(&P, P.ctors[i].name) != &P.ctors[i])
+                die("tcalc-paper: duplicate signature head %s in a derived rule family", P.ctors[i].name);
+    expand_inductions(&P);
+    expand_congruences(&P);
+    if (P.nfamilies && emit_flat_tcalc)
+        die("tcalc-paper: family contexts require the paper call plan");
     rewrite_store_sets(&P);
-    apply_admit_steps(&P);
+    if (split_command_input) {
+        propagate_fresh(&P);
+        split_command_inputs(&P, split_command_input);
+    }
+    apply_admit_steps(&P, discard_step_outputs);
+    const int authored_rules = P.nrules;
+    if (P.ncarriers)
+        for (int i = 0; i < authored_rules; i++)
+            for (int j = 0; j < P.rules[i].nprems; j++)
+                lower_each_reads(&P, P.rules[i].prems[j]);
+    if (P.has_each && emit_flat_tcalc)
+        die("tcalc-paper: each uses the direct paper call plan");
     propagate_fresh(&P);
+    bool check_memo = false;
+    for (int i = 0; i < P.nmodes; ++i) check_memo |= P.modes[i].memo_size != 0;
+    int reference_gen_id = P.gen_id;
+    bool reference_needs_abs = P.needs_abs;
+    if (emit_reference_path && !check_memo) {
+        int prior = P.gen_id;
+        bool needs_abs = P.needs_abs;
+        emit_paper_reference(&P, emit_reference_path);
+        P.gen_id = prior;
+        P.needs_abs = needs_abs;
+    }
+    if (emit_reference_path && !check_memo && !emit_c_path && !emit_bindings && !emit_flat_tcalc) return;
 
     /* Emit flat .tcalc into memory first (atomic output on refusal). */
     char *fbuf = NULL; size_t flen = 0;
@@ -2126,12 +3415,19 @@ void compile_tcalc_paper(const char *input_path, const char *emit_flat_tcalc,
         }
     }
 
-    /* Emit lowered infer & admit rules into a separate buffer first so P.needs_abs is known. */
-    char *rbuf = NULL; size_t rlen = 0;
-    FILE *ro = open_memstream(&rbuf, &rlen);
+    TcPremisedRule *plans = P.nrules ? xmalloc((size_t)P.nrules * sizeof(*plans)) : NULL;
+    TPPremises *premises = P.nrules ? xmalloc((size_t)P.nrules * sizeof(*premises)) : NULL;
+    for (int i = 0; i < P.nrules; i++) {
+        plans[i] = (TcPremisedRule){0};
+        premises[i] = prepare_rule(&P, &P.rules[i], &plans[i], false);
+    }
+
+    fclose(fo);
+
+    char *raw = NULL;
+    size_t raw_len = 0;
+    FILE *ro = open_memstream(&raw, &raw_len);
     if (!ro) die("tcalc-paper: open_memstream failed");
-    fputs("\n; ---- Lowered inference & admission rules ----\n", ro);
-    for (int i = 0; i < P.nrules; i++) lower_rule(&P, ro, &P.rules[i]);
     if (P.nraw > 0) {
         fputs("\n; ---- Authored flat rules (collectors / closures) ----\n", ro);
         for (int i = 0; i < P.nraw; i++) {
@@ -2142,126 +3438,61 @@ void compile_tcalc_paper(const char *input_path, const char *emit_flat_tcalc,
     }
     fclose(ro);
 
-    if (P.needs_abs) emit_generic_abstract_rules(&P, fo);
-    fwrite(rbuf, 1, rlen, fo);
-    free(rbuf);
-    fclose(fo);
-
-    /* Emit matching .bindings file into memory. */
-    char *bbuf = NULL; size_t blen = 0;
-    FILE *bo = open_memstream(&bbuf, &blen);
-    if (!bo) die("tcalc-paper: open_memstream failed");
-    fprintf(bo, "; Bindings generated generically by rulec --tcalc-paper from %s\n", bn ? bn + 1 : input_path);
-    fprintf(bo, "(prefix \"%s\")\n(unary \"z\" \"s\")\n", P.prefix);
-    if (P.needs_abs) fputs("(bvar-pred \"is-bvar\")\n", bo);
-    for (int i = 0; i < P.nmaps; i++)
-        fprintf(bo, "(store-map \"%s\"%s)\n", P.maps[i].name, P.maps[i].epoch_on_take ? " epoch-on-take" : "");
-    for (int i = 0; i < P.nrels; i++)
-        fprintf(bo, "(rel-set \"%s\")\n", P.rels[i]);
-    for (int i = 0; i < P.nhrels; i++)
-        fprintf(bo, "(host-rel \"%s\" %d)\n", P.hrels[i].name, P.hrels[i].arity);
-    if (uf_pred) fprintf(bo, "(forward \"%s\" 3)\n", uf_pred);
-    for (int i = 0; i < P.ncols; i++)
-        fprintf(bo, "(collect \"%s\" %d%s)\n", P.cols[i].pred, P.cols[i].arity, P.cols[i].exported ? " export" : "");
-    for (int i = 0; i < P.nclosures; i++)
-        fprintf(bo, "(closure \"%s\" \"%s\" \"%s\")\n", P.closures[i].rule, P.closures[i].edge_pred, P.closures[i].dst_rel);
-    if (P.state_tok_pred)
-        fprintf(bo, "(state-token \"%s\" %d)\n", P.state_tok_pred, P.state_tok_arity);
-    for (int i = 0; i < P.nignore_makes; i++)
-        fprintf(bo, "(ignore-make \"%s\")\n", P.ignore_makes[i]);
-    /* Admission actions inferred from first (read (cmd ...)) of each admit rule. */
-    for (int i = 0; i < P.nrules; i++) {
-        const TPRule *R = &P.rules[i];
-        if (!R->is_admit) continue;
-        for (int j = 0; j < R->nprems; j++) {
-            if (tp_head(R->prems[j], "read") && R->prems[j]->n >= 2 && R->prems[j]->v[1]->k == SX_LIST) {
-                const Sx *cmd = R->prems[j]->v[1];
-                fprintf(bo, "(action \"%s\" %d)\n", cmd->v[0]->s, cmd->n - 1);
-                break;
-            }
-        }
+    int n_authored = P.nrws + P.neqs + n_infer + n_admit + P.nraw + P.ninductions + P.ncongruences;
+    if (emit_c_path || check_memo) {
+        char *bbuf = NULL;
+        size_t blen = 0;
+        FILE *bindings = open_memstream(&bbuf, &blen);
+        if (!bindings) die("tcalc-paper: open_memstream failed");
+        emit_paper_bindings(&P, bindings, bn ? bn + 1 : input_path, has_wh, has_lc, has_eta, uf_pred, false, true);
+        fclose(bindings);
+        TcPremisedRule *native_plans = pack_collection_plans(&P, plans);
+        char *native_helpers = pack_collection_helpers(&P, fbuf);
+        char *native_store = pack_collection_helpers(&P, raw);
+        compile_tcalc_premises(input_path, P.binder, native_plans, P.nrules, native_helpers, native_store, bbuf,
+                               emit_c_path, emit_h_path, binder_rt_inc, emit_call_schedule);
+        if (native_helpers != fbuf) free(native_helpers);
+        if (native_store != raw) free(native_store);
+        if (native_plans != plans) free(native_plans);
+        free(bbuf);
+        if (emit_c_path)
+            fprintf(stderr, "rulec --tcalc-paper: %d authored rules, %d strategies, %d direct inference/admission plans\n",
+                    n_authored, P.nstrats, P.nrules);
     }
-    if (has_wh) {
-        fputs("(func \"at\" \"ended\" 2 1 dup-init)\n", bo);
-        for (int m = 0; m < P.nmodes; m++) {
-            if (P.modes[m].via_strat) {
-                int si = map_get(&P.strat_map, P.modes[m].via_strat);
-                if (si >= 0 && !P.strats[si].is_lazy_cmp) {
-                    fprintf(bo, "(state \"wh-watch\" 2 \"val-%s\")\n", P.modes[m].pred);
-                }
-            }
-        }
+    if (emit_reference_path && check_memo) {
+        int prior = P.gen_id;
+        bool needs_abs = P.needs_abs;
+        P.gen_id = reference_gen_id;
+        P.needs_abs = reference_needs_abs;
+        emit_paper_reference(&P, emit_reference_path);
+        P.gen_id = prior;
+        P.needs_abs = needs_abs;
     }
-    if (has_lc) {
-        if (has_eta) {
-            fputs("(func \"whole\" \"wholeres\" 2 1)\n", bo);
-            fputs("(state \"whole-go\" 4 \"wholeres\")\n", bo);
-        }
-        fputs("(func \"compare\" \"compared\" 2 1 export)\n", bo);
-        fputs("(state \"wait\" 4 \"compared\")\n", bo);
-        fputs("(state \"wait-left\" 4 \"compared\")\n", bo);
-        fputs("(state \"wait-right\" 4 \"compared\")\n", bo);
-        fputs("(state \"meet\" 4 \"compared\")\n", bo);
-        fputs("(state \"pairs\" 3 \"compared\")\n", bo);
-        fputs("(state \"spine\" 7 \"compared\")\n", bo);
-        fputs("(state \"along\" 8 \"compared\")\n", bo);
-        fputs("(state \"differ\" 5 \"compared\")\n", bo);
+    if (emit_bindings) {
+        FILE *bindings = fopen(emit_bindings, "w");
+        if (!bindings) die("tcalc-paper: cannot open %s", emit_bindings);
+        emit_paper_bindings(&P, bindings, bn ? bn + 1 : input_path, has_wh, has_lc, has_eta, uf_pred, P.needs_abs, false);
+        if (fclose(bindings) != 0) die("tcalc-paper: failed writing %s", emit_bindings);
     }
-    if (P.needs_abs) {
-        fputs("(func \"ask-lift\" \"val-lift\" 1 1)\n", bo);
-        fputs("(state \"lifted-wrap\" 2 \"val-lift\")\n", bo);
-        fputs("(func \"ask-abs\" \"val-abs\" 3 1)\n", bo);
-    }
-    for (int m = 0; m < P.nmodes; m++) {
-        const TPMode *M = &P.modes[m];
-        char ask_nm[128], ans_nm[128];
-        tp_emit_ask_ans_names(M->pred, ask_nm, sizeof ask_nm, ans_nm, sizeof ans_nm, M->out_arity);
-        int ia = M->in_arity + (M->uses_fresh ? 1 : 0);
-        fprintf(bo, "(func \"%s\" \"%s\" %d %d%s)\n", ask_nm, ans_nm, ia, M->out_arity, M->exported ? " export" : "");
-    }
-    for (int m = 0; m < P.nmodes; m++) {
-        const TPMode *M = &P.modes[m];
-        if (M->memo_size <= 0) continue;
-        char ask_nm[128], ans_nm[128];
-        tp_emit_ask_ans_names(M->pred, ask_nm, sizeof ask_nm, ans_nm, sizeof ans_nm, M->out_arity);
-        if (M->via_strat) {
-            int si = map_get(&P.strat_map, M->via_strat);
-            if (si >= 0 && P.strats[si].is_lazy_cmp) {
-                fprintf(bo, "(memo \"compare\" %d %s)\n", M->memo_size, M->memo_epoch ? "epoch" : "pure");
-                continue;
-            }
-        }
-        fprintf(bo, "(memo \"%s\" %d %s)\n", ask_nm, M->memo_size, M->memo_epoch ? "epoch" : "pure");
-    }
-    fclose(bo);
-
-    int n_authored = P.nrws + P.neqs + n_infer + n_admit + P.nraw;
-    fprintf(stderr, "rulec --tcalc-paper: %d authored rules (%d rewrites, %d equations, %d infer, %d admit, %d flat) + %d strategies -> %d flat tcalc rules\n",
-            n_authored, P.nrws, P.neqs, n_infer, n_admit, P.nraw, P.nstrats, P.emitted_flat_rules);
-
-    char tmp_flat[256] = {0}, tmp_bind[256] = {0};
-    const char *flat_path = emit_flat_tcalc;
-    const char *bind_path = emit_bindings;
-    if (emit_flat_tcalc) write_string_file(emit_flat_tcalc, fbuf, flen);
-    if (emit_bindings) write_string_file(emit_bindings, bbuf, blen);
-
-    if (emit_c_path) {
-        if (!flat_path) {
-            snprintf(tmp_flat, sizeof tmp_flat, "%s.flat.tcalc", emit_c_path);
-            write_string_file(tmp_flat, fbuf, flen);
-            flat_path = tmp_flat;
-        }
-        if (!bind_path) {
-            snprintf(tmp_bind, sizeof tmp_bind, "%s.bindings", emit_c_path);
-            write_string_file(tmp_bind, bbuf, blen);
-            bind_path = tmp_bind;
-        }
-        const char *in_arr[1] = {flat_path};
-        compile_tcalc_binder(in_arr, 1, bind_path, emit_c_path, emit_h_path, binder_rt_inc);
-        if (tmp_flat[0]) remove(tmp_flat);
-        if (tmp_bind[0]) remove(tmp_bind);
+    if (emit_flat_tcalc) {
+        char *comparison = NULL;
+        size_t length = 0;
+        FILE *out = open_memstream(&comparison, &length);
+        if (!out) die("tcalc-paper: open_memstream failed");
+        fwrite(fbuf, 1, flen, out);
+        if (P.needs_abs) emit_generic_abstract_rules(&P, out);
+        fputs("\n; ---- Lowered inference & admission rules ----\n", out);
+        for (int i = 0; i < P.nrules; i++) print_demand_rule(&P, out, &plans[i], premises[i]);
+        fwrite(raw, 1, raw_len, out);
+        fclose(out);
+        write_string_file(emit_flat_tcalc, comparison, length);
+        free(comparison);
+        fprintf(stderr, "rulec --tcalc-paper: %d authored rules + %d strategies -> %d comparison rules\n",
+                n_authored, P.nstrats, P.emitted_flat_rules);
     }
 
+    free(premises);
+    free(plans);
+    free(raw);
     free(fbuf);
-    free(bbuf);
 }

@@ -540,7 +540,27 @@
                 ($other $other))))
            ($other $other)))))))
 
-(= (lang-internal:prepare
+; The checked program wire also selects optional native implementations of
+; the declared observation. The capture is retained through publication.
+(= (lang-internal:prepare $invocation $source $sink $capture $forest $read)
+   (case (lang-internal:select-native-execution $invocation $capture $read)
+     (((SourceExecutionStartedV1 $run)
+        (LangStepV1 (LangNativeExecutionV1 $run $sink $capture)))
+      (SourceExecutionDeclinedV1
+        (lang-internal:prepare-text $invocation $source $sink $capture $forest $read))
+      ($failure (lang-internal:diagnostic $source $failure)))))
+
+(= (lang-internal:select-native-execution
+     (LangInvocationV1 $owner (LangComponentsV1 $module $parser $compiler $compiler-data $execution))
+     $capture $read)
+   (case $capture
+     (((SourceInputViewV1 $view)
+        (langdef:start-source-execution $compiler (lang-internal:json-field $read "program") $view
+          (lang-internal:field $compiler-data "namespaceSeparator")
+          (lang-internal:field $execution "observation")))
+      ($other SourceExecutionDeclinedV1))))
+
+(= (lang-internal:prepare-text
      (LangInvocationV1 $owner (LangComponentsV1 $module $parser $compiler $compiler-data $execution))
      $source
      $sink
@@ -646,6 +666,10 @@
                    $_
                    (lang-internal:set-cursor $cursor (LangDoneV1 $outputs))
                    (LangCompleteV1 $outputs)))
+               ((LangNativeExecutionV1 $run $sink $capture)
+                 (if (== $budget 0)
+                   (LangPendingV1 $cursor)
+                   (lang-internal:work-native $cursor $state $run $sink $capture $budget)))
                ($other
                  (if
                    (== $budget 0)
@@ -663,6 +687,23 @@
                            (lang-internal:set-cursor $cursor (LangFailedV1 $state $failure))
                            $failure)))))))))
          ($other (LangArgumentErrorV1 ContinuationCursor $other))))))
+
+(= (lang-internal:work-native $cursor $state $run $sink $capture $budget)
+   (case (langdef:advance-source-execution $run $budget)
+     (((SourceExecutionPendingV1 $used) (LangPendingV1 $cursor))
+      ((SourceExecutionDoneV1 $used $reply)
+        (lang-internal:finish-native $cursor $state (- $budget $used)
+          (lang-internal:port-result (json:parse $reply) $sink $capture)))
+      ($failure (lang-internal:finish-native $cursor $state 0 $failure)))))
+
+(= (lang-internal:finish-native $cursor $state $allowance $transition)
+   (case $transition
+     (((LangStepV1 $next)
+        (let $_ (lang-internal:set-cursor $cursor $next)
+          (lang-internal:work $cursor $allowance)))
+      ($failure
+        (let $_ (lang-internal:set-cursor $cursor (LangFailedV1 $state $failure))
+          $failure)))))
 
 (= (lang-internal:unit $state)
    (case
@@ -775,6 +816,10 @@
            (SourceOccurrenceDistinctV1 (LangStepV1 (LangAdditionsV1 $output $mode $outputs $outputs)))
            ((SourceOccurrenceRefusedV1 $reason) (LangPublicationRefusedV1 $reason))
            ($other (LangPublicationRefusedV1 $other)))))
+      ((SourceInputViewV1 $view)
+        (if (== $consume ())
+          (LangStepV1 (LangAdditionsV1 $output $mode $additions $outputs))
+          (LangPublicationRefusedV1 (OccurrenceCaptureV1 $capture))))
       ($other (LangPublicationRefusedV1 (OccurrenceCaptureV1 $other))))))
 
 ; Each addition is one unit. A multiset addition adds one more occurrence,

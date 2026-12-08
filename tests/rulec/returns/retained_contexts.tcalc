@@ -1,0 +1,25 @@
+
+(family Local local-lookup)
+(mode local-lookup (in $x) (out $value))
+(mode scoped-pair (in $x) (out $first $second) nondet export)
+
+(infer scoped-pair
+  (with (Local $x First) (local-lookup $x $a))
+  (with (Local $x Second) (local-lookup $x $b))
+  --- (scoped-pair $x $a $b))
+(infer scope-cannot-leak
+  (with (Local $x First) (local-lookup $x $a))
+  (local-lookup $x $b)
+  --- (scoped-pair $x $a $b))
+
+(host-rel next-number (in $current) (out $next))
+(mode count-up (in) (out $n) nondet export)
+(infer count-seed --- (count-up 0))
+(infer count-seed-26 --- (count-up 26))
+(infer count-seed-27 --- (count-up 27))
+(infer count-seed-28 --- (count-up 28))
+(infer count-seed-29 --- (count-up 29))
+(infer count-seed-30 --- (count-up 30))
+(infer count-seed-31 --- (count-up 31))
+(infer count-seed-32 --- (count-up 32))
+(infer count-next (count-up $n) (next-number $n $m) --- (count-up $m))

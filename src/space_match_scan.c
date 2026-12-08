@@ -123,6 +123,20 @@ SpaceMatchCursorStatus space_match_scan_open(
     return SPACE_MATCH_CURSOR_READY;
 }
 
+SpaceMatchCursorStatus space_match_scan_open_snapshot(
+    SpaceMatchScan *scan, const SpaceHeadSnapshot *snapshot, const Atom *pattern,
+    CettaIndex first) {
+    space_match_scan_init_empty(scan);
+    if (!pattern || pattern->kind != ATOM_EXPR || !pattern->expr.len ||
+        pattern->expr.elems[0]->kind != ATOM_SYMBOL ||
+        !space_head_snapshot_scan(snapshot, pattern->expr.elems[0]->sym_id,
+                                  pattern->expr.len, first, &scan->cursor))
+        return SPACE_MATCH_CURSOR_DECLINED;
+    scan->universe = space_occurrence_cursor_universe(&scan->cursor);
+    scan->open = true;
+    return SPACE_MATCH_CURSOR_READY;
+}
+
 SpaceMatchCursorStatus space_match_scan_open_positions(
     SpaceMatchScan *scan, Space *space, CettaIndex *positions,
     CettaCount count) {

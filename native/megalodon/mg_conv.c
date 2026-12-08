@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "mg_core.h"
+#include "mg_comparison_view_v1.h"
 #include "mg_compiled_kernel.h"
 #include "mg_binder_kernel.h"
 #include "mg_paper_kernel.h"
@@ -427,7 +428,7 @@ static bool conv_rec(Conv *v, MgTm *a, MgTm *b) {
     return false;
 }
 
-MgStatus mg_conv(MgCheck *c, MgTm *a, MgTm *b, bool *equal) {
+static MgStatus conv_baseline(MgCheck *c, MgTm *a, MgTm *b, bool *equal) {
     *equal = false;
     if (c->status != MG_OK)
         return c->status;
@@ -457,6 +458,583 @@ MgStatus mg_conv(MgCheck *c, MgTm *a, MgTm *b, bool *equal) {
         return c->status;
     *equal = r;
     return MG_OK;
+}
+
+MgStatus mg_conv(MgCheck *c, MgTm *a, MgTm *b, bool *equal) {
+    MgAuthoredComparison *audit = c->env.theory->authored;
+    if (!audit) return conv_baseline(c, a, b, equal);
+    *equal = false;
+    if (c->status != MG_OK) return c->status;
+    if (a == b) {
+        *equal = true;
+        return MG_OK;
+    }
+
+    uint64_t allowance = UINT64_MAX;
+    if (c->budget && c->budget->work_limit) {
+        if (c->budget->work_used >= c->budget->work_limit)
+            return mg_fail(c, MG_EXHAUSTED, "authored comparison budget"), c->status;
+        allowance = c->budget->work_limit - c->budget->work_used;
+    }
+    ++audit->comparisons;
+    audit->open += a->fv || a->ftv || b->fv || b->ftv;
+    MgFootprint reads;
+    mg_footprint_init(&reads);
+    bool no_memory = false;
+    MgComparisonView source = {.env = c->env, .budget = c->budget,
+        .footprint = c->footprint ? &reads : NULL, .no_memory = &no_memory};
+    CettaRankedViewV1 view = mg_comparison_view(&source);
+    CettaRankedObservationV2 candidate = {0};
+    CettaRankedStatusV1 observed = audit->provider->observe(&view, "Tm",
+        (CettaRankedTermV1){a, MG_VIEW_TM}, (CettaRankedTermV1){b, MG_VIEW_TM},
+        allowance, false, &candidate);
+    if (candidate.observation.trace) audit->provider->release(candidate.observation.trace);
+    if (candidate.work_used > allowance) {
+        mg_fail(c, MG_MALFORMED, "authored comparison exceeded its reported allowance");
+    } else {
+        const uint64_t room = UINT64_MAX - audit->work;
+        audit->work += candidate.work_used < room ? candidate.work_used : room;
+        if (!mg_budget_charge(c->budget, candidate.work_used)) {
+            mg_fail(c, c->budget->stop, "authored comparison budget");
+        } else if (no_memory) {
+            mg_fail(c, MG_NOMEM, "authored comparison dependencies");
+        } else if (observed == CETTA_RANKED_UNAVAILABLE_V1) {
+            ++audit->deferred;
+        } else if (observed != CETTA_RANKED_READY_V1) {
+            mg_fail(c, mg_comparison_status(observed), "authored comparison");
+        }
+    }
+    MgStatus status = c->status;
+    if (status == MG_OK) status = conv_baseline(c, a, b, equal);
+    if (status == MG_OK && observed == CETTA_RANKED_READY_V1) {
+        if (*equal != candidate.observation.equal)
+            mg_fail(c, MG_REFUSED, "authored/reference conversion disagreement");
+        else if (c->footprint && !mg_footprint_union(c->footprint, &reads))
+            mg_fail(c, MG_NOMEM, "authored comparison dependencies");
+        else
+            ++audit->agreed;
+    }
+    mg_footprint_free(&reads);
+    return status == MG_OK ? c->status : status;
+}
+
+/* ConversionEvidence.fireRoot, with the original type fields retained. */
+static MgTm *conversion_fire_root(MgCheck *c, MgConversionRule rule, MgTm *term) {
+    switch (rule) {
+    case MG_CONV_BETA:
+        if (term->tag == MG_TM_AP && term->f->tag == MG_TM_LAM)
+            return mg_tm_instantiate(c, term->f->f, 0, term->x);
+        break;
+    case MG_CONV_TYPE_BETA:
+        if (term->tag == MG_TM_TAP && term->f->tag == MG_TM_TLAM)
+            return mg_tm_tinstantiate(c, term->f->f, 0, term->tp);
+        break;
+    case MG_CONV_ETA:
+        if (term->tag == MG_TM_LAM && term->f->tag == MG_TM_AP &&
+            term->f->x->tag == MG_TM_DB && term->f->x->n == 0 &&
+            !mg_tm_free_db(term->f->f, 0))
+            return mg_tm_shift(c, term->f->f, 0, -1);
+        break;
+    case MG_CONV_TYPE_ETA:
+        if (term->tag == MG_TM_TLAM && term->f->tag == MG_TM_TAP &&
+            term->f->tp->tag == MG_TP_VAR && term->f->tp->n == 0 &&
+            !mg_tm_free_tv(term->f->f, 0))
+            return mg_tm_tshift(c, term->f->f, 0, -1);
+        break;
+    case MG_CONV_UNFOLD: {
+        const MgDecl *definition = defined_head(c, term);
+        if (definition) return definition->def;
+        break;
+    }
+    }
+    return NULL;
+}
+
+typedef struct {
+    MgTmTag tag;
+    bool second;
+    size_t slot;
+    CettaRankedBinderV1 binder;
+} ConversionField;
+
+static const ConversionField conversion_fields[] = {
+    [MG_CONV_APP_FN]        = {MG_TM_AP, false, 0, CETTA_RANKED_NO_BINDER_V1},
+    [MG_CONV_APP_ARG]       = {MG_TM_AP, true,  1, CETTA_RANKED_NO_BINDER_V1},
+    [MG_CONV_LAM_BODY]      = {MG_TM_LAM, false, 1, CETTA_RANKED_TERM_BINDER_V1},
+    [MG_CONV_TYPE_APP_FN]   = {MG_TM_TAP, false, 0, CETTA_RANKED_NO_BINDER_V1},
+    [MG_CONV_TYPE_LAM_BODY] = {MG_TM_TLAM, false, 0, CETTA_RANKED_TYPE_BINDER_V1},
+    [MG_CONV_IMP_LEFT]      = {MG_TM_IMP, false, 0, CETTA_RANKED_NO_BINDER_V1},
+    [MG_CONV_IMP_RIGHT]     = {MG_TM_IMP, true,  1, CETTA_RANKED_NO_BINDER_V1},
+    [MG_CONV_ALL_BODY]      = {MG_TM_ALL, false, 1, CETTA_RANKED_TERM_BINDER_V1},
+    [MG_CONV_TYPE_ALL_BODY] = {MG_TM_TALL, false, 0, CETTA_RANKED_TYPE_BINDER_V1},
+};
+
+/* Compare the two contexts in place. At each field, its sibling and type
+ * annotation must agree. Only the redex itself is constructed by replay. */
+static bool conversion_fires(MgCheck *c, const MgConversionStep *step, MgTm *redex, MgTm *result) {
+    for (size_t i = 0; i < step->path_len; ++i) {
+        unsigned slot = step->path[i];
+        if (!live(c, 1) || slot >= sizeof conversion_fields / sizeof *conversion_fields) return false;
+        const ConversionField *field = &conversion_fields[slot];
+        if (redex->tag != field->tag || result->tag != field->tag ||
+            redex->tp != result->tp)
+            return false;
+        if (field->second) {
+            if (redex->f != result->f) return false;
+            redex = redex->x;
+            result = result->x;
+        } else {
+            if (redex->x != result->x) return false;
+            redex = redex->f;
+            result = result->f;
+        }
+    }
+    return live(c, 1) && conversion_fire_root(c, step->rule, redex) == result;
+}
+
+/* A receipt depends on the named declarations in its checked terms even
+ * when formation reuses a cached result or runs in a generated checker. */
+static bool conversion_proposition(MgCheck *c, MgCtx *ctx, MgTm *term, const char *reason) {
+    if (!mg_tm_protected(term) || !mg_prop_formed(c, ctx->depth, ctx->terms, term))
+        return mg_fail(c, MG_REFUSED, reason);
+    if (c->footprint && !mg_footprint_add_term(c->footprint, term))
+        return mg_fail(c, MG_NOMEM, "conversion dependencies");
+    return true;
+}
+
+static bool conversion_context(MgCheck *c, MgCtx *ctx) {
+    if (!ctx->safe) return mg_fail(c, MG_REFUSED, "conversion hypotheses are outside their scope");
+    for (const MgTpList *local = ctx->terms; local; local = local->tail) {
+        if (!live(c, 1)) return false;
+        if (!mg_tp_plain_wf(local->head, ctx->depth))
+            return mg_fail(c, MG_REFUSED, "conversion context has an ill-formed term type");
+    }
+    if (!mg_ctx_formed(c, ctx))
+        return mg_fail(c, MG_REFUSED, "conversion context is not well formed");
+    if (c->footprint) {
+        for (const MgTmList *hyp = ctx->hyps; hyp; hyp = hyp->tail)
+            if (!mg_footprint_add_term(c->footprint, hyp->head))
+                return mg_fail(c, MG_NOMEM, "conversion context dependencies");
+    }
+    return true;
+}
+
+MgStatus mg_replay_prop_conversion(MgCheck *c, MgCtx *ctx, MgTm *first, MgTm *last,
+                                   const MgConversionStep *steps, size_t count) {
+    if (!ctx || !first || !last || (count && !steps))
+        return mg_fail(c, MG_MALFORMED, "conversion request"), c->status;
+    if (!conversion_context(c, ctx) ||
+        !conversion_proposition(c, ctx, first, "conversion source is not a proposition"))
+        return c->status;
+    MgTm *current = first;
+    for (size_t i = 0; i < count; ++i) {
+        const MgConversionStep *step = &steps[i];
+        if (!step->next || (step->path_len && !step->path))
+            return mg_fail(c, MG_MALFORMED, "conversion step"), c->status;
+        if (!conversion_proposition(c, ctx, step->next, "conversion result is not a proposition"))
+            return c->status;
+        MgTm *redex = step->backwards ? step->next : current;
+        MgTm *result = step->backwards ? current : step->next;
+        if (!conversion_fires(c, step, redex, result))
+            return mg_fail(c, MG_REFUSED, "conversion step does not replay"), c->status;
+        current = step->next;
+    }
+    if (current != last)
+        mg_fail(c, MG_REFUSED, "conversion endpoint differs from the claim");
+    return c->status;
+}
+
+/* A forward head address is the length of the surrounding function spine. */
+static MgTm *conversion_head_fire(MgCheck *c, const Spine *sp, const CettaRankedHeadStepV1 *step) {
+    MgTm *reduced = NULL;
+    uint32_t first = 0;
+    if (step->rule == CETTA_RANKED_HEAD_UNFOLD_V1) {
+        const MgDecl *definition = defined_head(c, sp->head);
+        if (!definition || step->spine_depth != sp->len || step->name != sp->head->n ||
+            step->rank != definition->seq)
+            return mg_fail(c, MG_REFUSED, "head unfolding receipt has the wrong definition or position"), NULL;
+        reduced = definition->def;
+        ++c->deltas;
+    } else {
+        bool type_beta = step->rule == CETTA_RANKED_HEAD_TYPE_BETA_V1;
+        if ((!type_beta && step->rule != CETTA_RANKED_HEAD_BETA_V1) ||
+            !sp->len || step->spine_depth != sp->len - 1u || sp->args[0].type != type_beta ||
+            sp->head->tag != (type_beta ? MG_TM_TLAM : MG_TM_LAM))
+            return mg_fail(c, MG_REFUSED, "head beta receipt has the wrong rule or position"), NULL;
+        MgTm *redex = spine_build(ST(c), sp->head, sp->args, 0u, 1u);
+        if (redex) reduced = conversion_fire_root(c, type_beta ? MG_CONV_TYPE_BETA : MG_CONV_BETA, redex);
+        first = 1u;
+    }
+    MgTm *result = reduced ? spine_build(ST(c), reduced, sp->args, first, sp->len) : NULL;
+    if (!result) mg_fail(c, MG_NOMEM, "head conversion allocation");
+    return result;
+}
+
+MgStatus mg_replay_head_proposal(MgCheck *c, MgCtx *ctx, MgTm *term,
+                                const CettaRankedHeadStepV1 *steps, size_t count, MgTm **result) {
+    if (!ctx || !term || !result || (count && !steps))
+        return mg_fail(c, MG_MALFORMED, "head conversion request"), c->status;
+    *result = NULL;
+    if (!conversion_context(c, ctx) ||
+        !conversion_proposition(c, ctx, term, "head conversion source is not a proposition"))
+        return c->status;
+    Spine sp = {0};
+    for (size_t i = 0;; ++i) {
+        spine_of(&sp, term);
+        if (sp.nomem) {
+            mg_fail(c, MG_NOMEM, "head conversion spine");
+            break;
+        }
+        if (!live(c, 1 + (uint64_t)sp.len)) break;
+        if (i == count) {
+            bool type_beta = sp.len && sp.args[0].type && sp.head->tag == MG_TM_TLAM;
+            bool term_beta = sp.len && !sp.args[0].type && sp.head->tag == MG_TM_LAM;
+            const MgDecl *definition = type_beta || term_beta ? NULL : defined_head(c, sp.head);
+            if (c->status != MG_OK) break;
+            if (type_beta || term_beta || definition)
+                mg_fail(c, MG_REFUSED, "head conversion stopped before the next firing");
+            else *result = term;
+            break;
+        }
+
+        term = conversion_head_fire(c, &sp, &steps[i]);
+        if (!term || !conversion_proposition(c, ctx, term, "head conversion result is not a proposition"))
+            break;
+    }
+    spine_free(&sp);
+    return c->status;
+}
+
+typedef struct {
+    MgTm *parent[2];
+    const ConversionField *field;
+} ConversionFrame;
+
+typedef struct {
+    MgTm *focus[2];
+    ConversionFrame *frames;
+    size_t depth, capacity;
+} ConversionCursor;
+
+static bool conversion_descend(MgCheck *c, ConversionCursor *cursor, size_t slot,
+                               CettaRankedBinderV1 binder) {
+    MgTm *a = cursor->focus[0], *b = cursor->focus[1];
+    if (a->tag != b->tag || a->tp != b->tp)
+        return mg_fail(c, MG_REFUSED, "different constructors or types at conversion field");
+    const ConversionField *field = NULL;
+    for (size_t i = 0; i < sizeof conversion_fields / sizeof *conversion_fields; ++i) {
+        const ConversionField *candidate = &conversion_fields[i];
+        if (candidate->tag == a->tag && candidate->slot == slot && candidate->binder == binder) {
+            field = candidate;
+            break;
+        }
+    }
+    if (!field) return mg_fail(c, MG_REFUSED, "invalid conversion field or binder");
+    if (cursor->depth == cursor->capacity) {
+        if (cursor->capacity > SIZE_MAX / 2u / sizeof *cursor->frames)
+            return mg_fail(c, MG_NOMEM, "conversion path capacity");
+        size_t next = cursor->capacity ? cursor->capacity * 2u : 8u;
+        ConversionFrame *frames = mg_sys_realloc(cursor->frames, next * sizeof *frames);
+        if (!frames) return mg_fail(c, MG_NOMEM, "conversion path");
+        cursor->frames = frames;
+        cursor->capacity = next;
+    }
+    cursor->frames[cursor->depth++] = (ConversionFrame){.parent = {a, b}, .field = field};
+    cursor->focus[0] = field->second ? a->x : a->f;
+    cursor->focus[1] = field->second ? b->x : b->f;
+    return true;
+}
+
+static MgTm *conversion_plug(MgStore *store, MgTm *parent, const ConversionField *field, MgTm *child) {
+    MgTm *left = field->second ? parent->f : child;
+    MgTm *right = field->second ? child : parent->x;
+    switch (field->tag) {
+    case MG_TM_AP: return mg_tm_ap(store, left, right);
+    case MG_TM_IMP: return mg_tm_imp(store, left, right);
+    case MG_TM_TAP: return mg_tm_tap(store, left, parent->tp);
+    case MG_TM_LAM: return mg_tm_lam(store, parent->tp, left);
+    case MG_TM_ALL: return mg_tm_all(store, parent->tp, left);
+    case MG_TM_TLAM: return mg_tm_tlam(store, left);
+    case MG_TM_TALL: return mg_tm_tall(store, left);
+    default: return NULL;
+    }
+}
+
+static bool conversion_replace(MgCheck *c, MgCtx *ctx, ConversionCursor *cursor,
+                               bool right, MgTm *term) {
+    cursor->focus[right] = term;
+    for (size_t i = cursor->depth; i; --i) {
+        ConversionFrame *frame = &cursor->frames[i - 1];
+        if (!live(c, 1)) return false;
+        term = conversion_plug(ST(c), frame->parent[right], frame->field, term);
+        if (!term) return mg_fail(c, MG_NOMEM, "conversion context allocation");
+        frame->parent[right] = term;
+    }
+    return conversion_proposition(c, ctx, term, "conversion changed proposition typing");
+}
+
+static bool conversion_expand_eta(MgCheck *c, MgCtx *ctx, ConversionCursor *cursor,
+                                  const CettaRankedConversionStepV1 *step) {
+    const bool right = step->action.eta.right;
+    const CettaRankedBinderV1 binder = step->action.eta.binder;
+    MgTm *term = cursor->focus[right], *other = cursor->focus[!right], *expanded = NULL;
+    MgConversionRule inverse;
+    switch (binder) {
+    case CETTA_RANKED_TERM_BINDER_V1: {
+        if (other->tag != MG_TM_LAM) return mg_fail(c, MG_REFUSED, "missing term eta domain");
+        MgTm *shifted = mg_tm_shift(c, term, 0, 1);
+        MgTm *index = shifted ? mg_tm_db(ST(c), 0) : NULL;
+        MgTm *body = index ? mg_tm_ap(ST(c), shifted, index) : NULL;
+        if (body) expanded = mg_tm_lam(ST(c), other->tp, body);
+        inverse = MG_CONV_ETA;
+        break;
+    }
+    case CETTA_RANKED_TYPE_BINDER_V1: {
+        if (other->tag != MG_TM_TLAM) return mg_fail(c, MG_REFUSED, "missing type eta binder");
+        if (term->fv || !mg_tm_protected(term))
+            return mg_fail(c, MG_REFUSED, "type eta requires a term-closed protected focus");
+        MgTm *shifted = mg_tm_tshift(c, term, 0, 1);
+        MgTp *index = shifted ? mg_tp_var(ST(c), 0) : NULL;
+        MgTm *body = index ? mg_tm_tap(ST(c), shifted, index) : NULL;
+        if (body) expanded = mg_tm_tlam(ST(c), body);
+        inverse = MG_CONV_TYPE_ETA;
+        break;
+    }
+    default: return mg_fail(c, MG_REFUSED, "invalid eta binder");
+    }
+    if (!expanded) return mg_fail(c, MG_NOMEM, "eta construction");
+    if (conversion_fire_root(c, inverse, expanded) != term)
+        return mg_fail(c, MG_REFUSED, "eta receipt does not replay");
+    return conversion_replace(c, ctx, cursor, right, expanded) &&
+        conversion_descend(c, cursor, binder == CETTA_RANKED_TERM_BINDER_V1 ? 1u : 0u, binder);
+}
+
+MgStatus mg_replay_scoped_comparison(MgCheck *c, MgCtx *ctx, MgTm *a, MgTm *b,
+                                    const CettaRankedConversionStepV1 *steps, size_t count) {
+    if (!ctx || !a || !b || (count && !steps))
+        return mg_fail(c, MG_MALFORMED, "scoped conversion request"), c->status;
+    if (!conversion_context(c, ctx) ||
+        !conversion_proposition(c, ctx, a, "conversion left endpoint is not a proposition") ||
+        !conversion_proposition(c, ctx, b, "conversion right endpoint is not a proposition"))
+        return c->status;
+    ConversionCursor cursor = {.focus = {a, b}};
+    Spine sp = {0};
+    for (size_t i = 0; i < count && c->status == MG_OK && live(c, 1); ++i) {
+        const CettaRankedConversionStepV1 *step = &steps[i];
+        switch (step->op) {
+        case CETTA_RANKED_CONVERSION_HEAD_V1: {
+            bool right = step->action.head.right;
+            spine_of(&sp, cursor.focus[right]);
+            if (sp.nomem) mg_fail(c, MG_NOMEM, "head conversion spine");
+            else if (live(c, sp.len)) {
+                MgTm *term = conversion_head_fire(c, &sp, &step->action.head.step);
+                if (term) conversion_replace(c, ctx, &cursor, right, term);
+            }
+            break;
+        }
+        case CETTA_RANKED_CONVERSION_FIELD_V1:
+            conversion_descend(c, &cursor, step->action.field.slot, step->action.field.binder);
+            break;
+        case CETTA_RANKED_CONVERSION_FUNCTION_V1: {
+            MgTmTag tag = cursor.focus[0]->tag;
+            if (tag != MG_TM_AP && tag != MG_TM_TAP)
+                mg_fail(c, MG_REFUSED, "conversion path expected a function field");
+            else conversion_descend(c, &cursor, 0u, CETTA_RANKED_NO_BINDER_V1);
+            break;
+        }
+        case CETTA_RANKED_CONVERSION_ETA_V1:
+            conversion_expand_eta(c, ctx, &cursor, step);
+            break;
+        case CETTA_RANKED_CONVERSION_RETURN_V1:
+            if (step->action.return_count == 0 || step->action.return_count > cursor.depth) {
+                mg_fail(c, MG_REFUSED, "conversion returned outside its scope");
+            } else {
+                cursor.depth -= step->action.return_count;
+                cursor.focus[0] = cursor.frames[cursor.depth].parent[0];
+                cursor.focus[1] = cursor.frames[cursor.depth].parent[1];
+            }
+            break;
+        default: mg_fail(c, MG_MALFORMED, "unknown conversion instruction");
+        }
+    }
+    if (c->status == MG_OK && (cursor.depth || cursor.focus[0] != cursor.focus[1]))
+        mg_fail(c, MG_REFUSED, "scoped conversion did not close at a common endpoint");
+    spine_free(&sp);
+    mg_sys_free(cursor.frames);
+    return c->status;
+}
+
+typedef struct {
+    MgCheck *check;
+    MgCtx *ctx;
+    MgTm *a, *b;
+    size_t steps;
+    uint64_t allowance, work;
+    bool received;
+} ConversionReceiver;
+
+static bool receive_conversion(void *raw, const CettaRankedConversionStepV1 *steps,
+                                size_t count, uint64_t work) {
+    ConversionReceiver *receiver = raw;
+    MgCheck *check = receiver->check;
+    if (receiver->received || work > receiver->allowance)
+        return mg_fail(check, MG_MALFORMED, "invalid scoped conversion allowance");
+    receiver->received = true;
+    receiver->work = work;
+    receiver->steps = count;
+    return live(check, work) && mg_replay_scoped_comparison(check, receiver->ctx, receiver->a,
+                                                           receiver->b, steps, count) == MG_OK;
+}
+
+MgStatus mg_conv_scoped(MgCheck *c, MgCtx *ctx, MgTm *a, MgTm *b, bool *equal) {
+    MgAuthoredComparison *audit = c->env.theory->authored;
+    if (!audit || !audit->conversion || a == b) return mg_conv(c, a, b, equal);
+    *equal = false;
+    if (c->status != MG_OK) return c->status;
+    uint64_t allowance = UINT64_MAX;
+    if (c->budget && c->budget->work_limit) {
+        if (c->budget->work_used >= c->budget->work_limit)
+            return mg_fail(c, MG_EXHAUSTED, "authored conversion budget"), c->status;
+        allowance = c->budget->work_limit - c->budget->work_used;
+    }
+    MgStoreMark mark;
+    if (!mg_store_mark(ST(c), &mark)) return mg_fail(c, MG_NOMEM, "conversion checkpoint"), c->status;
+    ++audit->comparisons;
+    ++audit->conversion_calls;
+    audit->open += a->fv || a->ftv || b->fv || b->ftv;
+    MgFootprint reads;
+    mg_footprint_init(&reads);
+    bool no_memory = false;
+    MgCheck checked;
+    mg_check_init(&checked, c->env, c->budget, c->footprint ? &reads : NULL);
+    MgComparisonView source = {.env = c->env, .budget = c->budget,
+        .footprint = checked.footprint, .no_memory = &no_memory};
+    CettaRankedViewV1 view = mg_comparison_view(&source);
+    ConversionReceiver receiver = {.check = &checked, .ctx = ctx, .a = a, .b = b, .allowance = allowance};
+    bool candidate = false;
+    uint64_t work = 0;
+    CettaRankedStatusV1 observed = audit->conversion->observe(&view, "Tm",
+        (CettaRankedTermV1){a, MG_VIEW_TM}, (CettaRankedTermV1){b, MG_VIEW_TM}, allowance,
+        receive_conversion, &receiver, &candidate, &work);
+    if (work > allowance || (receiver.received && receiver.work != work)) {
+        mg_fail(&checked, MG_MALFORMED, "invalid authored conversion work");
+    } else {
+        uint64_t room = UINT64_MAX - audit->work;
+        audit->work += work < room ? work : room;
+        if (!receiver.received) (void)live(&checked, work);
+        if (no_memory) mg_fail(&checked, MG_NOMEM, "authored conversion dependencies");
+    }
+    if (checked.status == MG_OK && observed == CETTA_RANKED_READY_V1 && candidate != receiver.received)
+        mg_fail(&checked, MG_MALFORMED, "authored verdict and conversion receipt differ");
+    bool accepted = checked.status == MG_OK && observed == CETTA_RANKED_READY_V1 && candidate;
+    if (accepted && c->footprint && !mg_footprint_union(c->footprint, &reads)) {
+        mg_fail(&checked, MG_NOMEM, "authored conversion dependencies");
+        accepted = false;
+    }
+    mg_footprint_free(&reads);
+    if (accepted) {
+        /* No constructed proposition leaves this equality check. */
+        if (ST(c)->nodes == mark.nodes) mg_store_keep(ST(c), &mark);
+        else if (!mg_store_release(ST(c), &mark))
+            return mg_fail(c, MG_NOMEM, "release conversion intermediates"), c->status;
+        ++audit->agreed;
+        ++audit->conversion_checked;
+        audit->conversion_steps += receiver.steps;
+        c->deltas += checked.deltas;
+        *equal = true;
+        return MG_OK;
+    }
+    (void)mg_store_release(ST(c), &mark);
+    if (checked.status != MG_OK) return mg_fail(c, checked.status, checked.reason), c->status;
+    if (mg_comparison_interrupted(&source)) return mg_fail(c, MG_INTERRUPTED, "authored conversion"), c->status;
+    if (observed != CETTA_RANKED_READY_V1 && observed != CETTA_RANKED_UNAVAILABLE_V1)
+        return mg_fail(c, mg_comparison_status(observed), "authored conversion"), c->status;
+    MgStatus status = conv_baseline(c, a, b, equal);
+    if (observed == CETTA_RANKED_UNAVAILABLE_V1) {
+        ++audit->deferred;
+    } else if (status == MG_OK) {
+        if (*equal) return mg_fail(c, MG_REFUSED, "authored/reference conversion disagreement"), c->status;
+        ++audit->agreed;
+    }
+    return status;
+}
+
+typedef struct {
+    MgCheck *check;
+    MgCtx *ctx;
+    MgTm *source, *result;
+    size_t steps;
+    uint64_t allowance, work;
+    bool received;
+} HeadReceiver;
+
+static bool receive_head(void *raw, const CettaRankedHeadStepV1 *steps, size_t count, uint64_t work) {
+    HeadReceiver *receiver = raw;
+    MgCheck *check = receiver->check;
+    if (receiver->received || work > receiver->allowance)
+        return mg_fail(check, MG_MALFORMED, "invalid head comparison allowance");
+    receiver->received = true;
+    receiver->work = work;
+    receiver->steps = count;
+    return live(check, work) && mg_replay_head_proposal(check, receiver->ctx, receiver->source,
+                                                      steps, count, &receiver->result) == MG_OK;
+}
+
+static MgTm *authored_whnf(MgCheck *c, MgCtx *ctx, MgTm *term) {
+    MgAuthoredComparison *audit = c->env.theory->authored;
+    if (!audit || !audit->head ||
+        (term->tag != MG_TM_AP && term->tag != MG_TM_TAP && term->tag != MG_TM_NAME))
+        return mg_whnf(c, term);
+    if (c->status != MG_OK) return NULL;
+    uint64_t allowance = UINT64_MAX;
+    if (c->budget && c->budget->work_limit) {
+        if (c->budget->work_used >= c->budget->work_limit)
+            return mg_fail(c, MG_EXHAUSTED, "authored head budget"), NULL;
+        allowance = c->budget->work_limit - c->budget->work_used;
+    }
+
+    MgStoreMark mark;
+    if (!mg_store_mark(ST(c), &mark)) return mg_fail(c, MG_NOMEM, "head receipt checkpoint"), NULL;
+    ++audit->head_calls;
+    MgFootprint reads;
+    mg_footprint_init(&reads);
+    bool no_memory = false;
+    MgCheck checked;
+    mg_check_init(&checked, c->env, c->budget, c->footprint ? &reads : NULL);
+    MgComparisonView source = {.env = c->env, .budget = c->budget,
+        .footprint = checked.footprint, .no_memory = &no_memory};
+    CettaRankedViewV1 view = mg_comparison_view(&source);
+    HeadReceiver receiver = {.check = &checked, .ctx = ctx, .source = term, .allowance = allowance};
+    uint64_t work = 0;
+    CettaRankedStatusV1 observed = audit->head->observe(&view, "Tm",
+        (CettaRankedTermV1){term, MG_VIEW_TM}, allowance, receive_head, &receiver, &work);
+    if (work > allowance || (receiver.received && receiver.work != work)) {
+        mg_fail(&checked, MG_MALFORMED, "invalid authored head work");
+    } else {
+        uint64_t room = UINT64_MAX - audit->head_work;
+        audit->head_work += work < room ? work : room;
+        if (!receiver.received) (void)live(&checked, work);
+        if (no_memory) mg_fail(&checked, MG_NOMEM, "authored head dependencies");
+    }
+    if (checked.status == MG_OK && observed == CETTA_RANKED_READY_V1) {
+        if (!receiver.result) mg_fail(&checked, MG_MALFORMED, "authored head result has no receipt");
+        else if (c->footprint && !mg_footprint_union(c->footprint, &reads))
+            mg_fail(&checked, MG_NOMEM, "authored head dependencies");
+    }
+    mg_footprint_free(&reads);
+    if (checked.status == MG_OK && observed == CETTA_RANKED_READY_V1) {
+        mg_store_keep(ST(c), &mark);
+        audit->head_steps += receiver.steps;
+        c->deltas += checked.deltas;
+        return receiver.result;
+    }
+    (void)mg_store_release(ST(c), &mark);
+    if (checked.status != MG_OK) return mg_fail(c, checked.status, checked.reason), NULL;
+    if (mg_comparison_interrupted(&source)) return mg_fail(c, MG_INTERRUPTED, "authored head comparison"), NULL;
+    if (observed != CETTA_RANKED_UNAVAILABLE_V1)
+        return mg_fail(c, mg_comparison_status(observed), "authored head comparison"), NULL;
+    ++audit->head_deferred;
+    return mg_whnf(c, term);
 }
 
 /* ── lazy proof-tree inference ────────────────────────────────────────── */
@@ -588,7 +1166,7 @@ static MgTm *lazy_infer(LazyRun *run, MgCtx *ctx, MgPf *pf, uint64_t *addr) {
     case MG_PF_TMAP: {
         MgTm *q = lazy_infer(run, ctx, pf->p, &parents[0]);
         nparents = 1;
-        MgTm *h = q ? mg_whnf(c, q) : NULL;
+        MgTm *h = q ? authored_whnf(c, ctx, q) : NULL;
         if (!h)
             break;
         if (h->tag != MG_TM_ALL) {
@@ -611,7 +1189,7 @@ static MgTm *lazy_infer(LazyRun *run, MgCtx *ctx, MgPf *pf, uint64_t *addr) {
     }
     case MG_PF_PFAP: {
         MgTm *q = lazy_infer(run, ctx, pf->p, &parents[0]);
-        MgTm *h = q ? mg_whnf(c, q) : NULL;
+        MgTm *h = q ? authored_whnf(c, ctx, q) : NULL;
         if (!h)
             break;
         if (h->tag != MG_TM_IMP) {
@@ -623,7 +1201,7 @@ static MgTm *lazy_infer(LazyRun *run, MgCtx *ctx, MgPf *pf, uint64_t *addr) {
         if (!arg)
             break;
         bool same = false;
-        if (mg_conv(c, arg, h->f, &same) != MG_OK)
+        if (mg_conv_scoped(c, ctx, arg, h->f, &same) != MG_OK)
             break;
         if (!same) {
             lazy_refuse(c, "premise judgment does not match the rule");
@@ -686,7 +1264,7 @@ static MgTm *lazy_infer(LazyRun *run, MgCtx *ctx, MgPf *pf, uint64_t *addr) {
         }
         MgTm *q = lazy_infer(run, ctx, pf->p, &parents[0]);
         nparents = 1;
-        MgTm *h = q ? mg_whnf(c, q) : NULL;
+        MgTm *h = q ? authored_whnf(c, ctx, q) : NULL;
         if (!h)
             break;
         if (h->tag != MG_TM_TALL) {
@@ -950,7 +1528,7 @@ MgStatus mg_step_lazy(MgCheck *c, MgWitness *w, MgCtx *ctx,
             lazy_refuse(c, "term application needs one premise");
             break;
         }
-        MgTm *q = mg_whnf(c, p[0].prop);
+        MgTm *q = authored_whnf(c, p[0].ctx, p[0].prop);
         if (!q)
             break;
         if (q->tag != MG_TM_ALL) {
@@ -1004,7 +1582,7 @@ MgStatus mg_step_lazy(MgCheck *c, MgWitness *w, MgCtx *ctx,
             lazy_refuse(c, "premise judgment does not match the rule");
             break;
         }
-        MgTm *q = mg_whnf(c, p[0].prop);
+        MgTm *q = authored_whnf(c, p[0].ctx, p[0].prop);
         if (!q)
             break;
         if (q->tag != MG_TM_IMP) {
@@ -1075,7 +1653,7 @@ MgStatus mg_step_lazy(MgCheck *c, MgWitness *w, MgCtx *ctx,
             lazy_refuse(c, "type application needs one premise");
             break;
         }
-        MgTm *q = mg_whnf(c, p[0].prop);
+        MgTm *q = authored_whnf(c, p[0].ctx, p[0].prop);
         if (!q)
             break;
         if (q->tag != MG_TM_TALL) {

@@ -18,6 +18,8 @@
 ;                    desugars reversibly to (@apply $b $u)
 ;   (fresh $x P)     open a binder at a globally fresh variable $x; an output
 ;                    ($P $x) denotes the unique abstraction with P x = Q
+;   (family F J)     scoped assumption family over judgment J, manipulated via
+;                    (with (F ...) P), (reset (F ...) P), and (empty (F ...))
 ;   (/= a b)         sound disequation over all solutions; a bare $_f inside
 ;                    (x. ...) cannot mention x, so
 ;                      (/= (x. ($b x)) (x. (App $_f x)))
@@ -29,21 +31,30 @@
 ;                    beta/delta conversion, keeping reduction out of the rules
 ;   identity         host SHA-256 content-hash relation (only for adm/realize)
 ;
-; Rule count summary (72 authored rules total; strategies declared separately):
+; Rule count summary (66 authored rules total; down from 72 after retiring
+; D/G/H context lists and mem/here, mem/skip, bind/here, bind/skip, tp/var,
+; tm/var into scoped families D, G, H; strategies declared separately):
 ;   Part 1. Conversion (beta, type-beta, eta, type-eta, delta) :  5 rules
-;   Part 2. Type formation (check_tp, check_ptp)               :  6 rules
-;   Part 3. Term typing & propositions (extr_tpoftm, check_prop): 11 rules
+;   Part 2. Type formation (check_tp, check_ptp; -tp/var)      :  5 rules
+;   Part 3. Term typing & propositions (-tm/var)               : 10 rules
 ;   Part 4. Beta-eta normal form (tm_norm_p)                   : 10 rules
-;   Part 5. Proof checking (8 primitive rules + conversion)    :  9 rules
+;   Part 5. Proof checking (8 primitive rules + conversion)*   :  9 rules
 ;   Part 6. Document & theory admission (5 [MD] + 2 extensions):  7 rules
 ;   ---------------------------------------------------------------------
-;   Core logic subtotal                                        : 48 rules
-;   Part 7. Justified structural helpers (each marked below)   : 24 rules
-;           - context membership (4)
+;   Core logic subtotal                                        : 46 rules
+;   Part 7. Justified structural helpers (each marked below)   : 20 rules
 ;           - realization acyclicity (11; only for adm/realize)
 ;           - transitive axiom/hole support (9; 7 scan + 2 Datalog)
 ;   Part 8. Strategy & mode declarations (no logic rules)
 ;
+; * [GAP:strategy-under-nondet, GAP:memo-under-nondet]: Direct
+;   (family H proves) (which also retires 1-line pf/hyp: 66 -> 65 rules)
+;   already lowers via --emit-reference, but tcalc_binder's check_call_tables
+;   currently rejects calling CEK strategy machines (whnf/start -> at,
+;   conv/ask -> compare) under a nondet judgment, and its !ctx->calls guard
+;   would skip memo_ask_whnf / memo_compare inside proves. Keeping leaf
+;   (family H hyp-prop) preserves strict check_call_tables and active epoch
+;   memos; switching to (family H proves) is a 2-line edit once supported.
 ; =============================================================================
 
 (store set)
@@ -51,7 +62,7 @@
 (prefix "mgp_")
 
 ; -----------------------------------------------------------------------------
-; Grammar (data constructors and binding positions; no rules)
+; Grammar & Scoped Assumption Families (no rules)
 ; -----------------------------------------------------------------------------
 (signature
   ;; Simple types with prefix polymorphism  [MD:14 tp | BKP19 §2 | EM14 §2.1]
@@ -79,11 +90,13 @@
   (ctor ProofLam  2 :sort Pf :fields (Tm (bind Pf)))
   (ctor TermLam   2 :sort Pf :fields (Tp (bind Pf)))
   (ctor PfTypeApp 2 :sort Pf :fields (Pf Tp))
-  (ctor PfTypeLam 1 :sort Pf :fields ((bind Pf)))
+  (ctor PfTypeLam 1 :sort Pf :fields ((bind Pf))))
 
-  ;; Context lists (D = type vars, G = x:A, H = h:P; zero de Bruijn shifting)
-  (ctor cons      2 :sort Ctx)
-  (ctor bind      3 :sort Ctx))
+;; Scoped judgment families (2-arg form supported by tcalc_paper;
+;; replaces D, G, H context lists, cons/bind ctors, and in-ctx/lookup modes)
+(family D plain-tp)   ; (D $a)     |= (plain-tp $a)    [retires tp/var]
+(family G has-type)   ; (G $x $A)  |= (has-type $x $A) [retires tm/var]
+(family H hyp-prop)   ; (H $h $P)  |= (hyp-prop $h $P) [target: (family H proves)]
 
 
 ; =============================================================================
@@ -110,114 +123,104 @@
 
 
 ; =============================================================================
-; Part 2. Type Formation (6 rules)
+; Part 2. Type Formation (5 rules; tp/var discharged by family D)
 ;         [MD:1104-1115 check_tp, check_ptp | BKP19 §2 | EM14 §2.1]
 ; =============================================================================
 
 (infer tp/prop
-  -----------------
-  (plain-tp $D Prop))
+  ---------------
+  (plain-tp Prop))
 
 (infer tp/base
-  ------------------------
-  (plain-tp $D (Base $i)))
-
-(infer tp/var
-  (in-ctx (fv $a) $D)
-  ----------------------
-  (plain-tp $D (fv $a)))
+  -------------------
+  (plain-tp (Base $i)))
 
 (infer tp/arr
-  (plain-tp $D $A)
-  (plain-tp $D $B)
-  -------------------------
-  (plain-tp $D (Arr $A $B)))
+  (plain-tp $A)
+  (plain-tp $B)
+  ----------------------
+  (plain-tp (Arr $A $B)))
 
 ;; Prefix polymorphism: Forall is allowed only in poly-tp, never inside Arr/Lam/All.
 (infer ptp/all
-  (fresh $a (poly-tp (cons $a $D) ($A $a)))
-  -----------------------------------------
-  (poly-tp $D (Forall (a. ($A a)))))
+  (fresh $a (with (D $a) (poly-tp ($A $a))))
+  ------------------------------------------
+  (poly-tp (Forall (a. ($A a)))))
 
 (infer ptp/plain
   (check (/= $A (Forall $_b)))
-  (plain-tp $D $A)
-  ----------------
-  (poly-tp $D $A))
+  (plain-tp $A)
+  -------------
+  (poly-tp $A))
 
 
 ; =============================================================================
-; Part 3. Term Typing & Proposition Formation (11 rules)
+; Part 3. Term Typing & Proposition Formation (10 rules; tm/var discharged by G)
 ;         [MD:1116-1170 extr_tpoftm, check_polyprop, check_prop | EM14 Fig. 2.1]
 ; =============================================================================
 
-(infer tm/var
-  (lookup $G (fv $x) $A)
-  --------------------------
-  (has-type $D $G (fv $x) $A))
-
 (infer tm/prim
   (prim-type $i $A)
-  -----------------------------
-  (has-type $D $G (Prim $i) $A))
+  -----------------------
+  (has-type (Prim $i) $A))
 
 (infer tm/const
   (term-type $c $A)
-  ------------------------------
-  (has-type $D $G (Named $c) $A))
+  ------------------------
+  (has-type (Named $c) $A))
 
 (infer tm/app
-  (has-type $D $G $f (Arr $A $B))
-  (has-type $D $G $u $A)
-  -------------------------------
-  (has-type $D $G (App $f $u) $B))
+  (has-type $f (Arr $A $B))
+  (has-type $u $A)
+  -------------------------
+  (has-type (App $f $u) $B))
 
 (infer tm/lam
-  (plain-tp $D $A)
-  (fresh $x (has-type $D (bind $x $A $G) ($b $x) $B))
-  ---------------------------------------------------
-  (has-type $D $G (Lam $A (x. ($b x))) (Arr $A $B)))
+  (plain-tp $A)
+  (fresh $x (with (G $x $A) (has-type ($b $x) $B)))
+  -------------------------------------------------
+  (has-type (Lam $A (x. ($b x))) (Arr $A $B)))
 
 (infer tm/imp
-  (has-type $D $G $p Prop)
-  (has-type $D $G $q Prop)
-  --------------------------------
-  (has-type $D $G (Imp $p $q) Prop))
+  (has-type $p Prop)
+  (has-type $q Prop)
+  --------------------------
+  (has-type (Imp $p $q) Prop))
 
 (infer tm/all
-  (plain-tp $D $A)
-  (fresh $x (has-type $D (bind $x $A $G) ($b $x) Prop))
-  -----------------------------------------------------
-  (has-type $D $G (All $A (x. ($b x))) Prop))
+  (plain-tp $A)
+  (fresh $x (with (G $x $A) (has-type ($b $x) Prop)))
+  ---------------------------------------------------
+  (has-type (All $A (x. ($b x))) Prop))
 
-;; Protected fragment: polymorphic region requires f closed in term variables (nil).
+;; Protected fragment: polymorphic region clears term-variable family G.
 ;; Differs from [MD:1142], which keeps cxtm; agrees with SourceScopeInvariant.lean.
 (infer tm/tapp
-  (plain-tp $D $A)
-  (has-type $D nil $f (Forall (a. ($B a))))
-  -----------------------------------------
-  (has-type $D $G (TypeApp $f $A) ($B $A)))
+  (plain-tp $A)
+  (reset (G) (has-type $f (Forall (a. ($B a)))))
+  ----------------------------------------------
+  (has-type (TypeApp $f $A) ($B $A)))
 
-;; Protected fragment: polymorphic body closed in term variables (nil);
+;; Protected fragment: polymorphic body clears term-variable family G;
 ;; output ($B $a) abstracts $a out of the inferred body type.
 ;; Differs from [MD:1150], which shifts cxtm; agrees with SourceScopeInvariant.lean.
 (infer tm/tlam
-  (fresh $a (has-type (cons $a $D) nil ($b $a) ($B $a)))
-  ------------------------------------------------------
-  (has-type $D $G (TypeLam (a. ($b a))) (Forall (a. ($B a)))))
+  (fresh $a (with (D $a) (reset (G) (has-type ($b $a) ($B $a)))))
+  ---------------------------------------------------------------
+  (has-type (TypeLam (a. ($b a))) (Forall (a. ($B a)))))
 
 ;; Prefix-polymorphic propositions [MD:1161-1170].
 ;; TypeAll has NO rule in has-type, matching [MD:1153] and refusing TypeAll inside ProofLam.
 (infer prop/tall
-  (fresh $a (is-prop (cons $a $D) nil ($p $a)))
-  ---------------------------------------------
-  (is-prop $D $G (TypeAll (a. ($p a)))))
+  (fresh $a (with (D $a) (reset (G) (is-prop ($p $a)))))
+  ------------------------------------------------------
+  (is-prop (TypeAll (a. ($p a)))))
 
 (infer prop/plain
   (check (/= $p (TypeAll $_b)))
-  (has-type $D $G $p Prop)
-  ------------------------
-  (is-prop $D $G $p))
+  (has-type $p Prop)
+  ------------------
+  (is-prop $p))
 
 
 ; =============================================================================
@@ -287,70 +290,72 @@
 ; =============================================================================
 
 ;; Hypothesis assumption  [MD:1196 Hyp | EM14 Fig. 2.2 | PG22 Fig. 1]
+;; 1-line leaf pending [GAP:strategy-under-nondet, GAP:memo-under-nondet] for (family H proves).
 (infer pf/hyp
-  (lookup $H $h $P)
-  ----------------------------
-  (proves $D $G $H (Hyp $h) $P))
+  (hyp-prop $h $P)
+  --------------------
+  (proves (Hyp $h) $P))
 
 ;; Known axiom, theorem, or hole  [MD:1202 Known | EM14 Fig. 2.2 | PG22 Fig. 1]
 (infer pf/known
   (known-prop $k $P)
-  ------------------------------
-  (proves $D $G $H (Known $k) $P))
+  ----------------------
+  (proves (Known $k) $P))
 
 ;; Implication elimination (modus ponens, =>-E)  [MD:1220 PPfAp | EM14 Fig. 2.2]
 ;; Output matches modulo WeakHead conversion per (mode proves ... :match-via whnf).
 (infer pf/imp-e
-  (proves $D $G $H $d (Imp $P $Q))
-  (checks-pf $D $G $H $e $P)
-  ------------------------------------
-  (proves $D $G $H (ProofApp $d $e) $Q))
+  (proves $d (Imp $P $Q))
+  (checks-pf $e $P)
+  ----------------------------
+  (proves (ProofApp $d $e) $Q))
 
 ;; Universal elimination (forall-E)  [MD:1209 PTmAp | EM14 Fig. 2.2]
 (infer pf/all-e
-  (proves $D $G $H $d (All $A (x. ($P x))))
-  (has-type $D $G $u $A)
-  -----------------------------------------
-  (proves $D $G $H (TermApp $d $u) ($P $u)))
+  (proves $d (All $A (x. ($P x))))
+  (has-type $u $A)
+  ---------------------------------
+  (proves (TermApp $d $u) ($P $u)))
 
 ;; Type-universal elimination (forall_T-E)  [MD:1237 PTpAp]
-;; Extra premise plain-tp $D $A rejects ill-formed replacement types at the step
+;; Extra premise plain-tp $A rejects ill-formed replacement types at the step
 ;; itself (matches CeTTa native kernel; stricter than stock [MD:1241]).
 (infer pf/tall-e
-  (plain-tp $D $A)
-  (proves $D $G $H $d (TypeAll (a. ($P a))))
-  ------------------------------------------
-  (proves $D $G $H (PfTypeApp $d $A) ($P $A)))
+  (plain-tp $A)
+  (proves $d (TypeAll (a. ($P a))))
+  ----------------------------------
+  (proves (PfTypeApp $d $A) ($P $A)))
 
 ;; Implication introduction (=>-I)  [MD:1232 PLam | EM14 Fig. 2.2]
 ;; Uses ordinary has-type (not is-prop), rejecting prefix TypeAll hypotheses [MD:1233].
 (infer pf/imp-i
-  (has-type $D $G $P Prop)
-  (fresh $h (proves $D $G (bind $h $P $H) ($d $h) $Q))
-  ----------------------------------------------------
-  (proves $D $G $H (ProofLam $P (h. ($d h))) (Imp $P $Q)))
+  (has-type $P Prop)
+  (fresh $h (with (H $h $P) (proves ($d $h) $Q)))
+  -----------------------------------------------
+  (proves (ProofLam $P (h. ($d h))) (Imp $P $Q)))
 
 ;; Universal introduction (forall-I)  [MD:1229 TLam | EM14 Fig. 2.2]
 ;; Output ($P $x) abstracts $x out of the body's inferred proposition.
 (infer pf/all-i
-  (plain-tp $D $A)
-  (fresh $x (proves $D (bind $x $A $G) $H ($d $x) ($P $x)))
-  ---------------------------------------------------------
-  (proves $D $G $H (TermLam $A (x. ($d x))) (All $A (x. ($P x)))))
+  (plain-tp $A)
+  (fresh $x (with (G $x $A) (proves ($d $x) ($P $x))))
+  ----------------------------------------------------
+  (proves (TermLam $A (x. ($d x))) (All $A (x. ($P x)))))
 
 ;; Type-universal introduction (forall_T-I; empty term & hypothesis contexts)  [MD:1245 PTpLam]
 (infer pf/tall-i
-  (fresh $a (proves (cons $a $D) nil nil ($d $a) ($P $a)))
-  --------------------------------------------------------
-  (proves $D nil nil (PfTypeLam (a. ($d a))) (TypeAll (a. ($P a)))))
+  (empty (G H))
+  (fresh $a (with (D $a) (proves ($d $a) ($P $a))))
+  -------------------------------------------------
+  (proves (PfTypeLam (a. ($d a))) (TypeAll (a. ($P a)))))
 
 ;; Conversion rule  [MD:1252 check_propofpf | PG22 Fig. 1]
-;; Uses lazy beta-eta-delta comparison instead of eager full normalization.
+;; Uses lazy beta-eta-delta comparison; clears (D G H) so epoch memo stays warm.
 (infer pf/conv
-  (proves $D $G $H $d $P)
-  (conv $P $Q)
-  -------------------------
-  (checks-pf $D $G $H $d $Q))
+  (proves $d $P)
+  (reset (D G H) (conv $P $Q))
+  ----------------------------
+  (checks-pf $d $Q))
 
 
 ; =============================================================================
@@ -373,7 +378,7 @@
   (take (adm-state $k))
   (read (adm-param $k $next $c $A) (sel-param $c $A))
   (absent (term-type $c $_t))
-  (poly-tp nil $A)
+  (poly-tp $A)
   ---------------------------------------------------
   (term-type $c $A)
   (entry (Named $c) none)
@@ -385,9 +390,9 @@
   (take (adm-state $k))
   (read (adm-def $k $next $c $A $b))
   (absent (term-type $c $_t))
-  (poly-tp nil $A)
+  (poly-tp $A)
   (is-nf $b)
-  (has-type nil nil $b $A)
+  (has-type $b $A)
   ----------------------------------
   (term-type $c $A)
   (entry (Named $c) (body $k $b))
@@ -398,9 +403,9 @@
 (admit adm/realize
   (take (adm-state $k) (entry (Named $c) none))
   (read (adm-realize $k $next $c $A $b) (term-type $c $A) (identity $c $A $b))
-  (poly-tp nil $A)
+  (poly-tp $A)
   (is-nf $b)
-  (has-type nil nil $b $A)
+  (has-type $b $A)
   (no-reach $c $b)
   ----------------------------------------------------------------------------
   (entry (Named $c) (body $k $b))
@@ -412,7 +417,7 @@
   (take (adm-state $k))
   (read (adm-axiom $k $next $kname $P) (sel-known $kname $P))
   (absent (known-prop $kname $_p))
-  (is-prop nil nil $P)
+  (is-prop $P)
   -----------------------------------------------------------
   (known-prop $kname $P)
   (known-auth $kname axiom)
@@ -425,7 +430,7 @@
   (take (adm-state $k))
   (read (adm-hole $k $next $kname $P))
   (absent (known-prop $kname $_p))
-  (is-prop nil nil $P)
+  (is-prop $P)
   ------------------------------------
   (known-prop $kname $P)
   (known-auth $kname hole)
@@ -438,8 +443,8 @@
   (take (adm-state $k))
   (read (adm-thm $k $next $kname $P $d))
   (absent (known-prop $kname $_p))
-  (is-prop nil nil $P)
-  (checks-pf nil nil nil $d $P)
+  (is-prop $P)
+  (checks-pf $d $P)
   --------------------------------------
   (known-prop $kname $P)
   (known-auth $kname thm)
@@ -451,26 +456,19 @@
 (admit adm/conj
   (take (adm-state $k))
   (read (adm-conj $k $next $P))
-  (is-prop nil nil $P)
+  (is-prop $P)
   -----------------------------
   (admitted $k conj)
   (adm-state $next))
 
 
 ; =============================================================================
-; Part 7. Justified Structural Helpers (24 rules)
-;         Every rule below exists solely because Transform lacks built-in
-;         finite-map lookup or generic subterm traversal, or because CeTTa
-;         extends [MD] with adm/realize and transitive dependency tracking.
+; Part 7. Justified Structural Helpers (20 rules; context lookup retired)
+;         Every rule below awaits frontend (traverse ...) lowering or supports
+;         CeTTa extensions (adm/realize acyclicity and transitive dependencies).
 ; =============================================================================
 
-;; 7a. Context membership (4 rules) — extra: Transform lacks built-in finite-set/map premises.
-(infer mem/here  --- (in-ctx $a (cons $a $D)))                                           ; a in (a, D)
-(infer mem/skip  (check (/= $a $b)) (in-ctx $a $D) --- (in-ctx $a (cons $b $D)))         ; a in D => a in (b, D)
-(infer bind/here --- (lookup (bind $x $T $G) $x $T))                                     ; x:T in (x:T, G) — shared by G and H
-(infer bind/skip (check (/= $x $y)) (lookup $G $x $T) --- (lookup (bind $y $U $G) $x $T)); x:T in G => x:T in (y:U, G)
-
-;; 7b. Definition acyclicity (11 rules) — extra: needed only for adm/realize; Transform lacks generic subterm reachability.
+;; 7a. Definition acyclicity (11 rules) — extra: needed only for adm/realize; awaits (traverse ...).
 (infer nr/var   --- (no-reach $c (fv $x)))                                               ; free var reaches no definition
 (infer nr/prim  --- (no-reach $c (Prim $i)))                                             ; primitive reaches no definition
 (infer nr/param (entry (Named $m) none) (check (/= $c $m)) --- (no-reach $c (Named $m))) ; distinct opaque param stops walk
@@ -483,7 +481,7 @@
 (infer nr/tlam  (fresh $a (no-reach $c ($b $a))) --- (no-reach $c (TypeLam (a. ($b a)))))  ; descend TypeLam
 (infer nr/tall  (fresh $a (no-reach $c ($b $a))) --- (no-reach $c (TypeAll (a. ($b a)))))  ; descend TypeAll
 
-;; 7c. Transitive axiom & hole support (9 rules) — extra: CeTTa verdict ledger tracks support; Transform lacks generic AST fold.
+;; 7b. Transitive axiom & hole support (9 rules) — extra: CeTTa verdict ledger tracks support; awaits (traverse ...).
 (rule use/known (read (pf-collect $t (Known $k))) (make (pf-uses $t $k)))                                      ; record Known citation
 (rule use/tmap  (read (pf-collect $t (TermApp $d $u))) (make (pf-collect $t $d)))                              ; walk TermApp
 (rule use/pfap  (read (pf-collect $t (ProofApp $d $e))) (make (pf-collect $t $d) (pf-collect $t $e)))          ; walk ProofApp
@@ -521,18 +519,18 @@
   (unfold later))
 
 ;; Judgment input/output modes and selective L1-sized memoization
-(mode in-ctx    (in $a $D))
-(mode lookup    (in $G $x) (out $T))
-(mode plain-tp  (in $D $A)             export (memo 256 pure))
-(mode poly-tp   (in $D $A)             export)
-(mode has-type  (in $D $G $m) (out $A) export (memo 512 pure))
-(mode is-prop   (in $D $G $p)          export)
-(mode is-nf     (in $m)                export (memo 256 pure))
-(mode whnf      (in $m) (out $v)       (via WeakHead) export (memo 256 epoch))
-(mode conv      (in $a $b)             (via Lazily)   export (memo 512 epoch))
-(mode proves    (in $D $G $H $d) (out $P :match-via whnf) export)
-(mode checks-pf (in $D $G $H $d $P)    export)
-(mode no-reach  (in $c $m)             export)
+;; (plain-tp, has-type, and hyp-prop use context-keyed answer tables via D, G, H)
+(mode hyp-prop  (in $h) (out $P))
+(mode plain-tp  (in $A)             export)
+(mode poly-tp   (in $A)             export)
+(mode has-type  (in $m) (out $A)    export)
+(mode is-prop   (in $p)             export)
+(mode is-nf     (in $m)             export (memo 256 pure))
+(mode whnf      (in $m) (out $v)    (via WeakHead) export (memo 256 epoch))
+(mode conv      (in $a $b)          (via Lazily)   export (memo 512 epoch))
+(mode proves    (in $d) (out $P :match-via whnf) export)
+(mode checks-pf (in $d $P)          export)
+(mode no-reach  (in $c $m)          export)
 
 ;; Append-only indexed store tables (destructive take on entry bumps memo epoch)
 (store-map prim-type)

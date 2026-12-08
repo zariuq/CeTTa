@@ -1,0 +1,103 @@
+; Binding table for compiling the 293-rule Megalodon binder-native kernel
+; (native.tcalc verbatim [69 rules] + tests/megalodon/megalodon_binder_kernel.tcalc [224 rules])
+; via `rulec --tcalc-binder`.
+
+(prefix "mgb_")
+(unary "z" "s")
+(flatten-ap "ap" "cell" "nil")
+(bvar-pred "is-bvar")
+
+; Append-only indexed store tables (O(1) lookup; realize bumps store_epoch on take)
+(store-map "prim-type")
+(store-map "term-type")
+(store-map "entry" epoch-on-take)
+(store-map "known-prop")
+(store-map "known-auth")
+(store-map "sel-param")
+(store-map "sel-known")
+
+; Transitive dependency sets (append-only deduplicated lists per known name)
+(rel-set "known-dep-ax")
+(rel-set "known-dep-hole")
+
+; Host relation hook
+(host-rel "identity" 3)
+
+; Forward store publication rule: (holds "defined" rk (cell n (cell b nil))) -> entry
+(forward "holds" 3)
+
+; Proof dependency collector & transitive closure rules
+(collect "pf-collect" 2 export)
+(closure "dep/ax-step" "pf-uses" "known-dep-ax")
+(closure "dep/hole-step" "pf-uses" "known-dep-hole")
+
+; Single-token sequential admission state with O(1) hash-set freshness slots 1 & 2
+(state-token "adm-state" 3 "ok-notin" 1 2)
+
+; Sequential admission commands (exported C entry points)
+(action "adm-param" 4)
+(action "adm-def" 5)
+(action "adm-realize" 5)
+(action "adm-axiom" 4)
+(action "adm-hole" 4)
+(action "adm-thm" 5)
+
+; Pure notification make atoms / standalone question wrapper
+(ignore-make "admitted")
+(ignore-rule "verdict")
+
+; CEK machine & conversion judgments (from unmodified native.tcalc)
+(func "at" "ended" 2 1 dup-init)
+(func-halt "whole" 4 3 "CekHalt_Tm" 2)
+(func "compare" "compared" 3 1 export)
+(state "wait" 5 "compared")
+(state "wait-left" 5 "compared")
+(state "wait-right" 5 "compared")
+(state "meet" 5 "compared")
+(state "pairs" 4 "compared")
+(state "spine" 8 "compared")
+(state "along" 9 "compared")
+(state "differ" 6 "compared")
+
+; WHNF with delta unfolding
+(func "wh-ask" "wh-res" 1 1 export)
+(state "wh-watch" 2 "wh-res")
+
+; Linear O(|t|) @text variable abstraction
+(func "ask-lift" "val-lift" 1 1)
+(state "lifted-wrap" 2 "val-lift")
+(func "ask-abs" "val-abs" 3 1)
+
+; Scoped contexts
+(func "ask-tctx" "ok-tctx" 2 0)
+(func "ask-mctx" "val-mctx" 2 1)
+(func "ask-hctx" "val-hctx" 2 1)
+(func "ask-stripm" "val-stripm" 1 1)
+(func "ask-puret" "ok-puret" 1 0)
+
+; Type formation, term typing, normal-form & non-eta checks
+(func "ask-tp-plain" "ok-tp-plain" 2 0 export)
+(func "ask-tp-poly" "ok-tp-poly" 2 0 export)
+(func "ask-infer" "val-infer" 2 1 export)
+(func "ask-tmcheck" "ok-tmcheck" 3 0 export)
+(func "ask-isprop" "ok-isprop" 2 0 export)
+(func "ask-nf" "ok-nf" 2 0 export)
+(func "ask-noeta-lam" "ok-noeta-lam" 2 0)
+(func "ask-noeta-tlam" "ok-noeta-tlam" 2 0)
+(func "ask-occ" "ok-occ" 2 0)
+
+; Bidirectional proof checking & complete proof inference
+(func "ask-pfc" "ok-pfc" 3 0 export)
+(func "ask-pfi" "val-pfi" 2 1 export)
+
+; Freshness & acyclicity
+(func "ask-notin" "ok-notin" 2 0)
+(func "ask-noreach" "ok-noreach" 2 0 export)
+
+; Runtime-toggleable L1-friendly selective memo tables (bitmask ctx->S.memo_mask)
+(memo "wh-ask" 256 epoch)
+(memo "compare" 512 epoch)
+(memo "ask-infer" 512 pure)
+(memo "ask-nf" 256 pure)
+(memo "ask-tp-plain" 256 pure)
+(memo "ask-pfi" 256 epoch)

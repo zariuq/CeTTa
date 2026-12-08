@@ -1728,6 +1728,139 @@ python3 metta/gslt/tools/check_native_value_returns.py path/to/cetta \
   metta/gslt/examples/evaluation/RecursiveValues.module Term RightFirst LeftFirst Mixed
 ```
 
+### Installing an authored strategy as private calls
+
+For constructor strategies supported by the private-call compiler, select
+the theory and strategy from the authored module. The following Lean file
+uses the `Normal` strategy. Place it next to `LocalEvaluationWords.module`
+or give the module's path relative to the Lean file.
+
+```lean
+import Mettapedia.GSLT.Compilation.PrivateCalls.Export
+
+#module_tree "LocalEvaluationWords.module" as Input
+#export_private_evaluation Input "calculus.Lambda" "Normal" "normal.calls.json"
+```
+
+Run the Lean file with `lake env lean` from the MeTTapedia Lean project.
+Build the native observer from the exported packet using the CeTTa checkout.
+
+```sh
+python3 tools/rulec/build_private_call_observer.py path/to/rulec normal.calls.json normal.so
+```
+
+The provider contains the selected call program and its constructor layout.
+An installation keeps a pattern reader and reads source terms against this
+layout. The installation represents the snapshot compiled into the library.
+
+```metta
+!(import! &self "lib/tcalc_gslt_private_calls.metta")
+!(let $program (tcalc:word-install "./normal.so")
+   (let* (($report (tcalc:word-run $program "Term"
+                     "\"App\"(\"Lam\"(^x.x), \"Ok\")" (limits 1 8000)))
+          ($_ (tcalc:word-close $program)))
+     $report))
+```
+
+The report names the selected theory, strategy and query sort and carries the
+observer's JSON value. A table report contains its status, paid work, ordered
+replies and a shared term graph. A scoped reply also records unused guest
+fuel and either `done` or `guest-pending`. The unmetered guest form
+`(table WORK)` supplies a native work budget for either constructor class.
+The form `(limits GUEST WORK)` also limits guest contractions on metered
+artifacts, including first-order artifacts from the authored export. `pending`
+on the table means the native work allowance ended before table completion.
+A completed answer table can coexist with an infinite avoiding source run.
+
+Use `(answers first WORK)`, `(answers (take K) WORK)` or `(answers all WORK)`
+for publication in guest-contraction order. The observer completes successive
+guest depths and compares equal-depth histories by source rule and ordered
+premise proof. A finite quota yields `satisfied`. Completion with a smaller
+answer list yields `exhausted`. A native work cut yields `pending` with the
+answers from the last completed depth. In particular, a cheap discovery in
+an unfinished depth cannot take precedence over an earlier source occurrence.
+The ordinary `(table WORK)` report exposes discovery order.
+
+A build with `--root-journal` also supports `(root-journal WORK)`. This
+runs the compiled guest-step service and records the first demand for each
+request and each newly published proof tuple. Root arguments, replies and
+ordered proof keys share a term graph in the report. The regular builder
+keeps this recording disabled by default.
+
+For ordinary constructor rules, the Lean reader reconstructs each proof
+from earlier entries in the journal. A completed report must also cover
+every demand and output of the source premise scan, including calls with
+empty replies. The compiled acceptance gate writes `root-journals.json`.
+From the MeTTapedia Lean project, check that packet with
+`lake env lean --run scripts/CheckPrivateRootJournals.lean` followed by the
+packet path. The checker uses the original authored publication fixture.
+
+The compiled gate also writes `native-waves.json` from `(limits GUEST WORK)`
+queries. Run `lake env lean --run scripts/CheckPrivateEvaluationWaves.lean`
+with that packet path from the MeTTapedia Lean project. A checked closed
+table gives exact support of the source replies, including distinct proof
+occurrences and the redexes at guest cuts. A checked work cut certifies the
+replies already present. The comparison uses the chronological guest
+proofs and erases administrative visit paths. It checks the reported work
+against the requested allowance.
+
+For evidence behind an ordered query, use `(answers-checkpoint DEMAND WORK)`.
+It carries the same status, work and published answers as `(answers DEMAND WORK)`.
+The report also contains the last complete guest depth and its full wave
+before quota truncation, plus any interrupted depth and its available
+replies. Each of these records may be absent. All term references share
+one DAG. The compiled gate writes these packets to `native-answer-checkpoints.json`.
+Pass that file as the second argument to `CheckPrivateEvaluationWaves.lean`
+to check the ordered decisions, including published prefixes retained at
+work cuts. The checker compares proof occurrences in guest order and
+certifies exhaustion of source answers on a checked `all` report.
+
+With a provider built using `--schedule-journal`, `(answers-schedule DEMAND WORK)`
+adds the native call schedule to that same checkpoint report. The journal
+records nested table boundaries, requests, reply counts at reads, FIFO polls,
+first publications, drains and admitted or denied work ticks. A completed
+table must have serviced every request and its last scans must have current
+reply counts. The gate writes `native-call-schedules.json`. Pass it as the
+third argument to `CheckPrivateEvaluationWaves.lean`. The checker also ties
+the outer tables to successive guest depths and the reported work to the
+successful ticks. The journal carries opaque term identities for a single
+run. The source certificate supplies the meaning of the published answers.
+
+`(answers-nested-roots DEMAND WORK)` adds term and proof readback for the
+isolated root probes inside that schedule. Each probe uses the remaining
+work of its enclosing activation. The Lean gate checks ordinary premises
+and scoped beta replies against their source root judgments. It checks a
+closed miss only after a drain with an empty reply menu. An interrupted
+probe leaves the negative judgment pending. The same schedule file carries
+the probe readback.
+
+`(answers-root-calls DEMAND WORK)` also carries the inline guest calls in
+the evaluator's shared table. Each recorded read supplies the ordered
+reply prefix the caller saw at that point. On a drain, the Lean checker
+establishes exact source support for every guest request in that table.
+The same schedule file carries this readback alongside the probe-only
+report.
+
+`(answers-caller-schedule DEMAND WORK)` adds evaluator call keys and the
+structured receipts of their publications. The Lean checker uses the
+reads preceding each publication to recover deliveries of named fields,
+root results, and private suffix calls. Scope readback interprets each
+opened level at the depth of the visit and checks the receipt after
+reclosure. Every public answer carries a corresponding delivery from
+the last completed native root table. The schedule gate writes these
+records in the same file.
+
+A provider built with both journal options also supports `(root-scans WORK)`
+for the ordinary first-order guest-step service. It connects a root journal
+and a scheduler journal using their native request and reply identities. For
+every completed activation, the checker verifies the exact premise reads
+with multiplicity, the source replies, and the charge for the poll and the
+premise candidates. At a work cut it checks the observed reads and replies
+against the input snapshot. The compiled gate writes `native-root-scans.json`.
+Pass that file as the second argument to `CheckPrivateRootJournals.lean`.
+
+### Observing the generated frame machine
+
 The occurrence query `tcalc:cek-answers` measures breadth in guest
 contractions. In `tests/tcalc/modules/cek/PublicationOrder.module`, both
 alternatives require one guest rewrite. The envelope comes first in rule

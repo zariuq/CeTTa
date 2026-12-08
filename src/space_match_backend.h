@@ -9,6 +9,7 @@
 #include <stdio.h>
 
 typedef struct Space Space;
+typedef struct SpaceHeadSnapshot SpaceHeadSnapshot;
 typedef struct DiscNode DiscNode;
 typedef struct CettaSpacePathIndex CettaSpacePathIndex;
 typedef struct CettaSpacePathShape CettaSpacePathShape;
@@ -553,6 +554,78 @@ space_match_backend_try_visit_conjunction_indexed(
     const Bindings *seed,
     CettaMorkBindingsVisitor visitor,
     void *ctx);
+/* Ordinary ordered-match occurrences of a closed scalar conjunction, with
+ * only the named variables delivered. Values are borrowed during the visit,
+ * which must leave the source Space intact.
+ * A provisional consumer discards its output on false; ordinary matching
+ * owns unsupported patterns or stores. */
+typedef bool (*SpaceMatchProjectionVisit)(Atom *const *values, size_t count, void *ctx);
+bool space_match_native_project_conjunction(
+    Space *space, Atom *const *patterns, size_t count,
+    const VarId *variables, size_t width, SpaceMatchProjectionVisit visit, void *ctx);
+/* The same projection over a held occurrence snapshot. An intact prefix can
+ * use the live composite postings up to the captured ceiling. A changed
+ * prefix uses the captured head postings and marks. Visitor values are
+ * borrowed, and their delivery stays provisional until success. */
+bool space_match_native_project_snapshot(
+    const SpaceHeadSnapshot *snapshot, Atom *const *patterns, size_t count,
+    const VarId *variables, size_t width, SpaceMatchProjectionVisit visit, void *ctx);
+
+typedef struct SpaceMatchProjectionCursor SpaceMatchProjectionCursor;
+typedef enum {
+    SPACE_MATCH_PROJECTION_PAUSED,
+    SPACE_MATCH_PROJECTION_DONE,
+    SPACE_MATCH_PROJECTION_DECLINED,
+    SPACE_MATCH_PROJECTION_STOPPED,
+} SpaceMatchProjectionStatus;
+
+/* The caller keeps the snapshot, patterns and variable array alive and immutable. The
+ * cursor owns its scans and prefix bindings. Work charges scan attempts,
+ * partner posting opens and comparisons, and switches to the captured
+ * frontier. An adaptive projection build charges its start, source reads
+ * and completion. Pausing keeps those positions and results stay
+ * provisional until DONE. The visitor borrows its values and leaves the
+ * source intact during an advance. */
+SpaceMatchProjectionCursor *space_match_projection_open(
+    const SpaceHeadSnapshot *snapshot, Atom *const *patterns, size_t count,
+    const VarId *variables, size_t width);
+
+typedef struct {
+    uint64_t instance_id;
+    uint64_t prefix_epoch;
+    CettaIndex ceiling;
+} SpaceMatchProjectionPrefix;
+
+/* A checkpoint of an appendable occurrence prefix, independent of the pin's
+ * lifetime. Retain it with the completed result for this projection. */
+bool space_match_projection_prefix(const SpaceHeadSnapshot *snapshot,
+                                     SpaceMatchProjectionPrefix *prefix);
+bool space_match_projection_extends(const SpaceHeadSnapshot *snapshot,
+                                      SpaceMatchProjectionPrefix before);
+/* Resume the same projection on a compatible extension. The last read in
+ * source order that selects an appended occurrence owns each new witness.
+ * The snapshot, patterns and fields stay live and immutable as for an
+ * ordinary cursor. Reading the owner first preserves multiplicity. Delta
+ * delivery has no ordering guarantee. */
+SpaceMatchProjectionCursor *space_match_projection_open_delta(
+    const SpaceHeadSnapshot *snapshot, SpaceMatchProjectionPrefix before,
+    Atom *const *patterns, size_t count, const VarId *variables, size_t width);
+SpaceMatchProjectionStatus space_match_projection_advance(
+    SpaceMatchProjectionCursor *cursor, uint64_t allowance,
+    SpaceMatchProjectionVisit visit, void *ctx, uint64_t *used);
+/* Each occurrence coordinate is borrowed, in authored read order even
+ * when delivery begins with the appended read. */
+typedef bool (*SpaceMatchWitnessVisit)(Atom *const *values, size_t width,
+    const CettaIndex *occurrences, size_t count, void *ctx);
+SpaceMatchProjectionStatus space_match_projection_advance_witnesses(
+    SpaceMatchProjectionCursor *cursor, uint64_t allowance,
+    SpaceMatchWitnessVisit visit, void *ctx, uint64_t *used);
+void space_match_projection_free(SpaceMatchProjectionCursor *cursor);
+/* Run with the same work units and discard the frontier on return. */
+SpaceMatchProjectionStatus space_match_projection_run(
+    const SpaceHeadSnapshot *snapshot, Atom *const *patterns, size_t count,
+    const VarId *variables, size_t width, uint64_t allowance,
+    SpaceMatchProjectionVisit visit, void *ctx, uint64_t *used);
 /* At an admitted cursor callback, recover the stored-side variable identities
    associated with the current opening activation.  Outside such a callback
    this is the identity operation.  This is used only when an occurrence-

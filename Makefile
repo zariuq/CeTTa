@@ -637,6 +637,11 @@ endif
 ifeq ($(CETTA_CHECKED_EXECUTION_OFF),1)
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).checked-execution-off
 endif
+ENABLE_PREPARED_RULEC ?= 0
+ifeq ($(ENABLE_PREPARED_RULEC),1)
+BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).prepared-rulec
+PREPARED_RULEC_CPPFLAGS := -DCETTA_PREPARED_RULEC=1
+endif
 ifeq ($(TERM_UNIVERSE_COLLECTION_CHECKS),1)
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).collection-checks
 endif
@@ -768,6 +773,7 @@ ifeq ($(CETTA_CHECKED_EXECUTION_OFF),1)
 CHECKED_EXECUTION_CPPFLAGS = -DCETTA_CHECKED_EXECUTION_OFF=1
 endif
 CPPFLAGS = -Isrc -I. -Iexperiments/gslt2parse_foundation/native $(BRIDGE_CFLAGS) $(PY_CFLAGS) $(GMP_CFLAGS) $(LIB_PROLOG_CFLAGS) $(HTTP_CFLAGS) $(DURABLE_CFLAGS) $(PROVENANCE_CPPFLAGS) $(PRIME_RECEIPT_INDEX_CPPFLAGS) $(PRIME_NEED_HEAP_INDEX_CPPFLAGS) $(PRIME_NEED_CLOSURE_CAPTURE_CPPFLAGS) $(PRIME_EVAL_STACK_CPPFLAGS) $(PROC_FORK_SPAWN_CPPFLAGS) $(CHECKED_EXECUTION_CPPFLAGS) -include $(BUILD_CONFIG_HEADER)
+CPPFLAGS += $(PREPARED_RULEC_CPPFLAGS)
 CFLAGS = -O3 -Wall -Werror -std=c11 -pthread
 DEPFLAGS = -MMD -MP
 # Libraries a binary does not use are not recorded as its dependencies, with
@@ -869,6 +875,9 @@ SRC += $(CHECKED_SRC)
 SRC += src/tmetta_compile.c src/tmetta_vm.c src/tmetta_answers.c
 SRC += src/petta_priority_heap.c
 SRC += src/prepared_pure_native.c
+ifeq ($(ENABLE_PREPARED_RULEC),1)
+SRC += src/prepared_pure_rulec.c
+endif
 SRC += src/library_provenance.c native/provenance/prov_kernel_v1.c
 SRC += src/name_supply.c
 SRC += src/native_memory.c src/host_services.c src/library_postings.c src/library_asp.c native/asp/asp_cdnl_v1.c native/asp/asp_hall_v1.c native/support/support_v1.c native/smt/euf_cc_v1.c native/smt/lra_simplex_v1.c native/asp/asp_clingo_v1.c native/asp/sat_ipasir_v1.c src/tensor.c src/tensor_bounds.c src/tensor_screening.c src/library_tensor.c src/library_group.c
@@ -19796,6 +19805,7 @@ NORMAL_TEST_TARGETS := \
 	test-provenance \
 	check-presentation-readers \
 	test-presentations \
+	test-rulec-memo \
 	test-checked-registry
 
 .PHONY: test test-all test-test-target-scope
@@ -25939,6 +25949,30 @@ test-petta-capability-ledger: $(BIN)
 		python3 tests/petta/test_capability_ledger.py \
 			--cetta ./$(BIN) \
 			$(if $(filter 1,$(ENABLE_CPYTHON)),,--without-cpython)
+
+.PHONY: test-rulec-prepared-worker
+.PHONY: test-rulec-memo
+test-rulec-memo: $(RULEC_BIN)
+	@set -eu; \
+	mkdir -p "$(BOOTSTRAP_TMPDIR)"; \
+	work=$$(mktemp -d "$(BOOTSTRAP_TMPDIR)/rulec-memo.XXXXXX"); \
+	if CC="$(CC)" python3 tests/rulec/memo/run.py "$(RULEC_BIN)" "$$work"; then \
+		rm -rf "$$work"; \
+	else \
+		echo "rulec memo differential artifacts: $$work" >&2; \
+		exit 1; \
+	fi
+
+ifeq ($(ENABLE_PREPARED_RULEC),1)
+test-rulec-prepared-worker: $(BIN) $(RULEC_BIN)
+	@set -eu; \
+	work=$$(mktemp -d "$(BOOTSTRAP_TMPDIR)/rulec-prepared.XXXXXX"); \
+	trap 'rm -rf "$$work"' EXIT INT TERM; \
+	python3 tests/rulec/prepared/run.py "$(RULEC_BIN)" "$(BIN)" "$$work"
+else
+test-rulec-prepared-worker:
+	$(MAKE) ENABLE_PREPARED_RULEC=1 CETTA_TEST_ISOLATED=1 test-rulec-prepared-worker
+endif
 
 .PHONY: test-petta-prepared-register-loop
 test-petta-prepared-register-loop: $(BIN)

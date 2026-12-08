@@ -4,6 +4,7 @@
 #include "shared_transition.h"
 #include "space.h"
 #include "symbol.h"
+#include "native/source_input_view_v1.h"
 #include "native/source_occurrence_view_v1.h"
 #include <assert.h>
 #include <pthread.h>
@@ -229,6 +230,52 @@ static void counted_head(bool stack) {
     finish(&test);
 }
 
+static bool original_value(void *count, const CettaSourceScalarV1 *values, size_t width) {
+    assert(width == 1u && values[0].kind == CETTA_SOURCE_INTEGER_V1 && values[0].integer == 1);
+    ++*(size_t *)count;
+    return true;
+}
+
+static void retained_input(bool sweep_registry) {
+    Fixture test;
+    init(&test, false);
+    const char *kind = "cetta.source-input-view.v1";
+    Atom *arguments[] = {atom_space(&test.arena, &test.space)};
+    Atom *captured = cetta_source_input_view_dispatch_v1(test.context, &test.arena,
+        atom_symbol(&test.arena, "__cetta_lib_source_input_capture_v1"), arguments, 1u);
+    assert(form(captured, "SourceInputViewV1"));
+    Atom *owner = captured->expr.elems[1];
+    void *lease = cetta_source_input_view_retain_v1(test.context, owner);
+    assert(lease);
+    const CettaSourceFieldV1 field = {.variable = true, .slot = 0u};
+    const CettaSourcePatternV1 pattern = {.head = "p", .fields = &field, .width = 1u};
+    const uint32_t variable = 0u;
+    const CettaSourceInputPortV1 *port = &cetta_source_input_port_v1;
+    void *cursor = port->open(lease, &pattern, 1u, &variable, 1u);
+    size_t answers = 0u;
+    uint64_t used = 0u;
+    assert(cursor && port->advance(cursor, 1u, original_value, &answers, &used) == CETTA_SOURCE_PAUSED_V1);
+    assert(used == 1u);
+
+    if (sweep_registry) cetta_native_handle_cleanup_all(test.context);
+    else {
+        uint64_t id;
+        assert(cetta_native_handle_arg(owner, kind, &id));
+        assert(cetta_native_handle_close(test.context, kind, id));
+    }
+    assert(!cetta_source_input_view_retain_v1(test.context, owner));
+    Space replacement;
+    space_init_with_universe(&replacement, &test.universe);
+    space_add(&replacement, atom(&test.arena, "p", 9));
+    space_replace_contents(&test.space, &replacement);
+    space_free(&replacement);
+    assert(port->advance(cursor, 100u, original_value, &answers, &used) == CETTA_SOURCE_DONE_V1);
+    assert(answers == 2u);
+    port->close(cursor);
+    cetta_source_input_view_release_v1(lease);
+    finish(&test);
+}
+
 int main(void) {
     SymbolTable symbols;
     symbol_table_init(&symbols); symbol_table_init_builtins(&symbols, &g_builtin_syms);
@@ -236,7 +283,8 @@ int main(void) {
     counted_head(false); counted_head(true);
     basic(false); snapshot(false); changed_while_waiting(&symbols, false);
     basic(true); snapshot(true); changed_while_waiting(&symbols, true);
+    retained_input(false); retained_input(true);
     symbol_table_free(&symbols);
-    puts("source occurrence view: exact contraction, refusal, snapshot and guarded revision checks pass");
+    puts("source views: exact contraction, guarded revisions and retained projections after close pass");
     return 0;
 }

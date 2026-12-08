@@ -50,6 +50,9 @@ mkdir -p "$work"   # every file below is written afresh on each run
 fail=0
 cc=${CC:-cc}
 
+$cc -O2 -std=c11 -I. tests/rulec/spill_capacity.c -o "$work/spill_capacity"
+"$work/spill_capacity"
+
 translate() {   # translate MODULE OUT [THEORY]: prints the reading's answer
     theory=${3:-$(sed -n '1s/^-- theory: //p' "$1")}
     printf '!(import! &self "%s/lib/tcalc_modules.metta")\n!(tcalc:module-write "%s/%s" "%s" "%s")\n' \

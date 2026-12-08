@@ -95,6 +95,11 @@ void space_match_scan_init_empty(SpaceMatchScan *scan);
 SpaceMatchCursorStatus space_match_scan_open(
     SpaceMatchScan *scan, Space *space, Arena *arena, Atom *pattern,
     SpaceMatchScanOrder order, Atom **selector_out);
+/* Read an unopened application scan using the captured head postings. The
+ * caller's matcher checks the pattern and bindings on each candidate at or past FIRST. */
+SpaceMatchCursorStatus space_match_scan_open_snapshot(
+    SpaceMatchScan *scan, const SpaceHeadSnapshot *snapshot, const Atom *pattern,
+    CettaIndex first);
 /* Open SCAN over SPACE's occurrences at the logical POSITIONS, ascending,
  * which it takes: read as a scan in index order reads them, in the order
  * of the space's kind, with the same pin (space_occurrence_cursor_init_
