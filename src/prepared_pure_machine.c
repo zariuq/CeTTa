@@ -152,6 +152,9 @@ typedef struct {
     uint32_t register_count;
     bool tail_only;
     bool register_entry;
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+    bool scalar_body;
+#endif
 } PreparedPureBody;
 
 typedef struct {
@@ -509,7 +512,15 @@ typedef enum {
     /* No answer here: the program declines. */
     PREPARED_PURE_CODE_DECLINE,
     PREPARED_PURE_CODE_FAIL,
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+    /* Enter a checked C interval at target with the locals of head auxiliary. */
+    PREPARED_PURE_CODE_SCALAR_ENTRY,
+#endif
 } PreparedPureCodeKind;
+
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+static bool prepared_pure_scalar_slots_enabled(void);
+#endif
 
 #define PREPARED_PURE_CODE_LITERAL UINT32_C(0x80000000)
 #define PREPARED_PURE_SCALAR_LITERAL UINT32_C(0x80000000)
@@ -550,6 +561,9 @@ typedef struct {
      * argument check (prepared_pure_structural_arguments_known), so the run
      * skips it. */
     bool structural_arguments_known;
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+    bool scalar_reentry; /* this tail call can bind into the same frame */
+#endif
 } PreparedPureCode;
 
 /* An activation of register code: its next instruction, and its registers
@@ -13195,6 +13209,45 @@ static bool prepared_pure_code_emit(
     return true;
 }
 
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+/* A structural read or an ordinary call would force a readback on every
+ * iteration. Admit a loop where the code can carry scalars between calls. */
+static bool prepared_pure_code_scalar_body(const CettaPreparedPureProgram *program,
+                                           uint32_t first) {
+    bool computes_scalar = false;
+    for (size_t i = first; i < program->code_len; i++) {
+        const PreparedPureCode *code = &program->code[i];
+        switch ((PreparedPureCodeKind)code->kind) {
+        case PREPARED_PURE_CODE_REGISTER:
+        case PREPARED_PURE_CODE_BRANCH_REGISTER: {
+            const uint32_t *operands = &program->code_operands[code->first_operand];
+            for (uint32_t slot = 0u; slot < code->operand_count; slot++) {
+                uint32_t operand = operands[slot];
+                if (operand & PREPARED_PURE_CODE_LITERAL) {
+                    Atom *value = program->code_literals[operand & ~PREPARED_PURE_CODE_LITERAL];
+                    if (value->kind != ATOM_GROUNDED || value->ground.gkind != GV_INT)
+                        return false;
+                }
+            }
+            computes_scalar = true;
+            break;
+        }
+        case PREPARED_PURE_CODE_MOVE:
+        case PREPARED_PURE_CODE_BRANCH:
+        case PREPARED_PURE_CODE_JUMP:
+        case PREPARED_PURE_CODE_TAIL_CALL:
+        case PREPARED_PURE_CODE_RETURN:
+        case PREPARED_PURE_CODE_FAIL:
+        case PREPARED_PURE_CODE_DECLINE:
+            break;
+        default:
+            return false;
+        }
+    }
+    return computes_scalar;
+}
+#endif
+
 static bool prepared_pure_code_node(
     PreparedPureCodeLowering *lowering, uint32_t node_index, bool tail,
     uint32_t destination, uint32_t depth);
@@ -14796,6 +14849,9 @@ static bool prepared_pure_code_node(
                 .structural_arguments_known =
                     prepared_pure_structural_arguments_known(
                         lowering, &node, discharged),
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+                .scalar_reentry = tail && lowering->head == node.auxiliary,
+#endif
             },
             operands, node.child_count, NULL);
         free(operands);
@@ -15314,7 +15370,12 @@ static __attribute__((noinline, cold)) bool prepared_pure_lower_native_code(Cett
                     ok = prepared_pure_code_emit(program, (PreparedPureCode){
                         .kind = step.kind == PREPARED_PURE_STEP_TAIL
                             ? PREPARED_PURE_CODE_TAIL_CALL : PREPARED_PURE_CODE_CALL,
-                        .destination = step.slot, .auxiliary = step.auxiliary},
+                        .destination = step.slot, .auxiliary = step.auxiliary,
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+                        .scalar_reentry = step.kind == PREPARED_PURE_STEP_TAIL &&
+                            program->heads[step.auxiliary].first_equation == e,
+#endif
+                        },
                         operands, step.arity, NULL);
                 free(operands);
                 break;
@@ -15373,6 +15434,9 @@ static __attribute__((noinline, cold)) bool prepared_pure_lower_native_code(Cett
             return false;
         body->first_code = start;
         body->register_count = lowering.next_register;
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+        body->scalar_body = prepared_pure_code_scalar_body(program, start);
+#endif
     }
     return true;
 }
@@ -16002,6 +16066,10 @@ static bool prepared_pure_lower_code(CettaPreparedPureProgram *program) {
                     false, true, &equation->body.first_code,
                     &equation->body.register_count, equation, (uint32_t)h))
                 return false;
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+            equation->body.scalar_body = prepared_pure_code_scalar_body(
+                program, equation->body.first_code);
+#endif
         }
     }
     if (!producer) {
@@ -16063,6 +16131,31 @@ entries:
             &program->code_entries[code->auxiliary];
         code->entry = entry->arity == code->operand_count
             ? entry->kind : PREPARED_PURE_CODE_ENTRY_GENERAL;
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+        code->scalar_reentry &= code->entry == PREPARED_PURE_CODE_ENTRY_SINGLE;
+        if (code->scalar_reentry) {
+            const PreparedPureHead *head = &program->heads[code->auxiliary];
+            PreparedPureEquation *equation = &program->equations[entry->target];
+            /* The ordinary return obligation lives on the frame. The
+             * reentry may only bind already ready arguments. */
+            code->scalar_reentry = (code->typed_arguments_known || !head->checks_arguments) &&
+                !head->he_structural && !head->checks_return && !head->fold_op &&
+                equation->body.scalar_body &&
+                equation->code_binds && equation->bind_field_count == 0u &&
+                equation->bind_count == code->operand_count &&
+                equation->scalar_guard == PREPARED_PURE_NO_SCALAR_GUARD &&
+                equation->body.register_count <= 64u &&
+                code->operand_count <= 16u;
+            uint32_t first = equation->body.first_code;
+            if (code->scalar_reentry && prepared_pure_scalar_slots_enabled() &&
+                program->code[first].kind != PREPARED_PURE_CODE_SCALAR_ENTRY &&
+                !prepared_pure_code_emit(program,
+                    (PreparedPureCode){.kind = PREPARED_PURE_CODE_SCALAR_ENTRY,
+                        .auxiliary = code->auxiliary, .target = first},
+                    NULL, 0u, &equation->body.first_code))
+                return false;
+        }
+#endif
     }
     return true;
 }
@@ -16140,7 +16233,11 @@ static void prepared_pure_code_dump(const CettaPreparedPureProgram *program,
         "MOVE", "BUILD", "BUILD_EXPRESSION", "REGISTER", "SCALAR_TREE",
         "INTRINSIC", "OBSERVE", "BRANCH", "BRANCH_REGISTER", "JUMP", "MATCH",
         "MATCH_ELSE", "DECONS_MATCH", "CALL", "TAIL_CALL", "RETURN",
-        "DECLINE", "FAIL"};
+        "DECLINE", "FAIL",
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+        "SCALAR_ENTRY",
+#endif
+    };
     static const char *const entries[] = {"general", "single", "keyed"};
     fprintf(out, "prepared-pure program: root code %u, %u registers\n",
             program->body.first_code, program->body.register_count);
@@ -19467,11 +19564,8 @@ static PREPARED_PURE_ALWAYS_INLINE Atom *prepared_pure_code_value(
 enum {
     PREPARED_PURE_CODE_INLINE_OPERANDS = 16u,
     PREPARED_PURE_CODE_POLL_CALLS = 256u,
-    /* The register code's turns that cost what compiling a program to
-     * native code costs (measured: a compile about 260,000 instructions, a
-     * turn about 320): a program is compiled once it has spent that, the
-     * deterministic rule whose total is at most twice the better choice's
-     * known in hindsight. */
+    /* A work threshold for trying native compilation. The cost of the
+     * remaining work and of crossing into native code varies by program. */
     PREPARED_PURE_NATIVE_TIER_TURNS = 1024u,
 };
 
@@ -19484,12 +19578,13 @@ static PREPARED_PURE_NOINLINE bool prepared_pure_code_safe_point(
     size_t nursery_budget_bytes, ArenaMark gc_anchor,
     size_t *gc_trigger_bytes,
     CettaPreparedPureInterruptPollFn interrupt_poll,
-    void *interrupt_context, const CettaPreparedPureAnswerCursor *cursor) {
+    void *interrupt_context, const CettaPreparedPureAnswerCursor *cursor,
+    bool restart_allowed) {
     if (interrupt_poll && interrupt_poll(interrupt_context))
         return false;
     /* A root run that has spent a compile's worth of turns stops here, to
      * restart natively (prepared_pure_run_code). */
-    if (!cursor && program->native_tier_up_allowed &&
+    if (restart_allowed && !cursor && program->native_tier_up_allowed &&
         program->interpreted_turns >= PREPARED_PURE_NATIVE_TIER_TURNS) {
         program->native_tier_up = true;
         return false;
@@ -19604,6 +19699,216 @@ boxed:;
         program, arena, &program->nodes[code->auxiliary], local_base,
         PREPARED_PURE_INLINE_DEPTH, &budget);
 }
+
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+static bool prepared_pure_native_tail(CettaPreparedPureProgram *program, Arena *arena,
+        uint32_t head, Atom *const *registers, const uint32_t *operands, uint32_t arity,
+        CettaPreparedPureInterruptPollFn poll, void *poll_context, CettaCallOutcome *result);
+
+typedef enum {
+    PREPARED_SLOT_ATOM,
+    PREPARED_SLOT_INTEGER,
+    PREPARED_SLOT_TRUTH,
+} PreparedSlotKind;
+
+typedef struct {
+    union { Atom *atom; int64_t integer; bool truth; };
+    PreparedSlotKind kind;
+} PreparedSlotValue;
+
+static bool prepared_pure_scalar_slots_enabled(void) {
+    static _Thread_local int enabled = -1;
+    if (enabled < 0) {
+        const char *value = getenv("CETTA_PREPARED_SCALAR_SLOTS");
+        enabled = !value || strcmp(value, "0") != 0;
+    }
+    return enabled != 0;
+}
+
+static inline PreparedSlotValue prepared_slot_read(
+        const CettaPreparedPureProgram *program, Atom *const *boxed,
+        const PreparedSlotValue *slots, uint64_t written, bool reentered,
+        uint32_t operand) {
+    if (operand & PREPARED_PURE_CODE_LITERAL)
+        return (PreparedSlotValue){.atom =
+            program->code_literals[operand & ~PREPARED_PURE_CODE_LITERAL]};
+    if (written & (UINT64_C(1) << operand))
+        return slots[operand];
+    return (PreparedSlotValue){.atom = reentered ? NULL : boxed[operand]};
+}
+
+static inline bool prepared_slot_integer(PreparedSlotValue value, CettaPlainScalar *out) {
+    switch (value.kind) {
+    case PREPARED_SLOT_ATOM:
+        if (!value.atom || value.atom->kind != ATOM_GROUNDED ||
+            value.atom->ground.gkind != GV_INT)
+            return false;
+        value.integer = value.atom->ground.ival;
+        break;
+    case PREPARED_SLOT_INTEGER:
+        break;
+    case PREPARED_SLOT_TRUTH:
+        return false;
+    }
+    *out = (CettaPlainScalar){.kind = CETTA_PLAIN_SCALAR_INT, .as.integer = value.integer};
+    return true;
+}
+
+static Atom *prepared_slot_materialize(CettaPreparedPureProgram *program, Arena *arena,
+                                       PreparedSlotValue value) {
+    switch (value.kind) {
+    case PREPARED_SLOT_ATOM: return value.atom;
+    case PREPARED_SLOT_INTEGER: return atom_int(arena, value.integer);
+    case PREPARED_SLOT_TRUTH: return prepared_pure_boolean_atom(program, arena, value.truth);
+    }
+    return NULL;
+}
+
+/* Execute the existing logical slots with an unboxed overlay. At a poll or
+ * unsupported instruction the same frame and PC continue in the ordinary
+ * register worker. Only new scalars need materialization. A self-tail call
+ * stages every incoming value before replacing its frame. */
+static PREPARED_PURE_NOINLINE bool prepared_pure_run_scalar_slots(
+        CettaPreparedPureProgram *program, Arena *arena, PreparedPureCodeFrame *frame,
+        uint32_t head, Atom **boxed, uint32_t *poll_countdown,
+        CettaPreparedPureAnswerCursor *cursor, Atom **answer_out) {
+    const uint32_t entry_pc = frame->pc;
+    const PreparedPureCodeEntry *entry = &program->code_entries[head];
+    const PreparedPureEquation *equation = &program->equations[entry->target];
+    const PreparedPureCodeBind *binds = &program->code_binds[equation->first_bind];
+    PreparedSlotValue slots[64];
+    uint64_t written = 0u;
+    bool reentered = false;
+    uint64_t transitions = cursor ? cursor->remaining_transitions : UINT64_MAX;
+    const uint32_t initial_countdown = *poll_countdown;
+    uint32_t pc = entry_pc;
+    Atom *returned = NULL;
+    bool returning = false;
+    for (;;) {
+        const PreparedPureCode *code = &program->code[pc];
+        const uint32_t *operands = &program->code_operands[code->first_operand];
+        PreparedSlotValue answer;
+        switch ((PreparedPureCodeKind)code->kind) {
+        case PREPARED_PURE_CODE_MOVE:
+        case PREPARED_PURE_CODE_RETURN:
+            answer = prepared_slot_read(program, boxed, slots, written, reentered, operands[0]);
+            if (answer.kind == PREPARED_SLOT_ATOM && !answer.atom)
+                goto boundary;
+            break;
+        case PREPARED_PURE_CODE_REGISTER:
+        case PREPARED_PURE_CODE_BRANCH_REGISTER: {
+            CettaPlainScalar arguments[2], result;
+            const PreparedPureNode *node = &program->nodes[code->auxiliary];
+            if (code->operand_count != 2u ||
+                !prepared_slot_integer(prepared_slot_read(program, boxed, slots, written,
+                                          reentered, operands[0]), &arguments[0]) ||
+                !prepared_slot_integer(prepared_slot_read(program, boxed, slots, written,
+                                          reentered, operands[1]), &arguments[1]) ||
+                (node->instruction == CETTA_GSLT_REGISTER_INSTRUCTION_ATOM_EQUAL &&
+                 node->result_kind != CETTA_GSLT_REGISTER_RESULT_BOOLEAN) ||
+                !prepared_pure_scalar_numbers(node, arguments, &result))
+                goto boundary;
+            if (code->kind == PREPARED_PURE_CODE_BRANCH_REGISTER) {
+                if (result.kind != CETTA_PLAIN_SCALAR_BOOL)
+                    goto boundary;
+                pc = result.as.boolean ? pc + 1u : code->target;
+                continue;
+            }
+            answer = result.kind == CETTA_PLAIN_SCALAR_BOOL
+                ? (PreparedSlotValue){.kind = PREPARED_SLOT_TRUTH, .truth = result.as.boolean}
+                : (PreparedSlotValue){.kind = PREPARED_SLOT_INTEGER, .integer = result.as.integer};
+            break;
+        }
+        case PREPARED_PURE_CODE_BRANCH: {
+            PreparedSlotValue condition = prepared_slot_read(program, boxed, slots,
+                                                             written, reentered, operands[0]);
+            bool truth;
+            if (condition.kind == PREPARED_SLOT_TRUTH)
+                truth = condition.truth;
+            else if (condition.kind != PREPARED_SLOT_ATOM || !condition.atom ||
+                     !prepared_pure_read_boolean(program, condition.atom, &truth))
+                goto boundary;
+            pc = truth ? pc + 1u : code->target;
+            continue;
+        }
+        case PREPARED_PURE_CODE_JUMP:
+            pc = code->target;
+            continue;
+        case PREPARED_PURE_CODE_TAIL_CALL: {
+            if (!code->scalar_reentry || code->auxiliary != head || *poll_countdown <= 1u ||
+                transitions == 0u)
+                goto boundary;
+            PreparedSlotValue staged[PREPARED_PURE_CODE_INLINE_OPERANDS];
+            for (uint32_t i = 0u; i < code->operand_count; i++) {
+                staged[i] = prepared_slot_read(program, boxed, slots, written, reentered,
+                                               operands[i]);
+                if (staged[i].kind == PREPARED_SLOT_ATOM && !staged[i].atom)
+                    goto boundary;
+            }
+            written = 0u;
+            for (uint32_t i = 0u; i < equation->bind_count; i++) {
+                slots[binds[i].local] = staged[binds[i].source];
+                written |= UINT64_C(1) << binds[i].local;
+            }
+            reentered = true;
+            --*poll_countdown;
+            --transitions;
+            pc = entry_pc;
+            continue;
+        }
+        default:
+            goto boundary;
+        }
+        if (code->kind == PREPARED_PURE_CODE_RETURN || code->returns) {
+            returning = true;
+            returned = prepared_slot_materialize(program, arena, answer);
+            break;
+        }
+        slots[code->destination] = answer;
+        written |= UINT64_C(1) << code->destination;
+        pc++;
+    }
+boundary:
+    if (returning && !returned)
+        goto refused;
+    if (!returning) {
+        /* Commit the frame and the transition debit together. Until every
+         * value is ready, the boxed frame can still execute this interval. */
+        for (uint64_t pending = written; pending; pending &= pending - 1u) {
+            unsigned i = (unsigned)__builtin_ctzll(pending);
+            Atom *value = prepared_slot_materialize(program, arena, slots[i]);
+            if (!value)
+                goto refused;
+            slots[i] = (PreparedSlotValue){.kind = PREPARED_SLOT_ATOM, .atom = value};
+        }
+        if (reentered) {
+            memset(boxed, 0, sizeof(*boxed) * equation->body.register_count);
+            frame->head = head;
+        }
+        for (; written; written &= written - 1u) {
+            unsigned i = (unsigned)__builtin_ctzll(written);
+            boxed[i] = slots[i].atom;
+        }
+        frame->pc = pc;
+    }
+    if (initial_countdown != *poll_countdown) {
+        uint32_t consumed = initial_countdown - *poll_countdown;
+        if (cursor) {
+            cursor->remaining_transitions = transitions;
+            cursor->tail_calls += consumed;
+        }
+        cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_PREPARED_PURE_CALL_TAIL_REENTRY, consumed);
+        if (prepared_pure_debug_enabled())
+            fprintf(stderr, "prepared-pure register: unboxed tail steps %u\n",
+                    consumed);
+    }
+    *answer_out = returned;
+    return true;
+refused:
+    *poll_countdown = initial_countdown;
+    return false;
+}
+#endif
 
 /* Read back only initialized live logical slots. Registers beyond the
  * step frame are constructor temporaries and cannot escape an instruction.
@@ -19786,12 +20091,25 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
     const char *decline = NULL;
     const PreparedPureNode *decline_node = NULL;
     const PreparedPureCode *active_code = NULL;
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+    bool scalar_slots = (cursor || !step) && prepared_pure_scalar_slots_enabled();
+#endif
     for (;;) {
         const PreparedPureCode *code = &program->code[frame->pc++];
         active_code = code;
         const uint32_t *operands =
             &program->code_operands[code->first_operand];
         switch (code->kind) {
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+        case PREPARED_PURE_CODE_SCALAR_ENTRY:
+            frame->pc = code->target;
+            if (scalar_slots && !frame->expected &&
+                frame->return_class == PREPARED_PURE_VALUE_UNDEFINED && poll_countdown > 1u &&
+                prepared_pure_run_scalar_slots(program, arena, frame, code->auxiliary,
+                    registers, &poll_countdown, cursor, &returned) && returned)
+                goto return_value;
+            continue;
+#endif
         case PREPARED_PURE_CODE_MOVE:
             registers[code->destination] =
                 prepared_pure_code_value(program, registers, operands[0]);
@@ -20134,10 +20452,23 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                 poll_countdown = PREPARED_PURE_CODE_POLL_CALLS;
                 program->interpreted_turns += polled_turns;
                 polled_turns = PREPARED_PURE_CODE_POLL_CALLS;
+                bool entered_tail = false;
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+                /* Scalar reentry establishes the head and argument checks.
+                 * The host enters native code only where this frame owes
+                 * its result directly and has no further range check. */
+                entered_tail = scalar_slots && !cursor && !step && code->scalar_reentry &&
+                    program->native_tier_up_allowed &&
+                    program->interpreted_turns >= PREPARED_PURE_NATIVE_TIER_TURNS &&
+                    program->code_frame_len == 1u && frame->head == code->auxiliary &&
+                    !frame->expected && frame->witness_slot == UINT32_MAX &&
+                    frame->return_class == PREPARED_PURE_VALUE_UNDEFINED &&
+                    frame->return_head == UINT32_MAX;
+#endif
                 if (!prepared_pure_code_safe_point(
                         program, arena, false, nursery_budget_bytes,
                         gc_anchor, &gc_trigger_bytes, interrupt_poll,
-                        interrupt_context, cursor)) {
+                        interrupt_context, cursor, !entered_tail)) {
                     if (outcome)
                         *outcome = cetta_call_interrupted();
                     if (cursor) {
@@ -20149,6 +20480,26 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
                         ? "a compile's worth of turns spent" : "execution interrupted";
                     goto declined;
                 }
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+                if (entered_tail) {
+                    CettaCallOutcome native = {0};
+                    program->native_tier_up_allowed = false;
+                    if (prepared_pure_native_tail(program, arena, frame->head,
+                            registers, operands, code->operand_count,
+                            interrupt_poll, interrupt_context, &native)) {
+                        if (native.kind == CETTA_CALL_FAILURE)
+                            goto empty;
+                        if (native.kind == CETTA_CALL_INTERRUPTED) {
+                            if (outcome)
+                                *outcome = native;
+                            decline = "execution interrupted";
+                            goto declined;
+                        }
+                        returned = native.term;
+                        goto return_value;
+                    }
+                }
+#endif
             }
             uint32_t arity = code->operand_count;
             Atom *staged[PREPARED_PURE_CODE_INLINE_OPERANDS];
@@ -20528,7 +20879,7 @@ static PREPARED_PURE_ALWAYS_INLINE bool prepared_pure_run_code_worker(
             if (!prepared_pure_code_safe_point(
                     program, arena, true, nursery_budget_bytes,
                     gc_anchor, &gc_trigger_bytes, interrupt_poll,
-                    interrupt_context, cursor)) {
+                    interrupt_context, cursor, true)) {
                 if (outcome)
                     *outcome = cetta_call_interrupted();
                 if (cursor) {
@@ -20761,6 +21112,21 @@ static bool prepared_pure_native_leaf_word(const CettaPreparedPureProgram *progr
     }
     return false;
 }
+
+#ifdef CETTA_PREPARED_TERM_LOANS
+/* Only exact, stable data can be returned through the invocation's existing
+ * loan. HE marks, internal carriers and resources have other readback laws. */
+static bool prepared_pure_native_borrowable(const Atom *argument) {
+    const uint32_t flags = ATOM_FLAG_TERM_STABLE | ATOM_FLAG_HAS_VARS |
+        ATOM_FLAG_HAS_IDENTITY_GROUNDED | ATOM_FLAG_HAS_THREAD_LOCAL_RESOURCE |
+        ATOM_FLAG_HAS_REGISTRY_REFS | ATOM_FLAG_STORED_ORIGIN;
+    const uint32_t facts = ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_HAS_HE_EVALUATED |
+        ATOM_STRUCTURAL_HAS_INTERNAL_TAG | ATOM_STRUCTURAL_HAS_RATIONAL;
+    return (argument->flags & flags) == ATOM_FLAG_TERM_STABLE &&
+           (argument->structural_facts & facts) == ATOM_STRUCTURAL_FACTS_VALID &&
+           atom_graph_has_owner_closure(argument);
+}
+#endif
 
 /* A ground value of integers, symbols, truth values and expressions as a
  * term word, its expressions placed in `heap`; false for any other atom.
@@ -21117,6 +21483,11 @@ static bool prepared_pure_native_view(CettaPreparedPureProgram *program,
             .first_code = equation->body.first_code,
             .registers = equation->body.register_count,
         };
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+        const PreparedPureCode *entry = &program->code[out->first_code];
+        if (entry->kind == PREPARED_PURE_CODE_SCALAR_ENTRY)
+            out->first_code = entry->target;
+#endif
         if (!prepared_pure_native_equation_ops(program, equation, view, op_cap, terms))
             PPN_REFUSE("an equation's patterns");
         out->op_count = (uint32_t)(view->match_op_len - out->first_op);
@@ -21209,6 +21580,9 @@ static bool prepared_pure_native_view(CettaPreparedPureProgram *program,
             if (!prepared_pure_native_operand(program, view, terms, operands[0], &out->a))
                 PPN_REFUSE(prepared_pure_native_code_reason(code->kind));
             break;
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+        case PREPARED_PURE_CODE_SCALAR_ENTRY:
+#endif
         case PREPARED_PURE_CODE_JUMP:
             out->kind = PPN_JUMP;
             break;
@@ -21349,23 +21723,14 @@ done:
 #undef PPN_PUSH
 }
 
-/* The root on native code, where the program has an image and the entry
- * arguments fit its types; NOT_RUN leaves it to the register code. */
-static PreparedPureNativeOutcome prepared_pure_run_native(
+/* Both the root and a reached tail call enter the same typed image. The
+ * input vector belongs to the caller until the result is read back. */
+static PreparedPureNativeOutcome prepared_pure_run_image(
     CettaPreparedPureProgram *program, Arena *arena,
+    uint32_t head, Atom *const *entry_slots, uint32_t arity,
     CettaPreparedPureInterruptPollFn interrupt_poll, void *interrupt_context,
     Atom **result_out) {
-    if (!prepared_pure_native_enabled())
-        return PREPARED_PURE_NATIVE_NOT_RUN;
-    if (!program->native_tried) {
-        /* Compiled once its register code has spent what a compile costs. */
-        if (prepared_pure_native_tier() == PREPARED_PURE_NATIVE_BY_WORK &&
-            program->interpreted_turns < PREPARED_PURE_NATIVE_TIER_TURNS)
-            return PREPARED_PURE_NATIVE_NOT_RUN;
-        prepared_pure_native_prepare(program);
-    }
-    if (!program->native || program->entry_argument_count > 16u)
-        return PREPARED_PURE_NATIVE_NOT_RUN;
+    (void)head;
     /* A guard's comparison stays the dialect's where one owns its head. */
     if (program->native_guard_head_len > 0u) {
         Atom *zero = atom_int(arena, 0);
@@ -21381,27 +21746,72 @@ static PreparedPureNativeOutcome prepared_pure_run_native(
     bool expressions_enter = !(eval_current_language_id &&
         eval_current_language_id() == CETTA_LANGUAGE_PRIME);
     PpnHeap *heap = ppn_begin(program->native);
-    uint64_t arguments[16];
-    for (size_t i = 0u; i < program->entry_argument_count; i++) {
-        Atom *argument = program->entry_arguments[i];
+    uint64_t arguments[PPN_MAX_ARITY];
+#ifdef CETTA_PREPARED_TERM_LOANS
+    uint32_t borrowed_mask = 0u;
+#endif
+    for (uint32_t i = 0u; i < arity; i++) {
+        Atom *argument = entry_slots[i];
         if (!argument)
             return PREPARED_PURE_NATIVE_NOT_RUN;
-        if (ppn_argument_type(program->native, (uint32_t)i) == PPN_TYPE_INT) {
+        PpnType input = ppn_argument_type(program->native, i);
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+        if (head != PPN_ROOT_ENTRY) {
+            input = ppn_head_argument_type(program->native, head, i);
+            if (input == PPN_TYPE_UNKNOWN)
+                return PREPARED_PURE_NATIVE_NOT_RUN;
+        }
+#endif
+        if (input == PPN_TYPE_INT) {
             if (argument->kind != ATOM_GROUNDED || argument->ground.gkind != GV_INT)
                 return PREPARED_PURE_NATIVE_NOT_RUN;
             arguments[i] = (uint64_t)argument->ground.ival;
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+        } else if (input == PPN_TYPE_BOOL) {
+            bool truth;
+            if (!prepared_pure_read_boolean(program, argument, &truth))
+                return PREPARED_PURE_NATIVE_NOT_RUN;
+            arguments[i] = truth;
+#endif
+#ifdef CETTA_PREPARED_TERM_LOANS
+        } else if (argument->kind == ATOM_EXPR && expressions_enter &&
+                   program->call_mode == CETTA_GSLT_PURE_CALL_EAGER &&
+                   prepared_pure_native_borrowable(argument) &&
+                   ppn_borrow_argument(program->native, head, i, &arguments[i])) {
+            borrowed_mask |= UINT32_C(1) << i;
+#endif
         } else if ((argument->kind == ATOM_EXPR && !expressions_enter) ||
                    !prepared_pure_native_copy_in(program, heap, argument,
                                                  &arguments[i])) {
             return PREPARED_PURE_NATIVE_NOT_RUN;
         }
     }
+#ifdef CETTA_PREPARED_TERM_LOANS
+    if (borrowed_mask && prepared_pure_debug_enabled())
+        fprintf(stderr, "prepared-pure native: borrowed entry term\n");
+#endif
     uint64_t value = 0u;
     PpnType type = PPN_TYPE_UNKNOWN;
-    switch (ppn_run(program->native, arguments,
-                    (uint32_t)program->entry_argument_count, interrupt_poll,
-                    interrupt_context, &value, &type)) {
+    PpnRunResult status;
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+    if (head != PPN_ROOT_ENTRY)
+        status = ppn_run_tail(program->native, head, arguments, arity,
+                              interrupt_poll, interrupt_context, &value, &type);
+    else
+#endif
+        status = ppn_run(program->native, arguments, arity, interrupt_poll,
+                         interrupt_context, &value, &type);
+    switch (status) {
     case PPN_RUN_ANSWER:
+#ifdef CETTA_PREPARED_TERM_LOANS
+        if (type == PPN_TYPE_TERM && ppn_word_is_borrowed_argument(value)) {
+            uint64_t index = ppn_word_argument_index(value);
+            if (index >= arity || !(borrowed_mask & (UINT32_C(1) << index)))
+                return PREPARED_PURE_NATIVE_NOT_RUN;
+            *result_out = entry_slots[index];
+            return PREPARED_PURE_NATIVE_ANSWERED;
+        }
+#endif
         *result_out = type == PPN_TYPE_BOOL
             ? prepared_pure_boolean_atom(program, arena, value != 0u)
             : type == PPN_TYPE_INT
@@ -21420,6 +21830,56 @@ static PreparedPureNativeOutcome prepared_pure_run_native(
         return PREPARED_PURE_NATIVE_NOT_RUN;
     }
 }
+
+static PreparedPureNativeOutcome prepared_pure_run_native(
+    CettaPreparedPureProgram *program, Arena *arena,
+    CettaPreparedPureInterruptPollFn interrupt_poll, void *interrupt_context,
+    Atom **result_out) {
+    if (!prepared_pure_native_enabled())
+        return PREPARED_PURE_NATIVE_NOT_RUN;
+    if (!program->native_tried) {
+        if (prepared_pure_native_tier() == PREPARED_PURE_NATIVE_BY_WORK &&
+            program->interpreted_turns < PREPARED_PURE_NATIVE_TIER_TURNS)
+            return PREPARED_PURE_NATIVE_NOT_RUN;
+        prepared_pure_native_prepare(program);
+    }
+    if (!program->native || program->entry_argument_count > PPN_MAX_ARITY)
+        return PREPARED_PURE_NATIVE_NOT_RUN;
+    return prepared_pure_run_image(program, arena, PPN_ROOT_ENTRY,
+        program->slots + program->body.local_count, (uint32_t)program->entry_argument_count,
+        interrupt_poll, interrupt_context, result_out);
+}
+
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+/* The preceding scalar interval has returned the reached arguments to the
+ * C frame. A refusal leaves this call ready for the C worker. */
+static PREPARED_PURE_NOINLINE bool prepared_pure_native_tail(
+        CettaPreparedPureProgram *program, Arena *arena,
+        uint32_t head, Atom *const *registers, const uint32_t *operands, uint32_t arity,
+        CettaPreparedPureInterruptPollFn poll, void *poll_context, CettaCallOutcome *result) {
+    if (!program->native_tried)
+        prepared_pure_native_prepare(program);
+    if (!program->native || arity > PPN_MAX_ARITY)
+        return false;
+    Atom *arguments[PPN_MAX_ARITY];
+    for (uint32_t i = 0u; i < arity; i++)
+        arguments[i] = prepared_pure_code_value(program, registers, operands[i]);
+    Atom *answer = NULL;
+    PreparedPureNativeOutcome status = prepared_pure_run_image(program, arena, head,
+        arguments, arity, poll, poll_context, &answer);
+    if (status == PREPARED_PURE_NATIVE_NOT_RUN)
+        return false;
+    if (prepared_pure_debug_enabled())
+        fputs("prepared-pure native: reached tail entry\n", stderr);
+    if (status == PREPARED_PURE_NATIVE_EMPTY)
+        *result = cetta_call_failure();
+    else if (status == PREPARED_PURE_NATIVE_INTERRUPTED)
+        *result = cetta_call_interrupted();
+    else
+        *result = cetta_call_completed_value(answer);
+    return true;
+}
+#endif
 
 /* Run the root of a program that answers once: its locals cleared, then
  * the invocation's entry arguments. */

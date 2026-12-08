@@ -2353,7 +2353,7 @@ test-lang-chr-reference: $(BIN)
 	python3 tests/support/check_lang_chr_reference.py ./$(BIN) "$$work/generated" \
 		--sources "$$work/generated-sources" --reference tests/support/chr_source_reference.pl
 
-# The lang library's checks through the Datalog package: its public surface,
+# The lang library's checks through the Datalog package: its public operations,
 # its boundaries and source verification.  They need the Datalog compiler
 # built from Lean (make build-lang-datalog), and join test-lang-library when
 # that compiler runs as MeTTa, as the CHR compiler does.

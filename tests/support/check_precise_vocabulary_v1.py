@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Independent whole-tool controls for the native MeTTa vocabulary checker."""
 import argparse
+import importlib.util
 import os
 from pathlib import Path
 import shutil
@@ -26,6 +27,23 @@ def main():
     binary, output = args.binary.resolve(), args.output.resolve()
     outside = output / "outside"
     outside.mkdir(parents=True, exist_ok=True)
+    # The reference names every authored top-level entry, and apart those not
+    # authored here; a tracked entry in neither list would go unread.
+    spec = importlib.util.spec_from_file_location(
+        "vocabulary_reference", ROOT / "scripts/check_precise_vocabulary.py")
+    reference_module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reference_module)
+    roots = [path.relative_to(reference_module.ROOT).as_posix()
+             for path in reference_module.SCAN_ROOTS]
+    not_scanned = set(reference_module.NOT_SCANNED)
+    assert not set(roots) & not_scanned, sorted(set(roots) & not_scanned)
+    if (ROOT / ".git").exists():
+        tracked = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z"], check=True,
+                                 capture_output=True).stdout.decode().split("\0")
+        unlisted = sorted({path.split("/", 1)[0] for path in tracked if path}
+                          - set(roots) - not_scanned)
+        assert not unlisted, ("top-level entries neither read nor named as not authored here",
+                              unlisted)
     cases = {
         "empty": {},
         "clean": {"src/example.metta": b"(ordinary value)\n"},
@@ -51,6 +69,10 @@ def main():
         "earlier_completed_match": {"src/example.metta": b"sur" + b"face\n" + b"x" * 131073 + b"\n"},
     }
     cases["many_clean_files"] = {f"src/input-{i:03d}.metta": b"ordinary\n" for i in range(97)}
+    # One use under every entry the reference reads: a checker that skips one
+    # reports one use fewer.
+    cases["every_root"] = {(root + "/input.txt" if (ROOT / root).is_dir() else root):
+                           b"sur" + b"face\n" for root in roots}
     cases["many_chunks"] = {"src/input.metta": b"ordinary line\n" * 500000}
     cases["long_pending_chunks"] = {"src/input.metta": b"x" * (1024 * 1024)}
     cases["repeated_batch_violations"] = {

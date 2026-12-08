@@ -100,7 +100,7 @@ const char *tr_term_string(const tr_ctx *ctx, tr_term t, size_t *len); /* STRING
 uint32_t tr_term_index(const tr_ctx *ctx, tr_term t);     /* NAME, VAR, LOCAL, FRESH */
 uint64_t tr_bvar_index(const tr_ctx *ctx, tr_term t);     /* BVAR */
 
-/* Surface reader & printer.
+/* Text reader & printer.
  * Syntax: 12, -3 (codes); "hi" (strings); f(t, ...) or a (symbols); X, Head (locals);
  * _ (fresh local); $3 (var 3); @3 (name 3); #3 (fresh name 3); ^0 (bvar 0); lam(body). */
 typedef struct tr_scope tr_scope;

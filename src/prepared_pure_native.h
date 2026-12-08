@@ -27,9 +27,11 @@ typedef enum {
 /* A term word: an integer of 63 bits (v << 1), a symbol (id << 3 | 1), a
  * truth value (b << 3 | 5), or an expression, the byte offset of its record
  * in the heap (a multiple of 8) | 3.  A record is its length n, then its n
- * elements' words. */
+ * elements' words.  An image that only carries expressions may also return
+ * a borrowed argument (its invocation-local index << 3 | 7). */
 enum {
     PPN_WORD_SYMBOL = 1u, PPN_WORD_EXPRESSION = 3u, PPN_WORD_BOOL = 5u,
+    PPN_WORD_BORROWED_ARGUMENT = 7u,
 };
 #define PPN_INT_WORD_MIN (-(INT64_C(1) << 62))
 #define PPN_INT_WORD_MAX ((INT64_C(1) << 62) - 1)
@@ -52,6 +54,12 @@ static inline bool ppn_word_is_bool(uint64_t word) { return (word & 7u) == PPN_W
 static inline bool ppn_word_is_expression(uint64_t word) {
     return (word & 7u) == PPN_WORD_EXPRESSION;
 }
+#ifdef CETTA_PREPARED_TERM_LOANS
+static inline bool ppn_word_is_borrowed_argument(uint64_t word) {
+    return (word & 7u) == PPN_WORD_BORROWED_ARGUMENT;
+}
+static inline uint64_t ppn_word_argument_index(uint64_t word) { return word >> 3u; }
+#endif
 static inline int64_t ppn_word_int(uint64_t word) { return (int64_t)word >> 1; }
 static inline uint32_t ppn_word_symbol(uint64_t word) { return (uint32_t)(word >> 3); }
 static inline bool ppn_word_bool(uint64_t word) { return (word >> 3) != 0u; }
@@ -208,6 +216,7 @@ typedef struct {
 } PpnView;
 
 typedef struct PpnImage PpnImage;
+#define PPN_ROOT_ENTRY UINT32_MAX
 
 /* Lowers the view, or NULL with a reason. */
 PpnImage *ppn_compile(const PpnView *view, char *why, size_t why_size);
@@ -215,6 +224,13 @@ void ppn_free(PpnImage *image);
 
 /* The type the root's entry argument i takes, and the root's answer's. */
 PpnType ppn_argument_type(const PpnImage *image, uint32_t i);
+
+#ifdef CETTA_PREPARED_TERM_LOANS
+/* Encode a reference to an expression the caller holds for this invocation.
+ * The typed image must only transport that expression. The caller retains
+ * the original value and resolves the index if it is returned. */
+bool ppn_borrow_argument(const PpnImage *image, uint32_t head, uint32_t i, uint64_t *word_out);
+#endif
 
 /* A run: ppn_begin empties the image's heap but for the program's
  * constants and returns it; the host places the entry arguments'
@@ -240,5 +256,15 @@ PpnRunResult ppn_run(PpnImage *image, const uint64_t *arguments,
                      uint32_t argument_count, bool (*poll)(void *),
                      void *poll_context, uint64_t *value_out,
                      PpnType *type_out);
+
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+/* An entered tail call has the same typed arguments as a native head.
+ * It owes its result directly to the host. A caller with another waiting
+ * frame or an inherited return contract must continue in its own engine. */
+PpnType ppn_head_argument_type(const PpnImage *image, uint32_t head, uint32_t i);
+PpnRunResult ppn_run_tail(PpnImage *image, uint32_t head, const uint64_t *arguments,
+                          uint32_t argument_count, bool (*poll)(void *),
+                          void *poll_context, uint64_t *value_out, PpnType *type_out);
+#endif
 
 #endif

@@ -1,5 +1,5 @@
 !(import! &self "../../../../lib/tcalc_gslt_cek.metta")
-(= (lambda-block $row) (str:concat "Strategy Demo for Lambda { Value { Lam(_); Ok; } Eval { seq App(" (str:concat $row "); } }")))
+(= (lambda-block $order) (str:concat "Strategy Demo for Lambda { Value { Lam(_); Ok; } Eval { seq App(" (str:concat $order "); } }")))
 (= (original-module) "tests/tcalc/modules/control/CallByValue.module")
 (= (permuted-module) "tests/tcalc/modules/cek/ReorderedApplication.module")
 

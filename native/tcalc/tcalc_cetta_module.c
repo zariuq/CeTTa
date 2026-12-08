@@ -25,7 +25,7 @@
 
 #include "tcalc_cetta_module.h"
 #include "tcalc_cli.h"
-#include "tcalc_surface.h"
+#include "tcalc_notation.h"
 #include "tcalc_syntax.h"
 #include "eval.h"
 #include "grounded.h"
@@ -160,11 +160,11 @@ static char *load_text(const char *path, char *message, size_t message_size) {
     }
     fclose(f);
     text[length] = 0;
-    TcSurface surface = tc_surface_of_path(path);
-    if (surface == TC_SURFACE_TCALC) return text;
+    TcNotation notation = tc_notation_of_path(path);
+    if (notation == TC_NOTATION_TCALC) return text;
     TcCanonical c;
     TcSyntaxError e;
-    bool ok = tc_surface_translate(surface, text, length, &c, &e);
+    bool ok = tc_notation_translate(notation, text, length, &c, &e);
     free(text);
     if (!ok) {
         snprintf(message, message_size, "error: %zu:%zu: %s", e.line, e.column, e.message);

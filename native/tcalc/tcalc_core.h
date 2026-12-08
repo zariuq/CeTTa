@@ -413,7 +413,7 @@ uint64_t tc_outcomes_shortcuts_uncovered(const TcOutcomes *outcomes, TcShortcutP
 /* ---- A firing decided over a host's store ----------------------------------
  * The seam agreed with transform's owner (header v2, sha256 92d8e0b0...):
  *   - the host (transform) proposes a selection with its own cursors and query
- *     engine, lowers its surface to a tcalc rule (differences named, never
+ *     engine, lowers its notation to a tcalc rule (differences named, never
  *     conformed), and commits through its own hooks under its dialect's
  *     multiplicity policy;
  *   - tcalc decides the selection by the protocol tc_fire (Fire.module: mark

@@ -68,6 +68,12 @@ struct PpnImage {
     uint32_t root_code, root_registers, root_argument_base, root_arguments;
     PpnType root_type;
     PpnType argument_types[PPN_MAX_ARITY];
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+    size_t tail_entry_count;
+    uint8_t *tail_arities;
+    PpnType *tail_parameters;
+    PpnType *tail_results;
+#endif
     uint8_t *frames;
     size_t frames_len;
     uint8_t *state;
@@ -79,6 +85,9 @@ struct PpnImage {
     PpnType *body_types;
     uint32_t *body_of;
     uint32_t width;
+#ifdef CETTA_PREPARED_TERM_LOANS
+    bool transports_expressions;
+#endif
     size_t code_len;
     size_t block_words;
     const char *declined;  /* why the last run declined */
@@ -1499,6 +1508,58 @@ static bool generate(PpnImage *im, const PpnView *v, const Types *t,
     return tisa_x86_load(&im->code, why, why_size);
 }
 
+#ifdef CETTA_PREPARED_TERM_LOANS
+/* A loan can move through native registers and scalar checks. Opening a
+ * term, comparing its contents or building one needs the heap format. */
+static bool transports_expressions(const PpnView *v) {
+    for (size_t h = 0u; h < v->head_len; h++) {
+        const PpnHead *head = &v->heads[h];
+        if (head->range_from_parameter &&
+            (head->range_parameter >= head->arity ||
+             head->classes[head->range_parameter] == PPN_CLASS_ANY))
+            return false;
+    }
+    for (size_t e = 0u; e < v->equation_len; e++) {
+        const PpnEquation *eq = &v->equations[e];
+        if (eq->guarded && (eq->guard_op < PPN_EQ || eq->guard_op > PPN_GE ||
+                            eq->guard_op == PPN_SAME || eq->guard_op == PPN_SAME_TYPED))
+            return false;
+    }
+    for (size_t i = 0u; i < v->match_op_len; i++) {
+        const PpnMatchOp *match = &v->match_ops[i];
+        if (match->kind != PPN_MATCH_BIND && match->kind != PPN_MATCH_ATOM)
+            return false;
+        if (match->kind == PPN_MATCH_ATOM &&
+            match->literal.literal_type == PPN_TYPE_TERM &&
+            !ppn_word_is_symbol((uint64_t)match->literal.value))
+            return false;
+    }
+    for (size_t i = 0u; i < v->code_len; i++) {
+        const PpnCode *code = &v->code[i];
+        switch ((PpnKind)code->kind) {
+        case PPN_BINARY:
+        case PPN_BRANCH_BINARY:
+            if (code->op > PPN_GE || code->op == PPN_SAME || code->op == PPN_SAME_TYPED)
+                return false;
+            break;
+        case PPN_MOVE:
+        case PPN_MATCH:
+        case PPN_BRANCH:
+        case PPN_JUMP:
+        case PPN_CALL:
+        case PPN_TAIL_CALL:
+        case PPN_RETURN:
+        case PPN_FAIL:
+        case PPN_DECLINE:
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
 PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
     if (!v || v->code_len == 0u || v->root_code >= v->code_len ||
         v->root_arguments > PPN_MAX_ARITY) {
@@ -1550,6 +1611,21 @@ PpnImage *ppn_compile(const PpnView *v, char *why, size_t why_size) {
         im->heap.len = im->constant_words = v->constants.len;
         ok = ok && generate(im, v, &t, width, why, why_size);
         if (ok) {
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+            im->tail_arities = v->head_len ? malloc(v->head_len * sizeof(*im->tail_arities)) : NULL;
+            if (im->tail_arities) {
+                for (size_t h = 0u; h < v->head_len; h++)
+                    im->tail_arities[h] = (uint8_t)v->heads[h].arity;
+                im->tail_entry_count = v->head_len;
+                im->tail_parameters = t.params;
+                im->tail_results = t.results;
+                t.params = NULL;
+                t.results = NULL;
+            }
+#endif
+#ifdef CETTA_PREPARED_TERM_LOANS
+            im->transports_expressions = transports_expressions(v);
+#endif
             /* the collector reads the types the code was lowered by */
             im->body_types = t.regs;
             im->body_of = t.body_of;
@@ -1580,6 +1656,11 @@ void ppn_free(PpnImage *im) {
     ppn_heap_free(&im->heap);
     free(im->body_types);
     free(im->body_of);
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+    free(im->tail_arities);
+    free(im->tail_parameters);
+    free(im->tail_results);
+#endif
     free(im);
 }
 
@@ -1590,6 +1671,29 @@ const char *ppn_declined(const PpnImage *im) {
 PpnType ppn_argument_type(const PpnImage *im, uint32_t i) {
     return im && i < im->root_arguments ? im->argument_types[i] : PPN_TYPE_UNKNOWN;
 }
+
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+PpnType ppn_head_argument_type(const PpnImage *im, uint32_t head, uint32_t i) {
+    return im && head < im->tail_entry_count && i < im->tail_arities[head]
+        ? im->tail_parameters[(size_t)head * PPN_MAX_ARITY + i] : PPN_TYPE_UNKNOWN;
+}
+#endif
+
+#ifdef CETTA_PREPARED_TERM_LOANS
+bool ppn_borrow_argument(const PpnImage *im, uint32_t head, uint32_t i, uint64_t *word_out) {
+    PpnType type = head == PPN_ROOT_ENTRY ? ppn_argument_type(im, i)
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+        : ppn_head_argument_type(im, head, i);
+#else
+        : PPN_TYPE_UNKNOWN;
+#endif
+    if (!im || !im->transports_expressions || type != PPN_TYPE_TERM)
+        return false;
+    *word_out = (uint64_t)i << 3u | PPN_WORD_BORROWED_ARGUMENT;
+    return true;
+}
+
+#endif
 
 /* ---- the heap ------------------------------------------------------------ */
 
@@ -1729,14 +1833,29 @@ static bool collect(PpnImage *im) {
 
 /* ---- runs ---------------------------------------------------------------- */
 
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+static PpnRunResult ppn_run_entry(PpnImage *im, uint32_t head, const uint64_t *arguments,
+#else
 PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
+#endif
                      uint32_t argument_count, bool (*poll)(void *),
                      void *poll_context, uint64_t *value_out,
                      PpnType *type_out) {
-    if (!im || argument_count != im->root_arguments)
+    if (!im)
         return PPN_RUN_DECLINED;
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+    bool tail = head != PPN_ROOT_ENTRY;
+    if (tail ? (head >= im->tail_entry_count || argument_count != im->tail_arities[head])
+             : argument_count != im->root_arguments)
+        return PPN_RUN_DECLINED;
+    uint32_t root_registers = tail ? im->width : im->root_registers;
+#else
+    if (argument_count != im->root_arguments)
+        return PPN_RUN_DECLINED;
+    uint32_t root_registers = im->root_registers;
+#endif
     im->declined = NULL;
-    size_t root_bytes = (size_t)8u * (PPN_FRAME_HEADER + im->root_registers);
+    size_t root_bytes = (size_t)8u * (PPN_FRAME_HEADER + root_registers);
     size_t want = im->frame_bytes * 64u;
     if (want < root_bytes)
         want = root_bytes;
@@ -1762,10 +1881,19 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
     memset(im->frames, 0, root_bytes);
     uint64_t *frame = (uint64_t *)im->frames;
     frame[0] = PPN_ROOT_RETURN;
-    for (uint32_t i = 0u; i < argument_count; i++)
-        frame[PPN_FRAME_HEADER + im->root_argument_base + i] = arguments[i];
     uint64_t *state = (uint64_t *)im->state;
-    state[PPN_STATE_PC / 8u] = im->root_code;
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+    if (tail) {
+        for (uint32_t i = 0u; i < argument_count; i++)
+            state[PPN_STATE_ARGS / 8u + i] = arguments[i];
+        state[PPN_STATE_PC / 8u] = im->code_len + head;
+    } else
+#endif
+    {
+        for (uint32_t i = 0u; i < argument_count; i++)
+            frame[PPN_FRAME_HEADER + im->root_argument_base + i] = arguments[i];
+        state[PPN_STATE_PC / 8u] = im->root_code;
+    }
     state[PPN_STATE_FRAME / 8u] = 0u;
     state[PPN_STATE_TOP / 8u] = im->frame_bytes > root_bytes ? im->frame_bytes : root_bytes;
     state[PPN_STATE_HEAP_TOP / 8u] = 8u * im->heap.len;
@@ -1794,7 +1922,11 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
         switch (f.ret_val) {
         case PPN_CODE_ANSWER:
             *value_out = state[PPN_STATE_VALUE / 8u];
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+            *type_out = tail ? im->tail_results[head] : im->root_type;
+#else
             *type_out = im->root_type;
+#endif
             return PPN_RUN_ANSWER;
         case PPN_CODE_EMPTY:
             return PPN_RUN_EMPTY;
@@ -1827,3 +1959,18 @@ PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
         }
     }
 }
+
+#ifdef CETTA_PREPARED_SCALAR_SLOTS
+PpnRunResult ppn_run(PpnImage *im, const uint64_t *arguments,
+                     uint32_t argument_count, bool (*poll)(void *), void *context,
+                     uint64_t *value_out, PpnType *type_out) {
+    return ppn_run_entry(im, PPN_ROOT_ENTRY, arguments, argument_count,
+                         poll, context, value_out, type_out);
+}
+
+PpnRunResult ppn_run_tail(PpnImage *im, uint32_t head, const uint64_t *arguments,
+                          uint32_t argument_count, bool (*poll)(void *), void *context,
+                          uint64_t *value_out, PpnType *type_out) {
+    return ppn_run_entry(im, head, arguments, argument_count, poll, context, value_out, type_out);
+}
+#endif

@@ -125,7 +125,7 @@ static Value *get(Atom *a) {
 }
 
 /* A seal, and both seals of a type definition, are acquired before an
-   inference can publish. Binding a fresh native row is allocation-free. */
+   inference can publish. Binding a fresh native entry is allocation-free. */
 static Result attach(Atom *reserved, uint32_t id) {
     Value *v=get(reserved);
     if (!v || !id || v->id) return DOWN;

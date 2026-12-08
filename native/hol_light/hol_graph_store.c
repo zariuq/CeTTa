@@ -17,13 +17,13 @@ typedef struct {
     uint32_t *ports;
     size_t count;
     char *grant_name;
-} GraphRow;
+} GraphEntry;
 
 struct HolGraphStore {
     HolKernel *kernel;
     HolRef env;
     CettaU64Index syntax;
-    GraphRow *rows;
+    GraphEntry *entries;
     size_t used, capacity;
     uint64_t theorems, syntax_count;
     uint64_t physical_commits[3], physical_declines[3];
@@ -57,14 +57,14 @@ static HolStatus words(HolGraphReply *r, size_t n) {
 
 static HolStatus room(HolGraphStore *g, size_t count) {
     if (count>UINT32_MAX-g->used || g->used+count==SIZE_MAX) return HOL_LIMIT;
-    GraphRow *rows=grow(g->rows,&g->capacity,g->used+count+1,sizeof *rows);
-    if (!rows) return HOL_NOMEM;
-    g->rows=rows;
+    GraphEntry *entries=grow(g->entries,&g->capacity,g->used+count+1,sizeof *entries);
+    if (!entries) return HOL_NOMEM;
+    g->entries=entries;
     return HOL_OK;
 }
 
-static GraphRow *row(HolGraphStore *g, uint32_t id) {
-    return id && id<=g->used && g->rows[id].ref ? &g->rows[id] : NULL;
+static GraphEntry *entry(HolGraphStore *g, uint32_t id) {
+    return id && id<=g->used && g->entries[id].ref ? &g->entries[id] : NULL;
 }
 
 static HolStatus expose(HolGraphStore *g, HolKind kind, HolRef ref, uint64_t *out) {
@@ -83,7 +83,7 @@ static HolStatus expose(HolGraphStore *g, HolKind kind, HolRef ref, uint64_t *ou
             st=HOL_NOMEM;
     }
     if (st!=HOL_OK) { hk_ref_drop(g->kernel,ref); return st; }
-    g->rows[++g->used]=(GraphRow){.ref=ref,.object=object,.kind=kind};
+    g->entries[++g->used]=(GraphEntry){.ref=ref,.object=object,.kind=kind};
     ++g->syntax_count;
     *out=id;
     return HOL_OK;
@@ -111,19 +111,19 @@ HolGraphStore *hol_graph_store_new(HolAxiomPolicy policy) {
 void hol_graph_store_free(HolGraphStore *g) {
     if (!g) return;
     for (size_t i=1;i<=g->used;++i) {
-        free(g->rows[i].ports);
-        free(g->rows[i].grant_name);
+        free(g->entries[i].ports);
+        free(g->entries[i].grant_name);
     }
-    free(g->rows); free(g->frame); free(g->registers);
+    free(g->entries); free(g->frame); free(g->registers);
     cetta_u64_index_free(&g->syntax);
     if (g->kernel) hol_kernel_free(g->kernel);
     free(g);
 }
 
 /* Reserve all occurrence metadata before calling a primitive or extending a
-   theory. The commit only moves owned references into the reserved rows. */
-static HolStatus prepare(GraphRow *r, const char *rule, const uint32_t *ids, size_t n) {
-    *r=(GraphRow){.kind=HOL_KIND_THM,.rule=rule,.count=n};
+   theory. The commit only moves owned references into the reserved entries. */
+static HolStatus prepare(GraphEntry *r, const char *rule, const uint32_t *ids, size_t n) {
+    *r=(GraphEntry){.kind=HOL_KIND_THM,.rule=rule,.count=n};
     if (n>SIZE_MAX/sizeof(*ids)) return HOL_LIMIT;
     if (n) {
         r->ports=malloc(n*sizeof *ids);
@@ -133,17 +133,17 @@ static HolStatus prepare(GraphRow *r, const char *rule, const uint32_t *ids, siz
     return HOL_OK;
 }
 
-static uint32_t commit(HolGraphStore *g, GraphRow r, HolRef ref) {
+static uint32_t commit(HolGraphStore *g, GraphEntry r, HolRef ref) {
     r.ref=ref;
     r.object=hk_ref_get(g->kernel,ref,HOL_KIND_THM,NULL);
-    g->rows[++g->used]=r;
+    g->entries[++g->used]=r;
     ++g->theorems;
     return (uint32_t)g->used;
 }
 
 typedef struct {
     HolGraphStore *graph;
-    GraphRow metadata;
+    GraphEntry metadata;
     HolGraphReply *reply;
 } Publication;
 
@@ -157,13 +157,13 @@ static HolStatus issue(HolGraphStore *g, HolGraphRule rule, const uint32_t *ids,
     if (rule<=HGR_NONE || rule>HGR_INST_TYPE || !n) return HOL_MALFORMED;
     HolStatus st=room(g,1);
     if (st!=HOL_OK || (st=words(r,1))!=HOL_OK) return st;
-    GraphRow issued;
+    GraphEntry issued;
     st=prepare(&issued,rule_names[rule],ids,n);
     if (st!=HOL_OK) return st;
     HolRef small[4], *refs=n<=4 ? small : calloc(n,sizeof *refs);
     if (!refs) { free(issued.ports); return HOL_NOMEM; }
     for (size_t i=0;i<n;++i) {
-        GraphRow *arg=row(g,ids[i]);
+        GraphEntry *arg=entry(g,ids[i]);
         if (!arg) { st=HOL_STALE; goto done; }
         refs[i]=arg->ref;
     }
@@ -204,7 +204,7 @@ static bool ids_room(uint32_t **ids, size_t *cap, size_t n) {
 static HolStatus schedule(HolGraphStore *g, HolGraphOp op, HolGraphRule rule,
                           const uint32_t *ids, size_t n, HolGraphReply *r) {
     if (op==HG_DAG) return issue(g,rule,ids,n,r);
-    if (op==HG_FLAT_SET && n==2 && ids[0]<=g->nregisters && row(g,ids[1])) {
+    if (op==HG_FLAT_SET && n==2 && ids[0]<=g->nregisters && entry(g,ids[1])) {
         if (!ids_room(&g->registers,&g->register_cap,(size_t)ids[0]+1)) return HOL_NOMEM;
         g->registers[ids[0]]=ids[1];
         if (ids[0]==g->nregisters) ++g->nregisters;
@@ -233,7 +233,7 @@ static HolStatus schedule(HolGraphStore *g, HolGraphOp op, HolGraphRule rule,
         g->frame_rule=rule; g->frame_arity=ids[0]; g->frame_len=0;
         return HOL_OK;
     }
-    if (op==HG_FRAME_CITE && n==1 && g->frame_rule && g->frame_len<g->frame_arity && row(g,ids[0])) {
+    if (op==HG_FRAME_CITE && n==1 && g->frame_rule && g->frame_len<g->frame_arity && entry(g,ids[0])) {
         g->frame[g->frame_len++]=ids[0]; return HOL_OK;
     }
     if (op==HG_FRAME_CANCEL && !n && g->frame_rule) {
@@ -266,12 +266,12 @@ static bool visit(SyntaxWalk *walk, void *p, HolKind kind) {
 
 /* Follow an addressed proof and its syntax once. A theorem can cite another
    occurrence twice. Only earlier occurrences can occur among its inputs. */
-static bool mark_rows(HolGraphStore *g, bool *marked, SyntaxWalk *walk) {
-    for (size_t i=1;i<=g->used;++i) marked[i]=g->rows[i].roots!=0;
+static bool mark_entries(HolGraphStore *g, bool *marked, SyntaxWalk *walk) {
+    for (size_t i=1;i<=g->used;++i) marked[i]=g->entries[i].roots!=0;
     for (size_t i=0;i<g->nregisters;++i) marked[g->registers[i]]=true;
     for (size_t i=0;i<g->frame_len;++i) marked[g->frame[i]]=true;
     for (size_t i=g->used;i>0;--i) {
-        GraphRow *v=&g->rows[i];
+        GraphEntry *v=&g->entries[i];
         if (!marked[i]) continue;
         if (v->kind==HOL_KIND_THM) {
             for (size_t j=0;j<v->count;++j) marked[v->ports[j]]=true;
@@ -318,11 +318,11 @@ static HolStatus collect(HolGraphStore *g, HolGraphReply *r) {
     bool *marked=calloc(g->used+1,sizeof *marked);
     if (!marked) return HOL_NOMEM;
     SyntaxWalk walk={0};
-    bool ok=mark_rows(g,marked,&walk);
+    bool ok=mark_entries(g,marked,&walk);
     cetta_u64_index_free(&walk.seen); free(walk.todo);
     CettaU64Index surviving={0};
     for (size_t i=1;ok && i<=g->used;++i) {
-        GraphRow *v=&g->rows[i];
+        GraphEntry *v=&g->entries[i];
         if (marked[i] && v->kind!=HOL_KIND_THM)
             ok=cetta_u64_index_insert(&surviving,(uintptr_t)v->object,(uint32_t)i)==CETTA_GSLT_U32_INDEX_INSERTED_V1;
     }
@@ -332,7 +332,7 @@ static HolStatus collect(HolGraphStore *g, HolGraphReply *r) {
     uint64_t vectors, entries;
     vector_counts(k,&vectors,&entries);
     for (size_t i=1;i<=g->used;++i) {
-        GraphRow *v=&g->rows[i];
+        GraphEntry *v=&g->entries[i];
         if (!v->ref || marked[i]) continue;
         ++r->words[0]; r->words[1]+=v->count;
         r->words[5]+=v->count*sizeof *v->ports;
@@ -340,7 +340,7 @@ static HolStatus collect(HolGraphStore *g, HolGraphReply *r) {
         hk_ref_drop(k,v->ref);
         /* Axiom labels belong to the receiving theory, whose declaration
            outlives the external occurrence handle. */
-        *v=(GraphRow){.grant_name=v->grant_name};
+        *v=(GraphEntry){.grant_name=v->grant_name};
     }
     free(marked);
     cetta_u64_index_free(&g->syntax); g->syntax=surviving;
@@ -357,7 +357,7 @@ static HolStatus declare_one(HolGraphStore *g, HolGraphOp op, const char *name,
                              const uint32_t *ids, size_t n, HolGraphReply *r) {
     if (n!=1) return HOL_MALFORMED;
     HolRef env=0, thm=0;
-    GraphRow *v=row(g,ids[0]);
+    GraphEntry *v=entry(g,ids[0]);
     HolKernel *k=g->kernel;
     HolStatus st;
     if (op==HG_NEW_TYPE) st=hol_new_type(k,g->env,name,ids[0],&env);
@@ -367,7 +367,7 @@ static HolStatus declare_one(HolGraphStore *g, HolGraphOp op, const char *name,
         const bool ax=op==HG_AXIOM;
         if (v->kind!=HOL_KIND_TERM || (ax && !name)) return HOL_MALFORMED;
         if ((st=room(g,1))!=HOL_OK || (st=words(r,1))!=HOL_OK) return st;
-        GraphRow record;
+        GraphEntry record;
         if ((st=prepare(&record,ax ? "AXIOM" : "DEFINE",ids,1))!=HOL_OK) return st;
         if (ax) {
             size_t len=strlen(name)+1;
@@ -375,7 +375,7 @@ static HolStatus declare_one(HolGraphStore *g, HolGraphOp op, const char *name,
             if (!record.grant_name) { free(record.ports); return HOL_NOMEM; }
             memcpy(record.grant_name,name,len);
         }
-        HolRef operand=g->rows[ids[0]].ref;
+        HolRef operand=g->entries[ids[0]].ref;
         st=ax ? hol_new_axiom(k,g->env,operand,&env,&thm) : hol_new_basic_definition(k,g->env,operand,&env,&thm);
         if (st==HOL_OK) r->words[0]=commit(g,record,thm);
         else { free(record.ports); free(record.grant_name); }
@@ -387,14 +387,14 @@ static HolStatus declare_one(HolGraphStore *g, HolGraphOp op, const char *name,
 HolStatus hol_graph_store_typedef(HolGraphStore *g, const char *type, const char *abs,
                                   const char *rep, uint32_t witness, HolGraphReply *r) {
     *r=(HolGraphReply){0};
-    if (!row(g,witness) || g->rows[witness].kind!=HOL_KIND_THM) return HOL_STALE;
+    if (!entry(g,witness) || g->entries[witness].kind!=HOL_KIND_THM) return HOL_STALE;
     HolStatus st=room(g,2);
     if (st!=HOL_OK || (st=words(r,2))!=HOL_OK) return st;
-    GraphRow a,b;
+    GraphEntry a,b;
     if ((st=prepare(&a,"TYPEDEF_ABS",&witness,1))!=HOL_OK) return st;
     if ((st=prepare(&b,"TYPEDEF_REP",&witness,1))!=HOL_OK) { free(a.ports); return st; }
     HolRef env=0,left=0,right=0;
-    st=hol_new_basic_type_definition(g->kernel,g->env,type,abs,rep,g->rows[witness].ref,&env,&left,&right);
+    st=hol_new_basic_type_definition(g->kernel,g->env,type,abs,rep,g->entries[witness].ref,&env,&left,&right);
     if (st!=HOL_OK) { free(a.ports); free(b.ports); return st; }
     r->words[0]=commit(g,a,left); r->words[1]=commit(g,b,right);
     replace_env(g,env);
@@ -411,7 +411,7 @@ static HolStatus syntax(HolGraphStore *g,HolGraphOp op,const char *name,const ui
     HolRef small[4], *args=n<=4 ? small : calloc(n,sizeof *args);
     if (!args) return HOL_NOMEM;
     for (size_t i=0;i<n;++i) {
-        GraphRow *input=row(g,ids[i]);
+        GraphEntry *input=entry(g,ids[i]);
         if (!input) { st=HOL_STALE; goto done; }
         args[i]=input->ref;
     }
@@ -482,16 +482,16 @@ HolStatus hol_graph_store_call(HolGraphStore *g, HolGraphOp op, const char *name
         if (st==HOL_OK && (st=words(r,1))==HOL_OK) r->words[0]=arity;
         return st;
     }
-    GraphRow *v=n ? row(g,ids[0]) : NULL;
+    GraphEntry *v=n ? entry(g,ids[0]) : NULL;
     if (v && n==1 && op==HG_RETAIN) {
         if (v->roots==UINT32_MAX) return HOL_LIMIT;
         ++v->roots; return HOL_OK;
     }
     if (v && n==1 && op==HG_RELEASE && v->roots) { --v->roots; return HOL_OK; }
     if (v && n==1 && op>=HG_DEST_EQ && op<=HG_DEST_APP) return destruct(g,op,v->ref,r);
-    if (v && n==2 && op==HG_ACONV && row(g,ids[1])) {
+    if (v && n==2 && op==HG_ACONV && entry(g,ids[1])) {
         bool equal=false;
-        HolStatus st=hol_aconv(k,v->ref,g->rows[ids[1]].ref,&equal);
+        HolStatus st=hol_aconv(k,v->ref,g->entries[ids[1]].ref,&equal);
         if (st==HOL_OK && (st=words(r,1))==HOL_OK) r->words[0]=equal;
         return st;
     }

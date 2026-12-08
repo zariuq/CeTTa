@@ -44,7 +44,7 @@ static TcTerm form(Firing *s,const TcTerm *items,uint32_t n) {
     for (uint32_t i=0;i<n;++i) if (!items[i]) { s->failed=true; return 0; }
     return checked(s,tc_expression(s->terms,items,n));
 }
-#define ROW(s,key,...) form((s),(TcTerm[]){(s)->tags[key],__VA_ARGS__}, \
+#define FACT(s,key,...) form((s),(TcTerm[]){(s)->tags[key],__VA_ARGS__}, \
     sizeof((TcTerm[]){0,__VA_ARGS__})/sizeof(TcTerm))
 
 static void select_fact(Firing *s,TcTerm pattern,TcTerm fact) {
@@ -61,10 +61,10 @@ static HolTerm *child(HolTerm *t,int side) {
     return t && t->kind==HOL_TM_COMB ? (side ? t->u.node.r : t->u.node.l) : NULL;
 }
 static TcTerm app_fact(Firing *s,HolTerm *t) {
-    return child(t,0) ? ROW(s,APP,addr(s,t),addr(s,child(t,0)),addr(s,child(t,1)),addr(s,t->type)) : s->tags[MISSING];
+    return child(t,0) ? FACT(s,APP,addr(s,t),addr(s,child(t,0)),addr(s,child(t,1)),addr(s,t->type)) : s->tags[MISSING];
 }
 static TcTerm type_of_fact(Firing *s,HolTerm *t) {
-    return t ? ROW(s,TYPE_OF,addr(s,t),addr(s,t->type)) : s->tags[MISSING];
+    return t ? FACT(s,TYPE_OF,addr(s,t),addr(s,t->type)) : s->tags[MISSING];
 }
 static TcTerm decl_key(Firing *s,HolDecl *decl) {
     if (decl==s->kernel->d_fun) return s->tags[FUN];
@@ -74,8 +74,8 @@ static TcTerm decl_key(Firing *s,HolDecl *decl) {
 }
 static TcTerm type_fact(Firing *s,HolType *t) {
     if (!t || t->kind!=HOL_TY_APP) return s->tags[MISSING];
-    if (t->nargs==0) return ROW(s,TYPE_APP,addr(s,t),decl_key(s,t->op));
-    if (t->nargs==2) return ROW(s,TYPE_APP,addr(s,t),decl_key(s,t->op),addr(s,t->args[0]),addr(s,t->args[1]));
+    if (t->nargs==0) return FACT(s,TYPE_APP,addr(s,t),decl_key(s,t->op));
+    if (t->nargs==2) return FACT(s,TYPE_APP,addr(s,t),decl_key(s,t->op),addr(s,t->args[0]),addr(s,t->args[1]));
     return s->tags[MISSING];
 }
 
@@ -86,27 +86,27 @@ static void spine(Firing *s,TcTerm root,TcTerm left,TcTerm right,TcTerm domain,H
     HolTerm *lhs=child(partial,1), *rhs=child(actual,1);
     HolType *ann=constant ? constant->type : NULL, *mid=partial ? partial->type : NULL;
     TcTerm p=var(s), c=var(s), a=var(s), m=var(s), b=var(s);
-    select_fact(s,ROW(s,APP,root,p,right,b),app_fact(s,actual));
-    select_fact(s,ROW(s,APP,p,c,left,m),app_fact(s,partial));
-    select_fact(s,ROW(s,CONST,c,s->tags[EQUALITY],a),
+    select_fact(s,FACT(s,APP,root,p,right,b),app_fact(s,actual));
+    select_fact(s,FACT(s,APP,p,c,left,m),app_fact(s,partial));
+    select_fact(s,FACT(s,CONST,c,s->tags[EQUALITY],a),
                 constant && constant->kind==HOL_TM_CONST ?
-                    ROW(s,CONST,addr(s,constant),decl_key(s,constant->u.leaf.decl),addr(s,ann)) : s->tags[MISSING]);
-    select_fact(s,ROW(s,TYPE_APP,a,s->tags[FUN],domain,m),type_fact(s,ann));
-    select_fact(s,ROW(s,TYPE_APP,m,s->tags[FUN],domain,b),type_fact(s,mid));
-    select_fact(s,ROW(s,TYPE_APP,b,s->tags[BOOL]),type_fact(s,actual ? actual->type : NULL));
-    select_fact(s,ROW(s,TYPE_OF,left,domain),type_of_fact(s,lhs));
-    select_fact(s,ROW(s,TYPE_OF,right,domain),type_of_fact(s,rhs));
+                    FACT(s,CONST,addr(s,constant),decl_key(s,constant->u.leaf.decl),addr(s,ann)) : s->tags[MISSING]);
+    select_fact(s,FACT(s,TYPE_APP,a,s->tags[FUN],domain,m),type_fact(s,ann));
+    select_fact(s,FACT(s,TYPE_APP,m,s->tags[FUN],domain,b),type_fact(s,mid));
+    select_fact(s,FACT(s,TYPE_APP,b,s->tags[BOOL]),type_fact(s,actual ? actual->type : NULL));
+    select_fact(s,FACT(s,TYPE_OF,left,domain),type_of_fact(s,lhs));
+    select_fact(s,FACT(s,TYPE_OF,right,domain),type_of_fact(s,rhs));
 }
 
 static TcTerm grants(Firing *s,const HolThm *t) { return t->deps ? addr(s,t->deps) : s->tags[EMPTY]; }
 static TcTerm hypotheses(Firing *s,const HolThm *t) { return t->nhyps ? addr(s,t->hyps) : s->tags[EMPTY]; }
 
 static void theorem(Firing *s,uint32_t id,const HolThm *th,TcTerm h,TcTerm c,TcTerm hs,TcTerm ds) {
-    select_fact(s,ROW(s,THEOREM,h,c,hs,ds),
-                ROW(s,THEOREM,integer(s,id),addr(s,th->concl),hypotheses(s,th),grants(s,th)));
+    select_fact(s,FACT(s,THEOREM,h,c,hs,ds),
+                FACT(s,THEOREM,integer(s,id),addr(s,th->concl),hypotheses(s,th),grants(s,th)));
 }
 
-static TcStoreStatus import_row(void *ctx,TcDecideScope *scope,TcTerms *t,TcOccurrence id,TcTerm *out) {
+static TcStoreStatus import_atom(void *ctx,TcDecideScope *scope,TcTerms *t,TcOccurrence id,TcTerm *out) {
     (void)scope; (void)t;
     const Firing *s=ctx;
     if (id>=s->resident) return TC_STORE_INVALIDATED;
@@ -135,8 +135,8 @@ static HolStatus classes(Firing *s,TcTerm left,TcTerm right,HolTerm *a,HolTerm *
         else if (hk_alphaorder(s->kernel,a,b,&ord)<0) return s->kernel->status;
     }
     TcTerm cls=var(s);
-    select_fact(s,ROW(s,CLASS,left,cls),a ? ROW(s,CLASS,addr(s,a),addr(s,a)) : s->tags[MISSING]);
-    select_fact(s,ROW(s,CLASS,right,cls),b ? ROW(s,CLASS,addr(s,b),addr(s,ord==0 ? a : b)) : s->tags[MISSING]);
+    select_fact(s,FACT(s,CLASS,left,cls),a ? FACT(s,CLASS,addr(s,a),addr(s,a)) : s->tags[MISSING]);
+    select_fact(s,FACT(s,CLASS,right,cls),b ? FACT(s,CLASS,addr(s,b),addr(s,ord==0 ? a : b)) : s->tags[MISSING]);
     return HOL_OK;
 }
 
@@ -251,18 +251,18 @@ HolStatus hol_physical_fire(HolKernel *k, HolGraphRule rule, uint32_t pc,
     for (size_t i=0;i<TAG_COUNT;++i) s->tags[i]=checked(s,tc_symbol(s->terms,names[i],strlen(names[i])));
     TcTerm first=var(s), second=var(s), at=var(s), next=var(s), subj=var(s);
     TcTerm kind=integer(s,rule), p_id=integer(s,ids[0]);
-    select_fact(s,assume ? ROW(s,REQUEST,kind,first) : ROW(s,REQUEST,kind,first,second),
-                assume ? ROW(s,REQUEST,kind,p_id) : ROW(s,REQUEST,kind,p_id,integer(s,ids[1])));
-    select_fact(s,ROW(s,CURSOR,at,next),ROW(s,CURSOR,integer(s,pc),integer(s,(int64_t)pc+1)));
+    select_fact(s,assume ? FACT(s,REQUEST,kind,first) : FACT(s,REQUEST,kind,first,second),
+                assume ? FACT(s,REQUEST,kind,p_id) : FACT(s,REQUEST,kind,p_id,integer(s,ids[1])));
+    select_fact(s,FACT(s,CURSOR,at,next),FACT(s,CURSOR,integer(s,pc),integer(s,(int64_t)pc+1)));
     TcTerm hs,ds,parents;
     if (assume) {
         HolTerm *actual=hk_ref_get(k,refs[0],HOL_KIND_TERM,NULL);
         if (!actual) { st=k->status; goto finish; }
         TcTerm ty=var(s);
-        select_fact(s,ROW(s,NAMED,first,subj),ROW(s,NAMED,p_id,addr(s,actual)));
-        select_fact(s,ROW(s,TYPE_OF,subj,ty),type_of_fact(s,actual));
-        select_fact(s,ROW(s,TYPE_APP,ty,s->tags[BOOL]),type_fact(s,actual->type));
-        hs=ROW(s,SINGLE,subj); ds=s->tags[EMPTY]; parents=ROW(s,PARENTS,first);
+        select_fact(s,FACT(s,NAMED,first,subj),FACT(s,NAMED,p_id,addr(s,actual)));
+        select_fact(s,FACT(s,TYPE_OF,subj,ty),type_of_fact(s,actual));
+        select_fact(s,FACT(s,TYPE_APP,ty,s->tags[BOOL]),type_fact(s,actual->type));
+        hs=FACT(s,SINGLE,subj); ds=s->tags[EMPTY]; parents=FACT(s,PARENTS,first);
     } else {
         const HolThm *p=hk_ref_get(k,refs[0],HOL_KIND_THM,NULL);
         const HolThm *q=hk_ref_get(k,refs[1],HOL_KIND_THM,NULL);
@@ -290,15 +290,15 @@ HolStatus hol_physical_fire(HolKernel *k, HolGraphRule rule, uint32_t pc,
             st=classes(s,middle,b,child(child(p->concl,0),1),q->concl);
             if (st!=HOL_OK) goto finish;
         }
-        hs=ROW(s,UNION,hp,hq); ds=ROW(s,UNION,dp,dq); parents=ROW(s,PARENTS,first,second);
+        hs=FACT(s,UNION,hp,hq); ds=FACT(s,UNION,dp,dq); parents=FACT(s,PARENTS,first,second);
     }
-    TcTerm makes[]={ROW(s,CURSOR_NEXT,next),ROW(s,TYPED_RESULT,at,subj,hs,ds,parents)};
+    TcTerm makes[]={FACT(s,CURSOR_NEXT,next),FACT(s,TYPED_RESULT,at,subj,hs,ds,parents)};
     TcRule clause={.name=assume ? "hol.assume" : trans ? "hol.trans" : "hol.eq_mp",
                    .take=s->patterns,.takes=2,.read=s->patterns+2,.reads=(uint32_t)s->used-2,
                    .make=makes,.makes=2,.locals=s->locals};
     st=HOL_NOMEM;
     if (s->failed || !tc_program_add_rule(program,&clause)) goto finish;
-    const TcStoreOps ops={.store=s,.open=open_cursor,.next=next_cursor,.close=free,.import=import_row,.commit=accept};
+    const TcStoreOps ops={.store=s,.open=open_cursor,.next=next_cursor,.close=free,.import=import_atom,.commit=accept};
     const TcInterpretation how={.step=TC_STEP_ONE,.ask=TC_ASK_AFTER_TELLS,.store=TC_STORE_MULTISET,
                                 .matches=TC_MATCHES_SYMMETRIC,.backend=TC_BACKEND_C};
     const TcTerm *made=NULL;

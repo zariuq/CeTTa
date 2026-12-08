@@ -431,10 +431,27 @@ typedef enum {
      * The consumer can still ask for the first answer of that firing. */
     CETTA_TRANSFORM_FIRST_FIRING,
 } CettaTransformDemand;
+
+typedef enum {
+    CETTA_TRANSFORM_PENDING = 0,
+    CETTA_TRANSFORM_EXHAUSTED,
+    CETTA_TRANSFORM_SELECTED_FIRING_COMPLETE,
+    CETTA_TRANSFORM_INCOMPLETE,
+} CettaTransformCompletion;
+
+typedef struct {
+    CettaTransformDemand demand;
+    CettaTransformCompletion completion;
+    CettaTransformOutcome stop;
+} CettaTransformObservation;
+
 CettaTransformRun *cetta_transform_run_open(
     Atom *space, Atom *conjuncts, Atom *instance, Atom *target,
     const CettaTransformHost *host, CettaTransformDemand demand);
 CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **value);
+/* Observe the requested completion without advancing the cursor or spending
+ * source work. An exhausted iteration retains its actual terminal reason. */
+CettaTransformObservation cetta_transform_run_observation(const CettaTransformRun *run);
 void cetta_transform_run_close(CettaTransformRun *run);
 
 Atom *cetta_transform_split(Arena *a, Atom *call,

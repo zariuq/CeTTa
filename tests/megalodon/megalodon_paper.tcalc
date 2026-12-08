@@ -22,8 +22,8 @@
 ;                    (x. ...) cannot mention x, so
 ;                      (/= (x. ($b x)) (x. (App $_f x)))
 ;                    directly states "b is not an eta-redex (lam x. f x, x # f)"
-;   (absent atom)    no matching row exists in the current theory store
-;   (take atom)      consume a linear token or opaque parameter row atomically
+;   (absent atom)    no matching atom exists in the current theory store
+;   (take atom)      consume a linear token or opaque parameter atom atomically
 ;   :match-via whnf  declared in (mode proves ...) below (Part 8): structured
 ;                    output patterns in elimination rules match modulo weak-head
 ;                    beta/delta conversion, keeping reduction out of the rules

@@ -20,24 +20,53 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# Every authored top-level entry.  tests/support/check_precise_vocabulary_v1.py
+# fails on a tracked top-level entry that is neither here nor in NOT_SCANNED.
 SCAN_ROOTS = (
     ROOT / "Makefile",
     ROOT / "README.md",
     ROOT / "SHOWCASE.md",
     ROOT / "MORK_TUTORIAL.md",
+    ROOT / ".gitattributes",
+    ROOT / ".gitignore",
+    ROOT / "LIST_BENCHMARK_SOURCES.md",
+    ROOT / "MANIFEST.in",
+    ROOT / "pyproject.toml",
+    ROOT / "setup.py",
+    ROOT / ".github",
     ROOT / "benchmarks",
+    ROOT / "bin",
     ROOT / "docs",
     ROOT / "examples",
     ROOT / "experiments",
+    ROOT / "he_typing_findings",
+    ROOT / "include",
     ROOT / "langdef",
     ROOT / "lib",
+    ROOT / "mk",
+    ROOT / "native",
+    ROOT / "python",
     ROOT / "rust",
     ROOT / "scripts",
+    ROOT / "showcase",
     ROOT / "specs",
     ROOT / "src",
     ROOT / "tests",
     ROOT / "tools",
 )
+
+# Top-level entries not authored here, which are not read.
+NOT_SCANNED = {
+    "LICENSE": "licence text",
+    "LICENSES": "licence texts",
+    "VERSION": "the version number",
+    "_archive": "frozen earlier work",
+    "cesta": "Cesta's sources; their words are Cesta's",
+    "ext": "upstream libraries",
+    "parity_logs": "recorded program output",
+    "reorg_path_mapping.tsv": "a record of earlier paths",
+    "repos": "what git-import! clones, and its test library",
+}
 
 # No current exemptions.  A future exemption must name a genuinely
 # spatial/geometric surface and cite its mathematical meaning.

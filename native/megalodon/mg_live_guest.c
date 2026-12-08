@@ -9,11 +9,11 @@ typedef struct {
     void *object;
     TcGuestSort sort;
     uint32_t known_parent;
-} Row;
+} ViewEntry;
 
 typedef struct {
     MgTheory *theory;
-    Row *rows;
+    ViewEntry *entries;
     size_t count, capacity;
     uint32_t *index, *known;
     size_t buckets, known_cap;
@@ -48,10 +48,10 @@ static uint32_t address(Live *s, TcGuestSort sort, void *p) {
     if (s->buckets) {
         for (size_t i=bucket(p,s->buckets);s->index[i];i=(i+1)&(s->buckets-1)) {
             uint32_t id=s->index[i];
-            if (s->rows[id].object==p && s->rows[id].sort==sort) return id;
+            if (s->entries[id].object==p && s->entries[id].sort==sort) return id;
         }
     }
-    if (s->count==UINT32_MAX || !reserve((void **)&s->rows,&s->capacity,s->count+2,sizeof *s->rows))
+    if (s->count==UINT32_MAX || !reserve((void **)&s->entries,&s->capacity,s->count+2,sizeof *s->entries))
         return 0;
     if (s->count+1>=s->buckets/2) {
         if (s->buckets>SIZE_MAX/(2*sizeof *s->index)) return 0;
@@ -59,7 +59,7 @@ static uint32_t address(Live *s, TcGuestSort sort, void *p) {
         uint32_t *idx=calloc(n,sizeof *idx);
         if (!idx) return 0;
         for (size_t id=1;id<=s->count;++id) {
-            size_t i=bucket(s->rows[id].object,n);
+            size_t i=bucket(s->entries[id].object,n);
             while (idx[i]) i=(i+1)&(n-1);
             idx[i]=(uint32_t)id;
         }
@@ -69,7 +69,7 @@ static uint32_t address(Live *s, TcGuestSort sort, void *p) {
     while (s->index[i]) i=(i+1)&(s->buckets-1);
     uint32_t id=(uint32_t)++s->count;
     if (sort==TCG_PROOF) mg_thm_retain(p);
-    s->rows[id]=(Row){.sort=sort,.object=p};
+    s->entries[id]=(ViewEntry){.sort=sort,.object=p};
     return s->index[i]=id;
 }
 
@@ -253,7 +253,7 @@ static MgStatus issue(Live *s,MgCheck *c,TcGuestOpcode op,void **v,const TcGuest
         uint32_t id=address(s,TCG_PROOF,out);
         if (!id) st=MG_NOMEM;
         else {
-            s->rows[id].known_parent=cited;
+            s->entries[id].known_parent=cited;
             st=field(s,TCG_PROOF,id,NULL,0);
             if (st==MG_OK) ++s->issued;
         }
@@ -279,7 +279,7 @@ static MgStatus observation(Live *s,MgCheck *c,TcGuestOpcode op,uint32_t id,MgTh
         if (th->origin==MG_THM_DECLARATION) return MG_OK;
         if (th->origin!=MG_THM_STEP) return MG_UNFINISHED;
         if (w.rule==MG_RULE_KNOWN) {
-            uint32_t parent=s->rows[id].known_parent;
+            uint32_t parent=s->entries[id].known_parent;
             MgStatus st=parent ? MG_OK : known(s,w.name,&parent);
             return st==MG_OK ? field(s,TCG_PROOF,parent,NULL,0) : st;
         }
@@ -329,12 +329,12 @@ static MgStatus perform(Request *r,MgCheck *c) {
                 memchr(a.text,0,a.length)) return MG_MALFORMED;
         } else {
             if (!a.value || a.value>s->count) return MG_MALFORMED;
-            Row row=s->rows[a.value];
-            if (row.sort!=a.sort ||
+            ViewEntry entry=s->entries[a.value];
+            if (entry.sort!=a.sort ||
                 (k=='e' ? (a.sort!=TCG_TERM && a.sort!=TCG_TYPE) :
                  k=='c' ? a.sort!=TCG_CONTEXT : k=='p' ? a.sort!=TCG_PROOF :
                  k=='y' ? a.sort!=TCG_TYPE : a.sort!=TCG_TERM)) return MG_MALFORMED;
-            v[i]=row.object;
+            v[i]=entry.object;
             if (k=='p' && !mg_thm_valid_in(v[i],c->env)) return MG_REFUSED;
         }
     }
@@ -507,9 +507,9 @@ TcGuestStatus mg_live_guest_export(void *owner,uint32_t id,MgThm **th) {
     if (!th) return TCG_REFUSED;
     *th=NULL;
     Live *s=owner;
-    if (!s || !id || id>s->count || s->rows[id].sort!=TCG_PROOF) return TCG_REFUSED;
+    if (!s || !id || id>s->count || s->entries[id].sort!=TCG_PROOF) return TCG_REFUSED;
     pthread_mutex_lock(&s->theory->lock);
-    MgThm *candidate=s->rows[id].object;
+    MgThm *candidate=s->entries[id].object;
     if (!s->theory->closed && mg_thm_valid_in(candidate,mg_theory_snapshot(s->theory))) {
         mg_thm_retain(candidate);
         *th=candidate;
@@ -528,10 +528,10 @@ static void close_guest(void *owner) {
     if (!s) return;
     pthread_mutex_lock(&s->theory->lock);
     for (size_t i=s->count;i;i--)
-        if (s->rows[i].sort==TCG_PROOF) mg_thm_release(s->rows[i].object);
+        if (s->entries[i].sort==TCG_PROOF) mg_thm_release(s->entries[i].object);
     pthread_mutex_unlock(&s->theory->lock);
     mg_theory_release(s->theory);
-    free(s->rows); free(s->known); free(s->index); free(s->fields); free(s);
+    free(s->entries); free(s->known); free(s->index); free(s->fields); free(s);
 }
 
 const TcGuestProvider *mg_live_guest_provider(void) {

@@ -643,6 +643,15 @@ endif
 ifeq ($(RHOCOST_COMMIT_AUDIT),1)
 BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).rhocost-audit
 endif
+# Keep the two register experiments selectable for independent qualification.
+ENABLE_PREPARED_TERM_LOANS ?= 0
+ifeq ($(ENABLE_PREPARED_TERM_LOANS),1)
+BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).prepared-term-loans
+endif
+ENABLE_PREPARED_SCALAR_SLOTS ?= 0
+ifeq ($(ENABLE_PREPARED_SCALAR_SLOTS),1)
+BUILD_OBJ_TAG := $(BUILD_OBJ_TAG).prepared-scalar-slots
+endif
 # Prime is part of the configuration: its settings change the evaluator's code (src/eval.c), and the
 # binary's refusal of --lang prime depends on it (src/main.c).
 ifeq ($(ENABLE_LANG_PRIME),1)
@@ -1077,6 +1086,12 @@ BIN = $(CONFIG_BIN)
 else
 BIN = cetta
 endif
+endif
+ifeq ($(ENABLE_PREPARED_TERM_LOANS),1)
+$(filter src/prepared_pure_machine.% src/prepared_pure_native.%,$(OBJ)): private CPPFLAGS += -DCETTA_PREPARED_TERM_LOANS=1
+endif
+ifeq ($(ENABLE_PREPARED_SCALAR_SLOTS),1)
+$(filter src/prepared_pure_machine.% src/prepared_pure_native.%,$(OBJ)): private CPPFLAGS += -DCETTA_PREPARED_SCALAR_SLOTS=1
 endif
 ## A configuration probe may recurse from a caller selecting a private BIN.
 ## An inherited filename cannot name both builds: keep explicit child outputs,
@@ -34165,10 +34180,13 @@ test-prepared-scalar-tree: runtime/test_prepared_scalar_tree-$(BUILD_OBJ_TAG) $(
 # A prepared program over integers and truth values runs as native code
 # (src/prepared_pure_native.c) and answers what its register code answers,
 # declining where an exact result leaves a 64-bit word: random programs,
-# each run natively and on the register code.
+# each run natively and on the register code. ENABLE_PREPARED_TERM_LOANS=1
+# also requires the native tier to transport eligible expression inputs.
 test-prepared-pure-native: $(BIN)
 	@for seed in 1 2 3; do \
-		python3 tests/support/check_prepared_pure_native.py ./$(BIN) --programs 300 --seed $$seed || exit 1; \
+		python3 tests/support/check_prepared_pure_native.py ./$(BIN) --programs 300 --seed $$seed \
+			$(if $(filter 1,$(ENABLE_PREPARED_TERM_LOANS)),--borrowed-entry) \
+			$(if $(filter 1,$(ENABLE_PREPARED_SCALAR_SLOTS)),--scalar-slots) || exit 1; \
 	done
 test-all: test-prepared-pure-native
 
@@ -52084,7 +52102,9 @@ test-transform-commit: $(BIN) $(TRANSFORM_COMMIT_FAULT_TEST) \
 		tests/support/check_transform_write_faults.py \
 		tests/reference/lib_transform_he.metta lib/petta/lib_transform_swi.metta \
 		lib/petta/lib_transform_specs.metta
-	@$(call cetta_exec,./$(TRANSFORM_COMMIT_FAULT_TEST))
+	@set -eu; for engine in direct tcalc; do \
+		CETTA_TRANSFORM_ENGINE=$$engine $(call cetta_exec,./$(TRANSFORM_COMMIT_FAULT_TEST)); \
+	done
 	@set -eu; for engine in direct tcalc; do for receipts in 0 1; do for reference in 0 1; do \
 		run="CETTA_TRANSFORM_ENGINE=$$engine CETTA_TRANSFORM_TCALC_RECEIPTS=$$receipts CETTA_TRANSFORM_CURSOR_REFERENCE=$$reference"; \
 		for fixture in $(TRANSFORM_COMMIT_FIXTURES); do \

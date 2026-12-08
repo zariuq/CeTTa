@@ -1,5 +1,5 @@
-/* tcalc_surface.c - a tcalc program written in f1r3lang or CHR notation,
- * translated into the canonical form (tcalc_surface.h).
+/* tcalc_notation.c - a tcalc program written in f1r3lang or CHR notation,
+ * translated into the canonical form (tcalc_notation.h).
  *
  * Both readers build a small tree of the program and write it out as
  * S-expressions, one top-level form per line.  Every atom is written (put ATOM),
@@ -14,7 +14,7 @@
  *   7. Printing atoms in a notation */
 #define _POSIX_C_SOURCE 200809L
 
-#include "tcalc_surface.h"
+#include "tcalc_notation.h"
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -25,18 +25,18 @@
  * 1. Names of the notations
  * ====================================================================== */
 
-const char *tc_surface_name(TcSurface surface) {
-    switch (surface) {
-    case TC_SURFACE_RHO: return "rho";
-    case TC_SURFACE_CHR: return "chr";
+const char *tc_notation_name(TcNotation notation) {
+    switch (notation) {
+    case TC_NOTATION_RHO: return "rho";
+    case TC_NOTATION_CHR: return "chr";
     default: return "tcalc";
     }
 }
 
-bool tc_surface_from_name(const char *name, TcSurface *surface) {
-    static const TcSurface all[] = {TC_SURFACE_TCALC, TC_SURFACE_RHO, TC_SURFACE_CHR};
+bool tc_notation_from_name(const char *name, TcNotation *notation) {
+    static const TcNotation all[] = {TC_NOTATION_TCALC, TC_NOTATION_RHO, TC_NOTATION_CHR};
     for (size_t i = 0; name && i < sizeof all / sizeof all[0]; i++)
-        if (strcmp(name, tc_surface_name(all[i])) == 0) { *surface = all[i]; return true; }
+        if (strcmp(name, tc_notation_name(all[i])) == 0) { *notation = all[i]; return true; }
     return false;
 }
 
@@ -45,10 +45,10 @@ static bool has_suffix(const char *path, const char *suffix) {
     return n >= k && strcmp(path + n - k, suffix) == 0;
 }
 
-TcSurface tc_surface_of_path(const char *path) {
-    if (path && has_suffix(path, ".rho")) return TC_SURFACE_RHO;
-    if (path && has_suffix(path, ".chr")) return TC_SURFACE_CHR;
-    return TC_SURFACE_TCALC;
+TcNotation tc_notation_of_path(const char *path) {
+    if (path && has_suffix(path, ".rho")) return TC_NOTATION_RHO;
+    if (path && has_suffix(path, ".chr")) return TC_NOTATION_CHR;
+    return TC_NOTATION_TCALC;
 }
 
 /* ======================================================================
@@ -71,7 +71,7 @@ typedef struct {
 typedef struct { void **item; size_t len, cap; } List;
 
 typedef struct {
-    TcSurface surface;
+    TcNotation notation;
     const char *text;
     size_t length, at, line, column;
     Token token;          /* the current token */
@@ -146,7 +146,7 @@ static void skip_space(Reader *r) {
         if (r->at >= r->length) return;
         const char *s = r->text + r->at;
         size_t left = r->length - r->at;
-        bool line_comment = r->surface == TC_SURFACE_CHR ? s[0] == '%'
+        bool line_comment = r->notation == TC_NOTATION_CHR ? s[0] == '%'
                                                           : left >= 2 && s[0] == '/' && s[1] == '/';
         if (line_comment) {
             while (r->at < r->length && r->text[r->at] != '\n') advance(r, 1);
@@ -183,7 +183,7 @@ static void next(Reader *r) {
     const char *s = r->text + r->at;
     size_t left = r->length - r->at, n = 0;
     char c = s[0];
-    if (c == '"' || (c == '\'' && r->surface == TC_SURFACE_CHR)) {
+    if (c == '"' || (c == '\'' && r->notation == TC_NOTATION_CHR)) {
         for (n = 1; n < left && s[n] != c; n++)
             if (s[n] == '\\' && n + 1 < left) n++;
         if (n >= left) { fail(r, t.line, t.column, "this quoted text is not closed"); r->token = t; return; }
@@ -196,22 +196,22 @@ static void next(Reader *r) {
             for (n += 1; n < left && isdigit((unsigned char)s[n]); n++) {}
         t.kind = TOK_NUMBER;
         t.length = n;
-    } else if (c == '$' && r->surface == TC_SURFACE_RHO) {
+    } else if (c == '$' && r->notation == TC_NOTATION_RHO) {
         for (n = 1; n < left && word_char(s[n]); n++) {}
         if (n == 1) { fail(r, t.line, t.column, "a variable is $ and a name"); r->token = t; return; }
         t.kind = TOK_VAR;
         t.text = s + 1;
         t.length = n - 1;
     } else if (isalpha((unsigned char)c) || c == '_') {
-        for (n = 1; n < left && (word_char(s[n]) && !(r->surface == TC_SURFACE_CHR && s[n] == '\'')); n++) {}
-        bool variable = r->surface == TC_SURFACE_CHR && (isupper((unsigned char)c) || c == '_');
+        for (n = 1; n < left && (word_char(s[n]) && !(r->notation == TC_NOTATION_CHR && s[n] == '\'')); n++) {}
+        bool variable = r->notation == TC_NOTATION_CHR && (isupper((unsigned char)c) || c == '_');
         t.kind = variable ? TOK_VAR : TOK_WORD;
         t.length = n;
     } else {
-        const char *const *p = r->surface == TC_SURFACE_CHR ? chr_punctuation : rho_punctuation;
+        const char *const *p = r->notation == TC_NOTATION_CHR ? chr_punctuation : rho_punctuation;
         while (*p && !(strlen(*p) <= left && memcmp(s, *p, strlen(*p)) == 0)) p++;
         if (!*p) {
-            fail(r, t.line, t.column, "'%c' is not part of the %s notation", c, tc_surface_name(r->surface));
+            fail(r, t.line, t.column, "'%c' is not part of the %s notation", c, tc_notation_name(r->notation));
             r->token = t;
             return;
         }
@@ -293,7 +293,7 @@ static Term *term(Reader *r) {
     switch (t.kind) {
     case TOK_VAR:
         next(r);
-        if (r->surface == TC_SURFACE_CHR && t.length == 1 && t.text[0] == '_') {
+        if (r->notation == TC_NOTATION_CHR && t.length == 1 && t.text[0] == '_') {
             char *name = grab(r, 16);   /* _ is a variable no other place mentions */
             if (!name) return NULL;
             t.text = name;
@@ -323,7 +323,7 @@ static Term *term(Reader *r) {
         return expect(r, ")", "')' after the arguments") ? x : NULL;
     }
     case TOK_PUNCT:
-        if (r->surface == TC_SURFACE_RHO && is_punct(r, "@")) { next(r); return term(r); }
+        if (r->notation == TC_NOTATION_RHO && is_punct(r, "@")) { next(r); return term(r); }
         /* fall through */
     default:
         return expected(r, "a term: a name, name(...), a variable, a number or a string"), NULL;
@@ -996,14 +996,14 @@ static void chr_program(Reader *r, Out *o) {
  * The translation
  * ====================================================================== */
 
-bool tc_surface_translate(TcSurface surface, const char *text, size_t length,
+bool tc_notation_translate(TcNotation notation, const char *text, size_t length,
                           TcCanonical *out, TcSyntaxError *error) {
     memset(out, 0, sizeof *out);
     memset(error, 0, sizeof *error);
-    Reader r = {.surface = surface, .text = text, .length = length, .line = 1, .column = 1, .error = error};
+    Reader r = {.notation = notation, .text = text, .length = length, .line = 1, .column = 1, .error = error};
     Out o = {0};
-    if (surface == TC_SURFACE_RHO) rho_program(&r, &o);
-    else if (surface == TC_SURFACE_CHR) chr_program(&r, &o);
+    if (notation == TC_NOTATION_RHO) rho_program(&r, &o);
+    else if (notation == TC_NOTATION_CHR) chr_program(&r, &o);
     else fail(&r, 1, 1, "a program in tcalc's own notation needs no translation");
     for (size_t i = 0; i < r.owned_len; i++) free(r.owned[i]);
     free(r.owned);
@@ -1049,9 +1049,9 @@ static void print_term(const TcTerms *t, TcTerm term, FILE *out) {
     fputc(')', out);
 }
 
-void tc_surface_print_atom(TcSurface surface, const TcTerms *t, TcTerm atom, FILE *out) {
+void tc_notation_print_atom(TcNotation notation, const TcTerms *t, TcTerm atom, FILE *out) {
     bool expression = tc_kind(t, atom) == TC_EXPRESSION && tc_length(t, atom) > 0;
-    if (surface == TC_SURFACE_RHO && expression) {   /* channel!(message) */
+    if (notation == TC_NOTATION_RHO && expression) {   /* channel!(message) */
         TcTerm head = tc_item(t, atom, 0);
         if (tc_kind(t, head) != TC_SYMBOL) fputc('@', out);
         print_term(t, head, out);
@@ -1061,9 +1061,9 @@ void tc_surface_print_atom(TcSurface surface, const TcTerms *t, TcTerm atom, FIL
             print_term(t, tc_item(t, atom, i), out);
         }
         fputc(')', out);
-    } else if (surface == TC_SURFACE_CHR && named(t, atom) && tc_length(t, atom) == 1) {
+    } else if (notation == TC_NOTATION_CHR && named(t, atom) && tc_length(t, atom) == 1) {
         tc_print(t, tc_item(t, atom, 0), out);   /* the atom (c) is the constraint c */
-    } else if (surface == TC_SURFACE_CHR) {
+    } else if (notation == TC_NOTATION_CHR) {
         print_term(t, atom, out);
     } else {
         tc_print(t, atom, out);
@@ -1155,7 +1155,7 @@ static const Sexp *sexp_item(const Sexp *x, size_t i) {
 }
 
 typedef struct {
-    TcSurface surface;
+    TcNotation notation;
     Reader *r;
     FILE *out;
     bool plain_variables;   /* CHR: $x written X (else V_x) */
@@ -1191,7 +1191,7 @@ static void chr_variable(const Writer *w, const Sexp *x, FILE *out) {
 }
 
 static bool write_symbol(Writer *w, const Sexp *x) {
-    if (w->surface == TC_SURFACE_RHO) {
+    if (w->notation == TC_NOTATION_RHO) {
         if (!rho_word(x->text, x->length))
             return fail(w->r, x->line, 1, "the symbol %.*s is no f1r3lang name", (int)x->length, x->text);
         fwrite(x->text, 1, x->length, w->out);
@@ -1207,7 +1207,7 @@ static bool write_symbol(Writer *w, const Sexp *x) {
 
 static bool write_term(Writer *w, const Sexp *x) {
     if (sexp_variable(x)) {
-        if (w->surface == TC_SURFACE_CHR) chr_variable(w, x, w->out);
+        if (w->notation == TC_NOTATION_CHR) chr_variable(w, x, w->out);
         else fwrite(x->text, 1, x->length, w->out);
         return true;
     }
@@ -1216,7 +1216,7 @@ static bool write_term(Writer *w, const Sexp *x) {
     const Sexp *head = sexp_item(x, 0);
     if (!head || !sexp_symbol(head))
         return fail(w->r, x->line, 1, "a term whose head is not a name has no %s spelling",
-                    tc_surface_name(w->surface));
+                    tc_notation_name(w->notation));
     if (!write_symbol(w, head)) return false;
     fputc('(', w->out);
     for (size_t i = 1; i < x->item.len; i++) {
@@ -1249,14 +1249,14 @@ static bool write_channel(Writer *w, const Sexp *atom) {
 /* An atom, a pattern, or (made) a made atom; only a made atom may be a variable,
  * the atom the variable stands for, and only in CHR. */
 static bool write_atom_as(Writer *w, const Sexp *atom, bool made) {
-    if (w->surface == TC_SURFACE_CHR && made && sexp_variable(atom)) {
+    if (w->notation == TC_NOTATION_CHR && made && sexp_variable(atom)) {
         chr_variable(w, atom, w->out);
         return true;
     }
     if (!atom->list || !atom->item.len)
         return fail(w->r, atom->line, 1, "an atom that is not an expression with a head has no %s spelling",
-                    tc_surface_name(w->surface));
-    if (w->surface == TC_SURFACE_RHO) {
+                    tc_notation_name(w->notation));
+    if (w->notation == TC_NOTATION_RHO) {
         if (!write_channel(w, atom)) return false;
         fputs("!(", w->out);
         if (!write_arguments(w, atom)) return false;
@@ -1294,7 +1294,7 @@ static bool write_relation(Writer *w, const Sexp *eq) {
     while (k < 4 && !(eq->list && eq->item.len == 3 && sexp_is(sexp_item(eq, 0), op[k]))) k++;
     if (k == 4) return fail(w->r, eq->line, 1, "a check is (= A B), (/= A B), (< A B) or (<= A B)");
     if (!write_term(w, sexp_item(eq, 1))) return false;
-    fputs(w->surface == TC_SURFACE_CHR ? chr[k] : rho[k], w->out);
+    fputs(w->notation == TC_NOTATION_CHR ? chr[k] : rho[k], w->out);
     return write_term(w, sexp_item(eq, 2));
 }
 
@@ -1305,7 +1305,7 @@ static bool write_atom_check(Writer *w, const Sexp *clause) {
     const Sexp *atom = sexp_item(clause, count ? 2 : 1);
     if (!atom || clause->item.len != (count ? 3u : 2u))
         return fail(w->r, clause->line, 1, "a malformed check");
-    if (w->surface == TC_SURFACE_CHR && sexp_is(kind, "absent")) {
+    if (w->notation == TC_NOTATION_CHR && sexp_is(kind, "absent")) {
         fputs("\\+ ", w->out);
         return write_atom(w, atom);
     }
@@ -1362,9 +1362,9 @@ static bool write_rule(Writer *w, const Sexp *rule) {
     }
     if (!takes && !reads)
         return fail(w->r, rule->line, 1, "a rule with no pattern has no %s spelling",
-                    w->surface == TC_SURFACE_RHO ? "receive" : "CHR head");
+                    w->notation == TC_NOTATION_RHO ? "receive" : "CHR head");
     FILE *o = w->out;
-    if (w->surface == TC_SURFACE_RHO) {
+    if (w->notation == TC_NOTATION_RHO) {
         if (!takes)
             return fail(w->r, rule->line, 1, "a rule that only reads has no f1r3lang spelling: a receive "
                         "whose binds all read (<<-) fires once, and none persists");
@@ -1500,19 +1500,19 @@ static bool plain_spellings_distinct(const List *vars) {
     return true;
 }
 
-bool tc_surface_write(TcSurface surface, const char *text, size_t length, FILE *out,
+bool tc_notation_write(TcNotation notation, const char *text, size_t length, FILE *out,
                       TcSyntaxError *error) {
     memset(error, 0, sizeof *error);
-    Reader r = {.surface = TC_SURFACE_TCALC, .text = text, .length = length, .line = 1, .column = 1,
+    Reader r = {.notation = TC_NOTATION_TCALC, .text = text, .length = length, .line = 1, .column = 1,
                 .error = error};
     List forms = {0}, vars = {0};
-    if (surface == TC_SURFACE_TCALC) fail(&r, 1, 1, "the canonical form is written as it is");
+    if (notation == TC_NOTATION_TCALC) fail(&r, 1, 1, "the canonical form is written as it is");
     for (sexp_skip(&r); !r.failed && r.at < r.length; sexp_skip(&r)) {
         Sexp *form = sexp_read(&r);
         if (form) push(&r, &forms, form);
     }
     for (size_t i = 0; !r.failed && i < forms.len; i++) collect_variables(&r, &vars, forms.item[i]);
-    for (size_t i = 0; !r.failed && surface == TC_SURFACE_CHR && i < forms.len; i++)
+    for (size_t i = 0; !r.failed && notation == TC_NOTATION_CHR && i < forms.len; i++)
         for (size_t j = i + 1; j < forms.len; j++) {   /* names that '-' as '_' would make meet */
             const Sexp *a = forms.item[i], *b = forms.item[j];
             char na[128], nb[128];
@@ -1527,8 +1527,8 @@ bool tc_surface_write(TcSurface surface, const char *text, size_t length, FILE *
     size_t buf_length = 0;
     FILE *o = r.failed ? NULL : open_memstream(&buf, &buf_length);
     if (!r.failed && !o) no_memory(&r);
-    Writer w = {.surface = surface, .r = &r, .out = o, .plain_variables = plain_spellings_distinct(&vars)};
-    if (!r.failed && surface == TC_SURFACE_RHO) {   /* the declarations, as the profile comment */
+    Writer w = {.notation = notation, .r = &r, .out = o, .plain_variables = plain_spellings_distinct(&vars)};
+    if (!r.failed && notation == TC_NOTATION_RHO) {   /* the declarations, as the profile comment */
         bool any = false;
         for (size_t i = 0; !r.failed && i < forms.len; i++) {
             const Sexp *f = forms.item[i];
@@ -1554,7 +1554,7 @@ bool tc_surface_write(TcSurface surface, const char *text, size_t length, FILE *
         const Sexp *f = forms.item[i];
         bool ok = true;
         if (is_declaration(f)) {
-            if (surface == TC_SURFACE_RHO) continue;
+            if (notation == TC_NOTATION_RHO) continue;
             bool region = sexp_is(sexp_item(f, 0), "region");
             fputs(":- ", o);
             ok = write_symbol(&w, sexp_item(f, 0));
@@ -1568,19 +1568,19 @@ bool tc_surface_write(TcSurface surface, const char *text, size_t length, FILE *
             }
             fputs(").\n", o);
         } else if (sexp_is(sexp_item(f, 0), "rule")) {
-            if (surface == TC_SURFACE_RHO && !first) fputs(" |\n", o);
+            if (notation == TC_NOTATION_RHO && !first) fputs(" |\n", o);
             first = false;
             ok = write_rule(&w, f);
         } else {
             const Sexp *atom = sexp_is(sexp_item(f, 0), "put") && f->item.len == 2 ? sexp_item(f, 1) : f;
-            if (surface == TC_SURFACE_RHO && !first) fputs(" |\n", o);
+            if (notation == TC_NOTATION_RHO && !first) fputs(" |\n", o);
             first = false;
             ok = write_atom(&w, atom);
-            if (ok && surface == TC_SURFACE_CHR) fputs(".\n", o);
+            if (ok && notation == TC_NOTATION_CHR) fputs(".\n", o);
         }
         if (!ok) break;
     }
-    if (o && !r.failed && surface == TC_SURFACE_RHO) fputs(first ? "Nil\n" : "\n", o);
+    if (o && !r.failed && notation == TC_NOTATION_RHO) fputs(first ? "Nil\n" : "\n", o);
     if (o) fclose(o);
     if (!r.failed) fwrite(buf, 1, buf_length, out);
     free(buf);

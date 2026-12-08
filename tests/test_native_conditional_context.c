@@ -1732,6 +1732,91 @@ static unsigned prepared_native_gc_borrow_controls(CettaLibraryContext *library,
     return 4u;
 }
 
+static unsigned prepared_scalar_slot_pause_control(CettaLibraryContext *library,
+        Space *space, Arena *definitions) {
+    const char *equations[] = {
+        "(= (scalar-carry $n $left $right) (if (<= $n 0) $left "
+        "(scalar-carry (- $n 1) $right $left)))",
+        "(= (scalar-carry-start $n $left $right) "
+        "(let $effect (__cetta_lib_json_parse_v1 $n) (scalar-carry $n $left $right)))",
+    };
+    for (size_t i = 0u; i < sizeof(equations) / sizeof(*equations); i++) {
+        Atom *equation = fixture_atom(definitions, equations[i]);
+        const PettaPlanNode *plan = petta_program_plan_dynamic_add(library->petta_program, equation);
+        CettaCount before = space_length64(space);
+        assert(plan);
+        space_add(space, equation);
+        assert(petta_program_note_add(library->petta_program, space,
+            space_get_at64(space, before), plan));
+    }
+    Arena input;
+    arena_init_detached(&input);
+    ArenaMark empty = arena_mark(&input);
+    Atom *call = fixture_atom(&input, "(scalar-carry-start 301 (Left (Tree red)) (Right (Tree blue)))");
+    PreparedPureClosedCallPlan plan;
+    assert(prepared_pure_closed_call_plan(space, &input, call, -1, true, NULL, &plan));
+    CettaPreparedPureProgram *program = cetta_prepared_pure_program_compile_closed_answers(
+        space, call, plan.call_mode, plan.boolean_value, plan.construct_value,
+        plan.constructs_expression, plan.opaque_value, plan.register_view,
+        plan.expression_view, plan.pattern_view, &plan.source_view, true,
+        plan.total_structural_equality, prepared_pure_match_decision_semantics(plan.call_mode), NULL);
+    assert(program);
+    CettaPreparedPureAnswerCursorOptions options = {
+        .limits = {.max_transitions = 96u, .max_scratch_bytes = 1048576u,
+            .construct_allocation_bound = petta_semantics_construct_value_allocation_bound},
+        .unmatched_call = CETTA_PREPARED_PURE_UNMATCHED_FAILS,
+        .allow_continuations = true,
+    };
+    CettaPreparedPureAnswerCursor *cursors[2];
+    cursors[0] = cetta_prepared_pure_answer_cursor_open(program, &options);
+    assert(cursors[0]);
+    Atom *other = fixture_atom(&input,
+        "(scalar-carry-start 302 (Left (Tree orange)) (Right (Tree violet)))");
+    assert(cetta_prepared_pure_program_rebind_closed_entry_call(program, other));
+    cursors[1] = cetta_prepared_pure_answer_cursor_open(program, &options);
+    assert(cursors[1]);
+    cetta_prepared_pure_program_clear_closed_entry_call(program);
+    prepared_mode = 0u;
+    prepared_calls = prepared_attempts = prepared_effects = 0u;
+    CettaEvalCompletion completion = CETTA_EVAL_COMPLETE;
+    for (unsigned pause = 0u; pause < 3u; pause++) {
+        for (unsigned i = 0u; i < 2u; i++) {
+            CettaPreparedPureAnswerCursor *cursor = cursors[i];
+            CettaOwnedReturn returned = {0};
+            assert(prepared_pure_next_return(space, cursor, 0u, &returned, &completion) ==
+                   CETTA_OWNED_EXECUTION_HANDOFF);
+            assert(completion == CETTA_EVAL_COMPLETE &&
+                   cetta_prepared_pure_answer_cursor_handoff_reason(cursor) ==
+                       CETTA_PREPARED_PURE_HANDOFF_LIMIT);
+            assert(!cetta_prepared_pure_answer_cursor_refill_transitions(cursor, 0u, &completion));
+            if (pause == 0u)
+                assert(cetta_prepared_pure_answer_cursor_detach(cursor));
+            assert(cetta_prepared_pure_answer_cursor_refill_transitions(cursor, 96u, &completion));
+        }
+        assert(prepared_calls == 2u && prepared_attempts == 2u);
+        if (pause == 0u) {
+            arena_reset(&input, empty);
+            for (unsigned i = 0u; i < 2048u; i++)
+                assert(atom_int(&input, -(int64_t)i));
+        }
+    }
+    const char *answers[] = {"(Right (Tree blue))", "(Left (Tree orange))"};
+    for (unsigned i = 0u; i < 2u; i++) {
+        CettaOwnedReturn returned = {0};
+        assert(prepared_pure_next_return(space, cursors[i], 0u, &returned, &completion) ==
+               CETTA_OWNED_EXECUTION_RETURN);
+        assert(completion == CETTA_EVAL_COMPLETE &&
+               atom_eq(returned.outcome.term, fixture_atom(definitions, answers[i])));
+        assert(prepared_pure_next_return(space, cursors[i], 0u, &returned, &completion) ==
+               CETTA_OWNED_EXECUTION_COMPLETE);
+        cetta_prepared_pure_answer_cursor_close(cursors[i]);
+    }
+    assert(prepared_calls == 2u && prepared_attempts == 2u);
+    cetta_prepared_pure_program_free(program);
+    arena_free(&input);
+    return 2u;
+}
+
 static unsigned prepared_native_callee_controls(CettaLibraryContext *library,
         Space *space, Arena *definitions) {
     const char *equations[] = {
@@ -1898,6 +1983,7 @@ static unsigned prepared_native_consumers(void) {
         if (!language) {
             checks += prepared_native_value_controls(context, &space);
             checks += prepared_native_gc_borrow_controls(context, &space, &arena);
+            checks += prepared_scalar_slot_pause_control(context, &space, &arena);
             checks += prepared_native_callee_controls(context, &space, &arena);
         }
         for (prepared_mode = 0u; prepared_mode < 21u; prepared_mode++) {

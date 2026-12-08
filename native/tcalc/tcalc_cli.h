@@ -1,7 +1,7 @@
 /* tcalc_cli.h - running a tcalc program: `cetta --lang tcalc [--profile P] FILE`.
  *
  * The program is written in tcalc's own notation (.tcalc), in f1r3lang
- * notation (.rho) or in CHR notation (.chr); see tcalc_surface.h.  The syntax
+ * notation (.rho) or in CHR notation (.chr); see tcalc_notation.h.  The syntax
  * named by --syntax, or else the file's suffix, chooses the notation.
  *
  * The profile is a tuple of axis settings separated by ';' or ',':

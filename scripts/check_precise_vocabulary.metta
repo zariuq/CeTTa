@@ -283,8 +283,11 @@
   (case (fs:try-canonical-path $parent)
   (((FS:CanonicalPath $root)
     (vocabulary:finish (vocabulary:roots $root
-      ("Makefile" "README.md" "SHOWCASE.md" "MORK_TUTORIAL.md" "benchmarks" "docs"
-       "examples" "experiments" "langdef" "lib" "rust" "scripts" "specs" "src" "tests" "tools") 0)))
+      ("Makefile" "README.md" "SHOWCASE.md" "MORK_TUTORIAL.md" ".gitattributes"
+       ".gitignore" "LIST_BENCHMARK_SOURCES.md" "MANIFEST.in" "pyproject.toml"
+       "setup.py" ".github" "benchmarks" "bin" "docs" "examples" "experiments"
+       "he_typing_findings" "include" "langdef" "lib" "mk" "native" "python" "rust"
+       "scripts" "showcase" "specs" "src" "tests" "tools") 0)))
    ($fault
     (let $shown (system:write stderr "Cannot resolve repository root from entry file\n")
       (system:exit 2))))))))

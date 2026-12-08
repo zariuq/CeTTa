@@ -160,7 +160,7 @@ def check_shared_beta_requests(binary, root, work, lib, doc, layout, swapped):
     ]
     seeds += " " + " ".join(f"(demand {rel} {subject})" for rel, subject, _, _ in scope)
     scope_probes = " ".join(
-        f"(gslt:member (answer {rel} {subject} {output}) $rows)"
+        f"(gslt:member (answer {rel} {subject} {output}) $atoms)"
         for rel, subject, yes, no in scope for output in (yes, no))
     body = f'(format-args "((store set) (step every) {{}} {{}})" ({json.dumps(seeds)} $code))'
     job = (f'!(import! &self {json.dumps(str(lib))})\n'
@@ -168,7 +168,7 @@ def check_shared_beta_requests(binary, root, work, lib, doc, layout, swapped):
            '(((tcalc:word-generated $lang $key $sort $code) '
            f'(let* (($text {body}) ($forms (parse $text)) ($result (tcalc:outcomes $forms ""))) '
            '(case (gslt:obs-ran (gslt:tuple-list $result)) '
-           '(((Ran $rows $finished $halt) (let $answers (gslt:obs-answers-of w-guest $rows) '
+           '(((Ran $atoms $finished $halt) (let $answers (gslt:obs-answers-of w-guest $atoms) '
            f'(shared $finished (gslt:length $answers) (gslt:member {expect_one} $answers) '
            f'(gslt:member {expect_two} $answers) (gslt:member {bad_own} $answers) '
            f'(gslt:member {bad_other} $answers) {scope_probes}))))))) ($why $why)))\n')
@@ -219,22 +219,22 @@ def check_nested_resume(binary, root, work, lib, doc, layout, swapped):
         (resumed.replace(f"halt {remaining} {log}", f"halt {remaining} nil"), False),
         (done.replace(cells(encode(restored), encode(inner), encode(inner)), cells(encode(restored), encode(inner))), False),
     ]
-    probes = " ".join(f"(gslt:member {row} $rows)" for row, _ in checks)
+    probes = " ".join(f"(gslt:member {atom} $atoms)" for atom, _ in checks)
     def observe(initial, limit, expression):
         installed = f'(format-args "((store set) (step every) {{}} {{}})" ({json.dumps(initial)} $code))'
         return (f'!(case (tcalc:word-generate {json.dumps(str(doc))} "calculus.Lambda" LNil (strategy {mode}) "Term") '
                 '(((tcalc:word-generated $lang $key $sort $code) '
                 f'(let* (($text {installed}) ($forms (parse $text)) ($result (tcalc:outcomes $forms {json.dumps(limit)}))) '
-                f'(case (gslt:obs-ran (gslt:tuple-list $result)) (((Ran $rows $finished $halt) {expression}))))) '
+                f'(case (gslt:obs-ran (gslt:tuple-list $result)) (((Ran $atoms $finished $halt) {expression}))))) '
                 '($bad $bad)))\n')
 
     short_seed = f'(w-eval {mode} {encode(parent)} halt (s (s z)) nil)'
     pending = f'(w-pending {encode(restored)} {log})'
-    counts = '(counts (gslt:length (gslt:obs-atoms-of w-done $rows)) (gslt:length (gslt:obs-atoms-of w-pending $rows)))'
+    counts = '(counts (gslt:length (gslt:obs-atoms-of w-done $atoms)) (gslt:length (gslt:obs-atoms-of w-pending $atoms)))'
     job = (f'!(import! &self {json.dumps(str(lib))})\n'
            + observe(seed, "", f'(resume $finished {probes} {counts})')
-           + observe(short_seed, "", f'(guest-cut $finished {counts} (gslt:member {pending} $rows))')
-           + observe(seed, "budget=1", f'(work-limit $finished {counts} (word:read-run $rows $finished))'))
+           + observe(short_seed, "", f'(guest-cut $finished {counts} (gslt:member {pending} $atoms))')
+           + observe(seed, "budget=1", f'(work-limit $finished {counts} (word:read-run $atoms $finished))'))
     path = work / f"word-nested-resume-{layout}.metta"
     path.write_text(job)
     result = subprocess.run([binary, path.resolve()], cwd=root, text=True, capture_output=True)

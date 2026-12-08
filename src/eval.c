@@ -371,7 +371,8 @@ typedef struct PettaNamedStateAuthorityScope {
 
 static __thread PettaNamedStateAuthorityScope *g_petta_named_state_authority;
 
-static void petta_named_state_authority_scope_enter(
+/* A synchronous borrow that is released by the caller's lexical cleanup. */
+static __attribute__((noinline)) void petta_named_state_authority_scope_enter(
         PettaNamedStateAuthorityScope *scope, Registry *registry,
         Atom *(*transport)(void *, Arena *, Atom *, bool),
         bool (*publish_name)(void *, Arena *, Atom *, Atom *), void *context) {
@@ -29886,6 +29887,7 @@ typedef struct {
     Atom *held;
     Atom *error;
     void *transaction;
+    CettaEvalCompletion stopped;
     bool caller, into;
 } EvalTransformProducer;
 
@@ -29959,18 +29961,28 @@ failed:
 static CettaOwnedExecutionStep eval_transform_producer_next(void *context,
         CettaOwnedReturn *returned, CettaEvalCompletion *completion) {
     EvalTransformProducer *producer = context;
+    if (producer->stopped != CETTA_EVAL_COMPLETE) {
+        *completion = producer->stopped;
+        return CETTA_OWNED_EXECUTION_INTERRUPTED;
+    }
     bindings_free(&producer->environment);
     bindings_init(&producer->environment);
     arena_reset(&producer->route, producer->route_origin);
     Atom *value = producer->error;
     CettaTransformOutcome step = value ? CETTA_TRANSFORM_ERROR
         : cetta_transform_run_next(producer->run, &value);
-    if (step == CETTA_TRANSFORM_NONE)
-        return CETTA_OWNED_EXECUTION_COMPLETE;
+    if (step == CETTA_TRANSFORM_NONE) {
+        CettaTransformObservation observed = cetta_transform_run_observation(producer->run);
+        if (observed.completion == CETTA_TRANSFORM_EXHAUSTED ||
+            observed.completion == CETTA_TRANSFORM_SELECTED_FIRING_COMPLETE)
+            return CETTA_OWNED_EXECUTION_COMPLETE;
+        step = observed.stop;
+    }
     if (step == CETTA_TRANSFORM_INTERRUPTED || step == CETTA_TRANSFORM_DECLINED || !value) {
         *completion = g_eval_completion_tracker &&
             g_eval_completion_tracker->completion != CETTA_EVAL_COMPLETE
             ? g_eval_completion_tracker->completion : CETTA_EVAL_INCOMPLETE_HOST_FAILURE;
+        producer->stopped = *completion;
         return CETTA_OWNED_EXECUTION_INTERRUPTED;
     }
     bool he = producer->host.dialect == CETTA_TRANSFORM_DIALECT_HE;
@@ -30008,7 +30020,7 @@ static CettaOwnedExecutionStep eval_transform_producer_next(void *context,
         .environment = &producer->environment};
     return CETTA_OWNED_EXECUTION_RETURN;
 failed:
-    *completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
+    producer->stopped = *completion = CETTA_EVAL_INCOMPLETE_CAPACITY;
     return CETTA_OWNED_EXECUTION_INTERRUPTED;
 }
 

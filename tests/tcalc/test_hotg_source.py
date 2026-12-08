@@ -36,12 +36,12 @@ def stock_reference(stock, work):
             or data.splitlines().count("(QED)") != len(names)
             or len({identity for _, identity in identities}) != len(names)):
         raise ValueError(f"Unexpected stock proof inventory: {identities!r}, {proved!r}")
-    rows = work / "stock.sexpr"
-    rows.write_bytes(run.stdout)
-    return rows, dict(identities)
+    records = work / "stock.sexpr"
+    records.write_bytes(run.stdout)
+    return records, dict(identities)
 
 
-def comparison(rows, ids):
+def comparison(records, ids):
     # Stock's two comparison theorems belong to a separate read-only oracle
     # for the test. The actual issuer can cite only its own source theorem.
     return f'''!(import! &self megalodon)
@@ -49,7 +49,7 @@ def comparison(rows, ids):
 !(let* (($doc (mg:check-document () {json.dumps(str(SOURCE))} ((theory egal) forbid-holes)))
         (($tag $theory $authority verified $summary $entries) $doc)
         (($oracle-tag $oracle $oracle-authority) (mg:new-theory egal))
-        ($_ (mg:import $oracle-authority {json.dumps(str(rows))} (axioms)))
+        ($_ (mg:import $oracle-authority {json.dumps(str(records))} (axioms)))
         ($reference (mg:known $oracle "{ids["StockResult"]}"))
         ($different (mg:known $oracle "{ids["StockOther"]}"))
         ($prior (mg:lookup $theory "StockResult"))
@@ -68,10 +68,10 @@ def comparison(rows, ids):
 '''
 
 
-def check_definition_identity(binary, env, dialects, rows):
+def check_definition_identity(binary, env, dialects, records):
     """The receiver pins both inputs. The declaration must still name its actual body."""
     prefix = []
-    for line in rows.read_bytes().splitlines(keepends=True):
+    for line in records.read_bytes().splitlines(keepends=True):
         prefix.append(line)
         found = re.match(rb'^\(DEF "Subq" "([0-9a-f]{64})" ', line)
         if found:
@@ -86,7 +86,7 @@ def check_definition_identity(binary, env, dialects, rows):
     altered = b"".join(prefix)
     name = line[start:end].decode()
     for data, valid in ((original, True), (altered, False)):
-        source = rows.parent / "definition.sexpr"
+        source = records.parent / "definition.sexpr"
         source.write_bytes(data)
         manifest = source.with_suffix(".json")
         manifest.write_text(json.dumps({
@@ -114,10 +114,10 @@ def main():
     args = parser.parse_args()
     env = dict(os.environ, TCALC_GUEST_TRANSPORT="native", TCALC_MG_BIN="/no-such-tcalc-worker/mg")
     with tempfile.TemporaryDirectory(prefix="cetta-hotg-source-") as directory:
-        rows, ids = stock_reference(args.stock_megalodon, Path(directory))
-        program = comparison(rows, ids)
+        records, ids = stock_reference(args.stock_megalodon, Path(directory))
+        program = comparison(records, ids)
         dialects = args.language or ("petta", "he", "prime")
-        check_definition_identity(args.cetta.resolve(), env, dialects, rows)
+        check_definition_identity(args.cetta.resolve(), env, dialects, records)
         for dialect in dialects:
             check(args.cetta.resolve(), env, dialect, program, "(stock true false () true ())", imports=2)
             print(f"{dialect}: live specialization agrees with stock {ids['StockResult']}; "

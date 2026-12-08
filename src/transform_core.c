@@ -5350,8 +5350,9 @@ struct CettaTransformRun {
     Atom *fired;          /* the instances of the firing being answered */
     CettaExprIndex proposal_position, fired_at, part;
     CettaTransformDemand demand;
+    CettaTransformObservation observation;
     bool split, initialized, streaming, release_before_fire;
-    bool skip_proposal_errors, finished, published, first_firing;
+    bool skip_proposal_errors, published, first_firing;
 };
 
 CettaTransformRun *cetta_transform_run_open(
@@ -5366,6 +5367,8 @@ CettaTransformRun *cetta_transform_run_open(
     run->host = host;
     run->first_firing = demand == CETTA_TRANSFORM_FIRST_FIRING;
     run->demand = run->first_firing ? CETTA_TRANSFORM_FIRST : demand;
+    run->observation = (CettaTransformObservation){.demand = demand,
+        .completion = CETTA_TRANSFORM_PENDING, .stop = CETTA_TRANSFORM_NONE};
     run->split = tf_is_comma(instance);
     run->target = target;
     run->propose = tf_call3(&run->proposals, "tf:propose", space, conjuncts, instance);
@@ -5388,7 +5391,13 @@ void cetta_transform_run_close(CettaTransformRun *run) {
 
 static CettaTransformOutcome tf_run_stop(CettaTransformRun *run,
                                          CettaTransformOutcome outcome) {
-    run->finished = true;
+    run->observation.stop = outcome;
+    if (outcome != CETTA_TRANSFORM_NONE)
+        run->observation.completion = CETTA_TRANSFORM_INCOMPLETE;
+    else if (run->first_firing && run->published)
+        run->observation.completion = CETTA_TRANSFORM_SELECTED_FIRING_COMPLETE;
+    else
+        run->observation.completion = CETTA_TRANSFORM_EXHAUSTED;
     cetta_transform_candidate_cursor_close(run->cursor);
     run->cursor = NULL;
     return outcome;
@@ -5459,9 +5468,13 @@ static CettaTransformOutcome tf_run_candidate(CettaTransformRun *run, Atom **out
     return outcome;
 }
 
+CettaTransformObservation cetta_transform_run_observation(const CettaTransformRun *run) {
+    return run->observation;
+}
+
 CettaTransformOutcome cetta_transform_run_next(CettaTransformRun *run, Atom **value) {
     *value = NULL;
-    if (run->finished)
+    if (run->observation.completion != CETTA_TRANSFORM_PENDING)
         return CETTA_TRANSFORM_NONE;
     if (!run->initialized) {
         CettaTransformOutcome started = tf_run_start(run, value);
@@ -5634,7 +5647,9 @@ CettaTransformOutcome cetta_transform_collect(
         Atom *value = NULL;
         CettaTransformOutcome step = cetta_transform_run_next(run, &value);
         if (step == CETTA_TRANSFORM_NONE) {
-            outcome = CETTA_TRANSFORM_FIRED;
+            CettaTransformObservation observed = cetta_transform_run_observation(run);
+            outcome = observed.completion == CETTA_TRANSFORM_EXHAUSTED
+                ? CETTA_TRANSFORM_FIRED : CETTA_TRANSFORM_ERROR;
             break;
         }
         if (step == CETTA_TRANSFORM_INTERRUPTED) {

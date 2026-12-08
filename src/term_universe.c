@@ -7170,11 +7170,8 @@ static uint32_t term_universe_ptr_hash(Atom *atom) {
     return (uint32_t)bits;
 }
 
-/* The pointer table keeps, after its slots in the same allocation, a tag
- * byte for each slot: the high byte of the hash of the atom an occupied
- * slot names.  A probe compares tags before it decodes a slot's entry, so a
- * lookup of an atom the table lacks costs a load or two a slot it passes,
- * wherever the arenas placed the atoms. */
+/* Tags follow the IDs in the same allocation. Zero denotes a vacant slot.
+ * A probe need only load and decode an ID when its tag matches. */
 static inline uint8_t *term_universe_ptr_tags(const TermUniverse *universe) {
     return universe->ptr_slots +
            term_universe_slot_storage_width_bytes(universe) *
@@ -7182,7 +7179,8 @@ static inline uint8_t *term_universe_ptr_tags(const TermUniverse *universe) {
 }
 
 static inline uint8_t term_universe_ptr_tag(uint32_t hash) {
-    return (uint8_t)(hash >> 24);
+    uint8_t tag = (uint8_t)(hash >> 24);
+    return tag ? tag : 1u;
 }
 
 static bool term_universe_ptr_reserve(TermUniverse *universe,
@@ -7269,13 +7267,12 @@ static AtomId term_universe_lookup_ptr_id_probing(
     const uint8_t *tags = term_universe_ptr_tags(universe);
     for (size_t probe = 0; probe <= universe->ptr_mask; probe++) {
         size_t idx = ((size_t)h + probe) & universe->ptr_mask;
-        uint64_t slot =
-            term_universe_load_slot_value(universe, universe->ptr_slots, idx);
-        if (slot == 0)
+        uint8_t stored_tag = tags[idx];
+        if (stored_tag == 0)
             return CETTA_ATOM_ID_NONE;
-        if (tags[idx] != tag)
+        if (stored_tag != tag)
             continue;
-        AtomId id = slot - 1;
+        AtomId id = term_universe_load_slot_value(universe, universe->ptr_slots, idx) - 1u;
         if (term_universe_decoded_atom_at_held(universe, id) == src)
             return id;
     }
@@ -9316,6 +9313,7 @@ static void term_universe_ptr_remove(TermUniverse *universe, Atom *atom,
     TermUniverseStoreFormat format = term_universe_store_format(universe);
     size_t mask = universe->ptr_mask;
     size_t hash = term_universe_ptr_hash(atom);
+    uint8_t *tags = term_universe_ptr_tags(universe);
     size_t hole = SIZE_MAX;
     for (size_t probe = 0u; probe <= mask; probe++) {
         size_t idx = (hash + probe) & mask;
@@ -9343,12 +9341,12 @@ static void term_universe_ptr_remove(TermUniverse *universe, Atom *atom,
             continue;
         (void)term_universe_store_slot_value(format, universe->ptr_slots, hole,
                                              slot);
-        uint8_t *tags = term_universe_ptr_tags(universe);
         tags[hole] = tags[next];
         hole = next;
     }
     (void)term_universe_store_slot_value(format, universe->ptr_slots, hole,
                                          0u);
+    tags[hole] = 0u;
     universe->ptr_used--;
 }
 

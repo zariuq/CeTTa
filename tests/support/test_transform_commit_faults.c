@@ -24,6 +24,7 @@
  * already, gets back the atom the version displaced, and gets its atom back. */
 #include "../../src/embedding.c"
 #include "transform_core.h"
+#include "transform_tcalc.h"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -44,6 +45,8 @@ typedef struct {
     size_t prepared, committed, discarded;
     bool prepare;           /* offer the prepared take */
     Atom *drop;             /* the atom a let's code removes, or NULL */
+    CettaEvalEpisode *episode;
+    unsigned decided;
 } Store;
 
 typedef struct {
@@ -716,7 +719,83 @@ static void edit_trial(CettaTransformDialect dialect, bool fault) {
     trial_close(&t);
 }
 
+static bool debit(void *context, uint64_t units) {
+    return cetta_eval_episode_step(((Store *)context)->episode, units);
+}
+
+static CettaTransformOutcome decide(void *context, Arena *arena,
+        const CettaTransformFiring *firing, Atom **error) {
+    CettaTransformOutcome status = cetta_transform_tcalc_decide(NULL, arena, firing, error);
+    if (status == CETTA_TRANSFORM_FIRED)
+        ((Store *)context)->decided++;
+    return status;
+}
+
+/* A host pull lends a value under the requested demand. Observing the
+ * cursor between pulls does not spend the source purse. */
+static uint64_t completion_trial(CettaTransformDialect dialect, CettaTransformDemand demand,
+                                 int budget, bool cuts_after_first) {
+    Trial t;
+    trial_open(&t, dialect, "(job a) (job b) (job c)");
+    CettaEvalEpisode episode = cetta_eval_episode_begin(NULL, budget);
+    t.store.episode = &episode;
+    t.host.decide_firing = decide;
+    if (budget >= 0)
+        t.host.spend = debit;
+    Atom *sources = NULL, *instance = NULL, *error = NULL;
+    assert(cetta_transform_prepare(&t.request, parse_one(&t.request, "(take (job $j))"),
+        parse_one(&t.request, "(done $j)"), dialect, false, false, &sources, &instance, &error));
+    Atom *self = parse_one(&t.request, "&self");
+    CettaTransformRun *cursor = cetta_transform_run_open(self, sources, instance, self,
+                                                          &t.host, demand);
+    assert(cursor);
+    CettaTransformObservation status = cetta_transform_run_observation(cursor);
+    assert(status.demand == demand && status.completion == CETTA_TRANSFORM_PENDING);
+    Atom *value = NULL;
+    assert(cetta_transform_run_next(cursor, &value) == CETTA_TRANSFORM_FIRED && value);
+    uint64_t spent = episode.steps_spent;
+    status = cetta_transform_run_observation(cursor);
+    assert(status.demand == demand && status.completion == CETTA_TRANSFORM_PENDING);
+    assert(episode.steps_spent == spent && t.store.removed == 1u);
+    if (cuts_after_first) {
+        assert(episode.budget_remaining == 0u);
+        assert(cetta_transform_run_next(cursor, &value) == CETTA_TRANSFORM_INTERRUPTED);
+        assert(cetta_transform_run_next(cursor, &value) == CETTA_TRANSFORM_NONE);
+        status = cetta_transform_run_observation(cursor);
+        assert(status.completion == CETTA_TRANSFORM_INCOMPLETE &&
+               status.stop == CETTA_TRANSFORM_INTERRUPTED);
+        assert(episode.completion == CETTA_EVAL_INCOMPLETE_FUEL && episode.steps_spent == spent);
+        assert(t.store.removed == 1u && t.store.decided == 0u);
+    } else if (demand == CETTA_TRANSFORM_FIRST_FIRING) {
+        assert(cetta_transform_run_next(cursor, &value) == CETTA_TRANSFORM_NONE);
+        status = cetta_transform_run_observation(cursor);
+        assert(status.completion == CETTA_TRANSFORM_SELECTED_FIRING_COMPLETE &&
+               status.stop == CETTA_TRANSFORM_NONE && t.store.removed == 1u);
+    } else {
+        while (cetta_transform_run_next(cursor, &value) == CETTA_TRANSFORM_FIRED)
+            assert(value);
+        status = cetta_transform_run_observation(cursor);
+        assert(status.completion == CETTA_TRANSFORM_EXHAUSTED &&
+               status.stop == CETTA_TRANSFORM_NONE && t.store.removed == 3u);
+    }
+    if (budget < 0 && cetta_transform_engine() == CETTA_TRANSFORM_ENGINE_TCALC)
+        assert(t.store.decided > 0u);
+    assert(status.demand == demand);
+    cetta_transform_run_close(cursor);
+    trial_close(&t);
+    return spent;
+}
+
 int main(void) {
+    for (int d = 0; d < 2; d++) {
+        CettaTransformDialect dialect = d ? CETTA_TRANSFORM_DIALECT_PETTA : CETTA_TRANSFORM_DIALECT_HE;
+        (void)completion_trial(dialect, CETTA_TRANSFORM_FIRST_FIRING, -1, false);
+        (void)completion_trial(dialect, CETTA_TRANSFORM_COLLECT, -1, false);
+        uint64_t debit_first = completion_trial(dialect, CETTA_TRANSFORM_COLLECT, 1024, false);
+        assert(debit_first > 0u && debit_first < 1024u);
+        (void)completion_trial(dialect, CETTA_TRANSFORM_COLLECT, (int)debit_first, true);
+    }
+    puts("PASS: Transform reports selected firing, exhaustion and source interruption separately");
     struct { CettaTransformDialect dialect; bool prepare; const char *name; } routes[] = {
         {CETTA_TRANSFORM_DIALECT_HE, false, "HE removals of one copy"},
         {CETTA_TRANSFORM_DIALECT_PETTA, false, "PeTTa takes"},

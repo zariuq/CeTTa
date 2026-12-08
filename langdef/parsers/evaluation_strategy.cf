@@ -5,7 +5,7 @@ comment "{-" "-}" ;
 token QuotedName '«' (char - ["»"])* '»' ;
 
 NamedStrategy . StrategyBlock ::= "Strategy" StrategyName "for" TheoryPath "{" "Value" "{" [ValueHead] "}" "Eval" "{" [Sequence] "}" "}" ;
-FocusStrategy . StrategyBlock ::= "Strategy" StrategyName "for" TheoryPath "{" "Value" "{" [ValueHead] "}" "Focus" "{" [ContextRow] "}" "}" ;
+FocusStrategy . StrategyBlock ::= "Strategy" StrategyName "for" TheoryPath "{" "Value" "{" [ValueHead] "}" "Focus" "{" [ContextEntry] "}" "}" ;
 
 Identifier . StrategyName ::= Ident ;
 QuotedIdentifier . StrategyName ::= QuotedName ;
@@ -24,8 +24,8 @@ terminator Sequence ";" ;
 FieldName . Selector ::= StrategyName ;
 separator Selector "," ;
 
-Context . ContextRow ::= StrategyName "(" [Mark] ")" ;
-terminator ContextRow ";" ;
+Context . ContextEntry ::= StrategyName "(" [Mark] ")" ;
+terminator ContextEntry ";" ;
 Hole . Mark ::= "■" ;
 Settled . Mark ::= "Value" ;
 AnyField . Mark ::= "_" ;

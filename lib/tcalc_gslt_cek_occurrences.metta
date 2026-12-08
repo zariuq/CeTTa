@@ -84,8 +84,8 @@
      (((ask $rel $in $out)
        (and (or (== $rel instantiate) (== $rel lift)) (occ:scope-goals $gs)))
       ($other False))))
-(= (occ:pure-scope $row $goals)
-   (case $row
+(= (occ:pure-scope $rule $goals)
+   (case $rule
      (((rewrite $name $ctx LNil $lhs $rhs $binding)
        (and (not (== $goals LNil)) (occ:scope-goals $goals)))
       ($other False))))

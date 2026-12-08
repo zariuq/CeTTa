@@ -879,7 +879,7 @@ static void read_binder_bindings(BProg *P, const char *path) {
             char *nm = xstrdup(sx_atom(x->v[1], "rule"));
             VEC_PUSH(P->ignored_rules, P->nignr, P->ignrcap, nm);
         } else {
-            die("tcalc-binder: unknown binding row in %s", path);
+            die("tcalc-binder: unknown binding entry in %s", path);
         }
     }
     free(buf);
@@ -2330,7 +2330,7 @@ void compile_tcalc_binder(const char *const *inputs, int ninputs, const char *bi
             }
             if (!sx_head(x, "rule")) {
                 if (x->k != SX_LIST || x->n < 1 || x->v[0]->k != SX_SYM)
-                    die("tcalc-binder: malformed initial row in %s", inputs[f]);
+                    die("tcalc-binder: malformed initial fact in %s", inputs[f]);
                 /* Pre-register symbols inside ground initial facts. */
                 RVarTab ivt = {0};
                 bool raw = (P.bvar_pred && sx_is_sym(x->v[0], P.bvar_pred));

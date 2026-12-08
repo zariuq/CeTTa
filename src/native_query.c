@@ -566,53 +566,70 @@ static AtomId native_query_atom_instance(TermUniverse *universe, AtomId pattern,
  * id, and every variable takes the term's subterm there, which must be
  * equal only to itself; a variable bound before must meet the same
  * subterm.  Each variable it binds is listed in FRESH.  A subterm that is
- * not such a value declines the query. */
+ * not such a value declines the query.
+ *
+ * The pattern's nodes are in preorder, so the subterms still to meet form
+ * a stack with the next one on top: each node meets the top subterm, and an
+ * expression puts its children back in order.  Each pending subterm is
+ * that of a node not yet met, so a pattern of at most
+ * NATIVE_QUERY_TEMPLATE_NODES nodes leaves at most that many pending. */
 static bool native_query_nested_match(NativeQueryLoops *loops,
                                       const NativeQueryTemplate *pattern,
                                       size_t *node, AtomId term,
                                       size_t *fresh, size_t *fresh_len) {
-    const NativeQueryNode *at = &pattern->nodes[(*node)++];
-    switch (at->kind) {
-    case NATIVE_QUERY_NODE_CONSTANT:
-        return term == at->id;
-    case NATIVE_QUERY_NODE_VARIABLE:
-        if (loops->bound[at->slot])
-            return loops->values[at->slot] == term;
-        if (!native_query_exact_value(loops, term)) {
-            loops->declined = true;
-            return false;
+    const TermUniverse *universe = loops->universe;
+    AtomId pending[NATIVE_QUERY_TEMPLATE_NODES];
+    size_t depth = 0u, next = *node, listed = *fresh_len;
+    bool matched = true;
+    pending[depth++] = term;
+    while (matched && depth != 0u) {
+        AtomId subterm = pending[--depth];
+        const NativeQueryNode *at = &pattern->nodes[next++];
+        switch (at->kind) {
+        case NATIVE_QUERY_NODE_CONSTANT:
+            matched = subterm == at->id;
+            break;
+        case NATIVE_QUERY_NODE_VARIABLE:
+            if (loops->bound[at->slot]) {
+                matched = loops->values[at->slot] == subterm;
+            } else if (!native_query_exact_value(loops, subterm)) {
+                loops->declined = true;
+                matched = false;
+            } else {
+                loops->values[at->slot] = subterm;
+                loops->bound[at->slot] = true;
+                fresh[listed++] = at->slot;
+            }
+            break;
+        case NATIVE_QUERY_NODE_EXPRESSION: {
+            /* A term kept only in decoded form is not read by ids, and a
+             * private carrier's logical shape is not its encoding. */
+            const CettaTermHdr *header = tu_hdr(universe, subterm);
+            if (!header) {
+                loops->declined = true;
+                matched = false;
+            } else if (header->tag != ATOM_EXPR ||
+                       tu_arity(universe, subterm) != at->arity) {
+                matched = false;
+            } else if (at->arity != 0u &&
+                       tu_internal_tag(universe,
+                                       tu_child(universe, subterm, 0u)) != 0) {
+                loops->declined = true;
+                matched = false;
+            } else {
+                for (CettaExprIndex c = at->arity; c-- > 0u;)
+                    pending[depth++] = tu_child(universe, subterm, c);
+            }
+            break;
         }
-        loops->values[at->slot] = term;
-        loops->bound[at->slot] = true;
-        fresh[(*fresh_len)++] = at->slot;
-        return true;
-    case NATIVE_QUERY_NODE_EXPRESSION: {
-        /* A term kept only in decoded form is not read by ids. */
-        const CettaTermHdr *header = tu_hdr(loops->universe, term);
-        if (!header) {
-            loops->declined = true;
-            return false;
+        default:
+            matched = false;
+            break;
         }
-        if (header->tag != ATOM_EXPR ||
-            tu_arity(loops->universe, term) != at->arity)
-            return false;
-        /* A private carrier's logical shape is not its encoding. */
-        if (at->arity != 0u &&
-            tu_internal_tag(loops->universe,
-                            tu_child(loops->universe, term, 0u)) != 0) {
-            loops->declined = true;
-            return false;
-        }
-        for (CettaExprIndex c = 0u; c < at->arity; c++) {
-            if (!native_query_nested_match(loops, pattern, node,
-                                           tu_child(loops->universe, term, c),
-                                           fresh, fresh_len))
-                return false;
-        }
-        return true;
     }
-    }
-    return false;
+    *node = next;
+    *fresh_len = listed;
+    return matched;
 }
 
 /* A nested column's pattern from node *NODE on, the variables bound so far

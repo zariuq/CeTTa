@@ -3,7 +3,7 @@
 
 #include "tcalc_cli.h"
 #include "tcalc_core.h"
-#include "tcalc_surface.h"
+#include "tcalc_notation.h"
 #include "tcalc_syntax.h"
 #include "tcalc_x86.h"
 #include "../kernel/kernel.h"
@@ -124,12 +124,12 @@ static bool resolve_region(const TcProgram *program, const Profile *p, uint32_t 
 }
 
 /* An atom as text, in the notation the program was written in. */
-static char *term_text(const TcTerms *terms, TcTerm term, TcSurface surface) {
+static char *term_text(const TcTerms *terms, TcTerm term, TcNotation notation) {
     char *buf = NULL;
     size_t len = 0;
     FILE *f = open_memstream(&buf, &len);
     if (!f) return NULL;
-    tc_surface_print_atom(surface, terms, term, f);
+    tc_notation_print_atom(notation, terms, term, f);
     fclose(f);
     return buf;
 }
@@ -140,12 +140,12 @@ static int text_order(const void *a, const void *b) {
 
 /* A state's atoms as text, each after a space, in the order of their text: a
  * state is a bag, and this order is for reading only. */
-static char *atoms_text(const TcTerms *terms, const TcTerm *atoms, size_t n, TcSurface surface) {
+static char *atoms_text(const TcTerms *terms, const TcTerm *atoms, size_t n, TcNotation notation) {
     char **atom = calloc(n ? n : 1, sizeof *atom);
     bool ok = atom != NULL;
     size_t length = 1;
     for (size_t i = 0; ok && i < n; i++) {
-        ok = (atom[i] = term_text(terms, atoms[i], surface)) != NULL;
+        ok = (atom[i] = term_text(terms, atoms[i], notation)) != NULL;
         if (ok) length += strlen(atom[i]) + 1;
     }
     char *text = ok ? malloc(length) : NULL;
@@ -228,7 +228,7 @@ static void shortcuts_counted(const TcOutcomes *o) {
 }
 
 /* Runs one interpretation and prints it.  Returns false when memory ran out. */
-static bool run_one(TcProgram *program, const TcInterpretation *how, TcSurface surface,
+static bool run_one(TcProgram *program, const TcInterpretation *how, TcNotation notation,
                     FILE *out) {
     print_interpretation(program, how, out);
     TcOutcomes *o = tc_explore(program, how);
@@ -241,7 +241,7 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcSurface s
     for (size_t i = 0; ok && i < n; i++) {
         size_t atoms;
         const TcTerm *atom = tc_outcome_atoms(o, i, &atoms);
-        ok = (text[i] = atoms_text(terms, atom, atoms, surface)) != NULL;
+        ok = (text[i] = atoms_text(terms, atom, atoms, notation)) != NULL;
     }
     if (ok) {
         if (how->observe == TC_OBSERVE_RUN)   /* the run's states, in their order */
@@ -253,7 +253,7 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcSurface s
         for (size_t i = 0; i < tc_outcomes_ambiguous(o); i++) {
             size_t atoms, matches;
             const TcTerm *atom = tc_ambiguous_atoms(o, i, &atoms, &matches);
-            char *t = atoms_text(terms, atom, atoms, surface);
+            char *t = atoms_text(terms, atom, atoms, notation);
             if (!t) { ok = false; break; }
             fprintf(out, "(ambiguous (matches %zu)%s)\n", matches, t);
             free(t);
@@ -278,7 +278,7 @@ static bool run_one(TcProgram *program, const TcInterpretation *how, TcSurface s
  * as run_one does.  1 when the store refused a firing it met (the reason on
  * err, nothing printed for it), 0 when printed, -1 when memory ran out. */
 static int run_one_with(const TcalcExplorer *explorer, TcProgram *program,
-                        const TcInterpretation *how, TcSurface surface, FILE *out, FILE *err) {
+                        const TcInterpretation *how, TcNotation notation, FILE *out, FILE *err) {
     TcalcReport r = {0};
     const char *why = NULL;
     if (!explorer->explore(explorer->env, program, how, &r, &why)) {
@@ -293,7 +293,7 @@ static int run_one_with(const TcalcExplorer *explorer, TcProgram *program,
     char **text = calloc(n ? n : 1, sizeof *text);
     bool ok = text != NULL;
     for (size_t i = 0; ok && i < n; i++)
-        ok = (text[i] = atoms_text(terms, r.outcome[i], r.atom_count[i], surface)) != NULL;
+        ok = (text[i] = atoms_text(terms, r.outcome[i], r.atom_count[i], notation)) != NULL;
     if (ok) {
         qsort(text, n, sizeof *text, text_order);   /* an order of printing only */
         for (size_t i = 0; i < n; i++) fprintf(out, "(outcome%s)\n", text[i]);
@@ -311,17 +311,17 @@ static int run_one_with(const TcalcExplorer *explorer, TcProgram *program,
 /* Reads a program in its notation: tcalc's own is read directly; another is
  * first translated, and a fault the reader finds in the translation is
  * reported at the source line it came from, with the form it became. */
-static TcProgram *read_in(TcSurface surface, TcTerms *terms, const char *text, size_t length,
+static TcProgram *read_in(TcNotation notation, TcTerms *terms, const char *text, size_t length,
                           TcDeclarations *d, FILE *err, int *status) {
     TcSyntaxError e;
-    if (surface == TC_SURFACE_TCALC) {
+    if (notation == TC_NOTATION_TCALC) {
         TcProgram *program = tc_read_program(terms, text, length, d, &e);
         if (!program && e.line) fprintf(err, "error: %zu:%zu: %s\n", e.line, e.column, e.message);
         *status = program ? 0 : e.line ? 2 : 1;
         return program;
     }
     TcCanonical c;
-    if (!tc_surface_translate(surface, text, length, &c, &e)) {
+    if (!tc_notation_translate(notation, text, length, &c, &e)) {
         if (e.line) fprintf(err, "error: %zu:%zu: %s\n", e.line, e.column, e.message);
         *status = e.line ? 2 : 1;
         return NULL;
@@ -333,7 +333,7 @@ static TcProgram *read_in(TcSurface surface, TcTerms *terms, const char *text, s
         size_t source = e.line <= c.lines ? c.source_line[e.line - 1] : 0;
         int shown = form ? (int)strcspn(form, "\n") : 0;
         fprintf(err, "error: %zu: %s, in the %s form this becomes: %.*s\n", source, e.message,
-                tc_surface_name(TC_SURFACE_TCALC), shown, form ? form : "");
+                tc_notation_name(TC_NOTATION_TCALC), shown, form ? form : "");
     }
     *status = program ? 0 : e.line ? 2 : 1;
     tc_canonical_free(&c);
@@ -344,7 +344,7 @@ static TcProgram *read_in(TcSurface surface, TcTerms *terms, const char *text, s
  * give: the profile's setting of an axis first, then the program's, then
  * Core.lean's choice. */
 typedef struct {
-    TcSurface surface;
+    TcNotation notation;
     TcTerms *terms;
     TcProgram *program;
     TcDeclarations d;
@@ -366,7 +366,7 @@ static void run_close(Run *run) {
 static int run_open(Run *run, const char *text, size_t length, const char *syntax,
                     const char *profile_text, const char *version, FILE *err) {
     memset(run, 0, sizeof *run);
-    if (syntax && !tc_surface_from_name(syntax, &run->surface)) {
+    if (syntax && !tc_notation_from_name(syntax, &run->notation)) {
         fprintf(err, "error: tcalc reads the syntaxes tcalc, rho and chr, not %s\n", syntax);
         return 2;
     }
@@ -379,7 +379,7 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
     }
     if (!(run->terms = tc_terms_new())) return 1;
     int status;
-    run->program = read_in(run->surface, run->terms, text, length, &run->d, err, &status);
+    run->program = read_in(run->notation, run->terms, text, length, &run->d, err, &status);
     if (!run->program) {
         if (status == 1) fprintf(err, "error: out of memory\n");
         tc_terms_free(run->terms);
@@ -453,7 +453,7 @@ static int each_step(Run *run, bool (*action)(Run *, void *, FILE *), void *env,
 
 static bool outcomes_action(Run *run, void *env, FILE *out) {
     (void)env;
-    return run_one(run->program, &run->how, run->surface, out);
+    return run_one(run->program, &run->how, run->notation, out);
 }
 
 int tcalc_run_text(const char *text, size_t length, const char *syntax, const char *profile_text,
@@ -487,7 +487,7 @@ static int tcalc_run_text_with(const char *text, size_t length, const char *synt
     }
     for (int s = first; s <= last && !status; s++) {
         run.how.step = (TcStep)s;
-        int done = run_one_with(explorer, run.program, &run.how, run.surface, out, err);
+        int done = run_one_with(explorer, run.program, &run.how, run.notation, out, err);
         status = done < 0 ? 1 : done > 0 ? 2 : 0;
     }
     run_close(&run);
@@ -532,7 +532,7 @@ static bool step_action(Run *run, void *env, FILE *out) {
     for (size_t i = 0; ok && i < count; i++) {
         size_t m;
         const TcTerm *next = tc_outcome_atoms(o, i, &m);
-        char *t = atoms_text(run->terms, next, m, run->surface);
+        char *t = atoms_text(run->terms, next, m, run->notation);
         if (!(ok = t != NULL)) break;
         fprintf(out, "(successor%s)\n", t);
         free(t);
@@ -540,7 +540,7 @@ static bool step_action(Run *run, void *env, FILE *out) {
     for (size_t i = 0; ok && i < tc_outcomes_ambiguous(o); i++) {
         size_t m, matches;
         const TcTerm *at = tc_ambiguous_atoms(o, i, &m, &matches);
-        char *t = atoms_text(run->terms, at, m, run->surface);
+        char *t = atoms_text(run->terms, at, m, run->notation);
         if (!(ok = t != NULL)) break;
         fprintf(out, "(ambiguous (matches %zu)%s)\n", matches, t);
         free(t);
@@ -596,8 +596,8 @@ static bool query_action(Run *run, void *env, FILE *out) {
             if (s) shortcuts_counted(s);
             tc_outcomes_free(s);
         }
-        char *all = ok ? atoms_text(run->terms, atoms, m, run->surface) : NULL;
-        char *picked = all ? atoms_text(run->terms, chosen, k, run->surface) : NULL;
+        char *all = ok ? atoms_text(run->terms, atoms, m, run->notation) : NULL;
+        char *picked = all ? atoms_text(run->terms, chosen, k, run->notation) : NULL;
         if (picked) {
             size_t size = strlen(all) + strlen(picked) + 32;
             if ((line[i] = malloc(size)))
@@ -684,7 +684,7 @@ int cetta_tcalc_run_file_with(const char *path, const char *profile, const char 
     int status;
     char *text = read_file(path, &length, &status);
     if (!text) return status;
-    if (!syntax) syntax = tc_surface_name(tc_surface_of_path(path));
+    if (!syntax) syntax = tc_notation_name(tc_notation_of_path(path));
     status = explorer
         ? tcalc_run_text_with(text, length, syntax, profile, version, explorer, stdout, stderr)
         : tcalc_run_text(text, length, syntax, profile, version, stdout, stderr);
@@ -761,7 +761,7 @@ int cetta_tcalc_plans_file(const char *path, const char *syntax) {
     int status;
     char *text = read_file(path, &length, &status);
     if (!text) return status;
-    if (!syntax) syntax = tc_surface_name(tc_surface_of_path(path));
+    if (!syntax) syntax = tc_notation_name(tc_notation_of_path(path));
     Run run;
     status = run_open(&run, text, length, syntax, NULL, NULL, stderr);
     free(text);
@@ -776,9 +776,9 @@ int cetta_tcalc_plans_file(const char *path, const char *syntax) {
 }
 
 int cetta_tcalc_translate_file(const char *path, const char *from, const char *to) {
-    TcSurface source, target;
-    if (!from) from = tc_surface_name(tc_surface_of_path(path));
-    if (!tc_surface_from_name(from, &source) || !to || !tc_surface_from_name(to, &target)) {
+    TcNotation source, target;
+    if (!from) from = tc_notation_name(tc_notation_of_path(path));
+    if (!tc_notation_from_name(from, &source) || !to || !tc_notation_from_name(to, &target)) {
         fprintf(stderr, "error: tcalc reads the syntaxes tcalc, rho and chr\n");
         return 2;
     }
@@ -788,8 +788,8 @@ int cetta_tcalc_translate_file(const char *path, const char *from, const char *t
     if (!text) return status;
     TcCanonical c = {0};
     TcSyntaxError e;
-    if (source != TC_SURFACE_TCALC) {   /* first into the canonical form */
-        bool ok = tc_surface_translate(source, text, length, &c, &e);
+    if (source != TC_NOTATION_TCALC) {   /* first into the canonical form */
+        bool ok = tc_notation_translate(source, text, length, &c, &e);
         free(text);
         if (!ok) {
             if (e.line) fprintf(stderr, "error: %zu:%zu: %s\n", e.line, e.column, e.message);
@@ -801,10 +801,10 @@ int cetta_tcalc_translate_file(const char *path, const char *from, const char *t
         c.text = NULL;
     }
     status = 0;
-    if (target == TC_SURFACE_TCALC) {
+    if (target == TC_NOTATION_TCALC) {
         fwrite(text, 1, length, stdout);
-    } else if (!tc_surface_write(target, text, length, stdout, &e)) {
-        size_t line = e.line && source != TC_SURFACE_TCALC && e.line <= c.lines
+    } else if (!tc_notation_write(target, text, length, stdout, &e)) {
+        size_t line = e.line && source != TC_NOTATION_TCALC && e.line <= c.lines
                       ? c.source_line[e.line - 1] : e.line;
         if (e.line) fprintf(stderr, "error: %zu: %s\n", line, e.message);
         else fprintf(stderr, "error: out of memory\n");
