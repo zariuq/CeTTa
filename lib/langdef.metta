@@ -12,15 +12,19 @@
    (function (chain (eval (__cetta_lib_source_plan_evidence_v1 $forest)) $evidence (return $evidence))))
 (: __cetta_lib_source_input_occurrences_v1 (-> Atom Atom Atom))
 (: __cetta_lib_source_input_record_v1 (-> Atom Atom))
+(: __cetta_lib_source_input_match_v1 (-> Atom Atom Atom Atom))
 (: langdef:capture-input-view (-> %Undefined% Atom))
 (: langdef:input-view-occurrences (-> %Undefined% Atom Atom))
 (: langdef:input-view-record (-> %Undefined% Atom))
+(: langdef:input-view-match (-> %Undefined% Atom Atom Atom))
 (= (langdef:capture-input-view $space)
    (function (chain (eval (__cetta_lib_source_input_capture_v1 $space)) $view (return $view))))
 (= (langdef:input-view-occurrences $view $heads)
    (function (chain (eval (__cetta_lib_source_input_occurrences_v1 $view $heads)) $occurrences (return $occurrences))))
 (= (langdef:input-view-record $view)
    (function (chain (eval (__cetta_lib_source_input_record_v1 $view)) $record (return $record))))
+(= (langdef:input-view-match $view $patterns $variables)
+   (function (chain (eval (__cetta_lib_source_input_match_v1 $view $patterns $variables)) $matches (return $matches))))
 ; An occurrence view keeps each captured occurrence's coordinate. Its one
 ; selection lends structural occurrence records; a contraction removes
 ; exactly the selected occurrences it names from the unchanged captured
@@ -93,6 +97,17 @@
 (= (langdef:load-source-compiler $path) (function (chain (eval (__cetta_lib_source_compiler_open_v1 $path)) $value (return $value))))
 (= (langdef:source-compiler-call $compiler $operation $arguments) (function (chain (eval (__cetta_lib_source_compiler_call_v1 $compiler $operation $arguments)) $value (return $value))))
 (= (langdef:close-source-compiler $compiler) (function (chain (eval (__cetta_lib_source_compiler_close_v1 $compiler)) $value (return $value))))
+
+(: __cetta_lib_source_execution_start_v1 (-> Atom String Atom String String Atom))
+(: __cetta_lib_source_execution_advance_v1 (-> Atom Number Atom))
+(: langdef:start-source-execution (-> %Undefined% String %Undefined% String String Atom))
+(: langdef:advance-source-execution (-> %Undefined% Number Atom))
+(= (langdef:start-source-execution $compiler $checked $view $separator $observer)
+   (function (chain (eval (__cetta_lib_source_execution_start_v1 $compiler $checked $view $separator $observer))
+     $started (return $started))))
+(= (langdef:advance-source-execution $execution $budget)
+   (function (chain (eval (__cetta_lib_source_execution_advance_v1 $execution $budget))
+     $advanced (return $advanced))))
 
 ; Syntax values keep the existing LanguageDef and parser-profile carriers.
 ; Source plans are compiled grammar IR with explicit semantic actions and

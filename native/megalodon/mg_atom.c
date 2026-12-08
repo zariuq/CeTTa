@@ -418,6 +418,106 @@ MgPf *mg_atom_pf(MgStore *s, Atom *atom, MgStatus *status) {
     return decode_one(s, atom, SORT_PF, status);
 }
 
+static int conversion_token(Atom *atom, const char *const *names, size_t count) {
+    for (size_t i = 0; i < count; ++i)
+        if (atom_is_symbol(atom, names[i])) return (int)i;
+    return -1;
+}
+
+static MgStatus decode_conversion(MgStore *store, Atom *atom, MgConversionReceipt *out) {
+    static const char *const rules[] = {
+        [MG_CONV_BETA] = "beta",
+        [MG_CONV_TYPE_BETA] = "type-beta",
+        [MG_CONV_ETA] = "eta",
+        [MG_CONV_TYPE_ETA] = "type-eta",
+        [MG_CONV_UNFOLD] = "unfold",
+    };
+    static const char *const fields[] = {
+        [MG_CONV_APP_FN] = "function",
+        [MG_CONV_APP_ARG] = "argument",
+        [MG_CONV_LAM_BODY] = "lambda-body",
+        [MG_CONV_TYPE_APP_FN] = "type-function",
+        [MG_CONV_TYPE_LAM_BODY] = "type-lambda-body",
+        [MG_CONV_IMP_LEFT] = "antecedent",
+        [MG_CONV_IMP_RIGHT] = "consequent",
+        [MG_CONV_ALL_BODY] = "forall-body",
+        [MG_CONV_TYPE_ALL_BODY] = "type-forall-body",
+    };
+    uint64_t revision;
+    if (!atom || atom->kind != ATOM_EXPR || atom->expr.len < 2 ||
+        !atom_is_symbol(atom->expr.elems[0], "Megalodon.conversion") ||
+        !mg_atom_natural(atom->expr.elems[1], &revision))
+        return MG_MALFORMED;
+
+    size_t count = atom->expr.len - 2;
+    size_t path_bytes = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const Atom *edge = atom->expr.elems[i + 2];
+        if (edge->kind != ATOM_EXPR || edge->expr.len != 5 ||
+            !atom_is_symbol(edge->expr.elems[0], "step"))
+            return MG_MALFORMED;
+        const Atom *path = edge->expr.elems[3];
+        if (path->kind != ATOM_EXPR || path->expr.len < 1 ||
+            !atom_is_symbol(path->expr.elems[0], "at"))
+            return MG_MALFORMED;
+        size_t length = path->expr.len - 1;
+        if (length > SIZE_MAX - path_bytes) return MG_CAPACITY;
+        path_bytes += length;
+    }
+    if (count > (SIZE_MAX - path_bytes) / sizeof(MgConversionStep))
+        return MG_CAPACITY;
+    MgConversionStep *steps = count ? mg_sys_alloc(count * sizeof(*steps) + path_bytes) : NULL;
+    if (count && !steps) return MG_NOMEM;
+    uint8_t *path_storage = (uint8_t *)(steps ? steps + count : NULL);
+    MgStatus status = MG_OK;
+    for (size_t i = 0; i < count; ++i) {
+        Atom *edge = atom->expr.elems[i + 2];
+        int rule = conversion_token(edge->expr.elems[1], rules, sizeof(rules) / sizeof(rules[0]));
+        Atom *direction = edge->expr.elems[2];
+        const bool backwards = atom_is_symbol(direction, "backward");
+        if (rule < 0 || (!backwards && !atom_is_symbol(direction, "forward"))) {
+            status = MG_MALFORMED;
+            break;
+        }
+        Atom *path = edge->expr.elems[3];
+        size_t length = path->expr.len - 1;
+        for (size_t j = 0; j < length; ++j) {
+            int field = conversion_token(path->expr.elems[j + 1], fields,
+                                         sizeof(fields) / sizeof(fields[0]));
+            if (field < 0) {
+                status = MG_MALFORMED;
+                break;
+            }
+            path_storage[j] = (uint8_t)field;
+        }
+        if (status != MG_OK) break;
+        MgTm *next = mg_atom_tm(store, edge->expr.elems[4], &status);
+        if (!next) {
+            if (status == MG_OK) status = MG_MALFORMED;
+            break;
+        }
+        steps[i] = (MgConversionStep){(MgConversionRule)rule, backwards, path_storage, length, next};
+        path_storage += length;
+    }
+    if (status == MG_OK)
+        *out = (MgConversionReceipt){revision, steps, count};
+    else
+        mg_sys_free(steps);
+    return status;
+}
+
+bool mg_atom_conversion(MgStore *store, Atom *atom, MgConversionReceipt *out, MgStatus *status) {
+    *out = (MgConversionReceipt){0};
+    MgStatus decoded = decode_conversion(store, atom, out);
+    if (status) *status = decoded;
+    return decoded == MG_OK;
+}
+
+void mg_atom_conversion_free(MgConversionReceipt *receipt) {
+    mg_sys_free((void *)receipt->steps);
+    *receipt = (MgConversionReceipt){0};
+}
+
 static MgCtx *decode_context(Decoder *d, Atom *atom) {
     uint32_t depth;
     if (!headed(atom, S_CONTEXT, 4u) || !atom_index(atom->expr.elems[1], &depth)) {

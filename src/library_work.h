@@ -9,4 +9,19 @@ bool cetta_work_module_call(struct CettaLibraryContext *, struct Space *, Arena 
     Atom *, Atom **, uint32_t, CettaCallOutcome *);
 /* Pin an explicit input to the enclosing PeTTa transaction until publication. */
 bool eval_transaction_require_source(Space *view, SpaceReadToken *base) __attribute__((weak));
+
+typedef struct CettaWorkCommitEpoch CettaWorkCommitEpoch;
+typedef enum {
+    CETTA_WORK_COMMIT_EPOCH_REGISTERED,
+    CETTA_WORK_COMMIT_EPOCH_SCOPE,
+    CETTA_WORK_COMMIT_EPOCH_CAPACITY,
+} CettaWorkCommitEpochRequest;
+
+/* The publishing transaction owns a reference until it publishes or rolls back. */
+CettaWorkCommitEpochRequest eval_transaction_commit_epoch(
+    Space *view, CettaWorkCommitEpoch *receipt) __attribute__((weak));
+void cetta_work_commit_epoch_retain(CettaWorkCommitEpoch *receipt);
+void cetta_work_commit_epoch_release(CettaWorkCommitEpoch *receipt);
+void cetta_work_commit_epoch_publish(CettaWorkCommitEpoch *receipt, SpaceReadToken after);
+void cetta_work_commit_epoch_abandon(CettaWorkCommitEpoch *receipt);
 #endif

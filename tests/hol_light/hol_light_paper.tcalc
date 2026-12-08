@@ -1,0 +1,633 @@
+; =============================================================================
+; HOL Light Proof Kernel — Declarative Paper Form
+; =============================================================================
+;
+; Primary references:
+;   [FL]     Harrison, HOL Light kernel `fusion.ml` (revision 924faf0c).
+;   [H09]    Harrison, "HOL Light: An Overview", TPHOLs 2009, LNCS 5674, §2.
+;   [OT11]   Hurd, "The OpenTheory Standard Theory Library", NFM 2011,
+;            LNCS 6617, Fig. 1 (article primitive inferences).
+;   [HP]     Mettapedia Tier-0 Lean presentation `HOLPres.lean` (`holRules`,
+;            `newTypeRule`, `newConstantRule`, `newAxiomRules`,
+;            `newBasicDefinitionRules`, `newBasicTypeDefinitionRules`).
+;
+; Role:
+;   Single-file acceptance target aligned 1-to-1 with [HP] using LogicalFramework's
+;   premise vocabulary (`is-abstract`, `is-subst`, `union-of`, `remove-of`,
+;   `singleton-of`, `image-of`, `absent-from`, `each`).
+;   When the remaining shared calculus primitives land in the step
+;   and in GSLT -> Transform, Part 5 drops out leaving Parts 1-4 verbatim.
+;
+; Reversible syntax notation (zero raw `lam`, `^0`, `@apply`, or `@text`
+; below; zero derivation IDs or command descriptors in Parts 1-4; zero C
+; helpers decide logical rules):
+;   bool, (-> A B), (= A s t)  reversible reader notations declared once below
+;   (x. body)                  named binder notation; desugars reversibly to
+;                              nameless (lam body[x := ^0]); alpha-equivalent
+;                              HOL terms are syntactically equal
+;   ($b $u)                    capture-avoiding substitution of $u for ^0 in $b
+;                              (desugars reversibly to (@apply $b $u))
+;   (fresh $x P)               open a binder at a globally fresh variable $x;
+;                              output ($b $x) closes $x uniquely
+;   (/= a b)                   sound disequation over all solutions
+;   (absent atom)              no matching row exists in the sealed store
+;
+; Encoding conventions (aligned with [HP] and [FL]):
+;   - Names: (g STR) for global names, (q STR) for namespace-qualified names.
+;     Variables are restricted to global names (g STR) directly on the step.
+;   - Primitive type operators: (g "bool") [arity 0] and (g "fun") [arity 2],
+;     matching [FL:114] and [HP:166]. OpenTheory readers swap "->" <-> "fun"
+;     only at the article boundary via the involutive bijection
+;     `sourceOperatorName` (one arrow name inside the kernel, zero aliasing).
+;   - Primitive constant: (g "=") at A -> A -> bool [FL:206 | HP:169].
+;   - Departures from [FL], both up to alpha as documented in [HP:32-39]:
+;       (a) `hol/BETA` accepts (\x:A. b x) y for any global variable y : A
+;           (derivable in [FL] via BETA at fresh z then INST [y/z]).
+;           OpenTheory's compound `betaConv ((\x. b) u)` is derived at the
+;           article reader via `hol/BETA` at fresh z then `hol/INST` [u/z].
+;       (b) `hol/INST` and `hol/INST_TYPE` rename no bound variables: nameless
+;           binders make substitution capture-avoiding automatically.
+;   - OpenTheory extensions kept explicit in Part 3:
+;       (c) `hol/new-axiom` allows a finite set of distinct boolean hypotheses
+;           (stock [FL:575] uses `nil`; articles pass hypotheses to link).
+;       (d) `hol/new-basic-def-same` and `hol/new-basic-tydef-same` allow exact
+;           idempotent cross-article re-definitions matching sealed kernel rows
+;           `def-const-rec` / `def-typeop-rec` (different RHS is refused).
+;       (e) `hol/new-basic-tydef` takes explicit parameter order `$vs` with
+;           `distinct($vs)` and `$vs = FTV($P)` ([FL:627] sorts `FTV($P)`).
+;       (f) Derived OpenTheory commands (`sym`, `proveHyp`, `defineConstList`,
+;           v6 functional `defineTypeOp`, `thm` weakening) are NOT primitive
+;           rules; they derive strictly through Parts 1-3.
+;
+; Rule count summary (120 authored rules total; modes & triggers in Part 6):
+;   Part 1. Initial signature & type/term formation            :  9 rules
+;   Part 2. Harrison's 10 primitive inferences + pair rules    : 12 rules
+;   Part 3. Signature extension, axiom & definition principles :  7 rules
+;   Part 4. Export sequent verification (exact set equality)   :  1 rule
+;   ---------------------------------------------------------------------
+;   Core logic subtotal                                        : 29 rules
+;   Part 5. Justified LogicalFramework premise helpers (each marked)    : 91 rules
+;           - 5a. names, nats, lists, finite sets & lookup (27)
+;           - 5b. capture-avoiding `is-subst` & `is-abstract` (7)
+;           - 5c. capture-avoiding `is-ty-subst` & schemes (17)
+;           - 5d. freshness `absent-from` & `closed` (11)
+;           - 5e. type-variable side conditions (23)
+;           - 5f. images & arity-checked type lists (6)
+;   Part 6. Mode, store & forward step declarations (no logic rules)
+;
+; =============================================================================
+
+(store set)
+(native-binder lam)
+(prefix "hlp_")
+
+; -----------------------------------------------------------------------------
+; Grammar & reversible reader notation (no logic rules)
+; -----------------------------------------------------------------------------
+(signature
+  ;; Names: global (g s) and namespace-qualified (q s)
+  (ctor g        1 :sort Name :fields (Str))
+  (ctor q        1 :sort Name :fields (Str))
+
+  ;; Shared cons lists (type arguments, name lists, hypothesis sets, subst lists)
+  (ctor nil      0 :sort List :abs)
+  (ctor cons     2 :sort List :fields (Ty List) :abs)
+  (carrier spine cons nil)
+
+  ;; Substitution pairs and lookup results
+  (ctor pair     2 :sort Pair)
+  (ctor hit      1 :sort Opt)
+  (ctor miss     0 :sort Opt)
+
+  ;; HOL types  [FL:96 hol_type | HP:98 HolTy]
+  (ctor tyvar    1 :sort Ty   :fields (Name)      :abs)
+  (ctor tyapp    2 :sort Ty   :fields (Name List) :abs)
+
+  ;; HOL terms with native nameless binders  [FL:99 term | HP:19-20]
+  (ctor var      2 :sort Tm   :fields (Name Ty)        :abs)
+  (ctor const    2 :sort Tm   :fields (Name Ty)        :abs)
+  (ctor comb     2 :sort Tm   :fields (Tm Tm)          :abs)
+  (ctor abs      2 :sort Tm   :fields (Ty (bind Tm))   :abs)
+
+  ;; Polymorphic constant type schemes (prefix type binders)
+  (ctor sch-body 1 :sort Sch  :fields (Ty)          :abs)
+  (ctor sch-lam  1 :sort Sch  :fields ((bind Sch))  :abs)
+
+  ;; Sealed definition records (written only by Part 3 rules)
+  (ctor def-rec  2 :sort Rec)
+  (ctor td-rec   6 :sort Rec))
+
+(notation bool         (tyapp (g "bool") nil))
+(notation (-> $A $B)   (tyapp (g "fun") (cons $A (cons $B nil))))
+(notation (= $A $s $t) (comb (comb (const (g "=") (-> $A (-> $A bool))) $s) $t))
+
+
+; =============================================================================
+; Part 1. Initial Signature & Type / Term Formation (9 rules)
+;         [FL:114-278 | HP:153-193 tyVarRule..tmAbsRule, baseTypes, baseConstants]
+; =============================================================================
+
+;; Type variable  [FL:148 mk_vartype | HP hol:ty.var]
+(infer hol/ty.var
+  (is-name $n)
+  ---------------
+  (ty (tyvar $n)))
+
+;; Initial type operator `bool` [arity 0]  [FL:114 | HP hol:ty.bool]
+(infer hol/ty.bool
+  ---------
+  (ty bool))
+
+;; Initial type operator `fun` [arity 2]  [FL:114 | HP hol:ty.fun]
+(infer hol/ty.fun
+  (ty $A)
+  (ty $B)
+  ---------------
+  (ty (-> $A $B)))
+
+;; Declared/defined type operator application (arity-checked)  [FL:141 | HP newTypeRule]
+(infer hol/ty.op
+  (tyop-arity $op $k)
+  (ty-list $args $k)
+  -----------------------
+  (ty (tyapp $op $args)))
+
+;; Term variable (global names only; qualified rejected)  [FL:257 | HP hol:tm.var]
+(infer hol/tm.var
+  (ty $A)
+  -----------------------
+  (tm (var (g $n) $A) $A))
+
+;; Initial polymorphic equality `=` : A -> A -> bool  [FL:206 | HP hol:const.=]
+(infer hol/const.=
+  (ty $A)
+  --------------------------------------------------------------
+  (tm (const (g "=") (-> $A (-> $A bool))) (-> $A (-> $A bool))))
+
+;; Declared/defined constant instance via polymorphic scheme  [FL:259 | HP newConstantRule]
+(infer hol/tm.const
+  (const-scheme $c $sch)
+  (ty $T)
+  (inst-scheme $sch $ts $T)
+  -------------------------
+  (tm (const $c $T) $T))
+
+;; Function application (combination)  [FL:269 mk_comb | HP hol:tm.comb]
+(infer hol/tm.comb
+  (tm $f (-> $A $B))
+  (tm $x $A)
+  --------------------
+  (tm (comb $f $x) $B))
+
+;; Lambda abstraction over a global variable  [FL:264 mk_abs | HP hol:tm.abs]
+(infer hol/tm.abs
+  (tm (var (g $n) $A) $A)
+  (tm $t $B)
+  (is-abstract (var (g $n) $A) $t $u)
+  -----------------------------------
+  (tm (abs $A $u) (-> $A $B)))
+
+
+; =============================================================================
+; Part 2. The Ten Primitive Inferences & Pair Rules (12 rules)
+;         [FL:498-566 | H09 §2 | OT11 Fig. 1 | HP:197-284 holRules]
+; =============================================================================
+
+;; 1. REFL:  |- t = t  [FL:498 | H09 §2 | OT11 Fig. 1 | HP hol:REFL]
+(infer hol/REFL
+  (tm $t $A)
+  -----------------------
+  (thm nil (= $A $t $t)))
+
+;; 2. TRANS:  G |- s = t,  D |- t = v  ==>  G u D |- s = v  [FL:501 | H09 §2 | HP hol:TRANS]
+(infer hol/TRANS
+  (thm $G (= $A $s $t))
+  (thm $D (= $A $t $v))
+  (union-of $G $D $U)
+  ---------------------
+  (thm $U (= $A $s $v)))
+
+;; 3. MK_COMB:  G |- f = f2,  D |- x = y  ==>  G u D |- f x = f2 y  [FL:511 | H09 §2 | OT11 appThm | HP hol:MK_COMB]
+(infer hol/MK_COMB
+  (thm $G (= (-> $A $B) $f $f2))
+  (thm $D (= $A $x $y))
+  (union-of $G $D $U)
+  ------------------------------------------
+  (thm $U (= $B (comb $f $x) (comb $f2 $y))))
+
+;; 4. ABS:  G |- s = t,  v # G  ==>  G |- (\v. s) = (\v. t)  [FL:521 | H09 §2 | OT11 absThm | HP hol:ABS]
+(infer hol/ABS
+  (thm $G (= $B $s $t))
+  (tm (var (g $n) $A) $A)
+  (absent-from (var (g $n) $A) $G)
+  (is-abstract (var (g $n) $A) $s $s2)
+  (is-abstract (var (g $n) $A) $t $t2)
+  ------------------------------------------------
+  (thm $G (= (-> $A $B) (abs $A $s2) (abs $A $t2))))
+
+;; 5. BETA:  |- (\x:A. b x) y = b y  for any global variable y : A
+;;    [FL:531 | H09 §2 | HP:34-37,225 hol:BETA; compound betaConv derived via BETA + INST]
+(infer hol/BETA
+  (tm (comb (abs $A (x. ($b x))) (var (g $n) $A)) $B)
+  ---------------------------------------------------------------------------------
+  (thm nil (= $B (comb (abs $A (x. ($b x))) (var (g $n) $A)) ($b (var (g $n) $A)))))
+
+;; 6. ASSUME:  p : bool  ==>  {p} |- p  [FL:541 | H09 §2 | OT11 Fig. 1 | HP hol:ASSUME]
+(infer hol/ASSUME
+  (tm $p bool)
+  (singleton-of $p $S)
+  --------------------
+  (thm $S $p))
+
+;; 7. EQ_MP:  G |- p = q,  D |- p  ==>  G u D |- q  [FL:545 | H09 §2 | OT11 eqMp | HP hol:EQ_MP]
+(infer hol/EQ_MP
+  (thm $G (= bool $p $q))
+  (thm $D $p)
+  (union-of $G $D $U)
+  -----------------------
+  (thm $U $q))
+
+;; 8. DEDUCT_ANTISYM_RULE:  G |- p,  D |- q  ==>  (G - {q}) u (D - {p}) |- p = q
+;;    [FL:551 | H09 §2 | OT11 deductAntisym | HP hol:DEDUCT_ANTISYM_RULE]
+(infer hol/DEDUCT_ANTISYM_RULE
+  (thm $G $p)
+  (thm $D $q)
+  (remove-of $q $G $G1)
+  (remove-of $p $D $D1)
+  (union-of $G1 $D1 $U)
+  -----------------------
+  (thm $U (= bool $p $q)))
+
+;; 9. INST:  G |- p  ==>  G[s] |- p[s]  (capture-avoiding term instantiation)
+;;    [FL:563 | H09 §2 | OT11 subst (term half) | HP hol:INST]
+(infer hol/INST
+  (thm $G $p)
+  (each $e $s (inst-pair $e))
+  (image-of $s $G $G2)
+  (is-subst $s $p $p2)
+  --------------------
+  (thm $G2 $p2))
+
+;; Term instantiation pair: (x : A, u : A)  [HP hol:inst-pair]
+(infer hol/inst-pair
+  (tm (var (g $n) $A) $A)
+  (tm $u $A)
+  ------------------------------------
+  (inst-pair (pair (var (g $n) $A) $u)))
+
+;; 10. INST_TYPE:  G |- p  ==>  G[s] |- p[s]  (capture-avoiding type instantiation)
+;;     [FL:559 | H09 §2 | OT11 subst (type half) | HP hol:INST_TYPE]
+(infer hol/INST_TYPE
+  (thm $G $p)
+  (each $e $s (type-pair $e))
+  (ty-image-of $s $G $G2)
+  (is-ty-subst-tm $s $p $p2)
+  --------------------------
+  (thm $G2 $p2))
+
+;; Type instantiation pair: (a, tau) with tau a type  [HP hol:type-pair]
+(infer hol/type-pair
+  (ty (tyvar $a))
+  (ty $tau)
+  ---------------------------
+  (type-pair (pair $a $tau)))
+
+
+; =============================================================================
+; Part 3. Signature Extensions, Axioms & Definition Principles (7 rules)
+;         [FL:132,225,575-640 | H09 §2 | OT11 Fig. 1 | HP:290-318]
+; =============================================================================
+
+;; `new_type (op, k)`: admit fresh type operator  [FL:132 | HP newTypeRule]
+(admit hol/new-type
+  (is-name $op)
+  (is-nat $k)
+  (check (/= $op (g "bool")))
+  (check (/= $op (g "fun")))
+  (absent (tyop-arity $op $_old))
+  -------------------------------
+  (tyop-arity $op $k))
+
+;; `new_constant (c, T)`: admit fresh constant with polymorphic scheme [FL:225 | HP newConstantRule]
+(admit hol/new-constant
+  (is-name $c)
+  (check (/= $c (g "=")))
+  (absent (const-scheme $c $_old))
+  (ty $T)
+  (distinct $vs)
+  (tyin-ty $vs $T)
+  (all-tyocc-ty $vs $T)
+  (mk-sch $vs $T $sch)
+  --------------------------------
+  (const-scheme $c $sch))
+
+;; `new_axiom (G, P)`: admit boolean axiom sequent  [FL:575 (G = nil) | OT11 axiom | HP newAxiomRules]
+(admit hol/new-axiom
+  (tm $P bool)
+  (each $h $G (tm $h bool))
+  (distinct $G)
+  -------------
+  (thm $G $P))
+
+;; `new_basic_definition (c = rhs)`: atomic constant definition  [FL:589 | H09 §2 | OT11 defineConst | HP newBasicDefinitionRules]
+(admit hol/new-basic-def
+  (is-name $c)
+  (check (/= $c (g "=")))
+  (absent (const-scheme $c $_old))
+  (tm $rhs $T)
+  (closed $rhs)
+  (distinct $vs)
+  (tyin-tm $vs $rhs)
+  (tyin-ty $vs $T)
+  (all-tyocc-ty $vs $T)
+  (mk-sch $vs $T $sch)
+  --------------------------------------
+  (const-scheme $c $sch)
+  (def-const-rec $c (def-rec $rhs $T))
+  (thm nil (= $T (const $c $T) $rhs)))
+
+;; Idempotent cross-article constant re-definition (matches sealed `def-const-rec` only; OT extension)
+(admit hol/new-basic-def-same
+  (tm $rhs $T)
+  (def-const-rec $c (def-rec $rhs $T))
+  ------------------------------------
+  (thm nil (= $T (const $c $T) $rhs)))
+
+;; `new_basic_type_definition`: atomic subtype definition (pointwise laws)
+;; [FL:617 | H09 §2 | OT11 defineTypeOp | HP newBasicTypeDefinitionRules]
+(admit hol/new-basic-tydef
+  (is-name $op)
+  (is-name $abs)
+  (is-name $rep)
+  (check (/= $op (g "bool")))
+  (check (/= $op (g "fun")))
+  (check (/= $abs (g "=")))
+  (check (/= $rep (g "=")))
+  (check (/= $abs $rep))
+  (absent (tyop-arity $op $_k))
+  (absent (const-scheme $abs $_sa))
+  (absent (const-scheme $rep $_sr))
+  (tm $P (-> $rty bool))
+  (thm nil (comb $P $x))
+  (closed $P)
+  (distinct $vs)
+  (len $vs $k)
+  (map-tyvar $vs $tyargs)
+  (tyin-tm $vs $P)
+  (all-tyocc-tm $vs $P)
+  (mk-sch $vs (-> $rty (tyapp $op $tyargs)) $abs-sch)
+  (mk-sch $vs (-> (tyapp $op $tyargs) $rty) $rep-sch)
+  -----------------------------------------------------------------------------
+  (tyop-arity $op $k)
+  (const-scheme $abs $abs-sch)
+  (const-scheme $rep $rep-sch)
+  (def-typeop-rec $op (td-rec $abs $rep $vs $P $rty (tyapp $op $tyargs)))
+  (thm nil (= (tyapp $op $tyargs)
+              (comb (const $abs (-> $rty (tyapp $op $tyargs)))
+                    (comb (const $rep (-> (tyapp $op $tyargs) $rty))
+                          (var (g "a") (tyapp $op $tyargs))))
+              (var (g "a") (tyapp $op $tyargs))))
+  (thm nil (= bool
+              (comb $P (var (g "r") $rty))
+              (= $rty
+                 (comb (const $rep (-> (tyapp $op $tyargs) $rty))
+                       (comb (const $abs (-> $rty (tyapp $op $tyargs)))
+                             (var (g "r") $rty)))
+                 (var (g "r") $rty)))))
+
+;; Idempotent cross-article type re-definition (matches sealed `def-typeop-rec` + witness; OT extension)
+(admit hol/new-basic-tydef-same
+  (tm $P (-> $rty bool))
+  (thm nil (comb $P $x))
+  (def-typeop-rec $op (td-rec $abs $rep $vs $P $rty $aty))
+  -----------------------------------------------------------------------------
+  (thm nil (= $aty
+              (comb (const $abs (-> $rty $aty))
+                    (comb (const $rep (-> $aty $rty))
+                          (var (g "a") $aty)))
+              (var (g "a") $aty)))
+  (thm nil (= bool
+              (comb $P (var (g "r") $rty))
+              (= $rty
+                 (comb (const $rep (-> $aty $rty))
+                       (comb (const $abs (-> $rty $aty))
+                             (var (g "r") $rty)))
+                 (var (g "r") $rty)))))
+
+
+; =============================================================================
+; Part 4. OpenTheory Export Sequent Verification (1 rule)
+;         Verifies alpha-distinct boolean claim with exact hypothesis-set equality.
+; =============================================================================
+
+;; Export check: stated sequent (S |- P) matches proved theorem (G |- P) up to set order & alpha
+(infer hol/export-thm
+  (thm $G $P)
+  (tm $P bool)
+  (each $h $S (tm $h bool))
+  (distinct $S)
+  (subset-of $G $S)
+  (subset-of $S $G)
+  -----------------------
+  (check-export $G $S $P))
+
+
+; =============================================================================
+; Part 5. Justified LogicalFramework Premise Helpers (91 rules)
+;         Every subsection implements a premise kind already proved in LogicalFramework
+;         (`unionOf`, `removeOf`, `singletonOf`, `imageOf`, `isAbstract`,
+;         `isSubst`, `absent`, `each`) pending shared calculus primitives.
+; =============================================================================
+
+;; 5a. Names, unary nats, generic lists, finite sets & association lookup (27 rules)
+;;     Extra: replaces LogicalFramework `atom-kind` and term-level finite sets.
+(infer name/g                                                    --- (is-name (g $s)))                       ; global name
+(infer name/q                                                    --- (is-name (q $s)))                       ; namespace-qualified name
+(infer nat/z                                                     --- (is-nat z))                             ; arity zero
+(infer nat/s          (is-nat $k)                                --- (is-nat (s $k)))                        ; arity successor
+(infer mem/hit                                                   --- (mem $x (cons $x $r)))                 ; element at head
+(infer mem/tail       (check (/= $x $y)) (mem $x $r)             --- (mem $x (cons $y $r)))                 ; element in tail
+(infer notin/nil                                                 --- (notin $x nil))                        ; absent from empty list
+(infer notin/cons     (check (/= $x $y)) (notin $x $r)           --- (notin $x (cons $y $r)))               ; absent from cons list
+(infer distinct/nil                                              --- (distinct nil))                        ; empty list distinct
+(infer distinct/cons  (notin $x $r) (distinct $r)                --- (distinct (cons $x $r)))               ; cons head absent from tail
+(infer subset/nil                                                --- (subset-of nil $B))                    ; empty subset of B
+(infer subset/cons    (mem $x $B) (subset-of $r $B)              --- (subset-of (cons $x $r) $B))           ; cons subset check
+(infer singleton/def                                             --- (singleton-of $x (cons $x nil)))       ; LogicalFramework `singletonOf`
+(infer set-add/in     (mem $x $S)                                --- (set-add $x $S $S))                    ; deduplicated insert (hit)
+(infer set-add/out    (notin $x $S)                              --- (set-add $x $S (cons $x $S)))          ; deduplicated insert (miss)
+(infer union/nil                                                 --- (union-of nil $B $B))                  ; LogicalFramework `unionOf` base
+(infer union/cons     (union-of $r $B $U) (set-add $x $U $R)     --- (union-of (cons $x $r) $B $R))         ; LogicalFramework `unionOf` step
+(infer remove/nil                                                --- (remove-of $x nil nil))                ; LogicalFramework `removeOf` base
+(infer remove/hit     (remove-of $x $r $r2)                      --- (remove-of $x (cons $x $r) $r2))       ; LogicalFramework `removeOf` drop match
+(infer remove/miss    (check (/= $x $y)) (remove-of $x $r $r2)   --- (remove-of $x (cons $y $r) (cons $y $r2))) ; LogicalFramework `removeOf` keep other
+(infer len/nil                                                   --- (len nil z))                           ; list length base
+(infer len/cons       (len $r $k)                                --- (len (cons $x $r) (s $k)))             ; list length step
+(infer map-tv/nil                                                --- (map-tyvar nil nil))                   ; wrap tyvar names base
+(infer map-tv/cons    (map-tyvar $r $ts)                         --- (map-tyvar (cons $a $r) (cons (tyvar $a) $ts))) ; wrap tyvar names step
+(infer lookup/nil                                                --- (lookup nil $k miss))                  ; assoc lookup miss
+(infer lookup/hit                                                --- (lookup (cons (pair $k $v) $r) $k (hit $v))) ; assoc lookup hit
+(infer lookup/miss    (check (/= $k $j)) (lookup $r $k $res)     --- (lookup (cons (pair $j $v) $r) $k $res)) ; assoc lookup tail
+
+;; 5b. Capture-avoiding term substitution & variable closing (7 rules)
+;;     Extra: replaces LogicalFramework `isSubst` and `isAbstract` until `abstractAt` lands.
+(infer subst/fv                                                  --- (is-subst $s (fv $k) (fv $k)))         ; fresh eigenvariable unchanged
+(infer subst/const                                               --- (is-subst $s (const $n $T) (const $n $T))) ; constant unchanged
+(infer subst/var-hit  (lookup $s (var $n $T) (hit $u))           --- (is-subst $s (var $n $T) $u))          ; substituted free variable
+(infer subst/var-miss (lookup $s (var $n $T) miss)               --- (is-subst $s (var $n $T) (var $n $T))) ; untouched free variable
+(infer subst/comb     (is-subst $s $f $f2) (is-subst $s $x $x2)  --- (is-subst $s (comb $f $x) (comb $f2 $x2))) ; descend combination
+(infer subst/abs      (fresh $x (is-subst $s ($b $x) ($b2 $x)))  --- (is-subst $s (abs $T (x. ($b x))) (abs $T (x. ($b2 x))))) ; descend binder
+(infer abstract/def   (fresh $x (is-subst (cons (pair $v $x) nil) $t ($b $x))) --- (is-abstract $v $t (x. ($b x)))) ; LogicalFramework `isAbstract`
+
+;; 5c. Capture-avoiding type substitution & polymorphic schemes (17 rules)
+;;     Extra: replaces LogicalFramework `isSubst` on types/terms and polymorphic scheme construction.
+(infer tysub/fv                                                  --- (is-ty-subst $s (fv $k) (fv $k)))      ; fresh type variable unchanged
+(infer tysub/var-hit  (lookup $s $a (hit $tau))                  --- (is-ty-subst $s (tyvar $a) $tau))      ; substituted type variable
+(infer tysub/var-miss (lookup $s $a miss)                        --- (is-ty-subst $s (tyvar $a) (tyvar $a))) ; untouched type variable
+(infer tysub/app      (is-ty-subst-l $s $as $as2)                --- (is-ty-subst $s (tyapp $op $as) (tyapp $op $as2))) ; descend tyapp
+(infer tysub-l/nil                                               --- (is-ty-subst-l $s nil nil))            ; type-arg list base
+(infer tysub-l/cons   (is-ty-subst $s $t $t2) (is-ty-subst-l $s $ts $ts2) --- (is-ty-subst-l $s (cons $t $ts) (cons $t2 $ts2))) ; type-arg list step
+(infer tysub-tm/fv                                               --- (is-ty-subst-tm $s (fv $k) (fv $k)))   ; fresh term variable unchanged
+(infer tysub-tm/var   (is-ty-subst $s $T $T2)                    --- (is-ty-subst-tm $s (var $n $T) (var $n $T2))) ; substitute var type
+(infer tysub-tm/const (is-ty-subst $s $T $T2)                    --- (is-ty-subst-tm $s (const $n $T) (const $n $T2))) ; substitute const type
+(infer tysub-tm/comb  (is-ty-subst-tm $s $f $f2) (is-ty-subst-tm $s $x $x2) --- (is-ty-subst-tm $s (comb $f $x) (comb $f2 $x2))) ; descend comb
+(infer tysub-tm/abs   (is-ty-subst $s $T $T2) (fresh $x (is-ty-subst-tm $s ($b $x) ($b2 $x))) --- (is-ty-subst-tm $s (abs $T (x. ($b x))) (abs $T2 (x. ($b2 x))))) ; descend abs
+(infer sch-sub/body   (is-ty-subst $s $T $T2)                    --- (sch-subst $s (sch-body $T) (sch-body $T2))) ; substitute scheme body
+(infer sch-sub/lam    (fresh $y (sch-subst $s ($b $y) ($b2 $y))) --- (sch-subst $s (sch-lam (y. ($b y))) (sch-lam (y. ($b2 y))))) ; descend scheme binder
+(infer mk-sch/nil                                                --- (mk-sch nil $T (sch-body $T)))         ; monomorphic scheme
+(infer mk-sch/cons    (mk-sch $as $T $in) (fresh $x (sch-subst (cons (pair $a $x) nil) $in ($s $x))) --- (mk-sch (cons $a $as) $T (sch-lam (x. ($s x))))) ; bind tyvar in scheme
+(infer sch/step       (ty $t) (inst-scheme ($s $t) $ts $out)     --- (inst-scheme (sch-lam (a. ($s a))) (cons $t $ts) $out)) ; native beta scheme step
+(infer sch/done                                                  --- (inst-scheme (sch-body $T) nil $T))    ; instantiated scheme result
+
+;; 5d. Free-variable absence (`absent-from`) & closedness (`closed`) (11 rules)
+;;     Extra: replaces LogicalFramework `absent` side condition pending generic AST fold.
+(infer nfv/fv                                                    --- (nfv $v (fv $k)))                      ; fresh variable /= user var
+(infer nfv/const                                                 --- (nfv $v (const $n $T)))                ; constant has no free vars
+(infer nfv/var        (check (/= $v (var $n $T)))                --- (nfv $v (var $n $T)))                  ; distinct free variable
+(infer nfv/comb       (nfv $v $f) (nfv $v $x)                    --- (nfv $v (comb $f $x)))                 ; absent in both subterms
+(infer nfv/abs        (fresh $x (nfv $v ($b $x)))                --- (nfv $v (abs $T (x. ($b x)))))         ; absent under binder
+(infer abs-from/nil                                              --- (absent-from $v nil))                  ; LogicalFramework `absent` set base
+(infer abs-from/cons  (nfv $v $h) (absent-from $v $hs)           --- (absent-from $v (cons $h $hs)))        ; LogicalFramework `absent` set step
+(infer closed/fv                                                 --- (closed (fv $k)))                      ; opened bound var allowed
+(infer closed/const                                              --- (closed (const $n $T)))                ; constant is closed
+(infer closed/comb    (closed $f) (closed $x)                    --- (closed (comb $f $x)))                 ; combination closed
+(infer closed/abs     (fresh $x (closed ($b $x)))                --- (closed (abs $T (x. ($b x)))))         ; abstraction closed
+
+;; 5e. Type-variable containment & occurrence for definitions (23 rules)
+;;     Extra: checks `FTV(rhs) <= vs = FTV(T)` [FL:595] and `vs = FTV(P)` [FL:627].
+(infer tyin-ty/var    (mem $a $al)                               --- (tyin-ty $al (tyvar $a)))              ; tyvar allowed
+(infer tyin-ty/app    (tyin-l $al $as)                           --- (tyin-ty $al (tyapp $op $as)))         ; tyapp args allowed
+(infer tyin-l/nil                                                --- (tyin-l $al nil))                      ; empty arg list allowed
+(infer tyin-l/cons    (tyin-ty $al $t) (tyin-l $al $ts)          --- (tyin-l $al (cons $t $ts)))            ; cons arg list allowed
+(infer tyin-tm/fv                                                --- (tyin-tm $al (fv $k)))                 ; opened binder has no tyvars
+(infer tyin-tm/var    (tyin-ty $al $T)                           --- (tyin-tm $al (var $n $T)))             ; var type allowed
+(infer tyin-tm/const  (tyin-ty $al $T)                           --- (tyin-tm $al (const $n $T)))           ; const type allowed
+(infer tyin-tm/comb   (tyin-tm $al $f) (tyin-tm $al $x)          --- (tyin-tm $al (comb $f $x)))            ; comb allowed
+(infer tyin-tm/abs    (tyin-ty $al $T) (fresh $x (tyin-tm $al ($b $x))) --- (tyin-tm $al (abs $T (x. ($b x))))) ; abs allowed
+(infer tyocc-ty/hit                                              --- (tyocc-ty $a (tyvar $a)))              ; tyvar occurs at leaf
+(infer tyocc-ty/app   (tyocc-l $a $as)                           --- (tyocc-ty $a (tyapp $op $as)))         ; tyvar occurs in args
+(infer tyocc-l/hd     (tyocc-ty $a $t)                           --- (tyocc-l $a (cons $t $ts)))             ; tyvar occurs in head
+(infer tyocc-l/tl     (tyocc-l $a $ts)                           --- (tyocc-l $a (cons $t $ts)))             ; tyvar occurs in tail
+(infer all-tyty/nil                                              --- (all-tyocc-ty nil $T))                 ; empty tyvar list occurs
+(infer all-tyty/cons  (tyocc-ty $a $T) (all-tyocc-ty $as $T)     --- (all-tyocc-ty (cons $a $as) $T))       ; all tyvars occur in type
+(infer tyocc-tm/var   (tyocc-ty $a $T)                           --- (tyocc-tm $a (var $n $T)))             ; tyvar occurs in var type
+(infer tyocc-tm/const (tyocc-ty $a $T)                           --- (tyocc-tm $a (const $n $T)))           ; tyvar occurs in const type
+(infer tyocc-tm/c-l   (tyocc-tm $a $f)                           --- (tyocc-tm $a (comb $f $x)))            ; tyvar occurs in rator
+(infer tyocc-tm/c-r   (tyocc-tm $a $x)                           --- (tyocc-tm $a (comb $f $x)))            ; tyvar occurs in rand
+(infer tyocc-tm/a-ty  (tyocc-ty $a $T)                           --- (tyocc-tm $a (abs $T (x. ($b x)))))    ; tyvar occurs in domain type
+(infer tyocc-tm/a-b   (fresh $x (tyocc-tm $a ($b $x)))           --- (tyocc-tm $a (abs $T (x. ($b x)))))    ; tyvar occurs in body
+(infer all-tytm/nil                                              --- (all-tyocc-tm nil $t))                 ; empty tyvar list occurs
+(infer all-tytm/cons  (tyocc-tm $a $t) (all-tyocc-tm $as $t)     --- (all-tyocc-tm (cons $a $as) $t))       ; all tyvars occur in term
+
+;; 5f. Images and arity-checked type lists (6 rules)
+;;     The image rules implement LogicalFramework `imageOf`.
+(infer tylist/nil                                                --- (ty-list nil z))                       ; 0-ary type arg list
+(infer tylist/cons    (ty $t) (ty-list $ts $k)                   --- (ty-list (cons $t $ts) (s $k)))        ; (k+1)-ary type arg list
+(infer image/nil                                                 --- (image-of $s nil nil))                 ; LogicalFramework `imageOf` (term) base
+(infer image/cons     (is-subst $s $h $h2) (image-of $s $r $r2) (set-add $h2 $r2 $R) --- (image-of $s (cons $h $r) $R)) ; LogicalFramework `imageOf` step
+(infer tyimg/nil                                                 --- (ty-image-of $s nil nil))              ; LogicalFramework `imageOf` (type) base
+(infer tyimg/cons     (is-ty-subst-tm $s $h $h2) (ty-image-of $s $r $r2) (set-add $h2 $r2 $R) --- (ty-image-of $s (cons $h $r) $R)) ; type `imageOf` step
+
+
+; =============================================================================
+; Part 6. Mode, Store, Step-Trigger & Caching Declarations (SEPARATE from logic)
+;         No evaluation strategy is needed: HOL Light has no definitional
+;         conversion (equality is purely object-level, alpha is native).
+; =============================================================================
+
+;; Append-only sealed signature & LCF object stores (monotone; never mutated)
+(store-map tyop-arity)
+(store-map const-scheme)
+(store-map def-const-rec)
+(store-map def-typeop-rec)
+(store-map tm)
+(store-set thm 2)
+
+;; Forward admission steps (pure invocation boundary; Parts 1-3 remain declarative)
+(admit-step hol/tm.var               (g $n) $A)
+(admit-step hol/const.=              (-> $A (-> $A bool)))
+(admit-step hol/tm.const             $c $T $ts)
+(admit-step hol/tm.comb              $f $x)
+(admit-step hol/tm.abs               (var (g $n) $A) $t)
+
+(admit-step hol/REFL                 $t)
+(admit-step hol/TRANS                $G (= $A $s $t) $D (= $A $t $v))
+(admit-step hol/MK_COMB              $G (= (-> $A $B) $f $f2) $D (= $A $x $y))
+(admit-step hol/ABS                  (var (g $n) $A) $G (= $B $s $t))
+(admit-step hol/BETA                 (comb (abs $A (x. ($b x))) (var (g $n) $A)))
+(admit-step hol/ASSUME               $p)
+(admit-step hol/EQ_MP                $G (= bool $p $q) $D $p)
+(admit-step hol/DEDUCT_ANTISYM_RULE  $G $p $D $q)
+(admit-step hol/INST                 $s $G $p)
+(admit-step hol/INST_TYPE            $s $G $p)
+
+(admit-step hol/new-type             $op $k)
+(admit-step hol/new-constant         $c $T $vs)
+(admit-step hol/new-axiom            $G $P)
+(admit-step hol/new-basic-def        $c $rhs $T $vs)
+(admit-step hol/new-basic-def-same   $c $rhs $T)
+(admit-step hol/new-basic-tydef      $op $abs $rep $vs $P $rty nil (comb $P $x))
+(admit-step hol/new-basic-tydef-same $op $abs $rep $vs $P $rty nil (comb $P $x))
+
+;; Backward-moded formation, pair & export judgments
+(mode ty              (in $T)                 export (memo 2048 epoch))
+(mode inst-pair       (in $e))
+(mode type-pair       (in $e))
+(mode check-export    (in $G $S $P)           export)
+
+;; Helper modes (LogicalFramework premise realizations)
+(mode is-name         (in $n))
+(mode is-nat          (in $k))
+(mode mem             (in $x $xs))
+(mode notin           (in $x $xs))
+(mode distinct        (in $xs))
+(mode subset-of       (in $A $B))
+(mode singleton-of    (in $x)    (out $S))
+(mode set-add         (in $x $S) (out $R))
+(mode union-of        (in $A $B) (out $U))
+(mode remove-of       (in $x $S) (out $R))
+(mode len             (in $xs)   (out $k))
+(mode map-tyvar       (in $xs)   (out $ts))
+(mode lookup          (in $s $k) (out $res))
+(mode is-subst        (in $s $t) (out $u)     (memo 4096 pure))
+(mode is-abstract     (in $v $t) (out $u))
+(mode is-ty-subst     (in $s $T) (out $U)     (memo 2048 pure))
+(mode is-ty-subst-l   (in $s $ts)(out $us))
+(mode is-ty-subst-tm  (in $s $t) (out $u)     (memo 4096 pure))
+(mode sch-subst       (in $s $sc)(out $sc2))
+(mode mk-sch          (in $vs $T)(out $sch))
+(mode inst-scheme     (in $sch $ts)(out $T))
+(mode nfv             (in $v $t)              (memo 2048 pure))
+(mode absent-from     (in $v $G))
+(mode closed          (in $t)                 (memo 1024 pure))
+(mode tyin-ty         (in $al $T))
+(mode tyin-l          (in $al $ts))
+(mode tyin-tm         (in $al $t))
+(mode tyocc-ty        (in $a $T))
+(mode tyocc-l         (in $a $ts))
+(mode all-tyocc-ty    (in $as $T))
+(mode tyocc-tm        (in $a $t))
+(mode all-tyocc-tm    (in $as $t))
+(mode ty-list         (in $ts $k))
+(mode image-of        (in $s $G) (out $G2))
+(mode ty-image-of     (in $s $G) (out $G2))

@@ -46,6 +46,12 @@ void *cetta_native_handle_get(struct CettaLibraryContext *ctx, const char *kind,
  * access. The resource-use concurrency contract above still applies. */
 void *cetta_native_handle_get_owned(struct CettaLibraryContext *ctx, Atom *value,
                                     const char *kind);
+/* Copy data from an authenticated resource while close is excluded. The
+ * reader must not retain the resource or call back into the registry. */
+bool cetta_native_handle_read_owned(struct CettaLibraryContext *ctx, Atom *value,
+                                    const char *kind,
+                                    void (*read)(const void *resource, void *context),
+                                    void *context);
 bool cetta_native_handle_close(struct CettaLibraryContext *ctx, const char *kind,
                                uint64_t id);
 /* Counts committed live resources, independently of retained stale holders. */

@@ -2383,6 +2383,16 @@ test-lang-datalog-reference: $(BIN)
 	python3 tests/support/check_lang_datalog_reference.py ./$(BIN) "$$(command -v "$(SOUFFLE)")" \
 		tests/lang/datalog/souffle "$$work/souffle" --standard-corpus tests/lang/datalog/standard
 
+.PHONY: test-lang-datalog-native
+test-lang-datalog-native: $(BIN) $(RULEC_BIN)
+	@test -f runtime/lang/datalog-compiler.so || \
+		{ echo 'Run make build-lang-datalog first' >&2; exit 2; }
+	@set -eu; command -v "$(SOUFFLE)" >/dev/null || { echo 'Set SOUFFLE to a souffle executable' >&2; exit 2; }; \
+	work="$$(mktemp -d runtime/lang-datalog-native.XXXXXX)"; export CETTA_CACHE_DIR="$$work/cache"; \
+	python3 benchmarks/datalog/check_public_execution.py ./$(BIN) "$$work/check/Datalog.module" \
+		"$$(command -v "$(SOUFFLE)")" "$$work/check" --rulec ./$(RULEC_BIN) \
+		--compiler runtime/lang/datalog-compiler.so --lean-root "$(METTAPEDIA_LEAN_CHECKOUT)"
+
 # The answer-set solver against clingo: on random ground normal programs the
 # sets of stable models agree, and every refutation the solver emits is
 # accepted by its certificate checker, which refuses truncated certificates

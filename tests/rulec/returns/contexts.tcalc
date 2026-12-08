@@ -1,0 +1,87 @@
+(store set)
+(prefix "contexts_")
+(store-map published)
+(host-rel next (in $n) (out $value))
+(host-rel pair-step (in $n) (out $value $evidence))
+(signature (ctor box 1 :sort Binding :fields ((bind Obj))))
+(family D lookup)
+(family G lookup)
+(family H permitted)
+(mode lookup (in $key) (out $value))
+(mode permitted (in $key))
+(mode g-free (in $key) (out $value) nondet)
+(mode find (in $case) (out $value) nondet export)
+(mode focus (in $cite $before $after) (out $proof) nondet export)
+(mode observed-step (in $n $expected) (out $witness) export)
+(congruence focus Binding)
+(infer citation --- (focus Given Alpha Beta Cited))
+(infer host-returns
+  (next $n $value)
+  (pair-step $value $expected $witness)
+  ---
+  (observed-step $n $expected $witness))
+
+(infer two-answers
+  (with (D Key Alpha) (with (D Key Beta) (lookup Key $v)))
+  ---
+  (find Two $v))
+(infer two-scopes
+  (with (D Key Alpha) (lookup Key $a))
+  (with (D Key Beta) (lookup Key $b))
+  ---
+  (find Both (pair $a $b)))
+(infer no-g
+  (empty (G))
+  (lookup $key $v)
+  ---
+  (g-free $key $v))
+(infer preserves-d
+  (with (D Key Alpha) (with (G Key Beta) (reset (G) (g-free Key $v))))
+  ---
+  (find Reset $v))
+(infer blocked-by-g
+  (with (D Key Alpha) (with (G Key Beta) (g-free Key $v)))
+  ---
+  (find Blocked $v))
+(infer nested-addition
+  (with (G Key Alpha) (reset (G) (with (G Key Beta) (lookup Key $v))))
+  ---
+  (find AddAfterReset $v))
+(infer sibling
+  (with (D Key Alpha) (lookup Key Alpha))
+  (lookup Key $v)
+  ---
+  (find Leak $v))
+(infer idempotent
+  (with (D Key Alpha) (with (D Key Alpha) (lookup Key $v)))
+  ---
+  (find Duplicate $v))
+(infer result-binds-scope
+  (with (D Key Alpha) (lookup Key $v))
+  (with (H $v) (permitted Alpha))
+  ---
+  (find EarlierReturn $v))
+(infer closes-scope
+  (fresh $x (with (D Key $x) (lookup Key ($M $x))))
+  ---
+  (find Abstracted (a. ($M a))))
+(infer keeps-name-private
+  (fresh $x (with (D Key $x) (lookup Key $v)))
+  ---
+  (find Escape $v))
+
+(admit check
+  (read (check-scoped $key $request $wanted))
+  (find $request $wanted)
+  ---
+  (published $key $wanted))
+(admit refuse-escaping-name
+  (read (escape-name $key))
+  (fresh $x (with (D Key $x) (lookup Key $v)))
+  ---
+  (published $key $v))
+(admit check-host
+  (read (check-host $key $n $expected))
+  (observed-step $n $expected $witness)
+  ---
+  (published $key $witness))

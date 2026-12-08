@@ -1636,13 +1636,22 @@ void space_occurrence_cursor_release(SpaceOccurrenceCursor *cursor);
 /* A captured occurrence view may select its declared heads later. The
  * shared index is pinned with the occurrences; appends, deletions and rewrites do
  * not turn the later selection into a query of the live Space. */
-typedef struct {
+struct SpaceHeadSnapshot {
     SpaceOccurrenceCursor cursor;
     CettaSpaceHeadIndex *heads;
-} SpaceHeadSnapshot;
+};
 bool space_head_snapshot_init(Space *space, SpaceHeadSnapshot *snapshot);
 bool space_head_snapshot_select(const SpaceHeadSnapshot *snapshot,
     const SymbolId *heads, size_t count, SpaceOccurrenceCursor *cursor);
+bool space_head_snapshot_select_from(const SpaceHeadSnapshot *snapshot,
+    const SymbolId *heads, size_t count, CettaIndex first, SpaceOccurrenceCursor *cursor);
+/* Open a scan of the captured candidates for a fixed application head and
+ * length, including the head. Lend slots at or past FIRST from the head postings. */
+bool space_head_snapshot_scan(const SpaceHeadSnapshot *snapshot, SymbolId head,
+    CettaExprLen length, CettaIndex first, SpaceOccurrenceCursor *cursor);
+/* True when a bounded scan of the live postings can read exactly the
+ * captured prefix. The snapshot supplies the upper occurrence coordinate. */
+bool space_head_snapshot_prefix_intact(const SpaceHeadSnapshot *snapshot);
 void space_head_snapshot_release(SpaceHeadSnapshot *snapshot);
 
 /* ── Entry reads ─────────────────────────────────────────────────────────

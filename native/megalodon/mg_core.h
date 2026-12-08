@@ -536,6 +536,7 @@ typedef struct {
 } MgHoleFill;
 
 typedef struct MgTheory MgTheory;
+typedef struct MgAuthoredComparison MgAuthoredComparison;
 struct MgTheory {
     atomic_size_t holders;
     pthread_mutex_t lock;
@@ -580,6 +581,8 @@ struct MgTheory {
     MgPkState *pk;
     /* Teardown: no operation may use the theory once closed. */
     bool closed;
+    /* A document audit owns this view for the duration of its proof checks. */
+    MgAuthoredComparison *authored;
 };
 
 /* A snapshot: immutable view of a theory at a revision. */
@@ -721,6 +724,32 @@ bool mg_env_decl_visible(MgEnv env, const MgDecl *decl);
  * with the reference verdict; see mg_conv.c).  Undecided outcomes are
  * returned as such. */
 MgStatus mg_conv(MgCheck *c, MgTm *a, MgTm *b, bool *equal);
+
+typedef enum {
+    MG_CONV_BETA, MG_CONV_TYPE_BETA, MG_CONV_ETA, MG_CONV_TYPE_ETA, MG_CONV_UNFOLD
+} MgConversionRule;
+
+typedef enum {
+    MG_CONV_APP_FN, MG_CONV_APP_ARG, MG_CONV_LAM_BODY, MG_CONV_TYPE_APP_FN,
+    MG_CONV_TYPE_LAM_BODY, MG_CONV_IMP_LEFT, MG_CONV_IMP_RIGHT, MG_CONV_ALL_BODY,
+    MG_CONV_TYPE_ALL_BODY
+} MgConversionField;
+
+/* A directed primitive firing. The next term is explicit in both directions. */
+typedef struct {
+    MgConversionRule rule;
+    bool backwards;
+    const uint8_t *path;
+    size_t path_len;
+    MgTm *next;
+} MgConversionStep;
+
+/* Check a supplied path between propositions in the current snapshot and
+ * context. The caller supplies terms interned by that theory's store. */
+MgStatus mg_replay_prop_conversion(MgCheck *c, MgCtx *ctx, MgTm *first, MgTm *last,
+                                   const MgConversionStep *steps, size_t count);
+MgStatus mg_conv_scoped(MgCheck *c, MgCtx *ctx, MgTm *a, MgTm *b, bool *equal);
+
 /* Beta (both sorts) and delta at the head only. */
 MgTm *mg_whnf(MgCheck *c, MgTm *m);
 /* inferProof with propositions kept unnormalized: *prop is convertible with

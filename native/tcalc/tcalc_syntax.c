@@ -5,6 +5,7 @@
 #include "tcalc_lists.generated.h"
 #include "../../src/runner.h"
 
+#include <errno.h>
 #include <inttypes.h>
 #include <stdlib.h>
 #include <string.h>
@@ -185,8 +186,9 @@ static bool read_form(Reader *r, uint32_t *out) {
                 memcpy(buf, f.text, f.length);
                 buf[f.length] = 0;
                 char *end;
+                errno = 0;
                 long long v = strtoll(buf, &end, 10);
-                if (*end) return fail(r, f.line, f.column, "this integer does not fit 64 bits");
+                if (*end || errno == ERANGE) return fail(r, f.line, f.column, "this integer does not fit 64 bits");
                 f.kind = F_INTEGER;
                 f.value = v;
             }

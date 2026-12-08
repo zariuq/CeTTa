@@ -5248,20 +5248,58 @@ bool space_head_snapshot_init(Space *space, SpaceHeadSnapshot *snapshot) {
     arena_free(&scratch);return ok;
 }
 
-bool space_head_snapshot_select(const SpaceHeadSnapshot *snapshot,
-    const SymbolId *heads, size_t count, SpaceOccurrenceCursor *cursor) {
+bool space_head_snapshot_select_from(const SpaceHeadSnapshot *snapshot,
+    const SymbolId *heads, size_t count, CettaIndex first, SpaceOccurrenceCursor *cursor) {
     CETTA_SCOPED_SPACE_OBSERVE(transition, snapshot ? snapshot->cursor.space : NULL);
     if(!snapshot||!snapshot->heads||!cursor)return false;
     CettaIndex *slots=NULL;CettaCount length=0u;
     {
         SPACE_MAINTAIN(selection, snapshot->cursor.space);
-        if(!space_head_index_select_heads(snapshot->heads,heads,count,
-            snapshot->cursor.ceiling,&slots,&length))return false;
+        if(!space_head_index_select_heads_from(snapshot->heads,heads,count,
+            first,snapshot->cursor.ceiling,&slots,&length))return false;
     }
-    if(!space_occurrence_cursor_clone(&snapshot->cursor,cursor)){free(slots);return false;}
-    free(cursor->flat);cursor->flat=slots;cursor->flat_len=length;cursor->flat_next=0u;
-    cursor->full_scan=false;cursor->flat_mode=true;cursor->head_mode=false;
-    cursor->has_last=false;return true;
+    if (!space_occurrence_cursor_clone(&snapshot->cursor, cursor)) {
+        free(slots);
+        return false;
+    }
+    free(cursor->flat);
+    cursor->flat = slots;
+    cursor->flat_len = length;
+    cursor->flat_next = 0u;
+    cursor->full_scan = false;
+    cursor->flat_mode = true;
+    cursor->head_mode = false;
+    cursor->has_last = false;
+    return true;
+}
+
+bool space_head_snapshot_select(const SpaceHeadSnapshot *snapshot,
+    const SymbolId *heads, size_t count, SpaceOccurrenceCursor *cursor) {
+    return space_head_snapshot_select_from(snapshot, heads, count, 0u, cursor);
+}
+
+bool space_head_snapshot_scan(const SpaceHeadSnapshot *snapshot, SymbolId head,
+    CettaExprLen length, CettaIndex first, SpaceOccurrenceCursor *cursor) {
+    CETTA_SCOPED_SPACE_OBSERVE(transition, snapshot ? snapshot->cursor.space : NULL);
+    if (!snapshot || !snapshot->heads || !cursor || head == SYMBOL_ID_NONE || !length ||
+        !snapshot->cursor.full_scan || snapshot->cursor.composition ||
+        space_occurrence_cursor_lends_kept(&snapshot->cursor))
+        return false;
+    if (!space_occurrence_cursor_clone(&snapshot->cursor, cursor)) return false;
+    space_head_index_open_captured(snapshot->heads, head, length, first, &cursor->head);
+    cursor->head_start = cursor->head;
+    cursor->head_mode = true;
+    cursor->full_scan = false;
+    return true;
+}
+
+bool space_head_snapshot_prefix_intact(const SpaceHeadSnapshot *snapshot) {
+    CETTA_SCOPED_SPACE_OBSERVE(transition, snapshot ? snapshot->cursor.space : NULL);
+    if (!snapshot || !snapshot->heads || !snapshot->cursor.occurrences ||
+        snapshot->cursor.composition || space_occurrence_cursor_lends_kept(&snapshot->cursor) ||
+        !space_read_token_prefix_intact(snapshot->cursor.read))
+        return false;
+    return !space_view_marks(snapshot->cursor.occurrences).marked;
 }
 
 void space_head_snapshot_release(SpaceHeadSnapshot *snapshot) {

@@ -334,11 +334,17 @@ static bool assign_bodies(const PpnView *v, uint32_t *body_of) {
     for (size_t body = 0u; ok && body < bodies; body++) {
         uint32_t first = body < v->equation_len ? v->equations[body].first_code
                                                 : v->root_code;
+        uint32_t end = body < v->equation_len ? v->equations[body].end_code
+                                              : v->root_end;
+        if (first >= end || end > v->code_len) {
+            ok = false;
+            break;
+        }
         size_t top = 0u;
         stack[top++] = first;
         while (ok && top > 0u) {
             uint32_t c = stack[--top];
-            if (c >= v->code_len) {
+            if (c < first || c >= end) {
                 ok = false;
                 break;
             }

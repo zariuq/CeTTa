@@ -134,7 +134,25 @@
 (= (tc-control:step (source-guard $s $caps) $rest $answer)
    (if (tc-control:licensed $s $caps) (tc-control:walk $rest $answer) (empty)))
 (= (tc-control:search $caps $plan $answer)
-   (transaction (if (tc-control:pin $caps) (tc-control:walk $plan $answer) (empty))))
+   (tc-control:search $caps $plan $answer no-epoch))
+
+(= (tc-control:search $caps $plan $answer $publication)
+   (transaction (if (tc-control:pin $caps)
+                 (tc-control:walk-publication $publication $plan $answer)
+                 (empty))))
+
+(= (tc-control:walk-publication no-epoch $plan $answer)
+   (tc-control:walk $plan $answer))
+
+; The request is made in the publishing transaction. Inner choices can
+; succeed or roll back without publishing this receipt.
+(= (tc-control:walk-publication (capture-epoch $space $expected) $plan $answer)
+   (let $requested (work:source-after-commit $space $expected)
+     (case $requested
+       (((Work:CommitEpoch $receipt)
+         (tc-control:walk $plan (TCalc:Publication $answer $receipt)))
+        (Work:Changed TCalc:PublicationStale)
+        ($fault (TCalc:PublicationFault $fault))))))
 
 (= (tcalc:prepare-work $sources $plan $answer)
    (if (tc-control:valid $plan)

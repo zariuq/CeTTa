@@ -14,8 +14,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('binary', type=Path)
     parser.add_argument('work', type=Path)
+    parser.add_argument('--package', type=Path, help='check a Datalog package built outside the runtime tree')
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
+    language = 'Datalog' if args.package is None else json.dumps(str(args.package.resolve(strict=True)))
     args.work.mkdir(parents=True, exist_ok=False)
     source = '.decl Result(x:number)\n.output Result\nResult(1).\n'
     common = '''!(import! &self lang)
@@ -43,7 +45,7 @@ def main():
     results = []
     for name, check in checks.items():
         body = f'''!(let $source {raw(source)}
- (case (lang-internal:components (lang:load Datalog))
+ (case (lang-internal:components (lang:load {language}))
    (((LangComponentsV1 $module $parser $compiler $metadata $execution)
      (case (langdef:parse-source-plan $parser $source 1000000 100)
        (((SourceParseV1 0 $accepted $values $forest)

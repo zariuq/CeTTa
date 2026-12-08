@@ -263,22 +263,32 @@
    (case $q ((all all) ((take $k) (take (- $k $size))))))
 (= (occ:prefix $xs $result)
    (case $result
-     (((tcalc:answers $ys $status) (tcalc:answers (gslt:append $xs $ys) $status))
+     (((OccProgress $ys $status $remaining)
+       (OccProgress (gslt:append $xs $ys) $status $remaining))
       ($err $err))))
-(= (occ:visit $done $rules $facts $count $q $fuel $work $front)
-   (if (== $q (take 0)) (tcalc:answers LNil satisfied)
-   (if (== $front LNil) (tcalc:answers LNil exhausted)
-   (if (or (== $fuel 0) (== $work (some 0))) (tcalc:answers LNil pending)
+
+; A cut keeps the next whole guest frontier. The native table for a frontier
+; must finish before any of its answers or successor states are accepted.
+(= (occ:advance $done $rules $facts $count $q $fuel $work $front)
+   (if (== $q (take 0)) (OccProgress LNil satisfied none)
+   (if (== $front LNil) (OccProgress LNil exhausted none)
+   (if (or (== $fuel 0) (== $work (some 0)))
+       (OccProgress LNil pending (OccFrontier $q $front))
        (case (occ:table $done $rules $facts $front $work)
          (((Ran $atoms True $halt)
            (let* (($here (occ:values $front $atoms)) ($n (gslt:length $here)))
              (if (occ:enough $q $n)
-                 (let (take $k) $q (tcalc:answers (occ:take $k $here) satisfied))
-                 (if (not (== (gslt:obs-atoms-of occ-open $atoms) LNil)) (tcalc:answers $here pending)
-                     (occ:prefix $here (occ:visit $done $rules $facts $count (occ:consume $q $n) (- $fuel 1) $work
+                 (let (take $k) $q (OccProgress (occ:take $k $here) satisfied none))
+                 (if (not (== (gslt:obs-atoms-of occ-open $atoms) LNil)) (OccProgress $here pending none)
+                     (occ:prefix $here (occ:advance $done $rules $facts $count (occ:consume $q $n) (- $fuel 1) $work
                                     (occ:expand $front $count $atoms)))))))
-          ((Ran $atoms False $halt) (tcalc:answers LNil pending))
+          ((Ran $atoms False $halt) (OccProgress LNil pending (OccFrontier $q $front)))
           ($bad $bad)))))))
+
+(= (occ:visit $done $rules $facts $count $q $fuel $work $front)
+   (case (occ:advance $done $rules $facts $count $q $fuel $work $front)
+     (((OccProgress $answers $status $_) (tcalc:answers $answers $status))
+      ($bad $bad))))
 (= (occ:identities? (named $visible) $source $guests $names)
    (and (not (cek:any-member (cek:except $source $visible) $names))
         (occ:contained (cek:append $guests $visible) $names)))

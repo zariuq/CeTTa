@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "source_compiler_module_v1.h"
 #include "source_compiler_provider_v1.h"
+#include "source_execution_provider_v2.h"
+#include "source_input_view_v1.h"
 #include "src/native_handle.h"
 #include "src/eval.h"
 #include "src/utf8.h"
@@ -9,17 +11,37 @@
 #include "module_package_v1.h"
 #include "source_parser_plan_v1.h"
 #include <dlfcn.h>
+#include <errno.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define KIND "cetta.source-compiler.v1"
 #define LANGUAGE_KIND "cetta.language.v1"
 #define CURSOR_KIND "cetta.source-cursor.v1"
+#define EXECUTION_KIND "cetta.source-execution.v1"
 
 typedef struct {
+    _Atomic size_t references;
     void *library;
     const CettaSourceCompilerProviderV1 *provider;
+    const CettaRankedComparisonProviderV1 *ranked;
+    const CettaRankedComparisonProviderV2 *measured;
+    const CettaRankedHeadProviderV1 *head;
+    const CettaRankedConversionProviderV1 *conversion;
+    const CettaSourceExecutionV1 *execution;
+    const CettaSourceExecutionV2 *resumable;
+    void *execution_session;
 } Resource;
+
+typedef struct {
+    _Atomic size_t references;
+    pthread_mutex_t lock;
+    const CettaSourceExecutionV1 *provider;
+    Resource *compiler;
+    void *run, *capture;
+} Execution;
 
 typedef struct { Arena storage;Atom *components; } Language;
 typedef struct { Arena *storage;Atom *state; } Cursor;
@@ -35,7 +57,11 @@ static void release_language(void *raw) {
 
 static void release(void *value) {
     Resource *r = value;
-    if (r) { dlclose(r->library); free(r); }
+    if (!r || atomic_fetch_sub_explicit(&r->references, 1u, memory_order_acq_rel) != 1u)
+        return;
+    if (r->execution_session) r->resumable->close_session(r->execution_session);
+    dlclose(r->library);
+    free(r);
 }
 
 static Atom *failure(Arena *a, Atom *head, const char *message) {
@@ -55,8 +81,271 @@ static bool utf8_reply(const char *bytes,size_t length) {
     return true;
 }
 
+static bool execution_valid(const CettaSourceExecutionV1 *provider) {
+    return provider && provider->abi_version == 1u && provider->observation && provider->start &&
+        provider->advance && provider->close && provider->release_reply;
+}
+
+static const CettaSourceExecutionV1 *execution_extension(void *library) {
+    CettaSourceExecutionEntryV1 entry;
+    void *symbol = dlsym(library, "cetta_source_execution_v1");
+    memcpy(&entry, &symbol, sizeof(entry));
+    const CettaSourceExecutionV1 *provider = entry ? entry() : NULL;
+    return execution_valid(provider) ? provider : NULL;
+}
+
+static const CettaSourceExecutionV2 *resumable_execution(void *library) {
+    CettaSourceExecutionEntryV2 entry;
+    void *symbol = dlsym(library, "cetta_source_execution_v2");
+    memcpy(&entry, &symbol, sizeof(entry));
+    const CettaSourceExecutionV2 *provider = entry ? entry() : NULL;
+    return provider && provider->abi_version == 2u && execution_valid(provider->base) &&
+        provider->create_session && provider->close_session && provider->start ? provider : NULL;
+}
+
+static void retain_compiler(const void *resource, void *receiver) {
+    Resource *compiler = (Resource *)resource;
+    if (atomic_load_explicit(&compiler->references, memory_order_relaxed) == SIZE_MAX) return;
+    atomic_fetch_add_explicit(&compiler->references, 1u, memory_order_relaxed);
+    *(Resource **)receiver = compiler;
+}
+
+static void finish_execution(Execution *execution) {
+    if (execution->run) execution->provider->close(execution->run);
+    execution->run = NULL;
+    cetta_source_input_view_release_v1(execution->capture);
+    execution->capture = NULL;
+    release(execution->compiler);
+    execution->compiler = NULL;
+}
+
+static void release_execution(void *raw) {
+    Execution *execution = raw;
+    if (atomic_fetch_sub_explicit(&execution->references, 1u, memory_order_acq_rel) != 1u)
+        return;
+    finish_execution(execution);
+    pthread_mutex_destroy(&execution->lock);
+    free(execution);
+}
+
+static void retain_execution(const void *resource, void *receiver) {
+    Execution *execution = (Execution *)resource;
+    if (atomic_load_explicit(&execution->references, memory_order_relaxed) == SIZE_MAX) return;
+    atomic_fetch_add_explicit(&execution->references, 1u, memory_order_relaxed);
+    *(Execution **)receiver = execution;
+}
+
+static Atom *start_execution(CettaLibraryContext *ctx, Arena *a, Atom *head,
+                             Atom **args, uint32_t nargs) {
+    if (nargs != 5u || !text(args[1]) || !text(args[3]) || !text(args[4]) ||
+        strlen(args[3]->ground.sval) != atom_string_len(args[3]) ||
+        strlen(args[4]->ground.sval) != atom_string_len(args[4]))
+        return failure(a, head, "source execution expects a compiler, program, capture, namespace and observation");
+    Resource *compiler = NULL;
+    if (!cetta_native_handle_read_owned(ctx, args[0], KIND, retain_compiler, &compiler) ||
+        !compiler)
+        return failure(a, head, "expected a live source compiler");
+    const CettaSourceExecutionV1 *provider = compiler->execution;
+    if (!provider || strcmp(provider->observation, args[4]->ground.sval)) {
+        release(compiler);
+        return atom_symbol(a, "SourceExecutionDeclinedV1");
+    }
+    void *capture = cetta_source_input_view_retain_v1(ctx, args[2]);
+    if (!capture) {
+        release(compiler);
+        return atom_symbol(a, "SourceExecutionDeclinedV1");
+    }
+    Execution *execution = calloc(1u, sizeof(*execution));
+    if (!execution) {
+        cetta_source_input_view_release_v1(capture);
+        release(compiler);
+        return failure(a, head, "source execution allocation failed");
+    }
+    if (pthread_mutex_init(&execution->lock, NULL) != 0) {
+        free(execution);
+        cetta_source_input_view_release_v1(capture);
+        release(compiler);
+        return failure(a, head, "source execution lock unavailable");
+    }
+    atomic_init(&execution->references, 1u);
+    execution->provider = provider;
+    execution->compiler = compiler;
+    execution->capture = capture;
+    const char *wire = args[1]->ground.sval;
+    size_t length = atom_string_len(args[1]);
+    const char *separator = args[3]->ground.sval;
+    CettaSourceExecutionStatusV1 status = compiler->execution_session
+        ? compiler->resumable->start(compiler->execution_session, wire, length, separator,
+            &cetta_source_input_port_v2, capture, &execution->run)
+        : provider->start(wire, length, separator, &cetta_source_input_port_v1,
+            capture, &execution->run);
+    if (status != CETTA_SOURCE_PAUSED_V1 || !execution->run) {
+        release_execution(execution);
+        return status == CETTA_SOURCE_DECLINED_V1 ? atom_symbol(a, "SourceExecutionDeclinedV1")
+            : failure(a, head, "source execution preparation failed");
+    }
+    uint64_t id;
+    if (!cetta_native_handle_alloc(ctx, EXECUTION_KIND, execution, release_execution, &id)) {
+        release_execution(execution);
+        return failure(a, head, "source execution publication failed");
+    }
+    Atom *owner = cetta_native_handle_owned_atom(ctx, a, EXECUTION_KIND, id);
+    if (!owner) {
+        cetta_native_handle_close(ctx, EXECUTION_KIND, id);
+        return failure(a, head, "source execution owner allocation failed");
+    }
+    Atom *fields[] = {atom_symbol(a, "SourceExecutionStartedV1"), owner};
+    return atom_expr(a, fields, 2u);
+}
+
+static bool execution_budget(Atom *value, uint64_t *budget) {
+    if (!value || value->kind != ATOM_GROUNDED) return false;
+    if (value->ground.gkind == GV_INT && value->ground.ival >= 0) {
+        *budget = (uint64_t)value->ground.ival;
+        return true;
+    }
+    if (value->ground.gkind != GV_BIGINT) return false;
+    const char *digits = atom_bigint_cstr(value);
+    if (*digits < '0' || *digits > '9') return false;
+    char *end;
+    errno = 0;
+    uint64_t parsed = strtoull(digits, &end, 10);
+    if (*end) return false;
+    *budget = errno == ERANGE || parsed > INT64_MAX ? INT64_MAX : parsed;
+    return true;
+}
+
+static Atom *execution_pending(Arena *arena, uint64_t used) {
+    Atom *fields[] = {atom_symbol(arena, "SourceExecutionPendingV1"), atom_int(arena, (int64_t)used)};
+    return atom_expr(arena, fields, 2u);
+}
+
+static Atom *advance_execution(CettaLibraryContext *ctx, Arena *a, Atom *head,
+                               Atom **args, uint32_t nargs) {
+    uint64_t budget, used = 0u;
+    Execution *execution = NULL;
+    if (nargs != 2u || !execution_budget(args[1], &budget) ||
+        !cetta_native_handle_read_owned(ctx, args[0], EXECUTION_KIND, retain_execution, &execution) ||
+        !execution) return failure(a, head, "source execution expects a live run and natural allowance");
+    if (pthread_mutex_trylock(&execution->lock) != 0) {
+        release_execution(execution);
+        return execution_pending(a, 0u);
+    }
+    Atom *result;
+    if (!execution->run) {
+        result = failure(a, head, "source execution already finished");
+    } else {
+        char *reply = NULL;
+        size_t length = 0u;
+        CettaSourceExecutionStatusV1 status = budget
+            ? execution->provider->advance(execution->run, budget, &used, &reply, &length)
+            : CETTA_SOURCE_PAUSED_V1;
+        if (status == CETTA_SOURCE_PAUSED_V1 && used == budget && !reply) {
+            result = execution_pending(a, used);
+        } else {
+            if (status == CETTA_SOURCE_DONE_V1 && used <= budget && reply && utf8_reply(reply, length)) {
+                Atom *fields[] = {atom_symbol(a, "SourceExecutionDoneV1"),
+                    atom_int(a, (int64_t)used), atom_string_n(a, reply, length)};
+                result = atom_expr(a, fields, 3u);
+            } else result = failure(a, head, "source execution unavailable or invalid reply");
+            if (reply) {
+                execution->provider->release_reply(reply);
+                reply = NULL;
+            }
+            finish_execution(execution);
+        }
+        if (reply) execution->provider->release_reply(reply);
+    }
+    pthread_mutex_unlock(&execution->lock);
+    release_execution(execution);
+    return result;
+}
+
+static const CettaRankedComparisonProviderV1 *ranked_extension(void *library) {
+    CettaRankedComparisonEntryV1 entry;
+    void *symbol = dlsym(library, "cetta_ranked_comparison_v1");
+    memcpy(&entry, &symbol, sizeof(entry));
+    const CettaRankedComparisonProviderV1 *provider = entry ? entry() : NULL;
+    return provider && provider->abi_version == 1u && provider->observe && provider->release
+        ? provider : NULL;
+}
+
+static void copy_ranked(const void *resource, void *out) {
+    *(const CettaRankedComparisonProviderV1 **)out = ((const Resource *)resource)->ranked;
+}
+
+static const CettaRankedComparisonProviderV2 *measured_extension(void *library) {
+    CettaRankedComparisonEntryV2 entry;
+    void *symbol = dlsym(library, "cetta_ranked_comparison_v2");
+    memcpy(&entry, &symbol, sizeof(entry));
+    const CettaRankedComparisonProviderV2 *provider = entry ? entry() : NULL;
+    return provider && provider->abi_version == 2u && provider->observe && provider->release
+        ? provider : NULL;
+}
+
+static void copy_measured(const void *resource, void *out) {
+    *(const CettaRankedComparisonProviderV2 **)out = ((const Resource *)resource)->measured;
+}
+
+static const CettaRankedHeadProviderV1 *head_extension(void *library) {
+    CettaRankedHeadEntryV1 entry;
+    void *symbol = dlsym(library, "cetta_ranked_head_v1");
+    memcpy(&entry, &symbol, sizeof(entry));
+    const CettaRankedHeadProviderV1 *provider = entry ? entry() : NULL;
+    return provider && provider->abi_version == 1u && provider->observe ? provider : NULL;
+}
+
+static void copy_head(const void *resource, void *out) {
+    *(const CettaRankedHeadProviderV1 **)out = ((const Resource *)resource)->head;
+}
+
+static const CettaRankedConversionProviderV1 *conversion_extension(void *library) {
+    CettaRankedConversionEntryV1 entry;
+    void *symbol = dlsym(library, "cetta_ranked_conversion_v1");
+    memcpy(&entry, &symbol, sizeof(entry));
+    const CettaRankedConversionProviderV1 *provider = entry ? entry() : NULL;
+    return provider && provider->abi_version == 1u && provider->observe ? provider : NULL;
+}
+
+static void copy_conversion(const void *resource, void *out) {
+    *(const CettaRankedConversionProviderV1 **)out = ((const Resource *)resource)->conversion;
+}
+
+const CettaRankedComparisonProviderV1 *cetta_source_compiler_ranked_comparison_v1(
+        struct CettaLibraryContext *ctx, Atom *owner) {
+    const CettaRankedComparisonProviderV1 *provider = NULL;
+    /* A close retires the handle; RTLD_NODELETE retains the copied entry. */
+    cetta_native_handle_read_owned(ctx, owner, KIND, copy_ranked, &provider);
+    return provider;
+}
+
+const CettaRankedComparisonProviderV2 *cetta_source_compiler_ranked_comparison_v2(
+        struct CettaLibraryContext *ctx, Atom *owner) {
+    const CettaRankedComparisonProviderV2 *provider = NULL;
+    cetta_native_handle_read_owned(ctx, owner, KIND, copy_measured, &provider);
+    return provider;
+}
+
+const CettaRankedHeadProviderV1 *cetta_source_compiler_ranked_head_v1(
+        struct CettaLibraryContext *ctx, Atom *owner) {
+    const CettaRankedHeadProviderV1 *provider = NULL;
+    cetta_native_handle_read_owned(ctx, owner, KIND, copy_head, &provider);
+    return provider;
+}
+
+const CettaRankedConversionProviderV1 *cetta_source_compiler_ranked_conversion_v1(
+        struct CettaLibraryContext *ctx, Atom *owner) {
+    const CettaRankedConversionProviderV1 *provider = NULL;
+    cetta_native_handle_read_owned(ctx, owner, KIND, copy_conversion, &provider);
+    return provider;
+}
+
 Atom *cetta_source_compiler_dispatch_v1(struct CettaLibraryContext *ctx, Arena *a,
                                        Atom *head, Atom **args, uint32_t nargs) {
+    if (atom_is_symbol(head, "__cetta_lib_source_execution_start_v1"))
+        return start_execution(ctx, a, head, args, nargs);
+    if (atom_is_symbol(head, "__cetta_lib_source_execution_advance_v1"))
+        return advance_execution(ctx, a, head, args, nargs);
     if(atom_is_symbol(head,"__cetta_lib_source_cursor_new_v1")) {
         if(nargs!=1u)return failure(a,head,"source cursor expects one state value");
         Cursor *cursor=calloc(1,sizeof(*cursor));
@@ -180,7 +469,15 @@ Atom *cetta_source_compiler_dispatch_v1(struct CettaLibraryContext *ctx, Arena *
         }
         Resource *resource = malloc(sizeof(*resource));
         if (!resource) { dlclose(library); return failure(a, head, "source compiler allocation failed"); }
-        *resource = (Resource){library, provider};
+        *resource = (Resource){.library = library, .provider = provider,
+            .ranked = ranked_extension(library), .measured = measured_extension(library),
+            .head = head_extension(library), .conversion = conversion_extension(library),
+            .resumable = resumable_execution(library)};
+        atomic_init(&resource->references, 1u);
+        if (resource->resumable) {
+            resource->execution = resource->resumable->base;
+            resource->execution_session = resource->resumable->create_session();
+        } else resource->execution = execution_extension(library);
         uint64_t id;
         if (!cetta_native_handle_alloc(ctx, KIND, resource, release, &id)) {
             release(resource); return failure(a, head, "source compiler handle allocation failed");

@@ -35,7 +35,7 @@
 
 /* string -> int map (open addressing) */
 typedef struct { char **keys; int *vals; size_t cap, len; } Map;
-enum { SX_SYM, SX_STR, SX_LIST };
+enum { SX_SYM, SX_STR, SX_LIST, SX_SCOPED_NAME };
 typedef struct Sx { int k; char *s; int n; struct Sx **v; } Sx;
 typedef struct { char *name; int ndata; int *data; int datacap; int native; char *repname;
                  int rp[4]; int width; int src[3]; bool source; } Sort;   /* rp, width: a per-sort representation's constructors and word width
@@ -203,9 +203,61 @@ void write_wire_file(const char *path);
 void compile_tcalc_binder(const char *const *inputs, int ninputs, const char *bindings_path,
                           const char *emit_c_path, const char *emit_h_path,
                           const char *binder_rt_inc);
+
+/* A premise takes input expressions and matches its private return values.
+ * These fields describe a call site, independently of any store predicates. */
+typedef struct {
+    /* A null predicate identifies a reset. */
+    const char *predicate;
+    int family, level;
+    Sx **inputs; int ninputs;
+    Sx **outputs; int noutputs;
+    int *families; int nfamilies;
+} TcContextChange;
+
+typedef enum { TC_PREMISE_INVOKE, TC_PREMISE_CLOSE, TC_PREMISE_EMPTY, TC_PREMISE_EACH } TcPremiseKind;
+typedef enum { TC_EACH_SPINE, TC_EACH_ARGS, TC_EACH_SET } TcEachKind;
+typedef struct {
+    TcEachKind kind;
+    const char *head, *nil;
+} TcEachCarrier;
+
+typedef struct {
+    const char *predicate;
+    TcPremiseKind kind;
+    Sx **inputs;
+    int ninputs;
+    Sx **outputs;
+    int noutputs;
+    TcContextChange *scopes; int nscopes;
+    int *families; int nfamilies;
+    TcEachCarrier carrier;
+    Sx *collection, *member;
+} TcPremiseCall;
+
+typedef struct {
+    const char *label;
+    /* A null predicate identifies a store admission with a command read. */
+    TcPremiseCall conclusion;
+    TcPremiseCall *calls; int ncalls;
+    Sx **takes; int ntakes;
+    Sx **reads; int nreads;
+    Sx **checks; int nchecks;
+    Sx **absents; int nabsents;
+    Sx **makes; int nmakes;
+    int fresh_names;
+} TcPremisedRule;
+
+void compile_tcalc_premises(const char *source_name, const char *binder_name,
+                            const TcPremisedRule *rules, int nrules,
+                            const char *helpers, const char *store_rules, const char *bindings,
+                            const char *emit_c_path, const char *emit_h_path,
+                            const char *binder_rt_inc, const char *emit_call_schedule);
 void compile_tcalc_paper(const char *input_path, const char *emit_flat_tcalc,
                          const char *emit_bindings, const char *emit_c_path,
-                         const char *emit_h_path, const char *binder_rt_inc);
+                         const char *emit_h_path, const char *binder_rt_inc,
+                         const char *emit_reference_path, const char *emit_call_schedule,
+                         bool discard_step_outputs, const char *split_command_input);
 void flatten_calls(void);
 extern int n_flattened_rules, n_flattened_calls;
 bool pat_has_judgment(const Pat *p);

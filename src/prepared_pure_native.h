@@ -144,6 +144,7 @@ typedef struct {
     uint32_t first_op;   /* match_ops[first_op, +op_count) over the arguments */
     uint32_t op_count;
     uint32_t first_code;
+    uint32_t end_code;   /* exclusive body end */
     uint32_t registers;
     /* The scalar guard over its locals, if any: a op b must be guard_truth. */
     bool guarded;
@@ -204,6 +205,7 @@ typedef struct {
     PpnHead *heads;
     size_t head_len;
     uint32_t root_code;
+    uint32_t root_end;
     uint32_t root_registers;
     uint32_t root_argument_base; /* entry argument i is root register base + i */
     uint32_t root_arguments;

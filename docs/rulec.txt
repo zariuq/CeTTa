@@ -775,15 +775,252 @@ A direct judgment can return a value and its evidence in one call.
 
     (mode evaluates (in $term) (out $value $evidence) export)
 
-The flat answer is (val-evaluates $term $value $evidence). Call premises may
-match each output, including using the same variable in several positions.
+An inference supplies input patterns, ordered return patterns and a private
+call for each judgment premise. The paper compiler sends this structure to
+the binder emitter directly. A call matches the returned fields locally.
 An optional :match-via declaration applies to the preceding output field.
-
-The binder backend packs several outputs into one private arena value. The
+A fresh output closes over its local name with the binder operation. The
+binder backend packs several outputs into one private arena value. The
 native caller can check its arity with tb_has_results and read its fields
 with tb_result_field. Publication requires all the fields of the result.
-An admission can check the outputs against its request before it advances
-the state token. The existing strategy and explicit continuation adapters
-use their existing single-result protocols.
 
-    sh tests/rulec/returns/run.sh RULEC CETTA OUTPUT
+Declare a judgment that can return several answers with nondet.
+
+    (mode evaluates (in $term) (out $value $evidence) nondet export)
+
+A caller tries the remaining premises for each returned tuple. The
+generated function returns an owned TbList of distinct tuples. Use
+tb_list_free to release the list and check the store's exhausted flag
+to distinguish a finite set of answers from an interrupted search.
+Each query keeps a private table keyed by judgment and ordered inputs.
+New answers requeue the requests that used them, including recursive
+requests. The rules read one store snapshot while the table is active.
+An admission commits after its chosen tuple passes the remaining checks.
+
+For a direct read-only program over tabled premises, the native header can
+also expose PREFIX_HAS_RETAINED_CALLS and entry points such as
+PREFIX_start_ask_evaluates and PREFIX_advance. Start with a zero-initialized
+TbCallRun. Keep its context, term store and captured host inputs alive. Set
+work_limit for each slice and clear work_used and exhausted before advancing.
+TB_CALL_RUN_PENDING retains the active rule and reply positions. After
+TB_CALL_RUN_DONE, tb_call_run_answers returns an owned reply list and another
+exported root can share the settled table. Use tb_call_run_free to release the
+invocation. A host read that consumes work retains its own frontier whenever
+it exhausts the slice.
+
+    rulec --tcalc-paper THEORY --emit generated.c --emit-h generated.h
+    rulec --tcalc-paper THEORY --emit-reference reference-plan.c
+
+Use --split-command-input J when a binary reader already holds the fields of
+a command argument. J must have one input and one result with disjoint
+constructor patterns, and the argument must be used only for that premise.
+Rulec emits an additional admission entry per constructor arm. Its arguments
+are the pattern's variable fields in left-to-right order, in place of the
+boxed argument. Each entry checks the same premises before committing the
+same effects. The normal boxed entry also remains available.
+
+A caller observing only verdicts and store updates can use
+--discard-step-outputs to omit the generated step-out atoms. A theory that
+uses step-out directly is refused in this mode. The normal mode emits all
+admission outputs.
+
+For a map-only commit, rulec merges a take and a unique make of the same key
+into one replacement. Premises still read the old map, and the replacement
+advances the source revision as both operations would. With RC_INDEXED_MAPS
+enabled for both the client and the generated C, tb_map_index_small_keys
+gives an empty map a direct index for a prefix of integer keys. Other keys
+use the same map's hash table.
+
+The reference plan uses the tcalc/reference call engine. Its answer table
+shares returned values and retains each completed producer with ordered
+proof and read occurrences. Store admissions check their premises in a
+borrowed read-only frame and publish in one firing. A strategy declaration
+names a provider in the reference caller's installed theory configuration.
+
+Declare a local assumption family over an input/output mode.
+
+    (mode type-of (in $term) (out $type))
+    (family Variables type-of)
+    (mode checks (in $term $type))
+    (infer lambda
+      (fresh $x (with (Variables $x $a) (checks ($body $x) $b)))
+      -----------------------------------------------------------
+      (checks (x. ($body x)) (arrow $a $b)))
+
+The inputs and outputs of the assumption are bound before the enclosed
+premise. With adds an assumption for that premise. A scoped call written
+as (reset (Variables) PREMISE) clears that family for the call. Use
+(empty (Variables)) to check that the current request has no assumptions
+in the family. On return the caller has its original context. Requests
+use the full set of family assumptions as part of the private table key.
+A rule closes its fresh names in returned evidence before they can leave
+its scope.
+
+A sorted signature can supply the cases of ordinary induction and the
+fields of positional congruence.
+
+    (induction List induction close-case Variables Smaller)
+    (congruence rewrite-at List)
+
+The induction mode takes a sort and a motive, then returns one list of
+case witnesses. The case mode takes the instantiated motive and the
+list of fields. Variables gives each field its sort and Smaller relates
+each direct recursive field to the instantiated motive. The induction
+family requires constructor fields of binder depth zero. Declare
+defined operations with function entries. Congruence includes those
+entries and returns a witness identifying one changed field.
+
+Computed relations can return terms through the same call convention.
+
+    (host-rel Nat.add (in $a $b) (out $c))
+
+The generated callback rel_Nat_add takes the two inputs and returns a
+TbTerm, or TB_NONE on refusal. With several outputs the callback uses
+tb_pack_results. The caller checks the returned terms against the local
+patterns. The reference plan records the inputs and outputs of the
+registered computation in its evidence. The form (host-rel eq 2)
+keeps the Boolean callback with two inputs.
+
+Declare variable-length collection terms in the signature.
+
+    (signature (collection set :sort Hypotheses)
+               (collection subst :sort Substitution))
+    (host-rel union-of (in $left $right) (out $union))
+    (host-rel absent 2)
+
+The paper rules can use (set) and (set $x $y $z) and match collections
+returned by a computation. A Boolean relation can be used as a premise
+or in (check (absent $name $term)). The reference plan uses the variadic
+application, and generated C uses a unary collection constructor with an
+ordered spine. The constructor table identifies the collection wrapper,
+@collection-cell and @collection-end. Callback adapters preserve the
+order and repetitions of the arguments. The provider defines equality
+and canonicalization for its collection, such as set normalization or
+first-match substitution.
+
+An `each` premise calls a judgment on every direct member of a carrier.
+Declare a spine with its two constructors.
+
+    (signature (ctor nil 0 :sort List)
+               (ctor cons 2 :sort List :fields (Term List))
+               (carrier spine cons nil))
+    (each $hyp $hypotheses (tm $hyp bool))
+
+The member variable is local to the child premise, including any ordinary
+`with` or `reset` around that call. The other fields of the request and its
+expected reply use the enclosing rule's bindings. A store read can serve
+as a child through a shared read-only entry. Each member has one receipt
+in order, including repeated uses of the same proof.
+
+Declare `(carrier args subst)` to use the written arguments of a collection
+constructor, and `(carrier set set)` to use the canonical members returned by
+`set-of`. With several carriers, add `:carrier HEAD` after the child premise.
+Install `set-of` through the reference call providers or the compiled host
+relation for set iteration. Use the direct paper plans for `each`.
+
+    sh tests/rulec/premises/run.sh RULEC TCALC_REFERENCE OUTPUT
+
+The gate writes the reference reports to OUTPUT/receipts.sexp. With the
+MeTTapedia TCalcIntegration profile built, run its independent replay
+from the Lean package.
+
+    lake env lean --run scripts/CheckScopedCallReceipts.lean OUTPUT/receipts.sexp
+
+The explicit --emit-flat-tcalc and --emit-bindings outputs provide the
+comparison presentation, including its demand atoms. The ordinary paper
+compiler does not pass its inference and admission rules through that
+presentation. Use the direct plans for theories with family contexts.
+
+    sh tests/rulec/returns/run.sh RULEC CETTA OUTPUT [TCALC_REFERENCE]
+
+Compiled private-call observers
+------------------------------
+
+EvaluationPrivatePaper.compileLocal in the Lean compiler produces a paper
+artifact for an authored constructor strategy. Consecutive field visits use
+ordered premises. A visit can call a named subsidiary and pass its returned
+operand to a later guard. A closed root miss resumes the suffix of the word.
+Serialize the artifact with Lean.toJson to obtain the clauses, sort names,
+constructor field layout and source proof arities. Build a read-only compiled
+observer from that JSON with
+
+    python3 tools/rulec/build_private_call_observer.py RULEC artifact.json observer.so
+
+Load the observer with langdef:load-source-compiler. The first two arguments
+to observe-private-calls are the decimal sort ordinal and work allowance.
+The remaining strings encode the subject in preorder.
+EvaluationPrivatePaper.input supplies constructor ordinals for first-order
+inputs. EvaluationPrivatePaper.inputScoped also writes binder, bound:index,
+ambient:offset and free:hex-name tokens. A binder introduces a local slot.
+An ambient offset names a reference outside the subject's lexical binders.
+The provider checks the field sorts, the presence of the declared binders
+and closure of local indices before entering the program, including at zero
+work. Call the operation with langdef:source-compiler-call and close the
+owner with langdef:close-source-compiler after reading the reply.
+
+The JSON reply gives the table verdict, charged work, ordered answer pairs
+and a graph of the terms and receipts those pairs reference.
+
+    [verdict, work, [[valueRef, historyRef], ...], [[nodeId, label, [ref, ...]], ...]]
+
+Each reference is a symbol string, a numeric node ID or ["bound", index]. A node is
+listed once and can be referenced by multiple proofs. A zero or exhausted
+allowance yields pending, with the answers available so far. The
+table-closed verdict describes completion of the answer table. A must
+query additionally needs a source path observation. An invalid constructor
+input returns ["refused", reason].
+
+The scoped lambda artifact also accepts observe-private-calls-budgeted.
+Pass the decimal beta allowance after the work allowance and before the
+subject. Each reported result has four fields.
+
+    [valueOrRedexRef, historyRef, remainingBeta, outcome]
+
+The outcome is done or guest-pending. At a guest cut, the ref names the
+next unpaid redex, with one PcBinder wrapper per enclosing lexical scope.
+The history contains only contractions already charged. The table verdict
+still reports native work and completion. A completed table can deliver
+a guest-pending result, and a native work cut can leave the table open.
+
+Export the authored acceptance controls from the Lean package with
+
+    lake env lean --run scripts/ExportPrivateCallControls.lean private-call-controls.json
+
+Then run the CeTTa check with the exported file, the two executables and a
+private output directory.
+
+    python3 tests/tcalc/modules/cek/check_private_call_artifacts.py MANIFEST RULEC CETTA OUTPUT
+
+Prepared scalar workers
+-----------------------
+
+The prepared evaluator shared by HE and PeTTa can export an admitted
+integer region as paper Transform rules. The rule premises preserve the
+register dependencies and pure calls. A terminal guard selects the
+appropriate private call. Each printed judgment has an ordered input
+mode and one return. The original source program supplies the equations.
+Build with ENABLE_PREPARED_RULEC=1 to enable this experimental backend.
+
+    mkdir -p paper-regions
+    CETTA_PREPARED_PURE_NATIVE=eager CETTA_PREPARED_RULEC_EXPORT=paper-regions \
+      ./cetta --lang petta input.metta
+    python3 tools/rulec/build_prepared_worker.py RULEC PAPER worker.so
+    CETTA_PREPARED_RULEC_WORKER="$PWD/worker.so" ./cetta --lang petta input.metta
+
+PAPER is a file exported from the first run. The file names identify their
+paper contents by SHA-256. A process can install one worker through the
+environment. The evaluator selects it by comparing the whole paper plan
+after establishing ordinary prepared-program authority. The code and
+head counts provide an early test before that comparison. Each call checks
+integer inputs and all intermediate values against the signed immediate
+range. If a value exceeds that range, the existing native or register
+executor answers from the original pure entry. The ordinary evaluator
+handles caller continuations and their effects.
+
+The worker covers finite call graphs with a single linear equation per
+head, integer addition, subtraction and multiplication, and terminal
+choices by integer comparison. Register aliases and repeated arguments
+retain their identities in each call. Finite-fuel invocations use the
+evaluator's existing metered route.
+
+    make test-rulec-prepared-worker

@@ -614,15 +614,117 @@ static void bk_reset(MgBkState *bk) {
     bk->has_pending = false;
 }
 
+static uint32_t bk_count_active_withdrawals(const MgTheory *t, uint64_t rev) {
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < t->withdrawal_len; i++) {
+        if (t->withdrawals[i] <= rev) n++;
+    }
+    return n;
+}
+
+static uint32_t bk_count_active_fills(const MgTheory *t, uint64_t rev) {
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < t->fill_len; i++) {
+        if (t->fills[i].rev <= rev) n++;
+    }
+    return n;
+}
+
+static void bk_vec_push(TbList *l, TbTerm item) {
+    if (l->len == l->cap) {
+        uint32_t ncap = l->cap ? l->cap * 2u : 16u;
+        TbTerm *ni = (TbTerm *)realloc(l->items, (size_t)ncap * sizeof(TbTerm));
+        if (!ni) tb_oom();
+        l->items = ni;
+        l->cap = ncap;
+    }
+    l->items[l->len++] = item;
+}
+
+/* Transitive fixed-point closure over forward-order filled holes so
+ * rel_known_dep_hole holds strictly open holes (auth != thm) and
+ * rel_known_dep_ax includes axioms from every reachable filled hole. */
+static void bk_close_filled_hole_deps(mgb_Ctx *ctx, const MgTheory *t, uint64_t rev) {
+    TbStore *S = &ctx->S;
+    for (uint64_t i = 0u; i < t->decl_len; i++) {
+        const MgDecl *d = t->decls[i];
+        if (d->added_rev > rev) break;
+        if (d->removed_rev <= rev) continue;
+        if (d->kind != MG_DECL_THEOREM &&
+            !(d->kind == MG_DECL_HOLE && d->filled_rev <= rev))
+            continue;
+        TbTerm cid = bk_const(S, d->name);
+        const TbList *cur = tb_relmap_get(&ctx->rel_known_dep_hole, cid);
+        if (!cur || cur->len == 0u) continue;
+        bool needs = false;
+        for (uint32_t j = 0u; j < cur->len; j++) {
+            if (tb_map_get(&ctx->map_known_auth, cur->items[j]) == mgb_SYM_thm_37) {
+                needs = true;
+                break;
+            }
+        }
+        if (!needs) continue;
+
+        TbSet visited = {0};
+        TbSet open_seen = {0};
+        TbSet ax_seen = {0};
+        TbList queue = {0};
+        TbList open_holes = {0};
+        TbList extra_ax = {0};
+        tb_set_add(&visited, cid);
+        for (uint32_t j = 0u; j < cur->len; j++)
+            bk_vec_push(&queue, cur->items[j]);
+
+        for (uint32_t q = 0u; q < queue.len; q++) {
+            TbTerm hcid = queue.items[q];
+            if (tb_set_has(&visited, hcid)) continue;
+            tb_set_add(&visited, hcid);
+            if (tb_map_get(&ctx->map_known_auth, hcid) == mgb_SYM_thm_37) {
+                const TbList *hax = tb_relmap_get(&ctx->rel_known_dep_ax, hcid);
+                for (uint32_t k = 0u; hax && k < hax->len; k++) {
+                    if (!tb_set_has(&ax_seen, hax->items[k])) {
+                        tb_set_add(&ax_seen, hax->items[k]);
+                        bk_vec_push(&extra_ax, hax->items[k]);
+                    }
+                }
+                const TbList *hhl = tb_relmap_get(&ctx->rel_known_dep_hole, hcid);
+                for (uint32_t k = 0u; hhl && k < hhl->len; k++) {
+                    if (!tb_set_has(&visited, hhl->items[k]))
+                        bk_vec_push(&queue, hhl->items[k]);
+                }
+            } else if (!tb_set_has(&open_seen, hcid)) {
+                tb_set_add(&open_seen, hcid);
+                bk_vec_push(&open_holes, hcid);
+            }
+        }
+
+        TbList *dst_hl = tb_relmap_slot(&ctx->rel_known_dep_hole, cid);
+        dst_hl->len = 0u;
+        for (uint32_t j = 0u; j < open_holes.len; j++)
+            bk_vec_push(dst_hl, open_holes.items[j]);
+        for (uint32_t j = 0u; j < extra_ax.len; j++)
+            tb_relmap_add(&ctx->rel_known_dep_ax, cid, extra_ax.items[j]);
+
+        tb_set_free(&visited);
+        tb_set_free(&open_seen);
+        tb_set_free(&ax_seen);
+        tb_list_free(&queue);
+        tb_list_free(&open_holes);
+        tb_list_free(&extra_ax);
+    }
+}
+
 static void bk_sync(MgBkState *bk, MgEnv env) {
     const MgTheory *t = env.theory;
     uint64_t rev = env.rev;
+    uint32_t active_w = bk_count_active_withdrawals(t, rev);
+    uint32_t active_f = bk_count_active_fills(t, rev);
 
     bool full_reset = !bk->initialized ||
                       bk->theory_identity != t->identity ||
                       rev < bk->synced_rev ||
-                      t->withdrawal_len != bk->synced_withdrawal_len ||
-                      t->fill_len != bk->synced_fill_len;
+                      active_w != bk->synced_withdrawal_len ||
+                      active_f != bk->synced_fill_len;
 
     if (!full_reset && bk->has_pending) {
         /* If the caller committed the exact pending item checked by mg_bk_item_check_deps,
@@ -654,8 +756,8 @@ static void bk_sync(MgBkState *bk, MgEnv env) {
                 tb_set_add(&bk->ctx.state_set_2, cid);
             }
         }
-        bk->synced_withdrawal_len = t->withdrawal_len;
-        bk->synced_fill_len = t->fill_len;
+        bk->synced_withdrawal_len = active_w;
+        bk->synced_fill_len = active_f;
     }
 
     /* Append new authority associations. */
@@ -671,12 +773,19 @@ static void bk_sync(MgBkState *bk, MgEnv env) {
     bk->synced_assoc_len = t->assoc_len;
 
     /* Append newly visible declarations up to snapshot `rev`. */
+    bool saw_filled_hole = false;
     while (bk->synced_decl_len < t->decl_len) {
         const MgDecl *d = t->decls[bk->synced_decl_len];
         if (d->added_rev > rev) break;
-        if (d->removed_rev > rev) bk_install_decl(bk, t, d, rev);
+        if (d->removed_rev > rev) {
+            if (d->kind == MG_DECL_HOLE && d->filled_rev <= rev)
+                saw_filled_hole = true;
+            bk_install_decl(bk, t, d, rev);
+        }
         bk->synced_decl_len++;
     }
+    if (saw_filled_hole)
+        bk_close_filled_hole_deps(&bk->ctx, t, rev);
     bk->synced_rev = rev;
 }
 

@@ -406,6 +406,8 @@ static inline SymbolSpelling symbol_spelling(
     X(work_epoch, "work:epoch") \
     X(work_source_epoch, "work:source-epoch") \
     X(work_source_status, "work:source-status") \
+    X(work_source_after_commit, "work:source-after-commit") \
+    X(work_committed_epoch, "work:committed-epoch") \
     X(dag_from_forest, "dag:from-forest") \
     X(dag_from_records, "dag:from-records") \
     X(dag_export, "dag:export") \
@@ -775,6 +777,7 @@ static inline SymbolSpelling symbol_spelling(
     X(binary_utf8) X(binary_from_utf8) \
     X(heap_empty) X(heap_insert) X(heap_take) X(heap_size_public) X(heap_valid) \
     X(work_epoch) X(work_source_epoch) X(work_source_status) \
+    X(work_source_after_commit) X(work_committed_epoch) \
     X(dag_from_forest) X(dag_from_records) X(dag_export) X(dag_roots) \
     X(dag_node) X(dag_unfold) X(dag_stats) X(dag_close) \
     X(syntax_read) X(syntax_read_in) X(syntax_restore) X(syntax_freeze) X(syntax_write) X(syntax_intrinsic_head) \

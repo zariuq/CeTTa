@@ -1,0 +1,425 @@
+; =============================================================================
+; Micromath Proof Kernel — Declarative Paper Form
+; =============================================================================
+;
+; Acceptance target #4 of the declarative paper-kernel suite (zero C helpers
+; decide object-logic rules, symbol freshness, scope bounds, snapshot roles,
+; challenge-definition obligations, slot updates, or final verdicts; dual
+; execution on compiled C11 and interpreted tcalc/reference flat Transform).
+;
+; Primary references:
+;   [SRC]   repos/Micromath/{kernel.c,proof-stream.c,snapshot.c,check-solution.c}
+;   [KL]    Mettapedia/Languages/Micromath/{Kernel,Checking,InstructionSemantics}.lean
+;   [MOD]   Mettapedia/metta/gslt/module/MicromathKernel.module
+;   [T0]    Mettapedia/MettaKernel/tcalc-compiled/micromath.theory.metta
+;
+; Mathematical overview:
+;   A claim (eq out (app f x y)) asserts pointwise equality of binary operations
+;   over an arbitrary carrier D:
+;       forall a b : D,  [[out]](a, b) = [[f]]([[x]](a, b), [[y]](a, b))
+;   with distinguished projections X = 0 = bz and Y = 1 = (b1 bz).
+;   The seven C pointer-equality guards of substitute1 and substitute2 vanish
+;   completely into repeated pattern variables in rule/sub1 and rule/sub2.
+;
+;   Unissued / future symbols are permitted in proj1, proj2, and refl (sound
+;   because those equations hold uniformly for every future interpretation),
+;   while define requires f, x, y <= frontier and strictly fresh s = frontier + 1.
+;   Mutable theorem slots (supporting in-place overwrite dest == main), the
+;   frontier counter, and the last-theorem cell use transactional take-and-
+;   republish over direct store-maps (integer-keyed slots in compiled mode).
+;   Unset slots denote X = X(X, X) (justified by rule/proj1). Refused writes
+;   leave all slots, frontier, last-thm, and store_epoch intact.
+;   Axiom loading is permanently sealed once mm/lock-snapshot executes.
+;
+; Explicit Part Classification (Logic vs Helpers; ZERO temp strategy rules!):
+;   Part 1. [GRAMMAR]  Signature (all constructors arity <= 3, inline TbNode)
+;   Part 2. [LOGIC]    Static binary-superposition calculus (5 zero-premise rules)
+;   Part 3. [LOGIC]    Slot semantics, instruction dispatch, snapshot roles,
+;                      challenge-definition check, verdict policy, & 8 transactional
+;                      admissions (take-and-republish mutable slots, no version hints)
+;   Part 4. [HELPERS]  Canonical unbounded LSB-first binary naturals & opt-distinct
+;   Part 5. [DECLS]    Modes, selective pure memoization, & 6 store-maps
+; =============================================================================
+
+(store set)
+(native-binder lam)
+(prefix "mmp_")
+
+; =============================================================================
+; Part 1. [GRAMMAR] Signature (all constructors arity <= 3, inline TbNode)
+; =============================================================================
+
+(signature
+  ;; Booleans, options, pairs, verdicts
+  (ctor tt       0 :sort Bool)
+  (ctor ff       0 :sort Bool)
+  (ctor none     0 :sort Opt)
+  (ctor some     1 :sort Opt)
+  (ctor pair     2 :sort Pair)
+  (ctor v-inc    0 :sort Verdict)  ; Inconsistency proven!  X = Y(X, Y)
+  (ctor v-prv    0 :sort Verdict)  ; challenge proven       truth = challenge(X, Y)
+  (ctor v-dis    0 :sort Verdict)  ; challenge disproven    falsity = challenge(a, b)
+
+  ;; Unbounded canonical LSB-first binary naturals (X = bz = 0, Y = (b1 bz) = 1)
+  (ctor bz       0 :sort Bin)      ; 0
+  (ctor b0       1 :sort Bin)      ; 2*n     (canonical iff bin-pos n)
+  (ctor b1       1 :sort Bin)      ; 2*n + 1 (canonical iff bin-wf  n)
+
+  ;; Micromath claims: (eq out (app f x y))  iff  out(a, b) = f(x(a, b), y(a, b))
+  (ctor app      3 :sort Rhs)
+  (ctor eq       2 :sort Claim)
+
+  ;; Snapshot semantic roles (bz = absent; non-zero roles satisfy Y < r <= frontier)
+  (ctor roles    3 :sort Roles)
+
+  ;; Static proof-stream inference instructions (arity <= 2 via pair grouping)
+  (ctor op-proj1 2 :sort Op)       ; (op-proj1 x y)
+  (ctor op-proj2 2 :sort Op)       ; (op-proj2 x y)
+  (ctor op-refl  1 :sort Op)       ; (op-refl a)
+  (ctor op-sub1  2 :sort Op)       ; (op-sub1 (pair sm su) (pair sv sx))
+  (ctor op-sub2  2 :sort Op))      ; (op-sub2 (pair sm su) (pair sv sx))
+
+; =============================================================================
+; Part 2. [LOGIC] Static Binary-Superposition Calculus (5 rules)
+;         1-to-1 with Kernel.lean & MicromathKernel.module.
+;         All 7 field equalities of sub1/sub2 are repeated pattern variables.
+; =============================================================================
+
+;; x = X(x, y)   (valid for arbitrary x, y, including unissued future symbols)
+(infer rule/proj1
+  ---
+  (rule-proj1 $x $y (eq $x (app bz $x $y))))
+
+;; y = Y(x, y)   (valid for arbitrary x, y, including unissued future symbols)
+(infer rule/proj2
+  ---
+  (rule-proj2 $x $y (eq $y (app (b1 bz) $x $y))))
+
+;; a = a(X, Y)   (valid for arbitrary a, including unissued future symbols)
+(infer rule/refl
+  ---
+  (rule-refl $a (eq $a (app $a bz (b1 bz)))))
+
+;; From  x = t(u, w),  u1 = u(a, b),  w1 = w(a, b),  x1 = x(a, b)
+;; infer x1 = t(u1, w1).
+(infer rule/sub1
+  ---
+  (rule-sub1 (eq $x  (app $t $u  $w))
+             (eq $u1 (app $u $a  $b))
+             (eq $w1 (app $w $a  $b))
+             (eq $x1 (app $x $a  $b))
+             (eq $x1 (app $t $u1 $w1))))
+
+;; From  x = t(u, w),  u1 = u(a, b),  w1 = w(a, b),  x1 = t(u1, w1)
+;; infer x1 = x(a, b).
+(infer rule/sub2
+  ---
+  (rule-sub2 (eq $x  (app $t $u  $w))
+             (eq $u1 (app $u $a  $b))
+             (eq $w1 (app $w $a  $b))
+             (eq $x1 (app $t $u1 $w1))
+             (eq $x1 (app $x $a  $b))))
+
+; =============================================================================
+; Part 3. [LOGIC] Slots, Instructions, Snapshot Roles, Verdicts & Admissions
+;         (16 infer + 8 transactional admit = 24 rules)
+; =============================================================================
+
+;; 3a. Live slot reads (unset slots denote X = X(X, X), justified by rule/proj1)
+(infer sread/unset
+  (absent (slot-val $s $_))
+  ---
+  (slot-read $s (eq bz (app bz bz bz))))
+
+(infer sread/live
+  (slot-val $s $c)
+  ---
+  (slot-read $s $c))
+
+;; 3b. Canonical claim well-formedness
+(infer claim/wf
+  (bin-wf $o)
+  (bin-wf $f)
+  (bin-wf $x)
+  (bin-wf $y)
+  ---
+  (claim-wf (eq $o (app $f $x $y))))
+
+;; 3c. Instruction evaluation (reads pre-step live slots before destination write)
+(infer eval/proj1
+  (bin-wf $x)
+  (bin-wf $y)
+  (rule-proj1 $x $y $c)
+  ---
+  (eval-op (op-proj1 $x $y) $c))
+
+(infer eval/proj2
+  (bin-wf $x)
+  (bin-wf $y)
+  (rule-proj2 $x $y $c)
+  ---
+  (eval-op (op-proj2 $x $y) $c))
+
+(infer eval/refl
+  (bin-wf $a)
+  (rule-refl $a $c)
+  ---
+  (eval-op (op-refl $a) $c))
+
+(infer eval/sub1
+  (slot-read $sm $cm)
+  (slot-read $su $cu)
+  (slot-read $sv $cv)
+  (slot-read $sx $cx)
+  (rule-sub1 $cm $cu $cv $cx $c)
+  ---
+  (eval-op (op-sub1 (pair $sm $su) (pair $sv $sx)) $c))
+
+(infer eval/sub2
+  (slot-read $sm $cm)
+  (slot-read $su $cu)
+  (slot-read $sv $cv)
+  (slot-read $sx $cx)
+  (rule-sub2 $cm $cu $cv $cx $c)
+  ---
+  (eval-op (op-sub2 (pair $sm $su) (pair $sv $sx)) $c))
+
+;; 3d. Snapshot v4 role validation [SRC: snapshot.c:6-13]
+;;     Each non-zero role must satisfy Y = 1 < r <= frontier, pairwise distinct.
+(infer role/absent
+  ---
+  (role-ok $last bz))
+
+(infer role/present
+  (bin-wf $r)
+  (bin-lt (b1 bz) $r)
+  (bin-le $r $last)
+  ---
+  (role-ok $last $r))
+
+(infer roles/valid
+  (role-ok $last $tr)
+  (role-ok $last $fa)
+  (role-ok $last $ch)
+  (opt-distinct $tr $fa)
+  (opt-distinct $tr $ch)
+  (opt-distinct $fa $ch)
+  ---
+  (roles-valid $last (roles $tr $fa $ch)))
+
+;; 3e. Trusted challenge definition check [SRC: check-solution.c:23-29]
+;;     Verified once at snapshot lock, before proof replay can overwrite slots.
+(infer chdef/none
+  ---
+  (check-ch-def $rs none ff))
+
+(infer chdef/some
+  (check (/= $tr bz))
+  (check (/= $fa bz))
+  (check (/= $ch bz))
+  (slot-read $wslot (eq $ch (app $f $x $y)))
+  (bin-lt $f $ch)
+  (bin-lt $x $ch)
+  (bin-lt $y $ch)
+  ---
+  (check-ch-def (roles $tr $fa $ch) (some $wslot) tt))
+
+;; 3f. Final proof-stream verdict policy [SRC: check-solution.c:33-40]
+;;     Empty and OPAQUE-only proofs leave last-thm = none and are refused.
+;;     Because truth, falsity, challenge > 1, the three verdicts are disjoint.
+(infer verdict/inconsistent
+  (snapshot-locked ok ok)
+  (last-thm $k (some (eq bz (app (b1 bz) bz (b1 bz)))))
+  ---
+  (check-verdict $k v-inc))
+
+(infer verdict/proven
+  (snapshot-locked ok ok)
+  (challenge-def ok tt)
+  (snap-roles ok (roles $tr $fa $ch))
+  (last-thm $k (some (eq $tr (app $ch bz (b1 bz)))))
+  ---
+  (check-verdict $k v-prv))
+
+(infer verdict/disproven
+  (snapshot-locked ok ok)
+  (challenge-def ok tt)
+  (snap-roles ok (roles $tr $fa $ch))
+  (last-thm $k (some (eq $fa (app $ch $_ $_))))
+  ---
+  (check-verdict $k v-dis))
+
+;; 3g. Transactional snapshot & proof-stream admissions (8 rules)
+
+;; Initialize world frontier (last_const >= 1, since X = 0 and Y = 1 exist).
+(admit mm/init-world
+  (absent (frontier ok $_))
+  (bin-wf $last)
+  (bin-le (b1 bz) $last)
+  ---
+  (frontier ok $last))
+
+;; Load a trusted snapshot axiom slot (permanently forbidden once locked).
+(admit mm/load-axiom
+  (read (frontier ok $_))
+  (absent (snapshot-locked ok $_))
+  (absent (slot-val $slot $_))
+  (claim-wf $c)
+  ---
+  (slot-val $slot $c))
+
+;; Validate v4 roles and optional challenge-def witness, then lock snapshot.
+(admit mm/lock-snapshot
+  (read (frontier ok $last))
+  (absent (snapshot-locked ok $_))
+  (roles-valid $last $rs)
+  (check-ch-def $rs $wslot $isdef)
+  ---
+  (snapshot-locked ok ok)
+  (snap-roles ok $rs)
+  (challenge-def ok $isdef)
+  (last-thm ok none))
+
+;; PROOF_OPAQUE(s): allocate fresh opaque symbol s = frontier + 1.
+;; Does not update last-thm [SRC: proof-stream.c:61].
+(admit mm/opaque
+  (read (snapshot-locked ok ok))
+  (take (frontier ok $p))
+  (bin-succ $p $s)
+  ---
+  (frontier ok $s))
+
+;; PROOF_DEFINE(s, f, x, y, dest) on a never-written slot.
+;; Requires f, x, y <= frontier (no forward references in definitions!).
+(admit mm/define-first
+  (read (snapshot-locked ok ok))
+  (take (frontier ok $p) (last-thm ok $_))
+  (absent (slot-val $dest $_))
+  (bin-wf $f)
+  (bin-wf $x)
+  (bin-wf $y)
+  (bin-le $f $p)
+  (bin-le $x $p)
+  (bin-le $y $p)
+  (bin-succ $p $s)
+  ---
+  (frontier ok $s)
+  (slot-val $dest (eq $s (app $f $x $y)))
+  (last-thm ok (some (eq $s (app $f $x $y)))))
+
+;; PROOF_DEFINE(s, f, x, y, dest) overwriting a live slot in place.
+(admit mm/define-over
+  (read (snapshot-locked ok ok))
+  (take (frontier ok $p) (slot-val $dest $_) (last-thm ok $_))
+  (bin-wf $f)
+  (bin-wf $x)
+  (bin-wf $y)
+  (bin-le $f $p)
+  (bin-le $x $p)
+  (bin-le $y $p)
+  (bin-succ $p $s)
+  ---
+  (frontier ok $s)
+  (slot-val $dest (eq $s (app $f $x $y)))
+  (last-thm ok (some (eq $s (app $f $x $y)))))
+
+;; PROOF_PROJ1 / PROJ2 / REFL / SUB1 / SUB2 on a never-written slot.
+(admit mm/infer-first
+  (read (snapshot-locked ok ok))
+  (take (last-thm ok $_))
+  (absent (slot-val $dest $_))
+  (eval-op $op $c)
+  ---
+  (slot-val $dest $c)
+  (last-thm ok (some $c)))
+
+;; PROOF_PROJ1 / PROJ2 / REFL / SUB1 / SUB2 overwriting a live slot in place
+;; (in-place aliasing dest == main/u/v/x reads pre-step slots before commit).
+(admit mm/infer-over
+  (read (snapshot-locked ok ok))
+  (take (slot-val $dest $_) (last-thm ok $_))
+  (eval-op $op $c)
+  ---
+  (slot-val $dest $c)
+  (last-thm ok (some $c)))
+
+(admit-step mm/init-world    $last)
+(admit-step mm/load-axiom    $slot $c)
+(admit-step mm/lock-snapshot $rs $wslot)
+(admit-step mm/opaque        $s)
+(admit-step mm/define-first  $s (app $f $x $y) $dest)
+(admit-step mm/define-over   $s (app $f $x $y) $dest)
+(admit-step mm/infer-first   $op $dest)
+(admit-step mm/infer-over    $op $dest)
+
+; =============================================================================
+; Part 4. [HELPERS] Unbounded Canonical Binary Naturals & Optional Distinctness
+;         (19 infer rules; zero host integer arithmetic inside the kernel!)
+; =============================================================================
+
+;; 4a. Strict canonicality: no trailing zero bits, so (b0 bz) is rejected.
+(infer bpos/one   --- (bin-pos (b1 bz)))
+(infer bpos/even  (bin-pos $n) --- (bin-pos (b0 $n)))
+(infer bpos/odd   (bin-pos $n) --- (bin-pos (b1 $n)))
+
+(infer bwf/zero   --- (bin-wf bz))
+(infer bwf/pos    (bin-pos $n) --- (bin-wf $n))
+
+;; 4b. Unbounded successor (preserves strict canonicality)
+(infer bsucc/z    --- (bin-succ bz (b1 bz)))
+(infer bsucc/0    --- (bin-succ (b0 $n) (b1 $n)))
+(infer bsucc/1    (bin-succ $n $m) --- (bin-succ (b1 $n) (b0 $m)))
+
+;; 4c. Strict & non-strict ordering on canonical LSB-first binary naturals
+(infer blt/z0     --- (bin-lt bz (b0 $y)))
+(infer blt/z1     --- (bin-lt bz (b1 $y)))
+(infer blt/00     (bin-lt $x $y) --- (bin-lt (b0 $x) (b0 $y)))
+(infer blt/11     (bin-lt $x $y) --- (bin-lt (b1 $x) (b1 $y)))
+(infer blt/01     (bin-le $x $y) --- (bin-lt (b0 $x) (b1 $y)))
+(infer blt/10     (bin-lt $x $y) --- (bin-lt (b1 $x) (b0 $y)))
+
+(infer ble/eq     --- (bin-le $x $x))
+(infer ble/lt     (check (/= $x $y)) (bin-lt $x $y) --- (bin-le $x $y))
+
+;; 4d. Pairwise distinctness for optional (bz = absent) snapshot role IDs
+(infer odis/lz    --- (opt-distinct bz $b))
+(infer odis/rz    (check (/= $a bz)) --- (opt-distinct $a bz))
+(infer odis/ne    (check (/= $a bz)) (check (/= $b bz)) (check (/= $a $b))
+                  --- (opt-distinct $a $b))
+
+; =============================================================================
+; Part 5. [DECLS] Modes, Selective Pure Memoization & Store Declarations
+;         (SEPARATE from the logic; ZERO temporary strategy rules!)
+; =============================================================================
+
+;; Static calculus modes (exported for direct differential checking)
+(mode rule-proj1    (in $x $y) (out $c) export)
+(mode rule-proj2    (in $x $y) (out $c) export)
+(mode rule-refl     (in $a) (out $c) export)
+(mode rule-sub1     (in $m $u $v $x) (out $c) export)
+(mode rule-sub2     (in $m $u $v $x) (out $c) export)
+
+;; Protocol & instruction modes (slot-read / eval-op / check-verdict unmemoized)
+(mode slot-read     (in $slot) (out $c) export)
+(mode claim-wf      (in $c))
+(mode eval-op       (in $op) (out $c))
+(mode role-ok       (in $last $r))
+(mode roles-valid   (in $last $rs))
+(mode check-ch-def  (in $rs $wslot) (out $isdef))
+(mode check-verdict (in $tag) (out $v) export)
+
+;; Pure helper modes (positive-only memo on canonicality & ordering)
+(mode bin-pos       (in $n) (memo 4096 pure))
+(mode bin-wf        (in $n) (memo 4096 pure))
+(mode bin-succ      (in $n) (out $m))
+(mode bin-lt        (in $x $y) (memo 4096 pure))
+(mode bin-le        (in $x $y) (memo 4096 pure))
+(mode opt-distinct  (in $a $b))
+
+;; Direct store-maps (3 append-only snapshot maps + 3 transactional mutable maps)
+(store-map frontier epoch-on-take)
+(store-map snapshot-locked)
+(store-map snap-roles)
+(store-map challenge-def)
+(store-map slot-val epoch-on-take)
+(store-map last-thm epoch-on-take)

@@ -913,63 +913,9 @@ MgStatus mg_thm_from_known(MgTheory *theory, uint32_t name,
     return MG_OK;
 }
 
-MgStatus mg_thm_publish(MgTheory *theory, MgThm *thm, uint32_t name,
-                        MgTm *claim, MgBudget *budget, const char **reason,
-                        const MgDecl **out) {
-    if (out)
-        *out = NULL;
-    MgEnv env = mg_theory_snapshot(theory);
-    if (!thm || thm->theory != theory) {
-        if (reason)
-            *reason = "theorem belongs to another theory";
-        return MG_REFUSED;
-    }
-    if (!mg_thm_valid_in(thm, env)) {
-        if (reason)
-            *reason = "theorem depends on a changed declaration";
-        return MG_REFUSED;
-    }
-    if (thm->judgment.ctx != theory->store.ctx_empty) {
-        if (reason)
-            *reason = "theorem is not closed";
-        return MG_REFUSED;
-    }
-    if (!claim)
-        claim = thm->claim ? thm->claim : thm->judgment.prop;
-    if (!mg_tm_protected(claim)) {
-        if (reason)
-            *reason = "claim outside the protected fragment";
-        return MG_REFUSED;
-    }
-    MgCheck c;
-    mg_check_init(&c, env, budget, NULL);
-    if (!mg_check_proposition(&c, 0, NULL, claim)) {
-        if (reason)
-            *reason = c.reason ? c.reason : "claim is not a proposition";
-        return c.status == MG_OK ? MG_REFUSED : c.status;
-    }
-    bool same = false;
-    if (thm->lazy) {
-        /* the claim and the source-form judgment, up to conversion */
-        if (mg_conv(&c, claim, thm->judgment.prop, &same) != MG_OK) {
-            if (reason)
-                *reason = c.reason;
-            return c.status;
-        }
-    } else {
-        MgTm *normal = mg_tm_normalize(&c, claim);
-        if (!normal) {
-            if (reason)
-                *reason = c.reason;
-            return c.status;
-        }
-        same = normal == thm->judgment.prop;
-    }
-    if (!same) {
-        if (reason)
-            *reason = "claim does not normalize to the theorem";
-        return MG_REFUSED;
-    }
+static MgStatus commit_claim(MgEnv env, MgThm *thm, uint32_t name, MgTm *claim,
+                             const MgFootprint *reads, const char **reason, const MgDecl **out) {
+    MgTheory *theory = env.theory;
     /* The declaration keeps the theorem's evidence: a tree proof is
      * store-interned; a published known taken up under another name is
      * proved by citing that known; a derivation by the rules is kept as the
@@ -1011,7 +957,7 @@ MgStatus mg_thm_publish(MgTheory *theory, MgThm *thm, uint32_t name,
     }
     const MgDecl *made = NULL;
     MgStatus st = mg_theory_publish_known(theory, env.rev, name, claim,
-                                          &thm->footprint, evidence, NULL, NULL,
+                                          reads, evidence, NULL, NULL,
                                           &made);
     if (st == MG_OK && proof)
         ((MgDecl *)made)->proof = proof;
@@ -1020,4 +966,74 @@ MgStatus mg_thm_publish(MgTheory *theory, MgThm *thm, uint32_t name,
     if (st != MG_OK && reason)
         *reason = st == MG_REFUSED ? "name is not fresh" : mg_status_name(st);
     return st;
+}
+
+static bool claim_converts(MgCheck *check, const MgThm *thm, MgTm *claim) {
+    bool same = false;
+    if (thm->lazy) {
+        if (mg_conv(check, claim, thm->judgment.prop, &same) != MG_OK)
+            return false;
+    } else {
+        MgTm *normal = mg_tm_normalize(check, claim);
+        if (!normal) return mg_fail(check, MG_REFUSED, "could not normalize claim");
+        same = normal == thm->judgment.prop;
+    }
+    return same || mg_fail(check, MG_REFUSED, "claim does not normalize to the theorem");
+}
+
+MgStatus mg_thm_publish_replayed(MgTheory *theory, MgThm *thm, uint32_t name,
+                                 MgTm *claim, const MgConversionReceipt *receipt,
+                                 MgBudget *budget, const char **reason, const MgDecl **out) {
+    if (out) *out = NULL;
+    MgEnv env = mg_theory_snapshot(theory);
+    if (!thm || thm->theory != theory) {
+        if (reason) *reason = "theorem belongs to another theory";
+        return MG_REFUSED;
+    }
+    if (!mg_thm_valid_in(thm, env)) {
+        if (reason) *reason = "theorem depends on a changed declaration";
+        return MG_REFUSED;
+    }
+    if (thm->judgment.ctx != theory->store.ctx_empty) {
+        if (reason) *reason = "theorem is not closed";
+        return MG_REFUSED;
+    }
+    if (receipt && receipt->revision != env.rev) {
+        if (reason) *reason = "conversion receipt belongs to a different theory revision";
+        return MG_REFUSED;
+    }
+    if (!claim) claim = thm->claim ? thm->claim : thm->judgment.prop;
+    if (!mg_tm_protected(claim)) {
+        if (reason) *reason = "claim outside the protected fragment";
+        return MG_REFUSED;
+    }
+
+    MgFootprint reads;
+    mg_footprint_init(&reads);
+    MgCheck check;
+    mg_check_init(&check, env, budget, receipt ? &reads : NULL);
+    if (!mg_check_proposition(&check, 0, NULL, claim))
+        mg_fail(&check, MG_REFUSED, "claim is not a proposition");
+    else if (receipt) {
+        mg_replay_prop_conversion(&check, thm->judgment.ctx, thm->judgment.prop, claim,
+                                  receipt->steps, receipt->count);
+        if (check.status == MG_OK && !mg_footprint_union(&reads, &thm->footprint))
+            mg_fail(&check, MG_NOMEM, "publication dependencies");
+    } else {
+        claim_converts(&check, thm, claim);
+    }
+
+    MgStatus status = check.status;
+    if (status == MG_OK)
+        status = commit_claim(env, thm, name, claim, receipt ? &reads : &thm->footprint, reason, out);
+    else if (reason)
+        *reason = check.reason;
+    mg_footprint_free(&reads);
+    return status;
+}
+
+MgStatus mg_thm_publish(MgTheory *theory, MgThm *thm, uint32_t name,
+                        MgTm *claim, MgBudget *budget, const char **reason,
+                        const MgDecl **out) {
+    return mg_thm_publish_replayed(theory, thm, name, claim, NULL, budget, reason, out);
 }

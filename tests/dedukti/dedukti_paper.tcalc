@@ -1,0 +1,1077 @@
+; =============================================================================
+; Dedukti (lambda-Pi-modulo rewriting) Proof Kernel — Declarative Paper Form
+; =============================================================================
+;
+; Acceptance target #2 of the declarative paper-kernel suite (zero C helpers
+; decide object-logic rules; dual execution on compiled C11 and the
+; tcalc/reference paper call plan engine).
+;
+; Primary references:
+;   [CD07]  Cousineau and Dowek, "Embedding Pure Type Systems in the
+;           Lambda-Pi-Calculus Modulo", TLCA 2007 (LNCS 4583, 102-117).
+;   [Sai15] Saillard, "Typechecking in the Lambda-Pi-Calculus Modulo: Theory
+;           and Practice", PhD thesis, Mines ParisTech, 2015.
+;   [DL]    Mettapedia/Logic/TierZero/Adequacy/Dedukti.lean (12 core rules).
+;   [DSO]   DeduktiScopedObligations (scoped LHS equality obligations, static
+;           vs flexible family cancellation).
+;   [DK]    Stock Dedukti 2.7 (dev-0b67dab, commands/main.exe check).
+;
+; Reversible syntax notation (zero raw `lam`, `^0`, `@apply`, or `@text` in
+; authored rules; zero derivation IDs; zero C helpers decide typing/conversion):
+;   Type, Kind        sorts (Srt type), (Srt kind)
+;   (-> A B)          non-dependent product (Pi A (x. B))
+;   (x. body)         named binder notation -> nameless (lam body[x := ^0])
+;   ($b $u)           capture-avoiding substitution -> (@apply $b $u)
+;   (fresh $x P)      open binder at globally fresh eigenvariable $x
+;   :match-via whnf   pending two small tcalc_paper extensions (see gaps below)
+;   (/= a b)          sound disequation guard
+;   (absent atom)     store-table freshness check
+;   (take atom)       atomic update of per-head sym-rules (epoch-on-take)
+;
+; Explicit Part Classification (Logic vs Helpers vs Temporary Strategy):
+;   Part 1. [GRAMMAR]  Signature & reversible notations
+;   Part 2. [LOGIC]    PTS profile, static computation laws & unified typing
+;                      (infer-ty / check-ty / infer-sort; scoped over context
+;                      families G, E, M — single judgment for top-level terms
+;                      [E empty] and rewrite-rule RHSs [E = flexible LHS eqs])
+;   Part 3. [LOGIC]    Rewrite-rule pattern typing & scoped LHS obligations
+;   Part 4. [LOGIC]    Document, declaration, rule-group & assertion admission
+;   Part 5. [HELPERS]  Traversals, substitution & tag guards (ctx-lookup retired)
+;   Part 6. [TEMP-STRAT] Temporary hand-written strategy provider for weak-head
+;                      reduction (whnf) & boolean lazy conversion (conv-b, econv)
+;                      modulo beta, delta & per-head sym-rules store rows.
+;                      NOT part of the logic: tcalc_paper's (strategy ...) does
+;                      not yet support document-installed multi-arg pattern rules
+;                      or total boolean conversion (needed for #ASSERTNOT and
+;                      non-linear pattern matching in monotone set mode).
+;   Part 7. [DECLS]    Mode, selective epoch memo & store declarations
+;
+; Documented calculus / frontend gaps (not hacks inside the logic):
+;   1. Dynamic strategy over document-installed rules: once (strategy ...) reads
+;      per-head or store-set rewrite rules directly (with boolean lazy compare),
+;      Part 6 collapses into a declaration like Megalodon's WeakHead / Lazily.
+;   2. :match-via whnf with uses_fresh (tcalc_paper.c:1086): rejected today when
+;      the normalizer transitively uses (fresh ...) (in Dedukti, whnf enters
+;      binders via non-linear match-pat -> conv-b and subst-pv). Passing $d_
+;      eliminates the explicit whnf premises in ty/app and sort/of immediately.
+;   3. Input-side :match-via whnf (tcalc_paper.c:1928): parsed on (out ...) only.
+;      Supporting :match-via on (in ...) removes the explicit (whnf $T (Pi ...))
+;      premises in bidirectional chk/ulam, chk/lam, and lhs/cons.
+;   4. Scoped contexts by family (with / reset / empty): ACTIVE via
+;      (family G var-ty), (family E eq-hyp), (family HasE has-e),
+;      (family M cur-mod). $G, $E, and $m are removed from Part 2d typing;
+;      ctx-lookup (ctx/hit, ctx/skip), conv/ok, ec/nil, and eq-in-raw
+;      (er/fwd, er/sym, er/skip) are retired.
+;      [GAP:memo-under-nondet] Direct (family G infer-ty) also lowers (retiring
+;      ty/var and ty/pvar: 266 -> 264 rules), but marks infer-ty nondet so
+;      tcalc_binder skips memo_ask_whnf / memo_ask_conv_b whenever ctx->calls
+;      is active (regressing KO/church.dk from 11.3 ms to >30 s). Using leaf
+;      (family G var-ty) keeps infer-ty deterministic and resets (G E HasE M)
+;      around closed whnf / conv-b so epoch memos stay warm.
+; =============================================================================
+
+(store set)
+(native-binder lam)
+(prefix "dkp_")
+
+; =============================================================================
+; Part 1. [GRAMMAR] Signature & Reversible Notations
+; =============================================================================
+
+(signature
+  ;; Sorts, symbol kinds, visibility, booleans, options, lists, contexts
+  (ctor type     0 :sort Sort)
+  (ctor kind     0 :sort Sort)
+  (ctor k-static 0 :sort Kind)
+  (ctor k-def    0 :sort Kind)
+  (ctor k-inj    0 :sort Kind)
+  (ctor k-thm    0 :sort Kind)
+  (ctor v-pub    0 :sort Vis)
+  (ctor v-priv   0 :sort Vis)
+  (ctor tt       0 :sort Bool)
+  (ctor ff       0 :sort Bool)
+  (ctor none     0 :sort Opt)
+  (ctor some     1 :sort Opt)
+  (ctor nil      0 :sort List)
+  (ctor cons     2 :sort List)
+  (ctor cnil     0 :sort Ctx)
+  (ctor cbind    3 :sort Ctx)
+
+  ;; Lambda-Pi-modulo terms (only these carry binders and need abstraction)
+  (ctor Srt      1 :sort Tm :fields (Sort)           :abs)
+  (ctor Const    2 :sort Tm :fields (Sym Sym)        :abs)
+  (ctor Pi       2 :sort Tm :fields (Tm (bind Tm))   :abs)
+  (ctor Lam      2 :sort Tm :fields (Tm (bind Tm))   :abs)
+  (ctor ULam     1 :sort Tm :fields ((bind Tm))      :abs)
+  (ctor App      2 :sort Tm :fields (Tm Tm)          :abs)
+  (ctor PVar     1 :sort Tm :fields (Sym)            :abs)
+  (ctor PatLam   1 :sort Tm :fields ((bind Tm))      :abs)
+
+  ;; Rule, spine, match & obligation containers (all arity <= 3)
+  (ctor sp       2 :sort Spine)
+  (ctor pfx-ok   2 :sort Pfx)
+  (ctor pfx-no   0 :sort Pfx)
+  (ctor m-ok     1 :sort MRes)
+  (ctor m-no     0 :sort MRes)
+  (ctor rw-hit   2 :sort RRes)
+  (ctor rw-miss  0 :sort RRes)
+  (ctor rdef     3 :sort Rule)
+  (ctor pbind    2 :sort PBind)
+  (ctor eqn      2 :sort Eqn)
+  (ctor sol-ok   2 :sort Sol)
+  (ctor sol-no   0 :sort Sol)
+  (ctor lres     3 :sort LRes)
+  (ctor pres     2 :sort PRes)
+  (ctor fz       0 :sort Fuel)
+  (ctor fs       1 :sort Fuel))
+
+(notation Type (Srt type))
+(notation Kind (Srt kind))
+(notation (-> $A $B) (Pi $A (x. $B)))
+
+;; Scoped judgment families (assumptions populate context-keyed answer tables)
+(family G    var-ty)   ; (G $x $A) and (G (PVar $k) $T) [GAP:memo-under-nondet -> infer-ty]
+(family E    eq-hyp)   ; (E unit (eqn $l $r))           |= (eq-hyp unit (eqn $l $r))
+(family HasE has-e)    ; (HasE unit)                    |= E is non-empty (set-idempotent)
+(family M    cur-mod)  ; (M unit $m)                    |= (cur-mod unit $m)
+
+; =============================================================================
+; Part 2. [LOGIC] Computation Laws, PTS Profiles & Unified Bidirectional Typing
+;         [DL: sortAxiom, products, sort, const, pi, lam, app, conv]
+; =============================================================================
+
+;; 2a. Static computation laws (dynamic head rules live in store-map sym-rules)
+(rewrite Beta   (App (Lam  $A (x. ($b x))) $u) ~> ($b $u))
+(rewrite BetaU  (App (ULam    (x. ($b x))) $u) ~> ($b $u))
+(rewrite Delta  (Const $m $c)                  ~> $b
+                :when (sym-def (Const $m $c) (some $b)))
+
+;; 2b. PTS profile axioms & product rules (lf vs coc)
+(infer pts/sort-lf   --- (sort-axiom type kind))
+
+(infer pts/prod-tt   --- (prod-rule $p  type type type))
+(infer pts/prod-tk   --- (prod-rule $p  type kind kind))
+(infer pts/prod-kt   --- (prod-rule coc kind type type))
+(infer pts/prod-kk   --- (prod-rule coc kind kind kind))
+
+;; 2c. Module visibility & symbol-kind classification
+(infer vis/same      (cur-mod unit $m) --- (visible (Const $m $id)))
+(infer vis/pub       (cur-mod unit $cur) (check (/= $cur $m)) (sym-vis (Const $m $id) v-pub)
+                     --- (visible (Const $m $id)))
+
+(infer inj/static    (sym-kind $c k-static) --- (head-inj $c tt))
+(infer inj/inj       (sym-kind $c k-inj)    --- (head-inj $c tt))
+(infer inj/def       (sym-kind $c k-def)    --- (head-inj $c ff))
+(infer inj/thm       (sym-kind $c k-thm)    --- (head-inj $c ff))
+
+(infer def/ok-def    (sym-kind $c k-def) --- (head-definable $c))
+(infer def/ok-inj    (sym-kind $c k-inj) --- (head-definable $c))
+
+;; 2d. Unified bidirectional typing (single rule set over families G, E, HasE, M:
+;;     ordinary typing has E empty; rule RHSs install flexible LHS eqs in E;
+;;     ty/var and ty/pvar retire once [GAP:memo-under-nondet] allows direct (family G infer-ty)).
+;;     Intended mode: (out $T :match-via whnf) on infer-ty and (in ($T :match-via whnf))
+;;     on check-ty. Temporary explicit whnf premises remain ONLY because tcalc_paper
+;;     rejects WM->uses_fresh (Dedukti whnf uses fresh in non-linear conv-b and subst-pv)
+;;     and parses :match-via on (out ...) only. Closed whnf resets (G E HasE M) for epoch memo.
+
+(infer sort/of
+  (infer-ty $A $T)
+  (reset (G E HasE M) (whnf $T (Srt $s)))
+  ----------------------------------
+  (infer-sort $A $s))
+
+(infer ty/sort
+  (sort-axiom $s $t)
+  --------------------------
+  (infer-ty (Srt $s) (Srt $t)))
+
+;; Temporary 1-line leaves pending [GAP:memo-under-nondet] for (family G infer-ty)
+(infer ty/var
+  (var-ty (fv $x) $T)
+  --------------------------
+  (infer-ty (fv $x) $T))
+
+(infer ty/pvar
+  (var-ty (PVar $k) $T)
+  --------------------------
+  (infer-ty (PVar $k) $T))
+
+(infer ty/const
+  (visible (Const $q $c))
+  (sym-ty (Const $q $c) $T)
+  --------------------------
+  (infer-ty (Const $q $c) $T))
+
+(infer ty/pi
+  (profile cur $prof)
+  (infer-sort $A $s1)
+  (fresh $x (with (G $x $A) (infer-sort ($B $x) $s2)))
+  (prod-rule $prof $s1 $s2 $s3)
+  ----------------------------------------------------
+  (infer-ty (Pi $A (x. ($B x))) (Srt $s3)))
+
+(infer tlb/ok
+  (infer-ty $t $T)
+  (infer-sort $T $s2)
+  (prod-rule $prof $s1 $s2 $s3)
+  -------------------------------------
+  (infer-lam-body $prof $s1 $t $T))
+
+(infer ty/lam
+  (profile cur $prof)
+  (infer-sort $A $s1)
+  (fresh $x (with (G $x $A) (infer-lam-body $prof $s1 ($b $x) ($B $x))))
+  ----------------------------------------------------------------------
+  (infer-ty (Lam $A (x. ($b x))) (Pi $A (x. ($B x)))))
+
+(infer ty/app
+  (infer-ty $f $Tf)
+  (reset (G E HasE M) (whnf $Tf (Pi $A (x. ($B x)))))
+  (check-ty $u $A)
+  ----------------------------------------------
+  (infer-ty (App $f $u) ($B $u)))
+
+;; Checking mode (supports domain-free ULam and mixed Lam-containing-ULam).
+(infer chk/ulam
+  (reset (G E HasE M) (whnf $T (Pi $A (x. ($B x)))))
+  (fresh $x (with (G $x $A) (check-ty ($b $x) ($B $x))))
+  ------------------------------------------------------
+  (check-ty (ULam (x. ($b x))) $T))
+
+(infer chk/lam
+  (reset (G E HasE M) (whnf $T (Pi $A2 (x. ($B x)))))
+  (infer-sort $A $s1)
+  (econv $A $A2)
+  (fresh $x (with (G $x $A) (check-ty ($b $x) ($B $x))))
+  ------------------------------------------------------
+  (check-ty (Lam $A (x. ($b x))) $T))
+
+(infer chk/conv
+  (is-synth-term $t)
+  (infer-ty $t $T2)
+  (econv $T2 $T)
+  ------------------
+  (check-ty $t $T))
+
+; =============================================================================
+; Part 3. [LOGIC] Rewrite-Rule Pattern Validation & Scoped LHS Obligations
+;         [DSO, Sai15]
+; =============================================================================
+
+;; 3a. Pattern well-formedness (rejects beta-redexes, Pi, Srt, bare Lam)
+(infer pok/pvar    --- (pat-ok (PVar $k)))
+(infer pok/const   --- (pat-ok (Const $m $c)))
+(infer pok/app     (split-spine (App $f $u) nil (sp (Const $m $c) $ps))
+                   (pats-ok $ps)
+                   --- (pat-ok (App $f $u)))
+(infer poks/nil    --- (pats-ok nil))
+(infer poks/cons   (pat-ok $p) (pats-ok $ps) --- (pats-ok (cons $p $ps)))
+
+;; 3b. LHS spine typing: infers PVar types left-to-right & collects obligations
+;;     (lhs/cons uses whnf on input $T pending input-side :match-via)
+(infer lhs/nil     --- (infer-lhs-sp $G $eqs $T nil (lres $G $eqs $T)))
+(infer lhs/cons    (reset (M) (whnf $T (Pi $A (x. ($B x)))))
+                   (check-pat $G $eqs $p $A (pres $G1 $eqs1))
+                   (infer-lhs-sp $G1 $eqs1 ($B $p) $ps $out)
+                   --- (infer-lhs-sp $G $eqs $T (cons $p $ps) $out))
+
+(infer cp/pv-new   (lookup-pv $G (PVar $k) none)
+                   --- (check-pat $G $eqs (PVar $k) $A (pres (cbind (PVar $k) $A $G) $eqs)))
+(infer cp/pv-dup   (lookup-pv $G (PVar $k) (some $Tk))
+                   --- (check-pat $G $eqs (PVar $k) $A (pres $G (cons (eqn $Tk $A) $eqs))))
+(infer cp/const    (visible (Const $q $c)) (sym-ty (Const $q $c) $Tc)
+                   --- (check-pat $G $eqs (Const $q $c) $A (pres $G (cons (eqn $Tc $A) $eqs))))
+(infer cp/app      (split-spine (App $pf $pu) nil (sp (Const $q $c) $sub_ps))
+                   (visible (Const $q $c)) (sym-ty (Const $q $c) $Tc)
+                   (infer-lhs-sp $G $eqs $Tc $sub_ps (lres $G1 $eqs1 $Rc))
+                   --- (check-pat $G $eqs (App $pf $pu) $A (pres $G1 (cons (eqn $Rc $A) $eqs1))))
+
+;; 3c. Scoped obligation solver ([DSO]):
+;;     - Cancels static / injective heads ONLY (never flexible `def` heads)
+;;     - Rejects clashes between distinct static/injective heads (no vacuous rules)
+;;     - Rejects cyclic PVar orientations via pv-absent (occurs check)
+;;     - Retains whole-type equations for flexible families (admits keep, blocks via)
+(infer se/done     --- (solve-eqs $f nil $sub $raw (sol-ok $sub $raw)))
+(infer se/oom      --- (solve-eqs fz (cons $e $es) $sub $raw sol-no))
+(infer se/step     (apply-sub $sub $l $l1) (apply-sub $sub $r $r1)
+                   (whnf $l1 $lw) (whnf $r1 $rw)
+                   (solve-one $f $lw $rw $es $sub $raw $out)
+                   --- (solve-eqs (fs $f) (cons (eqn $l $r) $es) $sub $raw $out))
+
+(infer so/refl     (solve-eqs $f $es $sub $raw $out)
+                   --- (solve-one $f $t $t $es $sub $raw $out))
+(infer so/pv-l     (check (/= (PVar $k) $r)) (pv-absent $k $r)
+                   (solve-eqs $f $es (cbind $k $r $sub) (cons (eqn (PVar $k) $r) $raw) $out)
+                   --- (solve-one $f (PVar $k) $r $es $sub $raw $out))
+(infer so/pv-r     (check (/= $l (PVar $k))) (is-not-pvar $l) (pv-absent $k $l)
+                   (solve-eqs $f $es (cbind $k $l $sub) (cons (eqn $l (PVar $k)) $raw) $out)
+                   --- (solve-one $f $l (PVar $k) $es $sub $raw $out))
+(infer so/inj-eq   (check (/= $l $r)) (is-const-sp $l) (is-const-sp $r)
+                   (split-spine $l nil (sp (Const $m $c) $as1))
+                   (split-spine $r nil (sp (Const $m $c) $as2))
+                   (head-inj (Const $m $c) tt)
+                   (same-len $as1 $as2 tt)
+                   (zip-eqs $as1 $as2 $es $es2)
+                   (solve-eqs $f $es2 $sub (cons (eqn $l $r) $raw) $out)
+                   --- (solve-one $f $l $r $es $sub $raw $out))
+(infer so/inj-neq  (is-const-sp $l) (is-const-sp $r)
+                   (split-spine $l nil (sp (Const $m1 $c1) $as1))
+                   (split-spine $r nil (sp (Const $m2 $c2) $as2))
+                   (check (/= (Const $m1 $c1) (Const $m2 $c2)))
+                   (head-inj (Const $m1 $c1) tt) (head-inj (Const $m2 $c2) tt)
+                   --- (solve-one $f $l $r $es $sub $raw sol-no))
+(infer so/flex-eq  (check (/= $l $r)) (is-const-sp $l) (is-const-sp $r)
+                   (split-spine $l nil (sp (Const $m $c) $as1))
+                   (split-spine $r nil (sp (Const $m $c) $as2))
+                   (head-inj (Const $m $c) ff)
+                   (solve-eqs $f $es $sub (cons (eqn $l $r) $raw) $out)
+                   --- (solve-one $f $l $r $es $sub $raw $out))
+(infer so/flex-l   (is-const-sp $l) (is-const-sp $r)
+                   (split-spine $l nil (sp (Const $m1 $c1) $as1))
+                   (split-spine $r nil (sp (Const $m2 $c2) $as2))
+                   (check (/= (Const $m1 $c1) (Const $m2 $c2)))
+                   (head-inj (Const $m1 $c1) ff)
+                   (solve-eqs $f $es $sub (cons (eqn $l $r) $raw) $out)
+                   --- (solve-one $f $l $r $es $sub $raw $out))
+(infer so/flex-r   (is-const-sp $l) (is-const-sp $r)
+                   (split-spine $l nil (sp (Const $m1 $c1) $as1))
+                   (split-spine $r nil (sp (Const $m2 $c2) $as2))
+                   (check (/= (Const $m1 $c1) (Const $m2 $c2)))
+                   (head-inj (Const $m1 $c1) tt) (head-inj (Const $m2 $c2) ff)
+                   (solve-eqs $f $es $sub (cons (eqn $l $r) $raw) $out)
+                   --- (solve-one $f $l $r $es $sub $raw $out))
+(infer so/pi       (check (/= (Pi $A1 (x. ($B1 x))) (Pi $A2 (x. ($B2 x)))))
+                   (solve-eqs $f (cons (eqn $A1 $A2) $es) $sub
+                              (cons (eqn (Pi $A1 (x. ($B1 x))) (Pi $A2 (x. ($B2 x)))) $raw) $out)
+                   --- (solve-one $f (Pi $A1 (x. ($B1 x))) (Pi $A2 (x. ($B2 x))) $es $sub $raw $out))
+(infer so/flx-ot-l (is-const-sp $l) (is-non-const-non-pv $r)
+                   (split-spine $l nil (sp (Const $m $c) $as))
+                   (head-inj (Const $m $c) ff)
+                   (solve-eqs $f $es $sub (cons (eqn $l $r) $raw) $out)
+                   --- (solve-one $f $l $r $es $sub $raw $out))
+(infer so/flx-ot-r (is-non-const-non-pv $l) (is-const-sp $r)
+                   (split-spine $r nil (sp (Const $m $c) $as))
+                   (head-inj (Const $m $c) ff)
+                   (solve-eqs $f $es $sub (cons (eqn $l $r) $raw) $out)
+                   --- (solve-one $f $l $r $es $sub $raw $out))
+(infer so/pvapp-l  (is-pvar-app $l) (is-not-pvar $r)
+                   (solve-eqs $f $es $sub (cons (eqn $l $r) $raw) $out)
+                   --- (solve-one $f $l $r $es $sub $raw $out))
+(infer so/pvapp-r  (is-not-pvar $l) (is-not-pvar-app $l) (is-pvar-app $r)
+                   (solve-eqs $f $es $sub (cons (eqn $l $r) $raw) $out)
+                   --- (solve-one $f $l $r $es $sub $raw $out))
+
+;; 3d. Bracket annotation verification (`[v : B u, u : A]` in any order)
+(infer pa/nil      --- (check-pctx $sub nil))
+(infer pa/none     (check-pctx $sub $rest)
+                   --- (check-pctx $sub (cons (pbind $k none) $rest)))
+(infer pa/some     (var-ty (PVar $k) $Tinf)
+                   (apply-sub $sub $Tann $Tann2)
+                   (infer-sort $Tann2 $s)
+                   (econv $Tinf $Tann2)
+                   (check-pctx $sub $rest)
+                   --- (check-pctx $sub (cons (pbind $k (some $Tann)) $rest)))
+
+;; 3e. Complete rewrite-rule & rule-group validation (installs unified PVar types
+;;     into family G and symmetric flexible LHS equations into family E, then
+;;     reuses ordinary check-ty!)
+(infer irs/g       (with (G $k $T) (in-rule-scope $gs $es $sub $pc $rhs $rhs2 $rlhs2))
+                   --- (in-rule-scope (cbind $k $T $gs) $es $sub $pc $rhs $rhs2 $rlhs2))
+(infer irs/e       (with (HasE unit)
+                     (with (E unit (eqn $l $r))
+                       (with (E unit (eqn $r $l))
+                         (in-rule-scope cnil $es $sub $pc $rhs $rhs2 $rlhs2))))
+                   --- (in-rule-scope cnil (cons (eqn $l $r) $es) $sub $pc $rhs $rhs2 $rlhs2))
+(infer irs/go      (check-pctx $sub $pc)
+                   (pvars-bound $rhs)
+                   (check-ty $rhs2 $rlhs2)
+                   --- (in-rule-scope cnil nil $sub $pc $rhs $rhs2 $rlhs2))
+
+(infer cr/one
+  (visible $head)
+  (head-definable $head)
+  (sym-ty $head $Th)
+  (pats-ok $ps)
+  (infer-lhs-sp cnil nil $Th $ps (lres $G $eqs $Rlhs))
+  (reset (M) (solve-eqs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs fz))))))))))))))))
+                        $eqs cnil nil (sol-ok $sub $raw)))
+  (reset (M) (solve-eqs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs fz))))))))))))))))
+                        $raw $sub nil (sol-ok $sub2 $raw2)))
+  (apply-sub-ctx $sub2 $G $G2)
+  (apply-sub-eqs $sub2 $raw2 $E2)
+  (apply-sub $sub2 $rhs $rhs2)
+  (apply-sub $sub2 $Rlhs $Rlhs2)
+  (in-rule-scope $G2 $E2 $sub2 $pctx $rhs $rhs2 $Rlhs2)
+  -----------------------------------------------------
+  (check-rule (rdef $pctx (sp $head $ps) $rhs)))
+
+(infer crg/nil     --- (check-rule-group nil))
+(infer crg/cons    (check-rule $r) (check-rule-group $rs)
+                   --- (check-rule-group (cons $r $rs)))
+
+; =============================================================================
+; Part 4. [LOGIC] Document, Declaration, Rule-Group & Assertion Admission
+;         Per-head store rows (sym-rules (Const $m $c) $rs) replace any global
+;         association list. Multi-head rule groups are transactionally sealed
+;         via the private store token (checked-group ok $pending).
+; =============================================================================
+
+(admit dk/init
+  (absent (profile cur $_p0))
+  (absent (checked-group ok $_cg))
+  ---
+  (profile cur $prof))
+
+(admit dk/reg-mod
+  (profile cur $_prof)
+  (absent (checked-group ok $_cg))
+  (absent (loaded-mod $m $_old))
+  ---
+  (loaded-mod $m ok))
+
+(admit dk/require
+  (profile cur $_prof)
+  (absent (checked-group ok $_cg))
+  (loaded-mod $m ok)
+  ---
+  (last-out res ok))
+
+;; Static / definable / injective symbol declaration: `c : T.` / `def c : T.`
+(admit dk/decl
+  (profile cur $_prof)
+  (absent (checked-group ok $_cg))
+  (absent (sym-ty (Const $m $c) $_old))
+  (with (M unit $m) (infer-sort $T $s))
+  ---
+  (sym-ty    (Const $m $c) $T)
+  (sym-kind  (Const $m $c) $kind)
+  (sym-vis   (Const $m $c) $vis)
+  (sym-def   (Const $m $c) none)
+  (sym-rules (Const $m $c) nil))
+
+;; Defined symbol with explicit type & unfolding body: `def c : T := t.`
+(admit dk/def
+  (profile cur $_prof)
+  (absent (checked-group ok $_cg))
+  (absent (sym-ty (Const $m $c) $_old))
+  (with (M unit $m) (infer-sort $T $s))
+  (with (M unit $m) (check-ty $t $T))
+  ---
+  (sym-ty    (Const $m $c) $T)
+  (sym-kind  (Const $m $c) k-def)
+  (sym-vis   (Const $m $c) $vis)
+  (sym-def   (Const $m $c) (some $t))
+  (sym-rules (Const $m $c) nil))
+
+;; Opaque theorem with explicit type: `thm c : T := t.` (NOT unfolded!)
+(admit dk/thm
+  (profile cur $_prof)
+  (absent (checked-group ok $_cg))
+  (absent (sym-ty (Const $m $c) $_old))
+  (with (M unit $m) (infer-sort $T $s))
+  (with (M unit $m) (check-ty $t $T))
+  ---
+  (sym-ty    (Const $m $c) $T)
+  (sym-kind  (Const $m $c) k-thm)
+  (sym-vis   (Const $m $c) $vis)
+  (sym-def   (Const $m $c) none)
+  (sym-rules (Const $m $c) nil))
+
+;; Defined symbol with inferred type: `def c := t.` (refuses `def c := Type.`)
+(admit dk/def-infer
+  (profile cur $_prof)
+  (absent (checked-group ok $_cg))
+  (absent (sym-ty (Const $m $c) $_old))
+  (with (M unit $m) (infer-ty $t $T))
+  (check (/= $T Kind))
+  ---
+  (sym-ty    (Const $m $c) $T)
+  (sym-kind  (Const $m $c) k-def)
+  (sym-vis   (Const $m $c) $vis)
+  (sym-def   (Const $m $c) (some $t))
+  (sym-rules (Const $m $c) nil)
+  (last-out  res $T))
+
+;; Opaque theorem with inferred type: `thm c := t.`
+(admit dk/thm-infer
+  (profile cur $_prof)
+  (absent (checked-group ok $_cg))
+  (absent (sym-ty (Const $m $c) $_old))
+  (with (M unit $m) (infer-ty $t $T))
+  (check (/= $T Kind))
+  ---
+  (sym-ty    (Const $m $c) $T)
+  (sym-kind  (Const $m $c) k-thm)
+  (sym-vis   (Const $m $c) $vis)
+  (sym-def   (Const $m $c) none)
+  (sym-rules (Const $m $c) nil)
+  (last-out  res $T))
+
+;; Single-rule atomic installation directly into per-head store row (sym-rules $h)
+(admit dk/rule
+  (profile cur $_prof)
+  (absent (checked-group ok $_cg))
+  (with (M unit $m) (check-rule (rdef $pc (sp $h $ps) $rhs)))
+  (take (sym-rules $h $old))
+  (append-list $old (cons (rdef $pc (sp $h $ps) $rhs) nil) $new)
+  ---
+  (sym-rules $h $new))
+
+;; Atomic multi-head rule-group transaction:
+;;   1. dk/begin-rules checks EVERY rule under the pre-group store before any update.
+;;   2. dk/step-rule installs one pre-checked rule at a time into (sym-rules $h).
+;;   3. dk/end-rules clears (checked-group ok nil); all other steps require absence.
+(admit dk/begin-rules
+  (profile cur $_prof)
+  (absent (checked-group ok $_cg))
+  (with (M unit $m) (check-rule-group $group))
+  ---
+  (checked-group ok $group))
+
+(admit dk/step-rule
+  (profile cur $_prof)
+  (take (checked-group ok (cons (rdef $pc (sp $h $ps) $rhs) $rest)))
+  (take (sym-rules $h $old))
+  (append-list $old (cons (rdef $pc (sp $h $ps) $rhs) nil) $new)
+  ---
+  (sym-rules $h $new)
+  (checked-group ok $rest))
+
+(admit dk/end-rules
+  (profile cur $_prof)
+  (take (checked-group ok nil))
+  ---
+  (last-out res ok))
+
+;; Assertions: `#ASSERT t : T.`, `#ASSERT t == u.`, `#ASSERTNOT t == u.`
+;; Convertibility assertions check BOTH inferred types and terms (matching
+;; stock Dedukti Env.are_convertible).
+(admit dk/assert-ty
+  (profile cur $_prof)
+  (absent (checked-group ok $_cg))
+  (with (M unit $m) (infer-sort $T $s))
+  (with (M unit $m) (check-ty $t $T))
+  ---
+  (last-out res ok))
+
+(admit dk/assert-eq
+  (profile cur $_prof)
+  (absent (checked-group ok $_cg))
+  (with (M unit $m) (infer-ty $t $T1))
+  (with (M unit $m) (infer-ty $u $T2))
+  (typed-conv-b $T1 $T2 $t $u tt)
+  ---
+  (last-out res ok))
+
+(admit dk/assert-neq
+  (profile cur $_prof)
+  (absent (checked-group ok $_cg))
+  (with (M unit $m) (infer-ty $t $T1))
+  (with (M unit $m) (infer-ty $u $T2))
+  (typed-conv-b $T1 $T2 $t $u ff)
+  ---
+  (last-out res ok))
+
+(admit dk/infer
+  (profile cur $_prof)
+  (absent (checked-group ok $_cg))
+  (with (M unit $m) (infer-ty $t $T))
+  ---
+  (last-out res $T))
+
+(admit-step dk/init        $prof)
+(admit-step dk/reg-mod     $m)
+(admit-step dk/require     $m)
+(admit-step dk/decl        $m $c $kind $vis $T)
+(admit-step dk/def         $m $c $vis $T $t)
+(admit-step dk/thm         $m $c $vis $T $t)
+(admit-step dk/def-infer   $m $c $vis $t)
+(admit-step dk/thm-infer   $m $c $vis $t)
+(admit-step dk/rule        $m (rdef $pc (sp $h $ps) $rhs))
+(admit-step dk/begin-rules $m $group)
+(admit-step dk/step-rule   $tok)
+(admit-step dk/end-rules   $tok)
+(admit-step dk/assert-ty   $m $t $T)
+(admit-step dk/assert-eq   $m $t $u)
+(admit-step dk/assert-neq  $m $t $u)
+(admit-step dk/infer       $m $t)
+
+; =============================================================================
+; Part 5. [HELPERS] Traversals, Substitution & Tag Guards
+;         (Pure structural boilerplate; ctx-lookup is retired into family G;
+;         pvars-bound, pv-absent and subst-pv collapse under traverse once lowered.)
+; =============================================================================
+
+;; 5a. Total pattern-variable environment lookup (unification/matching data map)
+(infer pv/nil      --- (lookup-pv cnil $k none))
+(infer pv/hit      --- (lookup-pv (cbind $k $v $rest) $k (some $v)))
+(infer pv/skip     (check (/= $k $j)) (lookup-pv $rest $k $res)
+                   --- (lookup-pv (cbind $j $v $rest) $k $res))
+
+;; 5c. List utilities
+(infer app-l/nil   --- (append-list nil $ys $ys))
+(infer app-l/cons  (append-list $xs $ys $zs) --- (append-list (cons $x $xs) $ys (cons $x $zs)))
+
+(infer zip/nil     --- (zip-eqs nil nil $acc $acc))
+(infer zip/cons    (zip-eqs $xs $ys (cons (eqn $x $y) $acc) $out)
+                   --- (zip-eqs (cons $x $xs) (cons $y $ys) $acc $out))
+
+(infer sl/nn       --- (same-len nil nil tt))
+(infer sl/cn       --- (same-len (cons $x $xs) nil ff))
+(infer sl/nc       --- (same-len nil (cons $y $ys) ff))
+(infer sl/cc       (same-len $xs $ys $r) --- (same-len (cons $x $xs) (cons $y $ys) $r))
+
+;; 5d. Synthesizing-term classifier (excludes Lam and ULam, handled by chk/lam, chk/ulam)
+(infer ist/srt     --- (is-synth-term (Srt $s)))
+(infer ist/const   --- (is-synth-term (Const $m $c)))
+(infer ist/pi      --- (is-synth-term (Pi $A (x. ($B x)))))
+(infer ist/app     --- (is-synth-term (App $f $u)))
+(infer ist/fv      --- (is-synth-term (fv $x)))
+(infer ist/pvar    --- (is-synth-term (PVar $k)))
+
+;; 5d. Signature traversals: pvars-bound (uses family G), pv-absent, subst-pv
+(infer pvb/srt     --- (pvars-bound (Srt $s)))
+(infer pvb/const   --- (pvars-bound (Const $m $c)))
+(infer pvb/fv      --- (pvars-bound (fv $x)))
+(infer pvb/pvar    (var-ty (PVar $k) $_) --- (pvars-bound (PVar $k)))
+(infer pvb/app     (pvars-bound $f) (pvars-bound $u) --- (pvars-bound (App $f $u)))
+(infer pvb/pi      (pvars-bound $A) (fresh $x (pvars-bound ($B $x)))
+                   --- (pvars-bound (Pi $A (x. ($B x)))))
+(infer pvb/lam     (pvars-bound $A) (fresh $x (pvars-bound ($b $x)))
+                   --- (pvars-bound (Lam $A (x. ($b x)))))
+(infer pvb/ulam    (fresh $x (pvars-bound ($b $x)))
+                   --- (pvars-bound (ULam (x. ($b x)))))
+
+(infer nocc/srt    --- (pv-absent $k (Srt $s)))
+(infer nocc/const  --- (pv-absent $k (Const $m $c)))
+(infer nocc/fv     --- (pv-absent $k (fv $x)))
+(infer nocc/pvar   (check (/= $k $j)) --- (pv-absent $k (PVar $j)))
+(infer nocc/app    (pv-absent $k $f) (pv-absent $k $u) --- (pv-absent $k (App $f $u)))
+(infer nocc/pi     (pv-absent $k $A) (fresh $x (pv-absent $k ($B $x)))
+                   --- (pv-absent $k (Pi $A (x. ($B x)))))
+(infer nocc/lam    (pv-absent $k $A) (fresh $x (pv-absent $k ($b $x)))
+                   --- (pv-absent $k (Lam $A (x. ($b x)))))
+(infer nocc/ulam   (fresh $x (pv-absent $k ($b $x)))
+                   --- (pv-absent $k (ULam (x. ($b x)))))
+
+(infer spv/srt     --- (subst-pv $sig (Srt $s) (Srt $s)))
+(infer spv/const   --- (subst-pv $sig (Const $m $c) (Const $m $c)))
+(infer spv/fv      --- (subst-pv $sig (fv $x) (fv $x)))
+(infer spv/pv-hit  (lookup-pv $sig $k (some $v)) --- (subst-pv $sig (PVar $k) $v))
+(infer spv/pv-miss (lookup-pv $sig $k none)      --- (subst-pv $sig (PVar $k) (PVar $k)))
+(infer spv/app     (subst-pv $sig $f $f2) (subst-pv $sig $u $u2)
+                   --- (subst-pv $sig (App $f $u) (App $f2 $u2)))
+(infer spv/pi      (subst-pv $sig $A $A2)
+                   (fresh $x (subst-pv $sig ($B $x) ($B2 $x)))
+                   --- (subst-pv $sig (Pi $A (x. ($B x))) (Pi $A2 (x. ($B2 x)))))
+(infer spv/lam     (subst-pv $sig $A $A2)
+                   (fresh $x (subst-pv $sig ($b $x) ($b2 $x)))
+                   --- (subst-pv $sig (Lam $A (x. ($b x))) (Lam $A2 (x. ($b2 x)))))
+(infer spv/ulam    (fresh $x (subst-pv $sig ($b $x) ($b2 $x)))
+                   --- (subst-pv $sig (ULam (x. ($b x))) (ULam (x. ($b2 x)))))
+(infer spv/plam    (fresh $x (subst-pv $sig ($p $x) ($p2 $x)))
+                   --- (subst-pv $sig (PatLam (x. ($p x))) (PatLam (x. ($p2 x)))))
+
+;; 5f. Idempotent iterated substitution (refuses if chain exceeds fuel 16)
+(infer asub/nil    --- (apply-sub cnil $t $t))
+(infer asub/go     (asub-fuel (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs (fs fz))))))))))))))))
+                              (cbind $k $v $rest) $t $out)
+                   --- (apply-sub (cbind $k $v $rest) $t $out))
+(infer asub/same   (subst-pv $sub $t $t) --- (asub-fuel (fs $n) $sub $t $t))
+(infer asub/step   (subst-pv $sub $t $t1) (check (/= $t $t1))
+                   (asub-fuel $n $sub $t1 $out)
+                   --- (asub-fuel (fs $n) $sub $t $out))
+
+(infer asc/nil     --- (apply-sub-ctx $sub cnil cnil))
+(infer asc/cons    (apply-sub $sub $T $T2) (apply-sub-ctx $sub $rest $rest2)
+                   --- (apply-sub-ctx $sub (cbind $x $T $rest) (cbind $x $T2 $rest2)))
+
+(infer ase/nil     --- (apply-sub-eqs $sub nil nil))
+(infer ase/cons    (apply-sub $sub $l $l2) (apply-sub $sub $r $r2)
+                   (apply-sub-eqs $sub $rest $rest2)
+                   --- (apply-sub-eqs $sub (cons (eqn $l $r) $rest) (cons (eqn $l2 $r2) $rest2)))
+
+;; 5g. Disjointness tag classifiers for obligation solver (monotone set mode)
+(infer inp/srt     --- (is-not-pvar (Srt $s)))
+(infer inp/const   --- (is-not-pvar (Const $m $c)))
+(infer inp/pi      --- (is-not-pvar (Pi $A (x. ($B x)))))
+(infer inp/lam     --- (is-not-pvar (Lam $A (x. ($b x)))))
+(infer inp/ulam    --- (is-not-pvar (ULam (x. ($b x)))))
+(infer inp/app     --- (is-not-pvar (App $f $u)))
+(infer inp/fv      --- (is-not-pvar (fv $x)))
+
+(infer ics/c       --- (is-const-sp (Const $m $c)))
+(infer ics/a       (split-spine (App $f $u) nil (sp (Const $m $c) $as))
+                   --- (is-const-sp (App $f $u)))
+
+(infer incp/srt    --- (is-non-const-non-pv (Srt $s)))
+(infer incp/pi     --- (is-non-const-non-pv (Pi $A (x. ($B x)))))
+(infer incp/lam    --- (is-non-const-non-pv (Lam $A (x. ($b x)))))
+(infer incp/ulam   --- (is-non-const-non-pv (ULam (x. ($b x)))))
+(infer incp/fv     --- (is-non-const-non-pv (fv $x)))
+
+(infer ipa/a       (split-spine (App $f $u) nil (sp (PVar $k) $as))
+                   --- (is-pvar-app (App $f $u)))
+(infer inpa/srt    --- (is-not-pvar-app (Srt $s)))
+(infer inpa/const  --- (is-not-pvar-app (Const $m $c)))
+(infer inpa/pi     --- (is-not-pvar-app (Pi $A (x. ($B x)))))
+(infer inpa/lam    --- (is-not-pvar-app (Lam $A (x. ($b x)))))
+(infer inpa/ulam   --- (is-not-pvar-app (ULam (x. ($b x)))))
+(infer inpa/fv     --- (is-not-pvar-app (fv $x)))
+(infer inpa/ac     (split-spine (App $f $u) nil (sp (Const $m $c) $as))
+                   --- (is-not-pvar-app (App $f $u)))
+
+; =============================================================================
+; Part 6. [TEMP-STRAT] Temporary Hand-Written Strategy Provider
+;         NOT part of the object logic: implements WeakHead reduction and total
+;         boolean lazy conversion modulo Beta, BetaU, Delta & dynamic per-head
+;         (sym-rules (Const $m $c) $rs) store rows.
+;         Uses explicit total m-ok/m-no, rw-hit/rw-miss, tt/ff so compiled C11
+;         and monotone set-mode tcalc/reference compute the exact same result.
+; =============================================================================
+
+;; 6a. Spine decomposition, rebuilding & prefix splitting
+(infer sp/app      (split-spine $f (cons $u $acc) $out)
+                   --- (split-spine (App $f $u) $acc $out))
+(infer sp/srt      --- (split-spine (Srt $s) $acc (sp (Srt $s) $acc)))
+(infer sp/const    --- (split-spine (Const $m $c) $acc (sp (Const $m $c) $acc)))
+(infer sp/pi       --- (split-spine (Pi $A (x. ($B x))) $acc (sp (Pi $A (x. ($B x))) $acc)))
+(infer sp/lam      --- (split-spine (Lam $A (x. ($b x))) $acc (sp (Lam $A (x. ($b x))) $acc)))
+(infer sp/ulam     --- (split-spine (ULam (x. ($b x))) $acc (sp (ULam (x. ($b x))) $acc)))
+(infer sp/pvar     --- (split-spine (PVar $k) $acc (sp (PVar $k) $acc)))
+(infer sp/plam     --- (split-spine (PatLam (x. ($p x))) $acc (sp (PatLam (x. ($p x))) $acc)))
+(infer sp/fv       --- (split-spine (fv $x) $acc (sp (fv $x) $acc)))
+
+(infer rb/nil      --- (rebuild $h nil $h))
+(infer rb/cons     (rebuild (App $h $u) $us $out)
+                   --- (rebuild $h (cons $u $us) $out))
+
+(infer pfx/nil     --- (split-pfx nil $xs (pfx-ok nil $xs)))
+(infer pfx/short   --- (split-pfx (cons $p $ps) nil pfx-no))
+(infer pfx/ok      (split-pfx $ps $xs (pfx-ok $pre $tail))
+                   --- (split-pfx (cons $p $ps) (cons $x $xs) (pfx-ok (cons $x $pre) $tail)))
+(infer pfx/no      (split-pfx $ps $xs pfx-no)
+                   --- (split-pfx (cons $p $ps) (cons $x $xs) pfx-no))
+
+;; 6b. Non-linear pattern matching modulo conv-b
+(infer mp/pv-new   (lookup-pv $sig $k none)
+                   --- (match-pat $sig (PVar $k) $t (m-ok (cbind $k $t $sig))))
+(infer mp/pv-eq    (lookup-pv $sig $k (some $prev)) (conv-b $prev $t tt)
+                   --- (match-pat $sig (PVar $k) $t (m-ok $sig)))
+(infer mp/pv-neq   (lookup-pv $sig $k (some $prev)) (conv-b $prev $t ff)
+                   --- (match-pat $sig (PVar $k) $t m-no))
+
+(infer mp/const-hit (whnf $t $tw) (split-spine $tw nil (sp (Const $m $c) nil))
+                    --- (match-pat $sig (Const $m $c) $t (m-ok $sig)))
+(infer mp/const-ar  (whnf $t $tw) (split-spine $tw nil (sp (Const $m $c) (cons $u $us)))
+                    --- (match-pat $sig (Const $m $c) $t m-no))
+(infer mp/const-hd  (whnf $t $tw) (split-spine $tw nil (sp $h $args))
+                    (check (/= $h (Const $m $c)))
+                    --- (match-pat $sig (Const $m $c) $t m-no))
+
+(infer mp/app-ok    (split-spine (App $pf $pu) nil (sp (Const $m $c) $ps))
+                    (whnf $t $tw) (split-spine $tw nil (sp (Const $m $c) $args))
+                    (match-pats $sig $ps $args $res)
+                    --- (match-pat $sig (App $pf $pu) $t $res))
+(infer mp/app-hd    (split-spine (App $pf $pu) nil (sp (Const $m $c) $ps))
+                    (whnf $t $tw) (split-spine $tw nil (sp $h $args))
+                    (check (/= $h (Const $m $c)))
+                    --- (match-pat $sig (App $pf $pu) $t m-no))
+
+(infer mps/nil     --- (match-pats $sig nil nil (m-ok $sig)))
+(infer mps/len1    --- (match-pats $sig (cons $p $ps) nil m-no))
+(infer mps/len2    --- (match-pats $sig nil (cons $x $xs) m-no))
+(infer mps/step-ok (match-pat $sig $p $x (m-ok $s1)) (match-pats $s1 $ps $xs $res)
+                   --- (match-pats $sig (cons $p $ps) (cons $x $xs) $res))
+(infer mps/step-no (match-pat $sig $p $x m-no)
+                   --- (match-pats $sig (cons $p $ps) (cons $x $xs) m-no))
+
+;; 6c. Ordered dispatch over a head constant's sym-rules store row
+(infer tr/nil      --- (try-rules nil $args rw-miss))
+(infer tr/short    (split-pfx $ps $args pfx-no) (try-rules $rs $args $out)
+                   --- (try-rules (cons (rdef $pc (sp $h $ps) $rhs) $rs) $args $out))
+(infer tr/hit      (split-pfx $ps $args (pfx-ok $pre $tail))
+                   (match-pats cnil $ps $pre (m-ok $sig))
+                   (subst-pv $sig $rhs $rhs2)
+                   --- (try-rules (cons (rdef $pc (sp $h $ps) $rhs) $rs) $args (rw-hit $rhs2 $tail)))
+(infer tr/miss     (split-pfx $ps $args (pfx-ok $pre $tail))
+                   (match-pats cnil $ps $pre m-no)
+                   (try-rules $rs $args $out)
+                   --- (try-rules (cons (rdef $pc (sp $h $ps) $rhs) $rs) $args $out))
+
+;; 6d. Weak-head normalization reading per-head store rows directly (O(1) lookup)
+(infer whnf/root   (split-spine $t nil (sp $h $args))
+                   (whnf-sp $h $args $out)
+                   --- (whnf $t $out))
+
+(infer wsp/app     (split-spine (App $f $u) $args (sp $h $all))
+                   (whnf-sp $h $all $out)
+                   --- (whnf-sp (App $f $u) $args $out))
+(infer wsp/beta-l  (whnf-sp ($b $u) $rest $out)
+                   --- (whnf-sp (Lam $A (x. ($b x))) (cons $u $rest) $out))
+(infer wsp/beta-u  (whnf-sp ($b $u) $rest $out)
+                   --- (whnf-sp (ULam (x. ($b x))) (cons $u $rest) $out))
+(infer wsp/lam-v   --- (whnf-sp (Lam $A (x. ($b x))) nil (Lam $A (x. ($b x)))))
+(infer wsp/ulam-v  --- (whnf-sp (ULam (x. ($b x))) nil (ULam (x. ($b x)))))
+(infer wsp/srt     (rebuild (Srt $s) $args $out)
+                   --- (whnf-sp (Srt $s) $args $out))
+(infer wsp/pi      (rebuild (Pi $A (x. ($B x))) $args $out)
+                   --- (whnf-sp (Pi $A (x. ($B x))) $args $out))
+(infer wsp/fv      (rebuild (fv $x) $args $out)
+                   --- (whnf-sp (fv $x) $args $out))
+(infer wsp/pvar    (rebuild (PVar $k) $args $out)
+                   --- (whnf-sp (PVar $k) $args $out))
+(infer wsp/plam    (rebuild (PatLam (x. ($p x))) $args $out)
+                   --- (whnf-sp (PatLam (x. ($p x))) $args $out))
+(infer wsp/delta   (sym-def (Const $m $c) (some $body))
+                   (whnf-sp $body $args $out)
+                   --- (whnf-sp (Const $m $c) $args $out))
+(infer wsp/rw-nil  (sym-def (Const $m $c) none)
+                   (sym-rules (Const $m $c) nil)
+                   (rebuild (Const $m $c) $args $out)
+                   --- (whnf-sp (Const $m $c) $args $out))
+(infer wsp/rw-hit  (sym-def (Const $m $c) none)
+                   (sym-rules (Const $m $c) (cons $r $rs))
+                   (try-rules (cons $r $rs) $args (rw-hit $rhs2 $tail))
+                   (whnf-sp $rhs2 $tail $out)
+                   --- (whnf-sp (Const $m $c) $args $out))
+(infer wsp/rw-miss (sym-def (Const $m $c) none)
+                   (sym-rules (Const $m $c) (cons $r $rs))
+                   (try-rules (cons $r $rs) $args rw-miss)
+                   (rebuild (Const $m $c) $args $out)
+                   --- (whnf-sp (Const $m $c) $args $out))
+
+;; 6e. Boolean lazy conversion (sound same-head congruence before delta/rules;
+;;     explicit data-dependency gating keeps monotone set-mode lazy too!)
+(infer tcb/go        (conv-b $T1 $T2 $tr) (tcb-after $tr $t $u $r)
+                     --- (typed-conv-b $T1 $T2 $t $u $r))
+(infer tcba/ff       --- (tcb-after ff $t $u ff))
+(infer tcba/tt       (conv-b $t $u $r) --- (tcb-after tt $t $u $r))
+
+(infer cb/refl       --- (conv-b $a $a tt))
+(infer cb/app        (check (/= (App $f1 $u1) (App $f2 $u2)))
+                     (split-spine (App $f1 $u1) nil (sp $h1 $as1))
+                     (split-spine (App $f2 $u2) nil (sp $h2 $as2))
+                     (same-const $h1 $h2 $sc)
+                     (cb-after-hd $sc $as1 $as2 (App $f1 $u1) (App $f2 $u2) $res)
+                     --- (conv-b (App $f1 $u1) (App $f2 $u2) $res))
+(infer cbh/tt        (same-len $as1 $as2 $sl)
+                     (cb-after-len $sl $as1 $as2 $a $b $res)
+                     --- (cb-after-hd tt $as1 $as2 $a $b $res))
+(infer cbh/ff        (whnf $a $w1) (whnf $b $w2) (conv-whnf $w1 $w2 $res)
+                     --- (cb-after-hd ff $as1 $as2 $a $b $res))
+(infer cbl/tt        (conv-list $as1 $as2 $cr)
+                     (cb-after-cong $cr $a $b $res)
+                     --- (cb-after-len tt $as1 $as2 $a $b $res))
+(infer cbl/ff        (whnf $a $w1) (whnf $b $w2) (conv-whnf $w1 $w2 $res)
+                     --- (cb-after-len ff $as1 $as2 $a $b $res))
+(infer cbc/tt        --- (cb-after-cong tt $a $b tt))
+(infer cbc/ff        (whnf $a $w1) (whnf $b $w2) (conv-whnf $w1 $w2 $res)
+                     --- (cb-after-cong ff $a $b $res))
+(infer cb/non-app-l  (check (/= $a $b)) (is-non-app-b $a $na)
+                     (cb-force-na $na $a $b $res)
+                     --- (conv-b $a $b $res))
+(infer cb/non-app-r  (check (/= (App $f $u) $b)) (is-non-app-b $b $nb)
+                     (cb-force-na $nb (App $f $u) $b $res)
+                     --- (conv-b (App $f $u) $b $res))
+(infer cbfn/go       (whnf $a $w1) (whnf $b $w2) (conv-whnf $w1 $w2 $res)
+                     --- (cb-force-na tt $a $b $res))
+
+(infer sc/const    --- (same-const (Const $m $c) (Const $m $c) tt))
+(infer sc/diff     (check (/= $h1 $h2)) --- (same-const $h1 $h2 ff))
+(infer sc/srt      --- (same-const (Srt $s) (Srt $s) ff))
+(infer sc/pi       --- (same-const (Pi $A (x. ($B x))) (Pi $A (x. ($B x))) ff))
+(infer sc/lam      --- (same-const (Lam $A (x. ($b x))) (Lam $A (x. ($b x))) ff))
+(infer sc/ulam     --- (same-const (ULam (x. ($b x))) (ULam (x. ($b x))) ff))
+(infer sc/fv       --- (same-const (fv $x) (fv $x) ff))
+(infer sc/pvar     --- (same-const (PVar $k) (PVar $k) ff))
+(infer sc/plam     --- (same-const (PatLam (x. ($p x))) (PatLam (x. ($p x))) ff))
+
+(infer ina/srt     --- (is-non-app-b (Srt $s) tt))
+(infer ina/const   --- (is-non-app-b (Const $m $c) tt))
+(infer ina/pi      --- (is-non-app-b (Pi $A (x. ($B x))) tt))
+(infer ina/lam     --- (is-non-app-b (Lam $A (x. ($b x))) tt))
+(infer ina/ulam    --- (is-non-app-b (ULam (x. ($b x))) tt))
+(infer ina/fv      --- (is-non-app-b (fv $x) tt))
+(infer ina/pvar    --- (is-non-app-b (PVar $k) tt))
+(infer ina/plam    --- (is-non-app-b (PatLam (x. ($p x))) tt))
+(infer ina/app     --- (is-non-app-b (App $f $u) ff))
+
+(infer cw/refl     --- (conv-whnf $a $a tt))
+(infer cw/app-tt   (check (/= (App $f1 $u1) (App $f2 $u2)))
+                   (conv-whnf $f1 $f2 tt) (conv-b $u1 $u2 $r)
+                   --- (conv-whnf (App $f1 $u1) (App $f2 $u2) $r))
+(infer cw/app-ff   (check (/= (App $f1 $u1) (App $f2 $u2)))
+                   (conv-whnf $f1 $f2 ff)
+                   --- (conv-whnf (App $f1 $u1) (App $f2 $u2) ff))
+(infer cw/pi-tt    (check (/= (Pi $A1 (x. ($B1 x))) (Pi $A2 (x. ($B2 x)))))
+                   (conv-b $A1 $A2 tt)
+                   (fresh $x (conv-b ($B1 $x) ($B2 $x) $r))
+                   --- (conv-whnf (Pi $A1 (x. ($B1 x))) (Pi $A2 (x. ($B2 x))) $r))
+(infer cw/pi-ff    (check (/= (Pi $A1 (x. ($B1 x))) (Pi $A2 (x. ($B2 x)))))
+                   (conv-b $A1 $A2 ff)
+                   --- (conv-whnf (Pi $A1 (x. ($B1 x))) (Pi $A2 (x. ($B2 x))) ff))
+;; Lambda bodies compare ignoring domain annotations (domains checked at typing)
+(infer cw/lam-ll   (check (/= (Lam $A1 (x. ($b1 x))) (Lam $A2 (x. ($b2 x)))))
+                   (fresh $x (conv-b ($b1 $x) ($b2 $x) $r))
+                   --- (conv-whnf (Lam $A1 (x. ($b1 x))) (Lam $A2 (x. ($b2 x))) $r))
+(infer cw/lam-lu   (fresh $x (conv-b ($b1 $x) ($b2 $x) $r))
+                   --- (conv-whnf (Lam $A1 (x. ($b1 x))) (ULam (x. ($b2 x))) $r))
+(infer cw/lam-ul   (fresh $x (conv-b ($b1 $x) ($b2 $x) $r))
+                   --- (conv-whnf (ULam (x. ($b1 x))) (Lam $A2 (x. ($b2 x))) $r))
+(infer cw/lam-uu   (check (/= (ULam (x. ($b1 x))) (ULam (x. ($b2 x)))))
+                   (fresh $x (conv-b ($b1 $x) ($b2 $x) $r))
+                   --- (conv-whnf (ULam (x. ($b1 x))) (ULam (x. ($b2 x))) $r))
+(infer cw/clash    (whnf-clash $a $b) --- (conv-whnf $a $b ff))
+
+(infer wc/tag      (tm-tag $a $ta) (tm-tag $b $tb) (check (/= $ta $tb))
+                   --- (whnf-clash $a $b))
+(infer wc/srt      (check (/= $s1 $s2)) --- (whnf-clash (Srt $s1) (Srt $s2)))
+(infer wc/const    (check (/= (Const $m1 $c1) (Const $m2 $c2)))
+                   --- (whnf-clash (Const $m1 $c1) (Const $m2 $c2)))
+(infer wc/fv       (check (/= $x $y)) --- (whnf-clash (fv $x) (fv $y)))
+(infer wc/pvar     (check (/= $k1 $k2)) --- (whnf-clash (PVar $k1) (PVar $k2)))
+
+(infer tag/srt     --- (tm-tag (Srt $s) t-srt))
+(infer tag/const   --- (tm-tag (Const $m $c) t-const))
+(infer tag/pi      --- (tm-tag (Pi $A (x. ($B x))) t-pi))
+(infer tag/lam     --- (tm-tag (Lam $A (x. ($b x))) t-lam))
+(infer tag/ulam    --- (tm-tag (ULam (x. ($b x))) t-lam))
+(infer tag/app     --- (tm-tag (App $f $u) t-app))
+(infer tag/fv      --- (tm-tag (fv $x) t-fv))
+(infer tag/pvar    --- (tm-tag (PVar $k) t-pvar))
+(infer tag/plam    --- (tm-tag (PatLam (x. ($p x))) t-plam))
+
+(infer cl/nil      --- (conv-list nil nil tt))
+(infer cl/len1     --- (conv-list (cons $x $xs) nil ff))
+(infer cl/len2     --- (conv-list nil (cons $y $ys) ff))
+(infer cl/tt       (conv-b $x $y tt) (conv-list $xs $ys $r)
+                   --- (conv-list (cons $x $xs) (cons $y $ys) $r))
+(infer cl/ff       (conv-b $x $y ff)
+                   --- (conv-list (cons $x $xs) (cons $y $ys) ff))
+
+;; 6f. Conversion extended with symmetric scoped LHS equations in family E
+;;     (when E is empty, has-e has 0 answers so congruence exits in O(1);
+;;     closed conv-b and whnf reset (G E HasE M) so epoch memos stay warm)
+(infer ec/conv     (reset (G E HasE M) (conv-b $a $b tt)) --- (econv $a $b))
+(infer ec/hyp      (has-e unit)
+                   (reset (G E HasE M) (conv-b $a $b ff))
+                   (eq-hyp unit (eqn $l $r))
+                   (reset (G E HasE M) (conv-b $a $l tt))
+                   (reset (G E HasE M) (conv-b $b $r tt))
+                   --- (econv $a $b))
+(infer ec/app      (has-e unit)
+                   (reset (G E HasE M) (conv-b $a $b ff))
+                   (reset (G E HasE M) (whnf $a (App $f1 $u1)))
+                   (reset (G E HasE M) (whnf $b (App $f2 $u2)))
+                   (econv $f1 $f2) (econv $u1 $u2)
+                   --- (econv $a $b))
+(infer ec/pi       (has-e unit)
+                   (reset (G E HasE M) (conv-b $a $b ff))
+                   (reset (G E HasE M) (whnf $a (Pi $A1 (x. ($B1 x)))))
+                   (reset (G E HasE M) (whnf $b (Pi $A2 (x. ($B2 x)))))
+                   (econv $A1 $A2)
+                   (fresh $x (econv ($B1 $x) ($B2 $x)))
+                   --- (econv $a $b))
+(infer ec/lam      (has-e unit)
+                   (reset (G E HasE M) (conv-b $a $b ff))
+                   (reset (G E HasE M) (whnf $a (Lam $A1 (x. ($bd1 x)))))
+                   (reset (G E HasE M) (whnf $b (Lam $A2 (x. ($bd2 x)))))
+                   (fresh $x (econv ($bd1 $x) ($bd2 $x)))
+                   --- (econv $a $b))
+
+; =============================================================================
+; Part 7. [DECLS] Modes, Selective Memoization & Store Declarations
+;         (SEPARATE from the logic: changing memoization alters performance
+;         only, never derivability.)
+; =============================================================================
+
+;; Target strategy (currently served by Part 6; declared here as documentation
+;; until tcalc_paper supports dynamic rule-table lookup and boolean lazy compare):
+;;   (strategy WeakHeadMod
+;;     (kind weak-head) (sort Tm) (values Srt Pi Lam ULam) (stuck fv Const PVar)
+;;     (focus (App 0)) (reduce Beta BetaU) (unfold Delta) (dynamic sym-rules))
+
+;; Context family modes (G = var-ty, E = eq-hyp, HasE = has-e, M = cur-mod)
+(mode var-ty              (in $x) (out $T))
+(mode cur-mod             (in $u) (out $m))
+(mode eq-hyp              (in $u) (out $e))
+(mode has-e               (in $u))
+
+;; Logic modes (target :match-via whnf on infer-ty's output)
+(mode sort-axiom          (in $s) (out $t))
+(mode prod-rule           (in $p $s1 $s2) (out $s3))
+(mode visible             (in $c))
+(mode head-inj            (in $c) (out $b))
+(mode head-definable      (in $c))
+
+(mode infer-sort          (in $A) (out $s) export)
+(mode infer-lam-body      (in $prof $s1 $t) (out $T))
+(mode infer-ty            (in $t) (out $T) export)
+(mode check-ty            (in $t $T) export)
+
+(mode pat-ok              (in $p))
+(mode pats-ok             (in $ps))
+(mode infer-lhs-sp        (in $G $eqs $T $ps) (out $res))
+(mode check-pat           (in $G $eqs $p $A) (out $res))
+(mode solve-eqs           (in $f $es $sub $raw) (out $res))
+(mode solve-one           (in $f $l $r $es $sub $raw) (out $res))
+(mode check-pctx          (in $sub $pctx))
+(mode in-rule-scope       (in $gs $es $sub $pc $rhs $rhs2 $rlhs2))
+(mode check-rule          (in $r) export)
+(mode check-rule-group    (in $rs) export)
+
+;; Helper modes
+(mode lookup-pv           (in $sig $k) (out $opt))
+(mode append-list         (in $xs $ys) (out $zs))
+(mode zip-eqs             (in $xs $ys $acc) (out $out))
+(mode same-len            (in $xs $ys) (out $r))
+(mode is-synth-term       (in $t))
+(mode pvars-bound         (in $t))
+(mode pv-absent           (in $k $t))
+(mode subst-pv            (in $sig $t) (out $out))
+(mode apply-sub           (in $sub $t) (out $out))
+(mode asub-fuel           (in $n $sub $t) (out $out))
+(mode apply-sub-ctx       (in $sub $G) (out $G2))
+(mode apply-sub-eqs       (in $sub $es) (out $es2))
+(mode is-not-pvar         (in $t))
+(mode is-const-sp         (in $t))
+(mode is-non-const-non-pv (in $t))
+(mode is-pvar-app         (in $t))
+(mode is-not-pvar-app     (in $t))
+
+;; Temporary strategy-provider modes (Part 6)
+(mode split-spine         (in $t $acc) (out $sp))
+(mode rebuild             (in $h $args) (out $out))
+(mode split-pfx           (in $ps $xs) (out $res))
+(mode match-pat           (in $sig $p $t) (out $res))
+(mode match-pats          (in $sig $ps $xs) (out $res))
+(mode try-rules           (in $rs $args) (out $res))
+(mode whnf                (in $t) (out $v) export (memo 2048 epoch))
+(mode whnf-sp             (in $h $args) (out $v))
+(mode conv-b              (in $a $b) (out $r) export (memo 2048 epoch))
+(mode typed-conv-b        (in $T1 $T2 $t $u) (out $r))
+(mode tcb-after           (in $tr $t $u) (out $r))
+(mode cb-after-hd         (in $sc $as1 $as2 $a $b) (out $r))
+(mode cb-after-len        (in $sl $as1 $as2 $a $b) (out $r))
+(mode cb-after-cong       (in $cr $a $b) (out $r))
+(mode conv-whnf           (in $a $b) (out $r))
+(mode conv-list           (in $xs $ys) (out $r))
+(mode same-const          (in $a $b) (out $r))
+(mode is-non-app-b        (in $a) (out $r))
+(mode cb-force-na         (in $flag $a $b) (out $r))
+(mode whnf-clash          (in $a $b))
+(mode tm-tag              (in $t) (out $tag))
+(mode econv               (in $a $b) export)
+
+;; Store tables (per-head sym-rules replaces global assoc list rw-env)
+(store-map profile)
+(store-map loaded-mod)
+(store-map sym-ty)
+(store-map sym-kind)
+(store-map sym-vis)
+(store-map sym-def       epoch-on-take)
+(store-map sym-rules     epoch-on-take)
+(store-map checked-group)
+(store-map last-out)

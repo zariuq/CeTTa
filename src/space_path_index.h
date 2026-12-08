@@ -15,8 +15,7 @@ typedef enum {
     CETTA_SPACE_PATH_NUMBER_KEY,
     /* An ordinary ground term keyed by its structural hash. */
     CETTA_SPACE_PATH_TERM_KEY,
-    /* The bound prefix after the head: a mix of the ids of the first
-     * columns, each a value equal only to itself or a ground term. */
+    /* A projection of rigid columns after the head, mixed in column order. */
     CETTA_SPACE_PATH_PREFIX_KEY,
 } CettaSpacePathKeyKind;
 
@@ -62,12 +61,12 @@ static inline bool space_path_index_leads(const Atom *pattern) {
 bool space_path_index_term_key_admits(const Atom *element);
 
 /* Whether a pattern element is a value a position index keys by itself:
- * a symbol, a string, an integer or a float. */
+ * a symbol, string, truth value, integer or float. */
 static inline bool space_path_index_scalar_key_admits(const Atom *element) {
     return element && (element->kind == ATOM_SYMBOL ||
         (element->kind == ATOM_GROUNDED &&
          (element->ground.gkind == GV_INT || element->ground.gkind == GV_FLOAT ||
-          element->ground.gkind == GV_STRING)));
+          element->ground.gkind == GV_STRING || element->ground.gkind == GV_BOOL)));
 }
 
 /* A scalar prefix needs no second access path. Keep this admission test a
@@ -150,6 +149,42 @@ void space_path_index_rent(Space *space, CettaCount occurrence_count);
  * the Space keeps no such index. */
 bool space_path_index_lead_candidates(Space *space, Atom *pattern, bool build,
                                       CettaIndex **out, CettaIndex *count);
+typedef struct {
+    SymbolId head;
+    CettaExprLen length;
+    CettaExprIndex column;
+    Atom *key;
+    CettaIndex ceiling;
+} CettaSpacePostingRead;
+
+typedef struct {
+    uint64_t placement, key;
+    SymbolId head;
+    CettaExprLen length;
+    CettaExprIndex column;
+    CettaSpacePathKeyKind kind;
+    CettaIndex ceiling;
+    /* A lower-bound search for the ceiling. At equality the two bounds
+     * give the number of readable occurrences. */
+    CettaCount lower, upper, next;
+} CettaSpacePostingCursor;
+
+typedef enum {
+    CETTA_SPACE_POSTING_ITEM,
+    CETTA_SPACE_POSTING_END,
+    CETTA_SPACE_POSTING_STALE,
+} CettaSpacePostingStep;
+
+/* Find a prepared closed posting. A cursor keeps coordinates and the index
+ * placement, with no borrowed pointer into the index directory. */
+bool space_path_index_posting_open(Space *space, const CettaSpacePostingRead *read,
+    CettaSpacePostingCursor *cursor);
+/* Perform one lower-bound comparison. False if the placement was replaced. */
+bool space_path_index_posting_clip(Space *space, CettaSpacePostingCursor *cursor);
+/* Read one slot after clipping. The caller separately checks its capture. */
+CettaSpacePostingStep space_path_index_posting_next(Space *space,
+    CettaSpacePostingCursor *cursor, CettaIndex *out);
+
 /* The occurrences of a pattern's head whose first columns hold the pattern's bound
  * prefix (symbols, integers, strings, truth values, ground terms of
  * symbols), with the occurrences open there: a hash probe of the index kept for
@@ -160,6 +195,28 @@ bool space_path_index_lead_candidates(Space *space, Atom *pattern, bool build,
  * a few: those the trie descends by their shape. */
 bool space_path_index_prefix_candidates(Space *space, Atom *pattern, bool build,
                                         CettaIndex **out, CettaIndex *count);
+/* Prepare an ordinary matching index on increasing, noncontiguous child
+ * positions after the head. Prefixes use the existing automatic selection.
+ * This is a hint. Later reads use the normal matcher if the index is evicted
+ * or a query has a different shape. */
+bool space_path_index_prepare_projection(Space *space, const CettaExprIndex *columns,
+                                         size_t count);
+/* Extend a resident posting with one bound column that rejected candidates.
+ * The full bound mask remains the fallback when the smaller refinement
+ * cannot be served by a compound index. */
+uint32_t space_path_index_projection_refine(Space *space, const Atom *pattern,
+                                            uint32_t bound, uint32_t rejected);
+typedef struct CettaSpaceProjectionBuild CettaSpaceProjectionBuild;
+/* Start building the same index before adding it to the shared directory.
+ * A resident index, or an ineligible request, leaves no pending build. */
+CettaSpaceProjectionBuild *space_path_index_projection_build_open(
+    Space *space, const CettaExprIndex *columns, size_t count);
+/* Spend one unit per source occurrence and one to finish or discard.
+ * A write to the captured revision cancels the build. When finished, the
+ * builder is freed and PENDING is cleared. */
+uint64_t space_path_index_projection_build_advance(
+    Space *space, CettaSpaceProjectionBuild **pending, uint64_t allowance);
+void space_path_index_projection_build_free(CettaSpaceProjectionBuild *build);
 /* space_path_index_prefix_candidates, building the index, for a flat
  * pattern given by ids: headed by the symbol HEAD, and each of COLUMNS[1]
  * to COLUMNS[LEN - 1] a value's id, a symbol, an integer, a string or a
@@ -234,11 +291,18 @@ bool space_head_index_open(Space *space, const Atom *pattern,
 /* Retain this index only under a pinned occurrence view. No occurrences are lent
  * here; first construction builds the Space's shared head projection. */
 CettaSpaceHeadIndex *space_head_index_prepare(Space *space);
+/* Open the head and arity postings at the first slot of a pinned read.
+ * The view's marks and ceiling govern which candidates are visible. */
+void space_head_index_open_captured(CettaSpaceHeadIndex *index, SymbolId head,
+    CettaExprLen length, CettaIndex first, CettaSpaceHeadCursor *cursor);
 /* Candidates for exact syntactic heads at every arity, including bare
  * symbols. Uncertain carriers are included for the caller's exact filter.
  * The returned raw slot coordinates are sorted and occurrence-preserving. */
 bool space_head_index_select_heads(const CettaSpaceHeadIndex *index,
     const SymbolId *heads, size_t count, CettaIndex ceiling,
+    CettaIndex **occurrences_out, CettaCount *count_out);
+bool space_head_index_select_heads_from(const CettaSpaceHeadIndex *index,
+    const SymbolId *heads, size_t count, CettaIndex first, CettaIndex ceiling,
     CettaIndex **occurrences_out, CettaCount *count_out);
 /* The cursor's next occurrence below `ceiling` that `marks` (a bitmap over
  * [0, mark_occurrences), NULL when none) does not mark; false at the end. */

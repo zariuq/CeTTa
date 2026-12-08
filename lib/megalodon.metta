@@ -329,6 +329,13 @@
 (= (mg:convertible-bounded $theory $context $left $right $limit)
    (function (chain (eval (__cetta_lib_megalodon_convertible-bounded $theory $context $left $right $limit)) $result (return $result))))
 
+; Observe conversion from a checked closed theorem to a formed claim.
+(: mg:conversion-trace (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom))
+(: __cetta_lib_megalodon_conversion-trace (-> Atom Atom Atom Atom Atom Atom))
+(= (mg:conversion-trace $theory $compiler $theorem $claim $limit)
+   (function (chain (eval (__cetta_lib_megalodon_conversion-trace $theory $compiler $theorem $claim $limit))
+                    $result (return $result))))
+
 ; The context under a term binder (hypotheses shifted).
 (: mg:term-binder (-> %Undefined% %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_term-binder (-> Atom Atom Atom Atom))
@@ -566,6 +573,12 @@
 (: __cetta_lib_megalodon_try-convertible-bounded (-> Atom Atom Atom Atom Atom Atom))
 (= (mg:try-convertible-bounded $theory $context $left $right $limit)
    (function (chain (eval (__cetta_lib_megalodon_try-convertible-bounded $theory $context $left $right $limit)) $result (return $result))))
+
+(: mg:try-conversion-trace (-> %Undefined% %Undefined% %Undefined% %Undefined% %Undefined% Atom))
+(: __cetta_lib_megalodon_try-conversion-trace (-> Atom Atom Atom Atom Atom Atom))
+(= (mg:try-conversion-trace $theory $compiler $theorem $claim $limit)
+   (function (chain (eval (__cetta_lib_megalodon_try-conversion-trace $theory $compiler $theorem $claim $limit))
+                    $result (return $result))))
 
 (: mg:try-term-binder (-> %Undefined% %Undefined% %Undefined% Atom))
 (: __cetta_lib_megalodon_try-term-binder (-> Atom Atom Atom Atom))

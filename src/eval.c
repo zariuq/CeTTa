@@ -45532,6 +45532,12 @@ typedef struct {
     void *identity_managed_pin;
 } PettaEvalTransactionState;
 
+typedef struct PettaEvalCommitEpochRequest {
+    struct PettaEvalCommitEpochRequest *next;
+    Space *source;
+    CettaWorkCommitEpoch *receipt;
+} PettaEvalCommitEpochRequest;
+
 typedef struct PettaEvalTransaction {
     struct PettaEvalTransaction *parent;
     PettaProgram *program;
@@ -45546,6 +45552,7 @@ typedef struct PettaEvalTransaction {
     PettaEvalTransactionState *states;
     size_t state_len;
     size_t state_cap;
+    PettaEvalCommitEpochRequest *commit_epochs;
     Arena *machine_arena;
     Arena *persistent_arena;
     /* The world channel, held from begin to commit or abandonment:
@@ -46594,6 +46601,14 @@ static void petta_eval_transaction_destroy(
     if (!transaction)
         return;
 
+    while (transaction->commit_epochs) {
+        PettaEvalCommitEpochRequest *request = transaction->commit_epochs;
+        transaction->commit_epochs = request->next;
+        cetta_work_commit_epoch_abandon(request->receipt);
+        cetta_work_commit_epoch_release(request->receipt);
+        free(request);
+    }
+
     for (size_t index = 0u;
          index < transaction->space_len; index++) {
         Space *working = transaction->spaces[index].working;
@@ -47157,6 +47172,9 @@ static bool petta_eval_machine_transaction_commit(
     }
     if (!prepared || !registry_publish_changes(transaction->outer_registry, &transaction->registry,
                                                 registry_values)) {
+        if (transaction->commit_epochs)
+            eval_mark_incomplete(!prepared && !replacements
+                ? CETTA_EVAL_INCOMPLETE_CAPACITY : CETTA_EVAL_INCOMPLETE_HOST_FAILURE);
         for (size_t i = 0; replacements && i < dirty; ++i) space_discard_replacement(&replacements[i]);
         free(replacements);
         free(registry_values);
@@ -47198,6 +47216,9 @@ static bool petta_eval_machine_transaction_commit(
     free(registry_values);
     free(state_values);
     free(state_types);
+    for (PettaEvalCommitEpochRequest *request = transaction->commit_epochs;
+         request; request = request->next)
+        cetta_work_commit_epoch_publish(request->receipt, space_read_token(request->source));
     eval_context->transaction = transaction->parent;
     petta_eval_machine_advance_semantic_authority(eval_context);
     petta_eval_transaction_destroy(transaction);
@@ -50911,6 +50932,25 @@ bool eval_transaction_require_source(Space *view, SpaceReadToken *base) {
         view = e->original;
     }
     return base->instance_id != 0;
+}
+
+CettaWorkCommitEpochRequest eval_transaction_commit_epoch(
+        Space *view, CettaWorkCommitEpoch *receipt) {
+    PettaEvalTransaction *transaction = g_source_guard_transaction;
+    if (!transaction || transaction->parent || !view || !receipt)
+        return CETTA_WORK_COMMIT_EPOCH_SCOPE;
+    PettaEvalTransactionSpace *entry = petta_eval_transaction_space_by_working(transaction, view);
+    if (!entry) entry = petta_eval_transaction_space_by_original(transaction, view);
+    if (!entry || !entry->required_source)
+        return CETTA_WORK_COMMIT_EPOCH_SCOPE;
+    PettaEvalCommitEpochRequest *request = cetta_fallible_malloc(sizeof(*request));
+    if (!request) return CETTA_WORK_COMMIT_EPOCH_CAPACITY;
+    *request = (PettaEvalCommitEpochRequest){
+        .next = transaction->commit_epochs, .source = entry->original, .receipt = receipt,
+    };
+    cetta_work_commit_epoch_retain(receipt);
+    transaction->commit_epochs = request;
+    return CETTA_WORK_COMMIT_EPOCH_REGISTERED;
 }
 
 static bool petta_eval_machine_evaluate_host(
