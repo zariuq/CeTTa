@@ -2,7 +2,8 @@
 ; tcalc is a moving target, a family of transform steps that differ in a few
 ; choices; every answer starts with the interpretation it was computed under.
 ; A program is an expression of its forms as a .tcalc file writes them,
-; ((step one) (token 1) (rule a (take (token $x)) (make (got a $x)))).
+; ((step one) (token 1) (rule a (take (token $x)) (make (got a $x)))),
+; or the same forms as text.
 ; A profile is a string of axis settings, as --profile takes it; "" for none.
 ; A variable in an atom is an unknown of the state; an unknown in an answer is
 ; the variable $uN.  A refusal is an Error with the runner's message.
@@ -34,6 +35,13 @@
 (: __cetta_lib_tcalc_query (-> Atom Atom Atom Atom))
 (= (tcalc:query $program $profile $pattern)
    (function (chain (eval (__cetta_lib_tcalc_query $program $profile $pattern)) $result (return $result))))
+
+; The permutation that puts canonical terms in carrier order. OPEN counts
+; common outer abstractions to open before comparing their bodies.
+(: tcalc:collection-order (-> Atom %Undefined% Atom))
+(: __cetta_lib_tcalc_collection_order (-> Atom Atom Atom))
+(= (tcalc:collection-order $members $open)
+   (function (chain (eval (__cetta_lib_tcalc_collection_order $members $open)) $order (return $order))))
 
 ; Evaluate CALL in SPACE through demand-driven tcalc rules guarded by per-head
 ; version counters, preserving exact MeTTa answer multiplicities and returning

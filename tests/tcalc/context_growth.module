@@ -1,0 +1,14 @@
+import "FullLambda.module" as Lambda
+
+Module ContextGrowth {
+  Theory Initial() {
+    Lambda.FullLambda()
+  }
+  Theory Extended() {
+    Initial()
+    Rewrites {
+      Choice . body:Term |- "App"("Lam"(^.body), "Ok") ~> "Err";
+    }
+  }
+  theory Initial()
+}

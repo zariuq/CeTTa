@@ -169,8 +169,8 @@ static void skip_space(Reader *r) {
 
 /* Longest first where one spelling begins another. */
 static const char *const rho_punctuation[] = {
-    "<<-", "<-", "<=", "<", "==", "!=", "!!", "!?", "?!", "!", "(", ")", "{", "}", "[", "]",
-    ",", "|", "&", ";", "@", "=", "*", NULL};
+    "<<-", "<-", "<=", "<", "==", "!=", "!", "(", ")", "{", "}", "[", "]",
+    ",", "|", "&", ";", "@", "=", NULL};
 static const char *const chr_punctuation[] = {
     "<=>", "==>", "\\==", "==", "=<", "=", "<", "\\+", "\\", ":-", "@", "|", ",", ".", "(", ")", "[", "]", NULL};
 
@@ -615,27 +615,11 @@ static bool process_one(Reader *r, Par *into) {
     }
     if (is_word(r, "for")) return receive_for(r, into);
     if (is_word(r, "contract")) return contract(r, into);
-    if (is_word(r, "new"))
-        return fail(r, t.line, t.column, "new makes a name no other term equals; tcalc@0.1 has unknowns, "
-                    "which a match may decide, and no such names");
-    static const char *const elsewhere[] = {"select", "match", "if", "let", "bundle", "bundle+",
-                                            "bundle-", "bundle0", NULL};
-    for (const char *const *w = elsewhere; *w; w++)
-        if (is_word(r, *w))
-            return fail(r, t.line, t.column, "%s has no meaning in tcalc@0.1, whose programs are atoms "
-                        "and rules", *w);
-    if (is_punct(r, "*"))
-        return fail(r, t.line, t.column, "*x would run a received term; in tcalc@0.1 a received term is data");
     Shape *s = grab(r, sizeof *s);
     if (!s) return false;
     s->line = t.line;
     s->column = t.column;
     if (!(s->channel = channel(r))) return false;
-    if (is_punct(r, "!!"))
-        return fail(r, r->token.line, r->token.column,
-                    "a datum that no receive consumes (!!) has no atom in tcalc@0.1");
-    if (is_punct(r, "!?") || is_punct(r, "?!"))
-        return fail(r, r->token.line, r->token.column, "a synchronous send has no meaning in tcalc@0.1");
     if (!expect(r, "!", "'!' and the message of a send")) return false;
     return shape_arguments(r, s) && push(r, &into->send, s);
 }

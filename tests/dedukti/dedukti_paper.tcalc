@@ -1006,10 +1006,10 @@
 (mode head-inj            (in $c) (out $b))
 (mode head-definable      (in $c))
 
-(mode infer-sort          (in $A) (out $s) export)
+(mode infer-sort          (in $A) (out $s))
 (mode infer-lam-body      (in $prof $s1 $t) (out $T))
-(mode infer-ty            (in $t) (out $T) export)
-(mode check-ty            (in $t $T) export)
+(mode infer-ty            (in $t) (out $T))
+(mode check-ty            (in $t $T))
 
 (mode pat-ok              (in $p))
 (mode pats-ok             (in $ps))
@@ -1019,8 +1019,8 @@
 (mode solve-one           (in $f $l $r $es $sub $raw) (out $res))
 (mode check-pctx          (in $sub $pctx))
 (mode in-rule-scope       (in $gs $es $sub $pc $rhs $rhs2 $rlhs2))
-(mode check-rule          (in $r) export)
-(mode check-rule-group    (in $rs) export)
+(mode check-rule          (in $r))
+(mode check-rule-group    (in $rs))
 
 ;; Helper modes
 (mode lookup-pv           (in $sig $k) (out $opt))
@@ -1048,9 +1048,9 @@
 (mode match-pat           (in $sig $p $t) (out $res))
 (mode match-pats          (in $sig $ps $xs) (out $res))
 (mode try-rules           (in $rs $args) (out $res))
-(mode whnf                (in $t) (out $v) export (memo 2048 epoch))
+(mode whnf                (in $t) (out $v))
 (mode whnf-sp             (in $h $args) (out $v))
-(mode conv-b              (in $a $b) (out $r) export (memo 2048 epoch))
+(mode conv-b              (in $a $b) (out $r))
 (mode typed-conv-b        (in $T1 $T2 $t $u) (out $r))
 (mode tcb-after           (in $tr $t $u) (out $r))
 (mode cb-after-hd         (in $sc $as1 $as2 $a $b) (out $r))
@@ -1063,7 +1063,7 @@
 (mode cb-force-na         (in $flag $a $b) (out $r))
 (mode whnf-clash          (in $a $b))
 (mode tm-tag              (in $t) (out $tag))
-(mode econv               (in $a $b) export)
+(mode econv               (in $a $b))
 
 ;; Store tables (per-head sym-rules replaces global assoc list rw-env)
 (store-map profile)

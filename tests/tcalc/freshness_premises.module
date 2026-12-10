@@ -1,0 +1,23 @@
+Module FreshnessPremises {
+  Theory FreshnessPremises() {
+    Types { Name; Term; Items; }
+    Terms {
+      Constant . |- "constant" : Name;
+      Var . n:Name |- "var" n : Term;
+      Lam . ^body:[Name -> Term] |- "lam" body : Term;
+      Pair . n:Name, t:Term |- "pair" n t : Term;
+      Check . t:Term |- "check" t : Term;
+      Bag . items:HashBag(Term) |- "{" items sep(",") "}" : Items;
+      CheckAll . n:Name, i:Items |- "check-all" n i : Term;
+      Ok . |- "ok" : Term;
+    }
+    Rewrites {
+      Apart . name:Name, body:Term | name # body |- "Pair"(name,body) ~> "Ok";
+      Literal . body:Term | a # body |- "Check"(body) ~> "Ok";
+      AllApart . name:Name, items:HashBag(Term) | forAll(items,t,name # t)
+        |- "CheckAll"(name,{...items}) ~> "Ok";
+      Body : if P ~> Q then "Lam"(^.P) ~> "Lam"(^.Q);
+    }
+  }
+  theory FreshnessPremises()
+}

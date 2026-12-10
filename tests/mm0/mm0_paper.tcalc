@@ -862,16 +862,16 @@
 ; =============================================================================
 
 ;; Logic modes
-(mode is-bvar         (in $G $e) (out $s) export)
-(mode has-sort        (in $G $e) (out $s) export (memo 4096 epoch))
+(mode is-bvar         (in $G $e) (out $s))
+(mode has-sort        (in $G $e) (out $s))
 (mode fits-binder     (in $G $e $b))
 (mode fits-args       (in $G $args $bs))
-(mode is-stmt         (in $G $e) export)
+(mode is-stmt         (in $G $e))
 
-(mode conv-pf         (in $G $cw) (out $res) export (memo 2048 epoch))
+(mode conv-pf         (in $G $cw) (out $res))
 (mode conv-args       (in $G $cs $bs) (out $res))
 
-(mode proves          (in $G $H $pf) (out $P) export)
+(mode proves          (in $G $H $pf) (out $P))
 (mode check-pfs       (in $G $H $ps $Ps))
 
 (mode wf-ctx          (in $seen $bnds $bs))
@@ -879,14 +879,14 @@
 (mode wf-stmts        (in $G $es))
 (mode wf-hctx         (in $G $seen $H) (out $es))
 
-(mode absent-var      (in $G $x $e) (memo 4096 pure))
+(mode absent-var      (in $G $x $e))
 (mode absent-var-list (in $G $x $es))
 (mode check-indep     (in $G $ps $all))
 (mode check-indep-row (in $G $p $img $all))
 (mode fresh-dummies   (in $G $seen_exprs $dms $imgs))
 (mode fv-sub          (in $G $allowed $e))
 (mode fv-sub-args     (in $G $all $allowed $ps))
-(mode spec-eof        (in $sp) export)
+(mode spec-eof        (in $sp))
 (mode alpha-binders   (in $ren $sbs $pbs) (out $out))
 (mode alpha-expr-d    (in $sdms $pdms $st $se $pe) (out $out))
 (mode alpha-exprs-d   (in $sdms $pdms $st $ses $pes) (out $out))

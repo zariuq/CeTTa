@@ -1,3 +1,4 @@
+/* Parked with rulec (2026-12-09): this kernel's modes no longer say export, so rulec emits none of the entry points this harness calls. */
 /* hol_paper_bench.c: Dual verification & benchmark harness for
  * tests/hol_light/hol_light_paper.tcalc.
  *

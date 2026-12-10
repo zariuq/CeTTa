@@ -22,13 +22,15 @@
  *     moved to each state it expands: the atoms it lacks are added and the
  *     atoms it does not hold are removed, through the space's own add and
  *     remove, and its hash is kept with each.
- * Run here: step one over a multiset store, its outcomes observed, on the C
+ * Held here: step one over a multiset store, its outcomes observed, on the C
  * backend, from atoms without unknowns whose firings make atoms without
- * unknowns.  Any other interpretation is refused before anything is printed;
- * a firing that makes an atom with unknowns refuses the run. */
+ * unknowns.  tcalc_cli.c explores any other interpretation, and a run whose
+ * firing makes an atom with unknowns, on tcalc's own store, which prints the
+ * same lines. */
 #define _POSIX_C_SOURCE 200809L
 
 #include "tcalc_space.h"
+#include "tcalc_binder.h"
 #include "tcalc_cli.h"
 #include "tcalc_core.h"
 #include "tcalc_syntax.h"
@@ -105,7 +107,7 @@ struct SpRun {
     AtomId *halt; size_t halts;
     RunBudget budget;
     uint32_t *outcome; size_t outcomes, outcome_cap;
-    const char *refusal;
+    bool declined;   /* a firing made an atom with unknowns: tcalc's own store runs it */
     /* the reads of the state expanded: each pattern read once, its atoms a
      * run of `read`, found again by the pattern (a term of tcalc's table,
      * equal patterns one term) */
@@ -201,6 +203,12 @@ static AtomId sp_atom(SpRun *r, TcTerm term) {
     case TC_INTEGER:
         id = tu_intern_int(&r->universe, tc_value(r->terms, term));
         break;
+    case TC_BINDING: {
+        int64_t operation = tc_value(r->terms, term);
+        if (operation <= TC_BINDER_LAMBDA && operation >= TC_BINDER_APPLY)
+            id = tu_intern_stable_tag(&r->universe, CETTA_INTERNAL_TAG_TCALC_LAMBDA - 1 - operation);
+        break;
+    }
     case TC_STRING: {
         const char *bytes = tc_bytes(r->terms, term, &n);
         id = tu_intern_string_n(&r->universe, bytes, n);
@@ -241,6 +249,11 @@ static TcTerm sp_term(SpRun *r, AtomId id) {
         if (tu_ground_kind(u, id) == GV_INT) term = tc_integer(r->terms, tu_int(u, id));
         else if (tu_ground_kind(u, id) == GV_STRING)
             term = tc_string(r->terms, tu_string_cstr(u, id), tu_string_len(u, id));
+        else if (tu_ground_kind(u, id) == GV_INTERNAL_TAG) {
+            int64_t tag = tu_internal_tag(u, id);
+            if (tag >= CETTA_INTERNAL_TAG_TCALC_LAMBDA && tag <= CETTA_INTERNAL_TAG_TCALC_APPLY)
+                term = tc_binding(r->terms, CETTA_INTERNAL_TAG_TCALC_LAMBDA - 1 - tag);
+        }
         break;
     case ATOM_EXPR: {
         CettaExprLen len = tu_arity(u, id);
@@ -279,6 +292,7 @@ static Atom *sp_pattern(SpRun *r, TcTerm term) {
     }
     case TC_LOCAL:
     case TC_UNKNOWN:
+    case TC_BINDING:
         return atom_var_with_id(&r->scratch, "tcalc", fresh_var_id());
     case TC_EXPRESSION: {
         uint32_t len = tc_length(r->terms, term);
@@ -376,6 +390,10 @@ static uint32_t sp_successor(SpRun *r) {
             }
         }
         if (copies < 0) return UINT32_MAX;   /* a taken atom the state does not hold */
+        if (copies > 1 && r->how.store == TC_STORE_SET) {
+            hash -= ((uint64_t)copies - 1) * sp_mix(id);
+            copies = 1;
+        }
         if (copies) r->built[n++] = (SpAtomCopies){id, (uint64_t)copies};
     }
     r->built_len = n;
@@ -389,7 +407,7 @@ static uint32_t sp_successor(SpRun *r) {
 
 static bool sp_space_add(SpRun *r, AtomId id, uint64_t copies) {
     for (uint64_t k = 0; k < copies; k++) {
-        space_add_atom_id(&r->space, id);
+        if (!space_add_atom_ids_batch(&r->space, &id, 1)) return false;
         r->hash += sp_mix(id);
     }
     cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_TCALC_SPACE_OCCURRENCE_ADD, copies);
@@ -510,6 +528,28 @@ static TcStoreStatus sp_open(void *store, const TcTerms *t, TcTerm pattern, void
         return TC_STORE_READY;
     }
     c->first = r->reads;
+    if (tc_terms_have_binding(r->terms)) {
+        /* A shaped match cannot discard a term that reduces to the requested
+         * shape. Each offered handle still denotes a present Space occurrence. */
+        if (r->held_len > SIZE_MAX - r->reads ||
+            !sp_grow((void **)&r->read, &r->read_cap, r->reads + r->held_len, sizeof(*r->read))) {
+            free(c);
+            return TC_STORE_NO_MEMORY;
+        }
+        for (size_t i = 0; i < r->held_len; ++i) {
+            TcTerm term = sp_term(r, r->held[i].id);
+            if (!term) { r->reads = c->first; free(c); return TC_STORE_NO_MEMORY; }
+            r->read[r->reads++] = (SpCandidate){.at = i, .term = term};
+        }
+        c->len = r->held_len;
+        if (!sp_read_note(r, pattern, c->first, c->len)) {
+            r->reads = c->first;
+            free(c);
+            return TC_STORE_NO_MEMORY;
+        }
+        *out = c;
+        return TC_STORE_READY;
+    }
     if (tc_ground(r->terms, pattern)) {   /* one term: the space's exact index */
         AtomId id = sp_atom(r, pattern);
         size_t at = id == CETTA_ATOM_ID_NONE ? SIZE_MAX : sp_held_find(r, id);
@@ -626,8 +666,8 @@ static TcCommitStatus sp_commit(void *store, const TcTerms *t, const TcOccurrenc
         r->change[r->changes++] = (SpChange){r->held[at].id, -1};
     }
     for (size_t i = 0; i < nmade; i++) {
-        if (!tc_ground(t, made[i])) {
-            r->refusal = "a firing made an atom with unknowns, which this store does not hold yet";
+        if (!tc_ground(t, made[i])) {   /* the space holds ground atoms; tcalc's own store runs this */
+            r->declined = true;
             return TC_COMMIT_HOST_ERROR;
         }
         AtomId id = sp_atom(r, made[i]);
@@ -682,7 +722,10 @@ static RunExpansion sp_expand(void *lane, uint32_t q, RunGraph *g) {
                       .import = sp_import, .commit = sp_commit, .copies = sp_copies};
     for (uint32_t rule = 0; rule < tc_program_rules(r->program); rule++) {
         uint64_t count = 0;
-        TcDecision d = tc_find_firings(r->program, rule, &r->how, &ops, &count);
+        uint64_t before = r->budget.limit - r->budget.spent, remaining = before;
+        TcDecision d = tc_find_firings_budgeted(r->program, rule, &r->how, &ops, &count, &remaining);
+        r->budget.spent += before - remaining;
+        if (d == TC_DECIDED_INTERRUPTED) return RUN_STOP;
         if (d != TC_DECIDED_ADMITTED && d != TC_DECIDED_DECLINED) return RUN_FAILED;
     }
     if (!run_steps(g, r->next, r->nexts)) return RUN_FAILED;
@@ -716,6 +759,7 @@ static uint32_t sp_initial(SpRun *r) {
     size_t len = 0;
     if (!sp_grow((void **)&r->built, &r->built_cap, n ? n : 1, sizeof *r->built)) { free(ids); return UINT32_MAX; }
     for (size_t i = 0; i < n; i++) {
+        if (i && ids[i] == ids[i - 1] && r->how.store == TC_STORE_SET) continue;
         hash += sp_mix(ids[i]);
         if (len && r->built[len - 1].id == ids[i]) r->built[len - 1].copies++;
         else r->built[len++] = (SpAtomCopies){ids[i], 1};
@@ -728,28 +772,22 @@ static uint32_t sp_initial(SpRun *r) {
 
 typedef struct {
     SpaceEngine engine;
-    char why[160];
 } SpEnv;
 
-static const char *sp_refusal(void *env, TcProgram *program, const TcInterpretation *how) {
-    SpEnv *e = env;
-    const char *axis = NULL;
-    if (how->step != TC_STEP_ONE) axis = "step";
-    else if (how->store != TC_STORE_MULTISET) axis = "store";
-    else if (how->observe != TC_OBSERVE_OUTCOMES) axis = "observe";
-    else if (how->backend != TC_BACKEND_C) axis = "backend";
-    if (axis) {
-        snprintf(e->why, sizeof e->why, "(step %s) (store %s) (observe %s) (backend %s): its %s is not yet run here",
-                 tc_step_name(how->step), tc_store_name(how->store), tc_observe_name(how->observe),
-                 tc_backend_name(how->backend), axis);
-        return e->why;
-    }
+/* Whether the space holds this interpretation's run: step one over a
+ * multiset store, its outcomes observed, on the C backend, from ground atoms.
+ * tcalc_cli.c explores any other on tcalc's own store. */
+static bool sp_runs(void *env, TcProgram *program, const TcInterpretation *how) {
+    (void)env;
+    if (tc_program_has_contexts(program)) return false;
+    if (how->step != TC_STEP_ONE || how->store != TC_STORE_MULTISET ||
+        how->observe != TC_OBSERVE_OUTCOMES || how->backend != TC_BACKEND_C)
+        return false;
     size_t n = 0;
     const TcTerm *initial = tc_program_atoms(program, &n);
     for (size_t i = 0; i < n; i++)
-        if (!tc_ground(tc_program_terms(program), initial[i]))
-            return "an initial atom has unknowns, which this store does not hold yet";
-    return NULL;
+        if (!tc_ground(tc_program_terms(program), initial[i])) return false;
+    return true;
 }
 
 static void sp_report_free(void *env, TcalcReport *report) {
@@ -761,13 +799,9 @@ static void sp_report_free(void *env, TcalcReport *report) {
     *report = (TcalcReport){0};
 }
 
-static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *how, TcalcReport *report,
-                       const char **why) {
-    SpEnv *e = env;
-    *why = NULL;
-    *report = (TcalcReport){0};
+static SpRun *sp_run_open(SpEnv *e, TcProgram *program, const TcInterpretation *how) {
     SpRun *r = calloc(1, sizeof *r);
-    if (!r) return false;
+    if (!r) return NULL;
     r->program = program;
     r->terms = tc_program_terms(program);
     r->how = *how;
@@ -782,8 +816,22 @@ static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *ho
     term_universe_set_persistent_arena(&r->universe, &r->arena);
     space_init_with_universe(&r->space, &r->universe);
     r->space_live = true;
-    bool ok = space_match_backend_try_set(&r->space, r->engine) &&
-              (r->rooted = term_universe_add_root_provider(&r->universe, sp_roots, r));
+    if (!space_match_backend_try_set(&r->space, r->engine) ||
+        !(r->rooted = term_universe_add_root_provider(&r->universe, sp_roots, r))) {
+        sp_release(r);
+        free(r);
+        return NULL;
+    }
+    return r;
+}
+
+static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *how, TcalcReport *report,
+                       bool *declined) {
+    *declined = false;
+    *report = (TcalcReport){0};
+    SpRun *r = sp_run_open(env, program, how);
+    if (!r) return false;
+    bool ok = true;
     size_t halts = 0;
     const TcTerm *halt = tc_program_halts(program, &halts);
     if (ok && halts) {
@@ -795,8 +843,8 @@ static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *ho
     RunGraph graph = {.keep_steps = true};
     bool finished = false;
     ok = initial != UINT32_MAX && run_breadth_first(&graph, initial, sp_expand, r, &finished);
-    if (!ok && r->refusal) {
-        *why = r->refusal;
+    if (!ok && r->declined) {
+        *declined = true;
         run_graph_free(&graph);
         sp_release(r);
         free(r);
@@ -834,14 +882,63 @@ static bool sp_explore(void *env, TcProgram *program, const TcInterpretation *ho
     return true;
 }
 
+static size_t sp_judgment_size(void *store) { return ((const SpRun *)store)->held_len; }
+
+static uint64_t sp_judgment_revision(void *store) {
+    return space_revision(&((const SpRun *)store)->space);
+}
+
+static TcCommitStatus sp_judgment_commit(void *store, const TcTerms *terms, const TcOccurrence *taken,
+                                        size_t ntaken, const TcTerm *made, size_t nmade) {
+    SpRun *r = store;
+    r->nexts = 0;
+    TcCommitStatus result = sp_commit(r, terms, taken, ntaken, made, nmade);
+    if (result != TC_COMMIT_DONE) return result;
+    if (r->nexts != 1) return TC_COMMIT_HOST_ERROR;
+    uint32_t next = r->next[0];
+    SpState state = r->state[next];
+    const SpAtomCopies *form = r->pool + state.form;
+    if (!sp_grow((void **)&r->held, &r->held_cap, state.len, sizeof(*r->held))) return TC_COMMIT_NO_MEMORY;
+    Space staged;
+    space_init_with_universe(&staged, &r->universe);
+    bool ok = space_match_backend_try_set(&staged, r->engine);
+    for (size_t i = 0; ok && i < state.len; ++i)
+        for (uint64_t j = 0; ok && j < form[i].copies; ++j)
+            ok = space_add_atom_ids_batch(&staged, &form[i].id, 1);
+    if (ok) ok = space_replace_contents(&r->space, &staged);
+    space_free(&staged);
+    if (!ok) return TC_COMMIT_NO_MEMORY;
+    if (state.len) memcpy(r->held, form, state.len * sizeof(*r->held));
+    r->held_len = state.len;
+    r->hash = state.hash;
+    r->at = next;
+    return TC_COMMIT_DONE;
+}
+
+static int sp_judgments(void *env, TcJudgments *program, TcProgram *atoms,
+                       const TcInterpretation *how, FILE *out, FILE *err) {
+    SpRun *r = sp_run_open(env, atoms, how);
+    if (!r) return 1;
+    uint32_t first = sp_initial(r);
+    int status = 1;
+    if (first != UINT32_MAX && sp_move(r, first)) {
+        TcJudgmentStore store = {.size = sp_judgment_size, .revision = sp_judgment_revision,
+            .ops = {.store = r, .import = sp_import, .copies = sp_copies, .commit = sp_judgment_commit}};
+        status = tc_judgments_run_on(program, atoms, how, &store, out, err);
+    }
+    sp_release(r);
+    free(r);
+    return status;
+}
+
 /* The work counts of tcalc's own store, for the runtime statistics: the atoms
  * its maps held when an exploration ended (tcalc_cli.c). */
 void cetta_tcalc_note_stored_atoms(uint64_t atoms) {
     cetta_runtime_stats_add(CETTA_RUNTIME_COUNTER_TCALC_STORE_ATOM, atoms);
 }
 
-int cetta_tcalc_space_run_file(const char *path, const char *profile, const char *version,
-                               const char *syntax, SpaceEngine engine) {
+static int run_space_file(const char *path, const char *profile, const char *version,
+                          const char *syntax, SpaceEngine engine, bool automatic) {
     /* The run's symbols: the space's terms name theirs (its variables are
      * made by id, and need no table of their own). */
     SymbolTable symbols;
@@ -852,12 +949,22 @@ int cetta_tcalc_space_run_file(const char *path, const char *profile, const char
         g_symbols = &symbols;
     }
     SpEnv env = {.engine = engine};
-    TcalcExplorer explorer = {.refusal = sp_refusal, .explore = sp_explore,
-                              .report_free = sp_report_free, .env = &env};
+    TcalcExplorer explorer = {.runs = sp_runs, .explore = sp_explore,
+        .judgments = sp_judgments, .report_free = sp_report_free, .env = &env, .automatic = automatic};
     int status = cetta_tcalc_run_file_with(path, profile, version, syntax, &explorer);
     if (own_symbols) {
         g_symbols = NULL;
         symbol_table_free(&symbols);
     }
     return status;
+}
+
+int cetta_tcalc_space_run_file(const char *path, const char *profile, const char *version,
+                               const char *syntax, SpaceEngine engine) {
+    return run_space_file(path, profile, version, syntax, engine, false);
+}
+
+int cetta_tcalc_default_run_file(const char *path, const char *profile, const char *version,
+                                 const char *syntax) {
+    return run_space_file(path, profile, version, syntax, SPACE_ENGINE_NATIVE, true);
 }

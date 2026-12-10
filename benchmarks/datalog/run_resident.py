@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Compare ordinary CeTTa matching, compiled calls and indexed resumption."""
+# Parked with rulec (2026-12-09): emit_datalog_rulec.lean no longer writes export or (prefix "dl_"), so rulec emits neither the entry points nor the dl_ names used below.
 
 import argparse
 import json

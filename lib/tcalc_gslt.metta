@@ -87,7 +87,6 @@
                                             (gslt:check-rest $mc $bound $kind $element $rest))))
               ($x False)))
            (gslt:check-authored $lang (gslt:language-terms $lang) $mc $bound $kind $elems $rest $expected))))))
-(= (gslt:language-types (language $n $types $terms $eqs $rws)) $types)
 (= (gslt:check-apply $lang LNil $mc $bound $label $args $expected) False)
 (= (gslt:check-apply $lang (LCons (grule $l $c $params $a $r) $rs) $mc $bound $label $args $expected)
    (if (and (== $l $label) (and (== $expected (tbase $c)) (and (not (gslt:uses-bare (grule $l $c $params $a $r)))
@@ -640,27 +639,6 @@
        (((tcalc:gslt-refused $why $detail) $text)
         ($s (let $w (fs:write $out $s) (tcalc:gslt-written $out)))))))
 
-; ---- terms written in the module's notation ----
-(= (gslt:pattern-reader)
-   (let $read (lbnf:read-file (gslt:grammar-path))
-     (case (lbnf:finish-read $read)
-       (((LbnfReadValueV1 $binding $origin $document)
-         (let $syntax (lbnf:lower-document $document "ModuleV1" "Pattern" (SyntaxLexicalPolicyV1 bnfc-documented))
-           (case $syntax
-             (((SyntaxGSLTAdmittedV1 $entry) (gslt:reader (langdef:load-syntax-gslt-parser $syntax)))
-              ($refused (gslt:refused "the pattern grammar is refused" $refused))))))
-        ($failed (gslt:refused "the module grammar does not read" $failed))))))
-; a term of the language read from text: the pattern, in the representation of its terms
-(= (gslt:read-term $reader $lang $text)
-   (case $reader
-     (((gslt:reader $parser)
-       (case (langdef:parse-authored-text $parser $text)
-         (((LangDef:AuthoredParseAccepted $l $h1 $h2 ($tree))
-           (case $lang
-             (((language $n $types $terms $eqs $rws)
-               (gslt:represent-term $terms (gslt:resolve (gslt:nullaries $terms) LNil (gslt:pattern LNil $tree)))))))
-          ($rejected (gslt:refused "the term does not parse" $text)))))
-      ($refused $refused))))
 ; a tcalc term read back as a term in the module's notation
 (= (gslt:numeral-value $n) (case $n ((z 0) ((s $m) (+ 1 (gslt:numeral-value $m))))))
 (= (gslt:decode $term)

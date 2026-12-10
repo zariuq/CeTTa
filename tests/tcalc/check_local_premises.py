@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Replay authored steps whose premises introduce local binders."""
+
+import argparse
+import json
+from pathlib import Path
+import subprocess
+
+from check_contextual_gslt import run
+from check_declared_equations import Goal, lower_goal, write_goal
+
+
+GOALS = (
+    Goal("twice", "LocalPremises", "~>",
+         '"Ask"(^x."App"("Lam"(^y.y),"App"("Lam"(^z.z),x)))',
+         '"Answer"(^x.x)', 0, ("Twice", "Beta"), sort="Term"),
+    Goal("confirm", "LocalPremises", "~>", '"Gate"', '"Ready"', 0, ("Confirm", "Beta"), sort="Term"),
+)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cetta", type=Path)
+    parser.add_argument("modules", type=Path)
+    parser.add_argument("work", type=Path)
+    options = parser.parse_args()
+    binary = options.cetta.resolve(strict=True)
+    modules = options.modules.resolve(strict=True)
+    work = options.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    lib = Path(__file__).resolve().parents[2] / "lib"
+    module = Path(__file__).with_name("local_premises.module").resolve(strict=True)
+    paths = {goal.name: work / f"{goal.name}.tcalc" for goal in GOALS}
+    driver = work / "lower-local-premises.metta"
+    imports = [f'!(import! &self {json.dumps(str(lib / name))})' for name in (
+        "tcalc_gslt.metta", "tcalc_gslt_transform.metta",
+    )]
+    commands = [lower_goal(goal, modules, paths[goal.name], module_path=module) for goal in GOALS]
+    commands.append(f'!(gslt:compile-transform {json.dumps(str(module))} "Escape" LNil)')
+    commands.append(f'!(gslt:compile-transform {json.dumps(str(module))} "EscapeResult" LNil)')
+    driver.write_text("\n".join(imports + commands) + "\n")
+    output = run(binary, driver).splitlines()
+    assert [line for line in output if line.startswith("(lowered ")] == [f'(lowered "{goal.name}")' for goal in GOALS], output
+    assert output[-2].startswith("(gslt:refused ") and '"Invalid"' in output[-2], output
+    assert output[-1].startswith("(gslt:refused ") and '"InvalidResult"' in output[-1], output
+
+    def observe(path):
+        return run(binary, "--lang", "tcalc", path)
+
+    witnesses = {}
+    for goal in GOALS:
+        declarations, statement = paths[goal.name].read_text().rstrip().rsplit("\n", 1)
+        assert declarations.count("(rewrite ") == 3 and declarations.count("(scope (sorts ") == 3, declarations
+        result = observe(paths[goal.name]).splitlines()
+        assert len(result) == 2 and result[-1].startswith("(proof proved "), (goal.name, result)
+        assert all(f'"{label}" (at' in result[0] for label in goal.labels), result[0]
+        replay = write_goal(work, f"{goal.name}-replay", declarations, statement, result[0])
+        assert observe(replay).startswith("(proof checked "), goal.name
+        witnesses[goal.name] = (declarations, statement, result[0])
+
+    declarations, statement, proof = witnesses["twice"]
+    assert proof.count('(scope (sorts "Term")') == 2 and proof.count('"Beta" (at') == 2, proof
+    assert '("Answer" (lam ^0))' in proof, proof
+    escaped = write_goal(work, "escaped", declarations, statement,
+                         proof.replace('("Answer" (lam ^0))', '("Answer" (lam ^1))', 1))
+    rejected = subprocess.run([binary, "--lang", "tcalc", escaped], text=True, capture_output=True)
+    assert rejected.returncode != 0 and "bound variable is outside its binder" in rejected.stderr
+    malformed = declarations.replace('(scope (sorts "Term")', '(scope (sorts "Name" "Term")', 1)
+    bad_scope = subprocess.run([binary, "--lang", "tcalc", write_goal(work, "bad-scope", malformed, statement)],
+                               text=True, capture_output=True)
+    assert bad_scope.returncode != 0 and "one abstraction for each local sort" in bad_scope.stderr
+
+    declarations, statement, proof = witnesses["confirm"]
+    assert '(scope (sorts "Name" "Term") (lam (lam (step "Term"' in proof, proof
+    changed = write_goal(work, "changed-binders", declarations, statement,
+                         proof.replace('(sorts "Name" "Term")', '(sorts "Term" "Name")'))
+    assert observe(changed).startswith("(proof invalid-witness ")
+
+    print("Authored local binders open, return and replay at their declared sorts.")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,4 +1,5 @@
 """Check compiled observers against ExportPrivateCallControls' source receipts."""
+# Parked with rulec (2026-12-09): its observers are built by tools/rulec/build_private_call_observer.py, which is parked.
 
 import json
 from itertools import product

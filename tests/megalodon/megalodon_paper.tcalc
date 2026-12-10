@@ -26,35 +26,24 @@
 ;                    directly states "b is not an eta-redex (lam x. f x, x # f)"
 ;   (absent atom)    no matching row exists in the current theory store
 ;   (take atom)      consume a linear token or opaque parameter row atomically
-;   :match-via whnf  declared in (mode proves ...) below (Part 8): structured
-;                    output patterns in elimination rules match modulo weak-head
-;                    beta/delta conversion, keeping reduction out of the rules
 ;   identity         host SHA-256 content-hash relation (only for adm/realize)
 ;
-; Rule count summary (66 authored rules total; down from 72 after retiring
-; D/G/H context lists and mem/here, mem/skip, bind/here, bind/skip, tp/var,
-; tm/var into scoped families D, G, H; strategies declared separately):
-;   Part 1. Conversion (beta, type-beta, eta, type-eta, delta) :  5 rules
+; Rule count summary (85 authored rules total; the D/G/H context lists and
+; mem/here, mem/skip, bind/here, bind/skip, tp/var, tm/var are retired into
+; the scoped families D, G, H):
+;   Part 1. Computation & conversion (head step, whnf, step,
+;           reduction, conversion)                             : 24 rules
 ;   Part 2. Type formation (check_tp, check_ptp; -tp/var)      :  5 rules
 ;   Part 3. Term typing & propositions (-tm/var)               : 10 rules
 ;   Part 4. Beta-eta normal form (tm_norm_p)                   : 10 rules
-;   Part 5. Proof checking (8 primitive rules + conversion)*   :  9 rules
+;   Part 5. Proof checking (8 primitive rules + conversion)    :  9 rules
 ;   Part 6. Document & theory admission (5 [MD] + 2 extensions):  7 rules
 ;   ---------------------------------------------------------------------
-;   Core logic subtotal                                        : 46 rules
+;   Core logic subtotal                                        : 65 rules
 ;   Part 7. Justified structural helpers (each marked below)   : 20 rules
 ;           - realization acyclicity (11; only for adm/realize)
 ;           - transitive axiom/hole support (9; 7 scan + 2 Datalog)
-;   Part 8. Strategy & mode declarations (no logic rules)
-;
-; * [GAP:strategy-under-nondet, GAP:memo-under-nondet]: Direct
-;   (family H proves) (which also retires 1-line pf/hyp: 66 -> 65 rules)
-;   already lowers via --emit-reference, but tcalc_binder's check_call_tables
-;   currently rejects calling CEK strategy machines (whnf/start -> at,
-;   conv/ask -> compare) under a nondet judgment, and its !ctx->calls guard
-;   would skip memo_ask_whnf / memo_compare inside proves. Keeping leaf
-;   (family H hyp-prop) preserves strict check_call_tables and active epoch
-;   memos; switching to (family H proves) is a 2-line edit once supported.
+;   Part 8. Judgment modes and store tables (no logic rules)
 ; =============================================================================
 
 (store set)
@@ -100,26 +89,90 @@
 
 
 ; =============================================================================
-; Part 1. Computation & Conversion (5 rules)
+; Part 1. Computation & Conversion (24 rules)
 ;         [MD:1007-1033, 1173 | EM14 §2.6 | MegalodonConversion.module]
+;         The laws are Beta, TypeBeta, Eta, TypeEta and the unfolding of a
+;         declared definition. A head step contracts Beta or TypeBeta, or
+;         unfolds a name, at the head of an application spine; a step applies
+;         a law anywhere; two terms are convertible when both reduce to one term.
 ; =============================================================================
 
-;; Term beta-reduction: (λx:A. b x) u ~> b u
-(rewrite  Beta      (App     (Lam     $A (x. ($b x))) $u) ~> ($b $u))
+;; Beta at the head: (λx:A. b x) u ~> b u
+(infer head/beta
+  ----------------------------------------------------
+  (head-step (App (Lam $A (x. ($b x))) $u) ($b $u)))
 
-;; Type-level beta-reduction: (Λa. b a) [A] ~> b A
-(rewrite  TypeBeta  (TypeApp (TypeLam    (a. ($b a))) $A) ~> ($b $A))
+;; TypeBeta at the head: (Λa. b a) [A] ~> b A
+(infer head/tbeta
+  ------------------------------------------------------
+  (head-step (TypeApp (TypeLam (a. ($b a))) $A) ($b $A)))
 
-;; Term eta-equivalence: (λx:A. f x) = f  (bare $f under x. enforces x # f)
-(equation Eta       (Lam     $A (x. (App     $f x))) = $f)
+;; Unfolding of a declared definition at the head (rank $k records declaration
+;; order; opaque parameters occupy the same map as (entry (Named $c) none),
+;; upgraded in place by adm/realize)
+(infer head/unfold
+  (entry (Named $c) (body $k $b))
+  -------------------------------
+  (head-step (Named $c) $b))
 
-;; Type-level eta-equivalence: (Λa. f [a]) = f  (bare $f under a. enforces a # f)
-(equation TypeEta   (TypeLam    (a. (TypeApp $f a))) = $f)
+;; Head steps under an application spine
+(infer head/app  (head-step $f $g) --- (head-step (App $f $u) (App $g $u)))
+(infer head/tapp (head-step $f $g) --- (head-step (TypeApp $f $A) (TypeApp $g $A)))
 
-;; Delta-unfolding of a declared definition (unfolded on demand by strategy;
-;; rank $k records declaration order for Lazily's unfold-later; opaque parameters
-;; occupy the same map as (entry (Named $c) none), upgraded in place by adm/realize)
-(rewrite  Unfold    (Named $c) ~> $b :when (entry (Named $c) (body $k $b)))
+;; Weak-head normal form of a proposition: head steps until an implication or
+;; a universal is at the head
+(infer whnf/imp  --- (whnf (Imp $p $q) (Imp $p $q)))
+(infer whnf/all  --- (whnf (All $A (x. ($b x))) (All $A (x. ($b x)))))
+(infer whnf/tall --- (whnf (TypeAll (a. ($b a))) (TypeAll (a. ($b a)))))
+(infer whnf/step
+  (head-step $m $n)
+  (whnf $n $v)
+  ----------------
+  (whnf $m $v))
+
+;; One step: a head step, or Eta or TypeEta, or a step inside a term field
+(infer step/head
+  (head-step $m $n)
+  -----------------
+  (step $m $n))
+
+;; Eta: (λx:A. f x) ~> f  (bare $f under x. enforces x # f)
+(infer step/eta
+  ----------------------------------
+  (step (Lam $A (x. (App $f x))) $f))
+
+;; TypeEta: (Λa. f [a]) ~> f  (bare $f under a. enforces a # f)
+(infer step/teta
+  --------------------------------------
+  (step (TypeLam (a. (TypeApp $f a))) $f))
+
+(infer step/app-fn  (step $f $g) --- (step (App $f $u) (App $g $u)))
+(infer step/app-arg (step $u $v) --- (step (App $f $u) (App $f $v)))
+(infer step/lam     (fresh $x (step ($b $x) ($c $x))) --- (step (Lam $A (x. ($b x))) (Lam $A (x. ($c x)))))
+(infer step/imp-l   (step $p $r) --- (step (Imp $p $q) (Imp $r $q)))
+(infer step/imp-r   (step $q $r) --- (step (Imp $p $q) (Imp $p $r)))
+(infer step/all     (fresh $x (step ($b $x) ($c $x))) --- (step (All $A (x. ($b x))) (All $A (x. ($c x)))))
+(infer step/tapp    (step $f $g) --- (step (TypeApp $f $A) (TypeApp $g $A)))
+(infer step/tlam    (fresh $a (step ($b $a) ($c $a))) --- (step (TypeLam (a. ($b a))) (TypeLam (a. ($c a)))))
+(infer step/tall    (fresh $a (step ($b $a) ($c $a))) --- (step (TypeAll (a. ($b a))) (TypeAll (a. ($c a)))))
+
+;; Reduction: zero or more steps
+(infer red/refl
+  ---------------
+  (reduces $m $m))
+
+(infer red/step
+  (step $m $n)
+  (reduces $n $v)
+  ---------------
+  (reduces $m $v))
+
+;; Conversion: both sides reduce to one term
+(infer conv/join
+  (reduces $a $c)
+  (reduces $b $c)
+  ---------------
+  (conv $a $b))
 
 
 ; =============================================================================
@@ -290,7 +343,6 @@
 ; =============================================================================
 
 ;; Hypothesis assumption  [MD:1196 Hyp | EM14 Fig. 2.2 | PG22 Fig. 1]
-;; 1-line leaf pending [GAP:strategy-under-nondet, GAP:memo-under-nondet] for (family H proves).
 (infer pf/hyp
   (hyp-prop $h $P)
   --------------------
@@ -303,16 +355,19 @@
   (proves (Known $k) $P))
 
 ;; Implication elimination (modus ponens, =>-E)  [MD:1220 PPfAp | EM14 Fig. 2.2]
-;; Output matches modulo WeakHead conversion per (mode proves ... :match-via whnf).
+;; The proposition of $d is read at its weak-head normal form, which reads no
+;; scoped assumption.
 (infer pf/imp-e
-  (proves $d (Imp $P $Q))
+  (proves $d $T)
+  (reset (D G H) (whnf $T (Imp $P $Q)))
   (checks-pf $e $P)
   ----------------------------
   (proves (ProofApp $d $e) $Q))
 
 ;; Universal elimination (forall-E)  [MD:1209 PTmAp | EM14 Fig. 2.2]
 (infer pf/all-e
-  (proves $d (All $A (x. ($P x))))
+  (proves $d $T)
+  (reset (D G H) (whnf $T (All $A (x. ($P x)))))
   (has-type $u $A)
   ---------------------------------
   (proves (TermApp $d $u) ($P $u)))
@@ -322,7 +377,8 @@
 ;; itself (matches CeTTa native kernel; stricter than stock [MD:1241]).
 (infer pf/tall-e
   (plain-tp $A)
-  (proves $d (TypeAll (a. ($P a))))
+  (proves $d $T)
+  (reset (D G H) (whnf $T (TypeAll (a. ($P a)))))
   ----------------------------------
   (proves (PfTypeApp $d $A) ($P $A)))
 
@@ -350,7 +406,7 @@
   (proves (PfTypeLam (a. ($d a))) (TypeAll (a. ($P a)))))
 
 ;; Conversion rule  [MD:1252 check_propofpf | PG22 Fig. 1]
-;; Uses lazy beta-eta-delta comparison; clears (D G H) so epoch memo stays warm.
+;; Conversion of Part 1, which reads no scoped assumption.
 (infer pf/conv
   (proves $d $P)
   (reset (D G H) (conv $P $Q))
@@ -494,48 +550,31 @@
 
 
 ; =============================================================================
-; Part 8. Strategy, Mode, Store & Caching Declarations (SEPARATE from the logic)
-;         Changing these changes execution order and memoization, never what
-;         is derivable. Matches MegalodonConversion.module (WeakHead, Lazily).
+; Part 8. Judgment Modes & Store Tables (no logic rules)
+;         A mode declares a judgment's name and its input and output arguments.
 ; =============================================================================
 
-;; Weak-head call-by-name evaluation over Tm (focus on App.0 and TypeApp.0)
-(strategy WeakHead
-  (kind   weak-head)
-  (sort   Tm)
-  (values Lam TypeLam Imp All TypeAll)
-  (stuck  fv Named Prim)
-  (focus  (App 0) (TypeApp 0))
-  (reduce Beta TypeBeta)
-  (unfold Unfold))
-
-;; Lazy conversion comparison (unfold later-declared definition first)
-(strategy Lazily
-  (kind   lazy-compare)
-  (sort   Tm)
-  (reduce WeakHead)
-  (plain  Imp All TypeAll)
-  (eta    Eta TypeEta)
-  (unfold later))
-
-;; Judgment input/output modes and selective L1-sized memoization
-;; (plain-tp, has-type, and hyp-prop use context-keyed answer tables via D, G, H)
+;; Judgment input/output modes
+;; (plain-tp, has-type, and hyp-prop are also the scoped families D, G, H)
 (mode hyp-prop  (in $h) (out $P))
-(mode plain-tp  (in $A)             export)
-(mode poly-tp   (in $A)             export)
-(mode has-type  (in $m) (out $A)    export)
-(mode is-prop   (in $p)             export)
-(mode is-nf     (in $m)             export (memo 256 pure))
-(mode whnf      (in $m) (out $v)    (via WeakHead) export (memo 256 epoch))
-(mode conv      (in $a $b)          (via Lazily)   export (memo 512 epoch))
-(mode proves    (in $d) (out $P :match-via whnf) export)
-(mode checks-pf (in $d $P)          export)
-(mode no-reach  (in $c $m)          export)
+(mode plain-tp  (in $A))
+(mode poly-tp   (in $A))
+(mode has-type  (in $m) (out $A))
+(mode is-prop   (in $p))
+(mode is-nf     (in $m))
+(mode head-step (in $m) (out $n))
+(mode whnf      (in $m) (out $v))
+(mode step      (in $m) (out $n))
+(mode reduces   (in $m) (out $n))
+(mode conv      (in $a $b))
+(mode proves    (in $d) (out $P))
+(mode checks-pf (in $d $P))
+(mode no-reach  (in $c $m))
 
-;; Append-only indexed store tables (destructive take on entry bumps memo epoch)
+;; Indexed store tables
 (store-map prim-type)
 (store-map term-type)
-(store-map entry epoch-on-take)
+(store-map entry)
 (store-map known-prop)
 (store-map known-auth)
 (store-map sel-param)
@@ -544,7 +583,7 @@
 (rel-set   known-dep-hole)
 (host-rel  identity 3)
 (state-token adm-state 1)
-(collect-pred pf-collect 2 export)
+(collect-pred pf-collect 2)
 (closure dep/ax   pf-uses known-dep-ax)
 (closure dep/hole pf-uses known-dep-hole)
 (ignore-make admitted)

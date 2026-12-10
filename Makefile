@@ -1148,8 +1148,8 @@ define rulec_instance_names
 	LC_ALL=C sh tools/rulec/instance_names.sh $(1) $@ $(2) "$(3)" -std=c11 -pthread -Isrc -I. > /dev/null; \
 	sh tools/generated_artifact.sh record $@.identity -- $(sort $^)
 endef
-include native/hol_light/build.mk
 include native/tcalc/build.mk
+include native/hol_light/build.mk
 include native/kernel/build.mk
 include native/hol_light_module/build.mk
 include native/holr_reader_module/build.mk
@@ -34490,10 +34490,10 @@ test-transform-set-frontier: $(BIN) tests/transform_set_frontier.metta tests/tra
 	done; done; done
 	@echo "PASS: set frontier matches authored rounds in both dialects; empty premises retained and unsupported contracts decline"
 
-runtime/tcalc-r2-decide: tools/tcalc_r2_decide.c $(TCALC_CORE) native/tcalc/tcalc_syntax.c \
-		native/tcalc/tcalc_core.h native/tcalc/tcalc_syntax.h
+runtime/tcalc-r2-decide: tools/tcalc_r2_decide.c $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c \
+		$(TCALC_HEADERS) $(TCALC_REF_SOLVER)
 	@mkdir -p runtime
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -Inative/tcalc $< $(TCALC_CORE) native/tcalc/tcalc_syntax.c -o $@
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_REF_SOLVER) -o $@
 
 .PHONY: test-tcalc-r2-scope
 test-tcalc-r2-scope: $(BIN) tools/tcalc_r2_scoped_rules.metta tools/tcalc_r2_receipts.metta \
@@ -47557,9 +47557,9 @@ GSLT_TCALC_REFUSED_UNREALIZED_V1 = tests/langdef/gslt_tcalc/refused_unrealized_r
 GSLT_TCALC_REFUSED_UNBOUND_GUARD_V1 = tests/langdef/gslt_tcalc/refused_unbound_guard_v1.metta
 GSLT_TCALC_ANSWERS_V1_BIN = runtime/gslt-tcalc-answers-v1-$(BUILD_OBJ_TAG)
 
-$(GSLT_TCALC_ANSWERS_V1_BIN): tests/support/gslt_tcalc_answers_v1.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS)
+$(GSLT_TCALC_ANSWERS_V1_BIN): tests/support/gslt_tcalc_answers_v1.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_REF_SOLVER)
 	@mkdir -p $(dir $@)
-	$(CC) $(TCALC_TEST_CFLAGS) -Inative/tcalc $< $(TCALC_CORE) native/tcalc/tcalc_syntax.c -o $@
+	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_REF_SOLVER) -o $@
 
 .PHONY: test-gslt-tcalc-direct-v1
 test-gslt-tcalc-direct-v1: $(LANGDEF_COMPILER_V1_BIN) $(GSLT_TCALC_ANSWERS_V1_BIN) \

@@ -25,6 +25,7 @@ typedef enum {
     TC_LOCAL,      /* in a rule: one of the rule's own unknowns              */
     TC_UNKNOWN,    /* in a state: an unknown that nothing has determined yet */
     TC_EXPRESSION, /* an ordered tuple (t1 ... tn), n >= 0                    */
+    TC_BINDING,    /* the private head of a binding form                         */
 } TcKind;
 
 typedef struct TcTerms TcTerms;
@@ -37,10 +38,13 @@ TcTerm tc_integer(TcTerms *terms, int64_t value);
 TcTerm tc_string(TcTerms *terms, const char *bytes, size_t length);
 TcTerm tc_local(TcTerms *terms, uint32_t index);
 TcTerm tc_unknown(TcTerms *terms, uint32_t index);
+TcTerm tc_binding(TcTerms *terms, int64_t operation);
 TcTerm tc_expression(TcTerms *terms, const TcTerm *items, uint32_t count);
 
 TcKind tc_kind(const TcTerms *terms, TcTerm term);
 bool tc_ground(const TcTerms *terms, TcTerm term);
+bool tc_has_binding(const TcTerms *terms, TcTerm term);
+bool tc_terms_have_binding(const TcTerms *terms);
 uint32_t tc_length(const TcTerms *terms, TcTerm term);     /* expression  */
 TcTerm tc_item(const TcTerms *terms, TcTerm term, uint32_t i);
 const char *tc_bytes(const TcTerms *terms, TcTerm term, size_t *length); /* symbol, string */
@@ -84,6 +88,8 @@ typedef struct {
     uint64_t count;
 } TcCheck;
 
+typedef enum { TC_REWRITE, TC_FORWARD, TC_REVERSE } TcDirection;
+
 typedef struct {
     const char *name;
     const TcTerm *take;   uint32_t takes;   /* atoms consumed                   */
@@ -93,9 +99,47 @@ typedef struct {
     const TcTerm *make;   uint32_t makes;   /* atoms made                       */
     uint32_t locals;
     bool quantified_guards; /* /= may test whether otherwise free locals can unify */
+    bool contextual;       /* takes one part and replaces it at the same place */
+    TcDirection direction;
+    TcTerm sort;          /* input sort; zero for an untyped rule */
+    TcTerm target_sort;   /* zero means the input sort */
 } TcRule;
 
 typedef struct TcProgram TcProgram;
+
+/* A structural permission to visit a constructor port. UINT32_MAX means
+ * any member port of this carrier. Body ports enter an abstraction at
+ * that port and carry its binder into the focus. */
+typedef struct {
+    TcTerm head;
+    uint32_t port;
+    bool body;
+    TcTerm binder_sort;
+    bool equational;
+    TcTerm sort;
+} TcContextPort;
+
+typedef struct { TcTerm name, sort; } TcSortEntry;
+
+typedef struct {
+    TcTerm head, type;
+    uint32_t fields;
+    bool dependent;
+} TcConstructor;
+
+typedef enum { TC_NOT_COLLECTION, TC_VECTOR, TC_BAG, TC_SET } TcCollectionKind;
+
+/* A carrier declaration supplies its kind independently of its name.
+ * A homogeneous constructor can compose nested values and have a unit.
+ * Its remainder is a value of the parameter's collection type. */
+typedef struct {
+    TcTerm head, rest, unit, sort;
+    TcCollectionKind kind;
+    bool flatten;
+} TcCollectionLaw;
+
+/* The equation outer(inner(x)) = x on two unary constructors. */
+typedef struct { TcTerm outer, inner; } TcCancellation;
 
 TcProgram *tc_program_new(TcTerms *terms);
 void tc_program_free(TcProgram *program);
@@ -123,6 +167,8 @@ const TcTerm *tc_program_atoms(const TcProgram *program, size_t *n);
 const TcTerm *tc_program_halts(const TcProgram *program, size_t *n);
 const char *tc_program_rule_name(const TcProgram *program, uint32_t rule);
 TcTerms *tc_program_terms(TcProgram *program);
+bool tc_program_set_cancellation(TcProgram *program, TcCancellation equation);
+bool tc_program_has_contexts(const TcProgram *program);
 
 /* ---- Join plans ------------------------------------------------------------
  * How each rule is run, decided once for the program (tcalc_plan.c): for each
@@ -506,6 +552,23 @@ typedef enum {
     TC_DECIDED_NO_MEMORY      /* before any effect */
 } TcDecision;
 
+typedef struct {
+    TcTerm sort, source, target;   /* target zero observes checked successors when step is set */
+    bool step, readback;
+    TcTerm witness;
+    TcTerm target_sort;   /* zero means the input sort */
+} TcGoal;
+
+TcDecision tc_prove(TcProgram *program, const TcInterpretation *how, TcGoal goal,
+                    uint64_t *remaining, FILE *out);
+
+TcDecision tc_program_add_collection_law(TcProgram *program, TcCollectionLaw law);
+TcDecision tc_program_add_context_port(TcProgram *program, TcContextPort port);
+TcDecision tc_program_add_constructor(TcProgram *program, TcConstructor constructor);
+TcDecision tc_program_add_relation_table(TcProgram *program, TcTerm table);
+TcDecision tc_program_check_relation_tables(TcProgram *program);
+TcDecision tc_program_check_value_laws(const TcProgram *program);
+
 /* Decide RULE of P at SELECTED (one occurrence per take and read pattern, in
  * the rule's order) under HOW, by tc_fire as one match (the step is one):
  * open the rule apart, import the selected atoms, unify, tell, check at every
@@ -549,5 +612,8 @@ TcDecision tc_find_firing_traced(TcProgram *p, uint32_t rule, const TcInterpreta
  * the failure that ended it. */
 TcDecision tc_find_firings(TcProgram *p, uint32_t rule, const TcInterpretation *how,
                            const TcStoreOps *ops, uint64_t *count);
+/* Charge the supplied allowance for semantic solver work within this scan. */
+TcDecision tc_find_firings_budgeted(TcProgram *p, uint32_t rule, const TcInterpretation *how,
+                                    const TcStoreOps *ops, uint64_t *count, uint64_t *remaining);
 
 #endif

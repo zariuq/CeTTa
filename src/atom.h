@@ -150,6 +150,10 @@ typedef enum {
      * search machine makes one, inside a head it evaluates
      * (petta_machine_try_staged_typed_call); it is never a value. */
     CETTA_INTERNAL_TAG_PETTA_TYPE_EVIDENCE = 13,
+    CETTA_INTERNAL_TAG_TCALC_LAMBDA = 14,
+    CETTA_INTERNAL_TAG_TCALC_BOUND = 15,
+    CETTA_INTERNAL_TAG_TCALC_NAME = 16,
+    CETTA_INTERNAL_TAG_TCALC_APPLY = 17,
 } CettaInternalTag;
 
 static inline bool cetta_internal_tag_is_list(int64_t tag) {
@@ -164,6 +168,8 @@ static inline bool cetta_internal_tag_is_callable(int64_t tag) {
 }
 
 static inline bool cetta_internal_tag_is_term_stable(int64_t tag) {
+    if (tag >= CETTA_INTERNAL_TAG_TCALC_LAMBDA && tag <= CETTA_INTERNAL_TAG_TCALC_APPLY)
+        return true;
     return cetta_internal_tag_is_list(tag) ||
            cetta_internal_tag_is_callable(tag);
 }

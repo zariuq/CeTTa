@@ -22,6 +22,22 @@
  *        (<= A B); an operand of < and <= may be a sum (+ A B).  A guard reads
  *        only variables of the rule's take and read patterns (tcalc_core.h).
  *   (put T)                an atom whose head is a reserved word
+ *   (native-binder lam)    spelling for an abstraction, also written (x. T)
+ *   (rewrite NAME P ~> Q) one take-and-make rule at the selected place
+ *   (equation NAME (at SORT P = Q) ...) typed equations at a place
+ *   A rule's endpoint sorts can use its variables. Formation checks each
+ *   sort in the selected rule instance, with the same substitution as P and Q.
+ *   (telescope HEAD TYPE) constructor formation. Each (Pi SORT (x. REST))
+ *        checks the next field and binds it in REST. The final (result SORT)
+ *        gives the formed constructor its sort.
+ *   (congruence HEAD PORT SORT [body]) typed structural equality at a port
+ *   (prove SORT P = Q) or (prove SORT P ~> Q) search for a finite witness
+ *   (context HEAD PORT [body])   congruence at a port, optionally into its binder body
+ *   (mode J (in ...) (out ...))   ports of an interpreted judgment
+ *   (infer NAME PREMISE ... --- CONCLUSION)
+ *   (query J INPUT ...)    return the ordered evidenced answers of a judgment
+ * A premise can call a declared judgment, introduce a fresh name, extend or
+ * reset its assumption context, or check a condition in that context.
  *
  * Each declaration is made at most once, and rule names are distinct.  In a
  * rule, $name is one of the rule's own unknowns.  In an atom, $name is an unknown
@@ -30,6 +46,16 @@
 #define CETTA_TCALC_SYNTAX_H
 
 #include "tcalc_core.h"
+
+typedef struct TcJudgments TcJudgments;
+
+/* A host supplies one entry view and receives an admitted replacement.
+ * `size` counts distinct occurrence handles, and `copies` gives their counts. */
+typedef struct {
+    TcStoreOps ops;
+    size_t (*size)(void *store);
+    uint64_t (*revision)(void *store);
+} TcJudgmentStore;
 
 typedef struct {
     bool has_version, has_step, has_ask, has_store, has_matches, has_backend, has_observe,
@@ -45,6 +71,9 @@ typedef struct {
     uint64_t budget;
     uint32_t *region;   /* rule indices; owned, free() it */
     uint32_t regions;
+    TcJudgments *judgments;
+    TcGoal goal;
+    TcTerm proof_claim;
 } TcDeclarations;
 
 typedef struct {
@@ -56,6 +85,10 @@ typedef struct {
  * runs out (error->line is then 0). */
 TcProgram *tc_read_program(TcTerms *terms, const char *text, size_t length,
                            TcDeclarations *declarations, TcSyntaxError *error);
+void tc_judgments_free(TcJudgments *judgments);
+int tc_judgments_run(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how, FILE *out, FILE *err);
+int tc_judgments_run_on(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how,
+                        const TcJudgmentStore *host, FILE *out, FILE *err);
 
 /* The spellings of the axes, shared by the reader, the CLI and the output. */
 const char *tc_step_name(TcStep step);

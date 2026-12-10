@@ -1,0 +1,45 @@
+(mode unbox (in $box) (out $value))
+(mode reverse (in $abstraction) (out $abstraction))
+(mode typing (in $term) (out $sort))
+(mode local (in $term) (out $verdict))
+(mode leak (in $term) (out $value))
+(mode hidden (in $term) (out $verdict))
+(mode opened (in $term) (out $value))
+(mode sibling (in $request) (out $result))
+(mode sibling-leak (in $request) (out $result))
+(family Hyp typing)
+(host-rel is-open (in $binder $argument) (out $body))
+
+(infer unbox --- (unbox (Box $v) $v))
+(infer scoped
+  (fresh $a (fresh $b (unbox (Box ($body $a $b)) ($reply $a $b))))
+  --- (reverse (x. (y. ($body x y))) (x. (y. ($reply y x)))))
+(infer hypothesis
+  (fresh $x (with (Hyp $x Term) (typing $x Term)))
+  --- (local Input Accepted))
+(infer illegal
+  (fresh $x (unbox (Box $x) $v))
+  --- (leak Input $v))
+(infer cleared
+  (fresh $x (with (Hyp $x Term) (reset (Hyp) (typing $x Term))))
+  --- (hidden Input Incorrect))
+(infer open-with-evidence
+  (is-open $body Value $result)
+  -------------------------------
+  (opened $body $result))
+(infer separate-scopes
+  (fresh $a (unbox (Box (Pair $a Left)) ($left $a)))
+  (fresh $b (unbox (Box (Pair $b Right)) ($right $b)))
+  --- (sibling Input (Pair (x. ($left x)) (y. ($right y)))))
+(infer crossed-scopes
+  (fresh $a (unbox (Box $a) $stale))
+  (fresh $b (unbox (Box $stale) $copy))
+  --- (sibling-leak Input Incorrect))
+
+(query reverse (left. (right. (Pair left right))))
+(query local Input)
+(query leak Input)
+(query hidden Input)
+(query opened (variable. (Pair variable Constant)))
+(query sibling Input)
+(query sibling-leak Input)

@@ -84,23 +84,31 @@ TcBinderTag tc_binder_tag(const TcTerms *terms, TcTerm value) {
     const TcNode *node = terms->node + value;
     if (node->kind != TC_EXPRESSION || !node->length || node->head) return TC_SYNTAX;
     const TcNode *head = terms->node + terms->item[node->start];
-    if (head->kind != TC_INTEGER) return TC_SYNTAX;
+    if (head->kind != TC_INTEGER && head->kind != TC_BINDING) return TC_SYNTAX;
     int64_t tag = head->value;
-    return tag <= TC_BINDER_LAMBDA && tag >= TC_BINDER_BUILD_FRESH ? (TcBinderTag)tag : TC_SYNTAX;
+    int64_t last = head->kind == TC_BINDING ? TC_BINDER_TEXT : TC_BINDER_BUILD_FRESH;
+    return tag <= TC_BINDER_LAMBDA && tag >= last ? (TcBinderTag)tag : TC_SYNTAX;
 }
 
-TcTerm tc_binder_term(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint32_t count) {
+static TcTerm form_with_head(TcTerms *terms, TcTerm head, const TcTerm *args, uint32_t count) {
     if (count == UINT32_MAX) return 0;
     TcTerm small[16];
     TcTerm *items = count < 16 ? small : malloc(((size_t)count + 1) * sizeof *items);
     if (!items) return 0;
-    items[0] = tc_integer(terms, tag);
+    items[0] = head;
     if (count) memcpy(items + 1, args, (size_t)count * sizeof *items);
     TcTerm result = items[0] ? tc_expression(terms, items, count + 1) : 0;
     if (items != small) free(items);
     return result;
 }
 
+TcTerm tc_binder_term(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint32_t count) {
+    return form_with_head(terms, tc_integer(terms, tag), args, count);
+}
+
+TcTerm tc_binding_form(TcTerms *terms, TcBinderTag tag, const TcTerm *args, uint32_t count) {
+    return form_with_head(terms, tc_binding(terms, tag), args, count);
+}
 static void *grow_work(void *old, size_t *capacity, size_t need, size_t width) {
     if (need <= *capacity) return old;
     size_t n = *capacity ? *capacity : 32;

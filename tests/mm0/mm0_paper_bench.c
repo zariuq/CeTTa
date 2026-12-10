@@ -1,3 +1,4 @@
+/* Parked with rulec (2026-12-09): this kernel's modes no longer say export, so rulec emits none of the entry points this harness calls. */
 /*
  * mm0_paper_bench.c - Dual compiled C11 + interpreted tcalc/reference harness
  * for the single-file declarative MM0 proof kernel (tests/mm0/mm0_paper.tcalc).

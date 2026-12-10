@@ -935,6 +935,13 @@ struct TcProgram {
     char *name;         size_t name_len, name_cap;    /* rule names, NUL-terminated    */
     uint32_t *atom;     size_t atoms, atom_cap;       /* the initial state            */
     uint32_t *halt;     size_t halts, halt_cap;       /* atoms a state ends at        */
+    TcContextPort *port; size_t ports, port_cap;
+    TcCollectionLaw *collection; size_t collections;
+    TcConstructor *constructor; size_t constructors;
+    TcTerm *relation; size_t relations, relation_cap;
+    TcCancellation cancellation;
+    bool contextual;
+    bool equations;
     FlatPlan *prepared; size_t prepared_count;      /* immutable rule-prefix plans  */
     uint32_t *plan;     size_t plan_len, plan_cap;    /* its rules' join plans (tcalc_plan.c),
                                                          made when first explored     */
@@ -951,12 +958,126 @@ TcProgram *tc_program_new(TcTerms *terms) {
 static void program_release(TcProgram *p) {
     free(p->rule); free(p->term); free(p->check); free(p->name); free(p->atom); free(p->halt); free(p->prepared);
     free(p->plan);
+    free(p->port);
+    free(p->collection);
+    free(p->constructor);
+    free(p->relation);
     free(p);
 }
 
 void tc_program_free(TcProgram *p) { if (p) program_release(p); }
 
 TcTerms *tc_program_terms(TcProgram *p) { return p->terms; }
+bool tc_program_has_contexts(const TcProgram *p) {
+    return p->ports != 0 || p->contextual || p->collections != 0 || p->cancellation.outer != 0 || p->relations != 0;
+}
+TcDecision tc_program_add_context_port(TcProgram *p, TcContextPort port) {
+    for (size_t i = 0; i < p->ports; ++i) {
+        TcContextPort known = p->port[i];
+        if (known.head != port.head || known.body != port.body || known.equational != port.equational) continue;
+        bool overlapping = known.port == port.port || known.port == UINT32_MAX || port.port == UINT32_MAX;
+        if (overlapping && ((known.binder_sort && port.binder_sort && known.binder_sort != port.binder_sort) ||
+                            (known.sort && port.sort && known.sort != port.sort)))
+            return TC_DECIDED_DECLINED;
+        if (known.port == port.port && known.binder_sort == port.binder_sort && known.sort == port.sort)
+            return TC_DECIDED_ADMITTED;
+    }
+    if (p->ports == p->port_cap) {
+        if (p->port_cap > SIZE_MAX / 2 / sizeof(*p->port)) return TC_DECIDED_NO_MEMORY;
+        size_t capacity = p->port_cap ? 2 * p->port_cap : 8;
+        TcContextPort *grown = realloc(p->port, capacity * sizeof(*grown));
+        if (!grown) return TC_DECIDED_NO_MEMORY;
+        p->port = grown;
+        p->port_cap = capacity;
+    }
+    p->port[p->ports++] = port;
+    return TC_DECIDED_ADMITTED;
+}
+TcDecision tc_program_add_collection_law(TcProgram *p, TcCollectionLaw law) {
+    for (size_t i = 0; i < p->collections; ++i) {
+        TcCollectionLaw known = p->collection[i];
+        if (known.head == law.head)
+            return known.rest == law.rest && known.unit == law.unit && known.sort == law.sort &&
+                   known.kind == law.kind && known.flatten == law.flatten ?
+                TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+    }
+    if (p->collections == SIZE_MAX / sizeof(*p->collection)) return TC_DECIDED_NO_MEMORY;
+    TcCollectionLaw *grown = realloc(p->collection, (p->collections + 1) * sizeof(*grown));
+    if (!grown) return TC_DECIDED_NO_MEMORY;
+    p->collection = grown;
+    p->collection[p->collections++] = law;
+    return TC_DECIDED_ADMITTED;
+}
+
+TcDecision tc_program_add_constructor(TcProgram *p, TcConstructor constructor) {
+    for (size_t i = 0; i < p->constructors; ++i) {
+        TcConstructor previous = p->constructor[i];
+        if (previous.head == constructor.head)
+            return previous.type == constructor.type && previous.fields == constructor.fields &&
+                   previous.dependent == constructor.dependent ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+    }
+    if (p->constructors == SIZE_MAX / sizeof(*p->constructor)) return TC_DECIDED_NO_MEMORY;
+    TcConstructor *grown = realloc(p->constructor, (p->constructors + 1) * sizeof(*grown));
+    if (!grown) return TC_DECIDED_NO_MEMORY;
+    p->constructor = grown;
+    p->constructor[p->constructors++] = constructor;
+    return TC_DECIDED_ADMITTED;
+}
+
+bool tc_program_set_cancellation(TcProgram *p, TcCancellation equation) {
+    if (!equation.outer || equation.outer == equation.inner || !equation.inner) return false;
+    if (p->cancellation.outer)
+        return p->cancellation.outer == equation.outer && p->cancellation.inner == equation.inner;
+    p->cancellation = equation;
+    return true;
+}
+
+TcDecision tc_program_check_value_laws(const TcProgram *p) {
+    TcTerm erased = p->cancellation.outer;
+    for (size_t i = 0; i < p->collections; ++i) {
+        TcCollectionLaw law = p->collection[i];
+        if (law.head == erased || law.head == p->cancellation.inner) return TC_DECIDED_DECLINED;
+        for (size_t j = 0; law.sort && j < p->constructors; ++j) {
+            TcConstructor known = p->constructor[j];
+            if (known.head == law.head && (known.dependent || known.type != law.sort))
+                return TC_DECIDED_DECLINED;
+        }
+        if (law.rest == law.head) continue;
+        bool raw = tc_builtin_collection_kind(p->terms, law.rest) == law.kind;
+        for (size_t j = 0; j < p->collections; ++j) {
+            TcCollectionLaw rest = p->collection[j];
+            if (rest.head == law.rest)
+                raw = rest.kind == law.kind && !rest.flatten && !rest.unit && rest.rest == rest.head;
+        }
+        if (!raw) return TC_DECIDED_DECLINED;
+    }
+    if (erased || p->collections)
+        for (size_t i = 0; i < p->rules; ++i)
+            if (!p->rule[i].contextual) return TC_DECIDED_DECLINED;
+    if (!erased) return TC_DECIDED_ADMITTED;
+    for (size_t i = 0; i < p->ports; ++i)
+        if (!p->port[i].equational && p->port[i].head == erased) return TC_DECIDED_DECLINED;
+    bool *inspects = calloc(p->terms->nodes, sizeof(*inspects));
+    if (!inspects) return TC_DECIDED_NO_MEMORY;
+    inspects[erased] = true;
+    /* A term is interned after its children. Propagate the test once per
+     * shared term, including heads that could inspect an arbitrary form. */
+    for (size_t i = 1; i < p->terms->nodes; ++i) {
+        TcNode node = p->terms->node[i];
+        if (node.kind != TC_EXPRESSION || !node.length) continue;
+        TcKind head = term_node(p->terms, term_item(p->terms, node.start)).kind;
+        inspects[i] = head == TC_LOCAL || head == TC_UNKNOWN;
+        for (uint32_t j = 0; j < node.length; ++j)
+            inspects[i] = inspects[i] || inspects[term_item(p->terms, (size_t)node.start + j)];
+    }
+    bool accepted = true;
+    for (size_t i = 0; accepted && i < p->rules; ++i) {
+        const TcStoredRule *rule = &p->rule[i];
+        if (rule->direction == TC_REWRITE) accepted = !inspects[p->term[rule->terms]];
+    }
+    free(inspects);
+    return accepted ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+}
 uint32_t tc_program_rules(const TcProgram *p) { return (uint32_t)p->rules; }
 const TcTerm *tc_program_atoms(const TcProgram *p, size_t *n) {
     *n = p->atoms;
@@ -1065,7 +1186,9 @@ const char *tc_rule_refusal(const TcTerms *t, const TcRule *r, uint32_t *check, 
  * by first appearance, so this is equality of their terms and checks. */
 static bool same_rule(const TcProgram *p, const TcStoredRule *a, const TcStoredRule *b) {
     if (a->takes != b->takes || a->reads != b->reads || a->tells != b->tells ||
-        a->check_count != b->check_count || a->makes != b->makes || a->locals != b->locals)
+        a->check_count != b->check_count || a->makes != b->makes || a->locals != b->locals ||
+        a->contextual != b->contextual || a->direction != b->direction || a->sort != b->sort ||
+        a->target_sort != b->target_sort)
         return false;
     size_t terms = (size_t)a->takes + a->reads + 2 * (size_t)a->tells + a->makes;
     for (size_t i = 0; i < terms; i++)
@@ -1077,6 +1200,10 @@ static bool same_rule(const TcProgram *p, const TcStoredRule *a, const TcStoredR
 
 static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
     TcTerms *t = p->terms;
+    TcTerm target_sort = r->target_sort ? r->target_sort : r->sort;
+    if (target_sort != r->sort && (!r->sort || !r->contextual || r->direction != TC_REWRITE)) return false;
+    if (r->sort && (!rule_term_ok(t, r->sort, r->locals) || !rule_term_ok(t, target_sort, r->locals)))
+        return false;
     if ((r->takes && !r->take) || (r->reads && !r->read) || (r->tells && !r->tell) ||
         (r->checks && !r->check) || (r->makes && !r->make)) return false;
     const TcTerm *take = r->take ? r->take : no_items;
@@ -1101,6 +1228,7 @@ static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
         .name = (uint32_t)p->name_len, .terms = (uint32_t)p->terms_len,
         .checks = (uint32_t)(p->checks_len / 4), .takes = r->takes, .reads = r->reads,
         .tells = r->tells, .check_count = r->checks, .makes = r->makes,
+        .contextual = r->contextual, .direction = r->direction, .sort = r->sort, .target_sort = target_sort,
     };
     /* the locals renumbered by first appearance, in the order take, read, tell,
      * check, make */
@@ -1138,12 +1266,21 @@ static bool store_rule(TcProgram *p, const TcRule *r, bool symmetric) {
         TcTerm u = symmetric ? renumber(t, make[i], TC_LOCAL, map, &next) : make[i];
         ok = u && push_term(p, u);
     }
+    if (ok && symmetric && r->sort) {
+        s.sort = renumber(t, r->sort, TC_LOCAL, map, &next);
+        s.target_sort = target_sort == r->sort ? s.sort : renumber(t, target_sort, TC_LOCAL, map, &next);
+        ok = s.sort && s.target_sort;
+    }
     free(map);
     s.locals = symmetric ? next : r->locals;
     s.same = (uint32_t)p->rules;
     for (size_t k = 0; symmetric && ok && k < p->rules; k++)
         if (same_rule(p, &p->rule[k], &s)) { s.same = p->rule[k].same; break; }
-    if (ok && tc_push_rule(realloc, &p->rule, &p->rules, &p->rule_cap, s)) return true;
+    if (ok && tc_push_rule(realloc, &p->rule, &p->rules, &p->rule_cap, s)) {
+        p->contextual |= r->contextual;
+        p->equations |= r->direction != TC_REWRITE;
+        return true;
+    }
     p->name_len = s.name;   /* nothing of the refused rule stays */
     p->terms_len = s.terms;
     p->checks_len = 4 * (size_t)s.checks;
@@ -1183,19 +1320,36 @@ bool tc_program_add_halt(TcProgram *p, TcTerm atom) {
 /* A program as one exploration reads it: its pools, borrowed.  A rule's terms
  * are consecutive: its take patterns, its read patterns, its tells (two terms
  * an equation), its made atoms. */
-typedef struct {
-    const TcStoredRule *rule; size_t rules;
-    const TcTerm *term; size_t terms;
-    const uint64_t *check; size_t checks;
-    const char *name;
-    const FlatPlan *prepared; size_t prepared_count;
-    const uint32_t *plan; size_t plan_len;
-    const TcTerm *halt; size_t halts;
-} ProgramView;
-
 static ProgramView program_view(const TcProgram *p) {
     return (ProgramView){p->rule, p->rules, p->term, p->terms_len, p->check, p->checks_len, p->name, p->prepared,
-                         p->prepared_count, p->plan, p->plan_len, p->halt, p->halts};
+                         p->prepared_count, p->plan, p->plan_len, p->halt, p->halts, p->port, p->ports,
+                         p->collection, p->collections, p->constructor, p->constructors,
+                         p->cancellation, p->contextual, p->equations, p->relation, p->relations};
+}
+
+ProgramView tc_program_view(const TcProgram *p) { return program_view(p); }
+
+TcDecision tc_program_add_relation_table(TcProgram *p, TcTerm table) {
+    const TcTerms *terms = p->terms;
+    if (tc_length(terms, table) < 3 || !tc_ground(terms, table)) return TC_DECIDED_DECLINED;
+    TcTerm name = tc_item(terms, table, 1), sorts = tc_item(terms, table, 2);
+    for (size_t i = 0; i < p->relations; ++i) {
+        TcTerm known = p->relation[i];
+        if (name == tc_item(terms, known, 1) && sorts == tc_item(terms, known, 2))
+            return known == table ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
+    }
+    return tc_push_u32(realloc, &p->relation, &p->relations, &p->relation_cap, table) ?
+        TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;
+}
+
+TcDecision tc_program_check_relation_tables(TcProgram *p) {
+    ProgramView program = program_view(p);
+    uint64_t remaining = UINT64_MAX;
+    for (size_t i = 0; i < program.relations; ++i) {
+        TcDecision status = tc_check_relation_definition(p->terms, &program, program.relation[i], &remaining);
+        if (status != TC_DECIDED_ADMITTED) return status;
+    }
+    return TC_DECIDED_ADMITTED;
 }
 
 static inline TcStoredRule rule_at(const ProgramView *v, uint32_t rule) { return v->rule[rule]; }
@@ -1321,7 +1475,7 @@ static int term_order(const TcTerms *t, TcTerm a, TcTerm b) {
 int tc_term_order(const TcTerms *terms, TcTerm a, TcTerm b) { return term_order(terms, a, b); }
 
 /* Sorts terms by term_order (merge sort, stable); false when memory ran out. */
-static bool sort_terms(const TcTerms *t, TcTerm *items, uint32_t n) {
+bool tc_sort_terms(const TcTerms *t, TcTerm *items, uint32_t n) {
     TcTerm *tmp = malloc((n ? n : 1) * sizeof *tmp);
     if (!tmp) return false;
     for (uint32_t width = 1; width < n; width *= 2) {
@@ -1344,7 +1498,7 @@ static bool sort_terms(const TcTerms *t, TcTerm *items, uint32_t n) {
  * them: each sorted by term_order (in place), then compared in turn, the
  * shorter first when one is the other's prefix.  -2 when memory ran out. */
 static int atoms_order(const TcTerms *t, TcTerm *atoms, uint32_t na, uint32_t nb) {
-    if (!sort_terms(t, atoms, na) || !sort_terms(t, atoms + na, nb)) return -2;
+    if (!tc_sort_terms(t, atoms, na) || !tc_sort_terms(t, atoms + na, nb)) return -2;
     int verdict = 0;
     for (uint32_t i = 0; verdict == 0 && i < na && i < nb; i++) verdict = term_order(t, atoms[i], atoms[na + i]);
     if (verdict == 0 && na != nb) verdict = na < nb ? -1 : 1;

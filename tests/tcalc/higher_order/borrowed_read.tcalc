@@ -1,0 +1,23 @@
+(store multiset)
+(Seed A)
+(Seed A)
+(Seed B)
+(Pool (Many A A))
+
+(signature (carrier args Many))
+(mode seeds (in) (out $value))
+(mode present (in $value))
+(mode missing (in $value))
+(mode stored-members (in) (out $value))
+(infer read-seed (read (Seed $value)) --- (seeds $value))
+(infer seed-present (read (Seed $value)) --- (present $value))
+(infer seed-missing (absent (present $value)) --- (missing $value))
+(infer read-pool
+  (read (Pool $items))
+  (read $value :in $items)
+  --- (stored-members $value))
+
+(query seeds)
+(query missing A)
+(query missing C)
+(query stored-members)

@@ -1,3 +1,4 @@
+/* Parked with rulec (2026-12-09): this kernel's modes no longer say export, so rulec emits none of the entry points this harness calls. */
 /*
  * Dual compiled-C11 + tcalc/reference harness for tests/lean/lean_paper.tcalc.
  *

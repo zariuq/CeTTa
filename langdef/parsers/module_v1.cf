@@ -85,6 +85,8 @@ BReplacements . Block ::= "Replacements" "{" [Replacement] "}" ;
 BEquations    . Block ::= "Equations" "{" [EquationRow] "}" ;
 BRewrites     . Block ::= "Rewrites" "{" [RewriteRow] "}" ;
 BInductives   . Block ::= "Inductives" "{" [InductiveFamily] "}" ;
+BJudgments    . Block ::= "Judgments" "{" [JudgmentRow] "}" ;
+BInferences   . Block ::= "Inferences" "{" [InferenceRow] "}" ;
 
 IFamily . InductiveFamily ::= Ident "parameters" "(" [InductiveBinder] ")"
   "indices" "(" [InductiveBinder] ")" ":" InductiveTerm "{" [InductiveConstructor] "}" ;
@@ -204,12 +206,32 @@ RwNamedCore . RewriteRow ::= Ident "." [Binding] "|-" Pattern "~>" Pattern ";" ;
 RwNamedCoreIf . RewriteRow ::= Ident "." [Binding] "|" [Premise] "|-" Pattern "~>" Pattern ";" ;
 terminator RewriteRow "" ;
 
+JInputs . JudgmentRow ::= Ident "(" [TypeExpr] ")" ";" ;
+JOutputs . JudgmentRow ::= Ident "(" [TypeExpr] ")" "->" "(" [TypeExpr] ")" ";" ;
+JStep . JudgmentRow ::= Ident "(" [TypeExpr] ")" "~>" "(" [TypeExpr] ")" ";" ;
+JEquation . JudgmentRow ::= Ident "(" [TypeExpr] ")" "==" "(" [TypeExpr] ")" ";" ;
+terminator JudgmentRow "" ;
+
+IConclusion . InferenceRow ::= Ident "." [Binding] "|-" JudgmentCall ";" ;
+IConditional . InferenceRow ::= Ident "." [Binding] "|" [JudgmentPremise] "|-" JudgmentCall ";" ;
+terminator InferenceRow "" ;
+JApply . JudgmentCall ::= Ident "(" [CallArg] ")" ;
+JPCall . JudgmentPremise ::= JudgmentCall ;
+JPFresh . JudgmentPremise ::= Ident Ident ":" TypeExpr "in" "{" [JudgmentPremise] "}" ;
+JPWith . JudgmentPremise ::= Ident JudgmentCall "in" "{" [JudgmentPremise] "}" ;
+JPEquation . JudgmentPremise ::= "[" TypeExpr "]" Pattern "==" Pattern ;
+JPStep . JudgmentPremise ::= "[" TypeExpr "]" Pattern "~>" Pattern ;
+JPStepBetween . JudgmentPremise ::= "[" TypeExpr "," TypeExpr "]" Pattern "~>" Pattern ;
+separator nonempty JudgmentPremise "," ;
+
 PrFresh . Premise ::= Ident "#" Pattern ;
 PrStep  . Premise ::= Pattern "~>" Pattern ;
+PrScopedStep . Premise ::= "scopedStep" "(" "[" [TypeExpr] "]" "," TypeExpr "," Pattern "," Pattern ")" ;
 PrQuery . Premise ::= String "(" [CallArg] ")" ;
 PrNamedQuery . Premise ::= Ident "(" [CallArg] ")" ;
 PrForAll . Premise ::= "forAll" "(" Ident "," Ident "," Premise ")" ;
 separator nonempty Premise "," ;
+separator TypeExpr "," ;
 
 -- Patterns: variables, applications (C a b) and (C), collections with an optional rest,
 -- binders ^x.p, and the application of an abstraction (subst body argument).
@@ -236,6 +258,7 @@ PBinderAnon . Pattern ::= "^" "." Pattern ;
 PIndex    . Pattern ::= "#" Integer ;
 PInstantiate . Pattern ::= "[" Pattern "/" "#" Integer "]" Pattern ;
 PCall     . Pattern ::= String "(" [CallArg] ")" ;
+PApplyFormal . Pattern ::= "?" Ident "[" [CallArg] "]" ;
 PConst    . Pattern ::= String ;
 
 CBinding . Binding ::= Ident ":" TypeExpr ;

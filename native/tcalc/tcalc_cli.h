@@ -21,6 +21,7 @@
 #include <stdio.h>
 
 #include "tcalc_core.h"
+#include "tcalc_syntax.h"
 
 /* Exit status: 0 the outcomes were printed (also when a budget ran out, which
  * the output says); 2 the program, the profile or the version was refused;
@@ -44,15 +45,19 @@ typedef struct {
 } TcalcReport;
 
 typedef struct {
-    /* Why the store does not run this interpretation, or NULL: asked of
-     * every interpretation a run prints, before any is printed. */
-    const char *(*refusal)(void *env, TcProgram *program, const TcInterpretation *how);
-    /* The exploration; false, with *why set, when the store refused a firing
-     * it met (it is then not printed), or when memory ran out (*why NULL). */
+    /* Whether the store holds the run of this interpretation.  tcalc's own
+     * store explores one it does not hold, and prints the same lines. */
+    bool (*runs)(void *env, TcProgram *program, const TcInterpretation *how);
+    /* The exploration; false when memory ran out, or with *declined set when
+     * the run made an atom the store does not hold.  A declined run prints
+     * nothing, and tcalc's own store explores the interpretation instead. */
     bool (*explore)(void *env, TcProgram *program, const TcInterpretation *how,
-                    TcalcReport *report, const char **why);
+                    TcalcReport *report, bool *declined);
+    int (*judgments)(void *env, TcJudgments *judgments, TcProgram *program,
+                     const TcInterpretation *how, FILE *out, FILE *err);
     void (*report_free)(void *env, TcalcReport *report);
     void *env;
+    bool automatic;
 } TcalcExplorer;
 
 /* As cetta_tcalc_run_file, each interpretation explored by EXPLORER. */
