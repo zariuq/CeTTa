@@ -24,7 +24,9 @@
 #define _POSIX_C_SOURCE 200809L   /* open_memstream */
 
 #include "tcalc_cetta_module.h"
+#include "tcalc_binder.h"
 #include "tcalc_cli.h"
+#include "tcalc_derivation.h"
 #include "tcalc_notation.h"
 #include "tcalc_syntax.h"
 #include "eval.h"
@@ -107,8 +109,15 @@ static Atom *output_atoms(Arena *a, const char *text) {
     char *rewritten = malloc(2 * n + 1);
     if (!rewritten) return NULL;
     char *w = rewritten;
+    bool quoted = false;
     for (size_t i = 0; i < n; i++) {
-        bool starts = text[i] == '?' && i + 1 < n && isdigit((unsigned char)text[i + 1]) &&
+        if (quoted && text[i] == '\\' && i + 1 < n) {
+            *w++ = text[i++];
+            *w++ = text[i];
+            continue;
+        }
+        if (text[i] == '"') quoted = !quoted;
+        bool starts = !quoted && text[i] == '?' && i + 1 < n && isdigit((unsigned char)text[i + 1]) &&
                       (i == 0 || text[i - 1] == ' ' || text[i - 1] == '(');
         if (starts) { *w++ = '$'; *w++ = 'u'; continue; }
         *w++ = text[i];
@@ -139,6 +148,98 @@ static Atom *refusal(Arena *a, Atom *head, Atom **args, uint32_t nargs, const ch
     memcpy(trimmed, message, n + 1);
     while (n > 0 && trimmed[n - 1] == '\n') trimmed[--n] = 0;
     return atom_error(a, atom_expr(a, items, nargs + 1u), atom_string(a, trimmed));
+}
+
+/* Sort occurrences by the same order used to assemble a carrier. The
+ * arguments can be closed over a shared scope that is opened for comparison. */
+static Atom *collection_order(Arena *arena, Atom *members, Atom *open, char *error, size_t capacity) {
+    if (members->kind != ATOM_EXPR || open->kind != ATOM_GROUNDED ||
+        open->ground.gkind != GV_INT || open->ground.ival < 0) {
+        snprintf(error, capacity, "collection-order takes a sequence and a nonnegative opening count");
+        return NULL;
+    }
+    if (members->expr.len > UINT32_MAX) {
+        snprintf(error, capacity, "too many collection members");
+        return NULL;
+    }
+    if (!members->expr.len) {
+        Atom *empty[] = {atom_symbol(arena, "CollectionOrder"), atom_expr(arena, NULL, 0)};
+        return atom_expr(arena, empty, 2);
+    }
+    char *text = NULL;
+    size_t length = 0;
+    FILE *stream = open_memstream(&text, &length);
+    if (!stream) { snprintf(error, capacity, "out of memory"); return NULL; }
+    fputs("(native-binder lam)\n", stream);
+    for (CettaExprLen i = 0; i < members->expr.len; ++i) {
+        fputs("(put ", stream);
+        print_form(members->expr.elems[i], stream);
+        fputs(")\n", stream);
+    }
+    bool written = !ferror(stream);
+    written = fclose(stream) == 0 && written;
+    TcTerms *terms = written ? tc_terms_new() : NULL;
+    TcDeclarations declarations;
+    TcSyntaxError syntax;
+    TcProgram *program = terms ? tc_read_program(terms, text, length, &declarations, &syntax) : NULL;
+    free(text);
+    Atom *answer = NULL;
+    TcTerm *values = NULL;
+    uint32_t *positions = NULL;
+    TcBinder *binder = NULL;
+    if (!program) {
+        if (terms) snprintf(error, capacity, "%s", syntax.message);
+        else snprintf(error, capacity, "out of memory");
+        goto done;
+    }
+    free(declarations.region);
+    tc_judgments_free(declarations.judgments);
+    size_t count;
+    const TcTerm *atoms = tc_program_atoms(program, &count);
+    if (count != members->expr.len) {
+        snprintf(error, capacity, "each member must read as one term");
+        goto done;
+    }
+    values = calloc(count, sizeof(*values));
+    positions = calloc(count, sizeof(*positions));
+    if (open->ground.ival) binder = tc_binder_new(terms);
+    if (!values || !positions || (open->ground.ival && !binder)) {
+        snprintf(error, capacity, "out of memory");
+        goto done;
+    }
+    memcpy(values, atoms, count * sizeof(*values));
+    for (int64_t depth = 0; depth < open->ground.ival; ++depth) {
+        TcTerm name = tc_private_name(terms);
+        if (!name) { snprintf(error, capacity, "out of memory"); goto done; }
+        for (size_t i = 0; i < count; ++i) {
+            if (tc_binder_tag(terms, values[i]) != TC_BINDER_LAMBDA || tc_length(terms, values[i]) != 2) {
+                snprintf(error, capacity, "members must close over the stated openings");
+                goto done;
+            }
+            values[i] = tc_binder_substitute(binder, tc_item(terms, values[i], 1), name);
+            if (!values[i]) { snprintf(error, capacity, "out of memory"); goto done; }
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (!tc_ground(terms, values[i])) { snprintf(error, capacity, "members must be ground"); goto done; }
+        size_t j = i;
+        while (j && tc_term_order(terms, values[positions[j - 1]], values[i]) > 0) {
+            positions[j] = positions[j - 1];
+            --j;
+        }
+        positions[j] = (uint32_t)i;
+    }
+    Atom **indices = arena_alloc(arena, count * sizeof(*indices));
+    for (size_t i = 0; i < count; ++i) indices[i] = atom_int(arena, positions[i]);
+    Atom *ordered[] = {atom_symbol(arena, "CollectionOrder"), atom_expr(arena, indices, (CettaExprLen)count)};
+    answer = atom_expr(arena, ordered, 2);
+done:
+    tc_binder_free(binder);
+    free(values);
+    free(positions);
+    tc_program_free(program);
+    tc_terms_free(terms);
+    return answer;
 }
 
 /* The program of a file, in the notation its suffix names, as canonical text. */
@@ -898,6 +999,12 @@ static Atom *tcalc_tc_to_atom(const TcTerms *terms, TcTerm bool_sym,
     }
     case TC_INTEGER:
         return atom_int(a, tc_value(terms, t));
+    case TC_BINDING: {
+        int64_t operation = tc_value(terms, t);
+        if (operation <= TC_BINDER_LAMBDA && operation >= TC_BINDER_APPLY)
+            return atom_internal_tag(a, (CettaInternalTag)(CETTA_INTERNAL_TAG_TCALC_LAMBDA - 1 - operation));
+        return NULL;
+    }
     case TC_STRING: {
         size_t len = 0u;
         const char *bytes = tc_bytes(terms, t, &len);
@@ -4400,6 +4507,7 @@ typedef enum {
     OP_OUTCOMES,
     OP_STEP,
     OP_QUERY,
+    OP_COLLECTION_ORDER,
     OP_SPACE_EVAL,
     OP_SPACE_PROGRAM,
     OP_SPACE_CACHE_STATS
@@ -4421,6 +4529,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     else if (strcmp(name, "outcomes") == 0) op = OP_OUTCOMES, arity = 2;
     else if (strcmp(name, "step") == 0) op = OP_STEP, arity = 3;
     else if (strcmp(name, "query") == 0) op = OP_QUERY, arity = 3;
+    else if (strcmp(name, "collection_order") == 0) op = OP_COLLECTION_ORDER, arity = 2;
     else if (strcmp(name, "space_eval") == 0) op = OP_SPACE_EVAL, arity = 2;
     else if (strcmp(name, "space_program") == 0) op = OP_SPACE_PROGRAM, arity = 2;
     else if (strcmp(name, "space_cache_stats") == 0) op = OP_SPACE_CACHE_STATS, arity = 2;
@@ -4430,6 +4539,11 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     if (nargs != arity) {
         snprintf(message, sizeof message, "tcalc:%s takes %u arguments", name, arity);
         *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
+        return true;
+    }
+    if (op == OP_COLLECTION_ORDER) {
+        Atom *order = collection_order(a, args[0], args[1], message, sizeof message);
+        *out = cetta_call_completed_value(order ? order : refusal(a, head, args, nargs, message));
         return true;
     }
     if (op == OP_SPACE_EVAL || op == OP_SPACE_PROGRAM || op == OP_SPACE_CACHE_STATS) {
@@ -4544,6 +4658,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
             TcProgram *p = terms ? tc_read_program(terms, text, strlen(text), &d, &e) : NULL;
             if (p) {
                 free(d.region);
+                tc_judgments_free(d.judgments);
                 result = output_atoms(a, text);
             } else if (text) {
                 snprintf(message, sizeof message, "error: %zu:%zu: %s", e.line, e.column, e.message);
@@ -4557,9 +4672,10 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     }
 
     /* the program and the profile, as the runner reads them */
-    if (args[0]->kind != ATOM_EXPR || !is_string(args[1])) {
+    bool program_text = is_string(args[0]);
+    if ((!program_text && args[0]->kind != ATOM_EXPR) || !is_string(args[1])) {
         snprintf(message, sizeof message,
-                 "tcalc:%s takes a program, an expression of its forms, and a profile string", name);
+                 "tcalc:%s takes a program as forms or text and a profile string", name);
         *out = cetta_call_completed_value(refusal(a, head, args, nargs, message));
         return true;
     }
@@ -4569,7 +4685,9 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
         return true;
     }
     size_t program_length = 0, third_length = 0;
-    char *program = lines_of(args[0], false, &program_length);
+    char *printed = program_text ? NULL : lines_of(args[0], false, &program_length);
+    const char *program = program_text ? args[0]->ground.sval : printed;
+    if (program_text) program_length = args[0]->ground.slen;
     char *third = op == OP_STEP ? lines_of(args[2], true, &third_length)
                 : op == OP_QUERY ? text_of(args[2], &third_length) : NULL;
     const char *profile = args[1]->ground.sval;
@@ -4592,7 +4710,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     if (!value)
         value = refusal(a, head, args, nargs,
                         error_text && error_text[0] ? error_text : "error: out of memory");
-    free(program); free(third); free(result_text); free(error_text);
+    free(printed); free(third); free(result_text); free(error_text);
     *out = cetta_call_completed_value(value);
     return true;
 }

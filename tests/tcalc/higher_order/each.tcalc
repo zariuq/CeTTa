@@ -1,0 +1,56 @@
+(store set)
+(native-binder lam)
+(signature (carrier args Many) (carrier spine cons nil) (carrier set set))
+(mode allowed (in $item))
+(mode visit (in $items $outer) (out $original))
+(mode visit-spine (in $items))
+(mode visit-set (in $items))
+(mode assumed (in $item))
+(mode visit-context (in $items))
+(mode repeated-read (in $items) (out $item))
+(mode read-class (in $items) (out $item))
+(mode read-under (in $body) (out $item))
+(mode read-unbound (in) (out $item))
+(family Visible assumed)
+
+(infer allowed-a --- (allowed A))
+(infer allowed-b --- (allowed B))
+(infer each-member
+  (each $outer $items (allowed $outer) :carrier Many)
+  --- (visit $items $outer $outer))
+(infer each-spine
+  (each $item $items (allowed $item) :carrier cons)
+  --- (visit-spine $items))
+(infer each-set
+  (each $item $items (allowed $item) :carrier set)
+  --- (visit-set $items))
+(infer each-context
+  (each $item $items (with (Visible $item) (assumed $item)) :carrier Many)
+  --- (visit-context $items))
+(infer select-repeated
+  (read $item :in $items :carrier Many)
+  (read $item :in $items :carrier Many)
+  --- (repeated-read $items $item))
+(infer select-class
+  (read $item :in $items :carrier set)
+  --- (read-class $items $item))
+(infer select-under
+  (fresh $x (read ($item $x) :in ($body $x) :carrier Many))
+  --- (read-under $body $item))
+(infer select-unbound
+  (read $item :in $items :carrier set)
+  --- (read-unbound $item))
+
+(query visit (Many A B A) Outside)
+(query visit (Many A C) Outside)
+(query visit-spine (cons A (cons A nil)))
+(query visit-spine (cons A Wrong))
+(query visit-set (set B A A))
+(query visit-context (Many A B))
+(query repeated-read (Many A A))
+(query read-class (set A A))
+(query read-class (set (x. x) (y. y)))
+(query read-class (Many A))
+(query read-class (set))
+(query read-under (z. (Many (Pair z A))))
+(query read-unbound)

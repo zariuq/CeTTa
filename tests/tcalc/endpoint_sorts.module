@@ -1,0 +1,24 @@
+import "Coins.module" as coins
+
+Module EndpointSorts {
+  Theory Calls() {
+    coins.Coins()
+    Types { Request; }
+    Terms {
+      Nickname . |- "nickname" : Coin;
+      HeadsAlias . |- "heads" : Side;
+      Read . c:Coin |- "read" c : Request;
+      Reply . s:Side |- "reply" s : Request;
+      Box . c:Coin |- "box" c : Request;
+    }
+    Equations {
+      SameCoin . |- "Nickname" = "Toss";
+      SameSide . |- "H" = "HeadsAlias";
+    }
+    Rewrites {
+      ReadSide . c:Coin, s:Side | c ~> s |- "Read"(c) ~> "Reply"(s);
+      BoxContext : if C ~> D then "Box"(C) ~> "Box"(D);
+    }
+  }
+  theory Calls()
+}

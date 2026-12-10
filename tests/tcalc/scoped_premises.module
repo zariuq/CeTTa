@@ -1,0 +1,33 @@
+Module ScopedPremises {
+  Theory ScopedPremises() {
+    Types { State; Name; Value; }
+    Terms {
+      InName . ^body:[Name -> State] |- "name" body : State;
+      InValue . ^body:[Value -> State] |- "value" body : State;
+      Want . n:Name, v:Value |- "want" n v : State;
+      Have . n:Name, v:Value |- "have" n v : State;
+      Done . n:Name, v:Value |- "done" n v : State;
+    }
+    Rewrites {
+      Return . n:Name, v:Value | "Enabled"() |- "Have"(n,v) ~> "Done"(n,v);
+      Request . n:Name, v:Value, reply:State | "Have"(n,v) ~> reply |- "Want"(n,v) ~> reply;
+      BeneathName : if P ~> Q then "InName"(^.P) ~> "InName"(^.Q);
+      BeneathValue : if P ~> Q then "InValue"(^.P) ~> "InValue"(^.Q);
+    }
+  }
+  Theory Projected() {
+    ScopedPremises()
+    Types { ProjectionRequest; ProjectionReply; }
+    Terms {
+      PairRequest . n:Name, v:Value |- "request" n v : ProjectionRequest;
+      PairReply . v:Value, n:Name |- "reply" v n : ProjectionReply;
+      PairNone . v:Value, n:Name |- "missing" v n : ProjectionReply;
+    }
+    Rewrites {
+      ReadPair : "PairRequest"(n,v) ~> "PairReply"(v,n);
+      ViaProjection . n:Name, v:Value, m:Name, x:Value | "Projection"(v,n,m,x)
+        |- "Want"(n,v) ~> "Done"(m,x);
+    }
+  }
+  theory ScopedPremises()
+}

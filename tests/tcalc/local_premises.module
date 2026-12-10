@@ -1,0 +1,39 @@
+Module LocalPremises {
+  Theory Core() {
+    Types { Term; Name; }
+    Terms {
+      App . f:Term, a:Term |- f a : Term;
+      Lam . ^body:[Term -> Term] |- "lam" body : Term;
+      Ask . ^body:[Term -> Term] |- "ask" body : Term;
+      Answer . ^body:[Term -> Term] |- "answer" body : Term;
+      Use . n:Name, t:Term |- "use" n t : Term;
+      Gate . |- "gate" : Term;
+      Ready . |- "ready" : Term;
+    }
+    Rewrites {
+      Beta : "App"("Lam"(^.body), arg) ~> [arg/#0]body;
+    }
+  }
+  Theory Local() {
+    Core()
+    Rewrites {
+      Twice . b:Term, r:Term, v:Term | b ~> r, r ~> v |- "Ask"(^.b) ~> "Answer"(^.v);
+      Confirm . | scopedStep([Term, Name], Term,
+          "App"("Lam"(^y.y), "Use"(#1,#0)), "Use"(#1,#0))
+        |- "Gate" ~> "Ready";
+    }
+  }
+  Theory Escape() {
+    Core()
+    Rewrites {
+      Invalid . | scopedStep([Term], Term, #0, #1) |- "Gate" ~> "Ready";
+    }
+  }
+  Theory EscapeResult() {
+    Core()
+    Rewrites {
+      InvalidResult . b:Term, r:Term | b ~> r |- "Ask"(^.b) ~> r;
+    }
+  }
+  theory Local()
+}

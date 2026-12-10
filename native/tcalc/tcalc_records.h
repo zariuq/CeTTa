@@ -10,6 +10,7 @@ typedef struct {
     uint8_t kind;
     uint8_t ground;   /* mentions no local and no unknown                       */
     uint8_t binder_flags; /* memoized by the binder walk, cleared on ID reuse */
+    uint8_t binding;      /* contains a native binding form */
     uint32_t length;  /* expression: items; symbol, string: bytes              */
     uint32_t start;   /* expression: first item; symbol, string: first byte    */
     uint32_t loose;   /* low word of the cached loose de Bruijn range */
@@ -38,6 +39,7 @@ struct TcTerms {
     size_t decided_len, decided_cap;
     bool failed;
     bool measure;
+    bool has_binding;
     uint64_t hits, misses, probes, max_probe, comparisons, collections, copied_bytes;
     uint64_t parent_hits, parent_inserts;
 };
@@ -67,7 +69,31 @@ typedef struct {
     uint32_t checks;  /* first check */
     uint32_t takes, reads, tells, check_count, makes, locals;
     uint32_t same;    /* the first rule equal to this one up to renaming      */
+    bool contextual;
+    TcDirection direction;
+    TcTerm sort, target_sort;
 } TcStoredRule;
+
+/* A borrowed view of the declarations, separate from the term table they
+ * are interpreted in. */
+typedef struct {
+    const TcStoredRule *rule; size_t rules;
+    const TcTerm *term; size_t terms;
+    const uint64_t *check; size_t checks;
+    const char *name;
+    const struct FlatPlan *prepared; size_t prepared_count;
+    const uint32_t *plan; size_t plan_len;
+    const TcTerm *halt; size_t halts;
+    const TcContextPort *port; size_t ports;
+    const TcCollectionLaw *collection; size_t collections;
+    const TcConstructor *constructor; size_t constructors;
+    TcCancellation cancellation;
+    bool contextual;
+    bool equations;
+    const TcTerm *relation; size_t relations;
+} ProgramView;
+
+ProgramView tc_program_view(const TcProgram *program);
 
 /* A state: a bag of atoms (tcalc_store.c, the table of states). */
 typedef struct {

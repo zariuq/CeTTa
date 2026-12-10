@@ -1,0 +1,5 @@
+; Signature of the dependent family. Sort and product laws come from the profile.
+(infer Nat --- (declaration "nat" (Sort Type)))
+(infer Family --- (declaration "family" (Pi (Const "nat") (n. (Sort Type)))))
+(infer Zero --- (declaration "zero" (Const "nat")))
+(infer One --- (declaration "one" (Const "nat")))

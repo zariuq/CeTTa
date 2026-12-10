@@ -1,0 +1,58 @@
+Module IndexedFormation {
+  Theory Families() {
+    Types { Higher; }
+    Inductives {
+      Nat parameters () indices () : Type {
+        Zero () : Nat;
+        Succ (n : Nat) : Nat;
+        ZeroAlias () : Nat;
+      }
+      Vector parameters (A : Type) indices (n : Nat) : Type {
+        Nil () : Vector A Zero;
+        Cons (n : Nat, value : A, tail : Vector A n) : Vector A (Succ n);
+        Pad (n : Nat) : Vector A Zero;
+      }
+      TaggedValue parameters () indices (n : Nat) : Type {
+        Tag (n : Nat) : TaggedValue n;
+        SourceTag (n : Nat) : TaggedValue n;
+      }
+      Marker parameters () indices () : Higher { Mark () : Marker; }
+    }
+    Equations { Alias . |- "ZeroAlias" = "Zero"; }
+    Rewrites {
+      AddZero : "Nil"("Nat") ~> "Cons"("Nat", "Zero", "Zero", "Nil"("Nat"));
+      Next : "Zero" ~> "Succ"("Zero");
+      Payload : if x ~> y then "Cons"(A, n, x, xs) ~> "Cons"(A, n, y, xs);
+    }
+  }
+  Theory WithGrowth(base:Families) {
+    base
+    Rewrites { Grow : "Cons"(A,n,x,xs) ~> "Cons"(A,"Succ"(n),x,"Cons"(A,n,x,xs)); }
+  }
+  Theory Growing() { WithGrowth(Families()) }
+  Theory WithReplies(base:Families) {
+    base
+    Types { Request; }
+    Terms {
+      Seed . |- "seed" : Request;
+      Choice . |- "choose" : Nat;
+      Probe . |- "probe" : Request;
+      Lookup . n:Nat |- "lookup" n : Request;
+    }
+    Rewrites {
+      ChooseZero : "Choice" ~> "Zero";
+      ChooseOne : "Choice" ~> "Succ"("Zero");
+      TagChoice . n:Nat | "Choice" ~> n |- "Seed" ~> "Tag"(n);
+      Relay . n:Nat | "Seed" ~> "Tag"(n) |- "Probe" ~> "Tag"(n);
+      AdvanceTagged : "SourceTag"(n) ~> "Tag"(n);
+      LookupTag . n:Nat, m:Nat | "SourceTag"(n) ~> "Tag"(m) |- "Lookup"(n) ~> "Tag"(m);
+    }
+  }
+  Theory Branches() { WithReplies(Families()) }
+  Theory Forgetful(base:Families) {
+    base
+    Equations { Forget . A:Type, n:Nat |- "Pad"(A,n) = "Nil"(A); }
+  }
+  Theory WithEquality() { Forgetful(Families()) }
+  theory Families()
+}

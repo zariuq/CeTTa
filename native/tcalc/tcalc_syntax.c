@@ -1,10 +1,17 @@
 /* tcalc_syntax.c - reads .tcalc programs (the syntax is in tcalc_syntax.h). */
 
 #include "tcalc_syntax.h"
+#include "tcalc_binder.h"
+#include "tcalc_collection.h"
+#include "tcalc_derivation.h"
+#include "tcalc_formation.h"
+#include "tcalc_records.h"
+#include "tcalc_scoped.h"
 #include "tcalc_axes_names.generated.h"
 #include "tcalc_lists.generated.h"
 #include "../../src/runner.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <inttypes.h>
 #include <stdlib.h>
@@ -74,6 +81,7 @@ typedef enum { F_SYMBOL, F_INTEGER, F_STRING, F_VARIABLE, F_LIST } FormKind;
 typedef struct {
     FormKind kind;
     size_t line, column;
+    size_t begin, end;
     const char *text; size_t length;   /* symbol, variable: its bytes in the text  */
     int64_t value;                     /* integer: the value; string: the offset of
                                           its unescaped bytes in the reader's bytes */
@@ -86,6 +94,7 @@ typedef struct {
     uint32_t *item; size_t items, item_cap;
     char *bytes; size_t bytes_len, bytes_cap;   /* unescaped string contents */
     TcSyntaxError *error;
+    const Form *binder;
 } Reader;
 
 /* Records the first error met; later ones follow from it. */
@@ -124,7 +133,7 @@ static bool is_delimiter(int c) {
 /* Reads one form at the current position; its index in *out. */
 static bool read_form(Reader *r, uint32_t *out) {
     skip_space(r);
-    Form f = {.line = r->line, .column = r->column};
+    Form f = {.line = r->line, .column = r->column, .begin = r->at};
     int c = peek(r);
     if (c == -1) return fail(r, f.line, f.column, "a form was expected, the text ended");
     if (c == ')') return fail(r, f.line, f.column, "a closing parenthesis with nothing open");
@@ -194,6 +203,7 @@ static bool read_form(Reader *r, uint32_t *out) {
             }
         }
     }
+    f.end = r->at;
     if (r->forms == r->form_cap) {
         size_t cap = r->form_cap ? r->form_cap * 2 : 64;
         Form *grown = realloc(r->form, cap * sizeof *grown);
@@ -221,13 +231,27 @@ static bool is_word(const Reader *r, const Form *f, const char *word) {
 
 /* ---- Forms to terms ------------------------------------------------------- */
 
+typedef struct LexicalBinding {
+    const struct LexicalBinding *outer;
+    const Form *name;
+    uint32_t slot;
+    bool member;
+} LexicalBinding;
+
 typedef struct {
     const char **name; size_t *length; uint32_t count, cap;   /* variable names */
+    const LexicalBinding *lexical;
+    uint32_t level, *levels;
+    bool judgment;
 } Scope;
 
 static uint32_t scope_index(Scope *s, const char *name, size_t length) {
-    for (uint32_t i = 0; i < s->count; i++)
-        if (s->length[i] == length && memcmp(s->name[i], name, length) == 0) return i;
+    bool anonymous = s->judgment && length >= 2 && name[0] == '$' && name[1] == '_';
+    for (uint32_t i = 0; !anonymous && i < s->count; i++)
+        if (s->length[i] == length && memcmp(s->name[i], name, length) == 0) {
+            if (s->judgment && s->level < s->levels[i]) s->levels[i] = s->level;
+            return i;
+        }
     if (s->count == s->cap) {
         uint32_t cap = s->cap ? s->cap * 2 : 8;
         const char **n = realloc(s->name, cap * sizeof *n);
@@ -236,40 +260,149 @@ static uint32_t scope_index(Scope *s, const char *name, size_t length) {
         size_t *l = realloc(s->length, cap * sizeof *l);
         if (!l) return UINT32_MAX;
         s->length = l;
+        if (s->judgment) {
+            uint32_t *levels = realloc(s->levels, cap * sizeof(*levels));
+            if (!levels) return UINT32_MAX;
+            s->levels = levels;
+        }
         s->cap = cap;
     }
     s->name[s->count] = name;
     s->length[s->count] = length;
+    if (s->judgment) s->levels[s->count] = s->level;
     return s->count++;
 }
 
-static void scope_free(Scope *s) { free(s->name); free(s->length); }
+static void scope_free(Scope *s) { free(s->name); free(s->length); free(s->levels); }
 
-/* The term of a form; variables become locals (in a rule) or unknowns (in an
- * atom). */
-static TcTerm term_of(Reader *r, TcTerms *t, const Form *f, Scope *scope, bool in_rule) {
+static const LexicalBinding *lexical_binding(const Scope *scope, const Form *term) {
+    if (term->kind != F_VARIABLE) return NULL;
+    for (const LexicalBinding *f = scope->lexical; f; f = f->outer)
+        if (f->name->length == term->length && !memcmp(f->name->text, term->text, term->length)) return f;
+    return NULL;
+}
+
+typedef struct BinderScope {
+    const struct BinderScope *outer;
+    const char *name;
+    size_t length;
+    uint32_t depth;
+} BinderScope;
+
+static TcTerm bound_term(TcTerms *terms, uint64_t index) {
+    TcTerm number = tc_integer(terms, (int64_t)index);
+    return number ? tc_binding_form(terms, TC_BINDER_INDEX, &number, 1) : 0;
+}
+
+static bool binder_name(const Form *head) {
+    if (head->kind != F_SYMBOL || head->length < 2 || head->text[head->length - 1] != '.') return false;
+    unsigned char first = (unsigned char)head->text[0];
+    if (!(isalpha(first) || first == '_')) return false;
+    for (size_t i = 1; i + 1 < head->length; ++i) {
+        unsigned char c = (unsigned char)head->text[i];
+        if (!(isalnum(c) || c == '_')) return false;
+    }
+    return true;
+}
+
+/* A lexical binder contributes one de Bruijn position. Rule variables still
+ * name unknowns in the enclosing frame, even when used below that binder. */
+static TcTerm scoped_term(Reader *r, TcTerms *t, const Form *f, Scope *scope, bool in_rule,
+                          const BinderScope *binders) {
     switch (f->kind) {
-    case F_SYMBOL:   return tc_symbol(t, f->text, f->length);
+    case F_SYMBOL: {
+        uint32_t index = 0;
+        for (const BinderScope *b = binders; b; b = b->outer, ++index)
+            if (b->name && b->length == f->length && !memcmp(b->name, f->text, f->length))
+                return bound_term(t, index);
+        if (f->length > 1 && f->text[0] == '^' && isdigit((unsigned char)f->text[1])) {
+            uint64_t number = 0;
+            for (size_t i = 1; i < f->length; ++i) {
+                unsigned char c = (unsigned char)f->text[i];
+                if (!isdigit(c) || number > (UINT32_MAX - (uint64_t)(c - '0')) / 10u) {
+                    fail(r, f->line, f->column, "invalid bound variable index");
+                    return 0;
+                }
+                number = number * 10u + (uint64_t)(c - '0');
+            }
+            if (!binders || number >= binders->depth) {
+                fail(r, f->line, f->column, "bound variable is outside its binder");
+                return 0;
+            }
+            return bound_term(t, number);
+        }
+        return tc_symbol(t, f->text, f->length);
+    }
     case F_INTEGER:  return tc_integer(t, f->value);
     case F_STRING:   return tc_string(t, word_text(r, f), f->length);
     case F_VARIABLE: {
+        const LexicalBinding *binding = lexical_binding(scope, f);
+        if (binding) {
+            if (binding->member) return tc_local(t, binding->slot);
+            TcTerm slot = tc_integer(t, binding->slot);
+            return slot ? tc_binding_form(t, TC_BINDER_BUILD_FRESH, &slot, 1) : 0;
+        }
         uint32_t i = scope_index(scope, f->text, f->length);
         if (i == UINT32_MAX) return 0;
         return in_rule ? tc_local(t, i) : tc_unknown(t, i);
     }
     case F_LIST: {
-        TcTerm *items = malloc((f->count ? f->count : 1) * sizeof *items);
+        TcBinderTag operation = TC_SYNTAX;
+        const Form *head = f->count ? item_of(r, f, 0) : NULL;
+        bool named = head && binder_name(head);
+        bool native = head && r->binder && head->kind == F_SYMBOL && head->length == r->binder->length &&
+            !memcmp(head->text, r->binder->text, head->length);
+        if (named || native) {
+            if (f->count != 2 || (binders && binders->depth == UINT32_MAX)) {
+                fail(r, f->line, f->column, "a binder expects one body");
+                return 0;
+            }
+            BinderScope inner = {binders, named ? head->text : NULL, named ? head->length - 1 : 0,
+                                 binders ? binders->depth + 1 : 1};
+            TcTerm body = scoped_term(r, t, item_of(r, f, 1), scope, in_rule, &inner);
+            return body ? tc_binding_form(t, TC_BINDER_LAMBDA, &body, 1) : 0;
+        }
+        bool implicit_application = head && scope->judgment && head->kind == F_VARIABLE;
+        if (head && (implicit_application || is_word(r, head, "@apply"))) {
+            if (!implicit_application && f->count < 2) {
+                fail(r, f->line, f->column, "@apply expects a function");
+                return 0;
+            }
+            operation = TC_BINDER_APPLY;
+        } else if (head && is_word(r, head, "@text")) {
+            if (!in_rule || !binders || f->count != 2 || item_of(r, f, 1)->kind != F_VARIABLE) {
+                fail(r, f->line, f->column, "@text expects a rule variable under a binder");
+                return 0;
+            }
+            operation = TC_BINDER_TEXT;
+        }
+        uint32_t skip = operation != TC_SYNTAX && !implicit_application, count = f->count - skip;
+        TcTerm *items = malloc((count ? count : 1) * sizeof *items);
         if (!items) return 0;
-        for (uint32_t i = 0; i < f->count; i++) {
-            items[i] = term_of(r, t, item_of(r, f, i), scope, in_rule);
+        for (uint32_t i = 0; i < count; i++) {
+            uint32_t level = scope->level;
+            if (i == 0 && operation == TC_BINDER_APPLY && scope->lexical) {
+                for (uint32_t j = 1; j < count; ++j) {
+                    const LexicalBinding *parameter = lexical_binding(scope, item_of(r, f, j + skip));
+                    if (parameter && !parameter->member && parameter->slot < scope->level)
+                        scope->level = parameter->slot;
+                }
+            }
+            items[i] = scoped_term(r, t, item_of(r, f, i + skip), scope, in_rule, binders);
+            scope->level = level;
             if (!items[i]) { free(items); return 0; }
         }
-        TcTerm out = tc_expression(t, items, f->count);
+        TcTerm out = operation != TC_SYNTAX ? tc_binding_form(t, operation, items, count)
+                                            : tc_expression(t, items, count);
         free(items);
         return out;
     }
     }
     return 0;
+}
+
+static TcTerm term_of(Reader *r, TcTerms *t, const Form *f, Scope *scope, bool in_rule) {
+    return scoped_term(r, t, f, scope, in_rule, NULL);
 }
 
 /* ---- Rules ----------------------------------------------------------------- */
@@ -328,13 +461,21 @@ static bool relation(Reader *r, const Form *f, TcCheckKind *kind, const Form **a
 #define CLAUSE_FORMS \
     "a clause is (take ...), (read ...), (make ...), (tell ...), (check ...), (absent P), (count N P) or (query P)"
 
+static bool new_rule_name(Reader *r, const TcProgram *p, const Form *name) {
+    const char *text = word_text(r, name);
+    if (memchr(text, 0, name->length))
+        return fail(r, name->line, name->column, "a rule name has no embedded NUL");
+    for (uint32_t k = 0; k < tc_program_rules(p); k++)   /* a region names rules */
+        if (spelled(tc_program_rule_name(p, k), text, name->length))
+            return fail(r, name->line, name->column, "a rule of this name is already declared");
+    return true;
+}
+
 static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f) {
     if (f->count < 2 || item_of(r, f, 1)->kind != F_SYMBOL)
         return fail(r, f->line, f->column, "a rule is written (rule NAME CLAUSE ...)");
     const Form *name = item_of(r, f, 1);
-    for (uint32_t k = 0; k < tc_program_rules(p); k++)   /* a region names rules */
-        if (spelled(tc_program_rule_name(p, k), name->text, name->length))
-            return fail(r, name->line, name->column, "a rule of this name is already declared");
+    if (!new_rule_name(r, p, name)) return false;
     Scope scope = {0};
     RuleParts parts = {0};
     bool ok = true;
@@ -434,6 +575,456 @@ static bool read_rule(Reader *r, TcTerms *t, TcProgram *p, const Form *f) {
     return ok;
 }
 
+static TcTerm declaration_term(Reader *r, TcTerms *terms, const Form *form);
+static TcCancellation cancellation(const TcTerms *terms, TcTerm expanded, TcTerm variable);
+static bool form_head(const Reader *r, const Form *form, const char *name);
+
+static bool endpoint_sorts(Reader *r, TcTerms *terms, const Form *form, TcTerm annotation,
+                           bool step, TcTerm *source, TcTerm *target) {
+    if (!tc_decode_endpoint_sorts(terms, annotation, source, target))
+        return fail(r, form->line, form->column, "endpoint sorts are written (sorts INPUT OUTPUT)");
+    return step || *source == *target ||
+        fail(r, form->line, form->column, "an equality has one sort for both endpoints");
+}
+
+static bool read_endpoint_sorts(Reader *r, TcTerms *terms, const Form *form,
+                                bool step, TcTerm *source, TcTerm *target) {
+    TcTerm annotation = declaration_term(r, terms, form);
+    return annotation && endpoint_sorts(r, terms, form, annotation, step, source, target);
+}
+
+static bool read_relation_signature(Reader *r, TcTerms *terms, const Form *form) {
+    if (!form_head(r, form, "sorts"))
+        return fail(r, form->line, form->column, "expected (sorts SORT ...)");
+    for (uint32_t i = 1; i < form->count; ++i)
+        if (!declaration_term(r, terms, item_of(r, form, i))) return false;
+    return true;
+}
+
+static bool read_relation_definition(Reader *r, TcTerms *terms, TcProgram *program, const Form *form) {
+    const Form *name = form->count >= 3 ? item_of(r, form, 1) : NULL;
+    if (!name || (name->kind != F_SYMBOL && name->kind != F_STRING))
+        return fail(r, form->line, form->column, "a relation interpretation needs a name and a signature");
+    const Form *signature = item_of(r, form, 2);
+    if (!read_relation_signature(r, terms, signature)) return false;
+    Scope scope = {0};
+    TcTerm table = term_of(r, terms, form, &scope, false);
+    scope_free(&scope);
+    if (!table) return no_memory(r);
+    if (!tc_ground(terms, table)) return fail(r, form->line, form->column, "a relation interpretation is closed");
+    TcDecision status = tc_program_add_relation_table(program, table);
+    if (status == TC_DECIDED_NO_MEMORY) return no_memory(r);
+    return status == TC_DECIDED_ADMITTED ||
+        fail(r, form->line, form->column, "conflicting interpretations for this relation and signature");
+}
+
+static bool premise_term_in_scope(const TcTerms *terms, TcTerm term, uint64_t depth, uint32_t locals) {
+    TcKind kind = tc_kind(terms, term);
+    if (kind == TC_LOCAL) return tc_index(terms, term) < locals;
+    if (kind == TC_UNKNOWN) return false;
+    if (kind != TC_EXPRESSION) return true;
+    uint32_t fields = tc_length(terms, term);
+    TcBinderTag binder = tc_binder_tag(terms, term);
+    if (binder == TC_BINDER_INDEX) {
+        if (fields != 2) return false;
+        TcTerm index = tc_item(terms, term, 1);
+        return tc_kind(terms, index) == TC_INTEGER && tc_value(terms, index) >= 0 &&
+            (uint64_t)tc_value(terms, index) < depth;
+    }
+    if (binder == TC_BINDER_LAMBDA) ++depth;
+    for (uint32_t i = 0; i < fields; ++i)
+        if (!premise_term_in_scope(terms, tc_item(terms, term, i), depth, locals)) return false;
+    return true;
+}
+
+static bool read_rule_sorts(Reader *r, TcTerms *terms, const Form *form, Scope *scope,
+                            bool step, TcTerm *source, TcTerm *target) {
+    uint32_t locals = scope->count;
+    TcTerm annotation = term_of(r, terms, form, scope, true);
+    if (!annotation) return no_memory(r);
+    if (scope->count != locals || !premise_term_in_scope(terms, annotation, 0, locals))
+        return fail(r, form->line, form->column, "endpoint sorts use the variables of the rule's terms and premises");
+    return endpoint_sorts(r, terms, form, annotation, step, source, target);
+}
+
+static TcTerm prepare_premise(Reader *r, TcTerms *terms, const Form *form, TcTerm term,
+                               uint64_t depth, uint32_t captures, uint32_t locals,
+                               bool *private_bindings) {
+    uint32_t length = tc_length(terms, term);
+    TcTerm annotation = length > 1 ? tc_item(terms, term, 1) : 0;
+    if (tc_form_head(terms, term, "step") && length == 4) {
+        TcTerm source, target;
+        TcTerm input = tc_item(terms, term, 2), output = tc_item(terms, term, 3);
+        if (!tc_decode_endpoint_sorts(terms, annotation, &source, &target) ||
+            !premise_term_in_scope(terms, annotation, depth, locals)) {
+            fail(r, form->line, form->column, "expected scoped endpoint sorts in the step premise");
+            return 0;
+        }
+        if (!premise_term_in_scope(terms, input, depth, captures) ||
+            !premise_term_in_scope(terms, output, depth, locals)) {
+            fail(r, form->line, form->column, "a step premise input uses variables from the left side or earlier premises");
+            return 0;
+        }
+        TcTerm step[] = {tc_item(terms, term, 0), tc_encode_endpoint_sorts(terms, source, target), input, output};
+        term = tc_expression(terms, step, 4);
+        if (!term) no_memory(r);
+        return term;
+    }
+    if (tc_form_head(terms, term, "relation") && length >= 3) {
+        TcKind name = tc_kind(terms, annotation);
+        TcTerm sorts = tc_item(terms, term, 2);
+        if ((name == TC_SYMBOL || name == TC_STRING) && tc_form_head(terms, sorts, "sorts") &&
+            tc_length(terms, sorts) == length - 2 && tc_ground(terms, sorts) && !tc_has_binding(terms, sorts) &&
+            premise_term_in_scope(terms, term, depth, locals)) return term;
+        fail(r, form->line, form->column, "a relation premise needs a name and a declared sort for each argument");
+        return 0;
+    }
+    if (tc_form_head(terms, term, "fresh") && length == 4) {
+        if (!tc_ground(terms, annotation) || tc_has_binding(terms, annotation) ||
+            !premise_term_in_scope(terms, term, depth, captures)) {
+            fail(r, form->line, form->column, "freshness reads an available name and subject at a declared sort");
+            return 0;
+        }
+        TcTerm name = tc_item(terms, term, 2);
+        if (tc_form_head(terms, name, "literal-name") && tc_length(terms, name) == 2) {
+            name = tc_item(terms, name, 1);
+            TcKind kind = tc_kind(terms, name);
+            if (kind != TC_SYMBOL && kind != TC_STRING) {
+                fail(r, form->line, form->column, "a literal freshness name is fixed in the rule");
+                return 0;
+            }
+            TcTerm fields[] = {tc_symbol(terms, "fresh-literal", 13), annotation, name, tc_item(terms, term, 3)};
+            term = tc_expression(terms, fields, 4);
+            if (!term) no_memory(r);
+        }
+        return term;
+    }
+    bool each = tc_form_head(terms, term, "each") && length == 4;
+    bool scope = tc_form_head(terms, term, "scope") && length == 3;
+    if ((!each && !scope) || !tc_ground(terms, annotation) || tc_has_binding(terms, annotation)) {
+        fail(r, form->line, form->column, "expected a step, scope, each, freshness, or relation premise");
+        return 0;
+    }
+    TcTerm value = tc_item(terms, term, 2);
+    uint32_t binders = 1;
+    if (each) {
+        if (tc_length(terms, annotation) != 2 || !tc_builtin_collection_kind(terms, annotation) ||
+            !premise_term_in_scope(terms, value, depth, captures)) {
+            fail(r, form->line, form->column, "each reads an already captured collection at a declared collection sort");
+            return 0;
+        }
+        *private_bindings = true;
+    } else if (tc_form_head(terms, annotation, "sorts") && tc_length(terms, annotation) > 1) {
+        binders = tc_length(terms, annotation) - 1;
+    } else {
+        fail(r, form->line, form->column, "a scope needs at least one local binder sort");
+        return 0;
+    }
+    TcTerm body = each ? tc_item(terms, term, 3) : value;
+    for (uint32_t i = 0; i < binders; ++i) {
+        if (tc_binder_tag(terms, body) != TC_BINDER_LAMBDA || tc_length(terms, body) != 2) {
+            fail(r, form->line, form->column, "expected one abstraction for each local sort");
+            return 0;
+        }
+        body = tc_item(terms, body, 1);
+    }
+    if (scope && tc_form_head(terms, body, "scope")) {
+        fail(r, form->line, form->column, "write consecutive local binders in a single scope");
+        return 0;
+    }
+    body = prepare_premise(r, terms, form, body, depth + binders, captures, locals, private_bindings);
+    if (!body) return 0;
+    for (uint32_t i = 0; i < binders && body; ++i)
+        body = tc_binding_form(terms, TC_BINDER_LAMBDA, &body, 1);
+    TcTerm fields[] = {tc_item(terms, term, 0), annotation, each ? value : body, body};
+    term = tc_expression(terms, fields, length);
+    if (!term) no_memory(r);
+    return term;
+}
+
+static TcTerm read_contextual_premise(Reader *r, TcTerms *terms, Scope *scope, const Form *goal) {
+    uint32_t captures = scope->count;
+    TcTerm term = term_of(r, terms, goal, scope, true);
+    if (!term) { no_memory(r); return 0; }
+    bool private_bindings = false;
+    term = prepare_premise(r, terms, goal, term, 0, captures, scope->count, &private_bindings);
+    if (private_bindings)
+        for (uint32_t i = captures; i < scope->count; ++i) scope->length[i] = 0;
+    return term;
+}
+
+static bool read_contextual_case(Reader *r, TcTerms *terms, TcProgram *program, const Form *name,
+                                 const Form *before, const Form *after, const Form *annotation,
+                                 const Form *when, bool equational, bool infer_cancellation) {
+    Scope scope = {0};
+    TcTerm left = term_of(r, terms, before, &scope, true);
+    TcTerm right = equational ? term_of(r, terms, after, &scope, true) : 0;
+    uint32_t count = when ? when->count - 1 : 0;
+    TcTerm *premises = count ? calloc(count, sizeof(*premises)) : NULL;
+    if (!left || (equational && !right) || (count && !premises)) {
+        free(premises);
+        scope_free(&scope);
+        return no_memory(r);
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        premises[i] = read_contextual_premise(r, terms, &scope, item_of(r, when, i + 1));
+        if (!premises[i]) {
+            free(premises);
+            scope_free(&scope);
+            return false;
+        }
+    }
+    size_t captures = scope.count;
+    if (!equational) right = term_of(r, terms, after, &scope, true);
+    TcTerm sort = 0, target_sort = 0;
+    bool ok = false;
+    if (!right) no_memory(r);
+    else if (!equational && scope.count != captures)
+        fail(r, after->line, after->column, when ?
+             "a rewrite output uses only variables bound by its left side and premises" :
+             "a rewrite uses only the variables bound by its left side");
+    else if (!annotation || read_rule_sorts(r, terms, annotation, &scope, !equational, &sort, &target_sort)) {
+        char *label = malloc(name->length + 1);
+        if (label) {
+            memcpy(label, word_text(r, name), name->length);
+            label[name->length] = 0;
+            TcRule rule = {.name = label, .take = &left, .takes = 1, .read = premises, .reads = count,
+                           .make = &right, .makes = 1,
+                           .locals = (uint32_t)scope.count, .contextual = true, .sort = sort, .target_sort = target_sort,
+                           .direction = equational ? TC_FORWARD : TC_REWRITE};
+            ok = tc_program_add_ordered_rule(program, &rule);
+            if (ok && equational) {
+                rule.take = &right;
+                rule.make = &left;
+                rule.direction = TC_REVERSE;
+                ok = tc_program_add_ordered_rule(program, &rule);
+            }
+            if (ok && infer_cancellation) {
+                TcCancellation law = cancellation(terms, left, right);
+                if (!law.outer) law = cancellation(terms, right, left);
+                if (law.outer) ok = tc_program_set_cancellation(program, law);
+            }
+            free(label);
+        }
+        if (!ok) no_memory(r);
+    }
+    free(premises);
+    scope_free(&scope);
+    return ok;
+}
+
+static bool read_contextual_rule(Reader *r, TcTerms *terms, TcProgram *program, const Form *form,
+                                 bool equational, bool infer_cancellation) {
+    const Form *name = form->count > 2 ? item_of(r, form, 1) : NULL;
+    if (!name || (name->kind != F_SYMBOL && name->kind != F_STRING))
+        return fail(r, form->line, form->column, "a rewrite or equation needs a declaration name and its instances");
+    if (!new_rule_name(r, program, name)) return false;
+    const char *separator = equational ? "=" : "~>";
+    if (form->count == 5 && is_word(r, item_of(r, form, 3), separator))
+        return read_contextual_case(r, terms, program, name, item_of(r, form, 2), item_of(r, form, 4),
+                                    NULL, NULL, equational, infer_cancellation);
+    for (uint32_t i = 2; i < form->count; ++i) {
+        const Form *instance = item_of(r, form, i);
+        bool typed = instance->kind == F_LIST && instance->count && is_word(r, item_of(r, instance, 0), "at");
+        uint32_t first = typed ? 2 : 0;
+        const Form *when = typed && instance->count == first + 4 ?
+            item_of(r, instance, first + 3) : NULL;
+        if (instance->kind != F_LIST || instance->count != first + 3 + (when ? 1u : 0u) ||
+            (when && (when->kind != F_LIST || when->count < 2 || !is_word(r, item_of(r, when, 0), "when"))) ||
+            !is_word(r, item_of(r, instance, first + 1), separator))
+            return fail(r, instance->line, instance->column,
+                        "a typed instance is written (at SORT LEFT ~> RIGHT) or (at SORT LEFT = RIGHT), with optional (when PREMISE ...)");
+        if (!read_contextual_case(r, terms, program, name, item_of(r, instance, first),
+                                  item_of(r, instance, first + 2), typed ? item_of(r, instance, 1) : NULL,
+                                  when, equational, false))
+            return false;
+    }
+    return true;
+}
+
+static TcTerm unary_head(const TcTerms *terms, TcTerm form) {
+    if (!form || tc_kind(terms, form) != TC_EXPRESSION || tc_length(terms, form) != 2) return 0;
+    TcTerm head = tc_item(terms, form, 0);
+    TcKind kind = tc_kind(terms, head);
+    return kind == TC_STRING || kind == TC_SYMBOL ? head : 0;
+}
+
+static TcCancellation cancellation(const TcTerms *terms, TcTerm expanded, TcTerm variable) {
+    TcTerm outer = unary_head(terms, expanded);
+    if (!outer || tc_kind(terms, variable) != TC_LOCAL || tc_builtin_collection_kind(terms, outer))
+        return (TcCancellation){0};
+    TcTerm middle = tc_item(terms, expanded, 1);
+    TcTerm inner = unary_head(terms, middle);
+    if (!inner || inner == outer || tc_builtin_collection_kind(terms, inner) || tc_item(terms, middle, 1) != variable)
+        return (TcCancellation){0};
+    return (TcCancellation){outer, inner};
+}
+
+static TcTerm declaration_term(Reader *r, TcTerms *terms, const Form *form) {
+    Scope scope = {0};
+    TcTerm value = term_of(r, terms, form, &scope, false);
+    scope_free(&scope);
+    if (!value) no_memory(r);
+    else if (!tc_ground(terms, value) || tc_has_binding(terms, value)) {
+        fail(r, form->line, form->column, "the declaration needs a closed constructor term");
+        value = 0;
+    }
+    return value;
+}
+
+static bool read_collection_law(Reader *r, TcTerms *terms, TcProgram *program, const Form *form) {
+    if (form->count < 2)
+        return fail(r, form->line, form->column, "a collection declares a carrier head and its kind");
+    const Form *head = item_of(r, form, 1);
+    TcTerm carrier = declaration_term(r, terms, head);
+    if (!carrier) return false;
+    TcCollectionKind builtin = tc_builtin_collection_kind(terms, carrier), kind = builtin;
+    uint32_t first = 2;
+    if (form->count > first) {
+        const Form *option = item_of(r, form, first);
+        if (is_word(r, option, "vec")) kind = TC_VECTOR;
+        else if (is_word(r, option, "bag")) kind = TC_BAG;
+        else if (is_word(r, option, "set")) kind = TC_SET;
+        if (is_word(r, option, "vec") || is_word(r, option, "bag") || is_word(r, option, "set")) ++first;
+    }
+    if (!kind || (builtin && builtin != kind))
+        return fail(r, head->line, head->column, "a carrier kind is vec, bag or set");
+    TcCollectionLaw law = {.head = carrier, .kind = kind};
+    for (uint32_t i = first; i < form->count; ++i) {
+        const Form *option = item_of(r, form, i);
+        if (is_word(r, option, "flatten") && !law.flatten) { law.flatten = true; continue; }
+        if (option->kind != F_LIST || option->count != 2)
+            return fail(r, option->line, option->column, "a collection option is flatten, (unit TERM), (rest CARRIER) or (sort TYPE)");
+        const Form *tag = item_of(r, option, 0), *parameter = item_of(r, option, 1);
+        TcTerm *field = is_word(r, tag, "unit") ? &law.unit : is_word(r, tag, "rest") ? &law.rest :
+                        is_word(r, tag, "sort") ? &law.sort : NULL;
+        if (!field || *field)
+            return fail(r, option->line, option->column, "an option must name unit, rest or sort once");
+        *field = declaration_term(r, terms, parameter);
+        if (!*field) return false;
+    }
+    if (builtin && tc_kind(terms, carrier) == TC_EXPRESSION && law.sort && law.sort != carrier)
+        return fail(r, head->line, head->column, "a structural collection has its declared collection type");
+    if (law.unit) {
+        TcTerm unit = law.unit;
+        if (tc_kind(terms, unit) == TC_EXPRESSION && tc_length(terms, unit) == 1)
+            unit = tc_item(terms, unit, 0);
+        if (tc_kind(terms, unit) != TC_SYMBOL && tc_kind(terms, unit) != TC_STRING)
+            return fail(r, form->line, form->column, "the unit must be a nullary constructor");
+    }
+    if (!law.rest) law.rest = carrier;
+    TcDecision status = tc_program_add_collection_law(program, law);
+    if (status == TC_DECIDED_NO_MEMORY) return no_memory(r);
+    return status == TC_DECIDED_ADMITTED || fail(r, head->line, head->column, "the carrier has conflicting laws");
+}
+
+static bool read_context_port(Reader *r, TcTerms *terms, TcProgram *program, const Form *form, bool equational) {
+    uint32_t base = equational ? 4 : 3;
+    const Form *entry = form->count == base + 1 ? item_of(r, form, base) : NULL;
+    bool typed_body = entry && entry->kind == F_LIST && entry->count == 2 &&
+                      is_word(r, item_of(r, entry, 0), "body");
+    bool body = typed_body || (entry && is_word(r, entry, "body"));
+    const Form *head = form->count == base || body ? item_of(r, form, 1) : NULL;
+    if (!head)
+        return fail(r, form->line, form->column, "a frame is declared by (context HEAD PORT [body]) or (congruence HEAD PORT SORT [body])");
+    const Form *port = item_of(r, form, 2);
+    bool any = is_word(r, port, "each");
+    if (!any && (port->kind != F_INTEGER || port->value < 0 || port->value >= UINT32_MAX))
+        return fail(r, port->line, port->column, "a frame port is zero-based or each");
+    bool abstraction = head->kind == F_SYMBOL && r->binder && head->length == r->binder->length &&
+        !memcmp(head->text, r->binder->text, head->length);
+    if (abstraction && (any || port->value != 0))
+        return fail(r, port->line, port->column, "the body of an abstraction is port zero");
+    TcTerm binder_sort = typed_body ? declaration_term(r, terms, item_of(r, entry, 1)) : 0;
+    if (typed_body && !binder_sort) return false;
+    TcTerm sort = equational ? declaration_term(r, terms, item_of(r, form, 3)) : 0;
+    if (equational && !sort) return false;
+    TcTerm symbol = abstraction ? tc_binding(terms, TC_BINDER_LAMBDA) : declaration_term(r, terms, head);
+    TcContextPort frame = {symbol, any ? UINT32_MAX : (uint32_t)port->value, body, binder_sort, equational, sort};
+    if (!symbol) return false;
+    TcDecision status = tc_program_add_context_port(program, frame);
+    if (status == TC_DECIDED_NO_MEMORY) return no_memory(r);
+    return status == TC_DECIDED_ADMITTED || fail(r, head->line, head->column, "conflicting frame formations");
+}
+
+static bool read_goal(Reader *r, TcTerms *terms, const Form *form, TcDeclarations *declarations) {
+    TcGoal *goal = &declarations->goal;
+    bool successors = form_head(r, form, "successors");
+    bool unary = successors || form_head(r, form, "canonical");
+    bool readback = form_head(r, form, "read-proof");
+    if (goal->sort || declarations->proof_claim)
+        return fail(r, form->line, form->column, "a program can declare one proof goal");
+    if (readback && form->count == 2) {
+        Scope scope = {0};
+        declarations->proof_claim = term_of(r, terms, item_of(r, form, 1), &scope, false);
+        scope_free(&scope);
+        return declarations->proof_claim || no_memory(r);
+    }
+    if (unary ? form->count != 3 : form->count != 5 && form->count != 6)
+        return fail(r, form->line, form->column, "a program can declare one prove, read-proof, canonical, or successors goal");
+    if (readback && form->count != 6)
+        return fail(r, form->line, form->column, "read-proof needs a witness");
+    bool step = successors;
+    if (!unary) {
+        const Form *separator = item_of(r, form, 3);
+        step = is_word(r, separator, "~>");
+        if (!step && !is_word(r, separator, "="))
+            return fail(r, separator->line, separator->column, "a goal uses = or ~>");
+    }
+    TcTerm sort, target_sort;
+    if (!read_endpoint_sorts(r, terms, item_of(r, form, 1), step, &sort, &target_sort)) return false;
+    Scope scope = {0};
+    TcTerm source = term_of(r, terms, item_of(r, form, 2), &scope, false);
+    TcTerm target = unary ? 0 : term_of(r, terms, item_of(r, form, 4), &scope, false);
+    TcTerm witness = form->count == 6 ? term_of(r, terms, item_of(r, form, 5), &scope, false) : 0;
+    scope_free(&scope);
+    if (!source || (!unary && !target) || (form->count == 6 && !witness)) return no_memory(r);
+    *goal = (TcGoal){.sort = sort, .source = source, .target = target, .step = step, .readback = readback,
+                     .witness = witness, .target_sort = target_sort};
+    return true;
+}
+
+static bool read_result_sort(Reader *r, TcTerms *terms, TcProgram *program, const Form *form) {
+    if (form->count != 3)
+        return fail(r, form->line, form->column, "a result sort is written (result-sort CONSTRUCTOR SORT)");
+    TcTerm head = declaration_term(r, terms, item_of(r, form, 1));
+    TcTerm sort = declaration_term(r, terms, item_of(r, form, 2));
+    if (!head || !sort) return false;
+    TcDecision status = tc_program_add_constructor(program, (TcConstructor){.head = head, .type = sort});
+    if (status == TC_DECIDED_NO_MEMORY) return no_memory(r);
+    return status == TC_DECIDED_ADMITTED || fail(r, form->line, form->column, "conflicting constructor result sorts");
+}
+
+static bool read_telescope(Reader *r, TcTerms *terms, TcProgram *program, const Form *form) {
+    if (form->count != 3)
+        return fail(r, form->line, form->column, "a constructor telescope is written (telescope HEAD TYPE)");
+    TcTerm head = declaration_term(r, terms, item_of(r, form, 1));
+    if (!head) return false;
+    if (tc_kind(terms, head) != TC_SYMBOL && tc_kind(terms, head) != TC_STRING)
+        return fail(r, form->line, form->column, "a telescope declaration needs a constructor name");
+    const Form *written = item_of(r, form, 2);
+    Scope scope = {0};
+    TcTerm type = term_of(r, terms, written, &scope, false);
+    scope_free(&scope);
+    if (!type) return no_memory(r);
+    if (!tc_ground(terms, type) || !premise_term_in_scope(terms, type, 0, 0))
+        return fail(r, written->line, written->column, "a telescope is closed over its own fields");
+
+    TcConstructor constructor = {.head = head, .type = type, .dependent = true};
+    TcTerm domain, abstraction;
+    while (tc_telescope_field(terms, type, &domain, &abstraction)) {
+        if (constructor.fields == UINT32_MAX - 1)
+            return fail(r, written->line, written->column, "the constructor has too many fields");
+        ++constructor.fields;
+        type = tc_item(terms, abstraction, 1);
+    }
+    if (!tc_telescope_result(terms, type))
+        return fail(r, written->line, written->column, "a telescope has (Pi SORT (x. REST)) fields and ends in (result SORT)");
+    TcDecision status = tc_program_add_constructor(program, constructor);
+    if (status == TC_DECIDED_NO_MEMORY) return no_memory(r);
+    return status == TC_DECIDED_ADMITTED || fail(r, form->line, form->column, "conflicting constructor telescopes");
+}
+
 /* ---- Programs -------------------------------------------------------------- */
 
 /* A declaration is made once. */
@@ -453,6 +1044,8 @@ static const Form *word_arg(Reader *r, const Form *f, const char *what, bool *ma
     return NULL;
 }
 
+#include "tcalc_judgments.inc"
+
 TcProgram *tc_read_program(TcTerms *t, const char *text, size_t length,
                            TcDeclarations *d, TcSyntaxError *error) {
     memset(d, 0, sizeof *d);
@@ -467,14 +1060,72 @@ TcProgram *tc_read_program(TcTerms *t, const char *text, size_t length,
         uint32_t f;
         ok = read_form(&r, &f) && tc_push_u32(realloc, &top, &tops, &top_cap, f);
     }
+    bool binder_declared = false;
+    for (size_t k = 0; ok && k < tops; ++k) {
+        const Form *form = form_at(&r, top[k]);
+        if (form_head(&r, form, "native-binder")) {
+            r.binder = word_arg(&r, form, "native-binder", &binder_declared);
+            ok = r.binder != NULL;
+        }
+        if (!d->judgments && (form_head(&r, form, "mode") || form_head(&r, form, "infer") ||
+                              form_head(&r, form, "admit") ||
+                              form_head(&r, form, "host-rel"))) {
+            d->judgments = calloc(1, sizeof(*d->judgments));
+            if (!d->judgments) ok = no_memory(&r);
+            else d->judgments->context = tr_ctx_new();
+        }
+        if (ok && form_head(&r, form, "mode")) ok = judgment_mode_decl(&r, t, d->judgments, form, false);
+        if (ok && form_head(&r, form, "host-rel")) ok = judgment_mode_decl(&r, t, d->judgments, form, true);
+    }
+    for (size_t k = 0; ok && d->judgments && k < tops; ++k) {
+        const Form *form = form_at(&r, top[k]);
+        if (form_head(&r, form, "family")) ok = judgment_family_decl(&r, d->judgments, form);
+        if (form_head(&r, form, "admit")) ok = judgment_admission_decl(&r, d->judgments, form);
+        if (form_head(&r, form, "signature")) ok = judgment_signature_decl(&r, d->judgments, form);
+    }
     /* atoms share their unknowns across the whole program */
     Scope atoms = {0};
+    size_t equations = 0;
+    for (size_t k = 0; ok && k < tops; ++k)
+        if (form_head(&r, form_at(&r, top[k]), "equation")) ++equations;
     /* region names refer to rules, so they are resolved after the rules */
-    const Form *region = NULL;
+    const Form *region = NULL, *equation = NULL, *collection = NULL, *relation = NULL;
     for (size_t k = 0; ok && k < tops; k++) {
         const Form *f = form_at(&r, top[k]);
         const Form *head = f->kind == F_LIST && f->count > 0 ? item_of(&r, f, 0) : NULL;
         if (head && is_word(&r, head, "rule")) ok = read_rule(&r, t, p, f);
+        else if (head && is_word(&r, head, "rewrite")) ok = read_contextual_rule(&r, t, p, f, false, false);
+        else if (head && is_word(&r, head, "equation")) {
+            ok = read_contextual_rule(&r, t, p, f, true, equations == 1);
+            equation = f;
+        }
+        else if (head && is_word(&r, head, "context")) ok = read_context_port(&r, t, p, f, false);
+        else if (head && is_word(&r, head, "congruence")) ok = read_context_port(&r, t, p, f, true);
+        else if (head && (is_word(&r, head, "prove") || is_word(&r, head, "read-proof") ||
+                          is_word(&r, head, "successors") || is_word(&r, head, "canonical")))
+            ok = read_goal(&r, t, f, d);
+        else if (head && is_word(&r, head, "result-sort")) ok = read_result_sort(&r, t, p, f);
+        else if (head && is_word(&r, head, "telescope")) ok = read_telescope(&r, t, p, f);
+        else if (head && (is_word(&r, head, "relation-table") || is_word(&r, head, "collection-members") ||
+                          is_word(&r, head, "relation-step"))) {
+            ok = read_relation_definition(&r, t, p, f);
+            relation = f;
+        }
+        else if (head && is_word(&r, head, "collection")) {
+            ok = read_collection_law(&r, t, p, f);
+            collection = f;
+        }
+        else if (head && is_word(&r, head, "native-binder")) continue;
+        else if (d->judgments && head &&
+                 (is_word(&r, head, "mode") || is_word(&r, head, "family") ||
+                  is_word(&r, head, "host-rel") || is_word(&r, head, "signature"))) continue;
+        else if (d->judgments && head && (is_word(&r, head, "infer") || is_word(&r, head, "admit")))
+            ok = judgment_rule(&r, t, d->judgments, f, is_word(&r, head, "admit"));
+        else if (d->judgments && head && (is_word(&r, head, "query") || is_word(&r, head, "fire") ||
+                                         is_word(&r, head, "derive")))
+            ok = judgment_query(&r, t, d->judgments, f, is_word(&r, head, "fire"));
+        else if (d->judgments && head && is_word(&r, head, "read-judgment"))
+            ok = judgment_read_derivation(&r, t, d->judgments, f);
         else if (head && is_word(&r, head, "step")) {
             const Form *w = word_arg(&r, f, "step", &d->has_step);
             ok = w && (tc_step_from_name(w->text, w->length, &d->step) ||
@@ -542,6 +1193,38 @@ TcProgram *tc_read_program(TcTerms *t, const char *text, size_t length,
             if (!ok) no_memory(&r);
         }
     }
+    const Form *value_law = equation ? equation : collection;
+    if (ok && (d->goal.sort || d->proof_claim) && d->judgments && (d->judgments->nqueries || d->judgments->nreceipt))
+        ok = fail(&r, 1, 1, "a program observes a proof goal or judgment queries");
+    if (ok && d->judgments && d->judgments->nqueries && d->judgments->nreceipt)
+        ok = fail(&r, 1, 1, "a program observes judgment queries or replays a derivation");
+    if (ok && value_law) {
+        TcDecision status = tc_program_check_value_laws(p);
+        if (status == TC_DECIDED_NO_MEMORY) ok = no_memory(&r);
+        else if (status != TC_DECIDED_ADMITTED)
+            ok = fail(&r, value_law->line, value_law->column,
+                      equation ? "an equation needs witnessed search when a rule or frame inspects its erased constructor" :
+                                 "collection laws need compatible result sorts, scoped rewrites and a plain remainder carrier of the same kind");
+    }
+    if (ok && relation) {
+        TcDecision status = tc_program_check_relation_tables(p);
+        if (status == TC_DECIDED_NO_MEMORY) ok = no_memory(&r);
+        else if (status != TC_DECIDED_ADMITTED)
+            ok = fail(&r, relation->line, relation->column,
+                      "a relation tuple must be formed at its declared sorts and a projection must use each port at its declared sort");
+    }
+    if (ok) {
+        ProgramView program = tc_program_view(p);
+        uint32_t bad_rule;
+        TcDecision status = tc_check_contextual_templates(t, &program, &bad_rule);
+        if (status == TC_DECIDED_NO_MEMORY) ok = no_memory(&r);
+        else if (status != TC_DECIDED_ADMITTED) {
+            char message[sizeof error->message];
+            snprintf(message, sizeof message, "incompatible sorts in the contextual template for %s",
+                     tc_program_rule_name(p, bad_rule));
+            ok = fail(&r, 1, 1, message);
+        }
+    }
     if (ok && region && region->count < 2)
         ok = fail(&r, region->line, region->column, "a region is written (region NAME ...), naming a rule at least");
     if (ok && region) {
@@ -563,6 +1246,8 @@ TcProgram *tc_read_program(TcTerms *t, const char *text, size_t length,
         tc_program_free(p);
         free(d->region);
         d->region = NULL;
+        tc_judgments_free(d->judgments);
+        d->judgments = NULL;
         return NULL;
     }
     return p;

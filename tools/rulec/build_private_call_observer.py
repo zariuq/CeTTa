@@ -1,4 +1,5 @@
 """Build a CeTTa observer from an authored strategy or an exported artifact."""
+# Parked with rulec (2026-12-09): authored programs no longer say export or (prefix "pc_"), so rulec emits neither the entry points nor the pc_ names used below.
 
 import argparse
 import json

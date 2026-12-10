@@ -1914,7 +1914,7 @@ static void print_usage(FILE *out) {
     fputs("       --verified-tcalc selects checked mode with C11 and x86 comparisons\n", out);
     fputs("       cetta --lang tcalc[@0.1] [--profile 'step=one;ask=after-tells;store=multiset;matches=symmetric;budget=N'] <file.tcalc>\n", out);
     fputs("       cetta --lang tcalc [--syntax <tcalc|rho|chr>] <file.tcalc|file.rho|file.chr> # tcalc's own, f1r3lang or CHR notation\n", out);
-    fputs("       cetta --lang tcalc --space-engine native <file> # the states' atoms in a native CeTTa space (step one, multiset store)\n", out);
+    fputs("       cetta --lang tcalc --space-engine native <file> # the states' atoms in a native CeTTa space where it holds the run (step one, multiset store), else tcalc's own store\n", out);
     fputs("       cetta --translate --lang tcalc [--syntax S] --lang tcalc --syntax <tcalc|rho|chr> <file> # the program in another notation\n", out);
     fputs("       note: tcalc is a moving target, a family of transform steps that differ in a few choices; a run prints\n"
           "             the point of the family it computed (its interpretation) before its outcomes, and with no step\n"
@@ -3942,7 +3942,7 @@ static int cetta_main(int argc, char **argv) {
             ? cetta_tcalc_space_run_file(filename, source_endpoint.profile_name,
                                          source_endpoint.version_name, cetta_syntax_name(syntax),
                                          space_engine)
-            : cetta_tcalc_run_file(filename, source_endpoint.profile_name,
+            : cetta_tcalc_default_run_file(filename, source_endpoint.profile_name,
                                    source_endpoint.version_name, cetta_syntax_name(syntax));
         if (emit_runtime_stats) {
             CettaRuntimeStats stats;

@@ -6,7 +6,17 @@
 # With CESTA_BUILD=1 the export is made again whenever the core changes, which
 # runs Cesta's ownership check: a core the check refuses does not build.
 TCALC_CORE = native/tcalc/tcalc_core.export.c
-TCALC_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_notation.c tcalc_cli.c tcalc_x86.c tcalc_compiled.c tcalc_binder.c tcalc_pool.c tcalc_binary.c)
+TCALC_REF_DIR ?= ../../tcalc/reference
+TCALC_REF_BUILD_DIR ?= runtime/tcalc/reference
+TCALC_REF_SOLVER = $(addprefix $(TCALC_REF_BUILD_DIR)/,tcalc_ref.o tcalc_engine.o tcalc_calls.o tcalc_premises.o)
+ifeq ($(shell uname -m),x86_64)
+TCALC_REF_SOLVER += $(addprefix $(TCALC_REF_BUILD_DIR)/tcalc_x86_,core.o ext.o ho_v2.o queries.o eq.o)
+endif
+TCALC_CORE_SRC = $(TCALC_CORE) $(addprefix native/tcalc/,tcalc_binder.c tcalc_scoped.c tcalc_collection.c tcalc_formation.c tcalc_context.c tcalc_derivation.c tcalc_prove.c)
+TCALC_SRC = $(TCALC_CORE_SRC) $(addprefix native/tcalc/,tcalc_syntax.c tcalc_notation.c tcalc_cli.c tcalc_x86.c tcalc_compiled.c tcalc_pool.c tcalc_binary.c)
+native/tcalc/tcalc_scoped.%.o: CFLAGS += -I$(TCALC_REF_DIR)
+native/tcalc/tcalc_syntax.%.o: CFLAGS += -I$(TCALC_REF_DIR)
+native/tcalc/tcalc_syntax.%.o: native/tcalc/tcalc_judgments.inc
 TCALC_OWNERSHIP = cd native/tcalc && $(CESTA) export-c --std=c11 tcalc_core.cesta
 TCALC_OWNERSHIP_FLAGS = -- -I. -D_POSIX_C_SOURCE=200809L
 # The MeTTa module, its proof guest sessions, and native CeTTa spaces link into the host.
@@ -18,7 +28,7 @@ SRC += native/json_direct_v1.c
 endif
 
 TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_notation.h \
-	tcalc_cli.h tcalc_x86.h tcalc_compiled.h tcalc_binder.h tcalc_pool.h tcalc_binary.h x86/ordinary_flat_cesta.h \
+	tcalc_cli.h tcalc_x86.h tcalc_compiled.h tcalc_binder.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_judgments.inc tcalc_pool.h tcalc_binary.h x86/ordinary_flat_cesta.h \
 	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
 	tcalc_fire.generated.h) \
 	src/runner.h src/generated/runner_axes.generated.h src/generated/runner_lists.generated.h \
@@ -63,6 +73,7 @@ TCALC_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -Wshadow \
 	-Wconversion -Wno-sign-conversion -D_POSIX_C_SOURCE=200809L
 TCALC_SANITIZE_CFLAGS ?= -O1 -g -std=c11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L \
 	-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer
+TCALC_TEST_INCLUDES = -Inative/tcalc -I$(TCALC_REF_DIR)
 TCALC_FIXTURES = $(sort $(wildcard tests/tcalc/*.tcalc tests/tcalc/*.rho tests/tcalc/*.chr))
 
 $(TCALC_TEST_DIR):
@@ -70,11 +81,11 @@ $(TCALC_TEST_DIR):
 
 # The core, the reader and the runner on their own, without the rest of CeTTa.
 # The command line reads the entry tcalc.shortcuts of checked execution (src/checked.h).
-$(TCALC_TEST_DIR)/tcalc_main: tests/tcalc/tcalc_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS) $(TCALC_X86_LINK) | $(TCALC_TEST_DIR)
-	$(CC) $(TCALC_TEST_CFLAGS) -Inative/tcalc $< $(TCALC_SRC) $(CHECKED_SRC) $(TCALC_X86_LINK) -o $@
+$(TCALC_TEST_DIR)/tcalc_main: tests/tcalc/tcalc_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS) $(TCALC_X86_LINK) $(TCALC_REF_SOLVER) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_SRC) $(CHECKED_SRC) $(TCALC_X86_LINK) $(TCALC_REF_SOLVER) -o $@
 
-$(TCALC_TEST_DIR)/tcalc_main_sanitized: tests/tcalc/tcalc_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS) $(TCALC_X86_LINK) | $(TCALC_TEST_DIR)
-	$(CC) $(TCALC_SANITIZE_CFLAGS) -Inative/tcalc $< $(TCALC_SRC) $(CHECKED_SRC) $(TCALC_X86_LINK) -o $@
+$(TCALC_TEST_DIR)/tcalc_main_sanitized: tests/tcalc/tcalc_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS) $(TCALC_X86_LINK) $(TCALC_REF_SOLVER) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_SANITIZE_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_SRC) $(CHECKED_SRC) $(TCALC_X86_LINK) $(TCALC_REF_SOLVER) -o $@
 
 # Each fixture's output, read by the standalone core (with sanitizers) and by
 # the cetta binary, must equal its .expected file: with the core's shortcuts
@@ -89,19 +100,22 @@ endef
 
 .PHONY: test-tcalc-core test-tcalc
 test-all: test-tcalc-core test-tcalc
-$(TCALC_TEST_DIR)/tcalc_successors_test: tests/tcalc/tcalc_successors_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
-	$(CC) $(TCALC_SANITIZE_CFLAGS) -Inative/tcalc $< $(TCALC_CORE) native/tcalc/tcalc_syntax.c -o $@
+$(TCALC_TEST_DIR)/tcalc_successors_test: tests/tcalc/tcalc_successors_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_REF_SOLVER) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_SANITIZE_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_REF_SOLVER) -o $@
 
-$(TCALC_TEST_DIR)/tcalc_decide_test: tests/tcalc/tcalc_decide_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
-	$(CC) $(TCALC_SANITIZE_CFLAGS) -Inative/tcalc $< $(TCALC_CORE) native/tcalc/tcalc_syntax.c -o $@
+$(TCALC_TEST_DIR)/tcalc_decide_test: tests/tcalc/tcalc_decide_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_REF_SOLVER) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_SANITIZE_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_REF_SOLVER) -o $@
 
-$(TCALC_TEST_DIR)/tcalc_compiled_test: tests/tcalc/tcalc_compiled_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
-	$(CC) $(TCALC_SANITIZE_CFLAGS) -Inative/tcalc $< $(TCALC_CORE) \
-		native/tcalc/tcalc_compiled.c native/tcalc/tcalc_binder.c native/tcalc/tcalc_pool.c native/tcalc/tcalc_binary.c -o $@
+$(TCALC_TEST_DIR)/tcalc_context_test: tests/tcalc/tcalc_context_test.c $(TCALC_CORE_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_REF_SOLVER) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_REF_SOLVER) -o $@
 
-$(TCALC_TEST_DIR)/tcalc_allocation_faults: tests/tcalc/tcalc_allocation_faults.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
-	$(CC) $(TCALC_SANITIZE_CFLAGS) -Inative/tcalc $< $(TCALC_CORE) native/tcalc/tcalc_syntax.c \
-		-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o $@
+$(TCALC_TEST_DIR)/tcalc_compiled_test: tests/tcalc/tcalc_compiled_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_REF_SOLVER) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_SANITIZE_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) \
+		native/tcalc/tcalc_compiled.c native/tcalc/tcalc_pool.c native/tcalc/tcalc_binary.c $(TCALC_REF_SOLVER) -o $@
+
+$(TCALC_TEST_DIR)/tcalc_allocation_faults: tests/tcalc/tcalc_allocation_faults.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_REF_SOLVER) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_SANITIZE_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c \
+		$(TCALC_REF_SOLVER) -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o $@
 
 # The rules' join plans (tcalc_plan.c), as tcalc_main --plans writes them, for
 # the programs of tests/tcalc/plans: each equal to its .plans file.
@@ -118,11 +132,12 @@ define tcalc_plans_check
 endef
 
 test-tcalc-core: $(TCALC_TEST_DIR)/tcalc_main_sanitized $(TCALC_TEST_DIR)/tcalc_successors_test $(TCALC_TEST_DIR)/tcalc_decide_test $(TCALC_TEST_DIR)/tcalc_allocation_faults \
-		$(TCALC_TEST_DIR)/tcalc_compiled_test $(TCALC_TEST_DIR)/tcalc_growth_test
+		$(TCALC_TEST_DIR)/tcalc_compiled_test $(TCALC_TEST_DIR)/tcalc_context_test $(TCALC_TEST_DIR)/tcalc_growth_test
 	$(call tcalc_check,$(TCALC_TEST_DIR)/tcalc_main_sanitized,standalone core with sanitizers)
 	$(call tcalc_plans_check,$(TCALC_TEST_DIR)/tcalc_main_sanitized)
 	@$(TCALC_TEST_DIR)/tcalc_successors_test
 	@$(TCALC_TEST_DIR)/tcalc_decide_test
+	@$(TCALC_TEST_DIR)/tcalc_context_test
 	@$(TCALC_TEST_DIR)/tcalc_compiled_test
 	@$(TCALC_TEST_DIR)/tcalc_allocation_faults
 	@$(TCALC_TEST_DIR)/tcalc_growth_test
@@ -134,8 +149,8 @@ test-tcalc-core: $(TCALC_TEST_DIR)/tcalc_main_sanitized $(TCALC_TEST_DIR)/tcalc_
 # sampled; the runner as built counts comparisons of every kind, all agreeing
 # (tests/tcalc/shortcuts_comparison.sh).
 TCALC_SHORTCUTS_MUTANT = $(TCALC_TEST_DIR)/tcalc_main_derived_successor_mutant
-$(TCALC_SHORTCUTS_MUTANT): tests/tcalc/tcalc_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS) $(TCALC_X86_LINK) | $(TCALC_TEST_DIR)
-	$(CC) $(TCALC_TEST_CFLAGS) -DCETTA_MUTATION_TCALC_DERIVED_SUCCESSOR -Inative/tcalc $< $(TCALC_SRC) $(CHECKED_SRC) \
+$(TCALC_SHORTCUTS_MUTANT): tests/tcalc/tcalc_main.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(CHECKED_DEPS) $(TCALC_X86_LINK) $(TCALC_REF_SOLVER) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_TEST_CFLAGS) -DCETTA_MUTATION_TCALC_DERIVED_SUCCESSOR $(TCALC_TEST_INCLUDES) $< $(TCALC_SRC) $(CHECKED_SRC) $(TCALC_REF_SOLVER) \
 		$(TCALC_X86_LINK) -o $@
 
 .PHONY: test-tcalc-shortcuts-comparison
@@ -155,8 +170,8 @@ test-tcalc-shortcuts-comparison: $(TCALC_TEST_DIR)/tcalc_main $(TCALC_SHORTCUTS_
 # copies held as counts, and two orders reaching one state decided without
 # reading the store.  Each step-one gate also runs a degraded variant that
 # must show the class it rules out.  test-tcalc-core runs both.
-$(TCALC_TEST_DIR)/tcalc_growth_test: tests/tcalc/tcalc_growth_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) | $(TCALC_TEST_DIR)
-	$(CC) $(TCALC_TEST_CFLAGS) -Inative/tcalc $< $(TCALC_CORE) native/tcalc/tcalc_syntax.c -o $@
+$(TCALC_TEST_DIR)/tcalc_growth_test: tests/tcalc/tcalc_growth_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_REF_SOLVER) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_REF_SOLVER) -o $@
 
 .PHONY: test-tcalc-growth test-tcalc-growth-step-one
 test-tcalc-growth: $(TCALC_TEST_DIR)/tcalc_growth_test
@@ -179,14 +194,18 @@ test-tcalc: $(BIN)
 	done; \
 	echo "PASS: tcalc module from MeTTa (he, petta; ordinary/forced GC): load, outcomes, step, query, refusals"
 
-# The fixtures again with the atoms of their states in a native CeTTa space
-# (--space-engine native, tcalc_space.c): each one that store runs prints
-# exactly its .expected, explored-state counts included, and each it does not
-# run yet is refused before printing and counted.
+# The fixtures again under --space-engine native (tcalc_space.c): each prints
+# exactly its .expected, explored-state counts included, its atoms in a native
+# CeTTa space where that space holds the run and in tcalc's own store otherwise.
 .PHONY: test-tcalc-space
 test-tcalc: test-tcalc-space
 test-tcalc-space: $(BIN)
 	@sh tests/tcalc/space_fixtures.sh $(abspath $(BIN)) $(TCALC_FIXTURES)
+
+.PHONY: test-tcalc-higher-order
+test-tcalc: test-tcalc-higher-order
+test-tcalc-higher-order: $(BIN)
+	sh tests/tcalc/higher_order/run.sh $(abspath $(BIN))
 
 .PHONY: test-tcalc-asan
 test-tcalc-asan:
@@ -267,8 +286,7 @@ check-tcalc-generated: $(CESTA)
 		{ echo "FAIL: Cesta's ownership check refuses native/tcalc/tcalc_core.cesta"; exit 1; }; \
 	cmp -s "$$work/tcalc_core.export.c" $(TCALC_CORE) || \
 		{ echo "FAIL: $(TCALC_CORE) is not what tcalc_core.cesta exports"; exit 1; }; \
-	python3 tools/check_tcalc_ownership_coverage.py native/tcalc/tcalc_ownership_coverage.json \
-		"$$work/tcalc_core.plan" "$$work/tcalc_core.export.c" cesta/SOURCE.json; \
+	python3 tools/check_tcalc_ownership_coverage.py "$$work/tcalc_core.plan"; \
 	echo "PASS: tcalc's generated headers, its firing protocol and its ownership-checked export regenerate byte for byte"
 
 # Rule modules read as tcalc programs by demand (lib/tcalc_modules.metta, docs/tcalc.md section

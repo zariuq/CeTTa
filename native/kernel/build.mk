@@ -76,25 +76,25 @@ $(KERNEL_BUILD)/test_session: tests/test_native_kernel_session.c native/kernel/k
 test-native-kernel-session: $(KERNEL_BUILD)/test_session
 	@$<
 
-$(KERNEL_BUILD)/test_decide: tests/tcalc/tcalc_kernel_decide_test.c tests/tcalc/tcalc_decide_test.c $(TCALC_CORE) $(TCALC_UNIT) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c native/kernel/tcalc_bridge.h native/kernel/tcalc_native.c $(KERNEL_TCALC_IMAGES) $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY)
+$(KERNEL_BUILD)/test_decide: tests/tcalc/tcalc_kernel_decide_test.c tests/tcalc/tcalc_decide_test.c $(TCALC_CORE_SRC) $(TCALC_UNIT) $(TCALC_REF_SOLVER) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c native/kernel/tcalc_bridge.h native/kernel/tcalc_native.c $(KERNEL_TCALC_IMAGES) $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY)
 	$(CC) $(CPPFLAGS) $(KERNEL_CFLAGS) $(KERNEL_PRIVATE_INCLUDES) -UNDEBUG -D_POSIX_C_SOURCE=200809L -Inative/tcalc \
-		tests/tcalc/tcalc_kernel_decide_test.c $(TCALC_CORE) native/tcalc/tcalc_syntax.c \
+		tests/tcalc/tcalc_kernel_decide_test.c $(TCALC_TEST_INCLUDES) $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_REF_SOLVER) \
 		native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c native/kernel/tcalc_native.c $(KERNEL_TCALC_IMAGES) $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) -pthread -o $@
 .PHONY: test-native-kernel-decide
 test-native-kernel-decide: $(KERNEL_BUILD)/test_decide
 	@set -e; for mode in c x86 hybrid; do "$<" "$$mode"; done
 
-$(KERNEL_BUILD)/test_tcalc_unify: tests/tcalc/tcalc_native_unify_test.c $(TCALC_CORE) $(TCALC_UNIT) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c native/kernel/tcalc_bridge.h native/kernel/tcalc_native.c $(KERNEL_TCALC_IMAGES) $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY)
+$(KERNEL_BUILD)/test_tcalc_unify: tests/tcalc/tcalc_native_unify_test.c $(TCALC_CORE_SRC) $(TCALC_UNIT) $(TCALC_REF_SOLVER) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c native/kernel/tcalc_bridge.h native/kernel/tcalc_native.c $(KERNEL_TCALC_IMAGES) $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY)
 	$(CC) $(CPPFLAGS) $(KERNEL_CFLAGS) $(KERNEL_PRIVATE_INCLUDES) -UNDEBUG -D_POSIX_C_SOURCE=200809L -Inative/tcalc \
-		tests/tcalc/tcalc_native_unify_test.c native/tcalc/tcalc_syntax.c \
+		tests/tcalc/tcalc_native_unify_test.c $(TCALC_TEST_INCLUDES) $(filter-out $(TCALC_CORE),$(TCALC_CORE_SRC)) native/tcalc/tcalc_syntax.c $(TCALC_REF_SOLVER) \
 		native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c native/kernel/tcalc_native.c $(KERNEL_TCALC_IMAGES) $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) -pthread -o $@
 .PHONY: test-native-tcalc-unify
 test-native-tcalc-unify: $(KERNEL_BUILD)/test_tcalc_unify
 	@"$<" 20000 1 && "$<" 20000 2
 
-$(KERNEL_BUILD)/test_resident_failures: tests/tcalc/tcalc_kernel_decide_test.c tests/tcalc/tcalc_decide_test.c $(TCALC_CORE) $(TCALC_UNIT) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c native/kernel/tcalc_bridge.h native/kernel/tcalc_native.c $(KERNEL_TCALC_IMAGES) $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY)
+$(KERNEL_BUILD)/test_resident_failures: tests/tcalc/tcalc_kernel_decide_test.c tests/tcalc/tcalc_decide_test.c $(TCALC_CORE_SRC) $(TCALC_UNIT) $(TCALC_REF_SOLVER) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c native/kernel/tcalc_bridge.h native/kernel/tcalc_native.c $(KERNEL_TCALC_IMAGES) $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY)
 	$(CC) $(CPPFLAGS) $(KERNEL_CFLAGS) $(KERNEL_PRIVATE_INCLUDES) -UNDEBUG -D_POSIX_C_SOURCE=200809L -DCETTA_BATCH_ALLOCATION_TEST=1 -Inative/tcalc \
-		tests/tcalc/tcalc_kernel_decide_test.c $(TCALC_CORE) native/tcalc/tcalc_syntax.c \
+		tests/tcalc/tcalc_kernel_decide_test.c $(TCALC_TEST_INCLUDES) $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_REF_SOLVER) \
 		native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c native/kernel/tcalc_native.c $(KERNEL_TCALC_IMAGES) $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) -pthread -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc -o $@
 .PHONY: test-native-kernel-resident-failures
 test-native-kernel-resident-failures: $(KERNEL_BUILD)/test_resident_failures
@@ -184,9 +184,9 @@ $(KERNEL_BUILD)/test_batch: tests/test_native_kernel_batch.c native/kernel/batch
 test-native-kernel-batch: $(KERNEL_BUILD)/test_batch
 	@$<
 
-$(KERNEL_BUILD)/bench_resident: tests/tcalc/tcalc_kernel_decide_test.c tests/tcalc/tcalc_decide_test.c $(TCALC_CORE) $(TCALC_UNIT) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c native/kernel/tcalc_bridge.h native/kernel/tcalc_native.c $(KERNEL_TCALC_IMAGES) $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY)
+$(KERNEL_BUILD)/bench_resident: tests/tcalc/tcalc_kernel_decide_test.c tests/tcalc/tcalc_decide_test.c $(TCALC_CORE_SRC) $(TCALC_UNIT) $(TCALC_REF_SOLVER) native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c native/kernel/tcalc_bridge.h native/kernel/tcalc_native.c $(KERNEL_TCALC_IMAGES) $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(KERNEL_PRIVATE_INCLUDES) -UNDEBUG -D_POSIX_C_SOURCE=200809L -Inative/tcalc \
-		tests/tcalc/tcalc_kernel_decide_test.c $(TCALC_CORE) native/tcalc/tcalc_syntax.c \
+		tests/tcalc/tcalc_kernel_decide_test.c $(TCALC_TEST_INCLUDES) $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_REF_SOLVER) \
 		native/kernel/kernel.c native/kernel/batch.c native/kernel/constructor.c native/kernel/pair.c native/kernel/observe.c native/kernel/reference.c native/kernel/tcalc_native.c $(KERNEL_TCALC_IMAGES) $(KERNEL_PAIR_IMAGE) $(KERNEL_WORD_IMAGE) $(KERNEL_OBSERVE_IMAGE) $(KERNEL_CONSTRUCTOR_IMAGE) $(KERNEL_BATCH_IMAGE) $(KERNEL_LIBRARY) -pthread -o $@
 .PHONY: benchmark-native-kernel-resident
 benchmark-native-kernel-resident: $(KERNEL_BUILD)/bench_resident

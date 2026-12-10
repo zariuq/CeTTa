@@ -1,0 +1,25 @@
+(prefix "scoped_space_")
+(store set)
+(family Local local-value)
+(mode local-value (in $root) (out $key))
+(host-rel resident-value (in $key) (out $value))
+(mode inside (in $root) (out $value))
+(mode outside (in $key) (out $value))
+(mode handoff (in $root) (out $key $value) nondet export)
+
+(infer read-in-scope
+  (local-value $root $key)
+  (resident-value $key $value)
+  --- (inside $root $value))
+(infer read-after-scope
+  (empty (Local))
+  (resident-value $key $value)
+  --- (outside $key $value))
+(infer scoped-read
+  (with (Local $root 7) (inside $root $key))
+  (outside $key $value)
+  --- (handoff $root $key $value))
+(infer cannot-leak
+  (with (Local $root 7) (inside $root $key))
+  (local-value $root $value)
+  --- (handoff $root $key $value))

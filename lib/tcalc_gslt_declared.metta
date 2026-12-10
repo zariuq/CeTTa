@@ -315,23 +315,24 @@
 ; Binder-free source atoms need no dependency declaration. Other rewrites
 ; use the typed declaration at their two sides, or an affirmative capture
 ; check that also accounts for the sites introduced by premises.
+(= (gslt:positional-rewrite $l $r $ps)
+   (let $caps (gslt:capture-sites-of $l $ps)
+     (and (gslt:positional-pattern $caps 0 $l)
+          (and (gslt:positional-pattern $caps 0 $r) (gslt:positional-premises $caps $ps)))))
 (= (gslt:rewrite-binding $lang $n $c $ps $l $r)
-   (if (and (gslt:binder-free $l) (and (gslt:binder-free $r) (gslt:binder-free-premises $ps))) none
+   (if (or (and (gslt:binder-free $l) (and (gslt:binder-free $r) (gslt:binder-free-premises $ps)))
+           (gslt:positional-rewrite $l $r $ps)) none
        (if (gslt:declared-step-premises $l $ps)
            (case (gslt:binding-spec (gslt:language-terms $lang) $c $l $r)
              (((some $s)
                (case (gslt:canonical-binding $n $c $ps $l $r $s)
                  ((none none) ((some $spec) (gslt:checked-step-spec $lang $n $c $ps $l $r $spec)))))
               (none unreadBinding)))
-           (let $caps (gslt:capture-sites-of $l $ps)
-             (if (and (gslt:positional-pattern $caps 0 $l)
-                      (and (gslt:positional-pattern $caps 0 $r) (gslt:positional-premises $caps $ps)))
-                 none
-                 (case (gslt:side-spec (gslt:language-terms $lang) $c $l $r $ps)
-                   (((some $spec)
-                     (if (== (gslt:canonical-binding $n $c $ps $l $r $spec) none)
-                         none unreadBinding))
-                    (none unreadBinding))))))))
+           (case (gslt:side-spec (gslt:language-terms $lang) $c $l $r $ps)
+             (((some $spec)
+               (if (== (gslt:canonical-binding $n $c $ps $l $r $spec) none)
+                   none unreadBinding))
+              (none unreadBinding))))))
 (= (gslt:declare-rewrite $lang (rewrite $n $c $ps $l $r none))
    (rewrite $n $c $ps $l $r (gslt:rewrite-binding $lang $n $c $ps $l $r)))
 (= (gslt:declare-rewrite $lang (rewrite $n $c $ps $l $r (spec $ds $os)))

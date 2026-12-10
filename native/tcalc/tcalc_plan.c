@@ -202,6 +202,9 @@ static void term_relation(const TcTerms *t, TcTerm term, uint32_t *head, uint32_
     TcNode n = term_node(t, term);
     *head = 0;
     *length = 0;
+    /* A beta redex can change the head and the width. The scoped solver
+     * decides the candidates unless an index has an appropriate licence. */
+    if (t->has_binding) { *head = PLAN_OPEN; return; }
     if (n.kind == TC_LOCAL) { *head = PLAN_OPEN; return; }
     if (n.kind != TC_EXPRESSION || n.length == 0) return;
     if (term_node(t, term_item(t, n.start)).kind != TC_SYMBOL) { *head = PLAN_OPEN; return; }
@@ -683,7 +686,8 @@ static bool planner_indexes(Planner *pl, const TcTerms *t) {
 static bool planner_program(Planner *pl, const TcProgram *p) {
     /* the rules as the planner reads them: no plans yet */
     ProgramView v = {p->rule, p->rules, p->term, p->terms_len, p->check, p->checks_len, p->name, NULL, 0, NULL, 0,
-                     p->halt, p->halts};
+                     p->halt, p->halts, p->port, p->ports, p->collection, p->collections,
+                     p->constructor, p->constructors, p->cancellation, p->contextual, p->equations, NULL, 0};
     bool ok = planner_word(pl, (uint32_t)p->rules) && planner_word(pl, 0);
     for (size_t r = 0; ok && r < p->rules; r++) ok = planner_word(pl, 0);
     for (uint32_t r = 0; ok && r < p->rules; r++) {

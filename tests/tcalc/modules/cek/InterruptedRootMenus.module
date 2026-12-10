@@ -1,0 +1,38 @@
+Module InterruptedRootMenus {
+  Theory Ordered() {
+    Types { Term; }
+    Terms {
+      "Start" . item:Term |- "start" item : Term;
+      "Reverse" . item:Term |- "reverse" item : Term;
+      "Room" . item:Term, gate:Term |- "room" item gate : Term;
+      "Fallback" . item:Term |- "fallback" item : Term;
+      "Tree" . child:Term |- "tree" child : Term;
+      "Leaf" . |- "leaf" : Term;
+      "Early" . |- "early" : Term;
+      "Ready" . |- "ready" : Term;
+      "Slow" . payload:Term |- "slow" payload : Term;
+      "Other" . |- "other" : Term;
+    }
+    Equations {}
+    Rewrites {
+      PassTree : if child ~> reply then "Tree"(child) ~> reply;
+      LeafReady : "Leaf" ~> "Ready";
+      StartEarly : "Start"(x) ~> "Early";
+      StartSlow : if x ~> reply then "Start"(x) ~> "Slow"(reply);
+      ReverseSlow : if x ~> reply then "Reverse"(x) ~> "Slow"(reply);
+      ReverseEarly : "Reverse"(x) ~> "Early";
+      RoomLeft : if token ~> "Ready" then "Room"(x, token) ~> "Reverse"(x);
+      RoomRight : "Room"(x, token) ~> "Other";
+      TryOther : if x ~> "Other" then "Fallback"(x) ~> "Early";
+      TryEarly : if x ~> "Early" then "Fallback"(x) ~> "Other";
+    }
+  }
+  Strategy Search for Ordered {
+    Value { Early; Ready; Slow(_); Other; Fallback(_); }
+    Start: root;
+    Reverse: root;
+    Room: root;
+    Fallback: root;
+  }
+  theory Ordered()
+}

@@ -3,7 +3,7 @@
 
 /*
  * Direct C bridge to the rulec --tcalc-paper compiled 72-rule single-file
- * declarative Megalodon kernel (tests/megalodon/megalodon_paper.tcalc).
+ * declarative Megalodon kernel (tests/megalodon/_archive/via-era-2026-12-09/megalodon_paper.tcalc).
  *
  * Reachable strictly via explicit opt-in MG_KERNEL_PAPER
  * ((kernel-mode paper) in mg:check-document, or --kernel=paper /

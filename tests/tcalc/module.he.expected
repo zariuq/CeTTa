@@ -9,6 +9,6 @@
 [((interpretation (version tcalc@0.1) (step one) (ask after-tells) (store multiset) (matches symmetric) (solver mgu-first-order) (observe outcomes) (budget 100000) (backend c)) (outcome (got a 1) (rho_7_6)) (outcome (got b 1) (rho_6_6)) (explored (states 3) (work 3) (finished true) (cycle false)))]
 [((put (price 10)) (put (item a)) (put (item b)) (rule priced (take (item $I)) (read (price $P)) (make (cost $I $P))))]
 [(refused "error: the profile value step=sideways is not one this axis takes")]
-[(refused "error: 3:1: new makes a name no other term equals; tcalc@0.1 has unknowns, which a match may decide, and no such names")]
+[(refused "error: 3:5: expected '!' and the message of a send, found 'x'")]
 [(refused "tcalc:step takes a state, an expression of atoms")]
-[(refused "tcalc:outcomes takes a program, an expression of its forms, and a profile string")]
+[(refused "tcalc:outcomes takes a program as forms or text and a profile string")]

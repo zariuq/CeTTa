@@ -117,6 +117,283 @@ calculus that 0.1 does not have: a named space, `(put SPACE TERM)`
 (`refused_disequation`); and a clause that would collect atoms into a term
 (`refused_collect`).
 
+### Binders, premises and checked commands
+
+Write a binder as `(x. BODY)`. The declaration `(native-binder lam)` also
+allows `(lam BODY)`, where `^0` names the nearest binder.
+`(@apply F X ...)` applies a function with capture-avoiding
+substitution. A pattern such as `(x. (y. (@apply $f y x)))` captures an
+abstraction over the two arguments in that order. A bare unknown under a
+binder cannot capture a dependency on that binder. Inside a pattern,
+`(@text $body)` explicitly captures raw syntax for use within a binder.
+
+All the take and read patterns of a firing use one well-scoped substitution.
+If two patterns share a function unknown, the same abstraction must match
+both selected atoms, including when their binders have different names.
+
+A judgment can return values for a call such as `(query typing TERM)`.
+`(query typing TERM (out TYPE))` asks whether that same judgment returns
+the supplied type. The expected output is closed and follows the mode's
+output order. A checked matching answer suffices for this observation.
+Without a matching answer, unfinished searches keep their incomplete or
+undecided status. Closed binders compare up to renaming.
+
+A directed rewrite `(rewrite NAME LEFT ~> RIGHT)` takes one term and fills
+its place with the result. `(context HEAD PORT)` declares congruence at the
+zero-based constructor port. `each` admits all member ports of a carrier.
+`(context HEAD PORT body)` enters the abstraction at that port, opening its
+body with a fresh name and closing it again after the firing. A frame written
+as `(context HEAD PORT (body SORT))` also gives the opened name its binder sort.
+
+A contextual program explores one firing per step, both at the roots and
+at the places named by its frames. A sequence of frame permissions selects
+a place independently of other places holding the same term. A frame itself
+makes no move.
+
+A rewrite can select members of `bag`, `set` and `vec` values at any depth
+of its pattern. `(@rest $r)` at the end of a collection pattern binds its
+remainder. In a made collection it splices those members back in. Bag
+selectors take separate occurrences, set selectors can share an equality
+class, and vectors select a prefix. All the selections share the rule's
+scoped substitution.
+
+`(collection bag flatten (unit Zero))` declares that nested bags compose,
+that a singleton is its member and that `Zero` is the empty bag. A selected
+member can then be a sub-bag. With `(context bag each)` these sub-bags are
+also places for rewriting. The same declarations on `vec` keep the order of
+its members and use contiguous sub-vectors as places.
+
+A carrier can have its own head and a separate collection type for its
+remainder. For example,
+
+```lisp
+(collection "Par" bag (rest (HashBag "Proc")) (sort "Proc") flatten (unit ("Stop")))
+(result-sort "Ready" "Proc")
+```
+
+`("Par" ("Ready") ("Stop"))` then has sort `"Proc"` and the normal form
+`("Ready")`. Capturing its remainder gives a value of `(HashBag "Proc")`.
+The structural heads `(HashBag T)`, `(HashSet T)` and `(Vec T)` keep their
+element types and have the ordinary laws of their collection kind. The
+free name `((Free T) NAME)` carries its declared sort.
+
+An `(equation NAME (at SORT LEFT = RIGHT) ...)` declares typed equality.
+`(congruence HEAD PORT SORT)` gives the sort at a place for conversion.
+An abstraction parameter can add `(body DOMAIN)` at that place. Its argument
+sort is written `(Arrow DOMAIN CODOMAIN)`.
+
+`(prove SORT LEFT = RIGHT)` searches for a finite conversion witness. A
+`(prove SORT LEFT ~> RIGHT)` searches for exactly one permitted rewrite,
+with any finite number of equations before and after it. The two forms
+check the endpoints' formation. A quoted or replicated term can admit
+conversion through a port whose operational context is absent.
+
+A step can have different endpoint sorts. Write `(sorts INPUT OUTPUT)`
+in the sort position of a rewrite instance, step premise, or proof goal.
+For example, `(at (sorts Coin Side) (Toss) ~> (Heads))` forms the input at
+Coin and the result at Side. In a proof of this step, conversion before
+the rewrite takes place at Coin and conversion after it takes place at
+Side. A typed frame requires a replacement in the same sort as its hole.
+An authored rewrite with a common reading preserves that reading. A bare
+collection literal can have several readings without changing carrier
+in the course of the rewrite.
+
+```lisp
+(result-sort A Term)
+(result-sort B Term)
+(result-sort C Term)
+(equation Alias (at Term (A) = (B)))
+(rewrite Finish (at Term (B) ~> (C)))
+(prove Term (A) ~> (C))
+```
+
+The resulting `(witness ...)` can be placed at the end of the same `prove`
+form to check the named directions, places, and endpoints. The root place
+is `(at)`. At a set member, `(keep INDEX)` retains that member while the
+rest of the path steps inside it. The set then contains the original
+member alongside its replacement. An integer at the same port replaces
+the member. A cut ends an address with `(cut INDEX ...)` for a bag or set,
+or `(segment START LENGTH)` for a vector. Unlisted members stay in place.
+Within a set cut, `(keep INDEX)` selects and retains the member. Replay
+uses the recorded cut to obtain the part and its remainder.
+
+`(at (in TERM) PORT ...)` names the place in a written representative.
+Replay checks that `TERM` has the current sort and carrier normal form,
+then checks the cited firing and its declared context at that place. This
+lets a witness retain grouping across an associative collection law.
+`(structural TERM)` records equality of formed carrier normal forms and
+leaves the number of proper steps unchanged.
+
+An unconditional equation can use its supplied endpoint to determine a
+parameter that search could leave open. With a specified target, search
+also follows equation instances from that target. A witness records an
+instance used backwards as `(symmetry TERM EDGE)`. `EDGE` takes `TERM`
+to the current term and its address belongs to `TERM`.
+
+Each search round visits ready step requests and gives one ready equation
+request a turn. A new step answer can make a guarded request ready again.
+A finite witness can return while other requests keep growing. An
+unfinished search reports `(proof unfinished ...)`.
+`(successors SORT SUBJECT)` reports each witnessed successor reached by
+that search. Each `(successor VALUE (witness ...))` can be replayed as a
+proof of the step from `SUBJECT` to `VALUE`. The final status is
+`(successors complete ...)` when the search exhausts its alternatives or
+`(successors unfinished ...)` when work remains. Different reported terms
+can belong to the same equation class. An endpoint pair selects the input
+and output sorts of this observation just as it does for `prove`.
+`(canonical SORT TERM)` checks formation and gives the term in the carrier
+normal form used by proof replay. The declared equations keep their own
+witnessed steps.
+
+`(read-proof SORT SOURCE ~> TARGET WITNESS)` replays a witness and returns
+`(proof-reading SOURCE TARGET READING)` on success. Its endpoints are in
+carrier normal form. A collection premise's reading includes the actual
+carrier used at that place, closed over the premise's scope, and either
+the selected member index or the proofs in visitation order. An equality
+witness can be read with `=` in place of `~>`.
+`(read-proof CLAIM)` also accepts a complete claim and its witness, with an
+optional `(scope (sorts SORT ...) (lam ...))` enclosing the claim. It returns
+`(proof-reading CLAIM)` with its checked premise readings.
+
+A typed rewrite or equation can require ordered premises before it produces
+its result.
+
+```lisp
+(rewrite Union
+  (at Bool (Nullable (Or $p $q)) ~> $answer
+    (when (step Bool (Nullable $p) $left)
+          (step Bool (Nullable $q) $right)
+          (step Bool (Choose $left $right) $answer))))
+
+(equation Disclose
+  (at Term (Hidden $x) = (Open)
+    (when (step (sorts Reading Ticket) (Inspect $x) (Pass)))))
+```
+
+Each premise reads the variables supplied by the selected source and the
+answers of the preceding premises. In `Disclose`, a checked instance
+from `Hidden` to `Open` supplies the inverse equality by symmetry.
+The interpreter grows the requested step relation from
+completed derivations. Subsequent premises can try every supported answer
+with the caller's bindings restored between alternatives. A premise witness
+cites one authored step, with its own premises, at its declared place.
+The enclosing `prove` query may also use conversion around the step it
+observes. Calls under binders retain the types of their opened names.
+Their witnesses close over those names and replay at the caller's scope.
+
+A premise can introduce local names with
+`(scope (sorts SORT ...) (x. ... PREMISE))`. Each sort gets one binder.
+The source spelling `scopedStep([SORT, ...], TYPE, INPUT, OUTPUT)` uses
+the same scope. An authored step on a captured body uses its capture scope.
+
+`(each (HashBag T) $items (x. PREMISE))` checks the premise with `x`
+bound to each member. The carrier may also be `(HashSet T)` or `(Vec T)`.
+Each member starts from the same assignment. Its proof stays in the
+ordered `(each-proof ...)` witness and its new bindings stay local.
+The source spelling is `forAll(items, x, PREMISE)`.
+
+`(fresh T NAME TERM)` checks whether the free atom `NAME` is absent from
+`TERM`. A captured name must be a `((Free S) NAME)` value. To fix the name
+in the declaration, write `(literal-name NAME)` in that position. The
+author writes `name # term` and replay checks freshness on the actual term.
+
+A relation table supplies the typed tuples for a named premise.
+
+```lisp
+(relation-table Body (sorts Const Args Proc) (tuple (First) (Empty) (Done)))
+(rewrite Call
+  (at Proc (Invoke $key $args) ~> $body
+    (when (relation Body (sorts Const Args Proc) $key $args $body))))
+```
+
+The premise matches an entire tuple. Its witness cites the supplied tuple,
+which replay checks against the table of that name and signature. A
+declared empty table has no answers. An unavailable table leaves the
+matching request open. From a GSLT module, `gslt:transform-relation-table`
+reads the supplied tuples in the source language at their stated sorts.
+
+`(collection-members NAME (sorts (HashSet T) T))` interprets a relation as
+persistent membership in its supplied collection. Bags and vectors use
+their corresponding collection sorts. The witness cites the member's
+zero-based position in the canonical value, which replay reads again at
+the call. Repeated premises may cite the same member.
+
+A relation can also read a typed Transform step.
+
+```lisp
+(relation-step FreshAtom (sorts World Name)
+  (from PoolRequest FreshAt 0) (to Name 1))
+```
+
+This example reads the world at port zero as `(FreshAt WORLD)` and puts
+the name returned by the step at port one. Each endpoint either packs its
+ports with a constructor or reads a single port directly. Together the
+endpoints name each relation port once at its declared sort. The premise
+cites the checked step. Replay checks its instantiated request and
+projects the response into the same ports.
+
+Ordinary outcome exploration uses representatives of complete equation
+classes. An open class leaves the observation unfinished. The single
+unary cancellation written `(equation NAME (F (G $x)) = $x)` also has a
+normal-form reading for value exploration when `F` is opaque to the
+operational rules and frames. Its proof queries name the equation.
+
+Premised rules can be interpreted directly.
+
+```lisp
+(mode unbox (in $box) (out $value))
+(mode under (in $binder) (out $binder))
+(infer unbox --- (unbox (Box $value) $value))
+(infer under-box
+  (fresh $x (unbox (Box ($body $x)) ($reply $x)))
+  --- (under (x. ($body x)) (x. ($reply x))))
+(query under (z. (Pair z A)))
+```
+
+`cetta --lang tcalc FILE` prints answers and their ordered parent evidence.
+`with` extends a premise's assumption context, and `reset` removes the
+specified families for that call. A `mode` may end with `(sorts SORT ...)`,
+giving one formation sort for each input and then each output. `query`
+checks these sorts on its inputs and reports only formed answers. An
+optional `(out OUTPUT ...)` asks for a particular formed answer.
+`(derive J INPUT ... (out OUTPUT ...))` also writes a rooted
+`(derivation ...)` for each returned answer. A derivation lists the selected
+inference sites, sequents, local hypotheses and ordered citations.
+`(read-judgment DERIVATION)` checks it against the program's declarations
+and reports the checked conclusion. The checker matches each positive
+inference with its cited children and replays computed claims. An absence
+premise requires a completed search in the given context.
+An `admit` rule can check premises against
+the entry store and publish a conclusion through `(fire COMMAND INPUT ...)`.
+The command's checked takes and makes are published together in the native
+Space. A refused command leaves the entry store intact.
+
+The interpreter builds against the canonical `tcalc/reference` sources.
+Set `TCALC_REF_DIR` to that directory when it is outside the usual workspace
+layout.
+
+`(absent (J INPUT ...))` advances when the scoped call of `J` completes
+without an answer. Include output patterns after the inputs to test
+absence of a matching answer. The call inherits the entry store and the
+assumptions of its premise, including any surrounding `with` or `reset`.
+The called judgment's dependencies must stay outside the caller. A
+matching answer defeats absence, and an unfinished search leaves it
+undecided or incomplete. The evidence records the checked absence at
+its premise position. Within an inference rule, each `$_` is an
+independent wildcard.
+
+`(each $element COLLECTION (J $element ...))` checks the scoped call
+once per member in carrier order. Declare a carrier in `signature`
+with `(carrier args HEAD)`, `(carrier spine CONS NIL)`, or
+`(carrier set set)`. When several carriers are declared, add
+`:carrier HEAD` after the premise. The element variable is local to
+that premise. Ordered carriers retain repeated members and their
+citations.
+
+On the native Space route, a read-only judgment query opens a cursor on
+the entry view. It checks each selected atom with the scoped matcher.
+A changed entry revision invalidates that query's receipts.
+
 ## 2. What a run prints
 
 ```
@@ -656,10 +933,9 @@ receipts separated by `;` nest, as in f1r3lang.
   persists when one of its binds is `<=` (`rho_market`).
 * A bare word is a name and a variable is written `$x`, as in the rho lane's
   `.rho` notation; in f1r3lang a bare word in a pattern binds a variable.
-* Terms are first-order, and a received term is data. `new` (a name no other
-  term equals), `*x`, `!!`, synchronous sends, `select`, `match`, `if`, `let`
-  and bundles have no meaning in tcalc@0.1; a program that uses one is refused
-  at it (`refused_rho_new`).
+* Terms are first-order, and a received term is data. A process is a datum, a
+  receive, a `contract`, `Nil` or `0`, or such processes joined by `|`; other
+  text is a syntax error, reported where the reading stops (`refused_rho_new`).
 
 **Where CHR's reading differs.**
 * A head is unified with an atom, so a head can decide an unknown of the atom
@@ -677,8 +953,7 @@ receipts separated by `;` nest, as in f1r3lang.
 
 ## 9. tcalc in MeTTa
 
-`(import! &self tcalc)` gives a MeTTa program four operations, in the HE and
-PeTTa lanes alike:
+`(import! &self tcalc)` exposes these operations in MeTTa.
 
 | operation | answer |
 |---|---|
@@ -686,9 +961,10 @@ PeTTa lanes alike:
 | `(tcalc:outcomes PROGRAM PROFILE)` | a run, as `cetta --lang tcalc` prints it: per interpretation its line, then `(outcome ATOM ...)`, `(ambiguous ...)` and `(explored ...)` |
 | `(tcalc:step PROGRAM PROFILE STATE)` | one step from a state: per interpretation its line, then `(successor ATOM ...)` per state reached and `(stepped ...)` |
 | `(tcalc:query PROGRAM PROFILE PATTERN)` | in each outcome, the atoms a read of the pattern can select: `(answers (outcome ATOM ...) ATOM ...)` |
+| `(tcalc:collection-order MEMBERS OPEN)` | `(CollectionOrder POSITIONS)` gives the stable permutation of the supplied members after opening their shared `OPEN` outer abstractions |
 
-A program is an expression of its forms as a `.tcalc` file writes them, so a
-program is MeTTa data that MeTTa can build and take apart:
+A program can be supplied as tcalc text or as an expression of its forms.
+MeTTa can build and take apart the expression form.
 
     !(tcalc:outcomes ((step one) (token 1)
                       (rule a (take (token $x)) (make (got a $x)))
@@ -780,8 +1056,59 @@ its rewrite steps modulo its equations, is the program of section 11.
 ## 11. GSLT modules modulo their equations
 
 A GSLT module (a sorted binding signature, equations and rewrites, in the `.module` format) means
-its rewrite steps modulo its equations. `lib/tcalc_gslt.metta` compiles it to a transform program by
-the clause scheme of MeTTapedia's uniform compiler (`GSLT/Compilation/Uniform`:
+its rewrite steps modulo its equations. `lib/tcalc_gslt_transform.metta` exposes
+`(gslt:compile-transform PATH THEORY LIBRARY)` for direct scoped lowering. A supported
+presentation gives `(Compiled RULES FRAMES TEXT)`. `TEXT` has one `(rewrite …)` per
+contraction and separate declarations for its permitted places and value laws. A rule with
+several formed instances can be written `(rewrite NAME (LEFT ~> RIGHT) (LEFT ~> RIGHT))`.
+The interpreter uses the native scoped matcher when the terms contain binders.
+
+The direct lowering uses the same sorted presentation as
+`(gslt:read-module-in by-sort PATH THEORY LIBRARY)`. This reading distinguishes
+collection carriers at their declared sorts. A rewrite's authored context is
+extended and checked at each candidate formation. To render a source object for the
+resulting program, use `(gslt:transform-object-at LANGUAGE TYPE FREE-TYPES PATTERN)` on the
+pattern read in that same language. An empty `FREE-TYPES` list is `LNil`.
+
+A proof presentation can also declare `Judgments` and `Inferences`, as in
+`tests/tcalc/logical_framework/dependent.module`. The compiler emits one
+`infer` for each inference and preserves the declared judgment ports. A
+`fresh x:Expr in { ... }` premise opens a binder once for its whole block.
+Inside `with typing(x,A) in { ... }`, premises may cite that local typing
+fact. The apply form `?b[x]` instantiates the contextual variable `b` at `x`.
+An inference can ask for a declared equation with `[Expr] A == B`, or one
+proper step modulo equations with `[Expr] A ~> B`. Write `[Source, Target]`
+when a proper step connects different sorts. The inference supplies both
+endpoints from its inputs or earlier premises. Each successful request
+records a `prove` premise whose claim can be checked with `read-proof`.
+
+`Judgments { reductions(Expr) ~> (Expr); }` gives the step relation a
+callable name. A premise `reductions(t,u)` asks for the results at `t` and
+binds `u` to each answer. With `==` in the declaration, it reads the
+equation class at the input sort. The generated `mode` marks these
+observations with `(observe ~>)` or `(observe =)`. Calls with the same input
+and scope share a request. Each answer has a checked shape and exposes its
+computational witness. An open search can yield an answer before it can
+decide absence.
+
+`lib/tcalc_gslt_transport.metta` exposes
+`(gslt:compile-transform-route PATH FROM TO LIBRARY)`. It applies theory
+`TO` to the actual value of `FROM` and follows inherited declarations by
+their origins. The returned route contains both compiled presentations and
+the declared changes. Use `(gslt:transport-transform-proof ROUTE CLAIM PROFILE)`
+with a witnessed `prove` claim in the source theory. It replays the source
+claim, maps its sorts, terms and places, and replays the image in the target.
+
+Named constructor replacements may reorder ports. A bag or set can also
+change its canonical order after relabelling. The route carries selected
+occurrences across that permutation, using the opened scope for cut
+positions. It reads the actual carrier of each collection premise and
+transports its member index or ordered proofs by the same permutation.
+Vector premises keep their order. Replacements that change the shape of
+the carrier require a separate simulation of the source step.
+
+`lib/tcalc_gslt.metta` also reads a GSLT through the clause scheme of MeTTapedia's uniform
+compiler (`GSLT/Compilation/Uniform`,
 `EquationRules.clausesOf` and `compile`, then `DemandTransformation.runRules`), in tcalc's own
 syntax, over a set store:
 
@@ -1737,6 +2064,41 @@ python3 metta/gslt/tools/check_native_value_returns.py path/to/cetta \
   metta/gslt/examples/evaluation/RecursiveValues.module Term RightFirst LeftFirst Mixed
 ```
 
+### Interpreting an authored strategy
+
+From a Lean file in MeTTapedia's Lean package, export the rules of the
+declared strategy and run them with `cetta --lang tcalc lambda.tcalc`.
+The source and output paths are relative to the Lean file.
+The export carries the strategy's words and constructor fields as
+declarations. The interpreter uses the same rules for each declared word.
+
+```lean
+import Mettapedia.GSLT.Compilation.PrivateCalls.Export
+
+#export_transform_strategy "../../metta/gslt/examples/evaluation/LocalEvaluationWords.module"
+  "" "Normal" "lambda.tcalc"
+```
+
+In the emitted program, `PcCtor0` is the lambda constructor and
+`PcCtor1` is application. A query can reduce below an enclosing binder.
+
+```lisp
+(query evaluate PcUnlimited PcSort0
+  (PcCtor0 (outer. (PcCtor1 (PcCtor0 (inner. (PcCtor0 (ignored. inner)))) outer))))
+```
+
+The value is `(PcCtor0 (lam (PcCtor0 (lam ^1))))`. The history records the
+field visit and the beta contraction. With zero contraction allowance,
+the guest reports `PcPending` and the focused subject closed over the
+binders visited on the way to it. A completed root miss is a scoped
+absence premise in the emitted program.
+
+The same exporter selects a declared comparison theory with
+`comparing "Conversion"` following the four arguments. The
+`MegalodonConversion.module` example uses `"Computation"` as the theory
+and `"WeakHead"` as the strategy. Its `compare-observe` answers include
+the chosen reductions, definition ranks and comparison evidence.
+
 ### Installing an authored strategy as private calls
 
 For constructor strategies supported by the private-call compiler, select
@@ -1993,14 +2355,15 @@ The emitted entry checks the signatures of the constructors it uses.
 A completed native Transform table supplies the reachable edges and the
 deadlock check. An unfinished table returns `(tcalc:must pending)`.
 The nonnegative integer budget counts native Transform work, including
-administrative firings. Weak or strong path fairness would require an
-additional scheduling contract.
+administrative firings. Weak or strong fairness would restrict the infinite
+paths by a condition on when enabled moves must occur.
 
 For a checked, root-only evaluation strategy on ranked constructor trees,
 MeTTapedia's `RootExecution.physical_value_must` identifies this final-state
-observation with universal source evaluation. At a well-sorted loaded state
-with the selected backend's provider contract, `EvaluationCommitMust.compiled`
-carries the result to the returned Transform clauses. A finite maximal
+observation with universal source evaluation. At a well-sorted loaded state,
+`EvaluationCommitMust.compiled` carries the result to the committed runs of
+the emitted Transform clauses. Its uniform case assumes that external
+relation facts satisfy the declared sorts and data predicates. A finite maximal
 commit trace cannot produce another committed move. An infinite trace
 follows one run with infinitely many commits. The native suite separately
 exercises strict frames with a nested value that is subsequently replaced.

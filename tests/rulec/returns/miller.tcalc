@@ -1,0 +1,40 @@
+(prefix "miller_")
+(store set)
+(native-binder lam)
+(fresh-names owned)
+(mode rotate (in $term) (out $result) export)
+(mode capture-outer (in $term) (out $result) export)
+(mode closed-pair (in $term) (out $result) export)
+(mode compare-depths (in $term) (out $result) export)
+(mode separate (in $term) (out $first $second))
+(mode scope-return (in $request) (out $result) export)
+
+(infer rotate-body ---
+  (rotate (x. (y. (Pair ($body y x) ($body x y))))
+          (x. (y. (Pair ($body x y) ($body y x))))))
+
+(infer recover-outer ---
+  (capture-outer (x. (y. (Select ($body x)))) $body))
+
+(infer recover-constant ---
+  (closed-pair (x. (Pair $value x)) $value))
+
+(infer same-capture ---
+  (compare-depths (Pair (x. (y. ($body x y))) (x. (ignored. (y. ($body y x)))))
+                  (z. ($body z z))))
+
+(infer separate-pair --- (separate (Pair $first $second) $first $second))
+
+(infer paired-return
+  (fresh $x (fresh $y (separate (Pair $x $y) ($first $x $y) ($second $x $y))))
+  (fresh $u (fresh $v (separate (Pair $u $v) ($first $u $v) ($second $u $v))))
+  --- (scope-return Ordered (x. (y. (Pair ($first x y) ($second x y))))))
+
+(infer reversed-return
+  (fresh $x (fresh $y (separate (Pair $x $y) ($first $x $y) ($second $x $y))))
+  (fresh $u (fresh $v (separate (Pair $v $u) ($first $u $v) ($second $u $v))))
+  --- (scope-return Reversed (x. (y. (Pair ($first x y) ($second x y))))))
+
+(infer stray-return
+  (fresh $x (fresh $y (fresh $z (separate (Pair $z $x) ($first $x $y) ($second $x $y)))))
+  --- (scope-return Escaping (x. (y. (Pair ($first x y) ($second x y))))))

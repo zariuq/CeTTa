@@ -698,8 +698,6 @@
    (gslt:append (gslt:guard-clauses $lang)
    (gslt:append (gslt:list-clauses)
                 (gslt:law-clauses $lang)))))
-(= (gslt:language-terms (language $n $types $terms $eqs $rws)) $terms)
-
 ; ---- allocation: a relation backed by atoms no term of the language denotes ----
 ; A query declares a relation R(world, atom) allocated, (allocate R): its answer for a world is the
 ; atom (nw K), K one past the greatest atom the world holds (z when it holds none).  No constructor of

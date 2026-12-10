@@ -1,0 +1,59 @@
+Module CollectionReplacement {
+  Theory Binary() {
+    Types { Proc; Name; }
+    Terms {
+      Empty . |- "empty" : Proc;
+      Marker . |- "marker" : Proc;
+      P . a:Proc, b:Proc |- "p" a b : Proc;
+      Box . ^body:[Proc -> Proc] |- "box" body : Proc;
+      Request . a:Proc |- "request" a : Proc;
+      Reply . a:Proc |- "reply" a : Proc;
+    }
+    Equations {
+      Associate . a:Proc, b:Proc, c:Proc |- "P"("P"(a,b),c) = "P"(a,"P"(b,c));
+      Exchange . a:Proc, b:Proc |- "P"(a,b) = "P"(b,a);
+      Unit . a:Proc |- "P"(a,"Empty") = a;
+    }
+    Rewrites {
+      Advance . a:Proc |- "Request"(a) ~> "Reply"(a);
+      First : if A ~> B then "P"(A,r) ~> "P"(B,r);
+      Second : if A ~> B then "P"(r,A) ~> "P"(r,B);
+      Within : if A ~> B then "Box"(^.A) ~> "Box"(^.B);
+    }
+  }
+  Theory Packed(base:Binary) {
+    base
+    Replacements { P => Pool . xs:HashBag(Proc) |- "{" xs sep(",") "}" : Proc; }
+  }
+  Theory OpenPacked(base:Binary) {
+    Packed(base)
+    Rewrites { Member : if A ~> B then {A,...rest} ~> {B,...rest}; }
+  }
+  Theory PackedEntry() { OpenPacked(Binary()) }
+  Theory Renamed(base:OpenPacked) {
+    base
+    Replacements { Reply => Response . a:Proc |- "response" a : Proc; }
+  }
+  Theory Full(base:Binary) { Renamed(OpenPacked(base)) }
+  Theory WithProofs(base:Binary) {
+    base
+    Judgments { progresses(Proc, Proc); }
+    Inferences { ByAdvance . p:Proc, q:Proc | [Proc] p ~> q |- progresses(p,q); }
+  }
+  Theory BinaryProofs() { WithProofs(Binary()) }
+  Theory SingleCarrier() {
+    Types { Item; }
+    Terms {
+      One . |- "one" : Item;
+      Two . |- "two" : Item;
+      Three . |- "three" : Item;
+      Group . xs:HashBag(Item) |- "group" xs : Item;
+    }
+    Equations { ReplaceOne . |- "One" = "Two"; }
+  }
+  Theory DistinguishCarriers(base:SingleCarrier) {
+    base
+    Terms { Cluster . xs:HashBag(Item) |- "cluster" xs : Item; }
+  }
+  theory Binary()
+}

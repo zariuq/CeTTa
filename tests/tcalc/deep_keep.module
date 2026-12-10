@@ -1,0 +1,41 @@
+Module DeepKeep {
+  Theory DeepKeep() {
+    Types { Item; }
+    Terms {
+      A . |- "a" : Item;
+      B . |- "b" : Item;
+      Outside . |- "outside" : Item;
+      EmptySet . |- "empty-set" : Item;
+      EmptyBag . |- "empty-bag" : Item;
+      Box . p:Item |- "box" p : Item;
+      Store . members:HashSet(Item) |- "{" members sep(",") "}" : Item ![bare, flatten, unit "EmptySet"];
+      Tape . members:HashBag(Item) |- "[" members sep(",") "]" : Item ![bare, flatten, unit "EmptyBag"];
+    }
+    Rewrites {
+      Change : "A" ~> "B";
+      UnderBox : if P ~> Q then "Box"(P) ~> "Box"(Q);
+      SetMember : if P ~> Q then #{P,...rest} ~> #{Q,...rest};
+      BagMember : if P ~> Q then {P,...rest} ~> {Q,...rest};
+    }
+  }
+  Theory Cuts() {
+    DeepKeep()
+    Terms {
+      Finish . |- "finish" : Item;
+      Last . |- "last" : Item;
+      Tag . value:Item |- "tag" value : Item;
+      Under . ^b:[Item -> Item] |- "under" b : Item;
+      EmptyVector . |- "empty-vector" : Item;
+      Sequence . members:Vec(Item) |- "(" members sep(",") ")" : Item ![bare, flatten, unit "EmptyVector"];
+    }
+    Rewrites {
+      JoinBag : {"A","B"} ~> "Finish";
+      JoinSet : #{"A","B"} ~> "Finish";
+      JoinVector : ["A","B"] ~> "Finish";
+      CollectTag . x:Item |- {"A","Tag"(x)} ~> "Finish";
+      VecMember : if P ~> Q then [P,...rest] ~> [Q,...rest];
+      UnderBinder : if P ~> Q then "Under"(^.P) ~> "Under"(^.Q);
+    }
+  }
+  theory DeepKeep()
+}

@@ -1,7 +1,5 @@
 # The standalone and compiled drivers share a decoder, session and catalogue.
-TCALC_REF_DIR ?= native/tcalc/reference
-TCALC_REF_BUILD_DIR ?= runtime/lean/reference
-LEAN_RULES_SRC_DIR := $(TCALC_REF_DIR)/lean_rules
+LEAN_RULES_SRC_DIR := native/tcalc/reference/lean_rules
 LEAN_TCALC_OBJ_DIR := runtime/lean
 
 LEAN_COMPILED ?= 1
@@ -10,10 +8,7 @@ ifeq ($(LEAN_COMPILED),0)
 LEAN_SHARED_NAMES += tcalc_fast_vm lean_tcalc_fast_execution
 endif
 LEAN_SHARED_OBJS := $(addprefix $(LEAN_TCALC_OBJ_DIR)/,$(addsuffix .$(BUILD_OBJ_TAG).o,$(LEAN_SHARED_NAMES)))
-LEAN_TCALC_PREBUILT := $(addprefix $(TCALC_REF_BUILD_DIR)/,tcalc_ref.o tcalc_engine.o)
-ifeq ($(shell uname -m),x86_64)
-LEAN_TCALC_PREBUILT += $(addprefix $(TCALC_REF_BUILD_DIR)/tcalc_x86_,core.o ext.o ho_v2.o queries.o eq.o)
-endif
+LEAN_TCALC_PREBUILT := $(TCALC_REF_SOLVER)
 
 LEAN_TCALC_INCLUDES := -I$(TCALC_REF_DIR) -I$(LEAN_RULES_SRC_DIR) \
 	-DCETTA_LEAN_RULES_REL_PATH=\"$(LEAN_RULES_SRC_DIR)/lean_kernel.tcalc\"
@@ -27,7 +22,7 @@ LEAN_COMPILED_SOURCE ?= native/lean/generated/lean_kernel_program.c
 ifeq ($(LEAN_COMPILED),1)
 SRC += native/lean/lean_compiled.c
 LEAN_COMPILED_PROGRAM := $(LEAN_TCALC_OBJ_DIR)/lean_kernel_program.$(BUILD_OBJ_TAG).o
-LEAN_CATALOGUE_SCHEMA ?= $(TCALC_REF_DIR)/TcalcCatalogue.module
+LEAN_CATALOGUE_SCHEMA ?= native/tcalc/reference/TcalcCatalogue.module
 $(LEAN_COMPILED_PROGRAM): $(LEAN_COMPILED_SOURCE) native/tcalc/tcalc_compiled.h | $(LEAN_TCALC_OBJ_DIR)
 	$(CC) -std=c11 -O0 -Wall -Wextra -Werror -Inative/tcalc -c $< -o $@
 endif
@@ -50,6 +45,10 @@ $(TCALC_REF_BUILD_DIR)/tcalc_ref.o: $(TCALC_REF_DIR)/tcalc_ref.c \
 
 $(TCALC_REF_BUILD_DIR)/tcalc_engine.o: $(TCALC_REF_DIR)/tcalc_engine.c \
 		$(TCALC_REF_DIR)/tcalc_engine.h $(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_ref_internal.h | $(TCALC_REF_BUILD_DIR)
+	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
+
+$(TCALC_REF_BUILD_DIR)/tcalc_calls.o $(TCALC_REF_BUILD_DIR)/tcalc_premises.o: $(TCALC_REF_BUILD_DIR)/%.o: $(TCALC_REF_DIR)/%.c \
+		$(TCALC_REF_DIR)/tcalc_calls.h $(TCALC_REF_DIR)/tcalc_ref.h $(TCALC_REF_DIR)/tcalc_premises.h | $(TCALC_REF_BUILD_DIR)
 	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -c $< -o $@
 
 $(TCALC_REF_BUILD_DIR)/tcalc_x86_ho_v2.o: $(TCALC_REF_DIR)/x86/tcalc_x86_ho.S
@@ -87,11 +86,11 @@ test-native-lean-host: $(BIN) tests/lean/test_lean_host.py $(LEAN_NUMERAL_CONTRO
 ifeq ($(LEAN_COMPILED),1)
 .PHONY: test-native-lean-module test-native-matcher-plan
 LEAN_PRODUCT_CONTROL := $(LEAN_TCALC_OBJ_DIR)/binary-product-control.$(BUILD_OBJ_TAG)
-LEAN_PRODUCT_SOURCES := $(addprefix native/tcalc/,tcalc_core.export.c tcalc_compiled.c tcalc_binder.c tcalc_pool.c tcalc_binary.c)
+LEAN_PRODUCT_SOURCES := $(TCALC_CORE_SRC) $(addprefix native/tcalc/,tcalc_compiled.c tcalc_pool.c tcalc_binary.c)
 $(LEAN_PRODUCT_CONTROL): tests/lean/binary_product_control.c $(LEAN_COMPILED_SOURCE) $(LEAN_PRODUCT_SOURCES) \
-		native/tcalc/tcalc_binary.h native/tcalc/tcalc_compiled.h native/tcalc/tcalc_records.h | $(LEAN_TCALC_OBJ_DIR)
-	$(CC) -std=c11 -O0 -Wall -Wextra -Werror -Inative/tcalc -I$(dir $(LEAN_COMPILED_SOURCE)) \
-		tests/lean/binary_product_control.c $(LEAN_PRODUCT_SOURCES) -o $@
+		native/tcalc/tcalc_binary.h native/tcalc/tcalc_compiled.h native/tcalc/tcalc_records.h $(TCALC_REF_SOLVER) | $(LEAN_TCALC_OBJ_DIR)
+	$(CC) -std=c11 -O0 -Wall -Wextra -Werror $(TCALC_TEST_INCLUDES) -I$(dir $(LEAN_COMPILED_SOURCE)) \
+		tests/lean/binary_product_control.c $(LEAN_PRODUCT_SOURCES) $(TCALC_REF_SOLVER) -o $@
 
 .PHONY: test-tcalc-binary-product
 test-tcalc-binary-product: $(LEAN_PRODUCT_CONTROL)
@@ -134,7 +133,7 @@ LEAN_REGEN_COMPILED = $(if $(wildcard $(LEAN_COMPILED_SOURCE)),$(LEAN_COMPILED),
 regen-lean-module: $(RULEC_BIN)
 	$(MAKE) LEAN_COMPILED=$(LEAN_REGEN_COMPILED) BIN=$(LEAN_REGEN_READER) $(LEAN_REGEN_READER)
 	python3 tools/rulec/regen_lean_module.py $(abspath $(LEAN_REGEN_READER)) $(RULEC_BIN) \
-		$(LEAN_RULES_SRC_DIR)/LeanKernel.module $(TCALC_REF_DIR)/TcalcCatalogue.module $(LEAN_COMPILED_SOURCE)
+		$(LEAN_RULES_SRC_DIR)/LeanKernel.module $(LEAN_CATALOGUE_SCHEMA) $(LEAN_COMPILED_SOURCE)
 
 .PHONY: bench-lean-repros
 bench-lean-repros:
