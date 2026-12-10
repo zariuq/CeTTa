@@ -1,0 +1,76 @@
+OPTIONAL IN-PROCESS MIR JIT ADAPTER
+
+This directory provides an optional host JIT adapter that compiles Cesta-admitted
+ISO C11 units directly to native machine code in memory using MIR (c2mir +
+MIR_gen), without invoking an external C compiler or loading shared libraries at
+runtime.
+
+Ordinary Cesta builds (`make`, `make check`, `make test`) do not depend on MIR.
+Pass `MIR_DIR=/path/to/mir` if MIR lives outside `../repos/mir`.
+
+ADMISSION AND ISOLATION BOUNDARY
+
+1. Backend-independent admission (`cesta jit-check --target mir`):
+   Every unit must pass either `checked-c/1` (typed span bounds, borrow
+   exclusivity, overflow checks) or `native-c/1` with `(ownership (check-all) ...)`
+   under strict ISO C11 (`-std=c11`). Units with no contract, `(unchecked ...)`
+   definitions, variadic or unprototyped exports, GNU extensions/inline assembly,
+   VLAs, `_Atomic`, `_Thread_local`, compiler builtins, or forbidden global/foreign
+   effects are refused before MIR is invoked. Optional `--max-pp-lines N` and
+   `--max-header-inlines N` flags enforce slim-header budgets at admission time.
+
+   `cesta jit-check` emits a `cesta jit-manifest/1` S-expression carrying:
+   - `(closed-tu 1)`, `target`, `pp-lines`, `header-inlines`, `source-sha256`,
+     and `c-sha256` (binding to the exact directive-free, already-preprocessed
+     C11 translation-unit snapshot that Cesta checked),
+   - each verified export with its transitive effect tier (`pure`,
+     `borrow-write`, or `host-effect`) and `specializable` bit,
+   - the exact inventory of external symbols (`trap` or `foreign`) referenced by
+     checked code.
+
+2. Fail-closed host loading (`cesta_mir.h` / `cesta_mir.c` / `cesta_mir_spawn.c`):
+   - `cesta_mir.c` is strictly pure in-memory (zero `fork`/`execvp`/`system`/
+     `popen`/`mkdtemp`/`dlsym`, audited via `nm -u cesta_mir.o`) and links with
+     `src/jit_params.c`, `src/base.c`, `src/atom.c`, `src/digest.c`, and
+     `libmir.a`. The standalone CLI and development spawn helper
+     `ce_mir_load_cesta` live separately in `cesta_mir_spawn.c`.
+   - Build-time instantiable admission (`cesta jit-check --instantiable --target mir`
+     using `-isystem adapters/mir/mir_include`) admits a `native-c/1` unit once
+     over its entire `(static-params ...)` schema domain, refuses any static
+     parameter read by preprocessor directives/macros or integer constant
+     expressions, and emits a directive-free closed template body containing a
+     single canonical slot marker plus `(instantiable 1)`, `(renderer-version 1)`,
+     `(body-sha256 ...)`, and `(static-params-schema ...)`.
+   - `ce_mir_compile_instance` validates concrete runtime `CeMirParam` values
+     against `(static-params-schema ...)` using the shared `src/jit_params.c`
+     renderer (producing bytes identical to `cesta jit-check --param --emit-c`),
+     verifies `body-sha256` and all manifest policies, splices in memory, and
+     compiles with `c2mir` (`no_prepro_p = 1`) and `MIR_init2` heap/code
+     allocator hooks (`CeMirHeapAlloc`, `CeMirCodeAlloc`, `ce_mir_memory_bytes`,
+     optional `max_heap_bytes` / `max_code_bytes` budgets).
+   - `ce_mir_compile_admitted` enforces `(closed-tu 1)`, non-instantiable,
+     `(target "mir")`, host `abi` and `char-signed`, `c-sha256`, requested
+     `mode` / `no_globals` / `max_pp_lines` / `max_header_inlines` /
+     `allow_foreign`, rejects post-admission `-D`/`--param` and any `#`
+     directive, and compiles with `no_prepro_p = 1`.
+   - `ce_mir_load_cesta` (in `cesta_mir_spawn.c`) forwards all `-I` paths,
+     `--param` values, and `-D` specialization defines into a fresh
+     `cesta jit-check --target mir` run with TOCTOU `source-sha256` verification.
+   - Binds ONLY symbols present in both the manifest's `(imports ...)` list and
+     the host's explicit `CeMirSymbol` table via `MIR_load_external` (plus the
+     four freestanding C11 aggregate-copy intrinsics `memcpy`/`memmove`/`memset`/
+     `memcmp` that `c2mir` may emit internally). The link resolver returns NULL
+     for every other symbol; there is no ambient `dlsym`.
+   - Supports eager native JIT (`MIR_set_gen_interface`), lazy per-function
+     codegen (`--lazy` / `MIR_set_lazy_gen_interface` to avoid compiling unused
+     `static inline` header helpers), and MIR bytecode interpretation
+     (`--interp` / `MIR_set_interp_interface`) through the same C ABI.
+
+WHAT THIS PROVES AND WHAT REMAINS TESTED
+
+- Cesta verifies ownership, aliasing, lifetime containment, checked span bounds,
+  effect tiers, and the external symbol boundary at the C11 source level.
+- MIR (`c2mir` + `MIR_gen`) is a tested compiler backend, not a formally verified
+  compiler. Qualification differentially validates MIR-JIT against MIR's
+  interpreter, GCC `-O2`, and Clang `-O2` across all examples, and exercises
+  negative controls proving fail-closed refusal prior to code generation.

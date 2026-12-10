@@ -250,7 +250,9 @@ bool ce_native_text_at(const CeGrammar *g, CeArena *arena, CeText source,
                        const char *presentation, const char *identity,
                        const CeNativeEnvironment *environment,
                        CeNativeOutput *out, CeError *error) {
-    *out = (CeNativeOutput){0};
+    bool want_jit = out->want_jit;
+    struct CeDiagnostic *diag = out->diag;
+    *out = (CeNativeOutput){.want_jit=want_jit,.diag=diag};
     CeAtom *atom;
     if (!ce_atom_read(arena,source,&atom,error)) return false;
     if (ce_wire_envelope(atom) && !ce_wire_unpack(arena,atom,&atom,error)) return false;

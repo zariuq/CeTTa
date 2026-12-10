@@ -3355,7 +3355,8 @@ static bool prepared_pure_value_signature(
 bool cetta_prepared_pure_call_policy_supported(
     Space *space, SymbolId head, CettaExprLen arity) {
     uint8_t classes[66];
-    return space_head_call_untyped(space, head, arity) ||
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    return space_theory_view_head_call_untyped(&theory, head, arity) ||
         prepared_pure_value_signature(space, head, arity, classes);
 }
 
@@ -3404,7 +3405,8 @@ static bool prepared_pure_head_call_policy(
     PreparedPureHead *head = &program->heads[head_index];
     if (head->typed)
         return head->typed_arity == arity;
-    if (space_head_call_untyped(program->space, head->head, arity))
+    SpaceTheoryView theory = space_theory_view_borrow(program->space);
+    if (space_theory_view_head_call_untyped(&theory, head->head, arity))
         return true;
     uint8_t classes[66];
     Atom *formals[66];
@@ -4322,13 +4324,14 @@ static bool prepared_pure_bound_head_builds_data(
         ((uint64_t)head->sym_id * UINT64_C(0x9e3779b97f4a7c15) + arity) >> 60];
     if (memo->state && memo->head == head->sym_id && memo->arity == arity)
         return memo->state == 1u;
+    SpaceTheoryView theory = space_theory_view_borrow(program->space);
     bool data =
         (!program->source_view.head_admitted ||
          program->source_view.head_admitted(
              program->source_view.context, program->space, head->sym_id)) &&
         prepared_pure_head_role(program, built) == PREPARED_PURE_HEAD_INERT &&
-        (petta || space_head_call_untyped(program->space, head->sym_id,
-                                          built->expr.len - 1u));
+        (petta || space_theory_view_head_call_untyped(
+            &theory, head->sym_id, built->expr.len - 1u));
     *memo = (PreparedPureBoundHeadMemo){
         .head = head->sym_id, .arity = arity, .state = data ? 1u : 2u};
     return data;
@@ -5114,7 +5117,8 @@ static HeMinimalFold prepared_pure_fold_step(
             CETTA_GSLT_QUERY_EFFECT_PURE || !defined)
         return HE_MINIMAL_FOLD_DYNAMIC;
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(program->space, head, &cursor))
+    SpaceTheoryView theory = space_theory_view_borrow(program->space);
+    if (!space_theory_view_open_equation_cursor(&theory, head, &cursor))
         return HE_MINIMAL_FOLD_DYNAMIC;
     PreparedPureFoldScope scope = {.program = program, .context = context};
     Atom *selected = NULL;
@@ -5551,7 +5555,8 @@ static bool prepared_pure_try_expand_macro(
  * and type variables of their own. */
 static bool prepared_pure_head_takes_values(
     Space *space, SymbolId head, CettaExprLen arity) {
-    if (space_head_call_untyped(space, head, arity))
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    if (space_theory_view_head_call_untyped(&theory, head, arity))
         return true;
     uint8_t classes[66];
     if (!prepared_pure_value_signature(space, head, arity, classes))
@@ -6474,7 +6479,9 @@ static bool prepared_pure_try_inline_held(
         return true;
     Arena *arena = prepared_pure_syntax_arena(program);
     Atom **types = NULL;
-    uint32_t type_count = space_get_declared_types(program->space, arena, call->expr.elems[0], &types);
+    SpaceTheoryView theory = space_theory_view_borrow(program->space);
+    uint32_t type_count = space_theory_view_declared_types(
+        &theory, arena, call->expr.elems[0], &types);
     bool raw[64] = {0};
     bool any_raw = false;
     bool signature = type_count == 1u && types[0]->kind == ATOM_EXPR &&
@@ -6493,7 +6500,7 @@ static bool prepared_pure_try_inline_held(
     if (!signature || !any_raw)
         return true;
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(program->space, head, &cursor))
+    if (!space_theory_view_open_equation_cursor(&theory, head, &cursor))
         return true;
     Atom *fresh = NULL;
     const void *rhs_view = NULL;
@@ -7394,7 +7401,8 @@ static bool prepared_pure_compile_eval_with_role_in_source(
                 program, "user call may have a relational effect", source);
         /* An unsupported typed head never joins the program. */
         uint8_t signature[66];
-        if (!space_head_call_untyped(program->space, head, arity) &&
+        SpaceTheoryView theory = space_theory_view_borrow(program->space);
+        if (!space_theory_view_head_call_untyped(&theory, head, arity) &&
             (prepared_pure_wants_answers(program) ||
              program->call_mode != CETTA_GSLT_PURE_CALL_EAGER ||
              !prepared_pure_value_signature(
@@ -7469,10 +7477,11 @@ static bool prepared_pure_compile_eval_with_role_in_source(
      * discipline owns such a constructor, as it owns a typed call.  PeTTa
      * computes a constructor's callable children whatever its declaration,
      * which is exactly the eager build below. */
+    SpaceTheoryView theory = space_theory_view_borrow(program->space);
     if (program->call_mode == CETTA_GSLT_PURE_CALL_EAGER &&
         !(eval_current_language_id &&
           eval_current_language_id() == CETTA_LANGUAGE_PETTA) &&
-        !space_head_call_untyped(program->space, head, arity)) {
+        !space_theory_view_head_call_untyped(&theory, head, arity)) {
         /* One declared function type over computed parameters: HE computes
          * every argument, as the untyped build does, and the built atom is
          * checked by HE's typing where it is built. */
@@ -8505,7 +8514,8 @@ static bool prepared_pure_compile_head(
     if (head->declares_type || head->typed)
         program->read_depends_on_all_decls = true;
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(program->space, head->head, &cursor))
+    SpaceTheoryView theory = space_theory_view_borrow(program->space);
+    if (!space_theory_view_open_equation_cursor(&theory, head->head, &cursor))
         return false;
     head->first_equation = (uint32_t)program->equation_len;
     size_t occurrence_ordinal = 0u;
@@ -15766,12 +15776,13 @@ static bool prepared_pure_fold_sealed(CettaPreparedPureProgram *program,
             head->fold_cons_len != 2u || head->fold_rest != 1u)
             return false;
     }
+    SpaceTheoryView theory = space_theory_view_borrow(program->space);
     return sort != SYMBOL_ID_NONE && nil != SYMBOL_ID_NONE &&
         cons != SYMBOL_ID_NONE && head->fold_nil == nil &&
         head->fold_cons == cons &&
-        space_type_sort_sealed_closed(program->space, sort, parametric, nil,
-                                      cons, prepared_pure_function_range_exempt,
-                                      program->space);
+        space_theory_view_type_sort_sealed_closed(
+            &theory, sort, parametric, nil, cons,
+            prepared_pure_function_range_exempt, program->space);
 }
 
 /* A head of one argument whose only two equations are a fold over a free
@@ -16054,12 +16065,12 @@ static bool prepared_pure_lower_code(CettaPreparedPureProgram *program) {
         return false;
     prepared_pure_infer_untyped(program);
     prepared_pure_he_ranges_shown(program);
+    SpaceTheoryView theory = space_theory_view_borrow(program->space);
     program->refutes_by_shape = program->space &&
         eval_petta_sealed_sorts && eval_petta_sealed_sorts() &&
-        space_type_annotations_functional(program->space) &&
-        space_type_annotations_rigid(program->space,
-                                     prepared_pure_function_range_exempt,
-                                     program->space);
+        space_theory_view_type_annotations_functional(&theory) &&
+        space_theory_view_type_annotations_rigid(
+            &theory, prepared_pure_function_range_exempt, program->space);
     for (size_t h = 0u; h < program->head_len; h++)
         prepared_pure_recognize_fold(program, (uint32_t)h);
     bool producer = program->answer_producer;
@@ -22361,9 +22372,10 @@ static bool PREPARED_PURE_HOT prepared_pure_program_execute_internal_run(
                  * calls in its own layer (Prime's telescopes among them). */
                 CettaLanguageId runtime_language = eval_current_language_id
                     ? eval_current_language_id() : CETTA_LANGUAGE_HE;
+                SpaceTheoryView theory = space_theory_view_borrow(program->space);
                 if ((runtime_language == CETTA_LANGUAGE_HE ||
                      runtime_language == CETTA_LANGUAGE_PETTA) &&
-                    !space_head_call_untyped(program->space, head, arity))
+                    !space_theory_view_head_call_untyped(&theory, head, arity))
                     return prepared_pure_runtime_decline(
                         program, "runtime call of a typed head", NULL);
                 if (!prepared_pure_runtime_head_index(

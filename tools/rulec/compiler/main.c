@@ -30,6 +30,8 @@ int rulec_main(int argc, char **argv) {
     const char *emit_call_schedule = NULL;
     bool input_tcalc = false, input_tcalc_binder = false, input_tcalc_paper = false;
     bool discard_step_outputs = false;
+    bool trace_call_ports = false;
+    bool checked_admissions = false;
     const char *split_command_input = NULL;
     const char *tcalc_step = NULL, *emit_tcalc = NULL;
     const char *native_sorts[16]; int nns = 0;
@@ -50,6 +52,8 @@ int rulec_main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--emit-flat-tcalc") && i + 1 < argc) emit_flat_tcalc = argv[++i];
         else if (!strcmp(argv[i], "--emit-reference") && i + 1 < argc) emit_reference = argv[++i];
         else if (!strcmp(argv[i], "--emit-call-schedule") && i + 1 < argc) emit_call_schedule = argv[++i];
+        else if (!strcmp(argv[i], "--trace-call-ports")) trace_call_ports = true;
+        else if (!strcmp(argv[i], "--checked-admissions")) checked_admissions = true;
         else if (!strcmp(argv[i], "--emit-bindings") && i + 1 < argc) emit_bindings = argv[++i];
         else if (!strcmp(argv[i], "--binder-rt") && i + 1 < argc) binder_rt = argv[++i];
         else if (!strcmp(argv[i], "--emit-tcalc-step") && i + 2 < argc) {
@@ -88,8 +92,11 @@ int rulec_main(int argc, char **argv) {
     if (input_tcalc_paper) {
         if (!wire || nbinder_inputs != 1) die("tcalc-paper: expected exactly one input file");
         if (emit_call_schedule && !emit) die("--emit-call-schedule requires --emit");
+        if (trace_call_ports && !emit) die("--trace-call-ports requires --emit");
+        if (checked_admissions && !emit) die("--checked-admissions requires --emit");
         compile_tcalc_paper(wire, emit_flat_tcalc, emit_bindings, emit, emit_h, binder_rt,
-                            emit_reference, emit_call_schedule, discard_step_outputs, split_command_input);
+                            emit_reference, emit_call_schedule, discard_step_outputs,
+                            split_command_input, trace_call_ports, checked_admissions);
         rulec_die_jump = NULL;
         return 0;
     }
@@ -97,6 +104,8 @@ int rulec_main(int argc, char **argv) {
     if (discard_step_outputs) die("--discard-step-outputs requires --tcalc-paper");
     if (split_command_input) die("--split-command-input requires --tcalc-paper");
     if (emit_call_schedule) die("--emit-call-schedule requires --tcalc-paper");
+    if (trace_call_ports) die("--trace-call-ports requires --tcalc-paper");
+    if (checked_admissions) die("--checked-admissions requires --tcalc-paper");
     if (input_tcalc_binder) {
         compile_tcalc_binder(binder_inputs, nbinder_inputs, blocks_file, emit, emit_h, binder_rt);
         rulec_die_jump = NULL;

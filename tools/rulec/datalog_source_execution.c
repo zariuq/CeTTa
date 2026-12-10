@@ -687,12 +687,15 @@ static CettaSourceExecutionStatusV1 start_run(const char *wire, size_t length, c
     run->kernel.host_ud = run;
 #if PORT_FETCH
     run->kernel.rel_dl_fetch = fetch;
+    dl_bind_read_dl_fetch(&run->kernel, tb_pinned_read_stamp);
 #endif
 #if PORT_MATCH
     run->kernel.rel_dl_match = match;
+    dl_bind_read_dl_match(&run->kernel, tb_pinned_read_stamp);
 #endif
 #if PORT_ORDER
     run->kernel.rel_dl_order = order;
+    dl_bind_read_dl_order(&run->kernel, tb_pinned_read_stamp);
 #endif
     *result = run;
     return CETTA_SOURCE_PAUSED_V1;
@@ -780,13 +783,15 @@ static CettaSourceExecutionStatusV1 advance(void *data, uint64_t budget, uint64_
         if (!run->call.root && !outputs[run->output].start(&run->kernel, &run->call))
             return CETTA_SOURCE_UNAVAILABLE_V1;
         TbCallRunStatus status = dl_advance(&run->kernel, &run->call);
-        if (run->failed || status == TB_CALL_RUN_INVALID) return CETTA_SOURCE_UNAVAILABLE_V1;
+        if (run->failed) return CETTA_SOURCE_UNAVAILABLE_V1;
         if (status == TB_CALL_RUN_PENDING) {
             *used = store->work_used;
             if (store->exhausted && *used > budget) --*used;
             return CETTA_SOURCE_PAUSED_V1;
         }
-        run->results[run->output] = tb_call_run_answers(&run->call);
+        if (status != TB_CALL_RUN_DONE ||
+            tb_call_run_readback(&run->call, &run->results[run->output]) != TB_CALL_RUN_DONE)
+            return CETTA_SOURCE_UNAVAILABLE_V1;
         run->call.root = NULL;
     }
     *used = store->work_used;

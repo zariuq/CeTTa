@@ -124,7 +124,10 @@
          (let $reason (if (gslt:member $witness $terminals) "terminal" "cycle")
            (JsonArray ("no" $work (JsonArray ($reason $witness)) (JsonArray $rows) $dag))))))))
 (= (word:observe-must $owner $theory $mode $sort $id $args $limit)
-   (case (word:observe-root $owner $theory $mode $sort $id $args "observe-private-must-graph" $limit)
+   (word:report-must
+     (word:observe-root $owner $theory $mode $sort $id $args "observe-private-must-graph" $limit)))
+(= (word:report-must $report)
+   (case $report
      (((tcalc:word-report $theory $mode $sort (JsonArray ("closed" $origin (JsonArray $rows) $dag $work)))
        (tcalc:word-report $theory $mode $sort (word:must-verdict $origin $rows $dag $work)))
       ($other $other))))
@@ -180,18 +183,21 @@
          (word:prefix-input $name (word:declaration-tokens $sorts $rest $subject))))
       (none (tcalc:word-refused external-sort $sort)))))
 
+(= (word:context-tokens $sorts $declarations $args)
+   (let $names (gslt:tuple-list $declarations)
+     (case (word:declaration-tokens $sorts $names $args)
+       (((Ok $body)
+         (let $count (gslt:length $names) (Ok (LCons "using" (LCons (repr $count) $body)))))
+        ($bad $bad)))))
+
 ; A query can give the free declarations it reads as
 ; (using (("name" "Sort") ...) QUERY).
 (= (word:observe-with-context $owner $theory $mode $sort $sorts $id $args $limit)
    (case $limit
      (((using $declarations $query)
-       (let $names (gslt:tuple-list $declarations)
-         (case (word:declaration-tokens $sorts $names $args)
-           (((Ok $body)
-             (let $count (gslt:length $names)
-               (word:observe-installed $owner $theory $mode $sort $id
-                 (LCons "using" (LCons (repr $count) $body)) $query)))
-            ($bad $bad)))))
+       (case (word:context-tokens $sorts $declarations $args)
+         (((Ok $body) (word:observe-installed $owner $theory $mode $sort $id $body $query))
+          ($bad $bad))))
       ($query (word:observe-installed $owner $theory $mode $sort $id $args $query)))))
 
 (= (tcalc:word-run (tcalc:word-installed $owner $parser $theory $mode $sorts $grammar) $sort $start $limit)
@@ -200,6 +206,57 @@
        (case (word:read-installed $parser $theory $sorts $grammar $start)
          (((Ok $args) (word:observe-with-context $owner $theory $mode $sort $sorts $id $args $limit)) ($bad $bad))))
       (none (tcalc:word-refused input-at-sort $sort)))))
+
+(= (word:open-query $owner $theory $mode $sort $id $args $query $operation)
+   (let $input (LCons (repr $id) $args)
+     (case (langdef:start-source-call $owner $operation $input)
+       (((SourceExecutionStartedV1 $run) (tcalc:word-running $run $theory $mode $sort $query))
+        (SourceExecutionDeclinedV1 (tcalc:word-refused retained-query $query))
+        ((Error $op $why) (tcalc:word-refused native $why))))))
+
+(= (word:start-query $owner $theory $mode $sort $id $args $query)
+   (case $query
+     (((answers $demand)
+       (case (word:answer-quota $demand)
+         (((Ok $quota)
+           (word:open-query $owner $theory $mode $sort $id (LCons $quota $args) $query
+             "observe-private-calls-ordered"))
+          ($bad (tcalc:word-refused demand $demand)))))
+      (must (word:open-query $owner $theory $mode $sort $id $args $query "observe-private-must-graph"))
+      (must-graph (word:open-query $owner $theory $mode $sort $id $args $query "observe-private-must-graph"))
+      ($bad (tcalc:word-refused retained-query $bad)))))
+
+(= (word:start-query-with-context $owner $theory $mode $sort $sorts $id $args $request)
+   (case $request
+     (((using $declarations $query)
+       (case (word:context-tokens $sorts $declarations $args)
+         (((Ok $body) (word:start-query $owner $theory $mode $sort $id $body $query))
+          ($bad $bad))))
+      ($query (word:start-query $owner $theory $mode $sort $id $args $query)))))
+
+; A retained query owns its parsed subject and private-call state. Each
+; resume offers additional work, and can publish an interval of answers.
+(= (tcalc:word-start (tcalc:word-installed $owner $parser $theory $mode $sorts $grammar) $sort $start $query)
+   (case (gslt:index-of $sort $sorts 0)
+     (((some $id)
+       (case (word:read-installed $parser $theory $sorts $grammar $start)
+         (((Ok $args) (word:start-query-with-context $owner $theory $mode $sort $sorts $id $args $query))
+          ($bad $bad))))
+      (none (tcalc:word-refused input-at-sort $sort)))))
+
+(= (tcalc:word-resume (tcalc:word-running $run $theory $mode $sort $query) $work)
+   (if (langdef:natural-budget? $work)
+       (case (langdef:advance-source-execution $run $work)
+         (((SourceExecutionPendingV1 $paid)
+           (tcalc:word-suspended (tcalc:word-running $run $theory $mode $sort $query) $paid))
+          ((SourceExecutionPublicationV1 $paid $text)
+           (let $publication (json:parse $text)
+             (tcalc:word-suspended (tcalc:word-running $run $theory $mode $sort $query) $paid $publication)))
+          ((SourceExecutionDoneV1 $paid $text)
+           (let $report (tcalc:word-report $theory $mode $sort (json:parse $text))
+             (if (== $query must) (word:report-must $report) $report)))
+          ((Error $op $why) (tcalc:word-refused native $why))))
+       (tcalc:word-refused budget $work)))
 
 (= (word:object-block $objects $suffix)
    (let $count (gslt:length $objects)

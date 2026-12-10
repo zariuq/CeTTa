@@ -12978,6 +12978,12 @@ static CettaFlatJoinProgress cetta_flat_join_advance(
         if (fact && fact->kind == ATOM_VAR) goto declined;
         if (!fact || fact->kind != ATOM_EXPR || fact->expr.len != pattern->expr.len)
             continue;
+        /* A broad occurrence scan can still yield a different symbol head,
+         * including an unrelated schema from the imported prefix. */
+        if (project && fact->expr.elems[0]->kind == ATOM_SYMBOL &&
+            fact->expr.elems[0]->sym_id != pattern->expr.elems[0]->sym_id &&
+            !atom_is_carrier(fact))
+            continue;
         if (project ? !cetta_flat_projectable(fact, false) : atom_has_vars(fact))
             goto declined;
         size_t marked = bind_len;
@@ -13172,8 +13178,8 @@ bool space_native_flat_conjunction_count(
 }
 
 static bool cetta_flat_projection_live(const Space *space) {
-    return !space_is_ordered(space) && !space_imported_length(space) &&
-           !space_has_marks(space) && !space_reads_type_evidence(space);
+    return !space_is_ordered(space) && !space_has_marks(space) &&
+           !space_reads_type_evidence(space);
 }
 
 bool space_match_native_project_conjunction(
@@ -13187,7 +13193,18 @@ bool space_match_native_project_conjunction(
     uint64_t matches;
     space_dense_settle_for_patterns(space, patterns, (CettaExprLen)count);
     CETTA_SCOPED_SPACE_OBSERVE(read, space);
-    if (!space_contains_only_exact_atoms(space)) return false;
+    /* A module's imported prefix may have schemata under unrelated heads.
+     * The module-order scan includes the prefix. Each read still needs an
+     * exact head, including the absence of an unheaded schematic occurrence
+     * that could match it. */
+    if (!space_contains_only_exact_atoms(space)) {
+        for (size_t i = 0u; i < count; ++i) {
+            if (!cetta_flat_join_pattern_ok(patterns[i]) ||
+                !cetta_flat_projectable(patterns[i], true) ||
+                !space_exact_head_certified(space, patterns[i]->expr.elems[0]->sym_id))
+                return false;
+        }
+    }
     return cetta_flat_conjunction(space, patterns, count, &matches, &project);
 }
 

@@ -10,6 +10,10 @@ const CettaRankedComparisonProviderV1 *cetta_source_compiler_ranked_comparison_v
     struct CettaLibraryContext *, Atom *owner);
 const CettaRankedComparisonProviderV2 *cetta_source_compiler_ranked_comparison_v2(
     struct CettaLibraryContext *, Atom *owner);
+const CettaRankedNamedProviderV1 *cetta_source_compiler_ranked_named_v1(
+    struct CettaLibraryContext *, Atom *owner);
+const CettaRankedStreamProviderV1 *cetta_source_compiler_ranked_stream_v1(
+    struct CettaLibraryContext *, Atom *owner);
 const CettaRankedHeadProviderV1 *cetta_source_compiler_ranked_head_v1(
     struct CettaLibraryContext *, Atom *owner);
 const CettaRankedConversionProviderV1 *cetta_source_compiler_ranked_conversion_v1(

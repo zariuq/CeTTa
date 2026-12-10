@@ -69,6 +69,24 @@
   (fresh $x (with (D Key $x) (lookup Key $v)))
   ---
   (find Escape $v))
+(infer keeps-nested-name-private
+  (fresh $x (with (D Key $x) (lookup Key $v)))
+  ---
+  (find NestedEscape (pair Alpha $v)))
+(infer fresh-names-distinct
+  (fresh $x
+    (with (D Key $x) (lookup Key $left))
+    (fresh $y
+      (with (D Key $y) (lookup Key $right))
+      (check (/= $left $right))))
+  ---
+  (find Distinct Alpha))
+(infer nested-scoped-returns
+  (fresh $x
+    (with (D Left $x) (with (D Left Alpha) (lookup Left ($Body $x))))
+    (fresh $y (with (D Right $y) (lookup Right ($Other $y)))))
+  ---
+  (find Nested (pair (a. ($Body a)) (b. ($Other b)))))
 
 (admit check
   (read (check-scoped $key $request $wanted))

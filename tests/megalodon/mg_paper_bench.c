@@ -13,8 +13,8 @@
  *   4. 33 negative & positive refusal controls (22 original + memo-epoch #23 +
  *      10 new paper-fidelity controls #24-#33) on BOTH routes.
  *
- * Compile with -DMGP_COMPILED_ONLY to build a fast/checked compiled-only binary,
- * or default to run BOTH compiled AND interpreted tcalc/reference side by side.
+ * Define MGP_CHECKED_ADMISSIONS to time the prepared admission entry points.
+ * Define MGP_COMPILED_ONLY to omit the reference route.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -59,6 +59,8 @@ static int cmp_dbl(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+static bool print_memos;
+
 static double median_dbl(double *a, int n) {
     qsort(a, (size_t)n, sizeof(double), cmp_dbl);
     return (n & 1) ? a[n / 2] : 0.5 * (a[n / 2 - 1] + a[n / 2]);
@@ -89,6 +91,7 @@ typedef struct {
     MgTheory *theory;
     uint32_t n_decls;
     uint32_t n_thms;
+    MgRunStatus run;
 } LoadedDoc;
 
 static bool decl_is_realize(const MgTheory *T, uint64_t idx) {
@@ -102,26 +105,26 @@ static bool decl_is_realize(const MgTheory *T, uint64_t idx) {
     return false;
 }
 
-static LoadedDoc load_mg_doc(const char *path) {
+static LoadedDoc load_mg_doc(const char *path, MgKernelMode mode) {
     MgLedger *ledger = mg_ledger_new();
     MgElabOptions opt = {
         .theory = MG_PROFILE_EGAL,
         .kernel = true,
         .ledger = ledger,
         .theorem_work = 1000000000ULL,
-        .kernel_mode = MG_KERNEL_COMPILED
+        .kernel_mode = mode
     };
     MgElab *elab = mg_elab_new(&opt);
     MgRunFile rf = {path, false};
     char msg[1024], summary[512];
-    (void)mg_run_files(elab, &rf, 1, msg, sizeof msg);
+    MgRunStatus run = mg_run_files(elab, &rf, 1, msg, sizeof msg);
     (void)mg_elab_finish(elab, summary, sizeof summary);
     MgTheory *th = mg_elab_theory(elab);
     if (!th) {
         fprintf(stderr, "FATAL: failed to load %s (%s)\n", path, msg);
         exit(2);
     }
-    LoadedDoc d = {path, ledger, elab, th, 0, 0};
+    LoadedDoc d = {.path = path, .ledger = ledger, .elab = elab, .theory = th, .run = run};
     for (uint64_t i = 0; i < th->decl_len; i++) {
         const MgDecl *dl = th->decls[i];
         if (dl->removed_rev != UINT64_MAX) continue;
@@ -132,6 +135,83 @@ static LoadedDoc load_mg_doc(const char *path) {
         if (dl->kind == MG_DECL_THEOREM) d.n_thms++;
     }
     return d;
+}
+
+static bool same_name(const MgStore *a, uint32_t n, const MgStore *b, uint32_t m) {
+    const MgName *x = mg_name_get(a, n), *y = mg_name_get(b, m);
+    return x && y && x->len == y->len && !memcmp(x->text, y->text, x->len);
+}
+
+static bool same_support(const MgStore *a, const uint32_t *xs, size_t nx,
+                         const MgStore *b, const uint32_t *ys, size_t ny) {
+    if (nx != ny) return false;
+    for (size_t i = 0; i < nx; ++i) {
+        size_t j = 0;
+        while (j < ny && !same_name(a, xs[i], b, ys[j])) ++j;
+        if (j == ny) return false;
+    }
+    return true;
+}
+
+static bool same_statement(const MgStore *a, const MgTm *x, const MgStore *b, const MgTm *y) {
+    char *left = NULL, *right = NULL;
+    size_t nx = 0, ny = 0;
+    FILE *one = open_memstream(&left, &nx), *two = open_memstream(&right, &ny);
+    bool ok = one && two && mg_print_tm(one, a, x) && mg_print_tm(two, b, y);
+    if (one && fclose(one)) ok = false;
+    if (two && fclose(two)) ok = false;
+    bool same = ok && nx == ny && !memcmp(left, right, nx);
+    free(right);
+    free(left);
+    return same;
+}
+
+static bool same_publications(const LoadedDoc *expected, const LoadedDoc *reviewed) {
+    const MgTheory *a = expected->theory, *b = reviewed->theory;
+    if (expected->run != reviewed->run || expected->n_thms != reviewed->n_thms || a->decl_len != b->decl_len)
+        return false;
+    for (uint64_t i = 0; i < a->decl_len; ++i) {
+        const MgDecl *x = a->decls[i], *y = b->decls[i];
+        if (x->kind != y->kind || x->removed_rev != y->removed_rev || !same_name(&a->store, x->name, &b->store, y->name))
+            return false;
+        if (x->kind != MG_DECL_THEOREM || !x->proof || x->removed_rev != UINT64_MAX) continue;
+        if (!y->proof || !same_statement(&a->store, x->prop, &b->store, y->prop) ||
+            !same_support(&a->store, x->known_axioms, x->known_axiom_count, &b->store, y->known_axioms, y->known_axiom_count) ||
+            !same_support(&a->store, x->known_holes, x->known_hole_count, &b->store, y->known_holes, y->known_hole_count))
+            return false;
+    }
+    return true;
+}
+
+static bool run_live_publications(int iterations) {
+    if (iterations < 1) return false;
+    double compiled_time = 0, reviewed_time = 0;
+    unsigned total = 0;
+    for (int n = 0; n < iterations; ++n) {
+        total = 0;
+        for (size_t i = 0; i < sizeof MG_FILES / sizeof *MG_FILES; ++i) {
+            const char *path = MG_FILES[i];
+            double start = now_ms();
+            LoadedDoc compiled = load_mg_doc(path, MG_KERNEL_COMPILED);
+            compiled_time += now_ms() - start;
+            start = now_ms();
+            LoadedDoc reviewed = load_mg_doc(path, MG_KERNEL_PAPER);
+            reviewed_time += now_ms() - start;
+            bool agree = same_publications(&compiled, &reviewed);
+            if (n == 0) printf("%s: %u/%u live theorem publications, document status %d, %s\n",
+                base_name(path), reviewed.n_thms, compiled.n_thms, reviewed.run, agree ? "exact" : "mismatch");
+            total += reviewed.n_thms;
+            mg_elab_free(reviewed.elab);
+            mg_ledger_free(reviewed.ledger);
+            mg_elab_free(compiled.elab);
+            mg_ledger_free(compiled.ledger);
+            if (!agree) return false;
+        }
+    }
+    printf("Live publication: %u theorems with exact statements and support. "
+           "Document time per round in %d rounds: compiled %.3f ms, reviewed paper %.3f ms.\n",
+           total, iterations, compiled_time / iterations, reviewed_time / iterations);
+    return total == 53;
 }
 
 /* ── Unified 3-sort de Bruijn stack ───────────────────────────────────── */
@@ -270,6 +350,43 @@ typedef struct {
     TbTerm cid, tp, tm, pf;
 } EncDecl;
 
+#ifdef MGP_CHECKED_ADMISSIONS
+static bool identity_stamp(void *owner, uint64_t *version) {
+    (void)owner;
+    *version = 1u;
+    return true;
+}
+#endif
+
+static bool compiled_admit(mgp_Ctx *ctx, const EncDecl *e, TbTerm k, TbTerm next) {
+#ifdef MGP_CHECKED_ADMISSIONS
+    TbReadCut cut = {0};
+    TbAdmissionStatus status;
+    switch (e->kind) {
+    case 1: status = mgp_act_checked_adm_param(ctx, &cut, k, next, e->cid, e->tp); break;
+    case 2: status = mgp_act_checked_adm_def(ctx, &cut, k, next, e->cid, e->tp, e->tm); break;
+    case 3: status = mgp_act_checked_adm_realize(ctx, &cut, k, next, e->cid, e->tp, e->tm); break;
+    case 4: status = mgp_act_checked_adm_axiom(ctx, &cut, k, next, e->cid, e->tm); break;
+    case 5: status = mgp_act_checked_adm_hole(ctx, &cut, k, next, e->cid, e->tm); break;
+    case 6: status = mgp_act_checked_adm_thm(ctx, &cut, k, next, e->cid, e->tm, e->pf); break;
+    default: return false;
+    }
+    bool ok = status == TB_ADMISSION_ADMITTED && cut.committed;
+    tb_read_cut_free(&cut);
+    return ok;
+#else
+    switch (e->kind) {
+    case 1: return mgp_act_adm_param(ctx, k, next, e->cid, e->tp);
+    case 2: return mgp_act_adm_def(ctx, k, next, e->cid, e->tp, e->tm);
+    case 3: return mgp_act_adm_realize(ctx, k, next, e->cid, e->tp, e->tm);
+    case 4: return mgp_act_adm_axiom(ctx, k, next, e->cid, e->tm);
+    case 5: return mgp_act_adm_hole(ctx, k, next, e->cid, e->tm);
+    case 6: return mgp_act_adm_thm(ctx, k, next, e->cid, e->tm, e->pf);
+    default: return false;
+    }
+#endif
+}
+
 static bool check_deps_match(const TbStore *S, const TbRelMap *rm, TbTerm key,
                              const uint32_t *exp, uint32_t exp_n) {
     const TbList *l = tb_relmap_get(rm, key);
@@ -294,8 +411,13 @@ static bool run_compiled_doc(const LoadedDoc *doc, uint32_t memo_mask, bool veri
     mgp_Ctx ctx;
     mgp_init(&ctx, 1u << 12);
     ctx.S.memo_mask = memo_mask;
-    ctx.state_slot_0 = TB_INT(0u);
     ctx.rel_identity = always_id_cb;
+#ifdef MGP_CHECKED_ADMISSIONS
+    if (!mgp_admission_set_state(&ctx, 0, TB_INT(0u))) { mgp_free(&ctx); return false; }
+    mgp_bind_read_identity(&ctx, identity_stamp);
+#else
+    ctx.state_slot_0 = TB_INT(0u);
+#endif
     if (verify_deps) ctx.S.work_limit = UINT64_MAX;
 
     double t0 = now_ms();
@@ -345,16 +467,9 @@ static bool run_compiled_doc(const LoadedDoc *doc, uint32_t memo_mask, bool veri
     for (uint32_t i = 0; i < ned && ok; i++) {
         EncDecl *e = &ed[i];
         TbTerm k = TB_INT(i), nx = TB_INT(i + 1u);
-        if (e->kind == 1) ok = mgp_act_adm_param(&ctx, k, nx, e->cid, e->tp);
-        else if (e->kind == 2) ok = mgp_act_adm_def(&ctx, k, nx, e->cid, e->tp, e->tm);
-        else if (e->kind == 3) ok = mgp_act_adm_realize(&ctx, k, nx, e->cid, e->tp, e->tm);
-        else if (e->kind == 4) ok = mgp_act_adm_axiom(&ctx, k, nx, e->cid, e->tm);
-        else if (e->kind == 5) ok = mgp_act_adm_hole(&ctx, k, nx, e->cid, e->tm);
-        else if (e->kind == 6) {
-            double s0 = now_ms();
-            ok = mgp_act_adm_thm(&ctx, k, nx, e->cid, e->tm, e->pf);
-            thm_cold += now_ms() - s0;
-        }
+        double started = e->kind == 6 ? now_ms() : 0.0;
+        ok = compiled_admit(&ctx, e, k, nx);
+        if (e->kind == 6) thm_cold += now_ms() - started;
         if (!ok) {
             const MgName *nm = mg_name_get(&T->store, e->name_id);
             fprintf(stderr, "COMPILED FAIL %s decl #%u kind=%u name=%s\n",
@@ -393,6 +508,10 @@ static bool run_compiled_doc(const LoadedDoc *doc, uint32_t memo_mask, bool veri
     if (out_thm_warm) *out_thm_warm += thm_warm;
     if (out_nodes) *out_nodes += ctx.S.nnodes;
     if (out_calls) *out_calls += ctx.S.work_used;
+    if (print_memos && verify_deps && memo_mask == 0x07u) {
+        printf("Memo activity for %s\n", base_name(doc->path));
+        mgp_print_memo_stats(&ctx, stdout);
+    }
 #ifdef RC_CHECK_BINDERS
     if (out_bchecks) *out_bchecks += ctx.S.checked_binder_steps;
 #else
@@ -1649,6 +1768,7 @@ static tr_verdict mg_prov_strategy(const tr_state *source, tr_term input, tr_ter
     tr_ctx *C = ip->C;
     uint32_t want_ar = P->is_conv ? 2u : 1u;
     if (tr_term_kind(C, input) != TR_APP || tr_term_arity(C, input) != want_ar) return TR_REFUSED;
+    if (!*work) return TR_BUDGET_EXHAUSTED;
     tr_state *sub = tr_state_new(C);
     for (size_t i = 0; i < ip->ninit; i++) ip_seed(sub, ip->init_rows[i]);
     tr_occ o = 0; tr_term lbl = TR_NONE;
@@ -1661,12 +1781,16 @@ static tr_verdict mg_prov_strategy(const tr_state *source, tr_term input, tr_ter
     if (P->is_conv) ip_seed(sub, tr_a2(C, ip->s_compare, a0, a1));
     else ip_seed(sub, tr_a1(C, ip->s_ask_whnf, a0));
     double fms = 0.0;
-    size_t cap = *work ? *work : 100000u;
+    size_t cap = *work;
     size_t st = P->use_ref ? ip_saturate_ref(ip, sub, cap, &fms)
                            : ip_saturate_seminaive(ip, sub, cap, &fms);
     P->strat_steps += st;
     P->strat_ms += fms;
-    if (st < *work) *work -= st; else *work = 0;
+    *work -= st;
+    if (!*work) {
+        tr_state_free(sub);
+        return TR_BUDGET_EXHAUSTED;
+    }
     tr_verdict v = TR_NO_VERDICT;
     if (P->is_conv) {
         if (ip_has(sub, tr_a3(C, ip->s_compared, a0, a1, ip->t_yes))) {
@@ -1804,7 +1928,7 @@ static size_t ip_run_calls_driver(const InterpProg *ip, tr_state *S, size_t max_
                                                (uint32_t)j, inp, NULL, 0, max_steps, provs, 3u);
         total += rep.nevidence ? rep.nevidence : 1u;
         if (rep.verdict == TR_ADMITTED && rep.nanswers > 0u) {
-            tr_term out_t = rep.evidence[rep.answers[0]].output;
+            tr_term out_t = rep.evidence[rep.answers[0] - 1].output;
             if (sym == ip->s_ask_has_type) {
                 tr_term v[5] = {tr_term_arg(C,q,0), tr_term_arg(C,q,1), tr_term_arg(C,q,2),
                                 tr_term_arg(C,q,3), tr_term_arg(C,out_t,0)};
@@ -2161,6 +2285,42 @@ static int run_interp_controls(const InterpProg *ip) {
         st_ = ip_saturate(ip, S, 50000);
         got_ = ip_has(S, tr_a2(C, ip->s_admitted, tr_code(C,0), cT));
     );
+    ICTL("34. POS exact proposition and type readback", true,
+        tr_term p = tr_a2(C, ip->s_All, S_prop, tr_lam(C, b0));
+        tr_term env[4] = {ip->t_z, ip->t_nil, ip->t_nil, p};
+        ip_seed(S, tr_app(C, ip->s_ask_has_type, env));
+        tr_term prf = tr_a2(C, ip->s_ProofLam, p, tr_lam(C, tr_a1(C, ip->s_Hyp, b0)));
+        tr_term inp[5] = {ip->t_z, ip->t_nil, ip->t_nil, ip->t_nil, prf};
+        ip_seed(S, tr_app(C, ip->s_ask_proves, inp));
+        st_ = ip_saturate(ip, S, 50000);
+        tr_term typed[5] = {env[0], env[1], env[2], p, S_prop};
+        tr_term proved[6] = {inp[0], inp[1], inp[2], inp[3], prf, tr_a2(C, ip->s_Imp, p, p)};
+        got_ = ip_has(S, tr_app(C, ip->s_val_has_type, typed)) &&
+               ip_has(S, tr_app(C, ip->s_val_proves, proved));
+    );
+    ICTL("35. POS strategy cutoff and completed yes/no", true,
+        tr_term p = tr_a2(C, ip->s_All, S_prop, tr_lam(C, b0));
+        tr_term ident = tr_a2(C, ip->s_Lam, S_prop, tr_lam(C, b0));
+        tr_term beta = tr_a2(C, ip->s_App, ident, p);
+        tr_term same = tr_a2(C, tr_symbol(C, "arguments", 2u), beta, p);
+        tr_term different = tr_a2(C, tr_symbol(C, "arguments", 2u), beta, tr_a2(C, ip->s_Imp, p, p));
+        got_ = true;
+        for (size_t route = 0; route < 2; ++route) {
+            MgRefProv strategy = {.ip = ip, .is_conv = true, .use_ref = route == 0};
+            tr_term output = TR_NONE, evidence = TR_NONE;
+            size_t work = 0;
+            got_ &= mg_prov_strategy(S, same, &output, &evidence, &work, NULL, &strategy) == TR_BUDGET_EXHAUSTED &&
+                    strategy.strat_steps == 0 && !output && !evidence;
+            work = 1;
+            got_ &= mg_prov_strategy(S, different, &output, &evidence, &work, NULL, &strategy) == TR_BUDGET_EXHAUSTED &&
+                    work == 0 && !output && !evidence;
+            work = 1000;
+            got_ &= mg_prov_strategy(S, same, &output, &evidence, &work, NULL, &strategy) == TR_ADMITTED && output && evidence;
+            work = 1000;
+            got_ &= mg_prov_strategy(S, different, &output, &evidence, &work, NULL, &strategy) == TR_REFUSED;
+            st_ += strategy.strat_steps;
+        }
+    );
 #undef ICTL
     printf("Interpreted (tcalc/reference) controls: %d/%d PASSED\n\n", pass, total);
     return pass == total ? 0 : 1;
@@ -2278,12 +2438,16 @@ static bool run_interp_docs(const InterpProg *ip, const LoadedDoc *docs, int ndo
 
 int main(int argc, char **argv) {
     int iters = 100;
+    bool live_publication = false;
     const char *flat_path = "runtime/paper/mg_strategy.flat.tcalc";
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--iters") && i + 1 < argc) iters = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--flat") && i + 1 < argc) flat_path = argv[++i];
+        else if (!strcmp(argv[i], "--memo-stats")) print_memos = true;
+        else if (!strcmp(argv[i], "--live-publication")) live_publication = true;
     }
     (void)flat_path;
+    if (live_publication) return run_live_publications(iters) ? 0 : 1;
 
     printf("=== Compiled Paper Kernel Controls (33 cases) ===\n");
     if (run_compiled_controls() != 0) return 1;
@@ -2291,7 +2455,7 @@ int main(int argc, char **argv) {
     LoadedDoc docs[8];
     uint32_t tot_decls = 0, tot_thms = 0;
     for (int i = 0; i < 8; i++) {
-        docs[i] = load_mg_doc(MG_FILES[i]);
+        docs[i] = load_mg_doc(MG_FILES[i], MG_KERNEL_COMPILED);
         tot_decls += docs[i].n_decls;
         tot_thms += docs[i].n_thms;
     }
@@ -2336,7 +2500,12 @@ int main(int argc, char **argv) {
     printf("---------------------------------------------------------------------------------------------\n");
     for (size_t c = 0; c < sizeof(cfgs) / sizeof(cfgs[0]); c++) {
         uint64_t calls = 0;
-        for (int i = 0; i < 8; i++) run_compiled_doc(&docs[i], cfgs[c].mask, true, NULL, NULL, NULL, NULL, NULL, &calls, NULL);
+        for (int i = 0; i < 8; i++) {
+            if (!run_compiled_doc(&docs[i], cfgs[c].mask, true, NULL, NULL, NULL, NULL, NULL, &calls, NULL)) {
+                fprintf(stderr, "FATAL: %s failed with %s\n", docs[i].path, cfgs[c].name);
+                return 1;
+            }
+        }
         for (int it = 0; it < iters; it++) {
             double e = 0, l = 0, cd = 0, wm = 0;
             for (int i = 0; i < 8; i++) run_compiled_doc(&docs[i], cfgs[c].mask, false, &e, &l, &cd, &wm, NULL, NULL, NULL);

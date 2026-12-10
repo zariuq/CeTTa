@@ -70,4 +70,21 @@ typedef struct {
 
 typedef const CettaSourceExecutionV1 *(*CettaSourceExecutionEntryV1)(void);
 
+/* A pure source query can also reside in an owning execution. Its counted
+ * arguments are borrowed for start only. It receives no Space handle.
+ * A paused result spends the offered allowance and may include a new
+ * publication. An advance with zero allowance may deliver an already
+ * determined result and spends no work. */
+typedef struct {
+    uint32_t abi_version;
+    CettaSourceExecutionStatusV1 (*start)(const char *operation,
+        const char *const *arguments, const size_t *lengths, size_t count, void **run);
+    CettaSourceExecutionStatusV1 (*advance)(void *run, uint64_t budget, uint64_t *used,
+                                           char **reply, size_t *length);
+    void (*close)(void *run);
+    void (*release_reply)(void *reply);
+} CettaSourceCallExecutionV1;
+
+typedef const CettaSourceCallExecutionV1 *(*CettaSourceCallExecutionEntryV1)(void);
+
 #endif

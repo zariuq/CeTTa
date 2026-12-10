@@ -9,7 +9,7 @@
 (mode relay (in $x) (out $evidence) nondet)
 (mode checked (in $x) (out $value $first $second) nondet export)
 (mode verify (in $x $evidence) export)
-(mode empty (in $x) (out $value) nondet export)
+(mode unproductive (in $x) (out $value) nondet export)
 (mode grow (in $x) (out $value) nondet export)
 
 (infer first-answer --- (choose A Wrong Initial))
@@ -24,7 +24,7 @@
   ---
   (checked $x $value $first $second))
 (infer witness (checked $x Right $p $p) --- (verify $x $p))
-(infer unproductive (empty $x $v) --- (empty $x $v))
+(infer unproductive (unproductive $x $v) --- (unproductive $x $v))
 (infer here --- (grow $x $x))
 (infer beyond (grow (Next $x) $v) --- (grow $x $v))
 

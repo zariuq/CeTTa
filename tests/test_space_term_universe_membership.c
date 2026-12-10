@@ -870,6 +870,13 @@ static void test_space_theory_view_and_observers(void) {
         &discovery);
     SpaceRegionGuard empty_count_guard = space_region_guard_for_data(
         SPACE_OBSERVER_COUNT, &primary, &unrelated, false);
+    SpaceRegionGuard mixed_count_guard = space_region_guard_for_head(
+        SPACE_OBSERVER_COUNT, &primary, SPACE_THEORY_ROLE_RULES,
+        &unrelated, 0u, f_sym, true);
+    assert(space_region_guard_valid(
+        &mixed_count_guard, SPACE_OBSERVER_COUNT, &primary, &unrelated, NULL));
+    assert(!space_region_guard_valid(
+        &mixed_count_guard, SPACE_OBSERVER_COUNT, &primary, &discovery, NULL));
 
     assert(space_region_guard_valid(
         &count_guard, SPACE_OBSERVER_COUNT, &primary, &unrelated, &discovery));
@@ -899,8 +906,29 @@ static void test_space_theory_view_and_observers(void) {
         &count_guard, SPACE_OBSERVER_PRESENCE, &primary, &unrelated, &discovery));
     assert(!space_region_guard_valid(
         &empty_count_guard, SPACE_OBSERVER_PRESENCE, &primary, &unrelated, NULL));
+    assert(!space_region_guard_valid(
+        &mixed_count_guard, SPACE_OBSERVER_COUNT, &primary, &unrelated, NULL));
+    assert(space_region_guard_valid(
+        &mixed_count_guard, SPACE_OBSERVER_PRESENCE, &primary, &unrelated, NULL));
+
+    /* A data source has its own equational theory even when its old
+     * occurrence prefix is still intact. */
+    Atom *alias = atom_expr3(
+        &scratch, atom_symbol_id(&scratch, g_builtin_syms.equals_e),
+        atom_symbol_id(&scratch, f_sym), atom_symbol_id(&scratch, g_sym));
+    space_add(&unrelated, alias);
+    assert(space_read_token_prefix_intact(count_guard.data));
+    assert(!space_region_guard_valid(
+        &count_guard, SPACE_OBSERVER_PRESENCE, &primary, &unrelated, &discovery));
+    assert(!space_region_guard_valid(
+        &mixed_count_guard, SPACE_OBSERVER_PRESENCE, &primary, &unrelated, NULL));
+    assert(space_remove(&unrelated, alias));
 
     /* Removing an atom from &unrelated invalidates even positive PRESENCE. */
+    count_guard = space_region_guard_with_discovery(
+        space_region_guard_for_data(
+            SPACE_OBSERVER_COUNT, &primary, &unrelated, true),
+        &discovery);
     assert(space_remove(&unrelated, item_atom));
     assert(!space_region_guard_valid(
         &count_guard, SPACE_OBSERVER_PRESENCE, &primary, &unrelated, &discovery));
@@ -2100,8 +2128,9 @@ static Atom *prefix_test_atom(Arena *a, const char *text) {
 static bool prefix_test_types_are(Space *s, Arena *a, const char *subject,
                                   const char *first, const char *second) {
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(
-        s, a, prefix_test_atom(a, subject), &types);
+    SpaceTheoryView theory = space_theory_view_borrow(s);
+    uint32_t count = space_theory_view_declared_types(
+        &theory, a, prefix_test_atom(a, subject), &types);
     bool ok = count == 2u &&
         atom_eq(types[0], prefix_test_atom(a, first)) &&
         atom_eq(types[1], prefix_test_atom(a, second));
@@ -3544,45 +3573,47 @@ int main(void) {
     {
         Space declarations;
         space_init_with_universe(&declarations, &universe);
+        SpaceTheoryView theory = space_theory_view_borrow(&declarations);
         Atom *head = atom_symbol(&scratch_d, "type-exclusion-subject");
         Atom *subject = atom_expr2(&scratch_d, head, atom_int(&scratch_d, 7));
         Atom *annotation = atom_expr3(&scratch_d,
             atom_symbol_id(&scratch_d, g_builtin_syms.colon), subject,
             atom_symbol(&scratch_d, "TypeExclusionResult"));
-        assert(!space_type_annotation_may_match_subject(&declarations, head));
-        assert(!space_type_annotation_may_match_subject(&declarations, subject));
-        assert(space_type_annotations_have_only_symbol_subjects(&declarations));
+        assert(!space_theory_view_declaration_may_match_subject(&theory, head));
+        assert(!space_theory_view_declaration_may_match_subject(&theory, subject));
+        assert(space_theory_view_type_annotations_symbol_only(&theory));
         space_add(&declarations, annotation);
-        assert(!space_type_annotations_have_only_symbol_subjects(&declarations));
-        assert(space_type_annotation_may_match_subject(&declarations, subject));
+        assert(!space_theory_view_type_annotations_symbol_only(&theory));
+        assert(space_theory_view_declaration_may_match_subject(&theory, subject));
         /* A key is conservative: equal heads retain both outer kinds. */
-        assert(space_type_annotation_may_match_subject(&declarations, head));
-        assert(!space_type_annotation_may_match_subject(&declarations,
+        assert(space_theory_view_declaration_may_match_subject(&theory, head));
+        assert(!space_theory_view_declaration_may_match_subject(&theory,
             atom_symbol(&scratch_d, "unrelated-type-subject")));
         space_truncate64(&declarations, 0u);
-        assert(!space_type_annotation_may_match_subject(&declarations, subject));
-        assert(space_type_annotations_have_only_symbol_subjects(&declarations));
+        assert(!space_theory_view_declaration_may_match_subject(&theory, subject));
+        assert(space_theory_view_type_annotations_symbol_only(&theory));
         Atom *open = atom_var(&scratch_d, "open-type-subject");
         space_add(&declarations, atom_expr3(&scratch_d,
             atom_symbol_id(&scratch_d, g_builtin_syms.colon), open,
             atom_symbol(&scratch_d, "UniversalType")));
-        assert(space_type_annotation_may_match_subject(&declarations, head));
-        assert(space_type_annotation_may_match_subject(&declarations, subject));
-        assert(!space_type_annotations_have_only_symbol_subjects(&declarations));
+        assert(space_theory_view_declaration_may_match_subject(&theory, head));
+        assert(space_theory_view_declaration_may_match_subject(&theory, subject));
+        assert(!space_theory_view_type_annotations_symbol_only(&theory));
         space_truncate64(&declarations, 0u);
         space_add(&declarations, open);
-        assert(space_type_annotation_may_match_subject(&declarations, subject));
+        assert(space_theory_view_declaration_may_match_subject(&theory, subject));
         space_free(&declarations);
         space_init_with_universe(&declarations, &universe);
-        assert(!space_type_annotation_may_match_subject(&declarations, subject));
+        theory = space_theory_view_borrow(&declarations);
+        assert(!space_theory_view_declaration_may_match_subject(&theory, subject));
         AtomId open_id = term_universe_store_atom_id(&universe, NULL, open);
         assert(space_add_atom_ids_batch(&declarations, &open_id, 1u));
-        assert(space_type_annotation_may_match_subject(&declarations, subject));
+        assert(space_theory_view_declaration_may_match_subject(&theory, subject));
         space_truncate64(&declarations, 0u);
-        assert(!space_type_annotation_may_match_subject(&declarations, subject));
+        assert(!space_theory_view_declaration_may_match_subject(&theory, subject));
         space_add(&declarations, atom_expr3(&scratch_d, open, head,
             atom_symbol(&scratch_d, "OpenTagType")));
-        assert(space_type_annotation_may_match_subject(&declarations, head));
+        assert(space_theory_view_declaration_may_match_subject(&theory, head));
         space_free(&declarations);
     }
 

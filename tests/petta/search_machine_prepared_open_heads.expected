@@ -1,0 +1,11 @@
+(Both (Pair ready ready ready) (Pair reopened prior reopened))
+(Chosen right ready ready)
+(Seen (Inner $V0) (Pair $V0 fixed $V0))
+(Seen (Payload $V0) (Chosen left $V0 $V1))
+((Chosen left $V0 $V1) (Chosen right $V2 $V3))
+((Chosen left $V0 $V0) (Chosen right $V1 $V1))
+()
+true
+((Chosen left $V0 $V0) (Overlapping $V1))
+true
+(Chosen left after after)

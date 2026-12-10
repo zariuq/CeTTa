@@ -41,6 +41,7 @@ typedef struct {
     size_t take_admitted;   /* admission calls of takes */
     Atom *deny;             /* the atom whose take the admission refuses, or NULL */
     Atom *admission_adds;   /* an atom the takes' first admission adds, or NULL */
+    Space *admission_space; /* NULL uses the store's default space */
     size_t removed, added;  /* copies */
     size_t prepared, committed, discarded;
     bool prepare;           /* offer the prepared take */
@@ -117,6 +118,12 @@ static Atom *admit_add(void *context, Atom *reference, Atom *atom) {
         ? refusal(store, atom) : NULL;
 }
 
+static Atom *admit_add_removing_read(void *context, Atom *reference, Atom *atom) {
+    Store *store = context;
+    assert(store->other && space_remove(store->other, store->drop));
+    return admit_add(context, reference, atom);
+}
+
 /* The takes' admission refuses the atom the trial denies, before anything
  * is removed.  The first admission adds the atom the trial names, as code
  * run to answer it could. */
@@ -124,7 +131,8 @@ static Atom *admit_take(void *context, Atom *reference, Atom *atom) {
     (void)reference;
     Store *store = context;
     if (store->take_admitted++ == 0u && store->admission_adds)
-        space_add(store->space, store->admission_adds);
+        space_add(store->admission_space ? store->admission_space : store->space,
+                  store->admission_adds);
     return store->deny && atom_alpha_eq(atom, store->deny)
         ? refusal(store, atom) : NULL;
 }
@@ -368,6 +376,60 @@ static void admission_write_trial(CettaTransformDialect dialect, bool prepare) {
     for (CettaIndex i = 0u; i < 5u; i++)
         assert(space_get_atom_id_at64(t.store.space, i) == before[i]);
     assert(trial_count(&t, "(written while admitting)") == 1u);
+    trial_close(&t);
+}
+
+static void absence_admission_trial(CettaTransformDialect dialect, bool prepare,
+                                    bool change_read_space) {
+    Trial t;
+    trial_open(&t, dialect, "(job left)");
+    Space guard, unrelated;
+    space_init_with_universe(&guard, t.store.space->native.universe);
+    space_init_with_universe(&unrelated, t.store.space->native.universe);
+    t.store.other = &guard;
+    t.store.prepare = prepare;
+    t.store.admission_space = change_read_space ? &guard : &unrelated;
+    t.store.admission_adds = parse_one(&t.engine->persistent, "(blocked)");
+    t.host.admit_take = admit_take;
+
+    Atom *answer = NULL;
+    CettaTransformOutcome outcome = trial_fire(&t,
+        "(tf:fire &self ((absent &m (blocked)) (take (job left))) done)",
+        &answer);
+    assert(t.store.take_admitted == 1u);
+    assert(t.store.prepared == t.store.committed + t.store.discarded);
+    assert(space_length64(t.store.admission_space) == 1u);
+    if (change_read_space) {
+        assert(outcome == CETTA_TRANSFORM_ERROR && answer && atom_is_error(answer));
+        assert(atom_is_symbol(answer->expr.elems[2], "TransformReadViewInvalidated"));
+        assert(t.store.calls == 0u && trial_count(&t, "(job left)") == 1u);
+    } else {
+        assert(outcome == CETTA_TRANSFORM_FIRED && t.store.removed == 1u);
+        assert(trial_count(&t, "(job left)") == 0u);
+    }
+    space_free(&unrelated);
+    space_free(&guard);
+    trial_close(&t);
+}
+
+static void into_read_admission_trial(CettaTransformDialect dialect) {
+    Trial t;
+    trial_open(&t, dialect, "(destination)");
+    Space source;
+    space_init_with_universe(&source, t.store.space->native.universe);
+    t.store.other = &source;
+    t.store.drop = parse_one(&t.engine->persistent, "(ready)");
+    space_add(&source, t.store.drop);
+    t.host.admit_add = admit_add_removing_read;
+
+    Atom *answer = NULL;
+    CettaTransformOutcome outcome = trial_fire(&t,
+        "(tf:fire-into &self ((read &m (ready))) (made) &self)", &answer);
+    assert(t.store.admitted == 1u && space_length64(&source) == 0u);
+    assert(outcome == CETTA_TRANSFORM_ERROR && answer && atom_is_error(answer));
+    assert(atom_is_symbol(answer->expr.elems[2], "TransformReadViewInvalidated"));
+    assert(t.store.add_calls == 0u && trial_count(&t, "(made)") == 0u);
+    space_free(&source);
     trial_close(&t);
 }
 
@@ -812,6 +874,9 @@ int main(void) {
         admission_trial(routes[r].dialect, routes[r].prepare, false);
         admission_trial(routes[r].dialect, routes[r].prepare, true);
         admission_write_trial(routes[r].dialect, routes[r].prepare);
+        absence_admission_trial(routes[r].dialect, routes[r].prepare, false);
+        absence_admission_trial(routes[r].dialect, routes[r].prepare, true);
+        into_read_admission_trial(routes[r].dialect);
     }
     puts("PASS: a take the admission refuses is refused before any removal call, each position of the store holding the term it held, in HE and PeTTa, with and without a prepared first take; an admission that writes the store leaves the firing unfired, nothing removed from a store it was not validated on");
     for (int d = 0; d < 2; d++) {

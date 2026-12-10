@@ -30,9 +30,12 @@ int main(void) {
     size_t count;
     tc_call_rule *rules = contexts_reference(ctx, &count);
     int step = contexts_reference_judgment("find");
-    const char *tests[] = {"Both", "Reset", "Blocked", "Leak", "Duplicate", "Abstracted", "Escape"};
+    const char *tests[] = {
+        "Both", "Reset", "Blocked", "Leak", "Duplicate", "Abstracted", "Escape",
+        "NestedEscape", "Distinct"
+    };
     const char *witness[] = {"(arguments (pair Alpha Beta))", "(arguments Alpha)", NULL,
-        NULL, "(arguments Alpha)", "(arguments (lam ^0))", NULL};
+        NULL, "(arguments Alpha)", "(arguments (lam ^0))", NULL, NULL, "(arguments Alpha)"};
     for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
         tr_term key = tr_const(ctx, tests[i]);
         tr_term input = tr_app(ctx, tr_symbol(ctx, "arguments", 1), &key);
@@ -43,6 +46,16 @@ int main(void) {
         } else assert(result.verdict == TR_REFUSED && !result.nanswers);
         tc_call_report_free(&result);
     }
+    tc_call_report nested = tc_run_calls(state, rules, count, (uint32_t)step,
+        tc_parse_sexpr(ctx, "(arguments Nested)"), 400);
+    tr_term identity_pair = tc_parse_sexpr(ctx, "(arguments (pair (lam ^0) (lam ^0)))");
+    tr_term constant_pair = tc_parse_sexpr(ctx, "(arguments (pair (lam Alpha) (lam ^0)))");
+    assert(nested.verdict == TR_ADMITTED && nested.nanswers == 2);
+    tr_term first = nested.evidence[nested.answers[0] - 1].output;
+    tr_term second = nested.evidence[nested.answers[1] - 1].output;
+    assert((first == identity_pair && second == constant_pair) ||
+           (first == constant_pair && second == identity_pair));
+    tc_call_report_free(&nested);
 
     int paired = 1;
     const tc_call_provider providers[] = {{"next", compute, NULL}, {"pair-step", compute, &paired}};

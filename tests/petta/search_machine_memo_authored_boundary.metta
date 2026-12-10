@@ -1,0 +1,8 @@
+!(import! &self (library lib_memo))
+(= (chain $body $pattern $rest) (add-atom &self fired))
+(= (memo-chain $x) (chain $x $y $y))
+!(memoize memo-chain 1)
+!(memo-chain 42)
+!(memo-chain 42)
+!(collapse (match &self fired hit))
+!(get-memoize-stats)

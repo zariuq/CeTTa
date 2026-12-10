@@ -14792,7 +14792,8 @@ static bool oem_template_may_be_call(const CettaOpenEquationProgram *program,
     SpaceEquationCursor cursor;
     SpaceEquationOccurrenceId id;
     size_t equations = 0u;
-    if (!space_equation_cursor_init(program->space, head->sym_id, &cursor))
+    SpaceTheoryView theory = space_theory_view_borrow(program->space);
+    if (!space_theory_view_open_equation_cursor(&theory, head->sym_id, &cursor))
         return false;
     for (;;) {
         SpaceEquationCursorStep next = space_equation_cursor_next(&cursor, &id);

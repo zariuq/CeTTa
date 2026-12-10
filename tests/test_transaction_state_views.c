@@ -49,7 +49,28 @@ static void checked_authority_paths(TermUniverse *u, Arena *arena) {
     CettaSealObject *brand = cetta_seal_brand_new("deep-authority", &status);
     Atom *symbol = atom_symbol(arena, "deep-authority");
     Atom *atom = atom_expr2(arena, symbol, atom_int(arena, 7));
-    assert(brand && space_theory_head_attach_write_seal(&modules[COUNT-1], symbol->sym_id, brand, NULL));
+    Space *owner = &modules[COUNT-1];
+    SpaceTheoryView before_sealing = space_theory_view_open(owner);
+    assert(brand && space_theory_head_attach_write_seal(
+        owner, symbol->sym_id, brand, NULL));
+    assert(!space_theory_view_is_current(&before_sealing));
+    SpaceTheoryReads reads = {0};
+    space_theory_reads_note(&reads, symbol->sym_id);
+    space_theory_reads_capture(&reads, space_theory_view_open(owner));
+    Atom *declaration = atom_expr3(
+        arena, atom_symbol_id(arena, g_builtin_syms.colon), symbol,
+        atom_symbol(arena, "FreshType"));
+    assert(!space_theory_atom_check_head_seal(owner, declaration, NULL, NULL));
+    assert(space_theory_reads_current(&reads, owner));
+    assert(space_theory_atom_check_head_seal(owner, declaration, brand, NULL));
+    space_add(owner, declaration);
+    assert(!space_theory_reads_current(&reads, owner));
+    assert(space_theory_head_is_authority_sealed(owner, symbol->sym_id));
+    SpaceTheoryView edited = space_theory_view_borrow(owner);
+    Atom **types = NULL;
+    assert(space_theory_view_declared_types(&edited, arena, symbol, &types) == 1u);
+    assert(atom_eq(types[0], declaration->expr.elems[2]));
+    free(types);
     refuse_seal_storage = true;
     assert(!space_heap_clone_shallow(&modules[COUNT-1]));
     refuse_seal_storage = false;

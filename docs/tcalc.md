@@ -530,6 +530,15 @@ in: with `CESTA_BUILD=0` the core builds with any C compiler. With
 `CESTA_BUILD=1` the build makes the export again whenever the core changes,
 which runs the check, and a core the check refuses does not build.
 
+Run `make check-cesta` with a Cesta that supports `abi-constants` and checked
+C sidecars. Select a separately built tool for these checks with
+`CESTA_CHECKER=../../cesta/build/cesta`. `check-cesta-space` compiles the Space
+authority and equation presentation units and audits their checked definitions.
+`check-tcalc-guest-abi` checks the host header and the header selected by
+`TCALC_GUEST_ROOT` against the guest ABI lock, including the protocol version
+and opcode values. Ordinary guest archive builds still compare the two header
+copies byte for byte.
+
 **The order of a decision is declared.** How the core decides one match is the
 protocol `tc_fire` of `native/tcalc/Fire.module`, checked by Cesta: the
 solver's trail is marked, the tells and the checks are asked in the order the

@@ -1,0 +1,16 @@
+true
+true
+2048
+2048
+2050
+2050
+2048
+((cache_hit 2) (cache_miss 3))
+true
+true
+2048
+2048
+2052
+2052
+2048
+((cache_hit 11) (cache_miss 3))

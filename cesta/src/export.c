@@ -117,11 +117,18 @@ static bool table_symbol(const CeAtom *a, const char *field, CeText *out, CeErro
         return ce_error(error,a->offset,"table field %s requires one symbol",field);
     *out = a->items[1]->text; return true;
 }
-static CeText c_prefixed(CeArena *arena, CeText prefix, CeText suffix) {
+static CeText c_prefixed_case(CeArena *arena, CeText prefix, CeText suffix, bool upper) {
     unsigned char *name = ce_alloc(arena,prefix.len+suffix.len+1);
     if (prefix.len) memcpy(name,prefix.data,prefix.len);
-    if (suffix.len) memcpy(name+prefix.len,suffix.data,suffix.len);
+    for (size_t i = 0; i < suffix.len; ++i) {
+        unsigned c = suffix.data[i];
+        if (upper && c >= 'a' && c <= 'z') c = c-'a'+'A';
+        name[prefix.len+i] = (unsigned char)c;
+    }
     return (CeText){name,prefix.len+suffix.len};
+}
+static CeText c_prefixed(CeArena *arena, CeText prefix, CeText suffix) {
+    return c_prefixed_case(arena,prefix,suffix,false);
 }
 static bool c_prefixed_name(CeArena *arena, CeText prefix, CeText suffix) {
     return ce_table_c_name(c_prefixed(arena,prefix,suffix));
@@ -225,9 +232,36 @@ static CeAtom *table_names(CeArena *arena, const Table *table) {
     free(text); return block;
 }
 
+typedef struct {
+    const char *path;
+    CeText table, column, id_column, type_name, prefix;
+    bool is_field_enum, upper;
+} ExportedEnum;
+
+typedef struct {
+    ExportedEnum *items;
+    size_t len;
+} ExportedEnums;
+
+static void record_exported_enum(ExportedEnums *enums, ExportedEnum info) {
+    enums->items = ce_resize(enums->items,enums->len+1,sizeof(*enums->items));
+    enums->items[enums->len++] = info;
+}
+
+static const ExportedEnum *find_exported_enum(const ExportedEnums *enums, const char *path,
+                                              CeText table, CeText column, bool field_enum) {
+    for (size_t i = enums->len; i > 0; --i) {
+        const ExportedEnum *e = &enums->items[i-1];
+        if (e->is_field_enum != field_enum) continue;
+        if (strcmp(e->path,path) || !ce_equal(e->table,table)) continue;
+        if (ce_equal(e->column,column)) return e;
+    }
+    return NULL;
+}
+
 /* Generic projections share the checked table schema with counter and operation data. */
 static bool table_export(CeArena *arena, const char *spec, const CeAtom *item, FILE *plan,
-                         CeText **declared, size_t *ndeclared,
+                         CeText **declared, size_t *ndeclared, ExportedEnums *enums,
                          CeText *exported, CeAtom **out, CeError *error) {
     const char *path;
     if (item->len < 4 || item->items[1]->kind != CE_ATOM_TEXT || item->items[2]->kind != CE_ATOM_SYMBOL ||
@@ -372,7 +406,392 @@ static bool table_export(CeArena *arena, const char *spec, const CeAtom *item, F
             }
             fputs("))\n",plan);
         }
+        if (is_enum && enums && !nwhere) {
+            record_exported_enum(enums,(ExportedEnum){
+                .path=path,.table=table->name,.column=table->columns[label].name,
+                .id_column=table->columns[id].name,.type_name=name,.prefix=prefix,
+                .is_field_enum=false,.upper=false
+            });
+        }
         *exported = name; *out = form(arena,"native",1); (*out)->items[1] = txt(arena,ce_text(arena,buffer,length));
+    }
+    free(buffer); return ok;
+}
+
+/* Export a C enum directly from a table column's (Enum c0 c1 ...) type. */
+static bool table_field_enum_export(CeArena *arena, const char *spec, const CeAtom *item, FILE *plan,
+                                    CeText **declared, size_t *ndeclared, ExportedEnums *enums,
+                                    CeText *exported, CeAtom **out, CeError *error) {
+    const char *path;
+    if (item->len < 5 || item->items[1]->kind != CE_ATOM_TEXT ||
+        item->items[2]->kind != CE_ATOM_SYMBOL || item->items[3]->kind != CE_ATOM_SYMBOL ||
+        !relative_path(arena,spec,item->items[1]->text,&path))
+        return ce_error(error,item->offset,"table-field-enum requires FILE TABLE COLUMN (enum TYPE) [options]");
+    CeTables bundle;
+    if (!ce_tables_load(arena,path,&bundle,error)) return false;
+    const CeTable *table = ce_tables_find(&bundle,item->items[2]->text);
+    if (!table) return ce_error(error,item->items[2]->offset,"table-field-enum names an unknown table");
+    size_t col_idx = ce_table_column(table,item->items[3]->text);
+    if (col_idx == SIZE_MAX) return ce_error(error,item->items[3]->offset,"table-field-enum names an unknown column");
+    const CeColumn *col = &table->columns[col_idx];
+    if (col->kind != CE_COLUMN_ENUM || !col->nchoices)
+        return ce_error(error,item->items[3]->offset,"table-field-enum requires an Enum column");
+    CeText type_name = {0}, prefix = {0}, count = {0};
+    bool upper = false, seen[4] = {0};
+    for (size_t i = 4; i < item->len; ++i) {
+        const CeAtom *a = item->items[i];
+        if (head(a,"enum")) {
+            if (seen[0] || a->len != 2 || a->items[1]->kind != CE_ATOM_SYMBOL || !ce_table_c_name(a->items[1]->text))
+                return ce_error(error,a->offset,"table-field-enum (enum TYPE) requires one C declaration identifier");
+            seen[0] = true; type_name = a->items[1]->text;
+        } else if (head(a,"prefix")) {
+            if (seen[1] || a->len != 2 || a->items[1]->kind != CE_ATOM_SYMBOL || !c_identifier(a->items[1]->text))
+                return ce_error(error,a->offset,"table-field-enum (prefix P) requires one C identifier");
+            seen[1] = true; prefix = a->items[1]->text;
+        } else if (head(a,"count")) {
+            if (seen[2] || a->len != 2 || a->items[1]->kind != CE_ATOM_SYMBOL || !ce_table_c_name(a->items[1]->text))
+                return ce_error(error,a->offset,"table-field-enum (count C) requires one C declaration identifier");
+            seen[2] = true; count = a->items[1]->text;
+        } else if (head(a,"case")) {
+            if (seen[3] || a->len != 2 || a->items[1]->kind != CE_ATOM_SYMBOL ||
+                (!ce_is(a->items[1]->text,"upper") && !ce_is(a->items[1]->text,"exact")))
+                return ce_error(error,a->offset,"table-field-enum (case upper|exact)");
+            seen[3] = true; upper = ce_is(a->items[1]->text,"upper");
+        } else return ce_error(error,a->offset,"unknown table-field-enum option");
+    }
+    if (!type_name.len) return ce_error(error,item->offset,"table-field-enum requires (enum TYPE)");
+    if (!reserve_declaration(declared,ndeclared,type_name,item->offset,error)) return false;
+    char *buffer = NULL; size_t length = 0; FILE *file = open_memstream(&buffer,&length);
+    if (!file) return ce_error(error,item->offset,"cannot allocate table-field-enum projection");
+    bool ok = true;
+    fprintf(file,"typedef enum {\n");
+    for (size_t i = 0; i < col->nchoices && ok; ++i) {
+        if (i > INT32_MAX) { ok = ce_error(error,item->offset,"C11 enum value must fit int"); break; }
+        CeText ename = c_prefixed_case(arena,prefix,col->choices[i],upper);
+        if (!ce_table_c_name(ename)) {
+            ok = ce_error(error,item->offset,"enum choice %.*s does not produce a C declaration identifier",
+                          (int)col->choices[i].len,col->choices[i].data);
+            break;
+        }
+        if (!reserve_declaration(declared,ndeclared,ename,item->offset,error)) { ok = false; break; }
+        if (count.len && ce_equal(count,ename)) {
+            ok = ce_error(error,item->offset,"enum choice collides with count enumerator"); break;
+        }
+        fprintf(file,"    %.*s = %zu,\n",(int)ename.len,ename.data,i);
+    }
+    if (ok && count.len) {
+        if (col->nchoices > INT32_MAX) ok = ce_error(error,item->offset,"C11 count enumerator must fit int");
+        else ok = reserve_declaration(declared,ndeclared,count,item->offset,error);
+        if (ok) fprintf(file,"    %.*s = %zu\n",(int)count.len,count.data,col->nchoices);
+    }
+    if (ok) fprintf(file,"} %.*s;\n",(int)type_name.len,type_name.data);
+    if (fclose(file)) ok = ce_error(error,item->offset,"cannot finish table-field-enum projection");
+    if (ok) {
+        if (plan) {
+            ce_tables_write(&bundle,plan);
+            fprintf(plan,"(cesta-table-field-enum/1 %.*s %.*s %.*s (Choices",
+                    (int)table->name.len,table->name.data,(int)col->name.len,col->name.data,
+                    (int)type_name.len,type_name.data);
+            for (size_t i = 0; i < col->nchoices; ++i) {
+                CeText ename = c_prefixed_case(arena,prefix,col->choices[i],upper);
+                fprintf(plan," (%.*s %.*s %zu)",(int)col->choices[i].len,col->choices[i].data,
+                        (int)ename.len,ename.data,i);
+            }
+            fputs("))\n",plan);
+        }
+        if (enums) {
+            record_exported_enum(enums,(ExportedEnum){
+                .path=path,.table=table->name,.column=col->name,.id_column={0},
+                .type_name=type_name,.prefix=prefix,.is_field_enum=true,.upper=upper
+            });
+        }
+        *exported = type_name; *out = form(arena,"native",1); (*out)->items[1] = txt(arena,ce_text(arena,buffer,length));
+    }
+    free(buffer); return ok;
+}
+
+static bool emit_accessor_value(CeArena *arena, const CeColumn *col, const CeAtom *cell,
+                                CeText val_prefix, bool val_upper, FILE *file, CeError *error) {
+    if (col->kind == CE_COLUMN_ENUM) {
+        CeText ename = c_prefixed_case(arena,val_prefix,cell->text,val_upper);
+        if (!ce_table_c_name(ename))
+            return ce_error(error,cell->offset,"enum accessor value is not a C declaration identifier");
+        fprintf(file,"%.*s",(int)ename.len,ename.data);
+        return true;
+    }
+    if (col->kind == CE_COLUMN_BOOL) {
+        fputs(ce_is(cell->text,"true") ? "true" : "false",file);
+        return true;
+    }
+    if (col->kind == CE_COLUMN_NAT) {
+        fprintf(file,"UINT64_C(%.*s)",(int)cell->text.len,cell->text.data);
+        return true;
+    }
+    if (col->kind == CE_COLUMN_TEXT) {
+        ce_table_c_cell(cell,col,file);
+        return true;
+    }
+    if (col->kind == CE_COLUMN_IDENTIFIER) {
+        CeText ename = c_prefixed_case(arena,val_prefix,cell->text,val_upper);
+        if (!ce_table_c_name(ename))
+            return ce_error(error,cell->offset,"identifier accessor value is not a C declaration identifier");
+        fprintf(file,"%.*s",(int)ename.len,ename.data);
+        return true;
+    }
+    return ce_error(error,cell->offset,"unsupported accessor value column kind");
+}
+
+/* Export a total static inline lookup mapping a unique key column to a typed value column. */
+static bool table_accessor_export(CeArena *arena, const char *spec, const CeAtom *item, FILE *plan,
+                                  CeText **declared, size_t *ndeclared, CeText **protect, size_t *nprotect,
+                                  const ExportedEnums *enums, bool *need_stdint, bool *need_stdbool,
+                                  CeText *exported, CeAtom **out, CeError *error) {
+    const char *path;
+    if (item->len < 6 || item->items[1]->kind != CE_ATOM_TEXT || item->items[2]->kind != CE_ATOM_SYMBOL ||
+        !relative_path(arena,spec,item->items[1]->text,&path))
+        return ce_error(error,item->offset,"table-accessor requires FILE TABLE (fn NAME) (key COL) (column COL) (default VAL)");
+    CeTables bundle;
+    if (!ce_tables_load(arena,path,&bundle,error)) return false;
+    const CeTable *table = ce_tables_find(&bundle,item->items[2]->text);
+    if (!table) return ce_error(error,item->items[2]->offset,"table-accessor names an unknown table");
+
+    CeText fn_name = {0}, key_type = {0}, ret_type = {0}, val_prefix = {0}, key_prefix = {0};
+    size_t key_col = SIZE_MAX, val_col = SIZE_MAX;
+    const CeAtom *def_val = NULL;
+    bool val_upper = false, key_upper = false, has_prefix = false, has_case = false;
+    bool has_key_prefix = false, has_key_case = false;
+    size_t *where = ce_alloc(arena,item->len*sizeof(*where));
+    const CeAtom **wvals = ce_alloc(arena,item->len*sizeof(*wvals)); size_t nwhere = 0;
+    bool seen[10] = {0};
+    for (size_t i = 3; i < item->len; ++i) {
+        const CeAtom *a = item->items[i];
+        if (head(a,"fn")) {
+            if (seen[0] || a->len != 2 || a->items[1]->kind != CE_ATOM_SYMBOL || !ce_table_c_name(a->items[1]->text))
+                return ce_error(error,a->offset,"table-accessor (fn NAME) requires one C declaration identifier");
+            seen[0] = true; fn_name = a->items[1]->text;
+        } else if (head(a,"key")) {
+            if (seen[1] || a->len != 2 || a->items[1]->kind != CE_ATOM_SYMBOL)
+                return ce_error(error,a->offset,"table-accessor (key COL) requires one column name");
+            key_col = ce_table_column(table,a->items[1]->text);
+            if (key_col == SIZE_MAX) return ce_error(error,a->offset,"table-accessor key names an unknown column");
+            seen[1] = true;
+        } else if (head(a,"column")) {
+            if (seen[2] || a->len != 2 || a->items[1]->kind != CE_ATOM_SYMBOL)
+                return ce_error(error,a->offset,"table-accessor (column COL) requires one column name");
+            val_col = ce_table_column(table,a->items[1]->text);
+            if (val_col == SIZE_MAX) return ce_error(error,a->offset,"table-accessor column names an unknown column");
+            seen[2] = true;
+        } else if (head(a,"default")) {
+            if (seen[3] || a->len != 2 || a->items[1]->kind == CE_ATOM_LIST)
+                return ce_error(error,a->offset,"table-accessor (default VAL) requires one scalar value");
+            seen[3] = true; def_val = a->items[1];
+        } else if (head(a,"key-type")) {
+            if (seen[4] || a->len != 2 || a->items[1]->kind != CE_ATOM_SYMBOL || !c_identifier(a->items[1]->text))
+                return ce_error(error,a->offset,"table-accessor (key-type T) requires one C type identifier");
+            seen[4] = true; key_type = a->items[1]->text;
+        } else if (head(a,"return")) {
+            if (seen[5] || a->len != 2 || a->items[1]->kind != CE_ATOM_SYMBOL || !c_identifier(a->items[1]->text))
+                return ce_error(error,a->offset,"table-accessor (return T) requires one C type identifier");
+            seen[5] = true; ret_type = a->items[1]->text;
+        } else if (head(a,"prefix")) {
+            if (seen[6] || a->len != 2 || a->items[1]->kind != CE_ATOM_SYMBOL || !c_identifier(a->items[1]->text))
+                return ce_error(error,a->offset,"table-accessor (prefix P) requires one C identifier");
+            seen[6] = true; val_prefix = a->items[1]->text; has_prefix = true;
+        } else if (head(a,"case")) {
+            if (seen[7] || a->len != 2 || a->items[1]->kind != CE_ATOM_SYMBOL ||
+                (!ce_is(a->items[1]->text,"upper") && !ce_is(a->items[1]->text,"exact")))
+                return ce_error(error,a->offset,"table-accessor (case upper|exact)");
+            seen[7] = true; val_upper = ce_is(a->items[1]->text,"upper"); has_case = true;
+        } else if (head(a,"key-prefix")) {
+            if (seen[8] || a->len != 2 || a->items[1]->kind != CE_ATOM_SYMBOL || !c_identifier(a->items[1]->text))
+                return ce_error(error,a->offset,"table-accessor (key-prefix P) requires one C identifier");
+            seen[8] = true; key_prefix = a->items[1]->text; has_key_prefix = true;
+        } else if (head(a,"key-case")) {
+            if (seen[9] || a->len != 2 || a->items[1]->kind != CE_ATOM_SYMBOL ||
+                (!ce_is(a->items[1]->text,"upper") && !ce_is(a->items[1]->text,"exact")))
+                return ce_error(error,a->offset,"table-accessor (key-case upper|exact)");
+            seen[9] = true; key_upper = ce_is(a->items[1]->text,"upper"); has_key_case = true;
+        } else if (head(a,"where")) {
+            if (a->len != 3 || a->items[1]->kind != CE_ATOM_SYMBOL)
+                return ce_error(error,a->offset,"filter is (where COLUMN VALUE)");
+            where[nwhere] = ce_table_column(table,a->items[1]->text); wvals[nwhere] = a->items[2];
+            if (where[nwhere] == SIZE_MAX || a->items[2]->kind == CE_ATOM_LIST)
+                return ce_error(error,a->offset,"filter names an unknown column or nonscalar value");
+            if (!ce_table_cell_type(&bundle,&table->columns[where[nwhere]],wvals[nwhere],error)) return false;
+            ++nwhere;
+        } else return ce_error(error,a->offset,"unknown table-accessor option");
+    }
+    if (!fn_name.len || key_col == SIZE_MAX || val_col == SIZE_MAX || !def_val)
+        return ce_error(error,item->offset,"table-accessor requires (fn NAME) (key COL) (column COL) (default VAL)");
+    if (!ce_table_cell_type(&bundle,&table->columns[val_col],def_val,error)) return false;
+
+    /* Resolve key column (following Ref chain to target scalar column if needed). */
+    const CeColumn *kcol_orig = &table->columns[key_col], *kcol = kcol_orig;
+    CeText ktable_name = table->name, kcol_name = kcol_orig->name;
+    for (size_t hops = 0; kcol->kind == CE_COLUMN_REF; ++hops) {
+        if (hops > bundle.len) return ce_error(error,item->offset,"cyclic Ref key column");
+        const CeTable *t = ce_tables_find(&bundle,kcol->target);
+        size_t c = t ? ce_table_column(t,kcol->target_column) : SIZE_MAX;
+        if (!t || c == SIZE_MAX) return ce_error(error,item->offset,"broken Ref key column");
+        kcol = &t->columns[c]; ktable_name = t->name; kcol_name = kcol->name;
+    }
+    if (kcol->kind != CE_COLUMN_IDENTIFIER && kcol->kind != CE_COLUMN_NAT && kcol->kind != CE_COLUMN_ENUM)
+        return ce_error(error,item->offset,"table-accessor key must be Identifier, Nat, or Enum");
+    if (kcol->kind == CE_COLUMN_NAT && (has_key_prefix || has_key_case))
+        return ce_error(error,item->offset,"table-accessor (key-prefix)/(key-case) apply only to Enum or Identifier keys");
+    if (enums && kcol->kind != CE_COLUMN_NAT) {
+        const ExportedEnum *ke = find_exported_enum(enums,path,ktable_name,kcol_name,kcol->kind == CE_COLUMN_ENUM);
+        if (ke) {
+            if (!key_type.len) key_type = ke->type_name;
+            if (!has_key_prefix) key_prefix = ke->prefix;
+            if (!has_key_case) key_upper = ke->upper;
+        }
+    }
+    if (!key_type.len) {
+        if (kcol->kind == CE_COLUMN_NAT) { key_type = ce_cstr(arena,"uint64_t"); *need_stdint = true; }
+        else return ce_error(error,item->offset,"table-accessor requires (key-type T) or a prior enum export for the key column");
+    } else if (ce_is(key_type,"uint64_t") || ce_is(key_type,"int64_t") || ce_is(key_type,"uint32_t") || ce_is(key_type,"int32_t")) {
+        *need_stdint = true;
+    }
+
+    /* Resolve value column (following Ref chain to target scalar column if needed). */
+    const CeColumn *vcol_orig = &table->columns[val_col], *vcol = vcol_orig;
+    CeText vtable_name = table->name, vcol_name = vcol_orig->name;
+    if (vcol_orig->kind == CE_COLUMN_REF) {
+        const CeTable *t = ce_tables_find(&bundle,vcol_orig->target);
+        size_t c = t ? ce_table_column(t,vcol_orig->target_column) : SIZE_MAX;
+        if (!t || c == SIZE_MAX) return ce_error(error,item->offset,"broken Ref value column");
+        bool found_def = false;
+        for (size_t r = 0; r < t->nrows; ++r) {
+            const CeAtom *cell = t->rows[r]->items[c+1];
+            if (cell->kind == def_val->kind && ce_equal(cell->text,def_val->text)) { found_def = true; break; }
+        }
+        if (!found_def) return ce_error(error,def_val->offset,"table-accessor default does not exist in referenced table");
+    }
+    for (size_t hops = 0; vcol->kind == CE_COLUMN_REF; ++hops) {
+        if (hops > bundle.len) return ce_error(error,item->offset,"cyclic Ref value column");
+        const CeTable *t = ce_tables_find(&bundle,vcol->target);
+        size_t c = t ? ce_table_column(t,vcol->target_column) : SIZE_MAX;
+        if (!t || c == SIZE_MAX) return ce_error(error,item->offset,"broken Ref value column");
+        vcol = &t->columns[c]; vtable_name = t->name; vcol_name = vcol->name;
+    }
+    if (vcol->kind != CE_COLUMN_ENUM && vcol->kind != CE_COLUMN_IDENTIFIER && (has_prefix || has_case))
+        return ce_error(error,item->offset,"table-accessor (prefix)/(case) apply only to Enum or Identifier value columns");
+    if (enums && (vcol->kind == CE_COLUMN_ENUM || vcol->kind == CE_COLUMN_IDENTIFIER)) {
+        const ExportedEnum *ve = find_exported_enum(enums,path,vtable_name,vcol_name,vcol->kind == CE_COLUMN_ENUM);
+        if (ve) {
+            if (!ret_type.len) ret_type = ve->type_name;
+            if (!has_prefix) val_prefix = ve->prefix;
+            if (!has_case) val_upper = ve->upper;
+        }
+    }
+    bool ret_is_cstr = false;
+    if (!ret_type.len) {
+        if (vcol->kind == CE_COLUMN_BOOL) { ret_type = ce_cstr(arena,"bool"); *need_stdbool = true; }
+        else if (vcol->kind == CE_COLUMN_NAT) { ret_type = ce_cstr(arena,"uint64_t"); *need_stdint = true; }
+        else if (vcol->kind == CE_COLUMN_TEXT) { ret_is_cstr = true; }
+        else return ce_error(error,item->offset,"table-accessor requires (return T) or a prior enum export for the value column");
+    } else {
+        if (vcol->kind == CE_COLUMN_TEXT)
+            return ce_error(error,item->offset,"table-accessor on a Text column always returns const char *");
+        if (ce_is(ret_type,"bool")) *need_stdbool = true;
+        if (ce_is(ret_type,"uint64_t") || ce_is(ret_type,"int64_t") || ce_is(ret_type,"uint32_t") || ce_is(ret_type,"int32_t"))
+            *need_stdint = true;
+    }
+    if (vcol->kind == CE_COLUMN_NAT) *need_stdint = true;
+    if (vcol->kind == CE_COLUMN_BOOL) *need_stdbool = true;
+
+    /* Filter rows and check key uniqueness across selected rows. */
+    CeTable selected = *table;
+    selected.rows = ce_alloc(arena,(table->nrows+1)*sizeof(*selected.rows)); selected.nrows = 0;
+    for (size_t r = 0; r < table->nrows; ++r) {
+        bool match = true;
+        for (size_t w = 0; w < nwhere; ++w) {
+            const CeAtom *cell = table->rows[r]->items[where[w]+1];
+            match &= cell->kind == wvals[w]->kind && ce_equal(cell->text,wvals[w]->text);
+        }
+        if (match) selected.rows[selected.nrows++] = table->rows[r];
+    }
+    CeText *rendered_keys = ce_alloc(arena,(selected.nrows+1)*sizeof(*rendered_keys));
+    for (size_t r = 0; r < selected.nrows; ++r) {
+        const CeAtom *kcell = selected.rows[r]->items[key_col+1];
+        if (kcol->kind == CE_COLUMN_NAT) rendered_keys[r] = kcell->text;
+        else {
+            rendered_keys[r] = c_prefixed_case(arena,key_prefix,kcell->text,key_upper);
+            if (!ce_table_c_name(rendered_keys[r]))
+                return ce_error(error,kcell->offset,"table-accessor key is not a C declaration identifier");
+        }
+        for (size_t k = 0; k < r; ++k) {
+            if (ce_equal(selected.rows[k]->items[key_col+1]->text,kcell->text) ||
+                ce_equal(rendered_keys[k],rendered_keys[r]))
+                return ce_error(error,kcell->offset,"table-accessor key repeats across selected rows");
+        }
+    }
+    if (!reserve_declaration(declared,ndeclared,fn_name,item->offset,error)) return false;
+
+    /* Pick a hygienic parameter name that cannot shadow any case/value identifier. */
+    char param[64]; unsigned pord = 0; bool clash;
+    do {
+        if (!pord) snprintf(param,sizeof(param),"cesta_key");
+        else snprintf(param,sizeof(param),"cesta_key_%u",pord);
+        ++pord; clash = false;
+        CeText pt = ce_cstr(arena,param);
+        clash |= ce_equal(pt,fn_name) || ce_equal(pt,key_type) || (!ret_is_cstr && ce_equal(pt,ret_type));
+        for (size_t r = 0; r < selected.nrows && !clash; ++r) {
+            const CeAtom *vc = selected.rows[r]->items[val_col+1];
+            if (kcol->kind != CE_COLUMN_NAT) clash |= ce_equal(pt,rendered_keys[r]);
+            if (vcol->kind == CE_COLUMN_ENUM || vcol->kind == CE_COLUMN_IDENTIFIER)
+                clash |= ce_equal(pt,c_prefixed_case(arena,val_prefix,vc->text,val_upper));
+        }
+        if (!clash && (vcol->kind == CE_COLUMN_ENUM || vcol->kind == CE_COLUMN_IDENTIFIER))
+            clash |= ce_equal(pt,c_prefixed_case(arena,val_prefix,def_val->text,val_upper));
+    } while (clash);
+    if (protect && nprotect) push_unique(protect,nprotect,ce_cstr(arena,param));
+
+    char *buffer = NULL; size_t length = 0; FILE *file = open_memstream(&buffer,&length);
+    if (!file) return ce_error(error,item->offset,"cannot allocate table-accessor projection");
+    bool ok = true;
+    if (ret_is_cstr)
+        fprintf(file,"static inline const char *%.*s(%.*s %s) {\n    switch (%s) {\n",
+                (int)fn_name.len,fn_name.data,(int)key_type.len,key_type.data,param,param);
+    else
+        fprintf(file,"static inline %.*s %.*s(%.*s %s) {\n    switch (%s) {\n",
+                (int)ret_type.len,ret_type.data,(int)fn_name.len,fn_name.data,
+                (int)key_type.len,key_type.data,param,param);
+    for (size_t r = 0; r < selected.nrows && ok; ++r) {
+        const CeAtom *vcell = selected.rows[r]->items[val_col+1];
+        fputs("    case ",file);
+        if (kcol->kind == CE_COLUMN_NAT) {
+            fprintf(file,"UINT64_C(%.*s)",(int)rendered_keys[r].len,rendered_keys[r].data);
+            *need_stdint = true;
+        } else {
+            fprintf(file,"%.*s",(int)rendered_keys[r].len,rendered_keys[r].data);
+        }
+        fputs(": return ",file);
+        ok = emit_accessor_value(arena,vcol,vcell,val_prefix,val_upper,file,error);
+        if (ok) fputs(";\n",file);
+    }
+    if (ok) {
+        fputs("    default: return ",file);
+        ok = emit_accessor_value(arena,vcol,def_val,val_prefix,val_upper,file,error);
+        if (ok) fputs(";\n    }\n}\n",file);
+    }
+    if (fclose(file)) ok = ce_error(error,item->offset,"cannot finish table-accessor projection");
+    if (ok) {
+        if (plan) {
+            ce_tables_write(&bundle,plan);
+            fprintf(plan,"(cesta-table-accessor/1 %.*s %.*s (Key %.*s) (Column %.*s) (Default ",
+                    (int)fn_name.len,fn_name.data,(int)table->name.len,table->name.data,
+                    (int)kcol_orig->name.len,kcol_orig->name.data,(int)vcol_orig->name.len,vcol_orig->name.data);
+            ce_atom_write(def_val,plan);
+            fputs(") (Rows",plan);
+            for (size_t r = 0; r < selected.nrows; ++r) {
+                fputs(" (",plan); ce_atom_write(selected.rows[r]->items[key_col+1],plan);
+                fputc(' ',plan); ce_atom_write(selected.rows[r]->items[val_col+1],plan); fputc(')',plan);
+            }
+            fputs("))\n",plan);
+        }
+        *exported = fn_name; *out = form(arena,"native",1); (*out)->items[1] = txt(arena,ce_text(arena,buffer,length));
     }
     free(buffer); return ok;
 }
@@ -386,7 +805,9 @@ bool ce_export_header(const CeGrammar *g, CeArena *arena, const char *spec, FILE
     CeMacros *macros = ce_macros_new(g,NULL,error); size_t begin = 0;
     CeText *protect = NULL, *builtins = NULL, *exported = NULL;
     CeText *declared = NULL; size_t ndeclared = 0;
-    size_t nprotect = 0, nbuiltins = 0, nexported = 0; bool ok = macros != NULL, theory = false, table_rows = false;
+    ExportedEnums enums = {0};
+    size_t nprotect = 0, nbuiltins = 0, nexported = 0;
+    bool ok = macros != NULL, theory = false, need_stdint = false, need_stdbool = false;
     for (size_t i = 1; i < manifest->len && ok; ++i) {
         const CeAtom *item = manifest->items[i];
         if (head(item,"header")) {
@@ -470,10 +891,18 @@ bool ce_export_header(const CeGrammar *g, CeArena *arena, const char *spec, FILE
             if (plan) { ce_atom_write(table.generic,plan); fputc('\n',plan); }
             CeAtom *spacer = form(arena,"native",1); spacer->items[1] = txt(arena,ce_cstr(arena,""));
             push(&entries,spacer); push(&entries,block);
-        } else if (head(item,"table-enum") || head(item,"table-names") || head(item,"table-rows")) {
+        } else if (head(item,"table-enum") || head(item,"table-names") || head(item,"table-rows") ||
+                   head(item,"table-field-enum") || head(item,"table-accessor")) {
             CeText name = {0}; CeAtom *block = NULL;
-            if (!(ok = table_export(arena,spec,item,plan,&declared,&ndeclared,&name,&block,error))) break;
-            table_rows |= head(item,"table-rows");
+            if (head(item,"table-field-enum"))
+                ok = table_field_enum_export(arena,spec,item,plan,&declared,&ndeclared,&enums,&name,&block,error);
+            else if (head(item,"table-accessor"))
+                ok = table_accessor_export(arena,spec,item,plan,&declared,&ndeclared,&protect,&nprotect,&enums,&need_stdint,&need_stdbool,&name,&block,error);
+            else {
+                ok = table_export(arena,spec,item,plan,&declared,&ndeclared,&enums,&name,&block,error);
+                need_stdint |= head(item,"table-rows");
+            }
+            if (!ok) break;
             for (size_t j = 0; j < nexported; ++j)
                 if (ce_equal(exported[j],name)) { ok = ce_error(error,item->offset,"duplicate exported name"); break; }
             if (!ok) break;
@@ -494,10 +923,11 @@ bool ce_export_header(const CeGrammar *g, CeArena *arena, const char *spec, FILE
         CeText name = guard ? guard->text : (CeText){0};
         if (ok) fprintf(text,"#ifndef %.*s\n#define %.*s 1\n",(int)name.len,name.data,(int)name.len,name.data);
         if (ok && includes.len) fputc('\n',text);
-        bool has_stdint = false;
+        bool has_stdint = false, has_stdbool = false;
         for (size_t i = 0; ok && i < includes.len; ++i) {
             const CeAtom *value = includes.items[i]->len == 2 ? includes.items[i]->items[1] : NULL;
             has_stdint |= value && value->kind == CE_ATOM_SYMBOL && ce_is(value->text,"<stdint.h>");
+            has_stdbool |= value && value->kind == CE_ATOM_SYMBOL && ce_is(value->text,"<stdbool.h>");
             if (value && value->kind == CE_ATOM_TEXT && !memchr(value->text.data,'"',value->text.len) &&
                 !memchr(value->text.data,'\\',value->text.len) && !memchr(value->text.data,'\n',value->text.len))
                 fprintf(text,"#include \"%.*s\"\n",(int)value->text.len,value->text.data);
@@ -506,7 +936,11 @@ bool ce_export_header(const CeGrammar *g, CeArena *arena, const char *spec, FILE
                 fprintf(text,"#include %.*s\n",(int)value->text.len,value->text.data);
             else ok = ce_error(error,includes.items[i]->offset,"include requires <header> or \"header\"");
         }
-        if (ok && table_rows && !has_stdint) fputs("\n#include <stdint.h>\n",text);
+        if (ok && ((need_stdint && !has_stdint) || (need_stdbool && !has_stdbool))) {
+            fputc('\n',text);
+            if (need_stdint && !has_stdint) fputs("#include <stdint.h>\n",text);
+            if (need_stdbool && !has_stdbool) fputs("#include <stdbool.h>\n",text);
+        }
         if (ok) {
             fputs("\n#if ",text);
             for (size_t i = 0; i < nexported; ++i)
@@ -569,7 +1003,7 @@ bool ce_export_header(const CeGrammar *g, CeArena *arena, const char *spec, FILE
         }
         free(body.items);
     }
-    free(includes.items); free(entries.items); free(protect); free(builtins); free(exported); free(declared);
+    free(includes.items); free(entries.items); free(protect); free(builtins); free(exported); free(declared); free(enums.items);
     ce_macros_free(macros); return ok;
 }
 

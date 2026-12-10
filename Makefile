@@ -784,6 +784,12 @@ endif
 CPPFLAGS = -Isrc -I. -Iexperiments/gslt2parse_foundation/native $(BRIDGE_CFLAGS) $(PY_CFLAGS) $(GMP_CFLAGS) $(LIB_PROLOG_CFLAGS) $(HTTP_CFLAGS) $(DURABLE_CFLAGS) $(PROVENANCE_CPPFLAGS) $(PRIME_RECEIPT_INDEX_CPPFLAGS) $(PRIME_NEED_HEAP_INDEX_CPPFLAGS) $(PRIME_NEED_CLOSURE_CAPTURE_CPPFLAGS) $(PRIME_EVAL_STACK_CPPFLAGS) $(PROC_FORK_SPAWN_CPPFLAGS) $(CHECKED_EXECUTION_CPPFLAGS) -include $(BUILD_CONFIG_HEADER)
 CPPFLAGS += $(PREPARED_RULEC_CPPFLAGS)
 CFLAGS = -O3 -Wall -Werror -std=c11 -pthread
+
+CESTA_CHECKER ?= $(CESTA)
+.PHONY: check-cesta check-cesta-space
+check-cesta: check-cesta-space check-tcalc-guest-abi
+check-cesta-space: $(CESTA_CHECKER) $(BUILD_CONFIG_HEADER)
+	python3 -B tests/support/check_cesta_space_contracts.py --cesta "$(CESTA_CHECKER)" --cc "$(CESTA_NATIVE_CC)" -- $(CPPFLAGS) $(CFLAGS)
 DEPFLAGS = -MMD -MP
 # Libraries a binary does not use are not recorded as its dependencies, with
 # either compiler (some distributions' gcc passes this by default).
@@ -25978,6 +25984,20 @@ test-rulec-memo: $(RULEC_BIN)
 		exit 1; \
 	fi
 
+.PHONY: test-rulec-scoped-source
+test-rulec-scoped-source: $(RULEC_BIN) $(BUILD_CONFIG_HEADER) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
+	@set -eu; \
+	mkdir -p "$(BOOTSTRAP_TMPDIR)"; \
+	work=$$(mktemp -d "$(BOOTSTRAP_TMPDIR)/rulec-scoped-source.XXXXXX"); \
+	trap 'rm -rf "$$work"' EXIT INT TERM; \
+	"$(RULEC_BIN)" --tcalc-paper tests/rulec/returns/scoped_space.tcalc \
+		--emit "$$work/scoped_space.c" --emit-h "$$work/scoped_space.h"; \
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I"$$work" -o "$$work/check" \
+		tests/rulec/returns/check_scoped_space.c "$$work/scoped_space.c" \
+		$(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS); \
+	"$$work/check"
+test-all: test-rulec-scoped-source
+
 ifeq ($(ENABLE_PREPARED_RULEC),1)
 test-rulec-prepared-worker: $(BIN) $(RULEC_BIN)
 	@set -eu; \
@@ -28305,7 +28325,7 @@ test-petta-semantics: test-petta-type-policy
 # evaluator, under both profiles.
 PETTA_PARTIAL_EVIDENCE_FIXTURES = type_partial_dispatch_routes \
 	type_partial_evidence_invisible type_partial_head_forms \
-	type_partial_evidence_spaces
+	type_partial_evidence_spaces type_partial_evidence_equation_copies
 PETTA_PARTIAL_EVIDENCE_MODULES = type_partial_evidence_module \
 	type_partial_evidence_module_as
 .PHONY: test-petta-partial-evidence

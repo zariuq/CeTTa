@@ -1,0 +1,17 @@
+true
+true
+true
+true
+false
+false
+stone
+stone
+((cache_hit 1) (cache_miss 1))
+true
+true
+true
+(Observed (first second) (first second))
+(Observed (first second) (first second))
+(a z)
+(a z)
+((cache_hit 1) (cache_miss 1))

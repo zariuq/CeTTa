@@ -87,6 +87,16 @@ typedef struct {
     unsigned presumed_line;
 } CePPOrigin;
 typedef struct { const char *file; bool system; } CePPDependency;
+enum { CE_MACRO_READ_EXPANDED = 1, CE_MACRO_READ_TESTED = 2, CE_MACRO_READ_IF_UNDEF = 4 };
+typedef struct {
+    CeText name;
+    unsigned kinds;             /* bitmask of CE_MACRO_READ_* */
+    bool defined;               /* true if observed defined at least once */
+    const char *definition_file;
+    unsigned definition_line;
+    const char *first_file;     /* first site that read or tested the macro */
+    unsigned first_line;
+} CePPMacroRead;
 typedef struct {
     CeArena arena;                    /* owns the text, the origins and their names */
     CeText text;
@@ -96,6 +106,8 @@ typedef struct {
     bool clang;                       /* the compiler's dialect */
     CePPDependency *dependencies;      /* actually read files, including empty headers */
     size_t ndependencies;
+    CePPMacroRead *macro_reads;        /* sorted exact phase-4 macro reads and tests */
+    size_t nmacro_reads;
 } CePPResult;
 
 /* Translation phase 4 as the configured compiler performs it: argv holds the

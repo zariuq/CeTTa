@@ -77,6 +77,12 @@ bool space_alias_head_has_rules(Space *s, SymbolId head,
 bool space_alias_collect_symbol_class(Space *s, SymbolId head,
                                       SymbolId **out_syms, size_t *out_count);
 
+/* All literal heads in this symbol-only alias selection, including HEAD.
+ * Zero declines a precise footprint; it does not mean an empty selection.
+ * The caller must track wildcard rules and changes to the alias graph. */
+uint32_t space_alias_symbol_head_dependencies(
+    Space *s, SymbolId head, SymbolId *out, uint32_t capacity);
+
 /* Visit each non-trivial equivalence class of symbols in `s` (size >= 2)
  * outside any space maintenance lock.  Returns false only if `visitor` aborts
  * early by returning false. */

@@ -14,6 +14,7 @@ typedef struct {
     Arena storage;
     Atom *source;
     SpaceHeadSnapshot snapshot;
+    bool plain_prefix;
     _Atomic bool scalar_projections;
     CettaCount candidates,lent;
 } InputView;
@@ -26,11 +27,20 @@ void cetta_source_input_view_release_v1(void *raw) {
     arena_free(&view->storage);free(view);
 }
 
+static bool input_view_retain(InputView *view) {
+    size_t refs = atomic_load_explicit(&view->references, memory_order_relaxed);
+    while (refs && refs != SIZE_MAX) {
+        if (atomic_compare_exchange_weak_explicit(&view->references, &refs, refs + 1u,
+                memory_order_relaxed, memory_order_relaxed))
+            return true;
+    }
+    return false;
+}
+
 static void retain_input(const void *resource, void *receiver) {
     InputView *view = (InputView *)resource;
-    if (atomic_load_explicit(&view->references, memory_order_relaxed) == SIZE_MAX) return;
-    atomic_fetch_add_explicit(&view->references, 1u, memory_order_relaxed);
-    *(InputView **)receiver = view;
+    if (input_view_retain(view))
+        *(InputView **)receiver = view;
 }
 
 void *cetta_source_input_view_retain_v1(CettaLibraryContext *ctx, Atom *owner) {
@@ -66,12 +76,47 @@ static bool read_scalar(const Atom *atom, CettaSourceScalarV1 *value) {
     return false;
 }
 
+static bool input_snapshot_capture(InputView *view, Space *space) {
+    CETTA_SCOPED_SPACE_OBSERVE(read, space);
+    if (!space_head_snapshot_init(space, &view->snapshot))
+        return false;
+    view->plain_prefix = space_head_snapshot_prefix_intact(&view->snapshot);
+    return true;
+}
+
+static bool input_snapshot_live_exact(const SpaceHeadSnapshot *snapshot) {
+    CETTA_SCOPED_SPACE_OBSERVE(read, snapshot->cursor.space);
+    return space_head_snapshot_prefix_intact(snapshot) &&
+           space_contains_only_exact_atoms(snapshot->cursor.space) &&
+           space_head_snapshot_prefix_intact(snapshot);
+}
+
+static bool input_snapshot_held_exact(const SpaceHeadSnapshot *snapshot) {
+    SpaceOccurrenceCursor cursor;
+    /* A head snapshot keeps its full cursor at the start. Copy that
+     * position because rewinding a detached prefix is a different read. */
+    if (!space_occurrence_cursor_clone(&snapshot->cursor, &cursor))
+        return false;
+    SpaceOccurrenceCursorStep step;
+    Atom *atom = NULL;
+    do {
+        step = space_occurrence_cursor_next(&cursor, NULL, &atom);
+    } while (step == SPACE_OCCURRENCE_CURSOR_ITEM && atom &&
+             space_atom_is_exact_indexable(atom));
+    space_occurrence_cursor_release(&cursor);
+    return step == SPACE_OCCURRENCE_CURSOR_END;
+}
+
 static bool projection_supported(InputView *view) {
-    if (atomic_load_explicit(&view->scalar_projections, memory_order_acquire)) return true;
+    if (!view || !view->plain_prefix)
+        return false;
+    if (atomic_load_explicit(&view->scalar_projections, memory_order_acquire))
+        return true;
+    /* A live exact prefix proves the held one exact. After a replacement or
+     * an inexact append, consult the existing pin for a cold admission. */
     const SpaceHeadSnapshot *snapshot = &view->snapshot;
-    if (!space_head_snapshot_prefix_intact(snapshot) ||
-        !space_contains_only_exact_atoms(snapshot->cursor.space) ||
-        !space_head_snapshot_prefix_intact(snapshot)) return false;
+    if (!input_snapshot_live_exact(snapshot) && !input_snapshot_held_exact(snapshot))
+        return false;
     atomic_store_explicit(&view->scalar_projections, true, memory_order_release);
     return true;
 }
@@ -143,6 +188,8 @@ static bool visit_input_suffix(void *raw, CettaSourcePrefixV2 before,
 typedef struct {
     Arena arena;
     SpaceMatchProjectionCursor *cursor;
+    InputView *view;
+    CettaSourceExecutionStatusV1 terminal;
 } InputProjection;
 
 static void close_projection(void *raw) {
@@ -150,6 +197,7 @@ static void close_projection(void *raw) {
     if (!projection) return;
     space_match_projection_free(projection->cursor);
     arena_free(&projection->arena);
+    cetta_source_input_view_release_v1(projection->view);
     free(projection);
 }
 
@@ -158,18 +206,26 @@ static VarId projection_var(uint32_t slot) { return var_id_from_base((uint64_t)s
 static void *open_projection_from(void *raw, const CettaSourcePrefixV2 *before,
     const CettaSourcePatternV1 *patterns, size_t count, const uint32_t *variables, size_t width) {
     InputView *view = raw;
-    if (!projection_supported(view) || !count ||
+    if (!view || !count ||
         count > SIZE_MAX / sizeof(Atom *) || width > SIZE_MAX / sizeof(VarId))
         return NULL;
+    if (before && !space_match_projection_extends(&view->snapshot, matcher_prefix(*before)))
+        return NULL;
+    if (!projection_supported(view)) return NULL;
     InputProjection *projection = calloc(1u, sizeof(*projection));
     if (!projection) return NULL;
+    if (!input_view_retain(view)) {
+        free(projection);
+        return NULL;
+    }
+    projection->view = view;
     Arena *arena = &projection->arena;
     arena_init(arena);
     Atom **queries = arena_alloc(arena, count * sizeof(*queries));
     VarId *fields = width ? arena_alloc(arena, width * sizeof(*fields)) : NULL;
     for (size_t i = 0u; i < width; ++i) fields[i] = projection_var(variables[i]);
     Space *space = view->snapshot.cursor.space;
-    bool indexed = space_head_snapshot_prefix_intact(&view->snapshot);
+    bool indexed = !before && space_head_snapshot_prefix_intact(&view->snapshot);
     SymbolId spelling = symbol_intern_cstr(g_symbols, "input-field");
     for (size_t i = 0u; i < count; ++i) {
         const CettaSourcePatternV1 *pattern = &patterns[i];
@@ -186,8 +242,11 @@ static void *open_projection_from(void *raw, const CettaSourcePrefixV2 *before,
             else goto failed;
         }
         queries[i] = atom_expr(arena, parts, pattern->width + 1u);
-        if (indexed && !before)
-            space_path_index_prepare_projection(space, pattern->columns, pattern->column_count);
+        if (indexed) {
+            CETTA_SCOPED_SPACE_OBSERVE(read, space);
+            if (space_head_snapshot_prefix_intact(&view->snapshot))
+                space_path_index_prepare_projection(space, pattern->columns, pattern->column_count);
+        }
     }
     projection->cursor = before
         ? space_match_projection_open_delta(&view->snapshot, matcher_prefix(*before),
@@ -213,15 +272,22 @@ typedef struct {
     CettaSourceBindingV1 visit;
     void *receiver;
     CettaSourceWitnessV2 witnesses;
+    bool unsupported_scalar;
 } ProjectionVisit;
 
 static bool visit_projection_values(Atom *const *atoms, size_t count,
     const CettaIndex *occurrences, size_t reads, void *raw) {
     ProjectionVisit *visitor = raw;
     CettaSourceScalarV1 values[UINT8_MAX];
-    if (count > UINT8_MAX) return false;
+    if (count > UINT8_MAX) {
+        visitor->unsupported_scalar = true;
+        return false;
+    }
     for (size_t i = 0u; i < count; ++i)
-        if (!read_scalar(atoms[i], &values[i])) return false;
+        if (!read_scalar(atoms[i], &values[i])) {
+            visitor->unsupported_scalar = true;
+            return false;
+        }
     return visitor->witnesses
         ? visitor->witnesses(visitor->receiver, values, count, occurrences, reads)
         : visitor->visit(visitor->receiver, values, count);
@@ -231,30 +297,51 @@ static bool visit_projection(Atom *const *atoms, size_t count, void *raw) {
     return visit_projection_values(atoms, count, NULL, 0u, raw);
 }
 
-static CettaSourceExecutionStatusV1 projection_status(SpaceMatchProjectionStatus status) {
+static CettaSourceExecutionStatusV1 finish_projection(InputProjection *projection,
+    SpaceMatchProjectionStatus status, bool unsupported_scalar) {
     switch (status) {
     case SPACE_MATCH_PROJECTION_PAUSED: return CETTA_SOURCE_PAUSED_V1;
-    case SPACE_MATCH_PROJECTION_DONE: return CETTA_SOURCE_DONE_V1;
-    case SPACE_MATCH_PROJECTION_DECLINED: return CETTA_SOURCE_DECLINED_V1;
-    case SPACE_MATCH_PROJECTION_STOPPED: return CETTA_SOURCE_UNAVAILABLE_V1;
+    case SPACE_MATCH_PROJECTION_DONE:
+        projection->terminal = CETTA_SOURCE_DONE_V1;
+        break;
+    case SPACE_MATCH_PROJECTION_DECLINED:
+        projection->terminal = CETTA_SOURCE_DECLINED_V1;
+        break;
+    case SPACE_MATCH_PROJECTION_STOPPED:
+        projection->terminal = unsupported_scalar ? CETTA_SOURCE_DECLINED_V1
+                                                 : CETTA_SOURCE_UNAVAILABLE_V1;
+        break;
+    default:
+        projection->terminal = CETTA_SOURCE_UNAVAILABLE_V1;
+        break;
     }
-    return CETTA_SOURCE_UNAVAILABLE_V1;
+    /* Only the suspended matcher needs its frontier and posting pins.
+     * The capture still owns the bytes lent to this invocation. */
+    space_match_projection_free(projection->cursor);
+    projection->cursor = NULL;
+    return projection->terminal;
 }
 
 static CettaSourceExecutionStatusV1 advance_projection(void *raw, uint64_t budget,
     CettaSourceBindingV1 visit, void *receiver, uint64_t *used) {
     InputProjection *projection = raw;
+    if (used) *used = 0u;
+    if (!projection->cursor) return projection->terminal;
     ProjectionVisit callback = {.visit = visit, .receiver = receiver};
-    return projection_status(space_match_projection_advance(projection->cursor, budget,
-        visit_projection, &callback, used));
+    SpaceMatchProjectionStatus status = space_match_projection_advance(projection->cursor,
+        budget, visit_projection, &callback, used);
+    return finish_projection(projection, status, callback.unsupported_scalar);
 }
 
 static CettaSourceExecutionStatusV1 advance_witnesses(void *raw, uint64_t budget,
     CettaSourceWitnessV2 visit, void *receiver, uint64_t *used) {
     InputProjection *projection = raw;
+    if (used) *used = 0u;
+    if (!projection->cursor) return projection->terminal;
     ProjectionVisit callback = {.receiver = receiver, .witnesses = visit};
-    return projection_status(space_match_projection_advance_witnesses(projection->cursor, budget,
-        visit_projection_values, &callback, used));
+    SpaceMatchProjectionStatus status = space_match_projection_advance_witnesses(
+        projection->cursor, budget, visit_projection_values, &callback, used);
+    return finish_projection(projection, status, callback.unsupported_scalar);
 }
 
 const CettaSourceInputPortV1 cetta_source_input_port_v1 = {
@@ -339,7 +426,7 @@ Atom *cetta_source_input_view_dispatch_v1(CettaLibraryContext *ctx,Arena *a,
         atomic_init(&view->scalar_projections, false);
         arena_init(&view->storage);
         view->source=atom_deep_copy(&view->storage,args[0]);
-        if(!view->source||!space_head_snapshot_init(args[0]->ground.ptr,&view->snapshot)) {
+        if(!view->source||!input_snapshot_capture(view,args[0]->ground.ptr)) {
             cetta_source_input_view_release_v1(view);return atom_symbol(a,"SourceInputCopyV1");
         }
         uint64_t id;

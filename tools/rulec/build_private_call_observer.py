@@ -21,8 +21,9 @@ def export_strategy(module, strategy, theory, roots, lean_root, work, heads=Fals
     observations = ' observing "heads"' if heads else ""
     if comparison is not None:
         observations += " comparing " + json.dumps(comparison, ensure_ascii=False)
+    exporter = "Export" if comparison is not None else "WordExport"
     driver.write_text(
-        "import Mettapedia.GSLT.Compilation.PrivateCalls.Export\n"
+        f"import Mettapedia.GSLT.Compilation.PrivateCalls.{exporter}\n"
         f"#export_private_evaluation_from {selection}{search}{observations}\n",
         encoding="utf-8",
     )
@@ -52,6 +53,19 @@ def input_scope(artifact):
     if not domains:
         return legacy_sort is not None, legacy_sort
     return True, next(iter(domains)) if len(domains) == 1 else None
+
+
+def premise_counts(artifact):
+    scoped, _ = input_scope(artifact)
+    origins = (artifact.get("receiptLayout") or {}).get("rewrites", [])
+    counts = []
+    for ordinal, width in enumerate(artifact["proofArities"]):
+        declared = origins[ordinal] if ordinal < len(origins) else {}
+        count = declared.get("premises", 0 if scoped else width)
+        if not index(count, width + 1):
+            raise ValueError(f"proof {ordinal} has an invalid premise layout")
+        counts.append(count)
+    return counts
 
 
 def validate(artifact):
@@ -90,6 +104,7 @@ def validate(artifact):
         raise ValueError("the artifact has an invalid root-only query qualification")
     if not all(index(arity, 256) for arity in artifact["proofArities"]):
         raise ValueError("a proof constructor exceeds the native field width")
+    premise_counts(artifact)
     selection = artifact.get("selection")
     if selection is not None and (not isinstance(selection, dict) or not all(
         isinstance(selection.get(key), str) and selection[key] for key in ("theory", "strategy")
@@ -112,13 +127,133 @@ def c_string(value):
     return '"' + "".join(f"\\{byte:03o}" for byte in value.encode("utf-8")) + '"'
 
 
+def receipt_ports(artifact):
+    layout = artifact.get("receiptLayout")
+    if layout is None:
+        return None
+    constructors = artifact["constructors"]
+    collections = {"ports", "rewrites", "visits", "views", "waiting"}
+    if not isinstance(layout, dict) or not all(isinstance(layout.get(key), list) for key in collections):
+        raise ValueError("a reference layout requires ports and the origins of rewrites, visits, views and lookups")
+    ports = layout["ports"]
+    if len(ports) != len(constructors) or any(
+        not isinstance(names, list) or len(names) != len(ctor["fields"]) or
+        not all(isinstance(name, str) and name and "\0" not in name for name in names) or
+        len(set(names)) != len(names)
+        for ctor, names in zip(constructors, ports)
+    ):
+        raise ValueError("each constructor field needs a distinct receipt port name")
+    return ports
+
+
+def receipt_visits(layout, ports):
+    visits = layout["visits"]
+    stages = set()
+    for visit in visits:
+        if not isinstance(visit, dict) or not isinstance(visit.get("stage"), str) or not visit["stage"]:
+            raise ValueError("a continuation requires a generated stage name")
+        if visit["stage"] in stages:
+            raise ValueError("a generated continuation has multiple origins")
+        stages.add(visit["stage"])
+        if not index(visit.get("constructor"), len(ports)) or not index(
+            visit.get("port"), len(ports[visit["constructor"]])
+        ):
+            raise ValueError("a continuation names a port outside its constructor")
+    return visits
+
+
+def reference_layout(artifact):
+    """Render the source origins beside the generated reference rules."""
+    ports = receipt_ports(artifact)
+    if ports is None:
+        return ""
+    layout, constructors, sorts = (artifact[key] for key in ("receiptLayout", "constructors", "sorts"))
+    receipt_visits(layout, ports)
+
+    def distinct(entries, key):
+        names = [entry[key] for entry in entries]
+        return len(set(names)) == len(names)
+
+    for entries, names, unique in ((layout["rewrites"], ("rule", "source"), "rule"),
+                                   (layout["views"], ("rule", "source", "domain"), "rule"),
+                                   (layout["waiting"], ("rule", "sort"), "rule")):
+        if not all(isinstance(entry, dict) and all(isinstance(entry.get(key), str) and entry[key]
+                                                  for key in names) for entry in entries):
+            raise ValueError("a reference origin has an invalid name")
+        if not distinct(entries, unique):
+            raise ValueError("a generated reference address has multiple origins")
+    domains = {f"PcSort{i}" for i in range(len(sorts))}
+    if any(entry["domain"] not in domains or type(entry.get("right")) is not bool or
+           not index(entry.get("constructor"), len(constructors)) or
+           (entry.get("application") is not None and not index(entry["application"], len(constructors)))
+           for entry in layout["views"]):
+        raise ValueError("an equation view requires a declared constructor, binder and side")
+    if any(not index(entry.get("constructor"), len(constructors)) or
+           entry["sort"] != f'PcSort{constructors[entry["constructor"]]["sort"]}' for entry in layout["waiting"]):
+        raise ValueError("a definition lookup requires its constructor's declared sort")
+    later_first = layout.get("laterFirst")
+    if later_first is not None and type(later_first) is not bool:
+        raise ValueError("an unfolding priority must be earlier or later")
+    if later_first is None and layout["waiting"]:
+        raise ValueError("definition lookups require an unfolding priority")
+    priority = {None: "CETTA_GSLT_UNFOLD_ORDER_UNKNOWN", False: "CETTA_GSLT_UNFOLD_EARLIER_FIRST",
+                True: "CETTA_GSLT_UNFOLD_LATER_FIRST"}[later_first]
+
+    def table(type_name, name, entries):
+        entries = list(entries)
+        return [f"static const {type_name} {name}[] = {{", *(entries or ["    {0},"]), "};"]
+
+    output = ['\n#include "native/gslt_reference_layout.h"', ""]
+    output += table("CettaGsltReferenceName", "reference_sorts", (
+        f'    {{"PcSort{i}", {c_string(name)}}},' for i, name in enumerate(sorts)))
+    for i, names in enumerate(ports):
+        if names:
+            output += table("CettaGsltReferenceName", f"reference_ports_{i}", (
+                f'    {{"PcPort{i}_{j}", {c_string(name)}}},' for j, name in enumerate(names)))
+    output += table("CettaGsltReferenceConstructor", "reference_constructors", (
+        f'    {{"PcCtor{i}", {c_string(ctor["name"])}, '
+        f'{f"reference_ports_{i}" if ports[i] else "NULL"}, {len(ports[i])}}},'
+        for i, ctor in enumerate(constructors)))
+    output += table("CettaGsltReferenceRewrite", "reference_rewrites", (
+        f'    {{{c_string(row["rule"])}, {c_string(row["source"])}}},'
+        for row in layout["rewrites"]))
+    output += table("CettaGsltReferenceVisit", "reference_visits", (
+        f'    {{{c_string(row["stage"])}, {row["constructor"]}, {row["port"]}}},' for row in layout["visits"]))
+    output += table("CettaGsltReferenceView", "reference_views", (
+        f'    {{{c_string(row["rule"])}, {c_string(row["source"])}, {c_string(row["domain"])}, '
+        f'{"true" if row["right"] else "false"}, {row["constructor"]}, '
+        f'{len(constructors) if row.get("application") is None else row["application"]}}},' for row in layout["views"]))
+    output += table("CettaGsltReferenceWaiting", "reference_waiting", (
+        f'    {{{c_string(row["rule"])}, {c_string(row["sort"])}, {row["constructor"]}}},'
+        for row in layout["waiting"]))
+    output += ["const CettaGsltReferenceLayout *pc_reference_layout(void) {",
+               "    static const CettaGsltReferenceLayout layout = {",
+               f"        .sorts = reference_sorts, .sort_count = {len(sorts)},",
+               f"        .constructors = reference_constructors, .constructor_count = {len(constructors)},",
+               f'        .rewrites = reference_rewrites, .rewrite_count = {len(layout["rewrites"])},',
+               f'        .visits = reference_visits, .visit_count = {len(layout["visits"])},',
+               f'        .views = reference_views, .view_count = {len(layout["views"])},',
+               f'        .waiting = reference_waiting, .waiting_count = {len(layout["waiting"])},',
+               f"        .unfold_order = {priority}, .rule_label = pc_reference_rule_label,",
+               "    };", "    return &layout;", "}", "",
+               "tc_call_rule *pc_reference_authored(tr_ctx *ctx, size_t *count) {",
+               "    tc_call_rule *rules = pc_reference(ctx, count);",
+               "    const CettaGsltReferenceLayout *layout = pc_reference_layout();",
+               "    for (size_t i = 0; i < *count; ++i) rules[i].origin = layout;",
+               "    return rules;", "}", ""]
+    return "\n".join(output)
+
+
 def wire_header(artifact, takes_depth, modes, links_arity, head_observer, lazy_observer, comparison_arity,
                 head_evidence):
     scoped, external = input_scope(artifact)
     metered = artifact.get("metered", scoped)
     root_only = artifact.get("rootOnly", False)
+    receipt = receipt_ports(artifact) if comparison_arity and scoped else None
+    named_slots = 0
     constructors = []
     labels = ['    [TB_TAG_LAM] = "PcBinder",' if scoped else "    [0] = NULL,"]
+    premises = []
     for ordinal, row in enumerate(artifact["constructors"]):
         name, arity = f"PcCtor{ordinal}", len(row["fields"])
         tag = f"pc_TAG_{name}_{arity}" if arity else "0"
@@ -131,12 +266,23 @@ def wire_header(artifact, takes_depth, modes, links_arity, head_observer, lazy_o
             labels.append(f'    [{tag}] = "{name}",')
         source = c_string(row["name"])
         width = len(row["name"].encode("utf-8"))
-        constructors.append(f'    {{"{name}", {source}, {width}, {tag}, {arity}, {row["sort"]}, {fields}}},')
-    for ordinal, arity in enumerate(artifact["proofArities"]):
+        names, offset = "NULL", 0
+        if receipt is not None:
+            ports = ", ".join(c_string(port) for port in receipt[ordinal])
+            names = f"(const char *const[]){{{ports}}}" if arity else "NULL"
+            offset = named_slots
+            if arity:
+                named_slots += arity + 1
+        constructors.append(f'    {{"{name}", {source}, {width}, {tag}, {arity}, {row["sort"]}, '
+                            f'{fields}, {names}, {offset}}},')
+    for ordinal, (arity, count) in enumerate(zip(artifact["proofArities"], premise_counts(artifact), strict=True)):
         if arity:
-            labels.append(f'    [pc_TAG_PcProof{ordinal}_{arity}] = "PcProof{ordinal}",')
-    for name, arity in (("PcRoot", 2), ("PcVisit", 3), ("PcCallEntry", 3),
-                        ("PcCallSuffix", 2), ("PcCallFrame", 2), ("PcCallOpen", 3), ("PcCallScope", 1),
+            tag = f"pc_TAG_PcProof{ordinal}_{arity}"
+            labels.append(f'    [{tag}] = "PcProof{ordinal}",')
+            if count:
+                premises.append(f'    [{tag}] = {count}u,')
+    for name, arity in (("PcRoot", 2), ("PcVisit", 3), ("PcPremise", 1), ("PcCallEntry", 3),
+                        ("PcCallSuffix", 2), ("PcCallFrame", 2), ("PcCallOpen", 3), ("PcCallScope", 1), ("PcCallScope", 2),
                         ("PcHeadValue", 2), ("PcHeadStopped", 3), ("PcHeadFrame", 2), ("PcHeadFire", 5),
                         ("PcHeadSequence", 2),
                         ("PcWaiting", 2), ("PcFound", 2), ("PcLazyTrace", 3), ("PcLazyMeet", 2),
@@ -158,6 +304,20 @@ def wire_header(artifact, takes_depth, modes, links_arity, head_observer, lazy_o
             f"#define PC_GUEST_MODE {modes['guest_step'][0]}u",
             f"static const char caller_roles[] = {json.dumps(wire)};",
         ]
+    named = []
+    if receipt is not None:
+        named = [f"static const size_t named_slot_count = {named_slots}u;"]
+        if head_evidence:
+            visits = receipt_visits(artifact["receiptLayout"], receipt)
+            spine = all(artifact["constructors"][visit["constructor"]]["name"] in ("App", "TypeApp")
+                        and receipt[visit["constructor"]][visit["port"]] == "function" for visit in visits)
+            named.append(f"#define PC_NAMED_SPINE {int(spine)}")
+            if spine:
+                named.extend(['#include "native/gslt_reference_layout.h"',
+                              'static const CettaGsltReferenceVisit named_visits[] = {'])
+                named.extend([f'    {{{c_string(visit["stage"])}, {visit["constructor"]}u, {visit["port"]}u}},'
+                              for visit in visits] or ['    {0},'])
+                named.extend(["};", f"static const size_t named_visit_count = {len(visits)}u;"])
     return "\n".join([
         f"#define PC_SCOPED_INPUT {int(scoped)}",
         f"#define PC_METERED {int(metered)}",
@@ -167,6 +327,7 @@ def wire_header(artifact, takes_depth, modes, links_arity, head_observer, lazy_o
         f"#define PC_HEAD_EVIDENCE {int(head_evidence)}",
         f"#define PC_LAZY_OBSERVER {int(lazy_observer)}",
         f"#define PC_COMPARE_OBSERVER {int(bool(comparison_arity))}",
+        f"#define PC_NAMED_PORTS {int(receipt is not None)}",
         f"#define PC_COMPARE_TAKES_DEPTH {int(comparison_arity == 4)}",
         f"#define PC_LINKS_TAKES_DEPTH {int(links_arity == 2)}",
         f"#define PC_EVALUATE_TAKES_DEPTH {int(takes_depth)}",
@@ -178,14 +339,17 @@ def wire_header(artifact, takes_depth, modes, links_arity, head_observer, lazy_o
            *[f"    {c_string(sort)}," for sort in artifact["sorts"]], "};"]
           if comparison_arity and scoped else []),
         f"static const char *const authored_layout = {source_layout(artifact)};",
+        *named,
         *([f"static const uint32_t external_sort = {str(external) + 'u' if external is not None else 'UINT32_MAX'};"]
           if scoped else []),
-        "static const char *const labels[] = {", *labels, "};", "",
+        "static const char *const labels[] = {", *labels, "};",
+        *(["static const uint8_t proof_premises[sizeof(labels) / sizeof(*labels)] = {",
+           *(premises or ["    0,"]), "};"] if metered else []), "",
     ])
 
 
-def exported_arity(header, name):
-    match = re.search(rf"^TbList pc_fn_ask_{name}\(pc_Ctx \*ctx((?:, TbTerm a[0-9]+)+)\);$",
+def exported_arity(header, name, result="TbList"):
+    match = re.search(rf"^{result} pc_fn_ask_{name}\(pc_Ctx \*ctx((?:, TbTerm a[0-9]+)+)\);$",
                       header, re.MULTILINE)
     return match[1].count(",") if match else 0
 
@@ -193,6 +357,7 @@ def exported_arity(header, name):
 def build(rulec, artifact, output, compiler, root_journal=False, schedule_journal=False,
           call_schedule=None, reference_plan=None, native_source=None):
     validate(artifact)
+    metadata = reference_layout(artifact) if reference_plan is not None else ""
     ce_tta = Path(__file__).resolve().parents[2]
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="paper-observer-", dir=output.parent) as directory:
@@ -208,16 +373,35 @@ def build(rulec, artifact, output, compiler, root_journal=False, schedule_journa
             evidence.extend(["--emit-reference", reference_plan])
         subprocess.run([rulec, "--tcalc-paper", paper, "--emit", generated, "--emit-h", header,
                         *runtime, *evidence], check=True)
+        if metadata:
+            with reference_plan.open("a", encoding="utf-8") as file:
+                file.write(metadata)
         interface = header.read_text(encoding="utf-8")
         evaluate_arity = exported_arity(interface, "evaluate")
         seed_arity = exported_arity(interface, "must_seed")
         links_arity = exported_arity(interface, "must_links")
+        offer_arity = exported_arity(interface, "word_offer")
+        resume_arity = exported_arity(interface, "word_resume")
+        arm_arity = exported_arity(interface, "guest_arm")
+        direct_arity = exported_arity(interface, "guest_direct")
+        roster_arity = exported_arity(interface, "guest_roster", "TbTerm")
+        plan_arity = exported_arity(interface, "guest_plan", "TbTerm")
+        fill_arity = exported_arity(interface, "guest_fill", "TbTerm")
         head_arity = exported_arity(interface, "head_observe")
         head_evidence_arity = exported_arity(interface, "head_evidence")
         lazy_arity = exported_arity(interface, "lazy_observe")
         compare_arity = exported_arity(interface, "compare_observe")
         if (seed_arity, links_arity) not in ((0, 0), (2, 1), (2, 2)):
             raise ValueError("the generated all-path observer has an invalid call layout")
+        if (offer_arity, resume_arity) not in ((0, 0), (1, 0), (1, 2)) or (offer_arity and seed_arity != 2):
+            raise ValueError("the generated word controller has an invalid call layout")
+        if arm_arity not in (0, 2) or (arm_arity and not offer_arity):
+            raise ValueError("the generated declaration producer has an invalid call layout")
+        if direct_arity not in (0, 1) or (direct_arity and not arm_arity):
+            raise ValueError("the generated nonemptiness probe has an invalid call layout")
+        if (roster_arity, plan_arity, fill_arity) not in ((0, 0, 0), (1, 0, 2), (1, 2, 2)) or (
+                roster_arity and not offer_arity):
+            raise ValueError("the generated guest join has an invalid call layout")
         metered = artifact.get("metered", input_scope(artifact)[0])
         if evaluate_arity not in ((3, 4) if metered else (2,)):
             raise ValueError("the generated evaluate entry does not have the qualified input layout")
@@ -249,6 +433,32 @@ def build(rulec, artifact, output, compiler, root_journal=False, schedule_journa
                 raise ValueError("the generated guest-step entry does not have the qualified call layout")
         header_text = wire_header(artifact, evaluate_arity == 4, modes, links_arity, bool(head_arity),
                                   bool(lazy_arity), compare_arity, bool(head_evidence_arity))
+        retained = all(f"{entry}(" in interface for entry in (
+            "pc_advance", "pc_start_ask_guest_step", "pc_bind_read_closed_miss"))
+        retained_must = bool(links_arity and retained and all(f"{entry}(" in interface for entry in (
+            "pc_start_ask_must_seed", "pc_start_ask_must_links")))
+        retained_ordered = bool(metered and retained and "pc_start_ask_evaluate(" in interface)
+        frontier_entries = ["pc_start_ask_must_seed", "pc_start_ask_word_offer"]
+        if resume_arity:
+            frontier_entries.append("pc_start_ask_word_resume")
+        if arm_arity:
+            frontier_entries.append("pc_start_ask_guest_arm")
+        if direct_arity:
+            frontier_entries.append("pc_start_ask_guest_direct")
+        word_frontier = bool(retained_ordered and offer_arity and
+                             all(f"{entry}(" in interface for entry in frontier_entries))
+        if roster_arity and not word_frontier:
+            raise ValueError("the generated guest join needs retained private calls")
+        ordered_arms = word_frontier and bool(arm_arity)
+        ordered_join = bool(roster_arity and "pc_TAG_PcTryJoin_4" in interface)
+        header_text += (f"\n#define PC_RETAINED_MUST {int(retained_must)}\n"
+                        f"#define PC_RETAINED_ORDERED {int(retained_ordered)}\n"
+                        f"#define PC_WORD_FRONTIER {int(word_frontier)}\n"
+                        f"#define PC_WORD_RESUME {int(bool(resume_arity))}\n"
+                        f"#define PC_ORDERED_ARMS {int(ordered_arms)}\n"
+                        f"#define PC_ORDERED_PROBE {int(word_frontier and bool(direct_arity))}\n"
+                        f"#define PC_ORDERED_JOIN {int(ordered_join)}\n"
+                        f"#define PC_JOIN_MULTI {int(bool(plan_arity))}\n")
         (work / "wire.h").write_text(header_text, encoding="utf-8")
         journal = ["-DPC_ROOT_JOURNAL"] if root_journal else []
         if schedule_journal:
@@ -259,8 +469,8 @@ def build(rulec, artifact, output, compiler, root_journal=False, schedule_journa
             generated, ce_tta / "tools/rulec/private_call_observer.c", "-o", library,
         ], check=True)
         if native_source is not None:
-            native_source.mkdir(parents=True)
-            for file in (generated, header, work / "wire.h"):
+            native_source.mkdir(parents=True, exist_ok=True)
+            for file in (paper, generated, header, work / "wire.h"):
                 (native_source / file.name).write_bytes(file.read_bytes())
         os.replace(library, output)
 
@@ -282,7 +492,7 @@ def main():
     parser.add_argument("--schedule-journal", action="store_true", help="include private-call scheduling journals")
     parser.add_argument("--emit-call-schedule", type=Path, help="write the RuleC premise schedule")
     parser.add_argument("--emit-reference", type=Path, help="write the reference call plan from the same clauses")
-    parser.add_argument("--emit-native-source", type=Path, help="write the C caller and its wire layout")
+    parser.add_argument("--emit-native-source", type=Path, help="write the compiler input, C caller and wire layout")
     options = parser.parse_args()
     if not options.strategy and (options.source.suffix == ".module" or options.theory
                                  or options.module_root or options.lean_root or options.heads or options.comparison):

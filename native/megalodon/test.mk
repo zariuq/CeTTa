@@ -56,7 +56,9 @@ MEGALODON_ABY_DEPS = $(MEGALODON_ABY_NAMES) \
 	native/rule_module/rc_kernel_host.h native/rule_module/rc_kernel_host.c \
 	native/rule_module/rc_kernel_instance.inc \
 	$(wildcard native/rule_components/*.h)
-MEGALODON_HEADERS = $(wildcard native/megalodon/*.h) native/rule_module/rc_hole_ledger.h
+MEGALODON_HEADERS = $(wildcard native/megalodon/*.h) native/rule_module/rc_hole_ledger.h \
+	native/rule_components/rc_tcalc_binder.h native/rule_components/rc_tcalc_strategy.h \
+	native/rule_components/rc_tcalc_strategy_projection.h native/ranked_comparison_provider_v1.h
 MEGALODON_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -D_GNU_SOURCE -pthread
 # The sanitized units also inject allocation failure at every allocation
 # site they exercise (MG_TEST_HOOKS).
@@ -86,10 +88,20 @@ MG_LIVE_GUEST_TEST_SRC = tests/megalodon/test_mg_live_guest.c native/megalodon/m
 $(MEGALODON_TEST_DIR)/test_mg_live_guest: $(MG_LIVE_GUEST_TEST_SRC) $(MEGALODON_KERNEL_SRC) $(MEGALODON_HEADERS) native/tcalc/tc_guest.h $(MEGALODON_COMPILED_KERNEL_DEPS) $(MEGALODON_GSLT_READER_DEPS) | $(MEGALODON_TEST_DIR)
 	$(CC) $(MEGALODON_TEST_CFLAGS) -I. -Inative/megalodon $(MG_LIVE_GUEST_TEST_SRC) $(MEGALODON_KERNEL_SRC) -o $@
 
-.PHONY: test-megalodon-live-guest
+$(MEGALODON_TEST_DIR)/test_mg_paper_admission: tests/megalodon/test_mg_paper_admission.c \
+		native/megalodon/generated/mg_paper_gen.c native/megalodon/generated/mg_paper_gen.h \
+		native/rule_components/rc_tcalc_binder.h native/rule_components/rc_tcalc_strategy.h \
+		native/rule_components/rc_tcalc_strategy_projection.h native/ranked_comparison_provider_v1.h | $(MEGALODON_TEST_DIR)
+	$(CC) $(MEGALODON_TEST_CFLAGS) -DRC_CHECK_BINDERS -I. -Inative/megalodon $(filter %.c,$^) -o $@
+
+.PHONY: test-megalodon-live-guest test-megalodon-paper-admission
 test-megalodon-live-guest: $(MEGALODON_TEST_DIR)/test_mg_live_guest
 	$(MEGALODON_TEST_DIR)/test_mg_live_guest
-test-megalodon-core: test-megalodon-live-guest
+
+test-megalodon-paper-admission: $(MEGALODON_TEST_DIR)/test_mg_paper_admission
+	$(MEGALODON_TEST_DIR)/test_mg_paper_admission
+
+test-megalodon-core: test-megalodon-live-guest test-megalodon-paper-admission
 
 .PHONY: test-megalodon test-megalodon-core test-megalodon-sanitized test-megalodon-metta \
 	megalodon-tools

@@ -19,6 +19,7 @@ MgPkState *mg_pk_for_theory(MgTheory *t);
 
 MgStatus mg_pk_item_check_deps(MgPkState *pk, MgCheck *c, const MgItem *item,
                                MgKnownDeps *out_deps);
+MgStatus mg_pk_admit_item_deps(MgCheck *c, const MgItem *item, MgKnownDeps *out_deps);
 MgStatus mg_pk_check_theorem_proof_deps(MgPkState *pk, MgCheck *c,
                                         MgTm *claim, MgPf *proof,
                                         MgKnownDeps *out_deps);
@@ -26,6 +27,7 @@ MgStatus mg_pk_known_meta(MgPkState *pk, MgCheck *c, uint32_t name,
                           MgKnownAuth *out_auth, MgKnownDeps *out_deps);
 MgStatus mg_pk_conv_typed(MgPkState *pk, MgCheck *c, MgTm *a, MgTm *b,
                           bool *equal);
+MgStatus mg_pk_review_proposition(MgCheck *c, MgTm *a, MgTm *b, bool *equal);
 MgTp *mg_pk_infer(MgPkState *pk, MgCheck *c, uint32_t depth, MgTpList *terms,
                   MgTm *m);
 bool mg_pk_isprop(MgPkState *pk, MgCheck *c, uint32_t depth, MgTpList *terms,

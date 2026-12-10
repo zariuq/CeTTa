@@ -18160,8 +18160,8 @@ static PettaRhsExtension petta_machine_equation_extension_seen(
         SpaceTheoryView view = space_theory_view_borrow(machine->space);
         if (space_theory_view_head_declares_type(&view, head)) {
             Atom **types = NULL;
-            uint32_t count = space_get_declared_types(
-                machine->space, &machine->heap, query->expr.elems[0], &types);
+            uint32_t count = space_theory_view_declared_types(
+                &view, &machine->heap, query->expr.elems[0], &types);
             held = petta_type_body_is_data(types, count,
                                            lhs->expr.len - 1u);
             free(types);
@@ -18198,9 +18198,9 @@ static PettaExtensionState petta_machine_extension_state_seen(
      * one observation of the shared space. */
     CETTA_SCOPED_SPACE_OBSERVE(extension_observation, machine->space);
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(
-            machine->space, query->expr.elems[0]->sym_id,
-            &cursor)) {
+    SpaceTheoryView theory = space_theory_view_borrow(machine->space);
+    if (!space_theory_view_open_equation_cursor(
+            &theory, query->expr.elems[0]->sym_id, &cursor)) {
         return PETTA_EXTENSION_NONE;
     }
     bool under = false;
@@ -23590,8 +23590,9 @@ static bool petta_machine_start_space_query(
          * of the shared space. */
         CETTA_SCOPED_SPACE_OBSERVE(candidate_observation, machine->space);
         SpaceEquationCursor cursor;
-        if (!space_rule_cursor_init(
-                machine->space, head, CETTA_RULE_SYNTAX_ORDINARY |
+        SpaceTheoryView theory = space_theory_view_borrow(machine->space);
+        if (!space_theory_view_open_rule_cursor(
+                &theory, head, CETTA_RULE_SYNTAX_ORDINARY |
                     machine->host.admitted_rule_forms, &cursor)) {
             return false;
         }
@@ -25700,8 +25701,9 @@ static bool petta_machine_types_unobserved(PettaMachineImpl *machine,
         petta_machine_has_equations(machine, g_builtin_syms.get_metatype))
         return false;
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(
-        machine->space, &machine->heap, call->expr.elems[0], &types);
+    SpaceTheoryView theory = space_theory_view_borrow(machine->space);
+    uint32_t count = space_theory_view_declared_types(
+        &theory, &machine->heap, call->expr.elems[0], &types);
     count = types ? petta_type_unique_signatures(types, count) : 0u;
     PettaTypeCall plan;
     uint64_t arguments = arity == 64u ? UINT64_MAX
@@ -25753,7 +25755,8 @@ static Atom *petta_machine_native_query_unfold(
             PETTA_PARTIAL_NO)
         return NULL;
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(machine->space, head, &cursor))
+    SpaceTheoryView theory = space_theory_view_borrow(machine->space);
+    if (!space_theory_view_open_equation_cursor(&theory, head, &cursor))
         return NULL;
     SpaceEquationOccurrenceId first;
     SpaceEquationOccurrenceId other;
@@ -29118,10 +29121,9 @@ static bool petta_machine_dispatch_counted_collection(
             Atom **types = NULL;
             cetta_runtime_stats_inc(
                 CETTA_RUNTIME_COUNTER_DECLARED_TYPE_SEARCH_COUNTED_COLLECTION);
-            type_count =
-                space_get_declared_types(
-                    machine->space, &machine->heap,
-                    expression->expr.elems[0], &types);
+            SpaceTheoryView theory = space_theory_view_borrow(machine->space);
+            type_count = space_theory_view_declared_types(
+                &theory, &machine->heap, expression->expr.elems[0], &types);
             free(types);
             host_mode =
                 machine->host.classify
@@ -40923,7 +40925,9 @@ static bool petta_machine_dispatch_goal(
         /* No declaration can supply the function signature. Its argument
          * classifiers run only after that match succeeds, so omit the entire
          * failed branch without touching the caller's relational trail. */
-        if (!space_type_annotation_may_match_subject(machine->space, elements[0]))
+        SpaceTheoryView theory = space_theory_view_borrow(machine->space);
+        if (!space_theory_view_declaration_may_match_subject(
+                &theory, elements[0]))
             return false;
         PettaTypeFunctionQuery query;
         if (!petta_type_function_query(&machine->heap, first, &query) ||
@@ -41026,7 +41030,8 @@ static bool petta_machine_dispatch_goal(
     }
 
     if (goal.kind == PETTA_GOAL_TYPE_DECLARATION_QUERY) {
-        if (!space_type_annotation_may_match_subject(machine->space, first))
+        SpaceTheoryView theory = space_theory_view_borrow(machine->space);
+        if (!space_theory_view_declaration_may_match_subject(&theory, first))
             return false;
         Atom *pattern = petta_type_declaration_query(&machine->heap, first, second);
         if (!pattern) {

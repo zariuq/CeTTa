@@ -19,6 +19,7 @@
  */
 
 #include "mg_core.h"
+#include "mg_comparison_view_v1.h"
 
 typedef enum {
     MG_SESSION_FINISHED = 0,
@@ -182,9 +183,18 @@ MgStatus mg_thm_publish(MgTheory *theory, MgThm *thm, uint32_t name,
                         const MgDecl **out);
 
 typedef struct {
+    MgEnv view;
+    MgCtx *context;
+    MgTm *source, *target;
+} MgConversionCut;
+
+typedef struct {
     uint64_t revision;
     const MgConversionStep *steps;
     size_t count;
+    /* A live receipt borrows the cut for the duration of publication.
+     * The owner retains its theory and endpoints until the call returns. */
+    const MgConversionCut *cut;
 } MgConversionReceipt;
 
 /* Publish using the supplied primitive conversion in the recorded revision.
@@ -192,5 +202,12 @@ typedef struct {
 MgStatus mg_thm_publish_replayed(MgTheory *theory, MgThm *thm, uint32_t name,
                                  MgTm *claim, const MgConversionReceipt *receipt,
                                  MgBudget *budget, const char **reason, const MgDecl **out);
+
+/* Check the positioned proof of the claim at the borrowed cut, then publish.
+ * The caller retains the cut and holds the theory lock through the call. */
+MgStatus mg_thm_publish_positioned(MgTheory *theory, MgThm *thm, uint32_t name,
+                                    const MgConversionCut *cut, MgProjectPositioned project,
+                                    void *evidence, MgBudget *budget, const char **reason,
+                                    const MgDecl **out);
 
 #endif /* CETTA_MEGALODON_SESSION_H */

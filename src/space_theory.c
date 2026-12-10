@@ -1285,6 +1285,7 @@ SpaceRegionGuard space_region_guard_for_head(
         .has_data_head = false,
         .theory = space_theory_token(theory_space),
         .data = data_space ? space_read_token(data_space) : (SpaceReadToken){0},
+        .data_equational_revision = space_equational_revision(data_space),
     };
     if (theory_space && theory_roles != 0u && head != SYMBOL_ID_NONE) {
         guard.has_theory_head = space_theory_head_clock_capture(

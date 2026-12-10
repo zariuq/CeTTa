@@ -155,4 +155,70 @@ typedef struct {
 
 typedef const CettaRankedConversionProviderV1 *(*CettaRankedConversionEntryV1)(void);
 
+/* A host names its physical child slots by constructor-local port names.
+ * The port gives the child sort and, for a body, the sort bound there.
+ * These names and slots stay fixed throughout the borrowed observation. */
+typedef struct {
+    size_t slot;
+    const char *sort;
+    const char *binder_sort;
+} CettaRankedPortV1;
+
+typedef bool (*CettaRankedPortLookupV1)(const void *context, const char *sort,
+    const char *constructor, const char *port, CettaRankedPortV1 *out);
+
+typedef struct {
+    CettaRankedViewV1 storage;
+    CettaRankedPortLookupV1 port;
+} CettaRankedNamedViewV1;
+
+/* One named interface for the three observations. Conversion field steps
+ * use receiving slots. Spines follow the semantic function port. A provider
+ * with no head or conversion projection leaves those methods null. */
+typedef struct {
+    uint32_t abi_version;
+    CettaRankedStatusV1 (*compare)(const CettaRankedNamedViewV1 *, const char *sort,
+        CettaRankedTermV1 left, CettaRankedTermV1 right, uint64_t work,
+        bool include_trace, CettaRankedObservationV2 *out);
+    CettaRankedStatusV1 (*head)(const CettaRankedNamedViewV1 *, const char *sort,
+        CettaRankedTermV1 source, uint64_t work, CettaRankedHeadReceiveV1 receive,
+        void *receiver, uint64_t *work_used);
+    CettaRankedStatusV1 (*conversion)(const CettaRankedNamedViewV1 *, const char *sort,
+        CettaRankedTermV1 left, CettaRankedTermV1 right, uint64_t work,
+        CettaRankedConversionReceiveV1 receive, void *receiver,
+        bool *equal, uint64_t *work_used);
+    void (*release)(void *);
+} CettaRankedNamedProviderV1;
+
+typedef const CettaRankedNamedProviderV1 *(*CettaRankedNamedEntryV1)(void);
+
+/* Work in this callback is cumulative producer work. A declining consumer
+ * receives no further steps. The projection still determines its own
+ * terminal status and reports the total producer work on return. */
+typedef bool (*CettaRankedStreamStepV1)(void *, CettaRankedConversionStepV1, uint64_t work);
+
+typedef struct {
+    void *state;
+    uint64_t search_work;
+    CettaRankedStatusV1 (*visit)(void *state, CettaRankedStreamStepV1, void *receiver,
+                                 uint64_t *work_used);
+} CettaRankedStreamV1;
+
+/* The stream is borrowed only during receive. Visit it once. A null step
+ * callback measures and validates projection without using its evidence.
+ * Head evidence uses forward head instructions from the same alphabet. */
+typedef bool (*CettaRankedStreamReceiveV1)(void *, const CettaRankedStreamV1 *);
+
+typedef struct {
+    uint32_t abi_version;
+    CettaRankedStatusV1 (*head)(const CettaRankedNamedViewV1 *, const char *sort,
+        CettaRankedTermV1 source, uint64_t work, CettaRankedStreamReceiveV1 receive,
+        void *receiver, uint64_t *work_used);
+    CettaRankedStatusV1 (*conversion)(const CettaRankedNamedViewV1 *, const char *sort,
+        CettaRankedTermV1 left, CettaRankedTermV1 right, uint64_t work,
+        CettaRankedStreamReceiveV1 receive, void *receiver, bool *equal, uint64_t *work_used);
+} CettaRankedStreamProviderV1;
+
+typedef const CettaRankedStreamProviderV1 *(*CettaRankedStreamEntryV1)(void);
+
 #endif

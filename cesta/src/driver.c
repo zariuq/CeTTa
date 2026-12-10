@@ -116,13 +116,25 @@ bool ce_native_arguments(CeArena *arena, size_t argc, char **argv,
     return ok;
 }
 
+static bool sidecar_ownership_exists(const char *path) {
+    if (!suffix(path,".c")) return false;
+    size_t len = strlen(path);
+    char *beside = malloc(len+11);
+    if (!beside) return false;
+    memcpy(beside,path,len); memcpy(beside+len,".ownership",11);
+    struct stat st;
+    bool ok = !stat(beside,&st) && S_ISREG(st.st_mode);
+    free(beside);
+    return ok;
+}
+
 static bool compact_arguments(size_t n, char **args) {
     bool after_options = false;
     for (size_t i = 0; i < n; ++i) {
         const char *a = args[i];
-        if (!after_options && (!strcmp(a,"--cc") || !strcmp(a,"--presentation") || option_value(a))) { ++i; continue; }
+        if (!after_options && (!strcmp(a,"--cc") || !strcmp(a,"--presentation") || !strcmp(a,"--contracts") || option_value(a))) { ++i; continue; }
         if (!after_options && !strcmp(a,"--")) { after_options = true; continue; }
-        if ((after_options || a[0] != '-') && (suffix(a,".cesta") || suffix(a,".csexp"))) return true;
+        if ((after_options || a[0] != '-') && (suffix(a,".cesta") || suffix(a,".csexp") || sidecar_ownership_exists(a))) return true;
     }
     return false;
 }
@@ -376,8 +388,12 @@ static bool native_prepare(const CeGrammar *g, CeArena *arena, CeText source,
                            size_t n, char **args, const char *cache, CeLazyLexer *lexer, bool readable,
                            FILE *plan, CeNativeOutput *out, CeError *error) {
     const char *interface_of = out->interface_of;
+    bool want_jit = out->want_jit;
+    CeDiagnostic *diag = out->diag;
     if (!native_render(g,arena,source,presentation,identity,n,args,cache,lexer,readable,plan,out,error)) return false;
     out->interface_of = interface_of;
+    out->want_jit = want_jit;
+    out->diag = diag;
     if (!out->ownership) return true;
     char **flags = ce_alloc(arena,(n+1)*sizeof(*flags)); size_t count = 1; flags[0] = args[0];
     for (size_t i = 1; i < n; ++i) {
@@ -391,10 +407,12 @@ static bool native_prepare(const CeGrammar *g, CeArena *arena, CeText source,
         flags[count++] = args[i];
         if (option_value(a) && i+1 < n) flags[count++] = args[++i];
     }
-    CeOwnershipResult checked = {.interface_of=out->interface_of};
+    CeOwnershipResult checked = {.interface_of=out->interface_of,.want_jit=out->want_jit,.diag=out->diag};
     if (!ce_ownership_check(arena,out->ownership,out->text,identity,count,flags,plan,&checked,error))
         return false;
     out->contracts = checked.contracts; out->interface = checked.interface;
+    out->jit_unit = checked.jit_unit; out->jit_c = checked.jit_c;
+    out->macro_reads = checked.macro_reads; out->nmacro_reads = checked.nmacro_reads;
     if (checked.ninterfaces) {
         /* A changed interface file changes the check: the unit depends on it. */
         CeText *all = ce_alloc(arena,(out->ndependencies+checked.ninterfaces)*sizeof(*all));
@@ -447,7 +465,7 @@ static char *directory_of(CeArena *arena, const char *path) {
 static int separate_compile(CeArena *arena, size_t n, char **args, const unsigned char *input,
                             char **identities, const CeNativeOutput *native, const CeText *authored,
                             const char *cache, const unsigned char *is_source, size_t sources,
-                            CeError *error) {
+                            bool json_diagnostics, CeError *error) {
     bool syntax = false, assembly = false, compile = false, deps = false, custom_target = false;
     const char *output = NULL, *depfile = NULL;
     for (size_t i = 1; i < n; ++i) {
@@ -533,7 +551,15 @@ static int separate_compile(CeArena *arena, size_t n, char **args, const unsigne
             CeText messages = {NULL,0};
             status = ce_execute_capture(cc,STDERR_FILENO,arena,&messages,error);
             CeRouteUnit unit = {.identity=original,.generated=args[at],.source=authored[at],.map=&native[at]};
-            if (messages.len) ce_route_diagnostics(messages,&unit,1,&style,stderr);
+            if (messages.len) {
+                if (json_diagnostics) ce_route_diagnostics_json(messages,&unit,1,stderr);
+                else ce_route_diagnostics(messages,&unit,1,&style,stderr);
+            }
+            if (status == 2 && error->message[0]) { failures = -1; break; }
+        } else if (json_diagnostics) {
+            CeText messages = {NULL,0};
+            status = ce_execute_capture(cc,STDERR_FILENO,arena,&messages,error);
+            if (messages.len) ce_route_diagnostics_json(messages,NULL,0,stderr);
             if (status == 2 && error->message[0]) { failures = -1; break; }
         } else status = ce_execute(cc,error);
         if (status) { if (dependency_file) unlink(dependency_file); ++failures; continue; }
@@ -543,7 +569,7 @@ static int separate_compile(CeArena *arena, size_t n, char **args, const unsigne
             char *before[] = {args[at]}, *after[] = {(char *)original};
             const char *written = dependency_file ? dependency_file : depfile ? depfile : derived;
             bool ok = dependency_rewrite(arena,written,before,after,1,error) &&
-                      (!input[at] || module_dependencies_file(arena,written,&native[at],error));
+                      (!native[at].ndependencies || module_dependencies_file(arena,written,&native[at],error));
             if (ok && dependency_file) {
                 CeText text;
                 ok = ce_read_file(arena,dependency_file,&text,error) &&
@@ -578,7 +604,7 @@ static int separate_compile(CeArena *arena, size_t n, char **args, const unsigne
 static int native_authoring_compile(CeArena *arena, size_t n, char **args,
                                      unsigned char *input, char **identities,
                                      const CeNativeOutput *native, const CeText *authored,
-                                     const char *cache, CeError *error) {
+                                     const char *cache, bool json_diagnostics, CeError *error) {
     bool only = false, deps_only = false, deps = false, compile = false, custom_target = false;
     const char *output = NULL, *depfile = NULL; size_t sources = 0;
     unsigned char *is_source = ce_alloc(arena,n);
@@ -597,7 +623,7 @@ static int native_authoring_compile(CeArena *arena, size_t n, char **args,
         if (input[i] || (a[0] != '-' && suffix(a,".c"))) { is_source[i] = 1; ++sources; }
     }
     if (only && output && sources > 1) return ce_error(error,0,"one preprocessing output cannot name multiple inputs"), 1;
-    if (!only) return separate_compile(arena,n,args,input,identities,native,authored,cache,is_source,sources,error);
+    if (!only) return separate_compile(arena,n,args,input,identities,native,authored,cache,is_source,sources,json_diagnostics,error);
     const char *generated_base = NULL;
     for (size_t i = 1; i < n; ++i) if (input[i]) { generated_base = args[i]; break; }
     for (size_t at = 1; at < n; ++at) {
@@ -976,13 +1002,69 @@ static void read_warnings(size_t n, char **arguments, bool gnu) {
     }
 }
 
+static bool check_sidecar_unit(CeArena *arena, const char *source_path, size_t n, char **arguments,
+                               CeDiagnostic *diag, CeNativeOutput *out,
+                               const char **err_file, CeText *err_source, CeError *error) {
+    char *sidecar_path = ce_format(arena,"%s.ownership",source_path);
+    CeText sidecar_text = {0}, c_source = {0};
+    *err_file = sidecar_path; *err_source = (CeText){0};
+    if (!ce_read_file(arena,sidecar_path,&sidecar_text,error)) return false;
+    *err_source = sidecar_text;
+    CeAtom *doc = NULL;
+    if (!ce_atom_read(arena,sidecar_text,&doc,error)) return false;
+    if (doc->kind != CE_ATOM_LIST || doc->len < 2 ||
+        doc->items[0]->kind != CE_ATOM_SYMBOL || !ce_is(doc->items[0]->text,"cesta") ||
+        doc->items[1]->kind != CE_ATOM_SYMBOL || !ce_is(doc->items[1]->text,"ownership-unit/1")) {
+        if (diag) {
+            diag->present = true; diag->severity = "error"; diag->kind = "contract-error";
+            snprintf(diag->file,sizeof diag->file,"%s",sidecar_path);
+            diag->line = 1;
+            snprintf(diag->message,sizeof diag->message,"expected (cesta ownership-unit/1 ITEM...)");
+        }
+        return ce_error(error,doc->offset,"expected (cesta ownership-unit/1 ITEM...)");
+    }
+    CeAtom *decl = ce_atom_new(arena,CE_ATOM_LIST,(CeText){0},doc->len - 1);
+    decl->offset = doc->offset; decl->len = doc->len - 1;
+    decl->items[0] = ce_atom_new(arena,CE_ATOM_SYMBOL,ce_cstr(arena,"ownership"),doc->offset);
+    for (size_t k = 2; k < doc->len; ++k) decl->items[k - 1] = doc->items[k];
+    if (!ce_read_file(arena,source_path,&c_source,error)) {
+        *err_file = source_path; *err_source = (CeText){0}; return false;
+    }
+    char **flags = ce_alloc(arena,(n+1)*sizeof(*flags)); size_t count = 1; flags[0] = arguments[0];
+    for (size_t i = 1; i < n; ++i) {
+        const char *a = arguments[i];
+        if (!strcmp(a,"-c") || !strcmp(a,"-S") || !strcmp(a,"-E") || !strcmp(a,"-fsyntax-only") ||
+            dependency_option(a) || link_option(a) || !strncmp(a,"-o",2) || !strcmp(a,"-x")) {
+            if (option_value(a) && i+1 < n) ++i;
+            continue;
+        }
+        if (a[0] != '-') continue;
+        flags[count++] = arguments[i];
+        if (option_value(a) && i+1 < n) flags[count++] = arguments[++i];
+    }
+    CeOwnershipResult checked = {.diag=diag,.contract_file=sidecar_path,.contract_source=sidecar_text};
+    if (!ce_ownership_check(arena,decl,c_source,source_path,count,flags,NULL,&checked,error)) return false;
+    out->ownership = decl;
+    out->contracts = checked.contracts;
+    size_t ndep = 1 + checked.ninterfaces;
+    CeText *deps = ce_alloc(arena,ndep*sizeof(*deps));
+    deps[0] = ce_cstr(arena,sidecar_path);
+    for (size_t k = 0; k < checked.ninterfaces; ++k)
+        deps[1+k] = (CeText){(unsigned char *)checked.interfaces[k],strlen(checked.interfaces[k])};
+    out->dependencies = deps; out->ndependencies = ndep;
+    return true;
+}
+
 int ce_cc(int argc, char **argv) {
     CeArena arena = {0}; CeGrammar g = {0}; CeError error = {{0},0};
     ResponseArgs expanded = {.arena=&arena}; CeError response_error = {{0},0}; bool responses_ok = true;
     for (int i = 0; i < argc && responses_ok; ++i) responses_ok = response_expand(&expanded,argv[i],NULL,&response_error);
-    bool reader = false;
-    for (size_t i = 0; i < expanded.len; ++i) reader |= !strcmp(expanded.values[i],"--read-warnings");
-    if (reader || compact_arguments(expanded.len,expanded.values) || compact_arguments((size_t)argc,argv)) {
+    bool reader = false, json_diagnostics = false;
+    for (size_t i = 0; i < expanded.len; ++i) {
+        reader |= !strcmp(expanded.values[i],"--read-warnings");
+        json_diagnostics |= !strcmp(expanded.values[i],"--json-diagnostics");
+    }
+    if (reader || json_diagnostics || compact_arguments(expanded.len,expanded.values) || compact_arguments((size_t)argc,argv)) {
         if (!responses_ok || expanded.len > INT_MAX) {
             fprintf(stderr,"cesta cc: %s\n",responses_ok ? "too many compiler arguments" : response_error.message);
             free(expanded.values); ce_arena_free(&arena); return 1;
@@ -998,11 +1080,13 @@ int ce_cc(int argc, char **argv) {
     if (!compiler || !*compiler) compiler = "cc";
     char **arguments = ce_alloc(&arena,((size_t)argc+12)*sizeof(*arguments));
     unsigned char *input = ce_alloc(&arena,(size_t)argc+5);
+    unsigned char *sidecar = ce_alloc(&arena,(size_t)argc+5);
     CeText *contents = ce_alloc(&arena,((size_t)argc+5)*sizeof(*contents));
     CeNativeOutput *native_outputs = ce_alloc(&arena,((size_t)argc+5)*sizeof(*native_outputs));
+    CeDiagnostic *diags = ce_alloc(&arena,((size_t)argc+5)*sizeof(*diags));
     char **identities = ce_alloc(&arena,((size_t)argc+5)*sizeof(*identities));
     CeText *authored = ce_alloc(&arena,((size_t)argc+5)*sizeof(*authored));
-    size_t n = 1, sexprs = 0;
+    size_t n = 1, sexprs = 0, sidecars = 0;
     bool gnu = true, standard = false, after_options = false;
     bool supported_standard = true;
     bool documents = false;
@@ -1017,6 +1101,7 @@ int ce_cc(int argc, char **argv) {
             presentation = argv[i]; continue;
         }
         if (!after_options && !strcmp(argv[i],"--read-warnings")) continue;
+        if (!after_options && !strcmp(argv[i],"--json-diagnostics")) { json_diagnostics = true; continue; }
         if (!after_options && !strcmp(argv[i],"--contracts")) {
             if (++i == argc) { ce_error(&error,0,"--contracts requires a file"); goto failed; }
             contracts_path = argv[i]; continue;
@@ -1044,10 +1129,27 @@ int ce_cc(int argc, char **argv) {
             input[at] = 1; ++sexprs;
         } else if ((after_options || argv[i][0] != '-') && suffix(argv[i],".cesta")) {
             input[at] = 2; ++sexprs;
+        } else if ((after_options || argv[i][0] != '-') && sidecar_ownership_exists(argv[i])) {
+            sidecar[at] = 1; ++sidecars;
         }
     }
     arguments[0] = (char *)compiler;
     if (reader) read_warnings(n,arguments,gnu);
+    if (sidecars) {
+        CeRouteStyle style = {.color=ce_route_color(STDERR_FILENO,n,arguments)};
+        for (size_t i = 1; i < n; ++i) if (sidecar[i]) {
+            const char *err_file = arguments[i]; CeText err_source = {0};
+            if (!check_sidecar_unit(&arena,arguments[i],n,arguments,
+                                    json_diagnostics ? &diags[i] : NULL,&native_outputs[i],
+                                    &err_file,&err_source,&error)) {
+                if (json_diagnostics)
+                    ce_report_error_json(stderr,err_file,err_source,error.offset,"contract-error",error.message,&diags[i]);
+                else
+                    ce_report_error(stderr,err_file,err_source,error.offset,error.message,&style);
+                goto done_failure;
+            }
+        }
+    }
     char **generated_sources = ce_alloc(&arena,sexprs*sizeof(*generated_sources));
     char **original_sources = ce_alloc(&arena,sexprs*sizeof(*original_sources)); size_t source_count = 0;
     if (sexprs) {
@@ -1058,14 +1160,18 @@ int ce_cc(int argc, char **argv) {
         for (size_t i = 1; i < n; ++i) if (input[i]) {
             const char *source_path = arguments[i]; CeText source; CeTree *tree = NULL;
             if (!ce_read_file(&arena,source_path,&source,&error)) {
-                fprintf(stderr,"%s: byte %zu: %s\n",source_path,error.offset,error.message); goto done_failure;
+                if (json_diagnostics) ce_report_error_json(stderr,source_path,(CeText){0},0,"io-error",error.message,NULL);
+                else fprintf(stderr,"%s: byte %zu: %s\n",source_path,error.offset,error.message);
+                goto done_failure;
             }
             identities[i] = (char *)source_path; authored[i] = source;
             CeRouteStyle style = {.color=ce_route_color(STDERR_FILENO,n,arguments)};
             bool lossless = source_document(source);
             CeAtom *atom = NULL;
             if (!lossless && !ce_atom_read(&arena,source,&atom,&error)) {
-                ce_report_error(stderr,source_path,source,error.offset,error.message,&style); goto done_failure;
+                if (json_diagnostics) ce_report_error_json(stderr,source_path,source,error.offset,"parse-error",error.message,NULL);
+                else ce_report_error(stderr,source_path,source,error.offset,error.message,&style);
+                goto done_failure;
             }
             if (atom && ce_wire_envelope(atom) && !ce_wire_unpack(&arena,atom,&atom,&error)) goto failed;
             bool native = (presentation && !strcmp(presentation,"native-c/1")) || (atom && ce_native_document(atom));
@@ -1075,12 +1181,20 @@ int ce_cc(int argc, char **argv) {
                 if (!ce_source_bytes(&arena,source,&contents[i],&error)) goto failed;
             } else if (native) {
                 native_authoring = true;
+                if (json_diagnostics) native_outputs[i].diag = &diags[i];
                 if (!ce_native_prepare(&g,&arena,source,presentation,source_path,n,arguments,cache,&native_outputs[i],&error)) {
-                    ce_report_error(stderr,source_path,source,error.offset,error.message,&style); goto done_failure;
+                    if (json_diagnostics) {
+                        if (diags[i].present && !diags[i].line && ce_same_file(diags[i].file,source_path))
+                            diags[i].line = ce_source_line(source,error.offset,&diags[i].column);
+                        ce_report_error_json(stderr,source_path,source,error.offset,"native-error",error.message,&diags[i]);
+                    } else ce_report_error(stderr,source_path,source,error.offset,error.message,&style);
+                    goto done_failure;
                 }
                 contents[i] = native_outputs[i].text;
             } else if (!ce_builtin_decode_default(&g,source,presentation,input[i] == 2 ? "compact-c/2" : "ast/1",&arena,&tree,&error)) {
-                ce_report_error(stderr,source_path,source,error.offset,error.message,&style); goto done_failure;
+                if (json_diagnostics) ce_report_error_json(stderr,source_path,source,error.offset,"decode-error",error.message,NULL);
+                else ce_report_error(stderr,source_path,source,error.offset,error.message,&style);
+                goto done_failure;
             }
             uint64_t hash = UINT64_C(14695981039346656037);
             for (const unsigned char *p = (const unsigned char *)source_path; *p; ++p) hash = (hash ^ *p)*UINT64_C(1099511628211);
@@ -1138,9 +1252,12 @@ int ce_cc(int argc, char **argv) {
     arguments[n] = NULL;
     if (native_authoring) {
         const char *cache = ce_generated_cache(&arena,generated_beside(output_path,dependency_path,argc,argv));
-        int result = native_authoring_compile(&arena,n,arguments,input,identities,native_outputs,authored,cache,&error);
+        int result = native_authoring_compile(&arena,n,arguments,input,identities,native_outputs,authored,cache,json_diagnostics,&error);
         if (!result && contracts_path && !contracts_write(&arena,contracts_path,native_outputs,n,&error)) result = 1;
-        if (result && error.message[0]) fprintf(stderr,"cesta cc: %s\n",error.message);
+        if (result && error.message[0]) {
+            if (json_diagnostics) ce_report_error_json(stderr,NULL,(CeText){0},0,"driver-error",error.message,NULL);
+            else fprintf(stderr,"cesta cc: %s\n",error.message);
+        }
         ce_grammar_free(&g); ce_arena_free(&arena); return result;
     }
     {
@@ -1166,11 +1283,21 @@ int ce_cc(int argc, char **argv) {
                                                 .source=authored[i],.map=&native_outputs[i]};
             CeText messages = {NULL,0};
             result = ce_execute_capture(arguments,STDERR_FILENO,&arena,&messages,&error);
-            if (messages.len) ce_route_diagnostics(messages,units,nunits,&style,stderr);
+            if (messages.len) {
+                if (json_diagnostics) ce_route_diagnostics_json(messages,units,nunits,stderr);
+                else ce_route_diagnostics(messages,units,nunits,&style,stderr);
+            }
+        } else if (json_diagnostics) {
+            CeText messages = {NULL,0};
+            result = ce_execute_capture(arguments,STDERR_FILENO,&arena,&messages,&error);
+            if (messages.len) ce_route_diagnostics_json(messages,NULL,0,stderr);
         } else result = ce_execute(arguments,&error);
-        if (!result && dependencies && source_count) {
+        if (!result && dependencies && (source_count || sidecars)) {
             if (depfile && strcmp(depfile,"-")) {
-                if (!dependency_rewrite(&arena,depfile,generated_sources,original_sources,source_count,&error)) result = 1;
+                if (source_count && !dependency_rewrite(&arena,depfile,generated_sources,original_sources,source_count,&error)) result = 1;
+                for (size_t i = 1; !result && i < n; ++i)
+                    if (sidecar[i] && native_outputs[i].ndependencies &&
+                        !module_dependencies_file(&arena,depfile,&native_outputs[i],&error)) result = 1;
             } else if (!capture && !dependency_path) {
                 for (size_t i = 0; i < source_count && !result; ++i) {
                     const char *base = strrchr(original_sources[i],'/'); base = base ? base+1 : original_sources[i];
@@ -1198,12 +1325,13 @@ int ce_cc(int argc, char **argv) {
                 }
             }
         }
-        if (!result && contracts_path && !contracts_write(&arena,contracts_path,native_outputs,0,&error)) result = 1;
+        if (!result && contracts_path && !contracts_write(&arena,contracts_path,native_outputs,sidecars ? n : 0,&error)) result = 1;
         if (result && error.message[0]) fprintf(stderr,"cesta cc: %s\n",error.message);
         ce_grammar_free(&g); ce_arena_free(&arena); return result;
     }
 failed:
-    fprintf(stderr,"cesta cc: %s\n",error.message);
+    if (json_diagnostics) ce_report_error_json(stderr,NULL,(CeText){0},0,"driver-error",error.message,NULL);
+    else fprintf(stderr,"cesta cc: %s\n",error.message);
 done_failure:
     ce_grammar_free(&g); ce_arena_free(&arena); return 1;
 }

@@ -77,7 +77,9 @@ static bool grounded_profile_contract(void) {
 
 static uint32_t declared_type_count(Space *space, Arena *arena, Atom *subject) {
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(space, arena, subject, &types);
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    uint32_t count = space_theory_view_declared_types(
+        &theory, arena, subject, &types);
     free(types);
     return count;
 }
@@ -293,8 +295,9 @@ static bool module_match_bag(Space *space, Arena *arena, const char *pattern,
 static bool module_types_are(Space *space, Arena *arena, const char *subject,
                              const char *expected) {
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(
-        space, arena, module_atom(arena, subject), &types);
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    uint32_t count = space_theory_view_declared_types(
+        &theory, arena, module_atom(arena, subject), &types);
     char rendered[512];
     module_render(arena, types, count, rendered, sizeof(rendered));
     free(types);
@@ -428,8 +431,9 @@ static bool space_module_dependency_contract(void) {
     MODULE_CHECK(space_equations_may_match_known_head(&top, f_head));
     MODULE_CHECK(space_single_linear_equation(&top, f_head) == NULL);
     SymbolId g_head = symbol_intern_cstr(g_symbols, "dep-g");
-    MODULE_CHECK(space_head_declares_type(&top, g_head));
-    MODULE_CHECK(space_head_has_arrow_signature(&top, g_head, 1u));
+    SpaceTheoryView theory = space_theory_view_borrow(&top);
+    MODULE_CHECK(space_theory_view_head_declares_type(&theory, g_head));
+    MODULE_CHECK(space_theory_view_head_has_arrow_signature(&theory, g_head, 1u));
     MODULE_CHECK(space_view_length64(&top) == 4u + 3u + 2u);
     MODULE_CHECK(atom_eq(space_view_get_at64(&top, 4u),
                          module_atom(&scratch, "(= (dep-f) a)")));
@@ -472,8 +476,8 @@ static bool space_module_dependency_contract(void) {
     uint64_t counted = 0u;
     MODULE_CHECK(!space_match_count_conjunction64(
         &top, &scratch, patterns, 2u, NULL, &counted));
-    MODULE_CHECK(space_type_annotation_may_match_subject(
-        &top, module_atom(&scratch, "dep-g")));
+    MODULE_CHECK(space_theory_view_declaration_may_match_subject(
+        &theory, module_atom(&scratch, "dep-g")));
 
     /* A dependency's append advances the importer's revisions but keeps
      * its prefix epoch; a removal from it ends that epoch too. */

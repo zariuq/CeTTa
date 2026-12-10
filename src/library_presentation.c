@@ -8,10 +8,10 @@
 #include <stdlib.h>
 
 static bool presentation_equation_head(Atom *atom, SymbolId *head_out) {
-    if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != 3u ||
-        !atom_is_symbol(atom->expr.elems[0], "="))
+    CettaRuleDescriptor rule;
+    if (!cetta_rule_view(atom, CETTA_RULE_SYNTAX_ORDINARY, &rule))
         return false;
-    SymbolId head = atom_head_symbol_id(atom->expr.elems[1]);
+    SymbolId head = atom_head_symbol_id(rule.head);
     if (head == SYMBOL_ID_NONE)
         return false;
     *head_out = head;
@@ -19,12 +19,10 @@ static bool presentation_equation_head(Atom *atom, SymbolId *head_out) {
 }
 
 static bool presentation_declaration_subject(Atom *atom, SymbolId *subject_out) {
-    if (!atom || atom->kind != ATOM_EXPR || atom->expr.len != 3u ||
-        !atom_is_symbol(atom->expr.elems[0], ":") ||
-        atom->expr.elems[1]->kind != ATOM_SYMBOL)
-        return false;
-    *subject_out = atom->expr.elems[1]->sym_id;
-    return true;
+    bool compound = false;
+    return space_theory_classify_atom(atom, subject_out, &compound) ==
+               SPACE_THEORY_ATOM_TYPE_ASSIGNMENT &&
+           *subject_out != SYMBOL_ID_NONE && !compound;
 }
 
 /* The live declarations of `subject` are exactly the library's, in order. */

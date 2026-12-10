@@ -14,8 +14,10 @@
 #endif
 
 #include "mg_paper_kernel.h"
+#include "mg_comparison_view_v1.h"
 #include "mg_hash.h"
 #include "generated/mg_paper_gen.c"
+#include "native/rule_components/rc_tcalc_strategy_projection.h"
 
 #include <pthread.h>
 #include <stdlib.h>
@@ -25,7 +27,7 @@
 #define MGPK_TAG_OUT   ((uint16_t)1000u)
 #define MGPK_TAG_CONST ((uint16_t)1001u)
 #define MGPK_TAG_IDX   ((uint16_t)1002u)
-#define MGPK_SCRATCH_ID UINT32_C(0x1FFFFF00)
+#define MGPK_TAG_PROOF_SUPPORT ((uint16_t)1003u)
 
 enum { PK_TP = 1, PK_TM = 2, PK_HYP = 3 };
 
@@ -34,6 +36,7 @@ typedef struct {
     TbTerm name;
     TbTerm tp;
     TbTerm body;
+    uint64_t revision;
 } PkIdHook;
 
 struct MgPkState {
@@ -49,9 +52,7 @@ struct MgPkState {
     uint32_t synced_withdrawal_len;
     uint32_t synced_fill_len;
     uint32_t step;
-    uint32_t scratch_seq;
-
-    /* Speculative admission accepted by mg_pk_item_check_deps awaiting commit. */
+    /* A shadow publication awaiting its authoritative declaration. */
     bool has_pending;
     uint32_t pending_name;
     MgItemKind pending_kind;
@@ -63,6 +64,21 @@ static pthread_mutex_t g_pk_init_mu = PTHREAD_MUTEX_INITIALIZER;
 static bool pk_host_identity(void *ud, TbTerm n, TbTerm tp, TbTerm body) {
     const PkIdHook *h = (const PkIdHook *)ud;
     return h && h->active && h->name == n && h->tp == tp && h->body == body;
+}
+
+static bool pk_identity_stamp(void *ud, uint64_t *version) {
+    const PkIdHook *h = ud;
+    if (!h) return false;
+    *version = h->revision;
+    return true;
+}
+
+static void pk_set_identity(PkIdHook *hook, bool authorized, TbTerm name, TbTerm tp, TbTerm body) {
+    hook->active = authorized;
+    hook->name = name;
+    hook->tp = tp;
+    hook->body = body;
+    tb_revision_advance(&hook->revision);
 }
 
 /* ── term constructors ────────────────────────────────────────────────── */
@@ -481,6 +497,209 @@ static MgTm *pk_dec_tm(const TbStore *S, MgStore *ms, PkBind *b, TbTerm t) {
     }
 }
 
+static bool pk_has_tag(const TbStore *s, TbTerm word, uint16_t tag, uint8_t arity) {
+    return TB_IS_NODE(word) && word < s->nnodes && s->nodes[word].tag == tag && s->nodes[word].arity == arity;
+}
+
+/* Decode declarations oldest first. Each annotation sees exactly its prefix;
+ * later term binders shift the hypotheses already in that prefix. */
+static MgCtx *pk_review_scope(mgp_Ctx *ctx, MgCheck *c, TbTerm scope, PkBind *binding) {
+    const TbStore *s = &ctx->S;
+    MgStore *store = &c->env.theory->store;
+    TbTerm declarations[sizeof binding->kind];
+    size_t count = 0;
+    if (scope == TB_STRATEGY_UNAVAILABLE)
+        return mg_fail(c, MG_UNFINISHED, "paper receipt scope unavailable"), NULL;
+    while (scope) {
+        if (count == sizeof declarations / sizeof *declarations)
+            return mg_fail(c, MG_CAPACITY, "paper receipt scope depth"), NULL;
+        const TbStrategyNode *entry = tb_strategy_get(&ctx->strategy_proofs, scope);
+        if (!entry || entry->op != TB_STRATEGY_SCOPE || entry->count != 2 || entry->args[0] >= scope)
+            return mg_fail(c, MG_MALFORMED, "invalid paper receipt scope"), NULL;
+        declarations[count++] = entry->args[1];
+        scope = entry->args[0];
+    }
+    uint32_t type_depth = 0;
+    MgTpList *terms = NULL;
+    MgTmList *hyps = NULL;
+    while (count) {
+        TbTerm atom = declarations[--count];
+        if (!pk_has_tag(s, atom, TB_SCOPE_ATOM, 4))
+            return mg_fail(c, MG_MALFORMED, "invalid paper scope declaration"), NULL;
+        TbTerm family = tb_kid(s, atom, 0), mode = tb_kid(s, atom, 1);
+        TbTerm inputs = tb_kid(s, atom, 2), annotation = tb_kid(s, atom, 3);
+        if (!pk_has_tag(s, inputs, TB_SCOPE_INPUT, 2) || tb_kid(s, inputs, 1))
+            return mg_fail(c, MG_MALFORMED, "invalid paper scope input"), NULL;
+        TbTerm variable = tb_kid(s, inputs, 0);
+        if (!pk_has_tag(s, variable, mgp_TAG_fv_1, 1) ||
+            !pk_has_tag(s, tb_kid(s, variable, 0), mgp_TAG_lv_1, 1))
+            return mg_fail(c, MG_MALFORMED, "paper scope requires a local name"), NULL;
+        for (uint32_t i = 0; i < binding->len; ++i)
+            if (binding->open_val[i] == variable)
+                return mg_fail(c, MG_MALFORMED, "repeated paper scope name"), NULL;
+        uint8_t kind;
+        if (family == TB_INT(MGPK_FAM_D) && mode == TB_INT(MGPK_MODE_D)) {
+            if (terms || hyps || annotation != TB_MEMO_OK)
+                return mg_fail(c, MG_REFUSED, "invalid type-binder prefix"), NULL;
+            ++type_depth;
+            kind = PK_TP;
+        } else if (family == TB_INT(MGPK_FAM_G) && mode == TB_INT(MGPK_MODE_G)) {
+            MgTp *type = pk_dec_tp(s, store, binding, annotation);
+            if (!type) return mg_fail(c, MG_UNFINISHED, "could not decode the paper local type"), NULL;
+            terms = mg_tplist_cons(store, type, terms);
+            if (!terms) return mg_fail(c, MG_NOMEM, "paper scope local types"), NULL;
+            if (hyps) {
+                hyps = mg_tmlist_shift1(c, hyps);
+                if (!hyps) return NULL;
+            }
+            kind = PK_TM;
+        } else if (family == TB_INT(MGPK_FAM_H) && mode == TB_INT(MGPK_MODE_H)) {
+            MgTm *prop = pk_dec_tm(s, store, binding, annotation);
+            if (!prop) return mg_fail(c, MG_UNFINISHED, "could not decode the paper hypothesis"), NULL;
+            hyps = mg_tmlist_cons(store, prop, hyps);
+            if (!hyps) return mg_fail(c, MG_NOMEM, "paper scope hypotheses"), NULL;
+            kind = PK_HYP;
+        } else return mg_fail(c, MG_MALFORMED, "unknown paper scope family"), NULL;
+        if (!pkb_push_open(binding, kind, variable))
+            return mg_fail(c, MG_CAPACITY, "paper receipt scope depth"), NULL;
+    }
+    MgCtx *out = mg_ctx(store, type_depth, terms, hyps);
+    if (!out) mg_fail(c, MG_NOMEM, "paper receipt context");
+    return out;
+}
+
+typedef struct {
+    mgp_Ctx *image;
+    MgCheck *check;
+    const TbReadCut *cut;
+    uint32_t definitions;
+    TbTerm tape;
+    MgReceivePositioned receive;
+    void *receiver;
+    size_t used, charged;
+} PkProjection;
+
+static bool pk_charge_projection(PkProjection *p) {
+    size_t units = p->used - p->charged;
+    p->charged = p->used;
+    MgBudget *budget = p->check->budget;
+    return mg_budget_charge(budget, units) || mg_fail(p->check, budget->stop, "paper receipt projection budget");
+}
+
+static bool pk_review_unfold(void *opaque, const TbStore *s, TbTerm head, TbTerm rank, TbTerm body,
+                             uint64_t *name, uint64_t *order) {
+    PkProjection *p = opaque;
+    MgCheck *c = p->check;
+    if (!pk_charge_projection(p)) return false;
+    if (p->definitions >= p->cut->sources.count || !p->cut->reads[p->definitions].entry.used)
+        return mg_fail(c, MG_MALFORMED, "paper unfolding lacks its captured definition source");
+    if (!pk_has_tag(s, head, mgp_TAG_Named_1, 1))
+        return mg_fail(c, MG_MALFORMED, "invalid paper unfolding name");
+    TbTerm constant = tb_kid(s, head, 0);
+    uint32_t code = pk_has_tag(s, constant, MGPK_TAG_CONST, 1) && TB_IS_INT(tb_kid(s, constant, 0))
+        ? TB_INT_VAL(tb_kid(s, constant, 0)) : 0;
+    TbTerm value = tb_map_get(&p->image->map_entry, head);
+    if (!code || !pk_has_tag(s, value, mgp_TAG_body_2, 2) ||
+        tb_kid(s, value, 0) != rank || tb_kid(s, value, 1) != body)
+        return mg_fail(c, MG_REFUSED, "selected paper unfolding differs from the definition cut");
+    const MgDecl *visible = mg_env_lookup(c, code, MG_NS_TERM);
+    PkBind closed = {0};
+    if (!visible || !visible->def || pk_dec_tm(s, &c->env.theory->store, &closed, body) != visible->def)
+        return mg_fail(c, MG_REFUSED, "selected paper unfolding differs from the receiving definition");
+    /* Each side checks the ordinal in its own admission log. Paper steps
+     * also count conjectures, while the receiving log counts declarations. */
+    *name = code;
+    *order = visible->seq;
+    return true;
+}
+
+static bool pk_receive_positioned(void *opaque, CettaRankedConversionStepV1 instruction) {
+    PkProjection *p = opaque;
+    return pk_charge_projection(p) && p->receive(p->receiver, instruction);
+}
+
+static MgStatus pk_project_positioned(void *opaque, MgReceivePositioned receive, void *receiver) {
+    PkProjection *p = opaque;
+    MgBudget *budget = p->check->budget;
+    size_t allowance = SIZE_MAX;
+    if (budget && budget->work_limit) {
+        uint64_t remaining = budget->work_used < budget->work_limit ? budget->work_limit - budget->work_used : 0;
+        if (remaining < allowance) allowance = (size_t)remaining;
+    }
+    p->receive = receive;
+    p->receiver = receiver;
+    p->charged = 0;
+    CettaRankedStatusV1 status = tb_strategy_project(&p->image->strategy_proofs, &p->image->S,
+        p->tape, allowance, pk_review_unfold, pk_receive_positioned, p, &p->used);
+    if (!pk_charge_projection(p) || p->check->status != MG_OK) return p->check->status;
+    if (status == CETTA_RANKED_EXHAUSTED_V1 && budget) budget->stop = MG_EXHAUSTED;
+    return mg_comparison_status(status);
+}
+
+static bool pk_review_receipts(MgPkState *pk, MgCheck *c, const TbReadCut *cut, TbTerm claim) {
+    mgp_Ctx *ctx = &pk->ctx;
+    if (pk->synced_rev != c->env.rev ||
+        pk->theory_identity != c->env.theory->identity || cut->generation != ctx->admission_generation)
+        return mg_fail(c, MG_CONFLICT, "paper publication changed receiving theory");
+    if (!cut->sealed || cut->strategy_receipts == TB_STRATEGY_UNAVAILABLE)
+        return mg_fail(c, MG_UNFINISHED, "paper conversion receipt unavailable");
+    TbTerm root = cut->strategy_receipts;
+    const TbStrategyNode *last = tb_strategy_get(&ctx->strategy_proofs, root);
+    while (last && last->op == TB_STRATEGY_SEQUENCE && last->count == 2 && last->args[1] < root) {
+        root = last->args[1];
+        last = tb_strategy_get(&ctx->strategy_proofs, root);
+    }
+    if (!last || last->op != TB_STRATEGY_COMPARISON || last->count != 4 || last->args[1] != claim || last->args[2])
+        return mg_fail(c, MG_MALFORMED, "paper proof lacks its final theorem conversion");
+
+    PkProjection projection = {.image = ctx, .check = c, .cut = cut};
+    while (projection.definitions < cut->sources.count &&
+        strcmp(mgp_admission_source(projection.definitions), "entry")) ++projection.definitions;
+    MgStore *store = &c->env.theory->store;
+    MgStoreMark mark;
+    if (!mg_store_mark(store, &mark)) return mg_fail(c, MG_NOMEM, "paper receipt replay checkpoint");
+    TbStrategyTask *work = NULL;
+    size_t len = 0, cap = 0;
+    TbSet seen = {0};
+    if (!tb_strategy_push(&work, &len, &cap, (TbStrategyTask){.proof = cut->strategy_receipts}))
+        mg_fail(c, MG_NOMEM, "paper receipt traversal");
+    while (len && c->status == MG_OK) {
+        TbTerm word = work[--len].proof;
+        const TbStrategyNode *node = tb_strategy_get(&ctx->strategy_proofs, word);
+        if (!node) {
+            mg_fail(c, MG_MALFORMED, "invalid paper receipt reference");
+            break;
+        }
+        if (!tb_set_add(&seen, word)) continue;
+        if (node->op == TB_STRATEGY_SEQUENCE && node->count == 2) {
+            if (!tb_strategy_push(&work, &len, &cap, (TbStrategyTask){.proof = node->args[1]}) ||
+                !tb_strategy_push(&work, &len, &cap, (TbStrategyTask){.proof = node->args[0]}))
+                mg_fail(c, MG_NOMEM, "paper receipt traversal");
+            continue;
+        }
+        if (node->count != 4 || (node->op != TB_STRATEGY_COMPARISON && node->op != TB_STRATEGY_HEAD_REDUCTION)) {
+            mg_fail(c, MG_MALFORMED, "invalid paper receipt judgment");
+            break;
+        }
+        PkBind binding = {0};
+        MgCtx *scope = pk_review_scope(ctx, c, node->args[2], &binding);
+        MgTm *left = scope ? pk_dec_tm(&ctx->S, store, &binding, node->args[0]) : NULL;
+        MgTm *right = left ? pk_dec_tm(&ctx->S, store, &binding, node->args[1]) : NULL;
+        if (!right) {
+            mg_fail(c, MG_UNFINISHED, "could not decode paper receipt endpoints");
+            break;
+        }
+        projection.tape = node->args[3];
+        mg_replay_projected_comparison(c, scope, left, right, node->op == TB_STRATEGY_HEAD_REDUCTION,
+                                       pk_project_positioned, &projection);
+    }
+    tb_set_free(&seen);
+    free(work);
+    if (store->nodes == mark.nodes) mg_store_keep(store, &mark);
+    else if (!mg_store_release(store, &mark)) mg_fail(c, MG_NOMEM, "release paper receipt intermediates");
+    return c->status == MG_OK;
+}
+
 /* ── dependency list export ───────────────────────────────────────────── */
 
 static int pk_cmp_u32(const void *a, const void *b) {
@@ -488,18 +707,36 @@ static int pk_cmp_u32(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
-static bool pk_copy_rel_list(const TbStore *S, const TbRelMap *rm, TbTerm key,
+static bool pk_copy_rel_list(const TbStore *S, const TbReadCut *cut, const TbRelMap *rm, TbTerm key,
                              uint32_t **out_arr, uint32_t *out_cnt) {
-    const TbList *l = tb_relmap_get(rm, key);
-    uint32_t n = l ? l->len : 0u;
+    const TbList *base = tb_relmap_get(rm, key), *staged = NULL;
+    TbTerm inline_support[TB_CUT_INLINE_WRITES];
+    const TbTerm *added = inline_support;
+    size_t nadded = 0;
+    if (cut && cut->writes == cut->inline_writes) {
+        for (size_t i = 0; i < cut->nwrites; ++i) {
+            TbWrite write = cut->writes[i];
+            if (write.kind == TB_WRITE_REL_ADD && write.dst.rel == rm && write.key == key)
+                inline_support[nadded++] = write.value;
+        }
+    } else if (cut) {
+        for (size_t i = 0; i < cut->nrelations; ++i)
+            if (cut->relations[i].source == rm) {
+                staged = tb_relmap_get(&cut->relations[i].added, key);
+                break;
+            }
+        if (staged) { added = staged->items; nadded = staged->len; }
+    }
+    size_t nbase = base ? base->len : 0, n = nbase + nadded;
     *out_arr = NULL;
     *out_cnt = 0u;
     if (n == 0u) return true;
-    uint32_t *arr = (uint32_t *)mg_sys_alloc(n * sizeof(uint32_t));
+    if (n < nbase || n > UINT32_MAX || n > SIZE_MAX / sizeof(uint32_t)) return false;
+    uint32_t *arr = mg_sys_alloc(n * sizeof *arr);
     if (!arr) return false;
     uint32_t m = 0u;
-    for (uint32_t i = 0u; i < n; i++) {
-        uint32_t id = pk_dec_const(S, l->items[i]);
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t id = pk_dec_const(S, i < nbase ? base->items[i] : added[i - nbase]);
         if (id != 0u) arr[m++] = id;
     }
     if (m > 1u) {
@@ -515,12 +752,12 @@ static bool pk_copy_rel_list(const TbStore *S, const TbRelMap *rm, TbTerm key,
     return true;
 }
 
-static bool pk_fill_deps(const mgp_Ctx *ctx, TbTerm key, MgKnownDeps *out_deps) {
+static bool pk_fill_deps(const mgp_Ctx *ctx, const TbReadCut *cut, TbTerm key, MgKnownDeps *out_deps) {
     if (!out_deps) return true;
     memset(out_deps, 0, sizeof *out_deps);
-    if (!pk_copy_rel_list(&ctx->S, &ctx->rel_known_dep_ax, key, &out_deps->axioms, &out_deps->axiom_count))
+    if (!pk_copy_rel_list(&ctx->S, cut, &ctx->rel_known_dep_ax, key, &out_deps->axioms, &out_deps->axiom_count))
         return false;
-    if (!pk_copy_rel_list(&ctx->S, &ctx->rel_known_dep_hole, key, &out_deps->holes, &out_deps->hole_count)) {
+    if (!pk_copy_rel_list(&ctx->S, cut, &ctx->rel_known_dep_hole, key, &out_deps->holes, &out_deps->hole_count)) {
         mg_known_deps_free(out_deps);
         return false;
     }
@@ -573,20 +810,20 @@ static void pk_install_decl(MgPkState *pk, const MgDecl *d, uint64_t rev) {
     PkBind b = {0};
     TbTerm cid = pk_const(S, d->name);
     TbTerm rank = tb_int_checked(pk->step++);
-    ctx->state_slot_0 = tb_int_checked(pk->step);
+    if (!mgp_admission_set_state(ctx, 0u, tb_int_checked(pk->step))) abort();
 
     switch (d->kind) {
     case MG_DECL_PARAMETER: {
         TbTerm et = pk_enc_tp(S, &b, d->type);
         tb_map_put(&ctx->map_term_type, cid, et);
-        tb_map_put(&ctx->map_entry, pk_named(S, d->name), mgp_SYM_none_0);
+        tb_map_put(&ctx->map_entry, pk_named(S, d->name), mgp_SYM_none_1);
         break;
     }
     case MG_DECL_DEFINITION: {
         TbTerm et = pk_enc_tp(S, &b, d->type);
         TbTerm eb = pk_enc_tm(S, &b, d->def);
         TbTerm nm = pk_named(S, d->name);
-        if (tb_map_get(&ctx->map_entry, nm) == mgp_SYM_none_0) {
+        if (tb_map_get(&ctx->map_entry, nm) == mgp_SYM_none_1) {
             tb_map_del(&ctx->map_entry, nm);
             if (++S->store_epoch == 0u) S->store_epoch = 1u;
         }
@@ -636,9 +873,10 @@ static void pk_reset(MgPkState *pk) {
     if (pk->initialized) mgp_free(&pk->ctx);
     mgp_init(&pk->ctx, 1024u);
     pk->ctx.S.memo_mask = 0x07u;
-    pk->ctx.state_slot_0 = TB_INT(0u);
+    if (!mgp_admission_set_state(&pk->ctx, 0u, TB_INT(0u))) abort();
     pk->ctx.host_ud = &pk->idh;
     pk->ctx.rel_identity = pk_host_identity;
+    mgp_bind_read_identity(&pk->ctx, pk_identity_stamp);
     if (!pk_verify_family_ids(&pk->ctx)) abort();
     pk->initialized = true;
     pk->synced_rev = 0u;
@@ -647,7 +885,6 @@ static void pk_reset(MgPkState *pk) {
     pk->synced_withdrawal_len = 0u;
     pk->synced_fill_len = 0u;
     pk->step = 0u;
-    pk->scratch_seq = 0u;
     pk->has_pending = false;
 }
 
@@ -818,7 +1055,11 @@ static void pk_sync(MgPkState *pk, MgEnv env) {
 static void pk_budget_begin(MgPkState *pk, MgCheck *c) {
     pk->ctx.S.exhausted = false;
     pk->ctx.S.work_used = 0u;
-    if (c && c->budget && c->budget->work_limit) {
+    if (c && c->budget) {
+        if (!c->budget->work_limit) {
+            pk->ctx.S.work_limit = UINT64_MAX;
+            return;
+        }
         uint64_t rem = c->budget->work_used < c->budget->work_limit
                            ? c->budget->work_limit - c->budget->work_used
                            : 1u;
@@ -830,15 +1071,72 @@ static void pk_budget_begin(MgPkState *pk, MgCheck *c) {
 
 static void pk_budget_end(MgPkState *pk, MgCheck *c) {
     if (c && c->budget && pk->ctx.S.work_used) {
-        uint64_t charge = (pk->ctx.S.work_used + 63u) / 64u;
-        if (charge == 0u) charge = 1u;
-        c->budget->work_used += charge;
-        if (pk->ctx.S.exhausted || (c->budget->work_limit && c->budget->work_used >= c->budget->work_limit)) {
+        uint64_t spent = pk->ctx.S.work_used;
+        uint64_t charge = spent / 64u + (spent % 64u != 0u);
+        if (!mg_budget_charge(c->budget, charge)) mg_fail(c, c->budget->stop, "paper work budget");
+        else if (pk->ctx.S.exhausted) {
             c->budget->stop = MG_EXHAUSTED;
-            mg_fail(c, MG_EXHAUSTED, "budget");
+            mg_fail(c, MG_EXHAUSTED, "paper work budget");
         }
     }
     pk->ctx.S.work_limit = 0u;
+}
+
+static bool pk_start_review(MgPkState *pk, MgCheck *c, TbReadCut *cut) {
+    mgp_Ctx *ctx = &pk->ctx;
+    if (ctx->read_cut || ctx->active_map_reads || ctx->context || ctx->calls || ctx->strategy_scope ||
+        !tb_read_cut_start(cut, mgp_admission_sources(ctx)))
+        return mg_fail(c, MG_UNFINISHED, "paper proof source cut unavailable");
+    cut->generation = ctx->admission_generation;
+    return true;
+}
+
+static bool pk_end_review(MgPkState *pk, MgCheck *c, TbReadCut *cut, bool proved, TbTerm claim) {
+    pk_budget_end(pk, c);
+    if (c->status == MG_OK && !tb_read_cut_seal(cut))
+        mg_fail(c, cut->failure == TB_CALL_RUN_STALE ? MG_CONFLICT : MG_UNFINISHED, "paper proof source cut changed");
+    bool ok = c->status == MG_OK && proved && pk_review_receipts(pk, c, cut, claim);
+    if (ok && !tb_read_cut_recheck(cut))
+        ok = mg_fail(c, cut->failure == TB_CALL_RUN_STALE ? MG_CONFLICT : MG_UNFINISHED, "paper proof source cut changed");
+    if (ok && !mg_budget_poll(c->budget)) ok = mg_fail(c, c->budget->stop, "paper proof review budget");
+    tb_read_cut_free(cut);
+    return ok;
+}
+
+static bool pk_check_closed_proof(MgPkState *pk, MgCheck *c, TbTerm prop, TbTerm proof) {
+    TbReadCut cut = {.retain_strategy = true};
+    if (!pk_start_review(pk, c, &cut)) return false;
+    pk->ctx.read_cut = &cut;
+    bool proved = tb_is_closed(&pk->ctx.S, prop) && tb_is_closed(&pk->ctx.S, proof) &&
+        mgp_fn_ask_is_prop(&pk->ctx, TB_INT(0), prop) && mgp_fn_ask_checks_pf(&pk->ctx, TB_INT(0), proof, prop);
+    pk->ctx.read_cut = NULL;
+    return pk_end_review(pk, c, &cut, proved, prop);
+}
+
+static bool pk_collect_proof_support(MgPkState *pk, MgCheck *c, TbTerm proof, uint32_t filling,
+                                     MgKnownDeps *out_deps) {
+    mgp_Ctx *ctx = &pk->ctx;
+    TbReadCut cut = {0};
+    if (!pk_start_review(pk, c, &cut)) return false;
+    TbTerm key = tb_mk1(&ctx->S, MGPK_TAG_PROOF_SUPPORT, TB_INT(0));
+    pk_budget_begin(pk, c);
+    cut.preparing = true;
+    ctx->read_cut = &cut;
+    mgp_col_pf_collect(ctx, key, proof);
+    ctx->read_cut = NULL;
+    cut.preparing = false;
+    pk_budget_end(pk, c);
+    if (c->status == MG_OK && !tb_read_cut_seal(&cut))
+        mg_fail(c, cut.failure == TB_CALL_RUN_STALE ? MG_CONFLICT : MG_UNFINISHED, "paper support source cut changed");
+    MgKnownDeps deps = {0};
+    if (c->status == MG_OK && !pk_fill_deps(ctx, &cut, key, &deps))
+        mg_fail(c, MG_NOMEM, "paper proof support");
+    tb_read_cut_free(&cut);
+    for (uint32_t i = 0; i < deps.hole_count && filling; ++i)
+        if (deps.holes[i] == filling) mg_fail(c, MG_REFUSED, "cyclic hole fill");
+    if (out_deps && c->status == MG_OK) *out_deps = deps;
+    else mg_known_deps_free(&deps);
+    return c->status == MG_OK;
 }
 
 static bool pk_name_withdrawn(MgEnv env, uint32_t name, uint8_t ns) {
@@ -877,20 +1175,30 @@ MgPkState *mg_pk_for_theory(MgTheory *t) {
     return pk;
 }
 
-MgStatus mg_pk_item_check_deps(MgPkState *pk, MgCheck *c, const MgItem *item,
-                               MgKnownDeps *out_deps) {
+static MgStatus pk_admission_status(TbAdmissionStatus verdict) {
+    switch (verdict) {
+    case TB_ADMISSION_ADMITTED: return MG_OK;
+    case TB_ADMISSION_REFUSED: return MG_REFUSED;
+    case TB_ADMISSION_EXHAUSTED: return MG_EXHAUSTED;
+    case TB_ADMISSION_STALE: return MG_CONFLICT;
+    case TB_ADMISSION_UNAVAILABLE: return MG_UNFINISHED;
+    case TB_ADMISSION_PREPARED: return MG_MALFORMED;
+    }
+    return MG_MALFORMED;
+}
+
+static MgStatus pk_item_deps(MgPkState *pk, MgCheck *c, const MgItem *item,
+                             MgKnownDeps *out_deps, bool publish) {
     if (out_deps) memset(out_deps, 0, sizeof *out_deps);
     if (!pk || !c || !item || !c->env.theory) return MG_MALFORMED;
+    if (c->status != MG_OK) return c->status;
     if (c->budget && !mg_budget_poll(c->budget))
         return mg_fail(c, c->budget->stop, "budget"), c->budget->stop;
 
     bool is_realize = false, id_ok = false;
-    if (item->kind == MG_ITEM_DEFINITION && item->name && item->type && item->body &&
-        !mg_theory_name_fresh(c->env.theory, item->name, MG_NS_TERM)) {
-        const MgName *n = mg_name_get(&c->env.theory->store, item->name);
-        const MgDecl *p = n ? n->decl[MG_NS_TERM] : NULL;
-        if (p && p->kind == MG_DECL_PARAMETER && !n->realization &&
-            mg_env_decl_visible(c->env, p) && p->type == item->type) {
+    if (item->kind == MG_ITEM_DEFINITION && item->name && item->type && item->body) {
+        const MgDecl *p = mg_env_lookup_quiet(c->env, item->name, MG_NS_TERM);
+        if (p && p->kind == MG_DECL_PARAMETER && p->type == item->type) {
             is_realize = true;
             id_ok = mg_hash_names_definition(c, item->name, item->type, item->body);
             if (c->status != MG_OK) return c->status;
@@ -905,9 +1213,12 @@ MgStatus mg_pk_item_check_deps(MgPkState *pk, MgCheck *c, const MgItem *item,
     PkBind b = {0};
     TbTerm sk = tb_int_checked(pk->step);
     TbTerm sn = tb_int_checked(pk->step + 1u);
-    bool ok = false;
+    TbTerm name = pk_const(S, item->name), claim = TB_NONE;
+    bool identity_installed = false, charged = false;
     bool had_gpa = false;
     MgStatus st = MG_OK;
+    TbAdmissionStatus prepared = TB_ADMISSION_REFUSED;
+    TbReadCut receipt = {.defer_publication = true};
 
     switch (item->kind) {
     case MG_ITEM_PARAMETER:
@@ -915,8 +1226,7 @@ MgStatus mg_pk_item_check_deps(MgPkState *pk, MgCheck *c, const MgItem *item,
             pk_name_withdrawn(c->env, item->name, MG_NS_TERM)) {
             st = MG_REFUSED; break;
         }
-        ok = mgp_act_adm_param(&pk->ctx, sk, sn, pk_const(S, item->name), pk_enc_tp(S, &b, item->type));
-        if (ok) { pk->step++; pk->has_pending = true; pk->pending_name = item->name; pk->pending_kind = item->kind; pk->pending_base_rev = c->env.rev; }
+        prepared = mgp_act_checked_adm_param(&pk->ctx, &receipt, sk, sn, name, pk_enc_tp(S, &b, item->type));
         break;
 
     case MG_ITEM_DEFINITION: {
@@ -925,17 +1235,15 @@ MgStatus mg_pk_item_check_deps(MgPkState *pk, MgCheck *c, const MgItem *item,
             pk_name_withdrawn(c->env, item->name, MG_NS_TERM)) {
             st = MG_REFUSED; break;
         }
-        TbTerm cid = pk_const(S, item->name);
         TbTerm et = pk_enc_tp(S, &b, item->type);
         TbTerm eb = pk_enc_tm(S, &b, item->body);
         if (is_realize) {
-            pk->idh = (PkIdHook){id_ok, cid, et, eb};
-            ok = mgp_act_adm_realize(&pk->ctx, sk, sn, cid, et, eb);
-            pk->idh.active = false;
+            pk_set_identity(&pk->idh, id_ok, name, et, eb);
+            identity_installed = true;
+            prepared = mgp_act_checked_adm_realize(&pk->ctx, &receipt, sk, sn, name, et, eb);
         } else {
-            ok = mgp_act_adm_def(&pk->ctx, sk, sn, cid, et, eb);
+            prepared = mgp_act_checked_adm_def(&pk->ctx, &receipt, sk, sn, name, et, eb);
         }
-        if (ok) { pk->step++; pk->has_pending = true; pk->pending_name = item->name; pk->pending_kind = item->kind; pk->pending_base_rev = c->env.rev; }
         break;
     }
 
@@ -945,8 +1253,7 @@ MgStatus mg_pk_item_check_deps(MgPkState *pk, MgCheck *c, const MgItem *item,
             pk_name_withdrawn(c->env, item->name, MG_NS_KNOWN)) {
             st = MG_REFUSED; break;
         }
-        ok = mgp_act_adm_axiom(&pk->ctx, sk, sn, pk_const(S, item->name), pk_enc_tm(S, &b, item->prop));
-        if (ok) { pk->step++; pk->has_pending = true; pk->pending_name = item->name; pk->pending_kind = item->kind; pk->pending_base_rev = c->env.rev; }
+        prepared = mgp_act_checked_adm_axiom(&pk->ctx, &receipt, sk, sn, name, pk_enc_tm(S, &b, item->prop));
         break;
 
     case MG_ITEM_HOLE:
@@ -955,8 +1262,7 @@ MgStatus mg_pk_item_check_deps(MgPkState *pk, MgCheck *c, const MgItem *item,
             pk_name_withdrawn(c->env, item->name, MG_NS_KNOWN)) {
             st = MG_REFUSED; break;
         }
-        ok = mgp_act_adm_hole(&pk->ctx, sk, sn, pk_const(S, item->name), pk_enc_tm(S, &b, item->prop));
-        if (ok) { pk->step++; pk->has_pending = true; pk->pending_name = item->name; pk->pending_kind = item->kind; pk->pending_base_rev = c->env.rev; }
+        prepared = mgp_act_checked_adm_hole(&pk->ctx, &receipt, sk, sn, name, pk_enc_tm(S, &b, item->prop));
         break;
 
     case MG_ITEM_THEOREM: {
@@ -966,19 +1272,12 @@ MgStatus mg_pk_item_check_deps(MgPkState *pk, MgCheck *c, const MgItem *item,
             st = MG_MALFORMED; break;
         }
         if (pk_is_reserved(c->env.theory, item->name)) { st = MG_REFUSED; break; }
-        TbTerm cid = pk_const(S, item->name);
         TbTerm ep = pk_enc_tm(S, &b, item->prop);
         TbTerm epf = pk_enc_pf(S, &b, item->proof, &had_gpa);
         if (had_gpa || !ep || !epf) { st = MG_MALFORMED; break; }
-        ok = mgp_act_adm_thm(&pk->ctx, sk, sn, cid, ep, epf);
-        if (ok) {
-            pk->step++;
-            pk->has_pending = true;
-            pk->pending_name = item->name;
-            pk->pending_kind = item->kind;
-            pk->pending_base_rev = c->env.rev;
-            if (!pk_fill_deps(&pk->ctx, cid, out_deps)) st = MG_NOMEM;
-        }
+        claim = ep;
+        receipt.retain_strategy = true;
+        prepared = mgp_act_checked_adm_thm(&pk->ctx, &receipt, sk, sn, name, ep, epf);
         break;
     }
 
@@ -995,29 +1294,16 @@ MgStatus mg_pk_item_check_deps(MgPkState *pk, MgCheck *c, const MgItem *item,
         TbTerm ep = pk_enc_tm(S, &b, h->prop);
         TbTerm epf = pk_enc_pf(S, &b, item->proof, &had_gpa);
         if (had_gpa || !ep || !epf) { st = MG_MALFORMED; break; }
-        ok = tb_is_closed(S, ep) && tb_is_closed(S, epf) &&
-             mgp_fn_ask_checks_pf(&pk->ctx, TB_INT(0u), epf, ep);
-        if (ok) {
-            TbTerm tmpk = pk_const(S, MGPK_SCRATCH_ID + (pk->scratch_seq++ & 0xFFu));
-            TbList *la = tb_relmap_slot(&pk->ctx.rel_known_dep_ax, tmpk);
-            TbList *lh = tb_relmap_slot(&pk->ctx.rel_known_dep_hole, tmpk);
-            la->len = 0u; lh->len = 0u;
-            mgp_col_pf_collect(&pk->ctx, tmpk, epf);
-            TbTerm hcid = pk_const(S, item->name);
-            const TbList *hl = tb_relmap_get(&pk->ctx.rel_known_dep_hole, tmpk);
-            for (uint32_t i = 0u; hl && i < hl->len; i++) {
-                if (hl->items[i] == hcid) { ok = false; break; }
-            }
-            if (ok && !pk_fill_deps(&pk->ctx, tmpk, out_deps)) st = MG_NOMEM;
-        }
+        if (pk_check_closed_proof(pk, c, ep, epf) && pk_collect_proof_support(pk, c, epf, item->name, out_deps))
+            prepared = TB_ADMISSION_ADMITTED;
+        charged = true;
         break;
     }
 
     case MG_ITEM_CONJECTURE: {
         if (!item->prop || !mg_tm_protected(item->prop)) { st = MG_MALFORMED; break; }
         TbTerm ep = pk_enc_tm(S, &b, item->prop);
-        ok = ep && tb_is_closed(S, ep) && mgp_act_adm_conj(&pk->ctx, sk, sn, ep);
-        if (ok) pk->step++;
+        if (ep && tb_is_closed(S, ep)) prepared = mgp_act_checked_adm_conj(&pk->ctx, &receipt, sk, sn, ep);
         break;
     }
 
@@ -1026,23 +1312,45 @@ MgStatus mg_pk_item_check_deps(MgPkState *pk, MgCheck *c, const MgItem *item,
         break;
     }
 
-    pk_budget_end(pk, c);
-    bool exh = pk->ctx.S.exhausted;
+    if (!charged) pk_budget_end(pk, c);
+    pk->ctx.S.work_limit = 0;
+    if (c->status != MG_OK) st = c->status;
+    if (st == MG_OK && prepared == TB_ADMISSION_PREPARED) {
+        if (claim && !pk_review_receipts(pk, c, &receipt, claim)) st = c->status;
+        else if (claim && !pk_fill_deps(&pk->ctx, &receipt, name, out_deps)) st = MG_NOMEM;
+        else if (!mg_budget_poll(c->budget)) st = c->budget->stop;
+        else if (publish) {
+            if (c->env.rev != c->env.theory->rev || c->env.theory->closed) st = MG_CONFLICT;
+            else if ((st = pk_admission_status(mgp_publish_cut(&pk->ctx, &receipt))) == MG_OK) {
+                ++pk->step;
+                if (item->kind != MG_ITEM_CONJECTURE) {
+                    pk->has_pending = true;
+                    pk->pending_name = item->name;
+                    pk->pending_kind = item->kind;
+                    pk->pending_base_rev = c->env.rev;
+                }
+            }
+        }
+    } else if (st == MG_OK) st = pk_admission_status(prepared);
+    if (identity_installed) pk_set_identity(&pk->idh, false, TB_NONE, TB_NONE, TB_NONE);
+    tb_read_cut_free(&receipt);
     pthread_mutex_unlock(&pk->mu);
 
-    if (exh) {
-        mg_known_deps_free(out_deps);
-        return MG_EXHAUSTED;
-    }
     if (st != MG_OK) {
         mg_known_deps_free(out_deps);
         return mg_fail(c, st, "paper kernel refused item"), st;
     }
-    if (!ok) {
-        mg_known_deps_free(out_deps);
-        return mg_fail(c, MG_REFUSED, "paper kernel refused item"), MG_REFUSED;
-    }
     return MG_OK;
+}
+
+MgStatus mg_pk_item_check_deps(MgPkState *pk, MgCheck *c, const MgItem *item, MgKnownDeps *out_deps) {
+    return pk_item_deps(pk, c, item, out_deps, false);
+}
+
+MgStatus mg_pk_admit_item_deps(MgCheck *c, const MgItem *item, MgKnownDeps *out_deps) {
+    MgPkState *pk = mg_pk_for_theory(c->env.theory);
+    if (!pk) return mg_fail(c, MG_NOMEM, "paper kernel state"), c->status;
+    return pk_item_deps(pk, c, item, out_deps, true);
 }
 
 MgStatus mg_pk_check_theorem_proof_deps(MgPkState *pk, MgCheck *c,
@@ -1062,25 +1370,14 @@ MgStatus mg_pk_check_theorem_proof_deps(MgPkState *pk, MgCheck *c,
     bool had_gpa = false;
     TbTerm ep = pk_enc_tm(S, &b, claim);
     TbTerm epf = pk_enc_pf(S, &b, proof, &had_gpa);
-    bool ok = !had_gpa && ep && epf && tb_is_closed(S, ep) && tb_is_closed(S, epf) &&
-              mgp_fn_ask_is_prop(&pk->ctx, TB_INT(0u), ep) &&
-              mgp_fn_ask_checks_pf(&pk->ctx, TB_INT(0u), epf, ep);
-    bool deps_ok = true;
-    if (ok && out_deps) {
-        TbTerm tmpk = pk_const(S, MGPK_SCRATCH_ID + (pk->scratch_seq++ & 0xFFu));
-        tb_relmap_slot(&pk->ctx.rel_known_dep_ax, tmpk)->len = 0u;
-        tb_relmap_slot(&pk->ctx.rel_known_dep_hole, tmpk)->len = 0u;
-        mgp_col_pf_collect(&pk->ctx, tmpk, epf);
-        deps_ok = pk_fill_deps(&pk->ctx, tmpk, out_deps);
-    }
-    pk_budget_end(pk, c);
-    bool exh = pk->ctx.S.exhausted;
+    bool ok = !had_gpa && ep && epf && pk_check_closed_proof(pk, c, ep, epf);
+    if (ok && out_deps) ok = pk_collect_proof_support(pk, c, epf, 0, out_deps);
+    pk->ctx.S.work_limit = 0;
     pthread_mutex_unlock(&pk->mu);
 
-    if (exh) { mg_known_deps_free(out_deps); return MG_EXHAUSTED; }
+    if (c->status != MG_OK) { mg_known_deps_free(out_deps); return c->status; }
     if (had_gpa) return mg_fail(c, MG_MALFORMED, "gpa unsupported"), MG_MALFORMED;
     if (!ok) return mg_fail(c, MG_REFUSED, "paper kernel refused proof"), MG_REFUSED;
-    if (!deps_ok) return mg_fail(c, MG_NOMEM, "deps"), MG_NOMEM;
     return MG_OK;
 }
 
@@ -1106,7 +1403,7 @@ MgStatus mg_pk_known_meta(MgPkState *pk, MgCheck *c, uint32_t name,
         else if (auth == mgp_SYM_hole_7) *out_auth = MG_AUTH_HOLE;
         else *out_auth = MG_AUTH_THM;
     }
-    bool ok = pk_fill_deps(&pk->ctx, cid, out_deps);
+    bool ok = pk_fill_deps(&pk->ctx, NULL, cid, out_deps);
     pthread_mutex_unlock(&pk->mu);
     return ok ? MG_OK : MG_NOMEM;
 }
@@ -1128,6 +1425,36 @@ MgStatus mg_pk_conv_typed(MgPkState *pk, MgCheck *c, MgTm *a, MgTm *b, bool *equ
     if (res == mgp_SYM_no_3) { *equal = false; return MG_OK; }
     *equal = false;
     return MG_OK;
+}
+
+MgStatus mg_pk_review_proposition(MgCheck *c, MgTm *a, MgTm *b, bool *equal) {
+    if (!c || !equal || !c->env.theory) return MG_MALFORMED;
+    *equal = false;
+    if (c->status != MG_OK) return c->status;
+    if (!a || !b || a->fv || b->fv || a->ftv || b->ftv)
+        return mg_fail(c, MG_MALFORMED, "expected closed paper propositions"), c->status;
+    MgPkState *pk = mg_pk_for_theory(c->env.theory);
+    if (!pk) return mg_fail(c, MG_NOMEM, "paper kernel state"), c->status;
+    pthread_mutex_lock(&pk->mu);
+    pk_sync(pk, c->env);
+    pk_budget_begin(pk, c);
+    TbStore *s = &pk->ctx.S;
+    PkBind scope = {0};
+    TbTerm left = pk_enc_tm(s, &scope, a), right = pk_enc_tm(s, &scope, b);
+    TbReadCut cut = {.retain_strategy = true};
+    if (left && right && pk_start_review(pk, c, &cut)) {
+        pk->ctx.read_cut = &cut;
+        TbTerm verdict = mgp_fn_compare(&pk->ctx, left, right);
+        pk->ctx.read_cut = NULL;
+        *equal = pk_end_review(pk, c, &cut, verdict == mgp_SYM_yes_2, right);
+        if (c->status == MG_OK && verdict != mgp_SYM_yes_2 && verdict != mgp_SYM_no_3)
+            mg_fail(c, MG_UNFINISHED, "paper comparison returned no verdict");
+    } else {
+        pk->ctx.S.work_limit = 0;
+        if (c->status == MG_OK) mg_fail(c, MG_UNFINISHED, "could not encode paper propositions");
+    }
+    pthread_mutex_unlock(&pk->mu);
+    return c->status;
 }
 
 MgTp *mg_pk_infer(MgPkState *pk, MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m) {

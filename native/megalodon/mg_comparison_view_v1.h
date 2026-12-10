@@ -2,7 +2,7 @@
 #define CETTA_MEGALODON_COMPARISON_VIEW_V1_H
 
 #include "mg_core.h"
-#include "native/ranked_comparison_provider_v1.h"
+#include "../ranked_comparison_provider_v1.h"
 #include <string.h>
 
 /* The caller holds the theory lock and retains the theory for the call. */
@@ -15,6 +15,8 @@ typedef struct {
 } MgComparisonView;
 
 struct MgAuthoredComparison {
+    const CettaRankedNamedProviderV1 *named;
+    const CettaRankedStreamProviderV1 *streams;
     const CettaRankedComparisonProviderV2 *provider;
     const CettaRankedHeadProviderV1 *head;
     const CettaRankedConversionProviderV1 *conversion;
@@ -23,13 +25,73 @@ struct MgAuthoredComparison {
     uint64_t conversion_calls, conversion_checked, conversion_steps;
 };
 
+static inline bool mg_authored_has_head(const MgAuthoredComparison *comparison) {
+    return (comparison->streams && comparison->streams->head) ||
+        (comparison->named ? comparison->named->head != NULL : comparison->head != NULL);
+}
+
+static inline bool mg_authored_has_conversion(const MgAuthoredComparison *comparison) {
+    return (comparison->streams && comparison->streams->conversion) ||
+        (comparison->named ? comparison->named->conversion != NULL : comparison->conversion != NULL);
+}
+
 /* Check a forward spine receipt with the current context and declarations. */
 MgStatus mg_replay_head_proposal(MgCheck *, MgCtx *, MgTm *, const CettaRankedHeadStepV1 *,
                                 size_t count, MgTm **result);
 MgStatus mg_replay_scoped_comparison(MgCheck *, MgCtx *, MgTm *, MgTm *,
                                     const CettaRankedConversionStepV1 *, size_t count);
 
+typedef bool (*MgReceivePositioned)(void *, CettaRankedConversionStepV1);
+typedef MgStatus (*MgProjectPositioned)(void *, MgReceivePositioned, void *);
+
+/* Stream a positioned certificate into the same verifier as an explicit
+ * instruction array. A head receipt must end at weak-head normal form. */
+MgStatus mg_replay_projected_comparison(MgCheck *, MgCtx *, MgTm *, MgTm *, bool head_only,
+                                       MgProjectPositioned, void *);
+
 enum { MG_VIEW_TM, MG_VIEW_TP, MG_VIEW_NAME, MG_VIEW_PRIM, MG_VIEW_BASE };
+
+/* Name and type the receiving ports in mg_comparison_child order. */
+static inline bool mg_comparison_port(const void *raw, const char *sort,
+                                      const char *constructor, const char *port,
+                                      CettaRankedPortV1 *out) {
+    (void)raw;
+    static const struct {
+        const char *sort, *head;
+        struct { const char *name, *sort, *binder; } ports[2];
+    } shapes[] = {
+        {"Tm", "Named", {{"name", "Name", NULL}}},
+        {"Tm", "Prim", {{"index", "Index", NULL}}},
+        {"Tm", "App", {{"function", "Tm", NULL}, {"argument", "Tm", NULL}}},
+        {"Tm", "Lam", {{"domain", "Tp", NULL}, {"body", "Tm", "Tm"}}},
+        {"Tm", "Imp", {{"left", "Tm", NULL}, {"right", "Tm", NULL}}},
+        {"Tm", "All", {{"domain", "Tp", NULL}, {"body", "Tm", "Tm"}}},
+        {"Tm", "TypeApp", {{"function", "Tm", NULL}, {"argument", "Tp", NULL}}},
+        {"Tm", "TypeLam", {{"body", "Tm", "Tp"}}},
+        {"Tm", "TypeAll", {{"body", "Tm", "Tp"}}},
+        {"Tp", "Base", {{"index", "Index", NULL}}},
+        {"Tp", "Arr", {{"domain", "Tp", NULL}, {"codomain", "Tp", NULL}}},
+        {"Tp", "Forall", {{"body", "Tp", "Tp"}}},
+    };
+    for (size_t i = 0; i < sizeof shapes / sizeof *shapes; ++i) {
+        if (strcmp(constructor, shapes[i].head) || (sort && strcmp(sort, shapes[i].sort))) continue;
+        for (size_t j = 0; j < 2 && shapes[i].ports[j].name; ++j) {
+            if (!strcmp(port, shapes[i].ports[j].name)) {
+                *out = (CettaRankedPortV1){j, shapes[i].ports[j].sort, shapes[i].ports[j].binder};
+                return true;
+            }
+        }
+        return false;
+    }
+    return false;
+}
+
+static inline bool mg_comparison_slot(const char *constructor, const char *port, size_t *slot) {
+    CettaRankedPortV1 located;
+    if (!mg_comparison_port(NULL, NULL, constructor, port, &located)) return false;
+    *slot = located.slot;
+    return true;
+}
 
 static inline bool mg_comparison_describe(const void *raw, CettaRankedTermV1 ref,
                                           CettaRankedNodeV1 *node) {
@@ -156,6 +218,10 @@ static inline bool mg_comparison_interrupted(const void *raw) {
 static inline CettaRankedViewV1 mg_comparison_view(const MgComparisonView *view) {
     return (CettaRankedViewV1){view, mg_comparison_describe, mg_comparison_child,
         mg_comparison_definition, mg_comparison_interrupted};
+}
+
+static inline CettaRankedNamedViewV1 mg_comparison_named_view(const MgComparisonView *view) {
+    return (CettaRankedNamedViewV1){mg_comparison_view(view), mg_comparison_port};
 }
 
 static inline MgStatus mg_comparison_status(CettaRankedStatusV1 status) {

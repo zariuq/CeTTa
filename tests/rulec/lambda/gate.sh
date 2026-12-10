@@ -20,7 +20,11 @@ build() {   # build OUT [BINDINGS] [DEFS]
     --emit "$W/$1/lambda.c" --emit-h "$W/$1/lambda_ids.h" 2> "$W/$1/rulec.err"
   "$W/rulec_validate" "$W/Lambda.wire" "$W/$1/Lambda.dag" "$W/$1/lambda.c" > "$W/$1/validate.out"
   $CC -O2 -std=gnu11 ${3:-} -I"$ROOT" -I"$ROOT/native/rule_runtime" -I"$ROOT/native/rule_components" -I"$W/$1" \
-    "$W/$1/lambda.c" "$L/lam.c" "$ROOT/native/rule_runtime/rc_rt.c" "$ROOT"/native/rule_components/*.c -o "$W/$1/lam"
+    "$W/$1/lambda.c" "$L/lam.c" "$ROOT/native/rule_runtime/rc_rt.c" \
+    "$ROOT/native/rule_components/rc_intern.c" "$ROOT/native/rule_components/rc_bytes.c" \
+    "$ROOT/native/rule_components/rc_bignat.c" "$ROOT/native/rule_components/rc_order.c" \
+    "$ROOT/native/rule_components/rc_memo.c" "$ROOT/native/rule_components/rc_set.c" \
+    -o "$W/$1/lam"
 }
 build rules
 build components "$L/lambda.bindings"

@@ -58,6 +58,29 @@ build/cesta-tisa: adapters/tisa/cesta_tisa.c src/base.c src/atom.c src/digest.c 
 	mkdir -p build
 	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -Wall -Wextra -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections -Isrc -I$(TISA_RUNTIME) adapters/tisa/cesta_tisa.c src/base.c src/atom.c src/digest.c $(TISA_RUNTIME)/tisa/tisa_core.c $(TISA_RUNTIME)/tisa/tisa_emit_x86.c $(TISA_RUNTIME)/tisa/tisa_specialize.c -o $@
 
+# Optional in-process MIR JIT adapter; ordinary builds do not depend on MIR.
+MIR_DIR ?= ../repos/mir
+build/cesta-mir: adapters/mir/cesta_mir.c adapters/mir/cesta_mir_spawn.c adapters/mir/cesta_mir.h src/jit_params.c src/jit_params.h src/base.c src/atom.c src/digest.c src/cesta.h src/digest.h $(MIR_DIR)/mir.h $(MIR_DIR)/mir-gen.h $(MIR_DIR)/c2mir/c2mir.h $(MIR_DIR)/libmir.a
+	mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -Wall -Wextra -Werror -Isrc -I$(MIR_DIR) -I$(MIR_DIR)/c2mir adapters/mir/cesta_mir.c adapters/mir/cesta_mir_spawn.c src/jit_params.c src/base.c src/atom.c src/digest.c $(MIR_DIR)/libmir.a -lm -ldl -lpthread -o $@
+
+.PHONY: qualify-mir-jit qualify-mir-cetta-regions
+qualify-mir-jit: build/cesta build/cesta-mir
+	python3 -B adapters/mir/run.py $(MIR_JIT_FLAGS)
+
+qualify-mir-cetta-regions: build/cesta build/cesta-mir
+	python3 -B adapters/mir/qualify_cetta_regions.py $(MIR_CETTA_FLAGS)
+
+# Optional in-process LLVM ORC LLJIT adapter; ordinary builds do not depend on LLVM.
+LLVM_CONFIG ?= llvm-config-21
+build/cesta-llvm-orc: adapters/llvm-orc/cesta_llvm_orc.c adapters/llvm-orc/cesta_llvm_orc.h src/base.c src/atom.c src/digest.c src/cesta.h src/digest.h
+	mkdir -p build
+	$(CC) $(CPPFLAGS) $(CFLAGS) -std=c11 -Wall -Wextra -Werror -Isrc -I$$($(LLVM_CONFIG) --includedir) adapters/llvm-orc/cesta_llvm_orc.c src/base.c src/atom.c src/digest.c $$($(LLVM_CONFIG) --ldflags --libs core orcjit native bitreader) -lpthread -o $@
+
+.PHONY: qualify-llvm-orc-jit
+qualify-llvm-orc-jit: build/cesta build/cesta-llvm-orc
+	python3 -B adapters/llvm-orc/run.py $(LLVM_ORC_JIT_FLAGS)
+
 build/cesta build/cesta-bootstrap: src/digest.h
 
 build/test-foundation build/test-modules build/test-c-scope build/test-grammar-trees build/syntax-probe build/test-presentations build/test-presentation-coverage build/test-whole-program-trees: src/sema.h
@@ -76,8 +99,8 @@ build/CPPGNU.cf: build/cesta-bootstrap grammar/CPreprocessing.module grammar/GNU
 build/language-data.c: build/embed build/C11.cf build/CGNU.cf build/CPPGNU.cf grammar/TheoryModule.cf grammar/C11.profile grammar/CGNU.profile grammar/CGNUC11.profile grammar/CClang.profile grammar/CClangC11.profile presentations/CompactC.module presentations/CompactC2.module presentations/CMeraStyle.module
 	./build/embed C11Grammar build/C11.cf CGNUGrammar build/CGNU.cf CPPGNUGrammar build/CPPGNU.cf TheoryModuleSyntax grammar/TheoryModule.cf C11Profile grammar/C11.profile CGNUProfile grammar/CGNU.profile CGNUC11Profile grammar/CGNUC11.profile CClangProfile grammar/CClang.profile CClangC11Profile grammar/CClangC11.profile CompactCModule presentations/CompactC.module CompactC2Module presentations/CompactC2.module CMeraStyleModule presentations/CMeraStyle.module > $@
 
-build/cesta: $(SOURCES) src/cesta.h src/sema.h src/records.h src/pp.h src/native.h src/macro.h src/export.h src/layout.h src/operation.h src/table.h src/protocol.h src/diagnose.h src/project.h src/checked.h src/ownership.h src/ownership_signature.h src/link.h src/link.c src/ownership_signature.c src/ownership.c src/driver.c src/diagnose.c src/project.c src/checked.c src/ownership.c src/view_driver.c src/native.c src/macro.c src/export.c src/layout.c src/operation.c src/table.c src/protocol.c src/sema.c src/records.c src/source.c src/pp.c build/language-data.c
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -Isrc -DCE_BUILTIN_LANGUAGES $(SOURCES) src/driver.c src/diagnose.c src/project.c src/checked.c src/ownership.c src/ownership_signature.c src/link.c src/view_driver.c src/native.c src/macro.c src/export.c src/layout.c src/operation.c src/table.c src/protocol.c src/sema.c src/records.c src/source.c src/pp.c build/language-data.c -o $@
+build/cesta: $(SOURCES) src/cesta.h src/sema.h src/records.h src/pp.h src/native.h src/macro.h src/export.h src/layout.h src/operation.h src/table.h src/protocol.h src/region.h src/diagnose.h src/project.h src/lock.h src/checked.h src/jit.h src/jit_params.h src/enum_use.h src/ownership.h src/ownership_internal.h src/ownership_signature.h src/link.h src/link.c src/lock.c src/ownership_signature.c src/ownership.c src/ownership_body.c src/ownership_contract.c src/ownership_link.c src/driver.c src/diagnose.c src/project.c src/checked.c src/jit.c src/jit_params.c src/enum_use.c src/view_driver.c src/native.c src/macro.c src/export.c src/layout.c src/operation.c src/table.c src/protocol.c src/region.c src/sema.c src/records.c src/source.c src/pp.c build/language-data.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -Isrc -DCE_BUILTIN_LANGUAGES $(SOURCES) src/driver.c src/diagnose.c src/project.c src/lock.c src/checked.c src/jit.c src/jit_params.c src/enum_use.c src/ownership.c src/ownership_body.c src/ownership_contract.c src/ownership_link.c src/ownership_signature.c src/link.c src/view_driver.c src/native.c src/macro.c src/export.c src/layout.c src/operation.c src/table.c src/protocol.c src/region.c src/sema.c src/records.c src/source.c src/pp.c build/language-data.c -o $@
 
 build/test-foundation: tests/foundation.c $(LIBSOURCES) src/cesta.h
 	mkdir -p build
@@ -564,11 +587,12 @@ test-tiers:
 CHECK_GATES := test-tiers test-foundation test-formatting test-source-core test-pp-core test-qualification-controls test-ownership-smoke test-ownership-admission-cache \
 	test-reference test-wire test-literal-bytes test-coverage test-presentations test-presentation-coverage \
 	test-unicode-names test-source-driver test-driver test-macro-prescan test-macro-definition-ports \
-	test-macro-export test-macro-program-export test-export-counters test-layouts test-layout-edges test-tables test-protocols test-protocol-loops \
-	test-checked-core test-checked-libraries test-checked-spans test-checked-contracts
+	test-macro-export test-macro-program-export test-export-counters test-layouts test-layout-edges test-tables test-table-accessors test-enum-use test-protocols test-protocol-loops test-region-admission \
+	test-checked-core test-checked-libraries test-checked-spans test-checked-contracts \
+	test-json-diagnostics test-project-check test-project-audit test-plain-c-sidecar test-project-lock
 TEST_GATES := $(CHECK_GATES) test-c test-modules test-semantics test-compiler-builds test-gnu-extensions test-half-floats test-ownership-core test-ownership-arrays test-ownership-nullable-loops test-ownership-switch test-ownership-unchecked test-ownership-runtime test-ownership-views test-ownership-buffers test-ownership-frame test-checked-hints test-protocol-certificates test-protocol-call-once \
 	test-ownership-control-flow \
-	test-checked-imports test-checked-flat-spans test-checked-foreign-abi test-checked-operations test-ownership-record-results test-ownership-record-values test-ownership-whole-views test-ownership-callbacks test-ownership-interfaces test-ownership-link test-ownership-refinement test-ownership-callback-interfaces test-ownership-abi \
+	test-checked-imports test-checked-flat-spans test-checked-foreign-abi test-checked-operations test-jit-check test-pp-macro-reads test-ownership-record-results test-ownership-record-values test-ownership-whole-views test-ownership-callbacks test-ownership-interfaces test-ownership-link test-ownership-refinement test-ownership-callback-interfaces test-ownership-abi test-package-wraps \
 	test-native-authoring test-one-language test-project-build test-macro-engine test-macro-native-names test-macro-types test-macro-narrowing \
 	test-macro-worklists test-macro-records test-macro-sizes test-macro-probes test-provenance-core test-field-references test-record-visitors test-user-standalone test-region-debug test-c-printer test-examples \
 	test-compact-examples test-grammar-trees test-whole-program-trees test-presentation-driver \
@@ -583,6 +607,24 @@ QUALIFY_GATES := $(TEST_GATES) test-compiler-sanitizers test-corpora test-c11par
 	test-operations test-operation-proposal test-table-model test-table-admission test-operation-protocol \
 	test-protocol-model test-protocol-admission test-protocol-loop-admission test-protocol-bound-resources test-checked-model test-checked-admission test-checked-sanitizers test-checked-generated \
 	test-ownership-model test-ownership-admission test-ownership-admission-cache-integration test-ownership-views-admission test-ownership-staging test-ownership-switch-exhaustive test-ownership-arrays-admission test-ownership-nullable-loops-admission test-checked-spans-admission test-checked-contracts-admission test-checked-operations-admission test-ownership-record-results-admission test-ownership-record-values-admission test-ownership-whole-views-admission test-ownership-callbacks-admission test-ownership-interfaces-admission test-ownership-refinement-admission test-ownership-callback-interfaces-admission test-macro-records-admission test-tcalc-event-view test-tcalc-recorded-cursor
+
+.PHONY: test-table-accessors test-enum-use test-region-admission
+test-table-accessors: build/cesta
+	python3 -B tests/table_accessors.py
+
+test-enum-use: build/cesta
+	python3 -B tests/enum_use.py
+
+test-region-admission: build/cesta
+	python3 -B tests/region_admission.py
+
+.PHONY: test-jit-check
+test-jit-check: build/cesta
+	python3 -B tests/jit_check.py
+
+.PHONY: test-pp-macro-reads
+test-pp-macro-reads: build/cesta
+	python3 -B tests/pp_macro_reads.py
 
 .PHONY: test-ownership-smoke test-ownership-core test-ownership-switch test-ownership-runtime test-ownership-model test-ownership-admission test-ownership-views test-ownership-buffers test-ownership-frame test-ownership-views-admission test-ownership-staging
 test-ownership-smoke: build/cesta
@@ -644,9 +686,27 @@ test-ownership-interfaces: build/cesta
 test-ownership-interfaces-admission: build/cesta test-ownership-model
 	python3 -B tests/ownership_interfaces.py --admit
 
-.PHONY: test-ownership-link
+.PHONY: test-ownership-link test-json-diagnostics test-project-check test-project-audit test-plain-c-sidecar test-project-lock test-package-wraps
 test-ownership-link: build/cesta
 	python3 -B tests/ownership_link.py
+
+test-json-diagnostics: build/cesta
+	python3 -B tests/json_diagnostics.py
+
+test-project-check: build/cesta
+	python3 -B tests/project_check.py
+
+test-project-audit: build/cesta
+	python3 -B tests/project_audit.py
+
+test-plain-c-sidecar: build/cesta
+	python3 -B tests/plain_c_sidecar.py
+
+test-project-lock: build/cesta
+	python3 -B tests/project_lock.py
+
+test-package-wraps: build/cesta
+	python3 -B tests/package_wraps.py
 
 .PHONY: test-ownership-refinement test-ownership-refinement-admission test-ownership-callback-interfaces test-ownership-callback-interfaces-admission
 test-ownership-refinement: build/cesta

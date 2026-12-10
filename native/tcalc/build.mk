@@ -309,6 +309,8 @@ test-tcalc-occurrence-answers: $(BIN)
 	@diff -u tests/tcalc/modules/occurrences/query-witnesses.expected "$(TCALC_TEST_DIR)/query-witnesses.out"
 	@$(abspath $(BIN)) tests/tcalc/modules/occurrences/space-answers.metta > "$(TCALC_TEST_DIR)/space-answers.out"
 	@diff -u tests/tcalc/modules/occurrences/space-answers.expected "$(TCALC_TEST_DIR)/space-answers.out"
+	@$(abspath $(BIN)) tests/tcalc/modules/occurrences/dispatch-budget.metta > "$(TCALC_TEST_DIR)/dispatch-budget.out"
+	@diff -u tests/tcalc/modules/occurrences/dispatch-budget.expected "$(TCALC_TEST_DIR)/dispatch-budget.out"
 
 .PHONY: test-tcalc-cek test-tcalc-cek-must
 test-tcalc-cek: $(BIN)
@@ -347,19 +349,39 @@ tcalc-modules-regenerate: $(BIN)
 # executable. A separately built archive can be supplied for a source release.
 # Standalone distributions can also install the same versioned provider DSO.
 TCALC_GUEST_ROOT ?= ../../tcalc
-TCALC_GUEST_BUILD := $(abspath runtime/tcalc/guest-providers)
+GUEST_CFLAGS ?= -O2 -std=gnu11 -Wall -Wextra -Werror
+TCALC_GUEST_CPPFLAGS = $(if $(filter command,$(origin CPPFLAGS)),$(CPPFLAGS))
+
+.PHONY: check-tcalc-guest-abi
+check-tcalc-guest-abi: $(CESTA_CHECKER) $(BUILD_CONFIG_HEADER)
+	python3 -B tools/check_tcalc_guest_abi.py --cesta "$(CESTA_CHECKER)" --cc "$(CESTA_NATIVE_CC)" \
+		--lock native/tcalc/tc_guest.lock native/tcalc/tc_guest.h -- $(CPPFLAGS) $(CFLAGS)
+	@for provider in TC_DK_EMBEDDED TC_MG_EMBEDDED; do \
+		python3 -B tools/check_tcalc_guest_abi.py --cesta "$(CESTA_CHECKER)" --cc "$(CESTA_NATIVE_CC)" \
+			--lock native/tcalc/tc_guest.lock --directory "$(TCALC_GUEST_ROOT)" "$(TCALC_GUEST_ROOT)/tc_guest.h" -- \
+			$(TCALC_GUEST_CPPFLAGS) $(GUEST_CFLAGS) -fPIC -D"$$provider" || exit $$?; \
+	done
+
 ifneq ($(strip $(TCALC_GUEST_ARCHIVE)),)
 BRIDGE_DEPS += $(TCALC_GUEST_ARCHIVE)
 BRIDGE_LDFLAGS += $(TCALC_GUEST_ARCHIVE)
 else ifneq ($(and $(filter x86_64,$(shell uname -m)),$(wildcard $(TCALC_GUEST_ROOT)/guest-providers.mk)),)
+# A provider compiled with different flags or from a different checkout has
+# its own object directory, even when the public header still matches.
+TCALC_GUEST_BUILD_ID := $(shell printf '%s\0' '$(CESTA_TARGET_ID)' \
+	'$(subst ','"'"',$(abspath $(TCALC_GUEST_ROOT)))' \
+	'$(subst ','"'"',$(TCALC_GUEST_CPPFLAGS))' '$(subst ','"'"',$(GUEST_CFLAGS))' | sha256sum | cut -c1-20)
+TCALC_GUEST_BUILD := $(abspath runtime/tcalc/guest-providers-$(TCALC_GUEST_BUILD_ID))
 TCALC_HOST_GUEST_ARCHIVE := $(TCALC_GUEST_BUILD)/libtcalc_guests.a
 TCALC_HOST_GUEST_INPUTS := $(addprefix $(TCALC_GUEST_ROOT)/,guest-providers.mk tcalc.c tcalc.h tc_guest.h dk_guest.h tc_stack_guard.h \
   mg_tcalc.c mg_live.inc mg_state.inc mg_provider.inc mg_content.inc mg_index.inc mg_setmm_types.inc tc_sha256.h \
   dk_tcalc.c dk_live.inc dk_state.inc dk_provider.inc dk_rule_equality.inc dk_rule_obligations.inc compiled/ordinary_flat_cesta_runtime.S \
   compiled/ordinary_flat_cesta_linked.text compiled/ordinary_flat_adapter.h tisa/tc_theory_inspect.h)
+$(TCALC_HOST_GUEST_ARCHIVE): export GUEST_CFLAGS := $(GUEST_CFLAGS)
 $(TCALC_HOST_GUEST_ARCHIVE): $(TCALC_HOST_GUEST_INPUTS) native/tcalc/tc_guest.h
 	cmp native/tcalc/tc_guest.h $(TCALC_GUEST_ROOT)/tc_guest.h
-	$(MAKE) -C $(TCALC_GUEST_ROOT) -f guest-providers.mk GUEST_BUILD="$(TCALC_GUEST_BUILD)" "$@"
+	$(MAKE) -C $(TCALC_GUEST_ROOT) -f guest-providers.mk CC="$(CESTA_NATIVE_CC)" \
+		$(if $(filter command,$(origin CPPFLAGS)),,CPPFLAGS=) GUEST_BUILD="$(TCALC_GUEST_BUILD)" "$@"
 BRIDGE_DEPS += $(TCALC_HOST_GUEST_ARCHIVE)
 BRIDGE_LDFLAGS += $(TCALC_HOST_GUEST_ARCHIVE)
 else

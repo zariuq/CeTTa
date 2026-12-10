@@ -175,6 +175,12 @@ static void tb_cident(char *out, size_t cap, const char *s) {
 
 /* ---- binding declarations & program state ---- */
 
+typedef enum {
+    RETAINED_UNSUPPORTED,
+    RETAINED_LEAF,
+    RETAINED_FRAME,
+} RetainedCall;
+
 typedef struct {
     char *ask;
     char *ans;
@@ -202,6 +208,8 @@ typedef struct {
     bool nondet;
     bool assumed;
     int assumption_offset;
+    RetainedCall retained_call;
+    bool retained_reachable;
 } BFunc;
 
 typedef struct {
@@ -215,6 +223,7 @@ typedef struct {
     char *pred;
     int arity, outputs;
     bool memo_read;
+    int retained_read;
 } BHostRel;
 
 typedef struct {
@@ -282,6 +291,13 @@ typedef struct {
     char *prefix;
     char *binder_name;
     FILE *call_schedule;
+    bool trace_call_ports;
+    bool checked_admissions;
+    Sx *strategy_frames;
+    const char *strategy_head_request;
+    Sx **strategy_observations;
+    int nstrategy_observations, strategy_observation_cap;
+    Map strategy_observation_map;
     char *unary_zero;
     char *unary_succ;
     char *ap_name;
@@ -336,8 +352,10 @@ typedef struct {
     bool cur_fail_used;
     bool has_nondet;
     bool has_contexts;
+    bool has_scope_vectors;
     bool emit_retained;
-    int resume_stage;
+    bool has_retained_frames;
+    int resume_stage, retained_reads;
 } BProg;
 
 static uint32_t bp_sym(BProg *P, const char *s, bool is_str) {
@@ -483,7 +501,7 @@ static bool bp_is_static_fact_pred(const BProg *P, const char *pred, int arity) 
 enum {
     VK_UNSET = 0,
     VK_TERM  = 1,
-    VK_ABS1  = 2,
+    VK_ABS   = 2,
     VK_RAW   = 3,
     VK_AP_TAIL = 4,
     VK_STATE_SET = 5
@@ -492,6 +510,7 @@ enum {
 typedef struct {
     char *name;
     int kind;
+    int abstraction_arity;
     int state_slot;     /* for VK_STATE_SET */
     bool bound;
     bool used_outside_ap;
@@ -505,7 +524,7 @@ typedef struct {
     RVar *v;
     int len, cap;
     bool retained;
-    int rule;
+    int rule, fresh_names;
     int *stages, nstages, stage_cap;
 } RVarTab;
 
@@ -541,6 +560,13 @@ static void rvt_set_kind(RVarTab *vt, int id, int kind, const char *where) {
         where, vt->v[id].name, cur, kind);
 }
 
+static void rvt_set_abstraction(RVarTab *vt, int id, int arity, const char *where) {
+    rvt_set_kind(vt, id, VK_ABS, where);
+    if (vt->v[id].abstraction_arity && vt->v[id].abstraction_arity != arity)
+        die("tcalc-binder (%s): inconsistent abstraction arity for %s", where, vt->v[id].name);
+    vt->v[id].abstraction_arity = arity;
+}
+
 /* Strict static binder validation for patterns (is_pat=true) and expressions (is_pat=false). */
 static void check_term_binders(BProg *P, const Sx *x, int depth, bool is_pat, bool raw_ctx,
                                RVarTab *vt, const char *where) {
@@ -548,7 +574,7 @@ static void check_term_binders(BProg *P, const Sx *x, int depth, bool is_pat, bo
     if (x->k == SX_SCOPED_NAME) return;
     if (tb_is_var(x)) {
         int id = rvt_get(vt, x->s);
-        if (vt->v[id].kind == VK_ABS1) {
+        if (vt->v[id].kind == VK_ABS) {
             if (is_pat)
                 die("tcalc-binder (%s): higher-order variable %s must appear applied via @apply in pattern", where, x->s);
             return; /* first-class closed lambda value in expression (e.g. (new $f $g)) */
@@ -584,7 +610,7 @@ static void check_term_binders(BProg *P, const Sx *x, int depth, bool is_pat, bo
             where, P->binder_name);
 
     if (!strcmp(h, "@apply")) {
-        if (x->n < 2) die("tcalc-binder (%s): malformed @apply", where);
+        if (x->n < 3) die("tcalc-binder (%s): @apply requires an argument", where);
         if (!tb_is_var(x->v[1])) {
             if (sx_head(x->v[1], "@text"))
                 die("tcalc-binder (%s): refused non-MGU (@text ...) head inside @apply", where);
@@ -593,23 +619,27 @@ static void check_term_binders(BProg *P, const Sx *x, int depth, bool is_pat, bo
                     where, P->binder_name);
             die("tcalc-binder (%s): refused non-variable head in @apply", where);
         }
-        if (x->n != 3)
-            die("tcalc-binder (%s): only unary Miller @apply is supported (got %d args)", where, x->n - 2);
         int fid = rvt_get(vt, x->v[1]->s);
         if (vt->v[fid].kind == VK_RAW)
             die("tcalc-binder (%s): refused @apply on @text raw variable %s", where, x->v[1]->s);
-        if (is_pat) {
-            if (!tb_is_bvar_tok(x->v[2]))
+        rvt_set_abstraction(vt, fid, x->n - 2, where);
+        if (x->n != 3 || (is_pat ? depth != 1 : depth != 0)) P->has_scope_vectors = true;
+        for (int i = 2; i < x->n; ++i) {
+            if (!is_pat) {
+                check_term_binders(P, x->v[i], depth, false, false, vt, where);
+                continue;
+            }
+            if (!tb_is_bvar_tok(x->v[i]))
                 die("tcalc-binder (%s): refused non-Miller pattern (@apply %s ...) with non-bvar argument",
                     where, x->v[1]->s);
-            uint32_t k = tb_parse_bvar(x->v[2], where);
-            if (k != 0u || depth < 1)
-                die("tcalc-binder (%s): refused Miller pattern (@apply %s ^%u) at depth %d (expected ^0 directly under %s)",
-                    where, x->v[1]->s, k, depth, P->binder_name);
-            rvt_set_kind(vt, fid, VK_ABS1, where);
-        } else {
-            rvt_set_kind(vt, fid, VK_ABS1, where);
-            check_term_binders(P, x->v[2], depth, false, false, vt, where);
+            uint32_t index = tb_parse_bvar(x->v[i], where);
+            if (index >= (uint32_t)depth)
+                die("tcalc-binder (%s): Miller pattern %s uses ^%u outside scope %d",
+                    where, x->v[1]->s, index, depth);
+            for (int j = 2; j < i; ++j)
+                if (tb_parse_bvar(x->v[j], where) == index)
+                    die("tcalc-binder (%s): duplicate Miller dependency ^%u for %s",
+                        where, index, x->v[1]->s);
         }
         return;
     }
@@ -624,19 +654,10 @@ static void check_term_binders(BProg *P, const Sx *x, int depth, bool is_pat, bo
             rvt_set_kind(vt, bid, VK_RAW, where);
             return;
         }
-        if (sx_head(body, "@apply")) {
-            if (is_pat) {
-                check_term_binders(P, body, depth + 1, true, false, vt, where);
-            } else {
-                /* Echoing a Miller abstraction (lam (@apply $v ^0)) in a make template == (lam body_v). */
-                if (body->n != 3 || !tb_is_var(body->v[1]) || !tb_is_bvar_tok(body->v[2]) ||
-                    tb_parse_bvar(body->v[2], where) != 0u)
-                    die("tcalc-binder (%s): unsupported (%s (@apply ...)) in template", where, P->binder_name);
-                int fid = rvt_get(vt, body->v[1]->s);
-                if (vt->v[fid].kind == VK_RAW)
-                    die("tcalc-binder (%s): refused @apply on @text raw variable %s", where, body->v[1]->s);
-                rvt_set_kind(vt, fid, VK_ABS1, where);
-            }
+        if (sx_head(body, "@apply") && body->n == 3 && tb_is_var(body->v[1]) &&
+                tb_is_bvar_tok(body->v[2]) && tb_parse_bvar(body->v[2], where) == 0u) {
+            int fid = rvt_get(vt, body->v[1]->s);
+            rvt_set_abstraction(vt, fid, 1, where);
             return;
         }
         if (is_pat && tb_is_var(body)) {
@@ -650,7 +671,9 @@ static void check_term_binders(BProg *P, const Sx *x, int depth, bool is_pat, bo
             rvt_set_kind(vt, vid, raw_ctx ? VK_RAW : VK_TERM, where);
             return;
         }
-        die("tcalc-binder (%s): unsupported (%s ...) body shape", where, P->binder_name);
+        P->has_scope_vectors = true;
+        check_term_binders(P, body, depth + 1, is_pat, false, vt, where);
+        return;
     }
 
     if (bp_is_unary_zero(P, x)) return;
@@ -675,6 +698,8 @@ static void check_term_binders(BProg *P, const Sx *x, int depth, bool is_pat, bo
             check_term_binders(P, items[i], depth, is_pat, raw_ctx, vt, where);
         if (!bp_is_nil(P, tail)) {
             if (is_pat && tb_is_var(tail)) {
+                if (depth)
+                    die("tcalc-binder (%s): an open argument tail under a binder needs explicit dependencies", where);
                 int tid = rvt_get(vt, tail->s);
                 rvt_set_kind(vt, tid, VK_AP_TAIL, where);
                 if (x->v[1]->k == SX_STR) vt->v[tid].ap_head_str = x->v[1]->s;
@@ -744,13 +769,25 @@ static const BFunc *premise_function(const BProg *P, const TcPremiseCall *call, 
     return f;
 }
 
-static void check_premise_calls(BProg *P, const BRule *r, RVarTab *vt) {
+static int each_provider(const BProg *P, const TcPremiseCall *call) {
+    if (call->kind != TC_PREMISE_EACH || call->carrier.kind != TC_EACH_SET) return -1;
+    int index = map_get(&P->hrel_by_pred, "set-of");
+    if (index < 0 || P->hrels[index].arity != 2 || P->hrels[index].outputs != 1)
+        die("tcalc-binder: a set carrier needs set-of with one input and one return");
+    return index;
+}
+
+static void check_guard_binders(BProg *P, const Sx *chk, bool raw_ok, RVarTab *vt, const char *where);
+
+static void check_premise_calls(BProg *P, const BRule *r, bool raw_ok, RVarTab *vt) {
     if (!r->premised) return;
     for (int i = 0; i < r->premised->ncalls; i++) {
         const TcPremiseCall *call = &r->premised->calls[i];
         const BFunc *f = call->kind == TC_PREMISE_INVOKE || call->kind == TC_PREMISE_EACH
             ? premise_function(P, call, r->label) : NULL;
         bool raw = f && map_get(&P->raw_preds, f->ans) >= 0;
+        if (call->kind == TC_PREMISE_CHECK)
+            check_guard_binders(P, call->guard, raw_ok, vt, r->label);
         if (call->kind == TC_PREMISE_EACH) {
             check_term_binders(P, call->collection, 0, false, false, vt, r->label);
             rvt_set_kind(vt, rvt_get(vt, call->member->s), VK_TERM, r->label);
@@ -759,6 +796,7 @@ static void check_premise_calls(BProg *P, const BRule *r, RVarTab *vt) {
                 bp_sym(P, call->carrier.nil, false);
             }
         }
+        if (call->kind == TC_PREMISE_CLOSE && call->ninputs > 2) P->has_scope_vectors = true;
         for (int j = 0; j < call->ninputs; j++)
             check_term_binders(P, call->inputs[j], 0, false, raw, vt, r->label);
         for (int j = 0; j < call->noutputs; j++)
@@ -900,6 +938,17 @@ static void read_binder_bindings(BProg *P, const char *p, const char *source_nam
             P->funcs[fi].memo_bit = P->next_memo_bit++;
             P->funcs[fi].memo_sz = sz;
             P->funcs[fi].memo_epoch = !strcmp(mode, "epoch");
+        } else if (sx_head(x, "strategy-receipts") && x->n >= 2) {
+            if (P->strategy_frames) die("tcalc-binder: duplicate strategy receipt declaration");
+            P->strategy_frames = x;
+        } else if (sx_head(x, "strategy-head-request") && x->n == 2) {
+            P->strategy_head_request = sx_atom(x->v[1], "head request");
+        } else if (sx_head(x, "strategy-observe") && x->n >= 3) {
+            const char *label = sx_atom(x->v[1], "strategy rule");
+            if (map_get(&P->strategy_observation_map, label) >= 0)
+                die("tcalc-binder: duplicate observations for strategy rule %s", label);
+            map_put(&P->strategy_observation_map, label, P->nstrategy_observations);
+            VEC_PUSH(P->strategy_observations, P->nstrategy_observations, P->strategy_observation_cap, x);
         } else if (sx_head(x, "store-map") && (x->n == 2 || x->n == 3)) {
             BMapDecl md = {0};
             md.pred = xstrdup(sx_atom(x->v[1], "pred"));
@@ -976,7 +1025,7 @@ static void read_binder_bindings(BProg *P, const char *p, const char *source_nam
 
 /* ---- C code emission for expressions & patterns ---- */
 
-static void emit_expr(FILE *o, BProg *P, const Sx *x, const RVarTab *vt, const char *ctx_var) {
+static void emit_expr_at(FILE *o, BProg *P, const Sx *x, const RVarTab *vt, const char *ctx_var, int depth) {
     if (x->k == SX_SCOPED_NAME) {
         fprintf(o, "fresh_name%d", x->n);
         return;
@@ -984,20 +1033,21 @@ static void emit_expr(FILE *o, BProg *P, const Sx *x, const RVarTab *vt, const c
     if (tb_is_var(x)) {
         int id = rvt_find(vt, x->s);
         if (id < 0 || !vt->v[id].bound) die("tcalc-binder: unbound variable %s in expr", x->s);
-        if (vt->v[id].kind == VK_ABS1) {
-            /* First-class closed lambda value matching (lam (@apply $v ^0)). */
-            fprintf(o, "tb_mk_lam(&%s->S, v%d)", ctx_var, id);
+        if (vt->v[id].kind == VK_ABS) {
+            int arity = vt->v[id].abstraction_arity;
+            if (arity == 1) fprintf(o, "tb_mk_lam(&%s->S, v%d)", ctx_var, id);
+            else fprintf(o, "tb_miller_lambdas(&%s->S, v%d, %du)", ctx_var, id, arity);
             return;
         }
+        if (depth) fprintf(o, "tb_lift(&%s->S, ", ctx_var);
         if (vt->v[id].kind == VK_AP_TAIL && vt->v[id].has_ap_node) {
             if (vt->v[id].ap_prefix_len != 0)
                 die("tcalc-binder: materializing open ap tail %s after non-empty prefix is unsupported", x->s);
             uint16_t tcell = bp_tag_ctor(P, P->cell_name, 2);
             uint32_t snil = bp_sym(P, P->nil_name, false);
             fprintf(o, "tb_ap_tail_list(&%s->S, v%d, %u, TB_SYM(%u))", ctx_var, id, tcell, snil);
-            return;
-        }
-        fprintf(o, "v%d", id);
+        } else fprintf(o, "v%d", id);
+        if (depth) fprintf(o, ", 0u, %du)", depth);
         return;
     }
     if (tb_is_bvar_tok(x)) {
@@ -1022,23 +1072,33 @@ static void emit_expr(FILE *o, BProg *P, const Sx *x, const RVarTab *vt, const c
     if (bp_is_unary_zero(P, x)) { fputs("TB_INT(0u)", o); return; }
     if (bp_is_unary_succ(P, x)) {
         fputs("tb_int_checked((uint64_t)TB_INT_VAL(", o);
-        emit_expr(o, P, x->v[1], vt, ctx_var);
+        emit_expr_at(o, P, x->v[1], vt, ctx_var, depth);
         fputs(") + 1u)", o);
         return;
     }
     if (!strcmp(h, "@apply")) {
         int fid = rvt_find(vt, x->v[1]->s);
         if (fid < 0 || !vt->v[fid].bound) die("tcalc-binder: unbound HO var %s", x->v[1]->s);
-        fprintf(o, "tb_open1(&%s->S, v%d, ", ctx_var, fid);
-        emit_expr(o, P, x->v[2], vt, ctx_var);
-        fputc(')', o);
+        if (x->n == 3 && !depth) {
+            fprintf(o, "tb_open1(&%s->S, v%d, ", ctx_var, fid);
+            emit_expr_at(o, P, x->v[2], vt, ctx_var, depth);
+            fputc(')', o);
+        } else {
+            fprintf(o, "tb_miller_substitute(&%s->S, v%d, %du, (const TbTerm[]){",
+                    ctx_var, fid, x->n - 2);
+            for (int i = x->n - 1; i >= 2; --i) {
+                if (i != x->n - 1) fputs(", ", o);
+                emit_expr_at(o, P, x->v[i], vt, ctx_var, depth);
+            }
+            fputs("})", o);
+        }
         return;
     }
     if (!strcmp(h, P->binder_name)) {
         Sx *body = x->v[1];
         if (sx_head(body, "@text")) {
             fprintf(o, "tb_mk_lam(&%s->S, ", ctx_var);
-            emit_expr(o, P, body->v[1], vt, ctx_var);
+            emit_expr_at(o, P, body->v[1], vt, ctx_var, 0);
             fputc(')', o);
             return;
         }
@@ -1049,9 +1109,13 @@ static void emit_expr(FILE *o, BProg *P, const Sx *x, const RVarTab *vt, const c
             fprintf(o, "tb_mk_lam(&%s->S, v%d)", ctx_var, fid);
             return;
         }
-        /* (lam $r): lift free bvars by +1 under binder */
-        fprintf(o, "tb_mk_lam_lift(&%s->S, ", ctx_var);
-        emit_expr(o, P, body, vt, ctx_var);
+        if (tb_is_var(body)) {
+            fprintf(o, "tb_mk_lam_lift(&%s->S, ", ctx_var);
+            emit_expr_at(o, P, body, vt, ctx_var, depth);
+        } else {
+            fprintf(o, "tb_mk_lam(&%s->S, ", ctx_var);
+            emit_expr_at(o, P, body, vt, ctx_var, depth + 1);
+        }
         fputc(')', o);
         return;
     }
@@ -1064,7 +1128,11 @@ static void emit_expr(FILE *o, BProg *P, const Sx *x, const RVarTab *vt, const c
                                   !strcmp(x->v[1]->s, vt->v[tid].ap_head_str)) ||
                                  (tb_is_var(x->v[1]) && vt->v[tid].ap_head_var &&
                                   !strcmp(x->v[1]->s, vt->v[tid].ap_head_var));
-                if (same_head) { fprintf(o, "v%d", tid); return; }
+                if (same_head) {
+                    if (depth) fprintf(o, "tb_lift(&%s->S, v%d, 0u, %du)", ctx_var, tid, depth);
+                    else fprintf(o, "v%d", tid);
+                    return;
+                }
             }
         }
         Sx *items[16];
@@ -1076,23 +1144,23 @@ static void emit_expr(FILE *o, BProg *P, const Sx *x, const RVarTab *vt, const c
             if (n == 0) fprintf(o, "tb_mk_ap0(&%s->S, %s, %uu)", ctx_var, bt->cname, bt->ap_head_sym);
             else if (n <= 3) {
                 fprintf(o, "tb_mk_ap%d(&%s->S, %s, %uu", n, ctx_var, bt->cname, bt->ap_head_sym);
-                for (int i = 0; i < n; i++) { fputs(", ", o); emit_expr(o, P, items[i], vt, ctx_var); }
+                for (int i = 0; i < n; i++) { fputs(", ", o); emit_expr_at(o, P, items[i], vt, ctx_var, depth); }
                 fputc(')', o);
             } else {
                 fprintf(o, "tb_intern(&%s->S, %s, %uu, TB_NF_AP, %uu, (const TbTerm[]){",
                         ctx_var, bt->cname, (unsigned)n, bt->ap_head_sym);
-                for (int i = 0; i < n; i++) { if (i) fputs(", ", o); emit_expr(o, P, items[i], vt, ctx_var); }
+                for (int i = 0; i < n; i++) { if (i) fputs(", ", o); emit_expr_at(o, P, items[i], vt, ctx_var, depth); }
                 fputs("})", o);
             }
             return;
         }
         if (bp_is_nil(P, tail)) {
             fprintf(o, "tb_mk_ap_dyn(&%s->S, ", ctx_var);
-            emit_expr(o, P, x->v[1], vt, ctx_var);
+            emit_expr_at(o, P, x->v[1], vt, ctx_var, depth);
             if (n == 0) fputs(", NULL, 0u)", o);
             else {
                 fputs(", (const TbTerm[]){", o);
-                for (int i = 0; i < n; i++) { if (i) fputs(", ", o); emit_expr(o, P, items[i], vt, ctx_var); }
+                for (int i = 0; i < n; i++) { if (i) fputs(", ", o); emit_expr_at(o, P, items[i], vt, ctx_var, depth); }
                 fprintf(o, "}, %uu)", (unsigned)n);
             }
             return;
@@ -1100,9 +1168,9 @@ static void emit_expr(FILE *o, BProg *P, const Sx *x, const RVarTab *vt, const c
         uint16_t tcell = bp_tag_ctor(P, P->cell_name, 2);
         uint32_t snil = bp_sym(P, P->nil_name, false);
         fprintf(o, "tb_mk_ap_from_list(&%s->S, ", ctx_var);
-        emit_expr(o, P, x->v[1], vt, ctx_var);
+        emit_expr_at(o, P, x->v[1], vt, ctx_var, depth);
         fputs(", ", o);
-        emit_expr(o, P, x->v[2], vt, ctx_var);
+        emit_expr_at(o, P, x->v[2], vt, ctx_var, depth);
         fprintf(o, ", %u, TB_SYM(%u))", tcell, snil);
         return;
     }
@@ -1116,17 +1184,27 @@ static void emit_expr(FILE *o, BProg *P, const Sx *x, const RVarTab *vt, const c
     const BTag *bt = bp_find_tag(P, tag);
     if (ar <= 3) {
         fprintf(o, "tb_mk%d(&%s->S, %s", ar, ctx_var, bt->cname);
-        for (int i = 0; i < ar; i++) { fputs(", ", o); emit_expr(o, P, x->v[i + 1], vt, ctx_var); }
+        for (int i = 0; i < ar; i++) {
+            fputs(", ", o);
+            emit_expr_at(o, P, x->v[i + 1], vt, ctx_var, depth);
+        }
         fputc(')', o);
     } else {
         fprintf(o, "tb_intern(&%s->S, %s, %uu, 0u, 0u, (const TbTerm[]){", ctx_var, bt->cname, (unsigned)ar);
-        for (int i = 0; i < ar; i++) { if (i) fputs(", ", o); emit_expr(o, P, x->v[i + 1], vt, ctx_var); }
+        for (int i = 0; i < ar; i++) {
+            if (i) fputs(", ", o);
+            emit_expr_at(o, P, x->v[i + 1], vt, ctx_var, depth);
+        }
         fputs("})", o);
     }
 }
 
-static void emit_match(FILE *o, BProg *P, const Sx *pat, const char *val_expr,
-                       RVarTab *vt, const char *fail_lbl, const char *ind) {
+static void emit_expr(FILE *o, BProg *P, const Sx *x, const RVarTab *vt, const char *ctx_var) {
+    emit_expr_at(o, P, x, vt, ctx_var, 0);
+}
+
+static void emit_match_at(FILE *o, BProg *P, const Sx *pat, const char *val_expr,
+                          RVarTab *vt, const char *fail_lbl, const char *ind, int depth) {
     const char *declare = vt->retained ? "" : "TbTerm ";
     if (pat->k == SX_SCOPED_NAME) {
         fprintf(o, "%sif ((%s) != fresh_name%d) goto %s;\n", ind, val_expr, pat->n, fail_lbl);
@@ -1135,6 +1213,8 @@ static void emit_match(FILE *o, BProg *P, const Sx *pat, const char *val_expr,
     if (tb_is_var(pat)) {
         int id = rvt_find(vt, pat->s);
         if (id < 0) die("tcalc-binder: internal missing var %s", pat->s);
+        if (depth)
+            fprintf(o, "%sif (!tb_is_closed(&ctx->S, (%s))) goto %s;\n", ind, val_expr, fail_lbl);
         if (vt->v[id].bound) {
             fprintf(o, "%sif ((%s) != v%d) goto %s;\n", ind, val_expr, id, fail_lbl);
         } else {
@@ -1178,7 +1258,32 @@ static void emit_match(FILE *o, BProg *P, const Sx *pat, const char *val_expr,
                 ind, tid, val_expr, tid, tid, fail_lbl);
         char sub[64];
         snprintf(sub, sizeof sub, "TB_INT(TB_INT_VAL(t%d) - 1u)", tid);
-        emit_match(o, P, pat->v[1], sub, vt, fail_lbl, ind);
+        emit_match_at(o, P, pat->v[1], sub, vt, fail_lbl, ind, depth);
+        return;
+    }
+    if (!strcmp(h, "@apply")) {
+        int fid = rvt_find(vt, pat->v[1]->s);
+        int tid = P->tmp_id++;
+        uint32_t *inverse = xmalloc((size_t)depth * sizeof(*inverse));
+        for (int i = 0; i < depth; ++i) inverse[i] = UINT32_MAX;
+        for (int i = 2; i < pat->n; ++i) {
+            uint32_t index = tb_parse_bvar(pat->v[i], "emit_match");
+            inverse[index] = (uint32_t)(pat->n - 1 - i);
+        }
+        fprintf(o, "%sTbTerm t%d = tb_miller_substitute(&ctx->S, %s, %du, (const TbTerm[]){",
+                ind, tid, val_expr, depth);
+        for (int i = 0; i < depth; ++i) {
+            if (i) fputs(", ", o);
+            if (inverse[i] == UINT32_MAX) fputs("TB_NONE", o);
+            else fprintf(o, "TB_BVAR(%uu)", inverse[i]);
+        }
+        free(inverse);
+        fprintf(o, "}); if (t%d == TB_NONE) goto %s;\n", tid, fail_lbl);
+        if (vt->v[fid].bound) fprintf(o, "%sif (t%d != v%d) goto %s;\n", ind, tid, fid, fail_lbl);
+        else {
+            fprintf(o, "%s%sv%d = t%d; (void)v%d;\n", ind, declare, fid, tid, fid);
+            vt->v[fid].bound = true;
+        }
         return;
     }
     if (!strcmp(h, P->binder_name)) {
@@ -1192,7 +1297,8 @@ static void emit_match(FILE *o, BProg *P, const Sx *pat, const char *val_expr,
             else { fprintf(o, "%s%sv%d = t%d; (void)v%d;\n", ind, declare, vid, tid, vid); vt->v[vid].bound = true; }
             return;
         }
-        if (sx_head(body, "@apply")) {
+        if (sx_head(body, "@apply") && body->n == 3 && tb_is_bvar_tok(body->v[2]) &&
+                tb_parse_bvar(body->v[2], "emit_match") == 0u) {
             int fid = rvt_find(vt, body->v[1]->s);
             fprintf(o, "%sTbTerm t%d = tb_match_miller1(&ctx->S, %s); if (t%d == TB_NONE) goto %s;\n",
                     ind, tid, val_expr, tid, fail_lbl);
@@ -1200,10 +1306,20 @@ static void emit_match(FILE *o, BProg *P, const Sx *pat, const char *val_expr,
             else { fprintf(o, "%s%sv%d = t%d; (void)v%d;\n", ind, declare, fid, tid, fid); vt->v[fid].bound = true; }
             return;
         }
+        if (!tb_is_var(body)) {
+            fprintf(o, "%sTbTerm t%d = tb_match_lam_text(&ctx->S, %s); if (t%d == TB_NONE) goto %s;\n",
+                    ind, tid, val_expr, tid, fail_lbl);
+            char child[32];
+            snprintf(child, sizeof(child), "t%d", tid);
+            emit_match_at(o, P, body, child, vt, fail_lbl, ind, depth + 1);
+            return;
+        }
         /* Bare (lam $v): $v cannot depend on ^0. */
         int vid = rvt_find(vt, body->s);
         fprintf(o, "%sTbTerm t%d = tb_match_lam_const(&ctx->S, %s); if (t%d == TB_NONE) goto %s;\n",
                 ind, tid, val_expr, tid, fail_lbl);
+        if (depth)
+            fprintf(o, "%sif (!tb_is_closed(&ctx->S, t%d)) goto %s;\n", ind, tid, fail_lbl);
         if (vt->v[vid].bound) fprintf(o, "%sif (t%d != v%d) goto %s;\n", ind, tid, vid, fail_lbl);
         else { fprintf(o, "%s%sv%d = t%d; (void)v%d;\n", ind, declare, vid, tid, vid); vt->v[vid].bound = true; }
         return;
@@ -1222,7 +1338,7 @@ static void emit_match(FILE *o, BProg *P, const Sx *pat, const char *val_expr,
             for (int i = 0; i < n; i++) {
                 char ke[64];
                 snprintf(ke, sizeof ke, "tb_kid(&ctx->S, t%d, %uu)", tid, (unsigned)i);
-                emit_match(o, P, items[i], ke, vt, fail_lbl, ind);
+                emit_match_at(o, P, items[i], ke, vt, fail_lbl, ind, depth);
             }
             return;
         }
@@ -1238,12 +1354,12 @@ static void emit_match(FILE *o, BProg *P, const Sx *pat, const char *val_expr,
         } else {
             char he[64];
             snprintf(he, sizeof he, "tb_ap_head_sym(&ctx->S, t%d)", tid);
-            emit_match(o, P, pat->v[1], he, vt, fail_lbl, ind);
+            emit_match_at(o, P, pat->v[1], he, vt, fail_lbl, ind, depth);
         }
         for (int i = 0; i < n; i++) {
             char ke[64];
             snprintf(ke, sizeof ke, "tb_kid(&ctx->S, t%d, %uu)", tid, (unsigned)i);
-            emit_match(o, P, items[i], ke, vt, fail_lbl, ind);
+            emit_match_at(o, P, items[i], ke, vt, fail_lbl, ind, depth);
         }
         if (!bp_is_nil(P, tail)) {
             if (tb_is_var(tail)) {
@@ -1269,7 +1385,7 @@ static void emit_match(FILE *o, BProg *P, const Sx *pat, const char *val_expr,
                 uint32_t snil = bp_sym(P, P->nil_name, false);
                 char le[96];
                 snprintf(le, sizeof le, "tb_ap_tail_list(&ctx->S, t%d, %u, TB_SYM(%u))", tid, tcell, snil);
-                emit_match(o, P, tail, le, vt, fail_lbl, ind);
+                emit_match_at(o, P, tail, le, vt, fail_lbl, ind, depth);
             }
         }
         return;
@@ -1288,8 +1404,13 @@ static void emit_match(FILE *o, BProg *P, const Sx *pat, const char *val_expr,
     for (int i = 0; i < ar; i++) {
         char ke[64];
         snprintf(ke, sizeof ke, "tb_kid(&ctx->S, t%d, %uu)", tid, (unsigned)i);
-        emit_match(o, P, pat->v[i + 1], ke, vt, fail_lbl, ind);
+        emit_match_at(o, P, pat->v[i + 1], ke, vt, fail_lbl, ind, depth);
     }
+}
+
+static void emit_match(FILE *o, BProg *P, const Sx *pat, const char *val_expr,
+                       RVarTab *vt, const char *fail_lbl, const char *ind) {
+    emit_match_at(o, P, pat, val_expr, vt, fail_lbl, ind, 0);
 }
 
 /* ---- rule classification & body emission ---- */
@@ -1357,7 +1478,7 @@ static void check_guard_binders(BProg *P, const Sx *chk, bool raw_ok, RVarTab *v
     int ar = 0;
     if (is_eta_neq_guard(P, chk, vt, &bv, &ct)) {
         int fid = rvt_get(vt, bv);
-        rvt_set_kind(vt, fid, VK_ABS1, where);
+        rvt_set_abstraction(vt, fid, 1, where);
         bp_tag_ctor(P, ct, 2);
         return;
     }
@@ -1524,14 +1645,163 @@ static void emit_rel_field(FILE *o, const char *pred) {
     fprintf(o, "rel_%s", id);
 }
 
+static void emit_cut_use(FILE *o, const BProg *P, int source, const char *fail_lbl, const char *ind) {
+    if (P->checked_admissions)
+        fprintf(o, "%sif (!tb_read_cut_use(ctx->read_cut, %du)) goto %s;\n", ind, (unsigned)source, fail_lbl);
+}
+
+static int admission_rel_source(const BProg *P, int relation) {
+    return P->nmaps + P->nhrels + relation;
+}
+
+static int admission_state_source(const BProg *P, int slot) {
+    return admission_rel_source(P, P->nrelmaps) + slot;
+}
+
+static void emit_map_lookup(FILE *o, const BProg *P, const char *pred, const char *kind) {
+    if (P->checked_admissions)
+        fprintf(o, "tb_read_cut_map_observe(ctx->read_cut, ctx->active_map_reads, %du, %s, &ctx->",
+                (unsigned)map_get(&P->map_by_pred, pred), kind);
+    else fputs("tb_map_get(&ctx->", o);
+    emit_map_field(o, pred);
+    fputs(", ", o);
+}
+
+static Sx *strategy_observation(const BProg *P, const BRule *r) {
+    if (!P->strategy_frames) return NULL;
+    int index = map_get(&P->strategy_observation_map, r->label);
+    return index < 0 ? NULL : P->strategy_observations[index];
+}
+
+static const char *strategy_answer_kind(const BProg *P, const BFunc *f) {
+    if (!P->strategy_frames) return NULL;
+    if (!strcmp(f->ask, "compare")) return "TB_STRATEGY_COMPARISON";
+    if (P->strategy_head_request && !strcmp(f->ask, P->strategy_head_request))
+        return "TB_STRATEGY_HEAD_REDUCTION";
+    return NULL;
+}
+
+static const char *strategy_binder_constant(const Sx *sort) {
+    if (sx_is_sym(sort, "plain")) return "TB_STRATEGY_PLAIN";
+    if (sx_is_sym(sort, "term")) return "TB_STRATEGY_TERM";
+    if (sx_is_sym(sort, "type")) return "TB_STRATEGY_TYPE";
+    die("tcalc-binder: unknown strategy binder %s", sx_atom(sort, "binder"));
+    return NULL;
+}
+
+static const char *strategy_side(const Sx *side) {
+    if (sx_is_sym(side, "left")) return "false";
+    if (sx_is_sym(side, "right")) return "true";
+    die("tcalc-binder: unknown strategy side %s", sx_atom(side, "side"));
+    return NULL;
+}
+
+static void emit_strategy_use_head(FILE *o, const BProg *P, const BRule *r, int read, const char *ind) {
+    const Sx *observation = strategy_observation(P, r);
+    for (int i = 2; observation && i < observation->n; ++i) {
+        const Sx *op = observation->v[i];
+        if (sx_head(op, "head") && op->n == 3 && atoi(sx_atom(op->v[1], "head read")) == read)
+            fprintf(o, "%sif (ctx->comparing) tb_strategy_head(&ctx->strategy_proofs, ctx->comparing, %s, ctx->last_head);\n",
+                    ind, strategy_side(op->v[2]));
+    }
+}
+
+static void emit_strategy_observations(FILE *o, BProg *P, const BRule *r, const RVarTab *vt,
+                                       const char *ind) {
+    const Sx *observation = strategy_observation(P, r);
+    for (int i = 2; observation && i < observation->n; ++i) {
+        const Sx *op = observation->v[i];
+        if (sx_head(op, "head") && op->n == 3) continue;
+        if ((sx_head(op, "beta") || sx_head(op, "type-beta")) && op->n == 2) {
+            fprintf(o, "%sif (ctx->head_proof) {\n%s  TbTerm depth = %sstrategy_depth(ctx, ", ind, ind, P->prefix);
+            emit_expr(o, P, op->v[1], vt, "ctx");
+            fprintf(o, ");\n%s  tb_strategy_append(&ctx->strategy_proofs, ctx->head_proof, "
+                       "tb_strategy_node(&ctx->strategy_proofs, %s, 1, (TbTerm[]){depth}));\n%s}\n", ind,
+                    sx_head(op, "beta") ? "TB_STRATEGY_BETA" : "TB_STRATEGY_TYPE_BETA", ind);
+        } else if (sx_head(op, "head-ready") && op->n == 1) {
+            fprintf(o, "%sif (ctx->reducing) {\n"
+                       "%s  tb_strategy_append(&ctx->strategy_proofs, &ctx->reducing->proof, ctx->last_head);\n"
+                       "%s  ctx->reducing->exposed = true;\n%s}\n", ind, ind, ind, ind);
+        } else if ((sx_head(op, "unfold") && op->n == 6) || (sx_head(op, "head-unfold") && op->n == 5)) {
+            bool head = sx_head(op, "head-unfold");
+            int spine = head ? 1 : 2;
+            fprintf(o, "%sif (ctx->%s) {\n%s  TbTerm depth = %sstrategy_depth(ctx, ",
+                    ind, head ? "reducing" : "comparing", ind, P->prefix);
+            emit_expr(o, P, op->v[spine], vt, "ctx");
+            fprintf(o, ");\n%s  TbTerm step = tb_strategy_node(&ctx->strategy_proofs, TB_STRATEGY_UNFOLD, 4, (TbTerm[]){depth, ", ind);
+            emit_expr(o, P, op->v[spine + 1], vt, "ctx");
+            fputs(", ", o);
+            emit_expr(o, P, op->v[spine + 2], vt, "ctx");
+            fputs(", ", o);
+            emit_expr(o, P, op->v[spine + 3], vt, "ctx");
+            if (head) fprintf(o, "});\n%s  tb_strategy_append(&ctx->strategy_proofs, &ctx->reducing->proof, ctx->last_head);\n"
+                                 "%s  tb_strategy_append(&ctx->strategy_proofs, &ctx->reducing->proof, step);\n%s}\n",
+                              ind, ind, ind);
+            else fprintf(o, "});\n%s  tb_strategy_head(&ctx->strategy_proofs, ctx->comparing, %s, step);\n%s}\n", ind,
+                         strategy_side(op->v[1]), ind);
+        } else if (sx_head(op, "fields")) {
+            fprintf(o, "%sif (ctx->comparing) {\n", ind);
+            if (op->n > 1) {
+                fprintf(o, "%s  static const TbStrategyField fields[] = {", ind);
+                for (int f = 1; f < op->n; ++f) {
+                    const Sx *item = op->v[f];
+                    if (item->k != SX_LIST || item->n != 2) die("tcalc-binder: invalid strategy field");
+                    fprintf(o, "%s{%d, %s}", f == 1 ? "" : ", ", atoi(sx_atom(item->v[0], "field slot")),
+                            strategy_binder_constant(item->v[1]));
+                }
+                fputs("};\n", o);
+            }
+            fprintf(o, "%s  ctx->comparing->fields = %s;\n%s  ctx->comparing->field_count = %du;\n"
+                       "%s  ctx->comparing->next_field = 0;\n%s  ctx->comparing->eta_binder = TB_STRATEGY_PLAIN;\n%s}\n",
+                    ind, op->n > 1 ? "fields" : "NULL", ind, op->n - 1, ind, ind, ind);
+        } else if (sx_head(op, "eta") && op->n == 3) {
+            fprintf(o, "%sif (ctx->comparing) {\n%s  ctx->comparing->eta_right = %s;\n"
+                       "%s  ctx->comparing->eta_binder = %s;\n%s}\n", ind, ind, strategy_side(op->v[1]),
+                    ind, strategy_binder_constant(op->v[2]), ind);
+        } else if (sx_head(op, "field") && op->n == 1) {
+            fprintf(o, "%sif (ctx->comparing) tb_strategy_field(&ctx->strategy_proofs, ctx->comparing, ctx->strategy_answer.proof);\n", ind);
+        } else if (sx_head(op, "argument") && op->n == 2) {
+            fprintf(o, "%sif (ctx->comparing && ctx->strategy_answer.proof) {\n%s  TbTerm depth = %sstrategy_depth(ctx, ",
+                    ind, ind, P->prefix);
+            emit_expr(o, P, op->v[1], vt, "ctx");
+            fprintf(o, ");\n%s  tb_strategy_append(&ctx->strategy_proofs, &ctx->comparing->proof, tb_strategy_node(&ctx->strategy_proofs, "
+                       "TB_STRATEGY_ARGUMENT, 2, (TbTerm[]){depth, ctx->strategy_answer.proof}));\n%s}\n", ind, ind);
+        } else if (sx_head(op, "save-spine") && op->n == 1) {
+            fprintf(o, "%sif (ctx->comparing) ctx->comparing->spine_prefix = ctx->comparing->proof;\n", ind);
+        } else if (sx_head(op, "restore-spine") && op->n == 1) {
+            fprintf(o, "%sif (ctx->comparing) ctx->comparing->proof = ctx->comparing->spine_prefix;\n", ind);
+        } else die("tcalc-binder rule %s: invalid strategy observation", r->label);
+    }
+}
+
+typedef struct { int key, value; } BPreparedPut;
+
 /* Emit side-effect makes (store-map put, rel-set add, forward trigger, collect call). */
 static void emit_side_makes(FILE *o, BProg *P, const BRule *r, const RVarTab *vt,
-                            int skip_make_idx, const bool *replace, const char *ind) {
+                            int skip_make_idx, const bool *replace, const BPreparedPut *prepared, bool derived,
+                            const char *ind) {
+    const char *outside = ind;
+    char *conditional_indent = NULL;
     for (int i = 0; i < r->nmakes; i++) {
         if (i == skip_make_idx) continue;
         Sx *m = r->makes[i];
         const char *pred = m->v[0]->s;
-        if (bp_is_ignored_make(P, pred)) continue;
+        if (bp_is_ignored_make(P, pred)) {
+            if (P->checked_admissions && derived) {
+                if (m->n - 1 > UINT8_MAX)
+                    die("tcalc-binder rule %s: projected output exceeds native tuple arity", r->label);
+                fprintf(o, "%sif (ctx->read_cut && ctx->read_cut->retain_firing)\n"
+                           "%s  tb_read_cut_project(ctx->read_cut, &ctx->S, ", ind, ind);
+                fput_cstring(o, pred);
+                fprintf(o, ", %du, %s", m->n - 1, m->n > 1 ? "(const TbTerm[]){" : "NULL");
+                for (int a = 1; a < m->n; ++a) {
+                    if (a > 1) fputs(", ", o);
+                    emit_expr(o, P, m->v[a], vt, "ctx");
+                }
+                fputs(m->n > 1 ? "});\n" : ");\n", o);
+            }
+            continue;
+        }
         if (P->bvar_pred && !strcmp(pred, P->bvar_pred)) continue;
         if (P->state_tok_pred && !strcmp(pred, P->state_tok_pred)) continue;
         /* Pure demand spawns for declared functions are realized by C-stack calls. */
@@ -1541,27 +1811,44 @@ static void emit_side_makes(FILE *o, BProg *P, const BRule *r, const RVarTab *vt
                 die("tcalc-binder rule %s: dup-init spawn (%s x y) requires x == y", r->label, pred);
             continue;
         }
+        if (P->checked_admissions && !replace && !conditional_indent) {
+            fprintf(o, "%sif (tb_read_cut_allows_effect(ctx->read_cut, %s)) {\n", ind, derived ? "true" : "false");
+            size_t width = strlen(ind);
+            conditional_indent = xmalloc(width + 3);
+            memcpy(conditional_indent, ind, width);
+            memcpy(conditional_indent + width, "  ", 3);
+            ind = conditional_indent;
+        }
         int mi = map_get(&P->map_by_pred, pred);
         if (mi >= 0) {
-            fprintf(o, "%s%s(&ctx->", ind,
-                    replace && replace[i] ? "tb_map_replace" : "tb_map_put");
+            bool fused = replace && replace[i];
+            if (P->checked_admissions)
+                fprintf(o, "%stb_read_cut_stage(ctx->read_cut, &ctx->S, %du, (TbWrite){.kind = %s, .dst.map = &ctx->",
+                        ind, (unsigned)mi, fused ? "TB_WRITE_REPLACE" : "TB_WRITE_PUT");
+            else fprintf(o, "%s%s(&ctx->", ind, fused ? "tb_map_replace" : "tb_map_put");
             emit_map_field(o, pred);
-            fputs(", ", o);
-            emit_expr(o, P, m->v[1], vt, "ctx");
-            fputs(", ", o);
-            emit_expr(o, P, m->v[2], vt, "ctx");
-            fputs(");\n", o);
+            if (prepared) fprintf(o, ", .key = t%d, .value = t%d", prepared[i].key, prepared[i].value);
+            else {
+                fputs(P->checked_admissions ? ", .key = " : ", ", o);
+                emit_expr(o, P, m->v[1], vt, "ctx");
+                fputs(P->checked_admissions ? ", .value = " : ", ", o);
+                emit_expr(o, P, m->v[2], vt, "ctx");
+            }
+            fputs(P->checked_admissions ? "});\n" : ");\n", o);
             continue;
         }
         int rmi = map_get(&P->relmap_by_pred, pred);
         if (rmi >= 0) {
-            fprintf(o, "%stb_relmap_add(&ctx->", ind);
+            if (P->checked_admissions)
+                fprintf(o, "%stb_read_cut_stage(ctx->read_cut, &ctx->S, %du, (TbWrite){.kind = TB_WRITE_REL_ADD, .dst.rel = &ctx->",
+                        ind, (unsigned)admission_rel_source(P, rmi));
+            else fprintf(o, "%stb_relmap_add(&ctx->", ind);
             emit_rel_field(o, pred);
-            fputs(", ", o);
+            fputs(P->checked_admissions ? ", .key = " : ", ", o);
             emit_expr(o, P, m->v[1], vt, "ctx");
-            fputs(", ", o);
+            fputs(P->checked_admissions ? ", .value = " : ", ", o);
             emit_expr(o, P, m->v[2], vt, "ctx");
-            fputs(");\n", o);
+            fputs(P->checked_admissions ? "});\n" : ");\n", o);
             continue;
         }
         int fwi = map_get(&P->fwd_by_pred, pred);
@@ -1586,8 +1873,12 @@ static void emit_side_makes(FILE *o, BProg *P, const BRule *r, const RVarTab *vt
         bool handled_edge = false;
         for (int ci = 0; ci < P->nclosures; ci++) {
             if (!strcmp(P->closures[ci].edge_pred, pred)) {
-                fprintf(o, "%stb_relmap_union(&ctx->", ind);
-                emit_rel_field(o, P->closures[ci].dst_rel);
+                const char *relation = P->closures[ci].dst_rel;
+                if (P->checked_admissions)
+                    fprintf(o, "%stb_read_cut_rel_union(ctx->read_cut, &ctx->S, %du, &ctx->", ind,
+                            (unsigned)admission_rel_source(P, map_get(&P->relmap_by_pred, relation)));
+                else fprintf(o, "%stb_relmap_union(&ctx->", ind);
+                emit_rel_field(o, relation);
                 fputs(", ", o);
                 emit_expr(o, P, m->v[1], vt, "ctx");
                 fputs(", ", o);
@@ -1599,16 +1890,19 @@ static void emit_side_makes(FILE *o, BProg *P, const BRule *r, const RVarTab *vt
         if (handled_edge) continue;
         die("tcalc-binder rule %s: unhandled make atom (%s ...)", r->label, pred);
     }
+    if (conditional_indent) fprintf(o, "%s}\n", outside);
+    free(conditional_indent);
 }
 
 typedef struct {
     int *ids;
-    int count, capacity;
+    int count, capacity, iterator_base;
     char retry[40];
     bool retained;
 } BCallLoops;
 
 static void emit_call_cleanup(FILE *o, const BCallLoops *loops, const char *ind) {
+    if (loops->retained) return;
     for (int i = loops->count; i > 0; --i)
         fprintf(o, "%stb_list_free(&answers%d);\n", ind, loops->ids[i - 1]);
 }
@@ -1622,27 +1916,44 @@ static void emit_call_ends(FILE *o, BCallLoops *loops, const char *ind) {
     free(loops->ids);
 }
 
-static int emit_resume_label(FILE *o, BProg *P, RVarTab *vt, const char *ind) {
-    int stage = ++P->resume_stage;
+static void emit_resume_at(FILE *o, RVarTab *vt, int stage, const char *ind) {
     VEC_PUSH(vt->stages, vt->nstages, vt->stage_cap, stage);
     fprintf(o, "%sLresume_%d: ;\n%sframe->stage = 0u;\n", ind, stage, ind);
+}
+
+static int emit_resume_label(FILE *o, BProg *P, RVarTab *vt, const char *ind) {
+    int stage = ++P->resume_stage;
+    emit_resume_at(o, vt, stage, ind);
     return stage;
 }
 
-static void emit_resume_cut(FILE *o, const RVarTab *vt, int stage,
-                            const char *condition, const char *ind) {
-    fprintf(o, "%sif (%s) {\n%stb_call_frame_save(frame, %du, %du, ",
-            ind, condition, ind, vt->rule, stage);
-    if (vt->len) {
+static void emit_save_frame(FILE *o, const RVarTab *vt, int stage, const char *ind) {
+    /* A saved premise keeps the original lexical frame and its names.
+     * A resumed return still needs that frame to check for escaping names. */
+    int count = vt->len + (vt->fresh_names ? vt->fresh_names + 1 : 0);
+    fprintf(o, "%sif (!tb_call_frame_try_save(frame, %du, %du, ", ind, vt->rule, stage);
+    if (count) {
         fputs("(const TbTerm[]){", o);
         for (int i = 0; i < vt->len; ++i) {
             if (i) fputs(", ", o);
             if (vt->v[i].bound) fprintf(o, "v%d", i);
             else fputs("TB_NONE", o);
         }
+        if (vt->fresh_names) {
+            fprintf(o, "%sfresh_frame", vt->len ? ", " : "");
+            for (int i = 0; i < vt->fresh_names; ++i)
+                fprintf(o, ", fresh_name%d", i);
+        }
         fputs("}", o);
     } else fputs("NULL", o);
-    fprintf(o, ", %du);\n%sreturn;\n%s}\n", vt->len, ind, ind);
+    fprintf(o, ", %du)) { run->failure = TB_CALL_RUN_STORAGE; return; }\n", count);
+}
+
+static void emit_resume_cut(FILE *o, const RVarTab *vt, int stage,
+                            const char *condition, const char *ind) {
+    fprintf(o, "%sif (%s) {\n", ind, condition);
+    emit_save_frame(o, vt, stage, ind);
+    fprintf(o, "%sreturn;\n%s}\n", ind, ind);
 }
 
 static void emit_families(FILE *o, const int *families, int count) {
@@ -1658,9 +1969,11 @@ static void emit_fields(FILE *o, BProg *P, Sx *const *fields, int count, RVarTab
     }
 }
 
-static void emit_context(FILE *o, BProg *P, const TcPremiseCall *call, RVarTab *vt,
-                         int id, const char *fail_lbl, const char *ind) {
+static void emit_prepared_context(FILE *o, BProg *P, const TcPremiseCall *call, RVarTab *vt,
+                                  int id, const char *fail_lbl, const char *ind, bool capture_scope) {
     fprintf(o, "%sTbTerm context%d = ctx->context;\n", ind, id);
+    if (capture_scope)
+        fprintf(o, "%sTbTerm lexical%d = ctx->strategy_scope;\n", ind, id);
     for (int i = 0; i < call->nscopes; ++i) {
         const TcContextChange *scope = &call->scopes[i];
         if (!scope->predicate) {
@@ -1674,8 +1987,9 @@ static void emit_context(FILE *o, BProg *P, const TcPremiseCall *call, RVarTab *
         snprintf(ask, sizeof ask, "ask-%s", scope->predicate);
         int mode = map_get(&P->func_ask_map, ask);
         if (mode < 0 || !P->funcs[mode].assumed) die("tcalc-binder: unknown assumed judgment %s", scope->predicate);
-        fprintf(o, "%sif (!tb_context_with(&ctx->S, &context%d, %du, %du, %du, ",
-                ind, id, scope->family, mode, scope->ninputs);
+        if (capture_scope) fprintf(o, "%sTbTerm assumption%d_%d;\n", ind, id, i);
+        fprintf(o, "%sif (!%s(&ctx->S, &context%d, %du, %du, %du, ", ind,
+                capture_scope ? "tb_context_with_atom" : "tb_context_with", id, scope->family, mode, scope->ninputs);
         if (scope->ninputs) {
             fputs("(const TbTerm[]){", o);
             emit_fields(o, P, scope->inputs, scope->ninputs, vt);
@@ -1688,28 +2002,66 @@ static void emit_context(FILE *o, BProg *P, const TcPremiseCall *call, RVarTab *
             emit_fields(o, P, scope->outputs, scope->noutputs, vt);
             fputs("})", o);
         }
+        if (capture_scope) fprintf(o, ", &assumption%d_%d", id, i);
         fprintf(o, ")) goto %s;\n", fail_lbl);
+        if (capture_scope)
+            fprintf(o, "%sif (tb_read_cut_retains_strategy(ctx->read_cut)) lexical%d = "
+                       "tb_strategy_scope(&ctx->strategy_proofs, lexical%d, assumption%d_%d);\n",
+                    ind, id, id, id, i);
     }
+}
+
+static void emit_context(FILE *o, BProg *P, const TcPremiseCall *call, RVarTab *vt,
+                         int id, const char *fail_lbl, const char *ind, bool capture_scope) {
+    emit_prepared_context(o, P, call, vt, id, fail_lbl, ind, capture_scope);
     fprintf(o, "%sTbTerm saved%d = ctx->context; ctx->context = context%d;\n", ind, id, id);
+    if (capture_scope)
+        fprintf(o, "%sTbTerm scope%d = ctx->strategy_scope; ctx->strategy_scope = lexical%d;\n", ind, id, id);
+}
+
+static void emit_call_inputs(FILE *o, BProg *P, Sx *const *inputs, int arity, RVarTab *vt) {
+    if (!arity) {
+        fputs("NULL", o);
+        return;
+    }
+    fputs("(const TbTerm[]){", o);
+    emit_fields(o, P, inputs, arity, vt);
+    fputs("}", o);
 }
 
 static void emit_call(FILE *o, BProg *P, const BFunc *f, Sx *const *inputs, Sx *const *outputs,
                       RVarTab *vt, const char *fail_lbl, const char *ind, BCallLoops *loops,
                       const TcPremiseCall *call) {
     bool scoped = call && call->nscopes;
-    int result = (f->out_arity || f->nondet || scoped) ? P->tmp_id++ : 0;
-    if (scoped) emit_context(o, P, call, vt, result, fail_lbl, ind);
-    int level = loops->count;
+    bool capture_scope = false;
+    if (scoped && P->strategy_frames && !loops->retained)
+        for (int i = 0; i < call->nscopes; ++i)
+            capture_scope |= call->scopes[i].predicate != NULL;
+    bool child = loops->retained && !f->nondet && f->retained_call == RETAINED_FRAME;
+    int result = (f->out_arity || f->nondet || scoped || child) ? P->tmp_id++ : 0;
+    if (loops->retained && !f->nondet && !child) {
+        int stage = emit_resume_label(o, P, vt, ind);
+        emit_resume_cut(o, vt, stage, "!tb_work_can_enter(&ctx->S)", ind);
+    }
+    if (scoped) emit_context(o, P, call, vt, result, fail_lbl, ind, capture_scope);
+    int level = loops->iterator_base + loops->count;
     bool retained = f->nondet && loops->retained;
-    if (retained) {
-        fprintf(o, "%stb_call_frame_open_iterator(frame, %du, tb_call_request(ctx->calls, %du, %du, ",
+    if (child) {
+        int stage = ++P->resume_stage;
+        emit_save_frame(o, vt, stage, ind);
+        fprintf(o, "%stb_call_run_push(run, %du, %du, ", ind, (unsigned)(f - P->funcs), f->in_arity);
+        emit_call_inputs(o, P, inputs, f->in_arity, vt);
+        fprintf(o, ", %s);\n", P->has_contexts ? "ctx->context" : "TB_NONE");
+        if (scoped) fprintf(o, "%sctx->context = saved%d;\n", ind, result);
+        fprintf(o, "%sreturn;\n", ind);
+        emit_resume_at(o, vt, stage, ind);
+        fprintf(o, "%sTbTerm t%d = frame->result;\n", ind, result);
+    } else if (retained) {
+        fprintf(o, "%sif (!tb_call_frame_try_open_iterator(frame, %du, tb_call_request(ctx->calls, %du, %du, ",
                 ind, level, (unsigned)(f - P->funcs), f->in_arity);
-        if (f->in_arity) {
-            fputs("(const TbTerm[]){", o);
-            emit_fields(o, P, inputs, f->in_arity, vt);
-            fputs("}", o);
-        } else fputs("NULL", o);
-        fprintf(o, ", %s));\n", P->has_contexts ? "ctx->context" : "TB_NONE");
+        emit_call_inputs(o, P, inputs, f->in_arity, vt);
+        fprintf(o, ", %s))) { run->failure = TB_CALL_RUN_STORAGE; return; }\n",
+                P->has_contexts ? "ctx->context" : "TB_NONE");
         if (scoped) fprintf(o, "%sctx->context = saved%d;\n", ind, result);
     } else {
         if (f->nondet) fprintf(o, "%sTbList answers%d = ", ind, result);
@@ -1723,6 +2075,7 @@ static void emit_call(FILE *o, BProg *P, const BFunc *f, Sx *const *inputs, Sx *
             emit_expr(o, P, inputs[k], vt, "ctx");
         }
         if (scoped) fprintf(o, ");\n%sctx->context = saved%d;\n", ind, result);
+        if (capture_scope) fprintf(o, "%sctx->strategy_scope = scope%d;\n", ind, result);
     }
     if (f->nondet) {
         VEC_PUSH(loops->ids, loops->count, loops->capacity, result);
@@ -1742,11 +2095,11 @@ static void emit_call(FILE *o, BProg *P, const BFunc *f, Sx *const *inputs, Sx *
             fprintf(o, "%s  if (!tb_work_tick(&ctx->S)) break;\n", ind);
             fprintf(o, "%s  TbTerm t%d = answers%d.items[i%d];\n", ind, result, result, result);
         }
-    } else if (f->out_arity == 0) {
+    } else if (!child && f->out_arity == 0) {
         if (scoped) fprintf(o, "%sif (!ok%d) goto %s;\n", ind, result, fail_lbl);
         else fprintf(o, ")) goto %s;\n", fail_lbl);
         return;
-    } else if (!scoped) {
+    } else if (!child && !scoped) {
         fputs(");\n", o);
     }
     if (f->out_arity <= 1) {
@@ -1768,13 +2121,22 @@ static void emit_call(FILE *o, BProg *P, const BFunc *f, Sx *const *inputs, Sx *
     }
 }
 
+static int emit_host_resume(FILE *o, BProg *P, const BHostRel *host, RVarTab *vt, const char *ind) {
+    if (!vt->retained) return 0;
+    int stage = emit_resume_label(o, P, vt, ind);
+    fprintf(o, "%sif (!tb_call_run_use_read(run, %du)) return;\n",
+            ind, host->retained_read - 1);
+    return stage;
+}
+
 static void emit_host_call(FILE *o, BProg *P, const BHostRel *host, const Sx *atom, RVarTab *vt,
                            const char *fail_lbl, const char *ind) {
     char name[96];
     tb_cident(name, sizeof name, host->pred);
     int inputs = host->arity - host->outputs;
     int result = (host->outputs || vt->retained) ? P->tmp_id++ : 0;
-    int stage = vt->retained ? emit_resume_label(o, P, vt, ind) : 0;
+    emit_cut_use(o, P, P->nmaps + (int)(host - P->hrels), fail_lbl, ind);
+    int stage = emit_host_resume(o, P, host, vt, ind);
     if (host->outputs || vt->retained) {
         fprintf(o, "%sif (!ctx->rel_%s) goto %s;\n", ind, name, fail_lbl);
         fprintf(o, "%s%s t%d = ctx->rel_%s(ctx->host_ud", ind,
@@ -1837,43 +2199,68 @@ static bool each_ready(const TcPremiseCall *call, RVarTab *vt) {
 }
 
 static void emit_each(FILE *o, BProg *P, const BFunc *f, const TcPremiseCall *call,
-                      RVarTab *vt, const char *fail_lbl, const char *ind) {
+                      RVarTab *vt, const char *fail_lbl, const char *ind, const BCallLoops *parent) {
     int id = P->tmp_id++, member = rvt_find(vt, call->member->s);
     const TcEachCarrier *carrier = &call->carrier;
     const bool wrapped = carrier->kind != TC_EACH_SPINE;
+    int provider = each_provider(P, call);
     uint16_t cell = bp_tag_ctor(P, wrapped ? "@collection-cell" : carrier->head, 2);
     uint32_t nil = bp_sym(P, wrapped ? "@collection-end" : carrier->nil, false);
-    fprintf(o, "%s{\n%sTbTerm members%d = ", ind, ind, id);
+    char cursor[40];
+    if (vt->retained) strcpy(cursor, "frame->remaining_members");
+    else snprintf(cursor, sizeof cursor, "members%d", id);
+    fprintf(o, "%s{\n%s%s%s = ", ind, ind, vt->retained ? "" : "TbTerm ", cursor);
     emit_expr(o, P, call->collection, vt, "ctx");
     fputs(";\n", o);
     if (wrapped) {
         uint16_t wrapper = bp_tag_ctor(P, carrier->head, 1);
-        fprintf(o, "%sif (!tb_has_tag_arity(&ctx->S, members%d, %uu, 1u)) goto %s;\n",
-                ind, id, wrapper, fail_lbl);
-        if (carrier->kind == TC_EACH_SET) {
-            int relation = map_get(&P->hrel_by_pred, "set-of");
-            if (relation < 0 || P->hrels[relation].arity != 2 || P->hrels[relation].outputs != 1)
-                die("tcalc-binder: a set carrier needs set-of with one input and one return");
+        fprintf(o, "%sif (!tb_has_tag_arity(&ctx->S, %s, %uu, 1u)) goto %s;\n",
+                ind, cursor, wrapper, fail_lbl);
+        if (provider >= 0) {
+            emit_cut_use(o, P, P->nmaps + provider, fail_lbl, ind);
+            int stage = emit_host_resume(o, P, &P->hrels[provider], vt, ind);
             fprintf(o, "%sif (!ctx->rel_set_of) goto %s;\n"
-                       "%smembers%d = ctx->rel_set_of(ctx->host_ud, members%d);\n"
-                       "%sif (!tb_has_tag_arity(&ctx->S, members%d, %uu, 1u)) goto %s;\n",
-                    ind, fail_lbl, ind, id, id, ind, id, wrapper, fail_lbl);
+                       "%sTbTerm canonical%d = ctx->rel_set_of(ctx->host_ud, %s);\n",
+                    ind, fail_lbl, ind, id, cursor);
+            if (vt->retained) {
+                emit_resume_cut(o, vt, stage, "ctx->S.exhausted", ind);
+                fprintf(o, "%sif (canonical%d == TB_NONE) goto %s;\n", ind, id, fail_lbl);
+            }
+            fprintf(o, "%sif (!tb_has_tag_arity(&ctx->S, canonical%d, %uu, 1u)) ",
+                    ind, id, wrapper);
+            if (vt->retained) fputs("{ run->failure = TB_CALL_RUN_UNAVAILABLE; return; }\n", o);
+            else fprintf(o, "goto %s;\n", fail_lbl);
+            fprintf(o, "%s%s = canonical%d;\n", ind, cursor, id);
         }
-        fprintf(o, "%smembers%d = tb_kid(&ctx->S, members%d, 0);\n", ind, id, id);
+        fprintf(o, "%s%s = tb_kid(&ctx->S, %s, 0);\n", ind, cursor, cursor);
     }
-    fprintf(o, "%swhile (members%d != %s) {\n"
-               "%sif (!tb_has_tag_arity(&ctx->S, members%d, %uu, 2u) || !tb_work_tick(&ctx->S)) goto %s;\n"
-               "%sTbTerm v%d = tb_kid(&ctx->S, members%d, 0); (void)v%d;\n"
-               "%smembers%d = tb_kid(&ctx->S, members%d, 1);\n",
-            ind, id, P->syms[nil].cname, ind, id, cell, fail_lbl, ind, member, id, member, ind, id, id);
-    BCallLoops child = {0};
+    fprintf(o, "%swhile (%s != %s) {\n"
+               "%sif (!tb_has_tag_arity(&ctx->S, %s, %uu, 2u)) ",
+            ind, cursor, P->syms[nil].cname, ind, cursor, cell);
+    if (vt->retained && provider >= 0)
+        fputs("{ run->failure = TB_CALL_RUN_UNAVAILABLE; return; }\n", o);
+    else fprintf(o, "goto %s;\n", fail_lbl);
+    if (vt->retained) {
+        int stage = emit_resume_label(o, P, vt, ind);
+        emit_resume_cut(o, vt, stage, "!tb_work_tick(&ctx->S)", ind);
+    } else {
+        fprintf(o, "%sif (!tb_work_tick(&ctx->S)) goto %s;\n", ind, fail_lbl);
+    }
+    fprintf(o, "%s%sv%d = tb_kid(&ctx->S, %s, 0); (void)v%d;\n"
+               "%s%s = tb_kid(&ctx->S, %s, 1);\n",
+            ind, vt->retained ? "" : "TbTerm ", member, cursor, member, ind, cursor, cursor);
+    BCallLoops child = {.retained = vt->retained, .iterator_base = parent->iterator_base + parent->count};
     vt->v[member].bound = true;
-    if (f->nondet) fprintf(o, "%sbool found%d = false;\n", ind, id);
+    if (f->nondet && !vt->retained) fprintf(o, "%sbool found%d = false;\n", ind, id);
     emit_call(o, P, f, call->inputs, call->outputs, vt, fail_lbl, ind, &child, call);
     if (f->nondet) {
-        fprintf(o, "%sfound%d = true; break;\n", ind, id);
+        if (!vt->retained) fprintf(o, "%sfound%d = true;\n", ind, id);
+        fprintf(o, "%sbreak;\n", ind);
         emit_call_ends(o, &child, ind);
-        fprintf(o, "%sif (!found%d) goto %s;\n", ind, id, fail_lbl);
+        if (vt->retained)
+            fprintf(o, "%sif (frame->iterators[%d].next == frame->iterators[%d].ceiling) goto %s;\n",
+                    ind, child.iterator_base, child.iterator_base, fail_lbl);
+        else fprintf(o, "%sif (!found%d) goto %s;\n", ind, id, fail_lbl);
     }
     vt->v[member].bound = false;
     fprintf(o, "%s}\n%s}\n", ind, ind);
@@ -1882,11 +2269,25 @@ static void emit_each(FILE *o, BProg *P, const BFunc *f, const TcPremiseCall *ca
 static void emit_close(FILE *o, BProg *P, const TcPremiseCall *call, RVarTab *vt,
                        const char *fail_lbl, const char *ind) {
     int result = P->tmp_id++;
-    fprintf(o, "%sTbTerm t%d = tb_close1(&ctx->S, ", ind, result);
-    emit_expr(o, P, call->inputs[0], vt, "ctx");
-    fputs(", ", o);
-    emit_expr(o, P, call->inputs[1], vt, "ctx");
+    int arity = call->ninputs - 1;
+    if (arity == 1) {
+        fprintf(o, "%sTbTerm t%d = tb_close1(&ctx->S, ", ind, result);
+        emit_expr(o, P, call->inputs[0], vt, "ctx");
+        fputs(", ", o);
+        emit_expr(o, P, call->inputs[1], vt, "ctx");
+    } else {
+        fprintf(o, "%sTbTerm t%d = tb_miller_close(&ctx->S, ", ind, result);
+        emit_expr(o, P, call->inputs[arity], vt, "ctx");
+        fprintf(o, ", %du, (TbTerm[]){", arity);
+        for (int i = 0; i < arity; i++) {
+            if (i) fputs(", ", o);
+            emit_expr(o, P, call->inputs[i], vt, "ctx");
+        }
+        fputc('}', o);
+    }
     fprintf(o, "); if (t%d == TB_NONE) goto %s;\n", result, fail_lbl);
+    if (arity > 1)
+        fprintf(o, "%sif (!tb_scope_returns(&ctx->S, t%d, fresh_frame)) goto %s;\n", ind, result, fail_lbl);
     char value[32];
     snprintf(value, sizeof value, "t%d", result);
     emit_match(o, P, call->outputs[0], value, vt, fail_lbl, ind);
@@ -1970,6 +2371,29 @@ static void schedule_invocation(FILE *out, const char *kind, int ordinal, const 
     fputs("]\n", out);
 }
 
+static void emit_premise_port(FILE *out, const char *ind, const TcPremisePosition *positions,
+                               int index, bool has_names) {
+    if (!positions || positions[index].written < 0) return;
+    const TcPremisePosition *position = &positions[index];
+    fprintf(out, "%sTB_CALL_PREMISE(ctx, %du, %du);\n", ind, position->written, position->prepared);
+    if (!has_names) return;
+    unsigned depth = 0;
+    for (const TcFreshPath *path = position->fresh; path; path = path->outer) ++depth;
+    fprintf(out, "%sTB_CALL_FRESH_USE(ctx, fresh_frame, %du, %du, %du, %du, ",
+            ind, position->written, position->prepared, position->leaf, depth);
+    if (!depth) {
+        fputs("NULL, NULL);\n", out);
+        return;
+    }
+    fputs("((const uint32_t[]){", out);
+    for (const TcFreshPath *path = position->fresh; path; path = path->outer)
+        fprintf(out, "%du%s", path->slot, path->outer ? ", " : "");
+    fputs("}), ((const TbTerm[]){", out);
+    for (const TcFreshPath *path = position->fresh; path; path = path->outer)
+        fprintf(out, "fresh_name%d%s", path->slot, path->outer ? ", " : "");
+    fputs("}));\n", out);
+}
+
 /* Topologically schedule and emit side reads & check guards. */
 static void emit_premises(FILE *o, BProg *P, const BRule *r, int head_read_idx,
                           int extra_skip_idx, RVarTab *vt, const char *fail_lbl, const char *ind,
@@ -1989,6 +2413,7 @@ static void emit_premises(FILE *o, BProg *P, const BRule *r, int head_read_idx,
         for (int c = 0; c < r->nchecks; c++) {
             if (cdone[c]) continue;
             if (check_guard_ready(P, r->checks[c], vt)) {
+                if (r->premised) emit_premise_port(o, ind, r->premised->check_positions, c, vt->fresh_names > 0);
                 emit_check_guard(o, P, r->checks[c], vt, fail_lbl, ind);
                 if (schedule) {
                     fprintf(schedule, "[\"check\",%d,", c);
@@ -2002,9 +2427,11 @@ static void emit_premises(FILE *o, BProg *P, const BRule *r, int head_read_idx,
         for (int a = 0; a < r->nabsents; a++) {
             if (adone[a]) continue;
             if (all_vars_bound(r->absents[a]->v[1], vt)) {
-                fprintf(o, "%sif (tb_map_get(&ctx->", ind);
-                emit_map_field(o, r->absents[a]->v[0]->s);
-                fputs(", ", o);
+                if (r->premised) emit_premise_port(o, ind, r->premised->absent_positions, a, vt->fresh_names > 0);
+                const char *pred = r->absents[a]->v[0]->s;
+                emit_cut_use(o, P, map_get(&P->map_by_pred, pred), fail_lbl, ind);
+                fprintf(o, "%sif (", ind);
+                emit_map_lookup(o, P, pred, "TB_READ_ABSENT");
                 emit_expr(o, P, r->absents[a]->v[1], vt, "ctx");
                 fprintf(o, ") != TB_NONE) goto %s;\n", fail_lbl);
                 if (schedule) fprintf(schedule, "[\"absent\",%d]\n", a);
@@ -2045,6 +2472,7 @@ static void emit_premises(FILE *o, BProg *P, const BRule *r, int head_read_idx,
             if (returned[i]) continue;
             bool each = call->kind == TC_PREMISE_EACH;
             if (!(each ? each_ready(call, vt) : call_inputs_ready(call, vt))) continue;
+            if (call->kind == TC_PREMISE_CHECK && !check_guard_ready(P, call->guard, vt)) continue;
             int pri = call->noutputs == 0 ? 4 : 5;
             if (pri < best_pri) {
                 best_pri = pri;
@@ -2054,7 +2482,14 @@ static void emit_premises(FILE *o, BProg *P, const BRule *r, int head_read_idx,
         }
         if (next_call >= 0) {
             const TcPremiseCall *call = &r->premised->calls[next_call];
-            if (schedule) {
+            emit_premise_port(o, ind, r->premised->call_positions, next_call, vt->fresh_names > 0);
+            if (schedule && call->kind == TC_PREMISE_CHECK) {
+                fprintf(schedule, "[\"scoped-check\",%d,", next_call);
+                schedule_term(schedule, call->guard);
+                fputc(',', schedule);
+                schedule_scopes(schedule, call->scopes, call->nscopes);
+                fputs("]\n", schedule);
+            } else if (schedule) {
                 const char *kind = call->kind == TC_PREMISE_CLOSE ? "close" :
                     call->kind == TC_PREMISE_EMPTY ? "empty" :
                     call->kind == TC_PREMISE_EACH ? "each" :
@@ -2064,14 +2499,24 @@ static void emit_premises(FILE *o, BProg *P, const BRule *r, int head_read_idx,
             }
             if (call->kind == TC_PREMISE_CLOSE) {
                 emit_close(o, P, call, vt, fail_lbl, ind);
-            } else if (call->kind == TC_PREMISE_EMPTY) {
+            } else if (call->kind == TC_PREMISE_CHECK || call->kind == TC_PREMISE_EMPTY) {
+                int prepared = -1;
+                if (call->nscopes) {
+                    prepared = P->tmp_id++;
+                    emit_prepared_context(o, P, call, vt, prepared, fail_lbl, ind, false);
+                    fprintf(o, "%s(void)context%d;\n", ind, prepared);
+                }
+                if (call->kind == TC_PREMISE_CHECK)
+                    emit_check_guard(o, P, call->guard, vt, fail_lbl, ind);
                 if (call->nfamilies) {
-                    fprintf(o, "%sif (!tb_context_empty(&ctx->S, ctx->context, ", ind);
+                    fprintf(o, "%sif (!tb_context_empty(&ctx->S, ", ind);
+                    if (prepared >= 0) fprintf(o, "context%d, ", prepared);
+                    else fputs("ctx->context, ", o);
                     emit_families(o, call->families, call->nfamilies);
                     fprintf(o, ")) goto %s;\n", fail_lbl);
                 }
             } else if (call->kind == TC_PREMISE_EACH) {
-                emit_each(o, P, callee, call, vt, fail_lbl, ind);
+                emit_each(o, P, callee, call, vt, fail_lbl, ind, loops);
             } else {
                 emit_call(o, P, callee, call->inputs, call->outputs, vt, fail_lbl, ind, loops, call);
             }
@@ -2079,6 +2524,7 @@ static void emit_premises(FILE *o, BProg *P, const BRule *r, int head_read_idx,
             continue;
         }
         if (pick >= 0) {
+            if (r->premised) emit_premise_port(o, ind, r->premised->read_positions, pick, vt->fresh_names > 0);
             Sx *a = r->reads[pick];
             const char *pred = a->v[0]->s;
             int ar = a->n - 1;
@@ -2095,7 +2541,9 @@ static void emit_premises(FILE *o, BProg *P, const BRule *r, int head_read_idx,
             if (P->state_notin_pred && !strcmp(pred, P->state_notin_pred) && ar == 2 && tb_is_var(a->v[2])) {
                 int sid = rvt_find(vt, a->v[2]->s);
                 if (sid >= 0 && vt->v[sid].kind == VK_STATE_SET) {
-                    fprintf(o, "%sif (tb_set_has(&ctx->state_set_%d, ", ind, vt->v[sid].state_slot);
+                    emit_cut_use(o, P, admission_state_source(P, vt->v[sid].state_slot), fail_lbl, ind);
+                    fprintf(o, "%sif (%s&ctx->state_set_%d, ", ind,
+                            P->checked_admissions ? "tb_read_cut_set_has(ctx->read_cut, " : "tb_set_has(", vt->v[sid].state_slot);
                     emit_expr(o, P, a->v[1], vt, "ctx");
                     fprintf(o, ")) goto %s;\n", fail_lbl);
                     rdone[pick] = true;
@@ -2125,10 +2573,10 @@ static void emit_premises(FILE *o, BProg *P, const BRule *r, int head_read_idx,
                 }
                 fprintf(o, ")) goto %s;\n", fail_lbl);
             } else if (map_get(&P->map_by_pred, pred) >= 0) {
+                emit_cut_use(o, P, map_get(&P->map_by_pred, pred), fail_lbl, ind);
                 int tr = P->tmp_id++;
-                fprintf(o, "%sTbTerm t%d = tb_map_get(&ctx->", ind, tr);
-                emit_map_field(o, pred);
-                fputs(", ", o);
+                fprintf(o, "%sTbTerm t%d = ", ind, tr);
+                emit_map_lookup(o, P, pred, "TB_READ_GET");
                 emit_expr(o, P, a->v[1], vt, "ctx");
                 fprintf(o, "); if (t%d == TB_NONE) goto %s;\n", tr, fail_lbl);
                 char re[32];
@@ -2162,6 +2610,7 @@ static void emit_premises(FILE *o, BProg *P, const BRule *r, int head_read_idx,
                     char re[32];
                     snprintf(re, sizeof re, "t%d", tr);
                     emit_match(o, P, a->v[2], re, vt, fail_lbl, ind);
+                    emit_strategy_use_head(o, P, r, pick, ind);
                 } else {
                     emit_call(o, P, f, &a->v[1], &a->v[1 + f->in_arity], vt, fail_lbl, ind, loops, NULL);
                 }
@@ -2178,9 +2627,13 @@ static void emit_premises(FILE *o, BProg *P, const BRule *r, int head_read_idx,
         if (!cdone[c]) die("tcalc-binder rule %s: refused check guard with unbound variable", r->label);
     for (int a = 0; a < r->nabsents; a++)
         if (!adone[a]) die("tcalc-binder rule %s: refused absent guard with unbound variable", r->label);
-    for (int i = 0; i < ncalls; i++)
-        if (!returned[i]) die("tcalc-paper rule %s: unbound input for call to %s", r->label,
-                              r->premised->calls[i].predicate);
+    for (int i = 0; i < ncalls; i++) {
+        if (returned[i]) continue;
+        const TcPremiseCall *call = &r->premised->calls[i];
+        const char *name = call->kind == TC_PREMISE_CHECK ? "check" :
+            call->kind == TC_PREMISE_EMPTY ? "empty" : call->predicate;
+        die("tcalc-paper rule %s: unbound input for premise %s", r->label, name);
+    }
     free(rdone);
     free(cdone);
     free(adone);
@@ -2234,20 +2687,24 @@ static int rule_fresh_names(const BRule *r) {
     return r->premised ? r->premised->fresh_names : 0;
 }
 
-static void emit_fresh_names(FILE *o, const BRule *r, int rule_id, int arity, const char *ind) {
+static void emit_fresh_names(FILE *o, const BProg *P, const BRule *r, int rule_id, int arity,
+                             bool retained, bool trace, const char *ind) {
     int count = rule_fresh_names(r);
     if (!count) return;
-    fprintf(o, "%sTbTerm fresh_frame = tb_scope_frame(&ctx->S, ctx->context, %du, %du, ",
-            ind, rule_id, arity);
+    const char *declare = retained ? "" : "TbTerm ";
+    fprintf(o, "%s%sfresh_frame = tb_scope_frame(&ctx->S, %s, %du, %du, ",
+            ind, declare, P->has_contexts ? "ctx->context" : "TB_NONE", rule_id, arity);
     if (arity) {
         fputs("(const TbTerm[]){", o);
         for (int i = 0; i < arity; ++i) fprintf(o, "%sa%d", i ? ", " : "", i);
         fputs("}", o);
     } else fputs("NULL", o);
     fputs(");\n", o);
-    for (int i = 0; i < count; ++i)
-        fprintf(o, "%sTbTerm fresh_name%d = tb_scope_name(&ctx->S, fresh_frame, %du); (void)fresh_name%d;\n",
-                ind, i, i, i);
+    for (int i = 0; i < count; ++i) {
+        fprintf(o, "%s%sfresh_name%d = tb_scope_name(&ctx->S, fresh_frame, %du); (void)fresh_name%d;\n",
+                ind, declare, i, i, i);
+        if (trace) fprintf(o, "%sTB_CALL_FRESH(ctx, fresh_frame, %du, fresh_name%d);\n", ind, i, i);
+    }
 }
 
 static int function_return(const BProg *P, const BFunc *f, const BRule *r, int *transfer) {
@@ -2271,7 +2728,7 @@ static void emit_func_rule(FILE *o, BProg *P, const BFunc *F, int ridx, const ch
     bool raw_ok = rule_allows_raw_bvar(P, r);
     int head_idx = r->premised ? -1 : find_head_read(r, F);
 
-    RVarTab vt = {.retained = P->emit_retained, .rule = ridx};
+    RVarTab vt = {.retained = P->emit_retained, .rule = ridx, .fresh_names = rule_fresh_names(r)};
     Sx *const *inputs = function_inputs(r, F);
     bool hd_raw = raw_ok || map_get(&P->raw_preds, F->ask) >= 0;
     for (int a = 0; a < F->in_arity; a++)
@@ -2293,7 +2750,7 @@ static void emit_func_rule(FILE *o, BProg *P, const BFunc *F, int ridx, const ch
         check_guard_binders(P, r->checks[c], raw_ok, &vt, r->label);
     for (int a = 0; a < r->nabsents; a++)
         check_absent_binders(P, r->absents[a], raw_ok, &vt, r->label);
-    check_premise_calls(P, r, &vt);
+    check_premise_calls(P, r, raw_ok, &vt);
     if (r->premised)
         for (int i = 0; i < F->out_arity; i++)
             check_term_binders(P, r->premised->conclusion.outputs[i], 0, false, hd_raw, &vt, r->label);
@@ -2324,7 +2781,12 @@ static void emit_func_rule(FILE *o, BProg *P, const BFunc *F, int ridx, const ch
         snprintf(ae, sizeof ae, "a%d", a);
         emit_match(ro, P, inputs[a], ae, &vt, flbl, ind2);
     }
-    emit_fresh_names(ro, r, ridx, F->in_arity, ind2);
+    if (P->trace_call_ports && r->premised) {
+        fprintf(ro, "%sTB_CALL_CLAUSE(ctx, ", ind2);
+        fput_cstring(ro, r->label);
+        fputs(");\n", ro);
+    }
+    emit_fresh_names(ro, P, r, ridx, F->in_arity, vt.retained, P->trace_call_ports, ind2);
     FILE *schedule = r->premised && !vt.retained ? P->call_schedule : NULL;
     if (schedule) {
         fputs("[\"clause\",", schedule);
@@ -2351,7 +2813,8 @@ static void emit_func_rule(FILE *o, BProg *P, const BFunc *F, int ridx, const ch
     }
 
     if (loops.count) fprintf(ro, "%sif (ctx->S.exhausted) goto %s;\n", ind2, retry);
-    if (trans_fi >= 0 || F->out_arity <= 1) emit_side_makes(ro, P, r, &vt, ret_mk, NULL, ind2);
+    emit_strategy_observations(ro, P, r, &vt, ind2);
+    if (trans_fi >= 0 || F->out_arity <= 1) emit_side_makes(ro, P, r, &vt, ret_mk, NULL, NULL, false, ind2);
 
     Sx *rm = ret_mk < 0 ? NULL : r->makes[ret_mk];
     Sx *const *results = NULL;
@@ -2394,6 +2857,8 @@ static void emit_func_rule(FILE *o, BProg *P, const BFunc *F, int ridx, const ch
     } else if (F->out_arity == 0) {
         if (F->nondet)
             fprintf(ro, "%stb_call_yield(ctx->calls, entry, TB_MEMO_OK);\n", ind2);
+        else if (vt.retained)
+            fprintf(ro, "%stb_call_run_return(run, TB_MEMO_OK); return;\n", ind2);
         else {
             emit_call_cleanup(ro, &loops, ind2);
             fprintf(ro, "%sreturn true;\n", ind2);
@@ -2408,9 +2873,11 @@ static void emit_func_rule(FILE *o, BProg *P, const BFunc *F, int ridx, const ch
         fprintf(ro, "}); if (result == TB_NONE) goto %s;\n", retry);
         if (rule_fresh_names(r))
             fprintf(ro, "%sif (!tb_scope_returns(&ctx->S, result, fresh_frame)) goto %s;\n", ind2, retry);
-        emit_side_makes(ro, P, r, &vt, ret_mk, NULL, ind2);
+        emit_side_makes(ro, P, r, &vt, ret_mk, NULL, NULL, false, ind2);
         if (F->nondet)
             fprintf(ro, "%stb_call_yield(ctx->calls, entry, result);\n", ind2);
+        else if (vt.retained)
+            fprintf(ro, "%stb_call_run_return(run, result); return;\n", ind2);
         else {
             emit_call_cleanup(ro, &loops, ind2);
             fprintf(ro, "%sreturn result;\n", ind2);
@@ -2421,6 +2888,8 @@ static void emit_func_rule(FILE *o, BProg *P, const BFunc *F, int ridx, const ch
         fprintf(ro, ";\n%sif (result == TB_NONE || !tb_scope_returns(&ctx->S, result, fresh_frame)) goto %s;\n",
                 ind2, retry);
         if (F->nondet) fprintf(ro, "%stb_call_yield(ctx->calls, entry, result);\n", ind2);
+        else if (vt.retained)
+            fprintf(ro, "%stb_call_run_return(run, result); return;\n", ind2);
         else {
             emit_call_cleanup(ro, &loops, ind2);
             fprintf(ro, "%sreturn result;\n", ind2);
@@ -2429,6 +2898,10 @@ static void emit_func_rule(FILE *o, BProg *P, const BFunc *F, int ridx, const ch
         fprintf(ro, "%stb_call_yield(ctx->calls, entry, ", ind2);
         emit_expr(ro, P, results[0], &vt, "ctx");
         fputs(");\n", ro);
+    } else if (vt.retained) {
+        fprintf(ro, "%stb_call_run_return(run, ", ind2);
+        emit_expr(ro, P, results[0], &vt, "ctx");
+        fputs("); return;\n", ro);
     } else {
         emit_call_cleanup(ro, &loops, ind2);
         fprintf(ro, "%sreturn ", ind2);
@@ -2443,6 +2916,16 @@ static void emit_func_rule(FILE *o, BProg *P, const BFunc *F, int ridx, const ch
             if (vt.nstages) fprintf(o, "frame->stage ? frame->locals[%d] : ", i);
             fprintf(o, "TB_NONE; (void)v%d;\n", i);
         }
+        if (vt.fresh_names) {
+            fprintf(o, "%sTbTerm fresh_frame = ", ind2);
+            if (vt.nstages) fprintf(o, "frame->stage ? frame->locals[%d] : ", vt.len);
+            fputs("TB_NONE;\n", o);
+            for (int i = 0; i < vt.fresh_names; ++i) {
+                fprintf(o, "%sTbTerm fresh_name%d = ", ind2, i);
+                if (vt.nstages) fprintf(o, "frame->stage ? frame->locals[%d] : ", vt.len + 1 + i);
+                fputs("TB_NONE;\n", o);
+            }
+        }
         if (vt.nstages) {
             fprintf(o, "%sswitch (frame->stage) {\n", ind2);
             for (int i = 0; i < vt.nstages; ++i)
@@ -2451,8 +2934,16 @@ static void emit_func_rule(FILE *o, BProg *P, const BFunc *F, int ridx, const ch
         }
         free(vt.stages);
     }
+    bool can_fail = strstr(rbuf, flbl) != NULL;
+    bool keep_receipt = can_fail && P->strategy_frames && r->premised && !F->nondet && !vt.retained;
+    if (keep_receipt)
+        fprintf(o, "%sTbTerm receipt_prefix = ctx->read_cut ? ctx->read_cut->strategy_receipts : TB_NONE;\n", ind2);
     fwrite(rbuf, 1, rlen, o);
-    if (strstr(rbuf, flbl)) fprintf(o, "%s%s: ;\n", ind, flbl);
+    if (can_fail) {
+        if (keep_receipt)
+            fprintf(o, "%s%s: if (ctx->read_cut) ctx->read_cut->strategy_receipts = receipt_prefix;\n", ind, flbl);
+        else fprintf(o, "%s%s: ;\n", ind, flbl);
+    }
     fprintf(o, "%s}\n", ind);
     free(rbuf);
     free(vt.v);
@@ -2712,6 +3203,39 @@ static int action_replacement(const BProg *P, const BRule *r, const Sx *take) {
     return found;
 }
 
+static int admission_sources(const BProg *P) {
+    return admission_state_source(P, P->state_tok_arity);
+}
+
+static void emit_action_wrappers(FILE *o, const BProg *P, const BAction *A, const char *id) {
+    const char *prefix = P->prefix;
+    fprintf(o, "bool %sact_%s(%sCtx *ctx", prefix, id, prefix);
+    for (int a = 0; a < A->arity; ++a) fprintf(o, ", TbTerm a%d", a);
+    fprintf(o, ") {\n  if (ctx->read_cut) return false;\n  return %sdo_act_%s(ctx", prefix, id);
+    for (int a = 0; a < A->arity; ++a) fprintf(o, ", a%d", a);
+    fputs(");\n}\n\n", o);
+
+    fprintf(o, "TbAdmissionStatus %sact_checked_%s(%sCtx *ctx, TbReadCut *receipt", prefix, id, prefix);
+    for (int a = 0; a < A->arity; ++a) fprintf(o, ", TbTerm a%d", a);
+    fprintf(o, ") {\n  if (!receipt || ctx->read_cut%s%s || ctx->S.ap_canon != %sap_canon)"
+               " return TB_ADMISSION_UNAVAILABLE;\n",
+            P->has_nondet ? " || ctx->calls" : "", P->has_contexts ? " || ctx->context != TB_NONE" : "", prefix);
+    fputs("  ctx->read_cut = receipt;\n", o);
+    fprintf(o, "  if (!tb_read_cut_start(receipt, %sadmission_sources(ctx))) {\n"
+               "    ctx->read_cut = NULL;\n    return TB_ADMISSION_UNAVAILABLE;\n  }\n"
+               "  receipt->generation = ctx->admission_generation;\n"
+               "  TbMapReads **parent_reads = ctx->active_map_reads;\n"
+               "  if (receipt->retain_firing) ctx->active_map_reads = &receipt->map_reads;\n"
+               "  bool admitted = %sdo_act_%s(ctx", prefix, prefix, id);
+    for (int a = 0; a < A->arity; ++a) fprintf(o, ", a%d", a);
+    fputs(");\n  ctx->active_map_reads = parent_reads;\n  ctx->read_cut = NULL;\n"
+          "  if (admitted) return receipt->prepared ? TB_ADMISSION_PREPARED : TB_ADMISSION_ADMITTED;\n"
+          "  if (!tb_read_cut_seal(receipt))\n"
+          "    return receipt->failure == TB_CALL_RUN_STALE ? TB_ADMISSION_STALE : TB_ADMISSION_UNAVAILABLE;\n"
+          "  return ctx->S.exhausted ? TB_ADMISSION_EXHAUSTED : TB_ADMISSION_REFUSED;\n"
+          "}\n\n", o);
+}
+
 static void emit_action(FILE *o, BProg *P, const BAction *A) {
     if (A->ok_rule < 0) die("tcalc-binder: action %s has no commit rule", A->pred);
     const BRule *r = &P->rules[A->ok_rule];
@@ -2719,7 +3243,8 @@ static void emit_action(FILE *o, BProg *P, const BAction *A) {
     char aid[96];
     tb_cident(aid, sizeof aid, A->pred);
 
-    fprintf(o, "bool %sact_%s(%sCtx *ctx", P->prefix, aid, P->prefix);
+    fprintf(o, "%sbool %s%sact_%s(%sCtx *ctx", P->checked_admissions ? "static " : "",
+            P->prefix, P->checked_admissions ? "do_" : "", aid, P->prefix);
     for (int a = 0; a < A->arity; a++) fprintf(o, ", TbTerm a%d", a);
     fputs(") {\n", o);
     FILE *out = o;
@@ -2730,6 +3255,19 @@ static void emit_action(FILE *o, BProg *P, const BAction *A) {
     /* Closed/ground boundary check on every externally supplied admission argument. */
     for (int a = 0; a < A->arity; a++)
         fprintf(o, "  if (!tb_is_closed(&ctx->S, a%d)) return false;\n", a);
+    if (P->checked_admissions) {
+        if (A->arity > UINT8_MAX)
+            die("tcalc-binder rule %s: command exceeds native tuple arity", r->label);
+        fputs("  if (ctx->read_cut && ctx->read_cut->retain_firing) {\n    ctx->read_cut->rule = ", o);
+        fput_cstring(o, r->label);
+        fputs(";\n    ctx->read_cut->command = ", o);
+        fput_cstring(o, A->pred);
+        fprintf(o, ";\n    ctx->read_cut->arguments = tb_pack_results(&ctx->S, %du, %s",
+                A->arity, A->arity ? "(const TbTerm[]){" : "NULL");
+        for (int a = 0; a < A->arity; ++a)
+            fprintf(o, "%sa%d", a ? ", " : "", a);
+        fputs(A->arity ? "});\n  }\n" : ");\n  }\n", o);
+    }
 
     int cmd_idx = -1;
     for (int i = 0; i < r->nreads; i++) {
@@ -2740,7 +3278,7 @@ static void emit_action(FILE *o, BProg *P, const BAction *A) {
     }
     if (cmd_idx < 0) die("tcalc-binder rule %s: missing action command read %s", r->label, A->pred);
 
-    RVarTab vt = {0};
+    RVarTab vt = {.fresh_names = rule_fresh_names(r)};
     Sx *cmd = r->reads[cmd_idx];
     for (int a = 0; a < A->arity; a++)
         check_term_binders(P, cmd->v[1 + a], 0, true, raw_ok, &vt, r->label);
@@ -2783,7 +3321,7 @@ static void emit_action(FILE *o, BProg *P, const BAction *A) {
         check_guard_binders(P, r->checks[c], raw_ok, &vt, r->label);
     for (int a = 0; a < r->nabsents; a++)
         check_absent_binders(P, r->absents[a], raw_ok, &vt, r->label);
-    check_premise_calls(P, r, &vt);
+    check_premise_calls(P, r, raw_ok, &vt);
     for (int m = 0; m < r->nmakes; m++) {
         Sx *mk = r->makes[m];
         if (P->state_tok_pred && sx_is_sym(mk->v[0], P->state_tok_pred)) {
@@ -2815,6 +3353,7 @@ static void emit_action(FILE *o, BProg *P, const BAction *A) {
         Sx *tk = r->takes[t];
         if (P->state_tok_pred && sx_is_sym(tk->v[0], P->state_tok_pred)) {
             for (int s = 0; s < P->state_tok_arity; s++) {
+                emit_cut_use(o, P, admission_state_source(P, s), "fail_", "  ");
                 if (P->state_slot_is_set[s]) {
                     int vid = rvt_find(&vt, tk->v[1 + s]->s);
                     vt.v[vid].bound = true;
@@ -2829,18 +3368,21 @@ static void emit_action(FILE *o, BProg *P, const BAction *A) {
             const char *mp = tk->v[0]->s;
             if (map_get(&P->map_by_pred, mp) < 0)
                 die("tcalc-binder rule %s: unsupported take predicate %s", r->label, mp);
+            emit_cut_use(o, P, map_get(&P->map_by_pred, mp), "fail_", "  ");
             int key = P->tmp_id++;
             take_keys[t] = key;
             fprintf(o, "  TbTerm t%d = ", key);
             emit_expr(o, P, tk->v[1], &vt, "ctx");
             fputs(";\n", o);
+            if (P->checked_admissions)
+                fprintf(o, "  if (ctx->read_cut && !tb_is_closed(&ctx->S, t%d)) goto fail_;\n", key);
             for (int prior = 0; prior < t; ++prior)
                 if (sx_is_sym(r->takes[prior]->v[0], mp))
                     fprintf(o, "  if (t%d == t%d) goto fail_;\n", key, take_keys[prior]);
             int tr = P->tmp_id++;
-            fprintf(o, "  TbTerm t%d = tb_map_get(&ctx->", tr);
-            emit_map_field(o, mp);
-            fprintf(o, ", t%d); if (t%d == TB_NONE) goto fail_;\n", key, tr);
+            fprintf(o, "  TbTerm t%d = ", tr);
+            emit_map_lookup(o, P, mp, "TB_READ_TAKE");
+            fprintf(o, "t%d); if (t%d == TB_NONE) goto fail_;\n", key, tr);
             char re[32];
             snprintf(re, sizeof re, "t%d", tr);
             emit_match(o, P, tk->v[2], re, &vt, "fail_", "  ");
@@ -2848,7 +3390,12 @@ static void emit_action(FILE *o, BProg *P, const BAction *A) {
     }
 
     /* Check all premises BEFORE mutating any store state (atomic admission!). */
-    emit_fresh_names(o, r, A->ok_rule, A->arity, "  ");
+    if (P->trace_call_ports && vt.fresh_names) {
+        fputs("  TB_CALL_CLAUSE(ctx, ", o);
+        fput_cstring(o, r->label);
+        fputs(");\n", o);
+    }
+    emit_fresh_names(o, P, r, A->ok_rule, A->arity, false, P->trace_call_ports, "  ");
     BCallLoops loops = {0};
     emit_premises(o, P, r, cmd_idx, -1, &vt, "fail_", "  ", &loops, NULL);
     if (loops.count) fprintf(o, "  if (ctx->S.exhausted) goto %s;\n", loops.retry);
@@ -2870,6 +3417,30 @@ static void emit_action(FILE *o, BProg *P, const BAction *A) {
         }
     }
 
+    BPreparedPut *prepared = NULL;
+    if (P->checked_admissions) {
+        prepared = xcalloc((size_t)r->nmakes + 1, sizeof(*prepared));
+        const char *retry = loops.count ? loops.retry : "fail_";
+        for (int m = 0; m < r->nmakes; ++m) {
+            const char *head = r->makes[m]->v[0]->s;
+            if (bp_is_ignored_make(P, head) || (P->bvar_pred && !strcmp(head, P->bvar_pred))) continue;
+            int map = map_get(&P->map_by_pred, head);
+            if (map >= 0) {
+                emit_cut_use(o, P, map, retry, "  ");
+                int key = P->tmp_id++, value = P->tmp_id++;
+                prepared[m] = (BPreparedPut){key, value};
+                fprintf(o, "  TbTerm t%d = ", key);
+                emit_expr(o, P, r->makes[m]->v[1], &vt, "ctx");
+                fprintf(o, ";\n  TbTerm t%d = ", value);
+                emit_expr(o, P, r->makes[m]->v[2], &vt, "ctx");
+                fprintf(o, ";\n  if (ctx->read_cut && (!tb_is_closed(&ctx->S, t%d) || !tb_is_closed(&ctx->S, t%d))) goto %s;\n",
+                        key, value, retry);
+            }
+        }
+        fprintf(o, "  if (ctx->read_cut) {\n    if (ctx->S.exhausted || ctx->read_cut->failure) goto %s;\n"
+                   "    ctx->read_cut->preparing = true;\n  }\n", retry);
+    }
+
     /* Commit phase: apply destructive takes (bumping store_epoch if marked), then makes. */
     bool *replace = xcalloc((size_t)r->nmakes + 1, sizeof *replace);
     for (int t = 0; t < r->ntakes; t++) {
@@ -2879,17 +3450,26 @@ static void emit_action(FILE *o, BProg *P, const BAction *A) {
         int mi = map_get(&P->map_by_pred, mp);
         int fused = action_replacement(P, r, tk);
         if (fused >= 0 && !replace[fused]) replace[fused] = true;
-        else {
-            fprintf(o, "  tb_map_del(&ctx->");
+        else if (P->checked_admissions) {
+            fprintf(o, "  tb_read_cut_stage(ctx->read_cut, &ctx->S, %du, (TbWrite){.kind = TB_WRITE_TAKE, .dst.map = &ctx->",
+                    (unsigned)mi);
+            emit_map_field(o, mp);
+            fprintf(o, ", .key = t%d});\n", take_keys[t]);
+        } else {
+            fputs("  tb_map_del(&ctx->", o);
             emit_map_field(o, mp);
             fprintf(o, ", t%d);\n", take_keys[t]);
         }
-        if (P->maps[mi].epoch_on_take)
-            fputs("  if (++ctx->S.store_epoch == 0u) ctx->S.store_epoch = 1u;\n", o);
+        if (P->maps[mi].epoch_on_take) {
+            if (P->checked_admissions)
+                fprintf(o, "  tb_read_cut_write(ctx->read_cut, (TbWrite){.kind = TB_WRITE_EPOCH, .source = %du, .dst.epoch = &ctx->S.store_epoch});\n", (unsigned)mi);
+            else fputs("  if (++ctx->S.store_epoch == 0u) ctx->S.store_epoch = 1u;\n", o);
+        }
     }
     free(take_keys);
 
-    emit_side_makes(o, P, r, &vt, -1, replace, "  ");
+    emit_side_makes(o, P, r, &vt, -1, replace, prepared, true, "  ");
+    free(prepared);
     free(replace);
 
     /* Advance state token. */
@@ -2900,17 +3480,30 @@ static void emit_action(FILE *o, BProg *P, const BAction *A) {
                 if (P->state_slot_is_set[s]) {
                     Sx *se = mk->v[1 + s];
                     if (sx_head(se, P->cell_name) && se->n == 3) {
-                        fprintf(o, "  tb_set_add(&ctx->state_set_%d, ", s);
+                        if (P->checked_admissions)
+                            fprintf(o, "  tb_read_cut_stage(ctx->read_cut, &ctx->S, %du, (TbWrite){.kind = TB_WRITE_SET_ADD, .dst.set = &ctx->state_set_%d, .value = ",
+                                    (unsigned)admission_state_source(P, s), s);
+                        else fprintf(o, "  tb_set_add(&ctx->state_set_%d, ", s);
                         emit_expr(o, P, se->v[1], &vt, "ctx");
-                        fputs(");\n", o);
+                        fputs(P->checked_admissions ? "});\n" : ");\n", o);
                     }
                 } else {
-                    fprintf(o, "  ctx->state_slot_%d = ", s);
+                    if (P->checked_admissions)
+                        fprintf(o, "  tb_read_cut_stage(ctx->read_cut, &ctx->S, %du, (TbWrite){.kind = TB_WRITE_STATE, .dst.state = &ctx->state_slot_%d, .revision = &ctx->state_revision[%d], .value = ",
+                                (unsigned)admission_state_source(P, s), s, s);
+                    else fprintf(o, "  ctx->state_slot_%d = ", s);
                     emit_expr(o, P, mk->v[1 + s], &vt, "ctx");
-                    fputs(";\n", o);
+                    fputs(P->checked_admissions ? "});\n" : ";\n", o);
                 }
             }
         }
+    }
+    if (P->checked_admissions) {
+        const char *retry = loops.count ? loops.retry : "fail_";
+        fprintf(o, "  if (ctx->read_cut) {\n    ctx->read_cut->preparing = false;\n"
+                   "    if ((ctx->S.ap_canon != %sap_canon%s) && !tb_read_cut_allows_effect(ctx->read_cut, false)) goto %s;\n"
+                   "    if (ctx->S.exhausted || !tb_read_cut_finish(ctx->read_cut)) goto %s;\n  }\n", P->prefix,
+                P->has_contexts ? " || ctx->context != TB_NONE" : "", retry, retry);
     }
     emit_call_cleanup(o, &loops, "  ");
     fputs("  return true;\n", o);
@@ -2923,6 +3516,7 @@ static void emit_action(FILE *o, BProg *P, const BAction *A) {
     fputs("}\n\n", out);
     free(body);
     free(vt.v);
+    if (P->checked_admissions) emit_action_wrappers(out, P, A, aid);
 }
 
 static void emit_void_handler(FILE *o, BProg *P, const char *kind_pfx, const char *pred,
@@ -2932,6 +3526,8 @@ static void emit_void_handler(FILE *o, BProg *P, const char *kind_pfx, const cha
     fprintf(o, "%svoid %s%s_%s(%sCtx *ctx", exported ? "" : "static ", P->prefix, kind_pfx, id, P->prefix);
     for (int a = 0; a < arity; a++) fprintf(o, ", TbTerm a%d", a);
     fputs(") {\n", o);
+    if (P->checked_admissions)
+        fputs("  if (ctx->read_cut && ctx->read_cut->preparing && (ctx->S.exhausted || !tb_work_tick(&ctx->S))) return;\n", o);
     for (int i = 0; i < nr; i++) {
         const BRule *r = &P->rules[rlist[i]];
         RVarTab vt = {0};
@@ -2955,7 +3551,7 @@ static void emit_void_handler(FILE *o, BProg *P, const char *kind_pfx, const cha
         BCallLoops loops = {0};
         emit_premises(vo, P, r, 0, -1, &vt, flbl, "    ", &loops, NULL);
         if (loops.count) fprintf(vo, "    if (ctx->S.exhausted) goto %s;\n", loops.retry);
-        emit_side_makes(vo, P, r, &vt, -1, NULL, "    ");
+        emit_side_makes(vo, P, r, &vt, -1, NULL, NULL, true, "    ");
         emit_call_cleanup(vo, &loops, "    ");
         fputs("    return;\n", vo);
         emit_call_ends(vo, &loops, "    ");
@@ -3142,6 +3738,8 @@ static void memo_rule_reads(BProg *P, const BFunc *owner, const BRule *r,
     if (r->premised)
         for (int i = 0; i < r->premised->ncalls; ++i) {
             const TcPremiseCall *call = &r->premised->calls[i];
+            int provider = each_provider(P, call);
+            if (provider >= 0) memo_use(work, P->nmaps + provider, r, caller);
             if (call->kind == TC_PREMISE_INVOKE || call->kind == TC_PREMISE_EACH)
                 memo_visit(work, caller, (int)(premise_function(P, call, r->label) - P->funcs));
         }
@@ -3245,6 +3843,13 @@ static bool memo_reads_host(const BProg *P, const BFunc *f) {
     return false;
 }
 
+static bool memo_observes_maps(const BProg *P, const BFunc *f) {
+    if (!P->checked_admissions || !f->memo_versions) return false;
+    for (int i = 0; i < P->nmaps; ++i)
+        if (f->memo_reads[i]) return true;
+    return false;
+}
+
 static void emit_memo_versions(FILE *o, const BProg *P, const BFunc *f, const char *fid) {
     fprintf(o, "static bool %smemo_versions_%s(const %sCtx *ctx, uint64_t *versions) {\n",
             P->prefix, fid, P->prefix);
@@ -3259,8 +3864,8 @@ static void emit_memo_versions(FILE *o, const BProg *P, const BFunc *f, const ch
         if (!f->memo_reads[P->nmaps + i]) continue;
         char id[96];
         tb_cident(id, sizeof id, P->hrels[i].pred);
-        fprintf(o, "  if (!ctx->rel_%s || ctx->rel_%s != ctx->memo_rel_%s ||\n"
-                   "      !tb_memo_read_versions(&ctx->memo_source_%s, ctx->host_ud, &versions[%d])) return false;\n",
+        fprintf(o, "  if (!ctx->rel_%s || ctx->rel_%s != ctx->read_rel_%s ||\n"
+                   "      !tb_memo_read_versions(&ctx->read_source_%s, ctx->host_ud, &versions[%d])) return false;\n",
                 id, id, id, id, at);
         at += 2;
     }
@@ -3268,6 +3873,8 @@ static void emit_memo_versions(FILE *o, const BProg *P, const BFunc *f, const ch
         for (int i = 0; i < P->state_tok_arity; ++i) {
             if (P->state_slot_is_set[i])
                 fprintf(o, "  versions[%d] = ctx->state_set_%d.revision;\n", at++, i);
+            else if (P->checked_admissions)
+                fprintf(o, "  versions[%d] = ctx->state_revision[%d];\n", at++, i);
             else fprintf(o, "  versions[%d] = ctx->state_slot_%d;\n", at++, i);
         }
     fputs("  return true;\n}\n\n", o);
@@ -3278,46 +3885,129 @@ static const char *binder_result_type(const BFunc *f) {
     return f->out_arity ? "TbTerm" : "bool";
 }
 
-/* The retained driver executes direct table rules against a fixed input
- * view. A synchronous function call could exhaust its own clock without
- * returning a continuation, so those calls use the ordinary entry. */
-static bool retained_table_admitted(const BProg *P) {
-    if (!P->has_nondet) return false;
-    for (int i = 0; i < P->nfuncs; ++i) {
-        const BFunc *f = &P->funcs[i];
-        if (!f->nondet) continue;
-        if (f->nask) return false;
-        for (int j = 0; j < f->nrules; ++j) {
-            const BRule *r = &P->rules[f->rules[j]];
-            if (!r->premised || r->ntakes || r->nmakes || r->nabsents ||
-                r->nguard_asks || rule_fresh_names(r)) return false;
-            for (int k = 0; k < r->nreads; ++k)
-                if (map_get(&P->hrel_by_pred, r->reads[k]->v[0]->s) < 0) return false;
-            for (int k = 0; k < r->premised->ncalls; ++k) {
-                const TcPremiseCall *call = &r->premised->calls[k];
-                if (call->kind == TC_PREMISE_EACH ||
-                    (call->kind == TC_PREMISE_INVOKE && !premise_function(P, call, r->label)->nondet))
-                    return false;
-            }
+static void retained_read(BProg *P, int index) {
+    BHostRel *rel = &P->hrels[index];
+    if (!rel->retained_read) rel->retained_read = ++P->retained_reads;
+}
+
+static bool retained_body_eligible(const BProg *P, const BFunc *f) {
+    if (f->nask || f->is_state || f->is_dup_init || f->is_halt || f->self_tail ||
+        (!f->nondet && (f->memo_bit >= 0 || f->assumed)))
+        return false;
+    for (int i = 0; i < f->nrules; ++i) {
+        const BRule *r = &P->rules[f->rules[i]];
+        if (!r->premised || r->ntakes || r->nmakes || r->nabsents || r->nguard_asks)
+            return false;
+        for (int j = 0; j < r->nreads; ++j) {
+            const Sx *read = r->reads[j];
+            const char *pred = read->v[0]->s;
+            /* Store reads take precedence when emitting the body. A
+             * same-named host declaration cannot license them here. */
+            if (map_get(&P->hrel_by_pred, pred) < 0 || map_get(&P->map_by_pred, pred) >= 0 ||
+                (P->state_notin_pred && read->n == 3 && !strcmp(pred, P->state_notin_pred))) return false;
         }
     }
     return true;
 }
 
-static void emit_table_body(FILE *o, BProg *P, const BFunc *f, int index, bool retained) {
-    fprintf(o, "static void %s%s_%d(%sCtx *ctx, TbCallEntry *entry%s) {\n",
+static bool retained_calls_eligible(const BProg *P, const BFunc *f, bool *leaf) {
+    *leaf = true;
+    for (int i = 0; i < f->nrules; ++i) {
+        const BRule *r = &P->rules[f->rules[i]];
+        if (r->nreads) *leaf = false;
+        for (int j = 0; j < r->premised->ncalls; ++j) {
+            const TcPremiseCall *call = &r->premised->calls[j];
+            if (call->kind != TC_PREMISE_EACH && call->kind != TC_PREMISE_INVOKE) continue;
+            *leaf = false;
+            const BFunc *callee = premise_function(P, call, r->label);
+            if (!callee->nondet && callee->retained_call < RETAINED_LEAF) return false;
+        }
+    }
+    return true;
+}
+
+/* A table call subscribes without growing the stack. Synchronous calls
+ * use continuation frames, and the driver charges entry to each frame.
+ * Retain recursive groups whose bodies and callees all have a resumable
+ * implementation. Propagate unsupported callees until the set is closed. */
+static bool retained_table_admitted(BProg *P) {
+    if (!P->has_nondet) return false;
+    for (int i = 0; i < P->nfuncs; ++i) {
+        BFunc *f = &P->funcs[i];
+        bool eligible = retained_body_eligible(P, f);
+        if (f->nondet) {
+            if (!eligible) return false;
+        } else if (eligible) f->retained_call = RETAINED_FRAME;
+    }
+    bool changed;
+    do {
+        changed = false;
+        for (int i = 0; i < P->nfuncs; ++i) {
+            BFunc *f = &P->funcs[i];
+            bool leaf;
+            if (f->retained_call != RETAINED_FRAME) continue;
+            if (!retained_calls_eligible(P, f, &leaf)) {
+                f->retained_call = RETAINED_UNSUPPORTED;
+                changed = true;
+            } else if (leaf) f->retained_call = RETAINED_LEAF;
+        }
+    } while (changed);
+    for (int i = 0; i < P->nfuncs; ++i) {
+        bool leaf;
+        if (P->funcs[i].nondet && !retained_calls_eligible(P, &P->funcs[i], &leaf))
+            return false;
+    }
+
+    /* Capture the actual host sources in every reachable retained body. */
+    int *pending = xcalloc((size_t)P->nfuncs, sizeof(*pending));
+    int count = 0;
+    for (int i = 0; i < P->nfuncs; ++i) {
+        if (P->funcs[i].nondet) {
+            P->funcs[i].retained_reachable = true;
+            pending[count++] = i;
+        }
+    }
+    for (int i = 0; i < count; ++i) {
+        const BFunc *f = &P->funcs[pending[i]];
+        if (f->retained_call == RETAINED_FRAME) P->has_retained_frames = true;
+        for (int j = 0; j < f->nrules; ++j) {
+            const BRule *r = &P->rules[f->rules[j]];
+            for (int k = 0; k < r->nreads; ++k)
+                retained_read(P, map_get(&P->hrel_by_pred, r->reads[k]->v[0]->s));
+            for (int k = 0; k < r->premised->ncalls; ++k) {
+                const TcPremiseCall *call = &r->premised->calls[k];
+                int provider = each_provider(P, call);
+                if (provider >= 0) retained_read(P, provider);
+                if (call->kind != TC_PREMISE_EACH && call->kind != TC_PREMISE_INVOKE) continue;
+                const BFunc *callee = premise_function(P, call, r->label);
+                if (!callee->retained_reachable && callee->retained_call == RETAINED_FRAME) {
+                    int index = (int)(callee - P->funcs);
+                    P->funcs[index].retained_reachable = true;
+                    pending[count++] = index;
+                }
+            }
+        }
+    }
+    free(pending);
+    return true;
+}
+
+static void emit_call_body(FILE *o, BProg *P, const BFunc *f, int index, bool retained) {
+    const bool child = !f->nondet;
+    fprintf(o, "static void %s%s_%d(%sCtx *ctx, %s%s) {\n",
             P->prefix, retained ? "resume" : "derive", index, P->prefix,
-            retained ? ", TbCallFrame *frame" : "");
-    fputs("  (void)ctx; (void)entry;\n", o);
-    if (retained) fputs("  (void)frame;\n", o);
+            child ? "TbCallFrame *frame" : "TbCallEntry *entry", retained ? ", TbCallRun *run" : "");
+    fputs(child ? "  (void)ctx; (void)frame;\n" : "  (void)ctx; (void)entry;\n", o);
+    if (retained && !child) fputs("  TbCallFrame *frame = &run->frame;\n  (void)frame;\n", o);
     if (f->assumed)
         fprintf(o, "  %stb_context_answers(&ctx->S, ctx->calls, entry, %du);\n",
                 retained ? "if (!frame->stage) " : "", f->assumption_offset);
     for (int a = 0; a < f->in_arity; ++a)
-        fprintf(o, "  TbTerm a%d = entry->inputs[%d]; (void)a%d;\n", a, a, a);
+        fprintf(o, "  TbTerm a%d = %s->inputs[%d]; (void)a%d;\n", a, child ? "frame" : "entry", a, a);
     P->emit_retained = retained;
     emit_dispatch(o, P, f, f->rules, f->nrules, 0, "  ");
     P->emit_retained = false;
+    if (child) fputs("  tb_call_run_return(run, TB_NONE);\n", o);
     fputs("}\n\n", o);
 }
 
@@ -3372,14 +4062,56 @@ static void emit_retained_entry(FILE *o, const BProg *P, const BFunc *f) {
     fputc(')', o);
 }
 
+static void emit_host_source_case(FILE *o, const BHostRel *host, unsigned source) {
+    char name[96];
+    tb_cident(name, sizeof name, host->pred);
+    fprintf(o, "  case %du: return ctx->rel_%s && ctx->rel_%s == ctx->read_rel_%s &&\n"
+               "    tb_memo_read_versions(&ctx->read_source_%s, ctx->host_ud, versions);\n",
+            source, name, name, name, name);
+}
+
 static void emit_retained_driver(FILE *o, const BProg *P) {
     const char *prefix = P->prefix;
+    if (P->retained_reads) {
+        fprintf(o, "static bool %sread_versions(const void *opaque, uint32_t source, uint64_t versions[2]) {\n"
+                   "  const %sCtx *ctx = opaque;\n  switch (source) {\n", prefix, prefix);
+        for (int i = 0; i < P->nhrels; ++i) {
+            const BHostRel *host = &P->hrels[i];
+            if (!host->retained_read) continue;
+            emit_host_source_case(o, host, (unsigned)(host->retained_read - 1));
+        }
+        fputs("  default: return false;\n  }\n}\n\n", o);
+    }
     fprintf(o, "TbCallRunStatus %sadvance(%sCtx *ctx, TbCallRun *run) {\n", prefix, prefix);
-    fputs("  if (!run->root || run->owner != &ctx->S || ctx->calls) return TB_CALL_RUN_INVALID;\n"
+    fprintf(o, "  if (run->owner != &ctx->S || ctx->calls%s) return TB_CALL_RUN_INVALID;\n",
+            P->checked_admissions ? " || ctx->read_cut" : "");
+    fputs("  if (run->failure) return run->failure;\n"
+          "  if (!run->root) return TB_CALL_RUN_INVALID;\n"
+          "  if (!tb_call_run_current(run)) return run->failure;\n"
           "  ctx->calls = &run->table;\n", o);
     if (P->has_contexts) fputs("  TbTerm saved_context = ctx->context;\n", o);
-    fputs("  while (!ctx->S.exhausted) {\n"
-          "    if (!run->table.active) {\n"
+    fputs("  while (!ctx->S.exhausted) {\n", o);
+    if (P->has_retained_frames) {
+        fputs("    if (run->call_depth) {\n"
+              "      TbCallFrame *frame = tb_call_run_frame(run);\n"
+              "      if (!frame->entered) {\n"
+              "        if (!tb_work_tick(&ctx->S)) break;\n"
+              "        frame->entered = true;\n"
+              "      }\n", o);
+        if (P->has_contexts) fputs("      ctx->context = frame->context;\n", o);
+        fputs("      switch (frame->mode) {\n", o);
+        for (int i = 0; i < P->nfuncs; ++i) {
+            const BFunc *f = &P->funcs[i];
+            if (f->retained_reachable && f->retained_call == RETAINED_FRAME)
+                fprintf(o, "      case %d: %sresume_%d(ctx, frame, run); break;\n", i, prefix, i);
+        }
+        fputs("      default: run->failure = TB_CALL_RUN_UNAVAILABLE; break;\n"
+              "      }\n"
+              "      if (run->failure) break;\n"
+              "      continue;\n"
+              "    }\n", o);
+    }
+    fputs("    if (!run->table.active) {\n"
           "      if (!run->table.first || !tb_work_tick(&ctx->S)) break;\n"
           "      run->table.active = tb_call_poll(&run->table);\n"
           "    }\n"
@@ -3388,31 +4120,101 @@ static void emit_retained_driver(FILE *o, const BProg *P) {
     fputs("    switch (entry->mode) {\n", o);
     for (int i = 0; i < P->nfuncs; ++i)
         if (P->funcs[i].nondet)
-            fprintf(o, "    case %d: %sresume_%d(ctx, entry, &run->frame); break;\n", i, prefix, i);
+            fprintf(o, "    case %d: %sresume_%d(ctx, entry, run); break;\n", i, prefix, i);
     fputs("    }\n"
-          "    if (run->frame.stage) break;\n"
+          "    if (run->failure) break;\n", o);
+    if (P->has_retained_frames) fputs("    if (run->call_depth) continue;\n", o);
+    fputs("    if (run->frame.stage) break;\n"
           "    run->table.active = NULL;\n"
           "  }\n"
           "  ctx->calls = NULL;\n", o);
     if (P->has_contexts) fputs("  ctx->context = saved_context;\n", o);
-    fputs("  return run->table.active || run->table.first ? TB_CALL_RUN_PENDING : TB_CALL_RUN_DONE;\n}\n\n", o);
+    fputs("  if (!tb_call_run_current(run)) return run->failure;\n"
+          "  return run->table.active || run->table.first ? TB_CALL_RUN_PENDING : TB_CALL_RUN_DONE;\n}\n\n", o);
     for (int i = 0; i < P->nfuncs; ++i) {
         const BFunc *f = &P->funcs[i];
         if (!f->exported || !f->nondet) continue;
         emit_retained_entry(o, P, f);
-        fprintf(o, " {\n  return !ctx->calls && tb_call_run_start(run, &ctx->S, %du, %du, ", i, f->in_arity);
+        fprintf(o, " {\n  return !ctx->calls%s && tb_call_run_start(run, &ctx->S, %du, %du, ",
+                P->checked_admissions ? " && !ctx->read_cut" : "", i, f->in_arity);
         if (f->in_arity) {
             fputs("(const TbTerm[]){", o);
             for (int a = 0; a < f->in_arity; ++a) fprintf(o, "%sa%d", a ? ", " : "", a);
             fputc('}', o);
         } else fputs("NULL", o);
-        fprintf(o, ", %s);\n}\n\n", P->has_contexts ? "ctx->context" : "TB_NONE");
+        fprintf(o, ", %s, ", P->has_contexts ? "ctx->context" : "TB_NONE");
+        if (P->retained_reads)
+            fprintf(o, "(TbCallSources){ctx, %sread_versions, %du}", prefix, P->retained_reads);
+        else fputs("(TbCallSources){0}", o);
+        fputs(");\n}\n\n", o);
+    }
+}
+
+static void emit_admission_authority(FILE *o, const BProg *P) {
+    const char *prefix = P->prefix;
+    fprintf(o, "static bool %sadmission_versions(const void *opaque, uint32_t source, uint64_t versions[2]) {\n"
+               "  const %sCtx *ctx = opaque;\n  (void)ctx; (void)versions;\n  switch (source) {\n", prefix, prefix);
+    for (int i = 0; i < P->nmaps; ++i) {
+        fprintf(o, "  case %du: versions[0] = 0; versions[1] = ctx->", (unsigned)i);
+        emit_map_field(o, P->maps[i].pred);
+        fputs(".revision; return true;\n", o);
+    }
+    for (int i = 0; i < P->nhrels; ++i)
+        emit_host_source_case(o, &P->hrels[i], (unsigned)(P->nmaps + i));
+    for (int i = 0; i < P->nrelmaps; ++i) {
+        fprintf(o, "  case %du: versions[0] = 0; versions[1] = ctx->", (unsigned)admission_rel_source(P, i));
+        emit_rel_field(o, P->relmaps[i]);
+        fputs(".revision; return true;\n", o);
+    }
+    for (int i = 0; i < P->state_tok_arity; ++i) {
+        fprintf(o, "  case %du: ", (unsigned)admission_state_source(P, i));
+        if (P->state_slot_is_set[i])
+            fprintf(o, "versions[0] = 0; versions[1] = ctx->state_set_%d.revision; return true;\n", i);
+        else fprintf(o, "versions[0] = ctx->state_revision[%d]; versions[1] = ctx->state_slot_%d; return true;\n", i, i);
+    }
+    fputs("  default: return false;\n  }\n}\n\n", o);
+
+    fprintf(o, "static TbCallSources %sadmission_sources(%sCtx *ctx) {\n"
+               "  return (TbCallSources){ctx, %sadmission_versions, %du};\n}\n\n",
+            prefix, prefix, prefix, (unsigned)admission_sources(P));
+    fprintf(o, "TbAdmissionStatus %spublish_cut(%sCtx *ctx, TbReadCut *receipt) {\n"
+               "  if (!ctx || ctx->read_cut%s%s) return TB_ADMISSION_UNAVAILABLE;\n"
+               "  if (ctx->admission_generation && ctx->S.ap_canon != %sap_canon) return TB_ADMISSION_UNAVAILABLE;\n"
+               "  return tb_read_cut_publish(receipt, %sadmission_sources(ctx), ctx->admission_generation);\n}\n\n",
+            prefix, prefix, P->has_nondet ? " || ctx->calls" : "",
+            P->has_contexts ? " || ctx->context != TB_NONE" : "", prefix, prefix);
+
+    fprintf(o, "const char *%sadmission_source(uint32_t source) {\n  switch (source) {\n", prefix);
+    for (int i = 0; i < admission_state_source(P, 0); ++i) {
+        const char *name = i < P->nmaps ? P->maps[i].pred :
+            i < P->nmaps + P->nhrels ? P->hrels[i - P->nmaps].pred : P->relmaps[i - admission_rel_source(P, 0)];
+        fprintf(o, "  case %du: return ", (unsigned)i);
+        fput_cstring(o, name);
+        fputs(";\n", o);
+    }
+    for (int i = 0; i < P->state_tok_arity; ++i) {
+        fprintf(o, "  case %du: return ", (unsigned)admission_state_source(P, i));
+        fput_cstring(o, P->state_tok_pred);
+        fprintf(o, " \"/%d\";\n", i);
+    }
+    fputs("  default: return NULL;\n  }\n}\n\n", o);
+
+    if (P->state_tok_arity) {
+        fprintf(o, "bool %sadmission_set_state(%sCtx *ctx, uint32_t slot, TbTerm word) {\n"
+                   "  if (!tb_is_closed(&ctx->S, word)) return false;\n  switch (slot) {\n", prefix, prefix);
+        for (int i = 0; i < P->state_tok_arity; ++i)
+            if (!P->state_slot_is_set[i])
+                fprintf(o, "  case %du: ctx->state_slot_%d = word; tb_revision_advance(&ctx->state_revision[%d]); return true;\n",
+                        (unsigned)i, i, i);
+        fputs("  default: return false;\n  }\n}\n\n", o);
     }
 }
 
 static void emit_binder_program(BProg P, const char *const *inputs, int ninputs, bool direct,
                                 const char *emit_c_path, const char *emit_h_path,
                                 const char *binder_rt_inc) {
+    P.checked_admissions = P.checked_admissions && P.nacts != 0;
+    if (!P.checked_admissions) P.strategy_frames = NULL;
     for (int i = 0; i < P.nfuncs; i++) {
         BFunc *func = &P.funcs[i];
         if (!func->is_state) continue;
@@ -3449,7 +4251,7 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
             for (int j = 0; j < head->noutputs; j++)
                 check_term_binders(&P, head->outputs[j], 0, false, raw_ok, &vt, r->label);
         }
-        check_premise_calls(&P, r, &vt);
+        check_premise_calls(&P, r, raw_ok, &vt);
         for (int j = 0; j < r->ntakes; j++) {
             bool t_raw = atom_allows_raw_bvar(&P, r->takes[j], raw_ok);
             for (int k = 1; k < r->takes[j]->n; k++)
@@ -3679,6 +4481,7 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
                 P.nrules, n_active_func_rules, n_ask_witnesses, n_other_rules);
         fprintf(h, "#ifndef RC_TB_%sH\n#define RC_TB_%sH\n\n", guard, guard);
         fprintf(h, "#include \"%s\"\n\n", rt_inc);
+        if (P.strategy_frames) fputs("#include \"native/rule_components/rc_tcalc_strategy.h\"\n\n", h);
         for (int i = 0; i < P.nsyms; i++)
             fprintf(h, "#define %s TB_SYM(%uu)\n", P.syms[i].cname, P.syms[i].id);
         fputc('\n', h);
@@ -3709,9 +4512,16 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
             }
         }
         fprintf(h, "\ntypedef struct %sCtx {\n  TbStore S;\n", P.prefix);
+        if (P.checked_admissions)
+            fputs("  TbReadCut *read_cut;\n  TbMapReads **active_map_reads;\n  uint64_t admission_generation;\n", h);
+        if (P.strategy_frames)
+            fputs("  TbStrategyStore strategy_proofs;\n  TbStrategyComparison *comparing;\n  TbTerm *head_proof;\n"
+                  "  TbTerm strategy_scope, last_head;\n"
+                  "  TbStrategyAnswer strategy_answer, *reducing;\n", h);
         if (P.has_nondet) fputs("  TbCallTable *calls;\n", h);
         if (P.has_contexts) fputs("  TbTerm context;\n", h);
         if (P.state_tok_pred) {
+            if (P.checked_admissions) fprintf(h, "  uint64_t state_revision[%d];\n", P.state_tok_arity);
             for (int s = 0; s < P.state_tok_arity; s++) {
                 if (P.state_slot_is_set[s]) fprintf(h, "  TbSet state_set_%d;\n", s);
                 else fprintf(h, "  TbTerm state_slot_%d;\n", s);
@@ -3733,10 +4543,12 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
             tb_cident(fid, sizeof fid, P.funcs[i].ask);
             int ka = P.funcs[i].in_arity;
             fprintf(h, "  TbMemo%d memo_%s;\n", ka, fid);
+            if (strategy_answer_kind(&P, &P.funcs[i])) fprintf(h, "  TbStrategyAnswer *memo_strategy_%s;\n", fid);
             if (P.funcs[i].memo_versions)
                 fprintf(h, "  uint32_t memo_epoch_%s;\n  uint64_t memo_seen_%s[%d];\n"
                            "  uint64_t memo_bypasses_%s;\n",
                         fid, fid, P.funcs[i].memo_versions, fid);
+            if (memo_observes_maps(&P, &P.funcs[i])) fprintf(h, "  TbMapReads **memo_reads_%s;\n", fid);
         }
         fputs("  void *host_ud;\n", h);
         for (int i = 0; i < P.nhrels; i++) {
@@ -3744,9 +4556,9 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
             char hid[96];
             tb_cident(hid, sizeof hid, host->pred);
             emit_host_pointer(h, host, "rel_", hid);
-            if (host->memo_read) {
-                emit_host_pointer(h, host, "memo_rel_", hid);
-                fprintf(h, "  TbMemoReadSource memo_source_%s;\n", hid);
+            if (host->memo_read || host->retained_read || P.checked_admissions) {
+                emit_host_pointer(h, host, "read_rel_", hid);
+                fprintf(h, "  TbMemoReadSource read_source_%s;\n", hid);
             }
         }
         fprintf(h, "} %sCtx;\n\n", P.prefix);
@@ -3754,11 +4566,19 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
         fprintf(h, "void %sfree(%sCtx *ctx);\n", P.prefix, P.prefix);
         fprintf(h, "void %sprint_memo_stats(const %sCtx *ctx, FILE *out);\n", P.prefix, P.prefix);
         for (int i = 0; i < P.nhrels; ++i) {
-            if (!P.hrels[i].memo_read) continue;
+            if (!P.hrels[i].memo_read && !P.hrels[i].retained_read && !P.checked_admissions) continue;
             char hid[96];
             tb_cident(hid, sizeof hid, P.hrels[i].pred);
             fprintf(h, "void %sbind_read_%s(%sCtx *ctx, TbMemoReadStamp stamp);\n",
                     P.prefix, hid, P.prefix);
+        }
+        if (P.checked_admissions) {
+            fprintf(h, "#define %sCHECKED_ADMISSIONS 1\n", P.prefix);
+            if (P.strategy_frames) fprintf(h, "#define %sSTRATEGY_RECEIPTS 1\n", P.prefix);
+            fprintf(h, "const char *%sadmission_source(uint32_t source);\n", P.prefix);
+            fprintf(h, "TbAdmissionStatus %spublish_cut(%sCtx *ctx, TbReadCut *receipt);\n", P.prefix, P.prefix);
+            if (P.state_tok_arity)
+                fprintf(h, "bool %sadmission_set_state(%sCtx *ctx, uint32_t slot, TbTerm word);\n", P.prefix, P.prefix);
         }
         for (int i = 0; i < P.nacts; i++) {
             char aid[96];
@@ -3766,6 +4586,11 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
             fprintf(h, "bool %sact_%s(%sCtx *ctx", P.prefix, aid, P.prefix);
             for (int a = 0; a < P.acts[i].arity; a++) fprintf(h, ", TbTerm a%d", a);
             fputs(");\n", h);
+            if (P.checked_admissions) {
+                fprintf(h, "TbAdmissionStatus %sact_checked_%s(%sCtx *ctx, TbReadCut *receipt", P.prefix, aid, P.prefix);
+                for (int a = 0; a < P.acts[i].arity; ++a) fprintf(h, ", TbTerm a%d", a);
+                fputs(");\n", h);
+            }
         }
         for (int i = 0; i < P.nfuncs; i++) {
             if (!P.funcs[i].exported) continue;
@@ -3819,6 +4644,21 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
     } else {
         fprintf(o, "#include \"%s\"\n\n", rt_inc);
     }
+    if (P.has_scope_vectors)
+        fputs("#include \"native/rule_components/rc_tcalc_miller.h\"\n\n", o);
+    if (P.trace_call_ports)
+        fputs("#ifndef TB_CALL_CLAUSE\n"
+              "#define TB_CALL_CLAUSE(ctx, name) ((void)0)\n"
+              "#endif\n"
+              "#ifndef TB_CALL_PREMISE\n"
+              "#define TB_CALL_PREMISE(ctx, written, prepared) ((void)0)\n"
+              "#endif\n"
+              "#ifndef TB_CALL_FRESH\n"
+              "#define TB_CALL_FRESH(ctx, frame, slot, name) ((void)0)\n"
+              "#endif\n"
+              "#ifndef TB_CALL_FRESH_USE\n"
+              "#define TB_CALL_FRESH_USE(ctx, frame, written, prepared, leaf, count, slots, names) ((void)0)\n"
+              "#endif\n\n", o);
 
     /* Dynamic (ap head args...) -> flattened tag canonicalizer. */
     fprintf(o, "static uint16_t %sap_canon(uint32_t head_sym, uint8_t arity) {\n", P.prefix);
@@ -3829,6 +4669,15 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
                 P.tags[i].ap_head_sym, (unsigned)P.tags[i].arity, P.tags[i].cname);
     }
     fputs("  default: return TB_TAG_AP_DYN;\n  }\n}\n\n", o);
+    if (P.strategy_frames) {
+        fprintf(o, "static TbTerm %sstrategy_depth(%sCtx *ctx, TbTerm spine) {\n"
+                   "  static const uint16_t frames[] = {", P.prefix, P.prefix);
+        for (int i = 1; i < P.strategy_frames->n; ++i)
+            fprintf(o, "%s%uu", i == 1 ? "" : ", ",
+                    bp_tag_ctor(&P, sx_atom(P.strategy_frames->v[i], "spine frame"), 2));
+        fprintf(o, "};\n  return tb_strategy_depth(&ctx->strategy_proofs, &ctx->S, spine, TB_SYM(%uu), frames, %du);\n}\n\n",
+                bp_sym(&P, "CekHalt", false), P.strategy_frames->n - 1);
+    }
 
     /* Forward declarations for all functions, states, forwards, collectors. */
     for (int i = 0; i < P.nfwds; i++) {
@@ -3856,8 +4705,12 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
     fputc('\n', o);
 
     /* Context init / free / memo stats. */
+    if (P.checked_admissions) fprintf(o, "static _Atomic uint64_t %snext_generation = 1u;\n\n", P.prefix);
     fprintf(o, "void %sinit(%sCtx *ctx, uint32_t init_ht_cap) {\n", P.prefix, P.prefix);
     fputs("  memset(ctx, 0, sizeof *ctx);\n", o);
+    if (P.checked_admissions)
+        fprintf(o, "  ctx->admission_generation = atomic_fetch_add_explicit(&%snext_generation, 1u, memory_order_relaxed);\n"
+                   "  if (!ctx->admission_generation || ctx->admission_generation == UINT64_MAX) abort();\n", P.prefix);
     fprintf(o, "  tb_store_init(&ctx->S, init_ht_cap, %sap_canon);\n", P.prefix);
     for (int i = 0; i < P.nsyms; i++) {
         fputs("  (void)tb_sym_intern(&ctx->S, ", o);
@@ -3873,10 +4726,15 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
         char fid[96];
         tb_cident(fid, sizeof fid, P.funcs[i].ask);
         fprintf(o, "  tb_memo%d_init(&ctx->memo_%s, %uu);\n", P.funcs[i].in_arity, fid, P.funcs[i].memo_sz);
+        if (strategy_answer_kind(&P, &P.funcs[i]))
+            fprintf(o, "  ctx->memo_strategy_%s = calloc(%uu, sizeof(TbStrategyAnswer));\n", fid, P.funcs[i].memo_sz);
+        if (memo_observes_maps(&P, &P.funcs[i]))
+            fprintf(o, "  ctx->memo_reads_%s = tb_map_reads_slots(%uu);\n", fid, P.funcs[i].memo_sz);
     }
     fputs("}\n\n", o);
 
     fprintf(o, "void %sfree(%sCtx *ctx) {\n", P.prefix, P.prefix);
+    if (P.checked_admissions) fputs("  ctx->admission_generation = 0;\n", o);
     if (P.state_tok_pred) {
         for (int s = 0; s < P.state_tok_arity; s++)
             if (P.state_slot_is_set[s]) fprintf(o, "  tb_set_free(&ctx->state_set_%d);\n", s);
@@ -3895,17 +4753,21 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
         if (P.funcs[i].memo_bit < 0) continue;
         char fid[96];
         tb_cident(fid, sizeof fid, P.funcs[i].ask);
+        if (memo_observes_maps(&P, &P.funcs[i]))
+            fprintf(o, "  tb_map_reads_free_slots(ctx->memo_reads_%s, %uu);\n", fid, P.funcs[i].memo_sz);
+        if (strategy_answer_kind(&P, &P.funcs[i])) fprintf(o, "  free(ctx->memo_strategy_%s);\n", fid);
         fprintf(o, "  tb_memo%d_free(&ctx->memo_%s);\n", P.funcs[i].in_arity, fid);
     }
+    if (P.strategy_frames) fputs("  tb_strategy_free(&ctx->strategy_proofs);\n", o);
     fputs("  tb_store_free(&ctx->S);\n}\n\n", o);
 
     for (int i = 0; i < P.nhrels; ++i) {
-        if (!P.hrels[i].memo_read) continue;
+        if (!P.hrels[i].memo_read && !P.hrels[i].retained_read && !P.checked_admissions) continue;
         char hid[96];
         tb_cident(hid, sizeof hid, P.hrels[i].pred);
         fprintf(o, "void %sbind_read_%s(%sCtx *ctx, TbMemoReadStamp stamp) {\n"
-                   "  ctx->memo_rel_%s = ctx->rel_%s;\n"
-                   "  tb_memo_bind_read(&ctx->memo_source_%s, ctx->host_ud, stamp);\n}\n\n",
+                   "  ctx->read_rel_%s = ctx->rel_%s;\n"
+                   "  tb_memo_bind_read(&ctx->read_source_%s, ctx->host_ud, stamp);\n}\n\n",
                 P.prefix, hid, P.prefix, hid, hid, hid);
     }
     fprintf(o, "void %sprint_memo_stats(const %sCtx *ctx, FILE *out) {\n", P.prefix, P.prefix);
@@ -3938,16 +4800,18 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
     for (int i = 0; i < P.nfuncs; i++) {
         const BFunc *F = &P.funcs[i];
         if (F->nondet) {
-            emit_table_body(o, &P, F, i, false);
-            if (retained) emit_table_body(o, &P, F, i, true);
+            emit_call_body(o, &P, F, i, false);
+            if (retained) emit_call_body(o, &P, F, i, true);
             continue;
         }
         bool has_memo = F->memo_bit >= 0 && !F->memo_declined;
+        const char *answer_kind = strategy_answer_kind(&P, F);
+        bool strategy_compare = answer_kind && !strcmp(F->ask, "compare");
+        bool strategy_head = P.strategy_frames && !strcmp(F->ask, "at");
         char fid[96];
         tb_cident(fid, sizeof fid, F->ask);
 
-        /* Inner unmemoized body (if memoized, wrap cleanly so return sites stay simple). */
-        if (has_memo) {
+        if (has_memo || answer_kind || strategy_head) {
             fprintf(o, "static %s %sbody_%s(%sCtx *ctx",
                     F->out_arity == 0 ? "bool" : "TbTerm", P.prefix, fid, P.prefix);
         } else {
@@ -3968,19 +4832,52 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
         emit_dispatch(o, &P, F, F->rules, F->nrules, 0, "  ");
         fprintf(o, "  return %s;\n}\n\n", F->out_arity == 0 ? "false" : "TB_NONE");
 
+        unsigned yes = strategy_compare ? bp_sym(&P, "yes", false) : 0;
+        const char *scope = "ctx->strategy_scope";
+        if (strategy_head) {
+            fprintf(o, "TB_FN TbTerm %sfn_%s(%sCtx *ctx, TbTerm a0, TbTerm a1) {\n"
+                       "  if (!ctx->comparing && !ctx->reducing) return %sbody_%s(ctx, a0, a1);\n"
+                       "  TbTerm proof = TB_NONE;\n  TbTerm *saved = ctx->head_proof;\n  ctx->head_proof = &proof;\n"
+                       "  TbTerm result = %sbody_%s(ctx, a0, a1);\n"
+                       "  ctx->head_proof = saved;\n  ctx->last_head = proof;\n  return result;\n}\n\n",
+                    P.prefix, fid, P.prefix, P.prefix, fid, P.prefix, fid);
+        } else if (strategy_compare) {
+            fprintf(o, "%sTbTerm %s%s_%s(%sCtx *ctx, TbTerm a0, TbTerm a1) {\n"
+                       "  TbStrategyComparison frame = {0};\n  TbStrategyComparison *parent = ctx->comparing;\n"
+                       "  ctx->comparing = &frame;\n  TbTerm result = %sbody_%s(ctx, a0, a1);\n"
+                       "  ctx->comparing = parent;\n"
+                       "  ctx->strategy_answer = result == TB_SYM(%uu) ? (TbStrategyAnswer){frame.proof, true} : (TbStrategyAnswer){0};\n"
+                       "  if (!parent) tb_strategy_record(&ctx->strategy_proofs, ctx->read_cut, %s, a0, a1, %s, ctx->strategy_answer);\n"
+                       "  return result;\n}\n\n",
+                    has_memo ? "static " : F->exported ? "" : "TB_FN ", P.prefix,
+                    has_memo ? "strategy" : "fn", fid, P.prefix, P.prefix, fid, yes, answer_kind, scope);
+        } else if (answer_kind) {
+            fprintf(o, "%sTbTerm %s%s_%s(%sCtx *ctx, TbTerm a0) {\n"
+                       "  TbStrategyAnswer frame = {0};\n  TbStrategyAnswer *parent = ctx->reducing;\n"
+                       "  ctx->reducing = &frame;\n  TbTerm result = %sbody_%s(ctx, a0);\n"
+                       "  ctx->reducing = parent;\n  ctx->strategy_answer = frame;\n"
+                       "  if (!parent && result) tb_strategy_record(&ctx->strategy_proofs, ctx->read_cut, %s, a0, result, %s, frame);\n"
+                       "  return result;\n}\n\n",
+                    has_memo ? "static " : F->exported ? "" : "TB_FN ", P.prefix,
+                    has_memo ? "strategy" : "fn", fid, P.prefix, P.prefix, fid, answer_kind, scope);
+        }
         if (has_memo) {
             bool versioned = F->memo_versions != 0;
             bool host_read = versioned && memo_reads_host(&P, F);
+            bool map_reads = memo_observes_maps(&P, F);
+            const char *current_cut = P.checked_admissions && versioned ? " && (!ctx->read_cut || !ctx->read_cut->failure)" : "";
             if (versioned) emit_memo_versions(o, &P, F, fid);
             fprintf(o, "%s%s ", F->exported ? "" : "TB_FN ", F->out_arity == 0 ? "bool" : "TbTerm");
             emit_fn_name(o, &P, F->ask);
             fprintf(o, "(%sCtx *ctx", P.prefix);
             for (int a = 0; a < F->in_arity; a++) fprintf(o, ", TbTerm a%d", a);
             fputs(") {\n", o);
-            fprintf(o, "  if (%s%s!ctx->S.exhausted && ctx->S.ap_canon == %sap_canon &&\n"
+            fprintf(o, "  if (%s%s%s!ctx->S.exhausted && ctx->S.ap_canon == %sap_canon &&\n"
                        "      (ctx->S.memo_mask & (UINT32_C(1) << %d))) {\n",
                     F->memo_reaches_nondet ? "!ctx->calls && " : "",
-                    P.has_contexts ? "ctx->context == TB_NONE && " : "", P.prefix, F->memo_bit);
+                    P.has_contexts ? "ctx->context == TB_NONE && " : "",
+                    P.checked_admissions && versioned ? "(!ctx->read_cut || !ctx->read_cut->preparing) && " : "",
+                    P.prefix, F->memo_bit);
             if (versioned) {
                 fprintf(o, "    uint64_t versions[%d];\n"
                            "    size_t slot_bytes = ((size_t)ctx->memo_%s.mask + 1) * sizeof(*ctx->memo_%s.s);\n"
@@ -3995,43 +4892,97 @@ static void emit_binder_program(BProg P, const char *const *inputs, int ninputs,
                         F->memo_versions, fid, fid, P.prefix, fid, fid, fid, F->memo_versions, fid,
                         fid, fid, fid);
             } else fputs("    uint32_t ep = 1u;\n", o);
+            if (map_reads || answer_kind) {
+                fprintf(o, "    uint32_t slot = tb_memo%d_slot(&ctx->memo_%s", F->in_arity, fid);
+                for (int a = 0; a < F->in_arity; a++) fprintf(o, ", a%d", a);
+                fputs(");\n", o);
+            }
             fprintf(o, "    TbTerm hit = tb_memo%d_get(&ctx->memo_%s, ep", F->in_arity, fid);
             for (int a = 0; a < F->in_arity; a++) fprintf(o, ", a%d", a);
             fputs(");\n", o);
-            if (F->out_arity == 0)
+            if ((P.checked_admissions && versioned) || answer_kind) {
+                fprintf(o, "    if (hit %s) {\n", F->out_arity ? "!= TB_NONE" : "== TB_MEMO_OK");
+                if (versioned) {
+                    for (int source = 0; source < admission_rel_source(&P, 0); ++source)
+                        if (F->memo_reads[source])
+                            fprintf(o, "      if (!tb_read_cut_use(ctx->read_cut, %du)) return %s;\n",
+                                    (unsigned)source, F->out_arity ? "TB_NONE" : "false");
+                    if (F->memo_reads[P.nmaps + P.nhrels])
+                        for (int s = 0; s < P.state_tok_arity; ++s)
+                            fprintf(o, "      if (!tb_read_cut_use(ctx->read_cut, %du)) return %s;\n",
+                                    (unsigned)admission_state_source(&P, s), F->out_arity ? "TB_NONE" : "false");
+                }
+                if (map_reads || answer_kind) {
+                    fprintf(o, "      if (!tb_work_tick(&ctx->S)) return %s;\n", F->out_arity ? "TB_NONE" : "false");
+                    if (map_reads) fprintf(o, "      tb_map_reads_share(ctx->active_map_reads, ctx->memo_reads_%s[slot]);\n", fid);
+                    if (answer_kind) {
+                        fprintf(o, "      ctx->strategy_answer = ctx->memo_strategy_%s ? ctx->memo_strategy_%s[slot]\n"
+                                   "        : (TbStrategyAnswer){TB_STRATEGY_UNAVAILABLE, true};\n"
+                                   "      if (!ctx->%s) tb_strategy_record(&ctx->strategy_proofs, ctx->read_cut, %s, a0, %s, %s, ctx->strategy_answer);\n",
+                                fid, fid, strategy_compare ? "comparing" : "reducing", answer_kind,
+                                strategy_compare ? "a1" : "hit", scope);
+                    }
+                    fprintf(o, "      return %s;\n    }\n", F->out_arity ? "hit" : "true");
+                }
+                else fprintf(o, "      return %s;\n    }\n", F->out_arity ? "tb_work_tick(&ctx->S) ? hit : TB_NONE"
+                                                                           : "tb_work_tick(&ctx->S)");
+            } else if (F->out_arity == 0)
                 fputs("    if (hit == TB_MEMO_OK) return tb_work_tick(&ctx->S);\n", o);
             else
                 fputs("    if (hit != TB_NONE) return tb_work_tick(&ctx->S) ? hit : TB_NONE;\n", o);
-            fprintf(o, "    %s res = %sbody_%s(ctx", F->out_arity == 0 ? "bool" : "TbTerm", P.prefix, fid);
+            if (map_reads) fputs("    TbMapReads *observed = NULL;\n"
+                                "    TbMapReads **parent = ctx->active_map_reads;\n"
+                                "    ctx->active_map_reads = &observed;\n", o);
+            fprintf(o, "    %s res = %s%s_%s(ctx", F->out_arity == 0 ? "bool" : "TbTerm", P.prefix,
+                    answer_kind ? "strategy" : "body", fid);
             for (int a = 0; a < F->in_arity; a++) fprintf(o, ", a%d", a);
             fputs(");\n", o);
+            if (map_reads) fputs("    ctx->active_map_reads = parent;\n"
+                                "    tb_map_reads_share(parent, observed);\n", o);
             if (host_read)
                 fprintf(o, "    uint64_t after[%d];\n"
                            "    if (ep != ctx->memo_epoch_%s || !%smemo_versions_%s(ctx, after) ||\n"
-                           "        memcmp(after, versions, sizeof versions)) return res;\n",
-                        F->memo_versions, fid, P.prefix, fid);
+                           "        memcmp(after, versions, sizeof versions))%s\n",
+                        F->memo_versions, fid, P.prefix, fid,
+                        map_reads ? " { tb_map_reads_drop(observed); return res; }" : " return res;");
             /* A refusal or a cut is not published as a reusable answer. */
-            if (F->out_arity == 0) {
-                fprintf(o, "    if (res && !ctx->S.exhausted) tb_memo%d_put(&ctx->memo_%s, ep", F->in_arity, fid);
+            if (map_reads || answer_kind) {
+                fprintf(o, "    if (%s && !ctx->S.exhausted%s) {\n"
+                           "      tb_memo%d_put(&ctx->memo_%s, ep", F->out_arity ? "res != TB_NONE" : "res",
+                        current_cut, F->in_arity, fid);
+                for (int a = 0; a < F->in_arity; a++) fprintf(o, ", a%d", a);
+                fprintf(o, ", %s);\n", F->out_arity ? "res" : "TB_MEMO_OK");
+                if (map_reads) fprintf(o, "      tb_map_reads_save(&ctx->memo_reads_%s[slot], observed);\n", fid);
+                if (answer_kind)
+                    fprintf(o, "      if (ctx->memo_strategy_%s) ctx->memo_strategy_%s[slot] = ctx->strategy_answer;\n", fid, fid);
+                fputs("    }\n", o);
+                if (map_reads) fputs("    tb_map_reads_drop(observed);\n", o);
+            } else if (F->out_arity == 0) {
+                fprintf(o, "    if (res && !ctx->S.exhausted%s) tb_memo%d_put(&ctx->memo_%s, ep",
+                        current_cut, F->in_arity, fid);
                 for (int a = 0; a < F->in_arity; a++) fprintf(o, ", a%d", a);
                 fputs(", TB_MEMO_OK);\n", o);
             } else {
-                fprintf(o, "    if (res != TB_NONE && !ctx->S.exhausted) tb_memo%d_put(&ctx->memo_%s, ep", F->in_arity, fid);
+                fprintf(o, "    if (res != TB_NONE && !ctx->S.exhausted%s) tb_memo%d_put(&ctx->memo_%s, ep",
+                        current_cut, F->in_arity, fid);
                 for (int a = 0; a < F->in_arity; a++) fprintf(o, ", a%d", a);
                 fputs(", res);\n", o);
             }
             fputs("    return res;\n  }\n", o);
             if (versioned) fputs("uncached:\n", o);
-            fprintf(o, "  return %sbody_%s(ctx", P.prefix, fid);
+            fprintf(o, "  return %s%s_%s(ctx", P.prefix, answer_kind ? "strategy" : "body", fid);
             for (int a = 0; a < F->in_arity; a++) fprintf(o, ", a%d", a);
             fputs(");\n}\n\n", o);
         }
+        if (retained && F->retained_reachable && F->retained_call == RETAINED_FRAME)
+            emit_call_body(o, &P, F, i, true);
     }
 
     if (P.has_nondet) emit_table_driver(o, &P);
     if (retained) emit_retained_driver(o, &P);
 
     /* Sequential admission actions. */
+    if (P.checked_admissions) emit_admission_authority(o, &P);
     for (int i = 0; i < P.nacts; i++) emit_action(o, &P, &P.acts[i]);
 
     if (fclose(o) != 0) die("tcalc-binder: failed finalizing generated C buffer");
@@ -4077,8 +5028,10 @@ void compile_tcalc_premises(const char *source_name, const char *binder_name,
                             const TcPremisedRule *rules, int nrules,
                             const char *helpers, const char *store_rules, const char *bindings,
                             const char *emit_c_path, const char *emit_h_path,
-                            const char *binder_rt_inc, const char *emit_call_schedule) {
-    BProg P = {.prefix = xstrdup("tbk_"), .binder_name = xstrdup(binder_name)};
+                            const char *binder_rt_inc, const char *emit_call_schedule,
+                            bool trace_call_ports, bool checked_admissions) {
+    BProg P = {.prefix = xstrdup("tbk_"), .binder_name = xstrdup(binder_name),
+               .trace_call_ports = trace_call_ports, .checked_admissions = checked_admissions};
     read_binder_bindings(&P, bindings, source_name);
     read_binder_forms(&P, helpers, source_name);
     for (int i = 0; i < nrules; i++) {

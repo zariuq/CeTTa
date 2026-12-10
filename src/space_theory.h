@@ -660,6 +660,7 @@ typedef struct SpaceRegionGuard {
     bool has_data_head;
     SpaceTheoryToken theory;
     SpaceReadToken data;
+    uint64_t data_equational_revision;
     SpaceReadToken discovery;
     SpaceHeadClockStamp theory_head;
     SpaceHeadClockStamp data_head;
@@ -689,6 +690,7 @@ static inline SpaceRegionGuard space_region_guard_for_data(
         .has_discovery = false,
         .theory = space_theory_token(theory_space),
         .data = space_read_token(data_space),
+        .data_equational_revision = space_equational_revision(data_space),
     };
 }
 
@@ -696,7 +698,8 @@ static inline SpaceRegionGuard space_region_guard_for_data(
  * is stamped per head symbol (`theory_roles | ALIAS`); when `theory_roles == 0`,
  * the full `SpaceTheoryToken` of `theory_space` is required.  When
  * `data_space != NULL && data_roles != 0`, `data_space` is stamped per head
- * symbol (`data_roles | ALIAS`). */
+ * symbol (`data_roles | ALIAS`). A supplied space without a named projection
+ * uses its whole-space token. */
 SpaceRegionGuard space_region_guard_for_head(
     SpaceObserverKind proved_observer,
     Space *theory_space, uint8_t theory_roles,
@@ -736,41 +739,30 @@ static inline bool space_region_guard_valid(
                                                           live_theory)) {
             return false;
         }
-        if (guard->has_data_head) {
-            if (space_theory_head_clock_current(live_data,
-                                                &guard->data_head))
-                return true;
-            if (requested == SPACE_OBSERVER_PRESENCE &&
-                guard->positive_witness_present &&
-                guard->data_dependency_free &&
-                live_data && guard->data.space == live_data &&
-                space_read_token_prefix_intact(guard->data) &&
-                guard->data_head.equational_revision ==
-                    space_equational_revision(live_data)) {
-                return true;
-            }
+        if (!guard->data.space)
+            return true;
+    } else {
+        if (!space_theory_token_matches_live_space(guard->theory, live_theory))
             return false;
-        }
+        if (guard->footprint == SPACE_FOOTPRINT_THEORY_ONLY)
+            return true;
+    }
+    if (guard->has_data_head) {
+        if (space_theory_head_clock_current(live_data, &guard->data_head))
+            return true;
+    } else if (space_read_token_matches_live_space(guard->data, live_data)) {
         return true;
     }
-    if (!space_theory_token_matches_live_space(guard->theory, live_theory))
-        return false;
-    if (guard->footprint == SPACE_FOOTPRINT_THEORY_AND_DATA) {
-        if (space_read_token_matches_live_space(guard->data, live_data))
-            return true;
-        /* Positive monotone presence survives append-only growth on a
-         * dependency-free space.  Count, bag, first-witness, ordered, timed,
-         * and absence/negative presence all require the exact data revision. */
-        if (requested == SPACE_OBSERVER_PRESENCE &&
-            guard->positive_witness_present &&
-            guard->data_dependency_free &&
-            live_data && guard->data.space == live_data &&
-            space_read_token_prefix_intact(guard->data)) {
-            return true;
-        }
-        return false;
-    }
-    return true;
+    /* A positive witness survives append-only data growth when its source
+     * stays unlinked and retains both its prefix and its equational theory. */
+    return requested == SPACE_OBSERVER_PRESENCE &&
+           guard->positive_witness_present &&
+           guard->data_dependency_free &&
+           live_data && guard->data.space == live_data &&
+           space_dependency_count(live_data) == 0u &&
+           guard->data_equational_revision ==
+               space_equational_revision(live_data) &&
+           space_read_token_prefix_intact(guard->data);
 }
 
 #endif /* CETTA_SPACE_THEORY_H */

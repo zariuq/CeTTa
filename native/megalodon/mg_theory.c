@@ -1095,9 +1095,14 @@ MgStatus mg_theory_admit(MgTheory *t, MgBudget *budget, const MgItem *item,
     MgFootprint reads;
     mg_footprint_init(&reads);
     MgCheck c;
-    mg_check_init(&c, mg_theory_snapshot(t), budget, t->authored && need_deps ? &reads : NULL);
+    bool record_reads = need_deps && (t->authored || t->kernel_mode == MG_KERNEL_PAPER);
+    mg_check_init(&c, mg_theory_snapshot(t), budget, record_reads ? &reads : NULL);
     MgKnownDeps deps = {0};
-    MgStatus st = mg_item_check_deps(&c, item, need_deps ? &deps : NULL);
+    bool can_publish = t->publication_permitted || item->kind == MG_ITEM_PARAMETER ||
+        item->kind == MG_ITEM_DEFINITION || item->kind == MG_ITEM_CONJECTURE;
+    MgStatus st = t->kernel_mode == MG_KERNEL_PAPER && can_publish
+        ? mg_pk_admit_item_deps(&c, item, need_deps ? &deps : NULL)
+        : mg_item_check_deps(&c, item, need_deps ? &deps : NULL);
     if (st != MG_OK) {
         mg_footprint_free(&reads);
         mg_known_deps_free(&deps);
@@ -1204,7 +1209,8 @@ MgStatus mg_theory_fill_hole(MgTheory *t, MgBudget *budget, uint32_t name,
     MgFootprint merged;
     mg_footprint_init(&merged);
     MgCheck c;
-    mg_check_init(&c, mg_theory_snapshot(t), budget, t->authored ? &merged : NULL);
+    bool record_reads = t->authored || t->kernel_mode == MG_KERNEL_PAPER;
+    mg_check_init(&c, mg_theory_snapshot(t), budget, record_reads ? &merged : NULL);
     MgKnownDeps deps = {0};
     MgStatus st = mg_item_check_deps(&c, &item, &deps);
     if (st != MG_OK) {
@@ -1266,7 +1272,8 @@ MgStatus mg_theory_reprove_theorem(MgTheory *t, MgBudget *budget,
     MgFootprint merged;
     mg_footprint_init(&merged);
     MgCheck c;
-    mg_check_init(&c, mg_theory_snapshot(t), budget, t->authored ? &merged : NULL);
+    bool record_reads = t->authored || t->kernel_mode == MG_KERNEL_PAPER;
+    mg_check_init(&c, mg_theory_snapshot(t), budget, record_reads ? &merged : NULL);
     if (!mg_check_proposition(&c, 0, NULL, prop)) {
         mg_footprint_free(&merged);
         return c.status == MG_OK ? MG_REFUSED : c.status;

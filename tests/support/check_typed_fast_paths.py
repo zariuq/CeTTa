@@ -198,6 +198,47 @@ def is_open(name, lang):
     return None
 
 
+def check_he_projection_edits(binary, work):
+    source = os.path.join(work, 'typed_projection_edits.metta')
+    with open(source, 'w') as handle:
+        handle.write("""(: P Type)
+(: project (-> Number Number P))
+(: Left (-> Number Number P))
+(: Right (-> Number Number P))
+!(bind! &events (new-space))
+(= (query-count)
+   (let $res (collapse (match &self (, (edge $x $y) (edge $y $z)) (project $x $z)))
+     (size-atom $res)))
+!(query-count)
+!(add-atom &self (edge 1 2))
+!(add-atom &self (edge 1 2))
+!(add-atom &self (edge 2 3))
+!(query-count)
+!(add-atom &self (= (project $x $y) (let $_ (add-atom &events seen) (Left $x $y))))
+!(add-atom &self (= (project $x $y) (Right $x $y)))
+!(query-count)
+!(collapse (get-atoms &events))
+!(remove-atom &self (= (project $x $y) (let $_ (add-atom &events seen) (Left $x $y))))
+!(remove-atom &self (= (project $x $y) (Right $x $y)))
+!(query-count)
+(= (make-number) 20)
+(= (make-number) 21)
+!(add-atom &self (edge 2 (make-number)))
+!(query-count)
+""")
+    expected = [
+        '[()]', '[0]', '[()]', '[()]', '[()]', '[2]', '[()]', '[()]',
+        '[4]', '[(seen seen)]', '[()]', '[()]', '[2]', '[()]', '[6]',
+    ]
+    run = subprocess.run([binary, '--lang', 'he', source],
+                         capture_output=True, text=True, timeout=30)
+    if run.returncode or run.stderr or run.stdout.splitlines() != expected:
+        print(f'FAIL: HE typed projection edits\n{run.stdout}{run.stderr}')
+        return False
+    print('PASS: HE typed projection preserves duplicates, effects and callable arguments after edits')
+    return True
+
+
 def main():
     args = sys.argv[1:]
     if not args:
@@ -206,6 +247,9 @@ def main():
     binary = os.path.abspath(args[0])
     run_open = '--open' in args
     only = args[args.index('--only') + 1] if '--only' in args else None
+    with tempfile.TemporaryDirectory(prefix='typed-projection-edits-') as directory:
+        if not check_he_projection_edits(binary, directory):
+            return 1
     if not shutil.which('perf') or subprocess.run(
             ['perf', 'stat', '-x,', '-e', 'instructions:u', '--', 'true'],
             capture_output=True).returncode != 0:

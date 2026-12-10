@@ -7,6 +7,17 @@ fixture=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$fixture/../../.." && pwd)
 mkdir -p "$3"
 out=$(CDPATH= cd -- "$3" && pwd)
+"$1" --tcalc-paper "$fixture/miller.tcalc" --emit "$out/miller.c" --emit-h "$out/miller.h"
+"${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -DRC_CHECK_BINDERS -I"$root" -I"$out" \
+    "$out/miller.c" "$fixture/check_miller.c" -o "$out/check-miller"
+"$out/check-miller"
+sed 's/($body y x)/($body x x)/' "$fixture/miller.tcalc" > "$out/duplicate-miller.tcalc"
+if "$1" --tcalc-paper "$out/duplicate-miller.tcalc" --emit "$out/duplicate-miller.c" \
+        > "$out/duplicate-miller.log" 2>&1; then
+    echo 'a duplicate Miller dependency compiled' >&2
+    exit 1
+fi
+rg -F 'duplicate Miller dependency' "$out/duplicate-miller.log" > /dev/null
 for test in ordered scoped; do
     "$1" --tcalc-paper "$fixture/$test.tcalc" --emit-flat-tcalc "$out/$test.flat.tcalc" \
         --emit-bindings "$out/$test.bindings" --emit "$out/$test.c" --emit-h "$out/$test.h"
@@ -22,7 +33,7 @@ rg -F '["empty",0,null,[],[]]' "$out/contexts-schedule.jsonl" > /dev/null
 cat "$fixture/relational.tcalc" "$fixture/retained_contexts.tcalc" > "$out/retained.tcalc"
 "$1" --tcalc-paper "$out/retained.tcalc" --emit "$out/retained.c" --emit-h "$out/retained.h"
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -I"$root" -I"$out" \
-    "$out/retained.c" "$fixture/check_retained.c" -o "$out/check-retained"
+    "$out/retained.c" "$out/contexts.c" "$fixture/check_retained.c" -o "$out/check-retained"
 "$out/check-retained"
 "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror -I"$root" \
     "$fixture/check_index.c" -o "$out/check-index"

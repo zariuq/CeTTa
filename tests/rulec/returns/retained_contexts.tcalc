@@ -23,3 +23,63 @@
 (infer count-seed-31 --- (count-up 31))
 (infer count-seed-32 --- (count-up 32))
 (infer count-next (count-up $n) (next-number $n $m) --- (count-up $m))
+
+(host-rel read-colour (in $key) (out $value))
+(host-rel read-swatch (in $key) (out $value))
+(mode paint-pair (in) (out $key $colour) nondet export)
+(mode paint-across (in) (out $key $colour) nondet export)
+(mode paint-default (in) (out $value) nondet export)
+(mode default-colour (in) (out $value) nondet)
+(infer paint (read-colour First $key) (read-colour $key $colour) --- (paint-pair $key $colour))
+(infer swatch (read-colour First $key) (read-swatch $key $colour) --- (paint-across $key $colour))
+(infer selected-colour (read-colour Optional $value) --- (paint-default $value))
+(infer fallback-colour (default-colour $value) --- (paint-default $value))
+(infer default-colour --- (default-colour Default))
+
+(signature (ctor palette-end 0 :sort PaletteList)
+           (ctor palette-cons 2 :sort PaletteList :fields (Atom PaletteList))
+           (carrier spine palette-cons palette-end))
+(host-rel read-nested-colour (in $key) (out $value))
+(mode observed-colour (in $key) (out $value))
+(mode local-key (in $x) (out $key))
+(mode outside-colour (in $key) (out $value))
+(mode visible-palette (in $x) (out $key $colour))
+(mode require-blue (in $x))
+(mode require-batch (in $xs))
+(mode nested-palette (in $x) (out $key $colour) nondet export)
+(mode nested-batches (in $xs) nondet export)
+
+(infer observed-colour
+  (read-nested-colour $key $value)
+  --- (observed-colour $key $value))
+(infer local-key
+  (local-lookup $x $marker)
+  (observed-colour $marker $key)
+  --- (local-key $x $key))
+(infer outside-colour
+  (empty (Local))
+  (observed-colour $key $value)
+  --- (outside-colour $key $value))
+(infer visible-palette
+  (with (Local $x First) (local-key $x $key))
+  (outside-colour $key $colour)
+  --- (visible-palette $x $key $colour))
+(infer require-blue
+  (visible-palette $x Key1 Blue)
+  --- (require-blue $x))
+(infer require-batch
+  (each $x $xs (require-blue $x) :carrier palette-cons)
+  --- (require-batch $xs))
+(infer nested-palette
+  (visible-palette $x $key $colour)
+  --- (nested-palette $x $key $colour))
+(infer nested-batches
+  (each $ys $xs (require-batch $ys) :carrier palette-cons)
+  --- (nested-batches $xs))
+
+(mode reopen-left (in $x))
+(mode reopen-right (in $x))
+(mode recursive-request (in $x) nondet export)
+(infer reopen-left (reopen-right $x) --- (reopen-left $x))
+(infer reopen-right (reopen-left $x) --- (reopen-right $x))
+(infer recursive-request (reopen-left $x) --- (recursive-request $x))

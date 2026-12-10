@@ -802,14 +802,43 @@ also expose PREFIX_HAS_RETAINED_CALLS and entry points such as
 PREFIX_start_ask_evaluates and PREFIX_advance. Start with a zero-initialized
 TbCallRun. Keep its context, term store and captured host inputs alive. Set
 work_limit for each slice and clear work_used and exhausted before advancing.
-TB_CALL_RUN_PENDING retains the active rule and reply positions. After
-TB_CALL_RUN_DONE, tb_call_run_answers returns an owned reply list and another
-exported root can share the settled table. Use tb_call_run_free to release the
-invocation. A host read that consumes work retains its own frontier whenever
-it exhausts the slice.
+TB_CALL_RUN_PENDING retains the active rule, scope and reply positions. Use
+tb_call_run_readback to obtain an owned reply list when it returns
+TB_CALL_RUN_DONE. Another exported root can share the settled table and its
+original input cut. Use tb_call_run_free to release the invocation.
+
+Bind a retained host read with PREFIX_bind_read_NAME after installing its
+callback and host_ud. Its stamp covers the actual view and any backing it
+reads. Use tb_pinned_read_stamp when the owner holds an immutable capture for
+the binding's lifetime. Keep the owner live until its runs close. Rebind the
+read when its owner or callback changes. The first root records the bindings
+and stamps. Advances and readback validate the sources the table has used,
+including failed reads. A later first use also checks the original stamp.
+TB_CALL_RUN_STALE and TB_CALL_RUN_UNAVAILABLE stop delivery for that table.
+A host read that consumes work retains its own frontier when it exhausts
+the slice.
 
     rulec --tcalc-paper THEORY --emit generated.c --emit-h generated.h
     rulec --tcalc-paper THEORY --emit-reference reference-plan.c
+
+Use --trace-call-ports to emit the observer macros TB_CALL_CLAUSE(ctx, label)
+and TB_CALL_PREMISE(ctx, written, prepared). A clause event follows head
+matching. A premise event precedes the prepared operation, including an
+operation that will suspend or refuse. Both positions start at zero.
+Several guards in one written check share its written position and have
+distinct prepared positions. An each premise has one prepared position
+for its complete member scan. Define the macros in the observer or in
+the header supplied to --binder-rt. The generated definitions default to
+empty actions.
+
+A rule that opens names also emits TB_CALL_FRESH(ctx, frame, slot, name)
+and TB_CALL_FRESH_USE(ctx, frame, written, prepared, leaf, count, slots, names).
+The first event records a name acquisition. The second records the active
+lexical path at a premise, innermost first. Leaf positions count written
+leaves from zero and include separate checks in the same premise. An
+auxiliary operation uses its source leaf's position and has a separate
+prepared position. The arrays live for the duration of the observer call.
+A rule woken again acquires the same name words for the same frame and slots.
 
 Use --split-command-input J when a binary reader already holds the fields of
 a command argument. J must have one input and one result with disjoint
@@ -834,8 +863,62 @@ use the same map's hash table.
 The reference plan uses the tcalc/reference call engine. Its answer table
 shares returned values and retains each completed producer with ordered
 proof and read occurrences. Store admissions check their premises in a
-borrowed read-only frame and publish in one firing. A strategy declaration
-names a provider in the reference caller's installed theory configuration.
+borrowed read-only frame and publish in one firing. A declared map puts at
+the key given by the destination, head and first argument. Within one commit,
+the last put at a key supplies its visible value. Replacing a held cell uses
+take authority for that occurrence. The reference report records that
+displacement separately from explicit takes, together with the new
+occurrences and the entry and exit revisions. A strategy declaration names
+a provider in the reference caller's installed theory configuration.
+
+With --checked-admissions, rulec also emits an act_checked_* entry for each
+native admission. It takes a zeroed TbReadCut receipt and returns an admission
+status. The receipt records the entry and checked versions of the sources
+used to select the firing, in order of first use. Calls through a memo hit
+record the memo's validated sources. A failed absence query or lookup also
+records its source. The admission prepares closed output words and ordered
+map, state-token, and relation updates before it seals the receipt. Derived
+writes can read earlier prepared updates. Publication rechecks source versions
+and installs the prepared updates as one action. Hold the same store access
+lock during rechecking and publication. Release the receipt with
+tb_read_cut_free after reading it.
+
+Set defer_publication to review a selected firing before it writes. A successful
+selection then returns TB_ADMISSION_PREPARED and the live store stays intact.
+After review, use the generated publish_cut with the originating context while
+holding its store-access lock. It checks the context lifetime and revalidates
+the observed sources immediately before applying the prepared updates. A stale
+or refused proposal can be released without publishing it.
+
+Set retain_firing on the fresh receipt to keep the rule, command arguments,
+and authored outputs declared with ignore-make. These outputs are recorded
+in order without writing them to the store. A receipt can contain prepared
+outputs after a failed attempt. Its committed flag identifies a publication.
+The retained firing also carries ordered map observations for reads, takes,
+and absence checks. Each identifies the key, whether it was present, and its
+value when present. Its write prefix counts the preceding effects visible
+through the prepared view. Cached calls share the original observations with
+their callers. Source stamps cover provider and store authorities whose
+returned values have separate evidence interfaces.
+
+For ranked Megalodon strategies, retain_strategy keeps the selected relative
+head-reduction and conversion receipts. retain_firing also retains these
+receipts. The generated STRATEGY_RECEIPTS flag indicates their availability.
+A bound field may declare its opener sort as (bind BODY-SORT OPENER-SORT).
+The shorter (bind BODY-SORT) uses the body sort for the opener. A receipt
+keeps the caller's lexical declarations in order even when the comparison
+resets its matching context. A memo stores the relative proof and each use
+supplies its scope. An unfolding carries the definition body selected at
+its source. Projection delivers ranked instructions incrementally to the
+receiver and uses its own allowance.
+
+Bind host views with the generated bind_read_* operations. A provider's
+version identifies its data and is never reused after a change. The stamp
+callback reads that version without changing the view. Initialize scalar
+state-token slots with the generated admission_set_state operation. A checked
+admission with an unavailable stamp or an effectful premise returns
+TB_ADMISSION_UNAVAILABLE. A changed stamp returns TB_ADMISSION_STALE.
+A work cutoff returns TB_ADMISSION_EXHAUSTED.
 
 Declare a local assumption family over an input/output mode.
 
@@ -855,6 +938,15 @@ in the family. On return the caller has its original context. Requests
 use the full set of family assumptions as part of the private table key.
 A rule closes its fresh names in returned evidence before they can leave
 its scope.
+
+The paper call plan can declare (fresh-names owned). Each fresh name then
+belongs to its rule activation, even in a program with no assumption
+families. The exported call takes its declared inputs directly. A host
+can start it from another call without supplying a lexical depth.
+
+The compiled paper plan also accepts builtin checks and empty tests inside
+with and reset. It prepares the declared context before testing. An empty
+test sees the prepared assumptions, and neither test opens a private call.
 
 A sorted signature can supply the cases of ordinary induction and the
 fields of positional congruence.
@@ -909,14 +1001,25 @@ Declare a spine with its two constructors.
 The member variable is local to the child premise, including any ordinary
 `with` or `reset` around that call. The other fields of the request and its
 expected reply use the enclosing rule's bindings. A store read can serve
-as a child through a shared read-only entry. Each member has one receipt
-in order, including repeated uses of the same proof.
+as a child through a shared read-only entry. The reference report cites
+one receipt per member in order, including repeated uses of the same
+proof.
 
 Declare `(carrier args subst)` to use the written arguments of a collection
 constructor, and `(carrier set set)` to use the canonical members returned by
 `set-of`. With several carriers, add `:carrier HEAD` after the child premise.
 Install `set-of` through the reference call providers or the compiled host
 relation for set iteration. Use the direct paper plans for `each`.
+
+The retained route keeps the unvisited member spine and tests a tabled
+child through its own ordered reply iterator. A direct, read-only
+deterministic helper can use the same path when its synchronous call
+graph is acyclic and its body has no memo cache. Pausing inside such a
+helper retains its inputs, scope, and return port. Tabled requests from
+the helper subscribe the current table entry to their replies. With a
+set carrier, bind the canonicalizer through the same versioned host-read
+interface as an explicit premise. A malformed canonicalizer reply is
+reported as unavailable.
 
     sh tests/rulec/premises/run.sh RULEC TCALC_REFERENCE OUTPUT
 

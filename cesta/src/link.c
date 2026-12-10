@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "link.h"
+#include "diagnose.h"
 #include "ownership_signature.h"
 
 #include <errno.h>
@@ -162,15 +163,36 @@ static bool satisfies_contract(const CeAtom *a, const CeAtom *b, bool same_unit,
     return true;
 }
 
-static void atom_line(FILE *file, const char *label, const CeAtom *atom) {
+static char *atom_string(const CeAtom *atom) {
     char *buffer = NULL; size_t length = 0; FILE *text = open_memstream(&buffer,&length);
     if (text) {
         if (atom) ce_atom_write(atom,text); else fputs("(absent)",text);
         fclose(text);
     }
-    if (buffer && length > 240) { buffer[237] = '.'; buffer[238] = '.'; buffer[239] = '.'; length = 240; }
-    fprintf(file,"  %-12s%.*s\n",label,buffer ? (int)length : 0,buffer ? buffer : "");
+    if (buffer && length > 240) { buffer[237] = '.'; buffer[238] = '.'; buffer[239] = '.'; buffer[240] = 0; }
+    return buffer;
+}
+
+static void atom_line(FILE *file, const char *label, const CeAtom *atom) {
+    char *buffer = atom_string(atom);
+    fprintf(file,"  %-12s%s\n",label,buffer ? buffer : "");
     free(buffer);
+}
+
+static size_t place_line(const CeAtom *at) {
+    if (!at || at->len != 3) return 0;
+    size_t line = 0;
+    for (size_t i = 0; i < at->items[2]->text.len; ++i) {
+        unsigned char c = at->items[2]->text.data[i];
+        if (c < '0' || c > '9') return 0;
+        line = line * 10 + (size_t)(c - '0');
+    }
+    return line;
+}
+
+static void json_diag_sep(FILE *out, bool *written) {
+    if (*written) fputc(',',out);
+    *written = true;
 }
 
 static const Entry *definition(const Entries *defines, CeText name) {
@@ -262,24 +284,51 @@ static bool write_obligations(const char *path, const char *program, const CeLin
 
 enum { SHOWN_DIFFERENCES = 10 };
 
-bool ce_link_check(CeArena *arena, const char *program, char **records, size_t nrecords,
-                   const char *obligations, CeLinkSummary *summary, CeError *error) {
+bool ce_link_check_json(CeArena *arena, const char *program, char **records, size_t nrecords,
+                        const char *obligations, FILE *json_diags, bool *diag_written,
+                        CeLinkSummary *summary, CeError *error) {
     *summary = (CeLinkSummary){0};
+    bool local_written = false;
+    if (!diag_written) diag_written = &local_written;
     Entries defines = {0}, assumes = {0};
     const CeAtom **units = NULL; size_t nunits = 0, capacity = 0;
     bool *resolved = NULL, ok = true; const char **differs = NULL;
     for (size_t i = 0; ok && i < nrecords; ++i)
         ok = read_record(arena,records[i],&defines,&assumes,&units,&nunits,&capacity,error);
-    if (!ok) goto done;
+    if (!ok) {
+        if (json_diags) {
+            json_diag_sep(json_diags,diag_written);
+            fputs("{\"severity\":\"error\",\"kind\":\"link-error\",\"message\":",json_diags);
+            ce_json_cstr(json_diags,error->message);
+            fputc('}',json_diags);
+        }
+        goto done;
+    }
     summary->units = nunits;
     /* One program, one target: the same ABI model and plain char. */
     for (size_t i = 1; i < nunits; ++i)
         if (!ce_atom_equal(units[i]->items[2],units[0]->items[2]) || !ce_atom_equal(units[i]->items[3],units[0]->items[3])) {
-            fprintf(stderr,"%.*s: error: compiled for another target than %.*s\n",
-                    (int)units[i]->items[1]->text.len,(const char *)units[i]->items[1]->text.data,
-                    (int)units[0]->items[1]->text.len,(const char *)units[0]->items[1]->text.data);
-            for (size_t k = 2; k < 4; ++k) {
-                atom_line(stderr,"this unit:",units[i]->items[k]); atom_line(stderr,"the other:",units[0]->items[k]);
+            if (json_diags) {
+                char *this_abi = atom_string(units[i]->items[2]), *other_abi = atom_string(units[0]->items[2]);
+                char *this_char = atom_string(units[i]->items[3]), *other_char = atom_string(units[0]->items[3]);
+                json_diag_sep(json_diags,diag_written);
+                fputs("{\"severity\":\"error\",\"kind\":\"link-target-mismatch\",\"file\":",json_diags);
+                ce_json_string(json_diags,units[i]->items[1]->text);
+                fputs(",\"other_file\":",json_diags);
+                ce_json_string(json_diags,units[0]->items[1]->text);
+                fputs(",\"this_abi\":",json_diags); ce_json_cstr(json_diags,this_abi ? this_abi : "");
+                fputs(",\"other_abi\":",json_diags); ce_json_cstr(json_diags,other_abi ? other_abi : "");
+                fputs(",\"this_char_signed\":",json_diags); ce_json_cstr(json_diags,this_char ? this_char : "");
+                fputs(",\"other_char_signed\":",json_diags); ce_json_cstr(json_diags,other_char ? other_char : "");
+                fputs(",\"message\":\"compiled for another target\"}",json_diags);
+                free(this_abi); free(other_abi); free(this_char); free(other_char);
+            } else {
+                fprintf(stderr,"%.*s: error: compiled for another target than %.*s\n",
+                        (int)units[i]->items[1]->text.len,(const char *)units[i]->items[1]->text.data,
+                        (int)units[0]->items[1]->text.len,(const char *)units[0]->items[1]->text.data);
+                for (size_t k = 2; k < 4; ++k) {
+                    atom_line(stderr,"this unit:",units[i]->items[k]); atom_line(stderr,"the other:",units[0]->items[k]);
+                }
             }
             ++summary->mismatches;
         }
@@ -291,13 +340,32 @@ bool ce_link_check(CeArena *arena, const char *program, char **records, size_t n
         if (!d) continue;
         const char *what; const CeAtom *here = NULL, *there = NULL;
         if (!satisfies_contract(a->contract,d->contract,a->unit == d->unit,&what,&here,&there)) {
-            /* A checked definition establishes its contract, and the call
-               relies on another: an error. An unchecked definition only
-               states one: the call rests on its own obligation, and the
-               difference is reported and listed. */
-            /* Every error is shown; the first warnings are, and the rest are
-               counted and listed with the obligations. */
-            if (d->checked || summary->differing < SHOWN_DIFFERENCES) {
+            if (json_diags) {
+                char *call_detail = atom_string(here), *def_detail = atom_string(there);
+                json_diag_sep(json_diags,diag_written);
+                fprintf(json_diags,"{\"severity\":\"%s\",\"kind\":\"%s\",\"symbol\":",
+                        d->checked ? "error" : "warning",
+                        d->checked ? "link-contract-mismatch" : "link-unchecked-difference");
+                ce_json_string(json_diags,a->name);
+                fputs(",\"what\":",json_diags); ce_json_cstr(json_diags,what);
+                fputs(",\"file\":",json_diags); ce_json_string(json_diags,a->at->items[1]->text);
+                fprintf(json_diags,",\"line\":%zu,\"call\":{\"file\":",place_line(a->at));
+                ce_json_string(json_diags,a->at->items[1]->text);
+                fprintf(json_diags,",\"line\":%zu,\"detail\":",place_line(a->at));
+                ce_json_cstr(json_diags,call_detail ? call_detail : "");
+                fputs("},\"definition\":{\"file\":",json_diags);
+                ce_json_string(json_diags,d->at->items[1]->text);
+                fprintf(json_diags,",\"line\":%zu,\"checked\":%s,\"detail\":",
+                        place_line(d->at),d->checked ? "true" : "false");
+                ce_json_cstr(json_diags,def_detail ? def_detail : "");
+                fputs("},\"message\":",json_diags);
+                char msg[512];
+                snprintf(msg,sizeof msg,"%.*s is called under another %s than its %s definition",
+                         (int)a->name.len,(const char *)a->name.data,what,d->checked ? "checked" : "unchecked");
+                ce_json_cstr(json_diags,msg);
+                fputc('}',json_diags);
+                free(call_detail); free(def_detail);
+            } else if (d->checked || summary->differing < SHOWN_DIFFERENCES) {
                 place_out(stderr,a->at);
                 fprintf(stderr,": %s: %.*s is called under another %s than its %s definition at ",
                         d->checked ? "error" : "warning",(int)a->name.len,(const char *)a->name.data,what,
@@ -312,7 +380,7 @@ bool ce_link_check(CeArena *arena, const char *program, char **records, size_t n
         resolved[i] = true;
         if (d->checked) ++summary->checked;
     }
-    if (summary->differing > SHOWN_DIFFERENCES)
+    if (!json_diags && summary->differing > SHOWN_DIFFERENCES)
         fprintf(stderr,"%s: warning: %zu more calls differ from their unchecked definitions%s%s\n",program,
                 summary->differing-SHOWN_DIFFERENCES,obligations ? "; all are listed in " : "",obligations ? obligations : "");
     for (size_t i = 0; i < assumes.len; ++i) {
@@ -335,6 +403,11 @@ bool ce_link_check(CeArena *arena, const char *program, char **records, size_t n
 done:
     free(defines.items); free(assumes.items); free(units); free(resolved); free(differs);
     return ok;
+}
+
+bool ce_link_check(CeArena *arena, const char *program, char **records, size_t nrecords,
+                   const char *obligations, CeLinkSummary *summary, CeError *error) {
+    return ce_link_check_json(arena,program,records,nrecords,obligations,NULL,NULL,summary,error);
 }
 
 bool ce_link_merge(CeArena *arena, char **records, size_t nrecords, const char *path, CeError *error) {
@@ -370,26 +443,329 @@ bool ce_link_merge(CeArena *arena, char **records, size_t nrecords, const char *
     return ok;
 }
 
+bool ce_link_audit(CeArena *arena, const char *name, const char *kind,
+                   char **records, size_t nrecords,
+                   char **unannotated, size_t nunannotated,
+                   bool json, bool target_object, FILE *out,
+                   FILE *json_diags, bool *diag_written,
+                   CeLinkSummary *summary, CeError *error) {
+    *summary = (CeLinkSummary){0};
+    bool local_written = false;
+    if (!diag_written) diag_written = &local_written;
+    char *own_diag_buf = NULL; size_t own_diag_len = 0;
+    FILE *diag_stream = json ? (json_diags ? json_diags : open_memstream(&own_diag_buf,&own_diag_len)) : NULL;
+    Entries defines = {0}, assumes = {0};
+    const CeAtom **units = NULL; size_t nunits = 0, capacity = 0;
+    bool *resolved = NULL, ok = true; const char **differs = NULL;
+    for (size_t i = 0; ok && i < nrecords; ++i)
+        ok = read_record(arena,records[i],&defines,&assumes,&units,&nunits,&capacity,error);
+    if (!ok) {
+        if (diag_stream) {
+            json_diag_sep(diag_stream,diag_written);
+            fputs("{\"severity\":\"error\",\"kind\":\"link-error\",\"message\":",diag_stream);
+            ce_json_cstr(diag_stream,error->message);
+            fputc('}',diag_stream);
+        }
+        goto emit;
+    }
+    summary->units = nunits;
+    for (size_t i = 1; i < nunits; ++i)
+        if (!ce_atom_equal(units[i]->items[2],units[0]->items[2]) || !ce_atom_equal(units[i]->items[3],units[0]->items[3])) {
+            if (diag_stream) {
+                char *this_abi = atom_string(units[i]->items[2]), *other_abi = atom_string(units[0]->items[2]);
+                json_diag_sep(diag_stream,diag_written);
+                fputs("{\"severity\":\"error\",\"kind\":\"link-target-mismatch\",\"file\":",diag_stream);
+                ce_json_string(diag_stream,units[i]->items[1]->text);
+                fputs(",\"other_file\":",diag_stream);
+                ce_json_string(diag_stream,units[0]->items[1]->text);
+                fputs(",\"this_abi\":",diag_stream); ce_json_cstr(diag_stream,this_abi ? this_abi : "");
+                fputs(",\"other_abi\":",diag_stream); ce_json_cstr(diag_stream,other_abi ? other_abi : "");
+                fputs(",\"message\":\"compiled for another target\"}",diag_stream);
+                free(this_abi); free(other_abi);
+            } else {
+                fprintf(stderr,"%.*s: error: compiled for another target than %.*s\n",
+                        (int)units[i]->items[1]->text.len,(const char *)units[i]->items[1]->text.data,
+                        (int)units[0]->items[1]->text.len,(const char *)units[0]->items[1]->text.data);
+            }
+            ++summary->mismatches;
+        }
+    resolved = calloc(assumes.len ? assumes.len : 1,sizeof(*resolved));
+    differs = calloc(assumes.len ? assumes.len : 1,sizeof(*differs));
+    if (!resolved || !differs) { ok = ce_error(error,0,"out of memory"); goto emit; }
+    for (size_t i = 0; i < assumes.len; ++i) {
+        const Entry *a = &assumes.items[i], *d = definition(&defines,a->name);
+        if (!d) continue;
+        const char *what; const CeAtom *here = NULL, *there = NULL;
+        if (!satisfies_contract(a->contract,d->contract,a->unit == d->unit,&what,&here,&there)) {
+            if (diag_stream) {
+                char *call_detail = atom_string(here), *def_detail = atom_string(there);
+                json_diag_sep(diag_stream,diag_written);
+                fprintf(diag_stream,"{\"severity\":\"%s\",\"kind\":\"%s\",\"symbol\":",
+                        d->checked ? "error" : "warning",
+                        d->checked ? "link-contract-mismatch" : "link-unchecked-difference");
+                ce_json_string(diag_stream,a->name);
+                fputs(",\"what\":",diag_stream); ce_json_cstr(diag_stream,what);
+                fputs(",\"file\":",diag_stream); ce_json_string(diag_stream,a->at->items[1]->text);
+                fprintf(diag_stream,",\"line\":%zu,\"call\":{\"file\":",place_line(a->at));
+                ce_json_string(diag_stream,a->at->items[1]->text);
+                fprintf(diag_stream,",\"line\":%zu,\"detail\":",place_line(a->at));
+                ce_json_cstr(diag_stream,call_detail ? call_detail : "");
+                fputs("},\"definition\":{\"file\":",diag_stream);
+                ce_json_string(diag_stream,d->at->items[1]->text);
+                fprintf(diag_stream,",\"line\":%zu,\"checked\":%s,\"detail\":",
+                        place_line(d->at),d->checked ? "true" : "false");
+                ce_json_cstr(diag_stream,def_detail ? def_detail : "");
+                fputs("},\"message\":",diag_stream);
+                char msg[512];
+                snprintf(msg,sizeof msg,"%.*s is called under another %s than its %s definition",
+                         (int)a->name.len,(const char *)a->name.data,what,d->checked ? "checked" : "unchecked");
+                ce_json_cstr(diag_stream,msg);
+                fputc('}',diag_stream);
+                free(call_detail); free(def_detail);
+            } else {
+                place_out(stderr,a->at);
+                fprintf(stderr,": %s: %.*s is called under another %s than its %s definition at ",
+                        d->checked ? "error" : "warning",(int)a->name.len,(const char *)a->name.data,what,
+                        d->checked ? "checked" : "unchecked");
+                place_out(stderr,d->at);
+                fputc('\n',stderr);
+            }
+            if (d->checked) { ++summary->mismatches; continue; }
+            ++summary->differing; differs[i] = what;
+        }
+        resolved[i] = true;
+        if (d->checked) ++summary->checked;
+    }
+    for (size_t i = 0; i < assumes.len; ++i) {
+        if (definition(&defines,assumes.items[i].name)) continue;
+        bool first = true;
+        for (size_t k = 0; k < i; ++k) first &= !ce_equal(assumes.items[k].name,assumes.items[i].name);
+        summary->native += first;
+    }
+    for (size_t i = 0; i < defines.len; ++i) {
+        if (defines.items[i].checked) continue;
+        bool first = true;
+        for (size_t k = 0; k < i; ++k)
+            first &= defines.items[k].checked || !ce_equal(defines.items[k].name,defines.items[i].name);
+        summary->unchecked += first;
+    }
+    if (summary->mismatches) {
+        ok = ce_error(error,0,"%zu call%s disagree%s with the definitions this program links",
+                      summary->mismatches,summary->mismatches == 1 ? "" : "s",
+                      summary->mismatches == 1 ? "s" : "");
+    }
+emit:;
+    size_t checked_defs = 0;
+    for (size_t i = 0; i < defines.len; ++i) if (defines.items[i].checked) ++checked_defs;
+    CeText abi = nunits && units[0]->items[2]->len >= 2 ? units[0]->items[2]->items[1]->text : (CeText){0};
+    if (diag_stream && diag_stream != json_diags) { fclose(diag_stream); diag_stream = NULL; }
+    if (json) {
+        if (!target_object) {
+            fputs("{\"format\":\"cesta.audit.v1\",\"ok\":",out);
+            fputs(ok ? "true" : "false",out);
+            fputs(",\"program\":",out); ce_json_cstr(out,name);
+        } else {
+            fputs("{\"name\":",out); ce_json_cstr(out,name);
+            fputs(",\"kind\":",out); ce_json_cstr(out,kind ? kind : "executable");
+            fputs(",\"ok\":",out); fputs(ok ? "true" : "false",out);
+        }
+        fputs(",\"abi\":",out);
+        if (abi.len) ce_json_string(out,abi); else fputs("null",out);
+        fprintf(out,",\"summary\":{\"units\":%zu,\"checked_functions\":%zu,\"checked_calls\":%zu,"
+                    "\"unchecked\":%zu,\"foreign\":%zu,\"mismatches\":%zu,\"differing\":%zu,"
+                    "\"unannotated_sources\":%zu},\"units\":[",
+                summary->units,checked_defs,summary->checked,summary->unchecked,summary->native,
+                summary->mismatches,summary->differing,nunannotated);
+        for (size_t i = 0; i < nunits; ++i) {
+            if (i) fputc(',',out);
+            ce_json_string(out,units[i]->items[1]->text);
+        }
+        fputs("],\"checked\":[",out);
+        bool first_item = true;
+        for (size_t i = 0; i < defines.len; ++i) {
+            const Entry *d = &defines.items[i];
+            if (!d->checked) continue;
+            if (!first_item) fputc(',',out);
+            first_item = false;
+            fputs("{\"name\":",out); ce_json_string(out,d->name);
+            fprintf(out,",\"linkage\":\"%s\",\"file\":",d->external ? "external" : "internal");
+            ce_json_string(out,d->at->items[1]->text);
+            fprintf(out,",\"line\":%zu,\"unit\":",place_line(d->at));
+            ce_json_string(out,d->unit->items[1]->text);
+            fputc('}',out);
+        }
+        fputs("],\"unchecked\":[",out);
+        first_item = true;
+        for (size_t i = 0; i < defines.len; ++i) {
+            const Entry *d = &defines.items[i];
+            if (d->checked) continue;
+            bool seen = false;
+            for (size_t k = 0; k < i; ++k)
+                if (!defines.items[k].checked && ce_equal(defines.items[k].name,d->name)) { seen = true; break; }
+            if (seen) continue;
+            if (!first_item) fputc(',',out);
+            first_item = false;
+            fputs("{\"name\":",out); ce_json_string(out,d->name);
+            fprintf(out,",\"linkage\":\"%s\",\"file\":",d->external ? "external" : "internal");
+            ce_json_string(out,d->at->items[1]->text);
+            fprintf(out,",\"line\":%zu,\"unit\":",place_line(d->at));
+            ce_json_string(out,d->unit->items[1]->text);
+            fputs(",\"obligation\":",out);
+            ce_json_string(out,d->obligation ? d->obligation->items[1]->text : (CeText){0});
+            fputs(",\"callers\":[",out);
+            bool first_caller = true;
+            const Entry *linked = definition(&defines,d->name);
+            if (linked && !linked->checked && resolved) {
+                for (size_t k = 0; k < assumes.len; ++k) {
+                    if (!resolved[k] || !ce_equal(assumes.items[k].name,d->name)) continue;
+                    if (!first_caller) fputc(',',out);
+                    first_caller = false;
+                    fputs("{\"file\":",out); ce_json_string(out,assumes.items[k].at->items[1]->text);
+                    fprintf(out,",\"line\":%zu,\"obligation\":",place_line(assumes.items[k].at));
+                    ce_json_string(out,assumes.items[k].obligation ? assumes.items[k].obligation->items[1]->text : (CeText){0});
+                    fputs(",\"differs\":",out);
+                    if (differs && differs[k]) ce_json_cstr(out,differs[k]); else fputs("null",out);
+                    fputc('}',out);
+                }
+            }
+            fputs("]}",out);
+        }
+        fputs("],\"foreign\":[",out);
+        first_item = true;
+        for (size_t i = 0; i < assumes.len; ++i) {
+            const Entry *a = &assumes.items[i];
+            if ((resolved && resolved[i]) || definition(&defines,a->name)) continue;
+            bool seen = false;
+            for (size_t k = 0; k < i; ++k)
+                if (ce_equal(assumes.items[k].name,a->name)) { seen = true; break; }
+            if (seen) continue;
+            if (!first_item) fputc(',',out);
+            first_item = false;
+            fputs("{\"name\":",out); ce_json_string(out,a->name);
+            fputs(",\"sites\":[",out);
+            bool first_site = true;
+            for (size_t k = i; k < assumes.len; ++k) {
+                if (!ce_equal(assumes.items[k].name,a->name)) continue;
+                if (!first_site) fputc(',',out);
+                first_site = false;
+                fputs("{\"file\":",out); ce_json_string(out,assumes.items[k].at->items[1]->text);
+                fprintf(out,",\"line\":%zu,\"obligation\":",place_line(assumes.items[k].at));
+                ce_json_string(out,assumes.items[k].obligation ? assumes.items[k].obligation->items[1]->text : (CeText){0});
+                fputc('}',out);
+            }
+            fputs("]}",out);
+        }
+        fputs("],\"unannotated\":[",out);
+        for (size_t i = 0; i < nunannotated; ++i) {
+            if (i) fputc(',',out);
+            ce_json_cstr(out,unannotated[i]);
+        }
+        fputc(']',out);
+        if (!target_object) {
+            fputs(",\"diagnostics\":[",out);
+            if (own_diag_buf && own_diag_len) fwrite(own_diag_buf,1,own_diag_len,out);
+            fputs("]}\n",out);
+        } else {
+            fputc('}',out);
+        }
+    } else {
+        fprintf(out,"audit: %s (abi: %.*s)\n",name,(int)(abi.len ? abi.len : 4),
+                abi.len ? (const char *)abi.data : "none");
+        fprintf(out,"  summary: %zu checked units, %zu unannotated sources; %zu checked functions, "
+                    "%zu unchecked definitions, %zu foreign obligations; %zu cross-unit calls verified, "
+                    "%zu mismatches, %zu differing\n",
+                summary->units,nunannotated,checked_defs,summary->unchecked,summary->native,
+                summary->checked,summary->mismatches,summary->differing);
+        if (checked_defs) {
+            fprintf(out,"  checked functions (%zu):\n",checked_defs);
+            for (size_t i = 0; i < defines.len; ++i) {
+                const Entry *d = &defines.items[i];
+                if (!d->checked) continue;
+                fprintf(out,"    %-24.*s %-8s ",(int)d->name.len,(const char *)d->name.data,
+                        d->external ? "external" : "internal");
+                place_out(out,d->at); fputc('\n',out);
+            }
+        }
+        if (summary->unchecked) {
+            fprintf(out,"  unchecked definitions (%zu):\n",summary->unchecked);
+            for (size_t i = 0; i < defines.len; ++i) {
+                const Entry *d = &defines.items[i];
+                if (d->checked) continue;
+                bool seen = false;
+                for (size_t k = 0; k < i; ++k)
+                    if (!defines.items[k].checked && ce_equal(defines.items[k].name,d->name)) { seen = true; break; }
+                if (seen) continue;
+                fprintf(out,"    %-24.*s %-8s ",(int)d->name.len,(const char *)d->name.data,
+                        d->external ? "external" : "internal");
+                place_out(out,d->at); fputs("  ",out);
+                text_out(out,d->obligation ? d->obligation->items[1]->text : (CeText){0});
+                fputc('\n',out);
+            }
+        }
+        if (summary->native) {
+            fprintf(out,"  foreign obligations (%zu):\n",summary->native);
+            for (size_t i = 0; i < assumes.len; ++i) {
+                const Entry *a = &assumes.items[i];
+                if ((resolved && resolved[i]) || definition(&defines,a->name)) continue;
+                bool seen = false;
+                for (size_t k = 0; k < i; ++k)
+                    if (ce_equal(assumes.items[k].name,a->name)) { seen = true; break; }
+                if (seen) continue;
+                fprintf(out,"    %-24.*s ",(int)a->name.len,(const char *)a->name.data);
+                place_out(out,a->at); fputs("  ",out);
+                text_out(out,a->obligation ? a->obligation->items[1]->text : (CeText){0});
+                fputc('\n',out);
+            }
+        }
+        if (nunannotated) {
+            fprintf(out,"  unannotated sources (%zu):\n",nunannotated);
+            for (size_t i = 0; i < nunannotated; ++i) fprintf(out,"    %s\n",unannotated[i]);
+        }
+    }
+    free(own_diag_buf);
+    free(defines.items); free(assumes.items); free(units); free(resolved); free(differs);
+    return ok;
+}
+
 int ce_link_command(int argc, char **argv) {
     const char *obligations = NULL, *program = "program";
+    bool json = false;
     int i = 2;
     for (; i < argc; ++i) {
         if (!strcmp(argv[i],"--obligations") && i+1 < argc) obligations = argv[++i];
         else if (!strcmp(argv[i],"--program") && i+1 < argc) program = argv[++i];
+        else if (!strcmp(argv[i],"--json")) json = true;
         else if (!strcmp(argv[i],"--")) { ++i; break; }
         else if (argv[i][0] == '-') { i = argc; break; }
         else break;
     }
     if (i >= argc) {
-        fputs("usage: cesta link-check [--obligations FILE] [--program NAME] RECORD...\n",stderr);
+        fputs("usage: cesta link-check [--json] [--obligations FILE] [--program NAME] RECORD...\n",stderr);
         return 2;
     }
     CeArena arena = {0}; CeError error = {{0},0}; CeLinkSummary summary;
-    bool ok = ce_link_check(&arena,program,argv+i,(size_t)(argc-i),obligations,&summary,&error);
-    if (!ok) fprintf(stderr,"cesta link-check: %s\n",error.message);
-    else fprintf(stderr,"cesta link-check: %s: %zu units; %zu cross-unit calls meet checked definitions; "
-                 "%zu native and %zu unchecked functions remain obligations; %zu calls differ from their unchecked definitions\n",
-                 program,summary.units,summary.checked,summary.native,summary.unchecked,summary.differing);
+    bool ok;
+    if (json) {
+        char *buf = NULL; size_t len = 0; bool written = false;
+        FILE *stream = open_memstream(&buf,&len);
+        ok = stream != NULL &&
+             ce_link_check_json(&arena,program,argv+i,(size_t)(argc-i),obligations,stream,&written,&summary,&error);
+        if (stream) fclose(stream);
+        fputs("{\"format\":\"cesta.link-check.v1\",\"ok\":",stdout);
+        fputs(ok ? "true" : "false",stdout);
+        fputs(",\"program\":",stdout); ce_json_cstr(stdout,program);
+        fprintf(stdout,",\"summary\":{\"units\":%zu,\"checked_calls\":%zu,\"native\":%zu,\"unchecked\":%zu,\"mismatches\":%zu,\"differing\":%zu},\"diagnostics\":[",
+                summary.units,summary.checked,summary.native,summary.unchecked,summary.mismatches,summary.differing);
+        if (buf && len) fwrite(buf,1,len,stdout);
+        fputs("]}\n",stdout);
+        free(buf);
+    } else {
+        ok = ce_link_check(&arena,program,argv+i,(size_t)(argc-i),obligations,&summary,&error);
+        if (!ok) fprintf(stderr,"cesta link-check: %s\n",error.message);
+        else fprintf(stderr,"cesta link-check: %s: %zu units; %zu cross-unit calls meet checked definitions; "
+                     "%zu native and %zu unchecked functions remain obligations; %zu calls differ from their unchecked definitions\n",
+                     program,summary.units,summary.checked,summary.native,summary.unchecked,summary.differing);
+    }
     ce_arena_free(&arena);
     return ok ? 0 : 1;
 }

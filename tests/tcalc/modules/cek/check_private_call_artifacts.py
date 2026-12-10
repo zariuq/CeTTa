@@ -55,10 +55,10 @@ def reference_budget(mode, term, budget, swapped):
     return source_form(value, swapped), receipts, budget - len(history), status
 
 
-def proof_key(value):
+def proof_key(value, read_port=None):
     _, head, *children = value
     assert head.startswith("PcProof"), value
-    return [int(head.removeprefix("PcProof")), list(map(proof_key, children))]
+    return [int(head.removeprefix("PcProof")), list(map(read_port or proof_key, children))]
 
 
 def source_term(value, labels, depth):
@@ -80,6 +80,24 @@ def source_term(value, labels, depth):
     return ["@", labels[head], *(source_term(child, labels, depth) for child in children)]
 
 
+def scoped_proof(value, labels, depth):
+    marker, head, *children = value
+    assert marker == "@", value
+    if head == "PcBeta":
+        body, argument = children
+        mark, binder, opened = body
+        assert (mark, binder) == ("@", "PcBinder"), body
+        return [source_term(opened, labels, depth + 1), source_term(argument, labels, depth)]
+    if head == "PcBinder":
+        [body] = children
+        return ["lambda", scoped_proof(body, labels, depth + 1)]
+    if head == "PcPremise":
+        [reply] = children
+        return ["premise", scoped_proof(reply, labels, depth)]
+    return proof_key(value, lambda port: scoped_proof(port, labels, depth) if port[:2] == ["@", "PcPremise"]
+                     else source_term(port, labels, depth))
+
+
 def read_history(value, labels=None, depth=0):
     _, head, *children = value
     if head == "PcEnd":
@@ -91,11 +109,7 @@ def read_history(value, labels=None, depth=0):
         if labels is None:
             receipt = proof_key(proof)
         else:
-            marker, tag, body, argument = proof
-            assert (marker, tag) == ("@", "PcBeta"), proof
-            mark, binder, opened = body
-            assert (mark, binder) == ("@", "PcBinder"), body
-            receipt = [source_term(opened, labels, depth + 1), source_term(argument, labels, depth)]
+            receipt = scoped_proof(proof, labels, depth)
         return [receipt, *proofs], visits
     assert head == "PcVisit", value
     label, inside, rest = children
@@ -283,12 +297,12 @@ def verify(test, replies):
     return f"{len(cases)} queries and {count} ordered receipts"
 
 
-def installed_queries(tree, cetta, output, library, dialect, queries, query_after_close=False):
-    calls = [f'($_ (show-result (tcalc:word-run $program "Term" {json.dumps(subject)} {limit})))'
+def installed_queries(tree, cetta, output, library, dialect, queries, query_after_close=False, sort="Term"):
+    calls = [f'($_ (show-result (tcalc:word-run $program {json.dumps(sort)} {json.dumps(subject)} {limit})))'
              for subject, limit in queries]
     calls.append('($closed (tcalc:word-close $program))')
     if query_after_close:
-        calls += ['($after-close (tcalc:word-run $program "Term" "#0" (table 0)))',
+        calls += [f'($after-close (tcalc:word-run $program {json.dumps(sort)} "#0" (table 0)))',
                   '($_ (show-result $after-close))']
     bindings = "\n          ".join(calls)
     forms = f'''!(import! &self {json.dumps(str(tree / "lib/tcalc_gslt_private_calls.metta"))})

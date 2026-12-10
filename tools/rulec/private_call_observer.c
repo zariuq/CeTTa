@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "native/source_compiler_provider_v1.h"
+#include "native/source_execution_provider_v1.h"
 #include "compiled.h"
 #include "src/utf8.h"
 
@@ -21,10 +22,20 @@ typedef struct {
     uint8_t arity;
     uint32_t sort;
     const Field *fields;
+    const char *const *ports;
+    size_t port_offset;
 } Constructor;
 
 /* The authoring plan supplies tag macros and the complete sort inventory. */
 #include "wire.h"
+
+#ifndef PC_RETAINED_MUST
+#define PC_RETAINED_MUST 0
+#endif
+#ifndef PC_RETAINED_ORDERED
+#define PC_RETAINED_ORDERED 0
+#endif
+#define PC_RETAINED_CALLS (PC_RETAINED_MUST || PC_RETAINED_ORDERED)
 
 #ifdef PC_ROOT_JOURNAL
 _Thread_local PcRootJournal *pc_root_journal;
@@ -33,10 +44,23 @@ _Thread_local PcRootJournal *pc_root_journal;
 _Thread_local PcScheduleJournal *pc_schedule_journal;
 #endif
 
+#if PC_RETAINED_CALLS
+typedef struct {
+    TbCallRun run;
+    TbCallRun *parent;
+    TbTerm subject;
+    TbCallRunStatus status;
+    bool driving;
+} ClosedProbe;
+#endif
+
 typedef struct {
     pc_Ctx *ctx;
 #if PC_LAZY_OBSERVER
     TbMap waiting;
+#endif
+#if PC_RETAINED_CALLS
+    ClosedProbe *probe;
 #endif
 } Observation;
 
@@ -348,8 +372,52 @@ static bool natural_before(void *data, TbTerm a, TbTerm b) {
 }
 #endif
 
+#if PC_RETAINED_CALLS
+static bool retained_closed_miss(Observation *observation, TbTerm subject) {
+    pc_Ctx *ctx = observation->ctx;
+    ClosedProbe *probe = observation->probe;
+    if (probe->driving || (probe->run.root && probe->subject != subject)) {
+        /* A different request cannot consume the suspended child's reply. */
+        probe->status = TB_CALL_RUN_INVALID;
+        ctx->S.exhausted = true;
+        return false;
+    }
+    TbCallTable *parent = ctx->calls;
+    ctx->calls = NULL;
+    bool empty = false;
+    if (!probe->run.owner) probe->status = tb_call_run_borrow_reads(&probe->run, probe->parent);
+    if (probe->status == TB_CALL_RUN_DONE || probe->status == TB_CALL_RUN_PENDING) {
+        bool started = probe->run.root || pc_start_ask_guest_step(ctx, &probe->run, subject);
+        if (!started) probe->status = probe->run.failure ? probe->run.failure : TB_CALL_RUN_INVALID;
+    }
+    if (probe->status == TB_CALL_RUN_DONE || probe->status == TB_CALL_RUN_PENDING) {
+        probe->subject = subject;
+        probe->driving = true;
+        TbCallRunStatus next = pc_advance(ctx, &probe->run);
+        probe->driving = false;
+        if (probe->status != TB_CALL_RUN_INVALID) probe->status = next;
+        if (probe->status == TB_CALL_RUN_DONE) {
+            TbList replies;
+            probe->status = tb_call_run_take_answers(&probe->run, &replies);
+            empty = probe->status == TB_CALL_RUN_DONE && !replies.len;
+            tb_list_free(&replies);
+            probe->subject = TB_NONE;
+        }
+    }
+    ctx->calls = parent;
+    /* A negative guard may use only a closed child. Force the generated
+     * parent to suspend on an unfinished or failed child. The owner reads
+     * the child's status before classifying this cut. */
+    if (probe->status != TB_CALL_RUN_DONE) ctx->S.exhausted = true;
+    return empty;
+}
+#endif
+
 static bool closed_miss(void *data, TbTerm subject) {
     Observation *observation = data;
+#if PC_RETAINED_CALLS
+    if (observation->probe) return retained_closed_miss(observation, subject);
+#endif
     pc_Ctx *ctx = observation->ctx;
     TbCallTable *parent = ctx->calls;
     ctx->calls = NULL;
@@ -380,7 +448,17 @@ typedef struct {
     TbTerm *proofs;
 } RankedReply;
 
-typedef enum { HISTORY_INVALID, HISTORY_EMPTY, HISTORY_ROOT, HISTORY_VISIT, HISTORY_BINDER } HistoryKind;
+typedef enum { HISTORY_INVALID, HISTORY_EMPTY, HISTORY_ROOT, HISTORY_VISIT, HISTORY_BINDER, HISTORY_PROOF } HistoryKind;
+
+typedef struct {
+    TbTerm left, right;
+    uint8_t next;
+} ProofComparison;
+
+typedef struct {
+    const TbStore *store;
+    ProofComparison *stack;
+} ReplyOrder;
 
 static const char *symbol(const TbStore *store, TbTerm term) {
     if (!TB_IS_SYM(term) || TB_SYM_VAL(term) >= store->syms.len) return "";
@@ -389,12 +467,12 @@ static const char *symbol(const TbStore *store, TbTerm term) {
 
 static const char *term_label(const TbStore *store, TbTerm term) {
     if (!TB_IS_NODE(term)) return symbol(store, term);
+    if (term >= store->nnodes) return "";
     uint16_t tag = store->nodes[term].tag;
     return tag < sizeof(labels) / sizeof(*labels) && labels[tag] ? labels[tag] : "";
 }
 
-static bool proof_ordinal(const TbStore *store, TbTerm term, uint64_t *ordinal) {
-    const char *label = term_label(store, term);
+static bool proof_ordinal(const char *label, uint64_t *ordinal) {
     if (!strcmp(label, "PcBeta")) {
         *ordinal = 0;
         return true;
@@ -402,25 +480,69 @@ static bool proof_ordinal(const TbStore *store, TbTerm term, uint64_t *ordinal) 
     return !strncmp(label, "PcProof", 7) && natural(label + 7, strlen(label + 7), ordinal);
 }
 
-/* A first-order proof key consists of its source rule ordinal and the
- * ordered keys of its premises. Equal keys share their interned node. */
-static int compare_proofs(const TbStore *store, TbTerm left, TbTerm right) {
-    while (left != right) {
-        uint64_t a = 0, b = 0;
-        proof_ordinal(store, left, &a);
-        proof_ordinal(store, right, &b);
-        if (a != b) return a < b ? -1 : 1;
-        if (!TB_IS_NODE(left) || !TB_IS_NODE(right) || !strcmp(term_label(store, left), "PcBeta")) break;
-        const TbNode *ln = &store->nodes[left], *rn = &store->nodes[right];
-        if (ln->arity != rn->arity) return ln->arity < rn->arity ? -1 : 1;
-        const TbTerm *lc = tb_kids(store, ln), *rc = tb_kids(store, rn);
-        uint32_t field = 0;
-        while (field < ln->arity && lc[field] == rc[field]) ++field;
-        if (field == ln->arity) break;
-        left = lc[field];
-        right = rc[field];
-    }
+static int proof_shape_order(const char *left, uint8_t left_arity, const char *right, uint8_t right_arity) {
+    uint64_t a = 0, b = 0;
+    bool left_beta = !strcmp(left, "PcBeta"), right_beta = !strcmp(right, "PcBeta");
+    (void)proof_ordinal(left, &a);
+    (void)proof_ordinal(right, &b);
+    if (a != b) return a < b ? -1 : 1;
+    /* Beta has an empty list in the source key, while a rule key begins
+     * with its premise count even when the rule has no premises. */
+    if (left_beta != right_beta) return left_beta ? -1 : 1;
+    if (!left_beta && left_arity != right_arity) return left_arity < right_arity ? -1 : 1;
     return 0;
+}
+
+static inline uint8_t premise_count(const TbStore *store, TbTerm proof) {
+    if (!TB_IS_NODE(proof)) return 0u;
+    uint16_t tag = store->nodes[proof].tag;
+    return tag < sizeof(proof_premises) ? proof_premises[tag] : 0u;
+}
+
+/* A scoped premise carries its evidence under its local binders. The
+ * capture fields that precede these ports do not choose an occurrence. */
+static inline TbTerm proof_premise(const TbStore *store, TbTerm proof, uint8_t index) {
+    TbTerm child = tb_kid(store, proof, store->nodes[proof].arity - premise_count(store, proof) + index);
+#if PC_SCOPED_INPUT
+#ifdef pc_TAG_PcPremise_1
+    if (!TB_IS_NODE(child) || child >= store->nnodes ||
+        !tb_has_tag_arity(store, child, pc_TAG_PcPremise_1, 1u)) return TB_NONE;
+    child = tb_kid(store, child, 0u);
+    while (TB_IS_NODE(child) && child < store->nnodes && tb_has_tag_arity(store, child, TB_TAG_LAM, 1u))
+        child = tb_kid(store, child, 0u);
+#else
+    return TB_NONE;
+#endif
+#endif
+    return child;
+}
+
+/* A premise can have an equal order key with different payload, so
+ * retain the remaining sibling comparisons. */
+static int compare_proofs(const ReplyOrder *order, TbTerm left, TbTerm right) {
+    const TbStore *store = order->store;
+    uint32_t level = 0;
+    for (;;) {
+        if (left != right) {
+            uint8_t arity = premise_count(store, left);
+            uint8_t other = premise_count(store, right);
+            const char *left_label = term_label(store, left);
+            int different = proof_shape_order(left_label, arity, term_label(store, right), other);
+            if (different) return different;
+            if (arity) {
+                order->stack[level++] = (ProofComparison){left, right, 1u};
+                left = proof_premise(store, left, 0u);
+                right = proof_premise(store, right, 0u);
+                continue;
+            }
+        }
+        while (level && order->stack[level-1u].next == premise_count(store, order->stack[level-1u].left)) --level;
+        if (!level) return 0;
+        ProofComparison *frame = &order->stack[level-1u];
+        uint8_t field = frame->next++;
+        left = proof_premise(store, frame->left, field);
+        right = proof_premise(store, frame->right, field);
+    }
 }
 
 static int compare_replies(const void *left, const void *right, void *data) {
@@ -440,25 +562,46 @@ static HistoryKind history_kind(const TbStore *store, const HistoryKind *kinds, 
     return !strcmp(symbol(store, term), "PcEnd") ? HISTORY_EMPTY : HISTORY_INVALID;
 }
 
+static bool valid_history(HistoryKind kind) {
+    return kind != HISTORY_INVALID && kind != HISTORY_PROOF;
+}
+
+static bool valid_proof(const TbStore *store, const HistoryKind *kinds, TbTerm term) {
+    if (TB_IS_NODE(term)) return history_kind(store, kinds, term) == HISTORY_PROOF;
+    uint64_t ordinal;
+    const char *label = symbol(store, term);
+    return strncmp(label, "PcProof", 7u) == 0 && proof_ordinal(label, &ordinal);
+}
+
 /* Mark empty administrative subhistories once, in allocation order. An
  * edge to an empty shared subgraph contributes no guest occurrence. */
-static void index_histories(const TbStore *store, HistoryKind *kinds) {
-    for (TbTerm id = 1u; id < store->nnodes; ++id) {
+static void index_histories_from(const TbStore *store, HistoryKind *kinds, TbTerm first) {
+    for (TbTerm id = first; id < store->nnodes; ++id) {
         const TbNode *node = &store->nodes[id];
         const TbTerm *children = tb_kids(store, node);
         const char *label = term_label(store, id);
+        uint64_t ordinal;
         if (!strcmp(label, "PcRoot") && node->arity == 2) {
-            uint64_t ordinal;
-            if (proof_ordinal(store, children[0], &ordinal) &&
-                history_kind(store, kinds, children[1]) != HISTORY_INVALID) kinds[id] = HISTORY_ROOT;
+            if (valid_proof(store, kinds, children[0]) &&
+                valid_history(history_kind(store, kinds, children[1]))) kinds[id] = HISTORY_ROOT;
         } else if (!strcmp(label, "PcVisit") && node->arity == 3) {
             HistoryKind first = history_kind(store, kinds, children[1]);
             HistoryKind rest = history_kind(store, kinds, children[2]);
-            if (first != HISTORY_INVALID && rest != HISTORY_INVALID)
+            if (valid_history(first) && valid_history(rest))
                 kinds[id] = first == HISTORY_EMPTY && rest == HISTORY_EMPTY ? HISTORY_EMPTY : HISTORY_VISIT;
         } else if (node->tag == TB_TAG_LAM && node->arity == 1) {
             HistoryKind inner = history_kind(store, kinds, children[0]);
-            if (inner != HISTORY_INVALID) kinds[id] = inner == HISTORY_EMPTY ? HISTORY_EMPTY : HISTORY_BINDER;
+            if (valid_history(inner)) kinds[id] = inner == HISTORY_EMPTY ? HISTORY_EMPTY : HISTORY_BINDER;
+        } else if (proof_ordinal(label, &ordinal)) {
+            bool valid = true;
+            if (!strcmp(label, "PcBeta")) valid = node->arity == 2u;
+            else {
+                uint8_t count = premise_count(store, id);
+                valid = count <= node->arity;
+                for (uint8_t i = 0; i < count && valid; ++i)
+                    valid = valid_proof(store, kinds, proof_premise(store, id, i));
+            }
+            if (valid) kinds[id] = HISTORY_PROOF;
         }
     }
 }
@@ -471,7 +614,7 @@ static bool read_proofs(const TbStore *store, const HistoryKind *kinds, TbTerm h
     while (pending) {
         TbTerm here = stack[--pending];
         HistoryKind kind = history_kind(store, kinds, here);
-        if (kind == HISTORY_INVALID) return false;
+        if (!valid_history(kind)) return false;
         if (kind == HISTORY_EMPTY) continue;
         const TbTerm *children = tb_kids(store, &store->nodes[here]);
         if (kind == HISTORY_ROOT) {
@@ -490,50 +633,89 @@ static bool read_proofs(const TbStore *store, const HistoryKind *kinds, TbTerm h
 
 /* The old certified prefix survives an incomplete wave. A completed wave
  * contains every lower-depth answer as well as the new layer. */
-static bool order_wave(TbStore *store, TbList *wave, uint32_t depth, uint64_t quota, bool *more) {
+typedef enum { WAVE_ORDERED, WAVE_UNAVAILABLE, WAVE_INVALID } WaveStatus;
+
+static inline WaveStatus order_wave(TbStore *store, TbList *wave, uint32_t depth, uint64_t quota,
+                                    const TbList *prior, bool *more) {
     *more = false;
-    if (!wave->len) return true;
+    if (!wave->len) return prior && prior->len ? WAVE_INVALID : WAVE_ORDERED;
+    size_t scratch = store->nnodes;
+    if (scratch >= SIZE_MAX / sizeof(TbTerm) || scratch > SIZE_MAX / sizeof(ProofComparison)) return WAVE_UNAVAILABLE;
     RankedReply *ranks = calloc(wave->len, sizeof(*ranks));
     HistoryKind *kinds = calloc(store->nnodes, sizeof(*kinds));
-    size_t scratch = (size_t)store->nnodes + 1u;
-    TbTerm *stack = malloc(scratch * sizeof(*stack));
+    TbTerm *stack = malloc((scratch + 1u) * sizeof(*stack));
+    ReplyOrder order = {.store = store};
     uint32_t used = 0;
-    bool ok = false;
+    WaveStatus status = WAVE_UNAVAILABLE;
     if (!ranks || !kinds || !stack) goto done;
-    index_histories(store, kinds);
+    status = WAVE_INVALID;
+    index_histories_from(store, kinds, 1u);
     for (uint32_t i = 0; i < wave->len; ++i) {
         TbTerm reply = wave->items[i];
         if (!tb_has_results(store, reply, 4)) goto done;
         TbTerm fuel = tb_result_field(store, reply, 4, 2);
         if (!TB_IS_INT(fuel) || TB_INT_VAL(fuel) > depth) goto done;
-        const char *status = symbol(store, tb_result_field(store, reply, 4, 3));
-        if (!strcmp(status, "PcPending")) {
+        const char *outcome = symbol(store, tb_result_field(store, reply, 4, 3));
+        if (!strcmp(outcome, "PcPending")) {
             if (TB_INT_VAL(fuel)) goto done;
             *more = true;
             continue;
         }
-        if (strcmp(status, "PcDone")) goto done;
+        if (strcmp(outcome, "PcDone")) goto done;
         RankedReply *rank = &ranks[used++];
         rank->reply = reply;
         rank->depth = depth - TB_INT_VAL(fuel);
         if (rank->depth) {
             rank->proofs = calloc(rank->depth, sizeof(*rank->proofs));
-            if (!rank->proofs) goto done;
+            if (!rank->proofs) {
+                status = WAVE_UNAVAILABLE;
+                goto done;
+            }
         }
         if (!read_proofs(store, kinds, tb_result_field(store, reply, 4, 1), rank->proofs, rank->depth, stack)) goto done;
     }
-    qsort_r(ranks, used, sizeof(*ranks), compare_replies, store);
-    for (uint32_t i = 1; i < used; ++i)
-        if (!compare_replies(&ranks[i - 1], &ranks[i], store)) goto done;
-    wave->len = quota < used ? (uint32_t)quota : used;
+    if (used > 1u) {
+        order.stack = malloc(scratch * sizeof(*order.stack));
+        if (!order.stack) {
+            status = WAVE_UNAVAILABLE;
+            goto done;
+        }
+        qsort_r(ranks, used, sizeof(*ranks), compare_replies, &order);
+        for (uint32_t i = 1; i < used; ++i)
+            if (!compare_replies(&ranks[i - 1], &ranks[i], &order)) goto done;
+    }
+    uint32_t count = quota < used ? (uint32_t)quota : used;
+    if (prior) {
+        if (prior->len > count) goto done;
+        for (uint32_t i = 0; i < prior->len; ++i) {
+            TbTerm old = prior->items[i], reply = ranks[i].reply;
+            if (tb_result_field(store, old, 4, 0) != tb_result_field(store, reply, 4, 0)) goto done;
+            TbTerm history = tb_result_field(store, old, 4, 1);
+            if (history == tb_result_field(store, reply, 4, 1)) continue;
+            /* Budget fields can change, and history wrappers may group
+             * the same chronological proof uses in a different way. */
+            uint32_t visits = ranks[i].depth;
+            TbTerm *earlier = visits ? calloc(visits, sizeof(*earlier)) : NULL;
+            if (visits && !earlier) {
+                status = WAVE_UNAVAILABLE;
+                goto done;
+            }
+            bool same = read_proofs(store, kinds, history, earlier, visits, stack) &&
+                (!visits || !memcmp(earlier, ranks[i].proofs, visits * sizeof(*earlier)));
+            free(earlier);
+            if (!same) goto done;
+        }
+    }
+    wave->len = count;
     for (uint32_t i = 0; i < wave->len; ++i) wave->items[i] = ranks[i].reply;
-    ok = true;
+    status = WAVE_ORDERED;
 done:
     if (ranks) for (uint32_t i = 0; i < used; ++i) free(ranks[i].proofs);
+    free(order.stack);
     free(stack);
     free(kinds);
     free(ranks);
-    return ok;
+    return status;
 }
 
 static bool query_ordered(pc_Ctx *ctx, TbTerm sort, TbTerm subject, uint64_t allowance, uint64_t quota,
@@ -560,7 +742,7 @@ static bool query_ordered(pc_Ctx *ctx, TbTerm sort, TbTerm subject, uint64_t all
             checkpoint->recorded = true;
         }
         bool more;
-        if (!order_wave(&ctx->S, &wave, depth, quota, &more)) {
+        if (order_wave(&ctx->S, &wave, depth, quota, NULL, &more) != WAVE_ORDERED) {
             tb_list_free(&wave);
             return false;
         }
@@ -731,172 +913,6 @@ static bool root_decision(pc_Ctx *ctx, TbTerm sort, TbTerm subject, bool *value,
 }
 #endif
 
-#if PC_CALL_SUMMARY || PC_ROOT_ONLY
-static TbTerm graph_entry(pc_Ctx *ctx, TbTerm sort, TbTerm subject) {
-#if PC_CALL_SUMMARY
-    TbList keys = pc_fn_ask_must_seed(ctx, sort, subject);
-    TbTerm entry = !ctx->S.exhausted && keys.len == 1 ? keys.items[0] : TB_NONE;
-    tb_list_free(&keys);
-    return entry;
-#else
-    (void)ctx;
-    (void)sort;
-    return subject;
-#endif
-}
-
-static bool graph_menu(pc_Ctx *ctx, TbTerm sort, TbTerm here, bool *value, TbList *next) {
-#if PC_CALL_SUMMARY
-    (void)sort;
-#if PC_LINKS_TAKES_DEPTH
-    *next = pc_fn_ask_must_links(ctx, TB_INT(0), here);
-#else
-    *next = pc_fn_ask_must_links(ctx, here);
-#endif
-    *value = false;
-    uint32_t count = 0;
-    for (uint32_t i = 0; !ctx->S.exhausted && i < next->len; ++i) {
-        TbTerm reply = next->items[i];
-        if (!tb_has_results(&ctx->S, reply, 2)) return false;
-        TbTerm directive = tb_result_field(&ctx->S, reply, 2, 0);
-        TbTerm item = tb_result_field(&ctx->S, reply, 2, 1);
-        if (item == TB_NONE || !TB_IS_SYM(directive) || TB_SYM_VAL(directive) >= ctx->S.syms.len) return false;
-        const char *kind = ctx->S.syms.names[TB_SYM_VAL(directive)];
-        if (!strcmp(kind, "PcAccept")) *value = true;
-        else if (!strcmp(kind, "PcNeed")) next->items[count++] = item;
-        else return false;
-    }
-    next->len = count;
-    return !ctx->S.exhausted && !(*value && count);
-#else
-    bool step;
-    if (!root_decision(ctx, sort, here, value, &step)) return false;
-    if (!step) return true;
-    *next = pc_fn_ask_guest_step(ctx, here);
-    for (uint32_t i = 0; !ctx->S.exhausted && i < next->len; ++i) {
-        TbTerm reply = next->items[i];
-        if (!tb_has_results(&ctx->S, reply, 2)) return false;
-        next->items[i] = tb_result_field(&ctx->S, reply, 2, 0);
-        if (next->items[i] == TB_NONE) return false;
-    }
-    return !ctx->S.exhausted && next->len;
-#endif
-}
-
-typedef struct {
-    uint8_t *relative;
-    uint32_t capacity;
-    uint32_t next;
-} GraphScopes;
-
-#if PC_CALL_SUMMARY && PC_SCOPED_INPUT && defined(pc_TAG_PcCallScope_1) && defined(pc_TAG_PcCallOpen_3)
-/* External offsets are relative to the envelope even when the term has
- * no dangling bound index. Record them in allocation order on demand. */
-static bool graph_has_relative_name(const TbStore *store, GraphScopes *scopes, TbTerm term) {
-    if (!TB_IS_NODE(term)) return false;
-    if (term >= store->nnodes) return true;
-    if (term >= scopes->capacity) {
-        uint8_t *grown = realloc(scopes->relative, store->node_cap);
-        if (!grown) return true; /* Keep the existing key if the cache cannot grow. */
-        scopes->relative = grown;
-        scopes->capacity = store->node_cap;
-    }
-    if (!scopes->next) scopes->next = 1u;
-    for (; scopes->next <= term; ++scopes->next) {
-        uint32_t index = scopes->next;
-        const TbNode *node = &store->nodes[index];
-        bool relative = node->tag == pc_TAG_PcAmbient_1;
-        const TbTerm *children = tb_kids(store, node);
-        for (uint8_t i = 0; i < node->arity && !relative; ++i) {
-            TbTerm child = children[i];
-            if (TB_IS_NODE(child))
-                relative = !child || child >= index || scopes->relative[child];
-        }
-        scopes->relative[index] = relative;
-    }
-    return scopes->relative[term];
-}
-#endif
-
-/* The public must graph observes a call and its future. Drop unused
- * outer binders here. Internal replies still carry their abstractions
- * to the private return that rebuilds the caller. */
-static TbTerm graph_key(pc_Ctx *ctx, GraphScopes *scopes, TbTerm key) {
-#if PC_CALL_SUMMARY && PC_SCOPED_INPUT && defined(pc_TAG_PcCallScope_1) && defined(pc_TAG_PcCallOpen_3)
-    TbStore *store = &ctx->S;
-    while (tb_has_tag_arity(store, key, pc_TAG_PcCallScope_1, 1u)) {
-        TbTerm binder = tb_kid(store, key, 0u);
-        if (!tb_has_tag_arity(store, binder, TB_TAG_LAM, 1u)) return key;
-        TbTerm inner = tb_kid(store, binder, 0u);
-        if (!tb_is_closed(store, inner) || graph_has_relative_name(store, scopes, inner)) return key;
-        key = inner;
-    }
-    if (tb_has_tag_arity(store, key, pc_TAG_PcCallOpen_3, 3u)) {
-        TbTerm binder = tb_kid(store, key, 2u);
-        if (!tb_has_tag_arity(store, binder, TB_TAG_LAM, 1u)) return key;
-        TbTerm body = tb_kid(store, binder, 0u);
-        if (tb_is_closed(store, body) && !graph_has_relative_name(store, scopes, body))
-            return tb_mk3(store, pc_TAG_PcCallEntry_3, tb_kid(store, key, 0u), tb_kid(store, key, 1u), body);
-    }
-#else
-    (void)ctx;
-    (void)scopes;
-#endif
-    return key;
-}
-
-static bool write_call_graph(FILE *out, pc_Ctx *ctx, TbTerm sort, TbTerm subject) {
-    TbTerm origin = graph_entry(ctx, sort, subject);
-    if (origin == TB_NONE) return false;
-    TbList vertices = {0};
-    GraphScopes scopes = {0};
-    bool *reachable = NULL;
-    bool complete = false;
-    tb_list_add(&vertices, origin);
-    fprintf(out, "[\"closed\",%" PRIu32 ",[", origin);
-    for (uint32_t i = 0; i < vertices.len; ++i) {
-        TbTerm here = vertices.items[i];
-        if (i) fputc(',', out);
-        fprintf(out, "[%" PRIu32 ",", here);
-        if (TB_IS_SYM(here) && TB_SYM_VAL(here) < ctx->S.syms.len)
-            write_string(out, ctx->S.syms.names[TB_SYM_VAL(here)]);
-        else if (TB_IS_NODE(here) && here < ctx->S.nnodes)
-            fprintf(out, "%" PRIu32, here);
-        else goto done;
-        bool value;
-        TbList links = {0};
-        bool closed = graph_menu(ctx, sort, here, &value, &links);
-        if (closed) {
-            fprintf(out, ",%s,[", value ? "true" : "false");
-            for (uint32_t j = 0; j < links.len; ++j) {
-                TbTerm next = graph_key(ctx, &scopes, links.items[j]);
-                tb_list_add(&vertices, next);
-                if (j) fputc(',', out);
-                fprintf(out, "%" PRIu32, next);
-            }
-        }
-        tb_list_free(&links);
-        if (!closed) goto done;
-        fputs("]]", out);
-    }
-    fputs("],", out);
-    reachable = calloc(ctx->S.nnodes, sizeof(*reachable));
-    if (!reachable) goto done;
-    for (uint32_t i = 0; i < vertices.len; ++i) {
-        TbTerm term = vertices.items[i];
-        if (TB_IS_NODE(term)) reachable[term] = true;
-    }
-    if (!write_dag(out, &ctx->S, reachable, false)) goto done;
-    fprintf(out, ",%" PRIu64 "]", ctx->S.work_used);
-    complete = !ferror(out);
-done:
-    free(scopes.relative);
-    free(reachable);
-    tb_list_free(&vertices);
-    return complete;
-}
-#endif
-
 static bool write_report(FILE *out, const TbStore *store, const TbList *answers,
                          uint64_t allowance, unsigned arity, bool budgeted, const char *status,
                          const AnswerCheckpoint *checkpoint) {
@@ -939,6 +955,22 @@ static int literal_report(const char *report, char **response, size_t *size) {
     *size = strlen(*response);
     return 1;
 }
+
+#if PC_RETAINED_CALLS
+#include "private_call_retained.inc"
+#endif
+
+#if PC_CALL_SUMMARY || PC_ROOT_ONLY
+#include "private_call_graph.inc"
+#endif
+
+#if PC_RETAINED_ORDERED
+#include "private_call_ordered.inc"
+#endif
+
+#if PC_RETAINED_CALLS
+#include "private_call_execution.inc"
+#endif
 
 #if defined(PC_ROOT_JOURNAL) || defined(PC_SCHEDULE_JOURNAL)
 static bool write_root_reply(FILE *out, const TbStore *store, TbTerm answer, bool *reachable) {
@@ -1348,27 +1380,16 @@ static int observe(const char *operation, const char *const *args,
     TbTerm at_sort = tb_sym_intern(&ctx.S, sort_name);
 #if PC_ROOT_ONLY || PC_CALL_SUMMARY
     if (must) {
-        if (!allowance) {
-            observation_free(&observation);
-            return literal_report("[\"pending\",0]", response, size);
-        }
-        *response = NULL;
-        *size = 0;
-        FILE *graph = open_memstream(response, size);
-        bool complete = graph && write_call_graph(graph, &ctx, at_sort, subject);
-        if (graph && fclose(graph)) complete = false;
-        bool cut = ctx.S.exhausted;
+        int observed = observe_call_graph(&ctx, at_sort, subject, realloc, response, size);
         observation_free(&observation);
-        if (complete) return 1;
-        free(*response);
-        *response = NULL;
-        *size = 0;
-        if (cut) {
-            char pending[64];
-            snprintf(pending, sizeof pending, "[\"pending\",%" PRIu64 "]", allowance);
-            return literal_report(pending, response, size);
-        }
-        return literal_report("[\"refused\",\"the native call graph could not be completed\"]", response, size);
+        return observed;
+    }
+#endif
+#if PC_WORD_FRONTIER
+    if (ordered && !record_checkpoint) {
+        int observed = observe_word_frontier(&observation, at_sort, subject, allowance, quota, response, size);
+        observation_free(&observation);
+        return observed;
     }
 #endif
     TbList answers = {0};

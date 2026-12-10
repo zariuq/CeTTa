@@ -579,7 +579,10 @@ static int run_slices(Runner *runner, TbList *results, uint64_t allowance, uint6
             status = outcome == TB_CALL_RUN_PENDING ? 3 : 4;
             break;
         }
-        results[i] = tb_call_run_answers(&run);
+        if (tb_call_run_readback(&run, &results[i]) != TB_CALL_RUN_DONE) {
+            status = 4;
+            break;
+        }
     }
     tb_call_run_free(&run);
     ctx->S.work_used = status == 3 && spent && spent != UINT64_MAX ? spent + 1u : spent;
@@ -644,11 +647,20 @@ int main(int argc, char **argv) {
 #endif
     }
     runner.kernel.host_ud = &runner;
+#if DL_HAS_NATIVE_MATCH && defined(DL_RETAINED_CALLS)
+    dl_bind_read_dl_match(&runner.kernel, tb_pinned_read_stamp);
+#endif
 #if DL_HAS_INPUTS
     runner.kernel.rel_dl_fetch = fetch;
+#if defined(DL_RETAINED_CALLS)
+    dl_bind_read_dl_fetch(&runner.kernel, tb_pinned_read_stamp);
+#endif
 #endif
 #if DL_HAS_ORDER
     runner.kernel.rel_dl_order = order;
+#if defined(DL_RETAINED_CALLS)
+    dl_bind_read_dl_order(&runner.kernel, tb_pinned_read_stamp);
+#endif
 #endif
     double loaded = now();
 #if defined(DL_RETAINED_CALLS)

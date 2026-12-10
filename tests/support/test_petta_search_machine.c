@@ -14381,9 +14381,10 @@ static bool source_segment_activation_admitted(void *context, Space *space,
         SymbolId head, CettaExprLen arity) {
     (void)context;
     bool defined = false, dynamic = false;
+    SpaceTheoryView theory = space_theory_view_borrow(space);
     return space_query_static_effect_for_head(space, head, &defined, &dynamic) ==
         CETTA_GSLT_QUERY_EFFECT_PURE && defined && !dynamic &&
-        space_head_call_untyped(space, head, arity);
+        space_theory_view_head_call_untyped(&theory, head, arity);
 }
 
 static bool source_segment_bind_wake(void *context, Arena *arena,

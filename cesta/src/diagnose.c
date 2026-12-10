@@ -174,6 +174,138 @@ static bool route_unit(CeText line, const CeRouteUnit *unit, const CeRouteStyle 
     return false;
 }
 
+void ce_json_string(FILE *out, CeText text) {
+    fputc('"',out);
+    for (size_t i = 0; i < text.len; ++i) {
+        unsigned char c = text.data[i];
+        if (c == '"') fputs("\\\"",out);
+        else if (c == '\\') fputs("\\\\",out);
+        else if (c == '\b') fputs("\\b",out);
+        else if (c == '\f') fputs("\\f",out);
+        else if (c == '\n') fputs("\\n",out);
+        else if (c == '\r') fputs("\\r",out);
+        else if (c == '\t') fputs("\\t",out);
+        else if (c < 0x20 || c == 0x7f) fprintf(out,"\\u%04x",(unsigned)c);
+        else fputc(c,out);
+    }
+    fputc('"',out);
+}
+
+void ce_json_cstr(FILE *out, const char *text) {
+    if (!text) { fputs("null",out); return; }
+    ce_json_string(out,(CeText){(unsigned char *)text,strlen(text)});
+}
+
+void ce_diagnostic_write_json(FILE *out, const CeDiagnostic *d) {
+    fputs("{\"severity\":",out);
+    ce_json_cstr(out,d->severity && d->severity[0] ? d->severity : "error");
+    fputs(",\"kind\":",out);
+    ce_json_cstr(out,d->kind && d->kind[0] ? d->kind : "error");
+    if (d->file[0]) { fputs(",\"file\":",out); ce_json_cstr(out,d->file); }
+    if (d->line) fprintf(out,",\"line\":%zu",d->line);
+    if (d->column) fprintf(out,",\"column\":%zu",d->column);
+    if (d->function[0]) { fputs(",\"function\":",out); ce_json_cstr(out,d->function); }
+    if (d->symbol[0]) { fputs(",\"symbol\":",out); ce_json_cstr(out,d->symbol); }
+    if (d->permission) { fputs(",\"permission\":",out); ce_json_cstr(out,d->permission); }
+    if (d->held_permission) { fputs(",\"held_permission\":",out); ce_json_cstr(out,d->held_permission); }
+    if (d->has_loan) fprintf(out,",\"loan\":%zu",d->loan);
+    if (d->has_range)
+        fprintf(out,",\"range\":{\"root\":%zu,\"first\":%llu,\"count\":%llu}",
+                d->range_root,d->range_first,d->range_count);
+    if (d->has_conflict) {
+        fprintf(out,",\"conflict\":{\"loan\":%zu",d->conflict_loan);
+        if (d->conflict_permission) { fputs(",\"permission\":",out); ce_json_cstr(out,d->conflict_permission); }
+        if (d->conflict_file[0]) { fputs(",\"file\":",out); ce_json_cstr(out,d->conflict_file); }
+        if (d->conflict_line) fprintf(out,",\"line\":%zu",d->conflict_line);
+        fprintf(out,",\"range\":{\"root\":%zu,\"first\":%llu,\"count\":%llu}}",
+                d->conflict_range_root,d->conflict_range_first,d->conflict_range_count);
+    }
+    if (d->has_region) fprintf(out,",\"region\":%zu",d->region);
+    fputs(",\"message\":",out);
+    ce_json_cstr(out,d->message);
+    fputc('}',out);
+}
+
+static bool route_unit_json(CeText line, const CeRouteUnit *unit, FILE *out) {
+    size_t identity_length = strlen(unit->identity), generated_length = strlen(unit->generated);
+    bool authored = starts(line,0,unit->identity,identity_length) && starts(line,identity_length,":",1);
+    bool generated = !authored && starts(line,0,unit->generated,generated_length) &&
+                     starts(line,generated_length,":",1);
+    if (!authored && !generated) return false;
+    size_t at = (authored ? identity_length : generated_length)+1, position = 0, column = 0;
+    if (!number(line,&at,&position)) return false;
+    if (starts(line,at,":",1)) { ++at; if (!number(line,&at,&column)) column = 0; }
+    if (starts(line,at,":",1)) ++at;
+    if (starts(line,at," ",1)) ++at;
+    CeText rest = {line.data+at,line.len-at};
+    int kind = message_kind(rest);
+    if (kind == KIND_NONE) return true;
+    size_t offset = 0; bool exact = false;
+    bool mapped = authored ? presumed_offset(unit->map,unit->source,position,column ? column : 1,&offset)
+                           : token_offset(unit->map,position,column ? column : 1,&offset,&exact);
+    size_t source_line = position, source_column = column;
+    if (mapped) source_line = ce_source_line(unit->source,offset,&source_column);
+    if (!mapped && generated) return false;
+    size_t colon = 0;
+    while (colon < rest.len && rest.data[colon] != ':') ++colon;
+    size_t msg_at = colon < rest.len ? colon+1 : 0;
+    while (msg_at < rest.len && rest.data[msg_at] == ' ') ++msg_at;
+    CeDiagnostic d = {0};
+    d.present = true;
+    d.kind = "compiler-diagnostic";
+    d.severity = kind == KIND_ERROR ? "error" : kind == KIND_WARNING ? "warning" : "note";
+    snprintf(d.file,sizeof d.file,"%s",unit->identity);
+    d.line = source_line;
+    d.column = source_column ? source_column : 1;
+    snprintf(d.message,sizeof d.message,"%.*s",(int)(rest.len-msg_at),(const char *)(rest.data+msg_at));
+    ce_diagnostic_write_json(out,&d);
+    fputc('\n',out);
+    return true;
+}
+
+void ce_route_diagnostics_json(CeText text, const CeRouteUnit *units, size_t nunits, FILE *out) {
+    size_t start = 0;
+    for (size_t i = 0; i <= text.len; ++i) {
+        if (i < text.len && text.data[i] != '\n') continue;
+        if (i > start) {
+            CeText line = {text.data+start,i-start};
+            bool handled = false;
+            for (size_t u = 0; !handled && u < nunits; ++u) handled = route_unit_json(line,&units[u],out);
+            if (!handled) {
+                /* Check for unrouted compiler diagnostic line PATH:LINE[:COL]: error|warning|note: MSG */
+                size_t c1 = 0;
+                while (c1 < line.len && line.data[c1] != ':') ++c1;
+                size_t at = c1+1, pos = 0, col = 0;
+                if (c1 > 0 && c1 < line.len && number(line,&at,&pos)) {
+                    if (starts(line,at,":",1)) { ++at; if (!number(line,&at,&col)) col = 0; }
+                    if (starts(line,at,":",1)) ++at;
+                    if (starts(line,at," ",1)) ++at;
+                    CeText rest = {line.data+at,line.len-at};
+                    int kind = message_kind(rest);
+                    if (kind != KIND_NONE) {
+                        size_t colon = 0;
+                        while (colon < rest.len && rest.data[colon] != ':') ++colon;
+                        size_t msg_at = colon < rest.len ? colon+1 : 0;
+                        while (msg_at < rest.len && rest.data[msg_at] == ' ') ++msg_at;
+                        CeDiagnostic d = {0};
+                        d.present = true;
+                        d.kind = "compiler-diagnostic";
+                        d.severity = kind == KIND_ERROR ? "error" : kind == KIND_WARNING ? "warning" : "note";
+                        snprintf(d.file,sizeof d.file,"%.*s",(int)c1,(const char *)line.data);
+                        d.line = pos;
+                        d.column = col ? col : 1;
+                        snprintf(d.message,sizeof d.message,"%.*s",(int)(rest.len-msg_at),(const char *)(rest.data+msg_at));
+                        ce_diagnostic_write_json(out,&d);
+                        fputc('\n',out);
+                    }
+                }
+            }
+        }
+        start = i+1;
+    }
+    fflush(out);
+}
+
 void ce_route_diagnostics(CeText text, const CeRouteUnit *units, size_t nunits,
                           const CeRouteStyle *style, FILE *out) {
     size_t start = 0;
@@ -195,5 +327,26 @@ void ce_report_error(FILE *out, const char *path, CeText source, size_t offset,
     located(out,path,line,column,(CeText){(unsigned char *)rest,strlen(rest)},style);
     free(rest);
     if (offset <= source.len) excerpt(out,source,line,column,style);
+    fflush(out);
+}
+
+void ce_report_error_json(FILE *out, const char *path, CeText source, size_t offset,
+                          const char *kind, const char *message,
+                          const CeDiagnostic *detail) {
+    if (detail && detail->present) {
+        ce_diagnostic_write_json(out,detail);
+        fputc('\n',out);
+        fflush(out);
+        return;
+    }
+    CeDiagnostic d = {0};
+    d.present = true;
+    d.severity = "error";
+    d.kind = kind && kind[0] ? kind : "error";
+    if (path) snprintf(d.file,sizeof d.file,"%s",path);
+    if (source.data) d.line = ce_source_line(source,offset,&d.column);
+    snprintf(d.message,sizeof d.message,"%s",message ? message : "");
+    ce_diagnostic_write_json(out,&d);
+    fputc('\n',out);
     fflush(out);
 }

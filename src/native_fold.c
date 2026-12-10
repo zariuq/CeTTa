@@ -88,21 +88,27 @@ static bool native_fold_one_equation(
     Space *space, SymbolId head, Atom **body,
     VarId *accumulator, VarId *item) {
     size_t found = 0u;
-    /* The scan reads one space's occurrences: a module space's imports could add
-       an equation for the head. */
+    /* A module's imports can define the step as well. */
     if (!space || !body || !accumulator || !item ||
         space_has_dependencies(space))
         return false;
-    CettaCount occurrence_count = space_length64(space);
-    for (CettaIndex slot = 0u; slot < occurrence_count; slot++) {
-        Atom *fact = space_get_at64(space, slot);
-        Atom *lhs = NULL;
-        Atom *left = NULL;
-        Atom *right = NULL;
-        if (!fact || fact->kind != ATOM_EXPR || fact->expr.len != 3u ||
-            !atom_is_symbol_id(fact->expr.elems[0], g_builtin_syms.equals))
-            continue;
-        lhs = fact->expr.elems[1];
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    if (space_theory_view_head_has_extended_rules(
+            &theory, head,
+            CETTA_RULE_SYNTAX_FORMS | CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS))
+        return false;
+    SpaceEquationCursor cursor;
+    if (!space_theory_view_open_rule_cursor(
+            &theory, head, CETTA_RULE_SYNTAX_ORDINARY, &cursor))
+        return false;
+    for (;;) {
+        SpaceEquationOccurrence occurrence;
+        SpaceEquationCursorStep step = space_rule_cursor_read(&cursor, &occurrence);
+        if (step == SPACE_EQUATION_CURSOR_END)
+            break;
+        if (step != SPACE_EQUATION_CURSOR_ITEM)
+            return false;
+        Atom *lhs = occurrence.lhs;
         if (!lhs)
             continue;
         /* A variable head may supply another result for this call.  A named
@@ -119,12 +125,12 @@ static bool native_fold_one_equation(
         found++;
         if (found > 1u || lhs->expr.len != 3u)
             return false;
-        left = lhs->expr.elems[1];
-        right = lhs->expr.elems[2];
+        Atom *left = lhs->expr.elems[1];
+        Atom *right = lhs->expr.elems[2];
         if (!left || !right || left->kind != ATOM_VAR ||
             right->kind != ATOM_VAR || var_id_eq(left->var_id, right->var_id))
             return false;
-        *body = fact->expr.elems[2];
+        *body = occurrence.rhs;
         /* foldall applies (function item accumulator). */
         *item = left->var_id;
         *accumulator = right->var_id;
@@ -156,38 +162,29 @@ static bool native_fold_position_meets_integers(Atom *formal) {
  * Distinct arrows are typed alternatives, each a step of its own. */
 static bool native_fold_step_declarations_numeric(Space *space, Arena *arena,
                                                   SymbolId head) {
-    if (!space_head_has_arrow_signature(space, head, 2u))
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    if (!space_theory_view_head_has_arrow_signature(&theory, head, 2u))
         return true;
-    Atom *type = atom_var(arena, "t");
-    Atom *pattern = atom_expr3(
-        arena, atom_symbol_id(arena, g_builtin_syms.colon),
-        atom_symbol_id(arena, head), type);
+    Atom **types = NULL;
+    uint32_t count = space_theory_view_declared_types(
+        &theory, arena, atom_symbol_id(arena, head), &types);
     bool numeric = true;
     Atom *first = NULL;
-    for (uint32_t member = 0u;
-         numeric && member <= space_dependency_count(space); member++) {
-        Space *source = member == 0u
-            ? space : space_dependency_at(space, member - 1u);
-        BindingSet declared;
-        binding_set_init(&declared);
-        space_query_conjunction(source, arena, &pattern, 1u, NULL, &declared);
-        for (CettaCount i = 0u; numeric && i < declared.len; i++) {
-            Atom *arrow = bindings_apply(&declared.items[i], arena, type);
-            if (!arrow || arrow->kind != ATOM_EXPR || arrow->expr.len != 4u ||
-                !atom_is_symbol_id(arrow->expr.elems[0], g_builtin_syms.arrow))
-                continue;
-            if (first && !atom_alpha_eq(first, arrow)) {
-                numeric = false;
-                break;
-            }
-            first = arrow;
-            for (CettaExprIndex k = 1u; numeric && k < 4u; k++)
-                numeric = native_fold_position_meets_integers(
-                    arrow->expr.elems[k]);
+    for (uint32_t i = 0u; numeric && i < count; i++) {
+        Atom *arrow = types[i];
+        if (!arrow || arrow->kind != ATOM_EXPR || arrow->expr.len != 4u ||
+            !atom_is_symbol_id(arrow->expr.elems[0], g_builtin_syms.arrow))
+            continue;
+        if (first && !atom_alpha_eq(first, arrow)) {
+            numeric = false;
+            break;
         }
-        binding_set_free(&declared);
+        first = arrow;
+        for (CettaExprIndex k = 1u; numeric && k < 4u; k++)
+            numeric = native_fold_position_meets_integers(arrow->expr.elems[k]);
     }
-    return numeric;
+    free(types);
+    return numeric && first;
 }
 
 /* A lambda of two places as PeTTa evaluates `(|-> ($item $acc) body)`:

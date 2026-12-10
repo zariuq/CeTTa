@@ -59,6 +59,35 @@ static void check_rollover(void) {
     tb_memo1_free(&table);
 }
 
+static bool publish(memo_colour_Ctx *ctx, char request, TbTerm key, TbTerm value) {
+#ifdef memo_colour_CHECKED_ADMISSIONS
+    TbReadCut receipt = {.retain_firing = true};
+    TbAdmissionStatus status;
+#define ISSUE(name, ...) memo_colour_act_checked_##name(ctx, &receipt, __VA_ARGS__)
+#else
+    bool status;
+#define ISSUE(name, ...) memo_colour_act_##name(ctx, __VA_ARGS__)
+#endif
+    switch (request) {
+    case 'p': status = ISSUE(paint, key, value); break;
+    case 'd': status = ISSUE(erase, key); break;
+    case 'a': status = ISSUE(rename, key, value); break;
+    case 'c': status = ISSUE(copy_colour, key, value); break;
+    case 'm': status = ISSUE(marker, key, value); break;
+    default: abort();
+    }
+#undef ISSUE
+#ifdef memo_colour_CHECKED_ADMISSIONS
+    assert(status == TB_ADMISSION_ADMITTED || status == TB_ADMISSION_REFUSED);
+    bool committed = status == TB_ADMISSION_ADMITTED;
+    assert(receipt.committed == committed);
+    tb_read_cut_free(&receipt);
+    return committed;
+#else
+    return status;
+#endif
+}
+
 int main(int argc, char **argv) {
     assert(argc == 2);
     bool memo = strcmp(argv[1], "on") == 0;
@@ -79,11 +108,9 @@ int main(int argc, char **argv) {
         TbTerm key = TB_INT(a), value = TB_INT(b);
         View *view = ctx.host_ud;
         switch (kind) {
-        case 'p': printf("commit %d\n", memo_colour_act_paint(&ctx, key, value)); break;
-        case 'd': printf("commit %d\n", memo_colour_act_erase(&ctx, key)); break;
-        case 'a': printf("commit %d\n", memo_colour_act_rename(&ctx, key, value)); break;
-        case 'c': printf("commit %d\n", memo_colour_act_copy_colour(&ctx, key, value)); break;
-        case 'm': printf("commit %d\n", memo_colour_act_marker(&ctx, key, value)); break;
+        case 'p': case 'd': case 'a': case 'c': case 'm':
+            printf("commit %d\n", publish(&ctx, kind, key, value));
+            break;
         case 'r': answer(memo_colour_fn_ask_colour_at(&ctx, key)); break;
         case 'l': answer(memo_colour_fn_ask_route_colour(&ctx, key)); break;
         case 'v': answer(memo_colour_fn_ask_from_view(&ctx, key)); break;

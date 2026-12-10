@@ -1,5 +1,6 @@
 #define _XOPEN_SOURCE 700
 #include "protocol.h"
+#include "region.h"
 #include "table.h"
 
 #include <stdlib.h>
@@ -556,32 +557,7 @@ static const char *const instrumentation_suffixes[] = {
     "_decline_reason", "_decline_count", "_counters", "_count_decline", "_counts", "_reason",
     "_COUNTED", "_CHECKED", "_COUNT_DECLINE", "_CHECK_FAILURE"
 };
-static bool load(Protocols *ps, const char *path, const char *theory, CeError *e) {
-    ps->catalog.syntax = &ps->syntax;
-    if (!ce_grammar_read(&ps->syntax,ce_builtin_TheoryModuleSyntax(),e) || !ce_grammar_finish(&ps->syntax,e)) return false;
-    CeModule *module; CePresentation presentation = {0};
-    if (!ce_module_load(&ps->catalog,path,&module,e) || !ce_module_check(&ps->catalog,module,e) ||
-        !ce_module_theory(&ps->catalog,module,theory,&presentation,e)) return false;
-    if (presentation.len || !presentation.nlaws) return ce_error(e,0,"a protocol theory contains equations and no Terms");
-    ps->len = presentation.nlaws; ps->items = ce_alloc(&ps->arena,ps->len*sizeof(*ps->items));
-    for (size_t i = 0; i < ps->len; ++i) {
-        const CeTree *law = presentation.laws[i].tree;
-        if (!ce_tree_label(&ps->syntax,law,"EquationImpl")) return ce_error(e,law->offset,"expected a protocol equation");
-        CeAtom *lhs = ce_law_atom(&ps->syntax,&ps->lexer,&ps->arena,law->children[0],e);
-        CeAtom *rhs = ce_law_atom(&ps->syntax,&ps->lexer,&ps->arena,law->children[1],e); CeText id;
-        if (!lhs || !rhs) return false;
-        if (lhs->kind != CE_ATOM_LIST || lhs->len != 1 || !name(lhs->items[0],&id,e))
-            return ce_error(e,law->offset,"protocol equation left side must be (NAME)");
-        for (size_t j = 0; j < i; ++j) if (ce_equal(ps->items[j].name,id)) return ce_error(e,law->offset,"duplicate protocol name");
-        Protocol *p = &ps->items[i];
-        if (!read_protocol(ps,id,rhs,p,e)) return false;
-        State entry = {.facts=ce_alloc(&ps->arena,p->facts.len*sizeof(bool)),
-                       .owned=ce_alloc(&ps->arena,p->nresources*sizeof(bool))};
-        for (size_t j = 0; j < p->entry_facts.len; ++j) entry.facts[find(p->facts,p->entry_facts.items[j])] = true;
-        for (size_t j = 0; j < p->entry_owned.len; ++j) entry.owned[resource_index(p,p->entry_owned.items[j])] = true;
-        if (!check_body(ps,p,p->body,entry,NULL,&p->target,e)) return false;
-        instrument(ps,p,entry);
-    }
+static bool finish_protocols(Protocols *ps, CeError *e) {
     Names exported = {0};
     for (size_t i = 0; i < ps->len; ++i) {
         const Protocol *p = &ps->items[i];
@@ -613,6 +589,35 @@ static bool load(Protocols *ps, const char *path, const char *theory, CeError *e
             return ce_error(e,p->written->offset,"validator conflicts with an exported declaration");
     }
     return true;
+}
+
+static bool load(Protocols *ps, const char *path, const char *theory, CeError *e) {
+    ps->catalog.syntax = &ps->syntax;
+    if (!ce_grammar_read(&ps->syntax,ce_builtin_TheoryModuleSyntax(),e) || !ce_grammar_finish(&ps->syntax,e)) return false;
+    CeModule *module; CePresentation presentation = {0};
+    if (!ce_module_load(&ps->catalog,path,&module,e) || !ce_module_check(&ps->catalog,module,e) ||
+        !ce_module_theory(&ps->catalog,module,theory,&presentation,e)) return false;
+    if (presentation.len || !presentation.nlaws) return ce_error(e,0,"a protocol theory contains equations and no Terms");
+    ps->len = presentation.nlaws; ps->items = ce_alloc(&ps->arena,ps->len*sizeof(*ps->items));
+    for (size_t i = 0; i < ps->len; ++i) {
+        const CeTree *law = presentation.laws[i].tree;
+        if (!ce_tree_label(&ps->syntax,law,"EquationImpl")) return ce_error(e,law->offset,"expected a protocol equation");
+        CeAtom *lhs = ce_law_atom(&ps->syntax,&ps->lexer,&ps->arena,law->children[0],e);
+        CeAtom *rhs = ce_law_atom(&ps->syntax,&ps->lexer,&ps->arena,law->children[1],e); CeText id;
+        if (!lhs || !rhs) return false;
+        if (lhs->kind != CE_ATOM_LIST || lhs->len != 1 || !name(lhs->items[0],&id,e))
+            return ce_error(e,law->offset,"protocol equation left side must be (NAME)");
+        for (size_t j = 0; j < i; ++j) if (ce_equal(ps->items[j].name,id)) return ce_error(e,law->offset,"duplicate protocol name");
+        Protocol *p = &ps->items[i];
+        if (!read_protocol(ps,id,rhs,p,e)) return false;
+        State entry = {.facts=ce_alloc(&ps->arena,p->facts.len*sizeof(bool)),
+                       .owned=ce_alloc(&ps->arena,p->nresources*sizeof(bool))};
+        for (size_t j = 0; j < p->entry_facts.len; ++j) entry.facts[find(p->facts,p->entry_facts.items[j])] = true;
+        for (size_t j = 0; j < p->entry_owned.len; ++j) entry.owned[resource_index(p,p->entry_owned.items[j])] = true;
+        if (!check_body(ps,p,p->body,entry,NULL,&p->target,e)) return false;
+        instrument(ps,p,entry);
+    }
+    return finish_protocols(ps,e);
 }
 
 static void write_text(FILE *f, CeText s) { fwrite(s.data,1,s.len,f); }
@@ -808,8 +813,48 @@ static bool verify_file(Protocols *ps, const char *path, const char *text, size_
     return (file.len == len && !memcmp(file.data,text,len)) || ce_error(e,0,"recorded output differs from the checked protocol: %s",path);
 }
 
+bool ce_protocol_expand_atoms(CeArena *arena, const CeText *ids, CeAtom *const *atoms, size_t count,
+                              CeText *header_out, CeText *plan_out, CeError *error) {
+    if (!count) return ce_error(error,0,"protocol expansion requires at least one protocol");
+    Protocols ps = {0};
+    ps.len = count;
+    ps.items = ce_alloc(&ps.arena,ps.len*sizeof(*ps.items));
+    bool ok = true;
+    for (size_t i = 0; i < ps.len && ok; ++i) {
+        for (size_t j = 0; j < i; ++j)
+            if (ce_equal(ps.items[j].name,ids[i])) { ok = ce_error(error,atoms[i]->offset,"duplicate protocol name"); break; }
+        if (!ok) break;
+        Protocol *p = &ps.items[i];
+        if (!read_protocol(&ps,ids[i],atoms[i],p,error)) { ok = false; break; }
+        State entry = {.facts=ce_alloc(&ps.arena,p->facts.len*sizeof(bool)),
+                       .owned=ce_alloc(&ps.arena,p->nresources*sizeof(bool))};
+        for (size_t j = 0; j < p->entry_facts.len; ++j) entry.facts[find(p->facts,p->entry_facts.items[j])] = true;
+        for (size_t j = 0; j < p->entry_owned.len; ++j) entry.owned[resource_index(p,p->entry_owned.items[j])] = true;
+        if (!check_body(&ps,p,p->body,entry,NULL,&p->target,error)) { ok = false; break; }
+        instrument(&ps,p,entry);
+    }
+    if (ok) ok = finish_protocols(&ps,error);
+    char *c = NULL, *p = NULL; size_t clen = 0, plen = 0;
+    if (ok && header_out) {
+        FILE *cf = open_memstream(&c,&clen);
+        if (!cf) ok = ce_error(error,0,"cannot allocate protocol header");
+        else { header(&ps,cf); if (fclose(cf)) ok = ce_error(error,0,"cannot finish protocol header"); }
+        if (ok) *header_out = ce_text(arena,c,clen);
+    }
+    if (ok && plan_out) {
+        FILE *pf = open_memstream(&p,&plen);
+        if (!pf) ok = ce_error(error,0,"cannot allocate protocol plan");
+        else { plans(&ps,pf); if (fclose(pf)) ok = ce_error(error,0,"cannot finish protocol plan"); }
+        if (ok) *plan_out = ce_text(arena,p,plen);
+    }
+    free(c); free(p); ce_arena_free(&ps.arena);
+    return ok;
+}
+
 int ce_protocol_command(int argc, char **argv) {
-    const char *usage = "usage: cesta protocol check|plan|export|verify MODULE THEORY [-o HEADER] [--plan FILE] [--depfile FILE]\n";
+    if (argc > 2 && !strcmp(argv[2],"regions")) return ce_region_command(argc,argv);
+    const char *usage = "usage: cesta protocol check|plan|export|verify MODULE THEORY [-o HEADER] [--plan FILE] [--depfile FILE]\n"
+                        "       cesta protocol regions check|plan|export|verify BUNDLE TABLE [-o HEADER] [--plan FILE] [--verify-guards UNIT.cesta [--allow-pure-callee NAME]... [--cc COMPILER [-- FLAGS]]]\n";
     if (argc < 5) { fputs(usage,stderr); return 1; }
     bool checking = !strcmp(argv[2],"check"), plan = !strcmp(argv[2],"plan"),
          exporting = !strcmp(argv[2],"export"), verify = !strcmp(argv[2],"verify");

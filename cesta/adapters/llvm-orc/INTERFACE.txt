@@ -1,0 +1,40 @@
+OPTIONAL IN-PROCESS LLVM ORC (LLJIT) ADAPTER
+
+This directory provides an optional Tier-2 optimizing JIT adapter using LLVM's
+C ORC v2 LLJIT API (`<llvm-c/LLJIT.h>`, `<llvm-c/Orc.h>`). Ordinary Cesta builds
+(`make`, `make check`, `make test`) do not depend on LLVM.
+
+TWO-TIER CESTA JIT ARCHITECTURE
+
+Both JIT adapters consume the exact same fail-closed `cesta jit-check` manifest
+(`cesta jit-manifest/1`), SHA-256 TOCTOU checks, pure-only macro specialization
+rule, and explicit host symbol capability table (zero ambient `dlsym`):
+
+- Tier 1 (`adapters/mir/`): Pure C, MIT-licensed, sub-millisecond in-memory C11
+  compilation (`c2mir` + `MIR_gen` / `MIR_set_lazy_gen_interface`), validated
+  against `cesta jit-check --target mir` (enforcing slim headers and rejecting
+  `_Atomic`, `_Thread_local`, and non-portable compiler builtins).
+- Tier 2 (`adapters/llvm-orc/`): LLVM ORC LLJIT validated against
+  `cesta jit-check --target llvm-orc`, providing LLVM `-O2`/`-O3` codegen for
+  hot modules and supporting C11 `_Atomic` / `_Thread_local` declarations in
+  headers and Clang/LLVM intrinsics (such as `__builtin_add_overflow`) inside
+  Cesta-checked bodies.
+
+ISOLATION BOUNDARY
+
+- `ce_orc_load_cesta` forwards `-O<opt_level>`, all `-I` paths, and all `-D`
+  specialization defines into a fresh `cesta jit-check --target llvm-orc` run,
+  checks `source-sha256` (TOCTOU) and `c-sha256`, and requires `(specializable 1)`
+  whenever `-D` defines are supplied.
+- `ce_orc_compile_admitted` enforces `(closed-tu 1)`, `(target "llvm-orc")`,
+  host `abi` and `char-signed`, `c-sha256`, requested `mode` / `no_globals` /
+  `max_pp_lines` / `max_header_inlines` / `allow_foreign`, rejects
+  post-admission `-D` macros and any remaining `#` directive, initializes LLVM
+  target state via `pthread_once`, and compiles the verified closed `.i`
+  snapshot via `clang -x cpp-output -std=c11 -emit-llvm` (zero preprocessing in
+  Clang!) into a fresh `LLVMOrcLLJITRef` WITHOUT installing a process
+  dynamic-library search generator.
+- Only manifest-declared `(import ...)` symbols present in `opts->symbols` (plus
+  the freestanding C11 aggregate-copy intrinsics `memcpy`, `memmove`, `memset`,
+  `memcmp`) are defined via `LLVMOrcAbsoluteSymbols`. Any undeclared external
+  symbol fails symbol resolution cleanly before execution.

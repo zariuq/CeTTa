@@ -1185,6 +1185,13 @@ static MgTp *infer_rec(InferRun *run, uint32_t depth, MgTpList *terms, MgTm *m) 
     return r;
 }
 
+MgTp *mg_infer_native(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m) {
+    InferRun run = {.c = c};
+    MgTp *r = infer_rec(&run, depth, terms, m);
+    opmemo_free(&run.memo);
+    return r;
+}
+
 MgTp *mg_infer(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m) {
     if (!m)
         return NULL;
@@ -1207,10 +1214,7 @@ MgTp *mg_infer(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m) {
             return mg_oom(c), NULL;
         return mg_pk_infer(pk, c, depth, terms, m);
     }
-    InferRun run = {.c = c};
-    MgTp *r = infer_rec(&run, depth, terms, m);
-    opmemo_free(&run.memo);
-    return r;
+    return mg_infer_native(c, depth, terms, m);
 }
 
 bool mg_check_proposition(MgCheck *c, uint32_t depth, MgTpList *terms,

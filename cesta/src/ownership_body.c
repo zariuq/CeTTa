@@ -1,0 +1,3339 @@
+#define _POSIX_C_SOURCE 200809L
+#include "ownership_internal.h"
+
+
+static void reference_authority(Ownership *o, Reference *r, const CeType *type) {
+    Capability *typed_cap = pointer(type) ? ce_own_capability(o,type->base) : NULL;
+    Capability *owned_cap = ce_own_capability_family(o,r->family);
+    if (typed_cap) r->authority = typed_cap->family;
+    else if (owned_cap) r->authority = owned_cap->family;
+}
+
+static StoredField *stored_id(Ownership *o, size_t id) {
+    for (StoredField *f = o->state.fields; f; f = f->next) if (f->entity.id == id && f->active) return f;
+    return NULL;
+}
+static Variable *binding_id(Ownership *o, size_t id) {
+    if (!id) return NULL;
+    if (id <= o->sema->nentities) return &o->state.variables[id-1];
+    StoredField *field = stored_id(o,id);
+    return field ? &field->value : NULL;
+}
+
+static bool reference_contracts(Ownership *o, const CeType *type, unsigned depth) {
+    if (!type || depth > 64) return false;
+    if (!ce_own_reference_record(type,0)) return true;
+    if (type->kind == CE_T_ARRAY)
+        return type->length >= 0 && reference_contracts(o,type->base,depth+1);
+    return ce_own_record_spec(o,type) != NULL;
+}
+
+static bool callback_implementation(Ownership *o, Callback *contract, Function *source) {
+    /* Copying a value of this same interface is not new implementation evidence. */
+    if (source == contract->prototype) return true;
+    if (!source || (!source->checked && !source->foreign) || source->unchecked ||
+        !ce_type_compatible(o->sema,contract->type->base,source->entity->type)) return false;
+    if (source->global_effects) for (size_t i = 0; i < o->sema->nentities; ++i)
+        if (source->global_effects[i]) return false;
+    const CeAtom *provided = ce_own_function_signature(o,source);
+    const CeAtom *expected = ce_own_function_signature(o,contract->prototype);
+    if (!provided || !expected || !ce_ownership_signature_refines(provided,expected)) return false;
+    Callback *record = contract;
+    for (size_t i = 0; i < record->nimplementations; ++i)
+        if (record->implementations[i] == source) return true;
+    if (!record->implementations) record->implementations = ce_alloc(o->persistent,o->nfunctions*sizeof(*record->implementations));
+    record->implementations[record->nimplementations++] = source;
+    return true;
+}
+
+static bool callback_accepts(Ownership *o, Callback *contract, Reference source) {
+    if (source.null) return true;
+    if (contract->prototype) {
+        if (source.target) return callback_implementation(o,contract,source.target);
+        if (!source.callback) return false;
+        if (source.callback->prototype)
+            return callback_implementation(o,contract,source.callback->prototype);
+        for (size_t i = 0; i < source.callback->len; ++i)
+            if (!callback_implementation(o,contract,source.callback->targets[i])) return false;
+        return source.callback->len != 0;
+    }
+    if (source.target) {
+        for (size_t i = 0; i < contract->len; ++i) if (contract->targets[i] == source.target) return true;
+        return false;
+    }
+    if (!source.callback) return false;
+    if (source.callback->prototype) return false;
+    for (size_t i = 0; i < source.callback->len; ++i) {
+        bool found = false;
+        for (size_t j = 0; j < contract->len; ++j) found |= contract->targets[j] == source.callback->targets[i];
+        if (!found) return false;
+    }
+    return true;
+}
+
+static bool apart(Range a, Range b) {
+    return a.root != b.root || a.first+a.count <= b.first || b.first+b.count <= a.first;
+}
+static bool within(Range a, Range b) {
+    return a.root == b.root && a.first <= b.first && b.first+b.count <= a.first+a.count;
+}
+static Loan *loan(Ownership *o, size_t id) {
+    for (size_t i = 0; i < o->state.nloans; ++i)
+        if (o->state.loans[i].id == id && o->state.loans[i].live) return &o->state.loans[i];
+    return NULL;
+}
+static bool reference_storage(Ownership *o, Range range) {
+    for (size_t i = 0; i < o->sema->nentities; ++i) {
+        Variable *v = &o->state.variables[i];
+        CeType *type = o->sema->entities[i]->type;
+        if (!v->declared || (!pointer(type) && !ce_own_view(o,type))) continue;
+        Loan *storage = loan(o,v->slot);
+        if (storage && !apart(storage->range,range)) return true;
+    }
+    for (StoredField *f = o->state.fields; f; f = f->next)
+        if (f->active && !apart(f->storage,range)) return true;
+    return false;
+}
+static bool ancestor(Ownership *o, size_t parent, const Loan *child) {
+    size_t next = child->parent;
+    while (next != SIZE_MAX) {
+        if (next == parent) return true;
+        Loan *l = loan(o,next); if (!l) return false; next = l->parent;
+    }
+    return false;
+}
+static bool suspended(Ownership *o, size_t root);
+#define SUSPENDED "the buffer's storage was released or moved: store its fresh storage before reaching it"
+
+/* RANGE may be reached through the loan VIA now; the plan records no event. */
+static bool reachable(Ownership *o, const CeTree *site, size_t via, Range range, bool writing) {
+    Loan *l = loan(o,via);
+    if (!l || !within(l->range,range)) {
+        if (o->diag && !o->diag->present) {
+            o->diag->kind = "missing-loan";
+            o->diag->permission = writing ? "exclusive" : "shared";
+            o->diag->has_loan = true; o->diag->loan = via;
+            o->diag->has_range = true;
+            o->diag->range_root = range.root; o->diag->range_first = range.first; o->diag->range_count = range.count;
+            o->diag->has_region = true; o->diag->region = o->state.scope;
+        }
+        return ce_own_fail(o,site,
+            "access has no live loan covering allocation range %zu:%llu+%llu through %zu",
+            range.root,range.first,range.count,via);
+    }
+    if (suspended(o,range.root)) {
+        if (o->diag && !o->diag->present) {
+            o->diag->kind = "use-after-release";
+            o->diag->permission = writing ? "exclusive" : "shared";
+            o->diag->has_loan = true; o->diag->loan = via;
+            o->diag->has_range = true;
+            o->diag->range_root = range.root; o->diag->range_first = range.first; o->diag->range_count = range.count;
+            o->diag->has_region = true; o->diag->region = l->scope;
+        }
+        return ce_own_fail(o,site,SUSPENDED);
+    }
+    if (writing && !l->write) {
+        if (o->diag && !o->diag->present) {
+            o->diag->kind = "permission-violation";
+            o->diag->permission = "exclusive";
+            o->diag->held_permission = "shared";
+            o->diag->has_loan = true; o->diag->loan = via;
+            o->diag->has_range = true;
+            o->diag->range_root = range.root; o->diag->range_first = range.first; o->diag->range_count = range.count;
+            o->diag->has_region = true; o->diag->region = l->scope;
+        }
+        return ce_own_fail(o,site,
+            "write through a shared loan %zu over allocation range %zu:%llu+%llu",
+            via,range.root,range.first,range.count);
+    }
+    for (size_t i = 0; i < o->state.nloans; ++i) {
+        Loan *other = &o->state.loans[i];
+        if (!other->live || other->id == via || apart(range,other->range) || ancestor(o,other->id,l)) continue;
+        if (writing || other->write) {
+            if (o->diag && !o->diag->present) {
+                const CePPOrigin *access_origin = site ? ce_pp_origin(o->pp,site->offset) : NULL;
+                const CePPOrigin *conflict_origin = other->site ? ce_pp_origin(o->pp,other->site->offset) : NULL;
+                o->diag->kind = "loan-conflict";
+                o->diag->permission = writing ? "exclusive" : "shared";
+                o->diag->held_permission = l->write ? "exclusive" : "shared";
+                o->diag->has_loan = true; o->diag->loan = via;
+                o->diag->has_range = true;
+                o->diag->range_root = range.root; o->diag->range_first = range.first; o->diag->range_count = range.count;
+                if (access_origin) {
+                    snprintf(o->diag->file,sizeof o->diag->file,"%s",origin_file(access_origin));
+                    o->diag->line = origin_line(access_origin);
+                }
+                o->diag->has_conflict = true;
+                o->diag->conflict_loan = other->id;
+                o->diag->conflict_permission = other->write ? "exclusive" : "shared";
+                if (conflict_origin) {
+                    snprintf(o->diag->conflict_file,sizeof o->diag->conflict_file,"%s",origin_file(conflict_origin));
+                    o->diag->conflict_line = origin_line(conflict_origin);
+                }
+                o->diag->conflict_range_root = other->range.root;
+                o->diag->conflict_range_first = other->range.first;
+                o->diag->conflict_range_count = other->range.count;
+                o->diag->has_region = true; o->diag->region = other->scope;
+            }
+            return ce_own_fail(o,other->site ? other->site : site,
+                "overlapping loan prevents %s access; conflicting loan created here (loan %zu, range %zu:%llu+%llu; conflict %zu, range %zu:%llu+%llu)",
+                writing ? "exclusive" : "shared",via,range.root,range.first,range.count,
+                other->id,other->range.root,other->range.first,other->range.count);
+        }
+    }
+    return true;
+}
+
+/* The footprint of the framed parameter, of the function being checked, whose
+   input root is ROOT. */
+static Footprint *framed_root(Ownership *o, size_t root, size_t *parameter) {
+    Function *f = o->function;
+    if (!f || !f->footprints || !f->input_roots || root == 0) return NULL;
+    for (size_t i = 0; i < f->nparameters; ++i)
+        if (f->footprints[i].framed && f->input_roots[i] == root) {
+            if (parameter) *parameter = i;
+            return &f->footprints[i];
+        }
+    return NULL;
+}
+/* In the survey, a reach of a framed parameter's pointee joins its footprint. */
+static void touch(Ownership *o, Range range, bool writing) {
+    size_t parameter;
+    if (!o->surveying || o->muted || !range.count || !framed_root(o,range.root,&parameter)) return;
+    if (o->ntouches == o->touch_cap) {
+        size_t cap = o->touch_cap ? 2*o->touch_cap : 64;
+        struct Touch *grown = ce_alloc(o->persistent,cap*sizeof(*grown));
+        if (o->ntouches) memcpy(grown,o->touches,o->ntouches*sizeof(*grown));
+        o->touches = grown; o->touch_cap = cap;
+    }
+    o->touches[o->ntouches++] = (struct Touch){parameter,{range.first,range.count,writing}};
+}
+/* In the plan, a framed parameter's pointee is its parts: a range of it is
+   written in the part that contains it, and the parameter's own loan as that
+   part's input. */
+static bool plan_range(Ownership *o, const CeTree *site, size_t *via, Range *range) {
+    /* The native state gives an (element I) parameter its real object bytes.
+       Its admitted plan deliberately retains the counted origin as the one
+       whole-view unit already used for dynamic spans.  Every native subrange
+       is therefore one conservative logical unit in the plan. */
+    if (element_root_in(o->function,range->root)) {
+        range->first = 0; range->count = 1;
+        return true;
+    }
+    Footprint *fp = framed_root(o,range->root,NULL);
+    if (!fp || !fp->roots) return true;
+    for (size_t k = 0; k < fp->nparts; ++k) {
+        const BytePart *p = &fp->parts[k];
+        if (p->first <= range->first && range->first + range->count <= p->first + p->count) {
+            if (*via == range->root) *via = fp->roots[k];
+            range->root = fp->roots[k]; range->first -= p->first;
+            return true;
+        }
+    }
+    return ce_own_fail(o,site,"a reach outside the derived footprint of its parameter");
+}
+
+static bool access(Ownership *o, const CeTree *site, size_t via, Range range, bool writing) {
+    if (!reachable(o,site,via,range,writing)) return false;
+    touch(o,range,writing);
+    if (o->plan) {
+        if (!plan_range(o,site,&via,&range)) return false;
+        fprintf(o->plan," (access %zu ",via); range_plan(o->plan,range);
+        fprintf(o->plan," %s)\n",writing ? "write" : "read");
+    }
+    return true;
+}
+static bool drop_fields(Ownership *, const CeTree *, size_t);
+static void append_loan(Ownership *o, Loan value) {
+    if (o->state.nloans == o->state.capacity) {
+        size_t capacity = o->state.capacity ? o->state.capacity*2 : 32;
+        Loan *values = ce_alloc(o->arena,capacity*sizeof(*values));
+        if (o->state.nloans) memcpy(values,o->state.loans,o->state.nloans*sizeof(*values));
+        o->state.loans = values; o->state.capacity = capacity;
+    }
+    o->state.loans[o->state.nloans++] = value;
+}
+static size_t root(Ownership *o, unsigned long long count, bool write, const char *origin, unsigned brand) {
+    size_t id = o->state.next++;
+    append_loan(o,(Loan){id,SIZE_MAX,{id,0,count},write,true,brand,o->state.scope,NULL});
+    if (o->plan) fprintf(o->plan," (root %zu %llu %s %s %u)\n",id,count,write ? "write" : "read",origin,brand);
+    return id;
+}
+/* A unit is an entire dynamic span, not a byte. The emitted whole-root event
+ * has an arbitrary-extent interpretation; numeric pointer operations below
+ * must never consume this unit as a concrete C pointee. */
+static size_t whole_root(Ownership *o, bool write) {
+    size_t id = o->state.next++;
+    append_loan(o,(Loan){id,SIZE_MAX,{id,0,1},write,true,0,o->state.scope,NULL});
+    if (o->plan) fprintf(o->plan," (whole-root %zu %s)\n",id,write ? "write" : "read");
+    return id;
+}
+/* One selected element retains its complete buffer as the lifetime origin.
+ * Native checking uses COUNT bytes so the callee cannot reach another
+ * element.  The plan uses the existing whole-view unit: independent
+ * admission therefore needs no element-specific trusted action. */
+static size_t element_root(Ownership *o, unsigned long long count, bool write) {
+    size_t id = o->state.next++;
+    append_loan(o,(Loan){id,SIZE_MAX,{id,0,count},write,true,0,o->state.scope,NULL});
+    if (o->plan) fprintf(o->plan," (whole-root %zu %s)\n",id,write ? "write" : "read");
+    return id;
+}
+/* A counted buffer reached by this function: a (buffer INDEX) parameter, or a
+ * counted field of a record parameter that the function does not take. Its
+ * root is a whole input, as for a view; unlike a view's, its elements are
+ * reached natively, like those of an inline array: a subscript borrows the
+ * whole buffer, and the bounds stay the program's explicit guards. */
+
+static bool opaque_root(Ownership *o, size_t root) {
+    if (opaque_root_in(o->function,root)) return true;
+    for (StoredField *s = o->state.fields; s; s = s->next)
+        if (s->active && s->spec->opaque && s->value.initialized && !s->value.moved &&
+            !s->value.reference.null && s->value.reference.range.root == root) return true;
+    return false;
+}
+/* A dynamic allocation of this function: one logical buffer, owned, whose
+ * elements are reached as a counted buffer's; its extent is the program's. */
+static bool heap_buffer(const Ownership *o, size_t root) {
+    for (size_t i = 0; root && i < o->nheap_buffers; ++i) if (o->heap_buffers[i] == root) return true;
+    return false;
+}
+static void note_heap_buffer(Ownership *o, size_t root) {
+    if (o->nheap_buffers == o->heap_buffer_cap) {
+        size_t cap = o->heap_buffer_cap ? o->heap_buffer_cap*2 : 8;
+        size_t *grown = ce_alloc(o->arena,cap*sizeof(*grown));
+        if (o->nheap_buffers) memcpy(grown,o->heap_buffers,o->nheap_buffers*sizeof(*grown));
+        o->heap_buffers = grown; o->heap_buffer_cap = cap;
+    }
+    o->heap_buffers[o->nheap_buffers++] = root;
+}
+static bool buffer_root(Ownership *o, size_t root) {
+    if (buffer_root_in(o->function,root) || heap_buffer(o,root)) return true;
+    for (StoredField *s = o->state.fields; s; s = s->next)
+        if (s->active && s->spec->counted && s->value.initialized && !s->value.moved &&
+            !s->value.reference.null && s->value.reference.range.root == root) return true;
+    return false;
+}
+
+/* The owning counted field whose buffer, a whole input, R reaches: the cell a
+ * replacement of its storage is stored back into.  NULL for anything else. */
+static StoredField *owning_buffer_cell(Ownership *o, Reference r) {
+    if (r.null) return NULL;
+    for (StoredField *s = o->state.fields; s; s = s->next)
+        if (s->active && s->spec->counted && s->spec->family && s->value.initialized && !s->value.moved &&
+            !s->value.reference.null && s->value.reference.range.root == r.range.root) return s;
+    return NULL;
+}
+/* Whether contract input SOURCE (a parameter, or a record field part after
+ * the parameters) is received whole: a view or a counted buffer. */
+
+static bool whole_range(Ownership *o, Range range) {
+    Function *f = o->function;
+    if (!f || !range.root) return false;
+    for (size_t i = 0; i < f->nparameters; ++i)
+        if (ce_own_view(o,f->parameters[i]->type) && f->input_roots[i] == range.root) return true;
+    for (size_t i = 0; i < f->nfields; ++i)
+        if (ce_own_view(o,f->fields[i].field->type) && f->fields[i].input == range.root) return true;
+    return buffer_root(o,range.root);
+}
+/* The elements of a counted buffer hold no references, so reaching one
+ * borrows nothing but the buffer itself. */
+
+static bool borrow(Ownership *o, const CeTree *site, Reference source, bool write, size_t *id) {
+    if (source.null) { *id = SIZE_MAX; return true; }
+    if (!access(o,site,source.via,source.range,write)) return false;
+    /* Copying a shared reference preserves the referent's lifetime, rather
+     * than making the new copy depend on the storage of an earlier copy. */
+    if (!write) {
+        Loan *parent = loan(o,source.via);
+        while (parent && !parent->write && parent->parent != SIZE_MAX) {
+            source.via = parent->parent;
+            parent = loan(o,source.via);
+        }
+    }
+    *id = o->state.next++;
+    append_loan(o,(Loan){*id,source.via,source.range,write,true,0,o->state.scope,site});
+    if (o->plan) {
+        size_t parent = source.via; Range shown = source.range;
+        if (!plan_range(o,site,&parent,&shown)) return false;
+        fprintf(o->plan," (borrow %zu %zu ",*id,parent); range_plan(o->plan,shown);
+        fprintf(o->plan," %s)\n",write ? "write" : "read");
+    }
+    return true;
+}
+static bool end(Ownership *o, const CeTree *site, size_t id) {
+    if (id == 0) return ce_own_fail(o,site,"the immutable static lifetime cannot be ended");
+    Loan *l = loan(o,id);
+    if (!l) return ce_own_fail(o,site,"ending an absent or already ended loan");
+    if ((l->id == l->range.root && l->parent == SIZE_MAX) || l->family) {
+        size_t root_id = l->range.root;
+        if (!drop_fields(o,site,root_id)) return false;
+        l = loan(o,id);
+    }
+    for (size_t i = 0; i < o->state.nloans; ++i)
+        if (o->state.loans[i].live && ancestor(o,id,&o->state.loans[i]))
+            return ce_own_fail(o,site,"loan outlives the reference or allocation it borrows");
+    l->live = false;
+    if (o->plan) {
+        Footprint *fp = framed_root(o,id,NULL);   /* a framed parameter ends as its parts */
+        if (fp && fp->roots) for (size_t k = 0; k < fp->nparts; ++k) fprintf(o->plan," (end %zu)\n",fp->roots[k]);
+        else fprintf(o->plan," (end %zu)\n",id);
+    }
+    return true;
+}
+static State clone(Ownership *o) {
+    State result = o->state;
+    result.variables = ce_alloc(o->arena,o->sema->nentities*sizeof(*result.variables));
+    memcpy(result.variables,o->state.variables,o->sema->nentities*sizeof(*result.variables));
+    result.loans = ce_alloc(o->arena,result.capacity*sizeof(*result.loans));
+    if (result.nloans) memcpy(result.loans,o->state.loans,result.nloans*sizeof(*result.loans));
+    if (result.nsuspensions) {
+        result.suspensions = ce_alloc(o->arena,result.nsuspensions*sizeof(*result.suspensions));
+        memcpy(result.suspensions,o->state.suspensions,result.nsuspensions*sizeof(*result.suspensions));
+    }
+    result.fields = NULL;
+    StoredField **tail = &result.fields;
+    for (StoredField *f = o->state.fields; f; f = f->next) {
+        *tail = ce_alloc(o->arena,sizeof(**tail)); **tail = *f;
+        tail = &(*tail)->next;
+    }
+    *tail = NULL;
+    return result;
+}
+static State clone_from(Ownership *o, State state) {
+    State saved = o->state;
+    o->state = state;
+    State copy = clone(o);
+    o->state = saved;
+    return copy;
+}
+/* A reference into static storage: root 0 through the static loan, with no
+ * owner, allocator family, function target or callback. */
+static bool static_storage(Reference r) {
+    return r.range.root == 0 && r.via == 0 && !r.null && !r.family && !r.owner &&
+        !r.target && !r.callback;
+}
+static bool same_reference(Reference a, Reference b) {
+    return a.via == b.via && a.null == b.null && a.exact == b.exact &&
+        a.family == b.family && a.authority == b.authority && a.range.root == b.range.root &&
+        a.range.first == b.range.first && a.range.count == b.range.count &&
+        a.target == b.target && a.callback == b.callback;
+}
+static bool same_reference_origin(Reference a, Reference b) {
+    return !a.null && !b.null && !a.family && !b.family && a.authority == b.authority &&
+        a.range.root == b.range.root && a.range.first == b.range.first &&
+        a.range.count == b.range.count && a.target == b.target && a.callback == b.callback;
+}
+static bool join(Ownership *o, const CeTree *site, State a, State b) {
+    size_t next = a.next > b.next ? a.next : b.next;
+    if (!a.reachable || !b.reachable) { o->state = a.reachable ? a : b; o->state.next = next; return true; }
+    for (size_t i = 0; i < o->sema->nentities; ++i) {
+        Variable *x = &a.variables[i], *y = &b.variables[i];
+        /* An owner known null on one side and not on the other is one nullable
+           owner after the join; both sides still hold its authority. */
+        if (x->declared && y->declared && !x->moved && !y->moved && x->reference.family &&
+            x->reference.family == y->reference.family && x->reference.via == y->reference.via &&
+            x->reference.null != y->reference.null) {
+            x->reference.null = y->reference.null = false;
+            x->reference.nullable = y->reference.nullable = true;
+        }
+        /* Definite initialization: a variable that holds nothing on one side
+           (never written, or moved) and no release authority on the other
+           cannot be read after the join, and nothing is owned through it. */
+        bool empty_x = !x->initialized || x->moved, empty_y = !y->initialized || y->moved;
+        if (x->declared && y->declared && (empty_x || empty_y) &&
+            (empty_x || !x->reference.family) && (empty_y || !y->reference.family) &&
+            (x->initialized != y->initialized || x->moved != y->moved ||
+             !same_reference(x->reference,y->reference))) {
+            x->initialized = y->initialized = false; x->moved = y->moved = false;
+            x->reference = y->reference = (Reference){.null=true,.via=SIZE_MAX};
+        }
+        if (x->declared != y->declared || (x->declared &&
+            (x->initialized != y->initialized || x->moved != y->moved ||
+             !same_reference(x->reference,y->reference))))
+            return ce_own_fail(o,site,"branches or loop backedges disagree on ownership or borrow origin");
+        if (x->declared) x->reference.nullable |= y->reference.nullable;
+        if (x->declared) {
+            x->object_written = x->object_written && y->object_written;
+            x->output_initialized = x->output_initialized && y->output_initialized;
+            if (x->output_initialized && !same_reference(x->output,y->output))
+                return ce_own_fail(o,site,"branches disagree on the stored reference's lifetime origin");
+            if (x->output_initialized) x->output.nullable |= y->output.nullable;
+        }
+    }
+    for (StoredField *x = a.fields; x; x = x->next) if (x->active) {
+        StoredField *y = b.fields;
+        while (y && (!y->active || y->entity.id != x->entity.id)) y = y->next;
+        if (y && x->value.initialized && y->value.initialized && !x->value.moved && !y->value.moved &&
+            x->value.reference.family && x->value.reference.family == y->value.reference.family &&
+            x->value.reference.via == y->value.reference.via &&
+            x->value.reference.null != y->value.reference.null) {
+            x->value.reference.null = y->value.reference.null = false;
+            x->value.reference.nullable = y->value.reference.nullable = true;
+        }
+        if (!y || x->value.initialized != y->value.initialized || x->value.moved != y->value.moved ||
+            !same_reference(x->value.reference,y->value.reference))
+            return ce_own_fail(o,site,"branches or loop backedges disagree on a stored field's lifetime: %.*s",
+                (int)x->spec->name.len,x->spec->name.data);
+        x->value.reference.nullable |= y->value.reference.nullable;
+        x->value.output_initialized = x->value.output_initialized && y->value.output_initialized;
+    }
+    for (StoredField *y = b.fields; y; y = y->next) if (y->active) {
+        StoredField *x = a.fields;
+        while (x && (!x->active || x->entity.id != y->entity.id)) x = x->next;
+        if (!x) return ce_own_fail(o,site,"branches disagree on initialized reference fields: %.*s",
+            (int)y->spec->name.len,y->spec->name.data);
+    }
+    for (size_t i = 0; i < a.nloans; ++i) if (a.loans[i].live) {
+        bool found = false;
+        for (size_t j = 0; j < b.nloans; ++j) if (b.loans[j].live &&
+            a.loans[i].id == b.loans[j].id) { found = true; break; }
+        if (!found) return ce_own_fail(o,site,"branches or loop backedges disagree on live loans");
+    }
+    for (size_t i = 0; i < b.nloans; ++i) if (b.loans[i].live) {
+        bool found = false;
+        for (size_t j = 0; j < a.nloans; ++j) if (a.loans[j].live &&
+            b.loans[i].id == a.loans[j].id) { found = true; break; }
+        if (!found) return ce_own_fail(o,site,"branches or loop backedges disagree on live loans");
+    }
+    bool agree = a.nsuspensions == b.nsuspensions;
+    for (size_t i = 0; agree && i < a.nsuspensions; ++i) {
+        bool found = false;
+        for (size_t j = 0; j < b.nsuspensions; ++j)
+            found |= a.suspensions[i].root == b.suspensions[j].root && a.suspensions[i].link == b.suspensions[j].link;
+        agree = found;
+    }
+    if (!agree) return ce_own_fail(o,site,"branches disagree on a buffer whose storage was released and not replaced");
+    o->state = a; o->state.next = next; return true;
+}
+
+static bool suspended(Ownership *o, size_t root) {
+    for (size_t i = 0; i < o->state.nsuspensions; ++i)
+        if (o->state.suspensions[i].root == root) return true;
+    return false;
+}
+
+static void suspend(Ownership *o, size_t root, size_t link) {
+    Suspension *grown = ce_alloc(o->arena,(o->state.nsuspensions+1)*sizeof(*grown));
+    if (o->state.nsuspensions) memcpy(grown,o->state.suspensions,o->state.nsuspensions*sizeof(*grown));
+    grown[o->state.nsuspensions++] = (Suspension){root,link};
+    o->state.suspensions = grown;
+}
+
+/* The buffer ROOT is replaced, or a reallocation holding it (LINK) is known
+ * null, so it never moved: the suspension ends, and the plan restores what the
+ * reallocation held. */
+static void resume(Ownership *o, size_t root, size_t link) {
+    size_t kept = 0;
+    for (size_t i = 0; i < o->state.nsuspensions; ++i) {
+        Suspension s = o->state.suspensions[i];
+        if (root != SIZE_MAX && s.root == root) continue;
+        if (link != SIZE_MAX && s.link == link) {
+            if (o->plan) fprintf(o->plan," (restore %zu)\n",s.root);
+            continue;
+        }
+        o->state.suspensions[kept++] = s;
+    }
+    o->state.nsuspensions = kept;
+}
+static bool discharge_null_fields(Ownership *, const CeTree *, size_t, const State *);
+/* A null owner owns nothing, at a join too: where the OTHER arm moved an owner
+ * that ARM knows to be null, ARM discharges it (its plan TEXT ends the loan and
+ * releases the authority), so that both arms agree nothing is owned. */
+static bool discharge_null_owners(Ownership *o, const CeTree *site, State *arm, const State *other,
+                                  FILE *text) {
+    State saved = o->state; FILE *plan = o->plan;
+    o->state = *arm; o->plan = text;
+    bool ok = true;
+    for (size_t i = 0; ok && i < o->sema->nentities; ++i) {
+        Variable *v = &o->state.variables[i]; const Variable *w = &other->variables[i];
+        if (!v->declared || !w->declared || v->moved || !w->moved || !v->initialized ||
+            !v->reference.null || !v->reference.family || v->reference.via == SIZE_MAX) continue;
+        size_t via = v->reference.via; unsigned family = v->reference.family;
+        Loan *record = loan(o,via); size_t root = record ? record->range.root : SIZE_MAX;
+        bool fields = false;
+        for (const StoredField *f = o->state.fields; f && root != SIZE_MAX && !fields; f = f->next)
+            fields = f->active && f->storage.root == root;
+        if (!fields) { if (!(ok = end(o,site,via))) break; }
+        else {
+            /* A record the other arm handed on keeps its fields recorded there:
+               the owning ones moved, the others as they were. Here, where it is
+               null, its owning fields are null owners too and the others stay;
+               its storage ends without taking its fields' references with it. */
+            if (!(ok = discharge_null_fields(o,site,root,other))) break;
+            for (size_t j = 0; ok && j < o->state.nloans; ++j)
+                if (o->state.loans[j].live && ancestor(o,via,&o->state.loans[j]))
+                    ok = ce_own_fail(o,site,"loan outlives the reference or allocation it borrows");
+            if (!ok) break;
+            record = loan(o,via); record->live = false;
+            if (o->plan) fprintf(o->plan," (end %zu)\n",via);
+        }
+        if (o->plan) fprintf(o->plan," (null-owner %zu %u)\n",via,family);
+        v->moved = true; v->reference = w->reference;
+    }
+    *arm = o->state; o->state = saved; o->plan = plan;
+    return ok;
+}
+
+static bool loop_nullability(Ownership *o, const CeTree *site, State entry, State backedge) {
+    if (!backedge.reachable) return true;
+    for (size_t i = 0; i < o->sema->nentities; ++i) {
+        Variable *before = &entry.variables[i], *after = &backedge.variables[i];
+        if (!before->declared || !after->declared) continue;
+        if ((before->initialized && after->initialized && !before->reference.nullable && after->reference.nullable) ||
+            (before->output_initialized && after->output_initialized && !before->output.nullable && after->output.nullable))
+            return ce_own_fail(o,site,"loop backedge weakens its non-null invariant; establish a nullable entry and recheck it on each iteration");
+    }
+    for (StoredField *before = entry.fields; before; before = before->next) if (before->active) {
+        for (StoredField *after = backedge.fields; after; after = after->next)
+            if (after->active && after->entity.id == before->entity.id &&
+                before->value.initialized && after->value.initialized &&
+                !before->value.reference.nullable && after->value.reference.nullable)
+                return ce_own_fail(o,site,"loop backedge weakens a reference field's non-null invariant");
+    }
+    return true;
+}
+
+static bool expression(Ownership *, const CeTree *, Reference *);
+static bool place(Ownership *, const CeTree *, Place *);
+static bool statement(Ownership *, const CeTree *);
+static bool cleanup(Ownership *, const CeTree *, size_t);
+static bool field(Ownership *, const CeTree *, Place, CeType *, CeText, Place *);
+static bool checked_reference(Ownership *, const CeTree *, Reference, bool);
+static bool view_initializer(Ownership *, const CeTree *, View *, Reference *);
+static bool drop_fields(Ownership *, const CeTree *, size_t);
+static bool record_initializer(Ownership *, const CeTree *, CeType *, Place);
+static StoredField *interface_part_cell(Ownership *, Function *, size_t, const CeTree *);
+static bool call_with_record(Ownership *, const CeTree *, Reference *, const Place *);
+
+static bool view_component(Ownership *o, const CeTree *t) {
+    unsigned k = kind(o,t);
+    if (k != CE_K_Member && k != CE_K_PointerMember) return false;
+    const CeExpr *base = typed(o,t->children[0]);
+    return base && ce_own_view(o,k == CE_K_PointerMember && pointer(base->type) ? base->type->base : base->type);
+}
+
+static Reference static_reference(bool nullable) {
+    return (Reference){{0,0,ULLONG_MAX},0,false,false,nullable,0,0,0,NULL,NULL};
+}
+static size_t storage_scope_depth(Ownership *o, size_t root_id, size_t depth) {
+    if (depth > o->next_field) return o->state.scope;
+    for (StoredField *f = o->state.fields; f; f = f->next)
+        if (f->active && f->value.initialized && !f->value.moved && f->value.reference.family &&
+            f->value.reference.range.root == root_id)
+            return storage_scope_depth(o,f->storage.root,depth+1);
+    for (size_t i = 0; i < o->state.nloans; ++i) {
+        Loan *l = &o->state.loans[i];
+        if (l->live && l->range.root == root_id && l->parent == SIZE_MAX) return l->scope;
+    }
+    return 0;
+}
+static size_t storage_scope(Ownership *o, size_t root_id) { return storage_scope_depth(o,root_id,0); }
+static bool owns_storage(Ownership *o, size_t owner, size_t target, size_t depth) {
+    if (owner == target) return true;
+    if (depth > o->next_field) return false;
+    for (StoredField *f = o->state.fields; f; f = f->next)
+        if (f->active && f->storage.root == owner && f->value.initialized &&
+            !f->value.moved && f->value.reference.family &&
+            owns_storage(o,f->value.reference.range.root,target,depth+1)) return true;
+    return false;
+}
+static StoredField *field_cell(Ownership *o, const CeTree *site, FieldSpec *spec, Range storage) {
+    for (StoredField *f = o->state.fields; f; f = f->next)
+        if (f->active && f->storage.root == storage.root && f->storage.first == storage.first &&
+            f->storage.count == storage.count) {
+            if (o->surveying && !o->muted && f->part >= 0 && o->function && o->function->touched)
+                o->function->touched[f->part] = true;
+            return f;
+        }
+    FieldIdentity *key = o->field_ids;
+    while (key && !(key->storage.root == storage.root && key->storage.first == storage.first &&
+        key->storage.count == storage.count && ce_type_similar(key->type,spec->type))) key = key->next;
+    if (!key) {
+        key = ce_alloc(o->persistent,sizeof(*key));
+        *key = (FieldIdentity){storage,spec->type,o->sema->nentities + ++o->next_field,o->field_ids};
+        o->field_ids = key;
+    }
+    StoredField *f = ce_alloc(o->arena,sizeof(*f));
+    *f = (StoredField){.entity={.kind=CE_ENTITY_OBJECT,.scope=CE_SCOPE_BLOCK,.id=key->id,
+        .name=spec->name,.type=spec->type,.declaration=site},.storage=storage,.spec=spec,
+        .value={.declared=true,.scope=storage_scope(o,storage.root),
+            .reference={.null=true,.via=SIZE_MAX}},.active=true,.part=-1,.next=o->state.fields};
+    o->state.fields = f;
+    return f;
+}
+/* The caller's cell a call reaches through the callee's part THROUGH: in the
+ * footprint survey that is an edge from the callee's part to the caller's,
+ * not a reach of the caller's own. */
+static StoredField *call_cell(Ownership *o, const CeTree *site, FieldSpec *spec, Range slot,
+                              Function *callee, size_t through) {
+    bool muted = o->muted; o->muted = true;
+    StoredField *cell = field_cell(o,site,spec,slot);
+    o->muted = muted;
+    if (o->surveying && !muted && cell->part >= 0 && o->function) {
+        if (o->nreaches == o->reach_cap) {
+            size_t cap = o->reach_cap ? 2*o->reach_cap : 64;
+            struct Reach *grown = ce_alloc(o->persistent,cap*sizeof(*grown));
+            if (o->nreaches) memcpy(grown,o->reaches,o->nreaches*sizeof(*grown));
+            o->reaches = grown; o->reach_cap = cap;
+        }
+        o->reaches[o->nreaches++] = (struct Reach){o->function,callee,(size_t)cell->part,through};
+    }
+    return cell;
+}
+static bool flat_static_record(Ownership *o, CeType *type) {
+    if (!ce_type_record(type) || type->kind == CE_T_UNION || !ce_own_record_spec(o,type)) return false;
+    for (size_t i = 0; i < type->tag->record->nmembers; ++i) {
+        CeMember *m = &type->tag->record->members[i];
+        if (m->bitfield || (m->type->qualifiers & (CE_Q_VOLATILE | CE_Q_ATOMIC))) return false;
+        if (pointer(m->type)) {
+            FieldSpec *spec = ce_own_field_spec(o,type,m->name);
+            if (!spec || !spec->is_static || ce_own_capability(o,m->type->base)) return false;
+        } else if (ce_own_reference_record(m->type,0)) return false;
+    }
+    return true;
+}
+/* Unknown row operations preserve the pointwise static contract. Their
+ * footprints cover every possible row; equal container ranges do not mean
+ * that the selected source and destination indices are equal. */
+static bool static_field_summary(Ownership *o, const CeTree *site, Reference header,
+                                 CeType *record, FieldSpec *spec, Reference *out) {
+    unsigned long long stride = ce_type_size(o->sema,record), offset = 0;
+    if (!flat_static_record(o,record) || !stride || !header.range.count || header.range.count % stride)
+        return ce_own_fail(o,site,"unknown row needs a complete flat static-reference array");
+    bool member = false;
+    for (size_t i = 0; i < record->tag->record->nmembers; ++i)
+        if (same(record->tag->record->members[i].name,spec->name)) {offset = record->tag->record->members[i].offset; member = true;}
+    if (!member) return ce_own_fail(o,site,"static row field has no layout");
+    bool nullable = false;
+    for (unsigned long long i = 0; i < header.range.count/stride; ++i) {
+        Range slot = {header.range.root,header.range.first+i*stride+offset,ce_type_size(o->sema,spec->type)};
+        if (!within(header.range,slot)) return ce_own_fail(o,site,"static row field exceeds its container");
+        Variable *value = &field_cell(o,site,spec,slot)->value;
+        if (!value->initialized || value->moved || value->reference.family || value->reference.authority ||
+            (!value->reference.null && value->reference.range.root != 0) ||
+            (spec->callback && !callback_accepts(o,spec->callback,value->reference)))
+            return ce_own_fail(o,site,"unknown row lacks its pointwise static lifetime contract");
+        nullable |= value->reference.null || value->reference.nullable;
+    }
+    *out = static_reference(nullable); out->callback = spec->callback; return true;
+}
+static bool static_field_update(Ownership *o, const CeTree *site, Reference header,
+                                CeType *record, FieldSpec *spec, Reference source) {
+    Reference previous;
+    if (!static_field_summary(o,site,header,record,spec,&previous)) return false;
+    if ((!source.null && (source.range.root != 0 || source.family || source.authority)) ||
+        (!spec->nullable && (source.null || source.nullable)) ||
+        (spec->callback && !callback_accepts(o,spec->callback,source)))
+        return ce_own_fail(o,site,"unknown row store violates its static field contract");
+    unsigned long long stride = ce_type_size(o->sema,record), offset = 0;
+    for (size_t i = 0; i < record->tag->record->nmembers; ++i)
+        if (same(record->tag->record->members[i].name,spec->name)) offset = record->tag->record->members[i].offset;
+    for (unsigned long long i = 0; i < header.range.count/stride; ++i) {
+        Range slot = {header.range.root,header.range.first+i*stride+offset,ce_type_size(o->sema,spec->type)};
+        Variable *value = &field_cell(o,site,spec,slot)->value;
+        value->reference = static_reference(value->reference.nullable || source.null || source.nullable);
+        value->reference.callback = spec->callback;
+    }
+    return true;
+}
+/* A null owner holds nothing: the owning fields stored in the record it would
+   point to are null as well, and so on through their records. Each one's
+   authority is discharged as a null owner's. At a join, a field the OTHER arm
+   moved takes that arm's value, so that both arms agree. */
+static bool discharge_null_fields(Ownership *o, const CeTree *site, size_t root, const State *other) {
+    for (StoredField *f = o->state.fields; f; f = f->next)
+        if (f->active && f->storage.root == root && f->value.initialized && !f->value.moved &&
+            f->value.reference.family) {
+            Reference r = f->value.reference;
+            Loan *l = loan(o,r.via);
+            if (l && l->range.root != root && !discharge_null_fields(o,site,l->range.root,other)) return false;
+            if (!end(o,site,r.via)) return false;
+            if (o->plan) fprintf(o->plan," (null-owner %zu %u)\n",r.via,r.family);
+            const StoredField *g = NULL;
+            for (const StoredField *h = other ? other->fields : NULL; h && !g; h = h->next)
+                if (h->active && h->entity.id == f->entity.id && h->value.moved) g = h;
+            if (g) f->value = g->value;
+            else { f->value.reference = (Reference){.null=true,.via=SIZE_MAX}; f->value.moved = true; }
+        }
+    return true;
+}
+static bool drop_fields(Ownership *o, const CeTree *site, size_t root_id) {
+    for (StoredField *f = o->state.fields; f; f = f->next) if (f->active && f->storage.root == root_id) {
+        Variable *v = &f->value;
+        if (v->initialized && !v->moved && v->reference.family) {
+            if (!v->reference.null)
+                return ce_own_fail(o,site,"record lifetime ends with an unreleased owning field: %.*s",
+                    (int)f->spec->name.len,f->spec->name.data);
+            size_t via = v->reference.via; unsigned family = v->reference.family;
+            Loan *record = loan(o,via);
+            if (record && !discharge_null_fields(o,site,record->range.root,NULL)) return false;
+            if (via != SIZE_MAX && !end(o,site,via)) return false;
+            if (via != SIZE_MAX && o->plan) fprintf(o->plan," (null-owner %zu %u)\n",via,family);
+            v->reference = (Reference){.null=true,.via=SIZE_MAX};
+            v->moved = true;
+        }
+        if (v->initialized && !v->moved && v->reference.via != SIZE_MAX && v->reference.via != 0 &&
+            !end(o,site,v->reference.via)) return false;
+        f->active = false;
+    }
+    return true;
+}
+static bool pointer_binding_as(Ownership *o, const CeTree *site, CeEntity *e,
+                               Reference source, bool shared_opaque) {
+    Variable *v = binding_id(o,e->id);
+    if (!v) return ce_own_fail(o,site,"reference binding has no live storage identity");
+    Capability *target_cap = pointer(e->type) ? ce_own_capability(o,e->type->base) : NULL;
+    if (!source.null && source.authority && (!target_cap || source.authority != target_cap->family))
+        return ce_own_fail(o,site,"opaque capability cannot lose its typed provenance in a pointer binding");
+    if (!source.null && pointer(e->type) && e->type->base->kind == CE_T_VOID &&
+        reference_storage(o,source.range))
+        return ce_own_fail(o,site,"reference-bearing storage cannot lose its typed lifetime interface");
+    StoredField *stored = stored_id(o,e->id);
+    FieldPost *post = NULL;
+    bool write = !shared_opaque && !ce_own_reference_read_only(o,e->type);
+    if (stored && stored->value.initialized && !stored->value.moved && !stored->value.reference.null &&
+        suspended(o,stored->value.reference.range.root) && !source.null && source.family &&
+        source.family == stored->spec->family) {
+        /* Fresh storage for a buffer whose storage was released or moved: the
+           buffer keeps its identity (the cell keeps it), and the fresh
+           allocation's sole release authority is consumed (Lean's replace).
+           Nothing may borrow the fresh allocation, and the buffer is reached
+           exclusively, as its whole. */
+        Reference w = stored->value.reference;
+        Loan *fresh = loan(o,source.via);
+        if (!fresh || fresh->family != source.family)
+            return ce_own_fail(o,site,"replacement storage needs its own release authority");
+        for (size_t i = 0; i < o->state.nloans; ++i)
+            if (o->state.loans[i].live && ancestor(o,fresh->id,&o->state.loans[i]))
+                return ce_own_fail(o,site,"cannot replace a buffer's storage with storage that is borrowed");
+        /* the plan's replace checks this exclusive access itself */
+        resume(o,w.range.root,SIZE_MAX);
+        if (!reachable(o,site,w.via,w.range,true)) return false;
+        fresh->live = false;
+        if (o->plan) fprintf(o->plan," (replace %zu %zu %u)\n",w.via,source.via,source.family);
+        Variable *owner = binding_id(o,source.owner);
+        if (owner) { owner->moved = true; owner->reference.family = 0; }
+        return true;
+    }
+    if (stored) {
+        FieldSpec *spec = stored->spec;
+        if (spec->family && spec->counted && spec->nullable && source.null && !source.family &&
+            (!v->initialized || v->moved)) {
+            unsigned long long extent = ce_type_size(o->sema,spec->type->base);
+            if (!extent) return ce_own_fail(o,site,"nullable owning buffer needs a complete element type");
+            size_t id = root(o,extent,true,"heap",spec->family);
+            note_heap_buffer(o,id);
+            source = (Reference){{id,0,extent},id,true,true,true,spec->family,e->id,0,NULL,NULL};
+        }
+        if (spec->family && spec->counted && source.null && !source.family &&
+            v->initialized && !v->moved && v->reference.family == spec->family &&
+            v->reference.null)
+            return true;
+        if (spec->callback && !callback_accepts(o,spec->callback,source))
+            return ce_own_fail(o,site,"callback field requires an admitted implementation");
+        if (spec->callback && !source.null) { source.callback = spec->callback; source.target = NULL; }
+        v->scope = storage_scope(o,stored->storage.root);
+        write = spec->write;
+        for (size_t i = 0; i < o->function->nposts; ++i) {
+            FieldPost *candidate = &o->function->posts[i];
+            Reference original = o->function->originals[candidate->parameter];
+            FieldPart *part = &o->function->fields[candidate->part];
+            bool same_slot = stored->storage.root == original.range.root &&
+                stored->storage.first == original.range.first + part->offset;
+            if (part->through >= 0) {
+                bool muted = o->muted; o->muted = true;
+                StoredField *expected = interface_part_cell(o,o->function,candidate->part,site);
+                o->muted = muted;
+                same_slot = expected && expected->entity.id == stored->entity.id;
+            }
+            if (candidate->field == spec && same_slot) post = candidate;
+        }
+        if (v->initialized && !v->moved &&
+            (same_reference(source,v->reference) || same_reference_origin(source,v->reference))) {
+            v->reference.nullable |= source.nullable;
+            return true;
+        }
+        if (v->parameter && !spec->is_static && !post)
+            return ce_own_fail(o,site,"updating a borrowed record field requires a relational field postcondition: %.*s",
+                (int)spec->name.len,spec->name.data);
+        /* A relational field contract is a postcondition, not an invariant of
+           every intermediate store.  Ordinary lifetime checks still govern
+           each assignment; the declared origin is compared with the value
+           that remains at each return. */
+        if (post) v->output_initialized = true;
+        if ((source.null || source.nullable) && !spec->nullable)
+            return ce_own_fail(o,site,"nullable value stored under a non-null field contract: %.*s",
+                (int)spec->name.len,spec->name.data);
+        if (spec->is_static && !source.null && source.range.root != 0)
+            return ce_own_fail(o,site,"static field would retain a non-static reference");
+        if (spec->family && !source.null && source.family != spec->family)
+            return ce_own_fail(o,site,"owning field %.*s requires its declared allocation family",
+                (int)spec->name.len,spec->name.data);
+        if (spec->family && !source.null && owns_storage(o,source.range.root,stored->storage.root,0))
+            return ce_own_fail(o,site,"owning field would create a containment cycle");
+        if (spec->family && !source.null && source.family == spec->family &&
+            v->initialized && !v->moved && v->reference.family == spec->family &&
+            v->reference.null) {
+            size_t holder = v->reference.via;
+            if (holder != SIZE_MAX && !end(o,site,holder)) return false;
+            if (holder != SIZE_MAX && o->plan)
+                fprintf(o->plan," (null-owner %zu %u)\n",holder,spec->family);
+            v->moved = true;
+            v->reference = (Reference){.null=true,.via=SIZE_MAX};
+        }
+        if (!spec->family) { source.family = 0; source.owner = 0; }
+    }
+    if (v->initialized && !v->moved && source.via == v->reference.via && same_reference(source,v->reference)) {
+        v->reference = source; return true;
+    }
+    if (v->initialized && !v->moved && v->reference.family)
+        return ce_own_fail(o,site,"overwriting an owner would lose its release authority");
+    if (v->initialized && !v->moved && v->reference.via != SIZE_MAX && v->reference.via != 0) {
+        if (source.via == v->reference.via) {
+            Loan *current = loan(o,source.via);
+            if (!current || !within(current->range,source.range) || source.family)
+                return ce_own_fail(o,site,"self-rebinding cannot widen a loan or change release authority");
+            for (size_t i = 0; i < o->state.nloans; ++i)
+                if (o->state.loans[i].live && ancestor(o,current->id,&o->state.loans[i]))
+                    return ce_own_fail(o,site,"cannot narrow a view while it is borrowed");
+            current->range = source.range;
+            if (o->plan) {
+                size_t id = current->id; Range shown = source.range;
+                if (!plan_range(o,site,&id,&shown)) return false;
+                fprintf(o->plan," (restrict %zu ",id); range_plan(o->plan,shown); fputs(")\n",o->plan);
+            }
+            v->reference = source; return true;
+        }
+        if (!(post && same_reference(v->reference,post->allowed)) &&
+            !end(o,site,v->reference.via)) return false;
+    }
+    /* Restoring a field to the same caller origin named by its postcondition
+       reuses that input root.  A temporary local borrow used to carry the
+       value does not become a new field identity, so branch joins see the
+       same post-state on the restored and untouched paths. */
+    if (post && post->source == (int)(o->function->nparameters + post->part) &&
+        same_reference_origin(source,post->allowed)) {
+        v->reference = post->allowed;
+        v->reference.nullable |= source.nullable;
+        v->initialized = true; v->moved = false;
+        return true;
+    }
+    if (stored && !stored->spec->is_static && source.null) {
+        v->reference = source; v->initialized = true; v->moved = false; return true;
+    }
+    if (!stored && source.null && !ce_own_view(o,e->type) && write) {
+        v->reference = source; v->initialized = true; v->moved = false; return true;
+    }
+    if (source.null) {
+        /* A null kept in a callback field is still a value under that contract. */
+        source = static_reference(true);
+        if (stored) source.callback = stored->spec->callback;
+    }
+    if (source.family && (stored ? stored->spec->family != 0 : write)) {
+        if (source.owner) {
+            Variable *previous = binding_id(o,source.owner);
+            Loan *old = loan(o,source.via);
+            if (!old || !previous->declared || previous->moved || !previous->reference.family)
+                return ce_own_fail(o,site,"owned value was already moved or released");
+            for (size_t i = 0; i < o->state.nloans; ++i)
+                if (o->state.loans[i].live && ancestor(o,old->id,&o->state.loans[i]))
+                    return ce_own_fail(o,site,"cannot move an allocation while it is borrowed");
+            Loan moved = *old; old->live = false; moved.id = o->state.next++; moved.scope = v->scope;
+            append_loan(o,moved);
+            if (o->plan) fprintf(o->plan," (move %zu %zu)\n",source.via,moved.id);
+            source.via = moved.id;
+            previous->moved = true; previous->reference.family = 0;
+        }
+        source.owner = e->id;
+    } else if (source.via != 0 || ce_own_view(o,e->type)) {
+        size_t id;
+        if (!borrow(o,site,source,write,&id)) return false;
+        source.via = id; source.family = 0; source.owner = 0;
+    } else if (write) return ce_own_fail(o,site,"immutable static data cannot become an exclusive reference");
+    v->reference = source; v->initialized = true; v->moved = false; return true;
+}
+static bool pointer_binding(Ownership *o, const CeTree *site, CeEntity *e, Reference source) {
+    return pointer_binding_as(o,site,e,source,false);
+}
+static bool narrow_result(Ownership *o, const CeTree *site, Reference *r,
+                           CeType *type, const CeAtom *path) {
+    if (!path || !path->len || !r->exact) return true;
+    if (!pointer(type)) return ce_own_fail(o,site,"borrow result origin is not a pointer");
+    type = type->base;
+    for (size_t i = 0; i < path->len; ++i) {
+        const CeAtom *name = path->items[i];
+        if (name->kind != CE_ATOM_SYMBOL) return ce_own_malformed(o,name,"result path requires member names");
+        Place before = {r->range,r->via,r->exact,NULL,-1}, after;
+        if (!field(o,site,before,type,name->text,&after)) return false;
+        r->range = after.range; r->exact = after.exact;
+        bool found = false;
+        CeRecord *record = type->tag->record;
+        for (size_t j = 0; j < record->nmembers; ++j) if (same(record->members[j].name,name->text)) {
+            type = record->members[j].type;
+            if (ce_own_reference_type(o,type)) {
+                Variable *value = after.variable ? binding_id(o,after.variable->id) : NULL;
+                if (!value || !value->initialized || value->moved)
+                    return ce_own_fail(o,site,"borrow result refers to an unavailable record field");
+                *r = value->reference;
+                if (ce_own_view(o,type)) {
+                    if (i+1 != path->len) return ce_own_fail(o,site,"borrow path must retain a view as one value");
+                } else type = type->base;
+                reference_authority(o,r,record->members[j].type);
+            }
+            found = true; break;
+        }
+        if (!found) return ce_own_fail(o,site,"result path member not found");
+    }
+    return true;
+}
+
+static void call_argument_plan(Ownership *o, Function *f, const CeTree *argument,
+                               Reference reference, size_t id, size_t index) {
+    CeType *type = typed(o,argument)->type, *ft = f->entity->type;
+    bool is_pointer = ce_own_reference_type(o,type) || type->kind == CE_T_ARRAY ||
+        (index < ft->nparameters && ce_own_reference_type(o,ft->parameters[index]));
+    if (!is_pointer) fputs(" (value)",o->plan);
+    else if (index == 0 && f->release_family) {
+        /* an owner known null still holds its authority: released as an owner */
+        if (reference.null && !reference.family) fputs(" (null)",o->plan);
+        else fprintf(o->plan," (released %zu)",reference.via);
+    } else if (index < ft->nparameters && f->modes[index] == 2) {
+        /* as for a release: a plain null hands on nothing; an owner known null
+           still holds its authority, which it hands on */
+        if (reference.null && !reference.family) fputs(" (null)",o->plan);
+        else fprintf(o->plan," (owned %zu)",reference.via);
+    }
+    else if (reference.null) fputs(" (null)",o->plan);
+    else if (index < ft->nparameters && f->reallocates[index]) fputs(" (loan 0)",o->plan);
+    else if (index < ft->nparameters && f->callbacks[index])
+        fprintf(o->plan," (%s 0)",reference.nullable ? "maybe" : "loan");
+    else fprintf(o->plan," (%s %zu)",reference.nullable ? "maybe" : "loan",id);
+}
+
+static bool opaque_contract_input(const Function *f, int source) {
+    if (source < 0) return false;
+    size_t parameters = f->entity->type->nparameters;
+    return (size_t)source < parameters ? f->opaques[source] :
+        (size_t)source-parameters < f->nfields && f->fields[(size_t)source-parameters].field->opaque;
+}
+
+static bool store_output(Ownership *o, const CeTree *site, size_t parameter, Range destination,
+                         CeType *target, Reference r) {
+    Function *f = o->function;
+    if (parameter >= f->nparameters || f->stores[parameter] < -2 || f->stores[parameter] == -1 ||
+        !within(f->originals[parameter].range,destination))
+        return ce_own_fail(o,site,"pointer store has no declared lifetime destination");
+    int source = f->stores[parameter];
+    if (!r.null && source == -2 && r.range.root != 0) return ce_own_fail(o,site,"output would retain a non-static borrow");
+    if (!r.null && source >= 0 && !within(f->originals[source].range,r.range))
+        return ce_own_fail(o,site,"output borrow has the wrong allocation origin");
+    Variable *v = &o->state.variables[f->parameters[parameter]->id-1];
+    if (v->output_initialized && v->output.via != 0 && v->output.via != SIZE_MAX && !end(o,site,v->output.via)) return false;
+    if (r.null) r = static_reference(true);
+    if (r.via != 0) {
+        size_t id;
+        if (!borrow(o,site,r,!opaque_contract_input(f,source) && !read_only(target),&id)) return false;
+        r.via = id; r.family = 0; r.owner = 0;
+    }
+    v->output = r; v->output_initialized = true;
+    return true;
+}
+
+static bool call_target(Ownership *, const CeTree *, Reference *, const Place *, Function *, size_t);
+/* GCC's and Clang's __builtin_add_overflow, _sub_ and _mul_: two integer
+ * operands, and the address of an integer object the call writes; nothing is
+ * retained, and the result is a truth value. */
+static bool overflow_builtin(Ownership *o, const CeTree *t, Reference *out) {
+    const CeTree *args = t->children[1];
+    const CeTree *list = kind(o,args) == CE_K_Arguments ? args->children[0] : NULL;
+    if (!list || list->len != 3) return ce_own_fail(o,t,"an overflow builtin takes two operands and a result address");
+    Reference operand;
+    for (size_t i = 0; i < 2; ++i) if (!expression(o,list->children[i],&operand)) return false;
+    const CeTree *address = list->children[2];
+    const CeExpr *target = typed(o,address);
+    if (!target || !pointer(target->type) || !ce_type_integer(target->type->base) || read_only(target->type))
+        return ce_own_fail(o,t,"an overflow builtin writes through the address of a writable integer object");
+    if (kind(o,address) == CE_K_AddressOf) {   /* it writes the object, as an assignment does */
+        Place p;
+        if (!place(o,address->children[0],&p) || !access(o,t,p.via,p.range,true)) return false;
+        if (p.variable) binding_id(o,p.variable->id)->initialized = true;
+    } else {
+        Reference result;
+        if (!expression(o,address,&result) || !checked_reference(o,t,result,true) ||
+            !access(o,t,result.via,result.range,true)) return false;
+    }
+    *out = (Reference){.null=true,.via=SIZE_MAX};
+    return true;
+}
+
+static bool call_with_record(Ownership *o, const CeTree *t, Reference *out, const Place *result_place) {
+    CeEntity *callee = named_variable(o,t->children[0]);
+    if (callee && callee->kind == CE_ENTITY_BUILTIN && (ce_is(callee->name,"__builtin_add_overflow") ||
+        ce_is(callee->name,"__builtin_sub_overflow") || ce_is(callee->name,"__builtin_mul_overflow")))
+        return overflow_builtin(o,t,out);
+    Function *f = callee && callee->kind == CE_ENTITY_FUNCTION ? ce_own_function_named(o,callee->name) : NULL;
+    if (f && !f->use) f->use = t;
+    size_t callee_guard = SIZE_MAX;
+    if (!f) {
+        Reference callable;
+        if (!expression(o,t->children[0],&callable)) return false;
+        if (callable.null || callable.nullable) return ce_own_fail(o,t,"callback invocation requires a non-null callable");
+        f = callable.target ? callable.target : callable.callback ? callback_prototype(callable.callback) : NULL;
+        if (callable.callback) for (size_t i = 0; i < callable.callback->len; ++i)
+            if (!callable.callback->targets[i]->use) callable.callback->targets[i]->use = t;
+        const CeExpr *callee_type = typed(o,t->children[0]);
+        if (f && (!callee_type || !pointer(callee_type->type) ||
+            !ce_type_compatible(o->sema,callee_type->type->base,f->entity->type)))
+            return ce_own_fail(o,t,"callback invocation cannot change its function type");
+        if (f && f->global_effects) for (size_t i = 0; i < o->sema->nentities; ++i)
+            if (f->global_effects[i]) return ce_own_fail(o,t,"callback effects must use explicit context, not owned globals");
+        Place slot;
+        if (!place(o,t->children[0],&slot)) return false;
+        Reference storage = {slot.range,slot.via,slot.exact,false,false,0,0,0,NULL,NULL};
+        if (!borrow(o,t,storage,false,&callee_guard)) return false;
+    }
+    if (f && !f->use) f->use = t;
+    if (!f || (!f->checked && !f->foreign)) {
+        if (o->diag && !o->diag->present) {
+            o->diag->kind = "unchecked-call";
+            if (callee && callee->name.len)
+                snprintf(o->diag->symbol,sizeof o->diag->symbol,"%.*s",
+                         (int)callee->name.len,(const char *)callee->name.data);
+            else if (f && f->name.len)
+                snprintf(o->diag->symbol,sizeof o->diag->symbol,"%.*s",
+                         (int)f->name.len,(const char *)f->name.data);
+        }
+        return ce_own_fail(o,t,"call requires a checked body or an explicit foreign obligation");
+    }
+    if (!call_target(o,t,out,result_place,f,callee_guard)) return false;
+    /* outputs written on every return are initialized now */
+    for (size_t i = 0; i < o->noutputs; ++i)
+        if (o->outputs[i].call == t && o->outputs[i].mode == 1) binding_id(o,o->outputs[i].variable)->initialized = true;
+    return true;
+}
+
+static bool call_target(Ownership *o, const CeTree *t, Reference *out,
+                        const Place *result_place, Function *f, size_t callee_guard) {
+    size_t suspensions_before = o->state.nsuspensions;   /* a reallocation's own, linked to its result */
+    const CeTree *args = t->children[1];
+    const CeTree *list = kind(o,args) == CE_K_Arguments ? args->children[0] : NULL;
+    size_t count = list ? list->len : 0;
+    CeType *ft = f->entity->type;
+    if (ce_own_record_spec(o,ft->base) && (!f->nresults || !result_place))
+        return ce_own_fail(o,t,"reference-record call needs a returns-record contract and a receiving record");
+    if (count < ft->nparameters || (!ft->variadic && count != ft->nparameters))
+        return ce_own_fail(o,t,"call arity disagrees with the ownership contract");
+    Reference *refs = ce_alloc(o->arena,(count ? count : 1)*sizeof(*refs));
+    size_t *loans = ce_alloc(o->arena,(count ? count : 1)*sizeof(*loans));
+    size_t **part_loans = ce_alloc(o->arena,(count ? count : 1)*sizeof(*part_loans));   /* framed parameters */
+    if (o->surveying && o->function) {
+        if (o->nedges == o->edge_cap) {
+            size_t cap = o->edge_cap ? 2*o->edge_cap : 64;
+            struct Edge *grown = ce_alloc(o->persistent,cap*sizeof(*grown));
+            if (o->nedges) memcpy(grown,o->edges,o->nedges*sizeof(*grown));
+            o->edges = grown; o->edge_cap = cap;
+        }
+        o->edges[o->nedges++] = (struct Edge){o->function,f};
+    }
+    Reference *field_refs = ce_alloc(o->arena,(f->nfields ? f->nfields : 1)*sizeof(*field_refs));
+    size_t *field_loans = ce_alloc(o->arena,(f->nfields ? f->nfields : 1)*sizeof(*field_loans));
+    for (size_t i = 0; i < f->nfields; ++i) field_loans[i] = SIZE_MAX;
+    size_t *global_loans = f->global_effects ? ce_alloc(o->arena,o->sema->nentities*sizeof(*global_loans)) : NULL;
+    size_t nglobals = 0;
+    /* C evaluates every argument before entering the callee. Call loans start
+     * after preparation, including nested calls in later arguments. */
+    for (size_t i = 0; i < count; ++i) {
+        bool output = i < ft->nparameters && f->initializes[i];
+        o->output_argument = output ? list->children[i] : NULL;
+        o->output_call = t; o->output_mode = output ? f->initializes[i] : 0;
+        bool evaluated = expression(o,list->children[i],&refs[i]);
+        o->output_argument = NULL;
+        if (!evaluated) return false;
+    }
+    if (callee_guard != SIZE_MAX && !end(o,t,callee_guard)) return false;
+    for (size_t i = 0; i < count; ++i) {
+        loans[i] = SIZE_MAX; part_loans[i] = NULL;
+        const CeTree *arg = list->children[i]; const CeExpr *at = typed(o,arg);
+        CeType *object_type = pointer(at->type) ? at->type->base : at->type;
+        Capability *opaque = ce_own_capability(o,object_type);
+        if (!opaque) opaque = ce_own_capability_family(o,refs[i].authority);
+        CeType *parameter = i < ft->nparameters ? ft->parameters[i] : NULL;
+        if (i < ft->nparameters && f->callbacks[i] && !callback_accepts(o,f->callbacks[i],refs[i]))
+            return ce_own_fail(o,arg,"callback argument requires an admitted implementation");
+        if (i < ft->nparameters && f->contexts[i]) {
+            bool typed_context = pointer(at->type) && !ce_type_void(at->type->base) &&
+                ce_type_compatible(o->sema,at->type->base,f->contexts[i]);
+            CeEntity *named = named_variable(o,arg);
+            for (size_t k = 0; !typed_context && named && o->function && k < o->function->nparameters; ++k)
+                typed_context = o->function->parameters[k] == named && o->function->contexts[k] &&
+                    ce_type_compatible(o->sema,o->function->contexts[k],f->contexts[i]);
+            if (!typed_context || refs[i].null || refs[i].nullable || !refs[i].exact ||
+                refs[i].range.count < ce_type_size(o->sema,f->contexts[i]))
+                return ce_own_fail(o,arg,"context argument does not name one exact object of its declared type");
+        }
+        bool consumes_opaque = opaque && i < ft->nparameters &&
+            ((f->modes[i] == 2 && f->families[i] == opaque->family) || f->release_family == opaque->family);
+        if (opaque && (!pointer(parameter) || ce_own_capability(o,parameter->base) != opaque) && !consumes_opaque)
+            return ce_own_fail(o,arg,"opaque capability cannot bypass its typed interface");
+        if (pointer(at->type) && pointer(parameter) && parameter->base->kind == CE_T_VOID && !refs[i].null &&
+            (ce_own_reference_record(object_type,0) || reference_storage(o,refs[i].range)) && !consumes_opaque &&
+            !(i < ft->nparameters && f->contexts[i]) &&
+            !(f->release_family && refs[i].family == f->release_family))
+            return ce_own_fail(o,arg,"reference-bearing storage cannot be erased through a void pointer interface");
+        /* A typed foreign obligation may preserve an opaque native record
+           whose private pointer fields Cesta must not invent contracts for
+           (FILE is the common example).  The exact C pointer type remains at
+           the boundary; source-defined code and erased void interfaces do not
+           gain this exception. */
+        bool typed_foreign_opaque = f->foreign && !f->unchecked && i < ft->nparameters && pointer(at->type) &&
+            pointer(parameter) && ce_type_similar(at->type,parameter) &&
+            !ce_own_view(o,object_type) &&
+            f->stores[i] == -1 && !f->families[i] && !f->callbacks[i] && !f->reallocates[i];
+        if (opaque_root(o,refs[i].range.root) &&
+            (i >= ft->nparameters || !(f->opaques[i] || typed_foreign_opaque)))
+            return ce_own_fail(o,arg,"opaque native handle must retain its typed boundary at the next call");
+        if (ce_type_record(object_type) && ce_own_reference_record(object_type,0) && !ce_own_record_spec(o,object_type) &&
+            (pointer(at->type) || !ce_own_view(o,object_type)) && !typed_foreign_opaque &&
+            !(i < ft->nparameters && f->opaques[i]))
+            return ce_own_fail(o,arg,"reference-bearing record pointers need field effects at %.*s argument %zu; pass a declared view by value",
+                (int)f->name.len,f->name.data,i);
+        for (size_t j = 0; j < f->nfields; ++j) if (f->fields[j].parameter == i) {
+            FieldPart *part = &f->fields[j];
+            Reference header = part->through >= 0 ? field_refs[part->through] : refs[i];
+            if (o->surveying && f->kept && !f->kept[j]) {
+                /* a part the survey has not yet seen the callee take: its
+                   reach is recorded, and nothing is lent or required */
+                if (header.exact && !header.null && !header.nullable)
+                    (void)call_cell(o,arg,part->field,(Range){header.range.root,header.range.first+part->offset,
+                                    ce_type_size(o->sema,part->field->type)},f,j);
+                field_refs[j] = (Reference){.null=true,.via=SIZE_MAX};
+                continue;
+            }
+            /* An owned record parameter that admits null takes the record's
+               fields with it: a null record lends null for each, and a record
+               that may be null hands on the fields it would hold, which the
+               callee releases or, where the record is null, discharges. */
+            bool owned_nullable = i < ft->nparameters && f->nullable[i] && (f->modes[i] == 2 || f->families[i]);
+            if (header.null && owned_nullable) { field_refs[j] = (Reference){.null=true,.via=SIZE_MAX}; continue; }
+            if (header.null || (header.nullable && !owned_nullable))
+                return ce_own_fail(o,arg,"record field arguments require a precise non-null record location");
+            if (!header.exact) {
+                if (f->result_from >= 0) return ce_own_fail(o,arg,"unknown-row calls with borrowed results need an element-origin contract");
+                for (size_t k = 0; k < f->nposts; ++k) if (f->posts[k].parameter == i)
+                    return ce_own_fail(o,arg,"unknown-row relational postconditions need an element contract");
+                if (!part->field->is_static || !pointer(ft->parameters[i]))
+                    return ce_own_fail(o,arg,"unknown row arguments require flat static-reference contracts");
+                CeType *record = part->through >= 0 ? f->fields[part->through].field->type->base : ft->parameters[i]->base;
+                if (!static_field_summary(o,arg,header,record,part->field,&field_refs[j])) return false;
+                continue;
+            }
+            Range slot = {header.range.root,header.range.first+part->offset,ce_type_size(o->sema,part->field->type)};
+            StoredField *cell = call_cell(o,arg,part->field,slot,f,j);
+            if (!cell->value.initialized || cell->value.moved)
+                return ce_own_fail(o,arg,"call reads an uninitialized or moved record field: %.*s",
+                    (int)part->field->name.len,part->field->name.data);
+            if (!access(o,arg,header.via,slot,false)) return false;
+            field_refs[j] = cell->value.reference;
+            if (part->field->is_static && !field_refs[j].null && field_refs[j].range.root != 0)
+                return ce_own_fail(o,arg,"record argument violates its static field contract");
+            if (!part->field->nullable && (field_refs[j].null || field_refs[j].nullable))
+                return ce_own_fail(o,arg,"record argument does not establish a non-null field");
+        }
+        bool is_pointer = ce_own_reference_type(o,at->type) || at->type->kind == CE_T_ARRAY ||
+            (i < ft->nparameters && ce_own_reference_type(o,ft->parameters[i]));
+        if (!is_pointer) continue;
+        if (element_root_in(o->function,refs[i].range.root) &&
+            (i >= ft->nparameters || !(f->elements[i] || f->buffers[i] || ce_own_view(o,ft->parameters[i]))))
+            return ce_own_fail(o,arg,"an element-origin pointer must retain that origin at the next call boundary");
+        if (whole_range(o,refs[i].range) &&
+            !(i == 0 && f->release_family && (heap_buffer(o,refs[i].range.root) || owning_buffer_cell(o,refs[i]))) &&
+            (i >= ft->nparameters ? !f->variadic_read :
+             !(ce_own_view(o,ft->parameters[i]) || f->buffers[i] || f->elements[i])))
+            return ce_own_fail(o,arg,"whole dynamic spans require a view parameter; a fixed pointee cannot establish their bounds");
+        if (i < ft->nparameters && f->elements[i]) {
+            /* An element is either one precise C object or a nonnull pointer
+               selected from a declared counted buffer.  An unknown interior
+               pointer with no such origin cannot acquire invented bounds. */
+            if (refs[i].null || refs[i].nullable)
+                return ce_own_fail(o,arg,"element argument requires a non-null selected object");
+            if (!refs[i].exact && !buffer_root(o,refs[i].range.root))
+                return ce_own_fail(o,arg,"element argument requires an exact object or a counted-buffer origin");
+        }
+        if (i < ft->nparameters && f->stores[i] == -4) {
+            /* A growth may move the buffer: it is exclusively the callee's for
+               the call, so no pointer into it may be live across the call. */
+            StoredField *cell = NULL;
+            for (StoredField *s = o->state.fields; s && !cell; s = s->next)
+                if (s->active && s->storage.root == refs[i].range.root &&
+                    s->storage.first == refs[i].range.first && s->storage.count == refs[i].range.count) cell = s;
+            if (!cell || !cell->spec->counted)
+                return ce_own_fail(o,arg,"grows requires the address of a counted buffer field");
+            if (f->slots[i] && cell->spec->family != f->slots[i]->family)
+                return ce_own_fail(o,arg,"grows takes a buffer of the allocator family it names");
+            Reference b = cell->value.reference;
+            if (!cell->value.initialized || cell->value.moved || b.null || !buffer_root(o,b.range.root))
+                return ce_own_fail(o,arg,"growing a buffer needs its whole input root");
+            if (!access(o,arg,b.via,b.range,true)) return false;
+        }
+        if (i < ft->nparameters && f->foreign && !f->release_family &&
+            pointer(ft->parameters[i]) && pointer(ft->parameters[i]->base) &&
+            !read_only(ft->parameters[i]) && f->stores[i] == -1)
+            return ce_own_fail(o,arg,"native pointer output requires a stores or preserves lifetime contract");
+        if (i == 0 && f->release_family) {
+            Reference r = refs[i];
+            if (r.null && !r.family) continue;   /* a plain null releases nothing */
+            StoredField *cell = owning_buffer_cell(o,r);
+            bool replaces = cell && (f->reallocate_family ||
+                (cell->part >= 0 && o->function && (size_t)cell->part < o->function->nfields &&
+                 !o->function->fields[cell->part].owning));
+            if (replaces && cell->spec->family == f->release_family) {
+                /* The storage of a whole buffer held for writing, released to
+                   be replaced: no pointer into it may be live now, and nothing
+                   reaches it until fresh storage is stored back (the plan's
+                   replace) or a reallocation that moved nothing restores it.
+                   The plan vacates the input, which checks this exclusive
+                   access itself, and passes its storage to the call as
+                   released. */
+                if (!reachable(o,arg,r.via,r.range,true)) return false;
+                suspend(o,r.range.root,SIZE_MAX);
+                if (o->plan) fprintf(o->plan," (vacate %zu %u)\n",r.range.root,f->release_family);
+                refs[i] = (Reference){.via=r.range.root,.family=f->release_family};
+                continue;
+            }
+            Loan *l = loan(o,r.via);
+            if (r.family != f->release_family || !l || l->family != r.family)
+                return ce_own_fail(o,arg,"release requires an owner from the matching allocator family");
+            if (r.null && !discharge_null_fields(o,arg,l->range.root,NULL)) return false;
+            Variable *owner = binding_id(o,r.owner);
+            if ((owner && (!owner->declared || owner->moved)) || !end(o,arg,r.via)) return false;
+            if (o->plan) fprintf(o->plan," (release %zu %u)\n",r.via,r.family);
+            if (owner) { owner->moved = true; owner->reference.family = 0; }
+            continue;
+        }
+        if (i < ft->nparameters && f->nullable[i] && refs[i].null) continue;
+        if (i < ft->nparameters && f->reallocates[i]) {
+            if (refs[i].null || refs[i].target != ce_own_reallocation(o,f->reallocates[i]))
+                return ce_own_fail(o,arg,"a reallocation parameter takes its family's reallocation interface");
+            continue;
+        }
+        if (i < ft->nparameters && f->callbacks[i]) {
+            if (!checked_reference(o,arg,refs[i],!f->nullable[i])) return false;
+            continue;
+        }
+        if (i < ft->nparameters && pointer(ft->parameters[i]) && !f->buffers[i] && !f->elements[i] &&
+            ce_type_size(o->sema,ft->parameters[i]->base) > refs[i].range.count)
+            return ce_own_fail(o,arg,"argument extent is smaller than the callee's complete pointee");
+        if (i < ft->nparameters && f->modes[i] == 2) {
+            Reference r = refs[i];
+            if (r.owner && binding_id(o,r.owner)->moved)
+                return ce_own_fail(o,arg,"call consumes an already moved value");
+            if (r.family != f->families[i] || !checked_reference(o,arg,r,!f->nullable[i]))   /* a parameter that admits null takes a maybe-null owner */
+                return ce_own_fail(o,arg,"owned parameter requires matching, live release authority");
+            Loan *l = loan(o,r.via);
+            if (l->family != r.family) return ce_own_fail(o,arg,"owned argument has no release authority");
+            for (size_t j = 0; j < o->state.nloans; ++j)
+                if (o->state.loans[j].live && ancestor(o,l->id,&o->state.loans[j]))
+                    return ce_own_fail(o,arg,"cannot transfer an owner while it is borrowed");
+            l->live = false;
+            if (o->plan) fprintf(o->plan," (handoff %zu %u)\n",r.via,r.family);
+            if (r.owner) { Variable *v = binding_id(o,r.owner); v->moved = true; v->reference.family = 0; }
+            continue;
+        }
+        if (i >= ft->nparameters && !f->variadic_read)
+            return ce_own_fail(o,arg,"pointer variadic argument requires a non-retaining read contract");
+        bool write = i < ft->nparameters && !f->opaques[i] && !ce_own_reference_read_only(o,ft->parameters[i]);
+        bool optional = i < ft->nparameters && f->nullable[i];
+        if (optional && refs[i].null) continue;
+        if (!checked_reference(o,arg,refs[i],!optional)) return false;
+        if (i < ft->nparameters && f->footprints && f->footprints[i].framed) {
+            /* a framed parameter is lent its parts alone, each read or written */
+            const Footprint *fp = &f->footprints[i];
+            part_loans[i] = ce_alloc(o->arena,(fp->nparts ? fp->nparts : 1)*sizeof(**part_loans));
+            for (size_t k = 0; k < fp->nparts; ++k) {
+                Reference r = refs[i]; r.range.first += fp->parts[k].first; r.range.count = fp->parts[k].count;
+                if (!borrow(o,arg,r,fp->parts[k].write,&part_loans[i][k])) return false;
+            }
+            continue;
+        }
+        if (!borrow(o,arg,refs[i],write,&loans[i])) return false;
+    }
+    for (size_t i = 0; i < f->nfields; ++i) {
+        if (o->surveying && f->kept && !f->kept[i]) continue;
+        FieldPart *part = &f->fields[i]; Reference r = field_refs[i];
+        if (r.null && r.family && !part->owning && part->field->counted && field_posted(f,i)) {
+            r.null = false;
+            r.nullable = true;
+            field_refs[i] = r;
+        }
+        if (part->field->callback && !callback_accepts(o,part->field->callback,r))
+            return ce_own_fail(o,t,"callback field requires an admitted implementation");
+        if (whole_range(o,r.range) && !ce_own_view(o,part->field->type) &&
+            !part->field->counted && !part->field->opaque)
+            return ce_own_fail(o,t,"whole dynamic spans cannot satisfy fixed-pointee record field contracts");
+        /* A callee that may grow an owning buffer can give it a new
+           allocation; only a caller that holds the buffer as a whole input,
+           never as its own allocation or null, keeps a model that remains
+           true across the call. Creating the buffer stays with its owner. */
+        if (part->field->counted && !part->owning && part->writing && part->field->family &&
+            (r.null || !buffer_root(o,r.range.root)))
+            return ce_own_fail(o,t,"a counted buffer the callee may grow must be a whole input of the caller: %.*s",
+                (int)part->field->name.len,part->field->name.data);
+        /* The callee receives a counted buffer as a whole input, which is a
+           loan and never null. */
+        if (part->field->counted && !part->owning && r.null && !field_posted(f,i))
+            return ce_own_fail(o,t,"a counted buffer passed in a record must exist; field %.*s is null here",
+                (int)part->field->name.len,part->field->name.data);
+        if (r.null) {
+            if (!part->field->nullable) return ce_own_fail(o,t,"null record field violates the call contract");
+            if (part->owning && r.family && r.via != SIZE_MAX) {
+                Loan *owned = loan(o,r.via);
+                if (owned && !discharge_null_fields(o,t,owned->range.root,NULL)) return false;
+                if (!end(o,t,r.via)) return false;
+                if (o->plan) fprintf(o->plan," (null-owner %zu %u)\n",r.via,r.family);
+            }
+            if (part->owning && r.owner) {
+                Variable *owner = binding_id(o,r.owner);
+                owner->moved = true;
+                owner->reference.family = 0;
+            }
+            continue;
+        }
+        if (part->owning) {
+            Loan *l = loan(o,r.via);
+            if (r.family != part->field->family || !l || l->family != r.family)
+                return ce_own_fail(o,t,"record call requires matching release authority for field: %.*s",
+                    (int)part->field->name.len,part->field->name.data);
+            for (size_t j = 0; j < o->state.nloans; ++j)
+                if (o->state.loans[j].live && ancestor(o,l->id,&o->state.loans[j]))
+                    return ce_own_fail(o,t,"cannot transfer a record field while borrowed");
+            l->live = false;
+            if (o->plan) fprintf(o->plan," (handoff %zu %u)\n",r.via,r.family);
+            Variable *owner = binding_id(o,r.owner);
+            if (owner) { owner->moved = true; owner->reference.family = 0; }
+        } else if (!part->field->is_static &&
+            (!checked_reference(o,t,r,!part->field->nullable) || !borrow(o,t,r,part->writing,&field_loans[i]))) return false;
+    }
+    for (size_t i = 0; f->global_effects && i < o->sema->nentities; ++i) {
+        if (f->global_effects[i]) {
+            Loan *l = loan(o,o->function->global_roots[i]);
+            if (!l || !l->live) return ce_own_fail(o,t,"call lacks the global permission required by its transitive effects");
+            Reference r = {l->range,l->id,true,false,false,0,0,0,NULL,NULL};
+            if (!borrow(o,t,r,true,&global_loans[nglobals++])) return false;
+        }
+    }
+    if (o->plan) {
+        fprintf(o->plan," (invoke %.*s (arguments",(int)f->name.len,f->name.data);
+        for (size_t i = 0; i < ft->nparameters; ++i)
+            if (part_loans[i]) for (size_t k = 0; k < f->footprints[i].nparts; ++k) fprintf(o->plan," (loan %zu)",part_loans[i][k]);
+            else call_argument_plan(o,f,list->children[i],refs[i],loans[i],i);
+        for (size_t i = 0; i < f->nfields; ++i) {
+            FieldPart *part = &f->fields[i]; Reference r = field_refs[i];
+            if (r.null) fputs(" (null)",o->plan);
+            else if (part->owning) fprintf(o->plan," (owned %zu)",r.via);
+            else fprintf(o->plan," (%s %zu)",r.nullable ? "maybe" : "loan",part->field->is_static ? 0 : field_loans[i]);
+        }
+        for (size_t i = 0; i < nglobals; ++i) fprintf(o->plan," (loan %zu)",global_loans[i]);
+        for (size_t i = ft->nparameters; i < count; ++i)
+            call_argument_plan(o,f,list->children[i],refs[i],loans[i],i);
+        fputs("))\n",o->plan);
+    }
+    for (size_t i = nglobals; i > 0; --i) if (!end(o,t,global_loans[i-1])) return false;
+    for (size_t i = f->nfields; i > 0; --i) if (field_loans[i-1] != SIZE_MAX && !end(o,t,field_loans[i-1])) return false;
+    for (size_t i = count; i > 0; --i) {
+        if (part_loans[i-1]) for (size_t k = f->footprints[i-1].nparts; k > 0; --k)
+            if (!end(o,t,part_loans[i-1][k-1])) return false;
+        if (loans[i-1] != SIZE_MAX && !end(o,t,loans[i-1])) return false;
+    }
+    for (size_t i = 0; i < f->nfields; ++i) if (!(o->surveying && f->kept && !f->kept[i]) && !f->fields[i].owning && f->fields[i].field->is_static &&
+        pointer(ft->parameters[f->fields[i].parameter]) && !read_only(ft->parameters[f->fields[i].parameter])) {
+        FieldPart *part = &f->fields[i];
+        Reference header = part->through >= 0 ? field_refs[part->through] : refs[part->parameter];
+        if (!header.exact) {
+            Reference updated = static_reference(part->field->nullable); updated.callback = part->field->callback;
+            CeType *record = part->through >= 0 ? f->fields[part->through].field->type->base :
+                (f->contexts[part->parameter] ? f->contexts[part->parameter] : ft->parameters[part->parameter]->base);
+            if (!static_field_update(o,t,header,record,part->field,
+                                     updated)) return false;
+            continue;
+        }
+        Range slot = {header.range.root,header.range.first+part->offset,ce_type_size(o->sema,part->field->type)};
+        StoredField *cell = call_cell(o,t,part->field,slot,f,i);
+        cell->value.reference = static_reference(part->field->nullable);
+        cell->value.reference.callback = part->field->callback;
+    }
+    for (size_t i = 0; i < f->nposts; ++i) {
+        FieldPost *post = &f->posts[i]; FieldPart *part = &f->fields[post->part];
+        if (post->preserve) {
+            if (post->update && post->field->counted) {
+                Reference header = part->through >= 0 ? field_refs[part->through] : refs[post->parameter];
+                Range slot = {header.range.root,header.range.first+part->offset,
+                    ce_type_size(o->sema,post->field->type)};
+                StoredField *cell = call_cell(o,t,post->field,slot,f,post->part);
+                if (cell->value.reference.null && cell->value.reference.family) {
+                    cell->value.reference.null = false;
+                    cell->value.reference.nullable = true;
+                }
+            }
+            continue;
+        }
+        Reference header = part->through >= 0 ? field_refs[part->through] : refs[post->parameter];
+        Range slot = {header.range.root,header.range.first+part->offset,ce_type_size(o->sema,post->field->type)};
+        StoredField *cell = call_cell(o,t,post->field,slot,f,post->part);
+        Reference value;
+        if (post->source == -3) {
+            unsigned long long extent = ce_type_size(o->sema,post->field->type->base);
+            if (!extent) return ce_own_fail(o,t,"owned field result needs a complete element type");
+            Reference before = field_refs[post->part];
+            size_t id;
+            if (!before.null && before.via != SIZE_MAX && before.family == post->field->family) {
+                id = before.via;
+                append_loan(o,(Loan){id,SIZE_MAX,{id,0,extent},true,true,
+                    post->field->family,o->state.scope,NULL});
+                if (o->plan) fprintf(o->plan," (root %zu %llu write heap %u)\n",
+                    id,extent,post->field->family);
+            } else id = root(o,extent,true,"heap",post->field->family);
+            value = (Reference){{id,0,extent},id,true,false,post->field->nullable,
+                post->field->family,0,0,NULL,NULL};
+        } else {
+            value = post->source == -4 ? (Reference){.null=true,.via=SIZE_MAX} :
+                post->source == -2 ? static_reference(post->field->nullable) :
+                (post->source < (int)ft->nparameters ? refs[post->source] :
+                 field_refs[post->source-ft->nparameters]);
+            value.family = 0; value.owner = 0;
+        }
+        if (post->source != -3 && !ce_own_view(o,post->field->type)) value.exact = false;
+        value.nullable = post->field->nullable && !(post->source == -3 && post->field->counted);
+        if (post->source == -2) value.callback = post->field->callback;
+        if (!pointer_binding(o,t,&cell->entity,value)) return false;
+    }
+    for (size_t i = 0; i < ft->nparameters; ++i) if (f->stores && f->stores[i] >= -2 && f->stores[i] != -1) {
+        const CeTree *arg = list->children[i];
+        Reference r = f->stores[i] == -2 ? static_reference(true) :
+            (f->stores[i] < (int)ft->nparameters ? refs[f->stores[i]] :
+             field_refs[f->stores[i]-ft->nparameters]);
+        if (kind(o,arg) == CE_K_AddressOf) {
+            Place target;
+            if (!place(o,arg->children[0],&target) || !target.variable || !pointer(target.variable->type))
+                return ce_own_fail(o,arg,"output reference requires a local pointer slot");
+            if (!pointer_binding_as(o,arg,target.variable,r,
+                                    opaque_contract_input(f,f->stores[i]))) return false;
+        } else {
+            CeEntity *e = named_variable(o,arg); size_t parameter = SIZE_MAX;
+            for (size_t j = 0; j < o->function->nparameters; ++j)
+                if (e == o->function->parameters[j]) parameter = j;
+            if (parameter == SIZE_MAX || !pointer(e->type) || !pointer(e->type->base) ||
+                !store_output(o,arg,parameter,refs[i].range,e->type->base,r))
+                return ce_own_fail(o,arg,"output reference requires a local pointer slot or a contracted output parameter");
+        }
+    }
+    *out = (Reference){.null=true,.via=SIZE_MAX};
+    if (result_place) {
+        if (!f->nresults || !result_place->exact) return ce_own_fail(o,t,"record result requires a precise destination");
+        for (size_t i = 0; i < f->nresults; ++i) {
+            FieldPost *post = &f->results[i];
+            Range slot = {result_place->range.root,result_place->range.first+post->offset,
+                          ce_type_size(o->sema,post->field->type)};
+            if (!within(result_place->range,slot)) return ce_own_fail(o,t,"record result field exceeds its destination");
+            StoredField *cell = field_cell(o,t,post->field,slot);
+            Reference value;
+            if (post->source == -3) {
+                unsigned long long extent = ce_type_size(o->sema,post->field->type->base);
+                if (!extent) return ce_own_fail(o,t,"owned record result needs a complete field target type");
+                size_t id = root(o,extent,true,"heap",post->field->family);
+                value = (Reference){{id,0,extent},id,true,false,post->field->nullable,post->field->family,0,0,NULL,NULL};
+            } else {
+                value = post->source == -2 ? static_reference(post->field->nullable) :
+                    (post->source < (int)ft->nparameters ? refs[post->source] : field_refs[post->source-ft->nparameters]);
+                value.family = 0; value.owner = 0;
+                if (!ce_own_view(o,post->field->type)) value.exact = false;
+            }
+            value.nullable = post->field->nullable && !post->field->counted;
+            if (post->source == -2) value.callback = post->field->callback;
+            if (!pointer_binding(o,t,&cell->entity,value)) return false;
+        }
+    }
+    if (ce_own_reference_type(o,ft->base)) {
+        if (f->result_family) {
+            unsigned long long count = ce_type_size(o->sema,ft->base->base);
+            bool dynamic = false;
+            if (f->allocation_count >= 0) {
+                const CeExpr *size = typed(o,list->children[f->allocation_count]);
+                if (size->constant) count = (unsigned long long)size->value; else dynamic = true;
+            } else if (f->allocation_count == -2) {   /* a count of elements of a size */
+                const CeExpr *n = typed(o,list->children[0]), *size = typed(o,list->children[1]);
+                if (n->constant && size->constant) {
+                    if (size->value && (unsigned long long)n->value > ~0ULL / (unsigned long long)size->value)
+                        return ce_own_fail(o,t,"allocation extent overflows");
+                    count = (unsigned long long)n->value * (unsigned long long)size->value;
+                } else dynamic = true;
+            }
+            if (dynamic) {
+                /* A dynamic extent is one logical buffer: an owned unit whose
+                   elements are reached as a counted buffer's are. */
+                size_t id = root(o,1,true,"heap",f->result_family);
+                note_heap_buffer(o,id);
+                *out = (Reference){{id,0,1},id,true,false,f->result_nullable,f->result_family,0,0,NULL,NULL};
+            } else {
+                if (!count) return ce_own_fail(o,t,"owned result requires a nonempty declared extent");
+                size_t id = root(o,count,true,"heap",f->result_family);
+                *out = (Reference){{id,0,count},id,true,false,f->result_nullable,f->result_family,0,0,NULL,NULL};
+            }
+            /* a reallocation: the buffer it suspended moved into this storage,
+               unless this is known null */
+            if (f->reallocate_family && o->state.nsuspensions == suspensions_before + 1)
+                o->state.suspensions[suspensions_before].link = out->via;
+        }
+        else if (f->result_static) *out = static_reference(f->result_nullable);
+        else if (f->result_from >= 0) {
+            *out = refs[f->result_from]; out->nullable = f->result_nullable;
+            out->family = 0; out->owner = 0;
+            if (ce_own_view(o,ft->base) && !out->exact)
+                return ce_own_fail(o,t,"returned view requires a precise input extent");
+            if (!narrow_result(o,t,out,ft->parameters[f->result_from],f->result_path)) return false;
+            out->family = 0; out->owner = 0; out->nullable = f->result_nullable;
+            if (!ce_own_view(o,ft->base)) out->exact = false;
+        } else return ce_own_fail(o,t,"pointer result needs a declared borrow, static or ownership origin");
+    }
+    if (f->pointer_results && !out->null) {
+        if (!out->exact) return ce_own_fail(o,t,"owned record pointer result requires a precise allocation");
+        for (size_t i = 0; i < f->nresults; ++i) {
+            FieldPost *post = &f->results[i];
+            Range slot = {out->range.root,out->range.first+post->offset,
+                          ce_type_size(o->sema,post->field->type)};
+            if (!within(out->range,slot)) return ce_own_fail(o,t,"owned record pointer field exceeds its allocation");
+            StoredField *cell = field_cell(o,t,post->field,slot);
+            Reference value;
+            if (post->source == -3) {
+                unsigned long long extent = ce_type_size(o->sema,post->field->type->base);
+                if (!extent) return ce_own_fail(o,t,"owned record pointer field needs a complete target type");
+                size_t id = root(o,extent,true,"heap",post->field->family);
+                value = (Reference){{id,0,extent},id,true,false,post->field->nullable,
+                    post->field->family,0,0,NULL,NULL};
+            } else {
+                value = post->source == -2 ? static_reference(post->field->nullable) :
+                    (post->source < (int)ft->nparameters ? refs[post->source] :
+                     field_refs[post->source-ft->nparameters]);
+                value.family = 0; value.owner = 0;
+                if (!ce_own_view(o,post->field->type)) value.exact = false;
+            }
+            value.nullable = post->field->nullable && !post->field->counted;
+            if (post->source == -2) value.callback = post->field->callback;
+            if (!pointer_binding(o,t,&cell->entity,value)) return false;
+        }
+    }
+    reference_authority(o,out,ft->base);
+    return true;
+}
+
+static bool call(Ownership *o, const CeTree *t, Reference *out) {
+    return call_with_record(o,t,out,NULL);
+}
+
+/* A null owner owns nothing. On the edge where an allocation is known to be
+ * null, the owner keeps its authority (joins with the non-null edge stay in
+ * agreement), and where it would leave scope still known null, the plan
+ * discharges that authority instead of reporting a leak (scope_exit). */
+static void null_owner(Ownership *o, Variable *v) {
+    if (v->initialized && !v->moved && v->reference.family && !v->reference.null &&
+        v->reference.nullable && v->reference.via != SIZE_MAX) {
+        v->reference.null = true;
+        resume(o,SIZE_MAX,v->reference.via);   /* a failed reallocation moved nothing */
+    }
+}
+
+static void refine(Ownership *o, const CeTree *condition, bool truth) {
+    unsigned k = kind(o,condition);
+    if (k == CE_K_SomeFullExpression || k == CE_K_SomeExpression) {
+        refine(o,condition->children[0],truth); return;
+    }
+    if (k == CE_K_Not) { refine(o,condition->children[0],!truth); return; }
+    if ((k == CE_K_And && truth) || (k == CE_K_Or && !truth)) {
+        refine(o,condition->children[0],truth); refine(o,condition->children[1],truth); return;
+    }
+    if (k == CE_K_Call) {
+        /* refine reaches a call only on an edge where it was evaluated (a
+           short-circuit operand is refined only where it ran): its outputs
+           written on every return are initialized there, and the ones written
+           when it returns a value other than 0 on its true edge */
+        for (size_t i = 0; i < o->noutputs; ++i)
+            if (o->outputs[i].call == condition && (o->outputs[i].mode == 1 || truth))
+                binding_id(o,o->outputs[i].variable)->initialized = true;
+        return;
+    }
+    const CeTree *candidate = condition;
+    if (k == CE_K_Equal || k == CE_K_NotEqual) {
+        const CeExpr *r = typed(o,condition->children[1]);
+        if (!r || !r->null_pointer) return;
+        candidate = condition->children[0]; truth = k == CE_K_NotEqual ? truth : !truth;
+    }
+    CeEntity *e = named_variable(o,candidate);
+    if (truth && e && pointer(e->type) && o->state.variables[e->id-1].declared) {
+        o->state.variables[e->id-1].reference.null = false;
+        o->state.variables[e->id-1].reference.nullable = false;
+    } else if (truth && typed(o,candidate) && pointer(typed(o,candidate)->type) &&
+        (kind(o,candidate) == CE_K_Member || kind(o,candidate) == CE_K_PointerMember)) {
+        Place p;
+        if (place(o,candidate,&p) && p.variable) {
+            Variable *v = binding_id(o,p.variable->id);
+            if (v && v->initialized && !v->moved) { v->reference.null = false; v->reference.nullable = false; }
+        }
+    } else if (!truth && e && pointer(e->type) && o->state.variables[e->id-1].declared) {
+        null_owner(o,&o->state.variables[e->id-1]);
+    } else if (!truth && typed(o,candidate) && pointer(typed(o,candidate)->type) &&
+        (kind(o,candidate) == CE_K_Member || kind(o,candidate) == CE_K_PointerMember)) {
+        Place p;
+        if (place(o,candidate,&p) && p.variable) {
+            Variable *v = binding_id(o,p.variable->id);
+            if (v && v->initialized && !v->moved) null_owner(o,v);
+        }
+    }
+}
+
+/* A loop's exit edge has no plan text of its own, so a reallocation found null
+ * there cannot record the restore of the buffer it held. */
+static bool exit_refine(Ownership *o, const CeTree *site, const CeTree *condition) {
+    size_t held = o->state.nsuspensions;
+    refine(o,condition,false);
+    return o->state.nsuspensions == held ||
+        ce_own_fail(o,site,"a loop condition tests a reallocation's result; test it with if, whose null edge restores the buffer");
+}
+
+/* The guard is evaluated anew each iteration. A pointer tested by that guard
+ * may enter the invariant as nullable and be refined again on the true edge. */
+static void loop_guard_entry(Ownership *o, const CeTree *condition) {
+    unsigned k = kind(o,condition);
+    if (k == CE_K_SomeFullExpression || k == CE_K_SomeExpression || k == CE_K_Not) {
+        loop_guard_entry(o,condition->children[0]); return;
+    }
+    if (k == CE_K_And || k == CE_K_Or) {
+        loop_guard_entry(o,condition->children[0]); loop_guard_entry(o,condition->children[1]); return;
+    }
+    const CeTree *candidate = condition;
+    if (k == CE_K_Equal || k == CE_K_NotEqual) {
+        const CeExpr *right = typed(o,condition->children[1]);
+        const CeExpr *left = typed(o,condition->children[0]);
+        if (right && right->null_pointer) candidate = condition->children[0];
+        else if (left && left->null_pointer) candidate = condition->children[1];
+        else return;
+    }
+    CeEntity *e = named_variable(o,candidate);
+    if (e && pointer(e->type)) {
+        Variable *v = &o->state.variables[e->id-1];
+        if (v->declared && v->initialized && !v->moved) v->reference.nullable = true;
+    }
+}
+
+static bool initializer(Ownership *o, const CeTree *t) {
+    unsigned k = kind(o,t);
+    if (k == CE_K_InitializerExpression) { Reference ignored; return expression(o,t->children[0],&ignored); }
+    if (k == CE_K_DesignatedInitializerElement) return initializer(o,t->children[1]);
+    if (k == CE_K_InitializerElement) return initializer(o,t->children[0]);
+    if (k == CE_K_InitializerList || k == CE_K_InitializerListComma ||
+        k == CE_K_CompoundLiteral || k == CE_K_CompoundLiteralComma) {
+        const CeTree *list = t->children[k == CE_K_CompoundLiteral || k == CE_K_CompoundLiteralComma ? 1 : 0];
+        for (size_t i = 0; i < list->len; ++i) if (!initializer(o,list->children[i])) return false;
+    } else if (k != CE_K_GNUEmptyInitializer && k != CE_K_GNUEmptyCompoundLiteral)
+        return ce_own_fail(o,t,"unsupported initializer in checked ownership body");
+    return true;
+}
+
+static bool record_copy(Ownership *o, const CeTree *site, CeType *type, Place destination, Place source) {
+    if ((!destination.exact || !source.exact) && !flat_static_record(o,type))
+        return ce_own_fail(o,site,"unknown record copy requires a flat static-reference row; owning/shared origins need a precise element");
+    if (!access(o,site,source.via,source.range,false)) return false;
+    if (!access(o,site,destination.via,destination.range,true)) return false;
+    if (type->kind == CE_T_ARRAY) {
+        unsigned long long stride = ce_type_size(o->sema,type->base);
+        if (type->length < 0 || !stride) return ce_own_fail(o,site,"reference array needs a complete constant extent");
+        for (unsigned long long i = 0; i < (unsigned long long)type->length; ++i) {
+            Place to = destination, from = source;
+            to.range.first += i*stride; to.range.count = stride;
+            from.range.first += i*stride; from.range.count = stride;
+            to.variable = from.variable = NULL;
+            if (!record_copy(o,site,type->base,to,from)) return false;
+        }
+        return true;
+    }
+    CeRecord *record = type->tag->record;
+    for (size_t i = 0; i < record->nmembers; ++i) {
+        CeMember *m = &record->members[i]; Place to, from;
+        if (!field(o,site,destination,type,m->name,&to) || !field(o,site,source,type,m->name,&from)) return false;
+        if (ce_own_reference_type(o,m->type)) {
+            FieldSpec *spec = ce_own_field_spec(o,type,m->name);
+            Reference saved;
+            if (!source.exact) {
+                Reference header = {source.range,source.via,false,false,false,0,0,0,NULL,NULL};
+                if (!static_field_summary(o,site,header,type,spec,&saved)) return false;
+            } else {
+                Variable *value = from.variable ? binding_id(o,from.variable->id) : NULL;
+                if (!value || !value->initialized || value->moved)
+                    return ce_own_fail(o,site,"record copy reads an uninitialized or moved reference field");
+                saved = value->reference;
+            }
+            if (!destination.exact) {
+                Reference header = {destination.range,destination.via,false,false,false,0,0,0,NULL,NULL};
+                if (!static_field_update(o,site,header,type,spec,saved)) return false;
+            } else if (!pointer_binding(o,site,to.variable,saved)) return false;
+        } else if (ce_type_record(m->type) && ce_own_reference_record(m->type,0)) {
+            if (!ce_own_record_spec(o,m->type) || !record_copy(o,site,m->type,to,from)) return false;
+        } else if (m->type->kind == CE_T_ARRAY && ce_own_reference_record(m->type,0)) {
+            if (!reference_contracts(o,m->type,0) || !record_copy(o,site,m->type,to,from)) return false;
+        }
+    }
+    return true;
+}
+
+static bool record_initializer(Ownership *o, const CeTree *t, CeType *type, Place destination) {
+    if (!destination.exact) return ce_own_fail(o,t,"record initialization requires a precise storage location");
+    unsigned k = kind(o,t);
+    if (k == CE_K_Call) {
+        Reference ignored;
+        return call_with_record(o,t,&ignored,&destination);
+    }
+    if (type->kind == CE_T_ARRAY) {
+        if (type->length < 0 || !ce_type_size(o->sema,type->base))
+            return ce_own_fail(o,t,"reference array needs a complete constant extent");
+        if (t && k != CE_K_GNUEmptyInitializer && k != CE_K_InitializerList && k != CE_K_InitializerListComma)
+            return ce_own_fail(o,t,"reference array initialization needs element initializers");
+        const CeTree *elements = t && k != CE_K_GNUEmptyInitializer ? t->children[0] : NULL;
+        bool zero = false;
+        if (elements && elements->len == 1 && kind(o,elements->children[0]) == CE_K_InitializerElement) {
+            const CeTree *value = elements->children[0]->children[0];
+            const CeExpr *literal = kind(o,value) == CE_K_InitializerExpression ? typed(o,value->children[0]) : NULL;
+            zero = literal && kind(o,value->children[0]) == CE_K_IntConst && literal->constant && literal->value == 0;
+        }
+        if (elements && elements->len > (size_t)type->length) return ce_own_fail(o,t,"too many reference-array initializers");
+        for (size_t i = 0; i < (size_t)type->length; ++i) {
+            const CeTree *value = NULL;
+            if (!zero && elements && i < elements->len) {
+                if (kind(o,elements->children[i]) != CE_K_InitializerElement)
+                    return ce_own_fail(o,t,"reference arrays require positional element initializers");
+                value = elements->children[i]->children[0];
+            }
+            Place target = destination;
+            target.range.first += i*ce_type_size(o->sema,type->base);
+            target.range.count = ce_type_size(o->sema,type->base); target.variable = NULL;
+            if (!record_initializer(o,value,type->base,target)) return false;
+        }
+        return true;
+    }
+    if (k == CE_K_InitializerExpression) {
+        const CeTree *expression_tree = t->children[0];
+        unsigned ek = kind(o,expression_tree);
+        if (ek == CE_K_Call || ek == CE_K_CompoundLiteral || ek == CE_K_CompoundLiteralComma || ek == CE_K_GNUEmptyCompoundLiteral)
+            return record_initializer(o,expression_tree,type,destination);
+        Place source;
+        if (!place(o,expression_tree,&source)) return false;
+        return record_copy(o,expression_tree,type,destination,source);
+    }
+    bool zero = !t || k == CE_K_GNUEmptyInitializer || k == CE_K_GNUEmptyCompoundLiteral;
+    const CeTree *elements = zero ? NULL :
+        t->children[k == CE_K_CompoundLiteral || k == CE_K_CompoundLiteralComma ? 1 : 0];
+    if (!zero && k != CE_K_CompoundLiteral && k != CE_K_CompoundLiteralComma &&
+        k != CE_K_InitializerList && k != CE_K_InitializerListComma)
+        return ce_own_fail(o,t,"unsupported reference-record initializer");
+    if (elements && elements->len == 1 && kind(o,elements->children[0]) == CE_K_InitializerElement) {
+        const CeTree *value = elements->children[0]->children[0];
+        const CeExpr *literal = kind(o,value) == CE_K_InitializerExpression ? typed(o,value->children[0]) : NULL;
+        if (literal && kind(o,value->children[0]) == CE_K_IntConst && literal->constant && literal->value == 0)
+            elements = NULL;
+    }
+    CeRecord *record = type->tag->record;
+    const CeTree **values = ce_alloc(o->arena,record->nmembers*sizeof(*values));
+    memset(values,0,record->nmembers*sizeof(*values));
+    size_t position = 0;
+    if (elements) for (size_t i = 0; i < elements->len; ++i) {
+        const CeTree *item = elements->children[i], *value;
+        if (kind(o,item) == CE_K_DesignatedInitializerElement) {
+            const CeTree *designators = item->children[0];
+            if (designators->len != 1 || kind(o,designators->children[0]) != CE_K_MemberDesignator)
+                return ce_own_fail(o,item,"reference-record initialization needs direct member designators");
+            CeText name = ce_sema_name(o->sema,designators->children[0]->children[0]);
+            position = record->nmembers;
+            for (size_t j = 0; j < record->nmembers; ++j) if (same(record->members[j].name,name)) position = j;
+            value = item->children[1];
+        } else if (kind(o,item) == CE_K_InitializerElement) value = item->children[0];
+        else return ce_own_fail(o,item,"unsupported reference-record initializer element");
+        if (position >= record->nmembers || values[position]) return ce_own_fail(o,item,"duplicate or unknown record initializer");
+        values[position++] = value;
+    }
+    for (size_t i = 0; i < record->nmembers; ++i) {
+        CeMember *m = &record->members[i]; Place target;
+        if (!field(o,t,destination,type,m->name,&target)) return false;
+        if (ce_own_reference_type(o,m->type)) {
+            if (!target.variable) return ce_own_fail(o,t,"pointer field has no lifetime declaration");
+            Reference source = {.null=true,.via=SIZE_MAX};
+            if (ce_own_view(o,m->type)) {
+                if (!values[i] || !view_initializer(o,values[i],ce_own_view(o,m->type),&source))
+                    return ce_own_fail(o,t,"view field requires an explicit whole pointer/length initializer");
+            } else if (values[i]) {
+                if (kind(o,values[i]) != CE_K_InitializerExpression ||
+                    !expression(o,values[i]->children[0],&source)) return false;
+            }
+            if (!pointer_binding(o,t,target.variable,source)) return false;
+        } else if (ce_type_record(m->type) && ce_own_reference_record(m->type,0)) {
+            if (!ce_own_record_spec(o,m->type)) return ce_own_fail(o,t,"nested record requires a reference-field declaration");
+            if (!record_initializer(o,values[i],m->type,target)) return false;
+        } else if (m->type->kind == CE_T_ARRAY && ce_own_reference_record(m->type,0)) {
+            if (!reference_contracts(o,m->type,0) || !record_initializer(o,values[i],m->type,target)) return false;
+        }
+        else if (values[i] && !initializer(o,values[i])) return false;
+    }
+    return true;
+}
+
+static bool view_initializer(Ownership *o, const CeTree *t, View *spec, Reference *out) {
+    unsigned k = kind(o,t);
+    if (k == CE_K_InitializerExpression) return expression(o,t->children[0],out);
+    if (k != CE_K_InitializerList && k != CE_K_InitializerListComma &&
+        k != CE_K_CompoundLiteral && k != CE_K_CompoundLiteralComma)
+        return ce_own_fail(o,t,"bounded view requires both pointer and length initializers");
+    const CeTree *items = t->children[k == CE_K_CompoundLiteral || k == CE_K_CompoundLiteralComma ? 1 : 0];
+    const CeTree *data = NULL, *length = NULL;
+    size_t position = 0; CeRecord *record = spec->type->tag->record;
+    for (size_t i = 0; i < items->len; ++i) {
+        const CeTree *item = items->children[i], *value = NULL;
+        if (kind(o,item) == CE_K_DesignatedInitializerElement) {
+            const CeTree *designators = item->children[0];
+            if (designators->len != 1 || kind(o,designators->children[0]) != CE_K_MemberDesignator)
+                return ce_own_fail(o,item,"bounded view initializer needs direct member designators");
+            CeText name = ce_sema_name(o->sema,designators->children[0]->children[0]);
+            position = 2;
+            for (size_t m = 0; m < 2; ++m) if (same(record->members[m].name,name)) position = m;
+            value = item->children[1];
+        } else if (kind(o,item) == CE_K_InitializerElement) value = item->children[0];
+        else return ce_own_fail(o,item,"unsupported bounded view initializer element");
+        if (position >= 2 || kind(o,value) != CE_K_InitializerExpression)
+            return ce_own_fail(o,item,"bounded view initializer must initialize its two scalar fields once");
+        const CeTree **target = &record->members[position] == spec->data ? &data : &length;
+        if (*target) return ce_own_fail(o,item,"duplicate bounded view field initializer");
+        *target = value->children[0]; ++position;
+    }
+    if (!data || !length) return ce_own_fail(o,t,"bounded view requires explicit pointer and length");
+    const CeExpr *extent = typed(o,length);
+    unsigned long long count = extent && extent->constant ? extent->value : 0;
+    bool known = extent && extent->constant, whole = false, length_checked = false;
+    Reference length_source = {.null=true,.via=SIZE_MAX};
+    if (!known && kind(o,length) == CE_K_Member) {
+        const CeExpr *base = typed(o,length->children[0]);
+        View *parent = base ? ce_own_view(o,base->type) : NULL;
+        if (parent && same(parent->length->name,ce_sema_name(o->sema,length->children[1]))) {
+            if (!expression(o,length->children[0],&length_source) ||
+                !checked_reference(o,length,length_source,false)) return false;
+            length_checked = true; known = true;
+            whole = whole_range(o,length_source.range);
+            if (whole && parent->stride != spec->stride)
+                return ce_own_fail(o,length,"whole-view reconstruction must preserve element width");
+            count = whole ? 1 : length_source.range.count / parent->stride;
+        }
+    }
+    if (!known) return ce_own_fail(o,length,"dynamic view length needs a checked span constructor");
+    if (count > ULLONG_MAX / spec->stride) return ce_own_fail(o,length,"view element count overflows its byte extent");
+    if (!whole) count *= spec->stride;
+    Reference ignored;
+    if (!length_checked && !expression(o,length,&ignored)) return false;
+    Reference source;
+    if (!expression(o,data,&source)) return false;
+    if (whole) {
+        if (!whole_range(o,source.range) || !source.exact ||
+            source.range.root != length_source.range.root || source.range.first != length_source.range.first ||
+            source.range.count != length_source.range.count)
+            return ce_own_fail(o,t,"whole-view pointer and length must have the same origin");
+    } else if (whole_range(o,source.range))
+        return ce_own_fail(o,t,"a numeric length cannot establish a subextent of a dynamic span");
+    if (source.authority) return ce_own_fail(o,data,"opaque capabilities cannot be exposed as byte views");
+    if (spec->family) {
+        if (source.family != spec->family || count != source.range.count)
+            return ce_own_fail(o,data,"owning view requires the whole allocation from its declared family");
+    } else if (source.family && !source.owner) return ce_own_fail(o,data,"view cannot discard a temporary allocation owner");
+    if (source.null && count == 0 && !spec->write) source = (Reference){{0,0,0},0,true,false,false,0,0,0,NULL,NULL};
+    if (!source.exact || !checked_reference(o,data,source,true))
+        return ce_own_fail(o,data,"bounded view requires a precise, non-null source extent");
+    if (count > source.range.count) return ce_own_fail(o,length,"view length exceeds the source allocation range");
+    source.range.count = count;
+    if (!spec->family) { source.family = 0; source.owner = 0; }
+    if (!access(o,t,source.via,source.range,spec->write)) return false;
+    if (o->plan) {
+        if (whole) fprintf(o->plan," (whole-view %zu %zu %s)\n",source.via,source.range.root,spec->write ? "write" : "read");
+        else {
+            size_t via = source.via; Range shown = source.range;
+            if (!plan_range(o,t,&via,&shown)) return false;
+            fprintf(o->plan," (view %zu ",via); range_plan(o->plan,shown);
+            fprintf(o->plan," %llu %s)\n",count,spec->write ? "write" : "read");
+        }
+    }
+    *out = source;
+    return true;
+}
+
+/* Unknown element reads need a common referent, not an invented element
+ * address. Recheck every pointwise field; do not cache an index-dependent
+ * non-null fact or infer that distinct index variables denote distinct rows. */
+static bool uniform_array_reference(Ownership *o, const CeTree *site, Place storage, Reference *out) {
+    if (kind(o,site) != CE_K_Member || kind(o,site->children[0]) != CE_K_Subscript)
+        return ce_own_fail(o,site,"unknown reference field requires a precise index or uniform array origin");
+    const CeTree *element = site->children[0];
+    const CeExpr *array = typed(o,element->children[0]);
+    CeType *type = array ? array->type : NULL;
+    if (!type || type->kind != CE_T_ARRAY || type->length <= 0 || !ce_type_record(type->base) ||
+        storage.range.count != ce_type_size(o->sema,type))
+        return ce_own_fail(o,site,"uniform reference read requires the complete typed array footprint");
+    CeText name = ce_sema_name(o->sema,site->children[1]);
+    FieldSpec *spec = ce_own_field_spec(o,type->base,name);
+    if (!spec || spec->write || spec->family)
+        return ce_own_fail(o,site,"unknown element cannot copy an owning or exclusive reference field");
+    CeMember *member = NULL;
+    for (size_t i = 0; i < type->base->tag->record->nmembers; ++i)
+        if (same(type->base->tag->record->members[i].name,name)) member = &type->base->tag->record->members[i];
+    if (!member) return ce_own_fail(o,site,"uniform field has no C member layout");
+    unsigned long long stride = ce_type_size(o->sema,type->base);
+    if (!stride) return ce_own_fail(o,site,"uniform reference array has no complete element extent");
+    Reference common = {.null=true,.via=SIZE_MAX}; bool found = false, nullable = false;
+    for (unsigned long long i = 0; i < (unsigned long long)type->length; ++i) {
+        Range range = {storage.range.root,storage.range.first+i*stride+member->offset,
+                       ce_type_size(o->sema,member->type)};
+        if (!within(storage.range,range)) return ce_own_fail(o,site,"array field exceeds its container footprint");
+        StoredField *field = field_cell(o,site,spec,range);
+        Variable *value = &field->value;
+        if (!value->initialized || value->moved)
+            return ce_own_fail(o,site,"uniform array read sees an uninitialized or moved field");
+        Reference r = value->reference;
+        reference_authority(o,&r,member->type);
+        if (r.null) { nullable = true; continue; }
+        if (r.family || r.authority || (spec->is_static && r.range.root != 0))
+            return ce_own_fail(o,site,"uniform shared origin cannot carry release or capability authority");
+        if (!checked_reference(o,site,r,false)) return false;
+        nullable |= r.nullable;
+        if (!found) { common = r; found = true; }
+        else {
+            if (common.range.root != r.range.root || common.range.first != r.range.first ||
+                common.range.count != r.range.count)
+                return ce_own_fail(o,site,"unknown array element has different reference origins");
+            common.exact &= r.exact;
+        }
+    }
+    common.nullable |= nullable; *out = common; return true;
+}
+
+static bool expression(Ownership *o, const CeTree *t, Reference *out) {
+    *out = (Reference){.null=true,.via=SIZE_MAX};
+    unsigned k = kind(o,t); const CeExpr *type = typed(o,t);
+    if (k == CE_K_NoFullExpression || k == CE_K_NoExpression) return true;
+    if (k == CE_K_SomeFullExpression || k == CE_K_SomeExpression) return expression(o,t->children[0],out);
+    if (k == CE_K_SizeofType || k == CE_K_SizeofExpression || k == CE_K_Alignof || k == CE_K_GNUOffsetof)
+        return (type && type->constant) || ce_own_fail(o,t,"runtime type-layout expression requires an explicit checked operation");
+    if (k == CE_K_IntConst || k == CE_K_FloatConst || k == CE_K_CharConst) return true;
+    if (k == CE_K_StringLiterals) { *out = static_reference(false); return true; }
+    if (k == CE_K_Var) {
+        CeEntity *e = entity(o,t->children[0]);
+        if (e && e->kind == CE_ENTITY_ENUMERATOR) return true;
+        if (e && e->kind == CE_ENTITY_FUNCTION) {
+            *out = static_reference(false); out->target = ce_own_function_named(o,e->name);
+            if (out->target && !out->target->use) out->target->use = t;
+            return true;
+        }
+        if (type->type->qualifiers & (CE_Q_VOLATILE | CE_Q_ATOMIC))
+            return ce_own_fail(o,t,"volatile and atomic accesses require a native resource contract");
+        Place p;
+        if (!place(o,t,&p)) return false;
+        Variable *v = &o->state.variables[p.variable->id-1];
+        if ((!v->initialized && !ce_own_record_spec(o,type->type)) || v->moved)
+            return ce_own_fail(o,t,"read of an uninitialized or moved value: %.*s",(int)e->name.len,e->name.data);
+        if (type->type->kind == CE_T_ARRAY) {
+            *out = (Reference){p.range,p.via,p.exact,false,false,0,0,0,NULL,NULL}; return true;
+        }
+        if (!access(o,t,p.via,p.range,false)) return false;
+        if (ce_own_record_spec(o,type->type)) { *out = (Reference){p.range,p.via,p.exact,false,false,0,0,0,NULL,NULL}; return true; }
+        if (ce_own_reference_type(o,type->type)) { *out = v->reference; reference_authority(o,out,type->type); }
+        return true;
+    }
+    if (k == CE_K_AddressOf) {
+        CeEntity *function = named_variable(o,t->children[0]);
+        if (function && function->kind == CE_ENTITY_FUNCTION) return expression(o,t->children[0],out);
+        if (view_component(o,t->children[0])) return ce_own_fail(o,t,"view fields cannot escape their pointer/length contract");
+        Place p; if (!place(o,t->children[0],&p)) return false;
+        if (p.variable && !binding_id(o,p.variable->id)->initialized) {
+            /* lent whole, as the argument of an output parameter: initialized
+               once the call returns (or returns a value other than 0) */
+            const CeTree *argument = o->output_argument;
+            while (argument && (kind(o,argument) == CE_K_SomeExpression || kind(o,argument) == CE_K_SomeFullExpression))
+                argument = argument->children[0];
+            if (argument != t || !named_variable(o,t->children[0]) || !p.exact)
+                return ce_own_fail(o,t,"borrow of uninitialized storage needs an output-initialization contract");
+            if (o->noutputs == o->output_cap) {
+                size_t cap = o->output_cap ? 2*o->output_cap : 8;
+                struct Output *grown = ce_alloc(o->arena,cap*sizeof(*grown));
+                if (o->noutputs) memcpy(grown,o->outputs,o->noutputs*sizeof(*grown));
+                o->outputs = grown; o->output_cap = cap;
+            }
+            o->outputs[o->noutputs++] = (struct Output){o->output_call,p.variable->id,o->output_mode};
+        }
+        *out = (Reference){p.range,p.via,p.exact,false,false,0,0,0,NULL,NULL};
+        reference_authority(o,out,type->type); return true;
+    }
+    if (k == CE_K_Member && view_component(o,t)) {
+        if (type->type->qualifiers & (CE_Q_VOLATILE | CE_Q_ATOMIC))
+            return ce_own_fail(o,t,"volatile and atomic view metadata require a native resource contract");
+        Reference span;
+        if (!expression(o,t->children[0],&span) || !checked_reference(o,t,span,false)) return false;
+        if (pointer(type->type)) *out = span;
+        return true;
+    }
+    if (k == CE_K_Member || k == CE_K_PointerMember || k == CE_K_Indirection || k == CE_K_Subscript) {
+        if (type->type->qualifiers & (CE_Q_VOLATILE | CE_Q_ATOMIC))
+            return ce_own_fail(o,t,"volatile and atomic accesses require a native resource contract");
+        if (k == CE_K_Member && typed(o,t->children[0])->category == CE_RVALUE) {
+            const CeType *base = typed(o,t->children[0])->type;
+            if (base->kind != CE_T_STRUCT || !base->tag || !base->tag->record ||
+                !base->tag->record->complete || base->tag->record->flexible ||
+                (base->qualifiers & (CE_Q_VOLATILE | CE_Q_ATOMIC)) ||
+                ce_own_reference_record(base,0) || ce_own_contains_capability(o,base,0))
+                return ce_own_fail(o,t,"temporary member projection requires a plain value structure");
+            if (type->type->kind == CE_T_ARRAY)
+                return ce_own_fail(o,t,"temporary array projection requires a checked lifetime");
+            Reference ignored;
+            if (!expression(o,t->children[0],&ignored)) return false;
+            return (ignored.null && !ignored.family && !ignored.owner && !ignored.authority) ||
+                ce_own_fail(o,t,"temporary value projection cannot discard reference or release authority");
+        }
+        Place p;
+        if (!place(o,t,&p) || !access(o,t,p.via,p.range,false)) return false;
+        if (p.output >= 0 && o->function->initializes[p.output] &&
+            !o->state.variables[o->function->parameters[p.output]->id-1].object_written)
+            return ce_own_fail(o,t,"an output's object is read before it is written");
+        if (type->type->kind == CE_T_ARRAY) *out = (Reference){p.range,p.via,p.exact,false,false,0,0,0,NULL,NULL};
+        else if (ce_own_reference_type(o,type->type)) {
+            if (!p.exact && !p.variable && k == CE_K_Member)
+                return uniform_array_reference(o,t,p,out);
+            if (p.variable && p.variable->id > o->sema->nentities) {
+                Variable *v = binding_id(o,p.variable->id);
+                if (!v || !v->initialized || v->moved) return ce_own_fail(o,t,"reference field is uninitialized or moved");
+                *out = v->reference; reference_authority(o,out,type->type); return true;
+            }
+            if (p.output < 0) return ce_own_fail(o,t,"pointer-valued subobject requires a field lifetime contract");
+            Variable *v = &o->state.variables[o->function->parameters[p.output]->id-1];
+            if (!v->output_initialized) return ce_own_fail(o,t,"output reference read before initialization");
+            *out = v->output;
+        }
+        reference_authority(o,out,type->type);
+        return true;
+    }
+    if (k == CE_K_Call) return call(o,t,out);
+    if (k == CE_K_Cast) {
+        Reference r;
+        if (!expression(o,t->children[1],&r)) return false;
+        if (ce_type_void(type->type) && r.family && !r.owner)
+            return ce_own_fail(o,t,"discarded owned result loses its release authority");
+        if (pointer(type->type)) {
+            const CeExpr *from = typed(o,t->children[1]);
+            if (!r.null && opaque_root(o,r.range.root) &&
+                !ce_type_similar(type->type,from->type))
+                return ce_own_fail(o,t,"opaque native handle cannot change its pointer type");
+            Capability *target = ce_own_capability(o,type->type->base);
+            Capability *origin = pointer(from->type) ? ce_own_capability(o,from->type->base) : NULL;
+            if (!r.null && r.authority && (!target || target->family != r.authority))
+                return ce_own_fail(o,t,"opaque capability representation cannot be exposed by a pointer cast");
+            if (reference_storage(o,r.range) && !ce_type_similar(type->type,from->type))
+                return ce_own_fail(o,t,"reference-bearing storage cannot be reinterpreted through a pointer cast");
+            if (target && !from->null_pointer && origin != target && r.family != target->family)
+                return ce_own_fail(o,t,"opaque capability cannot be forged from another allocation or representation");
+            if (!pointer(from->type) && !from->null_pointer) return ce_own_fail(o,t,"integer-to-pointer cast cannot manufacture ownership");
+            if (pointer(from->type) && !ce_type_similar(type->type,from->type) &&
+                !(r.family && from->type->base->kind == CE_T_VOID))
+                return ce_own_fail(o,t,"pointer reinterpretation needs an explicit representation obligation");
+            if (r.family && ce_type_size(o->sema,type->type->base) > r.range.count)
+                return ce_own_fail(o,t,"owned allocation is smaller than the requested pointee");
+            *out = r;
+        } else if (pointer(typed(o,t->children[1])->type) && !ce_type_void(type->type))
+            return ce_own_fail(o,t,"pointer-to-integer conversion cannot escape a checked borrow");
+        return true;
+    }
+    if (k == CE_K_CompoundLiteral || k == CE_K_CompoundLiteralComma || k == CE_K_GNUEmptyCompoundLiteral) {
+        if (ce_own_contains_capability(o,type->type,0)) return ce_own_fail(o,t,"opaque capability values require their declared issuer");
+        View *spec = ce_own_view(o,type->type);
+        if (spec) return view_initializer(o,t,spec,out);
+        if (ce_own_reference_record(type->type,0)) return ce_own_fail(o,t,"reference-bearing compound literal needs field ownership contracts");
+        return initializer(o,t);
+    }
+    if (k == CE_K_Assign || (k >= CE_K_MultiplyAssign && k <= CE_K_BitOrAssign)) {
+        if (view_component(o,t->children[0])) return ce_own_fail(o,t,"replace a view as one value; its fields cannot be updated independently");
+        Place p; Reference r;
+        if (ce_own_record_spec(o,typed(o,t->children[0])->type)) {
+            if (k != CE_K_Assign || !place(o,t->children[0],&p) || !access(o,t,p.via,p.range,true)) return false;
+            const CeTree *value = t->children[1];
+            CeType *record_type = typed(o,t->children[0])->type;
+            unsigned vk = kind(o,value);
+            if (vk == CE_K_Call || vk == CE_K_CompoundLiteral || vk == CE_K_CompoundLiteralComma || vk == CE_K_GNUEmptyCompoundLiteral) {
+                if (!record_initializer(o,value,record_type,p)) return false;
+            } else {
+                Place source;
+                if (!place(o,value,&source) || !record_copy(o,t,record_type,p,source)) return false;
+            }
+            if (p.variable) binding_id(o,p.variable->id)->initialized = true;
+            return true;
+        }
+        if (!place(o,t->children[0],&p) || !expression(o,t->children[1],&r) || !access(o,t,p.via,p.range,true)) return false;
+        const CeExpr *target = typed(o,t->children[0]);
+        if (target->type->qualifiers & (CE_Q_VOLATILE | CE_Q_ATOMIC))
+            return ce_own_fail(o,t,"volatile and atomic accesses require a native resource contract");
+        if (ce_own_reference_type(o,target->type)) {
+            if (k != CE_K_Assign) return ce_own_fail(o,t,"pointer arithmetic assignment requires a bounded view");
+            if (p.variable) { if (!pointer_binding(o,t,p.variable,r)) return false; }
+            else if (!p.exact && kind(o,t->children[0]) == CE_K_Member &&
+                     kind(o,t->children[0]->children[0]) == CE_K_Subscript) {
+                const CeTree *member = t->children[0];
+                CeType *record = typed(o,member->children[0])->type;
+                FieldSpec *spec = ce_own_field_spec(o,record,ce_sema_name(o->sema,member->children[1]));
+                Reference header = {p.range,p.via,false,false,false,0,0,0,NULL,NULL};
+                if (!spec) return ce_own_fail(o,t,"unknown indexed pointer store requires a field contract");
+                if (!static_field_update(o,t,header,record,spec,r)) return false;
+            }
+            else if (p.output >= 0 && o->function->stores[p.output] >= -2 && o->function->stores[p.output] != -1) {
+                if (!store_output(o,t,(size_t)p.output,p.range,target->type,r)) return false;
+            } else return ce_own_fail(o,t,"pointer store has no declared lifetime destination");
+            *out = p.variable ? binding_id(o,p.variable->id)->reference : r;
+        } else if (p.variable) binding_id(o,p.variable->id)->initialized = true;
+        else if (p.output >= 0 && o->function->initializes[p.output]) {
+            Variable *v = &o->state.variables[o->function->parameters[p.output]->id-1];
+            if (k != CE_K_Assign && !v->object_written)
+                return ce_own_fail(o,t,"an output's object is read before it is written");
+            v->object_written = true;
+        }
+        return true;
+    }
+    if (k == CE_K_PreIncrement || k == CE_K_PreDecrement || k == CE_K_PostIncrement || k == CE_K_PostDecrement) {
+        if (view_component(o,t->children[0])) return ce_own_fail(o,t,"view fields cannot be updated independently");
+        if (typed(o,t->children[0])->type->qualifiers & (CE_Q_VOLATILE | CE_Q_ATOMIC))
+            return ce_own_fail(o,t,"volatile and atomic accesses require a native resource contract");
+        if (pointer(typed(o,t->children[0])->type)) return ce_own_fail(o,t,"pointer increment requires a bounded view");
+        Place p; return place(o,t->children[0],&p) && access(o,t,p.via,p.range,true);
+    }
+    if (k == CE_K_And || k == CE_K_Or || k == CE_K_Conditional) {
+        Reference first;
+        if (!expression(o,t->children[0],&first)) return false;
+        State start = clone(o); Reference yes = {.null=true,.via=SIZE_MAX}, no = yes;
+        if (o->plan) fputs(" (branch (then\n",o->plan);
+        refine(o,t->children[0],true);
+        if (k != CE_K_Or && !expression(o,t->children[1],&yes)) return false;
+        State left = clone(o); o->state = start;
+        if (o->plan) fputs(" ) (else\n",o->plan);
+        refine(o,t->children[0],false);
+        if (k == CE_K_Or && !expression(o,t->children[1],&no)) return false;
+        if (k == CE_K_Conditional && !expression(o,t->children[2],&no)) return false;
+        State right = clone(o);
+        if (o->plan) fputs(" ))\n",o->plan);
+        if (!join(o,t,left,right)) return false;
+        if (k == CE_K_Conditional && ce_own_reference_type(o,type->type)) {
+            /* A borrowed origin or null keeps that origin's lifetime on both
+             * paths. An optional owner instead needs a branch-specific move.
+             * Static storage lives as long as the program and is not written
+             * through a read-only result, so a read-only conditional whose one
+             * side is static keeps the other side's borrowed origin. */
+            bool reading = read_only(type->type);
+            if (yes.null && !no.family) { *out = no; out->nullable = true; }
+            else if (no.null && !yes.family) { *out = yes; out->nullable = true; }
+            else if (same_reference(yes,no)) { *out = yes; out->nullable |= no.nullable; }
+            else if (reading && static_storage(yes) && !no.null && !no.family && !no.owner) { *out = no; }
+            else if (reading && static_storage(no) && !yes.null && !yes.family && !yes.owner) { *out = yes; }
+            else return ce_own_fail(o,t,"conditional reference needs a common lifetime origin");
+        }
+        return true;
+    }
+    if (k == CE_K_Comma) {
+        Reference ignored;
+        if (!expression(o,t->children[0],&ignored)) return false;
+        if (ignored.family && !ignored.owner) return ce_own_fail(o,t,"discarded owned result loses its release authority");
+        return expression(o,t->children[1],out);
+    }
+    if (k == CE_K_UnaryPlus || k == CE_K_Negate || k == CE_K_BitNot || k == CE_K_Not) {
+        Reference ignored; return expression(o,t->children[0],&ignored);
+    }
+    if (k >= CE_K_Multiply && k <= CE_K_BitOr) {
+        Reference a, b;
+        if (!expression(o,t->children[0],&a) || !expression(o,t->children[1],&b)) return false;
+        if (pointer(type->type)) {
+            /* An offset into a counted buffer stays a reference to the whole
+               buffer; its bounds are the program's explicit guards. */
+            const Reference *into = pointer(typed(o,t->children[0])->type) ? &a : &b;
+            if (opaque_root(o,into->range.root))
+                return ce_own_fail(o,t,"opaque native handle does not admit pointer arithmetic");
+            if (into->null || !buffer_root(o,into->range.root))
+                return ce_own_fail(o,t,"pointer arithmetic requires a bounded view");
+            if (!checked_reference(o,t,*into,false)) return false;
+            *out = *into;
+            return true;
+        }
+        return true;
+    }
+    return ce_own_fail(o,t,"unsupported expression in a checked ownership body (kind %u)",k);
+}
+
+static bool bind_variable(Ownership *o, CeEntity *e, const CeTree *site, bool initialized) {
+    if (!e || e->kind != CE_ENTITY_OBJECT) return ce_own_fail(o,site,"local declaration has no object identity");
+    if (e->scope == CE_SCOPE_FILE) return ce_own_fail(o,site,"mutable static storage requires an explicit owner");
+    if (ce_own_contains_capability(o,e->type,0)) return ce_own_fail(o,site,"opaque capability values require their declared issuer");
+    if (e->type->kind == CE_T_ARRAY && ce_own_reference_record(e->type,0) && !reference_contracts(o,e->type,0))
+        return ce_own_fail(o,site,"reference-bearing arrays require declared element field contracts");
+    if (ce_type_record(e->type) && !ce_own_view(o,e->type) && !ce_own_record_spec(o,e->type) && ce_own_reference_record(e->type,0))
+        return ce_own_fail(o,site,"reference-bearing aggregate needs field ownership contracts");
+    Variable *v = &o->state.variables[e->id-1];
+    if (v->declared) return ce_own_fail(o,site,"object redeclared in the current ownership state");
+    *v = (Variable){.declared=true,.initialized=initialized,.scope=o->state.scope};
+    v->reference.null = true; v->reference.via = SIZE_MAX;
+    unsigned long long size = ce_type_size(o->sema,e->type);
+    if (!size) return ce_own_fail(o,site,"incomplete or variable-size local object");
+    v->slot = root(o,size,!object_read_only(e->type),"local",0);
+    return true;
+}
+
+static bool checked_reference(Ownership *o, const CeTree *site, Reference r, bool dereference) {
+    if (r.null || (dereference && r.nullable)) return ce_own_fail(o,site,"nullable reference requires a non-null branch before access");
+    return loan(o,r.via) != NULL || ce_own_fail(o,site,"use after move, release or end of borrow");
+}
+
+static bool field(Ownership *o, const CeTree *site, Place base, CeType *record, CeText name, Place *out) {
+    if (ce_own_capability(o,record)) return ce_own_fail(o,site,"opaque capability representation is private");
+    if (!record || !ce_type_record(record) || !record->tag || !record->tag->record)
+        return ce_own_fail(o,site,"member has no complete record layout");
+    if (record->kind == CE_T_UNION) return ce_own_fail(o,site,"overlapping union fields require an explicit representation obligation");
+    CeRecord *layout = record->tag->record;
+    for (size_t i = 0; i < layout->nmembers; ++i) if (same(layout->members[i].name,name)) {
+        CeMember *m = &layout->members[i]; *out = base;
+        if (m->bitfield) return ce_own_fail(o,site,"bit-field access requires a checked layout accessor");
+        if (base.exact) {
+            out->range.first += m->offset;
+            out->range.count = ce_type_size(o->sema,m->type);
+            if (!within(base.range,out->range)) return ce_own_fail(o,site,"member range exceeds the borrowed object");
+        }
+        out->variable = NULL;
+        FieldSpec *spec = ce_own_field_spec(o,record,name);
+        if (spec && base.exact) out->variable = &field_cell(o,site,spec,out->range)->entity;
+        return true;
+    }
+    return ce_own_fail(o,site,"anonymous member projection is not an ownership place");
+}
+
+static bool place(Ownership *o, const CeTree *t, Place *out) {
+    unsigned k = kind(o,t);
+    if (k == CE_K_Var) {
+        CeEntity *e = entity(o,t->children[0]);
+        if (!e || (e->kind != CE_ENTITY_OBJECT && e->kind != CE_ENTITY_PARAMETER))
+            return ce_own_fail(o,t,"place does not name an object");
+        if (ce_own_contains_capability(o,e->type,0)) return ce_own_fail(o,t,"opaque capability values require their declared issuer");
+        if (e->scope == CE_SCOPE_FILE && o->global_owners[e->id-1].len &&
+            !same(o->global_owners[e->id-1],o->function->name) && !object_read_only(e->type))
+            return ce_own_fail(o,t,"global access requires its declared owner");
+        Variable *v = &o->state.variables[e->id-1];
+        if (!v->declared && e->scope == CE_SCOPE_FILE && object_read_only(e->type) &&
+            !ce_own_reference_record(e->type,0))
+            *v = (Variable){.declared=true,.initialized=true,.immortal=true,.slot=0,
+                .reference={.null=true,.via=SIZE_MAX}};
+        if (!v->declared) return ce_own_fail(o,t,"global or out-of-scope object has no declared owner");
+        Loan *l = loan(o,v->slot);
+        if (!l) return ce_own_fail(o,t,"object lifetime has ended");
+        Range range = v->immortal ? (Range){0,0,ce_type_size(o->sema,e->type)} : l->range;
+        *out = (Place){range,v->slot,true,e,-1}; return true;
+    }
+    if (k == CE_K_Indirection || k == CE_K_PointerMember) {
+        Reference r;
+        if (!expression(o,t->children[0],&r)) return false;
+        if (opaque_root(o,r.range.root))
+            return ce_own_fail(o,t,"opaque native handle representation is private");
+        bool buffer = !r.null && buffer_root(o,r.range.root);
+        if (!checked_reference(o,t,r,!buffer)) return false;
+        if (whole_range(o,r.range) && !buffer) return ce_own_fail(o,t,"dereferencing a dynamic span needs a checked bounded operation");
+        if (buffer && heap_buffer(o,r.range.root) && !ce_own_plain_elements(o,typed(o,t->children[0])->type->base))
+            return ce_own_fail(o,t,"the elements of a dynamic allocation must be plain data");
+        /* An element of a counted buffer: the place is the whole buffer. */
+        Place base = {r.range,r.via,r.exact && !buffer,NULL,-1};
+        if (k == CE_K_Indirection) {
+            *out = base;
+            /* An output parameter's slot is an independently checked place;
+               a grown slot is the one field of its record. */
+            if (kind(o,t->children[0]) == CE_K_Var) {
+                CeEntity *e = entity(o,t->children[0]->children[0]);
+                for (size_t i = 0; i < o->function->nparameters; ++i)
+                    if (o->function->parameters[i] == e) {
+                        if (o->function->slots[i] && base.exact)
+                            out->variable = &field_cell(o,t,o->function->slots[i],base.range)->entity;
+                        else out->output = (int)i;
+                    }
+            }
+            return true;
+        }
+        const CeExpr *p = typed(o,t->children[0]);
+        return field(o,t,base,p->type->base,ce_sema_name(o->sema,t->children[1]),out);
+    }
+    if (k == CE_K_Member) {
+        Place base;
+        return place(o,t->children[0],&base) &&
+            field(o,t,base,typed(o,t->children[0])->type,ce_sema_name(o->sema,t->children[1]),out);
+    }
+    if (k == CE_K_Subscript) {
+        const CeTree *base = t->children[0], *index = t->children[1];
+        const CeExpr *bt = typed(o,base), *it = typed(o,index);
+        Place p;
+        if (bt->type->kind == CE_T_ARRAY) {
+            if (!place(o,base,&p)) return false;
+        } else if (!it->constant) {
+            /* Only a counted buffer is indexed by a dynamic subscript; as for
+               an inline array, the subscript borrows the whole buffer. */
+            Reference r;
+            if (!expression(o,base,&r)) return false;
+            if (opaque_root(o,r.range.root))
+                return ce_own_fail(o,t,"opaque native handle representation is private");
+            if (r.null || !buffer_root(o,r.range.root))
+                return ce_own_fail(o,t,"dynamic pointer subscript requires a checked bounded view");
+            /* Optional whole buffers use the ordinary (NULL, 0) convention.
+               The explicit source guard must refine the pointer before an
+               element is reached; the contract never infers that from an
+               unrelated numeric count. */
+            if (!checked_reference(o,t,r,true)) return false;
+            if (heap_buffer(o,r.range.root) && !ce_own_plain_elements(o,typed(o,t)->type))
+                return ce_own_fail(o,t,"the elements of a dynamic allocation must be plain data");
+            p = (Place){r.range,r.via,false,NULL,-1};
+        } else {
+            Reference r;
+            if (!expression(o,base,&r)) return false;
+            if (opaque_root(o,r.range.root))
+                return ce_own_fail(o,t,"opaque native handle representation is private");
+            bool buffer = !r.null && buffer_root(o,r.range.root);
+            if (!checked_reference(o,t,r,true)) return false;
+            if (whole_range(o,r.range) && !buffer) return ce_own_fail(o,t,"indexing a dynamic span needs a checked bounded operation");
+            p = (Place){r.range,r.via,r.exact && !buffer,NULL,-1};
+            if (!p.exact && it->value != 0 && !buffer)
+                return ce_own_fail(o,t,"interior reference has no precise remaining extent; use a bounded view");
+        }
+        Reference ignored;
+        if (!expression(o,index,&ignored)) return false;
+        unsigned long long size = ce_type_size(o->sema,typed(o,t)->type);
+        if (p.exact && it->constant) {
+            unsigned long long at = it->value;
+            if (!size || at >= p.range.count/size) return ce_own_fail(o,t,"constant subscript exceeds the borrowed range");
+            p.range.first += at*size; p.range.count = size;
+        } else p.exact = false; /* unknown indices conservatively borrow the whole range */
+        p.variable = NULL; *out = p; return true;
+    }
+    return ce_own_fail(o,t,"expression is not a supported ownership place");
+}
+
+static bool cleanup(Ownership *o, const CeTree *site, size_t scope) {
+    for (size_t n = o->state.nloans; n > 0; --n) {
+        Loan *l = &o->state.loans[n-1];
+        if (!l->live) continue;
+        for (size_t i = 0; i < o->sema->nentities; ++i) {
+            Variable *v = &o->state.variables[i];
+            if (l->id != 0 && v->declared && v->scope >= scope && v->output_initialized && v->output.via == l->id) {
+                if (!end(o,site,l->id)) return false;
+                v->output_initialized = false;
+            }
+            if (l->id != 0 && v->declared && v->scope >= scope && v->initialized && !v->moved &&
+                !v->reference.family && v->reference.via == l->id) {
+                if (!end(o,site,l->id)) return false;
+                v->reference.via = SIZE_MAX;
+            }
+        }
+        for (StoredField *f = o->state.fields; f; f = f->next)
+            if (l->id != 0 && f->active && storage_scope(o,f->storage.root) >= scope &&
+                f->value.initialized && !f->value.moved && !f->value.reference.family &&
+                f->value.reference.via == l->id) {
+                if (!end(o,site,l->id)) return false;
+                f->active = false;
+            }
+    }
+    for (size_t n = o->sema->nentities; n > 0; --n) {
+        Variable *v = &o->state.variables[n-1];
+        if (!v->declared || v->scope < scope) continue;
+        if (v->immortal) { v->declared = false; continue; }
+        if (v->reference.family && !v->moved) {
+            if (!v->reference.null) return ce_own_fail(o,site,
+                "owned allocation leaves scope without release or transfer: %.*s",
+                (int)o->sema->entities[n-1]->name.len,o->sema->entities[n-1]->name.data);
+            /* known null: nothing was allocated, so its authority is discharged,
+               and so is that of every owning field of the record it would
+               point to */
+            size_t via = v->reference.via; unsigned family = v->reference.family;
+            Loan *record = loan(o,via);
+            if (record && !discharge_null_fields(o,site,record->range.root,NULL)) return false;
+            if (!end(o,site,via)) return false;
+            if (o->plan) fprintf(o->plan," (null-owner %zu %u)\n",via,family);
+            v->reference = (Reference){.null=true,.via=SIZE_MAX};
+        }
+        if (!v->moved && v->initialized && v->reference.via != SIZE_MAX && v->reference.via != 0 &&
+            !end(o,site,v->reference.via)) return false;
+        if (!end(o,site,v->slot)) return false;
+        v->declared = false;
+    }
+    for (size_t i = 0; i < o->state.nloans; ++i)
+        if (o->state.loans[i].live && o->state.loans[i].family && o->state.loans[i].scope >= scope) {
+            bool retained = false;
+            for (StoredField *f = o->state.fields; f; f = f->next)
+                if (f->active && f->value.initialized && !f->value.moved && f->value.reference.family &&
+                    f->value.reference.via == o->state.loans[i].id && storage_scope(o,f->storage.root) < scope) retained = true;
+            if (!retained) return ce_own_fail(o,site,
+                "owned allocation leaves scope without release or transfer (holder %zu, root %zu, family %u)",
+                o->state.loans[i].id,o->state.loans[i].range.root,o->state.loans[i].family);
+        }
+    return true;
+}
+
+static void decl_storage_flags(Ownership *o, const CeTree *t, bool *is_static, bool *is_tls) {
+    if (!t) return;
+    if (t->production == -2) {
+        for (size_t i = 0; i < t->len; ++i) decl_storage_flags(o,t->children[i],is_static,is_tls);
+        return;
+    }
+    switch (kind(o,t)) {
+    case CE_K_UniqueDeclarationSpecifiers:
+    case CE_K_PrimitiveDeclarationSpecifiers:
+    case CE_K_GNUAttributeSpecifiers:
+        decl_storage_flags(o,t->children[1],is_static,is_tls);
+        break;
+    case CE_K_PrefixedDeclarationSpecifiers:
+        decl_storage_flags(o,t->children[0],is_static,is_tls);
+        decl_storage_flags(o,t->children[1],is_static,is_tls);
+        break;
+    case CE_K_PrimitiveSpecifierTail:
+    case CE_K_NonTypeSpecifierTail:
+    case CE_K_StorageSpecifier:
+        for (size_t i = 0; i < t->len; ++i) decl_storage_flags(o,t->children[i],is_static,is_tls);
+        break;
+    case CE_K_Static: *is_static = true; break;
+    case CE_K_ThreadLocal: case CE_K_GNUThread: *is_tls = true; break;
+    default: break;
+    }
+}
+
+static bool declaration(Ownership *o, const CeTree *t) {
+    unsigned k = kind(o,t);
+    if (k == CE_K_StaticAssertionDeclaration) return true;
+    if (k != CE_K_Declaration) return ce_own_fail(o,t,"unsupported declaration in checked ownership body");
+    bool is_static = false, is_tls = false;
+    decl_storage_flags(o,t->children[0],&is_static,&is_tls);
+    const CeTree *items = t->children[1];
+    if (kind(o,items) == CE_K_NoInitDeclarators) return true;
+    const CeTree *list = items->children[0];
+    for (size_t i = 0; i < list->len; ++i) {
+        const CeTree *item = list->children[i], *decl = item->children[0];
+        CeEntity *e = entity(o,ce_declarator_name(o->sema,decl));
+        if (e && (e->kind == CE_ENTITY_TYPEDEF || e->kind == CE_ENTITY_FUNCTION)) continue;
+        if (is_tls) return ce_own_fail(o,item,"thread-local storage is not permitted in checked ownership bodies");
+        if (is_static && e && e->kind == CE_ENTITY_OBJECT &&
+            (!object_read_only(e->type) || ce_own_reference_type(o,e->type) || ce_own_reference_record(e->type,0)))
+            return ce_own_fail(o,item,"mutable static storage requires an explicit owner");
+        bool initialized = kind(o,item) == CE_K_InitDeclaratorValue;
+        if (!bind_variable(o,e,item,false)) return false;
+        if (initialized) {
+            const CeTree *init = item->children[1];
+            if (ce_own_record_spec(o,e->type) || (e->type->kind == CE_T_ARRAY && ce_own_reference_record(e->type,0))) {
+                Loan *storage = loan(o,o->state.variables[e->id-1].slot);
+                Place destination = {storage->range,storage->id,true,e,-1};
+                if (!record_initializer(o,init,e->type,destination)) return false;
+                o->state.variables[e->id-1].initialized = true;
+            } else if (ce_own_reference_type(o,e->type)) {
+                Reference r;
+                View *spec = ce_own_view(o,e->type);
+                if (spec) {
+                    if (!view_initializer(o,init,spec,&r)) return false;
+                } else if (kind(o,init) != CE_K_InitializerExpression || !expression(o,init->children[0],&r)) return false;
+                if (!pointer_binding(o,item,e,r)) return false;
+            } else {
+                if (!initializer(o,init)) return false;
+                o->state.variables[e->id-1].initialized = true;
+            }
+        }
+    }
+    return true;
+}
+
+static bool field_postconditions(Ownership *o, const CeTree *site) {
+    Function *f = o->function;
+    for (size_t i = 0; i < f->nposts; ++i) {
+        FieldPost *post = &f->posts[i];
+        StoredField *cell = interface_part_cell(o,f,post->part,site);
+        if (!cell) return false;
+        if (!cell->value.initialized || cell->value.moved)
+            return ce_own_fail(o,site,"field postcondition is not established on every return path: %.*s",
+                (int)post->field->name.len,post->field->name.data);
+        Reference value = cell->value.reference;
+        if (post->source == -3) {
+            size_t key = ce_own_plan_index(f,f->nparameters+post->part);
+            if (value.null) {
+                if (!post->field->nullable)
+                    return ce_own_fail(o,site,"owned field postcondition is null but not nullable");
+                if (value.family && value.via != SIZE_MAX) {
+                    if (!end(o,site,value.via)) return false;
+                    if (o->plan) fprintf(o->plan," (null-owner %zu %u)\n",value.via,value.family);
+                }
+                if (o->plan) fprintf(o->plan," (null-record-result %zu)\n",key);
+            } else {
+                Loan *l = loan(o,value.via);
+                if (!value.family || value.family != post->field->family || !l || !l->live ||
+                    l->family != value.family)
+                    return ce_own_fail(o,site,"owned field postcondition lacks its declared release authority");
+                for (size_t j = 0; j < o->state.nloans; ++j)
+                    if (o->state.loans[j].live && ancestor(o,l->id,&o->state.loans[j]))
+                        return ce_own_fail(o,site,"cannot publish an owning field while it is borrowed");
+                l->live = false;
+                if (o->plan) fprintf(o->plan," (record-give %zu %zu %u)\n",key,value.via,value.family);
+            }
+            cell->value.moved = true;
+            cell->value.reference.family = 0;
+            continue;
+        }
+        if (post->preserve && !(same_reference(value,post->allowed) ||
+            same_reference_origin(value,post->allowed)))
+            return ce_own_fail(o,site,"preserved field does not retain its original lifetime");
+        if (value.null && !(post->allowed.null || post->allowed.nullable))
+            return ce_own_fail(o,site,"field postcondition is not established on every return path");
+        if (!value.null && !within(post->allowed.range,value.range))
+            return ce_own_fail(o,site,"stored field escapes its declared input lifetime: %.*s",
+                (int)post->field->name.len,post->field->name.data);
+        if (!value.null && ce_own_view(o,post->field->type) &&
+            (!value.exact || value.range.first != post->allowed.range.first ||
+             value.range.count != post->allowed.range.count))
+            return ce_own_fail(o,site,"stored view must preserve the complete declared input extent");
+        if (o->plan) {
+            size_t key = ce_own_plan_index(f,f->nparameters+post->part);
+            if (value.null) fprintf(o->plan," (null-field-result %zu)\n",key);
+            else {
+                fprintf(o->plan," (field-result %zu %zu ",key,value.via); range_plan(o->plan,value.range);
+                fprintf(o->plan," %s)\n",post->field->write ? "write" : "read");
+            }
+        }
+    }
+    return true;
+}
+
+static bool return_record_at(Ownership *o, const CeTree *site, Place storage, bool temporary) {
+    Function *f = o->function;
+    if (!storage.exact || !access(o,site,storage.via,storage.range,false))
+        return ce_own_fail(o,site,"returned record requires a precise live value");
+    for (size_t i = 0; i < f->nresults; ++i) {
+        FieldPost *post = &f->results[i];
+        Range slot = {storage.range.root,storage.range.first+post->offset,ce_type_size(o->sema,post->field->type)};
+        StoredField *cell = field_cell(o,site,post->field,slot);
+        if (!cell->value.initialized || cell->value.moved)
+            return ce_own_fail(o,site,"returned record has an uninitialized or moved reference field");
+        Reference r = cell->value.reference;
+        if ((r.null || r.nullable) && !post->field->nullable)
+            return ce_own_fail(o,site,"nullable record result violates its non-null field contract");
+        if (post->source == -3 && r.null) {
+            if (!post->field->nullable)
+                return ce_own_fail(o,site,"returned owning field is null but not nullable");
+            if (r.family && r.via != SIZE_MAX) {
+                Loan *owned = loan(o,r.via);
+                if (owned && !discharge_null_fields(o,site,owned->range.root,NULL)) return false;
+                if (!end(o,site,r.via)) return false;
+                if (o->plan) fprintf(o->plan," (null-owner %zu %u)\n",r.via,r.family);
+            }
+            if (o->plan) fprintf(o->plan," (null-record-result %llu)\n",post->offset);
+            if (r.owner) {
+                Variable *owner = binding_id(o,r.owner);
+                owner->moved = true;
+                owner->reference.family = 0;
+            }
+            continue;
+        }
+        if (post->source == -3) {
+            Loan *l = loan(o,r.via);
+            if (!r.family || r.family != post->field->family || !l || !l->live || l->family != r.family)
+                return ce_own_fail(o,site,"returned owning field lacks its declared release authority");
+            for (size_t j = 0; j < o->state.nloans; ++j)
+                if (o->state.loans[j].live && ancestor(o,l->id,&o->state.loans[j]))
+                    return ce_own_fail(o,site,"cannot return an owning field while it is borrowed");
+            l->live = false;
+            if (o->plan) fprintf(o->plan," (record-give %llu %zu %u)\n",post->offset,r.via,r.family);
+            if (r.owner) {
+                Variable *owner = binding_id(o,r.owner);
+                owner->moved = true; owner->reference.family = 0;
+            }
+            continue;
+        }
+        if (r.family) return ce_own_fail(o,site,"returned owning field requires an ownership-transfer result contract");
+        if (!r.null) {
+            if (!within(post->allowed.range,r.range))
+                return ce_own_fail(o,site,"returned record field escapes its declared input lifetime");
+            if (ce_own_view(o,post->field->type) && (!r.exact || r.range.first != post->allowed.range.first ||
+                r.range.count != post->allowed.range.count))
+                return ce_own_fail(o,site,"returned view must preserve the complete declared input extent");
+            if (!access(o,site,r.via,r.range,post->field->write)) return false;
+        }
+        if (o->plan) {
+            if (r.null) fprintf(o->plan," (null-record-result %llu)\n",post->offset);
+            else {
+                fprintf(o->plan," (record-result %llu %zu ",post->offset,r.via);
+                range_plan(o->plan,r.range);
+                fprintf(o->plan," %s)\n",post->field->write ? "write" : "read");
+            }
+        }
+    }
+    if (temporary && (!drop_fields(o,site,storage.range.root) || !end(o,site,storage.via))) return false;
+    return true;
+}
+
+static bool return_record(Ownership *o, const CeTree *site, const CeTree *value) {
+    Function *f = o->function;
+    while (kind(o,value) == CE_K_SomeFullExpression || kind(o,value) == CE_K_SomeExpression)
+        value = value->children[0];
+    unsigned vk = kind(o,value);
+    Place storage; bool temporary = false;
+    CeType *type = f->entity->type->base;
+    if (vk == CE_K_Call || vk == CE_K_CompoundLiteral || vk == CE_K_CompoundLiteralComma ||
+        vk == CE_K_GNUEmptyCompoundLiteral) {
+        size_t id = root(o,ce_type_size(o->sema,type),true,"local",0);
+        storage = (Place){{id,0,ce_type_size(o->sema,type)},id,true,NULL,-1};
+        temporary = true;
+        if (!record_initializer(o,value,type,storage)) return false;
+    } else if (!place(o,value,&storage)) return false;
+    return return_record_at(o,site,storage,temporary);
+}
+
+static bool return_statement(Ownership *o, const CeTree *t) {
+    Function *f = o->function;
+    Reference r = {.null=true,.via=SIZE_MAX};
+    if (f->nresults && !f->pointer_results) {
+        if (!return_record(o,t,t->children[0])) return false;
+    } else if (!expression(o,t->children[0],&r)) return false;
+    if (o->state.nsuspensions)
+        return ce_own_fail(o,t,"a buffer's storage was released or moved and not replaced before this return");
+    for (size_t i = 0; i < f->nparameters; ++i)
+        if (f->stores[i] >= -2 && f->stores[i] != -1 && !o->state.variables[f->parameters[i]->id-1].output_initialized)
+            return ce_own_fail(o,t,"output lifetime contract must be established on every return path");
+    /* an output is written before every return, or before every return of a
+       value other than the constant 0 */
+    const CeTree *value = t->children[0];
+    while (value && (kind(o,value) == CE_K_SomeExpression || kind(o,value) == CE_K_SomeFullExpression))
+        value = value->children[0];
+    const CeExpr *returned = value ? typed(o,value) : NULL;
+    bool returns_zero = returned && returned->constant && returned->value == 0;
+    for (size_t i = 0; i < f->nparameters; ++i)
+        if (f->initializes[i] && !o->state.variables[f->parameters[i]->id-1].object_written &&
+            (f->initializes[i] == 1 || !returns_zero))
+            return ce_own_fail(o,t,f->initializes[i] == 1 ? "an output's object must be written before every return"
+                : "an output's object must be written before every return of a value other than 0");
+    if (ce_own_reference_type(o,f->entity->type->base)) {
+        CeType *result_type = f->entity->type->base;
+        Capability *result_cap = pointer(result_type) ? ce_own_capability(o,result_type->base) : NULL;
+        if (!r.null && r.authority && (!result_cap || result_cap->family != r.authority))
+            return ce_own_fail(o,t,"opaque capability return must retain its typed provenance");
+        if (r.nullable && !f->result_nullable) return ce_own_fail(o,t,"nullable value returned under a non-null contract");
+        if (r.null) {
+            if (!f->result_nullable) return ce_own_fail(o,t,"null return requires a nullable result contract");
+            if (o->plan) fputs(" (null-result)\n",o->plan);
+        } else if (f->result_family) {
+            if (r.family != f->result_family) return ce_own_fail(o,t,"owned result lacks matching release authority");
+            if (f->pointer_results &&
+                !return_record_at(o,t,(Place){r.range,r.via,r.exact,NULL,-1},false)) return false;
+            Loan *l = loan(o,r.via);
+            if (!l || l->family != r.family) return ce_own_fail(o,t,"owned result was already consumed");
+            for (size_t i = 0; i < o->state.nloans; ++i)
+                if (o->state.loans[i].live && ancestor(o,l->id,&o->state.loans[i]))
+                    return ce_own_fail(o,t,"cannot return an owner while it is borrowed");
+            l->live = false;
+            if (o->plan) fprintf(o->plan," (give %zu %u)\n",r.via,r.family);
+            if (r.owner) { Variable *v = binding_id(o,r.owner); v->moved = true; v->reference.family = 0; }
+        } else if (f->result_static) {
+            if (r.range.root != 0) return ce_own_fail(o,t,"returned reference does not have static lifetime");
+            if (o->plan) { fprintf(o->plan," (result %zu ",r.via); range_plan(o->plan,r.range); fputs(" read)\n",o->plan); }
+        } else if (f->result_from >= 0) {
+            Reference allowed = f->allowed_result;
+            if (!within(allowed.range,r.range)) return ce_own_fail(o,t,"returned borrow escapes its declared input subobject");
+            if (ce_own_view(o,f->entity->type->base) && (!r.exact || r.range.first != allowed.range.first ||
+                r.range.count != allowed.range.count)) return ce_own_fail(o,t,"returned view extent differs from its declared input subobject");
+            if (!ce_own_reference_read_only(o,f->entity->type->base) && !access(o,t,r.via,r.range,true)) return false;
+            if (o->plan) {
+                size_t via = r.via; Range shown = r.range;
+                if (!plan_range(o,t,&via,&shown)) return false;
+                fprintf(o->plan," (result %zu ",via); range_plan(o->plan,shown);
+                fputs(ce_own_reference_read_only(o,f->entity->type->base) ? " read)\n" : " write)\n",o->plan);
+            }
+        } else return ce_own_fail(o,t,"pointer return has no declared lifetime origin");
+    }
+    if (!field_postconditions(o,t) || !cleanup(o,t,0)) return false;
+    if (o->plan) fputs(" (return)\n",o->plan);
+    o->state.reachable = false; return true;
+}
+
+/* Whether T names TARGET anywhere. */
+static bool names(Ownership *o, const CeTree *t, const CeEntity *target) {
+    if (!t) return false;
+    if (kind(o,t) == CE_K_Var && entity(o,t->children[0]) == target) return true;
+    for (size_t i = 0; i < t->len; ++i) if (names(o,t->children[i],target)) return true;
+    return false;
+}
+/* A borrow ends at its last use. After item INDEX of a block, the borrow held by
+   a reference variable declared in that block ends when no later item of the
+   block names the variable. Its name can occur nowhere else: the declaration
+   scopes it to the block, a jump back within the block is refused, and an
+   enclosing loop enters the block again only after its scope has ended. The
+   borrow must also be its variable's alone: no other variable, output or stored
+   field holds the loan, and no live loan derives from it or from the variable's
+   own storage (a pointer to the variable reaches the borrow without naming it). */
+static bool end_dead_borrows(Ownership *o, const CeTree *items, size_t index, size_t scope) {
+    for (size_t i = 0; i < o->sema->nentities; ++i) {
+        Variable *v = &o->state.variables[i];
+        if (!v->declared || v->scope != scope || !v->initialized || v->moved || v->reference.family ||
+            v->reference.null || v->reference.via == 0 || v->reference.via == SIZE_MAX || v->output_initialized)
+            continue;
+        Loan *l = loan(o,v->reference.via);
+        if (!l || l->parent == SIZE_MAX) continue;   /* a root is storage, not a borrow */
+        bool held = false;
+        for (size_t j = 0; j < o->sema->nentities && !held; ++j) {
+            const Variable *w = &o->state.variables[j];
+            if (j == i || !w->declared) continue;
+            held = (w->initialized && !w->moved && w->reference.via == l->id) ||
+                   (w->output_initialized && w->output.via == l->id);
+        }
+        for (StoredField *f = o->state.fields; f && !held; f = f->next)
+            held = f->active && f->value.initialized && !f->value.moved && f->value.reference.via == l->id;
+        for (size_t j = 0; j < o->state.nloans && !held; ++j)
+            held = o->state.loans[j].live &&
+                   (ancestor(o,l->id,&o->state.loans[j]) || ancestor(o,v->slot,&o->state.loans[j]));
+        for (size_t j = index+1; j < items->len && !held; ++j)
+            held = names(o,items->children[j],o->sema->entities[i]);
+        if (held) continue;
+        if (!end(o,items->children[index],l->id)) return false;
+        v->reference.via = SIZE_MAX; v->moved = true;
+    }
+    /* Borrowed fields of a local non-owning record variable also end at the
+       record's last use when no later item names the variable, no live loan
+       reaches the variable's storage, and no other binding or derived loan
+       retains those field loans. */
+    for (size_t i = 0; i < o->sema->nentities; ++i) {
+        Variable *v = &o->state.variables[i];
+        if (!v->declared || v->parameter || v->scope != scope || !v->initialized || v->moved ||
+            v->slot == 0 || v->slot == SIZE_MAX) continue;
+        bool has_borrowed = false, has_owning = false;
+        for (StoredField *f = o->state.fields; f; f = f->next) {
+            if (!f->active || f->storage.root != v->slot) continue;
+            if (f->value.initialized && !f->value.moved && f->value.reference.family) has_owning = true;
+            if (f->value.initialized && !f->value.moved && !f->value.reference.family &&
+                !f->value.reference.null && f->value.reference.via != 0 && f->value.reference.via != SIZE_MAX)
+                has_borrowed = true;
+        }
+        if (!has_borrowed || has_owning) continue;
+        bool held = false;
+        for (size_t j = 0; j < o->state.nloans && !held; ++j)
+            held = o->state.loans[j].live && ancestor(o,v->slot,&o->state.loans[j]);
+        for (size_t j = index+1; j < items->len && !held; ++j)
+            held = names(o,items->children[j],o->sema->entities[i]);
+        if (held) continue;
+        for (StoredField *f = o->state.fields; f; f = f->next) {
+            if (!f->active || f->storage.root != v->slot || !f->value.initialized || f->value.moved ||
+                f->value.reference.family || f->value.reference.null ||
+                f->value.reference.via == 0 || f->value.reference.via == SIZE_MAX) continue;
+            Loan *l = loan(o,f->value.reference.via);
+            if (!l || !l->live || l->parent == SIZE_MAX || l->family) continue;
+            bool field_held = false;
+            for (size_t j = 0; j < o->sema->nentities && !field_held; ++j) {
+                const Variable *w = &o->state.variables[j];
+                if (!w->declared) continue;
+                field_held = (w->initialized && !w->moved && w->reference.via == l->id) ||
+                             (w->output_initialized && w->output.via == l->id);
+            }
+            for (StoredField *g = o->state.fields; g && !field_held; g = g->next)
+                if (g->active && g->storage.root != v->slot &&
+                    g->value.initialized && !g->value.moved && g->value.reference.via == l->id)
+                    field_held = true;
+            for (size_t j = 0; j < o->state.nloans && !field_held; ++j)
+                field_held = o->state.loans[j].live && ancestor(o,l->id,&o->state.loans[j]);
+            if (field_held) continue;
+            if (!end(o,items->children[index],l->id)) return false;
+            f->value.reference.via = SIZE_MAX; f->value.moved = true;
+        }
+    }
+    return true;
+}
+
+static bool block(Ownership *o, const CeTree *t) {
+    size_t scope = ++o->state.scope;
+    const CeTree *items = t->children[0];
+    for (size_t i = 0; i < items->len; ++i) {
+        if (!o->state.reachable) break;
+        const CeTree *item = items->children[i];
+        if (kind(o,item) == CE_K_BlockDeclaration) { if (!declaration(o,item->children[0])) return false; }
+        else if (kind(o,item) == CE_K_BlockStatement) { if (!statement(o,item->children[0])) return false; }
+        else return ce_own_fail(o,item,"unsupported block item in checked ownership body");
+        if (o->state.reachable && !end_dead_borrows(o,items,i,scope)) return false;
+    }
+    if (o->state.reachable && !cleanup(o,t,scope)) return false;
+    o->state.scope = scope-1; return true;
+}
+
+static const CeTree *unwrap(Ownership *o, const CeTree *t) {
+    for (;;) {
+        unsigned k = kind(o,t);
+        if (k == CE_K_CompoundStatement || k == CE_K_SelectionStatement || k == CE_K_IterationStatement ||
+            k == CE_K_JumpStatement || k == CE_K_LabeledStatement) t = t->children[0];
+        else return t;
+    }
+}
+
+/* Follow a forward function-body cleanup tail with this edge's actual state.
+   Replaying its permission actions preserves distinct ownership on each path;
+   the native C and its labels are not rewritten. */
+static bool cleanup_jump(Ownership *o, const CeTree *jump) {
+    const CeTree *body = unwrap(o,o->function->body);
+    if (kind(o,body) != CE_K_Block) return ce_own_fail(o,jump,"cleanup jump needs a function compound body");
+    const CeTree *items = body->children[0], *target = NULL; size_t at = 0;
+    CeText name = ce_sema_name(o->sema,jump->children[0]);
+    for (size_t i = 0; i < items->len && !target; ++i) {
+        const CeTree *label = kind(o,items->children[i]) == CE_K_BlockStatement ?
+            unwrap(o,items->children[i]->children[0]) : NULL;
+        while (kind(o,label) == CE_K_Label) {
+            if (same(name,ce_sema_name(o->sema,label->children[0]))) { target=label; at=i; break; }
+            label=unwrap(o,label->children[1]);
+        }
+    }
+    if (!target) return ce_own_fail(o,jump,"cleanup jump target must be a label in the function's outer block");
+    if (target->offset <= jump->offset) return ce_own_fail(o,jump,"backward goto requires a checked loop invariant");
+    if (!cleanup(o,jump,2)) return false;
+    /* Fixed automatic storage is in scope at the label even when its
+       initializer was bypassed. Create its slot without checking/executing
+       that initializer; every later read still requires initialization. */
+    for (size_t i=0; i<at; ++i) {
+        const CeTree *item=items->children[i];
+        if (item->offset<=jump->offset || kind(o,item)!=CE_K_BlockDeclaration) continue;
+        const CeTree *decl=item->children[0];
+        if (kind(o,decl)==CE_K_StaticAssertionDeclaration) continue;
+        if (kind(o,decl)!=CE_K_Declaration) return ce_own_fail(o,jump,"unsupported declaration crossed by cleanup jump");
+        const CeTree *declarations=decl->children[1];
+        if (kind(o,declarations)==CE_K_NoInitDeclarators) continue;
+        declarations=declarations->children[0];
+        for (size_t j=0; j<declarations->len; ++j) {
+            const CeTree *definition=declarations->children[j];
+            CeEntity *e=entity(o,ce_declarator_name(o->sema,definition->children[0]));
+            if (e && e->kind!=CE_ENTITY_TYPEDEF && e->kind!=CE_ENTITY_FUNCTION &&
+                !o->state.variables[e->id-1].declared && !bind_variable(o,e,definition,false)) return false;
+        }
+    }
+    State *saved_entry=o->loop_entry, *saved_exits=o->loop_exits, *saved_latch=o->loop_latch;
+    State *saved_switch=o->switch_entry; const CeTree *saved_step=o->loop_step;
+    bool *saved_exit=o->switch_exit;
+    size_t saved_loops=o->loops, saved_scope=o->loop_scope, saved_switches=o->switches,
+           saved_switch_scope=o->switch_scope;
+    o->loop_entry=o->loop_exits=o->loop_latch=o->switch_entry=NULL;
+    o->loop_step=NULL; o->switch_exit=NULL; o->loops=o->switches=0;
+    o->state.scope=1;
+    bool ok=statement(o,target->children[1]);
+    for (size_t i=at+1; ok && o->state.reachable && i<items->len; ++i) {
+        const CeTree *item=items->children[i];
+        if (kind(o,item)==CE_K_BlockDeclaration) ok=declaration(o,item->children[0]);
+        else if (kind(o,item)==CE_K_BlockStatement) ok=statement(o,item->children[0]);
+        else ok=ce_own_fail(o,item,"unsupported cleanup block item");
+    }
+    if (ok && o->state.reachable) {
+        if (!ce_type_void(o->function->entity->type->base)) ok=ce_own_fail(o,target,"cleanup tail may reach the function end without a result");
+        else {
+            for (size_t i=0; ok && i<o->function->nparameters; ++i)
+                if (o->function->stores[i]>=-2 && o->function->stores[i]!=-1 &&
+                    !o->state.variables[o->function->parameters[i]->id-1].output_initialized)
+                    ok=ce_own_fail(o,target,"cleanup tail leaves its output lifetime uninitialized");
+            if (ok) ok=field_postconditions(o,target) && cleanup(o,target,0);
+            if (ok && o->plan) fputs(" (return)\n",o->plan);
+            o->state.reachable=false;
+        }
+    }
+    o->loop_entry=saved_entry; o->loop_exits=saved_exits; o->loop_latch=saved_latch;
+    o->switch_entry=saved_switch; o->loop_step=saved_step; o->switch_exit=saved_exit;
+    o->loops=saved_loops; o->loop_scope=saved_scope; o->switches=saved_switches;
+    o->switch_scope=saved_switch_scope;
+    return ok;
+}
+
+static bool do_statement(Ownership *o, const CeTree *t) {
+    size_t scope=++o->state.scope;
+    State *saved_entry=o->loop_entry, *saved_exits=o->loop_exits, *saved_latch=o->loop_latch;
+    const CeTree *saved_step=o->loop_step;
+    size_t saved_scope=o->loop_scope, saved_switches=o->switches;
+    State entry=clone(o), breaks={.reachable=false}, latch={.reachable=false};
+    o->loop_entry=&entry; o->loop_exits=&breaks; o->loop_latch=&latch;
+    o->loop_step=NULL; o->loop_scope=scope; o->switches=0; ++o->loops;
+    if (o->plan) fputs(" (once (first\n",o->plan);
+    bool ok=statement(o,t->children[0]);
+    if (ok && o->state.reachable) ok=cleanup(o,t,scope+1);
+    if (ok) ok=join(o,t,clone(o),latch);
+    if (o->plan) fputs(" ) (next\n",o->plan);
+    const CeTree *condition=t->children[1]; Reference ignored;
+    State after={.reachable=false};
+    const CeExpr *constant=typed(o,condition);
+    bool repeats=!constant || !constant->constant || constant->value!=0;
+    if (ok && o->state.reachable) {
+        o->state.scope=scope;
+        ok=expression(o,condition,&ignored);
+        if (ok) {
+            State tested=clone(o);
+            ok=exit_refine(o,t,condition); after=clone(o);
+            o->state=tested; refine(o,condition,true);
+            if (ok && repeats) {
+                entry=clone(o); latch=(State){.reachable=false};
+                State repeated_breaks={.reachable=false}; o->loop_exits=&repeated_breaks;
+                if (o->plan) fputs(" (loop (iteration (first\n",o->plan);
+                ok=statement(o,t->children[0]);
+                if (ok && o->state.reachable) ok=cleanup(o,t,scope+1);
+                if (ok) ok=join(o,t,clone(o),latch);
+                if (o->plan) fputs(" ) (next\n",o->plan);
+                if (ok && o->state.reachable) {
+                    o->state.scope=scope;
+                    ok=expression(o,condition,&ignored);
+                    if (ok) {
+                        State back=clone(o);
+                        ok=exit_refine(o,t,condition) && join(o,t,clone_from(o,after),clone(o));
+                        if (ok) after=clone(o);
+                        o->state=back; refine(o,condition,true); back=clone(o);
+                        if (ok) ok=loop_nullability(o,t,entry,back) && join(o,t,clone_from(o,entry),back);
+                    }
+                }
+                if (ok && repeated_breaks.reachable)
+                    ok=join(o,t,clone_from(o,entry),repeated_breaks);
+                if (ok && o->state.next>after.next) after.next=o->state.next;
+                if (o->plan) fputs(" )))\n",o->plan);
+            }
+        }
+    }
+    if (o->plan) fputs(" ))\n",o->plan);
+    if (ok) ok=join(o,t,after,breaks);
+    o->loop_entry=saved_entry; o->loop_exits=saved_exits; o->loop_latch=saved_latch;
+    o->loop_step=saved_step; o->loop_scope=saved_scope; o->switches=saved_switches; --o->loops;
+    if (ok && o->state.reachable) ok=cleanup(o,t,scope);
+    o->state.scope=scope-1;
+    return ok;
+}
+
+static bool switch_statement(Ownership *o, const CeTree *t) {
+    Reference ignored;
+    if (!expression(o,t->children[0],&ignored)) return false;
+    const CeTree *body = unwrap(o,t->children[1]);
+    if (kind(o,body) != CE_K_Block) return ce_own_fail(o,t,"checked switch requires a compound body");
+    State start = clone(o), joined = start; bool have = false;
+    const CeTree *items = body->children[0];
+    bool has_default = false, exits = false;
+    for (size_t i = 0; i < items->len; ++i) {
+        const CeTree *label = kind(o,items->children[i]) == CE_K_BlockStatement ? unwrap(o,items->children[i]->children[0]) : NULL;
+        while (kind(o,label) == CE_K_Case || kind(o,label) == CE_K_Default) {
+            has_default |= kind(o,label) == CE_K_Default;
+            label = unwrap(o,label->children[kind(o,label) == CE_K_Case ? 1 : 0]);
+        }
+    }
+    State *saved_entry = o->switch_entry; size_t saved_scope = o->switch_scope;
+    bool *saved_exit = o->switch_exit; o->switch_exit = &exits;
+    o->switch_entry = &start; o->switch_scope = start.scope; ++o->switches;
+    if (o->plan) fputs(has_default ? " (switch-total\n" : " (switch\n",o->plan);
+    for (size_t i = 0; i < items->len;) {
+        const CeTree *item = items->children[i];
+        const CeTree *label = kind(o,item) == CE_K_BlockStatement ? unwrap(o,item->children[0]) : NULL;
+        if (kind(o,label) != CE_K_Case && kind(o,label) != CE_K_Default)
+            return ce_own_fail(o,item,"checked switch requires explicit arms without fall-through");
+        o->state = start; o->state = clone(o); o->state.next = joined.next;
+        ++o->state.scope;
+        if (o->plan) fputs(" (arm\n",o->plan);
+        const CeTree *arm_body = label;
+        /* Adjacent labels form one arm in the C tree, rather than separate
+           block items. Their shared statement has one permission effect. */
+        do {
+            arm_body = unwrap(o,arm_body->children[kind(o,arm_body) == CE_K_Case ? 1 : 0]);
+        } while (kind(o,arm_body) == CE_K_Case || kind(o,arm_body) == CE_K_Default);
+        if (!statement(o,arm_body)) return false;
+        ++i;
+        while (i < items->len) {
+            const CeTree *next = items->children[i];
+            const CeTree *st = kind(o,next) == CE_K_BlockStatement ? unwrap(o,next->children[0]) : NULL;
+            if (kind(o,st) == CE_K_Case || kind(o,st) == CE_K_Default) break;
+            if (o->state.reachable) {
+                if (kind(o,next) == CE_K_BlockDeclaration) { if (!declaration(o,next->children[0])) return false; }
+                else if (!st || !statement(o,st)) return false;
+            }
+            ++i;
+        }
+        if (o->state.reachable && i < items->len)
+            return ce_own_fail(o,label,"checked switch forbids fall-through between distinct arms");
+        if (o->state.reachable && !cleanup(o,t,start.scope+1)) return false;
+        /* break is represented as an arm exit, while return remains terminal. */
+        o->state.scope = start.scope;
+        State arm = clone(o);
+        if (o->plan) fputs(" )\n",o->plan);
+        if (!have) { joined = arm; have = true; }
+        else { if (!join(o,t,joined,arm)) return false; joined = clone(o); }
+    }
+    if (o->plan) fputs(" )\n",o->plan);
+    --o->switches; o->switch_entry = saved_entry; o->switch_scope = saved_scope;
+    o->switch_exit = saved_exit;
+    if (!has_default || exits) return join(o,t,joined,start);
+    o->state = joined;
+    return true;
+}
+
+static bool statement(Ownership *o, const CeTree *raw) {
+    const CeTree *t = unwrap(o,raw); unsigned k = kind(o,t); Reference ignored;
+    if (k == CE_K_Block) return block(o,t);
+    if (k == CE_K_ExpressionStatement) {
+        if (!expression(o,t->children[0],&ignored)) return false;
+        return !ignored.family || ignored.owner || ce_own_fail(o,t,"discarded owned result loses its release authority");
+    }
+    if (k == CE_K_Return) return return_statement(o,t);
+    if (k == CE_K_Label) return statement(o,t->children[1]);
+    if (k == CE_K_Goto) return cleanup_jump(o,t);
+    if (k == CE_K_DoWhile) return do_statement(o,t);
+    if (k == CE_K_If || k == CE_K_IfElse) {
+        if (!expression(o,t->children[0],&ignored)) return false;
+        State start = clone(o);
+        /* each arm's plan is kept apart until the join, which may discharge a
+           null owner in one arm (discharge_null_owners) */
+        FILE *outer = o->plan, *arm[2] = {NULL, NULL};
+        char *text[2] = {NULL, NULL}; size_t length[2] = {0, 0};
+        bool ok = true;
+        for (int a = 0; outer && ok && a < 2; a++) ok = (arm[a] = open_memstream(&text[a],&length[a])) != NULL;
+        if (!ok) {
+            for (int a = 0; a < 2; a++) if (arm[a]) fclose(arm[a]);
+            free(text[0]); free(text[1]);
+            return ce_own_fail(o,t,"cannot allocate ownership plan");
+        }
+        State left = {0}, right = {0};
+        o->plan = arm[0];
+        refine(o,t->children[0],true);
+        if ((ok = statement(o,t->children[1]))) {
+            left = clone(o); o->state = start; o->plan = arm[1];
+            refine(o,t->children[0],false);
+            ok = k != CE_K_IfElse || statement(o,t->children[2]);
+            if (ok) right = clone(o);
+        }
+        if (ok && left.reachable && right.reachable)
+            ok = discharge_null_owners(o,t,&left,&right,arm[0]) && discharge_null_owners(o,t,&right,&left,arm[1]);
+        o->plan = outer;
+        for (int a = 0; a < 2; a++) if (arm[a]) fclose(arm[a]);
+        if (ok && outer) {
+            fputs(" (branch (then\n",outer); if (length[0]) fwrite(text[0],1,length[0],outer);
+            fputs(" ) (else\n",outer); if (length[1]) fwrite(text[1],1,length[1],outer);
+            fputs(" ))\n",outer);
+        }
+        free(text[0]); free(text[1]);
+        return ok && join(o,t,left,right);
+    }
+    if (k == CE_K_While || k == CE_K_For || k == CE_K_ForDeclaration) {
+        size_t scope = ++o->state.scope;
+        if (k == CE_K_ForDeclaration && !declaration(o,t->children[0])) return false;
+        if (k == CE_K_For && !expression(o,t->children[0],&ignored)) return false;
+        const CeTree *condition = t->children[k == CE_K_While ? 0 : 1];
+        loop_guard_entry(o,condition);
+        State entry = clone(o), exits = {.reachable=false}, *saved_entry = o->loop_entry, *saved_exits = o->loop_exits,
+            *saved_latch = o->loop_latch;
+        const CeTree *saved_step = o->loop_step;
+        size_t saved_scope = o->loop_scope, saved_switches = o->switches;
+        o->loop_entry = &entry; o->loop_exits = &exits; o->loop_scope = scope; o->switches = 0; ++o->loops;
+        o->loop_latch = NULL;
+        o->loop_step = k == CE_K_While ? NULL : t->children[2];
+        if (o->plan) fputs(" (loop\n",o->plan);
+        if (!expression(o,condition,&ignored)) return false;
+        State evaluated = o->state, condition_exit = clone(o);
+        o->state = condition_exit;
+        if (!exit_refine(o,t,condition)) return false;
+        condition_exit = clone(o);
+        o->state = evaluated;
+        refine(o,condition,true);
+        if (!statement(o,t->children[k == CE_K_While ? 1 : 3])) return false;
+        if (o->state.reachable && k != CE_K_While && !expression(o,t->children[2],&ignored)) return false;
+        if (o->state.reachable && !cleanup(o,t,scope+1)) return false;
+        State backedge = clone(o);
+        if (!loop_nullability(o,t,entry,backedge) || !join(o,t,clone_from(o,entry),backedge)) return false;
+        if (condition_exit.next < o->state.next) condition_exit.next = o->state.next;
+        o->state = condition_exit;
+        if (exits.reachable && !join(o,t,clone(o),exits)) return false;
+        if (o->plan) fputs(" )\n",o->plan);
+        o->loop_entry = saved_entry; o->loop_exits = saved_exits; o->loop_scope = saved_scope; o->switches = saved_switches; --o->loops;
+        o->loop_latch = saved_latch;
+        o->loop_step = saved_step;
+        if (!cleanup(o,t,scope)) return false;
+        o->state.scope = scope-1; return true;
+    }
+    if (k == CE_K_Continue || k == CE_K_Break) {
+        if (k == CE_K_Break && o->switches) {
+            if (!cleanup(o,t,o->switch_scope+1) || !join(o,t,*o->switch_entry,clone(o))) return false;
+            *o->switch_exit = true;
+            if (o->plan) fputs(" (arm-exit)\n",o->plan);
+            o->state.reachable = false;
+            return true;
+        }
+        if (!o->loop_entry || !cleanup(o,t,o->loop_scope+1)) return ce_own_fail(o,t,"loop transfer outside a checked loop");
+        if (o->loop_latch) {
+            o->state.scope=o->loop_scope;
+            State *target=k==CE_K_Continue ? o->loop_latch : o->loop_exits;
+            if (!target || !join(o,t,*target,clone(o))) return false;
+            *target=clone(o);
+            if (o->plan) fputs(k==CE_K_Break ? " (break)\n" : " (continue)\n",o->plan);
+            o->state.reachable=false; return true;
+        }
+        if (k == CE_K_Continue && o->loop_step && !expression(o,o->loop_step,&ignored)) return false;
+        State outgoing = clone(o);
+        if (k == CE_K_Continue && !loop_nullability(o,t,*o->loop_entry,outgoing)) return false;
+        if (!join(o,t,clone_from(o,*o->loop_entry),outgoing)) return false;
+        if (k == CE_K_Break) {
+            if (!o->loop_exits || !join(o,t,*o->loop_exits,clone(o))) return false;
+            *o->loop_exits = clone(o);
+        }
+        if (o->plan) fputs(k == CE_K_Break ? " (break)\n" : " (continue)\n",o->plan);
+        o->state.reachable = false; return true;
+    }
+    if (k == CE_K_Switch) return switch_statement(o,t);
+    return ce_own_fail(o,t,"unsupported control transfer in checked ownership body (kind %u)",k);
+}
+
+static StoredField *interface_part_cell(Ownership *o, Function *f, size_t index, const CeTree *site) {
+    FieldPart *part = &f->fields[index]; Range storage;
+    if (part->through >= 0) {
+        StoredField *parent = interface_part_cell(o,f,(size_t)part->through,site);
+        if (!parent || !parent->value.initialized || parent->value.moved ||
+            parent->value.reference.null || parent->value.reference.nullable ||
+            !parent->value.reference.exact) {
+            ce_own_fail(o,site,"pointee field interface requires a precise non-null parent record");
+            return NULL;
+        }
+        storage = parent->value.reference.range;
+    } else {
+        CeEntity *parameter = f->parameters[part->parameter];
+        Variable *v = &o->state.variables[parameter->id-1];
+        storage = pointer(parameter->type) ? v->reference.range : loan(o,v->slot)->range;
+    }
+    storage.first += part->offset; storage.count = ce_type_size(o->sema,part->field->type);
+    return field_cell(o,site,part->field,storage);
+}
+
+bool ce_own_function_body(Ownership *o, Function *f) {
+    o->function = f;
+    o->nheap_buffers = 0;   /* root names are per function */
+    o->noutputs = 0;        /* output-initialization facts are per function */
+    if (ce_own_record_spec(o,f->entity->type->base) && !f->nresults)
+        return ce_own_fail(o,f->body,"reference-record results require field result contracts");
+    o->state = (State){.next=1,.reachable=true};
+    o->state.variables = ce_alloc(o->arena,o->sema->nentities*sizeof(*o->state.variables));
+    memset(o->state.variables,0,o->sema->nentities*sizeof(*o->state.variables));
+    append_loan(o,(Loan){0,SIZE_MAX,{0,0,ULLONG_MAX},false,true,0,0,NULL});
+    for (size_t i = 0; i < o->sema->nentities; ++i) {
+        CeEntity *e = o->sema->entities[i];
+        if (e->kind == CE_ENTITY_OBJECT && e->scope == CE_SCOPE_FILE && object_read_only(e->type) &&
+            !ce_own_reference_record(e->type,0))
+            o->state.variables[e->id-1] = (Variable){.declared=true,.initialized=true,.immortal=true,.slot=0,
+                .reference={.null=true,.via=SIZE_MAX}};
+    }
+    for (size_t i = 0; f->global_effects && i < o->sema->nentities; ++i) if (f->global_effects[i]) {
+        CeEntity *e = o->sema->entities[i]; Variable *v = &o->state.variables[e->id-1];
+        *v = (Variable){.declared=true,.initialized=true,.reference={.null=true,.via=SIZE_MAX}};
+        v->slot = root(o,ce_type_size(o->sema,e->type),true,"input",0);
+        f->global_roots[i] = v->slot;
+    }
+    for (size_t i = 0; i < f->nparameters; ++i) {
+        CeEntity *e = f->parameters[i]; Variable *v = &o->state.variables[e->id-1];
+        *v = (Variable){.declared=true,.initialized=true,.parameter=true};
+        v->reference.null = true; v->reference.via = SIZE_MAX;
+        v->slot = root(o,ce_type_size(o->sema,e->type),!(e->type->qualifiers & CE_Q_CONST),"local",0);
+        if (f->stores[i] == -4 && !f->slots[i])
+            return ce_own_fail(o,e->declaration,"a checked growth names the buffer's allocator family: (grows INDEX FAMILY)");
+        if (f->callbacks[i]) {
+            v->reference = static_reference(f->nullable[i]); v->reference.callback = f->callbacks[i];
+        } else if (f->reallocates[i]) {   /* the family's reallocation interface */
+            v->reference = static_reference(false); v->reference.target = ce_own_reallocation(o,f->reallocates[i]);
+        } else if (f->contexts[i]) {
+            unsigned long long size = ce_type_size(o->sema,f->contexts[i]);
+            size_t id = root(o,size,!read_only(e->type),"input",0);
+            f->input_roots[i] = id;
+            v->reference = (Reference){{id,0,size},id,true,false,false,0,0,0,NULL,NULL};
+        } else if (f->elements[i]) {
+            unsigned long long size = ce_type_size(o->sema,e->type->base);
+            size_t id = element_root(o,size,!read_only(e->type));
+            f->input_roots[i] = id;
+            v->reference = (Reference){{id,0,size},id,true,false,false,0,0,0,NULL,NULL};
+        } else if (f->opaques[i]) {
+            unsigned long long size = ce_type_size(o->sema,e->type->base);
+            if (!size) size = 1;
+            size_t id = root(o,size,false,"input",0);
+            f->input_roots[i] = id;
+            v->reference = (Reference){{id,0,size},id,true,false,f->nullable[i],0,0,0,NULL,NULL};
+        } else if (f->buffers[i]) {   /* a whole, possibly empty, buffer */
+            size_t id = whole_root(o,!read_only(e->type));
+            f->input_roots[i] = id;
+            v->reference = (Reference){{id,0,1},id,true,false,f->nullable[i],0,0,0,NULL,NULL};
+        } else if (pointer(e->type)) {
+            unsigned long long size = ce_type_size(o->sema,e->type->base);
+            if (!size) return ce_own_fail(o,e->declaration,"pointer parameter requires a complete pointee or a byte view");
+            Footprint *fp = f->footprints && f->footprints[i].framed ? &f->footprints[i] : NULL;
+            FILE *plan = o->plan;
+            if (fp) o->plan = NULL;   /* a framed parameter's inputs in the plan are its parts */
+            size_t id = root(o,size,!read_only(e->type),f->families[i] ? "heap" : "input",f->families[i]);
+            o->plan = plan;
+            if (fp) {
+                fp->roots = ce_alloc(o->arena,(fp->nparts ? fp->nparts : 1)*sizeof(*fp->roots));
+                for (size_t k = 0; k < fp->nparts; ++k) {
+                    fp->roots[k] = o->state.next++;
+                    if (o->plan) fprintf(o->plan," (root %zu %llu %s input 0)\n",fp->roots[k],fp->parts[k].count,
+                                         fp->parts[k].write ? "write" : "read");
+                }
+            }
+            f->input_roots[i] = id;
+            v->reference = (Reference){{id,0,size},id,true,false,f->nullable[i],f->families[i],f->families[i] ? e->id : 0,0,NULL,NULL};
+        } else if (ce_own_view(o,e->type)) {
+            View *span = ce_own_view(o,e->type);
+            if (span->family || f->families[i])
+                return ce_own_fail(o,e->declaration,"owned dynamic inputs need an allocation-extent contract");
+            size_t id = whole_root(o,span->write);
+            f->input_roots[i] = id;
+            v->reference = (Reference){{id,0,1},id,true,false,false,0,0,0,NULL,NULL};
+        }
+        else if (!ce_own_record_spec(o,e->type) && ce_own_reference_record(e->type,0)) return ce_own_fail(o,e->declaration,"value parameter contains undeclared reference fields");
+    }
+    for (size_t i = 0; i < f->nfields; ++i) {
+        FieldPart *part = &f->fields[i];
+        StoredField *cell = interface_part_cell(o,f,i,f->body);
+        if (!cell) return false;
+        cell->part = (int)i;
+        if (part->field->is_static) {
+            cell->value.reference = static_reference(part->field->nullable);
+            cell->value.reference.callback = part->field->callback;
+        }
+        else {
+            /* A counted buffer the function does not take is a whole input:
+               its elements are reached by the program's explicit guards. */
+            bool buffer = part->field->counted && !part->owning;
+            bool whole = ce_own_view(o,part->field->type) != NULL || buffer;
+            unsigned long long size = whole ? 1 : ce_type_size(o->sema,part->field->type->base);
+            if (part->field->opaque && !size) size = 1;
+            if (!size) return ce_own_fail(o,f->body,"record field parameter needs a complete target type");
+            size_t id = whole ? whole_root(o,part->writing) :
+                root(o,size,part->writing,part->owning ? "heap" : "input",part->owning ? part->field->family : 0);
+            part->input = id;
+            cell->value.reference = (Reference){{id,0,size},id,true,false,
+                part->field->nullable && (!part->field->counted || part->field->opaque),
+                part->owning ? part->field->family : 0,part->owning ? cell->entity.id : 0,0,NULL,NULL};
+        }
+        cell->value.initialized = true; cell->value.parameter = !part->owning;
+    }
+    f->originals = ce_alloc(o->arena,(f->nparameters+f->nfields+1)*sizeof(*f->originals));
+    for (size_t i = 0; i < f->nparameters; ++i) f->originals[i] = o->state.variables[f->parameters[i]->id-1].reference;
+    o->muted = true;   /* recording the interface reaches nothing */
+    for (size_t i = 0; i < f->nfields; ++i) {
+        StoredField *cell = interface_part_cell(o,f,i,f->body);
+        if (!cell) { o->muted = false; return false; }
+        f->originals[f->nparameters+i] = cell->value.reference;
+    }
+    o->muted = false;
+    for (size_t i = 0; i < f->nposts; ++i)
+        f->posts[i].allowed = f->posts[i].source == -3 ? (Reference){.family=f->posts[i].field->family} :
+            f->posts[i].source == -4 ? (Reference){.null=true,.via=SIZE_MAX} :
+            f->posts[i].source == -2 ? static_reference(true) : f->originals[f->posts[i].source];
+    for (size_t i = 0; i < f->nresults; ++i)
+        f->results[i].allowed = f->results[i].source < 0 ? static_reference(true) : f->originals[f->results[i].source];
+    if (f->result_from >= 0) {
+        f->allowed_result = o->state.variables[f->parameters[f->result_from]->id-1].reference;
+        if (!narrow_result(o,f->body,&f->allowed_result,f->entity->type->parameters[f->result_from],f->result_path)) return false;
+    }
+    if (!block(o,f->body)) return false;
+    if (o->state.reachable && o->state.nsuspensions)
+        return ce_own_fail(o,f->body,"a buffer's storage was released or moved and not replaced before the function ends");
+    if (o->state.reachable) {
+        if (!ce_type_void(f->entity->type->base)) return ce_own_fail(o,f->body,"value function may reach its end without a result");
+        for (size_t i = 0; i < f->nparameters; ++i)
+            if (f->stores[i] >= -2 && f->stores[i] != -1 && !o->state.variables[f->parameters[i]->id-1].output_initialized)
+                return ce_own_fail(o,f->body,"output lifetime contract must be established on every fall-through path");
+        if (!field_postconditions(o,f->body) || !cleanup(o,f->body,0)) return false;
+    }
+    return true;
+}

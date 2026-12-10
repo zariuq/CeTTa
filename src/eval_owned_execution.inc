@@ -116,7 +116,8 @@ static bool eval_owned_shape(EvalOwnedAdmission *admission, Atom *term,
     }
     admission->heads[admission->len++] = (EvalOwnedHead){head, arity, shape};
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(admission->space, head, &cursor))
+    SpaceTheoryView theory = space_theory_view_borrow(admission->space);
+    if (!space_theory_view_open_equation_cursor(&theory, head, &cursor))
         return false;
     bool found = false;
     for (;;) {

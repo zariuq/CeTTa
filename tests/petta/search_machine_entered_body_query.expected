@@ -1,0 +1,11 @@
+((New selected shared) (New selected shared) (Last selected shared))
+(selected)
+(New next ok)
+((First start) (Second start) (Second start) (Last start))
+((First next) (Last next))
+(start)
+()
+true
+(Pair emitted (Memo memo-entry))
+(Memo memo-entry)
+((cache_hit 1) (cache_miss 1))

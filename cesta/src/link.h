@@ -27,11 +27,29 @@ typedef struct {
 bool ce_link_check(CeArena *arena, const char *program, char **records, size_t nrecords,
                    const char *obligations, CeLinkSummary *summary, CeError *error);
 
+/* Same as ce_link_check, optionally emitting structured JSON diagnostic
+   objects (comma-separated, without enclosing brackets) to json_diags instead
+   of human text on stderr. */
+bool ce_link_check_json(CeArena *arena, const char *program, char **records, size_t nrecords,
+                        const char *obligations, FILE *json_diags, bool *diag_written,
+                        CeLinkSummary *summary, CeError *error);
+
 /* One record for an archive: its members' units, in order. With no records,
    path is removed. */
 bool ce_link_merge(CeArena *arena, char **records, size_t nrecords, const char *path, CeError *error);
 
-/* cesta link-check [--obligations FILE] [--program NAME] RECORD... */
+/* Render a human-readable or JSON trust/obligation ledger over link records
+   and optional unannotated plain-C source paths. When target_object is true
+   and json is true, emits a single target JSON object (for cesta audit project
+   mode) and writes any link diagnostics into json_diags. */
+bool ce_link_audit(CeArena *arena, const char *name, const char *kind,
+                   char **records, size_t nrecords,
+                   char **unannotated, size_t nunannotated,
+                   bool json, bool target_object, FILE *out,
+                   FILE *json_diags, bool *diag_written,
+                   CeLinkSummary *summary, CeError *error);
+
+/* cesta link-check [--json] [--obligations FILE] [--program NAME] RECORD... */
 int ce_link_command(int argc, char **argv);
 
 #endif

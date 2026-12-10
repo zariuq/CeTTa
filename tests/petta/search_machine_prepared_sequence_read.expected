@@ -1,0 +1,19 @@
+(selected assigned)
+(suffix (assigned assigned))
+3
+(Empty)
+((Error $V0))
+()
+0
+()
+(selected committed)
+(once)
+symbolic
+true
+callable
+true
+symbolic
+(selected kept)
+fallback
+((wide (rest)) fallback)
+(observed $V0)

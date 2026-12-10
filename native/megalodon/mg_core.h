@@ -709,6 +709,8 @@ bool mg_tm_is_beta_eta_normal(MgCheck *c, MgTm *m);
 
 /* inferTerm: NULL with c->status REFUSED when ill-typed. */
 MgTp *mg_infer(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m);
+/* Independent receiving-theory formation for proof receipts. */
+MgTp *mg_infer_native(MgCheck *c, uint32_t depth, MgTpList *terms, MgTm *m);
 /* checkProposition (prefix type-universals allowed). */
 bool mg_check_proposition(MgCheck *c, uint32_t depth, MgTpList *terms,
                           MgTm *m);

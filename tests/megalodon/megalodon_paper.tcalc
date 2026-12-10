@@ -79,8 +79,8 @@
   (ctor Imp       2 :sort Tm :fields (Tm Tm)           :abs)
   (ctor All       2 :sort Tm :fields (Tp (bind Tm))     :abs)
   (ctor TypeApp   2 :sort Tm :fields (Tm Tp)           :abs)
-  (ctor TypeLam   1 :sort Tm :fields ((bind Tm))       :abs)
-  (ctor TypeAll   1 :sort Tm :fields ((bind Tm))       :abs)
+  (ctor TypeLam   1 :sort Tm :fields ((bind Tm Tp))    :abs)
+  (ctor TypeAll   1 :sort Tm :fields ((bind Tm Tp))    :abs)
 
   ;; Proof terms  [MD:28 pf; Gpa has no rule and is always refused]
   (ctor Hyp       1 :sort Pf :fields (Name))

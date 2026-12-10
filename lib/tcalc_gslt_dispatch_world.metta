@@ -62,10 +62,10 @@
          (DispatchGuestPlan $done $rules $count) (OccFrontier $query $states) $answers)
        (let $result (occ:advance $done $rules "" $count $query $frontiers $work $states)
          (case $result
-           (((OccProgress $values exhausted none)
+           (((OccProgress $values exhausted none $spare)
              (dispatch-world:guest-reply $program $capture $mode $arm $saved $reply
-               (gslt:append $answers $values) $frontiers $work))
-            ((OccProgress $values pending (OccFrontier $remaining $frontier))
+               (gslt:append $answers $values) $spare $work))
+            ((OccProgress $values pending (OccFrontier $remaining $frontier) $_spare)
              (let $seen (gslt:append $answers $values)
                (DispatchWorldGuestPaused
                  (DispatchWorldGuest $program $capture $mode $arm $saved $reply

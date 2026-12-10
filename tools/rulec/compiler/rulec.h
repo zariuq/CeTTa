@@ -215,7 +215,9 @@ typedef struct {
     int *families; int nfamilies;
 } TcContextChange;
 
-typedef enum { TC_PREMISE_INVOKE, TC_PREMISE_CLOSE, TC_PREMISE_EMPTY, TC_PREMISE_EACH } TcPremiseKind;
+typedef enum {
+    TC_PREMISE_INVOKE, TC_PREMISE_CLOSE, TC_PREMISE_EMPTY, TC_PREMISE_EACH, TC_PREMISE_CHECK
+} TcPremiseKind;
 typedef enum { TC_EACH_SPINE, TC_EACH_ARGS, TC_EACH_SET } TcEachKind;
 typedef struct {
     TcEachKind kind;
@@ -231,9 +233,22 @@ typedef struct {
     int noutputs;
     TcContextChange *scopes; int nscopes;
     int *families; int nfamilies;
+    Sx *guard;
     TcEachCarrier carrier;
     Sx *collection, *member;
 } TcPremiseCall;
+
+typedef struct TcFreshPath {
+    const struct TcFreshPath *outer;
+    int slot;
+} TcFreshPath;
+
+typedef struct {
+    int written;
+    int prepared;
+    int leaf;
+    const TcFreshPath *fresh;
+} TcPremisePosition;
 
 typedef struct {
     const char *label;
@@ -246,18 +261,22 @@ typedef struct {
     Sx **absents; int nabsents;
     Sx **makes; int nmakes;
     int fresh_names;
+    /* Written and prepared positions for the optional call observer. */
+    TcPremisePosition *call_positions, *read_positions, *check_positions, *absent_positions;
 } TcPremisedRule;
 
 void compile_tcalc_premises(const char *source_name, const char *binder_name,
                             const TcPremisedRule *rules, int nrules,
                             const char *helpers, const char *store_rules, const char *bindings,
                             const char *emit_c_path, const char *emit_h_path,
-                            const char *binder_rt_inc, const char *emit_call_schedule);
+                            const char *binder_rt_inc, const char *emit_call_schedule,
+                            bool trace_call_ports, bool checked_admissions);
 void compile_tcalc_paper(const char *input_path, const char *emit_flat_tcalc,
                          const char *emit_bindings, const char *emit_c_path,
                          const char *emit_h_path, const char *binder_rt_inc,
                          const char *emit_reference_path, const char *emit_call_schedule,
-                         bool discard_step_outputs, const char *split_command_input);
+                         bool discard_step_outputs, const char *split_command_input,
+                         bool trace_call_ports, bool checked_admissions);
 void flatten_calls(void);
 extern int n_flattened_rules, n_flattened_calls;
 bool pat_has_judgment(const Pat *p);

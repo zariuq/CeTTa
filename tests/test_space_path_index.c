@@ -932,6 +932,30 @@ static void test_projected_conjunction(TermUniverse *universe, Arena *arena) {
     space_head_snapshot_release(&saved);
     space_free(&space);
     puts("PASS: projected conjunction preserves the captured order, duplicates and bindings across cuts and writes, and declines an open input");
+
+    Space module;
+    space_init_with_universe(&module, universe);
+    add(&module, duplicate);
+    add(&module, duplicate);
+    SymbolId unrelated = symbol_intern_cstr(g_symbols, "unrelated-schematic");
+    add(&module, atom(arena, unrelated, x, nine));
+    assert(space_mark_imported_prefix(&module));
+    add(&module, atom(arena, r, atom_int(arena, 1), nine));
+    add(&module, atom(arena, s, nine, atom_int(arena, 7)));
+    ProjectedTuples prefixed = {0};
+    assert(space_match_native_project_conjunction(&module, patterns, 2, fields, 2,
+                                                  projected_tuple, &prefixed));
+    assert(prefixed.count == 3 && prefixed.tuples[0][1] == 1 &&
+           prefixed.tuples[1][1] == 2 && prefixed.tuples[2][1] == 2);
+    assert(prefixed.tuples[0][0] == 7 &&
+           prefixed.tuples[1][0] == 7 && prefixed.tuples[2][0] == 7);
+    add(&module, x);
+    declined = (ProjectedTuples){0};
+    assert(!space_match_native_project_conjunction(&module, patterns, 2, fields, 2,
+                                                   projected_tuple, &declined));
+    assert(declined.count == 0);
+    space_free(&module);
+    puts("PASS: live projection reads the imported prefix in module order and rejects unheaded schemata");
 }
 
 static size_t projected_count(const ProjectedTuples *tuples, int64_t left, int64_t right) {

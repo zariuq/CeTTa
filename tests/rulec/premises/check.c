@@ -18,6 +18,8 @@ typedef struct {
     tr_ctx *reference;
     TbTerm end;
     uint16_t cell, set, subst;
+    uint64_t set_epoch, set_reads;
+    bool meter_sets, malformed_set_reply;
 } Host;
 
 static bool collection(const char *name) {
@@ -121,7 +123,6 @@ static tr_term to_reference(Host *host, TbTerm term) {
         return to_native(host, operation(host->reference, left, right)); \
     }
 
-COMPUTE_ONE(set_of, tc_set_of)
 COMPUTE_TWO(union_of, tc_union_of)
 COMPUTE_TWO(remove_of, tc_remove_of)
 COMPUTE_ONE(singleton_of, tc_singleton_of)
@@ -129,6 +130,19 @@ COMPUTE_TWO(is_subst, tc_subst_of)
 COMPUTE_TWO(image_of, tc_image_of)
 COMPUTE_TWO(is_abstract, tc_abstract_of)
 COMPUTE_TWO(is_open, tc_open_of)
+
+static TbTerm set_of(void *data, TbTerm set) {
+    Host *host = data;
+    ++host->set_reads;
+    if (host->meter_sets && !tb_work_tick(&host->compiled.S)) return TB_NONE;
+    if (host->malformed_set_reply) return tb_sym_intern(&host->compiled.S, "malformed-set-reply");
+    return to_native(host, tc_set_of(host->reference, to_reference(host, set)));
+}
+
+static bool set_stamp(void *data, uint64_t *version) {
+    *version = ((const Host *)data)->set_epoch;
+    return true;
+}
 
 static bool member_of(void *data, TbTerm a, TbTerm b) {
     Host *host = data;
@@ -180,6 +194,187 @@ static bool held(Host *host, const char *name, tr_state *state, const tc_call_ru
     return native;
 }
 
+typedef struct { uint64_t version; bool available; } ReviewSource;
+
+static bool review_version(void *data, uint64_t *version) {
+    const ReviewSource *source = data;
+    *version = source->version;
+    return source->available;
+}
+
+static tr_verdict review_hypotheses(tr_ctx *ctx, const tc_call_rule *rule, const tc_call_evidence *proof,
+                                    tr_term request, tr_term atom) {
+    static const char *names[] = {"union-of", "member-of", "singleton-of", "remove-of", "set-of"};
+    static const char *inputs[] = {
+        "(arguments (set c b b) (set d a))", "(arguments b (set a b c d))", "(arguments b)",
+        "(arguments b (set a b c d))", "(arguments (set d c a a))"
+    };
+    static const char *outputs[] = {
+        "(arguments (set a b c d))", "(arguments)", "(arguments (set b))",
+        "(arguments (set a c d))", "(arguments (set a c d))"
+    };
+    if (proof->input != request || tr_term_arg(ctx, proof->output, 0) != atom ||
+        proof->ncomputations != sizeof names / sizeof *names || !proof->computation_uses)
+        return TR_REFUSED;
+    for (size_t i = 0; i < proof->ncomputations; ++i) {
+        const tc_call_computation *use = &proof->computation_uses[i];
+        if (use->provider >= tc_set_nproviders || use->goal >= rule->ngoals ||
+            rule->goals[use->goal].kind != TC_CALL_COMPUTE ||
+            strcmp(rule->goals[use->goal].as.compute.name, names[i]) ||
+            strcmp(tc_set_providers[use->provider].name, names[i]) ||
+            use->input != tc_parse_sexpr(ctx, inputs[i]) || use->output != tc_parse_sexpr(ctx, outputs[i]) ||
+            proof->computations[i] != use->input) return TR_REFUSED;
+    }
+    return TR_ADMITTED;
+}
+
+static void check_reviewed_admissions(tr_ctx *ctx, const tc_call_rule *rules, size_t count, FILE *record) {
+    tr_state *state = tr_state_new(ctx);
+    tr_term first = tc_parse_sexpr(ctx, "(arguments planned (set c b b) (set d a) b (set d c a a))");
+    tr_term second = tc_parse_sexpr(ctx, "(arguments planned (set c b) (set e a) b (set e c a))");
+    tr_term expected = tc_parse_sexpr(ctx, "(proved planned (set a c d))");
+    uint32_t judgment = (uint32_t)shared_premises_reference_judgment("hypotheses");
+    ReviewSource source = {.version = 1, .available = true};
+    uint32_t destination = 7;
+    tr_firing_ext authority = {.make_spaces = &destination};
+    tc_admission_options options = {.authority = &authority, .providers = tc_set_providers,
+        .nproviders = tc_set_nproviders, .version = review_version, .version_data = &source};
+    tc_prepared_admission *proposal, *concurrent;
+    tc_call_report report, another;
+    assert(tc_prepare_admission(state, rules, count, judgment, first, 20000, &options, &proposal, &report) ==
+        TC_ADMISSION_PREPARED);
+    assert(tc_prepare_admission(state, rules, count, judgment, first, 20000, &options, &concurrent, &another) ==
+        TC_ADMISSION_PREPARED);
+    assert(tr_present_count(state) == 0 && report.nanswers == 1 && report.commit.nmade == 0);
+    tc_admission_view view;
+    assert(tc_admission_inspect(proposal, &view) && view.firing.nmakes == 1 && !view.firing.ntakes &&
+           view.firing.makes[0].label == expected && view.make_spaces[0] == 7);
+    const tc_call_evidence *proof = &report.evidence[report.answers[0] - 1];
+    assert(proof->rule < count);
+    tr_verdict reviewed = review_hypotheses(ctx, &rules[proof->rule], proof, first, expected);
+    assert(reviewed == TR_ADMITTED);
+    tc_call_computation changed[5];
+    memcpy(changed, proof->computation_uses, sizeof changed);
+    changed[0].output = changed[2].output;
+    tc_call_evidence altered = *proof;
+    altered.computation_uses = changed;
+    assert(review_hypotheses(ctx, &rules[proof->rule], &altered, first, expected) == TR_REFUSED);
+    tr_state *other = tr_state_clone(state);
+    assert(tc_publish_admission(other, proposal, reviewed, NULL) == TC_ADMISSION_UNAVAILABLE);
+    assert(tr_present_count(other) == 0);
+    tr_state_free(other);
+    destination = 8; /* the proposal owns the destination chosen in preparation */
+    assert(tc_publish_admission(state, proposal, reviewed, &report.commit) == TC_ADMISSION_PUBLISHED);
+    assert(report.commit.nmade == 1 && report.commit.before + 1 == report.commit.after);
+    tr_occ original = report.commit.made[0];
+    uint32_t space;
+    assert(tr_occ_space(state, original, &space) && space == 7);
+    if (record) {
+        tr_term actual;
+        assert(tr_present(state, original, &actual));
+        fputs("(reference-admission (command ", record);
+        tc_print_sexpr(record, ctx, proof->input);
+        fputs(") (published ", record);
+        tc_print_sexpr(record, ctx, actual);
+        fputs(") (computations", record);
+        for (size_t i = 0; i < proof->ncomputations; ++i) {
+            const tc_call_computation *use = &proof->computation_uses[i];
+            fprintf(record, "\n  (%s ", tc_set_providers[use->provider].name);
+            tc_print_sexpr(record, ctx, use->input);
+            fputc(' ', record);
+            tc_print_sexpr(record, ctx, use->output);
+            fputc(' ', record);
+            tc_print_sexpr(record, ctx, proof->computations[i]);
+            fputc(')', record);
+        }
+        fputs("))\n", record);
+    }
+    assert(tc_publish_admission(state, concurrent, TR_ADMITTED, NULL) == TC_ADMISSION_STALE);
+    assert(tc_publish_admission(state, proposal, TR_ADMITTED, NULL) == TC_ADMISSION_UNAVAILABLE);
+    tc_prepared_admission_free(concurrent);
+    tc_prepared_admission_free(proposal);
+    tc_call_report_free(&another);
+    tc_call_report_free(&report);
+    destination = 7;
+
+    uint64_t before = tr_state_revision(state);
+    const tc_admission_status outcomes[] = {TC_ADMISSION_REFUSED, TC_ADMISSION_STALE, TC_ADMISSION_UNAVAILABLE,
+        TC_ADMISSION_STALE, TC_ADMISSION_EXHAUSTED, TC_ADMISSION_PUBLISHED};
+    for (size_t i = 0; i < sizeof outcomes / sizeof *outcomes; ++i) {
+        assert(tc_prepare_admission(state, rules, count, judgment, second, 20000, &options, &proposal, &report) ==
+            TC_ADMISSION_PREPARED);
+        assert(tc_admission_inspect(proposal, &view) && view.nreplaced == 1 && view.replaced[0] == original &&
+               !view.explicit_takes && view.firing.ntakes == 1);
+        tr_verdict decision = TR_ADMITTED;
+        if (i == 0) decision = TR_REFUSED;
+        if (i == 1) ++source.version;
+        if (i == 2) source.available = false;
+        if (i == 3) tr_state_set_born_ledger(state, false);
+        if (i == 4) decision = TR_BUDGET_EXHAUSTED;
+        assert(tc_publish_admission(state, proposal, decision, &report.commit) == outcomes[i]);
+        if (outcomes[i] == TC_ADMISSION_PUBLISHED) {
+            assert(report.commit.nmade == 1 && report.commit.nreplaced == 1 &&
+                   report.commit.replaced[0] == original && !tr_present(state, original, NULL));
+        } else {
+            assert(tr_state_revision(state) == before && tr_present(state, original, NULL) && !report.commit.nmade);
+        }
+        source.available = true;
+        tc_prepared_admission_free(proposal);
+        tc_call_report_free(&report);
+    }
+    assert(tr_present_count(state) == 1);
+    assert(tc_prepare_admission(state, rules, count, judgment, first, 0, &options, &proposal, &report) ==
+        TC_ADMISSION_EXHAUSTED && !proposal && report.verdict == TR_BUDGET_EXHAUSTED);
+    tc_call_report_free(&report);
+    tr_state_free(state);
+}
+
+static void check_relative_scopes(tr_ctx *ctx, const tr_state *state) {
+    enum { ROOT = 760, CHILD = 761 };
+    tr_term input = tc_parse_sexpr(ctx, "(arguments child)");
+    tr_term output = tc_parse_sexpr(ctx, "(arguments yes)");
+    tr_term parent = tc_parse_sexpr(ctx, "(arguments parent)");
+    tc_assumption term = {.family = 2, .judgment = CHILD, .input = input, .output = output};
+    tc_assumption hypothesis = {.family = 3, .judgment = 762, .input = input, .output = output};
+    tc_scope with_term = {.kind = TC_SCOPE_WITH, .with = term};
+    tc_scope with_hyp = {.kind = TC_SCOPE_WITH, .with = hypothesis};
+    uint32_t removed[] = {term.family, hypothesis.family};
+    tc_scope order_a[] = {with_term, with_hyp};
+    tc_scope order_b[] = {with_hyp, with_term};
+    tc_scope reset[] = {with_term, with_hyp, {.kind = TC_SCOPE_RESET, .families = removed, .nfamilies = 2}};
+    tc_call_goal goals[] = {
+        {.kind = TC_CALL_PREMISE, .as.call = {CHILD, input, output, order_a, 2}},
+        {.kind = TC_CALL_PREMISE, .as.call = {CHILD, input, output, order_b, 2}},
+        {.kind = TC_CALL_PREMISE, .as.call = {CHILD, input, output, reset, 3}},
+    };
+    tc_call_rule rules[] = {
+        {.judgment = ROOT, .input = parent, .output = output, .goals = goals, .ngoals = 3},
+        {.judgment = CHILD, .input = input, .output = output},
+    };
+    tc_assumption outer[] = {{9, 763, input, output}, {8, 764, input, output}};
+    tc_call_report report = tc_run_calls_in(state, rules, 2, ROOT, parent, outer, 2, 200);
+    assert(report.verdict == TR_ADMITTED && report.nanswers == 1 && report.nroot_scope == 2);
+    assert(report.root_scope[0].family == 9 && report.root_scope[1].family == 8);
+    const tc_call_evidence *proof = &report.evidence[report.answers[0] - 1];
+    assert(proof->nparents == 3 && proof->nscope_uses == 3);
+    assert(proof->parents[0] == proof->parents[1] && proof->parents[1] != proof->parents[2]);
+    const tc_call_evidence *citation = &report.evidence[proof->parents[0] - 1];
+    assert(citation->assumed && citation->assumption && citation->assumption <= citation->ncontext &&
+           citation->context[citation->assumption - 1].family == term.family);
+    assert(report.evidence[proof->parents[2] - 1].ncontext == 2);
+    for (size_t i = 0; i < proof->nscope_uses; ++i) {
+        const tc_call_scope_use *use = &proof->scope_uses[i];
+        const tc_scope *order = i == 1 ? order_b : order_a;
+        assert(use->parent == i && use->ndecls == 2);
+        for (size_t j = 0; j < use->ndecls; ++j) {
+            assert(use->declarations[j].family == order[j].with.family &&
+                   use->declarations[j].input == order[j].with.input &&
+                   use->declarations[j].output == order[j].with.output);
+        }
+    }
+    tc_call_report_free(&report);
+}
+
 static void write_receipts(FILE *out, const tr_ctx *ctx, uint32_t judgment, tr_term input,
                            const tc_call_report *report) {
     fprintf(out, " (report %u ", judgment);
@@ -224,45 +419,201 @@ static void write_receipts(FILE *out, const tr_ctx *ctx, uint32_t judgment, tr_t
     fputs(" )\n", out);
 }
 
-static void check_each(Host *host, tr_state *state, const tc_call_rule *rules, size_t count,
-                       FILE *receipts,
-                       const char *name, const char *source, const char *members, bool assumed) {
+static void offer(TbStore *store, uint64_t work) {
+    store->work_limit = work;
+    store->work_used = 0u;
+    store->exhausted = false;
+}
+
+/* Finish one root at this quantum, including every compatible reply.
+ * The logged overrun is an attempted tick, so it is outside paid work. */
+static void consume_each(shared_premises_Ctx *ctx, TbCallRun *run, TbList expected,
+                        uint64_t work, uint64_t quantum, bool *cut_in_inner) {
+    TbTerm nil = cut_in_inner ? tb_sym_intern(&ctx->S, "nil") : TB_NONE;
+    uint64_t spent = 0u;
+    for (uint64_t slices = 0;; ++slices) {
+        assert(slices <= work);
+        offer(&ctx->S, quantum);
+        TbCallRunStatus status = shared_premises_advance(ctx, run);
+        spent += ctx->S.work_used > quantum ? quantum : ctx->S.work_used;
+        assert(ctx->context == TB_NONE && !ctx->calls);
+        if (status == TB_CALL_RUN_DONE) break;
+        assert(status == TB_CALL_RUN_PENDING && spent <= work);
+        if (cut_in_inner && run->frame.stage && run->frame.iterator_count > 1u &&
+            run->frame.remaining_members != TB_NONE &&
+            run->frame.remaining_members != nil) {
+            const TbCallIterator *inner = &run->frame.iterators[1];
+            *cut_in_inner |= inner->next < inner->ceiling;
+        }
+    }
+    TbList actual;
+    assert(tb_call_run_readback(run, &actual) == TB_CALL_RUN_DONE);
+    assert(spent == work && actual.len == expected.len);
+    if (actual.len)
+        assert(!memcmp(actual.items, expected.items, actual.len * sizeof *actual.items));
+    tb_list_free(&actual);
+    tb_call_run_free(run);
+}
+
+static void check_each_terms(Host *host, tr_state *state, const tc_call_rule *rules, size_t count,
+                             FILE *receipts, const char *name, tr_term input,
+                             tr_term members, bool assumed) {
     tr_ctx *ctx = host->reference;
-    tr_term input = tc_parse_sexpr(ctx, source);
     int judgment = shared_premises_reference_judgment(name);
     assert(judgment >= 0);
     tc_call_report result = tc_run_calls_with(state, rules, count, (uint32_t)judgment, input,
                                               NULL, 0, 20000, tc_set_providers, tc_set_nproviders);
-    assert(result.verdict == (members ? TR_ADMITTED : TR_REFUSED));
+    bool positive = members != TR_NONE;
+    assert(result.verdict == (positive ? TR_ADMITTED : TR_REFUSED));
     TbTerm carrier = to_native(host, tr_term_arg(ctx, input, 0));
-    bool native;
-    if (assumed) native = shared_premises_fn_ask_scan_scoped(&host->compiled, carrier);
-    else {
-        TbTerm value = to_native(host, tr_term_arg(ctx, input, 1));
-        if (!strcmp(name, "scan-spine")) native = shared_premises_fn_ask_scan_spine(&host->compiled, carrier, value);
-        else if (!strcmp(name, "scan-args")) native = shared_premises_fn_ask_scan_args(&host->compiled, carrier, value);
-        else if (!strcmp(name, "scan-stored")) native = shared_premises_fn_ask_scan_stored(&host->compiled, carrier, value);
-        else native = shared_premises_fn_ask_scan_set(&host->compiled, carrier, value);
+    TbTerm value = assumed ? TB_NONE : to_native(host, tr_term_arg(ctx, input, 1));
+    shared_premises_Ctx *compiled = &host->compiled;
+    offer(&compiled->S, UINT64_MAX);
+    if (!strcmp(name, "scan-stored")) {
+        assert(shared_premises_fn_ask_scan_stored(compiled, carrier, value) == positive);
+    } else {
+        bool spine = !strcmp(name, "scan-spine"), args = !strcmp(name, "scan-args");
+        TbList expected = assumed ? shared_premises_fn_ask_scan_scoped(compiled, carrier) :
+            spine ? shared_premises_fn_ask_scan_spine(compiled, carrier, value) :
+            args ? shared_premises_fn_ask_scan_args(compiled, carrier, value) :
+            shared_premises_fn_ask_scan_set(compiled, carrier, value);
+        assert(expected.len == (positive ? 1u : 0u) && !compiled->S.exhausted);
+        if (positive) assert(expected.items[0] == TB_MEMO_OK);
+        uint64_t work = compiled->S.work_used;
+        const uint64_t quanta[] = {1, 2, 7};
+        for (size_t i = 0; i < sizeof quanta / sizeof *quanta; ++i) {
+            TbCallRun run = {0};
+            assert(assumed ? shared_premises_start_ask_scan_scoped(compiled, &run, carrier) :
+                spine ? shared_premises_start_ask_scan_spine(compiled, &run, carrier, value) :
+                args ? shared_premises_start_ask_scan_args(compiled, &run, carrier, value) :
+                shared_premises_start_ask_scan_set(compiled, &run, carrier, value));
+            consume_each(compiled, &run, expected, work, quanta[i], NULL);
+        }
+        tb_list_free(&expected);
     }
-    assert(native == (members != NULL));
-    if (members) {
+    if (positive) {
         assert(result.nanswers == 1);
         const tc_call_evidence *proof = &result.evidence[result.answers[0] - 1];
-        tr_term expected = tc_parse_sexpr(ctx, members);
-        assert(proof->nparents == tr_term_arity(ctx, expected));
+        assert(proof->nparents == tr_term_arity(ctx, members));
         for (size_t i = 0; i < proof->nparents; i++) {
             const tc_call_evidence *parent = &result.evidence[proof->parents[i] - 1];
             assert(parent->assumed == assumed && parent->ncontext == (assumed ? 1u : 0u));
             assert(parent->nreads == (!strcmp(name, "scan-stored") ? 1u : 0u));
-            assert(tr_term_arg(ctx, parent->input, 0) == tr_term_arg(ctx, expected, (uint32_t)i));
+            assert(tr_term_arg(ctx, parent->input, 0) == tr_term_arg(ctx, members, (uint32_t)i));
             for (size_t j = 0; j < i; j++)
-                if (tr_term_arg(ctx, expected, (uint32_t)i) == tr_term_arg(ctx, expected, (uint32_t)j))
+                if (tr_term_arg(ctx, members, (uint32_t)i) == tr_term_arg(ctx, members, (uint32_t)j))
                     assert(proof->parents[i] == proof->parents[j]);
         }
         assert(proof->ncomputations == (!strcmp(name, "scan-set") ? 1u : 0u));
         if (receipts) write_receipts(receipts, ctx, (uint32_t)judgment, input, &result);
     }
     tc_call_report_free(&result);
+}
+
+static void check_each(Host *host, tr_state *state, const tc_call_rule *rules, size_t count,
+                       FILE *receipts, const char *name, const char *source, const char *members,
+                       bool assumed) {
+    tr_ctx *ctx = host->reference;
+    check_each_terms(host, state, rules, count, receipts, name, tc_parse_sexpr(ctx, source),
+                     members ? tc_parse_sexpr(ctx, members) : TR_NONE, assumed);
+}
+
+static void check_enclosing_choices(Host *host, tr_state *state, const tc_call_rule *rules,
+                                    size_t count, FILE *receipts) {
+    tr_ctx *ref = host->reference;
+    tr_term input = tc_parse_sexpr(ref, "(arguments (cons b (cons a (cons b nil))))");
+    int judgment = shared_premises_reference_judgment("combined-each");
+    assert(judgment >= 0);
+    tc_call_report report = tc_run_calls_with(state, rules, count, (uint32_t)judgment, input,
+                                              NULL, 0, 20000, tc_set_providers, tc_set_nproviders);
+    assert(report.verdict == TR_ADMITTED && report.nanswers == 2);
+    TbTerm carrier = to_native(host, tr_term_arg(ref, input, 0));
+    shared_premises_Ctx *ctx = &host->compiled;
+    offer(&ctx->S, UINT64_MAX);
+    TbList expected = shared_premises_fn_ask_combined_each(ctx, carrier);
+    assert(expected.len == 2 && !ctx->S.exhausted);
+    uint64_t work = ctx->S.work_used;
+    for (size_t i = 0; i < report.nanswers; ++i) {
+        const tc_call_evidence *proof = &report.evidence[report.answers[i] - 1];
+        assert(proof->nparents == 8);
+        assert(proof->parents[1] == proof->parents[3] && proof->parents[4] == proof->parents[6]);
+        TbTerm answer = to_native(host, tr_term_arg(ref, proof->output, 0));
+        assert(answer == expected.items[0] || answer == expected.items[1]);
+    }
+    if (receipts) write_receipts(receipts, ref, (uint32_t)judgment, input, &report);
+    tc_call_report_free(&report);
+    bool cut_in_inner = false;
+    const uint64_t quanta[] = {1, 2, 7};
+    for (size_t i = 0; i < sizeof quanta / sizeof *quanta; ++i) {
+        TbCallRun run = {0};
+        assert(shared_premises_start_ask_combined_each(ctx, &run, carrier));
+        consume_each(ctx, &run, expected, work, quanta[i], &cut_in_inner);
+    }
+    assert(cut_in_inner);
+    tb_list_free(&expected);
+}
+
+static void check_set_binding(Host *host) {
+    shared_premises_Ctx *ctx = &host->compiled;
+    TbTerm set = to_native(host, tc_parse_sexpr(host->reference, "(set b a b)"));
+    TbTerm yes = tb_sym_intern(&ctx->S, "yes");
+    TbCallRun run = {0};
+    assert(shared_premises_start_ask_scan_set(ctx, &run, set, yes));
+    offer(&ctx->S, 1u);
+    uint64_t before = host->set_reads;
+    assert(shared_premises_advance(ctx, &run) == TB_CALL_RUN_PENDING);
+    assert(run.frame.stage && run.frame.remaining_members == set && host->set_reads == before + 1u);
+    ++host->set_epoch;
+    offer(&ctx->S, 20u);
+    assert(shared_premises_advance(ctx, &run) == TB_CALL_RUN_STALE);
+    TbList replies;
+    assert(tb_call_run_readback(&run, &replies) == TB_CALL_RUN_STALE && !replies.len);
+    tb_call_run_free(&run);
+
+    offer(&ctx->S, UINT64_MAX);
+    before = host->set_reads;
+    assert(shared_premises_fn_ask_cached_scan_set(ctx, set, yes));
+    assert(shared_premises_fn_ask_cached_scan_set(ctx, set, yes));
+    assert(host->set_reads == before + 1u);
+    ++host->set_epoch;
+    assert(shared_premises_fn_ask_cached_scan_set(ctx, set, yes));
+    assert(host->set_reads == before + 2u);
+
+    ++host->set_epoch;
+    host->malformed_set_reply = true;
+    assert(shared_premises_start_ask_scan_set(ctx, &run, set, yes));
+    offer(&ctx->S, 20u);
+    assert(shared_premises_advance(ctx, &run) == TB_CALL_RUN_UNAVAILABLE);
+    assert(tb_call_run_readback(&run, &replies) == TB_CALL_RUN_UNAVAILABLE && !replies.len);
+    tb_call_run_free(&run);
+    host->malformed_set_reply = false;
+}
+
+static void check_direct_members(Host *host, tr_state *state, const tc_call_rule *rules,
+                                 size_t count, FILE *receipts) {
+    tr_ctx *ref = host->reference;
+    int judgment = shared_premises_reference_judgment("scan-direct");
+    assert(judgment >= 0);
+    const char *tests[] = {"(arguments (cons a (cons c (cons a nil))))",
+                           "(arguments (cons a (cons b nil)))"};
+    shared_premises_Ctx *ctx = &host->compiled;
+    for (size_t i = 0; i < sizeof tests / sizeof *tests; ++i) {
+        tr_term input = tc_parse_sexpr(ref, tests[i]);
+        tc_call_report report = tc_run_calls(state, rules, count, (uint32_t)judgment, input, 20000);
+        assert(report.verdict == (i == 0 ? TR_ADMITTED : TR_REFUSED));
+        if (i == 0 && receipts) write_receipts(receipts, ref, (uint32_t)judgment, input, &report);
+        tc_call_report_free(&report);
+        TbTerm carrier = to_native(host, tr_term_arg(ref, input, 0));
+        offer(&ctx->S, UINT64_MAX);
+        TbList expected = shared_premises_fn_ask_scan_direct(ctx, carrier);
+        assert(expected.len == (i == 0 ? 1u : 0u));
+        uint64_t work = ctx->S.work_used;
+        assert(work == (i == 0 ? 7u : 5u));
+        TbCallRun run = {0};
+        assert(shared_premises_start_ask_scan_direct(ctx, &run, carrier));
+        consume_each(ctx, &run, expected, work, 1u, NULL);
+        tb_list_free(&expected);
+    }
 }
 
 static void check_fresh_receipt(FILE *out, tr_ctx *ctx, const tr_state *state) {
@@ -290,20 +641,23 @@ static void check_fresh_receipt(FILE *out, tr_ctx *ctx, const tr_state *state) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc <= 2);
-    FILE *receipts = argc == 2 ? fopen(argv[1], "w") : NULL;
+    assert(argc <= 3);
+    FILE *receipts = argc >= 2 ? fopen(argv[1], "w") : NULL;
+    FILE *reviewed = argc >= 3 ? fopen(argv[2], "w") : NULL;
     assert(argc == 1 || receipts);
+    assert(argc < 3 || reviewed);
     if (receipts) fputs("(reports\n", receipts);
     tr_ctx *ctx = tr_ctx_new();
     tr_state *state = tr_state_new(ctx);
     size_t count;
     tc_call_rule *rules = shared_premises_reference(ctx, &count);
     Host host = {.reference = ctx, .cell = tag("@collection-cell", 2),
-                 .set = tag("set", 1), .subst = tag("subst", 1)};
+                 .set = tag("set", 1), .subst = tag("subst", 1), .set_epoch = 1u};
     shared_premises_init(&host.compiled, 64);
     host.end = tb_sym_intern(&host.compiled.S, "@collection-end");
     host.compiled.host_ud = &host;
     host.compiled.rel_set_of = set_of;
+    shared_premises_bind_read_set_of(&host.compiled, set_stamp);
     host.compiled.rel_union_of = union_of;
     host.compiled.rel_remove_of = remove_of;
     host.compiled.rel_singleton_of = singleton_of;
@@ -325,6 +679,8 @@ int main(int argc, char **argv) {
     held(&host, "binding", state, rules, count,
         tc_parse_sexpr(ctx, "(arguments wrong a (lam (pair ^0 a)) (subst (pair b c)) (lam (pair ^0 a)))"),
         true, false);
+    check_reviewed_admissions(ctx, rules, count, reviewed);
+    check_relative_scopes(ctx, state);
 
     tr_term members[320];
     for (uint32_t i = 0; i < sizeof members / sizeof *members; ++i) members[i] = tr_code(ctx, i);
@@ -332,6 +688,7 @@ int main(int argc, char **argv) {
                       tr_const(ctx, "set"), members[0], tr_app(ctx, tr_symbol(ctx, "set", 319), members + 1)};
     held(&host, "hypotheses", state, rules, count, tr_app(ctx, tr_symbol(ctx, "arguments", 5), args), false, true);
 
+    host.meter_sets = true;
     check_each(&host, state, rules, count, receipts, "scan-spine",
                "(arguments (cons b (cons a (cons b nil))) yes)", "(arguments b a b)", false);
     check_each(&host, state, rules, count, receipts, "scan-spine", "(arguments nil no)", "(arguments)", false);
@@ -345,11 +702,24 @@ int main(int argc, char **argv) {
                "(arguments (cons c (cons d (cons c nil))))", "(arguments c d c)", true);
     check_each(&host, state, rules, count, receipts, "scan-stored",
                "(arguments (cons sets (cons sets nil)) (set a c d))", "(arguments sets sets)", false);
+    check_each(&host, state, rules, count, NULL, "scan-spine",
+               "(arguments (cons c (cons b (cons c nil))) yes)", "(arguments c b c)", false);
+    check_each(&host, state, rules, count, NULL, "scan-set",
+               "(arguments (set) no)", "(arguments)", false);
+    for (size_t i = 0; i < sizeof members / sizeof *members; ++i) members[i] = tr_const(ctx, "b");
+    tr_term large_subst = tr_app(ctx, tr_symbol(ctx, "subst", 320), members);
+    tr_term large_members = tr_app(ctx, tr_symbol(ctx, "arguments", 320), members);
+    tr_term large_input[] = {large_subst, tr_const(ctx, "yes")};
+    check_each_terms(&host, state, rules, count, NULL, "scan-args",
+                     tr_app(ctx, tr_symbol(ctx, "arguments", 2), large_input), large_members, false);
     tr_term set = tc_parse_sexpr(ctx, "(arguments (set a) yes)");
     int scan = shared_premises_reference_judgment("scan-set");
     tc_call_report missing = tc_run_calls(state, rules, count, (uint32_t)scan, set, 20000);
     assert(missing.verdict == TR_NO_VERDICT && missing.nanswers == 0);
     tc_call_report_free(&missing);
+    check_enclosing_choices(&host, state, rules, count, receipts);
+    check_set_binding(&host);
+    check_direct_members(&host, state, rules, count, receipts);
     check_fresh_receipt(receipts, ctx, state);
 
     shared_premises_free(&host.compiled);
@@ -360,5 +730,6 @@ int main(int argc, char **argv) {
         fputs(")\n", receipts);
         if (fclose(receipts)) abort();
     }
-    puts("Shared premises agree on binders, 320-member collections and ordered each receipts.");
+    if (reviewed && fclose(reviewed)) abort();
+    puts("Shared premises agree on scope, 320-member collections, ordered receipts and retained each.");
 }

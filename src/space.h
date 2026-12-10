@@ -2008,22 +2008,23 @@ typedef enum {
     SPACE_PREPARED_REGISTER_TAIL_CALL = 2,
 } SpacePreparedRegisterStep;
 
-bool space_head_has_arrow_signature(Space *s, SymbolId head,
-                                    CettaExprLen arity);
+bool space_theory_read_arrow_signature(Space *s, SymbolId head,
+                                       CettaExprLen arity);
 /* Whether an authored arrow of this arity has the given symbolic range.
  * Registered grounded signatures, if present, must admit the call arity. */
-bool space_head_has_declared_arrow_result(Space *s, SymbolId head,
-                                          CettaExprLen arity, SymbolId result);
+bool space_theory_view_head_has_declared_arrow_result(
+    const SpaceTheoryView *view, SymbolId head, CettaExprLen arity,
+    SymbolId result);
 /* Whether a call of `head` with `arity` arguments takes the untyped call
  * policy: every argument evaluated, its result evaluated without an
  * expected type, nothing type-checked.  HE types every call of a head that
  * declares any type, so a call at an arity no arrow declares is HE's
  * IncorrectNumberOfArguments; PeTTa's typing reads arrows per arity. */
-bool space_head_call_untyped(Space *s, SymbolId head, CettaExprLen arity);
+bool space_theory_read_call_untyped(Space *s, SymbolId head, CettaExprLen arity);
 /* Whether any type annotation names the head, whatever its type or arity.
  * A dialect that type-checks calls does so for such a head even at an arity
  * no signature covers. */
-bool space_head_declares_type(Space *s, SymbolId head);
+bool space_theory_read_head_declares_type(Space *s, SymbolId head);
 bool space_prepare_single_equation(Space *s, SymbolId head,
                                    SpacePreparedEquation *out);
 Atom *space_prepared_equation_instantiate_ground(
@@ -2456,11 +2457,12 @@ uint32_t get_atom_types(Space *s, Arena *a, Atom *atom,
                         Atom ***out_types);
 
 /*
- * Return only explicit `(: subject type)` declarations, in logical space
+ * Backend for the inline view reader. Return explicit `(: subject type)`
+ * declarations in logical space
  * order.  The returned pointer array is caller-owned; its atoms live in the
  * supplied arena and are freshened per occurrence.
  */
-uint32_t space_get_declared_types(
+uint32_t space_theory_read_declared_types(
     Space *s, Arena *a, Atom *subject, Atom ***out_types);
 
 /* The declarations get-type reads for SUBJECT, in logical space order: each
@@ -2468,21 +2470,23 @@ uint32_t space_get_declared_types(
  * is ground, each whose subject is a pattern SUBJECT instantiates, its type
  * under that instance (SWI-PeTTa's get-type matches (: X T) in the space).
  * A typed call's policy reads its function's written declarations alone
- * (space_get_declared_types).  An open SUBJECT keeps the written reading:
+ * (`space_theory_view_declared_types`). An open SUBJECT keeps the written reading:
  * a pattern it meets may bind its variables, which only the relational
  * query can answer. */
-uint32_t space_get_subject_declared_types(
-    Space *s, Arena *a, Atom *subject, Atom ***out_types);
+uint32_t space_theory_view_subject_declared_types(
+    const SpaceTheoryView *view, Arena *a, Atom *subject, Atom ***out_types);
 
 /* Conservative exclusion for relational (: subject type) queries. False
  * certifies that no current occurrence can have the requested subject's
  * outer constructor; true retains ordinary relational search. */
-bool space_type_annotation_may_match_subject(Space *s, const Atom *subject);
-bool space_type_annotations_have_only_symbol_subjects(Space *s);
+bool space_theory_view_declaration_may_match_subject(
+    const SpaceTheoryView *view, const Atom *subject);
+bool space_theory_read_symbol_subjects_only(Space *s);
 /* Whether no annotation can give a symbol, a variable or a grounded value a
  * metatype (Atom, Symbol, Variable, Expression, Grounded): no variable or
  * grounded subject, and no symbol subject declared at a metatype's name. */
-bool space_scalar_types_name_no_metatype(Space *s);
+bool space_theory_view_scalar_types_name_no_metatype(
+    const SpaceTheoryView *view);
 /* Whether the type stamp store holds typings of this incarnation of `atom`:
  * an unbudgeted HE inference of a term-stable ground expression, in an arena
  * the evaluator vouches for, whose answers were ground. */
@@ -2541,8 +2545,8 @@ typedef struct {
 
 /* The costed form is observationally identical and lets focused clients
  * prove which lookup path they used.  Counts accumulate into `cost`. */
-uint32_t space_get_declared_types_costed(
-    Space *s, Arena *a, Atom *subject, Atom ***out_types,
+uint32_t space_theory_view_declared_types_costed(
+    const SpaceTheoryView *view, Arena *a, Atom *subject, Atom ***out_types,
     SpaceDeclaredTypeLookupCost *cost);
 
 /* Optional logical-step budget for callers that must distinguish a complete
@@ -2591,7 +2595,7 @@ static inline bool space_theory_view_head_has_extended_rules(
     if (!view || !view->space)
         return false;
     Space *s = view->space;
-    if ((admitted_forms & 2u /* CETTA_RULE_SYNTAX_DIRECTIONAL */) &&
+    if ((admitted_forms & CETTA_RULE_SYNTAX_DIRECTIONAL) &&
         space_directional_rules_may_match_known_head(s, head))
         return true;
     return __builtin_expect(
@@ -2616,6 +2620,12 @@ static inline bool space_theory_view_open_rule_cursor(
            space_rule_cursor_init(view->space, head, admitted_forms, cursor);
 }
 
+static inline bool space_theory_view_open_equation_cursor(
+        const SpaceTheoryView *view, SymbolId head, SpaceEquationCursor *cursor) {
+    return view && view->space &&
+           space_equation_cursor_init(view->space, head, cursor);
+}
+
 static inline bool space_theory_view_atom_may_be_definition(
         const SpaceTheoryView *view, CettaIndex index, bool own_only) {
     if (!view || !view->space)
@@ -2626,13 +2636,26 @@ static inline bool space_theory_view_atom_may_be_definition(
 
 static inline bool space_theory_view_head_declares_type(
         const SpaceTheoryView *view, SymbolId head) {
-    return view && view->space && space_head_declares_type(view->space, head);
+    return view && view->space &&
+           space_theory_read_head_declares_type(view->space, head);
+}
+
+static inline bool space_theory_view_head_has_arrow_signature(
+        const SpaceTheoryView *view, SymbolId head, CettaExprLen arity) {
+    return space_theory_read_arrow_signature(
+        view ? view->space : NULL, head, arity);
+}
+
+static inline bool space_theory_view_head_call_untyped(
+        const SpaceTheoryView *view, SymbolId head, CettaExprLen arity) {
+    return space_theory_read_call_untyped(
+        view ? view->space : NULL, head, arity);
 }
 
 static inline bool space_theory_view_type_annotations_symbol_only(
         const SpaceTheoryView *view) {
     return view && view->space &&
-           space_type_annotations_have_only_symbol_subjects(view->space);
+           space_theory_read_symbol_subjects_only(view->space);
 }
 
 /* Visible declarations, with the dialect's usual subject matching and
@@ -2640,7 +2663,8 @@ static inline bool space_theory_view_type_annotations_symbol_only(
  * borrowed reads, finish the observation or copy its atoms before yielding. */
 static inline uint32_t space_theory_view_declared_types(
         const SpaceTheoryView *view, Arena *a, Atom *subject, Atom ***out) {
-    return space_get_declared_types(view ? view->space : NULL, a, subject, out);
+    return space_theory_read_declared_types(
+        view ? view->space : NULL, a, subject, out);
 }
 /* Presence is conservative (an open declaration may match). The value
  * query reads the actual (:< type super) occurrences, including imports. */

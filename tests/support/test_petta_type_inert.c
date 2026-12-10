@@ -151,7 +151,8 @@ int main(int argc, char **argv) {
             atom_expr3(&persistent, arrow, type_vars[0], type_vars[0]));
     declare(&space, &persistent, declared[3], nat);
     declare(&space, &persistent, declared[3], type_symbols[1]);
-    assert(space_type_annotations_have_only_symbol_subjects(&space));
+    SpaceTheoryView theory = space_theory_view_borrow(&space);
+    assert(space_theory_view_type_annotations_symbol_only(&theory));
 
     uint64_t decided[2] = {0}, deferred[2] = {0}, none[2] = {0}, proved[2] = {0},
              answered[2] = {0}, declared_defer = 0;

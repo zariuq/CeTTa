@@ -720,9 +720,8 @@ typedef struct {
     bool extension;         /* proposing the firings of an `all` */
     bool bag;               /* the consumer takes every answer as a bag: the
                              * order of the matches is free */
-    bool conditions_asked_again; /* code runs between the walk and the
-                             * commit (a let): the conditions the walk asks
-                             * are kept in the footprint for the commit */
+    bool conditions_asked_again; /* the footprint keeps conditions across
+                             * evaluation and write admission */
     bool conditions_kept;   /* some candidate's footprint keeps one */
     size_t extension_start; /* entries before the extension */
     TfFiring *firings;      /* the extension firings of the current kernel match */
@@ -3208,9 +3207,7 @@ static TfStatus tf_condition_again(TfFire *f, const TfEntry *e, bool *hold) {
  * every condition of the state it happens at.  A condition is asked again
  * only where its space has changed since the walk asked it: a space at the
  * same revision answers the same.  A view over a base space is asked again.
- * The walk keeps conditions only where code runs between it and the commit
- * (conditions_asked_again); otherwise each was asked of the store the
- * commit meets. */
+ * The walk keeps conditions where evaluation or admission can intervene. */
 static TfStatus tf_conditions_hold(TfFire *f, const TfFootprint *fp,
                                    bool *hold) {
     *hold = true;
@@ -3767,18 +3764,34 @@ static TfStatus tf_edits_write(TfFire *f, const TfGroups *g, Atom **taken,
  *    ...))), CAUSE the error it met, and each lost atom named with its
  *    space and its copies (tf_undo_incomplete). */
 static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool publications_owned) {
-    /* The store the firing was validated on is the store its takes are
-     * admitted on and removed from: each space it reads or takes from is
-     * noted as the commit begins, nothing having run since the validation,
-     * and must stand unchanged at the first removal. */
-    uint64_t noted_inline[8];
-    uint64_t *noted = g->len <= sizeof(noted_inline) / sizeof(noted_inline[0])
+    /* Multiplicity groups omit conditions and can be empty for a
+     * read-only premise. Publication depends on every visited space. */
+    bool grouped = g->len != 0u && !f->conditions_kept;
+    size_t capacity = grouped ? g->len :
+        (f->conditions_kept || f->destination ||
+         (f->host->logic && f->host->logic->selected_occurrence) ||
+         (f->host->spend && !f->host->spend_poll_only))
+            ? tf_footprint_len(fp) : 0u;
+    SpaceReadToken noted_inline[8];
+    SpaceReadToken *noted = capacity <= sizeof(noted_inline) / sizeof(noted_inline[0])
         ? noted_inline
-        : arena_alloc(f->answer_arena, sizeof(*noted) * g->len);
+        : arena_alloc(f->answer_arena, sizeof(*noted) * capacity);
     if (!noted)
         return f->effects ? TF_ERROR : TF_FAIL;
-    for (size_t i = 0u; i < g->len; i++)
-        noted[i] = space_revision(g->groups[i].entry->space);
+    size_t used = 0u;
+    if (grouped) {
+        for (size_t i = 0u; i < g->len; i++)
+            if (g->groups[i].entry->space)
+                noted[used++] = space_read_token(g->groups[i].entry->space);
+    } else if (capacity) {
+        for (size_t part = 0u; part <= fp->firing_len; part++) {
+            const TfEntries *entries = part == 0u ? fp->kernel
+                : &fp->firings[part - 1u].entries;
+            for (size_t i = 0u; i < entries->len; i++)
+                if (entries->items[i].space)
+                    noted[used++] = space_read_token(entries->items[i].space);
+        }
+    }
     if (!tf_spend(f))
         return TF_INTERRUPTED;
     Atom *basis = fp->extension_basis;
@@ -3930,8 +3943,8 @@ static TfStatus tf_commit(TfFire *f, const TfFootprint *fp, TfGroups *g, bool pu
      * reads or takes from: an admission that did (code run to find a space,
      * say) leaves a store the firing was not validated on, and the firing
      * answers that instead of removing from it. */
-    for (size_t i = 0u; i < g->len; i++) {
-        if (space_revision(g->groups[i].entry->space) != noted[i]) {
+    for (size_t i = 0u; i < used; i++) {
+        if (!space_read_token_matches_live_space(noted[i], noted[i].space)) {
             f->error = atom_error(
                 f->answer_arena, f->template_atom,
                 atom_symbol(f->answer_arena, "TransformReadViewInvalidated"));
@@ -4546,9 +4559,12 @@ static CettaTransformOutcome tf_fire_execute(
         f.borrow_match = !f.plan.items[i].joint && !f.plan.items[i].part &&
             (f.plan.items[i].kind == TF_READ || f.plan.items[i].kind == TF_TAKE ||
              f.plan.items[i].kind == TF_AS);
-    /* A let's code runs between a condition and the commit: keep the
-     * conditions the walk asks, for the commit to ask again. */
-    f.conditions_asked_again = f.plan.has_let;
+    /* Keep conditions observed by a firing whose validation or admission
+     * can call the host before publication. */
+    f.conditions_asked_again = f.plan.has_let || host->admit_take ||
+        host->prepare_take || (target && (host->admit_add || host->admit_makes)) ||
+        (host->logic && host->logic->selected_occurrence) ||
+        (host->spend && !host->spend_poll_only);
     f.read_clock = space_prefix_epoch_clock();
     TfStatus status = tf_walk(&f, 0u);
     /* A let can have changed earlier matches. Check those saved candidates
@@ -4562,8 +4578,14 @@ static CettaTransformOutcome tf_fire_execute(
                 if (tf_ready_current(&f, f.ready)) {
                     f.tcalc = f.ready->protocol;
                     f.used_match_receipt = f.ready->protocol;
-                    status = f.ready->decision == CETTA_TRANSFORM_FIRED
-                        ? tf_commit(&f, &fp, &f.ready->groups, f.ready->publications_owned) : TF_CONTINUE;
+                    if (f.ready->decision == CETTA_TRANSFORM_FIRED) {
+                        bool valid = false;
+                        status = tf_conditions_hold(&f, &fp, &valid);
+                        if (status == TF_CONTINUE && valid)
+                            status = tf_commit(
+                                &f, &fp, &f.ready->groups,
+                                f.ready->publications_owned);
+                    }
                     if (status == TF_STOP)
                         cetta_runtime_stats_inc(f.tcalc
                             ? CETTA_RUNTIME_COUNTER_TRANSFORM_TCALC_FIRING

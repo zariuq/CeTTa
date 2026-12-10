@@ -40,7 +40,7 @@ static void check_relational(void) {
     assert(relational_act_save(&ctx, a, TB_INT(0), second));
     assert(tb_map_get(&ctx.map_published, TB_INT(0)) == second);
 
-    TbList absent = relational_fn_ask_empty(&ctx, a);
+    TbList absent = relational_fn_ask_unproductive(&ctx, a);
     assert(!ctx.S.exhausted && !absent.len && !ctx.calls);
     tb_list_free(&absent);
 

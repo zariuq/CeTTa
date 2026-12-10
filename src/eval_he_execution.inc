@@ -622,7 +622,8 @@ static bool he_execution_intrinsic_equations(Space *space, SymbolId head) {
         (eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
         space_alias_head_affected_slow(space, head)) return false;
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(space, head, &cursor))
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    if (!space_theory_view_open_equation_cursor(&theory, head, &cursor))
         return false;
     unsigned mask = 0u;
     for (;;) {
@@ -800,8 +801,9 @@ static bool he_head_single_answer_in(Space *space, SymbolId head,
     if (depth >= 256u)
         return false;
     SpaceEquationCursor cursor;
-    if (!space_rule_cursor_init(space, head, eval_admitted_rule_forms(),
-                                &cursor))
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    if (!space_theory_view_open_rule_cursor(
+            &theory, head, eval_admitted_rule_forms(), &cursor))
         return false;
     const Atom *body = NULL;
     bool single = true;
@@ -1016,8 +1018,9 @@ static SymbolId he_library_stream_aggregate(Space *space, const Atom *term) {
     if (aggregate == SYMBOL_ID_NONE)
         return SYMBOL_ID_NONE;
     SpaceEquationCursor cursor;
-    if (!space_rule_cursor_init(space, head, eval_admitted_rule_forms(),
-                                &cursor))
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    if (!space_theory_view_open_rule_cursor(
+            &theory, head, eval_admitted_rule_forms(), &cursor))
         return SYMBOL_ID_NONE;
     SpaceEquationOccurrence occurrence = {0};
     uint32_t count = 0u;
@@ -1200,9 +1203,11 @@ static PettaMachineHostMode he_dispatch_host_mode(Space *space,
         if (!strict || argument->kind != ATOM_EXPR)
             continue;
         SymbolId head = atom_head_symbol_id(argument);
+        SpaceTheoryView theory = space_theory_view_borrow(space);
         if (head != SYMBOL_ID_NONE && !is_grounded_op(head) &&
             !symbol_id_is_builtin(head) &&
-            space_head_call_untyped(space, head, argument->expr.len - 1u)) {
+            space_theory_view_head_call_untyped(
+                &theory, head, argument->expr.len - 1u)) {
             HeExpectedCast cast = he_expected_cast(space, argument, formal);
             strict = cast == HE_CAST_NONE || cast == HE_CAST_NEUTRAL;
         } else {
@@ -1263,8 +1268,9 @@ static bool he_typed_reach_head(HeTypedReach *reach, SymbolId head,
     }
     reach->heads[reach->len++] = head;
     SpaceEquationCursor cursor;
-    if (!space_rule_cursor_init(reach->space, head, eval_admitted_rule_forms(),
-                                &cursor)) {
+    SpaceTheoryView theory = space_theory_view_borrow(reach->space);
+    if (!space_theory_view_open_rule_cursor(
+            &theory, head, eval_admitted_rule_forms(), &cursor)) {
         reach->exhausted = true;
         return true;
     }
@@ -1696,7 +1702,9 @@ static bool he_execution_source_admitted(HeExecutionAdmission *admission,
                 }
                 admission->heads[admission->head_count++] = head;
                 SpaceEquationCursor cursor;
-                if (!space_rule_cursor_init(admission->space, head, eval_admitted_rule_forms(), &cursor))
+                SpaceTheoryView theory = space_theory_view_borrow(admission->space);
+                if (!space_theory_view_open_rule_cursor(
+                        &theory, head, eval_admitted_rule_forms(), &cursor))
                     return false;
                 for (;;) {
                     SpaceEquationOccurrenceId id;
@@ -2349,7 +2357,8 @@ static HeMinimalFold he_return_fold_step(HeReturnAnalysis *analysis,
         !defined)
         return HE_MINIMAL_FOLD_DYNAMIC;
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(analysis->space, head, &cursor))
+    SpaceTheoryView theory = space_theory_view_borrow(analysis->space);
+    if (!space_theory_view_open_equation_cursor(&theory, head, &cursor))
         return HE_MINIMAL_FOLD_DYNAMIC;
     HeReturnFoldScope scope = {analysis, env};
     Atom *selected = NULL;
@@ -2816,10 +2825,11 @@ static HeReturnProvenance he_return_call(HeReturnAnalysis *analysis, SymbolId he
          * answer as data, so the answers are scalars where the bodies' are,
          * as at a class range. */
         CettaExprLen parameter = 0u;
+        SpaceTheoryView theory = space_theory_view_borrow(analysis->space);
         if (!cetta_prepared_pure_parameter_range(analysis->space, head, arity,
                                                  &parameter) ||
             parameter >= arity || arguments[parameter] != HE_RETURN_SCALAR ||
-            !space_scalar_types_name_no_metatype(analysis->space))
+            !space_theory_view_scalar_types_name_no_metatype(&theory))
             return HE_RETURN_UNKNOWN;
         checks_range = true;
     }
@@ -2850,8 +2860,9 @@ static HeReturnProvenance he_return_call(HeReturnAnalysis *analysis, SymbolId he
         HeReturnProvenance result = HE_RETURN_NONE;
         bool total = false;
         SpaceEquationCursor cursor;
-        if (!space_rule_cursor_init(analysis->space, head,
-                                    eval_admitted_rule_forms(), &cursor)) {
+        SpaceTheoryView theory = space_theory_view_borrow(analysis->space);
+        if (!space_theory_view_open_rule_cursor(
+                &theory, head, eval_admitted_rule_forms(), &cursor)) {
             analysis->assumptions = assumption.parent;
             return HE_RETURN_UNKNOWN;
         }
@@ -2944,8 +2955,9 @@ static HeReturnProvenance he_return_body(HeReturnAnalysis *analysis,
     if (body->kind != ATOM_EXPR || !body->expr.len) {
         if (body->kind == ATOM_SYMBOL && eval_space_has_equations(analysis->space, body->sym_id)) {
             SpaceEquationCursor cursor;
-            if (!space_rule_cursor_init(analysis->space, body->sym_id,
-                                        eval_admitted_rule_forms(), &cursor))
+            SpaceTheoryView theory = space_theory_view_borrow(analysis->space);
+            if (!space_theory_view_open_rule_cursor(
+                    &theory, body->sym_id, eval_admitted_rule_forms(), &cursor))
                 return HE_RETURN_UNKNOWN;
             for (;;) {
                 SpaceEquationOccurrenceId id;
@@ -3342,8 +3354,9 @@ static HeExpectedCast he_cast_head(HeCastAnalysis *analysis, SymbolId head,
     HeExpectedCast result = HE_CAST_NEUTRAL;
     bool any = false;
     SpaceEquationCursor cursor;
-    if (!space_rule_cursor_init(analysis->space, head,
-                                eval_admitted_rule_forms(), &cursor)) {
+    SpaceTheoryView theory = space_theory_view_borrow(analysis->space);
+    if (!space_theory_view_open_rule_cursor(
+            &theory, head, eval_admitted_rule_forms(), &cursor)) {
         result = HE_CAST_DECLINE;
     } else {
         for (;;) {
@@ -3586,7 +3599,9 @@ static HePreparedMarks he_prepared_completion_admit(Space *space, Arena *arena,
 static bool he_stream_head_total(Space *space, SymbolId head,
                                  CettaExprLen arity) {
     SpaceEquationCursor cursor;
-    if (!space_rule_cursor_init(space, head, eval_admitted_rule_forms(), &cursor))
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    if (!space_theory_view_open_rule_cursor(
+            &theory, head, eval_admitted_rule_forms(), &cursor))
         return false;
     for (;;) {
         SpaceEquationOccurrenceId id;

@@ -71,16 +71,21 @@ static const char g_kind_theory = 't';
 static const char g_kind_admin = 'a';
 static const char g_kind_theorem = 'p';
 static const char g_kind_session = 's';
+static const char g_kind_conversion_cut = 'c';
 
 /* Process-lifetime private roots. Failed creation remains retryable. */
 static CettaSealBrandCell g_theory_brand = CETTA_SEAL_BRAND_CELL_INIT("megalodon-theory");
 static CettaSealBrandCell g_admin_brand = CETTA_SEAL_BRAND_CELL_INIT("megalodon-authority");
 static CettaSealBrandCell g_theorem_brand = CETTA_SEAL_BRAND_CELL_INIT("megalodon-theorem");
 static CettaSealBrandCell g_session_brand = CETTA_SEAL_BRAND_CELL_INIT("megalodon-session");
+static CettaSealBrandCell g_conversion_cut_brand = CETTA_SEAL_BRAND_CELL_INIT("megalodon-conversion-cut");
 static CettaSealObject *theory_brand(void) { return cetta_seal_brand_get(&g_theory_brand, NULL); }
 static CettaSealObject *admin_brand(void) { return cetta_seal_brand_get(&g_admin_brand, NULL); }
 static CettaSealObject *theorem_brand(void) { return cetta_seal_brand_get(&g_theorem_brand, NULL); }
 static CettaSealObject *session_brand(void) { return cetta_seal_brand_get(&g_session_brand, NULL); }
+static CettaSealObject *conversion_cut_brand(void) {
+    return cetta_seal_brand_get(&g_conversion_cut_brand, NULL);
+}
 
 static bool brands_ready(void) {
     return theory_brand() && admin_brand() && theorem_brand() && session_brand();
@@ -173,6 +178,38 @@ static MgTheory *theory_of(Atom *a) { return unseal(a, theory_brand(), &g_kind_t
 static MgTheory *admin_of(Atom *a) { return unseal(a, admin_brand(), &g_kind_admin); }
 static MgThm *theorem_of(Atom *a) { return unseal(a, theorem_brand(), &g_kind_theorem); }
 static SessionBox *session_of(Atom *a) { return unseal(a, session_brand(), &g_kind_session); }
+
+typedef struct {
+    atomic_size_t holders;
+    MgConversionCut cut;
+} ConversionCutBox;
+
+static void conversion_cut_retain(void *resource) {
+    ConversionCutBox *box = resource;
+    atomic_fetch_add_explicit(&box->holders, 1u, memory_order_relaxed);
+}
+
+static void conversion_cut_release(void *resource) {
+    ConversionCutBox *box = resource;
+    if (atomic_fetch_sub_explicit(&box->holders, 1u, memory_order_acq_rel) == 1u) {
+        mg_theory_release(box->cut.view.theory);
+        free(box);
+    }
+}
+
+static Atom *conversion_cut_value(Arena *arena, MgConversionCut cut) {
+    CettaSealObject *brand = conversion_cut_brand();
+    if (!brand) return NULL;
+    ConversionCutBox *box = malloc(sizeof(*box));
+    if (!box) return NULL;
+    atomic_init(&box->holders, 1u);
+    box->cut = cut;
+    mg_theory_retain(cut.view.theory);
+    Atom *value = capsule(arena, brand, &g_kind_conversion_cut, box,
+                          conversion_cut_retain, conversion_cut_release);
+    conversion_cut_release(box);
+    return value;
+}
 
 /* ── call context and outcomes ────────────────────────────────────────── */
 
@@ -821,6 +858,25 @@ static Atom *conversion_attachment(Atom **payload) {
     return wrapper->expr.elems[2];
 }
 
+static bool decode_publication_conversion(MgStore *store, Atom *evidence,
+                                          MgConversionReceipt *receipt, MgStatus *status) {
+    const ConversionCutBox *owner = NULL;
+    if (evidence->kind == ATOM_EXPR && evidence->expr.len &&
+        atom_is_symbol(evidence->expr.elems[0], "Megalodon.atCut")) {
+        if (evidence->expr.len == 3u)
+            owner = unseal(evidence->expr.elems[1], conversion_cut_brand(), &g_kind_conversion_cut);
+        if (!owner) {
+            *status = MG_MALFORMED;
+            return false;
+        }
+        evidence = evidence->expr.elems[2];
+    }
+    if (!mg_atom_conversion(store, evidence, receipt, status)) return false;
+    /* The attachment owns this cut through the native publication call. */
+    if (owner) receipt->cut = &owner->cut;
+    return true;
+}
+
 /* (mg:prove THEORY NAME CLAIM PROOF): check and publish one closed theorem as
  * a single transaction. PROOF can be (Megalodon.withConversion PROOF RECEIPT). */
 static bool op_prove(const Call *c) {
@@ -839,7 +895,7 @@ static bool op_prove(const Call *c) {
     if (!proof) {
         done = decode_fail(c, !name ? MG_MALFORMED : !claim ? st : st2,
                            "theorem name, claim or proof");
-    } else if (conversion && !mg_atom_conversion(&t->store, conversion, &receipt, &st)) {
+    } else if (conversion && !decode_publication_conversion(&t->store, conversion, &receipt, &st)) {
         done = decode_fail(c, st, "conversion receipt");
     } else {
         ProofAdmission request = {
@@ -886,7 +942,7 @@ static bool op_publish(const Call *c) {
     bool done;
     if (!name || (c->nargs == 4u && !claim)) {
         done = decode_fail(c, name ? st : MG_MALFORMED, "name or claim");
-    } else if (conversion && !mg_atom_conversion(&t->store, conversion, &receipt, &st)) {
+    } else if (conversion && !decode_publication_conversion(&t->store, conversion, &receipt, &st)) {
         done = decode_fail(c, st, "conversion receipt");
     } else {
         Job job;
@@ -1330,9 +1386,10 @@ static bool op_convertible(const Call *c) {
 }
 
 typedef struct {
+    const CettaRankedNamedProviderV1 *named;
     const CettaRankedComparisonProviderV1 *provider;
     CettaRankedObservationV1 observation;
-    uint64_t revision;
+    MgConversionCut cut;
 } ConversionTrace;
 
 static MgStatus job_conversion_trace(Job *job) {
@@ -1353,12 +1410,24 @@ static MgStatus job_conversion_trace(Job *job) {
     }
     if (job->budget.work_used >= job->budget.work_limit) return MG_EXHAUSTED;
     MgComparisonView source = {.env = env, .budget = &job->budget};
-    CettaRankedViewV1 view = mg_comparison_view(&source);
-    trace->revision = env.rev;
-    CettaRankedStatusV1 status = trace->provider->observe(&view, "Tm",
-        (CettaRankedTermV1){theorem->judgment.prop, MG_VIEW_TM},
-        (CettaRankedTermV1){job->term, MG_VIEW_TM},
-        job->budget.work_limit - job->budget.work_used, &trace->observation);
+    CettaRankedNamedViewV1 view = mg_comparison_named_view(&source);
+    trace->cut = (MgConversionCut){env, theorem->judgment.ctx,
+                                    theorem->judgment.prop, job->term};
+    CettaRankedTermV1 left = {theorem->judgment.prop, MG_VIEW_TM}, right = {job->term, MG_VIEW_TM};
+    uint64_t allowance = job->budget.work_limit - job->budget.work_used;
+    CettaRankedStatusV1 status;
+    if (trace->named) {
+        CettaRankedObservationV2 candidate = {0};
+        status = trace->named->compare(&view, "Tm", left, right, allowance, true, &candidate);
+        trace->observation = candidate.observation;
+        if (candidate.work_used > allowance) {
+            job->reason = "invalid compiled comparison work";
+            return MG_MALFORMED;
+        }
+        job->budget.work_used += candidate.work_used;
+    } else {
+        status = trace->provider->observe(&view.storage, "Tm", left, right, allowance, &trace->observation);
+    }
     if (mg_comparison_interrupted(&source)) return MG_INTERRUPTED;
     if (status == CETTA_RANKED_WRONG_LAYOUT_V1)
         job->reason = "the compiled comparison has an incompatible term layout";
@@ -1376,19 +1445,26 @@ static bool trace_text_valid(const CettaRankedObservationV1 *observation) {
     return true;
 }
 
-/* The observation is data. The ordinary publication operation independently
- * replays any conversion attached to a proof or theorem claim. */
+/* The observation is data. A live result also has a sealed cut from the
+ * comparison. Publication independently replays the supplied proof. */
 static bool op_conversion_trace(const Call *c) {
     MgTheory *theory = c->nargs == 5u ? theory_of(c->args[0]) : NULL;
+    if (!theory) return invalid(c, "(mg:conversion-trace THEORY COMPILER THEOREM CLAIM LIMIT)");
+    Atom *allowance = c->args[4];
+    bool live = allowance->kind == ATOM_EXPR && allowance->expr.len == 2u &&
+                atom_is_symbol(allowance->expr.elems[0], "Megalodon.Live");
+    if (live) allowance = allowance->expr.elems[1];
     uint64_t limit;
-    if (!theory || !mg_atom_natural(c->args[4], &limit))
-        return invalid(c, "(mg:conversion-trace THEORY COMPILER THEOREM CLAIM LIMIT)");
+    if (!mg_atom_natural(allowance, &limit))
+        return invalid(c, "expected a work limit or (Megalodon.Live LIMIT)");
     MgThm *theorem = theorem_of(c->args[2]);
     if (!theorem || theorem->theory != theory)
         return outcome(c, MG_REFUSED, "theorem belongs to another theory");
-    const CettaRankedComparisonProviderV1 *provider =
+    const CettaRankedNamedProviderV1 *named =
+        cetta_source_compiler_ranked_named_v1(c->library, c->args[1]);
+    const CettaRankedComparisonProviderV1 *provider = named ? NULL :
         cetta_source_compiler_ranked_comparison_v1(c->library, c->args[1]);
-    if (!provider) return invalid(c, "expected an owned compiler with a ranked comparison");
+    if (!named && !provider) return invalid(c, "expected an owned compiler with a ranked comparison");
     if (!limit) return outcome(c, MG_EXHAUSTED, "budget");
     pthread_mutex_lock(&theory->lock);
     MgStatus status = MG_OK;
@@ -1397,7 +1473,7 @@ static bool op_conversion_trace(const Call *c) {
         pthread_mutex_unlock(&theory->lock);
         return decode_fail(c, status, "claim");
     }
-    ConversionTrace trace = {.provider = provider};
+    ConversionTrace trace = {.named = named, .provider = provider};
     Job job;
     job_init(&job, theory, job_conversion_trace);
     job.premises[0] = theorem;
@@ -1409,12 +1485,24 @@ static bool op_conversion_trace(const Call *c) {
     mg_thm_release(theorem);
     Atom *answer = NULL;
     if (status == MG_OK && trace_text_valid(&trace.observation)) {
-        Atom *items[] = {atom_symbol(c->a, "Megalodon.conversion-trace"),
-            atom_int(c->a, (int64_t)trace.revision), atom_bool(c->a, trace.observation.equal),
-            atom_string_n(c->a, trace.observation.trace, trace.observation.length)};
-        answer = atom_expr(c->a, items, 4);
+        Atom *revision = atom_int(c->a, (int64_t)trace.cut.view.rev);
+        Atom *body = atom_string_n(c->a, trace.observation.trace, trace.observation.length);
+        if (live && trace.observation.equal) {
+            Atom *cut = conversion_cut_value(c->a, trace.cut);
+            if (cut) {
+                Atom *items[] = {atom_symbol(c->a, "Megalodon.live-conversion"), cut, revision, body};
+                answer = atom_expr(c->a, items, 4);
+            } else status = MG_NOMEM;
+        } else {
+            Atom *items[] = {atom_symbol(c->a, "Megalodon.conversion-trace"),
+                revision, atom_bool(c->a, trace.observation.equal), body};
+            answer = atom_expr(c->a, items, 4);
+        }
     }
-    if (trace.observation.trace) provider->release(trace.observation.trace);
+    if (trace.observation.trace) {
+        void (*release)(void *) = named ? named->release : provider->release;
+        release(trace.observation.trace);
+    }
     if (status != MG_OK) return outcome(c, status, job.reason);
     return answer ? value(c, answer) : invalid(c, "the compiled comparison returned an invalid trace");
 }
@@ -2560,7 +2648,7 @@ static void doc_run(MgDeepCall *call) {
         return;
     MgTheory *theory = mg_elab_theory(j->e);
     MgKernelMode previous = theory->kernel_mode;
-    if (j->audit.provider) {
+    if (j->audit.named || j->audit.provider) {
         theory->authored = &j->audit;
         theory->kernel_mode = MG_KERNEL_DIFF;
     }
@@ -2680,12 +2768,18 @@ static bool op_check_document(const Call *c) {
                 return raise_kind(c, "MegalodonMalformed", "unknown kernel-mode (compiled, tcalc-binder, paper)");
             if (mg_kernel_mode_conflicts_checked(j.options.kernel_mode))
                 return raise_kind(c, "MegalodonMalformed", "cannot combine kernel-mode tcalc-binder/paper with active kernel.mg checked or fast route");
-        } else if (strcmp(name, "comparison-audit") == 0 && !j.audit.provider) {
-            j.audit.provider = cetta_source_compiler_ranked_comparison_v2(c->library, o->expr.elems[1]);
-            if (!j.audit.provider)
-                return invalid(c, "expected an owned compiler with a measured ranked comparison");
-            j.audit.head = cetta_source_compiler_ranked_head_v1(c->library, o->expr.elems[1]);
-            j.audit.conversion = cetta_source_compiler_ranked_conversion_v1(c->library, o->expr.elems[1]);
+        } else if (strcmp(name, "comparison-audit") == 0 && !j.audit.named && !j.audit.provider) {
+            Atom *compiler = o->expr.elems[1];
+            j.audit.named = cetta_source_compiler_ranked_named_v1(c->library, compiler);
+            if (j.audit.named) {
+                j.audit.streams = cetta_source_compiler_ranked_stream_v1(c->library, compiler);
+            } else {
+                j.audit.provider = cetta_source_compiler_ranked_comparison_v2(c->library, compiler);
+                if (!j.audit.provider)
+                    return invalid(c, "expected an owned compiler with a measured ranked comparison");
+                j.audit.head = cetta_source_compiler_ranked_head_v1(c->library, compiler);
+                j.audit.conversion = cetta_source_compiler_ranked_conversion_v1(c->library, compiler);
+            }
         } else {
             return invalid(c, usage);
         }
@@ -2784,7 +2878,7 @@ static bool op_check_document(const Call *c) {
                             count_atom(a, "aby-steps-tried", tried),
                             count_atom(a, "aby-steps-proved", proved), NULL};
         CettaExprLen count_fields = (CettaExprLen)(sizeof counts / sizeof counts[0]) - 1u;
-        if (j.audit.provider) {
+        if (j.audit.named || j.audit.provider) {
             Atom *audit[] = {atom_symbol(a, "comparison-audit"),
                              count_atom(a, "comparisons", j.audit.comparisons),
                              count_atom(a, "open", j.audit.open),
@@ -2792,7 +2886,7 @@ static bool op_check_document(const Call *c) {
                              count_atom(a, "deferred", j.audit.deferred),
                              count_atom(a, "work", j.audit.work), NULL, NULL};
             CettaExprLen audit_fields = (CettaExprLen)(sizeof audit / sizeof audit[0]) - 2u;
-            if (j.audit.head) {
+            if (mg_authored_has_head(&j.audit)) {
                 Atom *heads[] = {atom_symbol(a, "head-evidence"),
                                  count_atom(a, "calls", j.audit.head_calls),
                                  count_atom(a, "steps", j.audit.head_steps),
@@ -2800,7 +2894,7 @@ static bool op_check_document(const Call *c) {
                                  count_atom(a, "work", j.audit.head_work)};
                 audit[audit_fields++] = atom_expr(a, heads, (CettaExprLen)(sizeof heads / sizeof heads[0]));
             }
-            if (j.audit.conversion) {
+            if (mg_authored_has_conversion(&j.audit)) {
                 Atom *checked[] = {atom_symbol(a, "scoped-evidence"),
                                    count_atom(a, "calls", j.audit.conversion_calls),
                                    count_atom(a, "checked", j.audit.conversion_checked),

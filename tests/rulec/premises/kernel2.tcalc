@@ -24,10 +24,10 @@
 (mode item (in $t) (out $answer) nondet)
 (mode assumed-item (in $t) (out $answer))
 (family Items assumed-item)
-(mode scan-spine (in $xs $answer) export)
-(mode scan-args (in $xs $answer) export)
-(mode scan-set (in $xs $answer) export)
-(mode scan-scoped (in $xs) export)
+(mode scan-spine (in $xs $answer) nondet export)
+(mode scan-args (in $xs $answer) nondet export)
+(mode scan-set (in $xs $answer) nondet export)
+(mode scan-scoped (in $xs) nondet export)
 (mode scan-stored (in $xs $answer) export)
 
 (infer item/a-no     --- (item a no))
@@ -78,3 +78,33 @@
   (absent (proved $id $_))
   ---------------------------------------------------
   (proved $id $result))
+
+(mode reply-option (in) (out $answer) nondet)
+(mode combined-each (in $xs) (out $proof) nondet export)
+(mode cached-scan-set (in $xs $answer) (memo 16 epoch) export)
+
+(infer choose-no --- (reply-option no))
+(infer choose-yes --- (reply-option yes))
+(infer two-collections
+  (reply-option $answer)
+  (each $element $xs (item $element $answer) :carrier cons)
+  (each $element $xs (with (Items $element $element)
+    (assumed-item $element $element)) :carrier cons)
+  (item a $value)
+  --- (combined-each $xs (pair $answer $value)))
+(infer cached-each
+  (each $element $xs (item $element $answer) :carrier set)
+  --- (cached-scan-set $xs $answer))
+
+(mode delayed-item (in $member) (out $answer) nondet)
+(infer item/c-no --- (item c no))
+(infer item/c-later (delayed-item c $answer) --- (item c $answer))
+(infer delayed-c --- (delayed-item c yes))
+
+(mode direct-item (in $member))
+(mode scan-direct (in $xs) nondet export)
+(infer direct-a --- (direct-item a))
+(infer direct-c --- (direct-item c))
+(infer each-direct
+  (each $member $xs (direct-item $member) :carrier cons)
+  --- (scan-direct $xs))

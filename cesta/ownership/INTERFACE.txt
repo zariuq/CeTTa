@@ -59,8 +59,10 @@ variable. The name occurs nowhere else, because a jump back within a block is
 refused and an enclosing loop enters the block again only after its scope has
 ended. The earlier end also requires the loan to be the variable's alone: no
 other variable, output or stored field holds it, and no live loan derives from
-it or reaches the variable's own storage. A parent becomes available again when
-its child's loan ends.
+it or reaches the variable's own storage. The same last-use rule ends borrowed
+fields of a local non-owning record variable once the record is no longer named
+and no live loan reaches its storage or borrowed fields. A parent becomes
+available again when its child's loan ends.
 
 Borrowed returns name an input index, optional member path and nullability:
 
@@ -1078,3 +1080,98 @@ lower to the existing permission plan using PermissionFlow.resumeIteration;
 its execution law preserves return, break and continue targets, including
 nested branches and loops. Forward cleanup jumps record the tail's permission
 actions at the jump site. Neither lowering rewrites the emitted C control flow.
+
+PLAIN-C SIDECAR CONTRACTS
+
+An ordinary C source file FILE.c may opt into ownership checking without
+switching to native-c/1 syntax by placing an adjacent FILE.c.ownership file:
+
+  (cesta ownership-unit/1
+    (check-all)
+    ...)
+
+Using (check-unit) instead of (check-all) checks every function physically
+defined in FILE.c (ignoring #line spoofing) while leaving uncalled static
+inline bodies in included headers unchecked; any header inline that a checked
+body calls still requires an explicit (function ...) or (unchecked ...)
+contract and is never silently trusted.
+
+cesta cc, cesta build, cesta check and cesta audit automatically check FILE.c
+under that declaration (together with any adjacent HEADER.ownership interfaces),
+emit link contracts when --contracts is requested, and record FILE.c.ownership
+and read interfaces in -MD/-MMD dependency files. Plain C compilers continue
+to compile FILE.c unchanged.
+
+PROJECT CHECK, TRUST AUDIT, JSON DIAGNOSTICS AND PACKAGE LOCKS
+
+  cesta check [-C DIR] [-f cesta.project] [--cc COMPILER] [-j N] [--json] [TARGET...]
+  cesta check [--cc COMPILER] [--json] FILE... [-- NATIVE-FLAGS]
+
+checks syntax, checked-c/1 modules, ownership contracts and cross-unit link
+contracts without running archivers or final linkers.
+
+  cesta audit [-C DIR] [-f cesta.project] [--cc COMPILER] [-j N] [--json] [TARGET...]
+  cesta audit [--program NAME] [--json] RECORD...
+
+produces a human-readable or JSON (cesta.audit.v1) ledger naming every checked
+function (external and internal), every unchecked definition and its stated
+obligation, every unresolved foreign obligation and its call sites, any
+unannotated plain-C sources in a project target, and any hash-pinned packages.
+
+  cesta cc --json-diagnostics ...
+  cesta checked check --json FILE.cesta
+  cesta link-check --json [--obligations FILE] [--program NAME] RECORD...
+
+emit machine-readable JSON diagnostics including violated permission, active
+and conflicting loans, allocation ranges, region scope depth and source sites.
+
+Projects may declare external packages and pin them in cesta.lock:
+
+  (package zlib
+    (include "packages/zlib")
+    (headers "packages/zlib/cesta_zlib.h" "packages/zlib/cesta_zlib_abi.h")
+    (sources "packages/zlib/cesta_zlib.c")
+    (link "-lz")
+    (receipt "path/to/receipt.json"))
+  (target app (use zlib) ...)
+
+  cesta lock [-C DIR] [-f cesta.project] [--cc COMPILER] [--json]
+  cesta lock --check [-C DIR] [-f cesta.project] [--cc COMPILER] [--json]
+
+pins each package's source SHA-256, ownership interface SHA-256, canonical
+elaborated C11 ABI layout SHA-256 (including transitively referenced structs,
+external object types, function signatures and enumerator values), and optional
+proof receipt SHA-256.
+An optional (pin abi|interface|source|receipt ...) clause restricts which
+digests are pinned (for example, (pin abi) ignores comment changes while
+failing closed on struct layout, prototype or enum-value drift). cesta check,
+cesta build and cesta audit verify used packages against cesta.lock and fail
+closed on drift.
+
+Use (abi-constants "PROTOCOL_VERSION" ...) to include the values of named C
+integer constants in the ABI digest. Cesta reads their values through C enum
+initializers after including the package headers. A missing constant or an
+expression without an integer constant value fails the lock. ABI locks reject
+-fshort-enums, -fpack-struct and active layout pragmas such as #pragma pack
+because the layout model does not account for them.
+
+WRAPPING SYSTEM HEADERS (TWO-HEADER PATTERN)
+
+Because (check-all) refuses to silently trust function bodies defined in
+included headers, including system headers that expand inline wrappers under
+optimization (such as glibc _FORTIFY_SOURCE wrappers in <unistd.h> or
+<stdio.h>, which third-party headers like <zlib.h> may include) directly into
+a checked client translation unit can fail checking on those inline bodies.
+
+The standard wrapping pattern separates the checked client boundary from the
+upstream system header:
+
+  1. Client interface header (e.g. packages/zlib/cesta_zlib.h) plus its
+     adjacent .h.ownership contract: includes only clean standard typedef
+     headers (<stddef.h>, <stdint.h>) and declares opaque capability handles
+     and bounded byte views. Checked clients include only this header.
+  2. ABI pin header (e.g. packages/zlib/cesta_zlib_abi.h): includes the real
+     upstream system header (<zlib.h>) and embeds its public structs in a
+     typed pin record. Listed in (package ... (headers ...)) so cesta lock
+     pins the upstream library's elaborated ABI layout, and included only by
+     the library wrapper implementation (.c), not by checked client units.

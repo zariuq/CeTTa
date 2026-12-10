@@ -2,12 +2,15 @@
 #define CESTA_NATIVE_H
 
 #include "cesta.h"
+#include "pp.h"
 
 /* Shared compiler response syntax and nested file inventory. Unreadable files
    remain explicit inputs; recursive files are refused. */
 typedef struct { char **words; size_t nwords; CeText *files; size_t nfiles; } CeNativeArguments;
 bool ce_native_arguments(CeArena *arena, size_t argc, char **argv,
                          CeNativeArguments *out, CeError *error);
+
+struct CeDiagnostic;
 
 bool ce_native_document(const CeAtom *atom);
 /* With lines, the text carries #line directives naming `identity`, and the
@@ -24,6 +27,12 @@ typedef struct {
     CeText contracts;
     const char *interface_of;
     CeText interface;
+    bool want_jit;
+    CeText jit_unit;
+    CeText jit_c;
+    CePPMacroRead *macro_reads;
+    size_t nmacro_reads;
+    struct CeDiagnostic *diag;
 } CeNativeOutput;
 /* lexer, when present, is lent for printing this grammar across renderings. */
 /* plan receives readable macro records or checked byte-buffer projections. */

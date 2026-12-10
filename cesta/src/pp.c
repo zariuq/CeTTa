@@ -5,6 +5,8 @@
 #include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -77,7 +79,12 @@ struct Macro {
 };
 
 typedef struct Pushed { Macro *macro; struct Pushed *next; } Pushed;
-typedef struct { CeText name; Macro *macro; Pushed *pushed; bool used; } Slot;
+typedef struct {
+    CeText name; Macro *macro; Pushed *pushed; bool used;
+    unsigned read_kinds; bool read_defined;
+    const char *read_def_file; unsigned read_def_line;
+    const char *read_first_file; unsigned read_first_line;
+} Slot;
 
 /* ---- Files ----------------------------------------------------------------- */
 
@@ -825,6 +832,24 @@ static const Frame *current_frame(PP *pp) { return pp->depth ? &pp->frames[pp->d
 
 static bool do_pragma(PP *pp, Frame *f, const Token *tokens, size_t n, const Token *at, bool operator);
 
+static Slot *slot(PP *pp, CeText name, bool create);
+
+static void record_macro_read(PP *pp, CeText name, unsigned rkind, const Macro *m, bool is_def,
+                              const File *use_file, unsigned use_line) {
+    if (!name.len) return;
+    Slot *s = slot(pp,name,true);
+    s->read_kinds |= rkind;
+    if (is_def || m) s->read_defined = true;
+    if (m && !s->read_def_file && m->file && m->file->path) {
+        s->read_def_file = dup_str(pp,m->file->path);
+        s->read_def_line = m->line;
+    }
+    if (!s->read_first_file && use_file && use_file->path) {
+        s->read_first_file = dup_str(pp,use_file->path);
+        s->read_first_line = use_line;
+    }
+}
+
 /* Replace the macro that t names, when it is one and is not hidden: the
    result is pushed onto the input for rescanning. 1 when replaced, 0 when
    t stays, -1 on an error. */
@@ -832,7 +857,10 @@ static int expand(PP *pp, Token *t, TokVec *input) {
     Macro *m = lookup(pp,t->text);
     if (!m || (t->flags & T_NOEXPAND)) return 0;
     if (hidden(t->hide,m)) { t->flags |= T_NOEXPAND; return 0; }
+    const File *use_file = t->file ? t->file : (current_frame(pp) ? current_frame(pp)->file : NULL);
+    unsigned use_line = t->line ? t->line : t->expansion_line;
     if (m->builtin) {
+        record_macro_read(pp,m->name,CE_MACRO_READ_EXPANDED,m,true,use_file,use_line);
         Token r = make_token(pp,CE_PP_NUMBER,"0",t);
         r.hide = hide_add(pp,t->hide,m);
         const Frame *f = current_frame(pp);
@@ -896,6 +924,7 @@ static int expand(PP *pp, Token *t, TokVec *input) {
     }
     /* An argument's tokens belong to this invocation: macros expanded in
        them while they are replaced first expand within it too. */
+    record_macro_read(pp,m->name,CE_MACRO_READ_EXPANDED,m,true,use_file,use_line);
     CePPExpansion *e = expansion_of(pp,m,t);
     for (size_t i = 0; m->function && i < args.n; ++i)
         for (size_t j = 0; j < args.raw[i].len; ++j) args.raw[i].data[j].argument = e;
@@ -1094,7 +1123,11 @@ static bool primary(Expr *e, Value *out, bool skip) {
         return true;
     }
     if (t->kind == CE_PP_CHARACTER) return character_constant(e,t->text,out);
-    if (t->kind == CE_PP_IDENTIFIER) { out->v = 0; out->unsigned_ = false; return true; }
+    if (t->kind == CE_PP_IDENTIFIER) {
+        if (!skip) record_macro_read(e->pp,t->text,CE_MACRO_READ_IF_UNDEF,NULL,false,
+                                     t->file ? t->file : e->file,t->line ? t->line : e->line);
+        out->v = 0; out->unsigned_ = false; return true;
+    }
     return expr_fail(e,"token is not valid in preprocessor expressions");
 }
 
@@ -1402,7 +1435,9 @@ static bool evaluate(PP *pp, Frame *f, const Token *t, size_t n, unsigned line, 
             if (punct(&a,"(")) { paren = true; if (!input_next(pp,&stack,&a,READ_ANY)) { fail(pp,f->file,line,"operator \"defined\" requires an identifier"); break; } }
             if (a.kind != CE_PP_IDENTIFIER) { fail(pp,f->file,line,"operator \"defined\" requires an identifier"); break; }
             if (paren) { Token c; if (!input_next(pp,&stack,&c,READ_ANY) || !punct(&c,")")) { fail(pp,f->file,line,"missing ')' after \"defined\""); break; } }
-            Token r = make_token(pp,CE_PP_NUMBER,is_defined(pp,a.text) ? "1" : "0",&x);
+            bool def = is_defined(pp,a.text);
+            record_macro_read(pp,a.text,CE_MACRO_READ_TESTED,lookup(pp,a.text),def,f->file,line);
+            Token r = make_token(pp,CE_PP_NUMBER,def ? "1" : "0",&x);
             tpush(&out,r); continue;
         }
         if (is(&x,CE_PP_IDENTIFIER,"__has_embed")) {
@@ -1715,7 +1750,9 @@ static bool directive(PP *pp, Frame *f) {
         } else {
             if (!n || t[0].kind != CE_PP_IDENTIFIER) { ok = fail(pp,f->file,line,"no macro name given in #%s directive",d == CE_DIRECTIVE_IFDEF ? "ifdef" : "ifndef"); break; }
             if (n > 1) warn(pp,f->file,line,"extra tokens at end of #%s directive",d == CE_DIRECTIVE_IFDEF ? "ifdef" : "ifndef");
-            value = is_defined(pp,t[0].text) == (d == CE_DIRECTIVE_IFDEF);
+            bool def = is_defined(pp,t[0].text);
+            record_macro_read(pp,t[0].text,CE_MACRO_READ_TESTED,lookup(pp,t[0].text),def,f->file,line);
+            value = def == (d == CE_DIRECTIVE_IFDEF);
         }
         if (!ok) break;
         push_cond(f,value ? C_TAKING : C_WAITING);
@@ -1731,7 +1768,9 @@ static bool directive(PP *pp, Frame *f) {
             ok = evaluate(pp,f,t,n,line,&value);
         } else {
             if (!n || t[0].kind != CE_PP_IDENTIFIER) { ok = fail(pp,f->file,line,"no macro name given in #elifdef directive"); break; }
-            value = is_defined(pp,t[0].text) == (d == CE_DIRECTIVE_ELIFDEF);
+            bool def = is_defined(pp,t[0].text);
+            record_macro_read(pp,t[0].text,CE_MACRO_READ_TESTED,lookup(pp,t[0].text),def,f->file,line);
+            value = def == (d == CE_DIRECTIVE_ELIFDEF);
         }
         if (!ok) break;
         if (value) c->state = C_TAKING;
@@ -1879,70 +1918,243 @@ static bool define_text(PP *pp, const char *text, const char *where) {
 
 /* ---- The compiler's facts --------------------------------------------------- */
 
-static bool probe_text(PP *pp, char **extra, size_t nextra, bool stderr_, CeText *out, CeArena *arena) {
-    char **argv = calloc(pp->nprobe+nextra+2,sizeof(*argv)); size_t n = 0;
+typedef struct { const char *guard, *expr; } ProbeQuestion;
+static const ProbeQuestion k_probe_questions[] = {
+    {NULL, "defined(__has_attribute)"},
+    {NULL, "defined(__has_builtin)"},
+    {NULL, "defined(__has_extension)"},
+    {NULL, "defined(__has_feature)"},
+    {NULL, "defined(__has_include)"},
+    {NULL, "defined(__has_include_next)"},
+    {NULL, "defined(__has_c_attribute)"},
+    {"__has_attribute", "__has_attribute(__nothrow__)"},
+    {"__has_attribute", "__has_attribute(__cold__)"},
+    {"__has_attribute", "__has_attribute(__malloc__)"},
+    {"__has_attribute", "__has_attribute(__alloc_align__)"},
+    {"__has_attribute", "__has_attribute(__pure__)"},
+    {"__has_attribute", "__has_attribute(__const__)"},
+    {"__has_attribute", "__has_attribute(__unused__)"},
+    {"__has_attribute", "__has_attribute(__used__)"},
+    {"__has_attribute", "__has_attribute(__deprecated__)"},
+    {"__has_attribute", "__has_attribute(__format_arg__)"},
+    {"__has_attribute", "__has_attribute(__format__)"},
+    {"__has_attribute", "__has_attribute(__nonnull__)"},
+    {"__has_attribute", "__has_attribute(__returns_nonnull__)"},
+    {"__has_attribute", "__has_attribute(__warn_unused_result__)"},
+    {"__has_attribute", "__has_attribute(__always_inline__)"},
+    {"__has_attribute", "__has_attribute(__artificial__)"},
+    {"__has_extension", "__has_extension(__attribute_deprecated_with_message__)"},
+    {"__has_extension", "__has_extension(c_generic_selections)"},
+    {"__has_builtin", "__has_builtin(__builtin_expect)"},
+    {"__has_feature", "__has_feature(address_sanitizer)"},
+    {"__has_feature", "__has_feature(memory_sanitizer)"},
+    {"__has_feature", "__has_feature(thread_sanitizer)"},
+    {"__has_feature", "__has_feature(modules)"},
+    {"__building_module", "__building_module(_Builtin_stddef)"},
+};
+
+static bool probe_combined(PP *pp, const char *payload, size_t payload_len,
+                           CeText *stdout_out, CeText *stderr_out, CeArena *arena) {
+    char *extra[] = {"-w","-dM","-E","-v","-x","c","-"};
+    size_t nextra = sizeof(extra)/sizeof(*extra);
+    char **argv = calloc(pp->nprobe+nextra+2,sizeof(*argv));
+    if (!argv) return false;
+    size_t n = 0;
     argv[n++] = pp->compiler;
     for (size_t i = 0; i < pp->nprobe; ++i) argv[n++] = pp->probe[i];
     for (size_t i = 0; i < nextra; ++i) argv[n++] = extra[i];
     argv[n] = NULL;
-    CeError error = {{0},0};
-    int status;
-    if (stderr_) {
-        int fds[2]; if (pipe(fds)) { free(argv); return false; }
-        pid_t pid = fork();
-        if (pid == 0) {
-            dup2(fds[1],2); close(fds[0]); close(fds[1]);
-            int null = open("/dev/null",O_WRONLY); if (null >= 0) { dup2(null,1); close(null); }
-            execvp(argv[0],argv); _exit(127);
-        }
-        close(fds[1]);
-        size_t cap = 4096, len = 0; unsigned char *buf = malloc(cap); ssize_t r;
-        while ((r = read(fds[0],buf+len,cap-len)) > 0) { len += (size_t)r; if (len == cap) { cap *= 2; buf = realloc(buf,cap); } }
-        close(fds[0]); waitpid(pid,&status,0);
-        *out = ce_text(arena,buf,len); free(buf);
-        status = WIFEXITED(status) ? WEXITSTATUS(status) : 1;
-    } else status = ce_execute_stdout(argv,arena,out,&error);
-    free(argv);
-    return status == 0;
-}
 
-static bool configure(PP *pp) {
-    CeArena scratch = {0}; CeText text;
-    char *macros[] = {"-dM","-E","-x","c","/dev/null"};
-    if (!probe_text(pp,macros,5,false,&text,&scratch)) { ce_arena_free(&scratch); return fail(pp,NULL,0,"the compiler did not report its predefined macros"); }
-    pp->clang = false;
-    const char *p = (const char *)text.data;
-    for (size_t i = 0; i+17 <= text.len; ++i)
-        if (!memcmp(p+i,"#define __clang__ ",18) || !memcmp(p+i,"#define __clang__\n",18)) { pp->clang = true; break; }
-    for (size_t i = 0; i+28 <= text.len; ++i)
-        if (!memcmp(p+i,"#define __CHAR_UNSIGNED__ ",26)) { pp->char_unsigned = true; break; }
-    char *defines = ce_alloc(&pp->arena,text.len+1); memcpy(defines,text.data,text.len); defines[text.len] = 0;
-    pp->predefined = (CeText){(unsigned char *)defines,text.len};
-    char *verbose[] = {"-E","-v","-x","c","/dev/null"};
-    CeText paths;
-    bool ok = probe_text(pp,verbose,5,true,&paths,&scratch);
-    if (ok) {
-        char *s = ce_alloc(&pp->arena,paths.len+1); memcpy(s,paths.data,paths.len); s[paths.len] = 0;
-        int section = 0;
-        for (char *line = strtok(s,"\n"); line; line = strtok(NULL,"\n")) {
-            if (strstr(line,"#include \"...\" search starts here")) { section = 1; continue; }
-            if (strstr(line,"#include <...> search starts here")) { section = 2; continue; }
-            if (!strncmp(line,"End of search list",18)) break;
-            if (!section || line[0] != ' ') continue;
-            char *dir = line+1;
-            char *framework = strstr(dir," (framework directory)");
-            if (framework) continue;
-            if (section == 1) { pp->quote = ce_resize(pp->quote,pp->nquote+1,sizeof(*pp->quote)); pp->quote[pp->nquote++] = dup_str(pp,dir); }
-            else {
-                pp->dirs = ce_resize(pp->dirs,pp->ndirs+1,sizeof(*pp->dirs));
-                pp->system_dir = ce_resize(pp->system_dir,pp->ndirs+1,sizeof(*pp->system_dir));
-                pp->system_dir[pp->ndirs] = dir[0] == '/' && (strstr(dir,"/include") != NULL);
-                pp->dirs[pp->ndirs++] = dup_str(pp,dir);
+    int in_fds[2] = {-1,-1}, out_fds[2] = {-1,-1}, err_fds[2] = {-1,-1};
+    if (pipe(in_fds) || pipe(out_fds) || pipe(err_fds)) {
+        if (in_fds[0] >= 0) { close(in_fds[0]); close(in_fds[1]); }
+        if (out_fds[0] >= 0) { close(out_fds[0]); close(out_fds[1]); }
+        if (err_fds[0] >= 0) { close(err_fds[0]); close(err_fds[1]); }
+        free(argv); return false;
+    }
+    int in_flags = fcntl(in_fds[1],F_GETFL,0);
+    if (in_flags < 0 || fcntl(in_fds[1],F_SETFL,in_flags|O_NONBLOCK) < 0) {
+        close(in_fds[0]); close(in_fds[1]); close(out_fds[0]); close(out_fds[1]);
+        close(err_fds[0]); close(err_fds[1]); free(argv); return false;
+    }
+
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(in_fds[0]); close(in_fds[1]); close(out_fds[0]); close(out_fds[1]);
+        close(err_fds[0]); close(err_fds[1]); free(argv); return false;
+    }
+    if (pid == 0) {
+        int fd_in = in_fds[0], fd_out = out_fds[1], fd_err = err_fds[1];
+        close(in_fds[1]); close(out_fds[0]); close(err_fds[0]);
+        if (fd_in <= 2) fd_in = fcntl(fd_in,F_DUPFD,3);
+        if (fd_out <= 2) fd_out = fcntl(fd_out,F_DUPFD,3);
+        if (fd_err <= 2) fd_err = fcntl(fd_err,F_DUPFD,3);
+        if (fd_in < 0 || fd_out < 0 || fd_err < 0 ||
+            dup2(fd_in,STDIN_FILENO) < 0 || dup2(fd_out,STDOUT_FILENO) < 0 || dup2(fd_err,STDERR_FILENO) < 0)
+            _exit(127);
+        close(fd_in); close(fd_out); close(fd_err);
+        execvp(argv[0],argv);
+        _exit(127);
+    }
+    close(in_fds[0]); close(out_fds[1]); close(err_fds[1]);
+
+    /* Feed stdin and drain stdout/stderr concurrently via poll() so any pipe
+       buffer capacity works without deadlocking; block SIGPIPE locally so an
+       early child exit reports EPIPE cleanly instead of terminating the caller. */
+    sigset_t pipe_set, old_set, pend_set;
+    sigemptyset(&pipe_set); sigaddset(&pipe_set,SIGPIPE);
+    bool mask_ok = sigprocmask(SIG_BLOCK,&pipe_set,&old_set) == 0;
+    bool had_sigpipe = mask_ok && sigpending(&pend_set) == 0 && sigismember(&pend_set,SIGPIPE) == 1;
+
+    size_t sent = 0;
+    if (payload_len == 0) { close(in_fds[1]); in_fds[1] = -1; }
+    size_t caps[2] = {16384,4096}, lens[2] = {0,0};
+    unsigned char *bufs[2] = {malloc(caps[0]),malloc(caps[1])};
+    struct pollfd pfds[3] = {
+        {out_fds[0],POLLIN,0},
+        {err_fds[0],POLLIN,0},
+        {in_fds[1],POLLOUT,0},
+    };
+    int open_readers = 2;
+    bool mem_ok = bufs[0] != NULL && bufs[1] != NULL;
+    while (open_readers > 0 || pfds[2].fd >= 0) {
+        int pr = poll(pfds,3,-1);
+        if (pr < 0) { if (errno == EINTR) continue; break; }
+        for (int k = 0; k < 2; ++k) {
+            if (pfds[k].fd < 0 || !(pfds[k].revents & (POLLIN|POLLHUP|POLLERR))) continue;
+            unsigned char tmp[8192];
+            ssize_t r = read(pfds[k].fd,tmp,sizeof tmp);
+            if (r > 0) {
+                if (mem_ok) {
+                    if (lens[k]+(size_t)r > caps[k]) {
+                        while (lens[k]+(size_t)r > caps[k]) caps[k] *= 2;
+                        unsigned char *grown = realloc(bufs[k],caps[k]);
+                        if (!grown) mem_ok = false; else bufs[k] = grown;
+                    }
+                    if (mem_ok) { memcpy(bufs[k]+lens[k],tmp,(size_t)r); lens[k] += (size_t)r; }
+                }
+            } else if (r == 0 || (r < 0 && errno != EINTR)) {
+                close(pfds[k].fd); pfds[k].fd = -1; --open_readers;
+            }
+        }
+        if (pfds[2].fd >= 0 && pfds[2].revents) {
+            if (pfds[2].revents & (POLLERR|POLLHUP|POLLNVAL)) {
+                close(pfds[2].fd); pfds[2].fd = -1;
+            } else if (pfds[2].revents & POLLOUT) {
+                ssize_t w = write(pfds[2].fd,payload+sent,payload_len-sent);
+                if (w > 0) {
+                    sent += (size_t)w;
+                    if (sent == payload_len) { close(pfds[2].fd); pfds[2].fd = -1; }
+                } else if (w < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+                    close(pfds[2].fd); pfds[2].fd = -1;
+                }
             }
         }
     }
+    for (int k = 0; k < 3; ++k) if (pfds[k].fd >= 0) close(pfds[k].fd);
+    if (mask_ok) {
+        if (!had_sigpipe && sigpending(&pend_set) == 0 && sigismember(&pend_set,SIGPIPE) == 1) {
+            int sig = 0;
+            while (sigwait(&pipe_set,&sig) == EINTR) {}
+        }
+        sigprocmask(SIG_SETMASK,&old_set,NULL);
+    }
+    int status = 0;
+    while (waitpid(pid,&status,0) < 0 && errno == EINTR) {}
+    bool ok = mem_ok && sent == payload_len && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (ok) {
+        *stdout_out = ce_text(arena,bufs[0],lens[0]);
+        *stderr_out = ce_text(arena,bufs[1],lens[1]);
+    }
+    free(bufs[0]); free(bufs[1]); free(argv);
+    return ok;
+}
+
+static bool configure(PP *pp) {
+    CeArena scratch = {0};
+    char *payload = NULL; size_t payload_len = 0;
+    FILE *pf = open_memstream(&payload,&payload_len);
+    if (!pf) return fail(pp,NULL,0,"out of memory");
+    size_t nqs = sizeof(k_probe_questions)/sizeof(*k_probe_questions);
+    for (size_t i = 0; i < nqs; ++i) {
+        if (!k_probe_questions[i].guard) {
+            fprintf(pf,"#if %s\n#define __CESTA_PP_Q_%zu 1\n#else\n#define __CESTA_PP_Q_%zu 0\n#endif\n",
+                    k_probe_questions[i].expr,i,i);
+        } else {
+            fprintf(pf,"#ifdef %s\n#if %s\n#define __CESTA_PP_Q_%zu 1\n#else\n#define __CESTA_PP_Q_%zu 0\n#endif\n"
+                       "#else\n#define __CESTA_PP_Q_%zu 0\n#endif\n",
+                    k_probe_questions[i].guard,k_probe_questions[i].expr,i,i,i);
+        }
+    }
+    bool p_ok = !ferror(pf);
+    if (fclose(pf)) p_ok = false;
+    CeText text = {0}, paths = {0};
+    bool ok = p_ok && probe_combined(pp,payload,payload_len,&text,&paths,&scratch);
+    free(payload);
+    if (!ok) { ce_arena_free(&scratch); return fail(pp,NULL,0,"the compiler did not report its predefined macros"); }
+
+    /* Separate compiler predefined macros from batched __CESTA_PP_Q_* answers
+       so internal probe macros never enter pp->predefined or user state. */
+    char *defines = ce_alloc(&pp->arena,text.len+1);
+    size_t def_len = 0;
+    bool seen_q[sizeof(k_probe_questions)/sizeof(*k_probe_questions)] = {0};
+    long val_q[sizeof(k_probe_questions)/sizeof(*k_probe_questions)] = {0};
+    static const char qprefix[] = "#define __CESTA_PP_Q_";
+    const size_t qplen = sizeof(qprefix)-1;
+    for (size_t i = 0; i < text.len;) {
+        size_t start = i;
+        while (i < text.len && text.data[i] != '\n') ++i;
+        size_t line_len = i-start;
+        bool has_nl = i < text.len && text.data[i] == '\n';
+        if (has_nl) ++i;
+        if (line_len > qplen && !memcmp(text.data+start,qprefix,qplen)) {
+            char buf[64];
+            size_t tail = line_len-qplen < sizeof(buf)-1 ? line_len-qplen : sizeof(buf)-1;
+            memcpy(buf,text.data+start+qplen,tail); buf[tail] = 0;
+            char *end = NULL;
+            unsigned long idx = strtoul(buf,&end,10);
+            if (end && end > buf && *end == ' ' && idx < nqs) {
+                seen_q[idx] = true;
+                val_q[idx] = strtol(end+1,NULL,10);
+                continue;
+            }
+        }
+        if (line_len) { memcpy(defines+def_len,text.data+start,line_len); def_len += line_len; }
+        if (has_nl) defines[def_len++] = '\n';
+    }
+    defines[def_len] = 0;
+    for (size_t i = 0; i < nqs; ++i) if (seen_q[i]) {
+        pp->answers = ce_resize(pp->answers,pp->nanswers+1,sizeof(*pp->answers));
+        pp->answers[pp->nanswers++] = (Answer){strdup(k_probe_questions[i].expr),val_q[i]};
+    }
+
+    pp->clang = false;
+    for (size_t i = 0; i+18 <= def_len; ++i)
+        if (!memcmp(defines+i,"#define __clang__ ",18) || !memcmp(defines+i,"#define __clang__\n",18)) { pp->clang = true; break; }
+    for (size_t i = 0; i+26 <= def_len; ++i)
+        if (!memcmp(defines+i,"#define __CHAR_UNSIGNED__ ",26)) { pp->char_unsigned = true; break; }
+    pp->predefined = (CeText){(unsigned char *)defines,def_len};
+
+    char *s = ce_alloc(&pp->arena,paths.len+1); memcpy(s,paths.data,paths.len); s[paths.len] = 0;
+    int section = 0;
+    for (char *line = strtok(s,"\n"); line; line = strtok(NULL,"\n")) {
+        if (strstr(line,"#include \"...\" search starts here")) { section = 1; continue; }
+        if (strstr(line,"#include <...> search starts here")) { section = 2; continue; }
+        if (!strncmp(line,"End of search list",18)) break;
+        if (!section || line[0] != ' ') continue;
+        char *dir = line+1;
+        char *framework = strstr(dir," (framework directory)");
+        if (framework) continue;
+        if (section == 1) { pp->quote = ce_resize(pp->quote,pp->nquote+1,sizeof(*pp->quote)); pp->quote[pp->nquote++] = dup_str(pp,dir); }
+        else {
+            pp->dirs = ce_resize(pp->dirs,pp->ndirs+1,sizeof(*pp->dirs));
+            pp->system_dir = ce_resize(pp->system_dir,pp->ndirs+1,sizeof(*pp->system_dir));
+            pp->system_dir[pp->ndirs] = dir[0] == '/' && (strstr(dir,"/include") != NULL);
+            pp->dirs[pp->ndirs++] = dup_str(pp,dir);
+        }
+    }
     ce_arena_free(&scratch);
-    if (!ok) return fail(pp,NULL,0,"the compiler did not report its include directories");
     static const struct { const char *name; unsigned kind; } builtins[] = {
         {"__FILE__",B_FILE}, {"__LINE__",B_LINE}, {"__COUNTER__",B_COUNTER}, {"__INCLUDE_LEVEL__",B_INCLUDE_LEVEL},
         {"__BASE_FILE__",B_BASE_FILE}, {"__FILE_NAME__",B_FILE_NAME}, {"__DATE__",B_DATE}, {"__TIME__",B_TIME},
@@ -1960,6 +2172,58 @@ static bool takes_argument(const char *a) {
         "-dumpbase","-dumpbase-ext","-dumpdir",NULL};
     for (size_t i = 0; options[i]; ++i) if (!strcmp(a,options[i])) return true;
     return false;
+}
+
+static int compare_macro_reads(const void *a, const void *b) {
+    const CePPMacroRead *x = a, *y = b;
+    size_t n = x->name.len < y->name.len ? x->name.len : y->name.len;
+    int c = n ? memcmp(x->name.data,y->name.data,n) : 0;
+    if (c) return c;
+    return x->name.len < y->name.len ? -1 : x->name.len > y->name.len ? 1 : 0;
+}
+
+static bool has_prefix(CeText name, const char *prefix) {
+    size_t n = strlen(prefix);
+    return name.len >= n && !memcmp(name.data,prefix,n);
+}
+
+static bool matches_any_prefix(CeText name, const char **prefixes, size_t nprefixes) {
+    if (!nprefixes) return true;
+    for (size_t i = 0; i < nprefixes; ++i)
+        if (has_prefix(name,prefixes[i])) return true;
+    return false;
+}
+
+static bool write_macro_reads(const CePPResult *r, const char *path,
+                              const char **prefixes, size_t nprefixes) {
+    FILE *f = !strcmp(path,"-") ? stdout : fopen(path,"w");
+    if (!f) return false;
+    fputs("(cesta macro-reads/1\n",f);
+    for (size_t i = 0; i < r->nmacro_reads; ++i) {
+        const CePPMacroRead *m = &r->macro_reads[i];
+        if (!matches_any_prefix(m->name,prefixes,nprefixes)) continue;
+        fputs("  (macro ",f);
+        fwrite(m->name.data,1,m->name.len,f);
+        fputs(" (kinds",f);
+        if (m->kinds & CE_MACRO_READ_EXPANDED) fputs(" expanded",f);
+        if (m->kinds & CE_MACRO_READ_TESTED) fputs(" tested",f);
+        if (m->kinds & CE_MACRO_READ_IF_UNDEF) fputs(" if-undef",f);
+        fprintf(f,") (defined %u)",m->defined ? 1u : 0u);
+        if (m->definition_file) {
+            fputs(" (defined-at ",f);
+            ce_quote(f,(CeText){(unsigned char *)m->definition_file,strlen(m->definition_file)});
+            fprintf(f," %u)",m->definition_line);
+        }
+        if (m->first_file) {
+            fputs(" (first ",f);
+            ce_quote(f,(CeText){(unsigned char *)m->first_file,strlen(m->first_file)});
+            fprintf(f," %u)",m->first_line);
+        }
+        fputs(")\n",f);
+    }
+    fputs(")\n",f);
+    if (f == stdout) return !ferror(f);
+    return fclose(f) == 0;
 }
 
 /* Translation phase 4 into memory: the text, and each token's origin. A
@@ -2059,6 +2323,30 @@ done:
             out->dependencies[out->ndependencies++] = (CePPDependency){dependency,f->system};
         }
     }
+    size_t nreads = 0;
+    for (size_t i = 0; i < pp.nslots; ++i)
+        if (pp.table[i].used && pp.table[i].read_kinds) ++nreads;
+    if (nreads) {
+        out->macro_reads = malloc(nreads * sizeof(*out->macro_reads));
+        if (out->macro_reads) {
+            size_t k = 0;
+            for (size_t i = 0; i < pp.nslots; ++i) {
+                const Slot *s = &pp.table[i];
+                if (!s->used || !s->read_kinds) continue;
+                out->macro_reads[k++] = (CePPMacroRead){
+                    .name = s->name,
+                    .kinds = s->read_kinds,
+                    .defined = s->read_defined,
+                    .definition_file = s->read_def_file,
+                    .definition_line = s->read_def_line,
+                    .first_file = s->read_first_file,
+                    .first_line = s->read_first_line,
+                };
+            }
+            out->nmacro_reads = k;
+            qsort(out->macro_reads,out->nmacro_reads,sizeof(*out->macro_reads),compare_macro_reads);
+        }
+    }
     for (File *f = pp.files, *next; f; f = next) { next = f->next; ce_source_free(&f->src); ce_arena_free(&f->arena); free(f); }
     for (size_t i = 0; i < pp.nanswers; ++i) free(pp.answers[i].text);
     free(pp.embed_dirs); free(pp.assertions); free(pp.answers); free(pp.table); free(pp.frames); free(pp.pushback.data); free(pp.quote); free(pp.dirs); free(pp.system_dir);
@@ -2084,7 +2372,7 @@ bool ce_pp_run_source(CeText cf, int argc, char **argv, CeText source,
 }
 
 void ce_pp_result_free(CePPResult *r) {
-    free(r->dependencies); free(r->origins); ce_arena_free(&r->arena); memset(r,0,sizeof(*r));
+    free(r->dependencies); free(r->macro_reads); free(r->origins); ce_arena_free(&r->arena); memset(r,0,sizeof(*r));
 }
 
 const CePPOrigin *ce_pp_origin(const CePPResult *r, size_t offset) {
@@ -2147,12 +2435,19 @@ static bool write_provenance(const CePPResult *r, const char *path) {
 }
 
 int ce_pp_command(int argc, char **argv, CeText cf) {
-    const char *output = NULL, *provenance = NULL; bool markers = true;
+    const char *output = NULL, *provenance = NULL, *macro_reads = NULL;
+    bool markers = true, no_output = false;
     char **flags = calloc((size_t)argc+1,sizeof(*flags)); int n = 0;
+    const char **prefixes = calloc((size_t)argc+1,sizeof(*prefixes)); size_t nprefixes = 0;
+    const char **forbid = calloc((size_t)argc+1,sizeof(*forbid)); size_t nforbid = 0;
     for (int i = 2; i < argc; ++i) {
         if (!strcmp(argv[i],"-P")) { markers = false; continue; }
+        if (!strcmp(argv[i],"--no-output")) { no_output = true; continue; }
         if (!strcmp(argv[i],"-o") && i+1 < argc) { output = argv[++i]; continue; }
         if (!strcmp(argv[i],"--provenance") && i+1 < argc) { provenance = argv[++i]; continue; }
+        if (!strcmp(argv[i],"--macro-reads") && i+1 < argc) { macro_reads = argv[++i]; continue; }
+        if (!strcmp(argv[i],"--macro-prefix") && i+1 < argc) { prefixes[nprefixes++] = argv[++i]; continue; }
+        if (!strcmp(argv[i],"--forbid-macro-prefix") && i+1 < argc) { forbid[nforbid++] = argv[++i]; continue; }
         flags[n++] = argv[i];
     }
     CePPResult result; CeError error = {{0},0};
@@ -2161,17 +2456,41 @@ int ce_pp_command(int argc, char **argv, CeText cf) {
     if (!result.text.len && !ok) {
         fprintf(stderr,"cesta pp: %s\n",error.message[0] ? error.message : "preprocessing failed");
     } else {
-        FILE *out = output ? fopen(output,"w") : stdout;
-        if (!out) { fprintf(stderr,"cesta pp: %s: %s\n",output,strerror(errno)); status = 1; }
-        else {
-            fwrite(result.text.data,1,result.text.len,out);
-            if (out != stdout) fclose(out);
+        if (!no_output) {
+            FILE *out = output ? fopen(output,"w") : stdout;
+            if (!out) { fprintf(stderr,"cesta pp: %s: %s\n",output,strerror(errno)); status = 1; }
+            else {
+                fwrite(result.text.data,1,result.text.len,out);
+                if (out != stdout) fclose(out);
+            }
         }
         if (!ok && error.message[0]) fprintf(stderr,"cesta pp: %s\n",error.message);
         if (provenance && !write_provenance(&result,provenance)) {
             fprintf(stderr,"cesta pp: %s: %s\n",provenance,strerror(errno)); status = 1;
         }
+        if (macro_reads && !write_macro_reads(&result,macro_reads,prefixes,nprefixes)) {
+            fprintf(stderr,"cesta pp: %s: %s\n",macro_reads,strerror(errno)); status = 1;
+        }
+        for (size_t i = 0; i < result.nmacro_reads; ++i) {
+            const CePPMacroRead *m = &result.macro_reads[i];
+            for (size_t j = 0; j < nforbid; ++j) {
+                if (has_prefix(m->name,forbid[j])) {
+                    fprintf(stderr,"cesta pp: %s:%u: forbidden macro read '%.*s' (%s%s%s%s%s, %s; matched prefix '%s')\n",
+                            m->first_file ? m->first_file : "<input>",m->first_line,
+                            (int)m->name.len,m->name.data,
+                            (m->kinds & CE_MACRO_READ_EXPANDED) ? "expanded" : "",
+                            ((m->kinds & CE_MACRO_READ_EXPANDED) && (m->kinds & (CE_MACRO_READ_TESTED|CE_MACRO_READ_IF_UNDEF))) ? "+" : "",
+                            (m->kinds & CE_MACRO_READ_TESTED) ? "tested" : "",
+                            ((m->kinds & CE_MACRO_READ_TESTED) && (m->kinds & CE_MACRO_READ_IF_UNDEF)) ? "+" : "",
+                            (m->kinds & CE_MACRO_READ_IF_UNDEF) ? "if-undef" : "",
+                            m->defined ? "defined" : "undefined",
+                            forbid[j]);
+                    status = 1;
+                    break;
+                }
+            }
+        }
     }
-    ce_pp_result_free(&result); free(flags);
+    ce_pp_result_free(&result); free(flags); free(prefixes); free(forbid);
     return status;
 }

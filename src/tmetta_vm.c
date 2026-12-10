@@ -931,7 +931,9 @@ static bool check_value(TmMachine *machine, TmBranch *branch, Atom *expected, At
         return match_atoms(expected, actual, &branch->bindings, &machine->arena);
     if (actual && atom_eq(actual, expected)) return true;
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(machine->space, &machine->arena, answer, &types);
+    SpaceTheoryView theory = space_theory_view_borrow(machine->space);
+    uint32_t count = space_theory_view_declared_types(
+        &theory, &machine->arena, answer, &types);
     bool accepted = false;
     for (uint32_t i = 0; i < count; ++i) if (atom_eq(types[i], expected)) { accepted = true; break; }
     free(types);

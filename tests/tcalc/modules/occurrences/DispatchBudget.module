@@ -1,0 +1,25 @@
+Module DispatchBudget {
+  Theory Trials() {
+    Types { Store; Arm; Answer; Guard; Trial; }
+    Terms {
+      "Clean" . |- "clean" : Store;
+      "Written" . |- "written" : Store;
+      "Draft" . |- "draft" : Arm;
+      "Proceed" . |- "proceed" : Guard;
+      "Skip" . |- "skip" : Guard;
+      "Suspend" . |- "suspend" : Guard;
+      "GuardOf" . a:Arm, w:Store |- "guard" a w : Guard;
+      "LiveTrial" . a:Arm, w:Store |- "live" a w : Trial;
+      "PrivateTrial" . a:Arm, w:Store |- "private" a w : Trial;
+      "Miss" . w:Store |- "miss" w : Trial;
+      "Hit" . a:Answer, w:Store |- "hit" a w : Trial;
+    }
+    Equations {}
+    Rewrites {
+      Guard : "GuardOf"("Draft",w) ~> "Proceed";
+      LiveDraft : "LiveTrial"("Draft",w) ~> "Miss"("Written");
+      PrivateDraft : "PrivateTrial"("Draft",w) ~> "Miss"("Written");
+    }
+  }
+  theory Trials()
+}

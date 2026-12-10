@@ -760,8 +760,9 @@ static PrimeNativePlanBuildV1 prime_native_exact_authored_value(
     }
 
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(
-            space, call->expr.elems[0]->sym_id, &cursor)) {
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    if (!space_theory_view_open_equation_cursor(
+            &theory, call->expr.elems[0]->sym_id, &cursor)) {
         return PRIME_NATIVE_PLAN_DECLINED;
     }
     Atom *rhs = NULL;
@@ -1793,8 +1794,9 @@ static PrimeNativePlanBuildV1 prime_native_relation_symbol_provider(
     SpaceReadToken read = space_read_token(space);
     size_t occurrence_count = 0u;
     SpaceEquationCursor cursor;
-    bool has_equations = space_equation_cursor_init(
-        space, relation_term->sym_id, &cursor);
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    bool has_equations = space_theory_view_open_equation_cursor(
+        &theory, relation_term->sym_id, &cursor);
     if (has_equations) {
         for (;;) {
             SpaceEquationOccurrenceId occurrence_id;
@@ -1854,8 +1856,8 @@ static PrimeNativePlanBuildV1 prime_native_relation_symbol_provider(
         return PRIME_NATIVE_PLAN_FAULT;
     size_t written = 0u;
     if (has_equations &&
-        !space_equation_cursor_init(
-            space, relation_term->sym_id, &cursor)) {
+        !space_theory_view_open_equation_cursor(
+            &theory, relation_term->sym_id, &cursor)) {
         return PRIME_NATIVE_PLAN_DECLINED;
     }
     while (has_equations) {

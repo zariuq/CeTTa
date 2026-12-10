@@ -22,13 +22,14 @@
  *
  * Checked binder mode (-DRC_CHECK_BINDERS):
  *   Every opening (instantiateBVarAt), lifting (liftBVars), and lambda match is
- *   independently verified against naive structural lift/instantiate/closed-ground
- *   routines that ignore both cached bvar_bound values and the open cache.
+ *   independently verified against structural scope bounds and naive lifting
+ *   and instantiation. These checks ignore bvar_bound and the open cache.
  */
 #ifndef RC_TCALC_BINDER_H
 #define RC_TCALC_BINDER_H
 
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -128,6 +129,7 @@ typedef struct {
     TbList   *lists;
     uint32_t  cap;
     uint32_t  len;
+    uint64_t revision;
 } TbRelMap;
 
 /* Open-addressed TbTerm set (for O(1) name freshness tables). */
@@ -213,6 +215,8 @@ typedef struct {
     /* Optional independent checked-binder diagnostics (-DRC_CHECK_BINDERS). */
     uint64_t    checked_binder_steps;
     const char *binder_check_fail;
+    uint32_t   *checked_needs;
+    uint32_t    checked_capacity, checked_next;
 } TbStore;
 
 /* ── hashing helpers ──────────────────────────────────────────────────── */
@@ -360,6 +364,7 @@ TB_FN void tb_store_free(TbStore *S) {
     free(S->syms.names);
     free(S->syms.lengths);
     free(S->syms.ht);
+    free(S->checked_needs);
     memset(S, 0, sizeof *S);
 }
 
@@ -410,11 +415,14 @@ static inline bool tb_is_closed(const TbStore *S, TbTerm t) {
     return tb_scan_closed(S, t, 0u);
 }
 
-TB_FN bool tb_ht_grow(TbStore *S) {
+TB_FN bool tb_ht_grow(TbStore *S, bool recoverable) {
     uint32_t ncap = tb_ht_next_capacity(S->ht_cap);
     if (!ncap) return false;
     uint32_t *nht = (uint32_t *)calloc(ncap, sizeof(uint32_t));
-    if (!nht) tb_oom();
+    if (!nht) {
+        if (recoverable) return false;
+        tb_oom();
+    }
     uint32_t mask = ncap - 1u;
     for (uint32_t id = 1u; id < S->nnodes; id++) {
         uint32_t slot = S->nodes[id].hash & mask;
@@ -446,9 +454,9 @@ static inline bool tb_spill_plan(uint32_t used, uint32_t capacity, uint8_t arity
     return true;
 }
 
-TB_FN TbTerm tb_intern(TbStore *S, uint16_t tag, uint8_t arity, uint8_t flags,
-                        uint16_t ap_head, const TbTerm *kids) {
-    bool directory_room = ((uint64_t)S->nnodes + 1u) * 2u <= S->ht_cap || tb_ht_grow(S);
+TB_FN TbTerm tb_intern_mode(TbStore *S, uint16_t tag, uint8_t arity, uint8_t flags,
+                            uint16_t ap_head, const TbTerm *kids, bool recoverable) {
+    bool directory_room = ((uint64_t)S->nnodes + 1u) * 2u <= S->ht_cap || tb_ht_grow(S, recoverable);
     uint32_t hash = tb_hash_node(tag, arity, flags, ap_head, kids);
     uint32_t mask = S->ht_cap - 1u;
     uint32_t slot = hash & mask;
@@ -466,16 +474,30 @@ TB_FN TbTerm tb_intern(TbStore *S, uint16_t tag, uint8_t arity, uint8_t flags,
         }
         slot = (slot + 1u) & mask;
     }
-    if (!directory_room) tb_fail_msg("term directory exceeds representable capacity");
+    if (!directory_room) {
+        if (recoverable) return TB_NONE;
+        tb_fail_msg("term directory exceeds representable capacity");
+    }
     uint32_t spill_end = S->npool;
     uint32_t spill_capacity = S->pool_cap;
-    if (arity > 3u && !tb_spill_plan(S->npool, S->pool_cap, arity, &spill_end, &spill_capacity))
+    if (arity > 3u && !tb_spill_plan(S->npool, S->pool_cap, arity, &spill_end, &spill_capacity)) {
+        if (recoverable) return TB_NONE;
         tb_fail_msg("term spill exceeds representable capacity");
+    }
     if (S->nnodes == S->node_cap) {
-        S->node_cap *= 2u;
-        if (S->node_cap >= TB_IMM_BIT) tb_fail_msg("term arena exceeded 2^31 nodes");
-        S->nodes = (TbNode *)realloc(S->nodes, tb_node_bytes(S->node_cap));
-        if (!S->nodes) tb_oom();
+        uint32_t capacity = S->node_cap * 2u;
+        if (capacity >= TB_IMM_BIT) {
+            if (recoverable) return TB_NONE;
+            tb_fail_msg("term arena exceeded 2^31 nodes");
+        }
+        if (recoverable && (uint64_t)capacity * sizeof(TbNode) > SIZE_MAX) return TB_NONE;
+        TbNode *nodes = (TbNode *)realloc(S->nodes, tb_node_bytes(capacity));
+        if (!nodes) {
+            if (recoverable) return TB_NONE;
+            tb_oom();
+        }
+        S->nodes = nodes;
+        S->node_cap = capacity;
     }
     uint16_t bb = 0u;
     if (tag == TB_TAG_LAM) {
@@ -486,6 +508,15 @@ TB_FN TbTerm tb_intern(TbStore *S, uint16_t tag, uint8_t arity, uint8_t flags,
             uint16_t cbb = tb_bvar_bound(S, kids[i]);
             if (cbb > bb) bb = cbb;
         }
+    }
+    if (spill_capacity != S->pool_cap) {
+        TbTerm *pool = (TbTerm *)realloc(S->pool, (size_t)spill_capacity * sizeof(*pool));
+        if (!pool) {
+            if (recoverable) return TB_NONE;
+            tb_oom();
+        }
+        S->pool = pool;
+        S->pool_cap = spill_capacity;
     }
     uint32_t id = S->nnodes++;
     TbNode *nd = &S->nodes[id];
@@ -500,11 +531,6 @@ TB_FN TbTerm tb_intern(TbStore *S, uint16_t tag, uint8_t arity, uint8_t flags,
         nd->k[1] = arity > 1u ? kids[1] : 0u;
         nd->k[2] = arity > 2u ? kids[2] : 0u;
     } else {
-        if (spill_capacity != S->pool_cap) {
-            S->pool = (TbTerm *)realloc(S->pool, (size_t)spill_capacity * sizeof(*S->pool));
-            if (!S->pool) tb_oom();
-            S->pool_cap = spill_capacity;
-        }
         nd->k[0] = S->npool;
         nd->k[1] = 0u;
         nd->k[2] = 0u;
@@ -513,6 +539,18 @@ TB_FN TbTerm tb_intern(TbStore *S, uint16_t tag, uint8_t arity, uint8_t flags,
     }
     S->ht[slot] = id;
     return id;
+}
+
+TB_FN TbTerm tb_intern(TbStore *S, uint16_t tag, uint8_t arity, uint8_t flags,
+                        uint16_t ap_head, const TbTerm *kids) {
+    return tb_intern_mode(S, tag, arity, flags, ap_head, kids, false);
+}
+
+/* A failed attempt can reserve backing capacity. It installs no term
+ * and leaves every existing handle and its children available. */
+TB_FN TbTerm tb_try_intern(TbStore *S, uint16_t tag, uint8_t arity, uint8_t flags,
+                            uint16_t ap_head, const TbTerm *kids) {
+    return tb_intern_mode(S, tag, arity, flags, ap_head, kids, true);
 }
 
 static inline TbTerm tb_mk0(TbStore *S, uint16_t tag) { return tb_intern(S, tag, 0u, 0u, 0u, NULL); }
@@ -592,19 +630,61 @@ TB_FN TbTerm tb_mk_ap_from_list(TbStore *S, TbTerm head_sym, TbTerm list, uint16
     return tb_mk_ap_dyn(S, head_sym, buf, n);
 }
 
-/* ── optional independent naive binder checker (-DRC_CHECK_BINDERS) ───── */
+/* ── optional independent binder checker (-DRC_CHECK_BINDERS) ─────────── */
 
 #ifdef RC_CHECK_BINDERS
-TB_FN bool tb_k_closed_ground(const TbStore *S, TbTerm t, uint32_t depth) {
+TB_FN bool tb_k_closed_ground_naive(const TbStore *S, TbTerm t, uint32_t depth) {
     if (t == TB_NONE) return false;
     if (TB_IS_BVAR(t)) return TB_BVAR_VAL(t) < depth;
     if (!TB_IS_NODE(t)) return true;
+    if (t >= S->nnodes) return false;
     const TbNode *nd = &S->nodes[t];
-    if (nd->tag == TB_TAG_LAM) return tb_k_closed_ground(S, nd->k[0], depth + 1u);
+    if (nd->tag == TB_TAG_LAM)
+        return nd->arity == 1u && tb_k_closed_ground_naive(S, nd->k[0], depth < UINT32_MAX ? depth + 1u : depth);
     const TbTerm *ks = tb_kids(S, nd);
     for (uint8_t i = 0; i < nd->arity; i++)
-        if (!tb_k_closed_ground(S, ks[i], depth)) return false;
+        if (!tb_k_closed_ground_naive(S, ks[i], depth)) return false;
     return true;
+}
+
+static inline uint32_t tb_k_need(const TbStore *S, TbTerm t, uint32_t before) {
+    if (!t) return UINT32_MAX;
+    if (TB_IS_BVAR(t)) return TB_BVAR_VAL(t) + 1u;
+    if (TB_IS_NODE(t)) return t < before ? S->checked_needs[t] : UINT32_MAX;
+    return 0u;
+}
+
+/* Derive the exact binder demand from the immutable operands. A child
+ * precedes its parent in the arena, including after arena relocation. */
+TB_FN bool tb_k_closed_ground(TbStore *S, TbTerm t, uint32_t depth) {
+    if (!TB_IS_NODE(t)) return t && (!TB_IS_BVAR(t) || TB_BVAR_VAL(t) < depth);
+    if (t >= S->nnodes) return false;
+    if (t >= S->checked_capacity) {
+        if ((uint64_t)S->node_cap * sizeof(*S->checked_needs) > SIZE_MAX)
+            return tb_k_closed_ground_naive(S, t, depth);
+        uint32_t *needs = realloc(S->checked_needs, (size_t)S->node_cap * sizeof *needs);
+        if (!needs) return tb_k_closed_ground_naive(S, t, depth);
+        S->checked_needs = needs;
+        S->checked_capacity = S->node_cap;
+    }
+    if (!S->checked_next) S->checked_next = 1u;
+    for (; S->checked_next <= t; ++S->checked_next) {
+        uint32_t id = S->checked_next;
+        const TbNode *node = &S->nodes[id];
+        uint32_t needed = 0;
+        if (node->tag == TB_TAG_LAM) {
+            needed = node->arity == 1u ? tb_k_need(S, node->k[0], id) : UINT32_MAX;
+            if (needed && needed != UINT32_MAX) --needed;
+        } else {
+            const TbTerm *fields = tb_kids(S, node);
+            for (uint8_t i = 0; i < node->arity; ++i) {
+                uint32_t child = tb_k_need(S, fields[i], id);
+                if (child > needed) needed = child;
+            }
+        }
+        S->checked_needs[id] = needed;
+    }
+    return S->checked_needs[t] != UINT32_MAX && S->checked_needs[t] <= depth;
 }
 
 TB_FN TbTerm tb_k_lift_naive(TbStore *S, TbTerm t, uint32_t cutoff, uint32_t shift) {
@@ -1095,20 +1175,30 @@ TB_FN void tb_map_grow(TbMap *m, uint32_t ncap) {
     m->used = live;
 }
 
-static inline TbTerm tb_map_get(const TbMap *m, TbTerm key) {
+typedef struct {
+    TbTerm value;
+    bool present;
+} TbMapLookup;
+
+static inline TbMapLookup tb_map_lookup(const TbMap *m, TbTerm key) {
 #ifdef RC_INDEXED_MAPS
-    if (tb_map_is_indexed(m, key)) return (TbTerm)m->indexed[TB_INT_VAL(key)];
+    if (tb_map_is_indexed(m, key)) {
+        uint64_t slot = m->indexed[TB_INT_VAL(key)];
+        return (TbMapLookup){(TbTerm)slot, slot != 0};
+    }
 #endif
-    if (!m->cap) return TB_NONE;
+    if (!m->cap || key == TB_TOMB) return (TbMapLookup){0};
     uint32_t mask = m->cap - 1u;
     uint32_t s = tb_mix32(key) & mask;
     for (;;) {
         TbTerm k = m->keys[s];
-        if (k == key) return m->vals[s];
-        if (k == TB_NONE) return TB_NONE;
+        if (k == TB_NONE) return (TbMapLookup){0};
+        if (k == key) return (TbMapLookup){m->vals[s], true};
         s = (s + 1u) & mask;
     }
 }
+
+static inline TbTerm tb_map_get(const TbMap *m, TbTerm key) { return tb_map_lookup(m, key).value; }
 
 TB_FN void tb_map_write(TbMap *m, TbTerm key, TbTerm val, bool replace) {
 #ifdef RC_INDEXED_MAPS
@@ -1293,6 +1383,8 @@ TB_FN const TbList *tb_relmap_get(const TbRelMap *rm, TbTerm key) {
 }
 
 TB_FN TbList *tb_relmap_slot(TbRelMap *rm, TbTerm key) {
+    /* A mutable borrow invalidates the previous view. */
+    tb_revision_advance(&rm->revision);
     if (!rm->cap) tb_relmap_grow(rm, 64u);
     else if ((rm->len + 1u) * 2u > rm->cap) tb_relmap_grow(rm, rm->cap * 2u);
     uint32_t mask = rm->cap - 1u;
@@ -1339,10 +1431,13 @@ TB_FN void tb_relmap_union(TbRelMap *rm, TbTerm dst_key, TbTerm src_key) {
 }
 
 TB_FN void tb_relmap_free(TbRelMap *rm) {
+    uint64_t revision = rm->revision;
     for (uint32_t i = 0; i < rm->cap; i++) free(rm->lists[i].items);
     free(rm->keys);
     free(rm->lists);
     memset(rm, 0, sizeof *rm);
+    rm->revision = revision;
+    tb_revision_advance(&rm->revision);
 }
 
 /* ── selective direct-mapped epoch-stamped memo tables ────────────────── */
@@ -1371,7 +1466,8 @@ static inline uint32_t tb_memo_observe(uint32_t *epoch, uint64_t *saved, const u
 
 /* A host-side read owner supplies a version of its actual view, including
  * changes inherited from its backing store or theory. A binding with no
- * current version can still run, but cannot supply a memo hit. */
+ * current version can still run, but cannot supply a memo hit. Stamps
+ * are read-only and never reuse a version after a view changes. */
 typedef bool (*TbMemoReadStamp)(void *owner, uint64_t *version);
 
 typedef struct {
@@ -1392,20 +1488,29 @@ static inline bool tb_memo_read_versions(const TbMemoReadSource *source, void *o
     return source->stamp(owner, &versions[1]);
 }
 
+/* Use with a binding whose owner retains the same immutable input object
+ * throughout its lifetime. Rebinding still changes the binding stamp. */
+static inline bool tb_pinned_read_stamp(void *owner, uint64_t *version) {
+    if (!owner) return false;
+    *version = 1u;
+    return true;
+}
+
 TB_FN void tb_memo1_init(TbMemo1 *m, uint32_t sz) {
     m->s = (TbMemo1Slot *)calloc(sz, sizeof(TbMemo1Slot));
     if (!m->s) tb_oom();
     m->mask = sz - 1u;
     m->hits = m->misses = 0u;
 }
+static inline uint32_t tb_memo1_slot(const TbMemo1 *m, TbTerm k0) { return tb_mix32(k0) & m->mask; }
 static inline TbTerm tb_memo1_get(TbMemo1 *m, uint32_t epoch, TbTerm k0) {
-    TbMemo1Slot *e = &m->s[tb_mix32(k0) & m->mask];
+    TbMemo1Slot *e = &m->s[tb_memo1_slot(m, k0)];
     if (e->epoch == epoch && e->k0 == k0) { m->hits++; return e->val; }
     m->misses++;
     return TB_NONE;
 }
 static inline void tb_memo1_put(TbMemo1 *m, uint32_t epoch, TbTerm k0, TbTerm val) {
-    TbMemo1Slot *e = &m->s[tb_mix32(k0) & m->mask];
+    TbMemo1Slot *e = &m->s[tb_memo1_slot(m, k0)];
     e->epoch = epoch; e->k0 = k0; e->val = val;
 }
 TB_FN void tb_memo1_free(TbMemo1 *m) { free(m->s); memset(m, 0, sizeof *m); }
@@ -1416,16 +1521,17 @@ TB_FN void tb_memo2_init(TbMemo2 *m, uint32_t sz) {
     m->mask = sz - 1u;
     m->hits = m->misses = 0u;
 }
+static inline uint32_t tb_memo2_slot(const TbMemo2 *m, TbTerm k0, TbTerm k1) {
+    return tb_mix32(k0 ^ tb_mix32(k1 + UINT32_C(0x9e3779b9))) & m->mask;
+}
 static inline TbTerm tb_memo2_get(TbMemo2 *m, uint32_t epoch, TbTerm k0, TbTerm k1) {
-    uint32_t h = tb_mix32(k0 ^ tb_mix32(k1 + UINT32_C(0x9e3779b9)));
-    TbMemo2Slot *e = &m->s[h & m->mask];
+    TbMemo2Slot *e = &m->s[tb_memo2_slot(m, k0, k1)];
     if (e->epoch == epoch && e->k0 == k0 && e->k1 == k1) { m->hits++; return e->val; }
     m->misses++;
     return TB_NONE;
 }
 static inline void tb_memo2_put(TbMemo2 *m, uint32_t epoch, TbTerm k0, TbTerm k1, TbTerm val) {
-    uint32_t h = tb_mix32(k0 ^ tb_mix32(k1 + UINT32_C(0x9e3779b9)));
-    TbMemo2Slot *e = &m->s[h & m->mask];
+    TbMemo2Slot *e = &m->s[tb_memo2_slot(m, k0, k1)];
     e->epoch = epoch; e->k0 = k0; e->k1 = k1; e->val = val;
 }
 TB_FN void tb_memo2_free(TbMemo2 *m) { free(m->s); memset(m, 0, sizeof *m); }
@@ -1436,16 +1542,17 @@ TB_FN void tb_memo3_init(TbMemo3 *m, uint32_t sz) {
     m->mask = sz - 1u;
     m->hits = m->misses = 0u;
 }
+static inline uint32_t tb_memo3_slot(const TbMemo3 *m, TbTerm k0, TbTerm k1, TbTerm k2) {
+    return tb_mix32(k0 ^ tb_mix32(k1 ^ tb_mix32(k2 + UINT32_C(0x9e3779b9)))) & m->mask;
+}
 static inline TbTerm tb_memo3_get(TbMemo3 *m, uint32_t epoch, TbTerm k0, TbTerm k1, TbTerm k2) {
-    uint32_t h = tb_mix32(k0 ^ tb_mix32(k1 ^ tb_mix32(k2 + UINT32_C(0x9e3779b9))));
-    TbMemo3Slot *e = &m->s[h & m->mask];
+    TbMemo3Slot *e = &m->s[tb_memo3_slot(m, k0, k1, k2)];
     if (e->epoch == epoch && e->k0 == k0 && e->k1 == k1 && e->k2 == k2) { m->hits++; return e->val; }
     m->misses++;
     return TB_NONE;
 }
 static inline void tb_memo3_put(TbMemo3 *m, uint32_t epoch, TbTerm k0, TbTerm k1, TbTerm k2, TbTerm val) {
-    uint32_t h = tb_mix32(k0 ^ tb_mix32(k1 ^ tb_mix32(k2 + UINT32_C(0x9e3779b9))));
-    TbMemo3Slot *e = &m->s[h & m->mask];
+    TbMemo3Slot *e = &m->s[tb_memo3_slot(m, k0, k1, k2)];
     e->epoch = epoch; e->k0 = k0; e->k1 = k1; e->k2 = k2; e->val = val;
 }
 TB_FN void tb_memo3_free(TbMemo3 *m) { free(m->s); memset(m, 0, sizeof *m); }
@@ -1458,16 +1565,17 @@ TB_FN void tb_memo4_init(TbMemo4 *m, uint32_t sz) {
     m->mask = sz - 1u;
     m->hits = m->misses = 0u;
 }
+static inline uint32_t tb_memo4_slot(const TbMemo4 *m, TbTerm k0, TbTerm k1, TbTerm k2, TbTerm k3) {
+    return tb_mix32(k0 ^ tb_mix32(k1 ^ tb_mix32(k2 ^ tb_mix32(k3 + UINT32_C(0x9e3779b9))))) & m->mask;
+}
 static inline TbTerm tb_memo4_get(TbMemo4 *m, uint32_t epoch, TbTerm k0, TbTerm k1, TbTerm k2, TbTerm k3) {
-    uint32_t h = tb_mix32(k0 ^ tb_mix32(k1 ^ tb_mix32(k2 ^ tb_mix32(k3 + UINT32_C(0x9e3779b9)))));
-    TbMemo4Slot *e = &m->s[h & m->mask];
+    TbMemo4Slot *e = &m->s[tb_memo4_slot(m, k0, k1, k2, k3)];
     if (e->epoch == epoch && e->k0 == k0 && e->k1 == k1 && e->k2 == k2 && e->k3 == k3) { m->hits++; return e->val; }
     m->misses++;
     return TB_NONE;
 }
 static inline void tb_memo4_put(TbMemo4 *m, uint32_t epoch, TbTerm k0, TbTerm k1, TbTerm k2, TbTerm k3, TbTerm val) {
-    uint32_t h = tb_mix32(k0 ^ tb_mix32(k1 ^ tb_mix32(k2 ^ tb_mix32(k3 + UINT32_C(0x9e3779b9)))));
-    TbMemo4Slot *e = &m->s[h & m->mask];
+    TbMemo4Slot *e = &m->s[tb_memo4_slot(m, k0, k1, k2, k3)];
     e->epoch = epoch; e->k0 = k0; e->k1 = k1; e->k2 = k2; e->k3 = k3; e->val = val;
 }
 TB_FN void tb_memo4_free(TbMemo4 *m) { free(m->s); memset(m, 0, sizeof *m); }
@@ -1481,6 +1589,12 @@ static inline bool tb_work_tick(TbStore *S) {
     if (S->work_used != UINT64_MAX) ++S->work_used;
     S->exhausted = true;
     return false;
+}
+
+/* A single-charge call will take its own tick after admission. */
+static inline bool tb_work_can_enter(TbStore *S) {
+    if (!S->work_limit || S->work_used < S->work_limit) return true;
+    return tb_work_tick(S);
 }
 
 /* A private request table belongs to one relational call and one store snapshot.
@@ -1674,44 +1788,551 @@ typedef struct {
     size_t local_count;
     TbCallIterator *iterators;
     size_t iterator_count;
+    TbTerm remaining_members;
+    TbTerm *inputs;
+    size_t input_capacity;
+    TbTerm context, result;
+    uint32_t mode;
+    bool entered;
 } TbCallFrame;
-
-/* Initialize to zero. The session owns the original store, program and
- * captured host reads until it frees the run. The caller supplies work
- * to the store clock before each advance. */
-typedef struct {
-    TbCallTable table;
-    TbCallEntry *root;
-    const TbStore *owner;
-    TbCallFrame frame;
-} TbCallRun;
 
 typedef enum {
     TB_CALL_RUN_INVALID,
     TB_CALL_RUN_PENDING,
     TB_CALL_RUN_DONE,
+    TB_CALL_RUN_STALE,
+    TB_CALL_RUN_UNAVAILABLE,
+    TB_CALL_RUN_STORAGE,
 } TbCallRunStatus;
 
-static inline void tb_call_frame_save(TbCallFrame *frame, unsigned rule, unsigned stage,
-                                      const TbTerm *locals, size_t count) {
+typedef bool (*TbCallReadVersions)(const void *, uint32_t, uint64_t[2]);
+
+typedef struct {
+    const void *context;
+    TbCallReadVersions versions;
+    uint32_t count;
+} TbCallSources;
+
+typedef struct {
+    uint64_t versions[2];
+    bool captured, used;
+} TbCallRead;
+
+/* Initialize to zero. The session owns the original store, program and
+ * captured host reads until it frees the run. A root shares the input
+ * cut of any earlier roots in the table. */
+typedef struct {
+    TbCallTable table;
+    TbCallEntry *root;
+    const TbStore *owner;
+    TbCallFrame frame;
+    TbCallFrame *children;
+    size_t call_depth, child_capacity;
+    TbCallSources sources;
+    TbCallRead *reads;
+    TbCallRunStatus failure;
+    bool borrowed_reads;
+} TbCallRun;
+
+static inline bool tb_call_source_versions(TbCallSources sources, uint32_t source,
+                                           uint64_t versions[2]) {
+    return sources.versions(sources.context, source, versions) &&
+        versions[0] != UINT64_MAX && versions[1] != UINT64_MAX;
+}
+
+static inline TbCallRunStatus tb_read_check(TbCallSources sources, uint32_t source, const TbCallRead *saved,
+                                           uint64_t current[2]) {
+    if (!saved->captured || !tb_call_source_versions(sources, source, current)) return TB_CALL_RUN_UNAVAILABLE;
+    if (saved->versions[0] != current[0] || saved->versions[1] != current[1]) return TB_CALL_RUN_STALE;
+    return TB_CALL_RUN_DONE;
+}
+
+static inline bool tb_call_run_check_read(TbCallRun *run, uint32_t source) {
+    uint64_t current[2];
+    TbCallRunStatus result = tb_read_check(run->sources, source, &run->reads[source], current);
+    if (result == TB_CALL_RUN_DONE) return true;
+    run->failure = result;
+    return false;
+}
+
+static inline bool tb_call_run_current(TbCallRun *run) {
+    if (run->failure) return false;
+    for (uint32_t i = 0; i < run->sources.count; ++i)
+        if (run->reads[i].used && !tb_call_run_check_read(run, i)) return false;
+    return true;
+}
+
+/* A subsidiary table can keep its own scheduler while reading the outer
+ * invocation's cut. Its observed sources then stay used after it closes.
+ * The outer invocation owns the array until every subsidiary is freed. */
+static inline TbCallRunStatus tb_call_run_borrow_reads(TbCallRun *child, TbCallRun *parent) {
+    if (child->owner || !parent->owner) return TB_CALL_RUN_INVALID;
+    if (!tb_call_run_current(parent)) return parent->failure;
+    child->owner = parent->owner;
+    child->sources = parent->sources;
+    child->reads = parent->reads;
+    child->borrowed_reads = true;
+    return TB_CALL_RUN_DONE;
+}
+
+/* First use must agree with the original cut. At the ends of each advance
+ * the driver validates all sources already used, including failed reads. */
+static inline bool tb_call_run_use_read(TbCallRun *run, uint32_t source) {
+    if (run->reads[source].used) return true;
+    run->reads[source].used = true;
+    return tb_call_run_check_read(run, source);
+}
+
+/* A synchronous admission retains its entry cut and the sources used to
+ * select the firing. It remains usable as a receipt after the commit moves
+ * destination versions forward. Start with a zeroed receipt. */
+typedef struct {
+    TbCallRead entry;
+    uint64_t checked[2];
+    bool available;
+} TbReadCutSource;
+
+typedef enum { TB_READ_GET, TB_READ_ABSENT, TB_READ_TAKE } TbMapReadKind;
+
+typedef struct {
+    uint32_t source;
+    TbTerm key;
+    TbMapLookup result;
+    TbMapReadKind kind;
+    size_t write_prefix;
+} TbMapRead;
+
+typedef struct TbMapReads TbMapReads;
+
+typedef struct {
+    bool shared;
+    union {
+        TbMapRead read;
+        TbMapReads *child;
+    };
+} TbMapReadEvent;
+
+/* A finished call shares its ordered observations with callers and memo
+ * slots. Only an unpublished observation list grows. */
+struct TbMapReads {
+    size_t refs, len, cap;
+    TbMapReads *retired_next;
+    TbMapReadEvent events[];
+};
+
+static inline void tb_map_reads_drop(TbMapReads *reads) {
+    if (!reads || --reads->refs) return;
+    reads->retired_next = NULL;
+    while (reads) {
+        TbMapReads *next = reads->retired_next;
+        for (size_t i = 0; i < reads->len; ++i) {
+            const TbMapReadEvent *event = &reads->events[i];
+            if (!event->shared || --event->child->refs) continue;
+            event->child->retired_next = next;
+            next = event->child;
+        }
+        free(reads);
+        reads = next;
+    }
+}
+
+static inline void tb_map_reads_push(TbMapReads **sink, TbMapReadEvent event) {
+    TbMapReads *reads = *sink;
+    if (reads && reads->refs != 1) tb_fail_msg("cannot extend shared map observations");
+    if (!reads || reads->len == reads->cap) {
+        size_t prior = reads ? reads->cap : 0;
+        if (prior > (SIZE_MAX - sizeof(*reads)) / sizeof(event) / 2) tb_oom();
+        size_t capacity = prior ? prior * 2 : 4;
+        reads = realloc(reads, sizeof(*reads) + capacity * sizeof(event));
+        if (!reads) tb_oom();
+        if (!prior) *reads = (TbMapReads){.refs = 1};
+        reads->cap = capacity;
+        *sink = reads;
+    }
+    reads->events[reads->len++] = event;
+}
+
+static inline void tb_map_reads_share(TbMapReads **sink, TbMapReads *reads) {
+    if (!sink || !reads) return;
+    ++reads->refs;
+    tb_map_reads_push(sink, (TbMapReadEvent){.shared = true, .child = reads});
+}
+
+static inline void tb_map_reads_save(TbMapReads **slot, TbMapReads *reads) {
+    if (reads) ++reads->refs;
+    tb_map_reads_drop(*slot);
+    *slot = reads;
+}
+
+static inline TbMapReads **tb_map_reads_slots(size_t count) {
+    TbMapReads **slots = calloc(count, sizeof(*slots));
+    if (!slots) tb_oom();
+    return slots;
+}
+
+static inline void tb_map_reads_free_slots(TbMapReads **slots, size_t count) {
+    for (size_t i = 0; i < count; ++i) tb_map_reads_drop(slots[i]);
+    free(slots);
+}
+
+typedef enum {
+    TB_WRITE_PUT, TB_WRITE_REPLACE, TB_WRITE_TAKE, TB_WRITE_REL_ADD,
+    TB_WRITE_STATE, TB_WRITE_SET_ADD, TB_WRITE_EPOCH, TB_WRITE_PROJECTED
+} TbWriteKind;
+
+typedef struct {
+    TbWriteKind kind;
+    uint32_t source;
+    union {
+        TbMap *map;
+        TbRelMap *rel;
+        TbTerm *state;
+        TbSet *set;
+        uint32_t *epoch;
+        const char *predicate;
+    } dst;
+    TbTerm key, value;
+    uint64_t *revision;
+} TbWrite;
+
+typedef struct {
+    TbRelMap *source;
+    TbRelMap added;
+} TbRelOverlay;
+
+enum { TB_CUT_INLINE_SOURCES = 16, TB_CUT_INLINE_WRITES = 8 };
+
+typedef struct {
+    TbCallSources sources;
+    TbReadCutSource *reads;
+    uint32_t *used;   /* source addresses in order of first observation */
+    uint32_t nused;
+    TbCallRunStatus failure;
+    bool sealed;
+    bool preparing;
+    bool committed;
+    bool retain_firing;
+    bool retain_strategy;
+    bool defer_publication;
+    bool prepared;
+    uint64_t generation;
+    const char *rule, *command;
+    TbTerm arguments;
+    TbTerm strategy_receipts;
+    TbMapReads *map_reads;
+    TbWrite *writes;
+    size_t nwrites, write_cap, noperations;
+    TbRelOverlay *relations;
+    size_t nrelations, relation_cap;
+    TbReadCutSource inline_reads[TB_CUT_INLINE_SOURCES];
+    uint32_t inline_used[TB_CUT_INLINE_SOURCES];
+    TbWrite inline_writes[TB_CUT_INLINE_WRITES];
+} TbReadCut;
+
+static inline bool tb_read_cut_retains_strategy(const TbReadCut *cut) {
+    return cut && (cut->retain_firing || cut->retain_strategy);
+}
+
+typedef enum {
+    TB_ADMISSION_ADMITTED,
+    TB_ADMISSION_REFUSED,
+    TB_ADMISSION_EXHAUSTED,
+    TB_ADMISSION_STALE,
+    TB_ADMISSION_UNAVAILABLE,
+    TB_ADMISSION_PREPARED,
+} TbAdmissionStatus;
+
+static inline bool tb_read_cut_start(TbReadCut *cut, TbCallSources sources) {
+    if (!cut || cut->sources.context || cut->reads || cut->used || !sources.context || (sources.count && !sources.versions))
+        return false;
+    cut->sources = sources;
+    if (sources.count) {
+        if (sources.count <= TB_CUT_INLINE_SOURCES) {
+            cut->reads = cut->inline_reads;
+            cut->used = cut->inline_used;
+        } else {
+            cut->reads = calloc(sources.count, sizeof(*cut->reads));
+            cut->used = calloc(sources.count, sizeof(*cut->used));
+            if (!cut->reads || !cut->used) tb_oom();
+        }
+        for (uint32_t i = 0; i < sources.count; ++i) {
+            TbCallRead *entry = &cut->reads[i].entry;
+            entry->captured = tb_call_source_versions(sources, i, entry->versions);
+        }
+    }
+    cut->writes = cut->inline_writes;
+    cut->write_cap = TB_CUT_INLINE_WRITES;
+    return true;
+}
+
+static inline void tb_read_cut_free(TbReadCut *cut) {
+    if (cut->reads != cut->inline_reads) free(cut->reads);
+    if (cut->used != cut->inline_used) free(cut->used);
+    if (cut->writes != cut->inline_writes) free(cut->writes);
+    for (size_t i = 0; i < cut->nrelations; ++i) tb_relmap_free(&cut->relations[i].added);
+    free(cut->relations);
+    tb_map_reads_drop(cut->map_reads);
+    *cut = (TbReadCut){0};
+}
+
+static inline bool tb_read_cut_check(TbReadCut *cut, uint32_t source) {
+    TbReadCutSource *saved = &cut->reads[source];
+    TbCallRunStatus checked = tb_read_check(cut->sources, source, &saved->entry, saved->checked);
+    saved->available = checked != TB_CALL_RUN_UNAVAILABLE;
+    if (checked == TB_CALL_RUN_DONE) return true;
+    cut->failure = checked;
+    return false;
+}
+
+static inline bool tb_read_cut_recheck(TbReadCut *cut) {
+    for (uint32_t i = 0; i < cut->nused; ++i)
+        if (!tb_read_cut_check(cut, cut->used[i])) return false;
+    return true;
+}
+
+static inline bool tb_read_cut_use(TbReadCut *cut, uint32_t source) {
+    if (!cut) return true;
+    if (cut->failure || cut->sealed) return false;
+    if (source < cut->sources.count) {
+        TbReadCutSource *saved = &cut->reads[source];
+        if (saved->entry.used) return true;
+        saved->entry.used = true;
+        cut->used[cut->nused++] = source;
+        return tb_read_cut_check(cut, source);
+    } else cut->failure = TB_CALL_RUN_UNAVAILABLE;
+    return false;
+}
+
+static inline bool tb_read_cut_seal(TbReadCut *cut) {
+    if (!cut) return true;
+    if (cut->preparing) {
+        if (!cut->failure) cut->failure = TB_CALL_RUN_UNAVAILABLE;
+        return false;
+    }
+    if (!cut->sealed && !cut->failure) (void)tb_read_cut_recheck(cut);
+    cut->sealed = true;
+    return !cut->failure;
+}
+
+static inline bool tb_read_cut_allows_effect(TbReadCut *cut, bool derived) {
+    if (!cut) return true;
+    if (derived && cut->preparing && !cut->failure && !cut->sealed) return true;
+    if (!cut->failure && !cut->sealed) cut->failure = TB_CALL_RUN_UNAVAILABLE;
+    return false;
+}
+
+static inline void tb_write_apply(TbWrite write) {
+    switch (write.kind) {
+    case TB_WRITE_PUT: tb_map_put(write.dst.map, write.key, write.value); break;
+    case TB_WRITE_REPLACE: tb_map_replace(write.dst.map, write.key, write.value); break;
+    case TB_WRITE_TAKE: tb_map_del(write.dst.map, write.key); break;
+    case TB_WRITE_REL_ADD: tb_relmap_add(write.dst.rel, write.key, write.value); break;
+    case TB_WRITE_STATE:
+        *write.dst.state = write.value;
+        tb_revision_advance(write.revision);
+        break;
+    case TB_WRITE_SET_ADD: tb_set_add(write.dst.set, write.value); break;
+    case TB_WRITE_EPOCH:
+        if (++*write.dst.epoch == 0u) *write.dst.epoch = 1u;
+        break;
+    case TB_WRITE_PROJECTED: break;
+    }
+}
+
+static inline size_t tb_write_capacity(size_t capacity, size_t item_size) {
+    if (capacity > (SIZE_MAX / item_size) / 2) tb_oom();
+    return capacity ? capacity * 2 : 8;
+}
+
+static inline TbRelMap *tb_read_cut_relation(TbReadCut *cut, TbRelMap *source, bool create) {
+    for (size_t i = 0; i < cut->nrelations; ++i)
+        if (cut->relations[i].source == source) return &cut->relations[i].added;
+    if (!create) return NULL;
+    if (cut->nrelations == cut->relation_cap) {
+        cut->relation_cap = tb_write_capacity(cut->relation_cap, sizeof(*cut->relations));
+        cut->relations = realloc(cut->relations, cut->relation_cap * sizeof(*cut->relations));
+        if (!cut->relations) tb_oom();
+    }
+    TbRelOverlay *entry = &cut->relations[cut->nrelations++];
+    *entry = (TbRelOverlay){.source = source};
+    return &entry->added;
+}
+
+static inline void tb_read_cut_index_write(TbReadCut *cut, TbWrite write) {
+    if (write.kind == TB_WRITE_REL_ADD)
+        tb_relmap_add(tb_read_cut_relation(cut, write.dst.rel, true), write.key, write.value);
+}
+
+/* Prepare effects in authored order. Preparers may read their earlier
+ * writes, but the live store changes only after the cut has sealed. */
+static inline void tb_read_cut_write(TbReadCut *cut, TbWrite write) {
+    if (!cut) { tb_write_apply(write); return; }
+    if (!tb_read_cut_allows_effect(cut, true)) return;
+    if (cut->nwrites == cut->write_cap) {
+        cut->write_cap = tb_write_capacity(cut->write_cap, sizeof(*cut->writes));
+        if (cut->writes == cut->inline_writes) {
+            cut->writes = malloc(cut->write_cap * sizeof(*cut->writes));
+            if (!cut->writes) tb_oom();
+            memcpy(cut->writes, cut->inline_writes, sizeof cut->inline_writes);
+            for (size_t i = 0; i < cut->nwrites; ++i) tb_read_cut_index_write(cut, cut->writes[i]);
+        } else cut->writes = realloc(cut->writes, cut->write_cap * sizeof(*cut->writes));
+        if (!cut->writes) tb_oom();
+    }
+    cut->writes[cut->nwrites++] = write;
+    if (write.kind != TB_WRITE_PROJECTED) ++cut->noperations;
+    if (cut->writes != cut->inline_writes) tb_read_cut_index_write(cut, write);
+}
+
+static inline void tb_read_cut_stage(TbReadCut *cut, const TbStore *terms, uint32_t source, TbWrite write) {
+    if (cut) {
+        if (!tb_read_cut_use(cut, source)) return;
+        bool keyed = write.kind == TB_WRITE_PUT || write.kind == TB_WRITE_REPLACE ||
+            write.kind == TB_WRITE_TAKE || write.kind == TB_WRITE_REL_ADD;
+        if ((keyed && !tb_is_closed(terms, write.key)) ||
+            (write.kind != TB_WRITE_TAKE && !tb_is_closed(terms, write.value))) {
+            cut->failure = TB_CALL_RUN_UNAVAILABLE;
+            return;
+        }
+    }
+    write.source = source;
+    tb_read_cut_write(cut, write);
+}
+
+static inline void tb_read_cut_project(TbReadCut *cut, TbStore *terms, const char *predicate,
+                                       uint8_t count, const TbTerm *fields) {
+    if (!cut || !cut->retain_firing) return;
+    if (!tb_read_cut_allows_effect(cut, true)) return;
+    TbTerm args = tb_pack_results(terms, count, fields);
+    if (!tb_is_closed(terms, args)) { cut->failure = TB_CALL_RUN_UNAVAILABLE; return; }
+    tb_read_cut_write(cut, (TbWrite){.kind = TB_WRITE_PROJECTED, .source = UINT32_MAX,
+        .dst.predicate = predicate, .value = args});
+}
+
+static inline TbMapLookup tb_read_cut_map_lookup(const TbReadCut *cut, const TbMap *map, TbTerm key) {
+    if (cut && cut->preparing)
+        for (size_t i = cut->nwrites; i > 0; --i) {
+            TbWrite write = cut->writes[i - 1];
+            if ((write.kind == TB_WRITE_PUT || write.kind == TB_WRITE_REPLACE || write.kind == TB_WRITE_TAKE) &&
+                write.dst.map == map && write.key == key)
+                return write.kind == TB_WRITE_TAKE ? (TbMapLookup){0} : (TbMapLookup){write.value, true};
+        }
+    return tb_map_lookup(map, key);
+}
+
+static inline TbTerm tb_read_cut_map_get(const TbReadCut *cut, const TbMap *map, TbTerm key) {
+    return tb_read_cut_map_lookup(cut, map, key).value;
+}
+
+static inline TbTerm tb_read_cut_map_observe(const TbReadCut *cut, TbMapReads **sink,
+                                             uint32_t source, TbMapReadKind kind, const TbMap *map, TbTerm key) {
+    if (!sink) return tb_read_cut_map_get(cut, map, key);
+    TbMapLookup result = tb_read_cut_map_lookup(cut, map, key);
+    size_t prefix = cut && cut->preparing ? cut->noperations : 0;
+    tb_map_reads_push(sink, (TbMapReadEvent){.read = {source, key, result, kind, prefix}});
+    return result.value;
+}
+
+static inline bool tb_read_cut_set_has(const TbReadCut *cut, const TbSet *set, TbTerm item) {
+    if (cut && cut->preparing)
+        for (size_t i = 0; i < cut->nwrites; ++i)
+            if (cut->writes[i].kind == TB_WRITE_SET_ADD && cut->writes[i].dst.set == set && cut->writes[i].value == item)
+                return true;
+    return tb_set_has(set, item);
+}
+
+static inline void tb_read_cut_rel_union(TbReadCut *cut, const TbStore *terms, uint32_t source,
+                                         TbRelMap *map, TbTerm dst, TbTerm src) {
+    if (!cut) { tb_relmap_union(map, dst, src); return; }
+    if (!tb_read_cut_allows_effect(cut, true) || dst == src) return;
+    if (!tb_read_cut_use(cut, source)) return;
+    if (!tb_is_closed(terms, dst) || !tb_is_closed(terms, src)) { cut->failure = TB_CALL_RUN_UNAVAILABLE; return; }
+    const TbList *old = tb_relmap_get(map, src);
+    size_t before = cut->nwrites;
+    bool scan_inline = cut->writes == cut->inline_writes;
+    TbRelMap *overlay = tb_read_cut_relation(cut, map, false);
+    const TbList *added = overlay ? tb_relmap_get(overlay, src) : NULL;
+    /* A different destination can move a relation's directory. The
+     * source's item vector still belongs to the source key. */
+    const TbTerm *pending = added ? added->items : NULL;
+    uint32_t count = added ? added->len : 0;
+    TbWrite copy = {.kind = TB_WRITE_REL_ADD, .source = source, .dst.rel = map, .key = dst};
+    for (uint32_t i = 0; old && i < old->len; ++i) {
+        copy.value = old->items[i];
+        tb_read_cut_write(cut, copy);
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        copy.value = pending[i];
+        tb_read_cut_write(cut, copy);
+    }
+    if (scan_inline)
+        for (size_t i = 0; i < before; ++i) {
+            TbWrite prior = cut->writes[i];
+            if (prior.kind != TB_WRITE_REL_ADD || prior.dst.rel != map || prior.key != src) continue;
+            copy.value = prior.value;
+            tb_read_cut_write(cut, copy);
+        }
+}
+
+static inline void tb_read_cut_apply(TbReadCut *cut) {
+    cut->committed = true;
+    for (size_t i = 0; i < cut->nwrites; ++i) tb_write_apply(cut->writes[i]);
+}
+
+static inline void tb_read_cut_commit(TbReadCut *cut) {
+    if (!cut || cut->defer_publication || cut->failure || cut->preparing || !cut->sealed || cut->committed) return;
+    tb_read_cut_apply(cut);
+}
+
+static inline bool tb_read_cut_finish(TbReadCut *cut) {
+    if (!cut) return true;
+    if (!tb_read_cut_seal(cut)) return false;
+    if (cut->defer_publication) cut->prepared = true;
+    else tb_read_cut_commit(cut);
+    return true;
+}
+
+/* A reviewer borrows the prepared firing from its live owner. Publication
+ * checks the owner lifetime before touching any prepared references, then
+ * checks all the observed sources under the caller's store-access lock. */
+static inline TbAdmissionStatus tb_read_cut_publish(TbReadCut *cut, TbCallSources owner, uint64_t generation) {
+    if (!cut || !cut->prepared || !cut->sealed || cut->committed ||
+        cut->sources.context != owner.context || cut->sources.versions != owner.versions || cut->sources.count != owner.count)
+        return TB_ADMISSION_UNAVAILABLE;
+    if (!generation || cut->generation != generation) return TB_ADMISSION_STALE;
+    if (cut->failure || !tb_read_cut_recheck(cut))
+        return cut->failure == TB_CALL_RUN_STALE ? TB_ADMISSION_STALE : TB_ADMISSION_UNAVAILABLE;
+    tb_read_cut_apply(cut);
+    return TB_ADMISSION_ADMITTED;
+}
+
+static inline bool tb_call_frame_try_save(TbCallFrame *frame, unsigned rule, unsigned stage,
+                                          const TbTerm *locals, size_t count) {
     if (frame->local_count < count) {
-        if (count > SIZE_MAX / sizeof *locals) tb_oom();
-        frame->locals = realloc(frame->locals, count * sizeof *locals);
-        if (!frame->locals) tb_oom();
+        if (count > SIZE_MAX / sizeof *locals) return false;
+        TbTerm *copy = realloc(frame->locals, count * sizeof *locals);
+        if (!copy) return false;
+        frame->locals = copy;
         frame->local_count = count;
     }
     if (count) memcpy(frame->locals, locals, count * sizeof *locals);
     frame->rule = rule;
     frame->stage = stage;
+    return true;
 }
 
-static inline void tb_call_frame_open_iterator(TbCallFrame *frame, size_t level,
-                                               const TbCallEntry *source) {
+static inline void tb_call_frame_save(TbCallFrame *frame, unsigned rule, unsigned stage,
+                                      const TbTerm *locals, size_t count) {
+    if (!tb_call_frame_try_save(frame, rule, stage, locals, count)) tb_oom();
+}
+
+static inline bool tb_call_frame_try_open_iterator(TbCallFrame *frame, size_t level,
+                                                  const TbCallEntry *source) {
     if (frame->iterator_count <= level) {
-        if (level >= SIZE_MAX / sizeof *frame->iterators) tb_oom();
+        if (level >= SIZE_MAX / sizeof *frame->iterators) return false;
         size_t count = level + 1u;
-        frame->iterators = realloc(frame->iterators, count * sizeof *frame->iterators);
-        if (!frame->iterators) tb_oom();
+        TbCallIterator *iterators = realloc(frame->iterators, count * sizeof *iterators);
+        if (!iterators) return false;
+        frame->iterators = iterators;
         memset(&frame->iterators[frame->iterator_count], 0,
                (count - frame->iterator_count) * sizeof *frame->iterators);
         frame->iterator_count = count;
@@ -1719,30 +2340,123 @@ static inline void tb_call_frame_open_iterator(TbCallFrame *frame, size_t level,
     /* Entries stay in place. The answer vector may move or grow, so a
      * reader keeps its ceiling and fetches each answer from the entry. */
     frame->iterators[level] = (TbCallIterator){source, 0u, source->answers.len};
+    return true;
+}
+
+static inline void tb_call_frame_open_iterator(TbCallFrame *frame, size_t level,
+                                               const TbCallEntry *source) {
+    if (!tb_call_frame_try_open_iterator(frame, level, source)) tb_oom();
+}
+
+static inline TbCallFrame *tb_call_run_frame(TbCallRun *run) {
+    return run->call_depth ? &run->children[run->call_depth - 1u] : &run->frame;
+}
+
+/* The caller saves its return stage before pushing. Its scratch storage
+ * may move with the child array, so execution reacquires the active frame. */
+static inline void tb_call_run_push(TbCallRun *run, uint32_t mode, size_t arity,
+                                    const TbTerm *inputs, TbTerm context) {
+    if (run->call_depth == run->child_capacity) {
+        size_t old_capacity = run->child_capacity;
+        if (old_capacity > SIZE_MAX / 2u / sizeof(*run->children)) goto unavailable;
+        size_t capacity = old_capacity ? 2u * old_capacity : 4u;
+        TbCallFrame *children = realloc(run->children, capacity * sizeof(*children));
+        if (!children) goto unavailable;
+        memset(children + old_capacity, 0, (capacity - old_capacity) * sizeof(*children));
+        run->children = children;
+        run->child_capacity = capacity;
+    }
+    TbCallFrame *child = &run->children[run->call_depth];
+    if (child->input_capacity < arity) {
+        if (arity > SIZE_MAX / sizeof(*child->inputs)) goto unavailable;
+        TbTerm *copy = realloc(child->inputs, arity * sizeof(*copy));
+        if (!copy) goto unavailable;
+        child->inputs = copy;
+        child->input_capacity = arity;
+    }
+    if (arity) memcpy(child->inputs, inputs, arity * sizeof(*inputs));
+    child->mode = mode;
+    child->context = context;
+    child->stage = 0u;
+    child->entered = false;
+    ++run->call_depth;
+    return;
+unavailable:
+    run->failure = TB_CALL_RUN_STORAGE;
+}
+
+static inline void tb_call_run_return(TbCallRun *run, TbTerm result) {
+    if (!run->call_depth) abort();
+    --run->call_depth;
+    tb_call_run_frame(run)->result = result;
 }
 
 /* A caller registers roots only between invocations. Starting a new root
  * can reuse the previous roots' settled private answers in the same store. */
 static inline bool tb_call_run_start(TbCallRun *run, const TbStore *owner,
                                      uint32_t mode, uint32_t arity,
-                                     const TbTerm *inputs, TbTerm context) {
-    if (run->table.active || run->table.first || (run->owner && run->owner != owner))
+                                     const TbTerm *inputs, TbTerm context, TbCallSources sources) {
+    if (run->call_depth || run->table.active || run->table.first || (sources.count && !sources.versions))
         return false;
-    run->owner = owner;
+    if (run->owner) {
+        if (run->owner != owner || run->sources.context != sources.context ||
+            run->sources.versions != sources.versions || run->sources.count != sources.count ||
+            !tb_call_run_current(run))
+            return false;
+    } else {
+        if (sources.count) {
+            run->reads = calloc(sources.count, sizeof(*run->reads));
+            if (!run->reads) tb_oom();
+            for (uint32_t i = 0; i < sources.count; ++i)
+                run->reads[i].captured = tb_call_source_versions(sources, i, run->reads[i].versions);
+        }
+        run->sources = sources;
+        run->owner = owner;
+    }
     run->root = tb_call_request(&run->table, mode, arity, inputs, context);
     return true;
 }
 
-/* The returned vector owns a copy. Until quiescence it is still possible
- * for a producer to wake this root. */
-static inline TbList tb_call_run_answers(const TbCallRun *run) {
-    return run->root && !run->table.active && !run->table.first
-        ? tb_list_copy(&run->root->answers) : (TbList){0};
+static inline TbCallRunStatus tb_call_run_ready(TbCallRun *run) {
+    if (run->failure) return run->failure;
+    if (!run->root) return TB_CALL_RUN_INVALID;
+    if (!tb_call_run_current(run)) return run->failure;
+    if (run->call_depth || run->table.active || run->table.first) return TB_CALL_RUN_PENDING;
+    return TB_CALL_RUN_DONE;
+}
+
+/* Revalidate the sources at delivery. The caller owns the returned
+ * vector, and checks its own authority at any later publication. */
+static inline TbCallRunStatus tb_call_run_readback(TbCallRun *run, TbList *answers) {
+    TbCallRunStatus status = tb_call_run_ready(run);
+    *answers = status == TB_CALL_RUN_DONE ? tb_list_copy(&run->root->answers) : (TbList){0};
+    return status;
+}
+
+/* Deliver an independent query and retire its table. Subsequent queries
+ * still belong to the same entry cut, including earlier used sources. */
+static inline TbCallRunStatus tb_call_run_take_answers(TbCallRun *run, TbList *answers) {
+    *answers = (TbList){0};
+    TbCallRunStatus status = tb_call_run_ready(run);
+    if (status != TB_CALL_RUN_DONE) return status;
+    *answers = tb_call_finish(&run->table, run->root);
+    run->table = (TbCallTable){0};
+    run->root = NULL;
+    return status;
+}
+
+static inline void tb_call_frame_free(TbCallFrame *frame) {
+    free(frame->iterators);
+    free(frame->locals);
+    free(frame->inputs);
 }
 
 static inline void tb_call_run_free(TbCallRun *run) {
-    free(run->frame.iterators);
-    free(run->frame.locals);
+    if (!run->borrowed_reads) free(run->reads);
+    tb_call_frame_free(&run->frame);
+    for (size_t i = 0; i < run->child_capacity; ++i)
+        tb_call_frame_free(&run->children[i]);
+    free(run->children);
     (void)tb_call_finish(&run->table, NULL);
     *run = (TbCallRun){0};
 }
@@ -1799,15 +2513,21 @@ TB_FN TbTerm tb_context_insert(TbStore *store, TbTerm context, TbTerm atom) {
     return tb_mk2(store, TB_SCOPE_CELL, first, rest);
 }
 
-static inline bool tb_context_with(TbStore *store, TbTerm *context, uint32_t family, uint32_t mode,
-                                   size_t count, const TbTerm *inputs, TbTerm result) {
+static inline bool tb_context_with_atom(TbStore *store, TbTerm *context, uint32_t family, uint32_t mode,
+                                        size_t count, const TbTerm *inputs, TbTerm result, TbTerm *captured) {
     if (result == TB_NONE) return false;
     for (size_t i = 0; i < count; ++i) if (inputs[i] == TB_NONE) return false;
     TbTerm key = tb_context_key(store, count, inputs);
     const TbTerm fields[] = {TB_INT(family), TB_INT(mode), key, result};
     TbTerm atom = tb_intern(store, TB_SCOPE_ATOM, 4, 0, 0, fields);
     *context = tb_context_insert(store, *context, atom);
+    if (captured) *captured = atom;
     return true;
+}
+
+static inline bool tb_context_with(TbStore *store, TbTerm *context, uint32_t family, uint32_t mode,
+                                   size_t count, const TbTerm *inputs, TbTerm result) {
+    return tb_context_with_atom(store, context, family, mode, count, inputs, result, NULL);
 }
 
 static inline bool tb_context_family(const TbStore *store, TbTerm atom,

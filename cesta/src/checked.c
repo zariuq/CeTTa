@@ -53,7 +53,8 @@ typedef struct {
     CkType result; int from;
     const CeAtom *site, *body;
     CeText obligation, origin, owner_allocate, owner_release;
-    bool foreign, imported;
+    bool foreign, imported, used, calls_foreign;
+    bool *callees;
 } CkFunction;
 
 typedef struct { size_t byte, offset, presumed; } CkMark;
@@ -660,10 +661,17 @@ static bool call(CkBody *b, const CeAtom *a, CkExpression *out, int *borrow_sour
     Checked *m = b->module;
     if (!form(a,"call") || a->len < 2 || a->items[1]->kind != CE_ATOM_SYMBOL)
         return bad(m,a,"expected a function call");
-    CkFunction *f = NULL;
+    CkFunction *f = NULL; size_t callee_index = 0;
     for (size_t i = 0; i < m->nfunctions; ++i)
-        if (ce_equal(a->items[1]->text,m->functions[i].name)) f = &m->functions[i];
+        if (ce_equal(a->items[1]->text,m->functions[i].name)) { f = &m->functions[i]; callee_index = i; }
     if (!f) return bad(m,a->items[1],"unknown checked function");
+    f->used = true;
+    if (f->foreign || f->imported) b->function->calls_foreign = true;
+    if (!b->function->callees) {
+        b->function->callees = ce_alloc(m->arena,(m->nfunctions ? m->nfunctions : 1)*sizeof(*b->function->callees));
+        memset(b->function->callees,0,(m->nfunctions ? m->nfunctions : 1)*sizeof(*b->function->callees));
+    }
+    b->function->callees[callee_index] = true;
     if (a->len != f->nparams+2) return bad(m,a,"call argument count disagrees with function signature");
     bool transfers = is_kind(f->result,CK_OWN);
     for (size_t i = 0; i < f->nparams; ++i) transfers |= is_kind(f->params[i].type,CK_OWN);
@@ -1432,12 +1440,82 @@ static bool generate(Checked *m, const CeAtom *doc, bool header, CeNativeOutput 
     out->text = ce_text(m->arena,code,code_length); free(code);
     out->dependencies = m->dependencies; out->ndependencies = m->ndependencies;
     if (!header && prefix >= 0) source_map(m,out,(size_t)prefix);
+    if (!header && out->want_jit) {
+        /* Transitive foreign-call closure across checked functions. */
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (size_t i = 0; i < m->nfunctions; ++i) {
+                CkFunction *f = &m->functions[i];
+                if (!f->callees || f->calls_foreign) continue;
+                for (size_t j = 0; j < m->nfunctions; ++j)
+                    if (f->callees[j] && m->functions[j].calls_foreign) {
+                        f->calls_foreign = true; changed = true; break;
+                    }
+            }
+        }
+        char *jit_buf = NULL; size_t jit_len = 0;
+        FILE *jf = open_memstream(&jit_buf,&jit_len);
+        if (!jf) return bad(m,doc,"cannot allocate checked JIT summary");
+        size_t clines = 0;
+        for (size_t i = 0; i < out->text.len; ++i) clines += out->text.data[i] == '\n';
+        fprintf(jf,"(jit-unit (abi \"checked-%u\") (char-signed 1) (globals 0) (unchecked 0)"
+                   " (pp-lines %zu) (header-inlines 0) (atomics 0 \"\") (thread-locals 0 \"\") (builtins)\n (exports\n",
+                m->word_bits,clines);
+        for (size_t i = 0; i < m->nfunctions; ++i) {
+            CkFunction *f = &m->functions[i];
+            if (f->foreign || f->imported) continue;
+            bool has_alloc = is_kind(f->result,CK_OWN), has_write = is_kind(f->result,CK_WRITE);
+            for (size_t k = 0; k < f->nparams; ++k) {
+                has_alloc |= is_kind(f->params[k].type,CK_OWN);
+                has_write |= is_kind(f->params[k].type,CK_WRITE);
+            }
+            const char *eff = (has_alloc || f->neffects || f->calls_foreign) ? "host-effect" :
+                              has_write ? "borrow-write" : "pure";
+            bool spec = !strcmp(eff,"pure");
+            fprintf(jf,"  (export %.*s_%.*s (effect %s) (specializable %u) (variadic 0) (prototype 1) (globals 0) (foreign-calls %u) (type (checked-fn (",
+                    (int)m->name.len,m->name.data,(int)f->name.len,f->name.data,eff,spec ? 1u : 0u,
+                    f->calls_foreign ? 1u : 0u);
+            for (size_t k = 0; k < f->nparams; ++k) {
+                if (k) fputc(' ',jf);
+                fputs(type_name(f->params[k].type),jf);
+            }
+            fprintf(jf,") %s)))\n",type_name(f->result));
+        }
+        fputs(" )\n (imports\n",jf);
+        if (m->helpers & CK_HELP_FAIL) {
+            fprintf(jf,"  (import %.*s (kind trap) (obligation \"Terminates execution on checked bounds or arithmetic overflow.\"))\n",
+                    (int)m->failure.len,m->failure.data);
+        }
+        if (m->needs_allocation) {
+            fprintf(jf,"  (import %.*s (kind foreign) (obligation \"Allocates an owned checked buffer of the requested byte count.\"))\n",
+                    (int)m->allocate.len,m->allocate.data);
+            fprintf(jf,"  (import %.*s (kind foreign) (obligation \"Releases an owned checked buffer once.\"))\n",
+                    (int)m->release.len,m->release.data);
+        }
+        for (size_t i = 0; i < m->nfunctions; ++i) {
+            CkFunction *f = &m->functions[i];
+            if ((!f->foreign && !f->imported) || !f->used) continue;
+            fprintf(jf,"  (import %.*s (kind foreign) (obligation ",(int)f->native.len,f->native.data);
+            CeAtom text = {.kind=CE_ATOM_TEXT,.text=f->obligation.len ? f->obligation :
+                           ce_cstr(m->arena,"Imported checked module symbol.")};
+            ce_atom_write(&text,jf);
+            fputs("))\n",jf);
+        }
+        fputs(" ))\n",jf);
+        bool ok_j = !ferror(jf);
+        if (fclose(jf)) ok_j = false;
+        if (!ok_j) { free(jit_buf); return bad(m,doc,"cannot finish checked JIT summary"); }
+        out->jit_unit = ce_text(m->arena,(unsigned char *)jit_buf,jit_len);
+        free(jit_buf);
+    }
     return true;
 }
 
 bool ce_checked_text(CeArena *arena, CeText source, const char *identity,
                      bool lines, FILE *plan, CeNativeOutput *out, CeError *error) {
-    *out = (CeNativeOutput){0};
+    bool want_jit = out->want_jit;
+    CeDiagnostic *diag = out->diag;
+    *out = (CeNativeOutput){.want_jit=want_jit,.diag=diag};
     CeAtom *doc;
     if (!ce_atom_read(arena,source,&doc,error)) return false;
     Checked m = {.arena=arena,.error=error,.source=source,.identity=identity,.lines=lines,.plan=plan};
@@ -1536,17 +1614,33 @@ static void contract_module(Checked *m, FILE *file) {
     fputs("}\n",file);
 }
 
+static const char *checked_error_kind(const char *message) {
+    if (!message) return "checked-error";
+    if (strstr(message,"read") || strstr(message,"write") || strstr(message,"borrow") ||
+        strstr(message,"loan") || strstr(message,"alias") || strstr(message,"permission"))
+        return "permission-violation";
+    if (strstr(message,"bound") || strstr(message,"index") || strstr(message,"length") || strstr(message,"range"))
+        return "bounds-error";
+    if (strstr(message,"own") || strstr(message,"release") || strstr(message,"move") || strstr(message,"leak"))
+        return "ownership-error";
+    return "checked-error";
+}
+
 int ce_checked_command(int argc, char **argv) {
-    const char *usage = "usage: cesta checked check|plan|header|contract FILE.cesta [-o OUTPUT]\n";
+    const char *usage = "usage: cesta checked check|plan|header|contract [--json] FILE.cesta [-o OUTPUT]\n";
     if (argc < 4) { fputs(usage,stderr); return 2; }
     bool check = !strcmp(argv[2],"check"), plan = !strcmp(argv[2],"plan"), header = !strcmp(argv[2],"header");
     bool contract = !strcmp(argv[2],"contract");
     if (!check && !plan && !header && !contract) { fputs(usage,stderr); return 2; }
-    const char *path = argv[3], *output = NULL;
-    for (int i = 4; i < argc; ++i) {
-        if (strcmp(argv[i],"-o") || output || i+1 == argc) { fputs(usage,stderr); return 2; }
-        output = argv[++i];
+    const char *path = NULL, *output = NULL;
+    bool json = false;
+    for (int i = 3; i < argc; ++i) {
+        if (!strcmp(argv[i],"--json")) { json = true; continue; }
+        if (!strcmp(argv[i],"-o") && !output && i+1 < argc) { output = argv[++i]; continue; }
+        if (argv[i][0] == '-' || path) { fputs(usage,stderr); return 2; }
+        path = argv[i];
     }
+    if (!path || (json && !check)) { fputs(usage,stderr); return 2; }
     if ((check && output) || (output && ce_same_file(path,output))) {
         fputs("cesta checked: output must differ from the checked source\n",stderr); return 2;
     }
@@ -1564,7 +1658,23 @@ int ce_checked_command(int argc, char **argv) {
         if (ce_same_file(output,(const char *)result.dependencies[i].data))
             ok = ce_error(&error,0,"output would overwrite a checked source dependency");
     if (!ok && !error.message[0]) ce_error(&error,doc ? doc->offset : 0,"malformed checked declaration");
-    if (ok && check) printf("checked: %zu function interfaces admitted\n",m.nfunctions);
+    if (check && json) {
+        fputs("{\"format\":\"cesta.checked.v1\",\"ok\":",stdout);
+        fputs(ok ? "true" : "false",stdout);
+        fputs(",\"file\":",stdout); ce_json_cstr(stdout,path);
+        fprintf(stdout,",\"functions\":%zu,\"diagnostics\":[",ok ? m.nfunctions : 0);
+        if (!ok) {
+            CeDiagnostic d = {0};
+            d.present = true;
+            d.severity = "error";
+            d.kind = checked_error_kind(error.message);
+            snprintf(d.file,sizeof d.file,"%s",path);
+            if (source.data) d.line = ce_source_line(source,error.offset,&d.column);
+            snprintf(d.message,sizeof d.message,"%s",error.message);
+            ce_diagnostic_write_json(stdout,&d);
+        }
+        fputs("]}\n",stdout);
+    } else if (ok && check) printf("checked: %zu function interfaces admitted\n",m.nfunctions);
     else if (ok) {
         CeText text = (plan || contract) ? (CeText){(unsigned char *)record,length} : result.text;
         FILE *file = output ? fopen(output,"wb") : stdout;
@@ -1575,7 +1685,7 @@ int ce_checked_command(int argc, char **argv) {
             if (!ok) ce_error(&error,0,"cannot write checked output");
         }
     }
-    if (!ok) {
+    if (!ok && !(check && json)) {
         CeRouteStyle style = {.color=ce_route_color(STDERR_FILENO,0,NULL)};
         ce_report_error(stderr,path,source,error.offset,error.message,&style);
     }

@@ -1217,7 +1217,8 @@ typedef struct { const char *name, *signature; bool variadic; } Builtin;
 static const Builtin builtins[] = {
     {"__builtin_expect","lll",false}, {"__builtin_dynamic_object_size","zPi",false},
     {"__builtin_frame_address","pu",false}, {"__builtin_return_address","pu",false},
-    {"__builtin_prefetch","vP",true}, {"__builtin_stack_save","p",false}, {"__builtin_stack_restore","vp",false},
+    {"__builtin_prefetch","vP",true}, {"__builtin_stack_address","p",false},
+    {"__builtin_stack_save","p",false}, {"__builtin_stack_restore","vp",false},
     {"__builtin_object_size","zPi",false}, {"__builtin_va_arg_pack_len","i",false},
     {"__builtin___memset_chk","ppizz",false}, {"__builtin___memmove_chk","ppPzz",false},
     {"__builtin___memcpy_chk","ppPzz",false}, {"__builtin___mempcpy_chk","ppPzz",false},

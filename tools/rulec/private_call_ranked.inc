@@ -5,13 +5,16 @@
 typedef struct {
     Observation observation;
     const CettaRankedViewV1 *view;
+    CettaRankedPortLookupV1 port;
     TbMap names, entries;
+    uint8_t *port_slots;
     bool unavailable, wrong_layout, allocation_failed;
 } RankedRead;
 
 typedef struct {
     CettaRankedTermV1 source;
     const Constructor *ctor;
+    const uint8_t *slots;
     size_t base;
     uint32_t binder_sort;
     unsigned next;
@@ -40,6 +43,52 @@ static const Constructor *ranked_constructor(const CettaRankedNodeV1 *node, uint
         result = ctor;
     }
     return result;
+}
+
+/* Cache each reached constructor's bijection. The first byte marks a
+ * completed map, followed by host slots in authored field order. */
+static bool ranked_slots(RankedRead *read, const Constructor *ctor, const uint8_t **slots) {
+    *slots = NULL;
+    if (!read->port || !ctor->arity) return true;
+#if PC_NAMED_PORTS
+    if (!read->port_slots) {
+        read->port_slots = calloc(named_slot_count, sizeof *read->port_slots);
+        if (!read->port_slots) {
+            read->allocation_failed = true;
+            return false;
+        }
+    }
+    uint8_t *mapping = read->port_slots + ctor->port_offset;
+    if (!mapping[0]) {
+        bool seen[UINT8_MAX + 1u] = {0};
+        for (size_t i = 0; i < ctor->arity; ++i) {
+            if (!tb_work_tick(&read->observation.ctx->S)) return false;
+            if (read->view->interrupted && read->view->interrupted(read->view->context)) {
+                read->unavailable = true;
+                return false;
+            }
+            const Field *field = &ctor->fields[i];
+            const char *binder = field->binder_sort == UINT32_MAX ? NULL : source_sorts[field->binder_sort];
+            CettaRankedPortV1 host = {0};
+            if (!read->port(read->view->context, source_sorts[ctor->sort], ctor->source_name,
+                            ctor->ports[i], &host) || host.slot >= ctor->arity || seen[host.slot] ||
+                !host.sort || strcmp(host.sort, source_sorts[field->sort]) ||
+                ((binder == NULL) != (host.binder_sort == NULL)) ||
+                (binder && strcmp(binder, host.binder_sort))) {
+                read->wrong_layout = true;
+                return false;
+            }
+            seen[host.slot] = true;
+            mapping[i + 1] = (uint8_t)host.slot;
+        }
+        mapping[0] = 1u;
+    }
+    *slots = mapping + 1;
+    return true;
+#else
+    read->wrong_layout = true;
+    return false;
+#endif
 }
 
 static TbTerm ranked_bound(TbStore *terms, uint64_t index, const Field *field,
@@ -111,6 +160,8 @@ static TbTerm ranked_object(RankedRead *read, CettaRankedTermV1 source, uint32_t
             const Constructor *ctor = node.label ? ranked_constructor(&node, field->sort) : NULL;
             if (!ctor) goto incompatible;
             if (ctor->arity) {
+                const uint8_t *slots;
+                if (!ranked_slots(read, ctor, &slots)) goto done;
                 if (depth == stack_capacity) {
                     RankedInputFrame *grown = ranked_grow(stack, &stack_capacity, depth + 1, sizeof *stack);
                     if (!grown) goto no_memory;
@@ -122,10 +173,10 @@ static TbTerm ranked_object(RankedRead *read, CettaRankedTermV1 source, uint32_t
                     if (!grown) goto no_memory;
                     children = grown;
                 }
-                stack[depth++] = (RankedInputFrame){source, ctor, used, field->binder_sort, 0};
+                stack[depth++] = (RankedInputFrame){source, ctor, slots, used, field->binder_sort, 0};
                 used += ctor->arity;
                 field = &ctor->fields[0];
-                if (!view->child(view->context, source, 0, &source)) goto incompatible;
+                if (!view->child(view->context, source, slots ? slots[0] : 0, &source)) goto incompatible;
                 continue;
             }
             term = tb_sym_intern(terms, ctor->name);
@@ -147,7 +198,8 @@ static TbTerm ranked_object(RankedRead *read, CettaRankedTermV1 source, uint32_t
             children[parent->base + parent->next++] = term;
             if (parent->next < parent->ctor->arity) {
                 field = &parent->ctor->fields[parent->next];
-                if (!view->child(view->context, parent->source, parent->next, &source))
+                size_t slot = parent->slots ? parent->slots[parent->next] : parent->next;
+                if (!view->child(view->context, parent->source, slot, &source))
                     goto incompatible;
                 break;
             }
@@ -223,9 +275,9 @@ unavailable:
 }
 
 static void ranked_init(RankedRead *read, pc_Ctx *ctx, const CettaRankedViewV1 *view,
-                        uint64_t work) {
+                        CettaRankedPortLookupV1 port, uint64_t work) {
     pc_init(ctx, 64);
-    *read = (RankedRead){.observation = {.ctx = ctx}, .view = view};
+    *read = (RankedRead){.observation = {.ctx = ctx}, .view = view, .port = port};
     ctx->host_ud = &read->observation;
     ctx->rel_closed_miss = closed_miss;
     ctx->rel_natural_before = natural_before;
@@ -234,6 +286,7 @@ static void ranked_init(RankedRead *read, pc_Ctx *ctx, const CettaRankedViewV1 *
 }
 
 static void ranked_free(RankedRead *read) {
+    free(read->port_slots);
     tb_map_free(&read->entries);
     tb_map_free(&read->names);
     observation_free(&read->observation);
@@ -253,7 +306,15 @@ static TbTerm ranked_sort_term(TbStore *terms, uint32_t sort) {
 
 typedef CettaRankedStatusV1 (*RankedResult)(RankedRead *, const TbList *, bool, void *);
 
-static CettaRankedStatusV1 ranked_run(const CettaRankedViewV1 *view, const char *sort,
+static CettaRankedStatusV1 ranked_status(RankedRead *read, CettaRankedStatusV1 status) {
+    if (read->observation.ctx->S.exhausted) return CETTA_RANKED_EXHAUSTED_V1;
+    if (read->wrong_layout) return CETTA_RANKED_WRONG_LAYOUT_V1;
+    if (read->allocation_failed) return CETTA_RANKED_RESOURCE_V1;
+    return status;
+}
+
+static CettaRankedStatusV1 ranked_run(const CettaRankedViewV1 *view, CettaRankedPortLookupV1 port,
+    const char *sort,
     CettaRankedTermV1 left, CettaRankedTermV1 right, uint64_t work, RankedResult result,
     void *receiver, uint64_t *work_used) {
     *work_used = 0;
@@ -264,7 +325,7 @@ static CettaRankedStatusV1 ranked_run(const CettaRankedViewV1 *view, const char 
     if (index == sort_count) return CETTA_RANKED_WRONG_LAYOUT_V1;
     pc_Ctx ctx;
     RankedRead read;
-    ranked_init(&read, &ctx, view, work);
+    ranked_init(&read, &ctx, view, port, work);
     TbTerm selected = ranked_sort_term(&ctx.S, index);
     TbTerm a = ranked_object(&read, left, index, true);
     TbTerm b = a ? ranked_object(&read, right, index, true) : TB_NONE;
@@ -287,9 +348,7 @@ static CettaRankedStatusV1 ranked_run(const CettaRankedViewV1 *view, const char 
                 status = result(&read, &answers, yes, receiver);
         }
     }
-    if (ctx.S.exhausted) status = CETTA_RANKED_EXHAUSTED_V1;
-    else if (read.wrong_layout) status = CETTA_RANKED_WRONG_LAYOUT_V1;
-    else if (read.allocation_failed) status = CETTA_RANKED_RESOURCE_V1;
+    status = ranked_status(&read, status);
     *work_used = ctx.S.work_used > work ? work : ctx.S.work_used;
     tb_list_free(&answers);
     ranked_free(&read);
@@ -324,8 +383,21 @@ static CettaRankedStatusV1 ranked_observe_measured(const CettaRankedViewV1 *view
     CettaRankedObservationV2 *measured) {
     *measured = (CettaRankedObservationV2){0};
     RankedJson json = {include_trace, &measured->observation};
-    return ranked_run(view, sort, left, right, work, ranked_json, &json, &measured->work_used);
+    return ranked_run(view, NULL, sort, left, right, work, ranked_json, &json, &measured->work_used);
 }
+
+#if PC_NAMED_PORTS
+static CettaRankedStatusV1 ranked_compare_named(const CettaRankedNamedViewV1 *view, const char *sort,
+    CettaRankedTermV1 left, CettaRankedTermV1 right, uint64_t work, bool include_trace,
+    CettaRankedObservationV2 *measured) {
+    if (!measured) return CETTA_RANKED_WRONG_LAYOUT_V1;
+    *measured = (CettaRankedObservationV2){0};
+    if (!view || !view->port) return CETTA_RANKED_WRONG_LAYOUT_V1;
+    RankedJson json = {include_trace, &measured->observation};
+    return ranked_run(&view->storage, view->port, sort, left, right, work, ranked_json, &json,
+                      &measured->work_used);
+}
+#endif
 
 static CettaRankedStatusV1 ranked_observe(const CettaRankedViewV1 *view, const char *sort,
     CettaRankedTermV1 left, CettaRankedTermV1 right, uint64_t work, CettaRankedObservationV1 *result) {
@@ -349,8 +421,36 @@ const CettaRankedComparisonProviderV2 *cetta_ranked_comparison_v2(void) {
 }
 
 #if PC_HEAD_EVIDENCE
+#include "private_call_stream.inc"
 #include "private_call_head.inc"
 #if defined(pc_TAG_PcCmpField_2) && defined(pc_TAG_PcCmpSpine_2)
 #include "private_call_conversion.inc"
 #endif
+#endif
+
+#if PC_NAMED_PORTS
+static const CettaRankedNamedProviderV1 named_provider = {
+    .abi_version = 1u, .compare = ranked_compare_named, .release = free,
+#if PC_NAMED_SPINE
+    .head = ranked_head_named,
+#if defined(pc_TAG_PcCmpField_2) && defined(pc_TAG_PcCmpSpine_2)
+    .conversion = ranked_conversion_named,
+#endif
+#endif
+};
+
+__attribute__((visibility("default")))
+const CettaRankedNamedProviderV1 *cetta_ranked_named_v1(void) { return &named_provider; }
+#endif
+
+#if PC_NAMED_SPINE
+static const CettaRankedStreamProviderV1 stream_provider = {
+    .abi_version = 1u, .head = ranked_head_stream,
+#if defined(pc_TAG_PcCmpField_2) && defined(pc_TAG_PcCmpSpine_2)
+    .conversion = ranked_conversion_stream,
+#endif
+};
+
+__attribute__((visibility("default")))
+const CettaRankedStreamProviderV1 *cetta_ranked_stream_v1(void) { return &stream_provider; }
 #endif

@@ -2541,8 +2541,9 @@ prime_resolve_declared_regular_name(
 
     Atom **declared_types = NULL;
     SpaceDeclaredTypeLookupCost cost = {0};
-    uint32_t declared_count = space_get_declared_types_costed(
-        space, arena, name, &declared_types, &cost);
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    uint32_t declared_count = space_theory_view_declared_types_costed(
+        &theory, arena, name, &declared_types, &cost);
     bool charged = prime_regular_declaration_charge(
         budget, prime_regular_declaration_lookup_work(&cost));
     if (!charged) {

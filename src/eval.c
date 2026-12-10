@@ -5383,9 +5383,10 @@ static inline __attribute__((always_inline)) bool eval_native_callee_admitted(
         return false;
     /* The source adapter diagnoses an unrepresentable arity before asking
      * a typed slot policy to interpret that count. */
+    SpaceTheoryView theory = space_theory_view_borrow(s);
     return count > UINT32_MAX ||
         demand != EVAL_NATIVE_UNTYPED_IMMEDIATE_ARGUMENTS ||
-        space_head_call_untyped(s, head->sym_id, count);
+        space_theory_view_head_call_untyped(&theory, head->sym_id, count);
 }
 
 static bool eval_native_invocation_on(Space *s, Arena *a,
@@ -13130,7 +13131,8 @@ static EquationMatchDecisionCacheSlot *equation_match_decision_lookup(
     SpaceEquationToken equation_projection =
         space_equation_token(space);
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(space, head, &cursor)) {
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    if (!space_theory_view_open_equation_cursor(&theory, head, &cursor)) {
         equation_match_decision_owner_release(slot);
         return NULL;
     }
@@ -18635,7 +18637,8 @@ static bool prepared_fold_user_head_replay_safe(
         return true;
 
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(safety->space, head, &cursor)) {
+    SpaceTheoryView theory = space_theory_view_borrow(safety->space);
+    if (!space_theory_view_open_equation_cursor(&theory, head, &cursor)) {
         safety->heads[entry_index].state = PREPARED_FOLD_HEAD_UNSAFE;
         return false;
     }
@@ -31027,7 +31030,8 @@ static Atom *eval_expand_ground_singleton_equation(
 
     SymbolId head = bound_call->expr.elems[0]->sym_id;
     CettaExprLen arity = bound_call->expr.len - 1u;
-    if (!space_head_call_untyped(space, head, arity))
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    if (!space_theory_view_head_call_untyped(&theory, head, arity))
         return NULL;
     Atom *equation = space_single_linear_equation(space, head);
     if (!equation)
@@ -33643,11 +33647,11 @@ static bool match_user_head_shown_pure(MatchPurityWalk *walk, SymbolId head) {
         return known->pure;
     MatchPurityGraph graph = {0};
     (void)match_purity_graph_node(&graph, head);
+    SpaceTheoryView theory = space_theory_view_borrow(walk->space);
     for (size_t index = 0u; !graph.failed && index < graph.len; index++) {
         SpaceEquationCursor cursor;
-        bool pure = space_equation_cursor_init(walk->space,
-                                               graph.nodes[index].head,
-                                               &cursor);
+        bool pure = space_theory_view_open_equation_cursor(
+            &theory, graph.nodes[index].head, &cursor);
         MatchPurityWalk inner = {
             .space = walk->space,
             .cache = walk->cache,
@@ -37292,9 +37296,10 @@ typedef struct {
  * operation, no builtin, no equation of the space) and has no declared type,
  * under which HE would check, and may reject, the arguments. */
 static bool symbol_heads_data(Space *s, SymbolId head) {
+    SpaceTheoryView theory = space_theory_view_borrow(s);
     return !is_grounded_op(head) && !symbol_id_is_builtin(head) &&
         !eval_space_has_equations(s, head) &&
-        !space_head_declares_type(s, head);
+        !space_theory_view_head_declares_type(&theory, head);
 }
 
 /* Whether evaluating ATOM gives ATOM, once, with no effect: an immediate
@@ -37908,6 +37913,104 @@ static Atom *he_case_over_match_presence(
     return atom_expr3(a, atom->expr.elems[0], value, branches);
 }
 
+typedef struct {
+    Arena *arena;
+    Atom **domains;
+    uint64_t count;
+} TypedProjectionCount;
+
+static bool count_projection_argument_has_type(
+        Arena *arena, Atom *value, Atom *domain) {
+    if (!value || value->kind != ATOM_GROUNDED)
+        return false;
+    switch (value->ground.gkind) {
+    case GV_INT:
+    case GV_BIGINT:
+    case GV_RATIONAL:
+    case GV_FLOAT:
+    case GV_BOOL:
+    case GV_STRING:
+        return atom_eq_fast(get_grounded_type(arena, value), domain);
+    default:
+        return false;
+    }
+}
+
+static bool count_typed_projection_answer(
+        Atom *const *values, size_t width, void *ctx) {
+    TypedProjectionCount *count = ctx;
+    ArenaMark mark = arena_mark(count->arena);
+    bool typed = true;
+    for (size_t i = 0u; typed && i < width; i++)
+        typed = count_projection_argument_has_type(
+            count->arena, values[i], count->domains[i]);
+    arena_reset(count->arena, mark);
+    return typed &&
+        cetta_observation_count_add_bounded(&count->count, 1u, INT64_MAX);
+}
+
+/* A single HE constructor signature over immediate scalar arguments gives
+ * one inert value per binding. Ask the same flat join for exactly those
+ * arguments, leaving its matches and this count provisional until the
+ * full join and the caller's authority check succeed. */
+static __attribute__((noinline)) bool try_count_typed_projection(
+        Space *theory, Space *source, Arena *arena, Atom **patterns,
+        CettaExprLen pattern_count, Atom *templ, uint64_t *out_count) {
+    if (eval_current_language_id() != CETTA_LANGUAGE_HE ||
+        g_profiled_type_budget || g_profiled_type_normalization_active ||
+        !templ || templ->kind != ATOM_EXPR || templ->expr.len < 2u ||
+        templ->expr.elems[0]->kind != ATOM_SYMBOL)
+        return false;
+    SpaceTheoryView view = space_theory_view_borrow(theory);
+    if (space_theory_view_declares_subtypes(&view) ||
+        atom_constructor_head_kind(theory, arena, templ) !=
+            EVAL_HEAD_CHECKED_CONSTRUCTOR)
+        return false;
+
+    Arena scratch;
+    arena_init(&scratch);
+    Atom **types = NULL;
+    uint32_t type_count = eval_get_atom_types_profiled(
+        theory, &scratch, templ->expr.elems[0], &types);
+    CettaExprLen arity = templ->expr.len - 1u;
+    Atom *signature = type_count == 1u ? types[0] : NULL;
+    Atom *range = signature && is_function_type(signature) &&
+            signature->expr.len == (CettaExprLen)(arity + 2u)
+        ? signature->expr.elems[arity + 1u] : NULL;
+    bool admitted = range && range->kind == ATOM_SYMBOL &&
+        !atom_is_meta_type(range) &&
+        !atom_is_symbol_id(range, g_builtin_syms.undefined_type);
+    TypedProjectionCount count = {.arena = &scratch};
+    VarId *variables = NULL;
+    size_t width = 0u;
+    if (admitted) {
+        variables = arena_alloc(&scratch, sizeof(*variables) * arity);
+        count.domains = arena_alloc(&scratch, sizeof(*count.domains) * arity);
+    }
+    for (CettaExprLen i = 0u; admitted && i < arity; i++) {
+        Atom *argument = templ->expr.elems[i + 1u];
+        Atom *domain = signature->expr.elems[i + 1u];
+        if (domain->kind != ATOM_SYMBOL || atom_is_meta_type(domain) ||
+            atom_is_symbol_id(domain, g_builtin_syms.undefined_type)) {
+            admitted = false;
+        } else if (argument->kind == ATOM_VAR) {
+            variables[width] = argument->var_id;
+            count.domains[width++] = domain;
+        } else {
+            admitted = count_projection_argument_has_type(&scratch, argument, domain);
+        }
+    }
+    if (admitted)
+        admitted = space_match_native_project_conjunction(
+            source, patterns, pattern_count, variables, width,
+            count_typed_projection_answer, &count);
+    free(types);
+    arena_free(&scratch);
+    if (admitted)
+        *out_count = count.count;
+    return admitted;
+}
+
 static bool try_count_generic_match_collapse(Space *s, Arena *a, Atom *match_atom,
                                              int fuel, uint64_t *out_count) {
     Bindings empty;
@@ -37963,6 +38066,15 @@ static bool try_count_generic_match_collapse(Space *s, Arena *a, Atom *match_ato
                 pattern->expr.len - 1, NULL, &count)) {
             match_visible_var_set_free(&visible);
             *out_count = count;
+            return true;
+        }
+        uint64_t typed_count = 0u;
+        if (try_count_typed_projection(
+                s, ms, a, pattern->expr.elems + 1, pattern->expr.len - 1,
+                templ, &typed_count) &&
+            space_region_guard_valid(&guard, requested, s, ms, NULL)) {
+            match_visible_var_set_free(&visible);
+            *out_count = typed_count;
             return true;
         }
         BindingSet matches;
@@ -38207,8 +38319,10 @@ static __attribute__((noinline)) bool count_size_collapse_for_native_call(
  * retain ordinary applicability and ordered equation evaluation. */
 static bool eval_owned_he_fold_wrapper(Space *space, Arena *arena) {
     SpaceReadToken read = space_read_token(space);
+    SpaceTheoryView theory = space_theory_view_borrow(space);
     SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(space, g_builtin_syms.foldl_atom, &cursor))
+    if (!space_theory_view_open_equation_cursor(
+            &theory, g_builtin_syms.foldl_atom, &cursor))
         return false;
     SpaceEquationOccurrenceId id, extra;
     SpaceEquationOccurrence occurrence;
@@ -38245,7 +38359,7 @@ static bool eval_owned_he_fold_wrapper(Space *space, Arena *arena) {
                 return false;
     }
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(space, arena,
+    uint32_t count = space_theory_view_declared_types(&theory, arena,
         atom_symbol_id(arena, g_builtin_syms.foldl_atom), &types);
     SymbolId roles[7] = {g_builtin_syms.arrow, g_builtin_syms.expression,
         g_builtin_syms.atom, g_builtin_syms.variable, g_builtin_syms.variable,
@@ -39829,7 +39943,9 @@ static bool prime_need_try_equation_call_core(
               s, head->sym_id, match_mode, match_semantics, a);
 
     SpaceEquationCursor candidate_cursor;
-    if (!space_equation_cursor_init(s, head->sym_id, &candidate_cursor))
+    SpaceTheoryView theory = space_theory_view_borrow(s);
+    if (!space_theory_view_open_equation_cursor(
+            &theory, head->sym_id, &candidate_cursor))
         return false;
     if (match_slot &&
         !space_equation_token_matches_live_space(
@@ -42085,8 +42201,9 @@ static bool prime_public_declaration_compatible(
     Atom *canonical = prime_semantics_canonicalize_type(arena, type);
     if (!canonical || atom_has_vars(canonical)) return false;
     Atom **declared = NULL;
-    uint32_t count = space_get_declared_types(
-        space, arena, name, &declared);
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    uint32_t count = space_theory_view_declared_types(
+        &theory, arena, name, &declared);
     if (count == 0u) {
         free(declared);
         return true;
@@ -49396,10 +49513,11 @@ static bool petta_eval_open_native_call_admitted(
     CettaLibraryContext *library, Space *space, Atom *head,
     CettaExprLen arity) {
     CettaGsltPreparedPureIntrinsicInstruction instruction;
+    SpaceTheoryView theory = space_theory_view_borrow(space);
     if (cetta_prepared_pure_intrinsic_program(head->sym_id, arity,
                                               &instruction)
             ? instruction != CETTA_GSLT_PREPARED_PURE_INTRINSIC_LIBRARY_VALUE_DISPATCH ||
-              !space_head_call_untyped(space, head->sym_id, arity)
+              !space_theory_view_head_call_untyped(&theory, head->sym_id, arity)
             : !grounded_op_is_library_native(head->sym_id) ||
               !petta_program_call_types_unconstrained(
                   library->petta_program, space, head, arity))
@@ -50220,6 +50338,7 @@ static PettaMachineSpaceQueryAdmission
 petta_eval_machine_space_query_admission_policy_uncached(
         Space *space, CettaLibraryContext *library, SymbolId head,
         CettaExprLen arity, bool other_arities) {
+    SpaceTheoryView theory = space_theory_view_borrow(space);
     if (!other_arities && petta_program_head_is_intrinsic(head))
         return PETTA_MACHINE_SPACE_QUERY_DEFER;
     PettaMachineBuiltinEquations builtin_equations = other_arities
@@ -50239,7 +50358,8 @@ petta_eval_machine_space_query_admission_policy_uncached(
         (!selected_builtin_equation &&
          petta_libpl_named_arity_including_resolved(
              library->lib_prolog, head, arity).known) ||
-        (!other_arities && space_head_has_arrow_signature(space, head, arity))) {
+        (!other_arities &&
+         space_theory_view_head_has_arrow_signature(&theory, head, arity))) {
         return PETTA_MACHINE_SPACE_QUERY_DEFER;
     }
 
@@ -51822,8 +51942,9 @@ static bool petta_native_query_types_transparent(Space *root, Arena *arena,
                                              g_builtin_syms.get_metatype))
         return false;
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(root, arena,
-                                              call->expr.elems[0], &types);
+    SpaceTheoryView theory = space_theory_view_borrow(root);
+    uint32_t count = space_theory_view_declared_types(
+        &theory, arena, call->expr.elems[0], &types);
     count = types ? petta_type_unique_signatures(types, count) : 0u;
     uint64_t arguments = arity == 64u ? UINT64_MAX
                                       : (UINT64_C(1) << arity) - 1u;
@@ -51846,9 +51967,11 @@ static bool petta_native_query_types_transparent(Space *root, Arena *arena,
  * leave a dead TLS call in GCC PIC builds (PR128437). */
 static bool petta_equation_cursor_init(Space *space, SymbolId head,
                                        SpaceEquationCursor *cursor) {
+    SpaceTheoryView theory = space_theory_view_borrow(space);
     return head != SYMBOL_ID_NONE &&
-        space_rule_cursor_init(space, head, CETTA_RULE_SYNTAX_ORDINARY |
-            eval_named_head_rule_form(), cursor);
+        space_theory_view_open_rule_cursor(
+            &theory, head,
+            CETTA_RULE_SYNTAX_ORDINARY | eval_named_head_rule_form(), cursor);
 }
 
 /* A call of a function ROOT defines by equations of which one meets the
@@ -61958,12 +62081,13 @@ static bool prepared_pure_answer_buffer_return(void *context,
 static bool prepared_pure_answers_entry_call(
     Space *space, Arena *destination, Atom *call, int fuel,
     PreparedPureProgramCache *program_cache, CettaCallOutcome *outcome) {
+    SpaceTheoryView theory = space_theory_view_borrow(space);
     if (!space || !destination || !call || call->kind != ATOM_EXPR ||
         call->expr.len < 2u || call->expr.len - 1u > 64u ||
         !call->expr.elems[0] ||
         call->expr.elems[0]->kind != ATOM_SYMBOL ||
-        !space_head_call_untyped(
-            space, call->expr.elems[0]->sym_id, call->expr.len - 1u))
+        !space_theory_view_head_call_untyped(
+            &theory, call->expr.elems[0]->sym_id, call->expr.len - 1u))
         return false;
     Atom *elements[65];
     elements[0] = call->expr.elems[0];
@@ -62746,8 +62870,9 @@ static bool petta_eval_open_relation_admitted(
     arena_init(&scratch);
     Atom *name = atom_symbol_id(&scratch, head);
     Atom **types = NULL;
+    SpaceTheoryView theory = space_theory_view_borrow(space);
     uint32_t count = name
-        ? space_get_declared_types(space, &scratch, name, &types) : 1u;
+        ? space_theory_view_declared_types(&theory, &scratch, name, &types) : 1u;
     free(types);
     arena_free(&scratch);
     return count == 0u;
@@ -63822,10 +63947,11 @@ static void he_complete_prepared_answer(Space *s, Arena *a, Atom *answer,
         type_cast_outcomes(s, a, answer, expected, env, outcomes);
         return;
     }
+    SpaceTheoryView theory = space_theory_view_borrow(s);
     if (answer->kind == ATOM_EXPR && answer->expr.len > 0u &&
         answer->expr.elems[0]->kind == ATOM_SYMBOL &&
-        !space_head_call_untyped(s, answer->expr.elems[0]->sym_id,
-                                 answer->expr.len - 1u)) {
+        !space_theory_view_head_call_untyped(
+            &theory, answer->expr.elems[0]->sym_id, answer->expr.len - 1u)) {
         he_answer_evaluated_into(s, a, answer, expected, true, true, env, outcomes);
         return;
     }
@@ -64899,9 +65025,10 @@ tail_call: ;
      * evaluator answers such a call. */
     bool he_expected = language_id == CETTA_LANGUAGE_HE && etype &&
         !atom_is_symbol_id(etype, g_builtin_syms.undefined_type);
+    SpaceTheoryView theory = space_theory_view_borrow(s);
     bool he_expected_typed_head = he_expected &&
         head_id != SYMBOL_ID_NONE &&
-        !space_head_call_untyped(s, head_id, nargs);
+        !space_theory_view_head_call_untyped(&theory, head_id, nargs);
     /* A typed head with one closed range that meets the expected type: HE
      * evaluates its body at that range, which the prepared machine checks,
      * so nothing of the answer is cast.  Any other typed head's call meets

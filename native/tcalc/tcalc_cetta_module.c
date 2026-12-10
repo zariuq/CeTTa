@@ -3917,10 +3917,11 @@ static bool tcalc_probe_same_scc_branching(Space *space, SymbolId entry_head,
     queue[0] = entry_head;
     bool has_data = false;
     bool has_multi_data = false;
+    SpaceTheoryView theory = space_theory_view_borrow(space);
     for (uint32_t qi = 0u; qi < qlen; qi++) {
         SpaceEquationCursor cur;
-        if (!space_rule_cursor_init(
-                space, queue[qi],
+        if (!space_theory_view_open_rule_cursor(
+                &theory, queue[qi],
                 CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL, &cur))
             break;
         SpaceEquationOccurrence occ;
@@ -3969,8 +3970,8 @@ static bool tcalc_probe_same_scc_branching(Space *space, SymbolId entry_head,
                 scc_mask = (uint16_t)(scc_mask | (uint16_t)(1u << j));
         }
         SpaceEquationCursor cur;
-        if (!space_rule_cursor_init(
-                space, queue[qi],
+        if (!space_theory_view_open_rule_cursor(
+                &theory, queue[qi],
                 CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL, &cur))
             continue;
         SpaceEquationOccurrence occ;
@@ -4079,8 +4080,9 @@ static bool tcalc_expr_has_effectful_head(const Atom *expr, uint32_t depth) {
 
 static bool tcalc_head_has_effectful_definition(Space *space, SymbolId entry_head) {
     SpaceEquationCursor cur;
-    if (!space_rule_cursor_init(
-            space, entry_head,
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    if (!space_theory_view_open_rule_cursor(
+            &theory, entry_head,
             CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL, &cur))
         return false;
     SpaceEquationOccurrence occ;

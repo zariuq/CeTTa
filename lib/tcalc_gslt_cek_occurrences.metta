@@ -263,31 +263,33 @@
    (case $q ((all all) ((take $k) (take (- $k $size))))))
 (= (occ:prefix $xs $result)
    (case $result
-     (((OccProgress $ys $status $remaining)
-       (OccProgress (gslt:append $xs $ys) $status $remaining))
+     (((OccProgress $ys $status $remaining $fuel)
+       (OccProgress (gslt:append $xs $ys) $status $remaining $fuel))
       ($err $err))))
 
 ; A cut keeps the next whole guest frontier. The native table for a frontier
-; must finish before any of its answers or successor states are accepted.
+; must finish before any of its answers or successor states are accepted
+; and before the frontier is debited. Report the unspent frontier allowance
+; so the caller can start another phase within the same resume.
 (= (occ:advance $done $rules $facts $count $q $fuel $work $front)
-   (if (== $q (take 0)) (OccProgress LNil satisfied none)
-   (if (== $front LNil) (OccProgress LNil exhausted none)
+   (if (== $q (take 0)) (OccProgress LNil satisfied none $fuel)
+   (if (== $front LNil) (OccProgress LNil exhausted none $fuel)
    (if (or (== $fuel 0) (== $work (some 0)))
-       (OccProgress LNil pending (OccFrontier $q $front))
+       (OccProgress LNil pending (OccFrontier $q $front) $fuel)
        (case (occ:table $done $rules $facts $front $work)
          (((Ran $atoms True $halt)
-           (let* (($here (occ:values $front $atoms)) ($n (gslt:length $here)))
+           (let* (($here (occ:values $front $atoms)) ($n (gslt:length $here)) ($spare (- $fuel 1)))
              (if (occ:enough $q $n)
-                 (let (take $k) $q (OccProgress (occ:take $k $here) satisfied none))
-                 (if (not (== (gslt:obs-atoms-of occ-open $atoms) LNil)) (OccProgress $here pending none)
-                     (occ:prefix $here (occ:advance $done $rules $facts $count (occ:consume $q $n) (- $fuel 1) $work
+                 (let (take $k) $q (OccProgress (occ:take $k $here) satisfied none $spare))
+                 (if (not (== (gslt:obs-atoms-of occ-open $atoms) LNil)) (OccProgress $here pending none $spare)
+                     (occ:prefix $here (occ:advance $done $rules $facts $count (occ:consume $q $n) $spare $work
                                     (occ:expand $front $count $atoms)))))))
-          ((Ran $atoms False $halt) (OccProgress LNil pending (OccFrontier $q $front)))
+          ((Ran $atoms False $halt) (OccProgress LNil pending (OccFrontier $q $front) $fuel))
           ($bad $bad)))))))
 
 (= (occ:visit $done $rules $facts $count $q $fuel $work $front)
    (case (occ:advance $done $rules $facts $count $q $fuel $work $front)
-     (((OccProgress $answers $status $_) (tcalc:answers $answers $status))
+     (((OccProgress $answers $status $_frontier $_spare) (tcalc:answers $answers $status))
       ($bad $bad))))
 (= (occ:identities? (named $visible) $source $guests $names)
    (and (not (cek:any-member (cek:except $source $visible) $names))

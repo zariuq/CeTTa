@@ -10,6 +10,7 @@
 #include "stats.h"
 #include "symbol.h"
 #include "term_canon.h"
+#include "term_equality.h"
 
 #include <stdlib.h>
 #include <errno.h>
@@ -322,6 +323,12 @@ typedef struct {
     uint64_t prefix_epoch;
 } PettaProgramCandidateSnapshotKey;
 
+enum { PETTA_CANDIDATE_ALIAS_STAMP_HEADS = 8 };
+typedef struct {
+    SpaceHeadSetStamp clock;
+    SymbolId heads[PETTA_CANDIDATE_ALIAS_STAMP_HEADS];
+} PettaCandidateAliasStamp;
+
 typedef struct {
     SymbolId head;
     /* This full token distinguishes a directly borrowable cache entry from
@@ -329,8 +336,11 @@ typedef struct {
      * rebound into an owned lease. */
     SpaceReadToken source;
     PettaProgramCandidateSnapshotKey key;
-    SpaceHeadClockStamp *head_stamp;
+    /* A literal clock or an ordered-selection family clock, never a
+     * single-head clock for an alias selection. */
+    void *head_stamp;
     uint8_t rebuilds;
+    bool via_alias;
     PettaEquationCandidate *candidates;
     size_t len;
     PettaCandidateSnapshotStorage *storage;
@@ -1173,10 +1183,19 @@ petta_program_space_find_candidate_snapshot(
             snap->key, live_space))
         return snap;
     if (live_space && snap->key.prefix_epoch == space_prefix_epoch(live_space) &&
-        snap->head_stamp && snap->head_stamp->table_id != 0u &&
-        space_theory_head_clock_current(live_space, snap->head_stamp)) {
-        snap->key.equations = space_equation_token(live_space);
-        return snap;
+        snap->head_stamp) {
+        bool current;
+        if (snap->via_alias) {
+            const PettaCandidateAliasStamp *stamp = snap->head_stamp;
+            current = space_theory_head_set_clock_current(
+                live_space, stamp->heads, stamp->clock.head_count, &stamp->clock);
+        } else {
+            current = space_theory_head_clock_current(live_space, snap->head_stamp);
+        }
+        if (current) {
+            snap->key.equations = space_equation_token(live_space);
+            return snap;
+        }
     }
     return NULL;
 }
@@ -1184,7 +1203,7 @@ petta_program_space_find_candidate_snapshot(
 static bool petta_program_space_store_candidate_snapshot_take(
     PettaProgramSpace *space, SymbolId head, SpaceReadToken source,
     PettaProgramCandidateSnapshotKey key,
-    PettaEquationCandidate *candidates, size_t candidate_count) {
+    PettaEquationCandidate *candidates, size_t candidate_count, bool via_alias) {
     if (!space || !source.space || head == SYMBOL_ID_NONE ||
         candidate_count > SIZE_MAX / sizeof(*candidates)) {
         return false;
@@ -1193,13 +1212,16 @@ static bool petta_program_space_store_candidate_snapshot_take(
     size_t index = petta_program_snapshot_lower_bound(
         space, head);
     uint8_t rebuilds = 0u;
-    SpaceHeadClockStamp *reused_stamp = NULL;
+    void *reused_stamp = NULL;
     if (index < space->snapshot_len &&
         space->snapshots[index].head == head) {
         rebuilds = space->snapshots[index].rebuilds;
         if (rebuilds < 2u)
             rebuilds++;
-        reused_stamp = space->snapshots[index].head_stamp;
+        if (space->snapshots[index].via_alias == via_alias)
+            reused_stamp = space->snapshots[index].head_stamp;
+        else
+            free(space->snapshots[index].head_stamp);
         petta_equation_storage_retire(space->snapshots[index].storage);
         petta_equation_storage_release(space->snapshots[index].storage);
     } else {
@@ -1217,19 +1239,31 @@ static bool petta_program_space_store_candidate_snapshot_take(
                 (space->snapshot_len - index));
         space->snapshot_len++;
     }
-    SpaceHeadClockStamp *head_stamp = NULL;
+    void *head_stamp = NULL;
     Space *live_space = (Space *)source.space;
     if (!live_space->overlay_base &&
         (rebuilds >= 1u || live_space->head_clocks != NULL)) {
-        SpaceHeadClockStamp captured = {0};
-        if (space_theory_head_clock_capture(
-                live_space, head,
-                SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS,
-                &captured)) {
-            head_stamp = reused_stamp ? reused_stamp : malloc(sizeof(*head_stamp));
-            if (head_stamp) {
-                *head_stamp = captured;
-                reused_stamp = NULL;
+        unsigned roles = SPACE_THEORY_ROLE_RULES | SPACE_THEORY_ROLE_ALIAS;
+        if (via_alias) {
+            PettaCandidateAliasStamp captured = {0};
+            uint32_t count = space_alias_symbol_head_dependencies(
+                live_space, head, captured.heads, PETTA_CANDIDATE_ALIAS_STAMP_HEADS);
+            if (count && space_theory_head_set_clock_capture(
+                    live_space, captured.heads, count, roles, &captured.clock)) {
+                head_stamp = reused_stamp ? reused_stamp : malloc(sizeof(captured));
+                if (head_stamp) {
+                    *(PettaCandidateAliasStamp *)head_stamp = captured;
+                    reused_stamp = NULL;
+                }
+            }
+        } else {
+            SpaceHeadClockStamp captured = {0};
+            if (space_theory_head_clock_capture(live_space, head, roles, &captured)) {
+                head_stamp = reused_stamp ? reused_stamp : malloc(sizeof(captured));
+                if (head_stamp) {
+                    *(SpaceHeadClockStamp *)head_stamp = captured;
+                    reused_stamp = NULL;
+                }
             }
         }
     }
@@ -1240,6 +1274,7 @@ static bool petta_program_space_store_candidate_snapshot_take(
         .key = key,
         .head_stamp = head_stamp,
         .rebuilds = rebuilds,
+        .via_alias = via_alias,
         .candidates = candidates,
         .len = candidate_count,
         .storage = petta_equation_storage_take(candidates, candidate_count),
@@ -4456,7 +4491,9 @@ static bool petta_program_type_family_build(
     family->head = head->sym_id;
     ArenaMark mark = arena_mark(storage);
     Atom **types = NULL;
-    uint32_t count = space_get_declared_types(space, storage, head, &types);
+    SpaceTheoryView theory = space_theory_view_borrow(space);
+    uint32_t count = space_theory_view_declared_types(
+        &theory, storage, head, &types);
     count = petta_type_unique_signatures(types, count);
     family->calls = count ? calloc(count, sizeof(*family->calls)) : NULL;
     bool ok = !count || family->calls;
@@ -5946,6 +5983,29 @@ static bool petta_program_revalidate_plans(PettaProgram *program,
 }
 
 
+/* This is deliberately not a test of the logical term key. A closed
+ * nullary literal needs no opening of its own, and its sole decoration
+ * is closed and comparable as data. Mixed/nested evidence keeps the
+ * source-only path. */
+static Atom *petta_closed_partial_body(const Atom *equation) {
+    if (!equation || equation->kind != ATOM_EXPR || equation->expr.len != 3u ||
+        !atom_is_symbol_id(equation->expr.elems[0], g_builtin_syms.equals))
+        return NULL;
+    const Atom *lhs = equation->expr.elems[1];
+    Atom *body = equation->expr.elems[2];
+    if (lhs->kind != ATOM_EXPR || lhs->expr.len != 1u ||
+        lhs->expr.elems[0]->kind != ATOM_SYMBOL ||
+        atom_has_vars(body) || atom_structural_has_rational(body))
+        return NULL;
+    Atom *evidence = atom_petta_partial_evidence(body);
+    if (!evidence || atom_has_vars(evidence) || atom_structural_has_rational(evidence) ||
+        atom_holds_petta_partial_evidence(evidence) ||
+        atom_holds_petta_partial_evidence(body->expr.elems[1]) ||
+        atom_holds_petta_partial_evidence(body->expr.elems[2]))
+        return NULL;
+    return body;
+}
+
 bool petta_program_observe_addition(
     PettaProgram *program, Space *space, Arena *storage,
     Atom *atom, const PettaPlanNode *plan) {
@@ -5956,6 +6016,13 @@ bool petta_program_observe_addition(
     if (!petta_program_atom_affects_metadata(atom))
         return true;
     Atom *recorded = space_store_atom(space, storage, atom);
+    if (recorded && petta_closed_partial_body(atom)) {
+        /* Keep the witnessed literal beside the program's plan. The
+         * store's syntax key, kept by space_store_atom, is not that value. */
+        Atom *witness = atom_deep_copy(&program->plans, atom);
+        if (witness)
+            recorded = witness;
+    }
     return recorded &&
         petta_program_note_add(program, space, recorded, plan);
 }
@@ -6569,6 +6636,38 @@ bool petta_program_candidate_snapshot_lease_clone(
     return petta_program_candidate_snapshot_lease_pin(out);
 }
 
+/* Equality of declaration syntax is enough to order candidate occurrences,
+ * not to attach executable syntax carrying a different partial's evidence.
+ * The ordinary activation uses the exact occurrence when either side
+ * carries evidence a syntax-only payload does not promise to preserve. */
+static inline bool petta_candidate_accepts_syntax_payload(
+        const PettaProgramEquation *record, const Atom *occurrence) {
+    const Atom *source = record->equation;
+    const uint32_t mask =
+        ATOM_STRUCTURAL_FACTS_VALID | ATOM_STRUCTURAL_HAS_PETTA_NONLIST;
+    if (__builtin_expect((occurrence->structural_facts & mask) == ATOM_STRUCTURAL_FACTS_VALID &&
+                         (source->structural_facts & mask) == ATOM_STRUCTURAL_FACTS_VALID, 1))
+        return true;
+    if (!atom_holds_petta_partial_evidence(occurrence))
+        return source == occurrence || !atom_holds_petta_partial_evidence(source);
+    Atom *actual = petta_closed_partial_body(occurrence);
+    Atom *witness = actual ? petta_closed_partial_body(source) : NULL;
+    Atom *compiled = witness && record->equation_template
+        ? petta_closed_partial_body(record->equation_template->equation) : NULL;
+    if (!witness || (record->equation_template && !compiled))
+        return false;
+    /* A catalogue can join broader logical equality. A literal's visible
+     * value and its evidence must both compare in the actual PeTTa
+     * representation (including number kinds and signed zero). */
+    const CettaTermEquality *equality = &cetta_term_equality_petta;
+    Atom *wanted = atom_petta_partial_evidence(actual);
+    return equality->equal_atoms(actual, witness) &&
+        equality->equal_atoms(atom_petta_partial_evidence(witness), wanted) &&
+        (!compiled ||
+         (equality->equal_atoms(actual, compiled) &&
+          equality->equal_atoms(atom_petta_partial_evidence(compiled), wanted)));
+}
+
 static bool petta_program_candidate_snapshot_lease_from_entry(
     PettaProgram *program,
     const PettaProgramSpace *entry,
@@ -6627,13 +6726,14 @@ static bool petta_program_candidate_snapshot_lease_from_entry(
     size_t actual_cap = 0u;
     PettaLiveEquation *actual = NULL;
     SpaceTheoryView theory_view = space_theory_view_open(space);
+    bool via_alias = false;
     if ((admitted_forms & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
         space_alias_head_in_carrier(space, head)) {
         Atom **alias_eqs = NULL;
         size_t alias_len = 0u;
         if (!space_theory_view_collect_head_rules(
                 &theory_view, head, admitted_forms, &alias_eqs, &alias_len,
-                NULL))
+                &via_alias))
             return false;
         SpaceReadToken live_read = space_read_token(space);
         for (size_t i = 0u; i < alias_len; i++) {
@@ -6887,21 +6987,23 @@ static bool petta_program_candidate_snapshot_lease_from_entry(
                 return false;
             }
             used[matched] = true;
+            bool use_payload = admit_local_execution_payload &&
+                petta_candidate_accepts_syntax_payload(record, actual[matched].equation);
             items[length++] = (PettaEquationCandidate){
                 .equation = actual[matched].equation,
                 .source_root = record->source_root,
-                .rhs_plan = admit_local_execution_payload
+                .rhs_plan = use_payload
                     ? petta_plan_child(record->plan, 2u) : NULL,
-                .equation_template_c0 = admit_local_execution_payload
+                .equation_template_c0 = use_payload
                     ? record->equation_template_c0 : NULL,
-                .equation_template = admit_local_execution_payload
+                .equation_template = use_payload
                     ? record->equation_template : NULL,
                 .activation_layout =
                     petta_equation_activation_layout(
-                        admit_local_execution_payload && record->equation_template
+                        use_payload && record->equation_template
                             ? record->equation_template->equation
                             : actual[matched].equation,
-                        admit_local_execution_payload
+                        use_payload
                             ? record->static_variable_count : 0u),
                 .occurrence = actual[matched].occurrence,
                 .rhs_binds_variables = record->rhs_binds_variables,
@@ -6946,18 +7048,22 @@ static bool petta_program_candidate_snapshot_lease_from_entry(
             }
         }
         if (dep_record) {
+            bool use_payload = petta_candidate_accepts_syntax_payload(
+                dep_record, actual[index].equation);
             items[length++] = (PettaEquationCandidate){
                 .equation = actual[index].equation,
                 .source_root = dep_record->source_root,
-                .rhs_plan = petta_plan_child(dep_record->plan, 2u),
-                .equation_template_c0 = dep_record->equation_template_c0,
-                .equation_template = dep_record->equation_template,
+                .rhs_plan = use_payload
+                    ? petta_plan_child(dep_record->plan, 2u) : NULL,
+                .equation_template_c0 = use_payload
+                    ? dep_record->equation_template_c0 : NULL,
+                .equation_template = use_payload ? dep_record->equation_template : NULL,
                 .activation_layout =
                     petta_equation_activation_layout(
-                        dep_record->equation_template
+                        use_payload && dep_record->equation_template
                             ? dep_record->equation_template->equation
                             : actual[index].equation,
-                        dep_record->static_variable_count),
+                        use_payload ? dep_record->static_variable_count : 0u),
                 .occurrence = actual[index].occurrence,
                 .rhs_binds_variables = dep_record->rhs_binds_variables,
             };
@@ -6991,7 +7097,7 @@ static bool petta_program_candidate_snapshot_lease_from_entry(
         space_read_token_matches_live_space(source, space) &&
         petta_program_candidate_snapshot_key_matches_live_space(key, space) &&
         petta_program_space_store_candidate_snapshot_take(
-            publication_authority, head, source, key, items, length)) {
+            publication_authority, head, source, key, items, length, via_alias)) {
         const PettaProgramCandidateSnapshot *stored =
             petta_program_space_find_candidate_snapshot(
                 publication_authority, head, space);

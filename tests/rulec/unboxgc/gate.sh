@@ -28,7 +28,7 @@ for kind in "handoffs into collecting tail calls 1" "unboxed region values 1" "t
 done
 $CC -O1 -g -std=gnu11 -fsanitize=address -fno-omit-frame-pointer -DRC_TC_FIRST=64 \
   -I"$ROOT" -I"$ROOT/native/rule_runtime" -I"$ROOT/native/rule_components" -I"$W" \
-  "$W/unboxgc.c" "$G/unboxgc.c" "$ROOT/native/rule_runtime/rc_rt.c" "$ROOT"/native/rule_components/*.c -o "$W/unboxgc"
+  "$W/unboxgc.c" "$G/unboxgc.c" "$ROOT/native/rule_runtime/rc_rt.c" -o "$W/unboxgc"
 if ASAN_OPTIONS=detect_leaks=0 "$W/unboxgc" 0 1 2 5 40 300 > "$W/out.txt" 2> "$W/asan.txt"; then
   cat "$W/out.txt"
 else

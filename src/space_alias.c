@@ -45,6 +45,7 @@ typedef struct SpaceAliasTable {
     uint64_t built_global_equational_epoch;
     uint64_t built_equational_revision;
     uint64_t built_overlay_equational_epoch;
+    uint64_t built_position_epoch;
     uint64_t built_module_dep_epoch;
     uint64_t built_universe_instance;
     uint64_t built_universe_storage_epoch;
@@ -55,6 +56,7 @@ typedef struct SpaceAliasTable {
      * equal exactly when one is the other with members swapped for members
      * of their classes. */
     bool atomic_only;
+    bool symbol_only;
 
     /* Set of all SymbolIds appearing anywhere in non-reflexive `=e` edges. */
     SymbolId *carrier_syms;
@@ -149,6 +151,7 @@ static void space_alias_clear_maps(SpaceAliasTable *t) {
     t->class_members = NULL;
     t->class_members_len = 0u;
     t->atomic_only = false;
+    t->symbol_only = false;
     t->carrier_syms = NULL;
     t->carrier_sym_cap = 0u;
     t->sym_alias = NULL;
@@ -762,12 +765,14 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
     uint32_t *class_count = alias_calloc(builder.node_len, sizeof(*class_count));
     for (uint32_t i = 0u; i < builder.node_len; i++)
         class_rep[i] = UINT32_MAX;
-    bool atomic_only = true;
+    bool atomic_only = true, symbol_only = true;
     for (uint32_t i = 0u; i < builder.node_len; i++) {
         uint32_t root = alias_uf_find(builder.nodes, i);
         class_count[root]++;
         if (builder.nodes[i].arity != 0u)
             atomic_only = false;
+        if (builder.nodes[i].sym == SYMBOL_ID_NONE)
+            symbol_only = false;
         if (!sink[i])
             continue;
         uint32_t best = class_rep[root];
@@ -802,6 +807,7 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
     t->active_edge_count = edge_len;
     t->has_non_symbol_leaf_alias = has_grounded;
     t->atomic_only = atomic_only;
+    t->symbol_only = symbol_only;
 
     /* Populate carrier_syms set. */
     if (raw_carrier_len > 0u) {
@@ -993,6 +999,22 @@ static void space_alias_rebuild_locked(Space *s, SpaceAliasTable *t,
     alias_builder_free(&builder);
 }
 
+/* A mask addresses backing positions, not just equation occurrences.
+ * The existing prefix/module generations are globally increasing. */
+static uint64_t space_alias_position_epoch(const Space *s) {
+    uint64_t newest = s->overlay_base ? space_overlay_dependency_epoch(s) : 0u;
+    uint32_t count = space_dependency_count(s);
+    for (uint32_t d = 0u; d < count; ++d) {
+        const Space *dep = space_dependency_at(s, d);
+        if (dep && dep->overlay_base) {
+            uint64_t backing = space_overlay_dependency_epoch(dep);
+            if (newest < backing)
+                newest = backing;
+        }
+    }
+    return newest;
+}
+
 static SpaceAliasTable *space_alias_ensure_locked(Space *s) {
     if (!s || !space_may_have_equational_aliases(s))
         return NULL;
@@ -1002,7 +1024,12 @@ static SpaceAliasTable *space_alias_ensure_locked(Space *s) {
     uint64_t u_inst = s->native.universe ? s->native.universe->instance_id : 0u;
     uint64_t u_epoch = s->native.universe ? s->native.universe->storage_epoch : 0u;
     SpaceAliasTable *t = s->alias_table;
+    uint64_t positions = (s->overlay_base || s->dep_count)
+        ? space_alias_position_epoch(s) : 0u;
+    if (positions == UINT64_MAX)
+        return NULL;
     if (t &&
+        t->built_position_epoch == positions &&
         t->built_global_equational_epoch == global_eq_epoch &&
         t->built_module_dep_epoch == mod_dep_epoch &&
         t->built_universe_instance == u_inst &&
@@ -1015,6 +1042,7 @@ static SpaceAliasTable *space_alias_ensure_locked(Space *s) {
     uint64_t eq_rev = space_equational_revision(s);
     uint64_t overlay_stamp = space_alias_overlay_equational_stamp(s);
     if (t &&
+        t->built_position_epoch == positions &&
         t->built_equational_revision == eq_rev &&
         t->built_overlay_equational_epoch == overlay_stamp &&
         t->built_module_dep_epoch == mod_dep_epoch &&
@@ -1029,6 +1057,7 @@ static SpaceAliasTable *space_alias_ensure_locked(Space *s) {
             return NULL;
         s->alias_table = t;
     }
+    t->built_position_epoch = positions;
     space_alias_rebuild_locked(s, t, global_eq_epoch, eq_rev, overlay_stamp,
                                mod_dep_epoch);
     return t;
@@ -1316,6 +1345,30 @@ bool space_alias_collect_symbol_class(Space *s, SymbolId head,
     *out_syms = copy;
     *out_count = cls->count;
     return true;
+}
+
+uint32_t space_alias_symbol_head_dependencies(
+        Space *s, SymbolId head, SymbolId *out, uint32_t capacity) {
+    if (!space_may_have_equational_aliases(s) || head == SYMBOL_ID_NONE ||
+        !out || capacity == 0u)
+        return 0u;
+    CETTA_SCOPED_SPACE_OBSERVE(alias_obs, s);
+    SPACE_MAINTAIN(maint, s);
+    SpaceAliasTable *t = space_alias_ensure_locked(s);
+    /* With symbol-only representatives, equality of normalized heads
+     * is exactly membership in the symbol class. A compound or numeric
+     * representative may require comparing representations instead. */
+    if (!t || !t->symbol_only || !carrier_sym_contains(t, head))
+        return 0u;
+    const SymClassSlot *cls = sym_class_find(t, head);
+    if (!cls) {
+        out[0] = head;
+        return 1u;
+    }
+    if (cls->count > capacity)
+        return 0u;
+    memcpy(out, t->sym_class_members + cls->offset, sizeof(*out) * cls->count);
+    return cls->count;
 }
 
 bool space_alias_visit_symbol_classes(Space *s,

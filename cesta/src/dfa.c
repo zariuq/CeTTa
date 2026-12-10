@@ -8,11 +8,28 @@ typedef struct {
     CeNfaState *nfa;
     size_t nnfa, words;
     Acceptance *accepts;
-    size_t naccepts;
-    uint64_t **subsets;
+    size_t naccepts, accept_cap;
+    uint64_t *subsets;
+    uint64_t *subset_hashes;
+    size_t state_cap;
+    int *hash_table;
+    size_t hash_cap;
+    uint64_t *eps;
+    int *active;
     CeDFA *dfa;
     int *stack;
 } Builder;
+
+static unsigned ctz64(uint64_t x) {
+    unsigned n = 0;
+    if (!(x & UINT64_C(0xffffffff))) { n += 32; x >>= 32; }
+    if (!(x & UINT64_C(0x0000ffff))) { n += 16; x >>= 16; }
+    if (!(x & UINT64_C(0x000000ff))) { n += 8;  x >>= 8;  }
+    if (!(x & UINT64_C(0x0000000f))) { n += 4;  x >>= 4;  }
+    if (!(x & UINT64_C(0x00000003))) { n += 2;  x >>= 2;  }
+    if (!(x & UINT64_C(0x00000001))) { n += 1; }
+    return n;
+}
 
 static bool has(const uint64_t *set, size_t bit) {
     return (set[bit/64] & (UINT64_C(1) << (bit%64))) != 0;
@@ -32,23 +49,76 @@ static void closure(Builder *b, uint64_t *set, int state) {
     }
 }
 
+static uint64_t hash_subset(const uint64_t *set, size_t words, bool *empty_out) {
+    uint64_t h = UINT64_C(14695981039346656037);
+    uint64_t any = 0;
+    for (size_t i = 0; i < words; ++i) {
+        uint64_t v = set[i];
+        any |= v;
+        h ^= v;
+        h *= UINT64_C(1099511628211);
+    }
+    h ^= h >> 33;
+    h *= UINT64_C(0xff51afd7ed558ccd);
+    h ^= h >> 33;
+    *empty_out = any == 0;
+    return h;
+}
+
+static void rehash(Builder *b) {
+    size_t next_cap = b->hash_cap ? b->hash_cap*2 : 256;
+    int *table = ce_resize(NULL,next_cap,sizeof(*table));
+    for (size_t i = 0; i < next_cap; ++i) table[i] = -1;
+    size_t mask = next_cap-1;
+    for (size_t id = 0; id < b->dfa->len; ++id) {
+        size_t slot = (size_t)b->subset_hashes[id] & mask;
+        while (table[slot] >= 0) slot = (slot+1) & mask;
+        table[slot] = (int)id;
+    }
+    free(b->hash_table);
+    b->hash_table = table;
+    b->hash_cap = next_cap;
+}
+
 static int intern(Builder *b, const uint64_t *set) {
     bool empty = true;
-    for (size_t i = 0; i < b->words; ++i) empty &= set[i] == 0;
+    uint64_t h = hash_subset(set,b->words,&empty);
     if (empty) return -1;
-    for (size_t i = 0; i < b->dfa->len; ++i)
-        if (!memcmp(set,b->subsets[i],b->words*sizeof(*set))) return (int)i;
+    if (!b->hash_cap || (b->dfa->len+1)*2 > b->hash_cap) rehash(b);
+    size_t mask = b->hash_cap-1;
+    size_t slot = (size_t)h & mask;
+    size_t bytes = b->words*sizeof(*set);
+    while (b->hash_table[slot] >= 0) {
+        int existing = b->hash_table[slot];
+        if (b->subset_hashes[existing] == h &&
+            !memcmp(set,b->subsets+(size_t)existing*b->words,bytes))
+            return existing;
+        slot = (slot+1) & mask;
+    }
     size_t id = b->dfa->len++;
-    b->dfa->states = ce_resize(b->dfa->states,b->dfa->len,sizeof(*b->dfa->states));
-    b->subsets = ce_resize(b->subsets,b->dfa->len,sizeof(*b->subsets));
-    b->subsets[id] = ce_resize(NULL,b->words,sizeof(*set));
-    memcpy(b->subsets[id],set,b->words*sizeof(*set));
+    if (b->dfa->len > b->state_cap) {
+        b->state_cap = b->state_cap ? b->state_cap*2 : 64;
+        b->dfa->states = ce_resize(b->dfa->states,b->state_cap,sizeof(*b->dfa->states));
+        b->subsets = ce_resize(b->subsets,b->state_cap*b->words,sizeof(*b->subsets));
+        b->subset_hashes = ce_resize(b->subset_hashes,b->state_cap,sizeof(*b->subset_hashes));
+    }
+    memcpy(b->subsets+id*b->words,set,bytes);
+    b->subset_hashes[id] = h;
+    b->hash_table[slot] = (int)id;
     CeDfaState *state = &b->dfa->states[id]; state->symbol = -1;
     for (size_t c = 0; c < 256; ++c) state->transitions[c] = -1;
     for (size_t i = 0; i < b->naccepts; ++i) if (has(set,(size_t)b->accepts[i].state)) {
         state->symbol = b->accepts[i].symbol; break;
     }
     return (int)id;
+}
+
+static void add_accept(Builder *b, int state, int symbol) {
+    if (b->naccepts == b->accept_cap) {
+        b->accept_cap = b->accept_cap ? b->accept_cap*2 : 64;
+        b->accepts = ce_resize(b->accepts,b->accept_cap,sizeof(*b->accepts));
+    }
+    b->accepts[b->naccepts++] = (Acceptance){state,symbol};
 }
 
 bool ce_dfa_prepare(const CeGrammar *g, CeDFA *out, CeError *error) {
@@ -61,6 +131,7 @@ bool ce_dfa_prepare(const CeGrammar *g, CeDFA *out, CeError *error) {
     if (g->nnfa) memcpy(b.nfa,g->nfa,g->nnfa*sizeof(*g->nfa));
     b.words = (b.nnfa+63)/64;
     b.stack = ce_resize(NULL,b.nnfa,sizeof(*b.stack));
+    b.active = ce_resize(NULL,b.nnfa,sizeof(*b.active));
     uint64_t *start = calloc(b.words,sizeof(*start));
     uint64_t *next = calloc(b.words,sizeof(*next));
     if (!start || !next) { fputs("cesta: out of memory\n",stderr); exit(2); }
@@ -78,27 +149,93 @@ bool ce_dfa_prepare(const CeGrammar *g, CeDFA *out, CeError *error) {
             b.nfa[used++] = n;
         }
         closure(&b,start,(int)begin);
-        b.accepts = ce_resize(b.accepts,b.naccepts+1,sizeof(*b.accepts));
-        b.accepts[b.naccepts++] = (Acceptance){(int)used-1,(int)i};
+        add_accept(&b,(int)used-1,(int)i);
     }
     for (size_t i = 0; i < g->nlex; ++i) {
         closure(&b,start,g->lex[i].start);
-        b.accepts = ce_resize(b.accepts,b.naccepts+1,sizeof(*b.accepts));
-        b.accepts[b.naccepts++] = (Acceptance){g->lex[i].end,g->lex[i].symbol};
+        add_accept(&b,g->lex[i].end,g->lex[i].symbol);
     }
-    (void)intern(&b,start);
-    for (size_t state = 0; state < out->len; ++state) for (unsigned c = 0; c < 256; ++c) {
-        memset(next,0,b.words*sizeof(*next));
-        for (size_t i = 0; i < used; ++i) {
-            CeNfaState n = b.nfa[i];
-            if (has(b.subsets[state],i) && !n.epsilon && (n.bytes.word[c/64] & (UINT64_C(1) << (c%64))))
-                closure(&b,next,n.out[0]);
+    /* Precompute epsilon closures for every NFA state once. */
+    b.eps = calloc(used*b.words,sizeof(*b.eps));
+    if (!b.eps) { fputs("cesta: out of memory\n",stderr); exit(2); }
+    for (size_t i = 0; i < used; ++i) closure(&b,b.eps+i*b.words,(int)i);
+    /* Partition bytes 0..255 into exact NFA transition equivalence classes. */
+    uint64_t cls_mask[256][4];
+    size_t nclasses = 1;
+    for (int w = 0; w < 4; ++w) cls_mask[0][w] = ~UINT64_C(0);
+    for (size_t i = 0; i < used && nclasses < 256; ++i) {
+        if (b.nfa[i].epsilon) continue;
+        const uint64_t *m = b.nfa[i].bytes.word;
+        size_t cur = nclasses;
+        for (size_t k = 0; k < cur && nclasses < 256; ++k) {
+            uint64_t in[4], out_m[4], has_in = 0, has_out = 0;
+            for (int w = 0; w < 4; ++w) {
+                in[w] = cls_mask[k][w] & m[w];
+                out_m[w] = cls_mask[k][w] & ~m[w];
+                has_in |= in[w];
+                has_out |= out_m[w];
+            }
+            if (has_in && has_out) {
+                memcpy(cls_mask[k],out_m,sizeof out_m);
+                memcpy(cls_mask[nclasses++],in,sizeof in);
+            }
         }
-        int target = intern(&b,next);
-        out->states[state].transitions[c] = target;
     }
-    for (size_t i = 0; i < out->len; ++i) free(b.subsets[i]);
-    free(b.subsets); free(b.nfa); free(b.accepts); free(b.stack); free(start); free(next);
+    unsigned char byte_class[256] = {0};
+    for (size_t k = 0; k < nclasses; ++k)
+        for (unsigned w = 0; w < 4; ++w) {
+            uint64_t bits = cls_mask[k][w];
+            while (bits) {
+                unsigned bit = ctz64(bits);
+                bits &= bits-1;
+                byte_class[w*64+bit] = (unsigned char)k;
+            }
+        }
+    (void)intern(&b,start);
+    for (size_t state = 0; state < out->len; ++state) {
+        const uint64_t *sub = b.subsets+state*b.words;
+        size_t nactive = 0;
+        uint64_t active_bytes[4] = {0,0,0,0};
+        for (size_t w = 0; w < b.words; ++w) {
+            uint64_t bits = sub[w];
+            while (bits) {
+                unsigned bit = ctz64(bits);
+                bits &= bits-1;
+                size_t idx = w*64+bit;
+                if (idx < used && !b.nfa[idx].epsilon) {
+                    b.active[nactive++] = (int)idx;
+                    for (int bw = 0; bw < 4; ++bw) active_bytes[bw] |= b.nfa[idx].bytes.word[bw];
+                }
+            }
+        }
+        int class_target[256];
+        for (size_t k = 0; k < nclasses; ++k) class_target[k] = -2;
+        for (unsigned c = 0; c < 256; ++c) {
+            unsigned cls = byte_class[c];
+            int target = class_target[cls];
+            if (target == -2) {
+                unsigned cw = c/64;
+                uint64_t cb = UINT64_C(1) << (c%64);
+                if (!(active_bytes[cw] & cb)) {
+                    target = -1;
+                } else {
+                    memset(next,0,b.words*sizeof(*next));
+                    for (size_t a = 0; a < nactive; ++a) {
+                        const CeNfaState *n = &b.nfa[b.active[a]];
+                        if ((n->bytes.word[cw] & cb) && n->out[0] >= 0) {
+                            const uint64_t *ec = b.eps+(size_t)n->out[0]*b.words;
+                            for (size_t w = 0; w < b.words; ++w) next[w] |= ec[w];
+                        }
+                    }
+                    target = intern(&b,next);
+                }
+                class_target[cls] = target;
+            }
+            out->states[state].transitions[c] = target;
+        }
+    }
+    free(b.subsets); free(b.subset_hashes); free(b.hash_table); free(b.eps);
+    free(b.active); free(b.nfa); free(b.accepts); free(b.stack); free(start); free(next);
     return true;
 }
 

@@ -1,0 +1,61 @@
+sibling
+symbol
+(symbol last)
+17
+(17)
+21
+(21)
+Grounded
+(29)
+Grounded
+already-defined
+Symbol
+Symbol
+true
+before
+true
+(after late)
+Grounded
+(duplicate duplicate)
+kept
+skipped
+(token)
+changed
+(first second)
+(moon)
+((Scoped a done) (Scoped a done) (Scoped b done))
+(scope-first)
+(first second second second)
+kept
+(scope-type-change held)
+((One token) (One token) (Two token))
+(token)
+()
+((kept x a))
+()
+(seen (Info final) (final tail))
+written-order
+(pattern producer)
+(pattern producer)
+different
+same
+(left right left right)
+(yes yes no)
+(first)
+(ScopeComputed (installed (value)))
+(ScopeComputed ((pair item) (value)))
+(alpha-token beta-token)
+(ScopeComputed (created (value)))
+(Observed present alpha-token)
+(Observed false true)
+((: (Captured held one) (-> (Available typed) held)) (: (Captured held one) (-> (Available typed) held)) (: (Captured held two) (-> (Available typed) held)))
+(first second second second)
+()
+()
+((: (Captured held one) Variable) (: (Captured held one) Variable) (: (Captured held two) Variable))
+(first)
+(Tail saved one)
+(rejected first)
+((Tail kept one) (Tail kept one) (Tail kept two))
+(rejected first)
+((empty))

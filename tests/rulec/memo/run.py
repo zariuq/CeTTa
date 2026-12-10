@@ -154,8 +154,10 @@ def lower(rulec, folder, source, *flags):
     return subprocess.run([rulec, "--tcalc-paper", path, *flags], text=True, capture_output=True, check=True)
 
 
-def executable(rulec, folder, depth, repeated):
-    emitted = lower(rulec, folder, program(depth, repeated), "--emit", folder / "colour.c", "--emit-h", folder / "colour.h")
+def executable(rulec, folder, depth, repeated, checked_image):
+    flags = ("--checked-admissions",) if checked_image else ()
+    emitted = lower(rulec, folder, program(depth, repeated), *flags,
+                    "--emit", folder / "colour.c", "--emit-h", folder / "colour.h")
     assert "declined" not in emitted.stderr, emitted.stderr
     c = (folder / "colour.c").read_text()
     assert re.search(r"memo_colour_fn_ask_has_report\([^\n]*\n  if \(!ctx->calls", c)
@@ -238,11 +240,12 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--cases", type=int, default=16)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--checked-image", action="store_true", help="exercise the evidence-producing compiler image")
     args = parser.parse_args()
     if args.cases < 1:
         parser.error("--cases must be positive")
     rulec, output = args.rulec.resolve(), args.output.resolve()
-    control = executable(rulec, output / "colour", 2, 0)
+    control = executable(rulec, output / "colour", 2, 0, args.checked_image)
     verify_trace(control, CONTROL, output / "colour" / "minimal.trace")
     _, stats = measure(control, "on", CONTROL)
     for name in ("ask-colour-at", "ask-same-name", "ask-from-view", "ask-route-colour", "ask-unpainted"):
@@ -255,7 +258,7 @@ def main():
     for i in range(min(args.cases, 12)):
         depth = 1 + i % 6
         repeated = ((1 << (depth + 1)) - 1) if i < 6 else (1 << depth)
-        programs.append(executable(rulec, output / f"program-{i:02}", depth, repeated))
+        programs.append(executable(rulec, output / f"program-{i:02}", depth, repeated, args.checked_image))
     for i in range(args.cases):
         seed = args.seed + i
         randomizer = random.Random(seed)

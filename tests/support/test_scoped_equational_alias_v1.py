@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
+import os
 import subprocess
 import sys
 
 
-def run_cetta(cetta_bin, flags, program):
+def run_cetta(cetta_bin, flags, program, env=None):
     proc = subprocess.run(
         [cetta_bin] + flags + ["-e", program],
         capture_output=True,
         text=True,
         timeout=20,
+        env=env,
     )
     if proc.returncode != 0:
         raise AssertionError(
@@ -230,6 +232,34 @@ def main():
             "[(Warm Cold Cool)]",
         ],
     )
+
+    # Warm the catalogue at an alias, widen the class, then add a rule at the
+    # new head. The last call must read that rule and keep the older match.
+    late_peer = """
+    (=e query-keeper query-peer)
+    (= (query-peer token) (quote old))
+    !(before (collapse (query-keeper token)))
+    !(add-atom &self (=e elsewhere-a elsewhere-b))
+    !(external-edit (collapse (query-keeper token)))
+    !(add-atom &self (=e query-peer no-rules-yet))
+    !(growth-without-rule (collapse (query-keeper token)))
+    !(add-atom &self (= (no-rules-yet token) (quote new)))
+    !(visible-new-rule (collapse (query-keeper token)))
+    !(remove-atom &self (= (no-rules-yet token) (quote new)))
+    !(after-removal (collapse (query-keeper token)))
+    """
+    for reference in ("0", "1"):
+        got = run_cetta(
+            cetta_bin, ["--lang", "petta", "--profile", "extended"], late_peer,
+            env=dict(os.environ, CETTA_OPEN_EQUATIONS_REFERENCE=reference),
+        )
+        expect_lines(
+            f"late-peer-equation-reference-{reference}",
+            got,
+            ["(before (old))", "true", "(external-edit (old))", "true",
+             "(growth-without-rule (old))", "true", "(visible-new-rule (old new))",
+             "true", "(after-removal (old))"],
+        )
 
     # 4. Negative controls: default & non-extended profiles leave =e and eq:* inert.
     for flags, expected_probe, expected_same, expected_match2 in [

@@ -500,7 +500,7 @@ static MgStatus decode_conversion(MgStore *store, Atom *atom, MgConversionReceip
         path_storage += length;
     }
     if (status == MG_OK)
-        *out = (MgConversionReceipt){revision, steps, count};
+        *out = (MgConversionReceipt){.revision = revision, .steps = steps, .count = count};
     else
         mg_sys_free(steps);
     return status;

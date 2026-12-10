@@ -9,7 +9,9 @@
 #include "protocol.h"
 #include "project.h"
 #include "checked.h"
+#include "jit.h"
 #include "link.h"
+#include "enum_use.h"
 
 #include <string.h>
 
@@ -35,6 +37,9 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1],"build") &&
         !(argc > 2 && strlen(argv[2]) > 3 && !strcmp(argv[2]+strlen(argv[2])-3,".cf")))
         return ce_build_command(argc,argv);
+    if (argc > 1 && !strcmp(argv[1],"check")) return ce_check_command(argc,argv);
+    if (argc > 1 && !strcmp(argv[1],"audit")) return ce_audit_command(argc,argv);
+    if (argc > 1 && !strcmp(argv[1],"lock")) return ce_lock_command(argc,argv);
     if (argc > 1 && !strcmp(argv[1],"expand")) return ce_expand_command(argc,argv);
     if (argc > 1 && !strcmp(argv[1],"link-check")) return ce_link_command(argc,argv);
     if (argc > 1 && !strcmp(argv[1],"check-macros")) return ce_macro_command(argc,argv);
@@ -45,6 +50,8 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1],"tables")) return ce_table_command(argc,argv);
     if (argc > 1 && !strcmp(argv[1],"protocol")) return ce_protocol_command(argc,argv);
     if (argc > 1 && !strcmp(argv[1],"checked")) return ce_checked_command(argc,argv);
+    if (argc > 1 && !strcmp(argv[1],"jit-check")) return ce_jit_command(argc,argv);
+    if (argc > 1 && !strcmp(argv[1],"enum-use")) return ce_enum_use_command(argc,argv);
     if (argc > 1 && !strcmp(argv[1],"operations")) return ce_operation_command(argc,argv);
     if (argc > 1 && (!strcmp(argv[1],"view") || !strcmp(argv[1],"convert") || !strcmp(argv[1],"export-view-rules")))
         return ce_view_command(argc,argv);
@@ -82,11 +89,18 @@ int main(int argc, char **argv) {
     if (argc < 3 || (strcmp(argv[1], "check-grammar") && strcmp(argv[1], "parse") &&
                     strcmp(argv[1], "read") && strcmp(argv[1], "write") && strcmp(argv[1], "check-module") && strcmp(argv[1], "module-grammar") && strcmp(argv[1], "lr-table") && strcmp(argv[1], "parse-lr") && strcmp(argv[1],"build") && strcmp(argv[1],"check-program") && strcmp(argv[1],"run") && strcmp(argv[1],"export-metadata"))) {
         fputs("usage: cesta check-grammar GRAMMAR.cf\n"
-              "       cesta cc [--cc COMPILER] [--read-warnings] [--contracts RECORD] FLAGS SOURCES [OBJECTS/LIBRARIES]\n"
-              "       cesta link-check [--obligations FILE] [--program NAME] RECORD...\n"
+              "       cesta cc [--cc COMPILER] [--read-warnings] [--json-diagnostics] [--contracts RECORD] FLAGS SOURCES [OBJECTS/LIBRARIES]\n"
+              "       cesta link-check [--json] [--obligations FILE] [--program NAME] RECORD...\n"
+              "       cesta check [-C DIR] [-f cesta.project] [--cc COMPILER] [-j N] [-v] [--json] [TARGET...]\n"
+              "       cesta check [--cc COMPILER] [--json] FILE... [-- NATIVE-FLAGS]\n"
+              "       cesta audit [-C DIR] [-f cesta.project] [--cc COMPILER] [-j N] [--json] [TARGET...]\n"
+              "       cesta audit [--program NAME] [--json] RECORD...\n"
+              "       cesta lock [--check] [-C DIR] [-f cesta.project] [--cc COMPILER] [--lock FILE] [--json]\n"
               "       cesta expand [--cc COMPILER] [--presentation native-c/1] [-o OUTPUT.c] INPUT.cesta [-- NATIVE-FLAGS]\n"
               "       cesta check-macros MODULE THEORY\n"
-              "       cesta checked check|plan|header|contract FILE.cesta [-o OUTPUT]\n"
+              "       cesta checked check|plan|header|contract [--json] FILE.cesta [-o OUTPUT]\n"
+              "       cesta jit-check [--cc COMPILER] [--mode pure|borrow-write|host] [--target portable|mir|llvm-orc] [--no-globals] [--max-pp-lines N] [--max-header-inlines N] [--allow-foreign NAME]... [--param NAME=VALUE]... [--emit-c OUTPUT.c] [--plan PLAN] [-o MANIFEST] INPUT.cesta [-- NATIVE-FLAGS]\n"
+              "       cesta enum-use (--enum NAME | --forbid-enum-compare NAME) [--enclosing] [--branch-context] [--allowlist FILE] [--ratchet] [--include-headers] [--require-enum] [--quiet] [--std=c11|gnu11] [--dialect=gcc|clang] [--abi=ABI] (PREPROCESSED-C | --cc COMPILER FLAGS SOURCE)\n"
               "       cesta export-header [--plan PLAN] EXPORT-SPEC -o OUTPUT.h\n"
               "       cesta export-c [--cc COMPILER] [-o OUTPUT.c] INPUT.cesta [-- NATIVE-FLAGS]\n"
               "       cesta export-interface [--cc COMPILER] [-o HEADER.ownership] HEADER INPUT.cesta [-- NATIVE-FLAGS]\n"
@@ -100,7 +114,7 @@ int main(int argc, char **argv) {
               "       cesta export-view-rules --as PRESENTATION [--std=c11|gnu11]\n"
               "       cesta export-metadata GRAMMAR.cf [PROFILE]\n"
               "       cesta source [--std=c11|gnu11] [--check|--tokens] SOURCE...\n"
-              "       cesta pp [--cc COMPILER] [-P] [-o OUTPUT] [--provenance MAP] COMPILER-FLAGS SOURCE\n"
+              "       cesta pp [--cc COMPILER] [-P] [-o OUTPUT] [--no-output] [--provenance MAP] [--macro-reads FILE] [--macro-prefix PREFIX]... [--forbid-macro-prefix PREFIX]... COMPILER-FLAGS SOURCE\n"
               "       cesta source-bytes SOURCE-DOCUMENT\n"
               "       cesta read [--std=c11|gnu11] PREPROCESSED-C\n"
               "       cesta read --cc COMPILER COMPILER-FLAGS SOURCE\n"
@@ -117,7 +131,7 @@ int main(int argc, char **argv) {
               "       cesta write GRAMMAR.cf SEXP [ENTRY [PROFILE]]\n"
               "       cesta check-module MODULE-SYNTAX.cf MODULE [PROFILE]\n"
               "       cesta module-grammar MODULE-SYNTAX.cf MODULE THEORY [PROFILE]\n"
-              "       cesta build [-C DIR] [-f cesta.project] [--cc COMPILER] [-j N] [-v] [--export-c DIR] [TARGET...]\n"
+              "       cesta build [-C DIR] [-f cesta.project] [--cc COMPILER] [-j N] [-v] [--artifact-cache DIR] [--export-c DIR] [TARGET...]\n"
               "       cesta build|check-program|run GRAMMAR.cf SEXP [ENTRY PROFILE] -o OUTPUT [--cc COMPILER] [-- FLAGS]\n"
               "module commands accept --composition origin-coherent|origin-view\n", stderr);
         return 2;

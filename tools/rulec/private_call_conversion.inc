@@ -1,5 +1,7 @@
 /* Project a successful comparison into navigation and checked redex proposals.
  * Shared trace nodes are visited at each position where they are used. */
+#include "native/gslt_reference_layout.h"
+
 typedef enum { CONVERSION_TRACE, CONVERSION_FUNCTION, CONVERSION_RETURN } ConversionTaskKind;
 typedef struct {
     ConversionTaskKind kind;
@@ -11,8 +13,7 @@ typedef struct {
 typedef struct {
     ConversionTask *pending;
     size_t pending_count, pending_capacity;
-    CettaRankedConversionStepV1 *steps;
-    size_t count, capacity;
+    RankedSink *sink;
 } ConversionTrace;
 
 static bool conversion_push(RankedRead *read, ConversionTrace *t, ConversionTask task) {
@@ -27,27 +28,33 @@ static bool conversion_push(RankedRead *read, ConversionTrace *t, ConversionTask
 }
 
 static bool conversion_emit(RankedRead *read, ConversionTrace *t, CettaRankedConversionStepV1 step) {
-    if (!tb_work_tick(&read->observation.ctx->S)) return false;
-    if (t->count == t->capacity) {
-        CettaRankedConversionStepV1 *grown = ranked_grow(t->steps, &t->capacity,
-            t->count + 1, sizeof *t->steps);
-        if (!grown) { read->allocation_failed = true; return false; }
-        t->steps = grown;
-    }
-    t->steps[t->count++] = step;
-    return true;
+    return tb_work_tick(&read->observation.ctx->S) && ranked_deliver(read, t->sink, step);
 }
 
-static bool conversion_slot(TbStore *s, TbTerm atom, size_t *slot) {
-    static const char prefix[] = "PcCmpSlot";
+static bool conversion_slot(RankedRead *read, TbTerm atom, size_t *slot, const Field **field) {
+    static const char legacy_prefix[] = "PcCmpSlot";
+    TbStore *s = &read->observation.ctx->S;
+    *field = NULL;
     if (!TB_IS_SYM(atom)) return false;
-    size_t length = tb_sym_len(s, atom), offset = sizeof prefix - 1;
+    size_t length = tb_sym_len(s, atom), constructor, physical;
     const char *name = s->syms.names[TB_SYM_VAL(atom)];
-    uint64_t number;
-    if (length <= offset || memcmp(name, prefix, offset) ||
-        !natural(name + offset, length - offset, &number) || number > SIZE_MAX) return false;
-    *slot = (size_t)number;
-    return true;
+    if (cetta_gslt_port_ordinal(name, length, &constructor, &physical)) {
+        if (constructor >= constructor_count || physical >= constructors[constructor].arity) {
+            read->wrong_layout = true;
+            return false;
+        }
+        const Constructor *ctor = &constructors[constructor];
+        const uint8_t *slots;
+        if (!ranked_slots(read, ctor, &slots)) return false;
+        *slot = slots ? slots[physical] : physical;
+        if (slots) *field = &ctor->fields[physical];
+        return true;
+    }
+    const size_t offset = sizeof legacy_prefix - 1;
+    if (!read->port && length > offset && !memcmp(name, legacy_prefix, offset) &&
+        cetta_gslt_ordinal(name + offset, length - offset, slot)) return true;
+    read->wrong_layout = true;
+    return false;
 }
 
 static bool conversion_side(TbStore *s, TbTerm atom, bool *right) {
@@ -87,7 +94,7 @@ static bool conversion_spine(RankedRead *read, ConversionTrace *t, TbTerm node, 
     return true;
 }
 
-static bool conversion_steps(RankedRead *read, ConversionTrace *t, TbTerm trace) {
+static bool walk_conversion(RankedRead *read, ConversionTrace *t, TbTerm trace) {
     TbStore *s = &read->observation.ctx->S;
     TbTerm end = tb_sym_intern(s, "PcEnd");
     const CettaRankedViewV1 *view = read->view;
@@ -123,14 +130,18 @@ static bool conversion_steps(RankedRead *read, ConversionTrace *t, TbTerm trace)
             if (!conversion_spine(read, t, node, end)) return false;
         } else if (tb_has_tag_arity(s, node, pc_TAG_PcCmpField_2, 2)) {
             CettaRankedConversionStepV1 step = {.op = CETTA_RANKED_CONVERSION_FIELD_V1};
-            if (!conversion_slot(s, tb_kid(s, node, 0), &step.action.field.slot)) return false;
+            const Field *field;
+            if (!conversion_slot(read, tb_kid(s, node, 0), &step.action.field.slot, &field)) return false;
             TbTerm child = tb_kid(s, node, 1);
             if (tb_has_tag_arity(s, child, pc_TAG_PcCmpUnder_2, 2)) {
-                step.action.field.binder = conversion_binder(s, tb_kid(s, child, 0));
+                TbTerm binder = tb_kid(s, child, 0);
+                if (field && (field->binder_sort == UINT32_MAX ||
+                              binder != ranked_sort_term(s, field->binder_sort))) return false;
+                step.action.field.binder = conversion_binder(s, binder);
                 child = tb_kid(s, child, 1);
                 if (!step.action.field.binder || !tb_has_tag_arity(s, child, TB_TAG_LAM, 1)) return false;
                 child = tb_kid(s, child, 0);
-            }
+            } else if (field && field->binder_sort != UINT32_MAX) return false;
             if (!conversion_enter(read, t, step, child)) return false;
 #ifdef pc_TAG_PcCmpEta_5
         } else if (tb_has_tag_arity(s, node, pc_TAG_PcCmpEta_5, 5)) {
@@ -159,35 +170,106 @@ static bool conversion_steps(RankedRead *read, ConversionTrace *t, TbTerm trace)
     return true;
 }
 
+static bool conversion_steps(RankedRead *read, TbTerm proof, RankedSink *sink) {
+    ConversionTrace trace = {.sink = sink};
+    bool complete = walk_conversion(read, &trace, proof);
+    free(trace.pending);
+    return complete;
+}
+
 typedef struct {
     CettaRankedConversionReceiveV1 receive;
     void *context;
     bool *equal;
 } RankedConversionResult;
 
+typedef struct {
+    RankedRead *read;
+    CettaRankedConversionStepV1 *steps;
+    size_t count, capacity;
+} RankedConversionArray;
+
+static bool ranked_collect_conversion(void *opaque, CettaRankedConversionStepV1 step, uint64_t work) {
+    (void)work;
+    RankedConversionArray *array = opaque;
+    if (array->count == array->capacity) {
+        CettaRankedConversionStepV1 *grown = ranked_grow(array->steps, &array->capacity,
+            array->count + 1, sizeof *array->steps);
+        if (!grown) {
+            array->read->allocation_failed = true;
+            return false;
+        }
+        array->steps = grown;
+    }
+    array->steps[array->count++] = step;
+    return true;
+}
+
 static CettaRankedStatusV1 ranked_conversion(RankedRead *read, const TbList *answers,
                                             bool equal, void *receiver) {
     RankedConversionResult *result = receiver;
     if (!equal) return CETTA_RANKED_READY_V1;
     TbStore *s = &read->observation.ctx->S;
-    ConversionTrace trace = {0};
-    bool complete = conversion_steps(read, &trace, tb_result_field(s, answers->items[0], 2, 1)) &&
-        !(read->view->interrupted && read->view->interrupted(read->view->context)) &&
-        result->receive(result->context, trace.steps, trace.count, s->work_used);
-    free(trace.pending);
-    free(trace.steps);
-    *result->equal = complete;
-    return complete ? CETTA_RANKED_READY_V1 : CETTA_RANKED_UNAVAILABLE_V1;
+    RankedConversionArray array = {.read = read};
+    CettaRankedStatusV1 status = ranked_project(read, tb_result_field(s, answers->items[0], 2, 1),
+        conversion_steps, ranked_collect_conversion, &array);
+    if (status == CETTA_RANKED_READY_V1 &&
+        !result->receive(result->context, array.steps, array.count, s->work_used))
+        status = CETTA_RANKED_UNAVAILABLE_V1;
+    free(array.steps);
+    *result->equal = status == CETTA_RANKED_READY_V1;
+    return status;
 }
 
-static CettaRankedStatusV1 observe_conversion(const CettaRankedViewV1 *view, const char *sort,
+static CettaRankedStatusV1 observe_conversion_with(const CettaRankedViewV1 *view,
+    CettaRankedPortLookupV1 port, const char *sort,
     CettaRankedTermV1 left, CettaRankedTermV1 right, uint64_t work,
     CettaRankedConversionReceiveV1 receive, void *receiver, bool *equal, uint64_t *work_used) {
     if (!equal || !work_used || !receive) return CETTA_RANKED_WRONG_LAYOUT_V1;
     *equal = false;
     RankedConversionResult result = {receive, receiver, equal};
-    return ranked_run(view, sort, left, right, work, ranked_conversion, &result, work_used);
+    return ranked_run(view, port, sort, left, right, work, ranked_conversion, &result, work_used);
 }
+
+static CettaRankedStatusV1 observe_conversion(const CettaRankedViewV1 *view, const char *sort,
+    CettaRankedTermV1 left, CettaRankedTermV1 right, uint64_t work,
+    CettaRankedConversionReceiveV1 receive, void *receiver, bool *equal, uint64_t *work_used) {
+    return observe_conversion_with(view, NULL, sort, left, right, work, receive, receiver, equal, work_used);
+}
+
+#if PC_NAMED_SPINE
+static CettaRankedStatusV1 ranked_conversion_named(const CettaRankedNamedViewV1 *view,
+    const char *sort, CettaRankedTermV1 left, CettaRankedTermV1 right, uint64_t work,
+    CettaRankedConversionReceiveV1 receive, void *receiver, bool *equal, uint64_t *work_used) {
+    if (equal) *equal = false;
+    if (work_used) *work_used = 0;
+    if (!view || !view->port) return CETTA_RANKED_WRONG_LAYOUT_V1;
+    return observe_conversion_with(&view->storage, view->port, sort, left, right, work, receive,
+                                   receiver, equal, work_used);
+}
+
+static CettaRankedStatusV1 ranked_conversion_offer(RankedRead *read, const TbList *answers,
+                                                   bool equal, void *opaque) {
+    RankedStreamReply *reply = opaque;
+    if (!equal) return CETTA_RANKED_READY_V1;
+    TbStore *s = &read->observation.ctx->S;
+    CettaRankedStatusV1 status = ranked_offer(read, tb_result_field(s, answers->items[0], 2, 1),
+                                              conversion_steps, reply->receive, reply->receiver);
+    *reply->equal = status == CETTA_RANKED_READY_V1;
+    return status;
+}
+
+static CettaRankedStatusV1 ranked_conversion_stream(const CettaRankedNamedViewV1 *view,
+    const char *sort, CettaRankedTermV1 left, CettaRankedTermV1 right, uint64_t work,
+    CettaRankedStreamReceiveV1 receive, void *receiver, bool *equal, uint64_t *work_used) {
+    if (equal) *equal = false;
+    if (work_used) *work_used = 0;
+    if (!equal || !work_used || !view || !view->port || !receive) return CETTA_RANKED_WRONG_LAYOUT_V1;
+    RankedStreamReply reply = {.receive = receive, .receiver = receiver, .equal = equal};
+    return ranked_run(&view->storage, view->port, sort, left, right, work, ranked_conversion_offer,
+                      &reply, work_used);
+}
+#endif
 
 static const CettaRankedConversionProviderV1 conversion_provider = {1u, observe_conversion};
 
