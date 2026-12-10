@@ -539,11 +539,13 @@
 ; a str's characters, one-codepoint strings (str:codepoints), as an expression
 (= (pyrt:chars $s) (pyrt:chars-of (str:codepoints $s)))
 (= (pyrt:chars-of $cs) (pyrt:seq-copy $cs))
-(= (pyrt:drain $it $acc)
+; an iterator's remaining items, in order: REV holds those taken so far, the
+; last first (one cons an item), put in order when the iterator is exhausted
+(= (pyrt:drain $it $rev)
    (let $v (pyrt:next-of $it)
      (case $v
-       (((m:val (m:exhausted)) (m:val $acc))
-        ((m:val $x) (pyrt:drain $it (pyrt:append $acc (cons-atom $x ()))))
+       (((m:val (m:exhausted)) (m:val (pyrt:seq-reversed $rev ())))
+        ((m:val $x) (pyrt:drain $it (cons-atom $x $rev)))
         ($e $e)))))
 
 ; ---------------------------------------------------------------- iterators

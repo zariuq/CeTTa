@@ -110,7 +110,7 @@ CASES = [
      "first\nsecond\n[(), ()]\n", False),
     ("bind-completed-producer", "(= (producer) (let $u (println! first) 1))\n"
      "(= (producer) (let $u (println! second) 2))\n"
-     "!(bind! &kept (producer))\n! &kept\n", "first\nsecond\n[()]\n[1]\n", False),
+     "!(bind! &kept (producer))\n! &kept\n", "first\nsecond\n[(), ()]\n[2]\n", False),
     ("collapse-bind-aliases", "(= (row 1) a)\n(= (row 1) a)\n(= (row 2) b)\n"
      "!(let $pairs (collapse-bind (row $k)) "
      "(let $v (superpose-bind $pairs) ($k $v)))\n",

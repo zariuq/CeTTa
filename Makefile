@@ -5993,7 +5993,7 @@ $(SHARED_RETURN_PRODUCER_TEST_OBJ): tests/test_shared_return_producer.c src/shar
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -MF $(@:.o=.d) -Isrc -c $< -o $@
 
 $(SHARED_RETURN_PRODUCER_TEST_BIN): $(SHARED_RETURN_PRODUCER_TEST_OBJ) $(FALLBACK_EVAL_TEST_LINK_OBJ) $(BRIDGE_DEPS)
-	$(CC) $(CFLAGS) -o $@ $^ -Wl,--wrap=malloc,--wrap=calloc,--wrap=grounded_call,--wrap=cetta_library_call_native $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $^ -Wl,--wrap=malloc,--wrap=calloc,--wrap=grounded_call,--wrap=grounded_call_with_operand_types,--wrap=cetta_library_call_native $(LDFLAGS)
 
 .PHONY: test-shared-return-producer
 test-all: test-shared-return-producer
@@ -31507,6 +31507,22 @@ test-python-parity test-python-parity-machine test-python-parity-reference: $(BI
 else
 # Python's gates build Python on demand: the same target in the build with it (ENABLE_LANG_PYTHON=1)
 test-python-parity test-python-parity-machine test-python-parity-reference:
+	@$(MAKE) --no-print-directory ENABLE_LANG_PYTHON=1 $@
+endif
+
+# --lang python beside CPython: each workload of tests/python/bench (the core ones and the library
+# ones) run by both, instructions and their ratio (tests/support/bench_python_vs_cpython.sh; it
+# needs perf).  A measurement, in no test aggregate.  PYTHON_BENCH names workloads; none: all.
+.PHONY: bench-python-vs-cpython
+ifeq ($(ENABLE_LANG_PYTHON),1)
+bench-python-vs-cpython: $(BIN)
+	@if [ -z "$(PYTHON3)" ]; then \
+		echo "$@: set PYTHON3 (the CPython measured beside CeTTa)"; \
+		exit 2; \
+	fi
+	@sh tests/support/bench_python_vs_cpython.sh ./$(BIN) $(PYTHON3) tests/python/bench $(BOOTSTRAP_TMPDIR) $(PYTHON_BENCH)
+else
+bench-python-vs-cpython:
 	@$(MAKE) --no-print-directory ENABLE_LANG_PYTHON=1 $@
 endif
 

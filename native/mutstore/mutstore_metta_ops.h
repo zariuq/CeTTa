@@ -73,13 +73,17 @@ static T *rc_heap_list(Atom *const *items, size_t n) {
     if (buf != stack_buf) free(buf);
     return r;
 }
-/* the elements of a sequence value, kept by the heap */
+/* the elements of a sequence value, kept by the heap: the sequence read once, from its first
+ * element on (a cons cell's or a text's element I is reached past the I before it) */
 static Atom **rc_heap_keep_items(CettaMutStore *st, T *items, size_t *n) {
     int64_t len = rc_metta_len(items);
     if (len < 0) return NULL;
     Atom **out = (Atom **)malloc((size_t)(len ? len : 1) * sizeof *out);
-    if (!out) abort();
-    for (int64_t i = 0; i < len; i++) out[i] = rc_heap_keep(st, rc_metta_at(items, (uint32_t)i));
+    T **elems = (T **)malloc((size_t)(len ? len : 1) * sizeof *elems);
+    if (!out || !elems) abort();
+    if (len) rc_metta_items(items, elems);
+    for (int64_t i = 0; i < len; i++) out[i] = rc_heap_keep(st, elems[i]);
+    free(elems);
     *n = (size_t)len;
     return out;
 }

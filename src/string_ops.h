@@ -45,6 +45,11 @@ bool cetta_utf8_count(const char *text, size_t len, size_t *count,
 bool cetta_utf8_count_in(const char *text, size_t len, size_t *count,
                          size_t *bad_offset, bool generalized);
 
+/* The byte offset of the code point `steps` code points after the one that
+ * begins at offset `at`, or `len` when the text ends first.  A code point
+ * begins at each byte that continues no sequence; the text is not validated. */
+size_t cetta_utf8_advance(const char *text, size_t len, size_t at, size_t steps);
+
 /* The scalar values of `text`, each as the offset and width of its bytes. */
 typedef struct {
     size_t offset;

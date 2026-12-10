@@ -6,7 +6,8 @@
                         [--lane native|machine|reference] [--workdir DIR]
 
 Each PATH is a Python program or a directory searched for *.py files (not in
-directories whose names begin with _: they hold the modules programs import).  Each
+directories whose names begin with _: they hold the modules programs import;
+nor in bench, the workloads measured beside CPython).  Each
 program runs under CPython (`python3 -s -P PROGRAM`: isolated as -I isolates,
 but with PYTHONHASHSEED read, which -I's -E would ignore) and under CeTTa
 (`CETTA --lang python PROGRAM`), with PYTHONHASHSEED=0 and no other PYTHON*
@@ -48,8 +49,9 @@ def sources(paths):
         if os.path.isdir(path):
             for root, dirs, files in os.walk(path):
                 # a directory whose name begins with _ holds the modules
-                # the programs import, not programs
-                dirs[:] = sorted(d for d in dirs if not d.startswith("_"))
+                # the programs import, not programs; bench holds the workloads
+                # measured beside CPython (bench_python_vs_cpython.sh)
+                dirs[:] = sorted(d for d in dirs if not d.startswith("_") and d != "bench")
                 for name in sorted(files):
                     if name.endswith(".py"):
                         yield os.path.join(root, name)

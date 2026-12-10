@@ -9725,45 +9725,101 @@ _UnsupportedOperation.__module__ = "io"
 _open_files = []
 
 
-def _line_end(t, i, newline):
-    # the end of the line that starts at I, past its terminator: "\n" for a
-    # translated text, any of "\r\n", "\r", "\n" for newline "", else NEWLINE
-    n = len(t)
-    if newline is None or newline == "\n":
-        j = t.find("\n", i)
-        return n if j < 0 else j + 1
-    if newline == "":
-        a = t.find("\n", i)
-        b = t.find("\r", i)
-        if b < 0 or (a >= 0 and a < b):
-            return n if a < 0 else a + 1
-        return b + 2 if b + 1 < n and t[b + 1] == "\n" else b + 1
-    j = t.find(newline, i)
-    return n if j < 0 else j + len(newline)
-
-
 def _char_utf8_len(c):
     o = ord(c)
     return 1 if o < 0x80 else 2 if o < 0x800 else 3 if o < 0x10000 else 4
 
 
-def _has_line_end(t, i, newline, more_raw):
-    # whether T[I:] already holds a complete line terminator
-    if newline is None or newline == "\n":
-        return t.find("\n", i) >= 0
-    if newline == "":
-        a = t.find("\n", i)
-        b = t.find("\r", i)
-        if a >= 0 and (b < 0 or a < b):
-            return True
-        if b >= 0:
-            return b + 1 < len(t) or not more_raw
-        return False
-    return t.find(newline, i) >= 0
+def _line_pieces(t, newline):
+    # T cut at its line ends, in one pass: (PIECES, END).  With END a str,
+    # each piece but the last is a line without its terminator END, and the
+    # last is what follows the last terminator.  With END None (newline ""
+    # over a text that holds "\r": any of "\r\n", "\r", "\n" ends a line) the
+    # pieces are the lines whole, the last as it ends.
+    if newline is None or (newline == "" and _cetta_str_find("\r", t) < 0):
+        newline = "\n"
+    if newline != "":
+        return _cetta_str_split(newline, t), newline
+    lines = []
+    parts = _cetta_str_split("\n", t)
+    last = parts.pop()
+    for p in parts:
+        subs = _cetta_str_split("\r", p)
+        tail = subs.pop()
+        for q in subs:
+            lines.append(q + "\r")
+        if tail == "" and subs:
+            lines[-1] = lines[-1] + "\n"
+        else:
+            lines.append(tail + "\n")
+    subs = _cetta_str_split("\r", last)
+    last = subs.pop()
+    for q in subs:
+        lines.append(q + "\r")
+    if last != "":
+        lines.append(last)
+    return lines, None
+
+
+def _line_take(f, size, more, newline):
+    # the next line of the stream F (its newline mode NEWLINE) from its kept
+    # pieces (fields lines, line_at, line_end: _line_pieces of the unread
+    # text), at most SIZE characters when SIZE is not None; None when the
+    # line's terminator is not among the pieces and MORE of the text may
+    # follow.  The position moves past what is returned.
+    lines = _cetta_field(f, "lines")
+    k = _cetta_field(f, "line_at")
+    end = _cetta_field(f, "line_end")
+    n = len(lines)
+    if k >= n:
+        return None if more else ""
+    line = lines[k]
+    if end is not None:
+        if k + 1 < n:
+            line = line + end
+        elif more and (size is None or len(line) < size):
+            return None
+    elif more and k + 1 == n and (size is None or len(line) < size):
+        # the last line so far: whole when it holds its terminator (newline
+        # "": "\n", for a final "\r" may be a "\r\n"'s)
+        if not line.endswith("\n" if newline is None or newline == "" else newline):
+            return None
+    if size is not None and len(line) > size:
+        # part of the line: the rest stays, the pieces after it as whole lines
+        rest = lines[k + 1:]
+        if end is not None:
+            last = rest.pop() if rest else ""
+            rest = [p + end for p in rest]
+            if last != "":
+                rest.append(last)
+        rest.insert(0, line[size:])
+        _cetta_set_field(f, "lines", rest)
+        _cetta_set_field(f, "line_at", 0)
+        _cetta_set_field(f, "line_end", None)
+        line = line[:size]
+    elif end is not None and k + 1 == n:
+        # what follows the last terminator: the text's end (nothing, or a line with no terminator)
+        _cetta_set_field(f, "lines", [])
+        _cetta_set_field(f, "line_at", 0)
+    else:
+        _cetta_set_field(f, "line_at", k + 1)
+    _cetta_set_field(f, "pos", _cetta_field(f, "pos") + len(line))
+    return line
+
+
+def _line_keep(f, unread, newline):
+    # the stream F keeps the pieces of its UNREAD text
+    lines, end = _line_pieces(unread, newline)
+    _cetta_set_field(f, "lines", lines)
+    _cetta_set_field(f, "line_at", 0)
+    _cetta_set_field(f, "line_end", end)
 
 
 class _TextStream:
-    # a text stream's state, its methods those of TextIOWrapper and StringIO
+    # a text stream's state, its methods those of TextIOWrapper and StringIO.
+    # Reading by lines keeps the unread text cut at its line ends (fields
+    # lines, line_at, line_end: _line_pieces, the text cut once); whatever
+    # else moves the position or changes the text drops them.
 
     def _state(self):
         if _cetta_field(self, "closed") is True:
@@ -9777,6 +9833,7 @@ class _TextStream:
             t = t + "".join(pending)
             _cetta_set_field(self, "text", t)
             _cetta_set_field(self, "pending", [])
+            _cetta_set_field(self, "lines", None)
         return t
 
     def _append_decoded(self, chunk_text):
@@ -9797,6 +9854,7 @@ class _TextStream:
             t = _cetta_field(self, "text") + chunk_text
             _cetta_set_field(self, "text", t)
             _cetta_set_field(self, "size", len(t))
+            _cetta_set_field(self, "lines", None)
 
     def _read_raw_chunk(self, hint):
         # decode the next raw chunk (max(8192, hint) bytes, matching TextIOWrapper)
@@ -9878,6 +9936,7 @@ class _TextStream:
             return _stdin_read(size)
         t = self._text()
         i = _cetta_field(self, "pos")
+        _cetta_set_field(self, "lines", None)
         if size is None or size < 0:
             if _cetta_field(self, "raw") is not None:
                 self._drain_raw()
@@ -9899,21 +9958,20 @@ class _TextStream:
         if _cetta_field(self, "end") == "std":
             return _std_read_line()
         t = self._text()
-        i = _cetta_field(self, "pos")
         newline = _cetta_field(self, "newline")
-        while _cetta_field(self, "raw") is not None:
-            if _has_line_end(t, i, newline, True):
-                break
-            if size is not None and size >= 0 and len(t) - i >= size:
-                break
+        if size is not None and size < 0:
+            size = None
+        while True:
+            if _cetta_field(self, "lines") is None:
+                _line_keep(self, t[_cetta_field(self, "pos"):], newline)
+            more = _cetta_field(self, "raw") is not None
+            line = _line_take(self, size, more, newline)
+            if line is not None:
+                return line
+            # raw bytes left, and the line's terminator not yet decoded
             if not self._read_raw_chunk(0):
-                break
+                return _line_take(self, size, False, newline)
             t = _cetta_field(self, "text")
-        j = _line_end(t, i, newline)
-        if size is not None and size >= 0 and j - i > size:
-            j = i + size
-        _cetta_set_field(self, "pos", j)
-        return t[i:j]
 
     def readlines(self, hint=-1, /):
         lines = []
@@ -9957,6 +10015,7 @@ class _TextStream:
             s = _text_by_errors(s, _cetta_field(self, "errors"))
         if _cetta_field(self, "append") is not True and _cetta_field(self, "raw") is not None:
             self._drain_raw()
+        _cetta_set_field(self, "lines", None)
         size = _cetta_field(self, "size")
         pos = _cetta_field(self, "pos")
         if _cetta_field(self, "append") is True or pos == size:
@@ -10030,6 +10089,7 @@ class _TextStream:
             if cookie != 0:
                 raise _UnsupportedOperation("can't do nonzero cur-relative seeks")
             return self.tell()
+        _cetta_set_field(self, "lines", None)
         if whence == 2:
             if cookie != 0:
                 raise _UnsupportedOperation("can't do nonzero end-relative seeks")
@@ -10073,6 +10133,7 @@ class _TextStream:
             raise ValueError("negative size value " + str(size))
         _cetta_set_field(self, "text", t[:size])
         _cetta_set_field(self, "size", min(size, len(t)))
+        _cetta_set_field(self, "lines", None)
         _cetta_set_field(self, "dirty", True)
         return size
 
@@ -10163,7 +10224,7 @@ def _init_stream(f, end, name, mode, encoding, newline, readable, writable, appe
                  ("size", len(text) if text is not None else 0),
                  ("dirty", False), ("closed", False), ("written", len(text) if text is not None else 0),
                  ("errors", "strict"), ("raw", None), ("raw_pos", 0), ("pending_dec", ""),
-                 ("pending_cr", False)):
+                 ("pending_cr", False), ("lines", None), ("line_at", 0), ("line_end", None)):
         _cetta_set_field(f, k, v)
     return f
 
@@ -10173,14 +10234,15 @@ def _init_binary_stream(f, end, name, mode, readable, writable, append, data, pa
                  ("readable", readable), ("writable", writable), ("append", append),
                  ("data", data), ("path", path), ("pos", 0), ("pending", []),
                  ("size", len(data)), ("dirty", False), ("closed", False),
-                 ("written", len(data))):
+                 ("written", len(data)), ("lines", None), ("line_at", 0), ("line_end", None)):
         _cetta_set_field(f, k, v)
     return f
 
 
 class _BinaryStream:
     # a binary stream's state, its methods those of BufferedReader, BufferedWriter,
-    # BufferedRandom, FileIO and BytesIO
+    # BufferedRandom, FileIO and BytesIO; its unread bytes cut at their line
+    # ends as a text stream's
 
     def _state(self):
         if _cetta_field(self, "closed") is True:
@@ -10193,6 +10255,7 @@ class _BinaryStream:
             v = v + "".join(pending)
             _cetta_set_field(self, "data", v)
             _cetta_set_field(self, "pending", [])
+            _cetta_set_field(self, "lines", None)
         return v
 
     def _need(self, flag, what):
@@ -10230,6 +10293,7 @@ class _BinaryStream:
         i = _cetta_field(self, "pos")
         if i >= len(v):
             return b""
+        _cetta_set_field(self, "lines", None)
         if size is None or size < 0:
             _cetta_set_field(self, "pos", len(v))
             return _cetta_bytes(v[i:])
@@ -10287,15 +10351,9 @@ class _BinaryStream:
                 raise TypeError("argument should be integer or None, not '" + _type_name(type(size)) + "'")
             size = _index(size)
         v = self._data()
-        i = _cetta_field(self, "pos")
-        if i >= len(v):
-            return b""
-        nl = v.find("\n", i)
-        j = len(v) if nl < 0 else nl + 1
-        if size is not None and size >= 0 and j - i > size:
-            j = i + size
-        _cetta_set_field(self, "pos", j)
-        return _cetta_bytes(v[i:j])
+        if _cetta_field(self, "lines") is None:
+            _line_keep(self, v[_cetta_field(self, "pos"):], "\n")
+        return _cetta_bytes(_line_take(self, None if size is None or size < 0 else size, False, "\n"))
 
     def readlines(self, hint=-1, /):
         self._need("readable", "read")
@@ -10328,6 +10386,7 @@ class _BinaryStream:
         n = len(bv)
         if n == 0:
             return 0
+        _cetta_set_field(self, "lines", None)
         size = _cetta_field(self, "size")
         pos = _cetta_field(self, "pos")
         if _cetta_field(self, "append") is True or pos == size:
@@ -10407,6 +10466,7 @@ class _BinaryStream:
                 raise ValueError("negative seek value " + str(new_pos))
             raise OSError(22, "Invalid argument")
         _cetta_set_field(self, "pos", new_pos)
+        _cetta_set_field(self, "lines", None)
         return new_pos
 
     def truncate(self, size=None, /):
@@ -10422,6 +10482,7 @@ class _BinaryStream:
             v = v + chr(0) * (size - len(v))
         _cetta_set_field(self, "data", v)
         _cetta_set_field(self, "size", len(v))
+        _cetta_set_field(self, "lines", None)
         _cetta_set_field(self, "dirty", True)
         return size
 

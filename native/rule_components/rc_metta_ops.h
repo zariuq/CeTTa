@@ -325,7 +325,10 @@ static inline T *rc_metta_list_part(T *n, T *xs, bool take) {
         T *stack_buf[16] = {0};
         T **buf = count <= 16u ? stack_buf : (T **)malloc((size_t)count * sizeof(T *));
         if (!buf) abort();
-        for (uint32_t i = 0; i < count; i++) buf[i] = rc_metta_at(x, i);
+        RcSeqIt it;
+        rc_seq_it(&it, x);
+        for (uint32_t i = 0; i < count; i++)
+            if (!rc_seq_next(&it, &buf[i])) abort();   /* COUNT is within the sequence's length */
         T *r = rc_metta_expression(NULL, buf, count);
         if (buf != stack_buf) free(buf);
         return r;
@@ -732,14 +735,24 @@ static inline T *rc_metta_library_call(int lib, T *op, T *const *args, uint32_t 
         T *r = name[0] == 'j' ? rc_metta_join(args[0], args[1], false) : rc_metta_join(args[0], args[1], true);
         if (r) return r;
     }
-    /* a text's code points counted, or whether each is in a class, read in the term's bytes; a
-     * malformed text or another argument takes the path below, which refuses it */
+    /* a text's code points counted, a run of them taken, or whether each is in a class, read in the
+     * term's bytes; a malformed text or another argument takes the path below, which refuses it */
     if (lib == 0 && native) {
         const char *t;
         size_t tn, bad = 0u;
         if (n == 1u && strcmp(name, "codepoint-count") == 0 && rc_bridge_str_of(args[0], &t, &tn)) {
             size_t count = 0u;
             if (cetta_utf8_count_in(t, tn, &count, &bad, true)) return rc_bridge_mk_int((int64_t)count);
+        }
+        int64_t start, stop;
+        if (n == 3u && strcmp(name, "codepoint-slice") == 0 && rc_bridge_str_of(args[0], &t, &tn) &&
+            rc_atoms_int_of(args[1], (uint16_t)rc_bridge_c_int, &start) && start >= 0 &&
+            rc_atoms_int_of(args[2], (uint16_t)rc_bridge_c_int, &stop) && stop >= 0) {
+            /* str:codepoint-slice's reading (str_codepoint_slice): the bounds clipped to the text */
+            if (stop < start) stop = start;
+            size_t from = cetta_utf8_advance(t, tn, 0u, (size_t)start);
+            size_t to = cetta_utf8_advance(t, tn, from, (size_t)(stop - start));
+            return rc_bridge_mk_str(t + from, to - from);
         }
         SymbolId cls_sym;
         CettaCharClass cls;

@@ -114,7 +114,7 @@ struct NativeVM {
     uint32_t bound;             /* the modules bound so far: a code found to have no lowered function
                                    is looked for again after another is bound */
     bool image_pending;         /* the prelude's image keeps tables not bound yet (nh_fn_to_run) */
-    uint32_t image_calls;       /* the calls of the prelude lowered code made on the machine so far */
+    uint32_t image_calls;       /* the calls of codes with no lowered function run on the machine so far */
     uint32_t image_token;       /* the image's lazy root, taken (mutstore_root_take_lazy_sym) */
     RcPtrMap span_src;          /* a span table made on demand -> the object's positions (nh_span) */
     NhTier *tiers; size_t n_tiers, cap_tiers;   /* the modules on the machine, tiered (nh_tier_*) */
@@ -191,18 +191,19 @@ static NhFnEntry *nh_fn_of(NativeVM *vm, const Atom *code) {
     rc_ptr_put(&vm->fns, code, e ? (void *)e : (void *)none);
     return e;
 }
-/* the lowered function that runs CODE, called from lowered code when FROM_LOWERED.  Binding the
- * prelude's object to its image's tables is an optimization that must pay for itself: it costs about
- * NH_BIND_COST instructions (the tables read, the object loaded, its functions registered), and each
- * call of the prelude it moves off the machine saves at least the machine's cost of a call,
- * NH_MACHINE_CALL (a two-line function's).  So lowered code's calls of codes that have no function
- * run on the machine, as they did, until they have spent the binding's cost, then the object is
- * bound; the host's own calls of the prelude (a program's exit) never bind it */
+/* the lowered function that runs CODE.  Binding the prelude's object to its image's tables is an
+ * optimization that must pay for itself: it costs about NH_BIND_COST instructions (the tables read,
+ * the object loaded, its functions registered), and each call of the prelude it moves off the
+ * machine saves at least the machine's cost of a call, NH_MACHINE_CALL (a two-line function's).  So
+ * the calls of codes that have no function run on the machine, as they did, until they have spent
+ * the binding's cost, then the object is bound.  Every such call counts, whoever makes it: lowered
+ * code's own (nh_finish) and the host's for it (native:run: the __next__ of a for, a special
+ * method, a callback) */
 enum { NH_BIND_COST = 700000, NH_MACHINE_CALL = 24000, NH_BIND_AFTER = NH_BIND_COST / NH_MACHINE_CALL + 1 };
 static bool nh_bind_image_now(NativeVM *vm);
-static NhFnEntry *nh_fn_to_run(NativeVM *vm, const Atom *code, bool from_lowered) {
+static NhFnEntry *nh_fn_to_run(NativeVM *vm, const Atom *code) {
     NhFnEntry *e = nh_fn_of(vm, code);
-    if (e || !from_lowered || !vm->image_pending || ++vm->image_calls < NH_BIND_AFTER || !nh_bind_image_now(vm))
+    if (e || !vm->image_pending || ++vm->image_calls < NH_BIND_AFTER || !nh_bind_image_now(vm))
         return e;
     return nh_fn_of(vm, code);
 }
@@ -502,7 +503,7 @@ static T *rc_host_native_run_1(T *frame) {
     if (!nh_named()) return NULL;
     NativeVM *vm = nh_vm;
     if (!vm || !nh_is_term(frame, NH_T_FRAME)) return RC_NUL_symbolic(nh_term[NH_T_NO_CODE]);
-    NhFnEntry *ent = nh_fn_to_run(vm, rc_metta_lower(vm->A, frame->k[3]), false);
+    NhFnEntry *ent = nh_fn_to_run(vm, rc_metta_lower(vm->A, frame->k[3]));
     if (!ent) return RC_NUL_symbolic(nh_term[NH_T_NO_CODE]);
     NativeRet r = nh_run_native(vm, ent, frame);
     if (native_is_ok(r)) return rc_mk1((uint16_t)nh_term[NH_T_VALUE], nh_t(vm, r.nv));
@@ -530,7 +531,7 @@ static NativeRet nh_finish(NativeVM *vm, NativeFrame *nf, T *r) {
         if (nh_is_term(r, NH_T_CALL)) {
             T *code = r->k[0], *frame = r->k[1];
             Atom *ca = rc_metta_lower(vm->A, code);
-            NhFnEntry *ent = nh_fn_to_run(vm, ca, true);
+            NhFnEntry *ent = nh_fn_to_run(vm, ca);
             if (ent) return nh_run_native(vm, ent, frame);
             if (!nh_is_term(code, NH_T_CODE)) return nh_sys_err(vm, "a call of no code");
             T *a[2] = {code->k[NH_CODE_BODY], frame};
@@ -2188,7 +2189,7 @@ static size_t nh_keep_outliving(const NhAtomSet *live, Atom **table, size_t n) {
 /* native:lower-kept CODE: the module's code lowered and compiled for an image of the heap it ran in
  * (the prelude's; collected): its tables, (LOWERED CONSTS SPANS NAME), keep what can run later
  * (nh_keep_outliving) and are set as the heap's lazy root NH_IMAGE_ROOT, which a run reads when it
- * binds the object (nh_bind_image_now), so a run that never calls the module from lowered code never
+ * binds the object (nh_bind_image_now), so a run that calls the module too little to pay for the binding never
  * builds them.  True when set; (NO-CODE) when the module is not lowered, or the run has no heap. */
 static T *rc_host_native_lower_kept_1(T *code) {
     if (!nh_named()) return NULL;
@@ -2248,8 +2249,8 @@ static bool nh_bind_image_now(NativeVM *vm) {
     return bound;
 }
 /* native:bind-image: the prelude's image's tables taken by the lane (no root of the heap: a
- * collection neither reads nor walks them; they hold no reference), to be bound when lowered code
- * has called the prelude enough (nh_fn_to_run): True, or False when the run has no lane or the image
+ * collection neither reads nor walks them; they hold no reference), to be bound when the prelude
+ * has been called on the machine enough (nh_fn_to_run): True, or False when the run has no lane or the image
  * keeps none */
 static T *rc_host_native_bind_image_0(void) {
     if (!nh_named()) return NULL;

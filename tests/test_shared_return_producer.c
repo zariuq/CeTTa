@@ -87,12 +87,19 @@ static void native_fixture_outcome(Arena *arena, CettaCallOutcome *outcome) {
 
 bool __real_grounded_call(Arena *arena, Atom *head, Atom **args,
                           uint32_t arity, CettaCallOutcome *outcome);
-bool __wrap_grounded_call(Arena *arena, Atom *head, Atom **args,
-                         uint32_t arity, CettaCallOutcome *outcome) {
+bool __real_grounded_call_with_operand_types(Arena *arena, Atom *head,
+    Atom **args, uint32_t arity, bool checked, CettaCallOutcome *outcome);
+/* The evaluator enters a core grounded operation through grounded_call or
+ * through the entrance that carries its written-argument check. */
+static bool fixture_grounded_call(Arena *arena, Atom *head, Atom **args,
+    uint32_t arity, bool checked, CettaCallOutcome *outcome) {
     if (!native_mode ||
         (!atom_is_symbol_id(head, g_builtin_syms.readln_bang) &&
          !atom_is_symbol_id(head, projection_head)))
-        return __real_grounded_call(arena, head, args, arity, outcome);
+        return checked
+            ? __real_grounded_call_with_operand_types(arena, head, args,
+                                                      arity, true, outcome)
+            : __real_grounded_call(arena, head, args, arity, outcome);
     ++native_calls;
     if (atom_is_symbol_id(head, projection_head))
         projection_calls++;
@@ -104,17 +111,32 @@ bool __wrap_grounded_call(Arena *arena, Atom *head, Atom **args,
     native_fixture_outcome(arena, outcome);
     return true;
 }
+bool __wrap_grounded_call(Arena *arena, Atom *head, Atom **args,
+                         uint32_t arity, CettaCallOutcome *outcome) {
+    return fixture_grounded_call(arena, head, args, arity, false, outcome);
+}
+bool __wrap_grounded_call_with_operand_types(Arena *arena, Atom *head,
+    Atom **args, uint32_t arity, bool checked, CettaCallOutcome *outcome) {
+    return fixture_grounded_call(arena, head, args, arity, checked, outcome);
+}
 bool __real_cetta_library_call_native(CettaLibraryContext *context, Space *space,
     Arena *arena, Atom *head, Atom **arguments, uint32_t arity,
     CettaCallOutcome *outcome);
 bool __wrap_cetta_library_call_native(CettaLibraryContext *context, Space *space,
     Arena *arena, Atom *head, Atom **arguments, uint32_t arity,
     CettaCallOutcome *outcome) {
-    if (!oem_native_fixture || !native_mode ||
-        !atom_is_symbol_id(head, g_builtin_syms.lib_str))
+    /* A library's native operation that no core grounded operation shares
+     * is served by the libraries alone: the evaluator enters it here and
+     * never through grounded_call. */
+    bool projection = native_mode && atom_is_symbol_id(head, projection_head);
+    if (!projection &&
+        (!oem_native_fixture || !native_mode ||
+         !atom_is_symbol_id(head, g_builtin_syms.lib_str)))
         return __real_cetta_library_call_native(context, space, arena, head,
                                                  arguments, arity, outcome);
     ++native_calls;
+    if (projection)
+        projection_calls++;
     if (native_calls > 3u)
         *outcome = cetta_call_interrupted();
     else

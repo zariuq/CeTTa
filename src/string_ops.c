@@ -95,6 +95,27 @@ void cetta_byte_buffer_printf(CettaByteBuffer *buffer, const char *format, ...) 
     va_end(again);
 }
 
+/* Eight bytes of a text as one word, and the words' bits that tell a byte's
+ * class: a byte below 0x80 is a code point of its own; a byte 10xxxxxx
+ * continues a sequence, and any other begins one. */
+#define UTF8_WORD_HIGH UINT64_C(0x8080808080808080)
+
+static inline uint64_t utf8_word(const uint8_t *bytes) {
+    uint64_t word;
+    memcpy(&word, bytes, sizeof word);
+    return word;
+}
+
+/* The word's bytes that continue a sequence, each as a 1 in its byte's low
+ * bit; and the sum of such bytes (at most 31 in each). */
+static inline uint64_t utf8_word_continuing(uint64_t word) {
+    return (word & ~(word << 1) & UTF8_WORD_HIGH) >> 7;
+}
+
+static inline unsigned utf8_bytes_sum(uint64_t bytes) {
+    return (unsigned)((bytes * UINT64_C(0x0101010101010101)) >> 56);
+}
+
 bool cetta_utf8_count_in(const char *text, size_t len, size_t *count,
                          size_t *bad_offset, bool generalized) {
     const uint8_t *bytes = (const uint8_t *)text;
@@ -103,6 +124,19 @@ bool cetta_utf8_count_in(const char *text, size_t len, size_t *count,
     while (i < len) {
         uint32_t scalar = 0u;
         uint32_t width = 0u;
+        /* bytes below 0x80 are valid code points, each one: four words of them, or one */
+        if (len - i >= 32u &&
+            ((utf8_word(bytes + i) | utf8_word(bytes + i + 8u) | utf8_word(bytes + i + 16u) |
+              utf8_word(bytes + i + 24u)) & UTF8_WORD_HIGH) == 0u) {
+            i += 32u;
+            n += 32u;
+            continue;
+        }
+        if (len - i >= 8u && (utf8_word(bytes + i) & UTF8_WORD_HIGH) == 0u) {
+            i += 8u;
+            n += 8u;
+            continue;
+        }
         if (bytes[i] < 0x80u) {
             i++;
         } else if (cetta_utf8_decode_one_in(bytes, len, i, &scalar, &width, generalized)) {
@@ -117,6 +151,39 @@ bool cetta_utf8_count_in(const char *text, size_t len, size_t *count,
     if (count)
         *count = n;
     return true;
+}
+
+size_t cetta_utf8_advance(const char *text, size_t len, size_t at, size_t steps) {
+    const uint8_t *bytes = (const uint8_t *)text;
+    if (steps == 0u || at >= len)
+        return at < len ? at : len;
+    /* the code point STEPS after AT begins at the STEPS-th byte after AT that
+     * continues no sequence */
+    size_t next = at + 1u;
+    while (next < len) {
+        /* four words, when even 32 code points in them leave a step to take; else one word,
+         * when it holds fewer code points than the steps left; else a byte */
+        if (steps > 32u && len - next >= 32u) {
+            steps -= 32u - utf8_bytes_sum(utf8_word_continuing(utf8_word(bytes + next)) +
+                                          utf8_word_continuing(utf8_word(bytes + next + 8u)) +
+                                          utf8_word_continuing(utf8_word(bytes + next + 16u)) +
+                                          utf8_word_continuing(utf8_word(bytes + next + 24u)));
+            next += 32u;
+            continue;
+        }
+        if (len - next >= 8u) {
+            unsigned starts = 8u - utf8_bytes_sum(utf8_word_continuing(utf8_word(bytes + next)));
+            if (starts < steps) {
+                steps -= starts;
+                next += 8u;
+                continue;
+            }
+        }
+        if ((bytes[next] & 0xc0u) != 0x80u && --steps == 0u)
+            return next;
+        next++;
+    }
+    return len;
 }
 
 bool cetta_utf8_count(const char *text, size_t len, size_t *count,
