@@ -340,6 +340,11 @@ typedef struct {
     uint32_t head_destination_arities;
 } OemEquation;
 
+typedef struct {
+    uint32_t first;
+    uint32_t count;
+} OemIndexPostings;
+
 /* A path from an argument into its structure, each step a child of an
  * expression of a given length, at which some equations' heads test a
  * literal: the equations testing nothing there are `free`, and each key
@@ -350,7 +355,10 @@ typedef struct {
     uint32_t step_count;
     uint32_t first_key;
     uint32_t key_count;
-    uint64_t free;
+    union {
+        uint64_t free;
+        OemIndexPostings unkeyed;
+    };
     /* A path with enough keys, each a symbol or an integer, also places
      * them in `table_mask + 1` entries of the program's `index_table` from
      * `first_table`, each a key's number plus one, or zero; no table when
@@ -361,7 +369,10 @@ typedef struct {
 
 typedef struct {
     Atom *literal;
-    uint64_t equations;
+    union {
+        uint64_t equations;
+        OemIndexPostings postings;
+    };
 } OemIndexKey;
 
 /* A switch on an argument's principal functor: an atom's literal, or an
@@ -440,6 +451,7 @@ typedef struct {
     uint32_t first_switch;
     uint32_t switch_count;
     bool indexed;
+    bool wide_indexed;
     /* Some two equations differ in their heads' first structural tests,
      * which a call can then decide between as it enters. */
     bool first_tests_differ;
@@ -606,6 +618,8 @@ struct CettaOpenEquationProgram {
     uint32_t index_key_len, index_key_cap;
     uint32_t *index_tables;
     uint32_t index_table_len, index_table_cap;
+    uint32_t *index_postings;
+    uint32_t index_posting_len, index_posting_cap;
     OemIndexSwitch *index_switchs;
     uint32_t index_switch_len, index_switch_cap;
     OemSwitchLength *switch_lengths;
@@ -733,6 +747,7 @@ void cetta_open_equation_program_release(
     free(program->index_steps);
     free(program->index_keys);
     free(program->index_tables);
+    free(program->index_postings);
     free(program->index_switchs);
     free(program->switch_lengths);
     free(program->switch_entrys);
@@ -3544,8 +3559,7 @@ static bool oem_literal_types_intrinsic(const OemCompile *compile) {
                                          &maximum, &exact, 1u, forms))
             return false;
     }
-    SpaceTheoryView view = space_theory_view_borrow(space);
-    return space_theory_view_type_annotations_symbol_only(&view);
+    return space_type_subjects_are_symbols(space);
 }
 
 enum { OEM_CLASS_NONE = 0u, OEM_CLASS_NUMBER = 1u, OEM_CLASS_STRING = 2u };
@@ -3745,15 +3759,14 @@ static bool oem_host_takes_data_values(const OemCompile *compile,
 static bool oem_build_builtin_entry(OemCompile *compile, Atom *expr,
                                     const PettaPlanNode *plan, uint32_t depth,
                                     bool tail, uint32_t *out) {
-    SpaceTheoryView view = space_theory_view_borrow(compile->program->space);
     if (compile->host && compile->host->declared_builtin_protocol &&
         expr && expr->kind == ATOM_EXPR && expr->expr.len > 0u &&
         expr->expr.elems[0]->kind == ATOM_SYMBOL && plan &&
         plan->role != PETTA_PLAN_VALUE && plan->role != PETTA_PLAN_DATA &&
         is_grounded_op(expr->expr.elems[0]->sym_id) &&
         petta_semantics_form(expr->expr.elems[0]->sym_id) == PETTA_FORM_NONE &&
-        space_theory_view_head_declares_type(
-            &view, expr->expr.elems[0]->sym_id)) {
+        space_head_declares_type(
+            compile->program->space, expr->expr.elems[0]->sym_id)) {
         /* The native protocol keeps the program it was compiled under: the
          * entry sends a changed program's occurrence to the host. */
         bool built = false;
@@ -4165,11 +4178,10 @@ static bool oem_build_value_native(OemCompile *compile, Atom *expr,
                 break;
             innermost = innermost->expr.elems[result];
         }
-        SpaceTheoryView view = space_theory_view_borrow(compile->program->space);
         if (innermost->kind == ATOM_EXPR && innermost->expr.len > 0u &&
             innermost->expr.elems[0]->kind == ATOM_SYMBOL &&
-            space_theory_view_head_declares_type(
-                &view, innermost->expr.elems[0]->sym_id))
+            space_head_declares_type(
+                compile->program->space, innermost->expr.elems[0]->sym_id))
             return oem_build_host(compile, expr, plan, depth,
                                   "written head of a declared function", out);
     }
@@ -6352,7 +6364,11 @@ static void oem_note_first_tests(CettaOpenEquationProgram *program,
     relation->first_tests_differ = differ;
 }
 
-enum { OEM_INDEX_MAX_DEPTH = 4u };
+enum {
+    OEM_INDEX_MAX_DEPTH = 4u,
+    /* A path into a nonempty sequence needs no exact expression length. */
+    OEM_INDEX_SEQUENCE_FIRST = 0u,
+};
 
 static bool oem_index_failed(const char **reason) {
     if (reason)
@@ -6642,6 +6658,210 @@ static bool oem_same_place(const OemHeadPlace *left,
     return true;
 }
 
+/* Cons and expression patterns both expose a first element. Cons leaves
+ * the length unconstrained, and its suffix has no position in the term. */
+static void oem_index_place_children(
+    OemHeadPlace *places, uint32_t regs, const OemMatchOp *op,
+    bool index_sequence) {
+    bool list = op->kind == OEM_M_LIST;
+    if (!list && op->kind != OEM_M_EXPR)
+        return;
+    if (list) {
+        if (op->operand + 1u < regs)
+            places[op->operand + 1u].valid = false;
+        if (!index_sequence) {
+            if (op->operand < regs)
+                places[op->operand].valid = false;
+            return;
+        }
+    }
+    const OemHeadPlace parent = places[op->reg];
+    uint32_t children = list ? 1u : op->length;
+    uint32_t length = list ? OEM_INDEX_SEQUENCE_FIRST : op->length;
+    for (uint32_t child = 0u; child < children; child++) {
+        uint32_t target = op->operand + child;
+        if (target >= regs)
+            continue;
+        places[target] = parent;
+        if (!parent.valid || parent.step_count >= OEM_INDEX_MAX_DEPTH) {
+            places[target].valid = false;
+            continue;
+        }
+        places[target].steps[2u * parent.step_count] = child;
+        places[target].steps[2u * parent.step_count + 1u] = length;
+        places[target].step_count++;
+    }
+}
+
+/* A large relation uses ordered postings at one selective path. The path
+ * has the same justification as the small mask: it rejects only a rigid
+ * test, and each clause without that test stays in the free stream. */
+typedef struct {
+    OemHeadPlace place;
+    Atom *literal;
+    uint32_t equation;
+    uint32_t op;
+} OemIndexedLiteral;
+
+static int oem_compare_index_number(uint64_t a, uint64_t b) {
+    return a < b ? -1 : a > b;
+}
+
+static int oem_compare_index_place(const OemHeadPlace *a, const OemHeadPlace *b) {
+    int argument = oem_compare_index_number(a->arg, b->arg);
+    if (argument)
+        return argument;
+    if (a->step_count != b->step_count)
+        return oem_compare_index_number(a->step_count, b->step_count);
+    return memcmp(a->steps, b->steps, sizeof(*a->steps) * 2u * a->step_count);
+}
+
+static int oem_indexed_literals_by_place(const void *left, const void *right) {
+    const OemIndexedLiteral *a = left, *b = right;
+    int place = oem_compare_index_place(&a->place, &b->place);
+    if (place)
+        return place;
+    if (a->equation != b->equation)
+        return oem_compare_index_number(a->equation, b->equation);
+    return oem_compare_index_number(a->op, b->op);
+}
+
+static int oem_indexed_literals_by_key(const void *left, const void *right) {
+    const OemIndexedLiteral *a = left, *b = right;
+    const Atom *key_a = a->literal, *key_b = b->literal;
+    int kind = oem_compare_index_number(key_a->kind, key_b->kind);
+    if (kind)
+        return kind;
+    int value = key_a->kind == ATOM_SYMBOL
+        ? oem_compare_index_number(key_a->sym_id, key_b->sym_id)
+        : oem_compare_index_number((uint64_t)key_a->ground.ival,
+                                   (uint64_t)key_b->ground.ival);
+    return value ? value : oem_compare_index_number(a->equation, b->equation);
+}
+
+static bool oem_record_index_literals(const CettaOpenEquationProgram *program,
+    const OemRelation *relation, OemIndexedLiteral **out,
+    uint32_t *used, uint32_t *capacity) {
+    for (uint32_t e = 0u; e < relation->equation_count; e++) {
+        const OemEquation *eq = &program->equations[relation->first_equation + e];
+        uint32_t regs = eq->register_count;
+        OemHeadPlace *places = calloc(regs ? regs : 1u, sizeof(*places));
+        if (!places)
+            return false;
+        for (uint32_t r = 0u; r < relation->arity && r < regs; r++)
+            places[r] = (OemHeadPlace){.valid = true, .arg = r};
+        bool complete = true;
+        for (uint32_t at = 0u; complete && at < eq->op_count; at++) {
+            const OemMatchOp *op = &program->ops[eq->first_op + at];
+            if (op->reg >= regs)
+                continue;
+            uint64_t code;
+            if (op->kind == OEM_M_ATOM && places[op->reg].valid &&
+                oem_literal_code(op->literal, &code)) {
+                complete = *used < UINT32_MAX &&
+                    oem_reserve((void **)out, capacity, *used + 1u, sizeof(**out));
+                if (complete)
+                    (*out)[(*used)++] = (OemIndexedLiteral){
+                        .place = places[op->reg], .literal = op->literal,
+                        .equation = e, .op = at};
+            } else {
+                oem_index_place_children(places, regs, op, true);
+            }
+        }
+        free(places);
+        if (!complete)
+            return false;
+    }
+    return true;
+}
+
+/* Choose the path that rejects the most clauses even for its largest
+ * bucket. Keep the first literal from each clause at that path. */
+static OemIndexPostings oem_select_index_path(OemIndexedLiteral *rows,
+                                               uint32_t count) {
+    OemIndexPostings best = {0};
+    uint32_t best_score = 0u;
+    if (count < 2u)
+        return best;
+    qsort(rows, count, sizeof(*rows), oem_indexed_literals_by_place);
+    for (uint32_t first = 0u; first < count;) {
+        uint32_t end = first + 1u;
+        uint32_t distinct = end;
+        while (end < count &&
+               !oem_compare_index_place(&rows[first].place, &rows[end].place)) {
+            if (rows[end].equation != rows[distinct - 1u].equation)
+                rows[distinct++] = rows[end];
+            end++;
+        }
+        qsort(rows + first, distinct - first, sizeof(*rows), oem_indexed_literals_by_key);
+        uint32_t largest = 0u;
+        for (uint32_t key = first; key < distinct;) {
+            uint32_t next = key + 1u;
+            while (next < distinct && oem_key_eq(rows[key].literal, rows[next].literal))
+                next++;
+            if (next - key > largest)
+                largest = next - key;
+            key = next;
+        }
+        uint32_t score = distinct - first - largest;
+        if (score > best_score) {
+            best = (OemIndexPostings){first, distinct - first};
+            best_score = score;
+        }
+        first = end;
+    }
+    return best;
+}
+
+static bool oem_build_wide_index(CettaOpenEquationProgram *program,
+                                 OemRelation *relation) {
+    OemIndexedLiteral *rows = NULL;
+    uint32_t used = 0u, capacity = 0u;
+    bool ok = oem_record_index_literals(program, relation, &rows, &used, &capacity);
+    OemIndexPostings selected = ok ? oem_select_index_path(rows, used)
+                                   : (OemIndexPostings){0};
+    if (!selected.count) {
+        free(rows);
+        return ok;
+    }
+    rows += selected.first;
+    unsigned char *tested = calloc(relation->equation_count, sizeof(*tested));
+    ok = tested != NULL;
+    OemIndexPath path = {
+        .arg = rows->place.arg, .first_step = program->index_step_len,
+        .step_count = rows->place.step_count, .first_key = program->index_key_len,
+    };
+    uint32_t added;
+    for (uint32_t i = 0u; ok && i < 2u * path.step_count; i++)
+        ok = OEM_PUSH(program, index_step, rows->place.steps[i], &added);
+    for (uint32_t key = 0u; ok && key < selected.count;) {
+        uint32_t next = key;
+        OemIndexKey entry = {.literal = rows[key].literal,
+            .postings = {.first = program->index_posting_len}};
+        do {
+            uint32_t ordinal = rows[next++].equation;
+            tested[ordinal] = 1u;
+            ok = OEM_PUSH(program, index_posting, ordinal, &added);
+        } while (ok && next < selected.count && oem_key_eq(entry.literal, rows[next].literal));
+        entry.postings.count = next - key;
+        ok = ok && OEM_PUSH(program, index_key, entry, &added);
+        key = next;
+    }
+    path.key_count = program->index_key_len - path.first_key;
+    path.unkeyed.first = program->index_posting_len;
+    for (uint32_t e = 0u; ok && e < relation->equation_count; e++)
+        if (!tested[e])
+            ok = OEM_PUSH(program, index_posting, e, &added);
+    path.unkeyed.count = program->index_posting_len - path.unkeyed.first;
+    ok = ok && oem_build_index_table(program, &path) &&
+        OEM_PUSH(program, index_path, path, &added);
+    if (ok)
+        relation->wide_indexed = true;
+    free(tested);
+    free(rows - selected.first);
+    return ok;
+}
+
 /* A relation's index over the literals its equations' heads test at fixed
  * paths into the arguments: a call leaves out, before it enters any, the
  * equations whose literal differs from the argument's term there, or
@@ -6650,9 +6870,7 @@ static bool oem_same_place(const OemHeadPlace *left,
  * tells some of them apart: two equations told apart below their first
  * test, as a queue's empty and nonempty sides are, then leave no frame
  * for the one that cannot match, where first tests already tell two
- * apart without an index.  A list
- * pattern's parts, which a cell may spell, are not indexed.  False only
- * when out of memory. */
+ * apart without an index.  False only when out of memory. */
 static bool oem_build_index(CettaOpenEquationProgram *program,
                             uint32_t relation_index) {
     OemRelation *relation = &program->relations[relation_index];
@@ -6663,8 +6881,10 @@ static bool oem_build_index(CettaOpenEquationProgram *program,
     relation->first_switch = program->index_switch_len;
     relation->switch_count = 0u;
     relation->indexed = false;
-    if (count < 2u || count > 64u ||
-        (count == 2u && relation->first_tests_differ))
+    relation->wide_indexed = false;
+    if (count > 64u)
+        return oem_build_wide_index(program, relation);
+    if (count < 2u || (count == 2u && relation->first_tests_differ))
         return true;
     uint64_t all = count == 64u ? UINT64_MAX : (UINT64_C(1) << count) - 1u;
     for (uint32_t e = 0u; e < count; e++) {
@@ -6683,27 +6903,8 @@ static bool oem_build_index(CettaOpenEquationProgram *program,
             if (op->reg >= regs)
                 continue;
             const OemHeadPlace *place = &places[op->reg];
-            if (op->kind == OEM_M_EXPR) {
-                for (uint32_t child = 0u; child < op->length; child++) {
-                    uint32_t target = op->operand + child;
-                    if (target >= regs)
-                        continue;
-                    places[target] = *place;
-                    if (!place->valid ||
-                        place->step_count >= OEM_INDEX_MAX_DEPTH) {
-                        places[target].valid = false;
-                        continue;
-                    }
-                    places[target].steps[2u * place->step_count] = child;
-                    places[target].steps[2u * place->step_count + 1u] =
-                        op->length;
-                    places[target].step_count = place->step_count + 1u;
-                }
-            } else if (op->kind == OEM_M_LIST) {
-                if (op->operand < regs)
-                    places[op->operand].valid = false;
-                if (op->operand + 1u < regs)
-                    places[op->operand + 1u].valid = false;
+            if (op->kind == OEM_M_EXPR || op->kind == OEM_M_LIST) {
+                oem_index_place_children(places, regs, op, false);
             } else if (op->kind == OEM_M_ATOM && place->valid) {
                 /* The equation's key at this place's path. */
                 uint32_t path = first_path;
@@ -6763,27 +6964,8 @@ static bool oem_build_index(CettaOpenEquationProgram *program,
                 if (op->reg >= regs)
                     continue;
                 const OemHeadPlace *place = &places[op->reg];
-                if (op->kind == OEM_M_EXPR) {
-                    for (uint32_t child = 0u; child < op->length; child++) {
-                        uint32_t target = op->operand + child;
-                        if (target >= regs)
-                            continue;
-                        places[target] = *place;
-                        if (!place->valid ||
-                            place->step_count >= OEM_INDEX_MAX_DEPTH) {
-                            places[target].valid = false;
-                            continue;
-                        }
-                        places[target].steps[2u * place->step_count] = child;
-                        places[target].steps[2u * place->step_count + 1u] =
-                            op->length;
-                        places[target].step_count = place->step_count + 1u;
-                    }
-                } else if (op->kind == OEM_M_LIST) {
-                    if (op->operand < regs)
-                        places[op->operand].valid = false;
-                    if (op->operand + 1u < regs)
-                        places[op->operand + 1u].valid = false;
+                if (op->kind == OEM_M_EXPR || op->kind == OEM_M_LIST) {
+                    oem_index_place_children(places, regs, op, false);
                 } else if (op->kind == OEM_M_ATOM && place->valid &&
                            oem_same_place(place, program, entry)) {
                     literal = op->literal;
@@ -8239,6 +8421,13 @@ typedef struct {
     uint32_t cells[];
 } OemHostCells;
 
+/* One-based positions in the live frame prefix. Zero means absent.
+ * first_host is the oldest host goal above the nearest collection. */
+typedef struct {
+    uint32_t collection;
+    uint32_t first_host;
+} OemCollectionScope;
+
 /* A call with untried alternatives: the equations of `relation` in the
  * version that was current when the call was made.  A match's frame
  * (`relation` OEM_MATCH_FRAME) instead tries its atoms from `next`; its
@@ -8274,6 +8463,7 @@ typedef struct {
         /* For a call of an indexed relation, the equations its index
          * leaves, found as the call enters its first. */
         uint64_t candidates;
+        OemIndexPostings wide_candidates;
         /* A match frame that holds its conjunction's point (point_held):
          * the space whose journal it holds. */
         Space *point_space;
@@ -8290,6 +8480,7 @@ typedef struct {
     bool point_held;
     /* The cursor's `path_depth` when the frame was pushed. */
     uint32_t path_depth;
+    OemCollectionScope collection_scope;
 } OemFrame;
 
 #define OEM_MATCH_FRAME UINT32_MAX
@@ -9866,6 +10057,12 @@ static inline void oem_trial_end(CettaOpenEquationCursor *cursor,
     cursor->store_len = kept;
 }
 
+static inline OemCollectionScope oem_frame_scope(
+    const CettaOpenEquationCursor *cursor, uint32_t length) {
+    return length ? cursor->frames[length - 1u].collection_scope
+                  : (OemCollectionScope){0};
+}
+
 static bool oem_push_frame(CettaOpenEquationCursor *cursor,
                            const CettaOpenEquationProgram *program,
                            uint32_t relation, Atom **args,
@@ -9877,6 +10074,12 @@ static bool oem_push_frame(CettaOpenEquationCursor *cursor,
     if (!oem_reserve((void **)&cursor->frames, &cursor->frame_cap,
                      cursor->frame_len + 1u, sizeof(*cursor->frames)))
         return false;
+    uint32_t position = cursor->frame_len + 1u;
+    OemCollectionScope scope = oem_frame_scope(cursor, cursor->frame_len);
+    if (relation == OEM_COLLECT_FRAME)
+        scope = (OemCollectionScope){.collection = position};
+    else if (relation == OEM_HOST_FRAME && scope.collection && !scope.first_host)
+        scope.first_host = position;
     cursor->frames[cursor->frame_len++] = (OemFrame){
         .program = program,
         .relation = relation,
@@ -9891,6 +10094,7 @@ static bool oem_push_frame(CettaOpenEquationCursor *cursor,
         .remembered_slot_mark = cursor->remembered_slot_len,
         .candidates = UINT64_MAX,
         .path_depth = cursor->path_depth,
+        .collection_scope = scope,
     };
     return true;
 }
@@ -12365,10 +12569,8 @@ static __attribute__((cold, noinline)) OemRun oem_he_raise(
         if (entry->pc >= entry->program->step_len ||
             entry->program->steps[entry->pc].kind != OEM_S_YIELD)
             continue;
-        OemCollectBox *box = NULL;
-        for (uint32_t index = cursor->frame_len; !box && index > 0u; index--)
-            if (cursor->frames[index - 1u].relation == OEM_COLLECT_FRAME)
-                box = cursor->frames[index - 1u].collect;
+        uint32_t index = oem_frame_scope(cursor, cursor->frame_len).collection;
+        OemCollectBox *box = index ? cursor->frames[index - 1u].collect : NULL;
         if (!box || box->promoted)
             return OEM_RUN_HANDOFF;
         oem_forget_answer_vars(cursor);
@@ -14792,8 +14994,7 @@ static bool oem_template_may_be_call(const CettaOpenEquationProgram *program,
     SpaceEquationCursor cursor;
     SpaceEquationOccurrenceId id;
     size_t equations = 0u;
-    SpaceTheoryView theory = space_theory_view_borrow(program->space);
-    if (!space_theory_view_open_equation_cursor(&theory, head->sym_id, &cursor))
+    if (!space_equation_cursor_init(program->space, head->sym_id, &cursor))
         return false;
     for (;;) {
         SpaceEquationCursorStep next = space_equation_cursor_next(&cursor, &id);
@@ -15022,22 +15223,13 @@ static __attribute__((noinline)) OemRun oem_local_step(
  * line: it runs once per bounded collection. */
 static __attribute__((noinline)) OemRun oem_bound_reached(
     CettaOpenEquationCursor *cursor) {
-    bool crossed = false;
-    uint32_t height = UINT32_MAX;
-    uint32_t index = cursor->frame_len;
-    while (index > 0u &&
-           cursor->frames[index - 1u].relation != OEM_COLLECT_FRAME) {
-        const OemFrame *frame = &cursor->frames[index - 1u];
-        if (oem_frame_is_host(frame)) {
-            crossed = true;
-            height = frame->host->height;
-        }
-        index--;
-    }
-    if (index == 0u || (crossed && height == UINT32_MAX))
+    OemCollectionScope scope = oem_frame_scope(cursor, cursor->frame_len);
+    uint32_t height = scope.first_host
+        ? cursor->frames[scope.first_host - 1u].host->height : UINT32_MAX;
+    if (!scope.collection || (scope.first_host && height == UINT32_MAX))
         return OEM_RUN_HANDOFF;
-    oem_truncate_frames(cursor, index);
-    if (!crossed)
+    oem_truncate_frames(cursor, scope.collection);
+    if (!scope.first_host)
         return OEM_RUN_FAILED;
     cursor->cut_height = height;
     return OEM_RUN_CUT;
@@ -15053,11 +15245,8 @@ static __attribute__((noinline)) OemRun oem_yield_step(
     CettaOpenEquationCursor *cursor,
                              const CettaOpenEquationProgram *program,
                              Atom **locals, const OemStep *step) {
-    OemCollectBox *box = NULL;
-    for (uint32_t index = cursor->frame_len; !box && index > 0u; index--) {
-        if (cursor->frames[index - 1u].relation == OEM_COLLECT_FRAME)
-            box = cursor->frames[index - 1u].collect;
-    }
+    uint32_t index = oem_frame_scope(cursor, cursor->frame_len).collection;
+    OemCollectBox *box = index ? cursor->frames[index - 1u].collect : NULL;
     Atom *value = box
         ? oem_instantiate(cursor, program, locals, step->value) : NULL;
     if (!value)
@@ -18815,11 +19004,104 @@ static bool oem_collect_generation(CettaOpenEquationCursor *cursor,
     return true;
 }
 
-/* Advance `frame` past the equations selection refutes; each counts as the
- * head failure its activation would meet. */
-/* Whether the first structural test of `equation`'s head refutes the
- * call's arguments: the head's leading symbol or shape, which the call
- * decides in one comparison. */
+/* An indexed path observes structure only. An unresolved cell or a
+ * logical list leaves every candidate, even under a constructor. */
+typedef enum {
+    OEM_INDEX_OPEN = 0,
+    OEM_INDEX_REFUTED,
+    OEM_INDEX_LITERAL
+} OemIndexRead;
+
+static inline OemIndexRead oem_index_path_term(CettaOpenEquationCursor *cursor,
+    const CettaOpenEquationProgram *program, const OemIndexPath *path,
+    Atom **args, bool index_sequence, Atom **literal) {
+    Atom *term = oem_deref(cursor, args[path->arg]);
+    uint32_t cell = 0u;
+    for (uint32_t step = 0u; step < path->step_count; step++) {
+        if (oem_is_cell(cursor, term, &cell) || oem_is_list_cell(term))
+            return OEM_INDEX_OPEN;
+        uint32_t child = program->index_steps[path->first_step + 2u * step];
+        uint32_t length = program->index_steps[path->first_step + 2u * step + 1u];
+        if (index_sequence && length == OEM_INDEX_SEQUENCE_FIRST) {
+            Atom *const *elements = NULL;
+            CettaExprLen count = 0u;
+            if (!atom_sequence_view(term, &elements, &count) || count == 0u)
+                return OEM_INDEX_REFUTED;
+            term = oem_deref(cursor, elements[0]);
+        } else {
+            if (term->kind != ATOM_EXPR || term->expr.len != length)
+                return OEM_INDEX_REFUTED;
+            term = oem_deref(cursor, term->expr.elems[child]);
+        }
+    }
+    if (oem_is_cell(cursor, term, &cell) || oem_is_list_cell(term))
+        return OEM_INDEX_OPEN;
+    *literal = term;
+    return OEM_INDEX_LITERAL;
+}
+
+static OemIndexPostings oem_wide_index_candidates(CettaOpenEquationCursor *cursor,
+    const CettaOpenEquationProgram *program, const OemRelation *relation, Atom **args) {
+    const OemIndexPath *path = &program->index_paths[relation->first_index_path];
+    Atom *literal = NULL;
+    OemIndexRead read = oem_index_path_term(cursor, program, path, args, true, &literal);
+    if (read == OEM_INDEX_REFUTED)
+        return (OemIndexPostings){0};
+    uint64_t code;
+    /* Other values, including noninteger numbers under HE, may compare
+     * equal to a key. The authoritative head runs in that case. */
+    if (read == OEM_INDEX_OPEN || !oem_literal_code(literal, &code))
+        return (OemIndexPostings){.count = UINT32_MAX};
+    if (path->table_mask) {
+        const uint32_t *table = &program->index_tables[path->first_table];
+        for (uint32_t at = oem_literal_home(code, path->table_mask);
+             table[at]; at = (at + 1u) & path->table_mask) {
+            const OemIndexKey *entry = &program->index_keys[path->first_key + table[at] - 1u];
+            if (oem_key_eq(literal, entry->literal))
+                return entry->postings;
+        }
+    } else {
+        for (uint32_t i = 0u; i < path->key_count; i++) {
+            const OemIndexKey *entry = &program->index_keys[path->first_key + i];
+            if (oem_key_eq(literal, entry->literal))
+                return entry->postings;
+        }
+    }
+    return (OemIndexPostings){0};
+}
+
+static inline uint32_t oem_posting_at_or_after(
+    const CettaOpenEquationProgram *program, OemIndexPostings postings,
+    uint32_t ordinal, uint32_t end) {
+    uint32_t lower = postings.first, upper = lower + postings.count;
+    while (lower < upper) {
+        uint32_t middle = lower + (upper - lower) / 2u;
+        if (program->index_postings[middle] < ordinal)
+            lower = middle + 1u;
+        else
+            upper = middle;
+    }
+    return lower < postings.first + postings.count
+        ? program->index_postings[lower] : end;
+}
+
+/* Return the next ordinal in the union of the exact key and the clauses
+ * with no test at the chosen path. Ordinals identify occurrences. */
+static uint32_t oem_wide_skip(CettaOpenEquationCursor *cursor,
+    const CettaOpenEquationProgram *program, const OemRelation *relation,
+    OemIndexPostings exact, uint32_t next) {
+    if (exact.count == UINT32_MAX)
+        return next;
+    uint32_t count = relation->equation_count;
+    const OemIndexPath *path = &program->index_paths[relation->first_index_path];
+    uint32_t keyed = oem_posting_at_or_after(program, exact, next, count);
+    uint32_t free = oem_posting_at_or_after(program, path->unkeyed, next, count);
+    uint32_t reached = keyed < free ? keyed : free;
+    if (reached > next)
+        oem_count_passed_over(cursor, reached - next);
+    return reached;
+}
+
 /* The equations of an indexed relation a call's arguments leave: along
  * each index path, a term that is an unbound cell, or a cell of a list,
  * leaves every equation; a term whose structure the path's steps refute
@@ -18832,30 +19114,13 @@ static uint64_t oem_paths_admit(CettaOpenEquationCursor *cursor,
     uint64_t candidates = UINT64_MAX;
     for (uint32_t index = 0u; index < path_count; index++) {
         const OemIndexPath *path = &program->index_paths[first_path + index];
-        Atom *term = oem_deref(cursor, args[path->arg]);
-        uint32_t cell = 0u;
-        bool open = false;
-        bool refuted = false;
-        for (uint32_t step = 0u; step < path->step_count; step++) {
-            if (oem_is_cell(cursor, term, &cell) || oem_is_list_cell(term)) {
-                open = true;
-                break;
-            }
-            uint32_t child = program->index_steps[path->first_step + 2u * step];
-            uint32_t length =
-                program->index_steps[path->first_step + 2u * step + 1u];
-            if (term->kind != ATOM_EXPR || term->expr.len != length) {
-                refuted = true;
-                break;
-            }
-            term = oem_deref(cursor, term->expr.elems[child]);
-        }
-        if (open || (!refuted && (oem_is_cell(cursor, term, &cell) ||
-                                  oem_is_list_cell(term))))
+        Atom *term = NULL;
+        OemIndexRead read = oem_index_path_term(cursor, program, path, args, false, &term);
+        if (read == OEM_INDEX_OPEN)
             continue;
         uint64_t admitted = path->free;
         uint64_t code = 0u;
-        if (refuted) {
+        if (read == OEM_INDEX_REFUTED) {
         } else if (path->key_count >= OEM_INDEX_TABLE_MIN_KEYS &&
                    path->table_mask && oem_literal_code(term, &code)) {
             /* Keys are distinct literals, so at most one equals the term;
@@ -18969,6 +19234,7 @@ static uint64_t oem_index_candidates(CettaOpenEquationCursor *cursor,
     return candidates;
 }
 
+/* Whether the first structural test of an equation's head refutes the call. */
 static bool oem_first_test_refutes(CettaOpenEquationCursor *cursor,
                                    const CettaOpenEquationProgram *program,
                                    uint32_t equation, Atom **args,
@@ -18999,6 +19265,8 @@ static void oem_skip_refuted(CettaOpenEquationCursor *cursor,
                              const CettaOpenEquationProgram *program,
                              const OemRelation *relation, OemFrame *frame,
                              bool *error) {
+    if (relation->wide_indexed)
+        frame->next = oem_wide_skip(cursor, program, relation, frame->wide_candidates, frame->next);
     while (frame->next < relation->equation_count &&
            !oem_may_match(cursor, program,
                           relation->first_equation + frame->next,
@@ -19007,6 +19275,8 @@ static void oem_skip_refuted(CettaOpenEquationCursor *cursor,
         oem_count_attempt(cursor, OEM_ATTEMPT_MISMATCH, cursor->binds,
                           OEM_RUN_FAILED);
         frame->next++;
+        if (relation->wide_indexed)
+            frame->next = oem_wide_skip(cursor, program, relation, frame->wide_candidates, frame->next);
     }
 }
 
@@ -19556,8 +19826,12 @@ static inline __attribute__((always_inline)) OemRun oem_enter(CettaOpenEquationC
     uint64_t candidates = indexed
         ? oem_index_candidates(cursor, version, relation, args)
         : UINT64_MAX;
+    OemIndexPostings wide = {0};
     uint32_t next = 0u;
-    if (indexed) {
+    if (relation->wide_indexed) {
+        wide = oem_wide_index_candidates(cursor, version, relation, args);
+        next = oem_wide_skip(cursor, version, relation, wide, next);
+    } else if (indexed) {
         /* The index leaves no equation beyond the relation's. */
         next = candidates ? (uint32_t)__builtin_ctzll(candidates) : count;
         if (next > count)
@@ -19572,6 +19846,8 @@ static inline __attribute__((always_inline)) OemRun oem_enter(CettaOpenEquationC
                                   value_out)
             : OEM_RUN_FAILED;
     uint32_t equation = relation->first_equation + next++;
+    if (relation->wide_indexed)
+        next = oem_wide_skip(cursor, version, relation, wide, next);
     while (next < count &&
            ((indexed && !((candidates >> next) & 1u)) ||
             (relation->first_tests_differ &&
@@ -19582,6 +19858,8 @@ static inline __attribute__((always_inline)) OemRun oem_enter(CettaOpenEquationC
         oem_count_attempt(cursor, OEM_ATTEMPT_MISMATCH, cursor->binds,
                           OEM_RUN_FAILED);
         next++;
+        if (relation->wide_indexed)
+            next = oem_wide_skip(cursor, version, relation, wide, next);
     }
     Atom **held = args;
     bool own_frame = next < count;
@@ -19601,7 +19879,10 @@ static inline __attribute__((always_inline)) OemRun oem_enter(CettaOpenEquationC
                             depth))
             return OEM_RUN_HANDOFF;
         OemFrame *frame = &cursor->frames[cursor->frame_len - 1u];
-        frame->candidates = candidates;
+        if (relation->wide_indexed)
+            frame->wide_candidates = wide;
+        else
+            frame->candidates = candidates;
         frame->next = next;
     }
     cursor->params_matched = false;
@@ -21472,22 +21753,23 @@ static bool oem_collection_scope(CettaOpenEquationCursor *cursor,
     const CettaOpenEquationProgram *program, Atom **source, uint32_t pc,
     uint32_t saved_height, bool innermost, uint32_t *frame_out,
     uint32_t *height_out) {
-    uint32_t index = cursor->frame_len;
-    while (index && !oem_collection_frame_matches(
-                        &cursor->frames[index - 1u], program, source, pc)) {
-        if (innermost && cursor->frames[index - 1u].relation == OEM_COLLECT_FRAME)
+    OemCollectionScope scope = oem_frame_scope(cursor, cursor->frame_len);
+    while (scope.collection && !oem_collection_frame_matches(
+               &cursor->frames[scope.collection - 1u], program, source, pc)) {
+        if (innermost)
             return false;
-        index--;
+        OemCollectionScope parent = oem_frame_scope(cursor, scope.collection - 1u);
+        if (!parent.first_host)
+            parent.first_host = scope.first_host;
+        scope = parent;
     }
-    if (!index)
+    if (!scope.collection)
         return false;
-    uint32_t height = saved_height;
-    for (uint32_t at = cursor->frame_len; at > index; at--)
-        if (oem_frame_is_host(&cursor->frames[at - 1u]))
-            height = cursor->frames[at - 1u].host->height;
+    uint32_t height = scope.first_host
+        ? cursor->frames[scope.first_host - 1u].host->height : saved_height;
     if (height == 0u || height == UINT32_MAX)
         return false;
-    *frame_out = index;
+    *frame_out = scope.collection;
     *height_out = height;
     return true;
 }
@@ -21890,9 +22172,8 @@ bool cetta_open_equation_cursor_collect_answer(
         index > cursor->frame_len ||
         cursor->frames[index - 1u].relation != OEM_COLLECT_FRAME)
         return false;
-    for (uint32_t at = index; at < cursor->frame_len; at++)
-        if (cursor->frames[at].relation == OEM_COLLECT_FRAME)
-            return false;
+    if (oem_frame_scope(cursor, cursor->frame_len).collection != index)
+        return false;
     OemCollectBox *box = cursor->frames[index - 1u].collect;
     if (!box->promoted || box->count == UINT32_MAX)
         return false;
@@ -22365,11 +22646,17 @@ oem_cursor_run_mode(CettaOpenEquationCursor *cursor, uint32_t base,
                 oem_pop_frame(cursor);
                 continue;
             }
-            if (relation->indexed) {
-                if (frame->next == 0u)
+            if (relation->wide_indexed || relation->indexed) {
+                if (relation->wide_indexed) {
+                    if (frame->next == 0u)
+                        frame->wide_candidates = oem_wide_index_candidates(
+                            cursor, version, relation, frame->args);
+                    frame->next = oem_wide_skip(cursor, version, relation,
+                                               frame->wide_candidates, frame->next);
+                } else if (frame->next == 0u)
                     frame->candidates = oem_index_candidates(
                         cursor, version, relation, frame->args);
-                while (frame->next < relation->equation_count &&
+                while (relation->indexed && frame->next < relation->equation_count &&
                        !((frame->candidates >> frame->next) & 1u)) {
                     cursor->stats.head_failures++;
                     oem_count_attempt(cursor, OEM_ATTEMPT_MISMATCH,
@@ -22395,6 +22682,9 @@ oem_cursor_run_mode(CettaOpenEquationCursor *cursor, uint32_t base,
              * would be tried in, and the last alternative leaves nothing to
              * return to: the frame goes, so a deterministic call, and a
              * chain of them, keeps no frame. */
+            if (relation->wide_indexed)
+                frame->next = oem_wide_skip(cursor, version, relation,
+                                           frame->wide_candidates, frame->next);
             while (frame->next < relation->equation_count &&
                    ((relation->indexed &&
                      !((frame->candidates >> frame->next) & 1u)) ||
@@ -22407,6 +22697,9 @@ oem_cursor_run_mode(CettaOpenEquationCursor *cursor, uint32_t base,
                 oem_count_attempt(cursor, OEM_ATTEMPT_MISMATCH, cursor->binds,
                                   OEM_RUN_FAILED);
                 frame->next++;
+                if (relation->wide_indexed)
+                    frame->next = oem_wide_skip(cursor, version, relation,
+                                               frame->wide_candidates, frame->next);
             }
             bool own_frame = frame->next < relation->equation_count;
             bool prior_matched = frame->head_matched;

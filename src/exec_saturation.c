@@ -1,6 +1,7 @@
 #include "exec_saturation.h"
 
 #include "equation_presentation.h"
+#include "eval.h"
 #include "shared_transition.h"
 #include "match.h"
 #include "stats.h"
@@ -66,6 +67,7 @@ static const ExecSaturationPresentation EXEC_SATURATION_PRESENTATION[] = {
 /* Equations, declarations and imported boundaries of the presentation. */
 static _Thread_local struct {
     SpaceTheoryReads reads;
+    SpaceTypeReading type_reading;
     bool admitted;
 } g_exec_saturation_presentation;
 
@@ -84,7 +86,10 @@ bool cetta_exec_saturation_presentation_admitted(Space *program) {
     if (!program || exec_saturation_reference())
         return false;
     CETTA_SCOPED_SPACE_OBSERVE(observation, program);
-    if (space_theory_reads_current(&g_exec_saturation_presentation.reads, program))
+    SpaceTypeReading type_reading = cetta_type_reading(eval_current_language_id
+        ? eval_current_language_id() : CETTA_LANGUAGE_HE);
+    if (g_exec_saturation_presentation.type_reading == type_reading &&
+        space_theory_reads_current(&g_exec_saturation_presentation.reads, program))
         return g_exec_saturation_presentation.admitted;
     SpaceTheoryReads reads = {0};
     Arena scratch;
@@ -99,9 +104,9 @@ bool cetta_exec_saturation_presentation_admitted(Space *program) {
         admitted = part->count == 0u || cetta_equation_presentation_exact(
             &scratch, program, part->head, part->sources, part->count);
         Atom **types = NULL;
-        SpaceTheoryView view = space_theory_view_borrow(program);
-        uint32_t ntypes = space_theory_view_declared_types(
-            &view, &scratch, atom_symbol(&scratch, part->head), &types);
+        uint32_t ntypes = space_declared_types(
+            program, type_reading, &scratch,
+            atom_symbol(&scratch, part->head), &types);
         Atom *expected = cetta_presentation_parse_one(&scratch, part->type);
         admitted = admitted && expected && ntypes == 1u &&
             atom_alpha_eq(types[0], expected);
@@ -129,10 +134,11 @@ bool cetta_exec_saturation_presentation_admitted(Space *program) {
     }
     arena_free(&scratch);
     if (!admitted) reads.broad = true;
-    space_theory_reads_capture(&reads, space_theory_view_open(program));
+    space_theory_reads_capture(&reads, space_view(program));
     if (getenv("CETTA_TRANSFORM_TRACE"))
         fprintf(stderr, "[transform] checked saturation presentation: %s\n", admitted ? "admitted" : "refused");
     g_exec_saturation_presentation.reads = reads;
+    g_exec_saturation_presentation.type_reading = type_reading;
     g_exec_saturation_presentation.admitted = admitted;
     return admitted;
 }

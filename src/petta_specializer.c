@@ -1018,9 +1018,8 @@ static uint8_t petta_symbol_classification_uncached(
     Atom *subject = atom_symbol_id(scratch, symbol);
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_DECLARED_TYPE_SPECIALIZER_CALLABLE);
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    uint32_t count = space_theory_view_declared_types(
-        &theory, scratch, subject, &types);
+    uint32_t count = space_declared_types(
+        space, SPACE_TYPES_WRITTEN_DISTINCT, scratch, subject, &types);
     bool callable = false;
     for (uint32_t index = 0u; index < count; index++) {
         Atom *type = types[index];
@@ -1694,8 +1693,7 @@ static bool petta_relation_relevance_node_scan(
     PettaRelationRelevanceNode *node, bool *saw_equation) {
     *saw_equation = false;
     SpaceEquationCursor cursor;
-    SpaceTheoryView theory = space_theory_view_borrow(context->space);
-    if (!space_theory_view_open_equation_cursor(&theory, node->symbol, &cursor)) {
+    if (!space_equation_cursor_init(context->space, node->symbol, &cursor)) {
         node->unknown = true;
         return true;
     }
@@ -2598,8 +2596,7 @@ static bool petta_collect_source_equations(
     PettaSpecializerContext *context, SymbolId head,
     PettaAtomVector *equations) {
     SpaceEquationCursor cursor;
-    SpaceTheoryView theory = space_theory_view_borrow(context->space);
-    if (!space_theory_view_open_equation_cursor(&theory, head, &cursor)) {
+    if (!space_equation_cursor_init(context->space, head, &cursor)) {
         return true;
     }
     for (;;) {
@@ -3325,15 +3322,14 @@ static unsigned petta_specializer_argument_mode(
            head == g_builtin_syms.remove_atom) && call->expr.len == 3u) ||
          (head == g_builtin_syms.match && call->expr.len == 4u)))
         return PETTA_SPECIALIZE_DATA;
-    SpaceTheoryView theory = space_theory_view_borrow(context->space);
     if (index == 0u || head == SYMBOL_ID_NONE ||
         !space_equations_may_match_known_head(context->space, head) ||
-        !space_theory_view_head_has_arrow_signature(
-            &theory, head, call->expr.len - 1u))
+        !space_head_has_arrow_signature(
+            context->space, head, call->expr.len - 1u))
         return PETTA_SPECIALIZE_EVALUATED;
     Atom **types = NULL;
-    uint32_t count = space_theory_view_declared_types(
-        &theory, &context->scratch, call->expr.elems[0], &types);
+    uint32_t count = space_declared_types(
+        context->space, SPACE_TYPES_WRITTEN_DISTINCT, &context->scratch, call->expr.elems[0], &types);
     unsigned mode = 0u;
     for (uint32_t i = 0u; i < count; i++) {
         Atom *type = types[i];
@@ -3819,8 +3815,7 @@ static bool petta_specializer_callee_raises_nothing(
     /* Every equation the cursor offers for the head may run, one whose
      * head is not a symbol included. */
     SpaceEquationCursor cursor;
-    SpaceTheoryView theory = space_theory_view_borrow(context->space);
-    if (!space_theory_view_open_equation_cursor(&theory, head, &cursor))
+    if (!space_equation_cursor_init(context->space, head, &cursor))
         return false;
     for (;;) {
         SpaceEquationOccurrenceId id;
@@ -4081,9 +4076,8 @@ static bool petta_candidates_lift(
     const PettaAtomVector *equations,
     const PettaSpecializationBindings *candidates,
     PettaSpecializationBindings *shapes) {
-    SpaceTheoryView theory = space_theory_view_borrow(context->space);
-    if (space_theory_view_head_has_arrow_signature(
-            &theory, source, call->expr.len - 1u))
+    if (space_head_has_arrow_signature(
+            context->space, source, call->expr.len - 1u))
         return false;
     for (size_t index = 0u; index < candidates->len; index++) {
         const PettaSpecializationBinding *candidate = &candidates->items[index];
@@ -4398,9 +4392,8 @@ static bool petta_materialize_specialization(
     Atom **types = NULL;
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_DECLARED_TYPE_SPECIALIZER_COPY);
-    SpaceTheoryView theory = space_theory_view_borrow(context->space);
-    uint32_t type_count = space_theory_view_declared_types(
-        &theory, &context->scratch, source_atom, &types);
+    uint32_t type_count = space_declared_types(
+        context->space, SPACE_TYPES_WRITTEN_DISTINCT, &context->scratch, source_atom, &types);
     for (uint32_t index = 0u; index < type_count; index++) {
         Atom *promoted_type = atom_deep_copy(
             context->persistent, types[index]);
@@ -4604,9 +4597,8 @@ static bool petta_specializer_first_sight(
  * the specialized route from then on. */
 static bool petta_specializer_body_is_data(
     PettaSpecializerContext *context, SymbolId source, CettaExprLen arity) {
-    SpaceTheoryView theory = space_theory_view_borrow(context->space);
-    return space_theory_view_head_has_declared_arrow_result(
-        &theory, source, arity, g_builtin_syms.atom);
+    return space_head_has_declared_arrow_result(
+        context->space, source, arity, g_builtin_syms.atom);
 }
 
 static bool petta_specializer_analyze_call(

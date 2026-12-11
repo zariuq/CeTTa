@@ -159,12 +159,11 @@ static bool petta_type_fact_key(Space *space, Arena *arena, Atom *subject,
         petta_type_facts.enabled = !reference || strcmp(reference, "1") != 0;
         petta_type_facts.configured = true;
     }
-    SpaceTheoryView theory_view = space_theory_view_borrow(space);
     if (!petta_type_facts.enabled ||
         !petta_type_fact_operand(arena, subject) ||
         (target && target->kind != ATOM_VAR &&
          !petta_type_fact_operand(arena, target)) ||
-        !space_theory_view_type_annotations_symbol_only(&theory_view))
+        !space_type_subjects_are_symbols(space))
         return false;
     uint64_t hashcons_epoch = hashcons_reclamation_epoch();
     if (hashcons_epoch == UINT64_MAX) {
@@ -460,9 +459,10 @@ static bool petta_type_list_elements(
 static bool petta_type_push_declared(
     Space *space, Arena *arena, Atom *subject, PeTTaTypeList *out) {
     Atom **declared = NULL;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    uint32_t count = space_theory_view_subject_declared_types(
-        &theory, arena, subject, &declared);
+    /* An open subject can bind its own variables only in a relational query. */
+    SpaceTypeReading reading = subject && !atom_has_vars(subject)
+        ? SPACE_TYPES_SCHEMATIC_DISTINCT : SPACE_TYPES_WRITTEN_DISTINCT;
+    uint32_t count = space_declared_types(space, reading, arena, subject, &declared);
     bool ok = true;
     for (uint32_t i = 0u; ok && i < count; i++)
         ok = petta_type_list_push(out, declared[i]);
@@ -547,9 +547,8 @@ static bool petta_type_function_answers(
     Atom *head = frame->length > 0u ? frame->elements[0] : NULL;
     if (head && head->kind != ATOM_VAR && !petta_type_head_sealed(space, head)) {
         Atom **declared = NULL;
-        SpaceTheoryView theory = space_theory_view_borrow(space);
-        uint32_t count = space_theory_view_declared_types(
-            &theory, arena, head, &declared);
+        uint32_t count = space_declared_types(
+            space, SPACE_TYPES_WRITTEN_DISTINCT, arena, head, &declared);
         bool ok = true;
         for (uint32_t i = 0u; ok && i < count; i++) {
             Atom *type = declared[i];
@@ -993,9 +992,8 @@ static Atom *petta_type_walk_declaration(Space *space, Arena *arena,
             return heads[i].declaration;
     }
     Atom **declared = NULL;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    uint32_t found = space_theory_view_declared_types(
-        &theory, arena, head, &declared);
+    uint32_t found = space_declared_types(
+        space, SPACE_TYPES_WRITTEN_DISTINCT, arena, head, &declared);
     Atom *declaration = found == 1u ? declared[0] : NULL;
     free(declared);
     if (*count < PETTA_TYPE_WALK_HEADS) {
@@ -1018,10 +1016,9 @@ static Atom *petta_type_walk_declaration(Space *space, Arena *arena,
  * which decides every other case, failures included. */
 static bool petta_type_walk_once(Space *space, Arena *arena, Atom *subject,
                                  Atom *target) {
-    SpaceTheoryView theory_view = space_theory_view_borrow(space);
     if (!subject || subject->kind != ATOM_EXPR || atom_has_vars(subject) ||
         !target || atom_has_vars(target) || target->kind == ATOM_VAR ||
-        !space_theory_view_type_annotations_symbol_only(&theory_view))
+        !space_type_subjects_are_symbols(space))
         return false;
     PettaTypeWalkHead heads[PETTA_TYPE_WALK_HEADS];
     uint32_t head_count = 0u;
@@ -1237,9 +1234,8 @@ static bool petta_type_answers_bound_uncached(
             if (length > 0u && elements[0]->kind != ATOM_VAR &&
                 !petta_type_head_sealed(space, elements[0])) {
                 Atom **declared = NULL;
-                SpaceTheoryView theory = space_theory_view_borrow(space);
-                uint32_t count = space_theory_view_declared_types(
-                    &theory, arena, elements[0], &declared);
+                uint32_t count = space_declared_types(
+                    space, SPACE_TYPES_WRITTEN_DISTINCT, arena, elements[0], &declared);
                 for (uint32_t i = 0u; ok && i < count; i++) {
                     PettaTypeCall call;
                     if (!petta_type_call_open(declared[i], length - 1u, &call))
@@ -1412,8 +1408,7 @@ static bool petta_type_inert_subject(Space *space, Atom *atom,
     case ATOM_GROUNDED:
         return true;
     case ATOM_SYMBOL: {
-        SpaceTheoryView theory = space_theory_view_borrow(space);
-        return !space_theory_view_declaration_may_match_subject(&theory, atom);
+        return !space_declaration_may_match_subject(space, atom);
     }
     case ATOM_EXPR:
         if (!petta_type_inert_tuple(atom))

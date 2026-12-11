@@ -14381,10 +14381,10 @@ static bool source_segment_activation_admitted(void *context, Space *space,
         SymbolId head, CettaExprLen arity) {
     (void)context;
     bool defined = false, dynamic = false;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    return space_query_static_effect_for_head(space, head, &defined, &dynamic) ==
+    return space_query_static_effect_for_head(space, head,
+        CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_NAMED_HEAD, &defined, &dynamic) ==
         CETTA_GSLT_QUERY_EFFECT_PURE && defined && !dynamic &&
-        space_theory_view_head_call_untyped(&theory, head, arity);
+        cetta_call_untyped(space, CETTA_LANGUAGE_PETTA, head, arity);
 }
 
 static bool source_segment_bind_wake(void *context, Arena *arena,

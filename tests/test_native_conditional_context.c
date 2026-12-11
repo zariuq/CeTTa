@@ -191,27 +191,27 @@ static void refusal_effect_after(Space *space, CettaGsltQueryEffect result,
     }
 }
 
-CettaGsltQueryEffect __real_space_query_effect_for_head(Space *, SymbolId, bool *);
+CettaGsltQueryEffect __real_space_query_effect_for_head(Space *, SymbolId, unsigned, bool *);
 CettaGsltQueryEffect __wrap_space_query_effect_for_head(Space *space, SymbolId head,
-        bool *defined) {
+        unsigned forms, bool *defined) {
     if (head != refusal_effect_head)
-        return __real_space_query_effect_for_head(space, head, defined);
+        return __real_space_query_effect_for_head(space, head, forms, defined);
     refusal_effect_calls++;
     if (refusal_effect_mode == 1u) {
         *defined = false;
         return CETTA_GSLT_QUERY_EFFECT_UNCERTAIN_HEAD;
     }
-    CettaGsltQueryEffect result = __real_space_query_effect_for_head(space, head, defined);
+    CettaGsltQueryEffect result = __real_space_query_effect_for_head(space, head, forms, defined);
     refusal_effect_after(space, result, *defined);
     return result;
 }
 
 CettaGsltQueryEffect __real_space_query_static_effect_for_head(Space *, SymbolId,
-        bool *, bool *);
+        unsigned, bool *, bool *);
 CettaGsltQueryEffect __wrap_space_query_static_effect_for_head(Space *space,
-        SymbolId head, bool *defined, bool *dynamic) {
+        SymbolId head, unsigned forms, bool *defined, bool *dynamic) {
     if (head != refusal_effect_head)
-        return __real_space_query_static_effect_for_head(space, head, defined, dynamic);
+        return __real_space_query_static_effect_for_head(space, head, forms, defined, dynamic);
     refusal_effect_calls++;
     if (refusal_effect_mode == 1u) {
         *defined = false;
@@ -219,7 +219,7 @@ CettaGsltQueryEffect __wrap_space_query_static_effect_for_head(Space *space,
         return CETTA_GSLT_QUERY_EFFECT_UNCERTAIN_HEAD;
     }
     CettaGsltQueryEffect result =
-        __real_space_query_static_effect_for_head(space, head, defined, dynamic);
+        __real_space_query_static_effect_for_head(space, head, forms, defined, dynamic);
     refusal_effect_after(space, result, *defined);
     return result;
 }

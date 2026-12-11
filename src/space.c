@@ -6100,75 +6100,6 @@ static inline uint32_t symbol_id_mix(SymbolId head) {
     return space_theory_symbol_id_mix(head);
 }
 
-static void eq_head_set_init(EqHeadSet *set) {
-    set->slots = NULL;
-    set->len = 0u;
-    set->cap = 0u;
-}
-
-static void eq_head_set_free(EqHeadSet *set) {
-    free(set->slots);
-    eq_head_set_init(set);
-}
-
-static bool eq_head_set_contains(const EqHeadSet *set, SymbolId head) {
-    if (!set || !set->slots || set->cap == 0u || head == SYMBOL_ID_NONE)
-        return false;
-    CettaIndex mask = set->cap - 1u;
-    CettaIndex slot = (CettaIndex)symbol_id_mix(head) & mask;
-    for (;;) {
-        SymbolId present = set->slots[slot];
-        if (present == SYMBOL_ID_NONE)
-            return false;
-        if (present == head)
-            return true;
-        slot = (slot + 1u) & mask;
-    }
-}
-
-static void eq_head_set_insert_raw(EqHeadSet *set, SymbolId head) {
-    CettaIndex mask = set->cap - 1u;
-    CettaIndex slot = (CettaIndex)symbol_id_mix(head) & mask;
-    while (set->slots[slot] != SYMBOL_ID_NONE &&
-           set->slots[slot] != head) {
-        slot = (slot + 1u) & mask;
-    }
-    if (set->slots[slot] == head)
-        return;
-    set->slots[slot] = head;
-    set->len++;
-}
-
-static void eq_head_set_reserve(EqHeadSet *set, CettaIndex capacity) {
-    CettaIndex new_cap = set->cap ? set->cap : 16u;
-    while (new_cap < capacity)
-        new_cap *= 2u;
-    if (new_cap == set->cap)
-        return;
-
-    SymbolId *old_slots = set->slots;
-    CettaIndex old_cap = set->cap;
-    set->slots = cetta_malloc(sizeof(*set->slots) * new_cap);
-    set->cap = new_cap;
-    set->len = 0u;
-    for (CettaIndex i = 0u; i < new_cap; i++)
-        set->slots[i] = SYMBOL_ID_NONE;
-    for (CettaIndex i = 0u; i < old_cap; i++) {
-        if (old_slots[i] != SYMBOL_ID_NONE)
-            eq_head_set_insert_raw(set, old_slots[i]);
-    }
-    free(old_slots);
-}
-
-static void eq_head_set_add(EqHeadSet *set, SymbolId head) {
-    if (!set || head == SYMBOL_ID_NONE || eq_head_set_contains(set, head))
-        return;
-    /* Keep linear-probing occupancy below 3/4. */
-    if (set->cap == 0u || (set->len + 1u) * 4u >= set->cap * 3u)
-        eq_head_set_reserve(set, set->cap ? set->cap * 2u : 16u);
-    eq_head_set_insert_raw(set, head);
-}
-
 /* ── Head chains ────────────────────────────────────────────────────────── */
 
 #define SPACE_HEAD_CHAIN_END UINT32_MAX
@@ -6279,8 +6210,7 @@ static void eq_index_init(EqIndex *idx) {
     idx->buckets = NULL;
     eq_bucket_init(&idx->wildcard);
     space_head_chains_init(&idx->head_occurrences);
-    eq_head_set_init(&idx->directional_heads);
-    idx->directional_wildcard = false;
+    idx->directional = NULL;
     idx->directional_present = false;
 }
 
@@ -6293,11 +6223,15 @@ static void eq_index_free(EqIndex *idx) {
     }
     eq_bucket_free(&idx->wildcard);
     space_head_chains_free(&idx->head_occurrences);
-    eq_head_set_free(&idx->directional_heads);
+    if (idx->directional) {
+        space_head_chains_free(idx->directional);
+        free(idx->directional);
+        idx->directional = NULL;
+    }
 }
 
-static void eq_index_note_directional_occurrence(EqIndex *idx, const Space *s,
-                                          AtomId atom_id) {
+static void eq_index_note_directional_occurrence(
+    EqIndex *idx, const Space *s, CettaIndex position, AtomId atom_id) {
     const TermUniverse *universe = s->native.universe;
     if (!universe || atom_id == CETTA_ATOM_ID_NONE) return;
     if (tu_hdr(universe, atom_id) &&
@@ -6309,11 +6243,14 @@ static void eq_index_note_directional_occurrence(EqIndex *idx, const Space *s,
     CettaRuleDescriptor rule;
     if (!cetta_rule_view(atom, CETTA_RULE_SYNTAX_DIRECTIONAL, &rule)) return;
     idx->directional_present = true;
-    SymbolId head = eq_head_symbol(rule.head);
-    if (head != SYMBOL_ID_NONE)
-        eq_head_set_add(&idx->directional_heads, head);
-    else
-        idx->directional_wildcard = true;
+    if (!idx->directional) {
+        idx->directional = cetta_malloc(sizeof(*idx->directional));
+        if (!idx->directional)
+            return;
+        space_head_chains_init(idx->directional);
+    }
+    space_head_chains_append(idx->directional, eq_head_symbol(rule.head),
+                             position, atom_id);
 }
 
 /* HEAD's bucket, the buckets made with the index's first equation with a
@@ -7534,6 +7471,8 @@ static void space_term_universe_roots(const TermUniverse *universe,
             visit(visit_context, bucket->atom_ids[i]);
     }
     space_visit_head_chain_ids(&eq->head_occurrences, visit, visit_context);
+    if (eq->directional)
+        space_visit_head_chain_ids(eq->directional, visit, visit_context);
     space_visit_head_chain_ids(&space->native.ty_idx.chains, visit,
                                visit_context);
     /* A map's keys: some are entries no atom holds (space_map.h). */
@@ -7647,7 +7586,7 @@ static bool space_replace_contents_classified(
 static SpaceMutationEquationProjection
 space_local_removal_equation_projection(const Space *s, CettaIndex raw_idx);
 static SpaceMutationEquationProjection
-space_atom_equation_projection(const Space *s, AtomId atom_id, Atom *atom);
+space_atom_equation_projection(const Space *s, AtomId atom_id, const Atom *atom);
 static bool space_contract_occurrence_mask(
         Space *s, const uint8_t *remove_mask, CettaCount mask_len,
         CettaCount *out_removed, bool settling);
@@ -13317,7 +13256,7 @@ space_theory_atom_kind_to_mutation_projection(SpaceTheoryAtomKind kind) {
 }
 
 static SpaceMutationEquationProjection
-space_atom_equation_projection(const Space *s, AtomId atom_id, Atom *atom) {
+space_atom_equation_projection(const Space *s, AtomId atom_id, const Atom *atom) {
     if (s && s->native.universe && atom_id != CETTA_ATOM_ID_NONE) {
         const CettaTermHdr *header = tu_hdr(s->native.universe, atom_id);
         if (header) {
@@ -13449,6 +13388,11 @@ static SpaceDispatchRetention space_transport_dispatch_coordinates(
                 s->native.eq_idx.head_occurrences.len, source_len, target_len,
                 coordinates, erased))
             retained.equations = false;
+        const SpaceHeadChains *directional = s->native.eq_idx.directional;
+        if (retained.equations && directional &&
+            !space_transport_dispatch_bucket(directional->atom_indices,
+                directional->len, source_len, target_len, coordinates, erased))
+            retained.equations = false;
     }
     if (retained.declarations &&
         !space_transport_dispatch_bucket(
@@ -13481,10 +13425,13 @@ space_logical_removed_range_equation_projection(
 }
 
 bool space_atom_id_requires_authored_order(const Space *s,
-                                           AtomId atom_id,
-                                           Atom *atom) {
-    return space_atom_equation_projection(s, atom_id, atom) !=
-           SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY;
+                                           AtomId atom_id, const Atom *atom,
+                                           bool *open) {
+    SpaceMutationEquationProjection projection =
+        space_atom_equation_projection(s, atom_id, atom);
+    if (open)
+        *open = (projection & SPACE_MUTATION_EQUATION_PROJECTION_OPAQUE) != 0u;
+    return projection != SPACE_MUTATION_EQUATION_PROJECTION_DATA_ONLY;
 }
 
 /* The counted PathMap remains the occurrence authority. Its full tuple view
@@ -13548,7 +13495,7 @@ static inline __attribute__((always_inline)) bool space_store_via_backend_primar
     if (!s || atom_id == CETTA_ATOM_ID_NONE)
         return false;
     if (s->match_backend.kind == SPACE_ENGINE_PATHMAP &&
-        space_atom_id_requires_authored_order(s, atom_id, atom)) {
+        space_atom_id_requires_authored_order(s, atom_id, atom, NULL)) {
         if (!space_match_backend_require_logical_order(s, NULL) &&
             out_transition_failed)
             *out_transition_failed = true;
@@ -13603,7 +13550,7 @@ static inline __attribute__((always_inline)) bool space_store_atom_via_backend_p
         s->match_backend.pathmap.bridge.native_shadow_synced)
         return false;
     if (s->match_backend.kind == SPACE_ENGINE_PATHMAP &&
-        space_atom_id_requires_authored_order(s, CETTA_ATOM_ID_NONE, atom)) {
+        space_atom_id_requires_authored_order(s, CETTA_ATOM_ID_NONE, atom, NULL)) {
         if (!space_match_backend_require_logical_order(s, NULL) &&
             out_transition_failed)
             *out_transition_failed = true;
@@ -15162,20 +15109,70 @@ static bool space_equation_cursor_peek_bucket(
     return false;
 }
 
+static void space_equation_cursor_reset_positions(SpaceEquationCursor *cursor) {
+    cursor->exact_position = 0u;
+    cursor->wildcard_position = 0u;
+    cursor->directional_position = SPACE_HEAD_CHAIN_END;
+    cursor->directional_wildcard_position = SPACE_HEAD_CHAIN_END;
+    if (cursor->overlay || !(cursor->admitted_forms & CETTA_RULE_SYNTAX_DIRECTIONAL))
+        return;
+    const SpaceHeadChains *chains = cursor->member.space->native.eq_idx.directional;
+    if (!chains)
+        return;
+    const SpaceHeadChain *chain = space_head_chains_find(chains, cursor->head);
+    if (chain)
+        cursor->directional_position = chain->first;
+    if (!(cursor->admitted_forms & CETTA_RULE_SYNTAX_NAMED_HEAD))
+        cursor->directional_wildcard_position = chains->headless.first;
+}
+
+/* Seek on a directional posting list in the same captured slice that the
+ * ordinary buckets read. A headless occurrence may have a structured head
+ * which a named call cannot match. A bare symbol is kept for HE only. */
+static bool space_equation_cursor_peek_directional(
+    SpaceEquationCursor *cursor, const SpaceHeadChains *chains, uint32_t *slot,
+    CettaIndex *index) {
+    while (*slot != SPACE_HEAD_CHAIN_END) {
+        CettaIndex candidate = chains->atom_indices[*slot];
+        if (candidate >= cursor->ceiling)
+            return false;
+        if (cursor->imported != 0u &&
+            (candidate < cursor->imported) != (cursor->phase == 1u)) {
+            *slot = chains->next[*slot];
+            continue;
+        }
+        Atom *equation = space_indexed_occurrence_atom(
+            (Space *)cursor->member.space, chains->atom_indices, chains->atom_ids, *slot);
+        CettaRuleDescriptor rule;
+        if (cetta_rule_view(equation, cursor->admitted_forms, &rule)) {
+            if (eq_lhs_may_match_known_head(rule.head, cursor->head)) {
+                *index = candidate;
+                return true;
+            }
+#if CETTA_BUILD_WITH_RUNTIME_STATS || defined(CETTA_RUNTIME_STATS_IMPL)
+            if (eq_lhs_has_structured_head(rule.head))
+                cetta_runtime_stats_inc(
+                    CETTA_RUNTIME_COUNTER_SPACE_KNOWN_HEAD_CURSOR_STRUCTURED_DISJOINT);
+#endif
+        }
+        *slot = chains->next[*slot];
+    }
+    return false;
+}
+
 /* Start reading `s` as the cursor's next member: its own equations, then,
  * unless `own_only`, its imported ones. */
-static void space_equation_cursor_enter(SpaceEquationCursor *cursor,
-                                        Space *s, bool own_only) {
+static __attribute__((nonnull(1, 2))) void space_equation_cursor_enter(
+        SpaceEquationCursor *cursor, Space *s, bool own_only) {
     if (!space_has_overlay_base(s))
         ensure_eq_index(s);
-    unsigned forms = cursor->admitted_forms & CETTA_RULE_SYNTAX_FORMS;
-    bool extended_projection = cursor->head == SYMBOL_ID_NONE ||
-        (forms != CETTA_RULE_SYNTAX_ORDINARY &&
-        (!(forms & CETTA_RULE_SYNTAX_ORDINARY) ||
-         space_has_overlay_base(s) || s->native.eq_idx.directional_present));
+    bool reads_directional =
+        cursor->admitted_forms & CETTA_RULE_SYNTAX_DIRECTIONAL;
     cursor->member = space_read_token(s);
     cursor->own_only = own_only;
-    cursor->overlay = space_has_overlay_base(s) || extended_projection;
+    cursor->overlay = space_has_overlay_base(s) || cursor->head == SYMBOL_ID_NONE ||
+        s->native.eq_idx_dirty ||
+        (reads_directional && s->native.eq_idx.directional_present && space_has_marks(s));
     /* Equation indexes hold occurrences; a marked data occurrence before an
      * equation moves its logical position, not its occurrence.  A projection
      * reads logical positions. */
@@ -15193,8 +15190,7 @@ static void space_equation_cursor_enter(SpaceEquationCursor *cursor,
         cursor->imported = 0u;
     }
     cursor->phase = 0u;
-    cursor->exact_position = 0u;
-    cursor->wildcard_position = 0u;
+    space_equation_cursor_reset_positions(cursor);
     cursor->overlay_position = cursor->overlay ? cursor->imported : 0u;
 }
 
@@ -15270,66 +15266,68 @@ static SpaceEquationCursorStep space_equation_cursor_member_next(
         return SPACE_EQUATION_CURSOR_END;
     }
 
-    EqBucket *exact = s->native.eq_idx.buckets
+    bool ordinary = cursor->admitted_forms & CETTA_RULE_SYNTAX_ORDINARY;
+    EqBucket *exact = ordinary && s->native.eq_idx.buckets
         ? &s->native.eq_idx.buckets[symbol_hash(cursor->head)] : NULL;
-    /* No occurrence of the unnamed-head bucket is a rule with a named head. */
-    EqBucket *wildcard =
-        cursor->admitted_forms & CETTA_RULE_SYNTAX_NAMED_HEAD
-            ? NULL : &s->native.eq_idx.wildcard;
-    CettaIndex exact_index = 0u;
-    CettaIndex wildcard_index = 0u;
-    AtomId exact_id = CETTA_ATOM_ID_NONE;
-    AtomId wildcard_id = CETTA_ATOM_ID_NONE;
-    bool has_exact = space_equation_cursor_peek_bucket(
-        cursor, exact, &cursor->exact_position, false, &exact_index,
-        &exact_id);
-    bool has_wildcard = space_equation_cursor_peek_bucket(
-        cursor, wildcard, &cursor->wildcard_position, true,
-        &wildcard_index, &wildcard_id);
-    if (!has_exact && !has_wildcard &&
-        cursor->imported != 0u && !cursor->own_only &&
-        cursor->phase == 0u) {
-        cursor->phase = 1u;
-        cursor->exact_position = 0u;
-        cursor->wildcard_position = 0u;
-        has_exact = space_equation_cursor_peek_bucket(
-            cursor, exact, &cursor->exact_position, false, &exact_index,
-            &exact_id);
-        has_wildcard = space_equation_cursor_peek_bucket(
-            cursor, wildcard, &cursor->wildcard_position, true,
-            &wildcard_index, &wildcard_id);
-    }
-    if (!has_exact && !has_wildcard)
-        return SPACE_EQUATION_CURSOR_END;
-
+    EqBucket *wildcard = ordinary &&
+        !(cursor->admitted_forms & CETTA_RULE_SYNTAX_NAMED_HEAD)
+        ? &s->native.eq_idx.wildcard : NULL;
+    const SpaceHeadChains *directional = s->native.eq_idx.directional;
     CettaIndex logical_index;
     AtomId equation_id;
-#if CETTA_BUILD_WITH_RUNTIME_STATS || defined(CETTA_RUNTIME_STATS_IMPL)
     bool exact_item;
-#endif
-    if (has_exact && (!has_wildcard || exact_index < wildcard_index)) {
-        logical_index = exact_index;
-        equation_id = exact_id;
-#if CETTA_BUILD_WITH_RUNTIME_STATS || defined(CETTA_RUNTIME_STATS_IMPL)
+    CettaIndex *ordinary_position;
+    uint32_t *directional_position;
+index_phase:
+    logical_index = UINT64_MAX;
+    equation_id = CETTA_ATOM_ID_NONE;
+    exact_item = false;
+    ordinary_position = NULL;
+    directional_position = NULL;
+
+    if (space_equation_cursor_peek_bucket(cursor, exact,
+            &cursor->exact_position, false, &logical_index, &equation_id)) {
+        ordinary_position = &cursor->exact_position;
         exact_item = true;
-#endif
-        cursor->exact_position++;
-    } else if (has_wildcard &&
-               (!has_exact || wildcard_index < exact_index)) {
-        logical_index = wildcard_index;
-        equation_id = wildcard_id;
-#if CETTA_BUILD_WITH_RUNTIME_STATS || defined(CETTA_RUNTIME_STATS_IMPL)
+    }
+    CettaIndex candidate_index;
+    AtomId candidate_id;
+    if (space_equation_cursor_peek_bucket(cursor, wildcard,
+            &cursor->wildcard_position, true, &candidate_index, &candidate_id) &&
+        candidate_index < logical_index) {
+        logical_index = candidate_index;
+        equation_id = candidate_id;
+        ordinary_position = &cursor->wildcard_position;
         exact_item = false;
-#endif
-        cursor->wildcard_position++;
+    }
+    if (directional && (cursor->admitted_forms & CETTA_RULE_SYNTAX_DIRECTIONAL)) {
+        if (space_equation_cursor_peek_directional(cursor, directional,
+                &cursor->directional_position, &candidate_index) &&
+            candidate_index < logical_index) {
+            logical_index = candidate_index;
+            directional_position = &cursor->directional_position;
+            exact_item = true;
+        }
+        if (space_equation_cursor_peek_directional(cursor, directional,
+                &cursor->directional_wildcard_position, &candidate_index) &&
+            candidate_index < logical_index) {
+            logical_index = candidate_index;
+            directional_position = &cursor->directional_wildcard_position;
+            exact_item = false;
+        }
+    }
+    if (logical_index == UINT64_MAX) {
+        if (cursor->imported == 0u || cursor->own_only || cursor->phase == 1u)
+            return SPACE_EQUATION_CURSOR_END;
+        cursor->phase = 1u;
+        space_equation_cursor_reset_positions(cursor);
+        goto index_phase;
+    }
+    if (directional_position) {
+        equation_id = directional->atom_ids[*directional_position];
+        *directional_position = directional->next[*directional_position];
     } else {
-        logical_index = exact_index;
-        equation_id = exact_id;
-#if CETTA_BUILD_WITH_RUNTIME_STATS || defined(CETTA_RUNTIME_STATS_IMPL)
-        exact_item = true;
-#endif
-        cursor->exact_position++;
-        cursor->wildcard_position++;
+        (*ordinary_position)++;
     }
     out->read = cursor->member;
     /* The index holds an occurrence; the space reads it at its logical
@@ -15343,6 +15341,8 @@ static SpaceEquationCursorStep space_equation_cursor_member_next(
         exact_item
             ? CETTA_RUNTIME_COUNTER_SPACE_KNOWN_HEAD_CURSOR_EXACT_ITEM
             : CETTA_RUNTIME_COUNTER_SPACE_KNOWN_HEAD_CURSOR_OPEN_ITEM);
+#else
+    (void)exact_item;
 #endif
     return SPACE_EQUATION_CURSOR_ITEM;
 }
@@ -15394,6 +15394,7 @@ typedef struct {
     /* The language the analysis read the program in: HE reads its macro
      * calls as their expansions. */
     CettaLanguageId language;
+    unsigned admitted_forms;
     SpaceEffectCacheEntry *entries;
     size_t len;
     size_t cap;
@@ -15460,17 +15461,19 @@ typedef struct {
     CettaGsltQueryEffect base_effect;
     CettaGsltQueryEffect effect;
     bool defined;
-    bool scanned;
+    bool cached;
 } SpaceEffectNode;
 
 typedef struct {
     Space *space;
     SpaceTheoryToken program;
+    CettaLanguageId language;
+    unsigned admitted_forms;
+    const SpaceEffectCacheShard *cache;
     SpaceEffectNode *nodes;
     size_t len;
     size_t cap;
     CettaSymbolIndex by_head;
-    bool failed;
 } SpaceEffectGraph;
 
 typedef struct {
@@ -15575,9 +15578,11 @@ static CettaLanguageId space_effect_language(void) {
 }
 
 static SpaceEffectCacheShard *space_effect_cache_shard(
-    Space *space, bool create) {
-    SpaceTheoryToken program = space_theory_token(space);
-    CettaLanguageId language = space_effect_language();
+    SpaceTheoryToken program, CettaLanguageId language, unsigned admitted_forms,
+    bool create) {
+    if (!space_theory_token_cacheable(program))
+        return NULL;
+    const Space *space = program.space;
     SpaceEffectCacheShard *reusable = NULL;
     for (size_t index = 0u;
          index < SPACE_EFFECT_CACHE_SHARDS; index++) {
@@ -15586,8 +15591,7 @@ static SpaceEffectCacheShard *space_effect_cache_shard(
         if (shard->occupied &&
             space_theory_token_eq(shard->program, program) &&
             shard->language == language &&
-            space_theory_token_matches_live_space(
-                shard->program, space)) {
+            shard->admitted_forms == admitted_forms) {
             return shard;
         }
         if (!reusable &&
@@ -15597,7 +15601,8 @@ static SpaceEffectCacheShard *space_effect_cache_shard(
             reusable = shard;
         }
         if (shard->occupied && shard->program.space == space &&
-            shard->program.instance_id == program.instance_id) {
+            shard->program.instance_id == program.instance_id &&
+            !space_theory_token_eq(shard->program, program)) {
             reusable = shard;
         }
     }
@@ -15626,15 +15631,14 @@ static SpaceEffectCacheShard *space_effect_cache_shard(
     }
     reusable->program = program;
     reusable->language = language;
+    reusable->admitted_forms = admitted_forms;
     reusable->len = 0u;
     reusable->occupied = true;
     return reusable;
 }
 
 static const SpaceEffectCacheEntry *space_effect_cache_lookup(
-    Space *space, SymbolId head) {
-    SpaceEffectCacheShard *shard =
-        space_effect_cache_shard(space, false);
+    const SpaceEffectCacheShard *shard, SymbolId head) {
     if (!shard || !shard->entries || shard->cap == 0u)
         return NULL;
     size_t slot = (size_t)space_effect_cache_hash(head) &
@@ -15650,12 +15654,8 @@ static const SpaceEffectCacheEntry *space_effect_cache_lookup(
 }
 
 static void space_effect_cache_store(
-    Space *space, SymbolId head, CettaGsltQueryEffect effect,
+    SpaceEffectCacheShard *shard, SymbolId head, CettaGsltQueryEffect effect,
     bool defined) {
-    if (!space || head == SYMBOL_ID_NONE)
-        return;
-    SpaceEffectCacheShard *shard =
-        space_effect_cache_shard(space, true);
     if (!shard)
         return;
     if (shard->cap == 0u || (shard->len + 1u) * 4u >=
@@ -15743,8 +15743,20 @@ static bool space_effect_graph_find_or_add(
         return false;
     size_t index = graph->len++;
     graph->nodes[index].head = head;
-    graph->nodes[index].base_effect = CETTA_GSLT_QUERY_EFFECT_PURE;
-    graph->nodes[index].effect = CETTA_GSLT_QUERY_EFFECT_PURE;
+    SpaceEffectNode *node = &graph->nodes[index];
+    const SpaceEffectCacheShard *cache = graph->cache;
+    const SpaceEffectCacheEntry *summary =
+        cache && cache->occupied && cache->language == graph->language &&
+        cache->admitted_forms == graph->admitted_forms &&
+        space_theory_token_eq(cache->program, graph->program)
+        ? space_effect_cache_lookup(cache, head) : NULL;
+    if (summary) {
+        /* The complete summary is from the same reached program. It can
+         * supply the base effects of this vertex without traversing it. */
+        node->base_effect = summary->effect;
+        node->defined = summary->defined;
+        node->cached = true;
+    }
     *out_index = index;
     return true;
 }
@@ -15836,7 +15848,7 @@ static bool space_effect_scan_rhs(
     bool expansions_live = false;
     uint32_t expansion_count = 0u;
     bool ok = true;
-    bool he_language = space_effect_language() == CETTA_LANGUAGE_HE;
+    bool he_language = graph->language == CETTA_LANGUAGE_HE;
 
     if (!root)
         return false;
@@ -15918,8 +15930,6 @@ static bool space_effect_scan_rhs(
             has_control = cetta_gslt_fold_control_program(
                 head->sym_id, current->expr.len - 1u, &control, &g_builtin_syms);
             bool grounded = is_grounded_op(head->sym_id);
-            bool defined = space_equations_may_match_known_head(
-                graph->space, head->sym_id);
             CettaGsltQueryEffect direct =
                 space_primitive_query_head_effect(head->sym_id);
             graph->nodes[node_index].base_effect =
@@ -15929,12 +15939,20 @@ static bool space_effect_scan_rhs(
              * through the equations a library gives its head. */
             bool sequence = has_control &&
                 control == CETTA_GSLT_FOLD_CONTROL_BIND_SEQUENCE;
-            if (direct == CETTA_GSLT_QUERY_EFFECT_PURE &&
-                !grounded && defined && !sequence &&
-                !space_effect_node_add_dependency(
-                    graph, node_index, head->sym_id)) {
-                ok = false;
-                break;
+            if (!sequence && direct == CETTA_GSLT_QUERY_EFFECT_PURE && !grounded) {
+                if (space_head_may_have_rules(
+                        graph->space, head->sym_id, graph->admitted_forms) &&
+                    !space_effect_node_add_dependency(graph, node_index, head->sym_id)) {
+                    ok = false;
+                    break;
+                }
+            } else if (!sequence &&
+                       space_head_may_have_extended_rules(
+                           graph->space, head->sym_id, graph->admitted_forms)) {
+                /* The primitive's effect alone cannot describe an authored
+                 * alternative. Keep its dispatch on the evaluator. */
+                graph->nodes[node_index].base_effect = cetta_gslt_query_effect_join(
+                    graph->nodes[node_index].base_effect, CETTA_GSLT_QUERY_EFFECT_UNCERTAIN_HEAD);
             }
             if (cetta_gslt_query_effect_children_opaque(
                     head->sym_id, &g_builtin_syms)) {
@@ -16030,30 +16048,46 @@ static bool space_effect_scan_rhs(
     return ok;
 }
 
-static bool space_effect_scan_node(
-    SpaceEffectGraph *graph, size_t node_index) {
+static bool space_effect_scan_rule(SpaceEffectGraph *graph, size_t node, Atom *body) {
+    graph->nodes[node].defined = true;
+    return space_effect_scan_rhs(graph, node, body);
+}
+
+static bool space_effect_scan_node(SpaceEffectGraph *graph, size_t node_index) {
     SymbolId head = graph->nodes[node_index].head;
-    SpaceEquationCursor cursor;
-    if (!space_equation_cursor_init(graph->space, head, &cursor))
-        return false;
-    for (;;) {
-        SpaceEquationOccurrenceId id;
-        SpaceEquationCursorStep step =
-            space_equation_cursor_next(&cursor, &id);
-        if (step == SPACE_EQUATION_CURSOR_END)
-            break;
-        if (step != SPACE_EQUATION_CURSOR_ITEM)
+    Space *space = graph->space;
+    unsigned forms = graph->admitted_forms;
+    if ((forms & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
+        space_alias_head_in_carrier(space, head)) {
+        Atom **rules = NULL;
+        size_t count = 0u;
+        if (!space_alias_collect_head_rules(space, head, forms, &rules, &count))
             return false;
-        SpaceEquationOccurrence occurrence;
-        if (!space_equation_occurrence_resolve(id, &occurrence))
+        bool ok = true;
+        for (size_t i = 0u; ok && i < count; ++i) {
+            CettaRuleDescriptor rule;
+            ok = cetta_rule_view(rules[i], forms, &rule) &&
+                space_effect_scan_rule(graph, node_index, rule.body);
+        }
+        free(rules);
+        if (!ok)
             return false;
-        graph->nodes[node_index].defined = true;
-        if (!space_effect_scan_rhs(
-                graph, node_index, occurrence.rhs)) {
+    } else {
+        SpaceEquationCursor cursor;
+        if (!space_rule_cursor_init(space, head, forms, &cursor))
             return false;
+        for (;;) {
+            SpaceEquationOccurrenceId id;
+            SpaceEquationCursorStep step = space_equation_cursor_next(&cursor, &id);
+            if (step == SPACE_EQUATION_CURSOR_END)
+                break;
+            SpaceEquationOccurrence occurrence;
+            if (step != SPACE_EQUATION_CURSOR_ITEM ||
+                !space_rule_occurrence_resolve(id, forms, &occurrence) ||
+                !space_effect_scan_rule(graph, node_index, occurrence.rhs))
+                return false;
         }
     }
-    graph->nodes[node_index].scanned = true;
     return space_theory_token_is_current(graph->program);
 }
 
@@ -16069,7 +16103,8 @@ static void space_effect_graph_free(SpaceEffectGraph *graph) {
 
 static bool space_effect_graph_solve(SpaceEffectGraph *graph) {
     for (size_t scan = 0u; scan < graph->len; scan++) {
-        if (!space_effect_scan_node(graph, scan))
+        if (!graph->nodes[scan].cached &&
+            !space_effect_scan_node(graph, scan))
             return false;
     }
     /* A head's effect joins its base effect with its dependencies'.  The
@@ -16117,7 +16152,7 @@ static bool space_effect_graph_solve(SpaceEffectGraph *graph) {
 }
 
 static CettaGsltQueryEffect space_query_effect_for_head_analyzed(
-    Space *space, SymbolId head, bool *out_defined) {
+    Space *space, SymbolId head, unsigned admitted_forms, bool *out_defined) {
     if (out_defined)
         *out_defined = false;
     if (!space || head == SYMBOL_ID_NONE)
@@ -16125,30 +16160,37 @@ static CettaGsltQueryEffect space_query_effect_for_head_analyzed(
 
     CettaGsltQueryEffect direct =
         space_primitive_query_head_effect(head);
-    if (direct != CETTA_GSLT_QUERY_EFFECT_PURE) {
+    if (direct != CETTA_GSLT_QUERY_EFFECT_PURE || is_grounded_op(head)) {
+        bool extended = space_head_may_have_extended_rules(space, head, admitted_forms);
         if (out_defined)
-            *out_defined = true;
-        return direct;
+            *out_defined = extended || direct != CETTA_GSLT_QUERY_EFFECT_PURE;
+        return extended ? CETTA_GSLT_QUERY_EFFECT_UNCERTAIN_HEAD : direct;
     }
-    if (is_grounded_op(head))
-        return CETTA_GSLT_QUERY_EFFECT_INERT_SYMBOL;
 
-    const SpaceEffectCacheEntry *cached =
-        space_effect_cache_lookup(space, head);
-    if (cached) {
+    SpaceTheoryToken program = space_theory_token(space);
+    CettaLanguageId language = space_effect_language();
+    SpaceEffectCacheShard *shard =
+        space_effect_cache_shard(program, language, admitted_forms, false);
+    const SpaceEffectCacheEntry *cached = space_effect_cache_lookup(shard, head);
+    if (cached && space_theory_token_is_current(program)) {
         if (out_defined)
             *out_defined = cached->defined;
         return cached->effect;
     }
-    if (!space_equations_may_match_known_head(space, head)) {
-        space_effect_cache_store(
-            space, head, CETTA_GSLT_QUERY_EFFECT_INERT_SYMBOL, false);
+    if (!space_head_may_have_rules(space, head, admitted_forms)) {
+        if (!space_theory_token_is_current(program))
+            return CETTA_GSLT_QUERY_EFFECT_UNCERTAIN_HEAD;
+        shard = space_effect_cache_shard(program, language, admitted_forms, true);
+        space_effect_cache_store(shard, head, CETTA_GSLT_QUERY_EFFECT_INERT_SYMBOL, false);
         return CETTA_GSLT_QUERY_EFFECT_INERT_SYMBOL;
     }
 
     SpaceEffectGraph graph = {
         .space = space,
-        .program = space_theory_token(space),
+        .program = program,
+        .language = language,
+        .admitted_forms = admitted_forms,
+        .cache = shard,
     };
     size_t root_index = 0u;
     if (!space_effect_graph_find_or_add(&graph, head, &root_index) ||
@@ -16159,11 +16201,10 @@ static CettaGsltQueryEffect space_query_effect_for_head_analyzed(
 
     CettaGsltQueryEffect result = graph.nodes[root_index].effect;
     bool defined = graph.nodes[root_index].defined;
-    for (size_t i = 0u; i < graph.len; i++) {
-        space_effect_cache_store(
-            space, graph.nodes[i].head, graph.nodes[i].effect,
-            graph.nodes[i].defined);
-    }
+    shard = space_effect_cache_shard(program, language, admitted_forms, true);
+    for (size_t i = 0u; i < graph.len; i++)
+        space_effect_cache_store(shard, graph.nodes[i].head, graph.nodes[i].effect,
+                                 graph.nodes[i].defined);
     if (out_defined)
         *out_defined = defined;
     space_effect_graph_free(&graph);
@@ -16171,9 +16212,9 @@ static CettaGsltQueryEffect space_query_effect_for_head_analyzed(
 }
 
 CettaGsltQueryEffect space_query_effect_for_head(
-    Space *space, SymbolId head, bool *out_defined) {
+    Space *space, SymbolId head, unsigned admitted_forms, bool *out_defined) {
     CettaGsltQueryEffect effect =
-        space_query_effect_for_head_analyzed(space, head, out_defined);
+        space_query_effect_for_head_analyzed(space, head, admitted_forms, out_defined);
     return (effect & SPACE_EFFECT_DYNAMIC_CALL)
         ? cetta_gslt_query_effect_join(
               (CettaGsltQueryEffect)(effect & ~SPACE_EFFECT_DYNAMIC_CALL),
@@ -16182,9 +16223,10 @@ CettaGsltQueryEffect space_query_effect_for_head(
 }
 
 CettaGsltQueryEffect space_query_static_effect_for_head(
-    Space *space, SymbolId head, bool *out_defined, bool *out_dynamic) {
+    Space *space, SymbolId head, unsigned admitted_forms,
+    bool *out_defined, bool *out_dynamic) {
     CettaGsltQueryEffect effect =
-        space_query_effect_for_head_analyzed(space, head, out_defined);
+        space_query_effect_for_head_analyzed(space, head, admitted_forms, out_defined);
     if (out_dynamic)
         *out_dynamic = (effect & SPACE_EFFECT_DYNAMIC_CALL) != 0u;
     return (CettaGsltQueryEffect)(effect & ~SPACE_EFFECT_DYNAMIC_CALL);
@@ -16297,7 +16339,7 @@ static void eq_index_rebuild(Space *s) {
     eq_index_init(&s->native.eq_idx);
     for (CettaIndex i = 0; i < s->native.len; i++) {
         AtomId atom_id = space_get_atom_id_at64(s, i);
-        eq_index_note_directional_occurrence(&s->native.eq_idx, s, atom_id);
+        eq_index_note_directional_occurrence(&s->native.eq_idx, s, i, atom_id);
         AtomId lhs_id = CETTA_ATOM_ID_NONE;
         AtomId rhs_id = CETTA_ATOM_ID_NONE;
         if (space_equation_child_ids_at_id(s, atom_id, &lhs_id, &rhs_id)) {
@@ -17379,7 +17421,7 @@ static bool space_add_stored_id_as(Space *s, AtomId atom_id,
     } else {
         /* Index equations by head symbol */
         if (!s->native.eq_idx_dirty) {
-            eq_index_note_directional_occurrence(&s->native.eq_idx, s, atom_id);
+            eq_index_note_directional_occurrence(&s->native.eq_idx, s, idx, atom_id);
             AtomId lhs_id = CETTA_ATOM_ID_NONE;
             AtomId rhs_id = CETTA_ATOM_ID_NONE;
             if (space_equation_child_ids_at_id(s, atom_id, &lhs_id, &rhs_id)) {
@@ -17873,7 +17915,7 @@ static bool space_add_atom_ids_batch_occurrences(Space *s, const AtomId *atom_id
         bool requires_authored_order = false;
         for (CettaCount i = 0; i < atom_count; i++) {
             if (space_atom_id_requires_authored_order(
-                    s, atom_ids[i], NULL)) {
+                    s, atom_ids[i], NULL, NULL)) {
                 requires_authored_order = true;
                 break;
             }
@@ -20017,11 +20059,8 @@ static void space_replace_in_place(Space *s, CettaIndex raw, AtomId old,
              * occurrences in order, and are built again. */
             s->native.eq_idx_dirty = true;
             s->native.ty_idx_dirty = true;
-        } else {
-            if (!s->native.eq_idx_dirty)
-                eq_index_note_directional_occurrence(&s->native.eq_idx, s, version);
-            if (!s->native.ty_idx_dirty)
-                ty_ann_index_note_occurrence(&s->native.ty_idx, s, version);
+        } else if (!s->native.ty_idx_dirty) {
+            ty_ann_index_note_occurrence(&s->native.ty_idx, s, version);
         }
         if (!s->native.exact_idx_dirty) {
             if (exact_index_forget_occurrence(s, old, raw))
@@ -22531,9 +22570,8 @@ static bool type_inference_can_add(CettaTypeInferenceBudget *budget,
  * exact type lookup. Bucket zero retains variable/structured heads. A hash
  * collision admits extra candidates; it cannot exclude a real match.
  * Open outer occurrences and unsupported stores retain the ordinary relational path. */
-bool space_theory_view_declaration_may_match_subject(
-    const SpaceTheoryView *view, const Atom *subject) {
-    Space *s = view ? view->space : NULL;
+bool space_declaration_may_match_subject(
+    Space *s, const Atom *subject) {
     CETTA_SCOPED_SPACE_OBSERVE(observation, s);
     if (!s || !subject || space_has_overlay_base(s) ||
         space_has_dependencies(s) ||
@@ -22560,7 +22598,7 @@ bool space_theory_view_declaration_may_match_subject(
 /* Symbol-subject declarations cannot refine variables in a compound subject.
  * The caller separately excludes authored classifiers before using an
  * intrinsic answer producer. Unsupported views receive no certificate. */
-bool space_theory_read_symbol_subjects_only(Space *s) {
+bool space_type_subjects_are_symbols(Space *s) {
     CETTA_SCOPED_SPACE_OBSERVE(observation, s);
     if (!s || space_has_overlay_base(s) || space_has_dependencies(s) ||
         s->match_backend.kind != SPACE_ENGINE_NATIVE)
@@ -22584,9 +22622,8 @@ static Atom *space_type_chain_declared(Space *s, const SpaceHeadChains *chains,
  * headless occurrence: no variable or grounded subject), an expression subject
  * types no scalar, and no symbol subject is declared at a metatype's name
  * (Atom, Symbol, Variable, Expression, Grounded). */
-bool space_theory_view_scalar_types_name_no_metatype(
-    const SpaceTheoryView *view) {
-    Space *s = view ? view->space : NULL;
+bool space_scalar_types_name_no_metatype(
+    Space *s) {
     CETTA_SCOPED_SPACE_OBSERVE(observation, s);
     if (!s || space_has_overlay_base(s) || space_has_dependencies(s) ||
         s->match_backend.kind != SPACE_ENGINE_NATIVE)
@@ -22618,10 +22655,9 @@ bool space_theory_view_scalar_types_name_no_metatype(
 
 /* Each symbol declares at most one type, occurrences that repeat one type being
  * one declaration. */
-bool space_theory_view_type_annotations_functional(const SpaceTheoryView *view) {
-    Space *s = view ? view->space : NULL;
+bool space_type_annotations_functional(Space *s) {
     CETTA_SCOPED_SPACE_OBSERVE(observation, s);
-    if (!space_theory_read_symbol_subjects_only(s))
+    if (!space_type_subjects_are_symbols(s))
         return false;
     const SpaceHeadChains *chains = &s->native.ty_idx.chains;
     if (chains->headless.count != 0u)
@@ -22734,13 +22770,12 @@ static bool space_type_sort_constructor_occurrence(const Atom *type, SymbolId so
         space_type_sort_of_var(type->expr.elems[3], sort, var);
 }
 
-bool space_theory_view_type_sort_sealed_closed(
-    const SpaceTheoryView *view, SymbolId sort, bool parametric,
+bool space_type_sort_sealed_closed(
+    Space *s, SymbolId sort, bool parametric,
     SymbolId nil, SymbolId cons,
     bool (*function)(void *context, SymbolId subject), void *context) {
-    Space *s = view ? view->space : NULL;
     CETTA_SCOPED_SPACE_OBSERVE(observation, s);
-    if (!space_theory_read_symbol_subjects_only(s))
+    if (!space_type_subjects_are_symbols(s))
         return false;
     const SpaceHeadChains *chains = &s->native.ty_idx.chains;
     if (chains->headless.count != 0u)
@@ -22783,12 +22818,11 @@ bool space_theory_view_type_sort_sealed_closed(
     return saw_nil && saw_cons;
 }
 
-bool space_theory_view_type_annotations_rigid(
-    const SpaceTheoryView *view, bool (*exempt)(void *context, SymbolId subject),
+bool space_type_annotations_rigid(
+    Space *s, bool (*exempt)(void *context, SymbolId subject),
     void *context) {
-    Space *s = view ? view->space : NULL;
     CETTA_SCOPED_SPACE_OBSERVE(observation, s);
-    if (!space_theory_read_symbol_subjects_only(s))
+    if (!space_type_subjects_are_symbols(s))
         return false;
     const SpaceHeadChains *chains = &s->native.ty_idx.chains;
     if (chains->headless.count != 0u)
@@ -22815,12 +22849,11 @@ bool space_theory_view_type_annotations_rigid(
     return true;
 }
 
-bool space_theory_view_type_arrow_declarations_visit(
-    const SpaceTheoryView *view,
+bool space_type_arrow_declarations_visit(
+    Space *s,
     bool (*visit)(void *context, SymbolId subject, uint32_t declarations,
                   Atom *arrow),
     void *context) {
-    Space *s = view ? view->space : NULL;
     CETTA_SCOPED_SPACE_OBSERVE(observation, s);
     if (!s || !visit || space_has_overlay_base(s) ||
         space_has_dependencies(s) ||
@@ -22858,6 +22891,7 @@ typedef struct {
     uint32_t cap;
     bool stopped;
     bool match_schematic_subjects;
+    bool distinct;
 } SpaceAnnotatedTypes;
 
 /* In PeTTa, occurrences that declare one type, up to the names of its variables,
@@ -22866,7 +22900,7 @@ typedef struct {
  * its calls answer once for repeated occurrences all the same. */
 static void space_annotated_types_append(SpaceAnnotatedTypes *list,
                                          Atom *type) {
-    if (space_effect_language() == CETTA_LANGUAGE_PETTA) {
+    if (list->distinct) {
         for (uint32_t i = 0u; i < list->count; i++) {
             if (atom_alpha_eq(list->types[i], type))
                 return;
@@ -23054,7 +23088,7 @@ static __attribute__((noinline)) bool space_dependencies_annotated_types(
 static uint32_t get_annotated_types_reading(
         Space *s, Arena *a, Atom *atom, Atom ***out_types,
         CettaTypeInferenceBudget *budget, SpaceDeclaredTypeLookupCost *cost,
-        bool match_schematic_subjects) {
+        SpaceTypeReading reading) {
     Atom *const *grounded = NULL;
     uint32_t grounded_count = atom && atom->kind == ATOM_SYMBOL
         ? space_grounded_types(atom->sym_id, &grounded) : 0u;
@@ -23086,7 +23120,8 @@ static uint32_t get_annotated_types_reading(
     /* A module space answers its own declarations, then each imported
        module's own, in import order (HE's ModuleSpace query). */
     SpaceAnnotatedTypes list = {
-        .match_schematic_subjects = match_schematic_subjects,
+        .match_schematic_subjects = reading != SPACE_TYPES_WRITTEN_DISTINCT,
+        .distinct = reading != SPACE_TYPES_SCHEMATIC_IN_ORDER,
     };
     bool ok = space_member_annotated_types(
         s, a, atom, &list, budget, cost, false);
@@ -23114,44 +23149,23 @@ static uint32_t get_annotated_types(Space *s, Arena *a, Atom *atom,
                                     SpaceDeclaredTypeLookupCost *cost) {
     return get_annotated_types_reading(
         s, a, atom, out_types, budget, cost,
-        space_effect_language() != CETTA_LANGUAGE_PETTA);
+        cetta_type_reading(space_effect_language()));
 }
 
-static uint32_t space_read_declared_types_costed(
-    Space *s, Arena *a, Atom *subject, Atom ***out_types,
+uint32_t space_declared_types_costed(
+    Space *s, SpaceTypeReading reading, Arena *a, Atom *subject, Atom ***out_types,
     SpaceDeclaredTypeLookupCost *cost) {
     if (!out_types)
         return 0u;
     *out_types = NULL;
     if (!s || !a || !subject)
         return 0u;
-    return get_annotated_types(s, a, subject, out_types, NULL, cost);
+    return get_annotated_types_reading(s, a, subject, out_types, NULL, cost, reading);
 }
 
-uint32_t space_theory_read_declared_types(
-    Space *s, Arena *a, Atom *subject, Atom ***out_types) {
-    return space_read_declared_types_costed(s, a, subject, out_types, NULL);
-}
-
-uint32_t space_theory_view_subject_declared_types(
-    const SpaceTheoryView *view, Arena *a, Atom *subject, Atom ***out_types) {
-    Space *s = view ? view->space : NULL;
-    if (!out_types)
-        return 0u;
-    *out_types = NULL;
-    if (!s || !a || !subject)
-        return 0u;
-    return get_annotated_types_reading(
-        s, a, subject, out_types, NULL, NULL,
-        space_effect_language() != CETTA_LANGUAGE_PETTA ||
-            !atom_has_vars(subject));
-}
-
-uint32_t space_theory_view_declared_types_costed(
-    const SpaceTheoryView *view, Arena *a, Atom *subject, Atom ***out_types,
-    SpaceDeclaredTypeLookupCost *cost) {
-    return space_read_declared_types_costed(
-        view ? view->space : NULL, a, subject, out_types, cost);
+uint32_t space_declared_types(
+    Space *s, SpaceTypeReading reading, Arena *a, Atom *subject, Atom ***out_types) {
+    return space_declared_types_costed(s, reading, a, subject, out_types, NULL);
 }
 
 static bool tuple_type_part_keep(Atom *type, bool is_head) {
@@ -23449,12 +23463,10 @@ static uint32_t he_close_type_array(Space *s, Arena *a, Atom ***types_io,
                                     uint32_t count, uint32_t from,
                                     CettaTypeInferenceBudget *budget);
 
-static bool he_program_declares_subtypes(const Space *s);
-
 /* HE closes types under the program's subtypes; most programs declare
  * none, so the space's own flag is read before anything else. */
 static bool he_types_close_under_subtypes(const Space *s) {
-    return he_program_declares_subtypes(s) && eval_current_language_id &&
+    return space_declares_subtypes(s) && eval_current_language_id &&
         eval_current_language_id() == CETTA_LANGUAGE_HE;
 }
 
@@ -25097,12 +25109,10 @@ static bool he_type_is_function(const Atom *type) {
 }
 
 /* The types T of the occurrences (:< type T). */
-uint32_t space_theory_view_direct_supertypes(const SpaceTheoryView *view,
-                                            Arena *a, Atom *type, Atom ***out) {
+uint32_t space_direct_supertypes(Space *s, Arena *a, Atom *type, Atom ***out) {
     if (!out) return 0u;
     *out = NULL;
-    if (!view || !view->space || !a || !type) return 0u;
-    Space *s = view->space;
+    if (!s || !a || !type) return 0u;
     Atom *super = atom_var(a, "%he-supertype");
     Atom *pattern = atom_expr3(a, atom_symbol_id(a, g_builtin_syms.subtype),
                                type, super);
@@ -25125,7 +25135,7 @@ uint32_t space_theory_view_direct_supertypes(const SpaceTheoryView *view,
 
 /* Whether the program `s` presents declares a subtype: its own occurrences, the
  * spaces its overlays read through, and its imports. */
-static bool he_program_declares_subtypes(const Space *s) {
+bool space_declares_subtypes(const Space *s) {
     if (!s)
         return false;
     if (s->declares_subtypes)
@@ -25144,10 +25154,6 @@ static bool he_program_declares_subtypes(const Space *s) {
     return false;
 }
 
-bool space_theory_view_declares_subtypes(const SpaceTheoryView *view) {
-    return view && he_program_declares_subtypes(view->space);
-}
-
 static bool he_repeats_ancestor(const HeTypings *list, uint32_t index,
                                 Atom *type) {
     for (uint32_t at = index; at != HE_TYPING_NO_PARENT; at = list->parents[at])
@@ -25161,7 +25167,7 @@ static bool he_repeats_ancestor(const HeTypings *list, uint32_t index,
  * round, or repeats one of its own ancestors up to renaming. */
 static void he_close_supertypes(Space *s, Arena *a, HeTypings *list,
                                 uint32_t from, CettaTypeInferenceBudget *budget) {
-    if (list->len == from || !he_program_declares_subtypes(s))
+    if (list->len == from || !space_declares_subtypes(s))
         return;
     uint32_t round_start = from;
     for (;;) {
@@ -25173,8 +25179,7 @@ static void he_close_supertypes(Space *s, Arena *a, HeTypings *list,
             if (list->items[i].error || !type_inference_step(budget, 1))
                 continue;
             Atom **supers = NULL;
-            SpaceTheoryView view = space_theory_view_borrow(s);
-            uint32_t n = space_theory_view_direct_supertypes(&view, a, list->items[i].type, &supers);
+            uint32_t n = space_direct_supertypes(s, a, list->items[i].type, &supers);
             for (uint32_t j = 0u; j < n; j++) {
                 bool seen = false;
                 for (uint32_t k = 0u; k < known && !seen; k++)
@@ -25435,7 +25440,7 @@ static void he_atom_typings_derived(Space *s, Arena *a, Atom *atom,
 static uint32_t he_close_type_array(Space *s, Arena *a, Atom ***types_io,
                                     uint32_t count, uint32_t from,
                                     CettaTypeInferenceBudget *budget) {
-    if (count == from || !he_program_declares_subtypes(s))
+    if (count == from || !space_declares_subtypes(s))
         return count;
     HeTypings list = {0};
     for (uint32_t i = 0u; i < count; i++)
@@ -26510,10 +26515,9 @@ static inline __attribute__((always_inline)) bool space_memoized_declared_arrow(
     return found;
 }
 
-bool space_theory_view_head_has_declared_arrow_result(
-    const SpaceTheoryView *view, SymbolId head, CettaExprLen arity,
+bool space_head_has_declared_arrow_result(
+    Space *s, SymbolId head, CettaExprLen arity,
     SymbolId result) {
-    Space *s = view ? view->space : NULL;
     if (!s || head == SYMBOL_ID_NONE || result == SYMBOL_ID_NONE)
         return false;
     CETTA_SCOPED_SPACE_OBSERVE(observation, s);
@@ -26526,7 +26530,7 @@ bool space_theory_view_head_has_declared_arrow_result(
 
 /* A signature at the call arity hands its arguments to the typed-demand
  * discipline, which may keep some of them as syntax. */
-bool space_theory_read_arrow_signature(Space *s, SymbolId head,
+bool space_head_has_arrow_signature(Space *s, SymbolId head,
                                        CettaExprLen arity) {
     if (!s || head == SYMBOL_ID_NONE)
         return false;
@@ -26583,7 +26587,7 @@ static bool space_member_declares_type(Space *s, SymbolId head,
     return false;
 }
 
-bool space_theory_read_head_declares_type(Space *s, SymbolId head) {
+bool space_head_declares_type(Space *s, SymbolId head) {
     if (!s || head == SYMBOL_ID_NONE)
         return false;
     if (space_grounded_types(head, NULL) != 0u)
@@ -26597,13 +26601,6 @@ bool space_theory_read_head_declares_type(Space *s, SymbolId head) {
     return false;
 }
 
-bool space_theory_read_call_untyped(Space *s, SymbolId head, CettaExprLen arity) {
-    if (eval_current_language_id &&
-        eval_current_language_id() == CETTA_LANGUAGE_HE)
-        return !space_theory_read_head_declares_type(s, head);
-    return !space_theory_read_arrow_signature(s, head, arity);
-}
-
 /* Whether a prepared equation's plan still reads the space it was pinned
  * to.  Each register step re-enters the space's observation boundary here:
  * one read of the space's revision words. */
@@ -26613,7 +26610,7 @@ static bool prepared_register_plan_current(const SpacePreparedEquation *plan) {
 }
 
 static bool space_prepare_single_equation_uncached(
-        Space *s, SymbolId head, SpacePreparedEquation *out) {
+        Space *s, SymbolId head, CettaLanguageId language, SpacePreparedEquation *out) {
     SpacePreparedEquation plan;
     CettaIndex logical_index = 0u;
     Atom *equation;
@@ -26658,8 +26655,7 @@ static bool space_prepare_single_equation_uncached(
     plan.evidence |= CETTA_GSLT_EVIDENCE_RANGE_RESTRICTED_RHS;
     if (prepared_register_plan_current(&plan))
         plan.evidence |= CETTA_GSLT_EVIDENCE_REVISION_CURRENT;
-    SpaceTheoryView theory = space_theory_view_borrow(s);
-    if (CETTA_GSLT_ACCELERATOR_CALL_POLICY_SUPPORTED(&theory, head, arity))
+    if (CETTA_GSLT_ACCELERATOR_CALL_POLICY_SUPPORTED(s, language, head, arity))
         plan.evidence |= CETTA_GSLT_EVIDENCE_CALL_POLICY_SUPPORTED;
     if (!cetta_gslt_prepared_equation_plan_admitted(plan.evidence))
         return false;
@@ -26677,11 +26673,13 @@ static bool space_prepare_single_equation_uncached(
 }
 
 bool space_prepare_single_equation(Space *s, SymbolId head,
+                                   CettaLanguageId language,
                                    SpacePreparedEquation *out) {
     enum { PREPARED_EQUATION_CACHE_SLOTS = 64 };
     typedef struct {
         SpaceReadToken read;
         SymbolId head;
+        CettaLanguageId language;
         SpacePreparedEquation plan;
         bool applicable;
         bool valid;
@@ -26705,7 +26703,7 @@ bool space_prepare_single_equation(Space *s, SymbolId head,
     if (entry->valid && entry->read.space == read.space &&
         entry->read.instance_id == read.instance_id &&
         entry->read.revision == read.revision &&
-        entry->head == head) {
+        entry->head == head && entry->language == language) {
         if (entry->applicable)
             *out = entry->plan;
         return entry->applicable;
@@ -26713,10 +26711,11 @@ bool space_prepare_single_equation(Space *s, SymbolId head,
 
     SpacePreparedEquation plan;
     bool applicable = space_prepare_single_equation_uncached(
-        s, head, &plan);
+        s, head, language, &plan);
     *entry = (PreparedEquationCacheEntry){
         .read = read,
         .head = head,
+        .language = language,
         .plan = plan,
         .applicable = applicable,
         .valid = true,
@@ -27842,9 +27841,11 @@ static bool space_member_directional_rules_may_match(Space *s, SymbolId head) {
         return space_member_directional_rules_may_match((Space *)s->overlay_base, head);
     }
     ensure_eq_index(s);
+    if (s->native.eq_idx_dirty) return true;
     if (head == SYMBOL_ID_NONE) return s->native.eq_idx.directional_present;
-    return s->native.eq_idx.directional_wildcard ||
-        eq_head_set_contains(&s->native.eq_idx.directional_heads, head);
+    const SpaceHeadChains *chains = s->native.eq_idx.directional;
+    return chains &&
+        (chains->headless.count || space_head_chains_find(chains, head));
 }
 
 bool space_directional_rules_may_match_general(Space *s, SymbolId head) {
@@ -27876,7 +27877,9 @@ bool space_equations_may_match_unnamed_head(Space *s) {
     if (!s || space_has_overlay_base(s))
         return true;
     ensure_eq_index(s);
-    if (s->native.eq_idx.wildcard.len || s->native.eq_idx.directional_wildcard)
+    const SpaceHeadChains *directional = s->native.eq_idx.directional;
+    if (s->native.eq_idx_dirty || s->native.eq_idx.wildcard.len ||
+        (directional && directional->headless.count))
         return true;
     for (uint32_t d = 0u; d < space_dependency_count(s); d++)
         if (space_equations_may_match_unnamed_head(space_dependency_at(s, d)))
@@ -27913,7 +27916,8 @@ static bool space_member_equations_may_match_known_head(Space *s,
             (Space *)s->overlay_base, head);
     }
     ensure_eq_index(s);
-    if (space_head_chains_find(&s->native.eq_idx.head_occurrences, head))
+    if (s->native.eq_idx_dirty ||
+        space_head_chains_find(&s->native.eq_idx.head_occurrences, head))
         return true;
     for (CettaIndex position = 0u;
          position < s->native.eq_idx.wildcard.len; position++) {
@@ -27926,6 +27930,30 @@ static bool space_member_equations_may_match_known_head(Space *s,
             eq_lhs_may_match_known_head(lhs, head)) {
             return true;
         }
+    }
+    return false;
+}
+
+static bool space_chain_applies(
+    Space *space, const SpaceHeadChains *chains, SymbolId head) {
+    if (!chains)
+        return false;
+    const SpaceHeadChain *chain = space_head_chains_find(chains, head);
+    const TermUniverse *universe = space->native.universe;
+    for (uint32_t slot = chain ? chain->first : SPACE_HEAD_CHAIN_END;
+         slot != SPACE_HEAD_CHAIN_END; slot = chains->next[slot]) {
+        AtomId lhs_id = universe ? tu_child(universe, chains->atom_ids[slot], 1u)
+                                 : CETTA_ATOM_ID_NONE;
+        if (lhs_id != CETTA_ATOM_ID_NONE) {
+            if (tu_kind(universe, lhs_id) == ATOM_EXPR && tu_arity(universe, lhs_id) > 0u)
+                return true;
+            continue;
+        }
+        CettaRuleDescriptor rule;
+        if (cetta_rule_view(space_indexed_occurrence_atom(
+                space, chains->atom_indices, chains->atom_ids, slot),
+            CETTA_RULE_SYNTAX_FORMS | CETTA_RULE_SYNTAX_NAMED_HEAD, &rule))
+            return true;
     }
     return false;
 }
@@ -27948,36 +27976,11 @@ static bool space_member_named_rules_may_match(Space *s, SymbolId head,
             (Space *)s->overlay_base, head, admitted_forms);
     }
     ensure_eq_index(s);
-    if ((admitted_forms & CETTA_RULE_SYNTAX_DIRECTIONAL) &&
-        eq_head_set_contains(&s->native.eq_idx.directional_heads, head))
-        return true;
-    if (!(admitted_forms & CETTA_RULE_SYNTAX_ORDINARY))
-        return false;
-    const SpaceHeadChains *chains = &s->native.eq_idx.head_occurrences;
-    const SpaceHeadChain *chain = space_head_chains_find(chains, head);
-    TermUniverse *universe = s->native.universe;
-    for (uint32_t slot = chain ? chain->first : SPACE_HEAD_CHAIN_END;
-         slot != SPACE_HEAD_CHAIN_END; slot = chains->next[slot]) {
-        if (universe && chains->atom_ids && chains->atom_ids[slot] != CETTA_ATOM_ID_NONE) {
-            AtomId eq_id = chains->atom_ids[slot];
-            AtomId lhs_id = (tu_kind(universe, eq_id) == ATOM_EXPR &&
-                             tu_arity(universe, eq_id) == 3u)
-                ? tu_child(universe, eq_id, 1u) : CETTA_ATOM_ID_NONE;
-            if (lhs_id != CETTA_ATOM_ID_NONE) {
-                if (tu_kind(universe, lhs_id) == ATOM_EXPR &&
-                    tu_arity(universe, lhs_id) > 0u)
-                    return true;
-                continue;
-            }
-        }
-        CettaRuleDescriptor rule;
-        if (cetta_rule_view(space_indexed_occurrence_atom(
-                    s, chains->atom_indices, chains->atom_ids, slot),
-                CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_NAMED_HEAD,
-                &rule))
-            return true;
-    }
-    return false;
+    return s->native.eq_idx_dirty ||
+        ((admitted_forms & CETTA_RULE_SYNTAX_ORDINARY) &&
+         space_chain_applies(s, &s->native.eq_idx.head_occurrences, head)) ||
+        ((admitted_forms & CETTA_RULE_SYNTAX_DIRECTIONAL) &&
+         space_chain_applies(s, s->native.eq_idx.directional, head));
 }
 
 bool space_rules_may_match_known_head(Space *s, SymbolId head,

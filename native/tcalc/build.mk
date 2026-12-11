@@ -204,8 +204,8 @@ test-tcalc-space: $(BIN)
 
 .PHONY: test-tcalc-higher-order
 test-tcalc: test-tcalc-higher-order
-test-tcalc-higher-order: $(BIN)
-	sh tests/tcalc/higher_order/run.sh $(abspath $(BIN))
+test-tcalc-higher-order: $(BIN) $(TCALC_TEST_DIR)/tcalc_main
+	sh tests/tcalc/higher_order/run.sh $(abspath $(BIN)) $(abspath $(TCALC_TEST_DIR)/tcalc_main)
 
 .PHONY: test-tcalc-asan
 test-tcalc-asan:

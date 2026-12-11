@@ -68,11 +68,10 @@ static void init_with_views(Fixture *fixture, const char *const *equations,
         Atom *entry = parse(&fixture->source, call);
         bool defined = false;
         CettaGsltQueryEffect effect = space_query_effect_for_head(
-            &fixture->space, entry->expr.elems[0]->sym_id, &defined);
-        SpaceTheoryView theory = space_theory_view_borrow(&fixture->space);
+            &fixture->space, entry->expr.elems[0]->sym_id, CETTA_RULE_SYNTAX_ORDINARY, &defined);
         fprintf(stderr, "defined=%d effect=%u vars=%d arrow=%d\n",
                 defined, (unsigned)effect, atom_has_vars(entry),
-                space_theory_view_head_has_arrow_signature(&theory,
+                space_head_has_arrow_signature(&fixture->space,
                     entry->expr.elems[0]->sym_id, entry->expr.len - 1u));
         abort();
     }

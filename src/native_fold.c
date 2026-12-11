@@ -92,14 +92,13 @@ static bool native_fold_one_equation(
     if (!space || !body || !accumulator || !item ||
         space_has_dependencies(space))
         return false;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    if (space_theory_view_head_has_extended_rules(
-            &theory, head,
+    if (space_head_may_have_extended_rules(
+            space, head,
             CETTA_RULE_SYNTAX_FORMS | CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS))
         return false;
     SpaceEquationCursor cursor;
-    if (!space_theory_view_open_rule_cursor(
-            &theory, head, CETTA_RULE_SYNTAX_ORDINARY, &cursor))
+    if (!space_rule_cursor_init(
+            space, head, CETTA_RULE_SYNTAX_ORDINARY, &cursor))
         return false;
     for (;;) {
         SpaceEquationOccurrence occurrence;
@@ -162,12 +161,11 @@ static bool native_fold_position_meets_integers(Atom *formal) {
  * Distinct arrows are typed alternatives, each a step of its own. */
 static bool native_fold_step_declarations_numeric(Space *space, Arena *arena,
                                                   SymbolId head) {
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    if (!space_theory_view_head_has_arrow_signature(&theory, head, 2u))
+    if (!space_head_has_arrow_signature(space, head, 2u))
         return true;
     Atom **types = NULL;
-    uint32_t count = space_theory_view_declared_types(
-        &theory, arena, atom_symbol_id(arena, head), &types);
+    uint32_t count = space_declared_types(
+        space, cetta_type_reading(eval_current_language_id()), arena, atom_symbol_id(arena, head), &types);
     bool numeric = true;
     Atom *first = NULL;
     for (uint32_t i = 0u; numeric && i < count; i++) {

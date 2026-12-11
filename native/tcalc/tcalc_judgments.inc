@@ -796,7 +796,7 @@ typedef struct {
     uint64_t remaining;
     tr_occ ordinal;
     tr_term label;
-} JudgmentCursor;
+} JudgmentOccurrenceCursor;
 
 static bool judgment_view_current(const JudgmentReadView *view) {
     return view->host->revision(view->host->ops.store) == view->revision;
@@ -813,7 +813,7 @@ static tr_verdict judgment_open_read(void *data, uint32_t space, tr_term pattern
     const JudgmentReadView *view = data;
     if (!judgment_view_current(view)) return TR_NO_VERDICT;
     if (space != TR_SPACE_DEFAULT) return TR_REFUSED;
-    JudgmentCursor *cursor = calloc(1, sizeof(*cursor));
+    JudgmentOccurrenceCursor *cursor = calloc(1, sizeof(*cursor));
     if (!cursor) return TR_NO_VERDICT;
     cursor->view = view;
     *out = cursor;
@@ -821,7 +821,7 @@ static tr_verdict judgment_open_read(void *data, uint32_t space, tr_term pattern
 }
 
 static tr_verdict judgment_next_read(void *data, tr_occ *occurrence, tr_term *label) {
-    JudgmentCursor *cursor = data;
+    JudgmentOccurrenceCursor *cursor = data;
     const JudgmentReadView *view = cursor->view;
     const TcJudgmentStore *host = view->host;
     if (!judgment_view_current(view)) return TR_NO_VERDICT;
@@ -1180,19 +1180,15 @@ static void judgment_replay(TcJudgments *program, TcProgram *store, const Progra
     fputs(")\n", out);
 }
 
-int tc_judgments_run_on(TcJudgments *program, TcProgram *store, const TcInterpretation *how,
-                        const TcJudgmentStore *host, FILE *out, FILE *err) {
-    uint64_t budget = how->budget;
-    TcTerms *terms = tc_program_terms(store);
-    ProgramView formation = tc_program_view(store);
-    for (size_t i = 0; i < formation.rules; ++i) {
-        if (formation.rule[i].contextual) continue;
-        fputs("error: an explicit query program uses a command to advance its store\n", err);
-        return 2;
-    }
-    JudgmentProof proof_view = {terms, &formation, how};
-    const tc_call_provider *providers = tc_set_providers;
-    size_t nproviders = tc_set_nproviders;
+typedef struct {
+    const tc_call_rule *rules;
+    size_t count;
+    tc_call_rule *owned_rules;
+    JudgmentSource *sources;
+} JudgmentSites;
+
+static bool judgment_sites_open(TcJudgments *program, JudgmentProof proof_view, JudgmentSites *result) {
+    TcTerms *terms = proof_view.terms;
     size_t nsites = program->nrules, nobservations = program->proofs;
     for (size_t i = 0; i < program->nmodes; ++i)
         nobservations += program->modes[i].observation != JUDGMENT_RULES;
@@ -1201,7 +1197,7 @@ int tc_judgments_run_on(TcJudgments *program, TcProgram *store, const TcInterpre
     if (nobservations) {
         if (nobservations <= SIZE_MAX - nsites) sites = calloc(nsites + nobservations, sizeof(*sites));
         sources = calloc(nobservations, sizeof(*sources));
-        if (!sites || !sources) { free(sites); free(sources); return 1; }
+        if (!sites || !sources) { free(sites); free(sources); return false; }
         if (nsites) memcpy(sites, program->rules, nsites * sizeof(*sites));
         size_t next = 0;
         for (size_t i = 0; i < program->nmodes; ++i) {
@@ -1220,13 +1216,260 @@ int tc_judgments_run_on(TcJudgments *program, TcProgram *store, const TcInterpre
             sites[nsites++] = (tc_call_rule){.judgment = (uint32_t)program->nmodes, .producer = &source->producer};
         }
     }
-    const tc_call_rule *rules = sites ? sites : program->rules;
+    *result = (JudgmentSites){sites ? sites : program->rules, nsites, sites, sources};
+    return true;
+}
+
+static void judgment_sites_close(JudgmentSites *sites) {
+    free(sites->sources);
+    free(sites->owned_rules);
+}
+
+static tr_verdict judgment_check_input(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
+                                       JudgmentQuery query, uint64_t *remaining) {
+    const JudgmentMode *mode = &program->modes[query.mode];
+    tr_verdict formed = judgment_formation(program, terms, formation, query.input,
+                                           mode->sorts, 0, mode->inputs, remaining);
+    if (formed == TR_ADMITTED && query.expected)
+        formed = judgment_formation(program, terms, formation, query.expected,
+                                    mode->sorts, mode->inputs, mode->outputs, remaining);
+    return formed;
+}
+
+static void judgment_write_refusal(FILE *out, const char *name, tr_verdict formed) {
+    fprintf(out, "(queried %s %s)\n", name, formed == TR_REFUSED ? "refused" :
+            formed == TR_BUDGET_EXHAUSTED ? "incomplete" : "undecided");
+}
+
+static bool judgment_write_result(TcJudgments *program, TcTerms *terms, const ProgramView *formation,
+                                  JudgmentQuery query, const tr_state *frame, uint64_t *remaining,
+                                  const tc_call_report *result, bool stale, FILE *out) {
+    const JudgmentMode *mode = &program->modes[query.mode];
+    const char *name = mode->name;
+    bool publish = mode->command;
+    int status_code = 0;
+    bool answered = false;
+    tr_verdict unchecked = TR_REFUSED;
+    for (size_t j = 0; j < result->nanswers && (!publish || result->verdict == TR_ADMITTED); ++j) {
+        const tc_call_evidence *reply = &result->evidence[result->answers[j] - 1];
+        if (query.expected && reply->output != query.expected) continue;
+        if (!query.expected) {
+            tr_verdict formed = judgment_formation(program, terms, formation, reply->output,
+                                        mode->sorts, mode->inputs, mode->outputs, remaining);
+            if (formed != TR_ADMITTED) {
+                if (formed != TR_REFUSED && unchecked != TR_BUDGET_EXHAUSTED) unchecked = formed;
+                continue;
+            }
+        }
+        answered = true;
+        fprintf(out, "(answer %s ", name);
+        tc_print_sexpr(out, program->context, reply->output);
+        fprintf(out, " (evidence %zu))\n", result->answers[j]);
+        if (query.derive && !judgment_write_derivation(out, program->context, terms, result, result->answers[j]))
+            status_code = 1;
+    }
+    for (size_t j = 0; j < result->nevidence; ++j) {
+        const tc_call_evidence *proof = &result->evidence[j];
+        const char *label = proof->assumed ? "assumption" : proof->produced ?
+            judgment_name(program, proof->judgment) : program->labels[proof->rule];
+        fprintf(out, "(evidence %zu %s (parents", j + 1, label);
+        for (size_t k = 0; k < proof->nparents; ++k) fprintf(out, " %zu", proof->parents[k]);
+        fputc(')', out);
+        if (proof->produced) {
+            fputs(" (proof ", out);
+            tc_print(terms, (TcTerm)tr_term_code(program->context, proof->produced), out);
+            fputc(')', out);
+        }
+        for (size_t k = 0; k < proof->nmember_reads; ++k) {
+            const tc_call_member_read *read = &proof->member_reads[k];
+            fprintf(out, " (member-read %zu %" PRIu32 " ", read->goal, read->position);
+            tc_print_sexpr(out, program->context, read->collection);
+            fputc(' ', out);
+            tc_print_sexpr(out, program->context, read->member);
+            fputc(')', out);
+        }
+        for (size_t k = 0; k < proof->nabsences; ++k) {
+            const tc_call_absence *empty = &proof->absences[k];
+            fprintf(out, " (absent %zu %s ", empty->goal, judgment_name(program, empty->judgment));
+            tc_print_sexpr(out, program->context, empty->input);
+            fputs(" (context", out);
+            for (size_t c = 0; c < empty->ncontext; ++c) {
+                const tc_assumption *fact = &empty->context[c];
+                fprintf(out, " (%s ", program->families[fact->family].name);
+                tc_print_sexpr(out, program->context, fact->input);
+                fputc(' ', out);
+                tc_print_sexpr(out, program->context, fact->output);
+                fputc(')', out);
+            }
+            fputs("))", out);
+        }
+        fputs(")\n", out);
+    }
+    for (size_t j = 0; j < result->commit.nmade; ++j) {
+        tr_term atom;
+        if (!tr_present(frame, result->commit.made[j], &atom)) continue;
+        fputs("(published ", out);
+        tc_print_sexpr(out, program->context, atom);
+        fputs(")\n", out);
+    }
+    tr_verdict observed = result->verdict;
+    if (query.expected) {
+        if (answered) observed = TR_ADMITTED;
+        else if (observed == TR_ADMITTED) observed = TR_REFUSED;
+    } else if (mode->sorts && (observed == TR_ADMITTED || observed == TR_REFUSED)) {
+        if (unchecked != TR_REFUSED) observed = unchecked;
+        else if (!answered) observed = TR_REFUSED;
+    }
+    const char *status = stale ? "stale"
+                       : observed == TR_ADMITTED ? (publish ? "published" : "answered")
+                       : observed == TR_REFUSED ? "refused"
+                       : observed == TR_BUDGET_EXHAUSTED ? "incomplete" : "undecided";
+    fprintf(out, "(%s %s %s)\n", publish ? "fired" : "queried", name, status);
+    return status_code == 0 && !ferror(out);
+}
+
+typedef struct {
+    JudgmentReadView view;
+    tr_state *frame;
+    tc_query_cursor *cursor;
+} JudgmentBorrow;
+
+static bool judgment_borrow_current(void *view) {
+    return judgment_view_current(view);
+}
+
+static bool judgment_borrow_start(JudgmentBorrow *borrow, JudgmentQuery query,
+                                  const JudgmentSites *sites, size_t budget,
+                                  const tc_call_provider *providers, size_t nproviders) {
+    borrow->frame = tr_state_new(borrow->view.context);
+    if (!borrow->frame) return false;
+    tc_call_reader reader = {
+        .view = &borrow->view, .open = judgment_open_read, .next = judgment_next_read, .close = free};
+    borrow->cursor = tc_query_open(borrow->frame, sites->rules, sites->count, query.mode, query.input,
+                                   budget, &reader, providers, nproviders, judgment_borrow_current);
+    return borrow->cursor != NULL;
+}
+
+static void judgment_borrow_close(JudgmentBorrow *borrow) {
+    tc_query_close(borrow->cursor);
+    tr_state_free(borrow->frame);
+}
+
+struct TcJudgmentRead {
+    TcJudgments *program;
+    JudgmentQuery query;
+    TcInterpretation how;
+    ProgramView formation;
+    TcJudgmentStore host;
+    JudgmentSites sites;
+    JudgmentBorrow borrow;
+    uint64_t remaining;
+    tr_verdict formed;
+    TcJudgmentReadStatus status;
+    bool printed;
+};
+
+TcJudgmentRead *tc_judgment_read_open(TcJudgments *program, TcProgram *store,
+                                     const TcInterpretation *how, const TcJudgmentStore *host,
+                                     size_t query_index) {
+    if (!program || !store || !how || !host || !host->revision || !host->size ||
+        !host->ops.import || program->nreceipt || query_index >= program->nqueries)
+        return NULL;
+    JudgmentQuery query = program->queries[query_index];
+    if (program->modes[query.mode].command) return NULL;
+    ProgramView formation = tc_program_view(store);
+    for (size_t i = 0; i < formation.rules; ++i)
+        if (!formation.rule[i].contextual) return NULL;
+    TcJudgmentRead *read = calloc(1, sizeof(*read));
+    if (!read) return NULL;
+    read->program = program;
+    read->query = query;
+    read->how = *how;
+    read->formation = formation;
+    read->host = *host;
+    read->remaining = how->budget;
+    TcTerms *terms = tc_program_terms(store);
+    read->borrow.view = (JudgmentReadView){
+        .host = &read->host, .context = program->context, .terms = terms,
+        .revision = host->revision(host->ops.store)};
+    read->formed = judgment_check_input(program, terms, &read->formation, query, &read->remaining);
+    if (read->formed != TR_ADMITTED) {
+        read->status = TC_JUDGMENT_READ_FINISHED;
+        return read;
+    }
+    if (!judgment_sites_open(program, (JudgmentProof){terms, &read->formation, &read->how}, &read->sites) ||
+        !judgment_borrow_start(&read->borrow, query, &read->sites, (size_t)how->budget,
+                               tc_set_providers, tc_set_nproviders)) {
+        tc_judgment_read_close(read);
+        return NULL;
+    }
+    return read;
+}
+
+TcJudgmentReadStatus tc_judgment_read_advance(TcJudgmentRead *read, size_t turns, size_t *work_used) {
+    if (work_used) *work_used = 0;
+    if (!read) return TC_JUDGMENT_READ_INVALIDATED;
+    if (read->printed || read->status == TC_JUDGMENT_READ_INVALIDATED) return read->status;
+    if (read->formed != TR_ADMITTED) {
+        if (!judgment_view_current(&read->borrow.view)) read->status = TC_JUDGMENT_READ_INVALIDATED;
+        return read->status;
+    }
+    tc_query_status status = tc_query_advance(read->borrow.cursor, turns, work_used);
+    if (status == TC_QUERY_FINISHED) read->status = TC_JUDGMENT_READ_FINISHED;
+    if (status == TC_QUERY_STALE) read->status = TC_JUDGMENT_READ_INVALIDATED;
+    return read->status;
+}
+
+bool tc_judgment_read_print(TcJudgmentRead *read, FILE *out) {
+    if (!read || !out || read->printed || read->status == TC_JUDGMENT_READ_PAUSED) return false;
+    read->printed = true;
+    const char *name = read->program->modes[read->query.mode].name;
+    if (read->status == TC_JUDGMENT_READ_FINISHED && read->formed != TR_ADMITTED &&
+        judgment_view_current(&read->borrow.view)) {
+        judgment_write_refusal(out, name, read->formed);
+        return !ferror(out);
+    }
+    tc_call_report result = {0};
+    if (read->status == TC_JUDGMENT_READ_INVALIDATED ||
+        !tc_query_take_report(read->borrow.cursor, &result)) {
+        read->status = TC_JUDGMENT_READ_INVALIDATED;
+        fprintf(out, "(queried %s stale)\n", name);
+        return !ferror(out);
+    }
+    bool ok = judgment_write_result(read->program, read->borrow.view.terms, &read->formation,
+                                    read->query, read->borrow.frame, &read->remaining, &result, false, out);
+    tc_call_report_free(&result);
+    return ok;
+}
+
+void tc_judgment_read_close(TcJudgmentRead *read) {
+    if (!read) return;
+    judgment_borrow_close(&read->borrow);
+    judgment_sites_close(&read->sites);
+    free(read);
+}
+
+int tc_judgments_run_on(TcJudgments *program, TcProgram *store, const TcInterpretation *how,
+                        const TcJudgmentStore *host, FILE *out, FILE *err) {
+    uint64_t budget = how->budget;
+    TcTerms *terms = tc_program_terms(store);
+    ProgramView formation = tc_program_view(store);
+    for (size_t i = 0; i < formation.rules; ++i) {
+        if (formation.rule[i].contextual) continue;
+        fputs("error: an explicit query program uses a command to advance its store\n", err);
+        return 2;
+    }
+    const tc_call_provider *providers = tc_set_providers;
+    size_t nproviders = tc_set_nproviders;
+    JudgmentSites sites;
+    if (!judgment_sites_open(program, (JudgmentProof){terms, &formation, how}, &sites)) return 1;
+    const tc_call_rule *rules = sites.rules;
+    size_t nsites = sites.count;
     JudgmentEntry entry = {0};
     if (program->nreceipt) {
         judgment_replay(program, store, &formation, rules, nsites, host, &entry, budget, out);
         judgment_entry_free(&entry);
-        free(sources);
-        free(sites);
+        judgment_sites_close(&sites);
         return ferror(out) ? 1 : 0;
     }
     int status_code = 0;
@@ -1237,38 +1480,32 @@ int tc_judgments_run_on(TcJudgments *program, TcProgram *store, const TcInterpre
         const char *name = mode->name;
         bool publish = mode->command;
         uint64_t remaining = budget;
-        tr_verdict formed = judgment_formation(program, terms, &formation, query.input,
-                                               mode->sorts, 0, mode->inputs, &remaining);
-        if (formed == TR_ADMITTED && query.expected)
-            formed = judgment_formation(program, terms, &formation, query.expected,
-                                        mode->sorts, mode->inputs, mode->outputs, &remaining);
+        tr_verdict formed = judgment_check_input(program, terms, &formation, query, &remaining);
         if (formed != TR_ADMITTED) {
-            fprintf(out, "(queried %s %s)\n", name, formed == TR_REFUSED ? "refused" :
-                formed == TR_BUDGET_EXHAUSTED ? "incomplete" : "undecided");
+            judgment_write_refusal(out, name, formed);
             continue;
         }
         bool borrow = host && host->revision && !publish;
-        if (borrow) entry.frame = tr_state_new(program->context);
-        else if (!entry.frame && !judgment_entry(program, store, host, &entry)) {
+        if (!borrow && !entry.frame && !judgment_entry(program, store, host, &entry)) {
             fputs("error: could not read the entry store as closed terms\n", err);
             status_code = 2;
             break;
         }
+        JudgmentBorrow reading = {0};
         tc_call_report result;
         bool stale = false;
         if (borrow) {
-            JudgmentReadView view = {
+            reading.view = (JudgmentReadView){
                 .host = host, .context = program->context, .terms = tc_program_terms(store),
                 .revision = host->revision(host->ops.store)};
-            tc_call_reader reader = {
-                .view = &view, .open = judgment_open_read, .next = judgment_next_read, .close = free};
-            result = tc_run_query(entry.frame, rules, nsites, query.mode, query.input,
-                                  (size_t)budget, &reader, providers, nproviders);
-            if (!judgment_view_current(&view)) {
-                tc_call_report_free(&result);
-                result.verdict = TR_NO_VERDICT;
-                stale = true;
+            if (!judgment_borrow_start(&reading, query, &sites, (size_t)budget, providers, nproviders)) {
+                judgment_borrow_close(&reading);
+                status_code = 1;
+                break;
             }
+            while (tc_query_advance(reading.cursor, SIZE_MAX, NULL) == TC_QUERY_PAUSED) {}
+            stale = !tc_query_take_report(reading.cursor, &result);
+            if (stale) result = (tc_call_report){.verdict = TR_NO_VERDICT};
         } else if (publish && host) {
             tc_prepared_admission *proposal = NULL;
             tr_firing_ext authority = {.has_budget = true, .budget = budget};
@@ -1299,88 +1536,14 @@ int tc_judgments_run_on(TcJudgments *program, TcProgram *store, const TcInterpre
             result = tc_run_calls_with(entry.frame, rules, nsites, query.mode, query.input,
                                        NULL, 0, (size_t)budget, providers, nproviders);
         }
-        bool answered = false;
-        tr_verdict unchecked = TR_REFUSED;
-        for (size_t j = 0; j < result.nanswers && (!publish || result.verdict == TR_ADMITTED); ++j) {
-            const tc_call_evidence *reply = &result.evidence[result.answers[j] - 1];
-            if (query.expected && reply->output != query.expected) continue;
-            if (!query.expected) {
-                formed = judgment_formation(program, terms, &formation, reply->output,
-                                            mode->sorts, mode->inputs, mode->outputs, &remaining);
-                if (formed != TR_ADMITTED) {
-                    if (formed != TR_REFUSED && unchecked != TR_BUDGET_EXHAUSTED) unchecked = formed;
-                    continue;
-                }
-            }
-            answered = true;
-            fprintf(out, "(answer %s ", name);
-            tc_print_sexpr(out, program->context, reply->output);
-            fprintf(out, " (evidence %zu))\n", result.answers[j]);
-            if (query.derive && !judgment_write_derivation(out, program->context, terms, &result, result.answers[j]))
-                status_code = 1;
-        }
-        for (size_t j = 0; j < result.nevidence; ++j) {
-            const tc_call_evidence *proof = &result.evidence[j];
-            const char *label = proof->assumed ? "assumption" : proof->produced ?
-                judgment_name(program, proof->judgment) : program->labels[proof->rule];
-            fprintf(out, "(evidence %zu %s (parents", j + 1, label);
-            for (size_t k = 0; k < proof->nparents; ++k) fprintf(out, " %zu", proof->parents[k]);
-            fputc(')', out);
-            if (proof->produced) {
-                fputs(" (proof ", out);
-                tc_print(terms, (TcTerm)tr_term_code(program->context, proof->produced), out);
-                fputc(')', out);
-            }
-            for (size_t k = 0; k < proof->nmember_reads; ++k) {
-                const tc_call_member_read *read = &proof->member_reads[k];
-                fprintf(out, " (member-read %zu %" PRIu32 " ", read->goal, read->position);
-                tc_print_sexpr(out, program->context, read->collection);
-                fputc(' ', out);
-                tc_print_sexpr(out, program->context, read->member);
-                fputc(')', out);
-            }
-            for (size_t k = 0; k < proof->nabsences; ++k) {
-                const tc_call_absence *empty = &proof->absences[k];
-                fprintf(out, " (absent %zu %s ", empty->goal, judgment_name(program, empty->judgment));
-                tc_print_sexpr(out, program->context, empty->input);
-                fputs(" (context", out);
-                for (size_t c = 0; c < empty->ncontext; ++c) {
-                    const tc_assumption *fact = &empty->context[c];
-                    fprintf(out, " (%s ", program->families[fact->family].name);
-                    tc_print_sexpr(out, program->context, fact->input);
-                    fputc(' ', out);
-                    tc_print_sexpr(out, program->context, fact->output);
-                    fputc(')', out);
-                }
-                fputs("))", out);
-            }
-            fputs(")\n", out);
-        }
-        for (size_t j = 0; j < result.commit.nmade; ++j) {
-            tr_term atom;
-            if (!tr_present(entry.frame, result.commit.made[j], &atom)) continue;
-            fputs("(published ", out);
-            tc_print_sexpr(out, program->context, atom);
-            fputs(")\n", out);
-        }
-        tr_verdict observed = result.verdict;
-        if (query.expected) {
-            if (answered) observed = TR_ADMITTED;
-            else if (observed == TR_ADMITTED) observed = TR_REFUSED;
-        } else if (mode->sorts && (observed == TR_ADMITTED || observed == TR_REFUSED)) {
-            if (unchecked != TR_REFUSED) observed = unchecked;
-            else if (!answered) observed = TR_REFUSED;
-        }
-        const char *status = stale ? "stale"
-                           : observed == TR_ADMITTED ? (publish ? "published" : "answered")
-                           : observed == TR_REFUSED ? "refused"
-                           : observed == TR_BUDGET_EXHAUSTED ? "incomplete" : "undecided";
-        fprintf(out, "(%s %s %s)\n", publish ? "fired" : "queried", name, status);
+        if (!judgment_write_result(program, terms, &formation, query, borrow ? reading.frame : entry.frame,
+                                   &remaining, &result, stale, out))
+            status_code = 1;
         tc_call_report_free(&result);
+        judgment_borrow_close(&reading);
     }
     judgment_entry_free(&entry);
-    free(sources);
-    free(sites);
+    judgment_sites_close(&sites);
     return status_code ? status_code : ferror(out) ? 1 : 0;
 }
 

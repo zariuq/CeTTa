@@ -12,7 +12,8 @@
  * constructors has an equation.  The file is read with the lane's own
  * reader, as an import of it reads it into the program's universe.  With
  * `trace_tag`, a difference is reported on stderr under that tag. */
-bool cetta_library_presentation_exact(Space *program, const char *path,
+bool cetta_library_presentation_exact(Space *program, SpaceTypeReading reading,
+                                      const char *path,
                                       const char *const *constructors,
                                       size_t nconstructors,
                                       const char *trace_tag, SpaceTheoryReads *reads);

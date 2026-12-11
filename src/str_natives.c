@@ -115,14 +115,8 @@ static Atom *str_codepoint_slice(Arena *a, Atom *const *args, CettaStrRefusal *r
         !str_offset(args[2], &stop))
         return str_expects(r, "expected text, non-negative start, non-negative end");
     if (stop < start) stop = start;
-    size_t at = 0u, cp = 0u, from = len;
-    for (;; ++cp) {
-        if (cp == start) from = at;
-        if (cp == stop || at == len) break;
-        ++at;
-        while (at < len && ((unsigned char)text[at] & 0xc0u) == 0x80u) ++at;
-    }
-    if (from > at) from = at;
+    size_t from = cetta_utf8_advance(text, len, 0u, start);
+    size_t at = cetta_utf8_advance(text, len, from, stop - start);
     return atom_string_n(a, text + from, at - from);
 }
 

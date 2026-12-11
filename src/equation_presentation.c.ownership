@@ -1,22 +1,16 @@
 (cesta ownership-unit/1
   (check-unit)
-  (record SpaceTheoryToken (field space (borrow read nullable)))
-  (record SpaceTheoryView (field space (borrow read nullable)))
   (record SpaceReadToken (field space (borrow read nullable)))
   (record SpaceEquationCursor)
 
-  (unchecked space_theory_view_borrow
-    (opaque 0)
-    (returns-record ((space) (borrow 0)) ((token space) static))
-    (obligation "Returns a borrowed Space view with a zero theory token."))
   (unchecked space_may_have_equational_aliases
     (opaque 0)
     (obligation "Reads the equational alias flags."))
   (foreign space_alias_head_in_carrier_slow
     (obligation "Maintains the alias index during the exclusive call."))
-  (unchecked space_theory_view_open_rule_cursor
-    (stores-record 3 ((read space) (borrow 0 space)) ((member space) (borrow 0 space)))
-    (obligation "May rebuild the internal equation index. With a live view and non-null output, initializes the cursor with tokens that name the view's Space or are null."))
+  (foreign space_rule_cursor_init
+    (stores-record 3 ((read space) (borrow 0)) ((member space) (borrow 0)))
+    (obligation "May rebuild the internal equation index. With a live Space and non-null output, initializes the cursor with tokens that name that Space or are null."))
 
   (function presentation_init_cursor
     (nullable 0)

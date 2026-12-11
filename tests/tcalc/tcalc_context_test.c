@@ -3,7 +3,127 @@
 #include "tcalc_syntax.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
+
+typedef struct {
+    const TcTerm *atoms;
+    size_t count, imports;
+    uint64_t revision;
+} ReadSource;
+
+static size_t read_size(void *store) { return ((ReadSource *)store)->count; }
+static uint64_t read_revision(void *store) { return ((ReadSource *)store)->revision; }
+static TcStoreStatus read_import(void *store, TcDecideScope *scope, TcTerms *terms,
+                                 TcOccurrence occurrence, TcTerm *out) {
+    (void)scope;
+    (void)terms;
+    ReadSource *source = store;
+    assert(occurrence < source->count);
+    ++source->imports;
+    *out = source->atoms[occurrence];
+    return TC_STORE_READY;
+}
+
+static void check_judgment_slices(void) {
+    const char *text =
+        "(native-binder lam)\n"
+        "(Stored (outer. (outer. (Box outer))))\n"
+        "(Stored (outer. (inner. (Box outer))))\n"
+        "Anchor\n"
+        "(mode unbox (in $box) (out $value))\n"
+        "(mode picked (in) (out $value))\n"
+        "(infer unbox (read Anchor) --- (unbox (Box $value) $value))\n"
+        "(infer pick\n"
+        "  (read (Stored (a. (b. (Box ($body a b))))))\n"
+        "  (fresh $left (fresh $right\n"
+        "    (unbox (Box ($body $left $right)) ($reply $left $right))))\n"
+        "  --- (picked (x. (y. ($reply y x)))))\n"
+        "(query picked)\n";
+    TcTerms *terms = tc_terms_new();
+    assert(terms);
+    TcDeclarations declarations;
+    TcSyntaxError error = {0};
+    TcProgram *program = tc_read_program(terms, text, strlen(text), &declarations, &error);
+    assert(program && declarations.judgments);
+    ReadSource source = {0};
+    source.atoms = tc_program_atoms(program, &source.count);
+    TcJudgmentStore host = {
+        .ops = {.store = &source, .import = read_import}, .size = read_size, .revision = read_revision};
+    TcInterpretation how = {.budget = 100000};
+
+    char *whole = NULL;
+    size_t width = 0;
+    FILE *out = open_memstream(&whole, &width);
+    assert(out && tc_judgments_run_on(declarations.judgments, program, &how, &host, out, stderr) == 0);
+    assert(fclose(out) == 0);
+    assert(strstr(whole, "(answer picked (arguments (lam (lam ^1)))") &&
+           strstr(whole, "(answer picked (arguments (lam (lam ^0)))"));
+    size_t imports = source.imports;
+    const size_t quanta[] = {1, 2, 7};
+    size_t expected_work = 0;
+    for (size_t q = 0; q < sizeof(quanta) / sizeof(*quanta); ++q) {
+        source.imports = 0;
+        TcJudgmentRead *cursor = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
+        assert(cursor);
+        size_t used, work = 0;
+        assert(tc_judgment_read_advance(cursor, 0, &used) == TC_JUDGMENT_READ_PAUSED);
+        assert(used == 0 && source.imports == 0);
+        TcJudgmentReadStatus status;
+        do {
+            status = tc_judgment_read_advance(cursor, quanta[q], &used);
+            work += used;
+        } while (status == TC_JUDGMENT_READ_PAUSED);
+        assert(status == TC_JUDGMENT_READ_FINISHED && source.imports == imports);
+        if (!q) expected_work = work;
+        assert(work > 0 && work == expected_work);
+        char *sliced = NULL;
+        size_t length = 0;
+        out = open_memstream(&sliced, &length);
+        assert(out && tc_judgment_read_print(cursor, out));
+        assert(!tc_judgment_read_print(cursor, out) && fclose(out) == 0);
+        assert(length == width && memcmp(whole, sliced, width) == 0);
+        free(sliced);
+        tc_judgment_read_close(cursor);
+    }
+
+    source.imports = 0;
+    TcJudgmentRead *cursor = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
+    assert(cursor);
+    /* Finish the outer read and start a read in an opened child scope. */
+    while (source.imports <= source.count)
+        assert(tc_judgment_read_advance(cursor, 1, NULL) == TC_JUDGMENT_READ_PAUSED);
+    imports = source.imports;
+    ++source.revision;
+    size_t used;
+    assert(tc_judgment_read_advance(cursor, 7, &used) == TC_JUDGMENT_READ_INVALIDATED);
+    assert(used == 0 && source.imports == imports);
+    assert(tc_judgment_read_advance(cursor, 7, &used) == TC_JUDGMENT_READ_INVALIDATED);
+    assert(used == 0 && source.imports == imports);
+    char *stale = NULL;
+    size_t length = 0;
+    out = open_memstream(&stale, &length);
+    assert(out && tc_judgment_read_print(cursor, out) && fclose(out) == 0);
+    assert(strcmp(stale, "(queried picked stale)\n") == 0);
+    free(stale);
+    tc_judgment_read_close(cursor);
+
+    cursor = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
+    assert(cursor && tc_judgment_read_advance(cursor, SIZE_MAX, NULL) == TC_JUDGMENT_READ_FINISHED);
+    /* The source can change between completion and the first observation. */
+    ++source.revision;
+    assert(tc_judgment_read_advance(cursor, 1, &used) == TC_JUDGMENT_READ_INVALIDATED && used == 0);
+    stale = NULL;
+    out = open_memstream(&stale, &length);
+    assert(out && tc_judgment_read_print(cursor, out) && fclose(out) == 0);
+    assert(strcmp(stale, "(queried picked stale)\n") == 0);
+    free(stale);
+    tc_judgment_read_close(cursor);
+    free(whole);
+    tc_judgments_free(declarations.judgments);
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
 
 static void check_collection(const char *text) {
     TcTerms *terms = tc_terms_new();
@@ -53,6 +173,7 @@ static void check_refused(const char *text, const char *reason) {
 }
 
 int main(void) {
+    check_judgment_slices();
     const char *source =
         "(native-binder lam)\n"
         "(context Lam 0 body)\n"

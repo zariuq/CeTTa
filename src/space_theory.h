@@ -8,24 +8,9 @@
 #ifndef CETTA_SPACE_THEORY_H
 #define CETTA_SPACE_THEORY_H
 
-/*
- * Live Space Theory View (`SpaceTheoryView`), Atom Classifier,
- * Versioned Theory Token (`SpaceTheoryToken`), Version-Counter Guards,
- * Lazy Per-Head Version Counters & Sealing (`SpaceHeadClocks`),
- * Observation Lattice, and Region Validity Checks (`SpaceRegionGuard`).
- *
- * A live MeTTa Space presents an executable theory over the shared Atom
- * signature:
- *   - ordinary atoms remain inspectable data,
- *   - `(= lhs rhs)` / `(=% lhs rhs)` atoms are its ordered function definitions,
- *   - `(: subject type)` / `(:< sub super)` atoms are its type and subtype assignments,
- *   - `(=e ...)` / `(=e> ...)` / `(=e< ...)` atoms are its scoped ground equations.
- *
- * Every dialect (HE, PeTTa, Prime), write-time classifier, and compiled fast
- * path consults and validates this single view via name-stable head SymbolIds
- * and the unified program-clock discipline (read clock before token; re-arm
- * clock only after confirming the token is still current).
- */
+/* A profile reads stored occurrences as rules, equations and declarations.
+ * Classification maintains the indexes and revision counters shared by those
+ * readers. Every occurrence stays available to raw matching. */
 
 /* ── Theory Coordinate Token ────────────────────────────────────────────── */
 
@@ -186,32 +171,25 @@ static inline bool space_theory_atomic_clock_guard_is_current(
            space_theory_atomic_clock_guard_recheck(guard);
 }
 
-/* ── Live Borrowed Theory View ──────────────────────────────────────────── */
+/* A view records the program revision for a later currentness check.
+ * Its caller keeps the Space alive while reading or validating it. */
 
-typedef struct SpaceTheoryView {
+typedef struct SpaceView {
     Space *space;
     SpaceTheoryToken token;
     uint64_t program_clock;
-} SpaceTheoryView;
+} SpaceView;
 
-static inline SpaceTheoryView space_theory_view_open(Space *space) {
+static inline SpaceView space_view(Space *space) {
     uint64_t clock = space_global_program_epoch();
-    return (SpaceTheoryView){
+    return (SpaceView){
         .space = space,
         .token = space_theory_token(space),
         .program_clock = clock,
     };
 }
 
-/* Zero-overhead borrowed view for hot intra-turn dispatch predicates where
- * the caller does not retain the view across mutations. */
-static inline SpaceTheoryView space_theory_view_borrow(Space *space) {
-    return (SpaceTheoryView){
-        .space = space,
-    };
-}
-
-static inline bool space_theory_view_is_current(const SpaceTheoryView *view) {
+static inline bool space_view_current(const SpaceView *view) {
     if (!view || !view->space)
         return false;
     if (space_theory_token_cacheable(view->token) &&
@@ -221,7 +199,7 @@ static inline bool space_theory_view_is_current(const SpaceTheoryView *view) {
 }
 
 /* Suffix-tracked cache for incremental O(delta) equation collection over
- * plain native spaces (`space_theory_view_collect_equations`). */
+ * plain native spaces (`space_collect_aliases`). */
 typedef struct SpaceTheoryEquationCache {
     AtomId *own_alias_ids;
     size_t own_alias_len;
@@ -236,24 +214,24 @@ typedef struct SpaceTheoryEquationCache {
 
 void space_theory_equation_cache_free(SpaceTheoryEquationCache *cache);
 
-/* Cold equation-definition presence helper invoked by `space_theory_view_head_has_rules`. */
-bool space_theory_view_head_has_alias_rules_slow(
-    const SpaceTheoryView *view, SymbolId head, unsigned admitted_forms)
+/* Cold equation-definition presence helper invoked by `space_head_may_have_rules`. */
+bool space_head_has_alias_rules_slow(
+    Space *space, SymbolId head, unsigned admitted_forms)
     __attribute__((cold, noinline));
 
 /* Unified definition collector for `head` across ordinary, directional, and
  * equational-alias definitions in exact source order.  When `out_via_alias` is
  * non-NULL, reports whether active `=e` equations participated.  Caller frees
  * `*out_equations`. */
-bool space_theory_view_collect_head_rules(
-    const SpaceTheoryView *view, SymbolId head, unsigned admitted_forms,
+bool space_collect_head_rules(
+    Space *space, SymbolId head, unsigned admitted_forms,
     Atom ***out_equations, size_t *out_count, bool *out_via_alias);
 
 /* Collect all active equation atoms (`=e`, `=e>`, `=e<`) visible through
- * `view` (own atoms plus dependencies/overlays), updating `cache` when
+ * the Space and its dependencies or overlays, updating `cache` when
  * non-NULL.  Caller frees `*out_atoms`. */
-bool space_theory_view_collect_equations(
-    const SpaceTheoryView *view, SpaceTheoryEquationCache *cache,
+bool space_collect_aliases(
+    Space *space, SpaceTheoryEquationCache *cache,
     Atom ***out_atoms, size_t *out_count);
 
 /* ── Name-Stable Head Hashing & Atom Classification ─────────────────────── */
@@ -489,7 +467,7 @@ bool space_theory_head_set_clock_current(
  * loses precision, never a dependency. Hold a space observation across the
  * inspection and capture; no borrowed atom is retained in this receipt. */
 typedef struct {
-    SpaceTheoryView source;
+    SpaceView source;
     SpaceHeadSetStamp stamp;
     SymbolId heads[32];
     struct {
@@ -502,7 +480,7 @@ typedef struct {
 } SpaceTheoryReads;
 
 void space_theory_reads_note(SpaceTheoryReads *reads, SymbolId head);
-void space_theory_reads_capture(SpaceTheoryReads *reads, SpaceTheoryView view);
+void space_theory_reads_capture(SpaceTheoryReads *reads, SpaceView view);
 bool space_theory_reads_current(const SpaceTheoryReads *reads, Space *space);
 
 /* True iff `importer` imports `module`, `module` seals `head` for all

@@ -1,6 +1,7 @@
 #include "support_view.h"
 
 #include "exec_saturation.h"
+#include "eval.h"
 #include "library_presentation.h"
 #include "shared_transition.h"
 #include "match.h"
@@ -44,6 +45,7 @@ static bool support_trace(void) {
 
 static _Thread_local struct {
     SpaceTheoryReads reads;
+    SpaceTypeReading type_reading;
     char path[4096];
     bool admitted;
 } g_support_presentation;
@@ -53,25 +55,28 @@ bool cetta_support_presentation_admitted(Space *program,
     if (!program || !library_path || !*library_path || support_reference())
         return false;
     CETTA_SCOPED_SPACE_OBSERVE(observation, program);
-    if (space_theory_reads_current(&g_support_presentation.reads, program) &&
+    SpaceTypeReading type_reading = cetta_type_reading(eval_current_language_id
+        ? eval_current_language_id() : CETTA_LANGUAGE_HE);
+    if (g_support_presentation.type_reading == type_reading &&
+        space_theory_reads_current(&g_support_presentation.reads, program) &&
         strcmp(g_support_presentation.path, library_path) == 0)
         return g_support_presentation.admitted;
     /* A caller may inspect the effect of a view operation before view:open
      * has loaded the equations. No file scan is needed to disprove an exact
      * presentation if its required opening definition is absent. */
-    SpaceTheoryView view = space_theory_view_borrow(program);
-    if (!space_theory_view_head_has_ordinary_rules(&view, atom_symbol_literal_id("support:open")))
+    if (!space_equations_may_match_known_head(program, atom_symbol_literal_id("support:open")))
         return false;
     SpaceTheoryReads reads = {0};
     bool admitted =
         strlen(library_path) < sizeof(g_support_presentation.path) &&
         cetta_library_presentation_exact(
-            program, library_path, SUPPORT_CONSTRUCTORS,
+            program, type_reading, library_path, SUPPORT_CONSTRUCTORS,
             sizeof(SUPPORT_CONSTRUCTORS) / sizeof(SUPPORT_CONSTRUCTORS[0]),
             support_trace() ? "support" : NULL, &reads);
     if (!admitted) reads.broad = true;
-    space_theory_reads_capture(&reads, space_theory_view_open(program));
+    space_theory_reads_capture(&reads, space_view(program));
     g_support_presentation.reads = reads;
+    g_support_presentation.type_reading = type_reading;
     snprintf(g_support_presentation.path, sizeof(g_support_presentation.path),
              "%s", library_path);
     g_support_presentation.admitted = admitted;

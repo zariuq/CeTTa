@@ -77,9 +77,8 @@ static bool grounded_profile_contract(void) {
 
 static uint32_t declared_type_count(Space *space, Arena *arena, Atom *subject) {
     Atom **types = NULL;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    uint32_t count = space_theory_view_declared_types(
-        &theory, arena, subject, &types);
+    uint32_t count = space_declared_types(
+        space, SPACE_TYPES_SCHEMATIC_IN_ORDER, arena, subject, &types);
     free(types);
     return count;
 }
@@ -295,9 +294,8 @@ static bool module_match_bag(Space *space, Arena *arena, const char *pattern,
 static bool module_types_are(Space *space, Arena *arena, const char *subject,
                              const char *expected) {
     Atom **types = NULL;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    uint32_t count = space_theory_view_declared_types(
-        &theory, arena, module_atom(arena, subject), &types);
+    uint32_t count = space_declared_types(
+        space, SPACE_TYPES_SCHEMATIC_IN_ORDER, arena, module_atom(arena, subject), &types);
     char rendered[512];
     module_render(arena, types, count, rendered, sizeof(rendered));
     free(types);
@@ -431,9 +429,8 @@ static bool space_module_dependency_contract(void) {
     MODULE_CHECK(space_equations_may_match_known_head(&top, f_head));
     MODULE_CHECK(space_single_linear_equation(&top, f_head) == NULL);
     SymbolId g_head = symbol_intern_cstr(g_symbols, "dep-g");
-    SpaceTheoryView theory = space_theory_view_borrow(&top);
-    MODULE_CHECK(space_theory_view_head_declares_type(&theory, g_head));
-    MODULE_CHECK(space_theory_view_head_has_arrow_signature(&theory, g_head, 1u));
+    MODULE_CHECK(space_head_declares_type(&top, g_head));
+    MODULE_CHECK(space_head_has_arrow_signature(&top, g_head, 1u));
     MODULE_CHECK(space_view_length64(&top) == 4u + 3u + 2u);
     MODULE_CHECK(atom_eq(space_view_get_at64(&top, 4u),
                          module_atom(&scratch, "(= (dep-f) a)")));
@@ -476,8 +473,8 @@ static bool space_module_dependency_contract(void) {
     uint64_t counted = 0u;
     MODULE_CHECK(!space_match_count_conjunction64(
         &top, &scratch, patterns, 2u, NULL, &counted));
-    MODULE_CHECK(space_theory_view_declaration_may_match_subject(
-        &theory, module_atom(&scratch, "dep-g")));
+    MODULE_CHECK(space_declaration_may_match_subject(
+        &top, module_atom(&scratch, "dep-g")));
 
     /* A dependency's append advances the importer's revisions but keeps
      * its prefix epoch; a removal from it ends that epoch too. */
@@ -555,7 +552,8 @@ static bool space_module_dependency_contract(void) {
     SpaceEquationToken overlay_equations = space_equation_token(&nested_overlay);
     SpaceReadToken overlay_read = space_read_token(&nested_overlay);
     SymbolId effect_head = symbol_intern_cstr(g_symbols, "dep-effect");
-    MODULE_CHECK(space_query_effect_for_head(&nested_overlay, effect_head, NULL) ==
+    MODULE_CHECK(space_query_effect_for_head(&nested_overlay, effect_head,
+        CETTA_RULE_SYNTAX_ORDINARY, NULL) ==
                  CETTA_GSLT_QUERY_EFFECT_PURE);
     space_add(&d_mod, module_atom(&scratch,
                        "(= (dep-effect) (match &self (dep-fact $x) $x))"));
@@ -565,7 +563,8 @@ static bool space_module_dependency_contract(void) {
     MODULE_CHECK(!space_read_token_matches_live_space(overlay_read,
                                                       &nested_overlay));
     MODULE_CHECK(space_read_token_prefix_intact(overlay_read));
-    MODULE_CHECK(space_query_effect_for_head(&nested_overlay, effect_head, NULL) !=
+    MODULE_CHECK(space_query_effect_for_head(&nested_overlay, effect_head,
+        CETTA_RULE_SYNTAX_ORDINARY, NULL) !=
                  CETTA_GSLT_QUERY_EFFECT_PURE);
     MODULE_CHECK(space_remove(&d_mod, module_atom(&scratch,
                        "(= (dep-effect) (match &self (dep-fact $x) $x))")));

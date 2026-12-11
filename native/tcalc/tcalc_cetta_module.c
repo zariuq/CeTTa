@@ -485,6 +485,7 @@ typedef struct {
     uint64_t space_instance_id;
     SymbolId entry_head;
     CettaLanguageId language_id;
+    unsigned rule_forms;
     bool presence_only;
     bool compile_declined;
     bool has_recursion;
@@ -861,17 +862,20 @@ static const char *tcalc_prim_op_name(TcalcPrimOp op) {
     }
 }
 
-static bool tcalc_space_if_is_standard(Space *space, CettaLanguageId language_id) {
-    if (!space) return false;
+static bool tcalc_space_if_is_standard(Space *space, CettaLanguageId language_id,
+                                       unsigned rule_forms) {
+    if (!space ||
+        ((rule_forms & CETTA_RULE_SYNTAX_DIRECTIONAL) &&
+         space_directional_rules_may_match_known_head(space, g_builtin_syms.if_text)))
+        return false;
     if (language_id == CETTA_LANGUAGE_PETTA)
         return !space_equations_may_match_known_head(space, g_builtin_syms.if_text);
-    SpaceTheoryView view = space_theory_view_open(space);
     Atom **eqs = NULL;
     size_t eq_len = 0u;
     bool via_alias = false;
-    if (!space_theory_view_collect_head_rules(
-            &view, g_builtin_syms.if_text,
-            CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
+    if (!space_collect_head_rules(
+            space, g_builtin_syms.if_text,
+            rule_forms,
             &eqs, &eq_len, &via_alias))
         return false;
     if (via_alias || eq_len == 0u) {
@@ -1342,12 +1346,11 @@ static bool tcalc_space_symbol_has_bare_rule(Space *space, SymbolId sym) {
     if (!space || sym == SYMBOL_ID_NONE ||
         !space_equations_may_match_known_head(space, sym))
         return false;
-    SpaceTheoryView view = space_theory_view_open(space);
     Atom **eqs = NULL;
     size_t eq_len = 0u;
     bool via_alias = false;
-    if (!space_theory_view_collect_head_rules(
-            &view, sym, CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
+    if (!space_collect_head_rules(
+            space, sym, CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
             &eqs, &eq_len, &via_alias)) {
         return true;
     }
@@ -1639,7 +1642,8 @@ static bool tcalc_lower_rhs(TcalcEqLower *L, const Atom *atom,
 
         /* (if COND THEN ELSE) -> lazy conditional with disjoint branch scopes. */
         if (sym == g_builtin_syms.if_text && atom->expr.len == 4u) {
-            if (!tcalc_space_if_is_standard(L->space, L->language_id)) {
+            if (!tcalc_space_if_is_standard(
+                    L->space, L->language_id, L->entry->rule_forms)) {
                 snprintf(L->err, L->err_cap, "non-standard 'if' definition");
                 return false;
             }
@@ -2224,8 +2228,7 @@ static bool tcalc_lower_rhs(TcalcEqLower *L, const Atom *atom,
          * it is built, as the interpreter does.  The head is a dependency, so
          * an assignment made later recompiles and refuses here. */
         if (!is_defined && L->language_id == CETTA_LANGUAGE_HE) {
-            SpaceTheoryView view = space_theory_view_borrow(L->space);
-            if (space_theory_view_head_declares_type(&view, sym)) {
+            if (space_head_declares_type(L->space, sym)) {
                 snprintf(L->err, L->err_cap,
                          "constructor '%s' has a type assignment handled by the evaluator",
                          symbol_bytes(g_symbols, sym));
@@ -2295,7 +2298,7 @@ static bool tcalc_entry_push_rule(TcalcSpaceCacheEntry *entry, const char *name,
 
 /* Discover all head symbols with function definitions reachable from ENTRY_HEAD. */
 static bool tcalc_collect_reachable_heads(
-        Space *space, const SpaceTheoryView *view, SymbolId entry_head,
+        Space *space, SymbolId entry_head,
         CettaLanguageId language_id,
         SymbolId **defined_out, uint32_t *defined_len_out,
         char *err, size_t err_cap) {
@@ -2310,8 +2313,8 @@ static bool tcalc_collect_reachable_heads(
         Atom **eqs = NULL;
         size_t eq_len = 0u;
         bool via_alias = false;
-        if (!space_theory_view_collect_head_rules(
-                view, h, CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
+        if (!space_collect_head_rules(
+                space, h, CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
                 &eqs, &eq_len, &via_alias)) {
             free(queue);
             snprintf(err, err_cap, "failed to inspect function definitions for head '%s'",
@@ -2339,7 +2342,7 @@ static bool tcalc_collect_reachable_heads(
                      symbol_bytes(g_symbols, h));
             return false;
         }
-        if (space_theory_view_head_declares_type(view, h)) {
+        if (space_head_declares_type(space, h)) {
             free(eqs);
             free(queue);
             snprintf(err, err_cap,
@@ -2491,7 +2494,7 @@ static bool tcalc_collect_reachable_heads(
                     const Atom *arg = cur->expr.elems[i];
                     if (arg && arg->kind == ATOM_SYMBOL &&
                         !tcalc_space_head_is_reserved_op(arg->sym_id, language_id) &&
-                        !space_theory_view_head_declares_type(view, arg->sym_id) &&
+                        !space_head_declares_type(space, arg->sym_id) &&
                         space_equations_may_match_known_head(space, arg->sym_id)) {
                         /* Enqueue function heads passed as higher-order values. */
                         (void)tcalc_sym_set_add(&queue, &qlen, &qcap, arg->sym_id);
@@ -2902,6 +2905,7 @@ static bool tcalc_entry_push_clause(TcalcSpaceCacheEntry *entry,
 static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
                                      Space *space, SymbolId entry_head,
                                      CettaLanguageId language_id,
+                                     unsigned rule_forms,
                                      bool presence_only,
                                      char *err, size_t err_cap) {
     if (!space) {
@@ -2927,14 +2931,15 @@ static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
     entry->space_instance_id = space_instance_id(space);
     entry->entry_head = entry_head;
     entry->language_id = language_id;
+    entry->rule_forms = rule_forms;
     entry->presence_only = presence_only;
     entry->compile_declined = false;
     entry->declined_reason[0] = '\0';
 
-    SpaceTheoryView view = space_theory_view_open(space);
+    SpaceView view = space_view(space);
     SymbolId *defined = NULL;
     uint32_t defined_len = 0u;
-    if (!tcalc_collect_reachable_heads(space, &view, entry_head, language_id,
+    if (!tcalc_collect_reachable_heads(space, entry_head, language_id,
                                        &defined, &defined_len, err, err_cap)) {
         return false;
     }
@@ -2990,8 +2995,8 @@ static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
         Atom **eqs = NULL;
         size_t eq_len = 0u;
         bool via_alias = false;
-        if (!h_tc || !space_theory_view_collect_head_rules(
-                &view, h, CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
+        if (!h_tc || !space_collect_head_rules(
+                view.space, h, CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL,
                 &eqs, &eq_len, &via_alias) || via_alias) {
             free(eqs);
             snprintf(err, err_cap, "failed to inspect definitions for '%s'",
@@ -3450,7 +3455,7 @@ static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
     free(rule_deps);
     free(data_deps);
 
-    if (ok && !space_theory_view_is_current(&view)) {
+    if (ok && !space_view_current(&view)) {
         snprintf(err, err_cap, "space changed during compilation");
         ok = false;
     }
@@ -3464,7 +3469,7 @@ static bool tcalc_space_compile_into(TcalcSpaceCacheEntry *entry,
 
 static TcalcSpaceCacheEntry *tcalc_space_acquire_locked(
         TcalcSpaceCache *cache, Space *space, SymbolId entry_head,
-        CettaLanguageId language_id, bool presence_only,
+        CettaLanguageId language_id, unsigned rule_forms, bool presence_only,
         bool count_hit, char *err, size_t err_cap) {
     uint64_t inst = space_instance_id(space);
     TcalcSpaceCacheEntry *slot = NULL;
@@ -3472,7 +3477,7 @@ static TcalcSpaceCacheEntry *tcalc_space_acquire_locked(
         TcalcSpaceCacheEntry *e = &cache->entries[i];
         if (e->space == space && e->space_instance_id == inst &&
             e->entry_head == entry_head && e->language_id == language_id &&
-            e->presence_only == presence_only) {
+            e->rule_forms == rule_forms && e->presence_only == presence_only) {
             slot = e;
             break;
         }
@@ -3512,12 +3517,13 @@ static TcalcSpaceCacheEntry *tcalc_space_acquire_locked(
     }
     uint64_t prev_compiles = slot->compile_count;
     bool was_reset = slot->terms_need_reset;
-    if (!tcalc_space_compile_into(slot, space, entry_head, language_id,
+    if (!tcalc_space_compile_into(slot, space, entry_head, language_id, rule_forms,
                                   presence_only, err, err_cap)) {
         slot->space = space;
         slot->space_instance_id = inst;
         slot->entry_head = entry_head;
         slot->language_id = language_id;
+        slot->rule_forms = rule_forms;
         slot->presence_only = presence_only;
         slot->compile_declined = true;
         slot->declined_token = space_theory_token(space);
@@ -4024,11 +4030,10 @@ static bool tcalc_probe_same_scc_branching(Space *space, SymbolId entry_head,
     queue[0] = entry_head;
     bool has_data = false;
     bool has_multi_data = false;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
     for (uint32_t qi = 0u; qi < qlen; qi++) {
         SpaceEquationCursor cur;
-        if (!space_theory_view_open_rule_cursor(
-                &theory, queue[qi],
+        if (!space_rule_cursor_init(
+                space, queue[qi],
                 CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL, &cur))
             break;
         SpaceEquationOccurrence occ;
@@ -4077,8 +4082,8 @@ static bool tcalc_probe_same_scc_branching(Space *space, SymbolId entry_head,
                 scc_mask = (uint16_t)(scc_mask | (uint16_t)(1u << j));
         }
         SpaceEquationCursor cur;
-        if (!space_theory_view_open_rule_cursor(
-                &theory, queue[qi],
+        if (!space_rule_cursor_init(
+                space, queue[qi],
                 CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL, &cur))
             continue;
         SpaceEquationOccurrence occ;
@@ -4114,6 +4119,7 @@ typedef struct {
     uint64_t decl_rev;
     SymbolId head;
     uint8_t lang;
+    uint8_t rule_forms;
     uint8_t flags;
 } TcalcBranchProbeSlot;
 
@@ -4121,18 +4127,20 @@ static _Thread_local TcalcBranchProbeSlot g_tcalc_branch_probe[64];
 
 static inline TcalcBranchProbeSlot *tcalc_probe_slot(
         const Space *space, SymbolId entry_head, CettaLanguageId language_id,
-        uint64_t inst, uint64_t eq_rev, uint64_t decl_rev) {
+        unsigned rule_forms, uint64_t inst, uint64_t eq_rev, uint64_t decl_rev) {
     uint32_t slot_idx = ((uint32_t)entry_head * 2654435761u) & 63u;
     TcalcBranchProbeSlot *slot = &g_tcalc_branch_probe[slot_idx];
     if (slot->space != space || slot->instance_id != inst ||
         slot->eq_rev != eq_rev || slot->decl_rev != decl_rev ||
-        slot->head != entry_head || slot->lang != (uint8_t)language_id) {
+        slot->head != entry_head || slot->lang != (uint8_t)language_id ||
+        slot->rule_forms != rule_forms) {
         *slot = (TcalcBranchProbeSlot){
             .space = space,
             .instance_id = inst,
             .eq_rev = eq_rev,
             .decl_rev = decl_rev,
             .head = entry_head,
+            .rule_forms = (uint8_t)rule_forms,
             .lang = (uint8_t)language_id,
             .flags = 0u,
         };
@@ -4187,9 +4195,8 @@ static bool tcalc_expr_has_effectful_head(const Atom *expr, uint32_t depth) {
 
 static bool tcalc_head_has_effectful_definition(Space *space, SymbolId entry_head) {
     SpaceEquationCursor cur;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    if (!space_theory_view_open_rule_cursor(
-            &theory, entry_head,
+    if (!space_rule_cursor_init(
+            space, entry_head,
             CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL, &cur))
         return false;
     SpaceEquationOccurrence occ;
@@ -4207,6 +4214,7 @@ static bool tcalc_head_has_effectful_definition(Space *space, SymbolId entry_hea
 
 bool cetta_tcalc_space_head_auto_eligible(Space *space, SymbolId entry_head,
                                           CettaLanguageId language_id,
+                                          unsigned rule_forms,
                                           bool early) {
     if (!space || entry_head == SYMBOL_ID_NONE)
         return false;
@@ -4221,7 +4229,7 @@ bool cetta_tcalc_space_head_auto_eligible(Space *space, SymbolId entry_head,
         uint64_t eq_rev = space_equation_revision(space);
         uint64_t decl_rev = space_declaration_revision(space);
         probe_slot = tcalc_probe_slot(
-            space, entry_head, language_id, inst, eq_rev, decl_rev);
+            space, entry_head, language_id, rule_forms, inst, eq_rev, decl_rev);
         if (probe_slot->flags &
             (TCALC_PROBE_RESERVED | TCALC_PROBE_NO_EQ | TCALC_PROBE_DECLINED))
             return false;
@@ -4287,6 +4295,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
         call->expr.elems[0]->kind != ATOM_SYMBOL)
         return false;
     SymbolId entry_head = call->expr.elems[0]->sym_id;
+    unsigned rule_forms = cetta_rule_forms(language_id, ctx->session.profile);
     bool is_auto_early = (observation == CETTA_TCALC_OBSERVE_MULTISET_AUTO_EARLY);
     bool is_auto = is_auto_early || (observation == CETTA_TCALC_OBSERVE_MULTISET_AUTO);
     bool presence_only = (observation == CETTA_TCALC_OBSERVE_PRESENCE);
@@ -4296,7 +4305,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
         uint64_t eq_rev = space_equation_revision(space);
         uint64_t decl_rev = space_declaration_revision(space);
         probe_slot = tcalc_probe_slot(
-            space, entry_head, language_id, inst, eq_rev, decl_rev);
+            space, entry_head, language_id, rule_forms, inst, eq_rev, decl_rev);
         if (probe_slot->flags &
             (TCALC_PROBE_RESERVED | TCALC_PROBE_NO_EQ | TCALC_PROBE_DECLINED))
             return false;
@@ -4356,7 +4365,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
             TcalcSpaceCacheEntry *e = &cache->entries[i];
             if (e->space == space && e->space_instance_id == inst &&
                 e->entry_head == entry_head && e->language_id == language_id &&
-                e->presence_only == presence_only && e->terms &&
+                e->rule_forms == rule_forms && e->presence_only == presence_only && e->terms &&
                 !e->terms_need_reset && e->rule_stamp.active &&
                 space_theory_head_set_clock_current(
                     space, e->rule_dep_heads, e->rule_dep_len, &e->rule_stamp) &&
@@ -4366,7 +4375,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
             }
         }
         TcalcSpaceCacheEntry *probe = tcalc_space_acquire_locked(
-            cache, space, entry_head, language_id, presence_only,
+            cache, space, entry_head, language_id, rule_forms, presence_only,
             false, message, sizeof message);
         bool eligible = tcalc_entry_auto_eligible(probe, language_id, observation);
         if (!probe && probe_slot)
@@ -4388,7 +4397,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
             TcalcSpaceCacheEntry *e = &cache->entries[i];
             if (e->space == space && e->space_instance_id == inst &&
                 e->entry_head == entry_head && e->language_id == language_id &&
-                e->presence_only == presence_only && e->terms &&
+                e->rule_forms == rule_forms && e->presence_only == presence_only && e->terms &&
                 !e->terms_need_reset && e->rule_stamp.active &&
                 space_theory_head_set_clock_current(
                     space, e->rule_dep_heads, e->rule_dep_len, &e->rule_stamp) &&
@@ -4399,7 +4408,7 @@ bool cetta_tcalc_space_try_eval(struct CettaLibraryContext *ctx, Space *space,
         }
     }
     TcalcSpaceCacheEntry *entry = tcalc_space_acquire_locked(
-        cache, space, entry_head, language_id, presence_only,
+        cache, space, entry_head, language_id, rule_forms, presence_only,
         false, message, sizeof message);
     if (!entry && probe_slot)
         probe_slot->flags |= TCALC_PROBE_DECLINED;
@@ -4560,6 +4569,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
             return true;
         }
         CettaLanguageId language_id = ctx->session.language_id;
+        unsigned rule_forms = cetta_rule_forms(language_id, ctx->session.profile);
         if (op == OP_SPACE_CACHE_STATS) {
             if (!args[1] || args[1]->kind != ATOM_SYMBOL) {
                 snprintf(message, sizeof message, "second argument must be a head symbol");
@@ -4575,7 +4585,8 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
             for (size_t i = 0u; i < cache->len; i++) {
                 TcalcSpaceCacheEntry *e = &cache->entries[i];
                 if (e->space == target && e->space_instance_id == inst &&
-                    e->entry_head == eh && e->language_id == language_id) {
+                    e->entry_head == eh && e->language_id == language_id &&
+                    e->rule_forms == rule_forms) {
                     compiles += e->compile_count;
                     hits += e->hit_count;
                     if (!deps_copy && e->rule_dep_len > 0u) {
@@ -4615,7 +4626,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
             }
             pthread_mutex_lock(&cache->lock);
             TcalcSpaceCacheEntry *entry = tcalc_space_acquire_locked(
-                cache, target, args[1]->sym_id, language_id, false, false,
+                cache, target, args[1]->sym_id, language_id, rule_forms, false, false,
                 message, sizeof message);
             Atom *prog_atom = entry ? tcalc_space_build_program_atom(entry, language_id, a) : NULL;
             pthread_mutex_unlock(&cache->lock);

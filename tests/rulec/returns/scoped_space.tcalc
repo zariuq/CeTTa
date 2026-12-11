@@ -1,25 +1,38 @@
 (prefix "scoped_space_")
 (store set)
+(signature (ctor Box 1 :sort Expr :fields (Expr) :abs))
 (family Local local-value)
 (mode local-value (in $root) (out $key))
 (host-rel resident-value (in $key) (out $value))
-(mode inside (in $root) (out $value))
+(host-rel resident-result (in $key) (out $value))
+(mode bind-value (in $root $x) (out $body $value))
+(mode inside (in $root) (out $closure $value))
 (mode outside (in $key) (out $value))
-(mode handoff (in $root) (out $key $value) nondet export)
+(mode handoff (in $root) (out $closure $key $value) nondet export)
 
-(infer read-in-scope
+(infer read-body
   (local-value $root $key)
   (resident-value $key $value)
-  --- (inside $root $value))
+  --- (bind-value $root $x (Box $x) $value))
+(infer read-in-scope
+  (fresh $x (bind-value $root $x ($Body $x) $value))
+  --- (inside $root (a. ($Body a)) $value))
 (infer read-after-scope
   (empty (Local))
-  (resident-value $key $value)
+  (resident-result $key $value)
   --- (outside $key $value))
 (infer scoped-read
-  (with (Local $root 7) (inside $root $key))
+  (with (Local $root 7) (inside $root $closure $key))
   (outside $key $value)
-  --- (handoff $root $key $value))
+  --- (handoff $root $closure $key $value))
 (infer cannot-leak
-  (with (Local $root 7) (inside $root $key))
+  (with (Local $root 7) (inside $root $closure $key))
   (local-value $root $value)
-  --- (handoff $root $key $value))
+  --- (handoff $root $closure $key $value))
+
+(store-map published)
+(admit publish
+  (read (publish $root))
+  (handoff $root $closure $key $value)
+  ---
+  (published $root (Result $closure $key $value)))

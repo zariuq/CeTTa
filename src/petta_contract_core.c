@@ -20,10 +20,9 @@ bool petta_contract_symbol_uninterpreted(Space *space, Arena *scratch,
         eval_current_language_id() != CETTA_LANGUAGE_PETTA)
         return false;
     Atom *subject = atom_symbol_id(scratch, symbol);
-    SpaceTheoryView theory = space_theory_view_borrow(space);
     if (!subject ||
-        space_theory_view_declaration_may_match_subject(&theory, subject) ||
-        space_theory_view_head_has_ordinary_rules(&theory, symbol))
+        space_declaration_may_match_subject(space, subject) ||
+        space_equations_may_match_known_head(space, symbol))
         return false;
     /* The pairing constructors are data wherever they head an expression. */
     if (symbol == g_builtin_syms.colon || symbol == g_builtin_syms.arrow)
@@ -167,9 +166,8 @@ static bool contract_arrow_source_arity(void *context, SymbolId subject,
 
 uint32_t petta_contract_callee_source_arity(Space *space) {
     uint32_t arity = 0u;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    return space_theory_view_type_arrow_declarations_visit(
-               &theory, contract_arrow_source_arity, &arity)
+    return space_type_arrow_declarations_visit(
+               space, contract_arrow_source_arity, &arity)
         ? arity : UINT32_MAX;
 }
 
@@ -386,9 +384,8 @@ static bool contract_symbol(ContractScan *scan, SymbolId symbol) {
 /* The one declared type of `symbol`, when it has exactly one. */
 static Atom *contract_declared(ContractScan *scan, Atom *symbol) {
     Atom **declared = NULL;
-    SpaceTheoryView theory = space_theory_view_borrow(scan->context->space);
-    uint32_t count = space_theory_view_declared_types(
-        &theory, scan->context->scratch, symbol, &declared);
+    uint32_t count = space_declared_types(
+        scan->context->space, SPACE_TYPES_WRITTEN_DISTINCT, scan->context->scratch, symbol, &declared);
     Atom *type = count == 1u ? declared[0] : NULL;
     free(declared);
     return type;
@@ -2014,12 +2011,11 @@ bool petta_contract_trusted_version(PettaProgram *program, Space *space,
                                     SymbolId head, uint32_t arity,
                                     Arena *keep,
                                     PettaContractVersion *version) {
-    SpaceTheoryView theory = space_theory_view_borrow(space);
     if (!contract_versions_enabled() ||
         !program || !space || !version || head == SYMBOL_ID_NONE ||
         arity == 0u || arity > PETTA_CONTRACT_MAX_ARITY ||
         eval_current_language_id() != CETTA_LANGUAGE_PETTA ||
-        !space_theory_view_type_annotations_functional(&theory))
+        !space_type_annotations_functional(space))
         return false;
     Arena scratch;
     arena_init(&scratch);

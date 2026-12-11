@@ -192,19 +192,19 @@ bool space_theory_overlay_chain_tokens_current(
     return !space;
 }
 
-/* ── Live SpaceTheoryView Readers ───────────────────────────────────────── */
+/* Live rule and alias reads. */
 
-bool space_theory_view_head_has_alias_rules_slow(
-        const SpaceTheoryView *view, SymbolId head, unsigned admitted_forms) {
-    if (!view || !view->space)
+bool space_head_has_alias_rules_slow(
+        Space *s, SymbolId head, unsigned admitted_forms) {
+    if (!s)
         return false;
     return (admitted_forms & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) != 0u &&
-           space_alias_head_in_carrier_slow(view->space, head) &&
-           space_alias_head_has_rules(view->space, head, admitted_forms);
+           space_alias_head_in_carrier_slow(s, head) &&
+           space_alias_head_has_rules(s, head, admitted_forms);
 }
 
-bool space_theory_view_collect_head_rules(
-        const SpaceTheoryView *view, SymbolId head, unsigned admitted_forms,
+bool space_collect_head_rules(
+        Space *s, SymbolId head, unsigned admitted_forms,
         Atom ***out_equations, size_t *out_count, bool *out_via_alias) {
     if (out_equations)
         *out_equations = NULL;
@@ -212,9 +212,8 @@ bool space_theory_view_collect_head_rules(
         *out_count = 0u;
     if (out_via_alias)
         *out_via_alias = false;
-    if (!view || !view->space || !out_equations || !out_count)
+    if (!s || !out_equations || !out_count)
         return false;
-    Space *s = view->space;
     if ((admitted_forms & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) != 0u &&
         space_alias_head_in_carrier(s, head)) {
         if (out_via_alias)
@@ -331,16 +330,15 @@ static bool space_theory_append_atom(Atom *atom, Atom ***atoms, size_t *len,
     return true;
 }
 
-bool space_theory_view_collect_equations(
-        const SpaceTheoryView *view, SpaceTheoryEquationCache *cache,
+bool space_collect_aliases(
+        Space *s, SpaceTheoryEquationCache *cache,
         Atom ***out_atoms, size_t *out_count) {
     if (out_atoms)
         *out_atoms = NULL;
     if (out_count)
         *out_count = 0u;
-    if (!view || !view->space || !out_atoms || !out_count)
+    if (!s || !out_atoms || !out_count)
         return false;
-    Space *s = view->space;
     if (!s->native.universe)
         return true;
 
@@ -1028,7 +1026,7 @@ static bool theory_reads_plain_member(const Space *s) {
            s->match_backend.kind == SPACE_ENGINE_NATIVE;
 }
 
-void space_theory_reads_capture(SpaceTheoryReads *reads, SpaceTheoryView view) {
+void space_theory_reads_capture(SpaceTheoryReads *reads, SpaceView view) {
     Space *s = view.space;
     reads->source = view;
     reads->stamp = (SpaceHeadSetStamp){0};

@@ -27,12 +27,12 @@ static bool presentation_declaration_subject(Atom *atom, SymbolId *subject_out) 
 
 /* The live declarations of `subject` are exactly the library's, in order. */
 static bool presentation_declarations_exact(Arena *scratch, Space *program,
-                                         SymbolId subject, Atom **library,
-                                         size_t library_len) {
+                                            SpaceTypeReading reading,
+                                            SymbolId subject, Atom **library,
+                                            size_t library_len) {
     Atom **types = NULL;
-    SpaceTheoryView view = space_theory_view_borrow(program);
-    uint32_t ntypes = space_theory_view_declared_types(
-        &view, scratch, atom_symbol_id(scratch, subject), &types);
+    uint32_t ntypes = space_declared_types(
+        program, reading, scratch, atom_symbol_id(scratch, subject), &types);
     bool exact = ntypes == library_len;
     for (size_t i = 0u; exact && i < library_len; i++)
         exact = atom_alpha_eq(types[i], library[i]->expr.elems[2]);
@@ -40,7 +40,8 @@ static bool presentation_declarations_exact(Arena *scratch, Space *program,
     return exact;
 }
 
-bool cetta_library_presentation_exact(Space *program, const char *path,
+bool cetta_library_presentation_exact(Space *program, SpaceTypeReading reading,
+                                      const char *path,
                                       const char *const *constructors,
                                       size_t nconstructors,
                                       const char *trace_tag, SpaceTheoryReads *reads) {
@@ -90,7 +91,7 @@ bool cetta_library_presentation_exact(Space *program, const char *path,
             admitted = cetta_equation_presentation_exact_atoms(
                 &scratch, program, head, eq, equations);
         admitted = admitted && presentation_declarations_exact(
-            &scratch, program, head, decl, declarations);
+            &scratch, program, reading, head, decl, declarations);
         if (!admitted && trace_tag)
             fprintf(stderr, "[%s] presentation differs at %s\n", trace_tag,
                     symbol_bytes(g_symbols, head));
