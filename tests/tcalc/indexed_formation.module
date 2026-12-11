@@ -54,5 +54,21 @@ Module IndexedFormation {
     Equations { Forget . A:Type, n:Nat |- "Pad"(A,n) = "Nil"(A); }
   }
   Theory WithEquality() { Forgetful(Families()) }
+  Theory WithOperations(base:Families) {
+    base
+    Operations {
+      Pick (n : Nat, body : [n : Nat] TaggedValue n) : TaggedValue n;
+      PickNested (n : Nat, body : [n : Nat, value : TaggedValue n] TaggedValue n,
+        value : TaggedValue n) : TaggedValue n;
+      Retain (n : Nat, body : [i : Nat, v : TaggedValue i] TaggedValue i) : TaggedValue n;
+      Close (n : Nat, body : [v : TaggedValue n] TaggedValue n) : TaggedValue n;
+    }
+    Rewrites {
+      Read : (Pick n ^i.p) ~> (subst ^i.p n);
+      ReadNested : (PickNested n ^i.^v.p x) ~> (subst (subst ^i.^v.p n) x);
+      RetainBody : (Retain n ^i.^v.p) ~> (subst ^i.(Close i ^v.p) n);
+    }
+  }
+  Theory Operations() { WithOperations(Families()) }
   theory Families()
 }

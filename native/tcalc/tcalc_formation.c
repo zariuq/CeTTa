@@ -107,6 +107,12 @@ TcDecision tc_constructor_type_at(TcTerms *terms, const TcConstructor *construct
     return tc_telescope_field(terms, telescope, sort, &abstraction) ? TC_DECIDED_ADMITTED : TC_DECIDED_DECLINED;
 }
 
+static TcTerm opened_sort(const TcSortEntry *opened, size_t count, TcTerm value) {
+    for (size_t i = 0; i < count; ++i)
+        if (opened[i].name == value) return opened[i].sort;
+    return 0;
+}
+
 TcTerm tc_formation_sort(TcTerms *terms, const ProgramView *program, TcTerm value,
                          const TcSortEntry *opened, size_t openings) {
     TcTerm head = arity(terms, value) ? tc_item(terms, value, 0) : 0;
@@ -115,8 +121,8 @@ TcTerm tc_formation_sort(TcTerms *terms, const ProgramView *program, TcTerm valu
     if (arity(terms, head) && tc_builtin_collection_kind(terms, head)) return head;
     TcTerm free = free_sort(terms, value, head);
     if (free) return free;
-    for (size_t i = 0; i < openings; ++i)
-        if (opened[i].name == value) return opened[i].sort;
+    TcTerm opened_type = opened_sort(opened, openings, value);
+    if (opened_type) return opened_type;
     const TcConstructor *constructor = tc_constructor(program, head ? head : value);
     if (!constructor) return 0;
     if (!constructor->dependent) return constructor->type;
@@ -132,24 +138,42 @@ TcTerm tc_element_sort(const TcTerms *terms, const ProgramView *program, TcTerm 
     return law && law->flatten ? law->sort : 0;
 }
 
-bool tc_arrow_sort(const TcTerms *terms, TcTerm type, TcTerm *domain, TcTerm *range) {
+static bool arrow_sort(const TcTerms *terms, TcTerm type, TcTerm *domain, TcTerm *range) {
     if (arity(terms, type) != 3 || !head_is(terms, type, "Arrow")) return false;
     *domain = tc_item(terms, type, 1);
     *range = tc_item(terms, type, 2);
     return true;
 }
 
+static TcTerm weaken_sort(TcTerms *terms, TcBinder **binder, TcTerm sort, uint32_t amount) {
+    if (!sort || !amount) return sort;
+    if (!*binder) *binder = tc_binder_new(terms);
+    return *binder ? tc_binder_shift(*binder, sort, amount) : 0;
+}
+
+TcDecision tc_function_scope(TcTerms *terms, TcBinder **binder, TcTerm type, TcTerm argument,
+                             TcTerm *domain, TcTerm *range) {
+    TcTerm abstraction;
+    if (tc_telescope_field(terms, type, domain, &abstraction)) {
+        *range = tc_item(terms, abstraction, 1);
+        if (argument) {
+            if (!*binder) *binder = tc_binder_new(terms);
+            *range = *binder ? tc_binder_substitute(*binder, *range, argument) : 0;
+        }
+    } else {
+        if (!arrow_sort(terms, type, domain, range)) return TC_DECIDED_DECLINED;
+        if (!argument) *range = weaken_sort(terms, binder, *range, 1);
+    }
+    return *range ? TC_DECIDED_ADMITTED : TC_DECIDED_NO_MEMORY;
+}
+
 typedef struct {
     TcTerm value, sort, element, binder, head, telescope;
     uint32_t next, length;
+    bool application;
 } Formation;
 
-typedef struct {
-    TcSortEntry *entry;
-    size_t count, capacity;
-} InferredScope;
-
-static TcDecision record_open_name(const TcTerms *terms, InferredScope *scope, TcTerm name, TcTerm sort) {
+static TcDecision record_open_name(const TcTerms *terms, TcInferredScope *scope, TcTerm name, TcTerm sort) {
     if (tc_length(terms, name) != 2) return TC_DECIDED_DECLINED;
     TcTerm index = tc_item(terms, name, 1);
     if (tc_kind(terms, index) != TC_INTEGER || tc_value(terms, index) < 0)
@@ -175,10 +199,18 @@ static TcDecision record_open_name(const TcTerms *terms, InferredScope *scope, T
     return TC_DECIDED_ADMITTED;
 }
 
-/* Check the constructor fields as well as the result sort. A binder's
- * domain is retained on its frame until its body has been checked. */
+/* A missing expected sort asks the occurrence for its declared sort. */
+static bool formed_sort(const TcTerms *terms, Formation *frame, TcTerm found) {
+    if (!found) return false;
+    if (!frame->sort) frame->sort = found;
+    return tc_sort_value(terms, frame->sort) == tc_sort_value(terms, found);
+}
+
+/* Check the fields as well as the result sort. A binder retains its domain
+ * until its body has been checked. An application learns the function's
+ * type first, then instantiates its codomain at each checked argument. */
 static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, TcTerm value,
-                                    TcTerm sort, TcOpenScope scope, InferredScope *infer,
+                                    TcTerm sort, TcOpenScope scope, TcInferredScope *infer,
                                     TcTerm absent, uint64_t *remaining) {
     if (!sort || !value || !tc_ground(terms, value)) return TC_DECIDED_INTERRUPTED;
     size_t capacity = 16, depth = 1;
@@ -187,6 +219,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
     stack[0] = (Formation){.value = value, .sort = sort};
     TcDecision status = TC_DECIDED_ADMITTED;
     TcBinder *substitute = NULL;
+    TcTerm result = 0;
     while (depth) {
         Formation *frame = &stack[depth - 1];
         if (!frame->next) {
@@ -196,9 +229,17 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
             frame->head = frame->length ? tc_item(terms, frame->value, 0) : frame->value;
             frame->next = 1;
             TcBinderTag binding = tc_binder_tag(terms, frame->value);
-            if (binding == TC_BINDER_NAME && infer) {
-                status = record_open_name(terms, infer, frame->value, frame->sort);
-                if (status != TC_DECIDED_ADMITTED) break;
+            if (binding == TC_BINDER_NAME) {
+                if (infer) {
+                    if (!frame->sort) frame->sort = opened_sort(infer->entry, infer->count, frame->value);
+                    if (!frame->sort) { status = TC_DECIDED_INTERRUPTED; break; }
+                    status = record_open_name(terms, infer, frame->value, frame->sort);
+                    if (status != TC_DECIDED_ADMITTED) break;
+                } else if (!formed_sort(terms, frame, opened_sort(scope.name, scope.count, frame->value))) {
+                    status = TC_DECIDED_DECLINED;
+                    break;
+                }
+                result = frame->sort;
                 --depth;
                 continue;
             }
@@ -209,22 +250,31 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                     status = TC_DECIDED_DECLINED;
                     break;
                 }
-                uint64_t skip = (uint64_t)tc_value(terms, index);
+                uint64_t rank = (uint64_t)tc_value(terms, index);
+                uint64_t skip = rank;
                 TcTerm known = 0;
                 for (size_t i = depth - 1; i; --i) {
                     if (!stack[i - 1].binder) continue;
                     if (!skip) { known = stack[i - 1].binder; break; }
                     --skip;
                 }
-                if (known != frame->sort) { status = TC_DECIDED_DECLINED; break; }
+                if (known && rank < UINT32_MAX) {
+                    known = weaken_sort(terms, &substitute, known, (uint32_t)rank + 1);
+                    if (!known) { status = TC_DECIDED_NO_MEMORY; break; }
+                }
+                if (!formed_sort(terms, frame, known)) { status = TC_DECIDED_DECLINED; break; }
+                result = frame->sort;
                 --depth;
                 continue;
             }
             if (binding == TC_BINDER_LAMBDA) {
-                if (frame->length != 2 || !tc_arrow_sort(terms, frame->sort, &frame->binder, &frame->element)) {
-                    status = TC_DECIDED_DECLINED;
-                    break;
-                }
+                if (frame->length != 2) { status = TC_DECIDED_DECLINED; break; }
+                if (!frame->sort) { status = TC_DECIDED_INTERRUPTED; break; }
+                status = tc_function_scope(terms, &substitute, frame->sort, 0, &frame->binder, &frame->element);
+                if (status != TC_DECIDED_ADMITTED) break;
+            } else if (binding == TC_BINDER_APPLY) {
+                if (frame->length < 2) { status = TC_DECIDED_DECLINED; break; }
+                frame->application = true;
             } else {
                 const TcConstructor *constructor = tc_constructor(program, frame->head);
                 if (constructor && constructor->dependent) {
@@ -236,7 +286,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                 } else {
                     TcTerm known = tc_formation_sort(terms, program, frame->value, scope.name, scope.count);
                     if (!known) { status = TC_DECIDED_INTERRUPTED; break; }
-                    if (known != frame->sort) { status = TC_DECIDED_DECLINED; break; }
+                    if (!formed_sort(terms, frame, known)) { status = TC_DECIDED_DECLINED; break; }
                     if (free_sort(terms, frame->value, frame->head)) {
                         if (absent) {
                             size_t length, expected;
@@ -247,6 +297,7 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                                 break;
                             }
                         }
+                        result = frame->sort;
                         --depth;
                         continue;
                     }
@@ -263,17 +314,24 @@ static TcDecision inspect_formation(TcTerms *terms, const ProgramView *program, 
                 }
             }
         }
+        if (frame->application && frame->next == 2) frame->element = result;
         if (frame->next >= frame->length) {
-            if (frame->telescope && tc_telescope_result(terms, frame->telescope) != tc_sort_value(terms, frame->sort)) {
+            if ((frame->telescope && !formed_sort(terms, frame, tc_telescope_result(terms, frame->telescope))) ||
+                (frame->application && !formed_sort(terms, frame, frame->element))) {
                 status = TC_DECIDED_DECLINED;
                 break;
             }
+            result = frame->sort;
             --depth;
             continue;
         }
         uint32_t item = frame->next++;
         TcTerm child = tc_item(terms, frame->value, item), child_sort = frame->element;
-        if (frame->telescope) {
+        if (frame->application) {
+            if (item == 1) child_sort = 0;
+            else status = tc_function_scope(terms, &substitute, frame->element, child, &child_sort, &frame->element);
+            if (status != TC_DECIDED_ADMITTED) break;
+        } else if (frame->telescope) {
             status = telescope_apply(terms, &substitute, &frame->telescope, child, &child_sort);
             if (status != TC_DECIDED_ADMITTED) break;
         } else if (!child_sort) {
@@ -304,19 +362,19 @@ TcDecision tc_formed_in(TcTerms *terms, const ProgramView *program, TcTerm value
     return inspect_formation(terms, program, value, sort, scope, NULL, 0, remaining);
 }
 
+TcDecision tc_infer_formation(TcTerms *terms, const ProgramView *program, TcTerm value,
+                              TcTerm sort, TcInferredScope *scope, uint64_t *remaining) {
+    return inspect_formation(terms, program, value, sort, (TcOpenScope){0}, scope, 0, remaining);
+}
+
 /* A requested proof uses the support of both endpoints. Names supplied by
  * the caller must have the same formation sort at every occurrence. */
 TcDecision tc_goal_scope(TcTerms *terms, const ProgramView *program, TcGoal goal,
-                         TcSortEntry **opened, size_t *count, uint64_t *remaining) {
-    InferredScope infer = {0};
-    TcOpenScope empty = {0};
-    TcDecision status = inspect_formation(terms, program, goal.source, goal.sort, empty, &infer, 0, remaining);
+                         TcInferredScope *opened, uint64_t *remaining) {
+    TcDecision status = tc_infer_formation(terms, program, goal.source, goal.sort, opened, remaining);
     if (status == TC_DECIDED_ADMITTED && goal.target)
-        status = inspect_formation(terms, program, goal.target, goal.target_sort ? goal.target_sort : goal.sort,
-                                   empty, &infer, 0, remaining);
-    if (status != TC_DECIDED_ADMITTED) { free(infer.entry); infer = (InferredScope){0}; }
-    *opened = infer.entry;
-    *count = infer.count;
+        status = tc_infer_formation(terms, program, goal.target, goal.target_sort ? goal.target_sort : goal.sort,
+                                   opened, remaining);
     return status;
 }
 
@@ -332,35 +390,62 @@ TcDecision tc_formed_at(TcTerms *terms, const ProgramView *program, TcTerm value
     return tc_formed_in(terms, program, value, sort, (TcOpenScope){0}, remaining);
 }
 
+TcDecision tc_telescope_formed(TcTerms *terms, const ProgramView *program, TcTerm type,
+                              const TcTerm *arguments, uint32_t count, TcInferredScope *scope,
+                              uint64_t *remaining) {
+    TcBinder *binder = NULL;
+    TcTerm omitted = 0;
+    TcDecision status = TC_DECIDED_ADMITTED;
+    for (uint32_t i = 0; i < count && status == TC_DECIDED_ADMITTED; ++i) {
+        if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
+        --*remaining;
+        TcTerm value = arguments[i], domain;
+        if (!value && !omitted) omitted = tc_unknown(terms, 0);
+        if (!value && !omitted) { status = TC_DECIDED_NO_MEMORY; break; }
+        status = telescope_apply(terms, &binder, &type, value ? value : omitted, &domain);
+        if (status == TC_DECIDED_ADMITTED && value) {
+            if (tc_ground(terms, domain) || !omitted)
+                status = tc_infer_formation(terms, program, value, domain, scope, remaining);
+        }
+    }
+    if (status == TC_DECIDED_ADMITTED && !tc_telescope_result(terms, type)) status = TC_DECIDED_DECLINED;
+    tc_binder_free(binder);
+    return status;
+}
+
 typedef struct TemplateScope {
     const struct TemplateScope *outer;
     TcTerm sort;
+    TcTerm argument; /* present when this binder is being applied */
 } TemplateScope;
 
 typedef struct {
     TcTerm variable, sort;
-    uint32_t port; /* zero is the variable itself, before application */
+    uint32_t arguments, port; /* zero port is the result */
 } TemplateSort;
 
 typedef struct {
     TcTerms *terms;
     const ProgramView *program;
+    TcBinder *binder;
     TemplateSort *sort;
     size_t count, capacity;
     TcDecision status;
 } TemplateCheck;
 
-static TcTerm variable_sort(const TemplateCheck *check, TcTerm variable, uint32_t port) {
+static TcTerm variable_sort(const TemplateCheck *check, TcTerm variable, uint32_t arguments, uint32_t port) {
     for (size_t i = 0; i < check->count; ++i)
-        if (check->sort[i].variable == variable && check->sort[i].port == port) return check->sort[i].sort;
+        if (check->sort[i].variable == variable && check->sort[i].arguments == arguments &&
+            check->sort[i].port == port) return check->sort[i].sort;
     return 0;
 }
 
-static void constrain_sort(TemplateCheck *check, TcTerm variable, uint32_t port, TcTerm sort) {
+static void constrain_sort(TemplateCheck *check, TcTerm variable, uint32_t arguments, uint32_t port, TcTerm sort) {
     if (!sort || check->status != TC_DECIDED_ADMITTED) return;
-    TcTerm known = variable_sort(check, variable, port);
+    TcTerm known = variable_sort(check, variable, arguments, port);
     if (known) {
-        if (known != sort) check->status = TC_DECIDED_DECLINED;
+        if (tc_sort_value(check->terms, known) != tc_sort_value(check->terms, sort))
+            check->status = TC_DECIDED_DECLINED;
         return;
     }
     if (check->count == check->capacity) {
@@ -374,16 +459,54 @@ static void constrain_sort(TemplateCheck *check, TcTerm variable, uint32_t port,
         check->sort = grown;
         check->capacity = capacity;
     }
-    check->sort[check->count++] = (TemplateSort){variable, sort, port};
+    check->sort[check->count++] = (TemplateSort){variable, sort, arguments, port};
 }
 
-static TcTerm template_sort(const TemplateCheck *check, TcTerm term, const TemplateScope *scope) {
+static bool template_binder(TemplateCheck *check) {
+    if (!check->binder) check->binder = tc_binder_new(check->terms);
+    if (check->binder) return true;
+    check->status = TC_DECIDED_NO_MEMORY;
+    return false;
+}
+
+/* Apply the known arguments without evaluating a term or dropping any of
+ * its written application sites. Rigid binders stay in their lexical order. */
+static TcTerm scope_instance(TemplateCheck *check, TcTerm term, const TemplateScope *scope) {
+    uint32_t index = 0;
+    for (; term && scope; scope = scope->outer) {
+        if (scope->argument) {
+            term = template_binder(check) ? tc_binder_substitute_at(check->binder, term, index, scope->argument) : 0;
+            if (!term) check->status = TC_DECIDED_NO_MEMORY;
+        } else {
+            ++index;
+        }
+    }
+    return term;
+}
+
+static TcTerm template_weaken(TemplateCheck *check, TcTerm term, uint32_t amount) {
+    if (!term || !amount) return term;
+    TcTerm weakened = template_binder(check) ? tc_binder_shift(check->binder, term, amount) : 0;
+    if (!weakened) check->status = TC_DECIDED_NO_MEMORY;
+    return weakened;
+}
+
+static void compare_sorts(TemplateCheck *check, TcTerm left, TcTerm right, const TemplateScope *scope) {
+    if (!left || !right || left == right || check->status != TC_DECIDED_ADMITTED) return;
+    left = scope_instance(check, left, scope);
+    right = scope_instance(check, right, scope);
+    if (check->status == TC_DECIDED_ADMITTED && tc_sort_value(check->terms, left) != tc_sort_value(check->terms, right))
+        check->status = TC_DECIDED_DECLINED;
+}
+
+static TcTerm template_sort(TemplateCheck *check, TcTerm term, const TemplateScope *scope) {
     const TcTerms *terms = check->terms;
-    if (tc_kind(terms, term) == TC_LOCAL) return variable_sort(check, term, 0);
+    if (tc_kind(terms, term) == TC_LOCAL) return variable_sort(check, term, 0, 0);
     if (tc_binder_tag(terms, term) == TC_BINDER_INDEX) {
         uint64_t index = (uint64_t)tc_value(terms, tc_item(terms, term, 1));
-        while (scope && index) { scope = scope->outer; --index; }
-        return scope ? scope->sort : 0;
+        for (uint64_t left = index; scope && left; --left) scope = scope->outer;
+        if (!scope || !scope->sort || index >= UINT32_MAX) return 0;
+        return template_weaken(check, scope->sort, (uint32_t)index + 1);
     }
     return tc_formation_sort(check->terms, check->program, term, NULL, 0);
 }
@@ -405,26 +528,85 @@ static void check_telescope_template(TemplateCheck *check, const TcConstructor *
         if (check->status == TC_DECIDED_ADMITTED) check_template(check, value, domain, scope);
     }
     tc_binder_free(substitute);
-    if (check->status == TC_DECIDED_ADMITTED && sort && tc_telescope_result(terms, telescope) != tc_sort_value(terms, sort))
-        check->status = TC_DECIDED_DECLINED;
+    compare_sorts(check, tc_telescope_result(terms, telescope), sort, scope);
 }
 
 static void check_lambda_application(TemplateCheck *check, TcTerm application, uint32_t i, TcTerm function,
                                       TcTerm sort, const TemplateScope *scope, const TemplateScope *body_scope) {
     if (check->status != TC_DECIDED_ADMITTED) return;
+    uint32_t binders = i - 2;
     if (i == arity(check->terms, application) || tc_binder_tag(check->terms, function) != TC_BINDER_LAMBDA) {
-        check_template(check, function, i == arity(check->terms, application) ? sort : 0, body_scope);
+        check_template(check, function, i == arity(check->terms, application) ? template_weaken(check, sort, binders) : 0,
+                       body_scope);
         return;
     }
-    TemplateScope binder = {body_scope, template_sort(check, tc_item(check->terms, application, i), scope)};
+    TcTerm argument = tc_item(check->terms, application, i);
+    TemplateScope binder = {.outer = body_scope,
+        .sort = template_weaken(check, template_sort(check, argument, scope), binders),
+        .argument = template_weaken(check, argument, binders)};
     check_lambda_application(check, application, i + 1, tc_item(check->terms, function, 1), sort, scope, &binder);
+}
+
+static TcTerm substitute_scope(TemplateCheck *check, TcTerm sort, const TcBinderImage *image, uint32_t count) {
+    if (!sort || !template_binder(check)) return 0;
+    TcTerm result;
+    TcDecision status = tc_binder_substitute_scope(check->binder, sort, image, count, &result);
+    if (status == TC_DECIDED_NO_MEMORY) check->status = status;
+    return result;
+}
+
+/* In a pattern occurrence a variable is applied to distinct rigid binders.
+ * Read its port sorts in that argument context. Every later use substitutes
+ * the whole argument tuple, since a port's sort can mention another port. */
+static void check_contextual_application(TemplateCheck *check, TcTerm term, TcTerm sort,
+                                         const TemplateScope *scope) {
+    TcTerms *terms = check->terms;
+    TcTerm variable = tc_item(terms, term, 1);
+    uint32_t count = arity(terms, term) - 2;
+    if (!count) { check_template(check, variable, sort, scope); return; }
+    TcBinderImage small[16];
+    TcBinderImage *image = count <= 8 ? small : calloc(count, 2 * sizeof(*image));
+    if (!image) { check->status = TC_DECIDED_NO_MEMORY; return; }
+    TcBinderImage *inverse = image + count;
+    bool pattern = true;
+    for (uint32_t i = 0; i < count; ++i) {
+        TcTerm argument = tc_item(terms, term, i + 2);
+        image[i] = (TcBinderImage){count - 1 - i, argument};
+        if (!pattern) continue;
+        TcTerm candidate = scope_instance(check, argument, scope);
+        pattern = tc_binder_tag(terms, candidate) == TC_BINDER_INDEX;
+        if (!pattern) continue;
+        uint32_t index = (uint32_t)tc_value(terms, tc_item(terms, candidate, 1));
+        for (uint32_t j = 0; j < i; ++j) pattern &= inverse[j].index != index;
+        if (pattern) {
+            TcTerm rank = tc_integer(terms, count - 1 - i);
+            TcTerm bound = rank ? tc_binding_form(terms, TC_BINDER_INDEX, &rank, 1) : 0;
+            if (!bound) { check->status = TC_DECIDED_NO_MEMORY; break; }
+            inverse[i] = (TcBinderImage){index, bound};
+        }
+    }
+    for (uint32_t i = 0; i <= count && check->status == TC_DECIDED_ADMITTED; ++i) {
+        uint32_t port = i == count ? 0 : i + 1;
+        TcTerm observed = port ? template_sort(check, image[i].value, scope) : sort;
+        TcTerm abstract = variable_sort(check, variable, count, port);
+        if (!abstract && pattern && observed) {
+            TcTerm instance = scope_instance(check, observed, scope);
+            abstract = substitute_scope(check, instance, inverse, count);
+            constrain_sort(check, variable, count, port, abstract);
+        }
+        TcTerm expected = substitute_scope(check, abstract, image, count);
+        if (port) check_template(check, image[i].value, expected, scope);
+        else compare_sorts(check, observed, expected, scope);
+    }
+    if (image != small) free(image);
 }
 
 static void check_template(TemplateCheck *check, TcTerm term, TcTerm sort, const TemplateScope *scope) {
     if (check->status != TC_DECIDED_ADMITTED) return;
     const TcTerms *terms = check->terms;
     if (tc_kind(terms, term) == TC_LOCAL) {
-        constrain_sort(check, term, 0, sort);
+        TcTerm instance = scope_instance(check, sort, scope);
+        constrain_sort(check, term, 0, 0, substitute_scope(check, instance, NULL, 0));
         return;
     }
     uint32_t fields = arity(terms, term);
@@ -432,20 +614,19 @@ static void check_template(TemplateCheck *check, TcTerm term, TcTerm sort, const
     if (binding == TC_BINDER_APPLY) {
         TcTerm function = tc_item(terms, term, 1);
         TcTerm type = template_sort(check, function, scope);
-        bool unknown = tc_kind(terms, function) == TC_LOCAL;
+        if (!type && tc_kind(terms, function) == TC_LOCAL) {
+            check_contextual_application(check, term, sort, scope);
+            return;
+        }
         for (uint32_t i = 2; i < fields && check->status == TC_DECIDED_ADMITTED; ++i) {
             TcTerm argument = tc_item(terms, term, i), domain = 0;
-            if (type && !tc_arrow_sort(terms, type, &domain, &type)) {
-                check->status = TC_DECIDED_DECLINED;
-                return;
-            }
-            if (unknown) {
-                constrain_sort(check, function, i - 1, domain ? domain : template_sort(check, argument, scope));
-                domain = variable_sort(check, function, i - 1);
+            if (type) {
+                check->status = tc_function_scope(check->terms, &check->binder, type, argument, &domain, &type);
+                if (check->status != TC_DECIDED_ADMITTED) return;
             }
             check_template(check, argument, domain, scope);
         }
-        if (sort && type && sort != type) check->status = TC_DECIDED_DECLINED;
+        compare_sorts(check, sort, type, scope);
         check_lambda_application(check, term, 2, function, sort, scope, scope);
         return;
     }
@@ -457,14 +638,13 @@ static void check_template(TemplateCheck *check, TcTerm term, TcTerm sort, const
         }
     }
     TcTerm known = template_sort(check, term, scope);
-    if (sort && known && sort != known) {
-        check->status = TC_DECIDED_DECLINED;
-        return;
-    }
+    compare_sorts(check, sort, known, scope);
+    if (check->status != TC_DECIDED_ADMITTED) return;
     if (binding == TC_BINDER_LAMBDA) {
         TcTerm domain = 0, range = 0;
-        tc_arrow_sort(terms, sort, &domain, &range);
-        TemplateScope binder = {scope, domain};
+        TcDecision status = tc_function_scope(check->terms, &check->binder, sort, 0, &domain, &range);
+        if (status == TC_DECIDED_NO_MEMORY) { check->status = status; return; }
+        TemplateScope binder = {.outer = scope, .sort = domain};
         check_template(check, tc_item(terms, term, 1), range, &binder);
         return;
     }
@@ -492,7 +672,7 @@ static void check_scope_template(TemplateCheck *check, TcTerm sorts, uint32_t i,
         check_premise_template(check, body, scope);
         return;
     }
-    TemplateScope binder = {scope, tc_item(check->terms, sorts, i)};
+    TemplateScope binder = {.outer = scope, .sort = tc_item(check->terms, sorts, i)};
     check_scope_template(check, sorts, i + 1, tc_item(check->terms, body, 1), &binder);
 }
 
@@ -504,9 +684,9 @@ static void check_premise_template(TemplateCheck *check, TcTerm goal, const Temp
         check_scope_template(check, annotation, 1, tc_item(terms, goal, 2), scope);
     } else if (tc_form_head(terms, goal, "each")) {
         check_template(check, tc_item(terms, goal, 2), annotation, scope);
-        TemplateScope member = {scope, tc_item(terms, annotation, 1)};
+        TemplateScope member = {.outer = scope, .sort = tc_item(terms, annotation, 1)};
         check_premise_template(check, tc_item(terms, tc_item(terms, goal, 3), 1), &member);
-    } else if (tc_form_head(terms, goal, "step")) {
+    } else if (tc_transition_premise(terms, goal, NULL)) {
         TcTerm source, target;
         if (tc_decode_endpoint_sorts(terms, annotation, &source, &target)) {
             check_template(check, tc_item(terms, goal, 2), source, scope);
@@ -536,6 +716,7 @@ static TcDecision check_contextual_template(TcTerms *terms, const ProgramView *p
         for (uint32_t i = 0; i < rule->reads; ++i)
             check_premise_template(&check, pattern[rule->takes + i], NULL);
     } while (check.status == TC_DECIDED_ADMITTED && check.count != previous);
+    tc_binder_free(check.binder);
     free(check.sort);
     return check.status;
 }

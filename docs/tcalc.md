@@ -188,6 +188,31 @@ with any finite number of equations before and after it. The two forms
 check the endpoints' formation. A quoted or replicated term can admit
 conversion through a port whose operational context is absent.
 
+`(prove SORT LEFT ~>* RIGHT)` searches for a finite path of equations
+and proper rewrites. Its witness contains an ordered list of ordinary
+`prove` claims. Replay checks each claim and joins consecutive claims
+at their formed endpoints. The empty path proves reflexivity. A scoped
+premise can cite `(prove SORT LEFT ~>* RIGHT)` once it has both endpoints.
+
+`(under (premises PREMISE ...) (prove SORT LEFT ~>* RIGHT))` searches
+relative to the supplied typed premises. The premises use the same forms
+as guards on rewrites and equations, including scoped premises. A witness
+cites the premise in its one-based order with `(hypothesis INDEX)`.
+Check such a witness with `(under (premises PREMISE ...) (read-proof CLAIM))`.
+The result is a `conditional-proof-reading` at that premise context.
+
+`(check-proof CLAIM)` returns the replay verdict. The witness of a claim
+can be a native application `(@apply (p. WITNESS) ARGUMENT)` with several
+uses of `p` at premise ports. The application opens by capture-avoiding
+substitution into the shared term graph. Each premise use still checks its
+own statement and scope. Use `read-proof` to print the expanded reading.
+`(read-proof CLAIM (citations))` returns the checked reading as
+`(proof-graph (citations PROOF ...) ROOT)`. Its zero-based
+`(proof-ref INDEX)` references cite checked premises in dependency order.
+The reading keeps each collection carrier and occurrence at its use.
+Transport maps the cited proofs and binds the images into the ordinary
+native witness before replay.
+
 A step can have different endpoint sorts. Write `(sorts INPUT OUTPUT)`
 in the sort position of a rewrite instance, step premise, or proof goal.
 For example, `(at (sorts Coin Side) (Toss) ~> (Heads))` forms the input at
@@ -281,10 +306,21 @@ The enclosing `prove` query may also use conversion around the step it
 observes. Calls under binders retain the types of their opened names.
 Their witnesses close over those names and replay at the caller's scope.
 
+A premise `(path SORT INPUT OUTPUT)` asks for a finite path of directed
+steps and declared equations. Its reflexive answer has an empty witness.
+Write `(sorts SOURCE TARGET)` when the endpoints have different sorts.
+Path and step premises use the same table of directed steps and equations,
+and the checker reads each path segment at its stated intermediate sort.
+
 A premise can introduce local names with
 `(scope (sorts SORT ...) (x. ... PREMISE))`. Each sort gets one binder.
 The source spelling `scopedStep([SORT, ...], TYPE, INPUT, OUTPUT)` uses
 the same scope. An authored step on a captured body uses its capture scope.
+The source spellings `INPUT ~>* OUTPUT` and
+`scopedPath([SORT, ...], TYPE, INPUT, OUTPUT)` denote reachability.
+`scopedPath([SORT, ...], [SOURCE, TARGET], INPUT, OUTPUT)` states both
+endpoint sorts. An authored inference can ask for reachability with
+`[TYPE] INPUT ~>* OUTPUT` or `[SOURCE, TARGET] INPUT ~>* OUTPUT`.
 
 `(each (HashBag T) $items (x. PREMISE))` checks the premise with `x`
 bound to each member. The carrier may also be `(HashSet T)` or `(Vec T)`.
@@ -352,17 +388,86 @@ Premised rules can be interpreted directly.
 
 `cetta --lang tcalc FILE` prints answers and their ordered parent evidence.
 `with` extends a premise's assumption context, and `reset` removes the
-specified families for that call. A `mode` may end with `(sorts SORT ...)`,
+specified families for that call. A declared computed judgment can also
+have a local assumption family. Declare `(family Example (prove))` to
+assume an exact proof goal. Within `(with (Example SORT LEFT = RIGHT) ...)`,
+an exact equality premise can cite that hypothesis. Its sorts and local
+names are checked as part of the derivation. Use `(fresh ($x SORT) PREMISE ...)`
+to give a fresh name its sort. The sort can be a function sort such as
+`(Arrow A B)` or can depend on earlier names in scope. Computed judgments
+and replay use that declaration when checking applications of the name. The sequent records it as
+`(binding NAME SORT)`. It stays in scope across resets of assumption families.
+The premise `(= LEFT RIGHT)` solves an
+equation in the current rule frame. Earlier premises can supply either
+operand. A `mode` may end with `(sorts SORT ...)`,
 giving one formation sort for each input and then each output. `query`
 checks these sorts on its inputs and reports only formed answers. An
 optional `(out OUTPUT ...)` asks for a particular formed answer.
+For dependent ports, `(telescope TYPE)` supplies the `Pi` fields in the
+judgment's order. The `(in ...)` and `(out ...)` lists give their zero-based
+positions. The reader can check a supplied port as soon as the terms its sort
+depends on are available. For example, an authored judgment can use
+`view[n : Nat] -> [value : TagValue n];`. A derivation with dependent modes
+checks the cited sequents and their hypotheses before returning an answer,
+replaying the derivation, or committing an admission.
 `(derive J INPUT ... (out OUTPUT ...))` also writes a rooted
 `(derivation ...)` for each returned answer. A derivation lists the selected
 inference sites, sequents, local hypotheses and ordered citations.
+For a telescope, the sequent and its local hypotheses each record one
+`(arguments ...)` tuple in declaration order. The receiving mode splits the
+tuple according to its own input and output positions.
 `(read-judgment DERIVATION)` checks it against the program's declarations
 and reports the checked conclusion. The checker matches each positive
 inference with its cited children and replays computed claims. An absence
 premise requires a completed search in the given context.
+`(read-sequent (context ENTRY ...) DERIVATION)` checks an open derivation.
+List the variable declarations in dependency order and supply the
+hypotheses they type. The result gives the checked sequent with its
+context. A witness with dependent binders closes its sort telescope and
+its proof over the same names.
+Use `(lemma NAME (context ENTRY ...) DERIVATION)` to retain an open proof.
+The interpreter checks the body once when it loads the judgments. A premise
+`(by NAME (arguments TERM ...) JUDGMENT)` applies that proof to its typed
+object arguments and asks for its hypotheses at those arguments. Evidence
+keeps the application and its ordered premise citations. Lemma bodies can
+use positive scoped calls and equality proofs from unconditional laws.
+Store reads, absence, and other effect-sensitive checks can be declared as
+hypotheses and established when the lemma is used.
+A proof parameter is written
+`(parameter NAME CAPTURES (context ENTRY ...) JUDGMENT)`. Its context
+declares the typed names and the hypotheses needed at an application.
+Write a hypothesis as `(given (FAMILY ARG ...))` using a declared family.
+`(with (NAME TERM ...) PREMISE ...)` supplies the proof parameter with
+its leading captured arguments. Call it with `by`, or ask for its
+conclusion and let the interpreter choose the remaining arguments among
+typed names in scope. An optional derivation after the conclusion supplies
+the parameter with a checked body.
+A derivation can carry its checked open proofs as
+`(with-lemmas DECLARATION ... DERIVATION)` inside `read-judgment` or
+`read-sequent`. Each declaration supplies a `lemma` or `parameter` body.
+The checker verifies each body in its declared context and checks the
+object and hypothesis arguments at each application.
+`(read-judgment DERIVATION (instances))` also reports each ordinary rule
+instance after the whole derivation checks. An instance gives the one-based
+proof position, the zero-based rule position, and the resolved local
+bindings in scope at that inference.
+With `(instances scopes)`, replay also reports each citation's parent,
+premise position, and child. The `openings` field gives that premise's
+lexical names in binder order. The `changes` field gives the instantiated
+`with` hypotheses and `reset` operations in scope order.
+With `(instances scopes computations)`, replay also returns each checked
+computation's closed proof and the names it abstracts, in binder order.
+Add `citations` after `computations` for shared computation readings.
+With `(instances scopes computations definitions)`, replay includes a
+`(definitions (definition INDEX INSTANCES PREMISES COMPUTATIONS) ...)`
+observation. `INDEX` is the body's zero-based declaration position. The
+three fields describe that body in its own typed context, once for all of
+its applications. The observations are returned after the root checks.
+A computed node may give a closed proof or a witness relative to its
+sequent. A relative witness can share its premises using the same native
+applications. In this form, `@N` refers to a name from the sequent's
+operands. The checker closes the witness at their inferred sorts and
+replays it.
 An `admit` rule can check premises against
 the entry store and publish a conclusion through `(fire COMMAND INPUT ...)`.
 The command's checked takes and makes are published together in the native
@@ -1107,6 +1212,168 @@ transports its member index or ordered proofs by the same permutation.
 Vector premises keep their order. Replacements that change the shape of
 the carrier require a separate simulation of the source step.
 
+`lib/tcalc_gslt_theory_maps.metta` interprets an ordinary inference theory in
+another theory through well-typed term templates. Each template uses the
+formal names of its source operation.
+
+```lisp
+(gslt:check-transform-map ("arithmetic.module" "Doubling")
+    ("arithmetic.module" "Steps") LNil
+    (interpret (sorts ("Even" "Nat"))
+          (operators ("Zero" "\"Nil\"()") ("Twice" "\"Step\"(\"Step\"(x))"))
+          (judgments ("even" "nat")))
+    "")
+```
+
+For every source inference the observer opens its mapped formals and
+tries to derive the mapped conclusion from the mapped premises. The map
+returns the replayed derivations as `TheoryMapWitnesses`.
+Formation-indexed equations enter this procedure as guarded inferences.
+Their ordered premises include the formation of both operands at the
+same indices. Implicit dependencies of equation parameters become
+explicit applications to the authored binder spines. Exact proof
+premises have local proof families in the
+observer. At each use, the transported computation supplies the proof of
+that premise.
+`(gslt:transport-theory-proof MAP DERIVATION PROFILE)` replays a source
+derivation to recover its instances. It maps the terms, applies the
+schematic witnesses in proof order, and replays the resulting derivation
+in the target. Each schematic assumption has its own premise position.
+The position selects the cited proof even when two premises have equal
+images.
+
+`(gslt:instantiate-transform-image MAP RULE ARGS DERIVATION PARENTS PROFILE)`
+applies one ordinary witness using an explicit instance. `ARGS` lists the actual
+target terms in formal order. `PARENTS` lists the one-based proof positions
+in source premise order. The resulting derivation replays in the original
+target with its primitive inferences.
+
+Schematic premises under binders have proof functions as their images.
+The temporary observer checks an application by supplying the binder
+arguments and citing a proof of every local hypothesis. Whole-proof
+transport applies the mapped child proof to those arguments and
+hypothesis proofs. It reopens the child's binders in the receiving
+context and keeps the selected primitive inferences. A receiving
+argument can be a term or an in-scope name. For a named equality
+observation, transport carries its checked computation into the
+receiving sequent. One computation can still serve repeated citations.
+
+An unconditional declared equation can have a checked chain of target
+equations as its image. `(gslt:transport-theory-computation MAP CLAIM PROFILE)`
+replays the source equality and carries each selected occurrence through the
+operation templates. A template can copy the occurrence, erase it, or carry
+it under a binder. Each copy receives an instance of the same schematic
+proof. The resulting equality replays in the original receiving theory.
+This reading handles ordinary ordered ports and lexical scope.
+
+`gslt:check-transform-map` checks an unconditional source rewrite against
+a schematic `~>` proof. A guarded inference can cite that image as one
+proper step in the receiver.
+`(gslt:check-transform-path-map FROM TO LIBRARY INTERPRETATION PROFILE)`
+checks each unconditional source rewrite against a schematic
+`~>*` proof in the receiving theory. The endpoints `FROM` and `TO` are
+the same file and theory pairs used for inference maps.
+`(gslt:transport-theory-path MAP CLAIM PROFILE)` replays a source step or
+path and substitutes the checked images at its selected occurrences.
+A context can duplicate or erase a place. A duplicated place receives
+the image once at each copy. The receiving checker checks the composed
+path, including every intermediate sort and every contextual step.
+An origin-preserving theory route can then transport that same path
+through a later extension or renaming.
+
+A guarded equation or rewrite can map directly to a receiving declaration
+with the same typed schema and ordered premises after interpretation.
+`(tcalc:rule-classes PROGRAM)` reads the classes of declarations up to
+renaming of their local variables. Each occurrence keeps its written
+rule label in the proof. A guarded image carries the checked witness of
+each source premise to the corresponding receiving port. A raw step
+premise requires one receiving firing. A path interpretation can carry
+that premise to a receiving path premise if its declared scope and
+endpoints match. The exact ordered premise declarations determine which
+ports take each form. A collection occurrence is placed in the order of
+its mapped carrier after term substitution.
+
+Use `(gslt:transport-theory-path-in MAP CLAIM SOURCE-RELATIONS TARGET-RELATIONS PROFILE)`
+or `(gslt:transport-theory-computation-in MAP CLAIM SOURCE-RELATIONS TARGET-RELATIONS PROFILE)`
+when a claim depends on external relations. Each environment is a
+`(relations DECLARATION ...)` atom containing relation tables, collection
+membership providers or relations observed through a declared step.
+Each checker verifies its own relation evidence, including the selected
+member in its own carrier. A proof whose receiving premises lack evidence
+is refused. An image that identifies distinct set members needs an
+occurrence map for the resulting quotient.
+
+A guarded declaration can also map to a receiving derivation from its
+interpreted premises. The map opens the typed rule parameters, checks the
+image under those premises and keeps their citation positions. At each
+use, it instantiates the parameters and supplies the mapped premise
+proofs. The receiving theory checks the resulting closed computation.
+Each use of a premise keeps its position, including repeated uses.
+Repeated closed premise proofs can appear once as a native proof argument.
+This applies to both theory interpretations and origin-preserving stage
+transport.
+
+`lib/tcalc_gslt_stage_search.metta` searches a supplied diagram for a path
+between endpoints `(at STAGE SORT TERM)`. A stage is
+`(stage FILE THEORY)`, optionally followed by its `(relations ...)`
+inside the same atom. A probe supplies a common stage and two routes.
+An empty `(via)` is the identity at an endpoint's stage.
+
+```lisp
+(= (probes 0)
+   (some (probe (stage "example.module" "Middle")
+     (via (to (stage "example.module" "Middle") (extend "Grow")))
+     (via))))
+(gslt:search-transform-stages probes
+  (at (stage "example.module" "Initial") "Term" ("Begin"))
+  (at (stage "example.module" "Middle") "Term" ("End"))
+  LNil (rounds 0 3 1000))
+```
+
+`(extend NAME)` applies an authored theory to the actual preceding theory.
+An `(interpret (sorts ...) (operators ...) (judgments ...))` hop uses the
+checked path-map construction. Each hop checks its input and receiving
+presentations, then forms the mapped endpoint. A probe succeeds when both
+routes reach its named common stage and plain Transform checks a path
+between the two images.
+
+The producer returns `none` or `(some PROBE)` at each natural index.
+The search also accepts finitely many alternatives at one index.
+`(rounds FIRST LAST UNIT)` visits inclusive diagonals of probe index plus
+work level. Each native check at level `K` receives `UNIT * (K + 1)`
+work units. With the same endpoints and producer, `(not-yet NEXT)`
+can continue at diagonal `NEXT`. A successful result contains the probe
+index, work allowance, both original endpoints, both routes and the
+checked claim. Use `(gslt:check-transform-stage-path RECEIPT LIBRARY WORK)`
+to check the routes and replay the claim. A direct
+`(gslt:probe-transform-stage LEFT RIGHT PROBE LIBRARY WORK)` can report
+completion with no path at its named stage. Growing search still reports
+`not-yet` until it finds a witness.
+
+`lib/tcalc_gslt_growth.metta` supplies probes from authored growth. A stage
+selector can be an application such as `("Grow" ("AddFlag" "Early"))`.
+The module elaborator resolves it with the same parameter and scope checks
+as an application inside a module. In a route, `(grow FACTORY)` applies
+the factory to the preceding selector and derives the destination. It
+carries the stage's relation environment. `(grow FACTORY RELATIONS)`
+supplies the receiving environment explicitly.
+
+Use `(gslt:search-transform-sequence ADVANCE SEED LEFT RIGHT LIBRARY ROUNDS)`
+for a sequence. Its endpoints are `(at RANK SORT TERM)`. The function
+`(ADVANCE RANK STAGE)` supplies one hop or the atom `stay`. The search
+forms both routes from the adjacent hops. At probe index zero the common
+rank is the larger endpoint rank, and each later index advances one rank.
+
+Use `(gslt:search-transform-diagram ARROWS LEFT RIGHT LIBRARY ROUNDS)`
+for a diagram presented by an arrow listing. Here the endpoints use stage
+selectors as above. `(ARROWS INDEX)` returns `none` or
+`(some (arrow SOURCE HOP))`. The producer enumerates pairs of finite words
+of arrow indices. A word is usable where its arrows compose from the
+specified endpoint. A pair supplies a probe when their destinations
+coincide. With a filtered diagram whose arrows are generated by the
+listing, this is a cofinal supply. Both modes return the same checked
+path receipts and use the same search.
+
 `lib/tcalc_gslt.metta` also reads a GSLT through the clause scheme of MeTTapedia's uniform
 compiler (`GSLT/Compilation/Uniform`,
 `EquationRules.clausesOf` and `compile`, then `DemandTransformation.runRules`), in tcalc's own
@@ -1205,9 +1472,10 @@ instance of `s`'s theory and what `ReaderInterface` adds to it. A `let` binds on
 theories built over it share its declarations, while two applications are two instances; a join
 `A \/ B` identifies the entries of one origin, and refuses one origin declared two ways or one label
 naming two origins; an extension `T Blocks` adds blocks to a value. `Exports` declare a sort or rename
-it everywhere; `Replacements` re-spell a constructor, keeping its origin, every reference following,
-the arguments matched by parameter name or a binary operation's collected into a collection, and a
-re-spelling adds no law: a binary operation becomes a bag only when it commutes, a set only when it
+it. An indexed family head from the same declaration follows the sort's rename through constructor
+types, equations, and judgments. `Replacements` re-spell a constructor, keeping its origin and
+following references. They match arguments by parameter name or collect a binary operation's
+arguments into a collection. A binary operation becomes a bag only when it commutes, a set only when it
 is also idempotent, and a collection only when it is associative with a unit. An `import "F" as q`
 names the theories of the module file `F`, found beside the importing file or in a library directory,
 as `q.T`. The language read is the entry `theory T(ARGS)`, or the only theory, or the theory named;

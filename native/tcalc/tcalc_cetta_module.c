@@ -28,6 +28,7 @@
 #include "tcalc_cli.h"
 #include "tcalc_derivation.h"
 #include "tcalc_notation.h"
+#include "tcalc_records.h"
 #include "tcalc_syntax.h"
 #include "eval.h"
 #include "grounded.h"
@@ -148,6 +149,43 @@ static Atom *refusal(Arena *a, Atom *head, Atom **args, uint32_t nargs, const ch
     memcpy(trimmed, message, n + 1);
     while (n > 0 && trimmed[n - 1] == '\n') trimmed[--n] = 0;
     return atom_error(a, atom_expr(a, items, nargs + 1u), atom_string(a, trimmed));
+}
+
+/* Read the alpha classes assigned by ordinary rule admission. */
+static Atom *rule_classes(Arena *arena, Atom *input, char *error, size_t capacity) {
+    bool text_input = is_string(input);
+    if (!text_input && input->kind != ATOM_EXPR) {
+        snprintf(error, capacity, "rule-classes needs a program as forms or text");
+        return NULL;
+    }
+    size_t length = 0;
+    char *buffer = text_input ? NULL : lines_of(input, false, &length);
+    const char *text = text_input ? input->ground.sval : buffer;
+    if (text_input) length = strlen(text);
+    TcTerms *terms = text ? tc_terms_new() : NULL;
+    TcDeclarations declarations;
+    TcSyntaxError syntax = {0};
+    TcProgram *program = terms ? tc_read_program_for_rule_comparison(terms, text, length, &declarations, &syntax) : NULL;
+    free(buffer);
+    Atom *answer = NULL;
+    if (!program) {
+        snprintf(error, capacity, "%s", syntax.message[0] ? syntax.message : "out of memory");
+    } else {
+        ProgramView view = tc_program_view(program);
+        Atom **entries = arena_alloc(arena, (view.rules ? view.rules : 1) * sizeof(*entries));
+        for (size_t i = 0; i < view.rules; ++i) {
+            const TcStoredRule *rule = &view.rule[i];
+            Atom *entry[] = {atom_string(arena, view.name + rule->name), atom_int(arena, rule->same)};
+            entries[i] = atom_expr(arena, entry, 2);
+        }
+        Atom *result[] = {atom_symbol(arena, "RuleClasses"), atom_expr(arena, entries, (CettaExprLen)view.rules)};
+        answer = atom_expr(arena, result, 2);
+        free(declarations.region);
+        tc_judgments_free(declarations.judgments);
+    }
+    tc_program_free(program);
+    tc_terms_free(terms);
+    return answer;
 }
 
 /* Sort occurrences by the same order used to assemble a carrier. The
@@ -4508,6 +4546,7 @@ typedef enum {
     OP_STEP,
     OP_QUERY,
     OP_COLLECTION_ORDER,
+    OP_RULE_CLASSES,
     OP_SPACE_EVAL,
     OP_SPACE_PROGRAM,
     OP_SPACE_CACHE_STATS
@@ -4530,6 +4569,7 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     else if (strcmp(name, "step") == 0) op = OP_STEP, arity = 3;
     else if (strcmp(name, "query") == 0) op = OP_QUERY, arity = 3;
     else if (strcmp(name, "collection_order") == 0) op = OP_COLLECTION_ORDER, arity = 2;
+    else if (strcmp(name, "rule_classes") == 0) op = OP_RULE_CLASSES, arity = 1;
     else if (strcmp(name, "space_eval") == 0) op = OP_SPACE_EVAL, arity = 2;
     else if (strcmp(name, "space_program") == 0) op = OP_SPACE_PROGRAM, arity = 2;
     else if (strcmp(name, "space_cache_stats") == 0) op = OP_SPACE_CACHE_STATS, arity = 2;
@@ -4544,6 +4584,11 @@ bool cetta_tcalc_module_call(struct CettaLibraryContext *ctx, Space *space, Aren
     if (op == OP_COLLECTION_ORDER) {
         Atom *order = collection_order(a, args[0], args[1], message, sizeof message);
         *out = cetta_call_completed_value(order ? order : refusal(a, head, args, nargs, message));
+        return true;
+    }
+    if (op == OP_RULE_CLASSES) {
+        Atom *classes = rule_classes(a, args[0], message, sizeof message);
+        *out = cetta_call_completed_value(classes ? classes : refusal(a, head, args, nargs, message));
         return true;
     }
     if (op == OP_SPACE_EVAL || op == OP_SPACE_PROGRAM || op == OP_SPACE_CACHE_STATS) {

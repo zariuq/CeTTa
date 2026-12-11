@@ -554,7 +554,7 @@ typedef enum {
 
 typedef struct {
     TcTerm sort, source, target;   /* target zero observes checked successors when step is set */
-    bool step, readback;
+    bool step, readback, path;
     TcTerm witness;
     TcTerm target_sort;   /* zero means the input sort */
 } TcGoal;

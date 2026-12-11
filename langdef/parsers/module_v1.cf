@@ -85,8 +85,13 @@ BReplacements . Block ::= "Replacements" "{" [Replacement] "}" ;
 BEquations    . Block ::= "Equations" "{" [EquationRow] "}" ;
 BRewrites     . Block ::= "Rewrites" "{" [RewriteRow] "}" ;
 BInductives   . Block ::= "Inductives" "{" [InductiveFamily] "}" ;
+BOperations   . Block ::= Ident "{" [OperationRow] "}" ;
 BJudgments    . Block ::= "Judgments" "{" [JudgmentRow] "}" ;
 BInferences   . Block ::= "Inferences" "{" [InferenceRow] "}" ;
+BFormation    . Block ::= "Formation" "{" [FormationRow] "}" ;
+
+FConversion . FormationRow ::= Ident ":" Ident ";" ;
+terminator FormationRow "" ;
 
 IFamily . InductiveFamily ::= Ident "parameters" "(" [InductiveBinder] ")"
   "indices" "(" [InductiveBinder] ")" ":" InductiveTerm "{" [InductiveConstructor] "}" ;
@@ -101,6 +106,12 @@ ITName . InductiveTerm2 ::= Ident ;
 _ . InductiveTerm ::= InductiveTerm1 ;
 _ . InductiveTerm1 ::= InductiveTerm2 ;
 _ . InductiveTerm2 ::= "(" InductiveTerm ")" ;
+
+ORow . OperationRow ::= Ident "(" [OperationParam] ")" ":" InductiveTerm ";" ;
+terminator OperationRow "" ;
+OPSimple . OperationParam ::= InductiveBinder ;
+OPLocals . OperationParam ::= Ident ":" "[" [InductiveBinder] "]" InductiveTerm ;
+separator OperationParam "," ;
 
 SRow . SortRow ::= Ident ";" ;
 SCarrier . SortRow ::= Ident "=" Ident ";" ;
@@ -210,10 +221,14 @@ JInputs . JudgmentRow ::= Ident "(" [TypeExpr] ")" ";" ;
 JOutputs . JudgmentRow ::= Ident "(" [TypeExpr] ")" "->" "(" [TypeExpr] ")" ";" ;
 JStep . JudgmentRow ::= Ident "(" [TypeExpr] ")" "~>" "(" [TypeExpr] ")" ";" ;
 JEquation . JudgmentRow ::= Ident "(" [TypeExpr] ")" "==" "(" [TypeExpr] ")" ";" ;
+JTelescope . JudgmentRow ::= Ident "[" [OperationParam] "]" ";" ;
+JTelescopeOutputs . JudgmentRow ::= Ident "[" [OperationParam] "]" "->" "[" [OperationParam] "]" ";" ;
 terminator JudgmentRow "" ;
 
 IConclusion . InferenceRow ::= Ident "." [Binding] "|-" JudgmentCall ";" ;
 IConditional . InferenceRow ::= Ident "." [Binding] "|" [JudgmentPremise] "|-" JudgmentCall ";" ;
+ITelescopeConclusion . InferenceRow ::= Ident "[" [OperationParam] "]" "|-" JudgmentCall ";" ;
+ITelescopeConditional . InferenceRow ::= Ident "[" [OperationParam] "]" "|" [JudgmentPremise] "|-" JudgmentCall ";" ;
 terminator InferenceRow "" ;
 JApply . JudgmentCall ::= Ident "(" [CallArg] ")" ;
 JPCall . JudgmentPremise ::= JudgmentCall ;
@@ -222,11 +237,16 @@ JPWith . JudgmentPremise ::= Ident JudgmentCall "in" "{" [JudgmentPremise] "}" ;
 JPEquation . JudgmentPremise ::= "[" TypeExpr "]" Pattern "==" Pattern ;
 JPStep . JudgmentPremise ::= "[" TypeExpr "]" Pattern "~>" Pattern ;
 JPStepBetween . JudgmentPremise ::= "[" TypeExpr "," TypeExpr "]" Pattern "~>" Pattern ;
+JPPath . JudgmentPremise ::= "[" TypeExpr "]" Pattern "~>*" Pattern ;
+JPPathBetween . JudgmentPremise ::= "[" TypeExpr "," TypeExpr "]" Pattern "~>*" Pattern ;
 separator nonempty JudgmentPremise "," ;
 
 PrFresh . Premise ::= Ident "#" Pattern ;
 PrStep  . Premise ::= Pattern "~>" Pattern ;
+PrPath  . Premise ::= Pattern "~>*" Pattern ;
 PrScopedStep . Premise ::= "scopedStep" "(" "[" [TypeExpr] "]" "," TypeExpr "," Pattern "," Pattern ")" ;
+PrScopedPath . Premise ::= "scopedPath" "(" "[" [TypeExpr] "]" "," TypeExpr "," Pattern "," Pattern ")" ;
+PrScopedPathBetween . Premise ::= "scopedPath" "(" "[" [TypeExpr] "]" "," "[" TypeExpr "," TypeExpr "]" "," Pattern "," Pattern ")" ;
 PrQuery . Premise ::= String "(" [CallArg] ")" ;
 PrNamedQuery . Premise ::= Ident "(" [CallArg] ")" ;
 PrForAll . Premise ::= "forAll" "(" Ident "," Ident "," Premise ")" ;

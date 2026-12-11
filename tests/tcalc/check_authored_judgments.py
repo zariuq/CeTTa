@@ -58,7 +58,7 @@ def main():
         assert len(rules) == count, (theory, rules)
     standard = programs["Standard"]
     assert '(mode typing (in $p0) (out $p1) (sorts "Expr" "Expr"))' in standard
-    assert '(fresh $x (with (typing $x $A) (typing (@apply $b $x) (@apply $B $x))' in standard
+    assert '(fresh ($x "Expr") (with (typing $x $A) (typing (@apply $b $x) (@apply $B $x))' in standard
     assert '(x. (@apply $B x))' in standard
 
     nat = '("Const" ("Nat"))'

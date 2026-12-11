@@ -74,6 +74,8 @@ typedef struct {
     TcJudgments *judgments;
     TcGoal goal;
     TcTerm proof_claim;
+    TcTerm proof_assumptions;
+    bool check_proof, shared_proof_reading;
 } TcDeclarations;
 
 typedef struct {
@@ -85,6 +87,10 @@ typedef struct {
  * runs out (error->line is then 0). */
 TcProgram *tc_read_program(TcTerms *terms, const char *text, size_t length,
                            TcDeclarations *declarations, TcSyntaxError *error);
+/* Compare declarations in one term arena, using alpha-normalized locals
+ * for each contextual rule while retaining each occurrence and its label. */
+TcProgram *tc_read_program_for_rule_comparison(TcTerms *terms, const char *text, size_t length,
+                                               TcDeclarations *declarations, TcSyntaxError *error);
 void tc_judgments_free(TcJudgments *judgments);
 int tc_judgments_run(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how, FILE *out, FILE *err);
 int tc_judgments_run_on(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how,

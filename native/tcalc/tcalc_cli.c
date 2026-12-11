@@ -473,18 +473,21 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
     bool successors = goal.step && !goal.target;
     bool canonical = !goal.step && !goal.target && !run->d.proof_claim;
     bool checking = goal.witness || run->d.proof_claim;
+    ProgramView program = tc_program_view(run->program);
+    program.proof_assumptions = run->d.proof_assumptions;
     TcDecision status;
     if (run->d.proof_claim) {
-        ProgramView program = tc_program_view(run->program);
         TcTerm reading;
-        status = tc_check_proof_claim(run->terms, &program, &run->how, run->d.proof_claim, &remaining, &reading);
-        if (status == TC_DECIDED_ADMITTED) {
-            fputs("(proof-reading ", out);
+        status = tc_check_proof_claim(run->terms, &program, &run->how, run->d.proof_claim,
+                                      &remaining, run->d.check_proof ? NULL : &reading,
+                                      run->d.shared_proof_reading);
+        if (status == TC_DECIDED_ADMITTED && !run->d.check_proof) {
+            fputs(program.proof_assumptions ? "(conditional-proof-reading " : "(proof-reading ", out);
             tc_print(run->terms, reading, out);
             fputs(")\n", out);
             if (ferror(out)) status = TC_DECIDED_HOST_ERROR;
         }
-    } else status = tc_prove(run->program, &run->how, goal, &remaining, out);
+    } else status = tc_prove_in_view(run->terms, &program, &run->how, goal, &remaining, out);
     const char *answer;
     switch (status) {
     case TC_DECIDED_ADMITTED: answer = successors ? "complete" : canonical || checking ? "checked" : "proved"; break;
@@ -494,7 +497,9 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
         fputs(status == TC_DECIDED_NO_MEMORY ? "error: out of memory\n" : "error: the proof search failed\n", err);
         return 1;
     }
-    fprintf(out, "(%s %s (work %" PRIu64 "))\n", successors ? "successors" : canonical ? "canonical" : "proof",
+    const char *observation = program.proof_assumptions ? "conditional-proof" :
+                              successors ? "successors" : canonical ? "canonical" : "proof";
+    fprintf(out, "(%s %s (work %" PRIu64 "))\n", observation,
             answer, run->how.budget - remaining);
     return ferror(out) ? 1 : 0;
 }

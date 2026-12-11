@@ -91,6 +91,7 @@ typedef struct {
     bool contextual;
     bool equations;
     const TcTerm *relation; size_t relations;
+    TcTerm proof_assumptions;  /* local premises of the current open proof */
 } ProgramView;
 
 ProgramView tc_program_view(const TcProgram *program);

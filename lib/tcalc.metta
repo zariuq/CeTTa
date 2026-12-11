@@ -43,6 +43,12 @@
 (= (tcalc:collection-order $members $open)
    (function (chain (eval (__cetta_lib_tcalc_collection_order $members $open)) $order (return $order))))
 
+; Each typed rule occurrence and its alpha class in the admitted program.
+(: tcalc:rule-classes (-> Atom Atom))
+(: __cetta_lib_tcalc_rule_classes (-> Atom Atom))
+(= (tcalc:rule-classes $program)
+   (function (chain (eval (__cetta_lib_tcalc_rule_classes $program)) $classes (return $classes))))
+
 ; Evaluate CALL in SPACE through demand-driven tcalc rules guarded by per-head
 ; version counters, preserving exact MeTTa answer multiplicities and returning
 ; each answer directly. Undefined heads stay data and definitions outside the

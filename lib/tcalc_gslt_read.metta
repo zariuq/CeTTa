@@ -275,10 +275,17 @@
      (case $l
        (("PrFresh" (fresh (gslt:token (gslt:child $atom 0)) (gslt:pattern LNil (gslt:child $atom 1))))
         ("PrStep" (step (gslt:pattern LNil (gslt:child $atom 0)) (gslt:pattern LNil (gslt:child $atom 1))))
+        ("PrPath" (path (gslt:pattern LNil (gslt:child $atom 0)) (gslt:pattern LNil (gslt:child $atom 1))))
         ("PrScopedStep" (scoped (gslt:scope-types (gslt:items (gslt:child $atom 0)))
                                (gslt:type (gslt:child $atom 1))
                                (gslt:pattern LNil (gslt:child $atom 2))
                                (gslt:pattern LNil (gslt:child $atom 3))))
+        ("PrScopedPath" (let $type (gslt:type (gslt:child $atom 1))
+                          (scoped-path (gslt:scope-types (gslt:items (gslt:child $atom 0))) $type $type
+                            (gslt:pattern LNil (gslt:child $atom 2)) (gslt:pattern LNil (gslt:child $atom 3)))))
+        ("PrScopedPathBetween" (scoped-path (gslt:scope-types (gslt:items (gslt:child $atom 0)))
+                                (gslt:type (gslt:child $atom 1)) (gslt:type (gslt:child $atom 2))
+                                (gslt:pattern LNil (gslt:child $atom 3)) (gslt:pattern LNil (gslt:child $atom 4))))
         ("PrQuery" (query (gslt:token (gslt:child $atom 0)) (gslt:call-arguments LNil (gslt:items (gslt:child $atom 1)))))
         ("PrNamedQuery" (query (gslt:token (gslt:child $atom 0)) (gslt:call-arguments LNil (gslt:items (gslt:child $atom 1)))))
         ("PrForAll" (allof (gslt:token (gslt:child $atom 0)) (gslt:token (gslt:child $atom 1)) (gslt:premise (gslt:child $atom 2))))
@@ -356,8 +363,11 @@
    (case $pr
      (((fresh $x $t) (fresh $x (gslt:resolve $ls $bound $t)))
       ((step $s $t) (step (gslt:resolve $ls $bound $s) (gslt:resolve $ls $bound $t)))
+      ((path $s $t) (path (gslt:resolve $ls $bound $s) (gslt:resolve $ls $bound $t)))
       ((scoped $sorts $sort $s $t)
        (scoped $sorts $sort (gslt:resolve $ls $bound $s) (gslt:resolve $ls $bound $t)))
+      ((scoped-path $sorts $from $to $s $t)
+       (scoped-path $sorts $from $to (gslt:resolve $ls $bound $s) (gslt:resolve $ls $bound $t)))
       ((query $r $args) (query $r (gslt:resolve-list $ls $bound $args)))
       ((allof $c $x $body) (allof $c $x (gslt:resolve-premise $ls (LCons $x $bound) $body)))
       ($other $other))))
@@ -405,23 +415,103 @@
       ($other $other))))
 (= (gslt:unwrap-list $terms LNil) LNil)
 (= (gslt:unwrap-list $terms (LCons $p $ps)) (LCons (gslt:unwrap $terms $p) (gslt:unwrap-list $terms $ps)))
-; every application of an abstraction as the substitution it denotes, innermost first
-; (CoreReduction.explicitSubst): ^x.b applied to a is [a/#0]b, a substitution [q/#0]f applied to a
-; is [q/#0]s when f applied to a lifted over its binder is s; an application of anything else
-; stays an application of $eval
-(= (gslt:lift-pattern $cut $k $p)
+; Scope changes use a single traversal. A product binds in its result,
+; and an explicit substitution binds in its body.
+(= (gslt:edit-index $edit $depth $i)
+   (case $edit
+     (((CheckNotation $formals $items)
+       (if (and (>= $i 0) (< $i $depth)) (bvar $i) (gslt:bad "a notation index is outside its binder" $i)))
+      ($other (if (< $i $depth) (bvar $i)
+       (case $edit
+         (((ShiftIndices $k) (bvar (+ $i $k)))
+          ((SubstituteIndex $value)
+           (if (== $i $depth) (gslt:lift-pattern 0 $depth $value) (bvar (- $i 1))))
+          ((SubstituteScope $arguments)
+           (case (gslt:nth $arguments (- $i $depth))
+             (((some $argument) (gslt:lift-pattern 0 $depth $argument))
+              (none (bvar (- $i (gslt:length $arguments)))))))
+          ($operation (bvar $i)))))))))
+(= (gslt:edit-name $edit $depth $name)
+   (case $edit
+     (((InstantiateFormals $names $args)
+       (case (gslt:lookup-arg $name $names $args)
+         (((some $value) (gslt:lift-pattern 0 $depth $value)) (none (fvar $name)))))
+      ((CheckNotation $formals $items)
+       (if (gslt:member $name $formals) (fvar $name) (gslt:bad "a notation name needs a formal" $name)))
+      ($other (fvar $name)))))
+(= (gslt:edit-sort-name $edit $sort)
+   (case $edit
+     (((RenameSort $old $new $family) (if (== $sort $old) $new $sort))
+      ((Interpretation $sorts $ops $judgments) (gslt:get-or (gslt:lookup-type $sorts $sort) $sort))
+      ($other $sort))))
+(= (gslt:edit-application $edit $label $arguments)
+   (case $edit
+     (((ReplaceHead $old $new $mapping)
+       (if (== $old $label) (apply $new (gslt:map-arguments $mapping $arguments)) (apply $label $arguments)))
+      ((RenameSort $old $new $family)
+       (apply (if (== $family none) $label (gslt:rename-name $old $new $label)) $arguments))
+      ((Interpretation $sorts $ops $judgments) (gslt:expand-notation $ops $label $arguments))
+      ((ReadNotation $definitions) (gslt:expand-notation $definitions $label $arguments))
+      ((CheckNotation $formals $items)
+       (if (or (== $label "$eval") (gslt:has-label $items (lbl term $label)))
+           (apply $label $arguments)
+           (gslt:bad "a notation head needs a declaration or an earlier notation" $label)))
+      ($other (apply $label $arguments)))))
+(= (gslt:edit-pattern $edit $depth $p)
    (case $p
-     (((bvar $i) (if (>= $i $cut) (bvar (+ $i $k)) (bvar $i)))
-      ((apply $l $args) (apply $l (gslt:lift-pattern-list $cut $k $args)))
-      ((lambda $o $b) (lambda $o (gslt:lift-pattern (+ $cut 1) $k $b)))
-      ((mlambda $n $ns $b) (mlambda $n $ns (gslt:lift-pattern (+ $cut $n) $k $b)))
-      ((subst $b $v) (subst (gslt:lift-pattern (+ $cut 1) $k $b) (gslt:lift-pattern $cut $k $v)))
-      ((coll $kind $elems $rest) (coll $kind (gslt:lift-pattern-list $cut $k $elems) $rest))
-      ($other $other))))
-(= (gslt:lift-pattern-list $cut $k LNil) LNil)
-(= (gslt:lift-pattern-list $cut $k (LCons $p $ps)) (LCons (gslt:lift-pattern $cut $k $p) (gslt:lift-pattern-list $cut $k $ps)))
+     (((bvar $i) (gslt:edit-index $edit $depth $i))
+      ((fvar $name) (gslt:edit-name $edit $depth $name))
+      ((apply $l $args) (gslt:edit-application $edit $l (gslt:edit-patterns $edit $depth $args)))
+      ((lambda $o $b) (lambda $o (gslt:edit-pattern $edit (+ $depth 1) $b)))
+      ((mlambda $n $ns $b) (mlambda $n $ns (gslt:edit-pattern $edit (+ $depth $n) $b)))
+      ((subst $b $v) (subst (gslt:edit-pattern $edit (+ $depth 1) $b) (gslt:edit-pattern $edit $depth $v)))
+      ((sort-arrow $domain $result)
+       (sort-arrow (gslt:edit-pattern $edit $depth $domain) (gslt:edit-pattern $edit $depth $result)))
+      ((sort-pi $name $domain $result)
+       (sort-pi $name (gslt:edit-pattern $edit $depth $domain) (gslt:edit-pattern $edit (+ $depth 1) $result)))
+      ((coll $kind $elems $rest)
+       (case $edit
+         (((CheckNotation $formals $items)
+           (if (== $rest none) (coll $kind (gslt:edit-patterns $edit $depth $elems) $rest)
+               (gslt:bad "a notation body uses terms for collection members" $rest)))
+          ($other (coll $kind (gslt:edit-patterns $edit $depth $elems) $rest)))))
+      ($other (gslt:edit-sort-name $edit $other)))))
+(= (gslt:edit-patterns $edit $depth LNil) LNil)
+(= (gslt:edit-patterns $edit $depth (LCons $p $ps))
+   (LCons (gslt:edit-pattern $edit $depth $p) (gslt:edit-patterns $edit $depth $ps)))
+(= (gslt:lift-pattern $cut $k $p)
+   (if (== $k 0) $p (gslt:edit-pattern (ShiftIndices $k) $cut $p)))
+(= (gslt:edit-type $edit $depth (tbase $sort))
+   (gslt:indexed-type (gslt:pattern-sort (gslt:edit-pattern $edit $depth $sort))))
+(= (gslt:edit-type $edit $depth (tarrow $domain $result))
+   (tarrow (gslt:edit-type $edit $depth $domain) (gslt:edit-type $edit $depth $result)))
+(= (gslt:edit-type $edit $depth (tpi $name $domain $result))
+   (tpi $name (gslt:edit-type $edit $depth $domain) (gslt:edit-type $edit (+ $depth 1) $result)))
+(= (gslt:edit-type $edit $depth (tcoll $kind $element)) (tcoll $kind (gslt:edit-type $edit $depth $element)))
+(= (gslt:edit-type $edit $depth (tmulti $type)) (tmulti (gslt:edit-type $edit $depth $type)))
+(= (gslt:lift-type $cut $k $type) (gslt:edit-type (ShiftIndices $k) $cut $type))
+(= (gslt:open-type $type $value) (gslt:edit-type (SubstituteIndex $value) 0 $type))
+(= (gslt:instantiate-type $type $arguments) (gslt:edit-type (SubstituteScope $arguments) 0 $type))
+; Stored binder names are print hints. Compare their scoped domains and
+; codomains using the bound indices of the type.
+(= (gslt:same-type $a $b)
+   (if (== $a $b) True
+       (case (Pair $a $b)
+         (((Pair (tpi $name $domain $codomain) (tpi $other $before $after))
+           (and (gslt:same-type $domain $before) (gslt:same-type $codomain $after)))
+          ((Pair (tarrow $domain $codomain) (tarrow $before $after))
+           (and (gslt:same-type $domain $before) (gslt:same-type $codomain $after)))
+          ((Pair (tcoll $kind $left) (tcoll $kind $right)) (gslt:same-type $left $right))
+          ((Pair (tmulti $left) (tmulti $right)) (gslt:same-type $left $right))
+          ((Pair (tbase $left) (tbase $right)) (== (gslt:erase $left) (gslt:erase $right)))
+          ($other False)))))
+(= (gslt:bound-type $bound $index)
+   (case (gslt:nth $bound $index)
+     (((some $type) (some (gslt:lift-type 0 (+ $index 1) $type)))
+      (none none))))
 (= (gslt:drop-first LNil) LNil)
 (= (gslt:drop-first (LCons $x $xs)) $xs)
+; A syntactic lambda application denotes the corresponding explicit substitution.
 (= (gslt:application-subst $f $a)
    (case $f
      (((lambda $o $body) (some (subst $body $a)))
@@ -430,14 +520,19 @@
            (if (> $k 1) (some (subst (mlambda (- $k 1) (gslt:drop-first $ns) $body) $a)) none)))
       ((subst $fn $r) (case (gslt:application-subst $fn (gslt:lift-pattern 0 1 $a)) (((some $s) (some (subst $s $r))) (none none))))
       ($other none))))
+(= (gslt:explicit-application $function LNil) $function)
+(= (gslt:explicit-application $function (LCons $argument $rest))
+   (case (gslt:application-subst $function $argument)
+     (((some $body) (gslt:explicit-application $body $rest))
+      (none (apply "$eval" (LCons $function (LCons $argument $rest)))))))
 (= (gslt:explicit-subst $p)
    (case $p
      (((apply $label $args)
        (let $inner (gslt:explicit-subst-list $args)
          (if (== $label "$eval")
              (case $inner
-               (((LCons $f (LCons $a LNil)) (gslt:get-or (gslt:application-subst $f $a) (apply $label $inner)))
-                ($o (apply $label $inner))))
+               (((LCons $function $operands) (gslt:explicit-application $function $operands))
+                (LNil (apply $label $inner))))
              (apply $label $inner))))
       ((lambda $o $b) (lambda $o (gslt:explicit-subst $b)))
       ((mlambda $k $ns $b) (mlambda $k $ns (gslt:explicit-subst $b)))
@@ -459,7 +554,11 @@
          (((some ($k2 $e)) (coll $k2 (gslt:rekind-list $terms (some $e) $elems) $rest))
           (none (coll $k (gslt:rekind-list $terms none $elems) $rest)))))
       ($other $other))))
-(= (gslt:codomain $expected) (case $expected (((some (tarrow $d $c)) (some $c)) ($other none))))
+(= (gslt:codomain $expected)
+   (case $expected
+     (((some (tarrow $d $c)) (some (gslt:lift-type 0 1 $c)))
+      ((some (tpi $name $d $c)) (some $c))
+      ($other none))))
 (= (gslt:rekind-list $terms $e LNil) LNil)
 (= (gslt:rekind-list $terms $e (LCons $p $ps)) (LCons (gslt:rekind $terms $e $p) (gslt:rekind-list $terms $e $ps)))
 ; arguments at their parameters' sorts, those beyond the parameters at no sort
@@ -472,6 +571,7 @@
    (case $p
      (((psimple $n $t) (some $t))
       ((pabs $o $n (tarrow $d $c)) (some (tarrow $d $c)))
+      ((pabs $o $n (tpi $name $d $c)) (some (tpi $name $d $c)))
       ((pabs $o $n (tbase $b)) (some (tarrow (tbase $b) (tbase $b))))
       ((pmulti $ns $n (tarrow (tmulti $d) $c)) (some (tarrow (tmulti $d) $c)))
       ((pmulti $ns $n (tbase $b)) (some (tarrow (tmulti (tbase $b)) (tbase $b))))
@@ -487,6 +587,7 @@
    (case $t
      (((tarrow (tmulti $x) $c) 0)
       ((tarrow $d $c) (+ 1 (gslt:telescope-depth $c)))
+      ((tpi $name $d $c) (+ 1 (gslt:telescope-depth $c)))
       ($other 0))))
 (= (gslt:slot-depth $param)
    (case $param
@@ -550,9 +651,13 @@
    (case $pr
      (((fresh $n $t) (fresh $n (gslt:eta $terms $x 0 $t)))
       ((step $s $t) (step (gslt:eta $terms $x 0 $s) (gslt:eta $terms $x 0 $t)))
+      ((path $s $t) (path (gslt:eta $terms $x 0 $s) (gslt:eta $terms $x 0 $t)))
       ((scoped $bs $ty $s $t)
        (let $depth (gslt:length $bs)
          (scoped $bs $ty (gslt:eta $terms $x $depth $s) (gslt:eta $terms $x $depth $t))))
+      ((scoped-path $bs $from $to $s $t)
+       (let $depth (gslt:length $bs)
+         (scoped-path $bs $from $to (gslt:eta $terms $x $depth $s) (gslt:eta $terms $x $depth $t))))
       ((query $r $args) (query $r (gslt:eta-list $terms $x $args)))
       ((allof $c $n $body) (allof $c $n (gslt:eta-premise $terms $x $body)))
       ($other $other))))
@@ -579,7 +684,10 @@
    (case $pr
      (((fresh $x $t) (fresh $x (gslt:apply-step $step $terms $t)))
       ((step $s $t) (step (gslt:apply-step $step $terms $s) (gslt:apply-step $step $terms $t)))
+      ((path $s $t) (path (gslt:apply-step $step $terms $s) (gslt:apply-step $step $terms $t)))
       ((scoped $bs $ty $s $t) (scoped $bs $ty (gslt:apply-step $step $terms $s) (gslt:apply-step $step $terms $t)))
+      ((scoped-path $bs $from $to $s $t)
+       (scoped-path $bs $from $to (gslt:apply-step $step $terms $s) (gslt:apply-step $step $terms $t)))
       ((query $r $args) (query $r (gslt:step-list $step $terms $args)))
       ((allof $c $x $body) (allof $c $x (gslt:step-premise $step $terms $body)))
       ($other $other))))
@@ -622,8 +730,10 @@
 ; ---- sorts used and not declared ----
 (= (gslt:base-sorts $t)
    (case $t
-     (((tbase $n) (case $n (((apply $f $args) (LCons $f LNil)) ((fvar $x) LNil) ($name (LCons $n LNil)))))
+     (((tbase $n) (case $n (((apply $f $args) (LCons $f LNil)) ((fvar $x) LNil) ((bvar $j) LNil)
+                             ($name (LCons $n LNil)))))
       ((tarrow $d $c) (gslt:append (gslt:base-sorts $d) (gslt:base-sorts $c)))
+      ((tpi $name $d $c) (gslt:append (gslt:base-sorts $d) (gslt:base-sorts $c)))
       ((tmulti $b) (gslt:base-sorts $b))
       ((tcoll $k $e) (gslt:base-sorts $e)))))
 (= (gslt:param-type $p) (case $p (((psimple $n $t) $t) ((pabs $o $n $t) $t) ((pmulti $o $n $t) $t))))
@@ -677,14 +787,7 @@
 (= (gslt:lookup-arg $x LNil $args) none)
 (= (gslt:lookup-arg $x (LCons $n $ns) LNil) none)
 (= (gslt:lookup-arg $x (LCons $n $ns) (LCons $a $as)) (if (== $x $n) (some $a) (gslt:lookup-arg $x $ns $as)))
-(= (gslt:instantiate-data $names $args $p)
-   (case $p
-     (((fvar $x) (case (gslt:lookup-arg $x $names $args) (((some $a) $a) (none $p))))
-      ((apply $l $ps) (apply $l (gslt:instantiate-data-list $names $args $ps)))
-      ($leaf $p))))
-(= (gslt:instantiate-data-list $names $args LNil) LNil)
-(= (gslt:instantiate-data-list $names $args (LCons $p $ps))
-   (LCons (gslt:instantiate-data $names $args $p) (gslt:instantiate-data-list $names $args $ps)))
+(= (gslt:instantiate-data $names $args $p) (gslt:edit-pattern (InstantiateFormals $names $args) 0 $p))
 ; a sort of a telescope at the arguments: a name, an applied family, or a variable's value
 (= (gslt:instantiate-sort $names $args $s)
    (if (== (get-metatype $s) Expression) (gslt:pattern-sort (gslt:instantiate-data $names $args $s)) $s))
@@ -697,7 +800,8 @@
 (= (gslt:categories-at $label $args LNil) LNil)
 (= (gslt:categories-at $label $args (LCons (grule $l $c $p $a $r) $rs))
    (if (== $l $label)
-       (LCons (case $a (((indexed $ns $ts $res) (tbase (gslt:instantiate-sort $ns $args $res))) ($plain (tbase $c))))
+       (LCons (case $a (((indexed $ns $ts $res) (gslt:indexed-type (gslt:instantiate-sort $ns $args $res)))
+                        ($plain (tbase $c))))
          (gslt:categories-at $label $args $rs))
        (gslt:categories-at $label $args $rs)))
 ; an operation's arguments, in a language of indexed families: a label no constructor declares has
@@ -736,7 +840,10 @@
          (((some $rule) (gslt:argument-occurrences $terms $bound $args (gslt:occurrence-params $rule $args)))
           (none (if (gslt:has-indexed $terms) (gslt:operand-occurrences $terms $bound $args) LNil)))))
       ((lambda $o $body)
-       (case $expected (((tarrow $d $c) (gslt:occurrences $terms (LCons $d $bound) $c $body)) ($x LNil))))
+       (case $expected
+         (((tarrow $d $c) (gslt:occurrences $terms (LCons $d $bound) $c $body))
+          ((tpi $name $d $c) (gslt:occurrences $terms (LCons $d $bound) $c $body))
+          ($x LNil))))
       ((mlambda $k $ns $body)
        (case $expected (((tarrow (tmulti $d) $c) (gslt:occurrences $terms (gslt:replicate $k $d $bound) $c $body)) ($x LNil))))
       ((coll $kind $elems $rest)
@@ -761,6 +868,8 @@
      (((fresh $x $t) (gslt:pattern-names $t))
       ((step $s $t) (gslt:append (gslt:pattern-names $s) (gslt:pattern-names $t)))
       ((scoped $bs $ty $s $t) (gslt:append (gslt:pattern-names $s) (gslt:pattern-names $t)))
+      ((path $s $t) (gslt:append (gslt:pattern-names $s) (gslt:pattern-names $t)))
+      ((scoped-path $bs $from $to $s $t) (gslt:append (gslt:pattern-names $s) (gslt:pattern-names $t)))
       ((query $r $args) (gslt:pattern-names-list $args))
       ((allof $c $x $body) (LCons $c (gslt:drop-name $x (gslt:premise-typed-variables $body))))
       ($other LNil))))
@@ -856,8 +965,11 @@
    (case $pr
      (((fresh $x $t) (gslt:known-endpoint-readings $terms $ctx $t))
       ((step $s $t) (gslt:step-readings $mode $terms $ctx $s $t))
+      ((path $s $t) (gslt:step-readings directional $terms $ctx $s $t))
       ((scoped $bs $ty $s $t)
        (LCons (Ok (gslt:append (gslt:occurrences $terms $bs $ty $s) (gslt:occurrences $terms $bs $ty $t))) LNil))
+      ((scoped-path $bs $from $to $s $t)
+       (LCons (Ok (gslt:append (gslt:occurrences $terms $bs $from $s) (gslt:occurrences $terms $bs $to $t))) LNil))
       ((query $r $args) (gslt:argument-readings $terms $rs $ctx $r (gslt:length $args) 0 $args))
       ((allof $c $x $body)
        (case (gslt:lookup-type $ctx $c)
@@ -1167,8 +1279,29 @@
    (case (fs:try-canonical-path $path) (((FS:CanonicalPath $p) (some $p)) ($fault none))))
 (= (gslt:theory-entries LNil) LNil)
 (= (gslt:theory-entries (LCons (gtheory $n $ps $b) $ts)) (LCons $n (gslt:theory-entries $ts)))
-; the entry a module is read at: its entry, or THEORY applied to no arguments, or its only theory
-(= (gslt:entry-of (gmodule $imports $name $theories $entry) $theory)
+; Theory selection can name a theory or apply it to other selected theories.
+; Both spellings elaborate through the module's ordinary application rule.
+(= (gslt:entry-arguments $module LNil) (Ok LNil))
+(= (gslt:entry-arguments $module (LCons $selector $rest))
+   (case (gslt:entry-of $module $selector)
+     (((gentry $name $arguments)
+       (case (gslt:entry-arguments $module $rest)
+         (((Ok $more) (Ok (LCons (eapply $name $arguments) $more))) ($bad $bad))))
+      ($bad $bad))))
+
+(= (gslt:entry-of $module $theory)
+   (if (== (get-metatype $theory) Expression)
+       (if (== $theory ()) (gslt:bad "a theory application needs a name" $theory)
+           (let ($name $arguments) (decons-atom $theory)
+             (if (and (== (get-type $name) String) (not (== $name "")))
+                 (case (gslt:entry-arguments $module (gslt:tuple-list $arguments))
+                   (((Ok $args) (gentry (gslt:tuple-list (str:split "." $name)) $args))
+                    ($bad $bad)))
+                 (gslt:bad "a theory application needs a name" $theory))))
+       (if (== (get-type $theory) String) (gslt:named-entry $module $theory)
+           (gslt:bad "expected a theory name or application" $theory))))
+
+(= (gslt:named-entry (gmodule $imports $name $theories $entry) $theory)
    (if (== $theory "")
        (case $entry
          (((gentry $path $args) (gentry $path $args))
@@ -1189,8 +1322,8 @@
           ($bad $bad))))
       ($bad $bad))))
 
-; The language of a .module file's entry theory (THEORY ""), or of the theory named THEORY applied
-; to no arguments, its imports found beside it or in the directories of LIBRARY:
+; The language of a .module file's selected theory. Imports are found beside
+; the file or in the directories of LIBRARY.
 ; (gslt:language LANGUAGE) or (gslt:refused REASON DETAIL).
 (= (gslt:check-presentation by-kind $language) (gslt:check $language))
 ; The sort-indexed reading checks each schema at the chosen formation.

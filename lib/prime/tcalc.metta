@@ -11,6 +11,8 @@
 (= (tcalc:query $program $profile $pattern) (function (case (__cetta_lib_tcalc_query $program $profile $pattern) (($result (return $result))))))
 (: tcalc:collection-order (-> Atom %Undefined% %Undefined%))
 (= (tcalc:collection-order $members $open) (function (case (__cetta_lib_tcalc_collection_order $members $open) (($result (return $result))))))
+(: tcalc:rule-classes (-> Atom %Undefined%))
+(= (tcalc:rule-classes $program) (function (case (__cetta_lib_tcalc_rule_classes $program) (($result (return $result))))))
 (: tcalc:space-eval (-> %Undefined% Atom %Undefined%))
 (= (tcalc:space-eval $space $call) (function (case (__cetta_lib_tcalc_space_eval $space $call) (($result (return $result))))))
 (: tcalc:space-program (-> %Undefined% Atom %Undefined%))

@@ -15,6 +15,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cetta", type=Path)
     parser.add_argument("work", type=Path)
+    parser.add_argument("--gslt-source", type=Path, help="directory containing the GSLT module and examples libraries")
     options = parser.parse_args()
     binary = options.cetta.resolve(strict=True)
     work = options.work.resolve()
@@ -22,14 +23,16 @@ def main():
     library = Path(__file__).resolve().parents[2] / "lib/tcalc_gslt_transform.metta"
     module = Path(__file__).with_name("indexed_formation.module").resolve(strict=True)
     compiler = work / "compile-indexed.metta"
-    theories = {name: work / f"{name}.tcalc" for name in ("Families", "Growing", "Branches", "WithEquality")}
+    theories = {name: work / f"{name}.tcalc"
+                for name in ("Families", "Growing", "Branches", "WithEquality", "Operations")}
     compiler.write_text("\n".join([
         f'!(import! &self {json.dumps(str(library))})',
         *(compile_theory(module, name, compiled) for name, compiled in theories.items()), "",
     ]))
     output = run(binary, compiler).splitlines()
     assert output[1:] == ['(compiled "Families" 2 1)', '(compiled "Growing" 3 1)',
-                          '(compiled "Branches" 8 1)', '(compiled "WithEquality" 2 1)'], output
+                          '(compiled "Branches" 8 1)', '(compiled "WithEquality" 2 1)',
+                          '(compiled "Operations" 5 1)'], output
     theory = theories["Families"].read_text()
     growth = theories["Growing"].read_text()
     assert '(telescope "Cons" (Pi "Type" (A. (Pi "Nat" (n. (Pi A (value.' in theory, theory
@@ -85,6 +88,55 @@ def main():
     lookup = f'(prove (sorts "Request" ("TaggedValue" {one})) ("Lookup" {one}) ~> ("Tag" {one}))'
     homogeneous = proof("equal-premise-sorts", lookup, '(rewrite "LookupTag" (at)', program=branches)
     assert f'(step ("TaggedValue" {one}) ("SourceTag" {one}) ("Tag" {one})' in homogeneous, homogeneous
+
+    operations = theories["Operations"].read_text()
+    tagged_sort = f'("TaggedValue" {zero})'
+    marked = f'("Tag" {zero})'
+    pick = f'("Pick" {zero} (i. ("Tag" i)))'
+    proof("operation-with-dependent-body", f'(prove {tagged_sort} {pick} ~> {marked})',
+          '(rewrite "Read" (at)', program=operations)
+    wrong_pick = f'("Pick" {zero} (i. {marked}))'
+    assert observe("body-uses-outer-index", f'(prove {tagged_sort} {wrong_pick} ~> {marked})',
+                   program=operations)[-1].startswith('(proof refused ')
+    nested = f'("PickNested" {zero} (i. (v. v)) {marked})'
+    nested_claim = f'(prove {tagged_sort} {nested} = {nested})'
+    assert observe("dependent-domain-under-two-binders", nested_claim,
+                   program=operations)[-1].startswith('(proof proved ')
+    both_binders = f'("PickNested" {zero} (i. (v. ("Tag" i))) {marked})'
+    for name, value in (("dependent-witness", nested), ("dependent-index", both_binders)):
+        proof(name, f'(prove {tagged_sort} {value} ~> {marked})',
+              '(rewrite "ReadNested" (at)', program=operations)
+    retain = f'("Retain" {one} (i. (v. v)))'
+    closed = f'("Close" {one} (v. v))'
+    proof("substitute-under-retained-binder", f'(prove ("TaggedValue" {one}) {retain} ~> {closed})',
+          '(rewrite "RetainBody" (at)', program=operations)
+    wrong_nested = nested.replace('(v. v)', '(v. ("Tag" ("Zero")))')
+    assert observe("wrong-nested-fibre", f'(prove {tagged_sort} {wrong_nested} = {wrong_nested})',
+                   program=operations)[-1].startswith('(proof refused ')
+
+    function_sort = '(Pi "Nat" (i. (Pi ("TaggedValue" i) (v. ("TaggedValue" i)))))'
+    result_sort = f'(Arrow {function_sort} {tagged_sort})'
+    neutral = f'(f. (@apply f {zero} {marked}))'
+    renamed = f'(g. (@apply (@apply g {zero}) {marked}))'
+    for name, value in (("dependent-application", neutral), ("nested-dependent-application", renamed)):
+        reflexive = f'(prove {result_sort} {value} = {value})'
+        proof(name, reflexive, '(witness)', program=operations)
+    wrong_index = f'(f. (@apply f {one} {marked}))'
+    assert observe("unformed-dependent-argument", f'(prove {result_sort} {wrong_index} = {wrong_index})',
+                   program=operations)[-1].startswith('(proof refused ')
+    wrong_result = f'(Arrow {function_sort} ("TaggedValue" {one}))'
+    assert observe("unformed-dependent-result", f'(prove {wrong_result} {neutral} = {neutral})',
+                   program=operations)[-1].startswith('(proof refused ')
+
+    nested_rule = next(line for line in operations.splitlines() if line.startswith('(rewrite "ReadNested" '))
+    correct = '(@apply (x1. (@apply $p x1 x0)) $x)'
+    wrong = '(@apply (x1. (@apply $p x1 x0)) ("Tag" ("Succ" $n)))'
+    assert correct in nested_rule, nested_rule
+    wrong_application = operations.replace(nested_rule, nested_rule.replace(correct, wrong))
+    path = write_goal(work, "wrong-nested-application", wrong_application, '')
+    refused = subprocess.run([binary, "--lang", "tcalc", path], text=True, capture_output=True)
+    assert refused.returncode == 2 and 'incompatible sorts in the contextual template for ReadNested' in refused.stderr, refused
+
     under_binder = branches + '''
 (result-sort "Begin" "Job")
 (result-sort "Done" "Job")
@@ -131,7 +183,53 @@ def main():
     refused = subprocess.run([binary, "--lang", "tcalc", path], text=True, capture_output=True)
     assert refused.returncode == 2 and 'endpoint sorts use the variables of the rule' in refused.stderr, refused
 
-    print("Indexed declarations preserve constructor formation, dependent contexts, and proof replay.")
+    if options.gslt_source:
+        sources = options.gslt_source.resolve(strict=True)
+        imports = f'(LCons {json.dumps(str(sources / "module"))} (LCons {json.dumps(str(sources / "examples"))} LNil))'
+        joined = work / "append-with-signature.module"
+        joined.write_text(r'''import "IndexedNatVecAppend.module" as VecSource
+import "IndexedOperationInterfaces.module" as Signatures
+Module AppendWithSignature {
+  Theory Typed() { (VecSource.Data() \/ Signatures.NatVectors()) }
+  Theory IndexConversion(base:Typed) {
+    base
+    Equations {
+      LengthZero . m:Nat |- (Add (Zero) m) = m;
+      LengthSucc . k:Nat, m:Nat |- (Add (Succ k) m) = (Succ (Add k m));
+    }
+  }
+  Theory Converted() { IndexConversion(Typed()) }
+  theory Converted()
+}
+''')
+        program_file = work / "append-with-signature.tcalc"
+        compiler.write_text(f'''!(import! &self {json.dumps(str(library))})
+!(case (gslt:compile-transform {json.dumps(str(joined))} "" {imports})
+  (((Compiled $rules $frames $text)
+    (let $written (fs:write {json.dumps(str(program_file))} $text) (compiled $rules $frames)))
+   ($error $error)))
+''')
+        lowered = run(binary, compiler).splitlines()
+        assert lowered[-1] == '(compiled 4 0)', lowered
+        append = program_file.read_text()
+        original_index = f'("Add" {one} {zero})'
+        tail_index = f'("Add" {zero} {zero})'
+        formed_index = f'("Succ" {tail_index})'
+        from_sort = f'("Vec" {nat} {original_index})'
+        to_sort = f'("Vec" {nat} {formed_index})'
+        application = f'("Append" {nat} {one} {zero} {single} {empty})'
+        result = f'("Cons" {nat} {tail_index} {zero} ("Append" {nat} {zero} {zero} {empty} {empty}))'
+        claim = f'(prove (sorts {from_sort} {to_sort}) {application} ~> {result})'
+        proof("authored-append", claim, '(rewrite "AppendCons" (at)', program=append)
+        changing = f'(prove "Type" {from_sort} = {to_sort})'
+        witness = proof("form-index-by-conversion", changing, '(forward "LengthSucc" (at 1)', program=append)
+        wrong_index = f'(prove "Type" {from_sort} = ("Vec" {nat} {zero}))'
+        assert observe("changed-conversion-index", wrong_index, program=append,
+                       witness=witness)[-1].startswith('(proof invalid-witness ')
+        wrong_argument = claim.replace(application, f'("Append" {nat} {one} {zero} {empty} {empty})')
+        assert observe("unformed-append", wrong_argument, program=append)[-1].startswith('(proof refused ')
+
+    print("Indexed families and operations preserve dependent formation and proof replay.")
 
 
 if __name__ == "__main__":

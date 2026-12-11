@@ -62,6 +62,15 @@ expected='(queried compare answered)
 (queried compound refused)'
 test "$(printf '%s\n' "$result" | sed -n '/^(queried /p')" = "$expected"
 printf '%s\n' "$result" | grep -Fxq '(answer compound (arguments (lam (lam (Pair ^0 ^1)))) (evidence 2))'
+result=$("$cetta" --lang tcalc "$fixtures/readiness.tcalc")
+expected='(queried redex-first answered)
+(queried result-first answered)
+(queried result-first refused)
+(queried nested answered)
+(queried clash refused)
+(queried pending undecided)
+(queried captures refused)'
+test "$(printf '%s\n' "$result" | sed -n '/^(queried /p')" = "$expected"
 result=$("$cetta" --lang tcalc "$fixtures/each.tcalc")
 expected='(queried visit answered)
 (queried visit refused)

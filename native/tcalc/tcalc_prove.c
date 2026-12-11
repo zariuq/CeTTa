@@ -1,3 +1,4 @@
+#include "tcalc_binder.h"
 #include "tcalc_context.h"
 #include "tcalc_collection.h"
 #include "tcalc_derivation.h"
@@ -13,7 +14,7 @@ typedef enum {
 } ProofPhase;
 
 typedef struct {
-    TcTerm value, edge;
+    TcTerm sort, value, edge;
     size_t parent;
     size_t request[TC_EDGE_RELATIONS], consumed[TC_EDGE_RELATIONS];
     ProofPhase phase;
@@ -24,6 +25,7 @@ typedef struct {
     size_t count, capacity, asked;
     unsigned char *seen;
     size_t seen_count;
+    bool typed;
 } ProofSearch;
 
 typedef struct {
@@ -157,29 +159,53 @@ static TcDecision replay_proof(TcTerms *terms, const ProgramView *program, const
 typedef struct {
     TcGoal goal;
     TcTerm claim, each;
+    TcTerm reached, reached_sort;
+    TcTerm *segments;
     uint32_t edge, premise;
+    TcOpenScope scope;
     TcSortEntry *opened;
-    size_t openings;
+    bool segment;
 } ReplayFrame;
 
+static TcDecision form_goal(TcTerms *terms, const ProgramView *program, TcGoal *goal,
+                            TcOpenScope scope, uint64_t *remaining);
+static TcDecision open_proof_application(TcTerms *terms, TcTerm *witness, uint64_t *remaining);
+
+static TcDecision replay_begin(TcTerms *terms, ReplayFrame *frame, TcGoal goal,
+                               TcOpenScope scope, bool reading, uint64_t *remaining) {
+    TcDecision status = open_proof_application(terms, &goal.witness, remaining);
+    if (status != TC_DECIDED_ADMITTED) return status;
+    frame->goal = goal;
+    frame->scope = scope;
+    frame->edge = frame->premise = 1;
+    if (!goal.path) return TC_DECIDED_ADMITTED;
+    if (!tc_form_head(terms, goal.witness, "witness")) return TC_DECIDED_DECLINED;
+    frame->reached = goal.source;
+    frame->reached_sort = goal.sort;
+    if (reading) {
+        frame->segments = calloc(tc_length(terms, goal.witness), sizeof(*frame->segments));
+        if (!frame->segments) return TC_DECIDED_NO_MEMORY;
+        frame->segments[0] = tc_item(terms, goal.witness, 0);
+    }
+    return TC_DECIDED_ADMITTED;
+}
+
 static TcDecision replay_frame(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
-                                const ReplayFrame *frame, TcOpenScope root, const TcProofRead *read, TcTerm *result,
+                                const ReplayFrame *frame, const TcProofRead *read, TcTerm *result,
                                 uint64_t *remaining) {
-    TcOpenScope scope = frame->claim ? (TcOpenScope){frame->opened, frame->openings} : root;
     TcGoal goal = frame->goal;
     uint32_t count = tc_length(terms, goal.witness);
+    if (goal.path) {
+        if (frame->reached != goal.target || frame->reached_sort != goal.target_sort) return TC_DECIDED_DECLINED;
+        if (read) *result = tc_expression(terms, frame->segments, count);
+        return read && !*result ? TC_DECIDED_NO_MEMORY : TC_DECIDED_ADMITTED;
+    }
     TcTerm *edges = read && count ? calloc(count, sizeof(*edges)) : NULL;
     if (read && count && !edges) return TC_DECIDED_NO_MEMORY;
-    TcDecision status = replay_proof(terms, program, how, goal, scope, read, edges, remaining);
+    TcDecision status = replay_proof(terms, program, how, goal, frame->scope, read, edges, remaining);
     if (status == TC_DECIDED_ADMITTED && edges) {
         edges[0] = tc_item(terms, goal.witness, 0);
         *result = tc_expression(terms, edges, count);
-        if (frame->claim && *result) {
-            TcTerm fields[] = {tc_symbol(terms, "step", 4), tc_encode_endpoint_sorts(terms, goal.sort, goal.target_sort),
-                               goal.source, goal.target, *result};
-            TcTerm claim = tc_expression(terms, fields, 5);
-            *result = claim ? tc_close_premise_scope(terms, claim, scope) : 0;
-        }
         if (!*result) status = TC_DECIDED_NO_MEMORY;
     }
     free(edges);
@@ -187,35 +213,77 @@ static TcDecision replay_frame(TcTerms *terms, const ProgramView *program, const
 }
 
 static TcDecision replay_child(TcTerms *terms, const ProgramView *program, TcTerm proof,
-                                ReplayFrame *frame, uint64_t *remaining) {
-    TcDecision status = tc_fresh_proof_scope(terms, proof, &frame->opened, &frame->openings);
+                                ReplayFrame *frame, bool reading, uint64_t *remaining) {
+    size_t openings;
+    TcDecision status = tc_fresh_proof_scope(terms, proof, &frame->opened, &openings);
     if (status != TC_DECIDED_ADMITTED) return status;
-    TcOpenScope scope = {frame->opened, frame->openings};
+    TcOpenScope scope = {frame->opened, openings};
     TcTerm claim;
     status = tc_open_premise_proof(terms, proof, scope, &claim);
     if (status != TC_DECIDED_ADMITTED) return status;
-    if (!tc_form_head(terms, claim, "step") || tc_length(terms, claim) != 5) return TC_DECIDED_DECLINED;
-    TcTerm path = tc_item(terms, claim, 4);
-    /* A raw step premise cites one authored rewrite. Conversion belongs
-     * to the enclosing observation. */
-    if (!tc_form_head(terms, path, "witness") || tc_length(terms, path) != 2 ||
-        !tc_form_head(terms, tc_item(terms, path, 1), "rewrite")) return TC_DECIDED_DECLINED;
     frame->claim = proof;
-    frame->edge = frame->premise = 1;
-    frame->goal = (TcGoal){.source = tc_item(terms, claim, 2), .target = tc_item(terms, claim, 3),
-                           .step = true, .witness = path};
-    if (!tc_decode_endpoint_sorts(terms, tc_item(terms, claim, 1), &frame->goal.sort, &frame->goal.target_sort))
+    TcGoal goal;
+    if (tc_form_head(terms, claim, "step") && tc_length(terms, claim) == 5) {
+        /* A raw step premise cites one authored rewrite. */
+        TcTerm path = tc_item(terms, claim, 4);
+        status = open_proof_application(terms, &path, remaining);
+        if (status != TC_DECIDED_ADMITTED) return status;
+        if (!tc_form_head(terms, path, "witness") || tc_length(terms, path) != 2 ||
+            !tc_form_head(terms, tc_item(terms, path, 1), "rewrite")) return TC_DECIDED_DECLINED;
+        goal = (TcGoal){.source = tc_item(terms, claim, 2), .target = tc_item(terms, claim, 3),
+                         .step = true, .witness = path};
+        if (!tc_decode_endpoint_sorts(terms, tc_item(terms, claim, 1), &goal.sort, &goal.target_sort))
+            return TC_DECIDED_DECLINED;
+    } else if (!tc_decode_proof_goal(terms, claim, &goal) || !goal.path) {
         return TC_DECIDED_DECLINED;
-    status = normal_formed(terms, program, &frame->goal.source, frame->goal.sort, scope, remaining);
-    return status == TC_DECIDED_ADMITTED ?
-        normal_formed(terms, program, &frame->goal.target, frame->goal.target_sort, scope, remaining) : status;
+    }
+    status = form_goal(terms, program, &goal, scope, remaining);
+    return status == TC_DECIDED_ADMITTED ? replay_begin(terms, frame, goal, scope, reading, remaining) : status;
+}
+
+static ReplayFrame *replay_push(ReplayFrame **stack, size_t *count, size_t *capacity) {
+    if (*count == *capacity) {
+        if (*capacity > SIZE_MAX / 2 / sizeof(**stack)) return NULL;
+        size_t next = 2 * *capacity;
+        ReplayFrame *grown = realloc(*stack, next * sizeof(**stack));
+        if (!grown) return NULL;
+        *stack = grown;
+        *capacity = next;
+    }
+    ReplayFrame *frame = &(*stack)[(*count)++];
+    *frame = (ReplayFrame){0};
+    return frame;
+}
+
+typedef struct {
+    TcTerm *items;
+    size_t count, capacity;
+} ProofCitations;
+
+/* The postorder reading can name a verified child. Each use retains its
+ * own position, while collection and freshness readings stay at the use. */
+static TcTerm cite_reading(TcTerms *terms, ProofCitations *citations, TcTerm claim) {
+    if (!citations || !claim) return claim;
+    if (citations->count == UINT32_MAX) return 0;
+    if (citations->count == citations->capacity || !citations->items) {
+        if (citations->capacity > SIZE_MAX / 2 / sizeof(*citations->items)) return 0;
+        size_t capacity = citations->capacity ? 2 * citations->capacity : 8;
+        TcTerm *items = realloc(citations->items, capacity * sizeof(*items));
+        if (!items) return 0;
+        citations->items = items;
+        citations->capacity = capacity;
+    }
+    TcTerm ref[] = {tc_symbol(terms, "proof-ref", 9), tc_integer(terms, citations->count - 1)};
+    TcTerm use = tc_expression(terms, ref, 2);
+    if (use) citations->items[citations->count++] = claim;
+    return use;
 }
 
 /* Check each child's claim before the caller can consume its conclusion.
  * The term arena shares repeated children. Their uses remain ordered. */
-static TcDecision replay_with_premises(TcTerms *terms, const ProgramView *program,
-                                        const TcInterpretation *how, TcGoal goal, TcOpenScope scope,
-                                        uint64_t *remaining, TcTerm *reading) {
+static TcDecision replay_goal(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
+                              TcGoal goal, TcOpenScope scope, uint64_t *remaining, TcTerm *reading,
+                              ProofCitations *citations) {
     size_t capacity = 8, count = 1, nodes = terms->nodes;
     ReplayFrame *stack = malloc(capacity * sizeof(*stack));
     bool *checked = calloc(nodes, sizeof(*checked));
@@ -227,8 +295,8 @@ static TcDecision replay_with_premises(TcTerms *terms, const ProgramView *progra
         return TC_DECIDED_NO_MEMORY;
     }
     TcTerm witness = 0;
-    stack[0] = (ReplayFrame){.goal = goal, .edge = 1, .premise = 1};
-    TcDecision status = TC_DECIDED_ADMITTED;
+    stack[0] = (ReplayFrame){0};
+    TcDecision status = replay_begin(terms, &stack[0], goal, scope, reading != NULL, remaining);
     while (count && status == TC_DECIDED_ADMITTED) {
         ReplayFrame *frame = &stack[count - 1];
         TcTerm premises;
@@ -241,15 +309,57 @@ static TcDecision replay_with_premises(TcTerms *terms, const ProgramView *progra
             }
         } else if (frame->edge >= tc_length(terms, frame->goal.witness)) {
             TcTerm expanded = 0;
-            status = replay_frame(terms, program, how, frame, scope, reading ? &read : NULL, &expanded, remaining);
+            status = replay_frame(terms, program, how, frame, reading ? &read : NULL, &expanded, remaining);
             if (status == TC_DECIDED_ADMITTED) {
                 if (frame->claim) {
                     checked[frame->claim] = true;
-                    if (read.citation) read.citation[frame->claim] = expanded;
+                    if (read.citation && frame->goal.path)
+                        read.citation[frame->claim] = tc_close_proof_claim(terms, frame->goal, frame->scope, expanded);
+                    else if (read.citation) {
+                        TcGoal step = frame->goal;
+                        TcTerm fields[] = {tc_symbol(terms, "step", 4), tc_encode_endpoint_sorts(terms, step.sort, step.target_sort),
+                                           step.source, step.target, expanded};
+                        TcTerm claim = tc_expression(terms, fields, 5);
+                        read.citation[frame->claim] = claim ? tc_close_premise_scope(terms, claim, frame->scope) : 0;
+                    }
+                    if (read.citation) {
+                        TcTerm child = cite_reading(terms, citations, read.citation[frame->claim]);
+                        if (!child) status = TC_DECIDED_NO_MEMORY;
+                        else read.citation[frame->claim] = child;
+                    }
+                } else if (frame->segment) {
+                    if (reading) {
+                        ReplayFrame *parent = &stack[count - 2];
+                        TcTerm claim = tc_close_proof_claim(terms, frame->goal, (TcOpenScope){0}, expanded);
+                        if (claim) parent->segments[parent->edge - 1] = claim;
+                        else status = TC_DECIDED_NO_MEMORY;
+                    }
                 } else witness = expanded;
             }
             free(frame->opened);
+            free(frame->segments);
             --count;
+            continue;
+        } else if (frame->goal.path) {
+            if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
+            --*remaining;
+            TcGoal segment;
+            TcTerm written = tc_item(terms, frame->goal.witness, frame->edge);
+            if (!tc_decode_proof_goal(terms, written, &segment) || segment.path || segment.sort != frame->reached_sort) {
+                status = TC_DECIDED_DECLINED;
+                break;
+            }
+            TcOpenScope ambient = frame->scope;
+            status = form_goal(terms, program, &segment, ambient, remaining);
+            if (status != TC_DECIDED_ADMITTED) break;
+            if (segment.source != frame->reached) { status = TC_DECIDED_DECLINED; break; }
+            frame->reached = segment.target;
+            frame->reached_sort = segment.target_sort;
+            ++frame->edge;
+            ReplayFrame *child = replay_push(&stack, &count, &capacity);
+            if (!child) { status = TC_DECIDED_NO_MEMORY; break; }
+            child->segment = true;
+            status = replay_begin(terms, child, segment, ambient, reading != NULL, remaining);
             continue;
         } else {
             TcTerm edge = tc_item(terms, frame->goal.witness, frame->edge);
@@ -264,34 +374,55 @@ static TcDecision replay_with_premises(TcTerms *terms, const ProgramView *progra
         if (!*remaining) { status = TC_DECIDED_INTERRUPTED; break; }
         --*remaining;
         TcTerm claim = tc_item(terms, premises, frame->premise++);
-        if (!claim || claim >= nodes) {
+        if (!claim || claim >= terms->nodes) {
             status = TC_DECIDED_DECLINED;
             break;
+        }
+        if (claim >= nodes) {
+            size_t grown = terms->nodes;
+            if (nodes <= SIZE_MAX / 2 && 2 * nodes > grown) grown = 2 * nodes;
+            bool *new_checked = realloc(checked, grown * sizeof(*checked));
+            if (!new_checked) { status = TC_DECIDED_NO_MEMORY; break; }
+            checked = new_checked;
+            memset(checked + nodes, 0, (grown - nodes) * sizeof(*checked));
+            if (read.citation) {
+                if (grown > SIZE_MAX / sizeof(*read.citation)) { status = TC_DECIDED_NO_MEMORY; break; }
+                TcTerm *new_citation = realloc(read.citation, grown * sizeof(*read.citation));
+                if (!new_citation) { status = TC_DECIDED_NO_MEMORY; break; }
+                read.citation = new_citation;
+                memset(read.citation + nodes, 0, (grown - nodes) * sizeof(*read.citation));
+                read.count = grown;
+            }
+            nodes = grown;
         }
         if (checked[claim]) continue;
         if (tc_form_head(terms, claim, "fresh-proof") && tc_length(terms, claim) == 1) continue;
         if (tc_form_head(terms, claim, "member-proof") && tc_length(terms, claim) == 2) continue;
-        if (tc_form_head(terms, claim, "fact")) {
-            status = tc_check_relation_fact(terms, program, claim, remaining);
-            if (status == TC_DECIDED_ADMITTED) checked[claim] = true;
+        if (tc_form_head(terms, claim, "hypothesis")) {
+            if (!tc_proof_assumption(terms, program, claim)) status = TC_DECIDED_DECLINED;
             continue;
         }
-        if (count == capacity) {
-            if (capacity > SIZE_MAX / 2 / sizeof(*stack)) { status = TC_DECIDED_NO_MEMORY; break; }
-            capacity *= 2;
-            ReplayFrame *grown = realloc(stack, capacity * sizeof(*grown));
-            if (!grown) { status = TC_DECIDED_NO_MEMORY; break; }
-            stack = grown;
+        if (tc_form_head(terms, claim, "fact")) {
+            status = tc_check_relation_fact(terms, program, claim, remaining);
+            if (status == TC_DECIDED_ADMITTED) {
+                checked[claim] = true;
+                if (citations) {
+                    read.citation[claim] = cite_reading(terms, citations, claim);
+                    if (!read.citation[claim]) status = TC_DECIDED_NO_MEMORY;
+                }
+            }
+            continue;
         }
+        ReplayFrame *child = replay_push(&stack, &count, &capacity);
+        if (!child) { status = TC_DECIDED_NO_MEMORY; break; }
         if (tc_form_head(terms, claim, "each-proof"))
-            stack[count] = (ReplayFrame){.claim = claim, .each = claim, .premise = 1};
-        else {
-            stack[count] = (ReplayFrame){0};
-            status = replay_child(terms, program, claim, &stack[count], remaining);
-        }
-        ++count;
+            *child = (ReplayFrame){.claim = claim, .each = claim, .premise = 1};
+        else status = replay_child(terms, program, claim, child, reading != NULL, remaining);
     }
-    for (size_t i = 0; i < count; ++i) free(stack[i].opened);
+    for (size_t i = 0; i < count; ++i) {
+        free(stack[i].opened);
+        free(stack[i].segments);
+    }
     free(read.citation);
     free(stack);
     free(checked);
@@ -306,8 +437,18 @@ static void proof_free(ProofSearch *search) {
 
 /* A value can be reached before or after a rewrite, or by equations from
  * the requested target. Each of these visits keeps its own predecessor. */
-static bool discover(ProofSearch *search, TcTerm value, ProofPhase phase, size_t parent, TcTerm edge) {
-    if (value >= search->seen_count) {
+static bool proof_seen(const ProofSearch *search, TcTerm sort, TcTerm value, ProofPhase phase) {
+    if (!search->typed) return value < search->seen_count && (search->seen[value] & phase);
+    for (size_t i = 0; i < search->count; ++i) {
+        const ProofNode *node = &search->nodes[i];
+        if (node->value == value && node->sort == sort && node->phase == phase) return true;
+    }
+    return false;
+}
+
+static bool discover(ProofSearch *search, TcTerm sort, TcTerm value, ProofPhase phase, size_t parent, TcTerm edge) {
+    if (proof_seen(search, sort, value, phase)) return true;
+    if (!search->typed && value >= search->seen_count) {
         size_t count = (size_t)value + 1;
         if (!count) return false;
         if (count < SIZE_MAX / 2) count *= 2;
@@ -317,7 +458,6 @@ static bool discover(ProofSearch *search, TcTerm value, ProofPhase phase, size_t
         search->seen = grown;
         search->seen_count = count;
     }
-    if (search->seen[value] & phase) return true;
     if (search->count == search->capacity) {
         if (search->capacity > SIZE_MAX / 2 / sizeof(*search->nodes)) return false;
         size_t capacity = search->capacity ? 2 * search->capacity : 16;
@@ -326,8 +466,8 @@ static bool discover(ProofSearch *search, TcTerm value, ProofPhase phase, size_t
         search->nodes = grown;
         search->capacity = capacity;
     }
-    search->seen[value] |= (unsigned char)phase;
-    search->nodes[search->count++] = (ProofNode){.value = value, .edge = edge, .parent = parent,
+    if (!search->typed) search->seen[value] |= (unsigned char)phase;
+    search->nodes[search->count++] = (ProofNode){.sort = sort, .value = value, .edge = edge, .parent = parent,
         .request = {[TC_STEP_EDGE] = SIZE_MAX, [TC_EQUATION_EDGE] = SIZE_MAX}, .phase = phase};
     return true;
 }
@@ -357,11 +497,12 @@ static TcTerm build_witness(TcTerms *terms, const ProofSearch *search, ProofJoin
 static bool join_paths(const ProofSearch *search, TcGoal goal, size_t last, ProofJoin *join) {
     if (!goal.target) return false;
     ProofNode node = search->nodes[last];
-    ProofPhase finish = goal.step ? AFTER_REWRITE : BEFORE_REWRITE;
-    if (node.phase == finish && node.value == goal.target) {
+    ProofPhase finish = goal.step && !goal.path ? AFTER_REWRITE : BEFORE_REWRITE;
+    if (node.phase == finish && node.sort == goal.target_sort && node.value == goal.target) {
         *join = (ProofJoin){last, SIZE_MAX};
         return true;
     }
+    if (goal.path) return false;
     if (node.phase != finish && node.phase != FROM_TARGET) return false;
     ProofPhase opposite = node.phase == FROM_TARGET ? finish : FROM_TARGET;
     if (!(search->seen[node.value] & opposite)) return false;
@@ -374,30 +515,56 @@ static bool join_paths(const ProofSearch *search, TcGoal goal, size_t last, Proo
 }
 
 static TcDecision read_firings(TcTerms *terms, const TcPremiseTable *table, ProofSearch *search,
-                                size_t at, TcEdgeRelation relation, TcGoal goal, TcOpenScope scope,
-                                bool witness, ProofJoin *join) {
+                                size_t at, TcPremiseRelation relation, TcGoal goal, TcOpenScope scope,
+                                bool witness, ProofJoin *join, uint64_t *remaining) {
     size_t request = search->nodes[at].request[relation];
     if (request == SIZE_MAX) return TC_DECIDED_DECLINED;
-    ProofPhase phase = relation == TC_STEP_EDGE ? AFTER_REWRITE : search->nodes[at].phase;
+    ProofPhase phase = relation == TC_STEP_EDGE && !goal.path ? AFTER_REWRITE : search->nodes[at].phase;
     TcTerm sort = phase == BEFORE_REWRITE ? goal.sort : goal.target_sort;
     size_t count = tc_premise_answer_count(table, request);
     for (size_t i = search->nodes[at].consumed[relation]; i < count; ++i) {
+        if (remaining && !*remaining) return TC_DECIDED_INTERRUPTED;
+        if (remaining) --*remaining;
+        search->nodes[at].consumed[relation] = i + 1;
         TcPremiseAnswer answer = tc_premise_answer(terms, table, request, i, scope);
         if (!answer.statement) return TC_DECIDED_NO_MEMORY;
-        if (answer.sort != sort) continue;
-        if (answer.output < search->seen_count && (search->seen[answer.output] & phase)) continue;
+        if (!goal.path && answer.sort != sort) continue;
+        if (proof_seen(search, answer.sort, answer.output, phase)) continue;
         TcTerm edge = 0;
         if (witness) {
             TcTerm claim;
             TcDecision status = tc_open_premise_proof(terms, answer.proof, scope, &claim);
             if (status != TC_DECIDED_ADMITTED) return status;
-            edge = tc_item(terms, tc_item(terms, claim, 4), 1);
+            TcTerm path = tc_item(terms, claim, 4);
+            if (goal.path) {
+                TcGoal segment = {.sort = search->nodes[at].sort, .source = search->nodes[at].value,
+                                  .target_sort = answer.sort, .target = answer.output, .step = relation == TC_STEP_EDGE};
+                edge = tc_close_proof_claim(terms, segment, (TcOpenScope){0}, path);
+            } else edge = tc_item(terms, path, 1);
         }
-        if ((witness && !edge) || !discover(search, answer.output, phase, at, edge)) return TC_DECIDED_NO_MEMORY;
-        if (join_paths(search, goal, search->count - 1, join)) return TC_DECIDED_ADMITTED;
+        if ((witness && !edge) || !discover(search, answer.sort, answer.output, phase, at, edge))
+            return TC_DECIDED_NO_MEMORY;
+        if (join && join_paths(search, goal, search->count - 1, join)) return TC_DECIDED_ADMITTED;
     }
-    search->nodes[at].consumed[relation] = count;
     return TC_DECIDED_DECLINED;
+}
+
+static TcDecision ask_firings(TcTerms *terms, const ProgramView *program, TcGoal goal, TcOpenScope scope,
+                               ProofSearch *search, TcPremiseTable *table, size_t visible) {
+    while (search->asked < visible) {
+        ProofNode *node = &search->nodes[search->asked++];
+        size_t count;
+        TcTerm sort = node->sort;
+        if (goal.step && node->phase == BEFORE_REWRITE &&
+            tc_premise_request(terms, table, sort, node->value, scope, TC_STEP_EDGE,
+                               &node->request[TC_STEP_EDGE], &count) != TC_STORE_READY)
+            return TC_DECIDED_NO_MEMORY;
+        if (program->equations &&
+            tc_premise_request(terms, table, sort, node->value, scope, TC_EQUATION_EDGE,
+                               &node->request[TC_EQUATION_EDGE], &count) != TC_STORE_READY)
+            return TC_DECIDED_NO_MEMORY;
+    }
+    return TC_DECIDED_ADMITTED;
 }
 
 /* A reached term asks for equations at its sort and, before the one proper
@@ -406,24 +573,13 @@ static TcPremiseRound search_round(TcTerms *terms, const ProgramView *program, c
                                     TcGoal goal, TcOpenScope scope, ProofSearch *search, TcPremiseTable *table,
                                     bool witness, ProofJoin *join, uint64_t *remaining) {
     size_t visible = search->count;
-    while (search->asked < visible) {
-        ProofNode *node = &search->nodes[search->asked++];
-        size_t count;
-        TcTerm sort = node->phase == BEFORE_REWRITE ? goal.sort : goal.target_sort;
-        if (goal.step && node->phase == BEFORE_REWRITE &&
-            tc_premise_request(terms, table, sort, node->value, scope, TC_STEP_EDGE,
-                               &node->request[TC_STEP_EDGE], &count) != TC_STORE_READY)
-            return (TcPremiseRound){.status = TC_DECIDED_NO_MEMORY};
-        if (program->equations &&
-            tc_premise_request(terms, table, sort, node->value, scope, TC_EQUATION_EDGE,
-                               &node->request[TC_EQUATION_EDGE], &count) != TC_STORE_READY)
-            return (TcPremiseRound){.status = TC_DECIDED_NO_MEMORY};
-    }
+    TcDecision asked = ask_firings(terms, program, goal, scope, search, table, visible);
+    if (asked != TC_DECIDED_ADMITTED) return (TcPremiseRound){.status = asked};
     TcPremiseRound round = tc_premise_round(terms, program, how, table, witness, NULL, remaining);
     if (round.status != TC_DECIDED_ADMITTED && round.status != TC_DECIDED_INTERRUPTED) return round;
     for (size_t at = 0; at < visible; ++at) {
-        for (TcEdgeRelation relation = TC_STEP_EDGE; relation < TC_EDGE_RELATIONS; ++relation) {
-            TcDecision found = read_firings(terms, table, search, at, relation, goal, scope, witness, join);
+        for (TcPremiseRelation relation = TC_STEP_EDGE; relation < TC_EDGE_RELATIONS; ++relation) {
+            TcDecision found = read_firings(terms, table, search, at, relation, goal, scope, witness, join, NULL);
             if (found != TC_DECIDED_DECLINED) return (TcPremiseRound){.status = found};
         }
     }
@@ -433,17 +589,86 @@ static TcPremiseRound search_round(TcTerms *terms, const ProgramView *program, c
     return round;
 }
 
+struct TcReachability {
+    ProofSearch search;
+    bool witness;
+};
+
+TcReachability *tc_reachability_new(TcTerm sort, TcTerm value) {
+    TcReachability *reach = calloc(1, sizeof(*reach));
+    if (!reach) return NULL;
+    reach->search.typed = true;
+    if (!discover(&reach->search, sort, value, BEFORE_REWRITE, SIZE_MAX, 0)) {
+        tc_reachability_free(reach);
+        return NULL;
+    }
+    return reach;
+}
+
+void tc_reachability_free(TcReachability *reach) {
+    if (!reach) return;
+    proof_free(&reach->search);
+    free(reach);
+}
+
+size_t tc_reachability_count(const TcReachability *reach) { return reach->search.count; }
+
+TcDecision tc_reachability_advance(TcTerms *terms, const ProgramView *program, TcPremiseTable *table,
+                                    TcReachability *reach, TcOpenScope scope, bool witness,
+                                    uint64_t *remaining) {
+    ProofSearch *search = &reach->search;
+    reach->witness = witness;
+    TcGoal goal = {.step = true, .path = true};
+    size_t visible = search->count;
+    TcDecision status = ask_firings(terms, program, goal, scope, search, table, visible);
+    if (status != TC_DECIDED_ADMITTED) return status;
+    for (size_t at = 0; at < visible; ++at) {
+        for (TcPremiseRelation relation = TC_STEP_EDGE; relation < TC_EDGE_RELATIONS; ++relation) {
+            status = read_firings(terms, table, search, at, relation, goal, scope, witness, NULL, remaining);
+            if (status != TC_DECIDED_DECLINED) return status;
+        }
+    }
+    return TC_DECIDED_ADMITTED;
+}
+
+TcPremiseAnswer tc_reachability_answer(TcTerms *terms, const TcReachability *reach, size_t index, TcOpenScope scope) {
+    const ProofSearch *search = &reach->search;
+    const ProofNode *start = &search->nodes[0], *finish = &search->nodes[index];
+    TcTerm fields[] = {tc_symbol(terms, "path", 4), tc_encode_endpoint_sorts(terms, start->sort, finish->sort),
+                       start->value, finish->value};
+    TcTerm statement = tc_expression(terms, fields, 4), proof = 0;
+    if (reach->witness) {
+        TcTerm path = build_witness(terms, search, (ProofJoin){index, SIZE_MAX});
+        TcGoal goal = {.sort = start->sort, .source = start->value, .target_sort = finish->sort,
+                       .target = finish->value, .step = true, .path = true};
+        proof = path ? tc_close_proof_claim(terms, goal, scope, path) : 0;
+        if (!proof) return (TcPremiseAnswer){0};
+    }
+    return (TcPremiseAnswer){statement, proof, finish->value, finish->sort};
+}
+
 static TcPremiseRound seed_frontier(const ProgramView *program, TcGoal goal, ProofSearch *search, ProofJoin *join) {
     *join = (ProofJoin){SIZE_MAX, SIZE_MAX};
-    if (!discover(search, goal.source, BEFORE_REWRITE, SIZE_MAX, 0))
+    /* A step modulo equations still needs a directed rule. Even an infinite
+     * equation class gives no successors in a step-free presentation. */
+    if (goal.step && !goal.path) {
+        bool rewrites = false;
+        for (size_t i = 0; i < program->rules && !rewrites; ++i)
+            rewrites = program->rule[i].contextual && program->rule[i].direction == TC_REWRITE;
+        if (!rewrites)
+            return (TcPremiseRound){.status = goal.target ? TC_DECIDED_DECLINED : TC_DECIDED_ADMITTED};
+    }
+    search->typed = goal.path;
+    if (!discover(search, goal.sort, goal.source, BEFORE_REWRITE, SIZE_MAX, 0))
         return (TcPremiseRound){.status = TC_DECIDED_NO_MEMORY};
-    if (!goal.step && goal.source == goal.target) {
+    if ((!goal.step || goal.path) && goal.sort == goal.target_sort && goal.source == goal.target) {
         *join = (ProofJoin){0, SIZE_MAX};
         return (TcPremiseRound){.status = TC_DECIDED_ADMITTED};
     }
     if (!goal.step && !program->equations)
         return (TcPremiseRound){.status = goal.target ? TC_DECIDED_DECLINED : TC_DECIDED_ADMITTED};
-    if (program->equations && goal.target && !discover(search, goal.target, FROM_TARGET, SIZE_MAX, 0))
+    if (!goal.path && program->equations && goal.target &&
+        !discover(search, goal.target_sort, goal.target, FROM_TARGET, SIZE_MAX, 0))
         return (TcPremiseRound){.status = TC_DECIDED_NO_MEMORY};
     return (TcPremiseRound){.status = TC_DECIDED_ADMITTED, .ready = true};
 }
@@ -471,8 +696,18 @@ static TcDecision form_goal(TcTerms *terms, const ProgramView *program, TcGoal *
     return normal_formed(terms, program, &goal->target, goal->target_sort, scope, remaining);
 }
 
-static TcTerm close_claim(TcTerms *terms, TcGoal goal, TcOpenScope scope, TcTerm witness) {
-    const char *separator = goal.step ? "~>" : "=";
+bool tc_decode_proof_goal(const TcTerms *terms, TcTerm proof, TcGoal *goal) {
+    if (!tc_form_head(terms, proof, "prove") || tc_length(terms, proof) != 6) return false;
+    TcTerm op = tc_item(terms, proof, 3);
+    bool path = word(terms, op, "~>*");
+    *goal = (TcGoal){.source = tc_item(terms, proof, 2), .target = tc_item(terms, proof, 4),
+                     .step = path || word(terms, op, "~>"), .path = path, .witness = tc_item(terms, proof, 5)};
+    return (goal->step || word(terms, op, "=")) &&
+        tc_decode_endpoint_sorts(terms, tc_item(terms, proof, 1), &goal->sort, &goal->target_sort);
+}
+
+TcTerm tc_close_proof_claim(TcTerms *terms, TcGoal goal, TcOpenScope scope, TcTerm witness) {
+    const char *separator = goal.path ? "~>*" : goal.step ? "~>" : "=";
     TcTerm fields[] = {tc_symbol(terms, "prove", 5), tc_encode_endpoint_sorts(terms, goal.sort, goal.target_sort),
                        goal.source, tc_symbol(terms, separator, strlen(separator)), goal.target, witness};
     TcTerm written = tc_expression(terms, fields, 6);
@@ -485,17 +720,23 @@ static TcDecision reopen_goal(TcTerms *terms, TcGoal *goal, TcOpenScope caller, 
     *opened = NULL;
     if (!caller.count) return TC_DECIDED_ADMITTED;
     bool targeted = goal->target != 0;
-    TcTerm fields[] = {tc_symbol(terms, "arguments", 9), goal->source, goal->target};
-    TcTerm pair = tc_expression(terms, fields, targeted ? 3 : 2);
-    TcTerm closed = pair ? tc_close_premise_scope(terms, pair, caller) : 0;
+    TcTerm annotation = tc_encode_endpoint_sorts(terms, goal->sort,
+                                                 goal->target_sort ? goal->target_sort : goal->sort);
+    TcTerm fields[] = {tc_symbol(terms, "arguments", 9), annotation, goal->source, goal->target};
+    TcTerm tuple = annotation ? tc_expression(terms, fields, targeted ? 4 : 3) : 0;
+    TcTerm closed = tuple ? tc_close_premise_scope(terms, tuple, caller) : 0;
     if (!closed) return TC_DECIDED_NO_MEMORY;
     size_t count;
     TcDecision status = tc_fresh_proof_scope(terms, closed, opened, &count);
     if (status == TC_DECIDED_ADMITTED)
-        status = tc_open_premise_proof(terms, closed, (TcOpenScope){*opened, count}, &pair);
+        status = tc_open_premise_proof(terms, closed, (TcOpenScope){*opened, count}, &tuple);
     if (status == TC_DECIDED_ADMITTED) {
-        goal->source = tc_item(terms, pair, 1);
-        if (targeted) goal->target = tc_item(terms, pair, 2);
+        TcTerm target_sort;
+        if (!tc_decode_endpoint_sorts(terms, tc_item(terms, tuple, 1), &goal->sort, &target_sort))
+            return TC_DECIDED_DECLINED;
+        if (goal->target_sort) goal->target_sort = target_sort;
+        goal->source = tc_item(terms, tuple, 2);
+        if (targeted) goal->target = tc_item(terms, tuple, 3);
     }
     return status;
 }
@@ -527,7 +768,8 @@ void tc_proof_cursor_free(TcProofCursor *cursor) {
 TcDecision tc_proof_cursor_open(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
                                 TcGoal goal, TcOpenScope caller, uint64_t *remaining, TcProofCursor **result) {
     *result = NULL;
-    if (!goal.source || caller.count > SIZE_MAX / sizeof(TcSortEntry)) return TC_DECIDED_DECLINED;
+    if (!goal.source || (goal.path && !goal.target) || caller.count > SIZE_MAX / sizeof(TcSortEntry))
+        return TC_DECIDED_DECLINED;
     TcProofCursor *cursor = calloc(1, sizeof(*cursor));
     if (!cursor) return TC_DECIDED_NO_MEMORY;
     cursor->terms = terms;
@@ -594,7 +836,7 @@ TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, uint64_t *remaining) {
     TcGoal goal = cursor->written;
     if (!goal.target) goal.target = cursor->search.nodes[join.source].value;
     TcTerm witness = build_witness(terms, &cursor->search, join);
-    TcTerm claim = close_claim(terms, goal, scope, witness);
+    TcTerm claim = tc_close_proof_claim(terms, goal, scope, witness);
     if (!claim) return (TcProofAnswer){.status = TC_DECIDED_NO_MEMORY};
     TcTerm value = goal.target;
     if (scope.count) {
@@ -639,8 +881,38 @@ static TcDecision write_successors(TcTerms *terms, const ProgramView *program, c
     return status;
 }
 
+/* A witness can bind evidence once and cite it at several premise ports.
+ * Open its applications by syntax substitution before replay checks the
+ * assembled witness at the original claim. */
+static TcDecision open_proof_application(TcTerms *terms, TcTerm *witness, uint64_t *remaining) {
+    if (tc_binder_tag(terms, *witness) != TC_BINDER_APPLY) return TC_DECIDED_ADMITTED;
+    TcBinder *binder = tc_binder_new(terms);
+    if (!binder) return TC_DECIDED_NO_MEMORY;
+    TcDecision status = TC_DECIDED_ADMITTED;
+    while (status == TC_DECIDED_ADMITTED && tc_binder_tag(terms, *witness) == TC_BINDER_APPLY) {
+        uint32_t length = tc_length(terms, *witness);
+        if (length < 3) { status = TC_DECIDED_DECLINED; break; }
+        uint32_t count = length - 2;
+        if (*remaining < count) { *remaining = 0; status = TC_DECIDED_INTERRUPTED; break; }
+        *remaining -= count;
+        TcTerm function = tc_item(terms, *witness, 1);
+        TcTerm application = *witness;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (tc_binder_tag(terms, function) != TC_BINDER_LAMBDA || tc_length(terms, function) != 2) {
+                status = TC_DECIDED_DECLINED;
+                break;
+            }
+            function = tc_binder_substitute(binder, tc_item(terms, function, 1), tc_item(terms, application, i + 2));
+            if (!function) { status = TC_DECIDED_NO_MEMORY; break; }
+        }
+        *witness = function;
+    }
+    tc_binder_free(binder);
+    return status;
+}
+
 TcDecision tc_check_proof_claim(TcTerms *terms, const ProgramView *presentation, const TcInterpretation *how,
-                                TcTerm claim, uint64_t *remaining, TcTerm *reading) {
+                                TcTerm claim, uint64_t *remaining, TcTerm *reading, bool shared) {
     TcSortEntry *opened;
     size_t count;
     TcDecision status = tc_fresh_proof_scope(terms, claim, &opened, &count);
@@ -648,14 +920,9 @@ TcDecision tc_check_proof_claim(TcTerms *terms, const ProgramView *presentation,
     TcOpenScope scope = {opened, count};
     TcTerm written;
     status = tc_open_premise_proof(terms, claim, scope, &written);
-    if (status == TC_DECIDED_ADMITTED && (!tc_form_head(terms, written, "prove") || tc_length(terms, written) != 6))
-        status = TC_DECIDED_DECLINED;
     if (status == TC_DECIDED_ADMITTED) {
-        TcTerm op = tc_item(terms, written, 3);
-        TcGoal goal = {.source = tc_item(terms, written, 2), .target = tc_item(terms, written, 4),
-                       .step = word(terms, op, "~>"), .witness = tc_item(terms, written, 5)};
-        if ((!goal.step && !word(terms, op, "=")) ||
-            !tc_decode_endpoint_sorts(terms, tc_item(terms, written, 1), &goal.sort, &goal.target_sort))
+        TcGoal goal;
+        if (!tc_decode_proof_goal(terms, written, &goal))
             status = TC_DECIDED_DECLINED;
         else {
             ProgramView program = *presentation;
@@ -663,11 +930,22 @@ TcDecision tc_check_proof_claim(TcTerms *terms, const ProgramView *presentation,
             status = form_goal(terms, &program, &goal, scope, remaining);
             if (status == TC_DECIDED_ADMITTED) {
                 TcTerm witness;
-                status = replay_with_premises(terms, &program, how, goal, scope, remaining, reading ? &witness : NULL);
+                ProofCitations citations = {.count = 1};
+                status = replay_goal(terms, &program, how, goal, scope, remaining, reading ? &witness : NULL,
+                                     reading && shared ? &citations : NULL);
                 if (status == TC_DECIDED_ADMITTED && reading) {
-                    *reading = close_claim(terms, goal, scope, witness);
+                    *reading = tc_close_proof_claim(terms, goal, scope, witness);
+                    if (shared && *reading) {
+                        TcTerm head = tc_symbol(terms, "citations", 9);
+                        TcTerm *items = citations.items ? citations.items : &head;
+                        items[0] = head;
+                        TcTerm graph[] = {tc_symbol(terms, "proof-graph", 11),
+                                          tc_expression(terms, items, (uint32_t)citations.count), *reading};
+                        *reading = tc_expression(terms, graph, 3);
+                    }
                     if (!*reading) status = TC_DECIDED_NO_MEMORY;
                 }
+                free(citations.items);
             }
         }
     }
@@ -703,7 +981,7 @@ TcDecision tc_prove_in_view(TcTerms *terms, const ProgramView *presentation, con
     }
     if (goal.target) {
         TcTerm witness;
-        status = replay_with_premises(terms, &program, how, goal, scope, remaining, goal.readback ? &witness : NULL);
+        status = replay_goal(terms, &program, how, goal, scope, remaining, goal.readback ? &witness : NULL, NULL);
         if (status == TC_DECIDED_ADMITTED && goal.readback) {
             fputs("(proof-reading ", out);
             tc_print(terms, goal.source, out);
@@ -768,7 +1046,7 @@ TcContextMoves *tc_modulo_moves(TcTerms *terms, const ProgramView *program,
             TcTerm result_sort = move.sort ? move.sort : tc_formation_sort(terms, program, move.value, NULL, 0);
             TcTerm value;
             status = equiv_representative_at(terms, program, how, move.value, result_sort, &value, remaining);
-            if (status == TC_DECIDED_ADMITTED && !discover(&successors, value, BEFORE_REWRITE, SIZE_MAX, 0))
+            if (status == TC_DECIDED_ADMITTED && !discover(&successors, result_sort, value, BEFORE_REWRITE, SIZE_MAX, 0))
                 status = TC_DECIDED_NO_MEMORY;
         }
         tc_contextual_free(moves);

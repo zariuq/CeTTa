@@ -174,6 +174,14 @@ def main():
     path = write_goal(work, "generative", generative, statement)
     result = run(binary, "--lang", "tcalc", path).splitlines()
     assert result[-1].startswith("(proof proved ") and "(symmetry " in result[0], result
+    no_step = write_goal(work, "step-free-proof", generative, '(prove Value (Z) ~> (Wrap (Z)))')
+    assert run(binary, "--lang", "tcalc", "--profile", "budget=100", no_step).startswith('(proof refused ')
+    no_successors = write_goal(work, "step-free-successors", generative, '(successors Value (Z))')
+    assert run(binary, "--lang", "tcalc", "--profile", "budget=100", no_successors).startswith('(successors complete ')
+    directed = generative + '\n(rewrite Grow (at Value (Z) ~> (Wrap (Z))))'
+    one_step = write_goal(work, "with-directed-rule", directed, '(prove Value (Z) ~> (Wrap (Z)))')
+    step_result = run(binary, "--lang", "tcalc", one_step).splitlines()
+    assert '(rewrite "Grow" (at)' in step_result[0] and step_result[-1].startswith('(proof proved '), step_result
     path = write_goal(work, "generative-proved", generative, statement, result[0])
     assert run(binary, "--lang", "tcalc", path).startswith("(proof checked ")
     path = write_goal(work, "generative-replay", generative, statement,

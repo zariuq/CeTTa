@@ -42,9 +42,14 @@ def main():
 (= (collection-case $key (CompiledRoute $map $before $after) $left $right)
    (case (gslt:run-stage-goal $before (prove "Term" $left ~> $right) "")
      ((($witness (proof proved (work $w)))
-       (collection-witness $key $witness
-         (gslt:transport-transform-proof (CompiledRoute $map $before $after)
-           (prove "Term" $left ~> $right $witness) "")))
+       (case (gslt:transport-transform-proof (CompiledRoute $map $before $after)
+                (prove "Term" $left ~> $right $witness) "")
+         (((Transported $claim)
+           (case (gslt:run-stage-goal $after (read-proof $claim) "")
+             ((((proof-reading $expanded) (proof checked (work $checked)))
+               (collection-witness $key $witness (Transported $expanded)))
+              ($bad (no-target-witness $key $bad)))))
+          ($bad (no-target-witness $key $bad)))))
       ($other (no-source-witness $key $other)))))
 !(collection-case bag (first-route) ("PoolBag" ("A") ("A") ("B") ("C"))
   ("PoolBag" ("A") ("C") ("Combined")))
@@ -113,7 +118,7 @@ def main():
             assert source_order == ['("A")', '("B")', '("A")'], evidence
             assert target_order == ['("Z")', '("B")', '("Z")'], evidence
         elif kind == "quantified-empty":
-            assert "(each-proof)" in source and "(each-proof)" in target, evidence
+            assert "(each-proof)" in source and "(each-at " in target, evidence
         else:
             assert source_order.index('("A")') < source_order.index('("B")'), evidence
             assert target_order.index('("B")') < target_order.index('("Z")'), evidence

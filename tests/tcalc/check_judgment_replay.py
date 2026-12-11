@@ -43,9 +43,10 @@ def main():
         trace = run(binary, "--lang", "tcalc", path).splitlines()
         return [line for line in trace if line.startswith("(derivation ")], trace
 
-    def replay(name, program, derivation, result, *options_):
+    def replay(name, program, derivation, result, *options_, scopes=False):
         path = work / f"replay-{name}.tcalc"
-        path.write_text(program + f"\n(read-judgment {derivation})\n")
+        observation = " (instances scopes)" if scopes else ""
+        path.write_text(program + f"\n(read-judgment {derivation}{observation})\n")
         output = run(binary, "--lang", "tcalc", *options_, path).strip()
         assert output.startswith(f"(judgment-proof {result}"), (name, output)
         return output
@@ -81,10 +82,9 @@ def main():
     family = re.findall(r'^\(family (\S+) ', lf, re.MULTILINE).index("typing")
     mode = re.findall(r'^\(mode (\S+) ', lf, re.MULTILINE).index("typing")
     hypothesis = f'(hypothesis {family} {mode} (arguments {name}) (arguments {nat}))'
-    original = f'(context {hypothesis})'
-    assert original in typing, typing
-    extra = f'(context {hypothesis} {hypothesis.replace(nat, one)})'
-    replay("wrong-local-context", lf, typing.replace(original, extra, 1), "invalid")
+    assert f'(context {hypothesis} (binding {name} "Expr"))' in typing, typing
+    extra = f'{hypothesis} {hypothesis.replace(nat, one)}'
+    replay("wrong-local-context", lf, typing.replace(hypothesis, extra, 1), "invalid")
     illicit = f'(hypothesis {family} {mode} (arguments {nat}) (arguments {nat}))'
     outside = f'(derivation (assumption (sequent {mode} (arguments {nat}) (arguments {nat}) (context {illicit})) 1))'
     replay("root-assumption", lf, outside, "invalid")
@@ -118,6 +118,221 @@ def main():
     assert '(members 1)' in selected, selected
     replay("select", store, selected, "checked")
     replay("wrong-member", store, selected.replace('(members 1)', '(members 0)'), "invalid")
+
+    scopes = '''(mode seen (in $value))
+(family local seen)
+(mode ready (in))
+(infer Ready --- (ready))
+(mode finished (in))
+(infer Finish
+  (fresh $left (with (local $left) (reset (local) (ready))))
+  (fresh $right (with (local $right) (seen $right) (seen $right)))
+  --- (finished))
+'''
+    [scoped], _ = derive("fresh-citations", scopes, "finished")
+    assert '(parents 1 2 2)' in scoped, scoped
+    observed = replay("fresh-citations", scopes, scoped, "checked", scopes=True).splitlines()
+    assert observed[-1] == ('(premises (premise 3 1 1 (openings @0) (changes (with (hypothesis 0 0 '
+                            '(arguments @0) arguments)) (reset 0))) '
+                            '(premise 3 2 2 (openings @1) (changes (with (hypothesis 0 0 (arguments @1) arguments)))) '
+                            '(premise 3 3 2 (openings @1) (changes (with (hypothesis 0 0 (arguments @1) arguments)))))'), observed
+    bad_scope = scoped.replace('(parents 1 2 2)', '(parents 1 2 1)')
+    assert replay("wrong-fresh-citation", scopes, bad_scope, "invalid", scopes=True) == '(judgment-proof invalid)'
+
+    typed_openings = '''(mode inside (in) (out))
+(mode wrong-result (in) (out))
+(mode wrong-argument (in) (out))
+(family local (prove))
+(infer Observe
+  (fresh ($function (Arrow Left Right))
+    (fresh ($argument Left)
+      (empty (local))
+      (reset (local)
+        (prove Right (@apply $function $argument) = (@apply $function $argument))
+        (prove Right (@apply $function $argument) = (@apply $function $argument)))))
+  --- (inside))
+(infer WrongCodomain
+  (fresh ($function (Arrow Left Right))
+    (fresh ($argument Left)
+      (prove Left (@apply $function $argument) = (@apply $function $argument))))
+  --- (wrong-result))
+(infer WrongDomain
+  (fresh ($function (Arrow Left Right))
+    (fresh ($argument Right)
+      (prove Right (@apply $function $argument) = (@apply $function $argument))))
+  --- (wrong-argument))
+'''
+    [higher_order], trace = derive("typed-opening", typed_openings + "(query wrong-result)\n(query wrong-argument)\n", "inside")
+    assert [line for line in trace if line.startswith("(queried ")] == [
+        "(queried wrong-result refused)", "(queried wrong-argument refused)", "(queried inside answered)"], trace
+    assert higher_order.count("(computed ") == 1 and "(parents 1 1)" in higher_order, higher_order
+    binding = "(binding @0 (Arrow Left Right))"
+    assert binding in higher_order, higher_order
+    scope_trace = replay("typed-opening", typed_openings, higher_order, "checked", scopes=True)
+    assert scope_trace.count(f"(with {binding})") == 2, scope_trace
+    replay("changed-binding-sort", typed_openings,
+           higher_order.replace("(binding @1 Left)", "(binding @1 Right)", 1), "invalid")
+    replay("changed-binding-name", typed_openings,
+           higher_order.replace(binding, "(binding @1 (Arrow Left Right))", 1), "invalid")
+    replay("missing-function-binding", typed_openings, higher_order.replace(binding, "", 1), "undecided")
+
+    dependent_scope = '''(mode given (in 0 1) (telescope (Pi Nat (n. (Pi (Tagged n) (v. (result Claim)))))))
+(mode doubled (in 0 1) (telescope (Pi Nat (n. (Pi (Tagged n) (v. (result Claim)))))))
+(mode packed (in))
+(mode bad-index (in))
+(family local given)
+(infer Twice
+  (given $n $v)
+  (prove (Tagged $n) $v = $v)
+  (given $n $v)
+  --- (doubled $n $v))
+(infer Pack
+  (fresh ($n Nat)
+    (fresh ($v (Tagged $n))
+      (with (local $n $v) (doubled $n $v))))
+  --- (packed))
+(infer WrongIndex
+  (fresh ($n Nat)
+    (fresh ($i Nat)
+      (fresh ($v (Tagged $n)) (prove (Tagged $i) $v = $v))))
+  --- (bad-index))
+'''
+    [packed], trace = derive("dependent-scope", dependent_scope + "(query bad-index)\n", "packed")
+    assert "(queried bad-index refused)" in trace, trace
+    annotation = "(Pi (Tagged ^0) (lam ()))"
+    assert annotation in packed and "(parents 1 2 1)" in packed, packed
+    replay("dependent-scope", dependent_scope, packed, "checked")
+    replay("wrong-closure-type", dependent_scope,
+           packed.replace(annotation, "(Pi (Other ^0) (lam ()))", 1), "invalid")
+
+    # Specialize the replay to the proof of the inner sequent, with the
+    # typed variables and the hypothesis explicitly supplied by its caller.
+    body, last, _ = packed.rpartition(" (inference ")
+    assert last, packed
+    body += ")"
+    index = "(binding @0 Nat)"
+    value = "(binding @1 (Tagged @0))"
+    hypothesis = "(hypothesis 0 0 (arguments @0 @1))"
+    for label, scope, status in (
+        ("declared", f"{index} {value} {hypothesis}", "checked"),
+        ("no-hypothesis", f"{index} {value}", "invalid"),
+        ("forward-reference", f"{value} {index} {hypothesis}", "invalid"),
+        ("different-index", f"{index} (binding @1 (Tagged @1)) {hypothesis}", "invalid"),
+    ):
+        path = work / f"sequent-{label}.tcalc"
+        path.write_text(dependent_scope + f"\n(read-sequent (context {scope}) {body})\n")
+        trace = run(binary, "--lang", "tcalc", path).strip()
+        assert trace.startswith(f"(sequent-proof {status}"), (label, trace)
+        if status == "checked":
+            assert "(sequent 1 (arguments @0 @1)" in trace, trace
+    reopened = (f"(read-sequent (context {index} {value} {hypothesis}) {body})"
+                .replace("@0", "@3").replace("@1", "@4"))
+    assert annotation in reopened, reopened
+    path = work / "sequent-renamed.tcalc"
+    path.write_text(dependent_scope + reopened + "\n")
+    trace = run(binary, "--lang", "tcalc", path).strip()
+    assert trace.startswith("(sequent-proof checked (sequent 1 (arguments @3 @4)"), trace
+    replay("conditional-body-as-closed", dependent_scope, body, "invalid")
+
+    lemma_source = '''(result-sort Zero Nat)
+(result-sort One Nat)
+(result-sort Two Nat)
+(result-sort Alias Nat)
+(congruence Alias 0 Nat)
+(equation Unfold (at Nat (Alias $n) = $n))
+(telescope Tag (Pi Nat (n. (result (Tagged n)))))
+(mode given (in 0 1) (telescope (Pi Nat (n. (Pi (Tagged n) (v. (result Claim)))))))
+(mode doubled (in 0 1) (telescope (Pi Nat (n. (Pi (Tagged n) (v. (result Claim)))))))
+(mode packed (in))
+(mode deliver (in $n $v $extra))
+(family local given)
+(put (permit (One)))
+(infer GivenZero --- (given (Zero) (Tag (Zero))))
+(infer GivenOne (read (permit (One))) --- (given (One) (Tag (One))))
+(infer Twice
+  (given $n $v) (prove Nat (Alias $n) = $n) (given $n $v)
+  --- (doubled $n $v))
+(infer Pack
+  (fresh ($n Nat)
+    (fresh ($v (Tagged $n))
+      (fresh ($extra (Tagged $n))
+        (with (local $n $v) (doubled $n $v)))))
+  --- (packed))
+(infer Deliver (doubled $n $v) (doubled $n $v) --- (deliver $n $v $extra))
+'''
+    [abstract_proof], _ = derive("abstract-body", lemma_source, "packed")
+    [store_proof], _ = derive("store-body", lemma_source, "given (One) (Tag (One))")
+    open_body, _, _ = abstract_proof.rpartition(" (inference ")
+    assert "(parents 1 2 1)" in open_body and '"Unfold"' in open_body, open_body
+    lemma_context = (f"(context {index} {value} (binding @2 (Tagged @0)) {hypothesis})")
+    declaration = f"(lemma L {lemma_context} {open_body}))\n"
+    use = "(by L (arguments $n $v $extra) (doubled $n $v))"
+    old_site = "(infer Deliver (doubled $n $v) (doubled $n $v)"
+    old_pack = "(with (local $n $v) (doubled $n $v))"
+    program = (lemma_source.replace(old_site, f"(infer Deliver {use} {use}", 1)
+               .replace(old_pack, f"(with (local $n $v) {use})", 1) + declaration)
+    path = work / "lemma-uses.tcalc"
+    path.write_text(program + '''(derive deliver (Zero) (Tag (Zero)) (Tag (Zero)))
+(derive deliver (One) (Tag (One)) (Tag (One)))
+(query deliver (Zero) (Tag (Zero)) (Tag (One)))
+(query deliver (Two) (Tag (Two)) (Tag (Two)))
+(derive packed)
+''')
+    trace = run(binary, "--lang", "tcalc", path).splitlines()
+    assert [line for line in trace if line.startswith("(lemma ")] == ["(lemma L checked)"], trace
+    assert [line for line in trace if line.startswith("(queried ")] == [
+        "(queried deliver answered)", "(queried deliver answered)",
+        "(queried deliver refused)", "(queried deliver refused)", "(queried packed answered)"], trace
+    zero_use, one_use, scoped_use = [line for line in trace if line.startswith("(derivation ")]
+    assert all("(parents 2 2)" in proof and "(computed " not in proof for proof in (zero_use, one_use)), trace
+    assert "(reads 1)" in one_use, one_use
+    assert "(arguments @0 @1 @2)" in scoped_use and "(computed " not in scoped_use, scoped_use
+
+    def replay_lemma_case(name, prelude, proof, status):
+        path = work / f"lemma-{name}.tcalc"
+        path.write_text(prelude + f"(read-judgment {proof} (instances scopes))\n")
+        trace = run(binary, "--lang", "tcalc", path).splitlines()
+        assert trace[0] == "(lemma L checked)" and trace[1].startswith(f"(judgment-proof {status}"), trace
+
+    replay_lemma_case("replayed", program, one_use, "checked")
+    replay_lemma_case("scoped", program, scoped_use, "checked")
+    replay_lemma_case("revoked", program.replace("(put (permit (One)))", ""), one_use, "invalid")
+    wrong_type = zero_use.replace("(arguments Zero (Tag Zero) (Tag Zero))", "(arguments Zero (Tag Zero) (Tag One))")
+    replay_lemma_case("wrong-unused-argument", program, wrong_type, "invalid")
+    path = work / "lemma-forged.tcalc"
+    path.write_text(program.replace("(parents 1 2 1)", "(parents 1 2)", 1))
+    assert run(binary, "--lang", "tcalc", path).strip() == "(lemma L invalid)"
+    path = work / "lemma-store-read.tcalc"
+    path.write_text(lemma_source + f"(lemma Frozen (context) {store_proof})\n")
+    assert run(binary, "--lang", "tcalc", path).strip() == "(lemma Frozen needs-obligations)"
+    exact_body, _, _ = open_body.rpartition(" (inference ")
+    exact_use = "(by L (arguments $n $v $extra) (prove Nat (Alias $n) = $n))"
+    exact_program = (lemma_source.replace(old_site, f"(infer Deliver {exact_use}", 1) +
+                     f"(lemma L {lemma_context} {exact_body}))\n")
+    path = work / "lemma-exact.tcalc"
+    path.write_text(exact_program + "(derive deliver (Zero) (Tag (Zero)) (Tag (Zero)))\n")
+    trace = run(binary, "--lang", "tcalc", path).splitlines()
+    assert trace[0] == "(lemma L checked)" and trace[-1] == "(queried deliver answered)", trace
+    [exact_proof] = [line for line in trace if line.startswith("(derivation ")]
+    replay_lemma_case("replayed-exact", exact_program, exact_proof, "checked")
+    supplied = exact_program.replace(f"(lemma L {lemma_context}", f"(parameter L 1 {lemma_context} (prove Nat (Alias @0) = @0)", 1)
+    path = work / "filled-parameter.tcalc"
+    path.write_text(supplied + "(derive deliver (Zero) (Tag (Zero)) (Tag (Zero)))\n")
+    trace = run(binary, "--lang", "tcalc", path).splitlines()
+    assert trace[0] == "(parameter L checked)" and trace[-1] == "(queried deliver answered)", trace
+    heading = f"(parameter L 1 {lemma_context} (prove Nat (Alias @0) = @0))\n"
+    abstract = exact_program.split("(lemma L ", 1)[0] + heading
+    for label, capture, status in (
+        ("bound", "$n", "answered"),
+        ("wrong-capture", "(Two)", "refused"),
+        ("unbound", None, "refused"),
+    ):
+        prefix = abstract if capture is None else abstract.replace(exact_use, f"(with (L {capture}) {exact_use})", 1)
+        path = work / f"parameter-{label}.tcalc"
+        path.write_text(prefix + "(derive deliver (Zero) (Tag (Zero)) (Tag (Zero)))\n")
+        trace = run(binary, "--lang", "tcalc", path).splitlines()
+        assert trace[0] == "(parameter L assumed)" and trace[-1] == f"(queried deliver {status})", trace
+
     print("Whole judgment derivations replay with their actual scopes, rule occurrences and cited computations.")
 
 

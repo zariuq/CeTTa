@@ -84,8 +84,10 @@ TcDecision tc_proof_cursor_open(TcTerms *terms, const ProgramView *program, cons
                                 TcGoal goal, TcOpenScope caller, uint64_t *remaining, TcProofCursor **result);
 TcProofAnswer tc_proof_cursor_next(TcProofCursor *cursor, uint64_t *remaining);
 void tc_proof_cursor_free(TcProofCursor *cursor);
+TcTerm tc_close_proof_claim(TcTerms *terms, TcGoal goal, TcOpenScope scope, TcTerm witness);
+bool tc_decode_proof_goal(const TcTerms *terms, TcTerm proof, TcGoal *goal);
 TcDecision tc_check_proof_claim(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
-                                TcTerm claim, uint64_t *remaining, TcTerm *reading);
+                                TcTerm claim, uint64_t *remaining, TcTerm *reading, bool shared);
 TcDecision tc_equiv_representative(TcTerms *terms, const ProgramView *program,
                                     const TcInterpretation *how, TcTerm source, TcTerm *value,
                                     uint64_t *remaining);
