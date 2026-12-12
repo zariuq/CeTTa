@@ -408,6 +408,63 @@ test-he-example test-prime-normal-fixtures test-petta-semantics: ; @true
             self.assertTrue({"test-he-example", "test-prime-normal-fixtures",
                              "test-petta-semantics"}.issubset(plan["correctness"]))
 
+    def test_scoped_concurrency_keeps_all_checks_and_isolates_deadlines(self):
+        import cetta_suite_scope as scope
+        plan = dict(asymptotic=["test-grow"], correctness=["test"], examples=[],
+                    comprehensive=[*scope.INDEPENDENT_CHECKS, "test-prime-large-examples",
+                                   "test-json-gslt-library"])
+        original = sum(plan.values(), [])
+        scope.overlap_independent_checks(plan)
+        self.assertCountEqual(original, sum(plan.values(), []))
+        self.assertEqual(plan["asymptotic"], ["test-grow"])
+        self.assertEqual(plan["comprehensive"],
+                         ["test-prime-large-examples", "test-json-gslt-library"])
+
+    def test_scoped_failure_must_match_the_clean_base_and_be_unaffected(self):
+        from cetta_suite_scope import changed_plan, record_baseline
+        with (self.root / "Makefile").open("a") as out:
+            out.write("""
+SUITE_CORRECTNESS_GATES += test-he-example test-prime-scope-migration test-library-catalog
+test-he-example test-prime-scope-migration test-library-catalog: ; @true
+SUITE_COMPREHENSIVE_GATES += test-prime-large-examples
+test-prime-large-examples: ; @false
+""")
+        db = runner.make_database(self.root)
+        stages = runner.stage_gates(db)
+        gate = "test-prime-large-examples"
+        previous = {gate: ("fail", 60)}
+        (self.state / "logs").mkdir(parents=True, exist_ok=True)
+        log = self.state / "logs" / (gate + ".log")
+        log.write_text("FAIL: example one\n")
+
+        def plan(path, base="base"):
+            with mock.patch("cetta_suite_scope.changed_paths", return_value=(base, [path])), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                return changed_plan(self.root, base, stages, db, previous)
+
+        case = "tests/he/local.metta"
+        self.assertIn(gate, plan(case)[0]["comprehensive"])
+        summary = dict(complete=True, stages=[dict(failed=[gate])])
+        with mock.patch("cetta_suite_scope.clean_revision", return_value="base"):
+            record_baseline(self.root, self.state, "base", db, summary)
+        selected, details = plan(case)
+        self.assertNotIn(gate, selected["comprehensive"])
+        self.assertEqual(details["baseline_failures_outside_scope"], [gate])
+        self.assertIn(gate, plan(case, "other")[0]["comprehensive"])
+        self.assertIn(gate, plan("examples/prime/large.metta")[0]["comprehensive"])
+        for path in ("lib/stdlib.metta", "lib/prime/act.metta", "lib/example.metta"):
+            chosen = plan(path)[0]["correctness"]
+            self.assertIn("test-prime-scope-migration", chosen)
+            self.assertIn("test-library-catalog", chosen)
+        for path in ("Makefile", "tests/support/check_list_numeric_sequences.py"):
+            self.assertTrue(plan(path)[1]["fallback"])
+        log.write_text("FAIL: example two\n")
+        self.assertIn(gate, plan(case)[0]["comprehensive"])
+        log.write_text("FAIL: example one\n")
+        (self.root / "src").mkdir()
+        (self.root / "src/stdlib_blob.h").write_text("different")
+        self.assertIn(gate, plan(case)[0]["comprehensive"])
+
     def test_make_failure_never_looks_like_an_empty_suite(self):
         (self.root / "Makefile").write_text("$(error bad database)\n")
         with self.assertRaisesRegex(SystemExit, "bad database"):

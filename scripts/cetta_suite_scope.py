@@ -7,7 +7,10 @@ result never certifies the release suite.
 from __future__ import annotations
 
 import fnmatch
+import hashlib
+import json
 import os
+import re
 import subprocess
 
 
@@ -54,20 +57,14 @@ AREAS = (
     (("src/space.c",), EVALUATION + (
         "test-space-*", "test-*-space-*", "test-native-query*", "test-pattern-*",
         "test-indexed-space-api", "test-persistent-space-api", "test-prime-fast-fixtures")),
-    (("lib/*.metta",), ("test", "test-main-corpus", "test-lib-*", "test-*-library*",
-                        "test-petta-semantics", "test-he-contract-suite",
-                        "test-prime-fast-fixtures")),
+    (("lib/*.metta", "lib/prime/*", "src/stdlib_blob.h"),
+     ("test", "test-main-corpus", "test-lib-*", "test-library-*", "test-*-library*",
+      "test-stdlib-*", "test-petta-semantics", "test-he-contract-suite",
+      "test-prime-scope*", "test-prime-normal-fixtures", "test-prime-fast-fixtures")),
+    (("lib/prime/*", "lib/stdlib.metta", "src/stdlib_blob.h"),
+     ("test-prime-examples", "test-prime-large-examples")),
     (("src/eval_he_*.inc", "src/eval_he_boundary.h"),
      HE + ("test", "test-symbol-holder-census")),
-    (("tests/support/check_ordinary_performance.py",),
-     ("test-ordinary-performance-rule", "test-ordinary-performance")),
-    (("tests/support/check_list_numeric_sequences.py",),
-     ("test-list-numeric-sequences",)),
-    (("tests/support/check_sequence_call_contract.py",),
-     ("test-sequence-call-contract",)),
-    (("tests/support/check_ready_call_protocol.py",),
-     ("test-ready-call-protocol",)),
-    (("tests/support/test_he_*.py",), HE),
     (("tests/he/*", "tests/he_*", "tests/test_he_*"), HE),
     (("tests/test_range_repeat_atom_syntax.*",),
      ("test-main-corpus", "test-list-numeric-sequences", "test-sequence-call-contract")),
@@ -127,17 +124,110 @@ def affected(paths, stages, database, previous):
     return result, None
 
 
+# These use the ordinary configuration and have private mutation products
+# or a read-only scan of the translation units. In an iteration they can
+# start as soon as the shared correctness prebuild finishes.
+INDEPENDENT_CHECKS = {
+    "test-symbol-holder-census", "test-prime-native-proof-search-mutations",
+    "test-open-equation-read-ahead-mutants",
+}
+
+
+def overlap_independent_checks(plan):
+    if not plan["correctness"]:
+        return
+    separate = []
+    for gate in plan["comprehensive"]:
+        if gate in INDEPENDENT_CHECKS:
+            plan["correctness"].append(gate)
+        else:
+            separate.append(gate)
+    plan["comprehensive"] = separate
+
+
+def clean_revision(root):
+    """Only a clean qualification can identify failures on a comparison base."""
+    try:
+        if subprocess.check_output(["git", "status", "--porcelain"], cwd=root,
+                                   stderr=subprocess.DEVNULL):
+            return None
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root,
+                                       stderr=subprocess.DEVNULL, text=True).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+
+
+def baseline_path(state, revision, database):
+    # The expanded engine prerequisite carries the build configuration.
+    inputs = database[0].get("test-ordinary-performance", [])
+    config = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()[:16]
+    return state / f"base-{revision}-{config}.json"
+
+
+def record_baseline(root, state, revision, database, summary):
+    """Keep the original diagnostic for comparison. Never cache a test pass."""
+    if not revision or not summary["complete"] or clean_revision(root) != revision:
+        return
+    failures = {}
+    for stage in summary["stages"]:
+        for gate in stage["failed"]:
+            log = state / "logs" / (gate + ".log")
+            if log.is_file() and any(line.startswith(b"FAIL:") for line in log.read_bytes().splitlines()):
+                failures[gate] = digest(log)
+    path = baseline_path(state, revision, database)
+    data = dict(failures=failures, stdlib=digest(root / "src/stdlib_blob.h"))
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, sort_keys=True) + "\n")
+    tmp.replace(path)
+
+
 def changed_plan(root, revision, stages, database, previous):
     base, paths = changed_paths(root, revision)
-    plan, reason = affected(paths, stages, database, previous)
+    state = root / "runtime/main-readiness/suite"
+    saved = baseline_path(state, base, database)
+    reference = json.loads(saved.read_text()) if saved.is_file() else {}
+    # The generated payload is gitignored. Its authored input lib/stdlib.metta
+    # already selects these gates on a checkout without a prior qualification.
+    blob = "src/stdlib_blob.h"
+    if reference and reference["stdlib"] != digest(root / blob) and blob not in paths:
+        paths.append(blob)
+    # A prior failure can only be outside the scope if its complete log
+    # still matches the failure recorded on this base. Changed diagnostics,
+    # interrupted builds and failures with no baseline are retried.
+    known = {g for g, failure in reference.get("failures", {}).items()
+             if previous.get(g, ("",))[0] == "fail" and
+             digest(state / "logs" / (g + ".log")) == failure}
+    retry = {g: value for g, value in previous.items() if g not in known}
+    plan, reason = affected(paths, stages, database, retry)
+    profiles = (any(p.startswith(("src/", "lib/")) for p in paths)
+                or retry.get("test-profiles", ("",))[0] == "fail")
+    # Prime dispatch also lives in the shared evaluator. Inspect the changed
+    # lines and their enclosing function names as well as dedicated paths.
+    if not reason and "src/eval.c" in paths:
+        diff = subprocess.check_output(["git", "diff", "--no-ext-diff", "-U0",
+                                        base, "--", "src/eval.c"], cwd=root)
+        if re.search(rb"prime", diff, re.I):
+            for stage in stages:
+                for gate in ("test-prime-fast-fixtures", "test-prime-examples",
+                             "test-prime-large-examples"):
+                    if gate in stages[stage] and gate not in plan[stage]:
+                        plan[stage].append(gate)
+    outside = [] if reason else sorted(known.difference(*plan.values(),
+                                                        ["test-profiles"] if profiles else []))
     print(f"CHANGES {base}: {len(paths)} file{'s' if len(paths) != 1 else ''}", flush=True)
     for path in paths:
         print(f"  {path!r}")
     if reason:
         print(f"FULL suite: {reason}", flush=True)
     else:
-        print("ITERATION: all performance gates, affected checks and previous failures",
+        overlap_independent_checks(plan)
+        for gate in outside:
+            print(f"BASELINE FAIL outside this change: {gate}", flush=True)
+        print("ITERATION: all performance gates, affected checks and new failures",
               flush=True)
     return plan, dict(base=base, paths=paths, fallback=reason,
-                      check_profiles=(any(p.startswith(("src/", "lib/")) for p in paths)
-                                      or previous.get("test-profiles", ("",))[0] == "fail"))
+                      baseline_failures_outside_scope=outside, check_profiles=profiles)

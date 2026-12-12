@@ -90,13 +90,23 @@ progress. Use HEAD to check only work in progress. Both sides of renames,
 deletions, staged edits and untracked files count. The iteration suite
 always runs the whole asymptotic stage. It adds checks for the affected
 areas, directly named consumers and previously failed or blocked gates.
+If a complete run on the clean base revision in this configuration
+recorded the identical failure log, the plan names that failure separately
+when it falls outside the changed areas. Changing a relevant input always
+selects the check, even for an existing failure. Missing evidence or a
+different failure log forces a retry. The full suite uses no such filter.
 Changes to engine source also select the profile checks.
+In an iteration the symbol census, proof-search mutations and read-ahead
+mutations can run with correctness checks. The full suite keeps those
+checks in the comprehensive stage.
 
 The ownership rules in scripts/cetta_suite_scope.py cover the evaluator,
 the search, open-equation and prepared machines, space.c, MeTTa libraries,
 dialect fixtures and selected test drivers. Shared engine changes exercise
-HE, PeTTa and Prime, and select the profile checks. Changes to the build or
-runner, an unknown path or a comparison with no changes select full
+HE, PeTTa and Prime, and select the profile checks. Changes to the library
+also exercise Prime scope. A clean qualification records the generated
+standard library digest to detect edits to the ignored header. Changes to
+the build, runner or tests/support harness, an unknown path or a comparison with no changes select full
 qualification. A focused result is labeled ITERATION. These rules select
 regression coverage by area. Run test-qualify before landing a change.
 
@@ -135,6 +145,7 @@ Inspect runtime/main-readiness/suite for the following records.
     results.tsv     completion times, stage, status and elapsed seconds
     peaks.tsv       worker slots and observed peak resident MiB per gate
     last-run.json   stage timings, scope, prebuilds, gates and failures
+    base-*.json     clean revision failure digests and standard library identity
 
 Memory figures combine periodic process-tree samples and individual child
 high-water marks. Shared pages can be counted more than once. A blocked gate

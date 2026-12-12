@@ -134,8 +134,8 @@ def job_for(name, jobs, builds, peaks):
     elif name in {"test-prime-examples", "test-profiles"}:
         slots = min(jobs, 4)
     elif name == "test-prime-large-examples":
-        # Three long, independent commands with real wall deadlines.
-        # Run the files together, apart from compilers and other sweeps.
+        # Reserve the stage for the three real wall deadlines. The fixture
+        # runner limits concurrency inside this claim to avoid contention.
         slots = jobs
     if (name.startswith(("test-tptp-", "check-tptp-", "prepare-tptp-")) or
             name == "test-grammar-native-only"):

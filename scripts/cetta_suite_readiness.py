@@ -259,9 +259,12 @@ def launch_make(root, state, stage, job, goals=None, build_jobs=1):
     elif job.name == "test-ordinary-performance":
         # A cold reference may compile in parallel before any samples run.
         env["CETTA_SUITE_BUILD_JOBS"] = str(build_jobs)
+    elif job.name == "test-prime-large-examples":
+        # The last fixture has the largest working set. Avoid running it
+        # alongside both IGGP benchmarks under the same wall deadline.
+        env["CETTA_SUITE_FIXTURE_JOBS"] = str(min(job.slots, 2))
     elif job.name in CORPUS_WORKERS or job.name in {
-            "test-prime-fast-fixtures", "test-prime-examples",
-            "test-prime-large-examples", "test-symbol-holder-census"}:
+            "test-prime-fast-fixtures", "test-prime-examples", "test-symbol-holder-census"}:
         env["CETTA_SUITE_FIXTURE_JOBS"] = str(job.slots)
     parallel = job.build or goals or stage == "profiles" or job.name == "test-he-lazy-selection"
     argv = ["make", "-s", f"-j{job.slots if parallel else 1}"]
@@ -501,6 +504,9 @@ def run_stages(args, root, state, jobs):
               file=sys.stderr)
         return 2
     summary = dict(stages=[], complete=False, failed_stages=[], changed_from=scope)
+    if not (scope or args.target or args.stage or args.failed or args.dry_run):
+        from cetta_suite_scope import clean_revision
+        summary["revision"] = clean_revision(root)
     if scope is not None:
         from cetta_suite_scope import changed_plan
         selected, details = changed_plan(root, scope, selected, database, previous)
@@ -539,6 +545,9 @@ def run_stages(args, root, state, jobs):
         return 0
     summary["complete"] = (len(summary["stages"]) == len(active) and
                            all(len(r["planned"]) == len(r["gates"]) for r in summary["stages"]))
+    if summary.get("revision"):
+        from cetta_suite_scope import record_baseline
+        record_baseline(root, state, summary["revision"], database, summary)
     save()
     ran = sum(len(r["gates"]) for r in summary["stages"])
     failed_stages = summary["failed_stages"]
