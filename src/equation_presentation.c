@@ -33,9 +33,8 @@ static bool presentation_init_cursor(
     if (space && head != SYMBOL_ID_NONE &&
         !(space_may_have_equational_aliases(space) &&
           space_alias_head_in_carrier_slow(space, head))) {
-        SpaceTheoryView view = space_theory_view_borrow(space);
-        return space_theory_view_open_rule_cursor(
-            &view, head, CETTA_RULE_SYNTAX_FORMS, cursor);
+        return space_rule_cursor_init(
+            space, head, CETTA_RULE_SYNTAX_FORMS, cursor);
     }
     *cursor = (SpaceEquationCursor){0};
     return false;

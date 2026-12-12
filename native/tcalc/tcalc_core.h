@@ -364,6 +364,8 @@ typedef struct {
     const TcViewOps *view;  /* not an axis: the store the state expanded is
                                read from (above); NULL: the explorer's own
                                maps                                           */
+    TcInternalPolicy internal; /* conversions at recursive premise boundaries */
+    TcTerm presentations; /* ordered choices in this interpretation's term arena */
 } TcInterpretation;
 
 /* ---- Outcomes ------------------------------------------------------------
@@ -557,6 +559,7 @@ typedef struct {
     bool step, readback, path;
     TcTerm witness;
     TcTerm target_sort;   /* zero means the input sort */
+    bool outgoing;        /* one rewrite, observing all target sorts */
 } TcGoal;
 
 TcDecision tc_prove(TcProgram *program, const TcInterpretation *how, TcGoal goal,

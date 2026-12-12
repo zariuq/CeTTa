@@ -1,0 +1,168 @@
+Module TheoryMaps {
+  Theory Doubling() {
+    Types { Even; }
+    Terms {
+      Zero . |- "zero" : Even;
+      Twice . x:Even |- "twice" x : Even;
+    }
+    Judgments { even(Even); }
+    Inferences {
+      EvenZero . |- even("Zero"());
+      EvenTwice . x:Even | even(x) |- even("Twice"(x));
+    }
+  }
+  Theory EmptyStep() {
+    Types { Nat; }
+    Terms {
+      Nil . |- "nil" : Nat;
+      Step . x:Nat |- "step" x : Nat;
+    }
+    Judgments { nat(Nat); }
+    Inferences { NatNil . |- nat("Nil"()); }
+  }
+  Theory Steps() {
+    EmptyStep()
+    Inferences { NatStep . x:Nat | nat(x) |- nat("Step"(x)); }
+  }
+  Theory WithInversion() {
+    Steps()
+    Inferences { InvertStep . x:Nat | nat("Step"(x)) |- nat(x); }
+  }
+  Theory NewSeed() {
+    Steps()
+    Terms { Bad . |- "bad" : Nat; }
+    Inferences { SeedStep . |- nat("Step"("Bad"())); }
+  }
+  Theory Reusing() {
+    Doubling()
+    Inferences { Keep . x:Even | even(x) |- even(x); }
+  }
+  Theory UnderBinder() {
+    Doubling()
+    Types { Body; }
+    Terms { Pack . ^x.f:[Even -> Even] |- "pack" f : Body; }
+    Judgments { packed(Body); copied(Body); }
+    Inferences {
+      PackTwice . n:Even | even(n) |- packed("Pack"(^x."Twice"(n)));
+      CopyPack . f:Even -> Even |
+        packed("Pack"(^x.?f[x])), packed("Pack"(^x.?f[x])) |- copied("Pack"(^x.?f[x]));
+    }
+  }
+  Theory UnderTargetBinder() {
+    Steps()
+    Types { Scope; }
+    Terms { Bind . ^y.f:[Nat -> Nat] |- "bind" f : Scope; }
+    Judgments { scoped(Scope); copyScoped(Scope); }
+    Inferences {
+      ScopeTerm . n:Nat | nat(n) |- scoped("Bind"(^y.n));
+      CopyScope . p:Scope | scoped(p), scoped(p) |- copyScoped(p);
+    }
+  }
+  Theory Ticks() {
+    Types { Time; }
+    Terms {
+      Start . |- "start" : Time;
+      Tick . t:Time |- "tick" t : Time;
+    }
+    Judgments { time(Time); }
+    Inferences {
+      StartTime . |- time("Start"());
+      NextTime . t:Time | time(t) |- time("Tick"(t));
+    }
+  }
+  Theory OpenRule() {
+    Types { Nat; }
+    Terms { Zero . |- "zero" : Nat; }
+    Judgments { nat(Nat); ok(Nat); }
+    Inferences { FromNat . x:Nat | nat(x) |- ok(x); }
+  }
+  Theory AtZero() {
+    Types { Nat; }
+    Terms { Zero . |- "zero" : Nat; }
+    Judgments { nat(Nat); ok(Nat); }
+    Inferences {
+      NatZero . |- nat("Zero"());
+      OkZero . |- ok("Zero"());
+    }
+  }
+  Theory SeparatePremises() {
+    Types { Mark; }
+    Terms {
+      A . |- "a" : Mark;
+      B . |- "b" : Mark;
+    }
+    Judgments { seen(Mark); choose(Mark, Mark); }
+    Inferences {
+      SeeA . |- seen("A"());
+      SeeB . |- seen("B"());
+      Choose . x:Mark, y:Mark | seen(x), seen(y) |- choose(x,y);
+    }
+  }
+  Theory CoincidentPremises() {
+    Types { Mark; }
+    Terms { Only . |- "only" : Mark; }
+    Judgments { seen(Mark); choose(Mark, Mark); }
+    Inferences {
+      SeeOnly . |- seen("Only"());
+      ChooseSecond . x:Mark, y:Mark | seen(y) |- choose(x,y);
+    }
+  }
+  Theory ScopedSignature() {
+    Types { Mark; }
+    Judgments { outer(Mark); inner(Mark); body(Mark, Mark); finished(); }
+  }
+  Theory ScopedSource() {
+    ScopedSignature()
+    Inferences {
+      Finish . | fresh x:Mark in {with outer(x) in {fresh y:Mark in {
+        with inner(y) in {body(x,y)}}}} |- finished();
+    }
+  }
+  Theory ScopedTarget() {
+    ScopedSignature()
+    Inferences {
+      Complete . | fresh u:Mark in {fresh v:Mark in {with outer(u) in {
+        with inner(v) in {body(u,v)}}}} |- finished();
+    }
+  }
+  Theory WrongLocal() {
+    ScopedSignature()
+    Inferences {
+      Wrong . | fresh u:Mark in {fresh v:Mark in {with outer(v) in {
+        with inner(v) in {body(u,v)}}}} |- finished();
+    }
+  }
+  Theory ProofSignature() {
+    ScopedSignature()
+    Terms { Seed . |- "seed" : Mark; }
+    Judgments {
+      seeded(Mark); bodyAt(Mark, Mark, Mark, Mark); proved(Mark);
+      local(Mark); inside(Mark, Mark, Mark, Mark);
+    }
+  }
+  Theory ScopedProofSource() {
+    ProofSignature()
+    Inferences {
+      FinishAt . k:Mark | fresh x:Mark in {with outer(x) in {fresh y:Mark in {
+        with inner(y) in {fresh z:Mark in {with seeded(z) in {bodyAt(k,x,y,z)}}}}}} |- proved(k);
+      MakeBody . x:Mark, y:Mark, z:Mark | fresh w:Mark in {
+        with local(w) in {inside(x,y,z,w)}} |- bodyAt("Seed"(),x,y,z);
+      MakeInside . x:Mark, y:Mark, z:Mark, w:Mark |
+        outer(x), inner(y), seeded(z), local(w) |- inside(x,y,z,w);
+    }
+  }
+  Theory ScopedProofTarget() {
+    ProofSignature()
+    Judgments { remembered(Mark); }
+    Inferences {
+      CompleteAt . k:Mark | fresh v:Mark in {with inner(v) in {fresh u:Mark in {
+        with outer(u) in {with remembered(v) in {bodyAt(k,u,v,"Seed"())}}}}} |- proved(k);
+      ConstructBody . x:Mark, y:Mark, z:Mark | fresh c:Mark in {
+        with local(c) in {inside(x,y,z,c)}} |- bodyAt("Seed"(),x,y,z);
+      ConstructInside . x:Mark, y:Mark, z:Mark, c:Mark |
+        local(c), inner(y), seeded(z), outer(x) |- inside(x,y,z,c);
+      Seeded . |- seeded("Seed"());
+    }
+  }
+  theory Doubling()
+}

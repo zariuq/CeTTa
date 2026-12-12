@@ -1,0 +1,100 @@
+Module GuardedImages {
+  Theory Source() {
+    Types { Term; Pool; }
+    Terms {
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      Probe . x:Term |- "probe" x : Term;
+      Ready . x:Term |- "ready" x : Term;
+      Gate . x:Term |- "gate" x : Term;
+      Done . x:Term |- "done" x : Term;
+      Reveal . x:Term |- "reveal" x : Term;
+      Tray . items:HashSet(Term) |- "tray" "{" items sep(",") "}" : Pool;
+      Choose . items:Pool |- "choose" items : Term;
+      Box . ^v.f:[Term -> Term] |- "box" f : Term;
+    }
+    Equations {
+      Show . x:Term | "Allowed"(x), "Probe"(x) ~> "Ready"(x)
+        |- "Reveal"(x) = "Done"(x);
+    }
+    Rewrites {
+      Inspect . x:Term |- "Probe"(x) ~> "Ready"(x);
+      Cross . x:Term | "Allowed"(x), scopedStep([Term], Term, "Probe"(#0), "Ready"(#0))
+        |- "Gate"(x) ~> "Done"(x);
+      Pick . items:HashSet(Term), x:Term | "Member"(items,x)
+        |- "Choose"(#{...items}) ~> "Done"(x);
+      Beneath : if P ~> Q then "Box"(^.P) ~> "Box"(^.Q);
+    }
+  }
+  Theory TargetSignature() {
+    Types { Expr; Pool; }
+    Terms {
+      Z . |- "z" : Expr;
+      B . |- "b" : Expr;
+      Check . value:Expr |- "check" value : Expr;
+      Ready . value:Expr |- "ready" value : Expr;
+      Start . value:Expr |- "start" value : Expr;
+      Done . value:Expr |- "done" value : Expr;
+      Visible . value:Expr |- "visible" value : Expr;
+      Tray . values:HashSet(Expr) |- "tray" "{" values sep(",") "}" : Pool;
+      Take . values:Pool |- "take" values : Expr;
+      Keep . ^y.body:[Expr -> Expr] |- "keep" body : Expr;
+    }
+  }
+  Theory Target() {
+    TargetSignature()
+    Equations {
+      Expose . value:Expr | "Allowed"(value), "Check"(value) ~> "Ready"(value)
+        |- "Visible"(value) = "Done"(value);
+    }
+    Rewrites {
+      Validate . value:Expr |- "Check"(value) ~> "Ready"(value);
+      Release . value:Expr | "Allowed"(value), scopedStep([Expr], Expr, "Check"(#0), "Ready"(#0))
+        |- "Start"(value) ~> "Done"(value);
+      Select . values:HashSet(Expr), value:Expr | "Member"(values,value)
+        |- "Take"(#{...values}) ~> "Done"(value);
+      Within : if P ~> Q then "Keep"(^.P) ~> "Keep"(^.Q);
+    }
+  }
+  Theory PathTarget() {
+    TargetSignature()
+    Equations {
+      Expose . value:Expr | "Allowed"(value), "Check"(value) ~>* "Ready"(value)
+        |- "Visible"(value) = "Done"(value);
+    }
+    Rewrites {
+      Validate . value:Expr |- "Check"(value) ~> "Visible"(value);
+      Confirm . value:Expr |- "Visible"(value) ~> "Ready"(value);
+      Release . value:Expr | "Allowed"(value), scopedPath([Expr], Expr, "Check"(#0), "Ready"(#0))
+        |- "Start"(value) ~> "Done"(value);
+      Select . values:HashSet(Expr), value:Expr | "Member"(values,value)
+        |- "Take"(#{...values}) ~> "Done"(value);
+      Within : if P ~> Q then "Keep"(^.P) ~> "Keep"(^.Q);
+    }
+  }
+  Theory TypedPaths() {
+    Types { Index; Input; Middle; Output; Verdict; }
+    Terms {
+      Key . |- "key" : Index;
+      Begin . x:Index |- "begin" x : Input;
+      Alias . x:Index |- "alias" x : Input;
+      Running . x:Index |- "running" x : Middle;
+      Finish . x:Index |- "finish" x : Output;
+      Ask . x:Index |- "ask" x : Verdict;
+      Grant . x:Index |- "grant" x : Verdict;
+      Recheck . x:Index |- "recheck" x : Verdict;
+      Missing . |- "missing" : Verdict;
+    }
+    Equations { Represent . x:Index |- "Begin"(x) = "Alias"(x); }
+    Rewrites {
+      Kick . x:Index | scopedPath([Index], Index, #0, #0) |- "Alias"(x) ~> "Running"(x);
+      Return . x:Index |- "Running"(x) ~> "Finish"(x);
+      Release . x:Index | scopedPath([Index], [Input,Output], "Begin"(#0), "Finish"(#0))
+        |- "Ask"(x) ~> "Grant"(x);
+      Circular . x:Index | "Recheck"(x) ~>* "Missing"() |- "Recheck"(x) ~> "Missing"();
+    }
+    Judgments { arrived(Index); }
+    Inferences { Observe . x:Index | [Input, Output] "Begin"(x) ~>* "Finish"(x) |- arrived(x); }
+  }
+  theory Source()
+}

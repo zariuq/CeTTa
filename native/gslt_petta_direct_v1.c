@@ -3091,8 +3091,7 @@ static bool direct_rule_has_functional_body_v1(
                     callee_mode == mode ? 1u : 0u);
         }
         free(input_ground);
-        if (callee_mode == NULL ||
-            (!callee_mode->functional && callee_mode != mode)) {
+        if (callee_mode == NULL || !callee_mode->functional) {
             functional = false;
             goto done;
         }
@@ -3120,100 +3119,50 @@ static bool direct_analyze_functional_modes_v1(
     DirectBindingModesV1 *modes,
     const DirectIntegerNativeTypesV1 *native_types,
     char *error, size_t error_size) {
-    const char *trace_relation = getenv("CETTA_GSLT_DIRECT_MODE_TRACE");
-    size_t functional_count = 0u;
-    bool advanced;
-    do {
-        size_t functional_before = functional_count;
-        uint8_t *candidates = (uint8_t *)calloc(modes->len, 1u);
-        bool changed;
+    /* The candidate modes describe a closed family of proofs of
+     * uniqueness. In two finite derivations, body calls and the guards
+     * establishing exclusivity have smaller derivations than their
+     * enclosing rules. A recursive dependency may therefore participate
+     * in the same family. Reject any mode whose local proof or dependency
+     * is missing, including a dependency rejected on a later pass. */
+    for (size_t i = 0u; i < modes->len; i++) {
+        DirectBindingModeV1 *mode = &modes->items[i];
+        mode->functional = direct_mode_success_is_ground_v1(mode);
+        if (!mode->functional)
+            continue;
+        mode->input_heads_disjoint = direct_mode_heads_are_disjoint_v1(
+            rules, rule_index, mode, error, error_size);
+        if (error != NULL && error[0] != '\0')
+            return false;
+    }
 
-        if (candidates == NULL)
-            return direct_error_v1(
-                error, error_size,
-                "out of memory deriving direct PeTTa functional modes");
-        for (size_t mode_index = 0u;
-             mode_index < modes->len; mode_index++) {
-            DirectBindingModeV1 *mode = &modes->items[mode_index];
-            if (mode->functional || !direct_mode_success_is_ground_v1(mode))
+    bool changed;
+    do {
+        changed = false;
+        for (size_t i = 0u; i < modes->len; i++) {
+            DirectBindingModeV1 *mode = &modes->items[i];
+            if (!mode->functional)
                 continue;
-            if (trace_relation != NULL &&
-                (strcmp(trace_relation, "*") == 0 ||
-                 strcmp(trace_relation, mode->relation) == 0)) {
-                size_t trace_begin;
-                size_t trace_end;
-                direct_rule_index_range_v1(
-                    rule_index, mode->relation, mode->arity,
-                    &trace_begin, &trace_end);
-                fprintf(stderr, "[gslt-direct-mode] analyze %s/%zu input=",
-                        mode->relation, mode->arity);
-                for (size_t argument = 0u;
-                     argument < mode->arity; argument++)
-                    fprintf(stderr, "%u",
-                            (unsigned)mode->input_ground[argument]);
-                fprintf(stderr, " rules=%zu\n", trace_end - trace_begin);
-            }
-            mode->input_heads_disjoint = (uint8_t)
-                direct_mode_heads_are_disjoint_v1(
-                    rules, rule_index, mode, error, error_size);
-            if (error != NULL && error[0] != '\0') {
-                free(candidates);
-                return false;
-            }
-            candidates[mode_index] = (uint8_t)(
-                mode->input_heads_disjoint ||
+            bool functional = mode->input_heads_disjoint ||
                 direct_mode_rules_are_guard_exclusive_v1(
                     rules, rule_index, mode, modes, target_equations,
-                    capabilities, native_types, error, error_size));
-            if (error != NULL && error[0] != '\0') {
-                free(candidates);
+                    capabilities, native_types, error, error_size);
+            size_t begin, end;
+            direct_rule_index_range_v1(rule_index, mode->relation, mode->arity, &begin, &end);
+            for (size_t offset = begin; functional && offset < end; offset++) {
+                const DirectRuleV1 *rule = &rules->items[rule_index->items[offset].source_index];
+                functional = direct_rule_has_functional_body_v1(
+                    rule, mode, relations, capabilities, target_equations,
+                    modes, native_types, error, error_size);
+            }
+            if (error != NULL && error[0] != '\0')
                 return false;
+            if (!functional) {
+                mode->functional = 0u;
+                changed = true;
             }
         }
-        for (size_t mode_index = 0u;
-             mode_index < modes->len; mode_index++) {
-            if (candidates[mode_index])
-                modes->items[mode_index].functional = 1u;
-        }
-        free(candidates);
-
-        do {
-            changed = false;
-            for (size_t mode_index = 0u;
-                 mode_index < modes->len; mode_index++) {
-                DirectBindingModeV1 *mode = &modes->items[mode_index];
-                size_t begin;
-                size_t end;
-                if (!mode->functional)
-                    continue;
-                direct_rule_index_range_v1(
-                    rule_index, mode->relation, mode->arity,
-                    &begin, &end);
-                for (size_t offset = begin; offset < end; offset++) {
-                    const DirectRuleV1 *rule = &rules->items[
-                        rule_index->items[offset].source_index];
-                    if (!direct_rule_has_functional_body_v1(
-                            rule, mode, relations, capabilities,
-                            target_equations, modes, native_types,
-                            error, error_size)) {
-                        if (error != NULL && error[0] != '\0')
-                            return false;
-                        mode->functional = 0u;
-                        changed = true;
-                        break;
-                    }
-                }
-            }
-        } while (changed);
-
-        functional_count = 0u;
-        for (size_t mode_index = 0u;
-             mode_index < modes->len; mode_index++) {
-            if (modes->items[mode_index].functional)
-                functional_count++;
-        }
-        advanced = functional_count > functional_before;
-    } while (advanced);
+    } while (changed);
     return true;
 }
 
@@ -3907,9 +3856,7 @@ static bool direct_render_relational_binder_v1(
 
 static bool direct_render_selected_mode_call_v1(
     DirectBufferV1 *program, const Atom *application,
-    const DirectBindingModeV1 *mode,
-    const DirectBindingModeV1 *caller_mode,
-    Arena *scratch) {
+    const DirectBindingModeV1 *mode, Arena *scratch) {
     if (mode == NULL || !mode->selected)
         return false;
     if (!mode->functional)
@@ -3919,19 +3866,8 @@ static bool direct_render_selected_mode_call_v1(
                direct_render_function_call_v1(
                    program, application, mode, scratch) &&
                direct_literal_v1(program, "))");
-    /* A semidet callee has at most one answer by the binding-mode analysis.
-     * PeTTa still cuts its choice point with once; HE has no once and needs
-     * none, its answers being a set. */
-    if ((caller_mode == NULL || !caller_mode->functional) &&
-        !direct_target_is_he_v1(program))
-        return direct_literal_v1(program, "(once ") &&
-               direct_render_function_call_v1(
-                   program, application, mode, scratch) &&
-               direct_byte_v1(program, (uint8_t)')');
-    /* The projected callee is a statically named equation in this program.
-     * Emit an ordinary call. PeTTa's eval translates its raw argument, so
-     * eval(quote(call)) returns call data rather than executing the callee.
-     * This is not a general eval/quote fusion law for dynamic source terms. */
+    /* A semidet mode can have a divergent alternative after its answer.
+     * An ordinary call keeps that alternative for consumers of completion. */
     return direct_render_function_call_v1(
         program, application, mode, scratch);
 }
@@ -4109,7 +4045,7 @@ static bool direct_render_function_rule_v1(
                     program, goal, callee_mode, scratch, true) ||
                 !direct_byte_v1(program, (uint8_t)' ') ||
                 !direct_render_selected_mode_call_v1(
-                    program, goal, callee_mode, mode, scratch))
+                    program, goal, callee_mode, scratch))
                 goto done;
         } else if (capability_modes != NULL) {
             /* a moded capability: the host's answer binds the goal's outputs */
@@ -4972,7 +4908,7 @@ static bool direct_render_rule_v1(DirectBufferV1 *program,
                     program, goal, callee_mode, scratch, true) ||
                 !direct_byte_v1(program, (uint8_t)' ') ||
                 !direct_render_selected_mode_call_v1(
-                    program, goal, callee_mode, NULL, scratch))
+                    program, goal, callee_mode, scratch))
                 goto done;
         } else if (capability_modes != NULL) {
             /* a moded capability: the host's answer binds the goal's outputs */

@@ -50,13 +50,13 @@ static void checked_authority_paths(TermUniverse *u, Arena *arena) {
     Atom *symbol = atom_symbol(arena, "deep-authority");
     Atom *atom = atom_expr2(arena, symbol, atom_int(arena, 7));
     Space *owner = &modules[COUNT-1];
-    SpaceTheoryView before_sealing = space_theory_view_open(owner);
+    SpaceView before_sealing = space_view(owner);
     assert(brand && space_theory_head_attach_write_seal(
         owner, symbol->sym_id, brand, NULL));
-    assert(!space_theory_view_is_current(&before_sealing));
+    assert(!space_view_current(&before_sealing));
     SpaceTheoryReads reads = {0};
     space_theory_reads_note(&reads, symbol->sym_id);
-    space_theory_reads_capture(&reads, space_theory_view_open(owner));
+    space_theory_reads_capture(&reads, space_view(owner));
     Atom *declaration = atom_expr3(
         arena, atom_symbol_id(arena, g_builtin_syms.colon), symbol,
         atom_symbol(arena, "FreshType"));
@@ -66,9 +66,8 @@ static void checked_authority_paths(TermUniverse *u, Arena *arena) {
     space_add(owner, declaration);
     assert(!space_theory_reads_current(&reads, owner));
     assert(space_theory_head_is_authority_sealed(owner, symbol->sym_id));
-    SpaceTheoryView edited = space_theory_view_borrow(owner);
     Atom **types = NULL;
-    assert(space_theory_view_declared_types(&edited, arena, symbol, &types) == 1u);
+    assert(space_declared_types(owner, SPACE_TYPES_SCHEMATIC_IN_ORDER, arena, symbol, &types) == 1u);
     assert(atom_eq(types[0], declaration->expr.elems[2]));
     free(types);
     refuse_seal_storage = true;

@@ -4,7 +4,7 @@
 
 #include "tcalc_axes_enums.generated.h"
 
-#if defined(tc_step_spellings) || defined(tc_ask_spellings) || defined(tc_store_spellings) || defined(tc_matches_spellings) || defined(tc_backend_spellings) || defined(tc_observe_spellings)
+#if defined(tc_step_spellings) || defined(tc_ask_spellings) || defined(tc_store_spellings) || defined(tc_matches_spellings) || defined(tc_backend_spellings) || defined(tc_internal_spellings) || defined(tc_observe_spellings)
 #error an exported name is defined as a preprocessor macro
 #endif
 static const char *const tc_step_spellings[TC_STEP_COUNT] = {
@@ -35,6 +35,12 @@ static const char *const tc_matches_spellings[TC_MATCHES_COUNT] = {
 static const char *const tc_backend_spellings[TC_BACKEND_COUNT] = {
     [0] = "c",
     [1] = "x86-flat",
+};
+
+static const char *const tc_internal_spellings[TC_INTERNAL_COUNT] = {
+    [0] = "presentation",
+    [1] = "equational",
+    [2] = "presented",
 };
 
 static const char *const tc_observe_spellings[TC_OBSERVE_COUNT] = {

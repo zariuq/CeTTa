@@ -186,22 +186,7 @@ def main():
     if options.gslt_source:
         sources = options.gslt_source.resolve(strict=True)
         imports = f'(LCons {json.dumps(str(sources / "module"))} (LCons {json.dumps(str(sources / "examples"))} LNil))'
-        joined = work / "append-with-signature.module"
-        joined.write_text(r'''import "IndexedNatVecAppend.module" as VecSource
-import "IndexedOperationInterfaces.module" as Signatures
-Module AppendWithSignature {
-  Theory Typed() { (VecSource.Data() \/ Signatures.NatVectors()) }
-  Theory IndexConversion(base:Typed) {
-    base
-    Equations {
-      LengthZero . m:Nat |- (Add (Zero) m) = m;
-      LengthSucc . k:Nat, m:Nat |- (Add (Succ k) m) = (Succ (Add k m));
-    }
-  }
-  Theory Converted() { IndexConversion(Typed()) }
-  theory Converted()
-}
-''')
+        joined = Path(__file__).with_name("indexed_append.module").resolve(strict=True)
         program_file = work / "append-with-signature.tcalc"
         compiler.write_text(f'''!(import! &self {json.dumps(str(library))})
 !(case (gslt:compile-transform {json.dumps(str(joined))} "" {imports})

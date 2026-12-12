@@ -30,8 +30,10 @@ def normalized_output(data: str) -> str:
 
 
 def run(binary: Path, lane: str, mode: str,
-        arguments: tuple[str, ...], timeout: float) -> tuple[str, dict[str, int]]:
+        arguments: tuple[str, ...], route: dict[str, str],
+        timeout: float) -> tuple[str, dict[str, int]]:
     environment = os.environ.copy()
+    environment.update(route)
     environment[f"CETTA_{lane.upper()}_MATCH_DECISION"] = mode
     completed = subprocess.run(
         (str(binary), "--emit-runtime-stats", *arguments),
@@ -119,18 +121,35 @@ def main() -> int:
     if not binary.is_file():
         parser.error(f"CeTTa binary not found: {binary}")
 
+    # Each lane is measured where its evaluator selects equations through
+    # MatchDecision: a fixture whose calls reach that selection, the route
+    # that keeps them there, and the lane's own name for its deep selection.
+    #
+    # PeTTa runs an admitted relation on the compiled open equation tier,
+    # which reports no exact attempts; CETTA_OPEN_EQUATIONS_REFERENCE keeps
+    # every call on canonical equation search.  A relation of one equation is
+    # never selected by a decision, so every relation of the fixture has
+    # several.  PeTTa names its deep selection `index`; a word it does not
+    # name, such as `deep`, selects its default, the conjunctive selection,
+    # which reuses earlier selections.
+    #
+    # HE answers a closed call of a finite-answer program from the answer
+    # producer instead of equation search, so the fixture asks open queries,
+    # which equation search answers.
     cases = {
         "petta": (
             ("--lang", "petta", "--profile", "extended",
-             "experiments/gslt2parse_foundation/migration_fixtures/"
-             "nil_chaining/nil_hilbert_obfc_jarr_petta_v1.metta"),
-            ROOT / "experiments/gslt2parse_foundation/migration_fixtures/"
-                   "nil_chaining/nil_hilbert_obfc_jarr_petta_v1.expected",
+             "tests/petta/keyed_selection.metta"),
+            ROOT / "tests/petta/keyed_selection.expected",
+            {"CETTA_OPEN_EQUATIONS_REFERENCE": "1"},
+            "index",
         ),
         "he": (
             ("--lang", "he", "--profile", "extended",
-             "tests/test_disc_trie.metta"),
-            ROOT / "tests/test_disc_trie.expected",
+             "tests/test_open_equation_subst_index.metta"),
+            ROOT / "tests/test_open_equation_subst_index.expected",
+            {},
+            "deep",
         ),
         "prime": (
             ("--lang", "prime", "--prime-rewrite-frontier", "monolithic",
@@ -138,6 +157,8 @@ def main() -> int:
              "04_overlapping_supports.metta"),
             ROOT / "examples/prime/rewrite_frontier_tutorial/"
                    "04_overlapping_supports.monolithic.expected",
+            {},
+            "deep",
         ),
     }
     # Prime is opt-in (ENABLE_LANG_PRIME=1): its lane runs in a binary built with it.
@@ -145,13 +166,13 @@ def main() -> int:
     if b"Prime is not built into this binary" in prime.stderr:
         del cases["prime"]
     failures: list[str] = []
-    for lane, (command, expected_path) in cases.items():
+    for lane, (command, expected_path, route, deep_mode) in cases.items():
         expected = normalized_output(expected_path.read_text(encoding="utf-8"))
         try:
             linear_output, linear = run(
-                binary, lane, "linear", command, arguments.timeout)
+                binary, lane, "linear", command, route, arguments.timeout)
             deep_output, deep = run(
-                binary, lane, "deep", command, arguments.timeout)
+                binary, lane, deep_mode, command, route, arguments.timeout)
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             failures.append(f"{lane}: {error}")
             continue

@@ -317,6 +317,10 @@
      (case $l
        (("RwPlain" (rewrite (gslt:token (gslt:child $atom 0)) LNil LNil
                      (gslt:pattern LNil (gslt:child $atom 1)) (gslt:pattern LNil (gslt:child $atom 2)) none))
+        ("RwLet" (rewrite (gslt:token (gslt:child $atom 0)) LNil
+                   (LCons (step (gslt:pattern LNil (gslt:child $atom 1))
+                                (gslt:pattern LNil (gslt:child $atom 2))) LNil)
+                   (gslt:pattern LNil (gslt:child $atom 3)) (gslt:pattern LNil (gslt:child $atom 4)) none))
         ("RwIf" (rewrite (gslt:token (gslt:child $atom 0)) LNil (gslt:premises (gslt:items (gslt:child $atom 1)))
                   (gslt:pattern LNil (gslt:child $atom 2)) (gslt:pattern LNil (gslt:child $atom 3)) none))
         ("RwCore" (gslt:core-rewrite $atom LNil 2))
@@ -419,7 +423,10 @@
 ; and an explicit substitution binds in its body.
 (= (gslt:edit-index $edit $depth $i)
    (case $edit
-     (((CheckNotation $formals $items)
+     (((CheckRule $types)
+       (if (and (>= $i 0) (< $i $depth)) (bvar $i)
+           (gslt:bad "a rule index is outside its binder" ($i $depth))))
+      ((CheckNotation $formals $items)
        (if (and (>= $i 0) (< $i $depth)) (bvar $i) (gslt:bad "a notation index is outside its binder" $i)))
       ($other (if (< $i $depth) (bvar $i)
        (case $edit
@@ -452,6 +459,13 @@
        (apply (if (== $family none) $label (gslt:rename-name $old $new $label)) $arguments))
       ((Interpretation $sorts $ops $judgments) (gslt:expand-notation $ops $label $arguments))
       ((ReadNotation $definitions) (gslt:expand-notation $definitions $label $arguments))
+      ((CheckRule $types)
+       (case ($label $arguments)
+         ((("$eval" (LCons (fvar $name) (LCons $value $rest)))
+           (case (gslt:lookup-type $types $name)
+             (((some (tbase $sort)) (gslt:bad "application needs a function type" ($name $sort)))
+              ($other (apply $label $arguments)))))
+          ($other (apply $label $arguments)))))
       ((CheckNotation $formals $items)
        (if (or (== $label "$eval") (gslt:has-label $items (lbl term $label)))
            (apply $label $arguments)
@@ -652,12 +666,9 @@
      (((fresh $n $t) (fresh $n (gslt:eta $terms $x 0 $t)))
       ((step $s $t) (step (gslt:eta $terms $x 0 $s) (gslt:eta $terms $x 0 $t)))
       ((path $s $t) (path (gslt:eta $terms $x 0 $s) (gslt:eta $terms $x 0 $t)))
-      ((scoped $bs $ty $s $t)
-       (let $depth (gslt:length $bs)
-         (scoped $bs $ty (gslt:eta $terms $x $depth $s) (gslt:eta $terms $x $depth $t))))
-      ((scoped-path $bs $from $to $s $t)
-       (let $depth (gslt:length $bs)
-         (scoped-path $bs $from $to (gslt:eta $terms $x $depth $s) (gslt:eta $terms $x $depth $t))))
+      ; The explicit telescope binds both endpoints when the premise is opened.
+      ((scoped $bs $ty $s $t) $pr)
+      ((scoped-path $bs $from $to $s $t) $pr)
       ((query $r $args) (query $r (gslt:eta-list $terms $x $args)))
       ((allof $c $n $body) (allof $c $n (gslt:eta-premise $terms $x $body)))
       ($other $other))))
@@ -1208,6 +1219,49 @@
        (let ($h $rest) (decons-atom $t)
          (case (gslt:bad-in $h) (((some $b) (some $b)) (none (gslt:bad-in-items $rest)))))))
 
+; Equations and rewrites carry their declaration origins through a join.
+; At the boundary, qualify only names used by more than one declaration.
+(= (gslt:transform-rule-names LNil) LNil)
+(= (gslt:transform-rule-names (LCons (item $origin $label $body) $rest))
+   (let $tail (gslt:transform-rule-names $rest)
+     (case $body
+       (((dequation (equation $name $c $ps $l $r $b)) (LCons $name $tail))
+        ((drewrite (rewrite $name $c $ps $l $r $b)) (LCons $name $tail))
+        ((dinference $name $c $ps $goal) (LCons $name $tail))
+        ($other $tail)))))
+
+(= (gslt:rule-prefix-used $prefix LNil) False)
+(= (gslt:rule-prefix-used $prefix (LCons $name $rest))
+   (if (str:starts-with $name $prefix) True (gslt:rule-prefix-used $prefix $rest)))
+(= (gslt:unused-rule-prefix $prefix $names)
+   (if (gslt:rule-prefix-used $prefix $names)
+       (gslt:unused-rule-prefix (str:concat "@" $prefix) $names)
+       $prefix))
+(= (gslt:qualify-rules LNil $repeated $prefix) LNil)
+(= (gslt:qualify-rules (LCons (item $origin $label $body) $rest) $repeated $prefix)
+   (let $named
+     (case (Pair $label $body)
+       (((Pair (lbl equation $qualified) (dequation (equation $name $c $ps $l $r $b)))
+         (if (gslt:member $name $repeated)
+             (dequation (equation (str:concat $prefix $qualified) $c $ps $l $r $b))
+             $body))
+        ((Pair (lbl rewrite $qualified) (drewrite (rewrite $name $c $ps $l $r $b)))
+         (if (gslt:member $name $repeated)
+             (drewrite (rewrite (format-args "{}{}:rewrite" ($prefix $qualified)) $c $ps $l $r $b))
+             $body))
+        ($other $body)))
+     (LCons (item $origin $label $named) (gslt:qualify-rules $rest $repeated $prefix))))
+
+(= (gslt:qualify-rule-names (gvalue $items $exports $origins $collections $bare))
+   (let* (($names (gslt:transform-rule-names $items))
+          ($tuple (gslt:list-to-tuple $names))
+          ($unique (unique-atom $tuple)))
+     (if (== (size-atom $tuple) (size-atom $unique))
+         (gvalue $items $exports $origins $collections $bare)
+         (let $repeated (gslt:tuple-list (unique-atom (subtraction-atom $tuple $unique)))
+           (gvalue (gslt:qualify-rules $items $repeated (gslt:unused-rule-prefix "@" $names))
+                   $exports $origins $collections $bare)))))
+
 ; ---- the module ----
 (= (gslt:language-types (language $name $types $terms $equations $rules)) $types)
 (= (gslt:language-terms (language $name $types $terms $equations $rules)) $terms)
@@ -1351,7 +1405,7 @@
 (= (gslt:read-document-in $reading $path $theory $library)
    (case (gslt:read-theory-in $path $theory $library)
      (((gslt:theory-document $name $value $blocks)
-       (case (gslt:check-presentation $reading (gslt:language-of $reading $name $value))
+       (case (gslt:check-presentation $reading (gslt:language-of $reading $name (gslt:qualify-rule-names $value)))
          (((gslt:language $lang) (gslt:document $lang $blocks)) ($bad $bad))))
       ($bad $bad))))
 (= (gslt:read-module-in $path $theory $library) (gslt:read-module-in by-kind $path $theory $library))

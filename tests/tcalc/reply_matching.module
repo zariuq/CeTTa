@@ -1,0 +1,33 @@
+Module ReplyMatching {
+  Theory Selection() {
+    Types { Term; Options; Sequence; }
+    Terms {
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      Ok . |- "ok" : Term;
+      Test . t:Term |- "test" t : Term;
+      Bag . items:HashBag(Term) |- "{" items sep(",") "}" : Options;
+      Tape . items:Vec(Term) |- "[" items sep(",") "]" : Sequence;
+      Menu . |- "menu" : Options;
+      Choose . |- "choose" : Term;
+      Eligible . |- "eligible" : Term;
+      Permit . x:Term, y:Term |- "permit" x y : Term;
+      Result . x:Term |- "result" x : Term;
+    }
+    Rewrites {
+      Offer : "Menu" ~> {"A","B"};
+      Pass : "Test"("B") ~> "Ok";
+      Touch : "Result"(t) ~> "Ok";
+      First : if P ~> Q then [P,...tail] ~> [Q,...tail];
+      Either . x:Term, rest:HashBag(Term) | "Menu" ~> {x,...rest} |- "Choose" ~> x;
+      Select . x:Term, rest:HashBag(Term) | "Menu" ~> {x,...rest}, "Test"(x) ~> "Ok"
+        |- "Eligible" ~> x;
+      Guarded . a:Term, b:Term, x:Term, rest:HashBag(Term) |
+        a # b, "Menu" ~> {x,...rest}, allowed(x),
+        scopedStep([Term], Term, "Result"(#0), "Ok"),
+        forAll(rest, y, "Result"(y) ~> "Ok")
+        |- "Permit"(a,b) ~> "Result"(x);
+    }
+  }
+  theory Selection()
+}

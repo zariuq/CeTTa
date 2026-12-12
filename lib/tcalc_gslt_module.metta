@@ -393,7 +393,8 @@
 (= (gslt:term-items $inst LNil) LNil)
 (= (gslt:term-items $inst (LCons (grule $l $c $p $a $r) $rs))
    (LCons (gslt:new-item $inst term $l (dterm (grule $l $c $p $a $r))) (gslt:term-items $inst $rs)))
-; an equation's label carries its instance, so the equations of two instances stay apart
+; An equation or rewrite belongs to its declaring instance. A shared
+; declaration keeps that instance when both sides of a join include it.
 (= (gslt:equation-items $inst $ls LNil) LNil)
 (= (gslt:equation-items $inst $ls (LCons (equation $n $c $ps $l $r $b) $rs))
    (LCons (item (origin $inst equation $n) (lbl equation (format-args "{}@{}" ($n $inst)))
@@ -401,7 +402,8 @@
      (gslt:equation-items $inst $ls $rs)))
 (= (gslt:rewrite-items $inst $ls LNil) LNil)
 (= (gslt:rewrite-items $inst $ls (LCons (rewrite $n $c $ps $l $r $b) $rs))
-   (LCons (gslt:new-item $inst rewrite $n (drewrite (gslt:resolve-decl $ls (rewrite $n $c $ps $l $r $b))))
+   (LCons (item (origin $inst rewrite $n) (lbl rewrite (format-args "{}@{}" ($n $inst)))
+            (drewrite (gslt:resolve-decl $ls (rewrite $n $c $ps $l $r $b))))
      (gslt:rewrite-items $inst $ls $rs)))
 (= (gslt:judgment-items $inst LNil) LNil)
 (= (gslt:judgment-items $inst (LCons (djudgment $name $input $output $observation) $rest))

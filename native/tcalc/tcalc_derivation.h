@@ -37,7 +37,9 @@ typedef enum {
     TC_STEP_EDGE,
     TC_EQUATION_EDGE,
     TC_EDGE_RELATIONS,
-    TC_REACHABILITY = TC_EDGE_RELATIONS
+    TC_REACHABILITY = TC_EDGE_RELATIONS,
+    TC_MODULO_STEP,
+    TC_EQUIVALENCE
 } TcPremiseRelation;
 bool tc_transition_premise(const TcTerms *terms, TcTerm form, TcPremiseRelation *relation);
 
@@ -54,7 +56,8 @@ void tc_premise_table_free(TcPremiseTable *table);
 TcPremiseRound tc_premise_round(TcTerms *terms, const ProgramView *program, const TcInterpretation *how,
                                  TcPremiseTable *table, bool witness, TcContextMoves **first, uint64_t *remaining);
 TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source,
-                                   TcOpenScope scope, TcPremiseRelation relation, size_t *request, size_t *answers);
+                                   TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
+                                   size_t *request, size_t *answers);
 size_t tc_premise_answer_count(const TcPremiseTable *table, size_t request);
 TcPremiseAnswer tc_premise_answer(TcTerms *terms, const TcPremiseTable *table, size_t request, size_t index,
                                   TcOpenScope scope);
@@ -62,11 +65,11 @@ void tc_premise_unresolved(TcPremiseTable *table);
 
 /* A frontier over the table's certified step and equation answers. */
 typedef struct TcReachability TcReachability;
-TcReachability *tc_reachability_new(TcTerm sort, TcTerm value);
+TcReachability *tc_reachability_new(TcTerm sort, TcTerm value, TcPremiseRelation relation);
 void tc_reachability_free(TcReachability *reach);
 TcDecision tc_reachability_advance(TcTerms *terms, const ProgramView *program, TcPremiseTable *table,
-                                    TcReachability *reach, TcOpenScope scope, bool witness,
-                                    uint64_t *remaining);
+                                    TcReachability *reach, TcOpenScope scope, TcInternalPolicy internal, bool witness,
+                                    bool *advanced, uint64_t *remaining);
 size_t tc_reachability_count(const TcReachability *reach);
 TcPremiseAnswer tc_reachability_answer(TcTerms *terms, const TcReachability *reach, size_t index, TcOpenScope scope);
 

@@ -142,8 +142,8 @@
             ($bad $bad))))))))
 
 (= (gslt:compile-route-values $sourceName $before $targetName $after)
-   (let* (($sourceValue (gslt:transform-equation-names $before))
-          ($targetValue (gslt:transform-equation-names $after)))
+   (let* (($sourceValue (gslt:qualify-rule-names $before))
+          ($targetValue (gslt:qualify-rule-names $after)))
      (case (gslt:check-presentation by-sort (gslt:language-of by-sort $sourceName $sourceValue))
        (((gslt:language $source)
          (case (gslt:check-presentation by-sort (gslt:language-of by-sort $targetName $targetValue))
@@ -489,6 +489,7 @@
    (case $claim
      (((scope $sorts $body) (scope (gslt:stage-sort $map $sorts) (gslt:stage-citation $map $body LNil)))
       ((lam $body) (lam (gslt:stage-citation $map $body (LCons lam $binders))))
+      ((listed $positions $raw) (listed $positions (gslt:stage-citation $map $raw $binders)))
       ((step $sort $source $target $witness)
        (let $opened (gslt:length $binders)
          (step (gslt:stage-sort $map $sort)
@@ -513,13 +514,21 @@
        (let ($head $children) (decons-atom $claim)
          (case $head
            ((premises (cons-atom premises (gslt:list-to-tuple (gslt:stage-citations $map (gslt:tuple-list $children)))))
+            (presented-fact (cons-atom presented-fact (gslt:list-to-tuple
+              (gslt:stage-claims $map $binders (gslt:tuple-list $children)))))
             (each-at (let ($value $uses) (decons-atom $children)
                        (gslt:stage-each-citation $map (gslt:read-carrier $value) (gslt:tuple-list $uses))))
             ($unknown (gslt:bad "an unrecognized premise reading" $claim)))))))))
 
 (= (gslt:run-stage-goal $program $goal $profile)
-   (let $text (format-args "{}{}\n" ($program (repr $goal)))
-     (tcalc:outcomes $text $profile)))
+   (let* (((Pair $source $options)
+           (case $profile
+             (((ListedProfile $budget $listing)
+               (Pair (format-args "{}\n{}\n" ($program (repr $listing)))
+                     (format-args "budget={},internal=presented" ($budget))))
+              ($plain (Pair $program $plain)))))
+          ($text (format-args "{}{}\n" ($source (repr $goal)))))
+     (tcalc:outcomes $text $options)))
 
 (= (gslt:receipt-fields $head $tuple)
    (if (== $head $tuple) LNil (let ($label $fields) (decons-atom $tuple) (gslt:tuple-list $fields))))
@@ -631,13 +640,30 @@
    (sequent (gslt:stage-judgment-position $modes $mode) (gslt:stage-term $map $arguments)
      (gslt:stage-context $map $modes $families $context)))
 
+; A rule instance may include a partial substitution. The declaration
+; identifies the formal. Only the supplied value is a language term.
+(= (gslt:site-arguments $site)
+   (if (== (get-metatype $site) Expression)
+       (gslt:receipt-fields instance $site)
+       (LCons $site LNil)))
+(= (gslt:site-index $site)
+   (let (LCons $i $args) (gslt:site-arguments $site) $i))
+(= (gslt:stage-assignment $map LNil) LNil)
+(= (gslt:stage-assignment $map (LCons ($formal $term) $rest))
+   (LCons ($formal (gslt:stage-term $map $term)) (gslt:stage-assignment $map $rest)))
+(= (gslt:stage-inference-site $map $rules $site)
+   (let* (((LCons $i $args) (gslt:site-arguments $site))
+          ($j (gslt:stage-judgment-position $rules $i)))
+     (if (== $args LNil) $j
+         (cons-atom instance (cons-atom $j (gslt:list-to-tuple (gslt:stage-assignment $map $args)))))))
+
 (= (gslt:stage-derivation-node $map (JudgmentMap $modes $families $rules) $computations $pos $node)
    (let $judgments (JudgmentMap $modes $families $rules)
      (case $node
        (((inference $sequent $site $fresh $parents $reads $members)
          (if (and (== $reads (reads)) (== $members (members)))
              (inference (gslt:stage-sequent $map $judgments $sequent)
-               (gslt:stage-judgment-position $rules $site) $fresh $parents $reads $members)
+               (gslt:stage-inference-site $map $rules $site) $fresh $parents $reads $members)
              (gslt:bad "the theory route needs an image for a selected occurrence" ($reads $members))))
         ((assumption $sequent $slot)
          (assumption (gslt:stage-sequent $map $judgments $sequent) $slot))

@@ -2,6 +2,7 @@
 #define CETTA_RULE_BINDING_H
 
 #include "match.h"
+#include "session.h"
 #include "term_graph.h"
 
 typedef enum {
@@ -25,6 +26,17 @@ enum {
 
 #define CETTA_RULE_SYNTAX_FORMS \
     (CETTA_RULE_SYNTAX_ORDINARY | CETTA_RULE_SYNTAX_DIRECTIONAL)
+
+static inline unsigned cetta_rule_forms(CettaLanguageId language,
+                                        const CettaProfile *profile) {
+    bool extended = profile && (profile->id == CETTA_PROFILE_HE_EXTENDED ||
+                                profile->id == CETTA_PROFILE_PETTA_EXTENDED);
+    return CETTA_RULE_SYNTAX_ORDINARY |
+        (extended ? CETTA_RULE_SYNTAX_DIRECTIONAL |
+                    CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS : 0u) |
+        (cetta_language_rules_need_named_head(language)
+            ? CETTA_RULE_SYNTAX_NAMED_HEAD : 0u);
+}
 
 /* Admitted rule syntax: at least one form, and only known bits. */
 static inline bool cetta_rule_syntax_valid(unsigned admitted_forms) {

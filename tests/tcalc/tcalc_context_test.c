@@ -3,7 +3,296 @@
 #include "tcalc_syntax.h"
 
 #include <assert.h>
+#include <stdlib.h>
 #include <string.h>
+
+typedef struct {
+    const TcTerm *atoms;
+    size_t count, imports;
+    uint64_t revision;
+} ReadSource;
+
+static size_t read_size(void *store) { return ((ReadSource *)store)->count; }
+static uint64_t read_revision(void *store) { return ((ReadSource *)store)->revision; }
+static TcStoreStatus read_import(void *store, TcDecideScope *scope, TcTerms *terms,
+                                 TcOccurrence occurrence, TcTerm *out) {
+    (void)scope;
+    (void)terms;
+    ReadSource *source = store;
+    assert(occurrence < source->count);
+    ++source->imports;
+    *out = source->atoms[occurrence];
+    return TC_STORE_READY;
+}
+
+static void check_judgment_slices(void) {
+    const char *text =
+        "(native-binder lam)\n"
+        "(Stored (outer. (outer. (Box outer))))\n"
+        "(Stored (outer. (inner. (Box outer))))\n"
+        "Anchor\n"
+        "(mode unbox (in $box) (out $value))\n"
+        "(mode picked (in) (out $value))\n"
+        "(infer unbox (read Anchor) --- (unbox (Box $value) $value))\n"
+        "(infer pick\n"
+        "  (read (Stored (a. (b. (Box ($body a b))))))\n"
+        "  (fresh $left (fresh $right\n"
+        "    (unbox (Box ($body $left $right)) ($reply $left $right))))\n"
+        "  --- (picked (x. (y. ($reply y x)))))\n"
+        "(query picked)\n";
+    TcTerms *terms = tc_terms_new();
+    assert(terms);
+    TcDeclarations declarations;
+    TcSyntaxError error = {0};
+    TcProgram *program = tc_read_program(terms, text, strlen(text), &declarations, &error);
+    assert(program && declarations.judgments);
+    ReadSource source = {0};
+    source.atoms = tc_program_atoms(program, &source.count);
+    TcJudgmentStore host = {
+        .ops = {.store = &source, .import = read_import}, .size = read_size, .revision = read_revision};
+    TcInterpretation how = {.budget = 100000};
+
+    char *whole = NULL;
+    size_t width = 0;
+    FILE *out = open_memstream(&whole, &width);
+    assert(out && tc_judgments_run_on(declarations.judgments, program, &how, &host, out, stderr) == 0);
+    assert(fclose(out) == 0);
+    assert(strstr(whole, "(answer picked (arguments (lam (lam ^1)))") &&
+           strstr(whole, "(answer picked (arguments (lam (lam ^0)))"));
+    size_t imports = source.imports;
+    const size_t quanta[] = {1, 2, 7};
+    size_t expected_work = 0;
+    for (size_t q = 0; q < sizeof(quanta) / sizeof(*quanta); ++q) {
+        source.imports = 0;
+        TcJudgmentRead *cursor = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
+        assert(cursor);
+        size_t used, work = 0;
+        assert(tc_judgment_read_advance(cursor, 0, &used) == TC_JUDGMENT_READ_PAUSED);
+        assert(used == 0 && source.imports == 0);
+        TcJudgmentReadStatus status;
+        do {
+            status = tc_judgment_read_advance(cursor, quanta[q], &used);
+            work += used;
+        } while (status == TC_JUDGMENT_READ_PAUSED);
+        assert(status == TC_JUDGMENT_READ_FINISHED && source.imports == imports);
+        if (!q) expected_work = work;
+        assert(work > 0 && work == expected_work);
+        char *sliced = NULL;
+        size_t length = 0;
+        out = open_memstream(&sliced, &length);
+        assert(out && tc_judgment_read_print(cursor, out));
+        assert(!tc_judgment_read_print(cursor, out) && fclose(out) == 0);
+        assert(length == width && memcmp(whole, sliced, width) == 0);
+        free(sliced);
+        tc_judgment_read_close(cursor);
+    }
+
+    source.imports = 0;
+    TcJudgmentRead *cursor = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
+    assert(cursor);
+    /* Finish the outer read and start a read in an opened child scope. */
+    while (source.imports <= source.count)
+        assert(tc_judgment_read_advance(cursor, 1, NULL) == TC_JUDGMENT_READ_PAUSED);
+    imports = source.imports;
+    ++source.revision;
+    size_t used;
+    assert(tc_judgment_read_advance(cursor, 7, &used) == TC_JUDGMENT_READ_INVALIDATED);
+    assert(used == 0 && source.imports == imports);
+    assert(tc_judgment_read_advance(cursor, 7, &used) == TC_JUDGMENT_READ_INVALIDATED);
+    assert(used == 0 && source.imports == imports);
+    char *stale = NULL;
+    size_t length = 0;
+    out = open_memstream(&stale, &length);
+    assert(out && tc_judgment_read_print(cursor, out) && fclose(out) == 0);
+    assert(strcmp(stale, "(queried picked stale)\n") == 0);
+    free(stale);
+    tc_judgment_read_close(cursor);
+
+    cursor = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
+    assert(cursor && tc_judgment_read_advance(cursor, SIZE_MAX, NULL) == TC_JUDGMENT_READ_FINISHED);
+    /* The source can change between completion and the first observation. */
+    ++source.revision;
+    assert(tc_judgment_read_advance(cursor, 1, &used) == TC_JUDGMENT_READ_INVALIDATED && used == 0);
+    stale = NULL;
+    out = open_memstream(&stale, &length);
+    assert(out && tc_judgment_read_print(cursor, out) && fclose(out) == 0);
+    assert(strcmp(stale, "(queried picked stale)\n") == 0);
+    free(stale);
+    tc_judgment_read_close(cursor);
+    free(whole);
+    tc_judgments_free(declarations.judgments);
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
+
+static void check_judgment_slice_with_lemma(void) {
+    const char *text =
+        "(result-sort Zero Nat)\n"
+        "(result-sort One Nat)\n"
+        "(telescope Tag (Pi Nat (n. (result (Tagged n)))))\n"
+        "(mode certified (in 0 1) (telescope (Pi Nat (n. (Pi (Tagged n) (v. (result Claim)))))))\n"
+        "(mode exhibit (in 0) (out 1) (telescope (Pi Nat (n. (Pi (Tagged n) (v. (result Claim)))))))\n"
+        "(infer Seed --- (certified (Zero) (Tag (Zero))))\n"
+        "(Anchor)\n"
+        "(infer Use (read (Anchor)) (by Ground (arguments) (certified (Zero) (Tag (Zero))))\n"
+        "  --- (exhibit (Zero) (Tag (Zero))))\n"
+        "(infer Wrong (read (Anchor)) (by Ground (arguments) (certified (Zero) (Tag (Zero))))\n"
+        "  --- (exhibit (Zero) (Tag (One))))\n"
+        "(lemma Ground (context) (derivation\n"
+        "  (inference (sequent 0 (arguments Zero (Tag Zero)) (context)) 0\n"
+        "    (fresh 0 0) (parents) (reads) (members))))\n"
+        "(derive exhibit (Zero))\n";
+    TcTerms *terms = tc_terms_new();
+    assert(terms);
+    TcDeclarations declarations;
+    TcSyntaxError error = {0};
+    TcProgram *program = tc_read_program(terms, text, strlen(text), &declarations, &error);
+    assert(program && declarations.judgments);
+    ReadSource source = {0};
+    source.atoms = tc_program_atoms(program, &source.count);
+    TcJudgmentStore host = {
+        .ops = {.store = &source, .import = read_import}, .size = read_size, .revision = read_revision};
+    TcInterpretation how = {.budget = 100000};
+    char *whole = NULL;
+    size_t length = 0;
+    FILE *out = open_memstream(&whole, &length);
+    assert(out && tc_judgments_run_on(declarations.judgments, program, &how, &host, out, stderr) == 0);
+    assert(fclose(out) == 0);
+    const char *admitted = "(lemma Ground checked)\n";
+    assert(strncmp(whole, admitted, strlen(admitted)) == 0);
+    assert(strstr(whole, "(answer exhibit (arguments (Tag Zero)) (evidence 2))"));
+    assert(!strstr(whole, "(answer exhibit (arguments (Tag One))"));
+
+    TcJudgmentRead *cursor = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
+    assert(cursor && tc_judgment_read_advance(cursor, 1, NULL) == TC_JUDGMENT_READ_PAUSED);
+    assert(tc_judgment_read_advance(cursor, SIZE_MAX, NULL) == TC_JUDGMENT_READ_FINISHED);
+    char *sliced = NULL;
+    out = open_memstream(&sliced, &length);
+    assert(out && tc_judgment_read_print(cursor, out) && fclose(out) == 0);
+    assert(strcmp(whole + strlen(admitted), sliced) == 0);
+    free(sliced);
+    free(whole);
+    tc_judgment_read_close(cursor);
+    tc_judgments_free(declarations.judgments);
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
+
+/* The inner rule hides its witness. An ill-sorted guess for it must not
+ * displace a later valid derivation of the same nullary judgment. */
+static void check_suggested_values(void) {
+    const char *text =
+        "(telescope One (result Point))\n"
+        "(telescope True (result Bool))\n"
+        "(mode any (in $x) (out) (sorts Point))\n"
+        "(mode through (in) (out) (sorts))\n"
+        "(mode goal (in) (out) (sorts))\n"
+        "(infer All --- (any $x))\n"
+        "(infer Hide (any $x) --- (through))\n"
+        "(infer Wrap (through) --- (goal))\n"
+        "(derive (goal) (suggest True One))\n"
+        "(derive (goal) (suggest One True))\n"
+        "(derive (goal) (suggest True))\n"
+        "(Seed One)\n"
+        "(mode seen (in $x) (out) (sorts Point))\n"
+        "(mode found (in) (out) (sorts))\n"
+        "(infer Get (read (Seed $x)) --- (seen $x))\n"
+        "(infer Find (seen $x) --- (found))\n"
+        "(derive (found) (suggest True One))\n";
+    TcTerms *terms = tc_terms_new();
+    TcDeclarations declarations;
+    TcSyntaxError error = {0};
+    TcProgram *program = tc_read_program(terms, text, strlen(text), &declarations, &error);
+    assert(program && declarations.judgments);
+    ReadSource source = {0};
+    source.atoms = tc_program_atoms(program, &source.count);
+    TcJudgmentStore host = {
+        .ops = {.store = &source, .import = read_import}, .size = read_size, .revision = read_revision};
+    TcInterpretation how = {.budget = 100000};
+    char *batch = NULL, *parts = NULL;
+    size_t width = 0;
+    FILE *out = open_memstream(&batch, &width);
+    assert(out && tc_judgments_run_on(declarations.judgments, program, &how, NULL, out, stderr) == 0);
+    assert(fclose(out) == 0);
+    const char *second = strstr(batch + 1, "(answer goal ");
+    assert(second && strncmp(batch, second, (size_t)(second - batch)) == 0);
+    assert(strstr(batch, "(queried goal undecided)") && strstr(batch, "(queried found answered)"));
+    assert(strstr(batch, "(arguments One)") && !strstr(batch, "(arguments True)"));
+    out = open_memstream(&parts, &width);
+    assert(out);
+    for (size_t i = 0; i < 4; ++i) {
+        TcJudgmentRead *read = tc_judgment_read_open(declarations.judgments, program, &how, &host, i);
+        assert(read);
+        TcJudgmentReadStatus state;
+        do { state = tc_judgment_read_advance(read, 1, NULL); } while (state == TC_JUDGMENT_READ_PAUSED);
+        assert(state == TC_JUDGMENT_READ_FINISHED && tc_judgment_read_print(read, out));
+        tc_judgment_read_close(read);
+    }
+    assert(fclose(out) == 0 && strcmp(batch, parts) == 0);
+    free(parts);
+    free(batch);
+    TcJudgmentRead *read = tc_judgment_read_open(declarations.judgments, program, &how, &host, 3);
+    assert(read && tc_judgment_read_advance(read, 1, NULL) == TC_JUDGMENT_READ_PAUSED);
+    ++source.revision;
+    assert(tc_judgment_read_advance(read, 1, NULL) == TC_JUDGMENT_READ_INVALIDATED);
+    tc_judgment_read_close(read);
+    tc_judgments_free(declarations.judgments);
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
+
+static void check_judgment_formation(void) {
+    const char *text =
+        "(telescope Zero (result Nat))\n"
+        "(telescope One (result Nat))\n"
+        "(telescope Tag (Pi Nat (n. (result (Tagged n)))))\n"
+        "(mode has (in 1) (out 0) (telescope (Pi Nat (n. (Pi (Tagged n) (x. (result Claim)))))))\n"
+        "(form-judgment (has Zero (Tag Zero)))\n"
+        "(form-judgment (has Zero (Tag One)))\n"
+        "(derive (has Zero (Tag Zero)))\n";
+    TcTerms *terms = tc_terms_new();
+    assert(terms);
+    TcDeclarations declarations;
+    TcSyntaxError error = {0};
+    TcProgram *program = tc_read_program(terms, text, strlen(text), &declarations, &error);
+    assert(program && declarations.judgments);
+    ReadSource source = {0};
+    TcJudgmentStore host = {
+        .ops = {.store = &source, .import = read_import}, .size = read_size, .revision = read_revision};
+    TcInterpretation how = {.budget = 100000};
+    char *whole = NULL;
+    size_t width = 0;
+    FILE *out = open_memstream(&whole, &width);
+    assert(out && tc_judgments_run_on(declarations.judgments, program, &how, &host, out, stderr) == 0);
+    assert(fclose(out) == 0);
+    assert(strcmp(whole, "(formed-judgment (has Zero (Tag Zero)))\n"
+                         "(queried has refused)\n(queried has refused)\n") == 0);
+
+    char *parts = NULL;
+    out = open_memstream(&parts, &width);
+    assert(out);
+    for (size_t i = 0; i < 3; ++i) {
+        TcJudgmentRead *read = tc_judgment_read_open(declarations.judgments, program, &how, &host, i);
+        assert(read && tc_judgment_read_advance(read, SIZE_MAX, NULL) == TC_JUDGMENT_READ_FINISHED);
+        assert(tc_judgment_read_print(read, out));
+        tc_judgment_read_close(read);
+    }
+    assert(fclose(out) == 0 && strcmp(whole, parts) == 0);
+    free(whole);
+    free(parts);
+    TcJudgmentRead *read = tc_judgment_read_open(declarations.judgments, program, &how, &host, 0);
+    ++source.revision;
+    assert(read && tc_judgment_read_advance(read, 1, NULL) == TC_JUDGMENT_READ_INVALIDATED);
+    parts = NULL;
+    out = open_memstream(&parts, &width);
+    assert(out && tc_judgment_read_print(read, out));
+    assert(fclose(out) == 0 && strcmp(parts, "(queried has stale)\n") == 0);
+    free(parts);
+    tc_judgment_read_close(read);
+    tc_judgments_free(declarations.judgments);
+    tc_program_free(program);
+    tc_terms_free(terms);
+}
 
 static void check_collection(const char *text) {
     TcTerms *terms = tc_terms_new();
@@ -53,6 +342,10 @@ static void check_refused(const char *text, const char *reason) {
 }
 
 int main(void) {
+    check_suggested_values();
+    check_judgment_slice_with_lemma();
+    check_judgment_formation();
+    check_judgment_slices();
     const char *source =
         "(native-binder lam)\n"
         "(context Lam 0 body)\n"

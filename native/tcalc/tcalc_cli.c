@@ -23,7 +23,8 @@
 
 typedef struct {
     bool has_step, all_steps, has_ask, has_store, has_matches, has_backend, has_observe,
-        has_schedule, has_budget, has_region;
+        has_schedule, has_budget, has_region, has_internal;
+    TcInternalPolicy internal;
     TcStep step;
     TcAsk ask;
     TcStore store;
@@ -61,6 +62,9 @@ static bool parse_profile(const char *text, Profile *p, FILE *err) {
             } else if (klen == 7 && memcmp(at, "matches", 7) == 0) {
                 twice = p->has_matches;
                 ok = p->has_matches = tc_matches_from_name(v, vlen, &p->matches);
+            } else if (klen == 8 && memcmp(at, "internal", 8) == 0) {
+                twice = p->has_internal;
+                ok = p->has_internal = tc_internal_from_name(v, vlen, &p->internal);
             } else if (klen == 7 && memcmp(at, "backend", 7) == 0) {
                 twice = p->has_backend;
                 ok = p->has_backend = tc_backend_from_name(v, vlen, &p->backend);
@@ -183,6 +187,8 @@ static void print_interpretation(TcProgram *program, const TcInterpretation *how
             tc_terms_have_binding(tc_program_terms(program)) ? "scoped-pattern" : "mgu-first-order",
             tc_observe_name(how->observe));
     if (how->observe == TC_OBSERVE_RUN) fprintf(out, " (schedule %s)", run_schedule_name(how->schedule));
+    if (how->internal != TC_INTERNAL_PRESENTATION)
+        fprintf(out, " (internal %s)", tc_internal_name(how->internal));
     fprintf(out, " (budget %" PRIu64 ") (backend %s))\n", how->budget, tc_backend_name(how->backend));
 }
 
@@ -388,6 +394,10 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
         return status;
     }
     const TcDeclarations *d = &run->d;
+    if (profile.internal == TC_INTERNAL_PRESENTED && !d->presentations) {
+        fputs("error: internal=presented needs a presentations declaration\n", err);
+        status = 2;
+    }
     if (d->has_version && strcmp(d->version, TCALC_VERSION) != 0) {
         fprintf(err, "error: the program is written for tcalc@%s; this core implements tcalc@%s\n",
                 d->version, TCALC_VERSION);
@@ -417,6 +427,8 @@ static int run_open(Run *run, const char *text, size_t length, const char *synta
                   : d->has_schedule ? d->schedule : RUN_SCHEDULE_CANONICAL,
         .budget = profile.has_budget ? profile.budget : d->has_budget ? d->budget : TCALC_DEFAULT_BUDGET,
         .region = region, .regions = regions,
+        .internal = profile.internal,
+        .presentations = d->presentations,
     };
     shortcuts_chosen(&run->how);
     run->every_step = profile.all_steps || (!profile.has_step && !d->has_step);
@@ -470,7 +482,7 @@ static bool outcomes_action(Run *run, void *env, FILE *out) {
 static int prove_goal(Run *run, FILE *out, FILE *err) {
     uint64_t remaining = run->how.budget;
     TcGoal goal = run->d.goal;
-    bool successors = goal.step && !goal.target;
+    bool listing = goal.step && !goal.target;
     bool canonical = !goal.step && !goal.target && !run->d.proof_claim;
     bool checking = goal.witness || run->d.proof_claim;
     ProgramView program = tc_program_view(run->program);
@@ -490,15 +502,15 @@ static int prove_goal(Run *run, FILE *out, FILE *err) {
     } else status = tc_prove_in_view(run->terms, &program, &run->how, goal, &remaining, out);
     const char *answer;
     switch (status) {
-    case TC_DECIDED_ADMITTED: answer = successors ? "complete" : canonical || checking ? "checked" : "proved"; break;
+    case TC_DECIDED_ADMITTED: answer = listing ? "complete" : canonical || checking ? "checked" : "proved"; break;
     case TC_DECIDED_DECLINED: answer = checking ? "invalid-witness" : "refused"; break;
     case TC_DECIDED_INTERRUPTED: answer = "unfinished"; break;
     default:
         fputs(status == TC_DECIDED_NO_MEMORY ? "error: out of memory\n" : "error: the proof search failed\n", err);
         return 1;
     }
-    const char *observation = program.proof_assumptions ? "conditional-proof" :
-                              successors ? "successors" : canonical ? "canonical" : "proof";
+    const char *observation = program.proof_assumptions ? "conditional-proof" : goal.outgoing ? "outgoing" :
+                              listing ? (goal.path ? "reachable" : "successors") : canonical ? "canonical" : "proof";
     fprintf(out, "(%s %s (work %" PRIu64 "))\n", observation,
             answer, run->how.budget - remaining);
     return ferror(out) ? 1 : 0;
@@ -648,7 +660,8 @@ static bool query_action(Run *run, void *env, FILE *out) {
     TcInterpretation one = {.step = TC_STEP_ONE, .ask = run->how.ask, .store = TC_STORE_MULTISET,
                             .matches = TC_MATCHES_SYMMETRIC, .budget = 1, .backend = TC_BACKEND_C,
                             .observe = TC_OBSERVE_OUTCOMES, .shortcuts = run->how.shortcuts,
-                            .shortcut_period = run->how.shortcut_period};
+                            .shortcut_period = run->how.shortcut_period, .internal = run->how.internal,
+                            .presentations = run->how.presentations};
     size_t n = tc_outcomes_count(o);
     char **line = calloc(n ? n : 1, sizeof *line);
     bool ok = line != NULL;

@@ -1,0 +1,27 @@
+(mode redex-first (in $f $result) (out))
+(mode result-first (in $result $f) (out))
+(mode nested (in $result $f) (out))
+(mode clash (in $result $tag) (out))
+(mode pending (in $result) (out))
+(mode captures (in $result $f) (out))
+
+; Both views match an abstraction and its result on Value.
+(infer forward --- (redex-first (x. (@apply $body x)) (@apply $body Value)))
+(infer reverse --- (result-first (@apply $body Value) (x. (@apply $body x))))
+(infer inside --- (nested (Wrap (@apply $body Value)) (x. (@apply $body x))))
+
+; Without a pattern occurrence for body, the application alone does not determine it.
+(infer wait --- (pending (@apply $body Value)))
+(infer contradict --- (clash (@apply $body Value) Other))
+
+; F may use the argument passed to it. The later occurrence does not license
+; acquiring the enclosing lambda's variable from the earlier result.
+(infer no-capture --- (captures (x. (@apply $body Value)) (y. (@apply $body y))))
+
+(query redex-first (x. x) Value)
+(query result-first Value (x. x))
+(query result-first Other (x. x))
+(query nested (Wrap Value) (x. x))
+(query clash Value Value)
+(query pending Value)
+(query captures (x. x) (y. y))

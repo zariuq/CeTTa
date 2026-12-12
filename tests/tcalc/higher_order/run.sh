@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-test "$#" -eq 1
+test "$#" -eq 1 || test "$#" -eq 2
 cetta=$1
 fixtures=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 for source in binders undecided; do
@@ -97,9 +97,19 @@ result=$("$cetta" --lang tcalc --space-engine native "$fixtures/borrowed_read.tc
 expected='(queried seeds answered)
 (queried missing refused)
 (queried missing answered)
-(queried stored-members answered)'
+(queried stored-members answered)
+(queried picked answered)
+(queried picked answered)
+(queried escape refused)
+(queried escape refused)'
 test "$(printf '%s\n' "$result" | sed -n '/^(queried /p')" = "$expected"
 test "$(printf '%s\n' "$result" | grep -c '^(answer seeds ')" -eq 2
 test "$(printf '%s\n' "$result" | grep -c '^(evidence [0-9][0-9]* read-seed ')" -eq 3
 printf '%s\n' "$result" | grep -Fxq '(evidence 2 read-pool (parents) (member-read 1 1 (Many A A) A))'
+answers='(answer picked (arguments (lam (lam ^1))) (evidence 2))
+(answer picked (arguments (lam (lam ^0))) (evidence 2))'
+test "$(printf '%s\n' "$result" | sed -n '/^(answer picked /p')" = "$answers"
+if [ "$#" -eq 2 ]; then
+    test "$result" = "$("$2" "$fixtures/borrowed_read.tcalc")"
+fi
 printf '%s\n' 'Higher-order matching, scoped returns and proof refusal passed.'

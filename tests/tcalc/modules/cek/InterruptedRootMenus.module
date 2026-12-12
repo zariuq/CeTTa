@@ -21,8 +21,8 @@ Module InterruptedRootMenus {
       StartSlow : if x ~> reply then "Start"(x) ~> "Slow"(reply);
       ReverseSlow : if x ~> reply then "Reverse"(x) ~> "Slow"(reply);
       ReverseEarly : "Reverse"(x) ~> "Early";
-      RoomLeft : if token ~> "Ready" then "Room"(x, token) ~> "Reverse"(x);
-      RoomRight : "Room"(x, token) ~> "Other";
+      RoomLeft : if gate ~> "Ready" then "Room"(x, gate) ~> "Reverse"(x);
+      RoomRight : "Room"(x, gate) ~> "Other";
       TryOther : if x ~> "Other" then "Fallback"(x) ~> "Early";
       TryEarly : if x ~> "Early" then "Fallback"(x) ~> "Other";
     }

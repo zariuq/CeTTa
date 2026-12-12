@@ -99,6 +99,9 @@
 (= (gslt:arguments-from $deps $position $names)
    (case $deps
      ((LNil (some LNil))
+      ((LCons positional $tail)
+       (let* (($count (gslt:length $deps)) ($depth (gslt:length $names)))
+         (if (<= (+ $position $count) $depth) (some (gslt:capture-spine $count $depth)) none)))
       ((LCons $d $ds)
        (case (gslt:argument-of $d $position $names)
          (((some $a) (case (gslt:arguments-from $ds (+ $position 1) $names) (((some $as) (some (LCons $a $as))) (none none))))

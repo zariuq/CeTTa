@@ -210,6 +210,7 @@ EqNamedCoreIf . EquationRow ::= Ident "." [Binding] "|" [Premise] "|-" Pattern "
 terminator EquationRow "" ;
 
 RwPlain . RewriteRow ::= Ident ":" Pattern "~>" Pattern ";" ;
+RwLet   . RewriteRow ::= Ident ":" "let" Pattern "~>" Pattern "in" Pattern "~>" Pattern ";" ;
 RwIf    . RewriteRow ::= Ident ":" "if" [Premise] "then" Pattern "~>" Pattern ";" ;
 RwCore   . RewriteRow ::= String "." [Binding] "|-" Pattern "~>" Pattern ";" ;
 RwCoreIf . RewriteRow ::= String "." [Binding] "|" [Premise] "|-" Pattern "~>" Pattern ";" ;

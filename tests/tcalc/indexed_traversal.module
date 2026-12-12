@@ -1,0 +1,53 @@
+Module IndexedTraversal {
+  Theory Universe() { Types { Type; } }
+  Theory NaturalsOver(base:Universe) {
+    base
+    Inductives {
+      Nat parameters () indices () : Type {
+        Zero () : Nat;
+        Succ (n : Nat) : Nat;
+      }
+    }
+  }
+  Theory ListsOver(base:Universe) {
+    base
+    Inductives {
+      List parameters (A : Type) indices () : Type {
+        lnil () : List A;
+        lcons (x : A, xs : List A) : List A;
+      }
+    }
+    Operations {
+      MapList (A : Type, B : Type, f : A -> B, xs : List A) : List B;
+    }
+    Rewrites {
+      MapListNil : (MapList A B f (lnil A)) ~> (lnil B);
+      MapListCons : (MapList A B f (lcons A x xs)) ~> (lcons B ?f[x] (MapList A B f xs));
+      ListHead : if x ~> y then (lcons A x xs) ~> (lcons A y xs);
+      ListTail : if xs ~> ys then (lcons A x xs) ~> (lcons A x ys);
+    }
+  }
+  Theory VectorsOver(base:Universe) {
+    NaturalsOver(base)
+    Inductives {
+      Vector parameters () indices (n : Nat, A : Type) : Type {
+        vnil (A : Type) : Vector Zero A;
+        vcons (n : Nat, A : Type, x : A, xs : Vector n A) : Vector (Succ n) A;
+      }
+    }
+    Operations {
+      MapVector (n : Nat, A : Type, B : Type, f : A -> B, xs : Vector n A) : Vector n B;
+    }
+    Rewrites {
+      MapVectorNil : (MapVector Zero A B f (vnil A)) ~> (vnil B);
+      MapVectorCons : (MapVector (Succ n) A B f (vcons n A x xs))
+        ~> (vcons n B ?f[x] (MapVector n A B f xs));
+      VectorHead : if x ~> y then (vcons n A x xs) ~> (vcons n A y xs);
+      VectorTail : if xs ~> ys then (vcons n A x xs) ~> (vcons n A x ys);
+    }
+  }
+  Theory Lists() { ListsOver(Universe()) }
+  Theory Vectors() { VectorsOver(Universe()) }
+  Theory Independent() { Lists() \/ Vectors() }
+  theory Lists()
+}

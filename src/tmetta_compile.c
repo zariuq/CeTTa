@@ -354,9 +354,8 @@ TmProgram *tm_program(CettaLibraryContext *context, Space *space) {
         }
     }
     SpaceEquationCursor cursor;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    if (!space_theory_view_open_rule_cursor(
-            &theory, SYMBOL_ID_NONE, CETTA_RULE_SYNTAX_ORDINARY, &cursor))
+    if (!space_rule_cursor_init(
+            space, SYMBOL_ID_NONE, CETTA_RULE_SYNTAX_ORDINARY, &cursor))
         goto fail;
     SpaceEquationOccurrenceId identity;
     SpaceEquationCursorStep next;

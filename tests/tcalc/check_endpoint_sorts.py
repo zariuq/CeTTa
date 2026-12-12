@@ -85,6 +85,21 @@ def main():
         witnesses[goal.name] = (declarations, statement, result[0])
 
     coins, _, _ = witnesses["heads"]
+    # One sort-specific request would miss the other branch. Observe
+    # both kinds of result and replay the recorded claims independently.
+    mixed = coins + '\n(rewrite "Again" (at "Coin" ("Toss") ~> ("Toss")))'
+    steps = observe(write_goal(work, "outgoing", mixed, '(outgoing "Coin" ("Toss"))')).splitlines()
+    assert len(steps) == 4 and steps[-1].startswith("(outgoing complete "), steps
+    expected_edges = {('"Coin"', 'Toss'), ('(sorts "Coin" "Side")', 'H'), ('(sorts "Coin" "Side")', 'T')}
+    for i, edge in enumerate(steps[:-1]):
+        assert edge.startswith('(edge (prove ') and edge.endswith(')'), edge
+        claim = edge[6:-1]
+        [chosen] = [e for e in expected_edges if claim.startswith(f'(prove {e[0]} ("Toss") ~> ("{e[1]}") ')]
+        expected_edges.remove(chosen)
+        replay = write_goal(work, f"outgoing-{i}", mixed, f"(check-proof {claim})")
+        assert observe(replay).startswith("(proof checked "), claim
+    [only] = observe(write_goal(work, "same-sort", coins, '(successors "Coin" ("Toss"))')).splitlines()
+    assert only.startswith("(successors complete "), only
     outcomes = observe(write_goal(work, "both", coins, '("Toss")')).splitlines()
     assert {line for line in outcomes if line.startswith("(outcome ")} == {'(outcome ("H"))', '(outcome ("T"))'}
     assert "(finished true)" in outcomes[-1], outcomes
@@ -108,6 +123,32 @@ def main():
     unequal = write_goal(work, "heterogeneous-equation", coins, '(prove (sorts "Coin" "Side") ("Toss") = ("H"))')
     declined = subprocess.run([binary, "--lang", "tcalc", unequal], text=True, capture_output=True)
     assert declined.returncode != 0 and "an equality has one sort for both endpoints" in declined.stderr
+
+    conversion, _, _ = witnesses["convert"]
+    listing = write_goal(work, "reachable", conversion, '(reachable "Coin" ("Toss"))')
+    *reached, completion = observe(listing).splitlines()
+    assert completion.startswith("(reachable complete "), completion
+    expected = {"Toss": "Coin", "Nickname": "Coin", "H": "Side", "T": "Side", "HeadsAlias": "Side"}
+    for line in reached:
+        assert line.startswith("(reached (prove ") and line.endswith(")"), line
+        claim = line.removeprefix("(reached ")[:-1]
+        result = re.search(r'~>\* \("([^"]+)"\)', claim)
+        assert result, line
+        name = result.group(1)
+        sort = expected.pop(name)
+        annotation = '"Coin"' if sort == "Coin" else '(sorts "Coin" "Side")'
+        assert claim.startswith(f'(prove {annotation} ("Toss") ~>* '), claim
+        check = write_goal(work, f"reach-{name}", conversion, f"(check-proof {claim})")
+        assert observe(check).startswith("(proof checked "), claim
+    assert not expected, expected
+    partial = run(binary, "--lang", "tcalc", "--profile", "budget=10", listing).splitlines()
+    assert partial[0] == '(reached (prove "Coin" ("Toss") ~>* ("Toss") (witness)))', partial
+    assert partial[-1].startswith("(reachable unfinished "), partial
+    unformed = write_goal(work, "bad-reachable", conversion, '(reachable "Side" ("Toss"))')
+    assert observe(unformed).startswith("(reachable refused ")
+    annotated = write_goal(work, "pair-reachable", conversion, '(reachable (sorts "Coin" "Side") ("Toss"))')
+    declined = subprocess.run([binary, "--lang", "tcalc", annotated], text=True, capture_output=True)
+    assert declined.returncode != 0 and "starting sort only" in declined.stderr
 
     calls, statement, receipt = witnesses["call"]
     assert '(step (sorts "Coin" "Side")' in receipt, receipt
@@ -159,6 +200,30 @@ def main():
             alternative = re.sub(pattern, lambda match: f"(cut {1 - int(match[1])} 2)", result[0])
             another = write_goal(work, "bag-other-occurrence", declarations, claim, alternative)
             assert observe(another).startswith("(proof checked "), alternative
+        if goal.name == "vector-cut":
+            # The prefix argument of VecMember absorbs any number of
+            # members in the free monoid. Removing that argument means
+            # that a segment must start at zero, even during replay.
+            slot = '(context "Sequence" 1)'
+            assert slot in declarations
+            head = declarations.replace(slot, '(context "Sequence" 0)')
+            absent = write_goal(work, "vector-prefix-only", head, claim)
+            assert observe(absent).startswith("(proof refused ")
+            rejected = write_goal(work, "vector-prefix-replay", head, claim, result[0])
+            assert observe(rejected).startswith("(proof invalid-witness ")
+            at_start = claim.replace('("Outside") ', '')
+            longer = claim.replace('("Outside") ', '("Outside") ("Outside") ')
+            nonempty = declarations.replace(' (unit ("EmptyVector"))', '')
+            for name, rules, goal_text, offset in (
+                ("prefix-cut", head, at_start, 0),
+                ("empty-prefix", declarations, at_start, 0),
+                ("two-prefix", declarations, longer, 2),
+                ("no-unit-two-prefix", nonempty, longer, 2),
+            ):
+                proof, status = observe(write_goal(work, name, rules, goal_text)).splitlines()
+                assert status.startswith("(proof proved ") and f"(segment {offset} 2)" in proof, proof
+                assert observe(write_goal(work, name + "-replay", rules, goal_text, proof)).startswith("(proof checked ")
+            assert observe(write_goal(work, "no-unit-empty", nonempty, at_start)).startswith("(proof refused ")
         if goal.name == "scoped-cut":
             padding = "\n".join(f'(result-sort "unused-{i}" "Item")' for i in range(256))
             extended = write_goal(work, "scoped-cut-with-padding", padding + "\n" + declarations, claim, result[0])

@@ -1183,8 +1183,11 @@ PETTA_FIXED = [
 ]
 
 
-def run(binary, path, reference, stats, extended=False):
+def run(binary, path, reference, stats, extended=False, strict_open=False):
     env = dict(os.environ)
+    if strict_open:
+        env["CETTA_PREPARED_PURE_REFERENCE"] = "1"
+        env["CETTA_OPEN_QUERY_BODIES"] = "0"
     if reference:
         env["CETTA_OPEN_EQUATIONS_REFERENCE"] = "1"
     else:
@@ -1198,6 +1201,40 @@ def run(binary, path, reference, stats, extended=False):
     result = subprocess.run(command, env=env, capture_output=True, text=True,
                             timeout=120)
     return result.returncode, result.stdout, result.stderr
+
+
+def check_wide_heads(binary, directory, stats):
+    path = os.path.join(directory, "indexed-heads.metta")
+    for count in (64, 65, 257):
+        for cons in (False, True):
+            def pattern(head, first, second):
+                if cons:
+                    return f"(cons {head} (cons {first} (cons {second} ())))"
+                return f"({head} {first} {second})"
+
+            first = pattern("Key", "$same", "$same")
+            later = pattern("Key", "$left", "$right")
+            clauses = ["(= (indexed $value) early)",
+                       f"(= (indexed {first}) equal)"]
+            clauses.extend(f"(= (indexed {pattern(f'Tag{i}', '$x', '$y')}) wrong)"
+                           for i in range(count - 5))
+            clauses.extend([f"(= (indexed {later}) hit)",
+                            "(= (indexed $value) middle)",
+                            f"(= (indexed {later}) hit)"])
+            queries = ["!(collapse (indexed (quote (Key A B))))",
+                       "!(collapse (indexed (quote (Key A A))))",
+                       "!(collapse (indexed (quote (Missing A B))))",
+                       "!(collapse (indexed (cons Key (cons A (cons B ())))))"]
+            with open(path, "w") as handle:
+                handle.write("\n".join(clauses + queries) + "\n")
+            expected = "(early hit middle hit)\n(early equal hit middle hit)\n(early middle)\n(early hit middle hit)\n"
+            for reference in (False, True):
+                status, result, stderr = run(binary, path, reference,
+                                             stats and not reference, strict_open=True)
+                assert status == 0 and result == expected, (count, cons, reference, result, stderr)
+                if stats and not reference:
+                    assert any(line.startswith("runtime-counter open-equation-answer ") and
+                               int(line.split()[-1]) >= 4 for line in stderr.splitlines()), stderr
 
 
 def main():
@@ -1245,6 +1282,7 @@ def main():
             extended.add(len(documents))
             documents.append(document)
     with tempfile.TemporaryDirectory(prefix="open-equations-") as directory:
+        check_wide_heads(binary, directory, stats)
         queries = 0
         for index, text in enumerate(documents):
             query_index = 0

@@ -28,7 +28,7 @@ SRC += native/json_direct_v1.c
 endif
 
 TCALC_HEADERS = $(addprefix native/tcalc/,tcalc_core.h tcalc_flat_layout.h tcalc_records.h tcalc_syntax.h tcalc_notation.h \
-	tcalc_cli.h tcalc_x86.h tcalc_compiled.h tcalc_binder.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_judgments.inc tcalc_pool.h tcalc_binary.h x86/ordinary_flat_cesta.h \
+	tcalc_cli.h tcalc_x86.h tcalc_compiled.h tcalc_binder.h tcalc_scoped.h tcalc_collection.h tcalc_formation.h tcalc_context.h tcalc_derivation.h tcalc_judgments.inc tcalc_presentations.inc tcalc_pool.h tcalc_binary.h x86/ordinary_flat_cesta.h \
 	tcalc_lists.generated.h tcalc_axes_enums.generated.h tcalc_axes_names.generated.h \
 	tcalc_fire.generated.h) \
 	src/runner.h src/generated/runner_axes.generated.h src/generated/runner_lists.generated.h \
@@ -69,6 +69,21 @@ endif
 $(TCALC_X86_OBJ): $(TCALC_X86_DIR)/ordinary_flat_cesta_runtime.S $(TCALC_X86_DIR)/ordinary_flat_cesta_linked.text
 	as --64 -I $(TCALC_X86_DIR) -o $@ $<
 TCALC_TEST_DIR ?= runtime/tcalc
+
+# Direct source compilation and witness replay with the adjoining GSLT
+# library. The strict target also fails for named presentation gaps.
+TCALC_GSLT_SOURCE ?= $(abspath $(METTAPEDIA_LEAN_CHECKOUT)/../../metta/gslt)
+TCALC_CORPUS_DIR ?= $(TCALC_TEST_DIR)/gslt-corpus
+TCALC_CORPUS_JOBS ?= 1
+.PHONY: test-tcalc-gslt test-tcalc-gslt-strict
+test-tcalc-gslt-strict: private TCALC_COMPLETENESS = --require-complete
+test-tcalc-gslt test-tcalc-gslt-strict: $(BIN) $(TCALC_TEST_DIR)/tcalc_set_history
+	python3 -B tests/tcalc/check_micromath_history.py "$(abspath $(BIN))" "$(TCALC_GSLT_SOURCE)/module/MicromathKernel.module" \
+		"$(TCALC_CORPUS_DIR)/set-history" --client "$(TCALC_TEST_DIR)/tcalc_set_history"
+	python3 -B tests/tcalc/check_transform_corpus.py "$(abspath $(BIN))" "$(TCALC_GSLT_SOURCE)" "$(TCALC_CORPUS_DIR)" \
+		--library "$(METTAPEDIA_LEAN_CHECKOUT)/artifacts/upstream-authoring-20261008" \
+		--library "$(METTAPEDIA_LEAN_CHECKOUT)/artifacts/oslf-languages" \
+		--jobs "$(TCALC_CORPUS_JOBS)" --authored $(TCALC_COMPLETENESS)
 TCALC_TEST_CFLAGS ?= -O2 -g -std=c11 -Wall -Wextra -Wpedantic -Werror -Wshadow \
 	-Wconversion -Wno-sign-conversion -D_POSIX_C_SOURCE=200809L
 TCALC_SANITIZE_CFLAGS ?= -O1 -g -std=c11 -Wall -Wextra -Werror -D_POSIX_C_SOURCE=200809L \
@@ -106,8 +121,8 @@ $(TCALC_TEST_DIR)/tcalc_successors_test: tests/tcalc/tcalc_successors_test.c $(T
 $(TCALC_TEST_DIR)/tcalc_decide_test: tests/tcalc/tcalc_decide_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_REF_SOLVER) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_SANITIZE_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_REF_SOLVER) -o $@
 
-$(TCALC_TEST_DIR)/tcalc_context_test: tests/tcalc/tcalc_context_test.c $(TCALC_CORE_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_REF_SOLVER) | $(TCALC_TEST_DIR)
-	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c $(TCALC_REF_SOLVER) -o $@
+$(TCALC_TEST_DIR)/tcalc_context_test $(TCALC_TEST_DIR)/tcalc_set_history: $(TCALC_TEST_DIR)/%: tests/tcalc/%.c $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c native/tcalc/tcalc_pool.c $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_REF_SOLVER) | $(TCALC_TEST_DIR)
+	$(CC) $(TCALC_TEST_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) native/tcalc/tcalc_syntax.c native/tcalc/tcalc_pool.c $(TCALC_REF_SOLVER) -o $@
 
 $(TCALC_TEST_DIR)/tcalc_compiled_test: tests/tcalc/tcalc_compiled_test.c $(TCALC_SRC) $(TCALC_UNIT) $(TCALC_HEADERS) $(TCALC_REF_SOLVER) | $(TCALC_TEST_DIR)
 	$(CC) $(TCALC_SANITIZE_CFLAGS) $(TCALC_TEST_INCLUDES) $< $(TCALC_CORE_SRC) \
@@ -204,8 +219,8 @@ test-tcalc-space: $(BIN)
 
 .PHONY: test-tcalc-higher-order
 test-tcalc: test-tcalc-higher-order
-test-tcalc-higher-order: $(BIN)
-	sh tests/tcalc/higher_order/run.sh $(abspath $(BIN))
+test-tcalc-higher-order: $(BIN) $(TCALC_TEST_DIR)/tcalc_main
+	sh tests/tcalc/higher_order/run.sh $(abspath $(BIN)) $(abspath $(TCALC_TEST_DIR)/tcalc_main)
 
 .PHONY: test-tcalc-asan
 test-tcalc-asan:

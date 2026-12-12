@@ -111,7 +111,9 @@ def main():
                           '(query echo ("App" ("Nat") ("Kind")))', '(query echo ("Nat") (out ("Kind")))')
     assert result == ['(queried echo answered)'] + ['(queried echo refused)'] * 3, trace
     assert sum(line.startswith('(answer echo ') for line in trace) == 1, trace
-    malformed = interface.replace('(infer Echo --- (echo $x $x))', '(infer Echo --- (echo ("Nat") ("Kind")))')
+    assert interface.count('--- (echo $x $x)') == 1
+    malformed = interface.replace('--- (echo $x $x)', '--- (echo $x ("Kind"))')
+    assert malformed != interface
     result, trace = query(binary, work, "WrongOutput", malformed, good)
     assert result == ['(queried echo refused)'] and all(not line.startswith('(answer ') for line in trace), trace
 

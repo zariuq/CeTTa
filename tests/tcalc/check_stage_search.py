@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+"""Find a checked path after transporting both endpoints to a common stage."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+
+from check_authored_judgments import compile_theory
+from check_contextual_gslt import run
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cetta", type=Path)
+    parser.add_argument("work", type=Path)
+    options = parser.parse_args()
+    binary = options.cetta.resolve(strict=True)
+    work = options.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    here = Path(__file__).resolve().parent
+    module = here / "stage_search.module"
+    library = here.parents[1] / "lib/tcalc_gslt_stage_search.metta"
+    opening = f"!(import! &self {json.dumps(str(library))})"
+    location = json.dumps(str(module))
+    fact = '(relation-table "Enabled" (sorts "Value") (tuple ("Seed")))'
+    program = work / "joined.tcalc"
+    compile_driver = work / "compile.metta"
+    compile_driver.write_text("\n".join((opening, compile_theory(module, "Joined", program), "")))
+    assert run(binary, compile_driver).splitlines()[1:] == ['(compiled "Joined" 4 1)']
+    driver = work / "search.metta"
+    driver.write_text(f'''{opening}
+(= (left) (at (stage {location} "Left") "Term" ("Box" (lam ("Start" ^0)))))
+(= (right) (at (stage {location} "Right") "Term" ("Box" (lam ("Goal" ^0)))))
+(= (early) (stage {location} "Early"))
+(= (joined) (stage {location} "Joined" (relations {fact})))
+(= (left-map) (to (early) (interpret (sorts) (operators ("Start" "\\"Begin\\"(x)")) (judgments))))
+(= (right-map) (to (early) (interpret (sorts) (operators) (judgments))))
+(= (later) (to (joined) (extend "Grow")))
+(= (early-probe) (probe (early) (via (left-map)) (via (right-map))))
+(= (joined-probe) (probe (joined) (via (left-map) (later)) (via (right-map) (later))))
+(= (closed-probe) (probe (stage {location} "Right") (via) (via)))
+(= (no-path) (at (stage {location} "Right") "Term" ("Box" (lam ("Start" ^0)))))
+(= (first-only 0) (some (closed-probe)))
+(= (probes 0) (some (early-probe)))
+(= (probes 1) none)
+(= (probes 2) (some (probe (joined) (via) (via))))
+(= (probes 2) (some (joined-probe)))
+!(gslt:probe-transform-stage (left) (right) (early-probe) LNil 1000)
+!(gslt:search-transform-stages probes (left) (right) LNil (rounds 0 1 1000))
+!(gslt:search-transform-stages probes (left) (right) LNil (rounds 2 4 1000))
+!(gslt:probe-transform-stage (no-path) (right) (closed-probe) LNil 1000)
+!(gslt:search-transform-stages first-only (no-path) (right) LNil (rounds 0 0 1000))
+!(gslt:probe-transform-stage (left) (right)
+     (probe (early) (via (left-map)) (via (right-map) (later))) LNil 3000)
+!(gslt:probe-transform-stage (left) (right)
+     (probe (early) (via (left-map) (to (early) (extend "Grow"))) (via (right-map))) LNil 3000)
+!(gslt:probe-transform-stage (at (stage {location} "Left") "Other" ("Box" (lam ("Start" ^0))))
+     (right) (joined-probe) LNil 3000)
+!(gslt:probe-transform-stage (no-path)
+     (at (stage {location} "RightCopy") "Term" ("Box" (lam ("Start" ^0))))
+     (closed-probe) LNil 3000)
+!(gslt:probe-transform-stage (left) (right) (joined-probe) LNil
+     (work 3000 (internal (presented (presentations same (show "Value" ("Seed") ("Seed")))))))
+''')
+    (early, prefix, found, absent, open_prefix, mismatched, wrong_extension, bad_point,
+     same_program, at_join) = run(binary, driver).splitlines()[1:]
+    assert early == "(stage-path pending)", early
+    assert prefix == "(not-yet 2)", prefix
+    assert found.startswith("(found (probe-at 2 "), found
+    assert found.count('(extend "Grow")') == 2, found
+    assert absent == "(stage-path absent)", absent
+    assert open_prefix == "(not-yet 1)", open_prefix
+    assert mismatched.startswith('(gslt:refused "the routes must reach the same named stage'), mismatched
+    assert wrong_extension.startswith('(gslt:refused "the compiled map has different stage presentations"'), wrong_extension
+    assert bad_point.startswith('(gslt:refused "the endpoint is not formed at its stage"'), bad_point
+    assert same_program.startswith('(gslt:refused "the routes must reach the same named stage'), same_program
+    # Value is a sort of Joined alone. A route checks its source terms
+    # before the destination's listing can be interpreted.
+    assert at_join.startswith('(Ok (prove "Value"') and '(listed (positions 0) (fact "Enabled"' in at_join, at_join
+
+    proof = found[found.index('(prove "Value"'):-1]
+    assert re.findall(r'\(rewrite "([^"]+)"', proof) == ["Open", "Arrive", "Finish"], proof
+    assert proof.count("(at 0 0)") == 3 and '(fact "Enabled"' in proof, proof
+    check = work / "read-witness.tcalc"
+
+    def replay(claim, environment):
+        check.write_text(program.read_text() + f"\n{environment}\n(check-proof {claim})\n")
+        return run(binary, "--lang", "tcalc", check).splitlines()[-1]
+
+    assert replay(proof, fact).startswith("(proof checked ")
+    assert replay(proof, '(relation-table "Enabled" (sorts "Value"))').startswith("(proof invalid-witness ")
+    assert replay(proof.replace('(rewrite "Finish"', '(rewrite "Wander"', 1), fact).startswith("(proof invalid-witness ")
+    request = driver.read_text().split("!(gslt:probe-transform-stage", 1)[0]
+    check_stage_choice(binary, work, request)
+    wrong_target = proof.replace('~>* ("Box" (lam ("Goal" ^0)))', '~>* ("Box" (lam ("Prepared" ^0)))', 1)
+    assert wrong_target != proof
+    driver.write_text(request + f'''
+!(gslt:check-transform-stage-path {found} LNil 3000)
+!(gslt:check-transform-stages probes (left) (right) {found} LNil 3000)
+!(gslt:check-transform-stages probes (right) (left) {found} LNil 3000)
+!(gslt:check-transform-stages probes (left) (right) {found.replace('probe-at 2', 'probe-at -1')} LNil 3000)
+!(gslt:check-transform-stage-path (left) (right) (joined-probe) {wrong_target} LNil 3000)
+(= (seed) (at (stage {location} "Right") "Term" ("Seed")))
+!(gslt:search-transform-stages first-only (seed) (seed) LNil (rounds 0 0 1))
+!(gslt:search-transform-stages first-only (seed) (seed) LNil (rounds 1 8 1))
+''')
+    checked, pinned, swapped, negative, wrong, low_work, retry = run(binary, driver).splitlines()[1:]
+    assert checked == f"(Ok {proof})", checked
+    assert pinned == checked, pinned
+    assert swapped.startswith('(gslt:refused "the receipt belongs to different endpoints"'), swapped
+    assert negative.startswith('(gslt:refused "expected a natural probe index"'), negative
+    assert wrong.startswith('(gslt:refused "the path has different endpoints from the probe"'), wrong
+    assert low_work == "(not-yet 1)", low_work
+    assert retry.startswith("(found (probe-at 0 ") and '(prove "Term" ("Seed") ~>* ("Seed") (witness))' in retry, retry
+    check_readings(binary, work, opening, json.dumps(str(here / "internal_conversion.module")))
+    print("The diagonal search reaches a common authored stage with two checked routes and a replayable path.")
+
+
+def check_stage_choice(binary, work, request):
+    script = work / "mixed.metta"
+    setup = request + '''
+(= (read-at $stage) (if (== $stage (early)) presentation
+  (presented (presentations same (show "Value" ("Seed") ("Seed"))))))
+(= (receive $stage) (read-at $stage))
+(= (ambiguous $stage) presentation)
+(= (ambiguous $stage) equational)
+'''
+    original = '(work 3500 (internal (by-stage read-at)))'
+    script.write_text(setup + f'''
+!(gslt:at-probe (early-probe) {original})
+!(gslt:probe-transform-stage (left) (right) (joined-probe) LNil (work 3500 (internal (by-stage ambiguous))))
+!(gslt:search-transform-stages probes (left) (right) LNil (rounds 2 2 {original}))
+''')
+    early, ambiguous, found = run(binary, script).splitlines()[1:]
+    assert early == "(Ok 3500 presentation)", early
+    assert ambiguous.startswith('(gslt:refused "a stage needs exactly one internal reading"'), ambiguous
+    selected = '(work 3500 (internal (presented (presentations same (show "Value" ("Seed") ("Seed"))))))'
+    assert found.startswith(f"(found (probe-at 2 {selected})") and "by-stage" not in found, found
+    receiver = '(work 5000 (internal (by-stage receive)))'
+    script.write_text(setup + f'''
+!(gslt:check-transform-stages probes (left) (right) {found} LNil {receiver})
+!(gslt:check-transform-stages probes (left) (right) {found} LNil 5000)
+!(gslt:check-transform-stages probes (left) (right) {found.replace(selected, original)} LNil {receiver})
+''')
+    read, different, indirect = run(binary, script).splitlines()[1:]
+    assert read.startswith('(Ok (prove "Value"'), read
+    assert different.startswith('(gslt:refused "the probe and receiver use different internal readings"'), different
+    assert indirect.startswith('(gslt:refused "expected a concrete internal reading"'), indirect
+
+
+def check_readings(binary, work, opening, location):
+    theory = f'(stage {location} "Calls" (relations (relation-table "allowed" (sorts "Term" "Term") (tuple ("B") ("C")))))'
+    script = work / "readings.metta"
+    setup = f'''{opening}
+(= (single) {theory})
+(= (at-zero 0) (some (probe (single) (via) (via))))
+(= (find-at $head $unit)
+   (gslt:search-transform-stages at-zero (at (single) "Term" ($head))
+     (at (single) "Term" ("Done")) LNil (rounds 0 0 $unit)))
+'''
+    script.write_text(setup + '''
+!(find-at "Ask" 2000)
+!(find-at "Ask" (work 2000 (internal presentation)))
+!(find-at "Ask" (work 2000 (internal equational)))
+!(find-at "Listed" (work 2000 (internal equational)))
+!(find-at "Ask" (work 2000 (internal missing)))
+''')
+    default, literal, found, fact, bad = run(binary, script).splitlines()[1:]
+    assert default == literal == "(not-yet 1)", (default, literal)
+    assert found.startswith("(found (probe-at 0 (work 2000 (internal equational)))"), found
+    assert '(forward "Alias"' in found and '(rewrite "Fire"' in found, found
+    assert '(presented-fact ' in fact, fact
+    assert bad.startswith("(gslt:refused "), bad
+    script.write_text(setup + f'''
+!(gslt:check-transform-stage-path {found} LNil (work 4000 (internal equational)))
+!(gslt:check-transform-stages at-zero (at (single) "Term" ("Listed")) (at (single) "Term" ("Done"))
+  {fact} LNil (work 4000 (internal equational)))
+!(gslt:check-transform-stage-path {found} LNil 4000)
+!(gslt:check-transform-stage-path {found.replace('(internal equational)', '(internal presentation)')} LNil 4000)
+''')
+    replay, listed, mismatch, changed = run(binary, script).splitlines()[1:]
+    assert all(x.startswith('(Ok (prove "Term"') for x in (replay, listed)), (replay, listed)
+    assert mismatch.startswith('(gslt:refused "the probe and receiver use different internal readings"'), mismatch
+    assert changed.startswith('(gslt:refused "the path does not replay at the common stage"'), changed
+    check_choices(binary, script, setup)
+    conditional = setup.replace('"Calls"', '"Conditions"')
+    script.write_text(conditional + '''
+!(find-at "UsesGood" 35000)
+!(find-at "UsesGood" (work 35000 (internal equational)))
+!(find-at "UsesBad" (work 35000 (internal equational)))
+''')
+    literal, guarded, miss = run(binary, script).splitlines()[1:]
+    assert literal == miss == "(not-yet 1)" and '(forward "Granted"' in guarded, (literal, guarded, miss)
+    script.write_text(conditional + f'''
+!(gslt:check-transform-stages at-zero (at (single) "Term" ("UsesGood")) (at (single) "Term" ("Done"))
+  {guarded} LNil (work 35000 (internal equational)))
+''')
+    assert run(binary, script).splitlines()[1].startswith('(Ok (prove "Term"')
+    check_observations(binary, work, setup)
+
+
+def check_choices(binary, script, setup):
+    listing = ('(presentations same (show "Term" ("A") ("E") ("B")) '
+               '(show "Term" ("B") ("A")) (show "Term" ("C") ("D")))')
+    work = f'(work 4000 (internal (presented {listing})))'
+    script.write_text(setup + f'''
+!(find-at "Both" {work})
+!(find-at "Listed" {work})
+!(find-at "Ask" {work})
+''')
+    proof, fact, miss = run(binary, script).splitlines()[1:]
+    assert proof.startswith(f"(found (probe-at 0 {work})") and "(listed (positions 1 0)" in proof, proof
+    assert '(listed (positions 0 0) (fact "allowed"' in fact, fact
+    assert miss == "(not-yet 1)", miss
+    more = work.replace("4000", "8000")
+    changed = more.replace('("E") ("B")', '("B") ("E")')
+    script.write_text(setup + f'''
+!(gslt:check-transform-stage-path {proof} LNil {more})
+!(gslt:check-transform-stages at-zero (at (single) "Term" ("Listed")) (at (single) "Term" ("Done"))
+  {fact} LNil {more})
+!(gslt:check-transform-stage-path {proof} LNil {changed})
+!(gslt:check-transform-stage-path {proof.replace("positions 1 0", "positions 0 0")} LNil {more})
+''')
+    replay, listed, mismatch, changed = run(binary, script).splitlines()[1:]
+    assert all(x.startswith('(Ok (prove "Term"') for x in (replay, listed)), (replay, listed)
+    assert mismatch.startswith('(gslt:refused "the probe and receiver use different internal readings"'), mismatch
+    assert changed.startswith('(gslt:refused "the path does not replay at the common stage"'), changed
+
+
+def check_observations(binary, work, setup):
+    """A property can witness an endpoint before the whole search finishes."""
+    script = work / "observations.metta"
+    setup += '''
+(= (visits 0) (some (visit (single) (via))))
+(= (input) (at (single) "Term" ("A")))
+(= (question) (at (single) "Term" ("Ask")))
+(= (ticket $stage $sort $term $n) (== $sort "Ticket"))
+(= (finished $stage $sort $term $n) (== $term ("Done")))
+(= (later $stage $sort $term $n) (and (>= $n 700) (ticket $stage $sort $term $n)))
+'''
+    script.write_text(setup + '''
+!(gslt:observe-transform-stages visits (input) ticket LNil (rounds 0 0 500))
+!(gslt:observe-transform-stages visits (input) later LNil (rounds 0 0 500))
+!(gslt:observe-transform-stages visits (input) later LNil (rounds 1 1 500))
+!(gslt:observe-transform-stages visits (question) finished LNil (rounds 0 0 1000))
+!(gslt:observe-transform-stages visits (question) finished LNil (rounds 0 0 (work 1000 (internal equational))))
+''')
+    ticket, low, later, literal, found = run(binary, script).splitlines()[1:]
+    assert ticket.startswith("(found ") and '(prove (sorts "Term" "Ticket") ("A") ~>* ("Receipt")' in ticket, ticket
+    assert low == literal == "(not-yet 1)" and later.startswith("(found (probe-at 0 1000)"), (low, later, literal)
+    assert '(rewrite "Input"' in found and '(forward "Alias"' in found, found
+    script.write_text(setup + f'''
+!(gslt:check-transform-observation visits (input) ticket {ticket} LNil 1000)
+!(gslt:check-transform-observation visits (question) finished {found} LNil (work 2000 (internal equational)))
+!(gslt:check-transform-observation visits (input) finished {ticket} LNil 1000)
+!(gslt:check-transform-observation visits (input) ticket {ticket.replace('rewrite "Issue"', 'rewrite "Fire"')} LNil 1000)
+!(gslt:check-transform-observation visits (input) ticket {ticket.replace('probe-at 0', 'probe-at 1')} LNil 1000)
+''')
+    first, second, predicate, witness, missing = run(binary, script).splitlines()[1:]
+    assert first.startswith('(Ok (prove (sorts "Term" "Ticket")') and second.startswith('(Ok (prove "Term"'), (first, second)
+    assert predicate.startswith('(gslt:refused "the observation did not accept'), predicate
+    assert witness.startswith('(gslt:refused "the path does not replay'), witness
+    assert missing.startswith('(gslt:refused "the probe is absent'), missing
+
+
+if __name__ == "__main__":
+    main()

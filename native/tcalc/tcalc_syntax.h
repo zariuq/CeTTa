@@ -75,6 +75,7 @@ typedef struct {
     TcGoal goal;
     TcTerm proof_claim;
     TcTerm proof_assumptions;
+    TcTerm presentations;
     bool check_proof, shared_proof_reading;
 } TcDeclarations;
 
@@ -96,6 +97,26 @@ int tc_judgments_run(TcJudgments *judgments, TcProgram *program, const TcInterpr
 int tc_judgments_run_on(TcJudgments *judgments, TcProgram *program, const TcInterpretation *how,
                         const TcJudgmentStore *host, FILE *out, FILE *err);
 
+typedef struct TcJudgmentRead TcJudgmentRead;
+typedef enum {
+    TC_JUDGMENT_READ_PAUSED,
+    TC_JUDGMENT_READ_FINISHED,
+    TC_JUDGMENT_READ_INVALIDATED
+} TcJudgmentReadStatus;
+
+/* A parsed read-only query over a captured host revision. The declarations,
+ * program and host store stay alive until close. The store supplies a new
+ * revision for every change. Query is a zero-based index in the parsed sequence. The cursor owns its opened scopes,
+ * retained candidates and evidence. Advance offers frontier turns and
+ * reports the actual source work spent from the interpretation's budget.
+ * The terminal report can be written once, using the usual query notation. */
+TcJudgmentRead *tc_judgment_read_open(TcJudgments *judgments, TcProgram *program,
+                                     const TcInterpretation *how, const TcJudgmentStore *host,
+                                     size_t query);
+TcJudgmentReadStatus tc_judgment_read_advance(TcJudgmentRead *read, size_t turns, size_t *work_used);
+bool tc_judgment_read_print(TcJudgmentRead *read, FILE *out);
+void tc_judgment_read_close(TcJudgmentRead *read);
+
 /* The spellings of the axes, shared by the reader, the CLI and the output. */
 const char *tc_step_name(TcStep step);
 const char *tc_ask_name(TcAsk ask);
@@ -105,6 +126,8 @@ const char *tc_backend_name(TcBackend backend);
 bool tc_backend_from_name(const char *name, size_t length, TcBackend *backend);
 const char *tc_observe_name(TcObserve observe);
 bool tc_observe_from_name(const char *name, size_t length, TcObserve *observe);
+const char *tc_internal_name(TcInternalPolicy policy);
+bool tc_internal_from_name(const char *name, size_t length, TcInternalPolicy *policy);
 bool tc_step_from_name(const char *name, size_t length, TcStep *step);
 bool tc_ask_from_name(const char *name, size_t length, TcAsk *ask);
 bool tc_store_from_name(const char *name, size_t length, TcStore *store);

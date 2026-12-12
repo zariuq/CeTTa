@@ -13478,34 +13478,25 @@ test-gslt-petta-direct-v1: \
 		'(gslt:fn:ModeListMapV1:10 $$source)' \
 		"$$work/binding-modes.metta"; \
 	rg -F -q \
-		'(once (gslt:fn:ModeListMapV1:10 $$source))' \
-		"$$work/binding-modes.metta"; \
-	rg -F -q \
-		'(once (gslt:fn:ModeGuardCompareV1:110 ModeZeroV1 ModeOneV1))' \
+		'(gslt:fn:ModeGuardCompareV1:110 ModeZeroV1 ModeOneV1)' \
 		"$$work/binding-modes.metta"; \
 	rg -F -q \
 		'(gslt:fn:ModeComposedLookupV1:10 ModeLookupZeroV1)' \
 		"$$work/binding-modes.metta"; \
 	rg -F -q \
-		'(once (gslt:fn:ModeComposedLookupV1:10 ModeLookupZeroV1))' \
+		'(gslt:fn:ModeDomainViewV1:10 ModeLookupZeroV1)' \
 		"$$work/binding-modes.metta"; \
 	rg -F -q \
-		'(once (gslt:fn:ModeDomainViewV1:10 ModeLookupZeroV1))' \
+		'(gslt:fn:ModeGuardSequenceV1:10 ModeLookupZeroV1)' \
 		"$$work/binding-modes.metta"; \
 	rg -F -q \
-		'(once (gslt:fn:ModeGuardSequenceV1:10 ModeLookupZeroV1))' \
-		"$$work/binding-modes.metta"; \
-	rg -F -q \
-		'(once (gslt:fn:ModeGroundResultGuardV1:11 ModeLookupZeroV1 (quote (ModeGroundResultZeroV1 ModeLookupValueZeroV1))))' \
+		'(gslt:fn:ModeGroundResultGuardV1:11 ModeLookupZeroV1 (quote (ModeGroundResultZeroV1 ModeLookupValueZeroV1)))' \
 		"$$work/binding-modes.metta"; \
 	rg -F -q \
 		'(gslt:fn:ModeRecursiveCompareV1:110 (quote (ModeRecursiveListConsV1 ModeZeroV1 ModeRecursiveListNilV1)) (quote (ModeRecursiveListConsV1 ModeZeroV1 ModeRecursiveListNilV1)))' \
 		"$$work/binding-modes.metta"; \
 	rg -F -q \
-		'(once (gslt:fn:ModeRecursiveCompareV1:110 (quote (ModeRecursiveListConsV1 ModeZeroV1 ModeRecursiveListNilV1)) (quote (ModeRecursiveListConsV1 ModeZeroV1 ModeRecursiveListNilV1))))' \
-		"$$work/binding-modes.metta"; \
-	rg -F -q \
-		'(once (gslt:fn:ModeRecursiveFoldV1:10 (quote (ModeRecursiveListConsV1 ModeZeroV1 ModeRecursiveListNilV1))))' \
+		'(gslt:fn:ModeRecursiveFoldV1:10 (quote (ModeRecursiveListConsV1 ModeZeroV1 ModeRecursiveListNilV1)))' \
 		"$$work/binding-modes.metta"; \
 	if rg -F -q '(gslt:fn:ModeOpaqueCompareV1:110 ' \
 		"$$work/binding-modes.metta"; then echo 'unexpected success in direct compiler negative control' >&2; exit 1; fi; \
@@ -13519,8 +13510,8 @@ test-gslt-petta-direct-v1: \
 		"$$work/binding-modes.metta"; \
 	rg -F -q '(gslt:mode:ModePartialSourceV1:00)' \
 		"$$work/binding-modes.metta"; \
-	if rg -F -q '(once (gslt:mode:ModeChooseV1:10 ModeChoiceKeyV1))' \
-		"$$work/binding-modes.metta"; then echo 'unexpected success in direct compiler negative control' >&2; exit 1; fi; \
+	if rg -F -q '(once (gslt:' "$$work/binding-modes.metta"; then \
+		echo 'lowering inserted an implicit cut in a projected premise' >&2; exit 1; fi; \
 	awk '1; END { \
 		print "!(gslt:fn:ModeListMapV1:10 (ModeConsV1 ModeAtomV1 ModeNilV1))"; \
 		print "!(collapse (gslt:ModeGoodOrderV1 (ModeGoodOrderV1 \044mapped)))"; \
@@ -22613,6 +22604,7 @@ test-petta-hyperpose-occurrence-runtime-stats: $(BIN)
 			fi; \
 		done; \
 		echo "PASS: PeTTa hyperpose occurrence semantics and receipt conservation"; \
+		$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_effect_rule_forms.py ./$(BIN) --threads; \
 	fi
 
 .PHONY: test-petta-hyperpose-shared-effects-runtime-stats
@@ -25991,9 +25983,10 @@ test-rulec-scoped-source: $(RULEC_BIN) $(BUILD_CONFIG_HEADER) $(FALLBACK_EVAL_TE
 	work=$$(mktemp -d "$(BOOTSTRAP_TMPDIR)/rulec-scoped-source.XXXXXX"); \
 	trap 'rm -rf "$$work"' EXIT INT TERM; \
 	"$(RULEC_BIN)" --tcalc-paper tests/rulec/returns/scoped_space.tcalc \
-		--emit "$$work/scoped_space.c" --emit-h "$$work/scoped_space.h"; \
-	$(CC) $(CPPFLAGS) $(CFLAGS) -I"$$work" -o "$$work/check" \
-		tests/rulec/returns/check_scoped_space.c "$$work/scoped_space.c" \
+		--emit "$$work/scoped_space.c" --emit-h "$$work/scoped_space.h" \
+		--emit-reference "$$work/reference.c"; \
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I"$$work" -I"$(TCALC_REF_DIR)" -o "$$work/check" \
+		tests/rulec/returns/check_scoped_space.c "$$work/scoped_space.c" "$$work/reference.c" \
 		$(FALLBACK_EVAL_TEST_LINK_OBJ) $(LDFLAGS); \
 	"$$work/check"
 test-all: test-rulec-scoped-source
@@ -29617,9 +29610,7 @@ test-petta-search-machine: test-petta-prepared-filter-region
 .PHONY: test-petta-prepared-fold-persistence
 test-petta-prepared-fold-persistence: $(BIN) tests/petta/prepared_fold_persistence.metta tests/petta/prepared_fold_persistence.expected
 	@set -eu; \
-	report=$$($(CETTA_BIN_INVOKE) $(if $(filter 1,$(ENABLE_RUNTIME_STATS)),--emit-runtime-stats,) \
-		--lang petta tests/petta/prepared_fold_persistence.metta 2>&1); \
-	answers=$$(printf '%s\n' "$$report" | grep -v '^runtime-counter '); \
+	answers=$$($(CETTA_BIN_INVOKE) --lang petta tests/petta/prepared_fold_persistence.metta 2>&1); \
 	if [ "$$answers" != "$$(cat tests/petta/prepared_fold_persistence.expected)" ]; then \
 		echo "FAIL: persistent and scalar prepared folds"; \
 		diff <(cat tests/petta/prepared_fold_persistence.expected) \
@@ -29627,6 +29618,10 @@ test-petta-prepared-fold-persistence: $(BIN) tests/petta/prepared_fold_persisten
 		exit 1; \
 	fi; \
 	$(if $(filter 1,$(ENABLE_RUNTIME_STATS)), \
+		report=$$(CETTA_NATIVE_QUERY_REFERENCE=1 $(CETTA_BIN_INVOKE) --emit-runtime-stats \
+			--lang petta tests/petta/prepared_fold_persistence.metta 2>&1); \
+		printf '%s\n' "$$report" | grep -v '^runtime-counter ' | \
+			diff -u tests/petta/prepared_fold_persistence.expected -; \
 		admitted=$$(printf '%s\n' "$$report" | awk '$$1 == "runtime-counter" && $$2 == "prepared-fold-admission" { print $$3 }'); \
 		steps=$$(printf '%s\n' "$$report" | awk '$$1 == "runtime-counter" && $$2 == "prepared-fold-step" { print $$3 }'); \
 		commits=$$(printf '%s\n' "$$report" | awk '$$1 == "runtime-counter" && $$2 == "prepared-fold-commit" { print $$3 }'); \
@@ -31746,6 +31741,22 @@ test-python-parity test-python-parity-machine test-python-parity-reference: $(BI
 else
 # Python's gates build Python on demand: the same target in the build with it (ENABLE_LANG_PYTHON=1)
 test-python-parity test-python-parity-machine test-python-parity-reference:
+	@$(MAKE) --no-print-directory ENABLE_LANG_PYTHON=1 $@
+endif
+
+# --lang python beside CPython: each workload of tests/python/bench (the core ones and the library
+# ones) run by both, instructions and their ratio (tests/support/bench_python_vs_cpython.sh; it
+# needs perf).  A measurement, in no test aggregate.  PYTHON_BENCH names workloads; none: all.
+.PHONY: bench-python-vs-cpython
+ifeq ($(ENABLE_LANG_PYTHON),1)
+bench-python-vs-cpython: $(BIN)
+	@if [ -z "$(PYTHON3)" ]; then \
+		echo "$@: set PYTHON3 (the CPython measured beside CeTTa)"; \
+		exit 2; \
+	fi
+	@sh tests/support/bench_python_vs_cpython.sh ./$(BIN) $(PYTHON3) tests/python/bench $(BOOTSTRAP_TMPDIR) $(PYTHON_BENCH)
+else
+bench-python-vs-cpython:
 	@$(MAKE) --no-print-directory ENABLE_LANG_PYTHON=1 $@
 endif
 
@@ -36685,7 +36696,8 @@ test-he-answer-marks-prepared: $(BIN) tests/he/answer_marks_prepared.metta \
 .PHONY: test-he-effect-classification
 test-all: test-he-effect-classification
 test-he-effect-classification: $(BIN) tests/he/effect_classification.metta \
-		tests/he/effect_classification.expected
+		tests/he/effect_classification.expected tests/support/check_effect_rule_forms.py
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_effect_rule_forms.py ./$(BIN)
 	@set -eu -o pipefail; \
 	for route in "" "CETTA_PREPARED_PURE_REFERENCE=1"; do \
 		env $$route $(CETTA_BIN_INVOKE) --lang he \
@@ -37546,6 +37558,7 @@ test-pathmap-runtime-stats-lane-body:
 .PHONY: test-pathmap-indexed-admission-boundaries
 test-pathmap-indexed-admission-boundaries: $(BIN)
 ifeq ($(ENABLE_RUNTIME_STATS),1)
+	@$(CETTA_SCRIPT_RUN_ENV) python3 tests/support/check_pathmap_order_pinned_reads.py ./$(BIN)
 	@positive=$$(CETTA_PATHMAP_QUERY_INDEX=1 CETTA_PATHMAP_PULL_CONSUMERS=1 \
 		$(CETTA_BIN_INVOKE) --emit-runtime-stats --profile extended \
 		--lang he \

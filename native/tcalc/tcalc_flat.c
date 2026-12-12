@@ -237,9 +237,11 @@ static void resident_prepare(TcProgram *p) {
     FlatPlan *grown=realloc(p->prepared,p->rules*sizeof *grown);
     if (!grown) return;
     p->prepared=grown;
-    ProgramView view={p->rule,p->rules,p->term,p->terms_len,p->check,p->checks_len,p->name,NULL,0,NULL,0,p->halt,p->halts,
-                      p->port,p->ports,p->collection,p->collections,p->constructor,p->constructors,
-                      p->cancellation,p->contextual,p->equations,NULL,0};
+    ProgramView view = {.rule = p->rule, .rules = p->rules, .term = p->term, .terms = p->terms_len,
+                        .check = p->check, .checks = p->checks_len, .name = p->name, .halt = p->halt, .halts = p->halts,
+                        .port = p->port, .ports = p->ports, .collection = p->collection, .collections = p->collections,
+                        .constructor = p->constructor, .constructors = p->constructors, .cancellation = p->cancellation,
+                        .contextual = p->contextual, .equations = p->equations};
     for (size_t k=p->prepared_count;k<p->rules;++k) {
         FlatPlan plan={0};char why[160]={0};
         if (p->rule[k].same!=k || !flat_plan(p->terms,&view,&p->rule[k],&plan,why,sizeof why))

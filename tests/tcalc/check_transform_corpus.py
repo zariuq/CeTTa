@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""Exercise the direct higher-order compiler on authored modules and CeTTa fixtures."""
+
+import argparse
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+import csv
+from dataclasses import asdict, dataclass
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+from direct_cases import CASES, GAPS, REFUSALS, TYPED_ENTRIES, Case, composed_numeral
+
+
+FIXTURES = Path(__file__).resolve().parent
+COMPILER = FIXTURES.parents[1] / "lib/tcalc_gslt_transform.metta"
+APPLY = ('((definition "Apply" ("f" "x") "?f[x]") '
+         '(definition "Apply3" ("f" "x" "y" "z") "?f[x,y,z]"))')
+
+
+@dataclass
+class Reading:
+    source: str
+    theory: str
+    result: str
+    rewrites: int = 0
+    rules: int = 0
+    frames: int = 0
+    context_rules: int = 0
+    positions: int = 0
+    equations: int = 0
+    explicit_equations: int = 0
+    inferences: int = 0
+    emitted_rewrites: int = 0
+    emitted_inferences: int = 0
+    emitted_equations: int = 0
+    observation: str = ""
+    other_reading: str = ""
+    detail: str = ""
+    interpreted_in: str = ""
+
+
+def directories(paths):
+    result = "LNil"
+    for path in reversed(paths):
+        result = f"(LCons {json.dumps(str(path))} {result})"
+    return result
+
+
+def entry_point(root, name, source, theory):
+    """Some source fragments take their signatures from a surrounding application."""
+    if name == "module/MeTTaToMegalodon.module" and theory == "ComposeOver":
+        return root / "examples/MeTTaMegalodonComposition.module", "Translation", "()"
+    if name in ("module/IndexedNatVecAppend.module", "fixtures/modules/gslt/IndexedNatVecAppend.module"):
+        return FIXTURES / "indexed_append.module", "Converted", "()"
+    if name in ("module/IndexedSearchTreeFold.module", "fixtures/indexed_folds.module"):
+        return FIXTURES / "indexed_folds.module", "Search", APPLY
+    if name == "module/IndexedVectorTreeFold.module":
+        return FIXTURES / "indexed_folds.module", "VectorTree", APPLY
+    return source, theory, "()"
+
+
+def compiler_input(source, theory, library, notation, destination):
+    quoted = json.dumps
+    return f'''!(import! &self {quoted(str(COMPILER))})
+!(import! &self {quoted(str(FIXTURES / "direct_probes.metta"))})
+!(corpus:compile {quoted(str(source))} {quoted(theory)} {library} {notation} {quoted(str(destination))})
+'''
+
+
+def execute(binary, arguments, timeout):
+    result = subprocess.run([binary, *arguments], capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise ValueError(f"exit {result.returncode} " + (result.stderr or result.stdout)[-500:])
+    return result.stdout.splitlines()
+
+
+def selected_case(reading, probe):
+    if reading.source == "module/MeTTaToMegalodon.module" and reading.theory == "ComposeOver":
+        return composed_numeral()
+    authored = CASES.get(reading.source.removesuffix(".module"))
+    if authored or probe == "none":
+        return authored
+    decoder = json.JSONDecoder()
+    name, end = decoder.raw_decode(probe.removeprefix("(Probe "))
+    goal = json.loads(probe[len("(Probe ") + end:-1])
+    return Case(name, goal)
+
+
+def observe(options, program, reading, probe):
+    declarations = program.read_text()
+    reading.emitted_rewrites = len(re.findall(r"^\(rewrite ", declarations, re.M))
+    reading.emitted_inferences = len(re.findall(r"^\(infer ", declarations, re.M))
+    reading.emitted_equations = len(re.findall(r"^\(equation ", declarations, re.M))
+    if reading.emitted_rewrites + reading.context_rules != reading.rewrites:
+        raise ValueError("a rewrite must give one rule or one context schema")
+    if reading.frames != reading.positions:
+        raise ValueError("a context schema lost or duplicated a typed position")
+    # The source reader discharges structural equations through collection
+    # algebras. A formation judgment can turn a remaining equation into an inference.
+    if reading.explicit_equations > reading.equations:
+        raise ValueError("the reader added an equation")
+    if reading.inferences + reading.explicit_equations != reading.emitted_inferences + reading.emitted_equations:
+        raise ValueError("inference and conversion declarations were lost or duplicated")
+    if reading.emitted_rewrites + reading.emitted_inferences != reading.rules:
+        raise ValueError("the number of printed rules disagrees with compilation")
+    if len(re.findall(r"^\(context ", declarations, re.M)) != reading.frames:
+        raise ValueError("the number of printed frames disagrees with compilation")
+
+    if reading.source in TYPED_ENTRIES and reading.theory:
+        _, cases = TYPED_ENTRIES[reading.source]
+    else:
+        cases = (selected_case(reading, probe),)
+    for index, selected in enumerate(cases):
+        if selected is None:
+            raise ValueError("missing observation for compiled theory")
+        check_case(options, program, reading, declarations, index, selected)
+
+
+def check_case(options, program, reading, declarations, index, selected):
+    prefix = "conditional-proof" if selected.premise else "proof"
+    guarded = re.search(r'^\(equation .*\(when ', declarations, re.M) is not None
+
+    def run(kind, question):
+        if selected.premise and kind != "closed":
+            question = f"(under (premises {selected.premise}) {question})"
+        test = program.with_suffix(f".{index}.{kind}.tcalc")
+        test.write_text(f"{declarations}\n{question}\n")
+        def execute_at(internal):
+            return execute(options.cetta, ["--lang", "tcalc", "--profile",
+                           f"budget={options.budget},internal={internal}", test], options.timeout)
+
+        result = execute_at("presentation")
+        if guarded and kind in ("replay", "negative", "wrong-citation"):
+            # Keep the actual witness fixed. An equation condition is
+            # literal even when the enclosing rewrite allows conversion.
+            alternate = execute_at("equational")
+            def verdict(trace):
+                return trace[-1].split(" (work ", 1)[0] if trace else "no verdict"
+            if verdict(alternate) != verdict(result):
+                difference = f"{selected.label} {kind} has {verdict(result)} literally and {verdict(alternate)} modulo conversion"
+                if kind != "negative":
+                    raise ValueError(difference)
+                reading.other_reading = difference
+        return result
+
+    label, goal = selected.label, selected.question
+    reading.observation = f"{reading.observation},{label}" if index else label
+    declarations += "\n" + selected.facts
+    if goal.startswith("(read-sequent "):
+        answer = run("sequent", goal)
+        refused = run("missing-hypothesis", selected.refused)
+        if not answer or not answer[0].startswith("(sequent-proof checked "):
+            raise ValueError(f"{label} sequent {answer[:1]}")
+        if not refused or not refused[0].startswith("(sequent-proof invalid"):
+            raise ValueError(f"{label} absent hypothesis {refused[:1]}")
+        reading.result = "sequent"
+        return
+    if selected.refused:
+        rejected = run("negative", selected.refused)
+        if not rejected or not rejected[-1].startswith(f"({prefix} refused "):
+            raise ValueError(f"{label} negative {rejected[-1:]}")
+    answer = run("question", goal)
+    if selected.negative_only:
+        if len(answer) != 1 or not answer[0].startswith("(proof refused "):
+            raise ValueError(f"{label} unsupported conclusion {answer[-1:]}")
+        reading.result = "negative"
+        return
+    if goal.startswith("(derive "):
+        proofs = [item for item in answer if item.startswith("(derivation ")]
+        if len(proofs) != 1 or not any(f" {label} (parents" in item for item in answer):
+            raise ValueError(f"{label} derivation {answer[-1:]}")
+        proof = proofs[0]
+        replay = run("replay", f"(read-judgment {proof})")
+        if not replay or not replay[0].startswith("(judgment-proof checked "):
+            raise ValueError(f"{label} replay {replay[:1]}")
+        forged = re.sub(r"\) \d+ \(fresh ", ") 999999 (fresh ", proof, count=1)
+        if forged == proof:
+            forged = re.sub(r"\(instance \d+ ", "(instance 999999 ", proof, count=1)
+        if forged == proof:
+            raise ValueError(f"{label} fixture did not alter a rule citation")
+        refused = run("wrong-citation", f"(read-judgment {forged})")
+        if not refused or not refused[0].startswith("(judgment-proof invalid"):
+            raise ValueError(f"{label} wrong inference {refused[:1]}")
+        reading.result = "derivation"
+        return
+    if goal.startswith("(canonical "):
+        if not answer or not answer[-1].startswith("(canonical checked "):
+            raise ValueError(f"{label} formation {answer[-1:]}")
+        wrong = re.sub(r'^\(canonical "(?:\\.|[^"\\])*"', '(canonical "UnusedSort!"', goal)
+        refused = run("wrong-sort", wrong)
+        if not refused or not refused[-1].startswith("(canonical refused "):
+            raise ValueError(f"{label} wrong sort {refused[-1:]}")
+        reading.result = "formation"
+        return
+    if reading.rewrites == 0 and reading.equations:
+        if len(answer) != 2 or not answer[-1].startswith(f"({prefix} proved "):
+            raise ValueError(f"{label} equality {answer[-1:]}")
+        witness = selected.witness or answer[0]
+        citation = f'(forward {json.dumps(label)} (at'
+        if citation not in witness:
+            raise ValueError(f"{label} wrong law {witness[:180]}")
+        replay = run("replay", f"{goal[:-1]} {witness})")
+        if len(replay) != 1 or not replay[0].startswith(f"({prefix} checked "):
+            raise ValueError(f"{label} replay {replay[:1]}")
+        forged = witness.replace(citation, '(forward "MissingLaw!" (at', 1)
+        refused = run("wrong-citation", f"{goal[:-1]} {forged})")
+        if len(refused) != 1 or not refused[0].startswith(f"({prefix} invalid-witness "):
+            raise ValueError(f"{label} wrong law {refused[:1]}")
+        reading.result = "conversion"
+        return
+    if len(answer) != 2 or not answer[-1].startswith(f"({prefix} proved "):
+        raise ValueError(f"{label} proof {answer[-1:]}")
+    witness = answer[0]
+    if selected.premise:
+        if "(hypothesis 1)" not in witness:
+            raise ValueError(f"{label} missing local assumption")
+        closed = run("closed", goal)
+        if len(closed) != 1 or not closed[0].startswith("(proof refused "):
+            raise ValueError(f"{label} assumption escaped its scope {closed[-1:]}")
+        forged = witness.replace("(hypothesis 1)", "(hypothesis 2)", 1)
+        altered = run("wrong-hypothesis", f"{goal[:-1]} {forged})")
+        if len(altered) != 1 or not altered[0].startswith("(conditional-proof invalid-witness "):
+            raise ValueError(f"{label} wrong local assumption {altered[-1:]}")
+    actions = iter(re.findall(r'\(rewrite "([^"]+)"', witness))
+    if not all(name in actions for name in selected.citations):
+        raise ValueError(f"{label} missing required citations in {witness[:180]}")
+    citation = "(rewrite " + json.dumps(label, ensure_ascii=False) + " (at"
+    if citation not in witness:
+        # Two source rules can have the same endpoints. Require replay at
+        # the selected occurrence even if search returned a different one.
+        witness = re.sub(r'\(rewrite "(?:\\.|[^"\\])*" \(at', lambda _: citation, witness, count=1)
+    replay = run("replay", f"{goal[:-1]} {witness})")
+    if len(replay) != 1 or not replay[0].startswith(f"({prefix} checked "):
+        raise ValueError(f"{label} replay {replay[-1:]}")
+    forged = witness.replace(citation, '(rewrite "MissingRule!" (at', 1)
+    refused = run("wrong-citation", f"{goal[:-1]} {forged})")
+    if len(refused) != 1 or not refused[0].startswith(f"({prefix} invalid-witness "):
+        raise ValueError(f"{label} wrong citation {refused[-1:]}")
+    reading.result = "replay"
+
+
+def compare_logic(options, source, work, reading):
+    """Ask the separate logic client the same ground question as the negative step probe."""
+    implementation = COMPILER.with_name("tcalc_gslt_logic.metta")
+    declaration = '(logic (holds "Yes") (mode "Edge" (in out)) (mode "Path" (in out)) (universal "Forall") (fuel 200))'
+    target = json.dumps('"Path"("A", "C")')
+    check = work / "logic.metta"
+    check.write_text(f'!(import! &self {json.dumps(str(implementation))})\n'
+                     f'!(tcalc:logic-query {json.dumps(str(source))} "" LNil {declaration} ({target}))\n')
+    trace = execute(options.cetta, [check], options.timeout)
+    if trace != ["true", "(logic-proved ())"]:
+        raise ValueError(f"logic observation changed {trace[:2]}")
+    reading.other_reading = ("Path(A,C) proved by the schematic logic fixture. "
+                             "Direct ReferenceStep refuses it because y in PathStep is a literal free name.")
+
+
+def classify(reading):
+    source = reading.source.removesuffix(".module")
+    expected = REFUSALS.get(source.removeprefix("fixtures/modules/")) if source.startswith("fixtures/modules/") else None
+    if expected and not reading.theory:
+        phase, reason, detail = expected
+        if reading.result == phase and reading.detail == f'({phase} (gslt:refused "{reason}" {detail}))':
+            reading.result = "refusal"
+        else:
+            reading.detail = f"expected {reason} at {detail}, got {reading.result} {reading.detail}"
+            reading.result = "control-error"
+    if source in GAPS:
+        layer, reason, detail, explanation = GAPS[source]
+        if reading.result == "lowering" and reading.detail == f'(lowering (gslt:refused "{reason}" {detail}))':
+            reading.result = layer + "-gap"
+            reading.detail = f"{explanation}. {reading.detail}"
+    return reading
+
+
+def check_module(options, entry):
+    name, source = entry
+    work = options.work / name
+    work.mkdir(parents=True, exist_ok=True)
+    results = []
+    selectors = [""]
+    if name in TYPED_ENTRIES:
+        selectors.append(TYPED_ENTRIES[name][0])
+    for index, theory in enumerate(selectors):
+        reading = Reading(name, theory, "loaded")
+        driver = work / f"{index}.metta"
+        program = work / f"{index}.tcalc"
+        module, selected, notation = entry_point(options.gslt_source, name, source, theory)
+        if module != source or selected != theory:
+            reading.interpreted_in = f"{module.name} {selected}"
+        library = f"(LCons {json.dumps(str(source.parent))} {options.library})"
+        driver.write_text(compiler_input(module, selected, library, notation, program))
+        phase = "compile"
+        try:
+            trace = execute(options.cetta, [driver], options.timeout)
+            if len(trace) != 3 or trace[:2] != ["true", "true"]:
+                raise ValueError("unexpected compiler output " + repr(trace)[:360])
+            message = trace[2]
+            if not theory and "a module with several theories and no entry" in message:
+                names = re.findall(r'\(LCons "([^"]+)" ', message)
+                if names:
+                    if name == "fixtures/modules/gslt/refused_no_entry.module" and names != ["First", "Second"]:
+                        raise ValueError(f"expected First and Second in the library, got {names}")
+                    selectors.extend(names)
+                    continue
+            if name == "fixtures/modules/gslt/refused_no_entry.module" and not theory:
+                raise ValueError("the library must decline an unnamed selection and offer both theories")
+            if message.startswith(("(reader ", "(presentation ", "(lowering ")):
+                reading.result = message.split()[0][1:]
+                reading.detail = message[:480]
+                results.append(reading)
+                continue
+            counts = re.fullmatch(r"\(compiled (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (.+)\)", message)
+            if not counts:
+                raise ValueError("unexpected compilation result " + message[:360])
+            (reading.rewrites, reading.rules, reading.frames, reading.context_rules, reading.positions,
+             reading.equations, reading.explicit_equations, reading.inferences) = map(int, counts.groups()[:8])
+            phase = "load"
+            trace = execute(options.cetta, ["--lang", "tcalc", program], options.timeout)
+            if trace and not any("(finished true)" in line for line in trace):
+                raise ValueError("unexpected load result " + repr(trace)[:360])
+            phase = "probe"
+            observe(options, program, reading, counts[9])
+            if name == "fixtures/modules/logic/RelationalLogic.module":
+                phase = "logic"
+                compare_logic(options, source, work, reading)
+        except subprocess.TimeoutExpired:
+            reading.result = phase + "-timeout"
+        except (ValueError, OSError) as exc:
+            reading.result = phase + "-error"
+            reading.detail = str(exc).replace("\n", " ")[:480]
+        results.append(reading)
+    return [classify(reading) for reading in results]
+
+
+def authored_checks(options, oslf):
+    """Run the independent examples on their own declared inputs and observations."""
+    source = options.gslt_source
+    modules = source / "module"
+    scripts = {
+        "contextual_gslt": [oslf], "declared_equations": [oslf], "endpoint_sorts": [oslf], "behavior": [oslf],
+        "freshness_premises": [oslf], "local_premises": [oslf], "premise_contexts": [oslf],
+        "premised_gslt": [oslf], "quantified_premises": [oslf], "relation_steps": [oslf],
+        "indexed_folds": [source], "collection_replacement": [modules / "CollectionIndependentMonoids.module"],
+        "kernel_sources": [modules], "micromath_gslt": [modules / "MicromathKernel.module"],
+        "judgment_stages": [modules],
+    }
+    for name in ("rule_origins", "reply_matching", "internal_conversion", "indexed_formation",
+                 "authored_judgments", "computed_judgments",
+                 "formation_equations", "guarded_equations", "hypothetical_conversion", "judgment_computation",
+                 "judgment_replay", "judgment_telescopes", "stage_transport", "stage_search", "growth_probes",
+                 "diagram_separation"):
+        scripts[name] = []
+    extras = {"indexed_formation": ["--gslt-source", source], "premised_gslt": ["--metta-core", modules / "MeTTaCore.module"]}
+    work = options.work / "authored"
+    work.mkdir(exist_ok=True)
+    failed = []
+    for name, args in scripts.items():
+        cmd = [sys.executable, "-B", FIXTURES / f"check_{name}.py", options.cetta, *args, work / name, *extras.get(name, [])]
+        with (work / f"{name}.log").open("w") as log:
+            if subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT).returncode:
+                failed.append(name)
+    print(f"Authored suites {len(scripts) - len(failed)}/{len(scripts)}", *failed)
+    return not failed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cetta", type=Path)
+    parser.add_argument("gslt_source", type=Path, help="Mettapedia/metta/gslt")
+    parser.add_argument("work", type=Path)
+    parser.add_argument("--library", type=Path, action="append", default=[])
+    parser.add_argument("--only", help="regular expression on the source path")
+    parser.add_argument("--authored", action="store_true", help="also run the direct source and proof suites")
+    parser.add_argument("--require-complete", action="store_true", help="also fail for individually identified gaps")
+    parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--timeout", type=float)
+    parser.add_argument("--budget", type=int, default=20000000, help="work allowance per Transform query")
+    options = parser.parse_args()
+    options.cetta = options.cetta.resolve(strict=True)
+    root = options.gslt_source.resolve(strict=True)
+    options.gslt_source = root
+    options.work = options.work.resolve()
+    options.work.mkdir(exist_ok=True, parents=True)
+    libraries = [path.resolve(strict=True) for path in options.library]
+    if options.authored:
+        oslf = next((p for p in libraries if (p / "RegexCore.module").is_file()), None)
+        if not oslf:
+            parser.error("--authored needs the OSLF language directory among the --library arguments")
+    options.library = directories([root / "module", root / "examples", *libraries])
+    files = [(f"{label}/{path.relative_to(folder)}", path)
+             for label, folder in (("module", root / "module"), ("fixtures", FIXTURES))
+             for path in sorted(folder.rglob("*.module"))]
+    if options.only:
+        files = [entry for entry in files if re.search(options.only, entry[0])]
+    if not files:
+        parser.error("no modules selected")
+    counts = Counter()
+    totals = Counter()
+    accepted = {"conversion", "formation", "replay", "sequent", "derivation", "negative", "refusal"}
+    failed = False
+    with (options.work / "coverage.tsv").open("w") as ledger, ThreadPoolExecutor(options.jobs) as pool:
+        report = csv.DictWriter(ledger, fieldnames=Reading.__annotations__, delimiter="\t")
+        report.writeheader()
+        futures = [pool.submit(check_module, options, entry) for entry in files]
+        for future in futures:
+            for reading in future.result():
+                counts[reading.result] += 1
+                totals.update({k: v for k, v in asdict(reading).items() if isinstance(v, int)})
+                if reading.other_reading:
+                    print(reading.source, reading.other_reading, file=sys.stderr)
+                    if options.require_complete:
+                        failed = True
+                if reading.result not in accepted:
+                    print(reading.source, reading.theory, reading.result, reading.detail, file=sys.stderr)
+                    if options.require_complete or not reading.result.endswith("-gap"):
+                        failed = True
+                report.writerow(asdict(reading))
+            ledger.flush()
+    print(len(files), "files", dict(counts))
+    print(totals["rewrites"], "source rewrites =", totals["emitted_rewrites"], "contractions +",
+          totals["context_rules"], "context schemas with", totals["positions"], "typed positions")
+    if options.authored and not authored_checks(options, oslf):
+        failed = True
+    return int(failed)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -16,6 +16,7 @@ typedef struct {
     size_t answers, capacity;
     uint64_t answer_revision;
     TcPremiseRelation relation;
+    TcInternalPolicy internal;
     bool visited, settled, pending;
 } Demand;
 
@@ -394,7 +395,12 @@ TcTerm tc_witness_edge(TcTerms *terms, const ProgramView *program,
 }
 
 TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm sort, TcTerm source,
-                                   TcOpenScope scope, TcPremiseRelation relation, size_t *request, size_t *answers) {
+                                   TcOpenScope scope, TcPremiseRelation relation, TcInternalPolicy internal,
+                                   size_t *request, size_t *answers) {
+    /* A declared equation is generated from literal premise proofs.
+     * The same source can have more rewrite answers when a different
+     * caller permits conversion at recursive premise boundaries. */
+    if (relation == TC_EQUATION_EDGE || relation == TC_EQUIVALENCE) internal = TC_INTERNAL_PRESENTATION;
     TcTerm sorts = scope.count ? scope_sorts(terms, scope) : 0;
     if (scope.count && !sorts) return TC_STORE_NO_MEMORY;
     TcTerm closed = close_scope(terms, source, scope);
@@ -403,7 +409,7 @@ TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm s
     for (size_t i = 0; i < table->count; ++i) {
         Demand *entry = &table->demand[i];
         if (entry->closed_source != closed || entry->closed_sort != closed_sort || entry->sorts != sorts ||
-            entry->relation != relation) continue;
+            entry->relation != relation || entry->internal != internal) continue;
         *request = i;
         *answers = entry->answers;
         return TC_STORE_READY;
@@ -422,19 +428,20 @@ TcStoreStatus tc_premise_request(TcTerms *terms, TcPremiseTable *table, TcTerm s
     }
     *request = table->count++;
     *answers = 0;
-    if (relation == TC_REACHABILITY) table->has_paths = true;
+    if (relation >= TC_EDGE_RELATIONS) table->has_paths = true;
     table->demand[*request] = (Demand){.sort = sort, .source = source, .closed_source = closed, .closed_sort = closed_sort,
-                                     .sorts = sorts, .opened = opened, .openings = scope.count, .relation = relation};
+                                     .sorts = sorts, .opened = opened, .openings = scope.count,
+                                     .relation = relation, .internal = internal};
     return TC_STORE_READY;
 }
 
 TcPremiseAnswer tc_premise_answer(TcTerms *terms, const TcPremiseTable *table, size_t request, size_t index,
                                   TcOpenScope scope) {
     const Demand *demand = &table->demand[request];
-    TcPremiseAnswer answer = demand->relation == TC_REACHABILITY ?
+    TcPremiseAnswer answer = demand->reach ?
         tc_reachability_answer(terms, demand->reach, index, (TcOpenScope){demand->opened, demand->openings}) :
         demand->answer[index];
-    if (demand->relation == TC_REACHABILITY)
+    if (demand->reach)
         answer.statement = close_scope(terms, answer.statement, (TcOpenScope){demand->opened, demand->openings});
     if (!answer.statement) return (TcPremiseAnswer){0};
     if (open_scope(terms, answer.statement, scope, &answer.statement) != TC_DECIDED_ADMITTED)
@@ -513,8 +520,7 @@ size_t tc_premise_answer_count(const TcPremiseTable *table, size_t request) {
     return table->demand[request].answers;
 }
 
-/* Premises read proper step answers in the fixed presentation. A request
- * can be revisited when one of those answers arrives. */
+/* Revisit a request after growth of a relevant proof frontier. */
 static bool ready(const TcPremiseTable *table, size_t i) {
     const Demand *demand = &table->demand[i];
     return !demand->settled && (!demand->visited || demand->answer_revision != table->answer_revision);
@@ -533,14 +539,16 @@ static TcDecision visit_reachability(TcTerms *terms, const ProgramView *program,
             return TC_DECIDED_ADMITTED;
         }
         if (status != TC_DECIDED_ADMITTED) return status;
-        request.reach = tc_reachability_new(request.sort, request.source);
+        request.reach = tc_reachability_new(request.sort, request.source, request.relation);
         if (!request.reach) return TC_DECIDED_NO_MEMORY;
         table->demand[i].reach = request.reach;
     }
-    TcDecision status = tc_reachability_advance(terms, program, table, request.reach, scope, witness, remaining);
+    bool advanced = false;
+    TcDecision status = tc_reachability_advance(terms, program, table, request.reach, scope, request.internal, witness,
+                                                &advanced, remaining);
     Demand *entry = &table->demand[i];
     entry->answers = tc_reachability_count(request.reach);
-    if (entry->answers != request.answers) {
+    if (advanced || entry->answers != request.answers) {
         if (table->answer_revision == UINT64_MAX) return TC_DECIDED_NO_MEMORY;
         ++table->answer_revision;
     }
@@ -568,7 +576,9 @@ static TcDecision visit(TcTerms *terms, const ProgramView *program, const TcInte
         return TC_DECIDED_ADMITTED;
     }
     if (status != TC_DECIDED_ADMITTED) return status;
-    TcContextMoves *moves = tc_labeled_moves_in(terms, program, how, input, type, equation, witness, table, scope, remaining);
+    TcInterpretation local = *how;
+    local.internal = request.internal;
+    TcContextMoves *moves = tc_labeled_moves_in(terms, program, &local, input, type, equation, witness, table, scope, remaining);
     if (!moves) return TC_DECIDED_NO_MEMORY;
     for (size_t j = 0; j < moves->count; ++j) {
         TcContextMove move = moves->move[j];
@@ -615,7 +625,7 @@ TcPremiseRound tc_premise_round(TcTerms *terms, const ProgramView *program, cons
         if (!ready(table, i)) continue;
         if (table->demand[i].relation == TC_STEP_EDGE)
             round.status = visit(terms, program, how, table, i, witness, first, remaining);
-        else if (table->demand[i].relation == TC_REACHABILITY)
+        else if (table->demand[i].relation >= TC_EDGE_RELATIONS)
             round.status = visit_reachability(terms, program, table, i, witness, remaining);
     }
     size_t next = table->equation_next < requests ? table->equation_next : 0;
@@ -644,7 +654,8 @@ TcContextMoves *tc_derive_moves(TcTerms *terms, const ProgramView *program,
     if (!sort) { result->status = TC_DECIDED_INTERRUPTED; return result; }
     TcPremiseTable *table = tc_premise_table_new(program);
     size_t root, count;
-    if (!table || tc_premise_request(terms, table, sort, source, (TcOpenScope){0}, relation, &root, &count) != TC_STORE_READY) {
+    if (!table || tc_premise_request(terms, table, sort, source, (TcOpenScope){0}, relation,
+                                      how->internal, &root, &count) != TC_STORE_READY) {
         tc_premise_table_free(table);
         result->status = TC_DECIDED_NO_MEMORY;
         return result;

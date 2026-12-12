@@ -33,7 +33,8 @@ Module DeepKeep {
       JoinSet : #{"A","B"} ~> "Finish";
       JoinVector : ["A","B"] ~> "Finish";
       CollectTag . x:Item |- {"A","Tag"(x)} ~> "Finish";
-      VecMember : if P ~> Q then [P,...rest] ~> [Q,...rest];
+      -- A freely chosen prefix, including EmptyVector, permits a cut at any offset.
+      VecMember : if P ~> Q then [L,P,...rest] ~> [L,Q,...rest];
       UnderBinder : if P ~> Q then "Under"(^.P) ~> "Under"(^.Q);
     }
   }

@@ -9540,7 +9540,7 @@ Atom *cetta_langdef_module_dispatch(CettaLibraryContext *ctx,
         if (!cetta_langdef_text_arg(args[1], &name))
             return atom_error(arena, head, atom_string(arena, "expected a module name"));
         CETTA_SCOPED_SPACE_OBSERVE(observation, space);
-        SpaceTheoryView theory = space_theory_view_open(space);
+        SpaceView theory = space_view(space);
         bool linking=atom_is_symbol(head,"__cetta_lib_module_link_space_v1");
         SpaceHeadSnapshot snapshot;
         ModuleWorkV1 work = {.arena = arena, .remaining = limit};

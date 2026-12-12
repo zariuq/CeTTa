@@ -1330,14 +1330,12 @@ static void assert_declarations_match_atoms(Space *space, Arena *scratch,
     for (CettaIndex i = 0u; i < space_length64(space); i++)
         space_add_atom_id(&rebuilt, space_get_atom_id_at64(space, i));
     space_mark_derived_state_dirty(&rebuilt);
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    SpaceTheoryView rebuilt_theory = space_theory_view_borrow(&rebuilt);
     for (size_t subject = 0u; subject < subject_count; subject++) {
         Atom **types = NULL, **reference = NULL;
-        uint32_t count = space_theory_view_declared_types(
-            &theory, scratch, subjects[subject], &types);
-        uint32_t rebuilt_count = space_theory_view_declared_types(
-            &rebuilt_theory, scratch, subjects[subject], &reference);
+        uint32_t count = space_declared_types(
+            space, SPACE_TYPES_SCHEMATIC_IN_ORDER, scratch, subjects[subject], &types);
+        uint32_t rebuilt_count = space_declared_types(
+            &rebuilt, SPACE_TYPES_SCHEMATIC_IN_ORDER, scratch, subjects[subject], &reference);
         uint32_t found = 0u;
         /* Independently scan the authored declarations in current atom order. */
         for (CettaIndex i = 0u; i < space_length64(space); i++) {

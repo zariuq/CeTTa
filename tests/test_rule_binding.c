@@ -57,9 +57,17 @@ static void admission(Arena *arena) {
             assert(!cetta_rule_view(source, named, &descriptor));
         }
     }
-    assert(cetta_rule_syntax_valid(named) &&
-           !cetta_rule_syntax_valid(CETTA_RULE_SYNTAX_NAMED_HEAD) &&
-           !cetta_rule_syntax_valid(named | 8u) && !cetta_rule_syntax_valid(0u));
+    unsigned aliased = named | CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS;
+    assert(cetta_rule_syntax_valid(named) && cetta_rule_syntax_valid(aliased));
+    assert(!cetta_rule_syntax_valid(CETTA_RULE_SYNTAX_NAMED_HEAD) &&
+           !cetta_rule_syntax_valid(CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
+           !cetta_rule_syntax_valid(named | (1u << 4)) &&
+           !cetta_rule_syntax_valid(0u));
+    /* The alias qualifier changes lookup. The equation atom itself is data
+     * for the rewrite recognizer. */
+    Atom *equated = atom_expr3(arena, atom_symbol_id(arena, g_builtin_syms.equals_e),
+                              atom_symbol(arena, "f"), atom_symbol(arena, "other"));
+    assert(!cetta_rule_view(equated, aliased, &descriptor));
 }
 
 static void directional_and_ordinary(Arena *arena) {

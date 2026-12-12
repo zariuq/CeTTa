@@ -689,9 +689,8 @@ PeTTaNamedArity petta_semantics_named_arity(
         return info;
 
     Atom **types = NULL;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    uint32_t count = space_theory_view_declared_types(
-        &theory, scratch, head_atom, &types);
+    uint32_t count = space_declared_types(
+        space, SPACE_TYPES_WRITTEN_DISTINCT, scratch, head_atom, &types);
     for (uint32_t index = 0u; index < count; index++) {
         Atom *type = types[index];
         if (!type || type->kind != ATOM_EXPR ||
@@ -1419,14 +1418,13 @@ PeTTaPredicateTerm petta_semantics_predicate_term(
 bool petta_semantics_parameter_declared_atom(
     Space *space, Arena *arena, Atom *head, CettaExprLen arity,
     CettaExprIndex index) {
-    SpaceTheoryView theory = space_theory_view_borrow(space);
     if (!space || !arena || !head || head->kind != ATOM_SYMBOL ||
         index >= arity ||
-        !space_theory_view_head_has_arrow_signature(&theory, head->sym_id, arity))
+        !space_head_has_arrow_signature(space, head->sym_id, arity))
         return false;
     Atom **types = NULL;
-    uint32_t count = space_theory_view_declared_types(
-        &theory, arena, head, &types);
+    uint32_t count = space_declared_types(
+        space, SPACE_TYPES_WRITTEN_DISTINCT, arena, head, &types);
     bool declared = false;
     for (uint32_t t = 0u; t < count && !declared; t++) {
         Atom *type = types[t];

@@ -429,7 +429,6 @@ static __thread const PettaProgramRevisionProjection
 /* Language is an execution-register property of the active library context.
  * Keep hot profile reads scalar; every context switch below updates and
  * restores them together, including worker-thread branch evaluation. */
-static unsigned eval_admitted_rule_forms(void);
 static bool eval_space_has_equations(Space *space, SymbolId head);
 static bool eval_rule_head_arity_bounds(Space *space, SymbolId head,
     CettaExprLen *minimum, CettaExprLen *maximum, bool *has_exact, CettaExprLen arity);
@@ -5383,10 +5382,9 @@ static inline __attribute__((always_inline)) bool eval_native_callee_admitted(
         return false;
     /* The source adapter diagnoses an unrepresentable arity before asking
      * a typed slot policy to interpret that count. */
-    SpaceTheoryView theory = space_theory_view_borrow(s);
     return count > UINT32_MAX ||
         demand != EVAL_NATIVE_UNTYPED_IMMEDIATE_ARGUMENTS ||
-        space_theory_view_head_call_untyped(&theory, head->sym_id, count);
+        cetta_call_untyped(s, eval_current_language_id(), head->sym_id, count);
 }
 
 static bool eval_native_invocation_on(Space *s, Arena *a,
@@ -6631,25 +6629,15 @@ static unsigned eval_named_head_rule_form(void) {
         ? CETTA_RULE_SYNTAX_NAMED_HEAD : 0u;
 }
 
-static unsigned eval_admitted_rule_forms(void) {
-    const CettaProfile *profile = active_profile();
-    bool extended = profile &&
-        (profile->id == CETTA_PROFILE_HE_EXTENDED ||
-         profile->id == CETTA_PROFILE_PETTA_EXTENDED);
-    return CETTA_RULE_SYNTAX_ORDINARY |
-        (extended
-            ? (CETTA_RULE_SYNTAX_DIRECTIONAL |
-               CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS)
-            : 0u) |
-        eval_named_head_rule_form();
+unsigned eval_admitted_rule_forms(void) {
+    return cetta_rule_forms(eval_current_language_id(), active_profile());
 }
 
 static bool eval_space_has_equations(Space *space, SymbolId head) {
-    SpaceTheoryView view = space_theory_view_borrow(space);
-    if (space_theory_view_head_has_ordinary_rules(&view, head))
+    if (space_equations_may_match_known_head(space, head))
         return true;
-    return space_theory_view_head_has_extended_rules(
-        &view, head, eval_admitted_rule_forms());
+    return space_head_may_have_extended_rules(
+        space, head, eval_admitted_rule_forms());
 }
 
 static bool eval_rule_head_arity_bounds(Space *space, SymbolId head,
@@ -13131,8 +13119,7 @@ static EquationMatchDecisionCacheSlot *equation_match_decision_lookup(
     SpaceEquationToken equation_projection =
         space_equation_token(space);
     SpaceEquationCursor cursor;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    if (!space_theory_view_open_equation_cursor(&theory, head, &cursor)) {
+    if (!space_equation_cursor_init(space, head, &cursor)) {
         equation_match_decision_owner_release(slot);
         return NULL;
     }
@@ -13329,8 +13316,7 @@ static __attribute__((noinline, cold)) CettaCount eval_alias_equations_visit(
     Atom **equations = NULL;
     size_t count = 0u;
     SymbolId head = atom_head_symbol_id(query);
-    SpaceTheoryView view = space_theory_view_open(space);
-    if (!space_theory_view_collect_head_rules(&view, head, forms, &equations,
+    if (!space_collect_head_rules(space, head, forms, &equations,
                                               &count, NULL))
         return 0u;
     CettaCount emitted = 0u;
@@ -13873,7 +13859,7 @@ static LoopViewCacheSlot *loop_view_lookup(Space *s, SymbolId head) {
     Atom *eq = space_single_linear_equation(s, head);
     SpacePreparedEquation prepared;
     bool prepared_valid =
-        eq && space_prepare_single_equation(s, head, &prepared);
+        eq && space_prepare_single_equation(s, head, eval_current_language_id(), &prepared);
     slot->space = s;
     slot->instance_id = instance_id;
     slot->revision = rev;
@@ -14296,7 +14282,7 @@ static bool pathmap_pull_consumers_enabled(void) {
 static CettaGsltQueryEffect query_effect_for_head(Space *space, Atom *head) {
     if (!head || head->kind != ATOM_SYMBOL)
         return CETTA_GSLT_QUERY_EFFECT_UNCERTAIN_HEAD;
-    return space_query_effect_for_head(space, head->sym_id, NULL);
+    return space_query_effect_for_head(space, head->sym_id, eval_admitted_rule_forms(), NULL);
 }
 
 static bool expression_may_run_relational(Space *space, Atom *root) {
@@ -15444,6 +15430,7 @@ static bool hyperpose_atom_parent_portable(Atom *atom) {
 typedef struct {
     SymbolId visiting[HYPERPOSE_THREAD_ELIGIBILITY_STACK_MAX];
     uint32_t visiting_len;
+    unsigned admitted_forms;
 } HyperposeThreadEligibilityCtx;
 
 static bool hyperpose_thread_eligibility_visiting(
@@ -15485,20 +15472,16 @@ static bool hyperpose_equation_bodies_thread_eligible_for_head(
     if (!hyperpose_thread_eligibility_push(ctx, head_id))
         return false;
 
-    bool ok = true;
-    CettaCount len = space_length64(s);
-    for (CettaCount i = 0; i < len && ok; i++) {
-        Atom *eq = space_get_at(s, i);
-        if (!expr_head_is_id(eq, g_builtin_syms.equals) || expr_nargs(eq) != 2)
-            continue;
-        Atom *lhs = expr_arg(eq, 0);
-        Atom *rhs = expr_arg(eq, 1);
-        SymbolId lhs_head = atom_head_symbol_id(lhs);
-        if (lhs_head == head_id) {
-            ok = hyperpose_branch_thread_eligible_rec(s, rhs, ctx);
-        }
+    Atom **rules = NULL;
+    size_t count = 0u;
+    bool ok = space_collect_head_rules(s, head_id, ctx->admitted_forms,
+                                      &rules, &count, NULL);
+    for (size_t i = 0u; ok && i < count; ++i) {
+        CettaRuleDescriptor rule;
+        ok = cetta_rule_view(rules[i], ctx->admitted_forms, &rule) &&
+            hyperpose_branch_thread_eligible_rec(s, rule.body, ctx);
     }
-
+    free(rules);
     hyperpose_thread_eligibility_pop(ctx, head_id);
     return ok;
 }
@@ -15556,23 +15539,22 @@ static bool hyperpose_branch_thread_eligible_rec(
     return true;
 }
 
-static bool hyperpose_branch_thread_eligible(Space *s, Atom *atom) {
-    /* Worker copies hold the space's own atoms; a module space's branches
-       read its imports, so they stay on the sequential route. */
-    if (space_has_dependencies(s))
-        return false;
-    HyperposeThreadEligibilityCtx ctx = {0};
-    return hyperpose_branch_thread_eligible_rec(s, atom, &ctx);
-}
-
 static bool hyperpose_all_branches_thread_eligible(Space *s, Atom *branches) {
     if (!branches || branches->kind != ATOM_EXPR)
         return false;
+    SpaceTheoryToken program = space_theory_token(s);
+    /* Worker copies hold the space's own atoms. A module space's branches
+     * need its imports, so they stay on the cooperative route. */
+    if (space_has_dependencies(s))
+        return false;
+    HyperposeThreadEligibilityCtx ctx = {
+        .admitted_forms = eval_admitted_rule_forms(),
+    };
     for (CettaExprIndex i = 0; i < branches->expr.len; i++) {
-        if (!hyperpose_branch_thread_eligible(s, branches->expr.elems[i]))
+        if (!hyperpose_branch_thread_eligible_rec(s, branches->expr.elems[i], &ctx))
             return false;
     }
-    return true;
+    return space_theory_token_is_current(program);
 }
 
 static bool hyperpose_all_branches_thread_eligible_without_capture(Space *s,
@@ -18637,8 +18619,7 @@ static bool prepared_fold_user_head_replay_safe(
         return true;
 
     SpaceEquationCursor cursor;
-    SpaceTheoryView theory = space_theory_view_borrow(safety->space);
-    if (!space_theory_view_open_equation_cursor(&theory, head, &cursor)) {
+    if (!space_equation_cursor_init(safety->space, head, &cursor)) {
         safety->heads[entry_index].state = PREPARED_FOLD_HEAD_UNSAFE;
         return false;
     }
@@ -19063,12 +19044,11 @@ static bool eval_prepared_pure_head_admitted(void *context, Space *space, Symbol
 
 static bool eval_prepared_pure_source_call_owned(
         Space *space, SymbolId head, CettaExprLen arity) {
-    SpaceTheoryView view = space_theory_view_borrow(space);
     return eval_current_language_id() == CETTA_LANGUAGE_PETTA &&
         !eval_current_petta_typed_line() &&
         !eval_petta_classifier_extended(space, g_builtin_syms.get_type) &&
         !eval_petta_classifier_extended(space, g_builtin_syms.get_metatype) &&
-        space_theory_view_type_annotations_symbol_only(&view) &&
+        space_type_subjects_are_symbols(space) &&
         active_search_table_mode() == CETTA_TABLE_MODE_NONE &&
         eval_prepared_pure_head_admitted(NULL, space, head) &&
         !petta_eval_extension_named_arity(head, arity).exact &&
@@ -19299,7 +19279,7 @@ static bool prepared_map_prime_data_value(
             head->sym_id == g_builtin_syms.arrow;
         bool defined = false;
         (void)space_query_effect_for_head(
-            space, head->sym_id, &defined);
+            space, head->sym_id, eval_admitted_rule_forms(), &defined);
         if (!transparent_data &&
             (defined || petta_program_head_is_intrinsic(head->sym_id))) {
             return false;
@@ -25147,10 +25127,9 @@ uint32_t eval_get_atom_types_profiled_transient(
 }
 
 bool eval_symbol_type_undefined(Space *s, Atom *atom) {
-    SpaceTheoryView view = space_theory_view_borrow(s);
     if (!s || !atom || atom->kind != ATOM_SYMBOL ||
         atom_is_registry_token(atom) ||
-        space_theory_view_head_declares_type(&view, atom->sym_id))
+        space_head_declares_type(s, atom->sym_id))
         return false;
     Arena scratch;
     arena_init(&scratch);
@@ -31030,8 +31009,7 @@ static Atom *eval_expand_ground_singleton_equation(
 
     SymbolId head = bound_call->expr.elems[0]->sym_id;
     CettaExprLen arity = bound_call->expr.len - 1u;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    if (!space_theory_view_head_call_untyped(&theory, head, arity))
+    if (!cetta_call_untyped(space, eval_current_language_id(), head, arity))
         return NULL;
     Atom *equation = space_single_linear_equation(space, head);
     if (!equation)
@@ -33647,11 +33625,10 @@ static bool match_user_head_shown_pure(MatchPurityWalk *walk, SymbolId head) {
         return known->pure;
     MatchPurityGraph graph = {0};
     (void)match_purity_graph_node(&graph, head);
-    SpaceTheoryView theory = space_theory_view_borrow(walk->space);
     for (size_t index = 0u; !graph.failed && index < graph.len; index++) {
         SpaceEquationCursor cursor;
-        bool pure = space_theory_view_open_equation_cursor(
-            &theory, graph.nodes[index].head, &cursor);
+        bool pure = space_equation_cursor_init(
+            walk->space, graph.nodes[index].head, &cursor);
         MatchPurityWalk inner = {
             .space = walk->space,
             .cache = walk->cache,
@@ -35075,9 +35052,8 @@ static bool petta_eval_named_partial_root(Space *s, Arena *a, Atom *call) {
     if (has_exact)
         return false;
     /* The declarations are read only for a head that has some. */
-    SpaceTheoryView view = space_theory_view_borrow(s);
-    if (!space_theory_view_head_declares_type(
-            &view, call->expr.elems[0]->sym_id))
+    if (!space_head_declares_type(
+            s, call->expr.elems[0]->sym_id))
         return has_larger_arity;
 
     Atom **types = NULL;
@@ -37296,10 +37272,9 @@ typedef struct {
  * operation, no builtin, no equation of the space) and has no declared type,
  * under which HE would check, and may reject, the arguments. */
 static bool symbol_heads_data(Space *s, SymbolId head) {
-    SpaceTheoryView theory = space_theory_view_borrow(s);
     return !is_grounded_op(head) && !symbol_id_is_builtin(head) &&
         !eval_space_has_equations(s, head) &&
-        !space_theory_view_head_declares_type(&theory, head);
+        !space_head_declares_type(s, head);
 }
 
 /* Whether evaluating ATOM gives ATOM, once, with no effect: an immediate
@@ -37961,8 +37936,7 @@ static __attribute__((noinline)) bool try_count_typed_projection(
         !templ || templ->kind != ATOM_EXPR || templ->expr.len < 2u ||
         templ->expr.elems[0]->kind != ATOM_SYMBOL)
         return false;
-    SpaceTheoryView view = space_theory_view_borrow(theory);
-    if (space_theory_view_declares_subtypes(&view) ||
+    if (space_declares_subtypes(theory) ||
         atom_constructor_head_kind(theory, arena, templ) !=
             EVAL_HEAD_CHECKED_CONSTRUCTOR)
         return false;
@@ -38319,10 +38293,9 @@ static __attribute__((noinline)) bool count_size_collapse_for_native_call(
  * retain ordinary applicability and ordered equation evaluation. */
 static bool eval_owned_he_fold_wrapper(Space *space, Arena *arena) {
     SpaceReadToken read = space_read_token(space);
-    SpaceTheoryView theory = space_theory_view_borrow(space);
     SpaceEquationCursor cursor;
-    if (!space_theory_view_open_equation_cursor(
-            &theory, g_builtin_syms.foldl_atom, &cursor))
+    if (!space_equation_cursor_init(
+            space, g_builtin_syms.foldl_atom, &cursor))
         return false;
     SpaceEquationOccurrenceId id, extra;
     SpaceEquationOccurrence occurrence;
@@ -38359,7 +38332,7 @@ static bool eval_owned_he_fold_wrapper(Space *space, Arena *arena) {
                 return false;
     }
     Atom **types = NULL;
-    uint32_t count = space_theory_view_declared_types(&theory, arena,
+    uint32_t count = space_declared_types(space, cetta_type_reading(eval_current_language_id()), arena,
         atom_symbol_id(arena, g_builtin_syms.foldl_atom), &types);
     SymbolId roles[7] = {g_builtin_syms.arrow, g_builtin_syms.expression,
         g_builtin_syms.atom, g_builtin_syms.variable, g_builtin_syms.variable,
@@ -39804,7 +39777,7 @@ static PrimeNeedRegionProperty prime_need_equation_region_property(
         return PRIME_NEED_REGION_PROPERTY_UNKNOWN;
     }
     bool defined = false;
-    return space_query_effect_for_head(space, head->sym_id, &defined) ==
+    return space_query_effect_for_head(space, head->sym_id, eval_admitted_rule_forms(), &defined) ==
                CETTA_GSLT_QUERY_EFFECT_PURE &&
            defined
         ? PRIME_NEED_REGION_PROPERTY_PURE
@@ -39943,9 +39916,8 @@ static bool prime_need_try_equation_call_core(
               s, head->sym_id, match_mode, match_semantics, a);
 
     SpaceEquationCursor candidate_cursor;
-    SpaceTheoryView theory = space_theory_view_borrow(s);
-    if (!space_theory_view_open_equation_cursor(
-            &theory, head->sym_id, &candidate_cursor))
+    if (!space_equation_cursor_init(
+            s, head->sym_id, &candidate_cursor))
         return false;
     if (match_slot &&
         !space_equation_token_matches_live_space(
@@ -42201,9 +42173,8 @@ static bool prime_public_declaration_compatible(
     Atom *canonical = prime_semantics_canonicalize_type(arena, type);
     if (!canonical || atom_has_vars(canonical)) return false;
     Atom **declared = NULL;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    uint32_t count = space_theory_view_declared_types(
-        &theory, arena, name, &declared);
+    uint32_t count = space_declared_types(
+        space, cetta_type_reading(eval_current_language_id()), arena, name, &declared);
     if (count == 0u) {
         free(declared);
         return true;
@@ -47101,6 +47072,20 @@ static Space *petta_eval_transaction_public_dependency(void *opaque, Space *spac
     return entry ? entry->original : space;
 }
 
+static bool petta_eval_transaction_sources_current(
+        const PettaEvalTransaction *transaction, bool check_writes) {
+    for (size_t index = 0u; index < transaction->space_len; index++) {
+        const PettaEvalTransactionSpace *entry = &transaction->spaces[index];
+        bool dirty = check_writes &&
+            space_revision(entry->working) != entry->working_base_revision;
+        if ((dirty || entry->required_source) &&
+            !space_read_token_matches_live_space(entry->original_read,
+                                                entry->original))
+            return false;
+    }
+    return true;
+}
+
 static bool petta_eval_machine_transaction_commit(
     void *context, void *handle) {
     PettaEvalMachineContext *eval_context = context;
@@ -47129,19 +47114,8 @@ static bool petta_eval_machine_transaction_commit(
     CettaGuardSection shared_publication = {0};
     petta_eval_transaction_publication_open(&shared_publication, transaction);
 
-    for (size_t index = 0u;
-         index < transaction->space_len; index++) {
-        PettaEvalTransactionSpace *entry =
-            &transaction->spaces[index];
-        bool dirty =
-            space_revision(entry->working) !=
-            entry->working_base_revision;
-        if ((dirty || entry->required_source) &&
-            !space_read_token_matches_live_space(entry->original_read,
-                                                entry->original)) {
-            return false;
-        }
-    }
+    if (!petta_eval_transaction_sources_current(transaction, true))
+        return false;
 
     Atom **state_values = NULL;
     Atom **state_types = NULL;
@@ -49513,11 +49487,10 @@ static bool petta_eval_open_native_call_admitted(
     CettaLibraryContext *library, Space *space, Atom *head,
     CettaExprLen arity) {
     CettaGsltPreparedPureIntrinsicInstruction instruction;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
     if (cetta_prepared_pure_intrinsic_program(head->sym_id, arity,
                                               &instruction)
             ? instruction != CETTA_GSLT_PREPARED_PURE_INTRINSIC_LIBRARY_VALUE_DISPATCH ||
-              !space_theory_view_head_call_untyped(&theory, head->sym_id, arity)
+              !cetta_call_untyped(space, CETTA_LANGUAGE_PETTA, head->sym_id, arity)
             : !grounded_op_is_library_native(head->sym_id) ||
               !petta_program_call_types_unconstrained(
                   library->petta_program, space, head, arity))
@@ -50338,7 +50311,6 @@ static PettaMachineSpaceQueryAdmission
 petta_eval_machine_space_query_admission_policy_uncached(
         Space *space, CettaLibraryContext *library, SymbolId head,
         CettaExprLen arity, bool other_arities) {
-    SpaceTheoryView theory = space_theory_view_borrow(space);
     if (!other_arities && petta_program_head_is_intrinsic(head))
         return PETTA_MACHINE_SPACE_QUERY_DEFER;
     PettaMachineBuiltinEquations builtin_equations = other_arities
@@ -50359,7 +50331,7 @@ petta_eval_machine_space_query_admission_policy_uncached(
          petta_libpl_named_arity_including_resolved(
              library->lib_prolog, head, arity).known) ||
         (!other_arities &&
-         space_theory_view_head_has_arrow_signature(&theory, head, arity))) {
+         space_head_has_arrow_signature(space, head, arity))) {
         return PETTA_MACHINE_SPACE_QUERY_DEFER;
     }
 
@@ -50640,12 +50612,11 @@ static const HeGroundedSignature *he_grounded_signature(Space *space, Arena *are
 }
 
 static bool he_undeclared_expression(Space *space, const Atom *atom) {
-    SpaceTheoryView view = space_theory_view_borrow(space);
     return atom && atom->kind == ATOM_EXPR &&
         (atom->expr.len == 0u ||
          (atom->expr.elems[0]->kind == ATOM_SYMBOL &&
-          !space_theory_view_head_declares_type(
-              &view, atom->expr.elems[0]->sym_id)));
+          !space_head_declares_type(
+              space, atom->expr.elems[0]->sym_id)));
 }
 
 static bool he_machine_grounded_values(void *context, Space *space, Arena *arena,
@@ -51932,8 +51903,7 @@ static bool petta_native_query_empty(Space *root, Atom *atom);
 static bool petta_native_query_types_transparent(Space *root, Arena *arena,
                                                  Atom *call, bool test) {
     SymbolId head = call->expr.elems[0]->sym_id;
-    SpaceTheoryView view = space_theory_view_borrow(root);
-    if (!space_theory_view_head_declares_type(&view, head))
+    if (!space_head_declares_type(root, head))
         return true;
     CettaExprLen arity = call->expr.len - 1u;
     if (arity > 64u ||
@@ -51942,9 +51912,8 @@ static bool petta_native_query_types_transparent(Space *root, Arena *arena,
                                              g_builtin_syms.get_metatype))
         return false;
     Atom **types = NULL;
-    SpaceTheoryView theory = space_theory_view_borrow(root);
-    uint32_t count = space_theory_view_declared_types(
-        &theory, arena, call->expr.elems[0], &types);
+    uint32_t count = space_declared_types(
+        root, cetta_type_reading(eval_current_language_id()), arena, call->expr.elems[0], &types);
     count = types ? petta_type_unique_signatures(types, count) : 0u;
     uint64_t arguments = arity == 64u ? UINT64_MAX
                                       : (UINT64_C(1) << arity) - 1u;
@@ -51967,10 +51936,9 @@ static bool petta_native_query_types_transparent(Space *root, Arena *arena,
  * leave a dead TLS call in GCC PIC builds (PR128437). */
 static bool petta_equation_cursor_init(Space *space, SymbolId head,
                                        SpaceEquationCursor *cursor) {
-    SpaceTheoryView theory = space_theory_view_borrow(space);
     return head != SYMBOL_ID_NONE &&
-        space_theory_view_open_rule_cursor(
-            &theory, head,
+        space_rule_cursor_init(
+            space, head,
             CETTA_RULE_SYNTAX_ORDINARY | eval_named_head_rule_form(), cursor);
 }
 
@@ -52098,10 +52066,9 @@ static bool petta_native_region_answers_itself(Space *root, Atom *atom,
         space_has_dependencies(root))
         return false;
     SymbolId head = atom->expr.elems[0]->sym_id;
-    SpaceTheoryView view = space_theory_view_borrow(root);
     if (petta_program_head_is_intrinsic(head) ||
         petta_native_query_defined(root, head) ||
-        space_theory_view_head_declares_type(&view, head) ||
+        space_head_declares_type(root, head) ||
         ((eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_DIRECTIONAL) &&
          space_directional_rules_may_match_known_head(root, head)) ||
         (__builtin_expect(space_may_have_equational_aliases(root), 0) &&
@@ -52150,12 +52117,11 @@ static bool petta_native_query_head_inert(void *context,
     if (hdr->tag != ATOM_SYMBOL)
         return false;
     SymbolId head = hdr->sym_or_head;
-    SpaceTheoryView view = space_theory_view_borrow(root);
     return !petta_program_head_is_intrinsic(head) &&
         petta_semantics_form(head) == PETTA_FORM_NONE &&
         !is_grounded_op(head) &&
         !petta_native_query_defined(root, head) &&
-        !space_theory_view_head_declares_type(&view, head) &&
+        !space_head_declares_type(root, head) &&
         !((eval_admitted_rule_forms() & CETTA_RULE_SYNTAX_DIRECTIONAL) &&
           space_directional_rules_may_match_known_head(root, head)) &&
         !(__builtin_expect(space_may_have_equational_aliases(root), 0) &&
@@ -55416,6 +55382,7 @@ static CettaNativeQueryStatus petta_native_region_pure_stream(
     }
     bool defined = false;
     if (space_query_effect_for_head(root, producer->expr.elems[0]->sym_id,
+                                    eval_admitted_rule_forms(),
                                     &defined) !=
             CETTA_GSLT_QUERY_EFFECT_PURE ||
         !defined)
@@ -56516,8 +56483,7 @@ static PettaMachineFoldResult petta_eval_scalar_fold(
         !symbol_id_is_builtin(step->expr.elems[0]->sym_id)) {
         /* A call of a function the program defines. */
         SymbolId head = step->expr.elems[0]->sym_id;
-        SpaceTheoryView view = space_theory_view_borrow(space);
-        if (space_theory_view_head_declares_type(&view, head))
+        if (space_head_declares_type(space, head))
             return PETTA_MACHINE_FOLD_NOT_APPLICABLE;
         Atom *lhs[2];
         Atom *rhs[2];
@@ -57084,7 +57050,7 @@ static bool petta_eval_machine_prime_atom_is_episode_value(
         head == g_builtin_syms.colon ||
         head == g_builtin_syms.arrow;
     bool defined = false;
-    (void)space_query_effect_for_head(space, head, &defined);
+    (void)space_query_effect_for_head(space, head, eval_admitted_rule_forms(), &defined);
     if (!transparent_data &&
         (defined || petta_program_head_is_intrinsic(head))) {
         return false;
@@ -57331,11 +57297,10 @@ static bool petta_eval_machine_admits_root(
             petta_eval_machine_relational_subject(expression);
         SymbolId relation_head =
             atom_head_symbol_id(relational_subject);
-        SpaceTheoryView view = space_theory_view_borrow(space);
         if (fuel >= 0 ||
             prime_need_receipt_observer_requested() ||
             relation_head == SYMBOL_ID_NONE ||
-            space_theory_view_head_declares_type(&view, relation_head) ||
+            space_head_declares_type(space, relation_head) ||
             !eval_space_has_equations(
                 space, relation_head)) {
             return false;
@@ -57348,7 +57313,7 @@ static bool petta_eval_machine_admits_root(
         bool defined = false;
         CettaGsltQueryEffect effect =
             space_query_effect_for_head(
-                space, relation_head, &defined);
+                space, relation_head, eval_admitted_rule_forms(), &defined);
         PettaRelationSafety safety = PETTA_RELATION_SAFETY_UNSAFE;
         if (defined &&
             (effect & CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY)) {
@@ -61001,7 +60966,7 @@ static bool prepared_pure_closed_invocation_plan_checked(
          * head it then has (prepared_pure_head_index), so it leaves the
          * definition pure here. */
         CettaGsltQueryEffect effect = space_query_static_effect_for_head(
-            space, head->sym_id, &defined, &dynamic);
+            space, head->sym_id, eval_admitted_rule_forms(), &defined, &dynamic);
         bool inspect_source = effect == CETTA_GSLT_QUERY_EFFECT_RELATIONAL_QUERY &&
             eval_prepared_pure_source_call_owned(space, head->sym_id, arity);
         if ((effect != CETTA_GSLT_QUERY_EFFECT_PURE && !inspect_source) || !defined) {
@@ -61767,7 +61732,7 @@ static bool prepared_pure_closed_invocation_try(
                 0) &&
             cetta_tcalc_space_head_auto_eligible &&
             cetta_tcalc_space_head_auto_eligible(
-                space, pause_head, language_id, true)) {
+                space, pause_head, language_id, eval_admitted_rule_forms(), true)) {
             return false;
         }
         cetta_runtime_stats_inc(
@@ -61792,7 +61757,7 @@ static bool prepared_pure_closed_invocation_try(
                 0) &&
             cetta_tcalc_space_head_auto_eligible &&
             cetta_tcalc_space_head_auto_eligible(
-                space, pause_head, language_id, true)) {
+                space, pause_head, language_id, eval_admitted_rule_forms(), true)) {
             cetta_prepared_pure_program_free(program);
             return false;
         }
@@ -62081,13 +62046,12 @@ static bool prepared_pure_answer_buffer_return(void *context,
 static bool prepared_pure_answers_entry_call(
     Space *space, Arena *destination, Atom *call, int fuel,
     PreparedPureProgramCache *program_cache, CettaCallOutcome *outcome) {
-    SpaceTheoryView theory = space_theory_view_borrow(space);
     if (!space || !destination || !call || call->kind != ATOM_EXPR ||
         call->expr.len < 2u || call->expr.len - 1u > 64u ||
         !call->expr.elems[0] ||
         call->expr.elems[0]->kind != ATOM_SYMBOL ||
-        !space_theory_view_head_call_untyped(
-            &theory, call->expr.elems[0]->sym_id, call->expr.len - 1u))
+        !cetta_call_untyped(
+            space, eval_current_language_id(), call->expr.elems[0]->sym_id, call->expr.len - 1u))
         return false;
     Atom *elements[65];
     elements[0] = call->expr.elems[0];
@@ -62122,6 +62086,7 @@ static bool prepared_pure_answers_entry_call(
 
 typedef struct {
     const Space *space;
+    const CettaProfile *profile;
     uint64_t program_epoch;
     SymbolId head;
     uint8_t lang;
@@ -62148,6 +62113,7 @@ static inline bool eval_tcalc_skip_hit(
         uint8_t mask) {
     const EvalTcalcSkipSlot *slot = &g_eval_tcalc_skip[(uint32_t)head_id & 31u];
     return slot->space == s && slot->head == head_id &&
+           slot->profile == active_profile() &&
            slot->lang == (uint8_t)language_id &&
            (slot->skip_mask & mask) != 0u &&
            slot->program_epoch == space_global_program_epoch();
@@ -62870,9 +62836,10 @@ static bool petta_eval_open_relation_admitted(
     arena_init(&scratch);
     Atom *name = atom_symbol_id(&scratch, head);
     Atom **types = NULL;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
     uint32_t count = name
-        ? space_theory_view_declared_types(&theory, &scratch, name, &types) : 1u;
+        ? space_declared_types(space, cetta_type_reading(eval_current_language_id()),
+                               &scratch, name, &types)
+        : 1u;
     free(types);
     arena_free(&scratch);
     return count == 0u;
@@ -63947,11 +63914,10 @@ static void he_complete_prepared_answer(Space *s, Arena *a, Atom *answer,
         type_cast_outcomes(s, a, answer, expected, env, outcomes);
         return;
     }
-    SpaceTheoryView theory = space_theory_view_borrow(s);
     if (answer->kind == ATOM_EXPR && answer->expr.len > 0u &&
         answer->expr.elems[0]->kind == ATOM_SYMBOL &&
-        !space_theory_view_head_call_untyped(
-            &theory, answer->expr.elems[0]->sym_id, answer->expr.len - 1u)) {
+        !cetta_call_untyped(
+            s, eval_current_language_id(), answer->expr.elems[0]->sym_id, answer->expr.len - 1u)) {
         he_answer_evaluated_into(s, a, answer, expected, true, true, env, outcomes);
         return;
     }
@@ -65025,10 +64991,9 @@ tail_call: ;
      * evaluator answers such a call. */
     bool he_expected = language_id == CETTA_LANGUAGE_HE && etype &&
         !atom_is_symbol_id(etype, g_builtin_syms.undefined_type);
-    SpaceTheoryView theory = space_theory_view_borrow(s);
     bool he_expected_typed_head = he_expected &&
         head_id != SYMBOL_ID_NONE &&
-        !space_theory_view_head_call_untyped(&theory, head_id, nargs);
+        !cetta_call_untyped(s, eval_current_language_id(), head_id, nargs);
     /* A typed head with one closed range that meets the expected type: HE
      * evaluates its body at that range, which the prepared machine checks,
      * so nothing of the answer is cast.  Any other typed head's call meets
@@ -70935,7 +70900,8 @@ static __attribute__((noinline, cold)) bool eval_try_tcalc_collapse_slow(
         if (eval_tcalc_skip_hit(s, head_id, language_id, 2u))
             return false;
         if (cetta_tcalc_space_head_auto_eligible &&
-            !cetta_tcalc_space_head_auto_eligible(s, head_id, language_id, false)) {
+            !cetta_tcalc_space_head_auto_eligible(
+                s, head_id, language_id, eval_admitted_rule_forms(), false)) {
             eval_tcalc_skip_record(s, head_id, language_id, 3u);
             return false;
         }
@@ -71016,12 +70982,15 @@ static inline void eval_tcalc_skip_record(
         return;
     EvalTcalcSkipSlot *slot = &g_eval_tcalc_skip[(uint32_t)head_id & 31u];
     uint64_t epoch = space_global_program_epoch();
+    const CettaProfile *profile = active_profile();
     if (slot->space == s && slot->program_epoch == epoch &&
+        slot->profile == profile &&
         slot->head == head_id && slot->lang == (uint8_t)language_id) {
         slot->skip_mask = (uint8_t)(slot->skip_mask | mask);
     } else {
         *slot = (EvalTcalcSkipSlot){
             .space = s,
+            .profile = profile,
             .program_epoch = epoch,
             .head = head_id,
             .lang = (uint8_t)language_id,
@@ -71056,7 +71025,8 @@ static __attribute__((noinline, cold)) bool eval_try_tcalc_call_entry_slow(
          mode == CETTA_TCALC_OBSERVE_MULTISET_AUTO) &&
         cetta_tcalc_space_head_auto_eligible) {
         bool early = (mode == CETTA_TCALC_OBSERVE_MULTISET_AUTO_EARLY);
-        if (!cetta_tcalc_space_head_auto_eligible(s, head_id, language_id, early)) {
+        if (!cetta_tcalc_space_head_auto_eligible(
+                s, head_id, language_id, eval_admitted_rule_forms(), early)) {
             eval_tcalc_skip_record(s, head_id, language_id, early ? 1u : 3u);
             return false;
         }
@@ -71077,7 +71047,8 @@ static __attribute__((noinline, cold)) bool eval_try_tcalc_call_entry_slow(
             g_library_context, s, a, eval_call, language_id, mode, &tcalc_out)) {
         if (mode == CETTA_TCALC_OBSERVE_MULTISET_AUTO &&
             cetta_tcalc_space_head_auto_eligible &&
-            !cetta_tcalc_space_head_auto_eligible(s, head_id, language_id, false))
+            !cetta_tcalc_space_head_auto_eligible(
+                s, head_id, language_id, eval_admitted_rule_forms(), false))
             eval_tcalc_skip_record(s, head_id, language_id, 3u);
         return false;
     }

@@ -94,8 +94,7 @@ static bool eval_owned_shape(EvalOwnedAdmission *admission, Atom *term,
                 return false;
         return true;
     }
-    SpaceTheoryView theory_view = space_theory_view_borrow(admission->space);
-    if (arity > 64u || space_theory_view_head_declares_type(&theory_view, head))
+    if (arity > 64u || space_head_declares_type(admission->space, head))
         return false;
     for (CettaExprIndex i = 1u; i < term->expr.len; i++)
         if (!eval_owned_shape(admission, term->expr.elems[i], variables,
@@ -116,8 +115,7 @@ static bool eval_owned_shape(EvalOwnedAdmission *admission, Atom *term,
     }
     admission->heads[admission->len++] = (EvalOwnedHead){head, arity, shape};
     SpaceEquationCursor cursor;
-    SpaceTheoryView theory = space_theory_view_borrow(admission->space);
-    if (!space_theory_view_open_equation_cursor(&theory, head, &cursor))
+    if (!space_equation_cursor_init(admission->space, head, &cursor))
         return false;
     bool found = false;
     for (;;) {

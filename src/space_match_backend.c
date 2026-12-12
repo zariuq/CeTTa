@@ -2815,6 +2815,7 @@ static void imported_state_free(ImportedBridgeState *st) {
     st->dirty = false;
     st->native_shadow_synced = false;
     st->preserve_logical_order = false;
+    st->omitted_open_occurrences = false;
 }
 
 static uint64_t imported_logical_len(const Space *s) {
@@ -6402,6 +6403,9 @@ bool space_match_backend_visit_bindings_direct(
 
     switch (s->match_backend.kind) {
     case SPACE_ENGINE_PATHMAP:
+        st = &s->match_backend.pathmap.bridge;
+        if (st->preserve_logical_order)
+            return false;
         if (imported_logical_len(s) == 0)
             return true;
         if (imported_atom_has_bridge_vars(query)) {
@@ -6414,7 +6418,6 @@ bool space_match_backend_visit_bindings_direct(
             (s->native.has_non_exact_atoms_dirty &&
              !space_contains_only_exact_atoms(s)))
             return false;
-        st = &s->match_backend.pathmap.bridge;
         if (st->bridge_unavailable)
             return false;
         if (!(st->bridge_active && st->bridge_space) &&
@@ -8007,28 +8010,13 @@ static bool mork_imported_ensure_bridge_space(MorkImportedState *st) {
     return st->bridge.bridge_space != NULL;
 }
 
-/* An order-pinned PathMap mirrors only ordinary data atoms into its unordered
- * physical index.  A query may use that mirror only when its fixed head cannot
- * match the omitted equation/type descriptor classes. */
-static bool pathmap_order_pinned_index_pattern_safe(const Atom *pattern) {
-    Atom *head;
-    if (!pattern || pattern->kind == ATOM_VAR)
-        return false;
-    if (pattern->kind != ATOM_EXPR || pattern->expr.len == 0u)
-        return true;
-    head = pattern->expr.elems[0];
-    if (!head || head->kind == ATOM_VAR)
-        return false;
-    return !atom_is_symbol_id(head, g_builtin_syms.equals) &&
-           !atom_is_symbol_id(head, g_builtin_syms.colon);
-}
-
-static bool pathmap_order_pinned_index_patterns_safe(
-    Atom **patterns, CettaExprLen npatterns) {
-    if (!patterns || npatterns == 0u)
-        return false;
+/* Use the writer's classification to exclude patterns that can see a
+ * skipped declaration. Skipped open occurrences can meet any pattern. */
+static bool pathmap_mirror_covers_patterns(Space *s, Atom *const *patterns,
+                                          CettaExprLen npatterns) {
     for (CettaExprLen i = 0; i < npatterns; i++) {
-        if (!pathmap_order_pinned_index_pattern_safe(patterns[i]))
+        if (space_atom_id_requires_authored_order(
+                s, CETTA_ATOM_ID_NONE, patterns[i], NULL))
             return false;
     }
     return true;
@@ -8056,12 +8044,15 @@ static bool backend_rebuild_bridge(Space *s) {
         return false;
 
     imported_projection_clear(st);
+    bool omitted_open_occurrences = false;
     for (CettaIndex i = 0; i < s->native.len; i++) {
         Arena scratch;
         AtomId atom_id = shadow_storage_get_atom_id_at(s, i);
+        bool open;
         if (s->match_backend.kind == SPACE_ENGINE_PATHMAP &&
             st->preserve_logical_order &&
-            space_atom_id_requires_authored_order(s, atom_id, NULL)) {
+            space_atom_id_requires_authored_order(s, atom_id, NULL, &open)) {
+            omitted_open_occurrences |= open;
             continue;
         }
         arena_init(&scratch);
@@ -8086,6 +8077,7 @@ static bool backend_rebuild_bridge(Space *s) {
     st->built = true;
     st->dirty = false;
     st->native_shadow_synced = true;
+    st->omitted_open_occurrences = omitted_open_occurrences;
     return true;
 }
 
@@ -9149,8 +9141,6 @@ static void pathmap_local_query(Space *s, Arena *a, Atom *query,
         if (pathmap_indexed_single_factor_enabled() &&
             !epoch_query &&
             !bridge_query &&
-            pathmap_order_pinned_index_pattern_safe(query) &&
-            pathmap_local_ensure_bridge_live(s) && st->bridge_space &&
             pathmap_local_count_conjunction(
                 s, a, &factor, 1u, NULL, &indexed_count) &&
             indexed_count <= 1u) {
@@ -10204,8 +10194,10 @@ static void pathmap_local_note_add(Space *s, AtomId atom_id, Atom *atom,
      * whether the observer requires order. The append updates those same
      * services before either backend is queried again. */
     native_note_add(s, atom_id, atom, atom_idx);
+    bool open;
     if (st->preserve_logical_order &&
-        space_atom_id_requires_authored_order(s, atom_id, atom)) {
+        space_atom_id_requires_authored_order(s, atom_id, atom, &open)) {
+        st->omitted_open_occurrences |= open;
         return;
     }
     if (st->preserve_logical_order && !st->bridge_active) {
@@ -11048,16 +11040,19 @@ static bool pathmap_local_count_conjunction(
     }
     st = &s->match_backend.pathmap.bridge;
     if (st->preserve_logical_order &&
-        !pathmap_order_pinned_index_patterns_safe(patterns, npatterns)) {
+        !pathmap_mirror_covers_patterns(s, patterns, npatterns))
         return false;
-    }
-    if (!pathmap_local_ensure_bridge_live(s) || !st->bridge_space)
+    if (!pathmap_local_ensure_bridge_live(s) || !st->bridge_space ||
+        (st->preserve_logical_order && st->omitted_open_occurrences))
         return false;
 
     if (!imported_prepare_conjunction(
             s, patterns, npatterns, seed, false, &prepared)) {
         goto cleanup;
     }
+    if (seed && st->preserve_logical_order &&
+        !pathmap_mirror_covers_patterns(s, prepared.grounded, npatterns))
+        goto cleanup;
     if (!cetta_mork_bridge_query_cursor_new_indexed_multi_ref_v4(
             (CettaMorkSpaceHandle *)st->bridge_space,
             (const uint8_t *)prepared.query_text,

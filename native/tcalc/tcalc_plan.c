@@ -685,9 +685,11 @@ static bool planner_indexes(Planner *pl, const TcTerms *t) {
  * rule's plans, the indexes.  False when memory ran out. */
 static bool planner_program(Planner *pl, const TcProgram *p) {
     /* the rules as the planner reads them: no plans yet */
-    ProgramView v = {p->rule, p->rules, p->term, p->terms_len, p->check, p->checks_len, p->name, NULL, 0, NULL, 0,
-                     p->halt, p->halts, p->port, p->ports, p->collection, p->collections,
-                     p->constructor, p->constructors, p->cancellation, p->contextual, p->equations, NULL, 0};
+    ProgramView v = {.rule = p->rule, .rules = p->rules, .term = p->term, .terms = p->terms_len,
+                     .check = p->check, .checks = p->checks_len, .name = p->name, .halt = p->halt, .halts = p->halts,
+                     .port = p->port, .ports = p->ports, .collection = p->collection, .collections = p->collections,
+                     .constructor = p->constructor, .constructors = p->constructors, .cancellation = p->cancellation,
+                     .contextual = p->contextual, .equations = p->equations};
     bool ok = planner_word(pl, (uint32_t)p->rules) && planner_word(pl, 0);
     for (size_t r = 0; ok && r < p->rules; r++) ok = planner_word(pl, 0);
     for (uint32_t r = 0; ok && r < p->rules; r++) {

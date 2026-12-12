@@ -1,0 +1,43 @@
+Module ProofGraph {
+  Theory Shape() {
+    Types { Level; Term; }
+    Terms {
+      Zero . |- "zero" : Level;
+      Next . n:Level |- "next" n : Level;
+      Wait . n:Level |- "wait" n : Term;
+      Done . n:Level |- "done" n : Term;
+      Begin . n:Level |- "begin" n : Term;
+      Middle . n:Level |- "middle" n : Term;
+      End . n:Level |- "end" n : Term;
+    }
+    Judgments { checkedRoute(Level); }
+    Inferences { Observe . n:Level | [Term] "Wait"(n) ~>* "Done"(n) |- checkedRoute(n); }
+  }
+  Theory Source() {
+    Shape()
+    Rewrites {
+      Leaf : "Wait"("Zero") ~> "Done"("Zero");
+      Fork . n:Level | "Wait"(n) ~> "Done"(n), "Wait"(n) ~> "Done"(n)
+        |- "Wait"("Next"(n)) ~> "Done"("Next"(n));
+      Pass . n:Level | "Wait"(n) ~> "Done"(n) |- "Begin"(n) ~> "Middle"(n);
+      Finish . n:Level | "Wait"(n) ~> "Done"(n) |- "Middle"(n) ~> "End"(n);
+    }
+  }
+  Theory Target() {
+    Shape()
+    Rewrites {
+      Prime : "Wait"("Zero") ~> "Done"("Zero");
+      Merge . n:Level | "Wait"(n) ~> "Done"(n), "Wait"(n) ~> "Done"(n)
+        |- "Wait"("Next"(n)) ~> "Done"("Next"(n));
+      Forward . n:Level | "Wait"(n) ~> "Done"(n) |- "Begin"(n) ~> "Middle"(n);
+      Complete . n:Level | "Wait"(n) ~>* "Done"(n) |- "Middle"(n) ~> "End"(n);
+    }
+  }
+  Theory Later(base:Target) {
+    base
+    Exports { Term => Value; }
+    Replacements { Done => Ready . n:Level |- "ready" n : Value; }
+  }
+  Theory Extended() { Later(Target()) }
+  theory Source()
+}

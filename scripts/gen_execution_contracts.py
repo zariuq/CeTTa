@@ -2256,8 +2256,8 @@ static inline bool cetta_gslt_prepared_equation_plan_admitted(
  * head the dialect types falls back to canonical dispatch unless the
  * accelerator implements the head's policy itself, as the prepared machine
  * does for HE's value-class signatures. */
-#define CETTA_GSLT_ACCELERATOR_CALL_POLICY_SUPPORTED(view, head, arity) \
-    (space_theory_view_head_call_untyped((view), (head), (arity)))
+#define CETTA_GSLT_ACCELERATOR_CALL_POLICY_SUPPORTED(space, language, head, arity) \
+    (cetta_call_untyped((space), (language), (head), (arity)))
 
 static inline bool cetta_gslt_prepared_equation_call_admitted(
     uint32_t evidence) {{

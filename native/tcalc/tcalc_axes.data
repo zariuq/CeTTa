@@ -1,4 +1,11 @@
 (cesta-tables/1
+  (Table InternalPolicies
+    (Columns (Column id Nat) (Column code Identifier) (Column spelling Text) (Column definition Text))
+    (Key id) (Unique code) (Unique spelling) (Dense id)
+    (Rows
+      (Row 0 PRESENTATION "presentation" "a step premise reads one rewrite at the given endpoints")
+      (Row 1 EQUATIONAL "equational" "allow checked conversions at step premises and on returned tuples")
+      (Row 2 PRESENTED "presented" "select listed operands and results at internal calls")))
   (Table Backends
     (Columns (Column id Nat) (Column code Identifier) (Column spelling Text) (Column definition Text))
     (Key id) (Unique code) (Unique spelling) (Dense id)

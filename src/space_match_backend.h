@@ -195,9 +195,11 @@ typedef struct {
     bool native_shadow_synced;
     /* Some language constructs observe declaration/occurrence order.  Once
        such a construct is admitted, the native AtomId sequence remains the
-       authoritative order sidecar while PathMap continues to mirror/index
-       the same logical bag. */
+       authoritative order while PathMap indexes compatible atoms. */
     bool preserve_logical_order;
+    /* A skipped occurrence can match a query with a different outer head.
+       The live mirror alone cannot answer such a query. */
+    bool omitted_open_occurrences;
 } ImportedBridgeState;
 
 typedef struct {

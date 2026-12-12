@@ -1,0 +1,55 @@
+Module JudgmentTelescopes {
+  Theory Data() {
+    Inductives {
+      Nat parameters () indices () : Type {
+        Zero () : Nat;
+        Succ (n : Nat) : Nat;
+      }
+      TagValue parameters () indices (n : Nat) : Type {
+        Tag (n : Nat) : TagValue n;
+        OtherTag (n : Nat) : TagValue n;
+      }
+      Certificate parameters () indices (n : Nat, v : TagValue n) : Type {
+        Cert (n : Nat, v : TagValue n) : Certificate n v;
+      }
+    }
+    Judgments {
+      view[n : Nat] -> [v : TagValue n, c : Certificate n v];
+      copied[n : Nat] -> [v : TagValue n, c : Certificate n v];
+      section[n : Nat, f : [i : Nat] TagValue i] -> [v : TagValue n];
+      scoped();
+      assumed();
+    }
+    Inferences {
+      Make[n : Nat] |- view(n, "Tag"(n), "Cert"(n, "Tag"(n)));
+      Copy[n : Nat, v : TagValue n, c : Certificate n v] |
+        view(n, v, c), view(n, v, c) |- copied(n, v, c);
+      ApplySection[n : Nat, f : [j : Nat] TagValue j] |- section(n, f, ?f[n]);
+      Scoped . | fresh n:Nat in {view(n, "Tag"(n), "Cert"(n, "Tag"(n)))} |- scoped();
+      Assumed . | fresh n:Nat in {with view(n, "Tag"(n), "Cert"(n, "Tag"(n))) in {
+        view(n, "Tag"(n), "Cert"(n, "Tag"(n)))}} |- assumed();
+    }
+  }
+  Theory WrongIndex() {
+    Data()
+    Inferences {
+      Wrong[n : Nat] |- view(n, "OtherTag"(n), "Cert"(n, "Tag"(n)));
+    }
+  }
+  Theory Prelude() {
+    Types { Notice; Label; }
+    Terms { Notice . |- "notice" : Label; }
+    Judgments { available(Label); before(); }
+    Inferences {
+      Available . |- available("Notice"());
+      Before . | with available("Notice"()) in {available("Notice"())} |- before();
+    }
+  }
+  Theory Relocate(base:Data) {
+    (Prelude() \/ base)
+    Exports { Nat => Index; TagValue => Payload; Notice => Message; }
+    Replacements { Zero => Origin . |- "origin" : Index; }
+  }
+  Theory Relocated() { Relocate(Data()) }
+  theory Data()
+}

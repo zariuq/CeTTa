@@ -1,0 +1,23 @@
+Module RuleOrigins {
+  Theory Base() {
+    Types { Term; }
+    Terms {
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      C . |- "c" : Term;
+    }
+    Rewrites { "@Shared" . |- "C" ~> "A"; }
+  }
+  Theory Left(base:Base) {
+    base Rewrites { Pick : "A" ~> "B"; }
+  }
+  Theory Right(base:Base) {
+    base Rewrites { Pick : "A" ~> "C"; }
+  }
+  Theory Together(base:Base) { (Left(base) \/ Right(base)) }
+  Theory Duplicate(base:Base) {
+    base Rewrites { Pick : "A" ~> "B"; Pick : "A" ~> "C"; }
+  }
+  Theory Ambiguous() { Duplicate(Base()) }
+  theory Together(Base())
+}

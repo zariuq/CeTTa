@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 
+from check_authored_judgments import compile_theory
 from check_contextual_gslt import run
 from check_declared_equations import Goal, lower_goal, write_goal
 
@@ -14,6 +15,8 @@ GOALS = (
     Goal("twice", "LocalPremises", "~>",
          '"Ask"(^x."App"("Lam"(^y.y),"App"("Lam"(^z.z),x)))',
          '"Answer"(^x.x)', 0, ("Twice", "Beta"), sort="Term"),
+    Goal("weaken", "LocalPremises", "~>", '"Ready"', '"Answer"(^u."Lam"(^v.u))',
+         0, ("Weaken", "Beta"), sort="Term"),
     Goal("confirm", "LocalPremises", "~>", '"Gate"', '"Ready"', 0, ("Confirm", "Beta"), sort="Term"),
 )
 
@@ -36,6 +39,8 @@ def main():
         "tcalc_gslt.metta", "tcalc_gslt_transform.metta",
     )]
     commands = [lower_goal(goal, modules, paths[goal.name], module_path=module) for goal in GOALS]
+    scoped = work / "congruence.tcalc"
+    commands.append(compile_theory(module, "ScopedCongruence", scoped))
     commands.append(f'!(gslt:compile-transform {json.dumps(str(module))} "Escape" LNil)')
     commands.append(f'!(gslt:compile-transform {json.dumps(str(module))} "EscapeResult" LNil)')
     driver.write_text("\n".join(imports + commands) + "\n")
@@ -50,7 +55,7 @@ def main():
     witnesses = {}
     for goal in GOALS:
         declarations, statement = paths[goal.name].read_text().rstrip().rsplit("\n", 1)
-        assert declarations.count("(rewrite ") == 3 and declarations.count("(scope (sorts ") == 3, declarations
+        assert declarations.count("(rewrite ") == 4 and declarations.count("(scope (sorts ") == 4, declarations
         result = observe(paths[goal.name]).splitlines()
         assert len(result) == 2 and result[-1].startswith("(proof proved "), (goal.name, result)
         assert all(f'"{label}" (at' in result[0] for label in goal.labels), result[0]
@@ -70,11 +75,41 @@ def main():
                                text=True, capture_output=True)
     assert bad_scope.returncode != 0 and "one abstraction for each local sort" in bad_scope.stderr
 
+    declarations, statement, proof = witnesses["weaken"]
+    assert '("Answer" (lam ("Lam" (lam ^1))))' in proof, proof
+    captured = '(prove "Term" ("Ready") ~> ("Answer" (x. ("Lam" (y. y)))))'
+    assert observe(write_goal(work, "captured", declarations, captured)).startswith("(proof refused ")
+    wrong = write_goal(work, "wrong-owner", declarations, captured, proof.replace("(lam ^1)", "(lam ^0)"))
+    assert observe(wrong).startswith("(proof invalid-witness ")
+
     declarations, statement, proof = witnesses["confirm"]
     assert '(scope (sorts "Name" "Term") (lam (lam (step "Term"' in proof, proof
     changed = write_goal(work, "changed-binders", declarations, statement,
                          proof.replace('(sorts "Name" "Term")', '(sorts "Term" "Name")'))
     assert observe(changed).startswith("(proof invalid-witness ")
+
+    assert output[-3] == '(compiled "ScopedCongruence" 3 0)', output
+    theory = scoped.read_text()
+    y = '((Free "T") "y")'
+    for name, body, expected, citation in (
+        ("drop", '("F" x)', '(lam ^0)', "Drop"),
+        ("different", f'("G" x {y})', None, None),
+        ("same", f'("G" {y} {y})', '(lam ("C"))', "Pair"),
+    ):
+        source = f'("Lam" (x. {body}))'
+        successors = observe(write_goal(work, name, theory, f'(successors "T" {source})')).splitlines()
+        assert successors[-1].startswith("(successors complete "), successors
+        if expected is None:
+            assert len(successors) == 1, successors
+            continue
+        [answer, _] = successors
+        target = f'("Lam" {expected})'
+        prefix = f'(successor {target} '
+        assert answer.startswith(prefix) and '"LamCong" (at' in answer and f'"{citation}" (at' in answer, answer
+        witness = answer[len(prefix):-1]
+        claim = f'(prove "T" {source} ~> {target})'
+        replay = write_goal(work, name + "-successor", theory, claim, witness)
+        assert observe(replay).startswith("(proof checked "), answer
 
     print("Authored local binders open, return and replay at their declared sorts.")
 

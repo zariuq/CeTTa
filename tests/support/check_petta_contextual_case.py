@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Ordered contextual case observations, including rollback and effect order."""
 import argparse
+from itertools import product
 import os
 from pathlib import Path
 import re
@@ -156,6 +157,26 @@ CASES["if-late-local"] = (
 EXPECTED["if-late-local"] = {"petta": "same\n()\n((Pair $V0 $V0))\nempty-data\n"}
 
 
+IF_RECURSION = """(= (accept-pair $pair $payload) (empty))
+(= (accept-pair (Pair $x $x) $payload) (Result $x $payload))
+(= (accept-pair (Pair $x $x) $payload) (Result $x $payload))
+(= (walk Nil $f $argument $payload) ($f $argument $payload))
+(= (walk (Link $rest) $f $argument $payload)
+    (if (== go go)
+        {recur}
+        (progn (println! unselected) (empty))))
+"""
+CASES["if-recursive"] = IF_RECURSION.format(recur="(walk $rest $f $argument $payload)") + """!(collapse (walk (Link (Link (Link Nil))) accept-pair (Pair $same $same) (Box $same)))
+!(collapse (walk (Link (Link Nil)) accept-pair (Pair a b) (Box a)))
+!(collapse (let (Result hit (Box hit))
+                (walk (Link (Link Nil)) accept-pair (Pair $same $same) (Box $same)) ok))
+"""
+EXPECTED["if-recursive"] = {
+    "petta": "((Result $V0 (Box $V0)) (Result $V1 (Box $V1)))\n()\n(ok ok)\n",
+    "he": "[((Result $V0 (Box $V0)) (Result $V0 (Box $V0)))]\n[()]\n[(ok ok)]\n",
+}
+
+
 def normalized(text):
     lines = []
     for line in text.splitlines():
@@ -178,20 +199,24 @@ def main():
             path = Path(directory) / (name + ".metta")
             path.write_text(source)
             for lang in EXPECTED[name]:
+                arm_modes = (False, True) if lang == "petta" else (False,)
                 for ordinary in (False, True):
-                    for reference, stress in ((False, False), (True, False), (False, True)):
+                    for arms, (reference, stress) in product(
+                        arm_modes, ((False, False), (True, False), (False, True))
+                    ):
                         env = dict(os.environ,
                                    CETTA_OPEN_EQUATIONS_REFERENCE=str(int(ordinary)),
                                    CETTA_PREPARED_PURE_REFERENCE=str(int(ordinary)),
                                    CETTA_PETTA_EQUATION_BODY_ACTIVATION_REFERENCE=str(int(reference)),
-                                   CETTA_PETTA_COLLECT_STRESS=str(int(stress)))
+                                   CETTA_PETTA_COLLECT_STRESS=str(int(stress)),
+                                   CETTA_PETTA_CASE_ARM_VIEWS=str(int(arms)))
                         result = subprocess.run([str(binary), "--lang", lang, str(path)],
                                                 env=env, text=True, capture_output=True,
                                                 timeout=30)
                         assert result.returncode == 0 and not result.stderr, (
-                            name, lang, ordinary, reference, stress, result)
+                            name, lang, ordinary, reference, stress, arms, result)
                         assert normalized(result.stdout) == EXPECTED[name][lang], (
-                            name, lang, ordinary, reference, stress,
+                            name, lang, ordinary, reference, stress, arms,
                             result.stdout, EXPECTED[name][lang])
                         count += 1
         # Representation changes preserve the finite-fuel observation too.
@@ -215,6 +240,30 @@ def main():
                         assert result.returncode == 0 and not result.stderr
                         assert normalized(result.stdout) == EXPECTED["if-sharing"]["petta"]
                     count += 1
+        # Pause after the first recursive branch entered, then take both
+        # copies of the shared-variable answer across forced collection.
+        path = Path(directory) / "if-suspended.metta"
+        path.write_text(IF_RECURSION.format(
+            recur="(let $_ (println! entered) (walk $rest $f $argument $payload))") + """
+!(let $h (work-new (walk (Link (Link (Link (Link Nil)))) accept-pair (Pair $same $same) (Box $same)))
+      (add-atom &self (held $h)))
+!(match &self (held $h) (let $_ (work-budget $h 24) (work-take $h 1)))
+!(println! cut)
+!(match &self (held $h) (let $_ (work-budget $h 100000) (work-take $h 1)))
+!(match &self (held $h) (work-take $h 1))
+!(match &self (held $h) (work-take $h 1))
+""")
+        paused = ("entered\ncut\nentered\nentered\nentered\ntrue\n(taken () paused)\ntrue\n"
+                  "(taken ((Result $V0 (Box $V0))) more-possible)\n"
+                  "(taken ((Result $V0 (Box $V0))) more-possible)\n(taken () complete)\n")
+        for views, stress in product((False, True), repeat=2):
+            env = dict(os.environ, CETTA_PETTA_READY_ARGUMENT_VIEWS=str(int(views)),
+                       CETTA_PETTA_COLLECT_STRESS=str(int(stress)))
+            result = subprocess.run([str(binary), "--lang", "petta", "--profile", "extended", str(path)],
+                                    env=env, text=True, capture_output=True, timeout=30)
+            assert (result.returncode, normalized(result.stdout), result.stderr) == (0, paused, ""), (
+                views, stress, result)
+            count += 1
     # One argument is opaque, but a different argument still selects a head.
     with tempfile.TemporaryDirectory(prefix="cetta-partial-selector-") as directory:
         path = Path(directory) / "selector.metta"

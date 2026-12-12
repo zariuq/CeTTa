@@ -3694,10 +3694,9 @@ static bool petta_program_scan_callability_atoms(
     const PettaProgram *program, const Space *space,
     CettaCount from, CettaCount to,
     PettaCallabilityDomain *callability) {
-    SpaceTheoryView view = space_theory_view_open((Space *)space);
     for (CettaIndex atom_index = from; atom_index < to; atom_index++) {
         /* Only an atom shaped as a function definition names a head; data is skipped. */
-        if (!space_theory_view_atom_may_be_definition(&view, atom_index, true))
+        if (!space_occurrence_may_be_definition((Space *)space, atom_index, true))
             continue;
         Atom *lhs = NULL;
         SymbolId head = SYMBOL_ID_NONE;
@@ -4491,9 +4490,8 @@ static bool petta_program_type_family_build(
     family->head = head->sym_id;
     ArenaMark mark = arena_mark(storage);
     Atom **types = NULL;
-    SpaceTheoryView theory = space_theory_view_borrow(space);
-    uint32_t count = space_theory_view_declared_types(
-        &theory, storage, head, &types);
+    uint32_t count = space_declared_types(
+        space, SPACE_TYPES_WRITTEN_DISTINCT, storage, head, &types);
     count = petta_type_unique_signatures(types, count);
     family->calls = count ? calloc(count, sizeof(*family->calls)) : NULL;
     bool ok = !count || family->calls;
@@ -6106,7 +6104,7 @@ bool petta_program_synchronize_space(
     }
 
     SpaceReadToken read = space_read_token(space);
-    SpaceTheoryView view = space_theory_view_open(space);
+    SpaceView view = space_view(space);
     SpaceTheoryToken program_token = view.token;
     CettaCount atom_count = space_length64(space);
     CettaCount rule_atoms = space_rule_occurrences64(space);
@@ -6120,7 +6118,7 @@ bool petta_program_synchronize_space(
     /* Imported heads are callable in this view, while each equation remains
      * owned by its defining space's occurrence catalog below. */
     for (CettaIndex index = 0u; ok && index < view_count; index++) {
-        if (!space_theory_view_atom_may_be_definition(&view, index, false))
+        if (!space_occurrence_may_be_definition(view.space, index, false))
             continue;
         Atom *atom = space_view_get_at64(space, index);
         Atom *lhs = NULL;
@@ -6725,14 +6723,13 @@ static bool petta_program_candidate_snapshot_lease_from_entry(
     size_t actual_len = 0u;
     size_t actual_cap = 0u;
     PettaLiveEquation *actual = NULL;
-    SpaceTheoryView theory_view = space_theory_view_open(space);
     bool via_alias = false;
     if ((admitted_forms & CETTA_RULE_SYNTAX_EQUATIONAL_ALIAS) &&
         space_alias_head_in_carrier(space, head)) {
         Atom **alias_eqs = NULL;
         size_t alias_len = 0u;
-        if (!space_theory_view_collect_head_rules(
-                &theory_view, head, admitted_forms, &alias_eqs, &alias_len,
+        if (!space_collect_head_rules(
+                space, head, admitted_forms, &alias_eqs, &alias_len,
                 &via_alias))
             return false;
         SpaceReadToken live_read = space_read_token(space);
@@ -6759,8 +6756,8 @@ static bool petta_program_candidate_snapshot_lease_from_entry(
         free(alias_eqs);
     } else {
         SpaceEquationCursor cursor;
-        if (!space_theory_view_open_rule_cursor(
-                &theory_view, head, admitted_forms, &cursor))
+        if (!space_rule_cursor_init(
+                space, head, admitted_forms, &cursor))
             return false;
         for (;;) {
             SpaceEquationOccurrence occurrence;

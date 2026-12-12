@@ -1321,10 +1321,14 @@ bool tc_program_add_halt(TcProgram *p, TcTerm atom) {
  * are consecutive: its take patterns, its read patterns, its tells (two terms
  * an equation), its made atoms. */
 static ProgramView program_view(const TcProgram *p) {
-    return (ProgramView){p->rule, p->rules, p->term, p->terms_len, p->check, p->checks_len, p->name, p->prepared,
-                         p->prepared_count, p->plan, p->plan_len, p->halt, p->halts, p->port, p->ports,
-                         p->collection, p->collections, p->constructor, p->constructors,
-                         p->cancellation, p->contextual, p->equations, p->relation, p->relations};
+    return (ProgramView){.rule = p->rule, .rules = p->rules, .term = p->term, .terms = p->terms_len,
+                         .check = p->check, .checks = p->checks_len, .name = p->name,
+                         .prepared = p->prepared, .prepared_count = p->prepared_count,
+                         .plan = p->plan, .plan_len = p->plan_len, .halt = p->halt, .halts = p->halts,
+                         .port = p->port, .ports = p->ports, .collection = p->collection,
+                         .collections = p->collections, .constructor = p->constructor, .constructors = p->constructors,
+                         .cancellation = p->cancellation, .contextual = p->contextual, .equations = p->equations,
+                         .relation = p->relation, .relations = p->relations};
 }
 
 ProgramView tc_program_view(const TcProgram *p) { return program_view(p); }

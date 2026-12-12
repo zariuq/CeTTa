@@ -50,7 +50,15 @@ typedef struct {
     TcTerm premises, cut;
     TcTerm sort;  /* result sort of the whole subject */
     bool formed;
+    TcTerm instance;  /* contracted right side before collection normalization */
 } TcContextMove;
+
+/* A caller with ordered premise witnesses can select a root contraction.
+ * The instance distinguishes an insertion from an unchanged set even
+ * when the member already occurs. Only value is the successor state. */
+TcDecision tc_contract_root(TcTerms *terms, const ProgramView *program, uint32_t rule,
+                            const TcInterpretation *how, TcTerm subject, TcTerm premises,
+                            TcContextMove *result, uint64_t *remaining);
 typedef struct {
     size_t count, capacity;
     size_t places_count, places_capacity;

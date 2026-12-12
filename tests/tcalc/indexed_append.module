@@ -1,0 +1,14 @@
+import "IndexedNatVecAppend.module" as VecSource
+import "IndexedOperationInterfaces.module" as Signatures
+Module AppendWithSignature {
+  Theory Typed() { (VecSource.Data() \/ Signatures.NatVectors()) }
+  Theory IndexConversion(base:Typed) {
+    base
+    Equations {
+      LengthZero . m:Nat |- (Add (Zero) m) = m;
+      LengthSucc . k:Nat, m:Nat |- (Add (Succ k) m) = (Succ (Add k m));
+    }
+  }
+  Theory Converted() { IndexConversion(Typed()) }
+  theory Converted()
+}

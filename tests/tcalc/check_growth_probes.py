@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Generate probes from adjacent theory applications and from listed arrows."""
+
+import argparse
+import json
+from pathlib import Path
+import re
+
+from check_contextual_gslt import run
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("cetta", type=Path)
+    parser.add_argument("work", type=Path)
+    args = parser.parse_args()
+    binary = args.cetta.resolve(strict=True)
+    work = args.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    here = Path(__file__).resolve().parent
+    location = json.dumps(str(here / "stage_search.module"))
+    library = json.dumps(str(here.parents[1] / "lib/tcalc_gslt_growth.metta"))
+    providers = '(relations (relation-table "Enabled" (sorts "Value") (tuple ("Seed"))))'
+    prefix = f'''!(import! &self {library})
+(= (early) (stage {location} "Early"))
+(= (joined) (stage {location} "Joined" {providers}))
+(= (advance $rank $stage)
+   (case $rank ((0 (grow "AddFlag")) (1 (grow "Grow" {providers})) ($later (grow "Keep")))))
+(= (first) (at 0 "Term" ("Box" (lam ("Begin" ^0)))))
+(= (second) (at 1 "Term" ("Box" (lam ("Goal" ("Flag" ^0))))))
+(= (left) (stage {location} "Left"))
+(= (right) (stage {location} "Right"))
+(= (arrows 0) (some (arrow (left)
+   (to (early) (interpret (sorts) (operators ("Start" "\\"Begin\\"(x)")) (judgments))))))
+(= (arrows 1) (some (arrow (early) (to (joined) (extend "Grow")))))
+(= (arrows 2) (some (arrow (right)
+   (to (joined) (interpret (sorts ("Term" "Value")) (operators ("Ready" "\\"Prepared\\"(x)")) (judgments))))))
+(= (from-left) (at (left) "Term" ("Box" (lam ("Start" ^0)))))
+(= (from-right) (at (right) "Term" ("Box" (lam ("Goal" ^0)))))
+'''
+    driver = work / "growth.metta"
+    driver.write_text(prefix + f'''
+!(gslt:search-transform-sequence advance (early) (first) (second) LNil (rounds 0 0 1200))
+!(gslt:search-transform-sequence advance (early) (first) (second) LNil (rounds 1 1 4000))
+!(case (gslt:compile-transform {location} ("Keep" ("Keep" ("Grow" ("AddFlag" "Early")))) LNil)
+   (((Compiled $rules $frames $text) (compiled $rules $frames)) ($bad $bad)))
+!(let ((Compiled $a $af $ap) (Compiled $b $bf $bp))
+       ((gslt:compile-transform {location} ("Enrich" ("AddFlag" "Early") "Tokens") LNil)
+        (gslt:compile-transform {location} "Enriched" LNil))
+   (same-program (== $ap $bp) $a $af))
+!(gslt:search-transform-diagram arrows (from-left) (from-right) LNil (rounds 59 59 1800))
+!(gslt:diagram-probe (DiagramProbes arrows (left) (right) LNil) 58)
+!(gslt:compile-transform {location} ("Grow" "Right") LNil)
+''')
+    prefix_result, sequence, nested, multi, diagram, earlier, invalid = run(binary, driver).splitlines()[1:]
+    assert prefix_result == "(not-yet 1)", prefix_result
+    assert sequence.startswith("(found (probe-at 1 4000)"), sequence
+    assert sequence.count('(grow "AddFlag")') == 1 and sequence.count('(grow "Grow"') == 2, sequence
+    assert '("Grow" ("AddFlag" "Early"))' in sequence, sequence
+    assert re.findall(r'\(rewrite "([^"]+)"', sequence) == ["Open", "Arrive", "Finish", "Mark"], sequence
+    assert nested == "(compiled 5 1)", nested
+    assert multi == "(same-program True 5 1)" or multi == "(same-program true 5 1)", multi
+    assert diagram.startswith("(found (probe-at 59 1800)"), diagram
+    assert re.findall(r'\(rewrite "([^"]+)"', diagram) == ["Open", "Arrive", "Finish"], diagram
+    assert '(extend "Grow")' in diagram and diagram.count("(interpret ") == 2, diagram
+    assert earlier == "none", earlier
+    assert invalid.startswith('(gslt:refused "an argument that is not an instance of'), invalid[:350]
+
+    receipt_checker = work / "receipts.metta"
+    receipt_checker.write_text(prefix + f'''
+(= (frozen $n $stage) stay)
+(= (missing-link $i) (if (== $i 1) none (arrows $i)))
+!(gslt:check-transform-stage-path {sequence} LNil 4000)
+!(gslt:check-transform-stage-path {diagram} LNil 4000)
+!(gslt:check-transform-sequence advance (early) (first) (second) {sequence} LNil 4000)
+!(gslt:check-transform-diagram arrows (from-left) (from-right) {diagram} LNil 4000)
+!(gslt:check-transform-sequence frozen (early) (first) (second) {sequence} LNil 4000)
+!(gslt:check-transform-diagram missing-link (from-left) (from-right) {diagram} LNil 4000)
+!(gslt:check-transform-diagram arrows (from-left) (from-right) {diagram.replace('probe-at 59', 'probe-at 58')} LNil 4000)
+''')
+    seq, diag, bound_seq, bound_diag, frozen, missing, earlier = run(binary, receipt_checker).splitlines()[1:]
+    assert seq.startswith('(Ok (prove "Value"') and seq == bound_seq, (seq, bound_seq)
+    assert diag.startswith('(Ok (prove "Value"') and diag == bound_diag, (diag, bound_diag)
+    assert frozen.startswith('(gslt:refused "the receipt belongs to different endpoints"'), frozen
+    assert all(x.startswith('(gslt:refused "the probe is absent from the supplied listing"')
+               for x in (missing, earlier)), (missing, earlier)
+    check_observation(binary, work, prefix)
+    check_providers(binary, work, library, location)
+    print("Authored growth and effective arrow listings both generate replayable common-stage probes.")
+
+
+def check_observation(binary, work, prefix):
+    """Find a witness inside a binder after the sort and a constructor change."""
+    setup = prefix + '''
+(= (point) (at (early) "Term" ("Box" (lam ("Begin" ^0)))))
+(= (sequence) (gslt:sequence-visits advance (point) LNil))
+(= (routes) (gslt:diagram-visits arrows (from-left) LNil))
+(= (arrived $stage $sort $term $n)
+   (and (== $sort "Value") (== $term ("Box" (lam ("Goal" ^0))))))
+'''
+    script = work / "observations.metta"
+    script.write_text(setup + '''
+!(gslt:observe-transform-stages (sequence) (point) arrived LNil (rounds 2 2 2500))
+!(gslt:observe-transform-stages (routes) (from-left) arrived LNil (rounds 6 6 2500))
+''')
+    seq, diag = run(binary, script).splitlines()[1:]
+    assert seq.startswith("(found (probe-at 2 ") and diag.startswith("(found (probe-at 6 "), (seq, diag)
+    for result in (seq, diag):
+        assert re.findall(r'\(rewrite "([^"]+)"', result) == ["Open", "Arrive", "Finish"], result
+        assert result.count("(at 0 0)") == 3 and '(fact "Enabled"' in result, result
+    script.write_text(setup + f'''
+!(gslt:check-transform-observation (sequence) (point) arrived {seq} LNil 5000)
+!(gslt:check-transform-observation (routes) (from-left) arrived {diag} LNil 5000)
+''')
+    checks = run(binary, script).splitlines()[1:]
+    assert len(checks) == 2 and all(x.startswith('(Ok (prove "Value"') for x in checks), checks
+
+
+def check_providers(binary, work, library, location):
+    """A growth arrow carries earlier facts, including those unused by a particular proof."""
+    original = ('(relations (collection-members "Member" (sorts (HashSet "Term") "Term")) '
+                '(relation-step "Moves" (sorts "Term" "Term") (from "Term" "Begin" 0) (to "Term" "Ready" 1)) '
+                '(relation-table "Enabled" (sorts "Term") (tuple ("Seed")) (tuple ("Ready" ("Seed")))))')
+    mapped = original.replace('"Term"', '"Value"').replace('"Ready"', '"Prepared"')
+    extra = mapped.replace('(tuple ("Seed"))', '(tuple ("Goal" ("Seed"))) (tuple ("Seed"))')
+    dropped = mapped.replace(' (tuple ("Prepared" ("Seed")))', '')
+    changed = mapped.replace('(to "Value" "Prepared" 1)', '(to "Value" "Middle" 1)')
+    replaced = mapped.replace('collection-members "Member"', 'relation-table "Member"')
+    script = work / "providers.metta"
+    setup = f'''!(import! &self {library})
+(= (before) (stage {location} "Early" {original}))
+(= (after $env) (stage {location} ("Grow" "Early") $env))
+(= (first) (at (before) "Term" ("Ready" ("Seed"))))
+(= (second $env) (at (after $env) "Value" ("Goal" ("Seed"))))
+(= (attempt $env)
+   (gslt:probe-transform-stage (first) (second $env)
+     (probe (after $env) (via (grow "Grow" $env)) (via)) LNil 1000))
+(= (next-stage $n $stage) (grow "Grow"))
+'''
+    script.write_text(setup + f'''
+!(gslt:search-transform-sequence next-stage (before)
+  (at 0 "Term" ("Ready" ("Seed"))) (at 1 "Value" ("Goal" ("Seed"))) LNil (rounds 0 0 1000))
+!(attempt {extra})
+!(attempt {dropped})
+!(attempt {changed})
+!(attempt {replaced})
+''')
+    carried, added, *lost = run(binary, script).splitlines()[1:]
+    assert carried.startswith("(found ") and mapped in carried and '"Finish" (at' in carried, carried
+    assert added.startswith('(Ok (prove "Value"') and '"Finish" (at' in added, added
+    assert len(lost) == 3 and all(
+        x.startswith('(gslt:refused "the receiving stage drops a relation declaration or fact"') for x in lost
+    ), lost
+    script.write_text(setup + f'!(gslt:check-transform-stage-path {carried} LNil 2000)\n')
+    assert run(binary, script).splitlines()[-1].startswith('(Ok (prove "Value"')
+
+
+if __name__ == "__main__":
+    main()

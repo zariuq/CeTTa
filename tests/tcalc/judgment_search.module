@@ -1,0 +1,77 @@
+Module JudgmentSearch {
+  Theory Links() {
+    Types { Point; }
+    Terms {
+      Start . |- "start" : Point;
+      Left . |- "left" : Point;
+      Right . |- "right" : Point;
+      Finish . |- "finish" : Point;
+      Isolated . |- "isolated" : Point;
+      Box . ^v.f:[Point -> Point] |- "box" f : Point;
+    }
+    Judgments {
+      path(Point, Point);
+      arrives(Point);
+      twice(Point);
+    }
+    Inferences {
+      DeadEnd . |- path("Start", "Left");
+      First . |- path("Start", "Right");
+      Last . |- path("Right", "Finish");
+      Trans . x:Point, y:Point, z:Point | path(x, y), path(y, z) |- path(x, z);
+      Arrive . x:Point | path(x, "Finish") |- arrives(x);
+      Twice . x:Point | arrives(x), arrives(x) |- twice(x);
+    }
+  }
+  Theory ScopedLinks() {
+    Links()
+    Judgments { scoped(); }
+    Inferences {
+      Scoped . | fresh u:Point in {with path(u, "Start") in {path(u, "Finish")}} |- scoped();
+    }
+  }
+  Theory Backwards() {
+    Links()
+    Judgments { startOf(Point, Point); prefixOf(Point, Point); }
+    Inferences {
+      Here . |- startOf("Start", "Left");
+      Next . |- startOf("Left", "Right");
+      Prefix . x:Point, y:Point | startOf(x,y) |- prefixOf(x,y);
+      Extend . x:Point, y:Point, z:Point |
+        prefixOf(y,z), startOf(x,y) |- prefixOf(x,z);
+    }
+  }
+  Theory Functions() {
+    Links()
+    Judgments { operation(Point -> Point); wraps(Point); }
+    Inferences {
+      Identity . |- operation(^v.v);
+      Wrap . f:Point -> Point, x:Point | operation(^u.?f[u]), path(?f["Start"],x)
+        |- wraps(x);
+    }
+  }
+  Theory BothDirections() {
+    Links()
+    Judgments { same(Point, Point); bridge(Point, Point); connected(Point, Point); }
+    Inferences {
+      Identity . x:Point |- same(x, x);
+      Cross . |- bridge("Left", "Right");
+      Connect . x:Point, y:Point, u:Point, v:Point |
+        same(x, u), same(v, y), bridge(u, v) |- connected(x, y);
+    }
+  }
+  Theory FunctionsInScope() {
+    Links()
+    Judgments {
+      agrees(Point -> Point, Point -> Point);
+      chosen(Point -> Point);
+      ready();
+    }
+    Inferences {
+      Self . f:Point -> Point |- agrees(^x.?f[x], ^y.?f[y]);
+      Select . |- chosen(^x.x);
+      Use . f:Point -> Point | agrees(^x.?f[x], ^y.?f[y]), chosen(^z.?f[z]) |- ready();
+    }
+  }
+  theory Links()
+}

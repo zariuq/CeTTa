@@ -5,4 +5,5 @@
  (table-names "../../lib/transform_axes.data" Stores (array tc_store_spellings) (id id) (text spelling) (count TC_STORE_COUNT))
  (table-names "../../lib/transform_axes.data" Matches (array tc_matches_spellings) (id id) (text spelling) (count TC_MATCHES_COUNT))
  (table-names "tcalc_axes.data" Backends (array tc_backend_spellings) (id id) (text spelling) (count TC_BACKEND_COUNT))
+ (table-names "tcalc_axes.data" InternalPolicies (array tc_internal_spellings) (id id) (text spelling) (count TC_INTERNAL_COUNT))
  (table-names "tcalc_axes.data" Observes (array tc_observe_spellings) (id id) (text spelling) (count TC_OBSERVE_COUNT)))

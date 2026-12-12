@@ -1,0 +1,72 @@
+Module InternalConversion {
+  Theory Calls() {
+    Types { Term; Ticket; }
+    Terms {
+      A . |- "a" : Term;
+      B . |- "b" : Term;
+      C . |- "c" : Term;
+      D . |- "d" : Term;
+      E . |- "e" : Term;
+      Ask . |- "ask" : Term;
+      Both . |- "both" : Term;
+      Done . |- "done" : Term;
+      Listed . |- "listed" : Term;
+      Literal . |- "literal" : Term;
+      Pure . |- "pure" : Term;
+      Twice . |- "twice" : Term;
+      Up . x:Term |- "up" x : Term;
+      Down . x:Term |- "down" x : Term;
+      Echo . x:Term |- "echo" x : Term;
+      Under . |- "under" : Term;
+      Receipt . |- "receipt" : Ticket;
+      Accepted . |- "accepted" : Ticket;
+      Different . |- "different" : Term;
+    }
+    Equations {
+      Alias . |- "A" = "B";
+      Result . |- "C" = "D";
+      Move . x:Term |- "Up"(x) = "Down"(x);
+      Accept . |- "Receipt" = "Accepted";
+    }
+    Rewrites {
+      Fire : "B" ~> "C";
+      Finish : "C" ~> "E";
+      Issue : "B" ~> "Receipt";
+      Child . x:Term |- "Down"(x) ~> "Echo"(x);
+      Plain : if "B" ~> "C" then "Literal" ~> "Done";
+      Input : if "A" ~> "C" then "Ask" ~> "Done";
+      Pair : if "A" ~> "D" then "Both" ~> "Done";
+      NoRewrite : if "A" ~> "B" then "Pure" ~> "Done";
+      TwoRewrites : if "A" ~> "E" then "Twice" ~> "Done";
+      Table . | allowed("A","D") |- "Listed" ~> "Done";
+      Open . | scopedStep([Term], Term, "Up"(#0), "Echo"(#0)) |- "Under" ~> "Done";
+      Across : if "A" ~> "Accepted" then "Different" ~> "Done";
+    }
+  }
+  Theory Conditions() {
+    Calls()
+    Terms {
+      Good . |- "good" : Term;
+      Bad . |- "bad" : Term;
+      UsesGood . |- "uses-good" : Term;
+      UsesBad . |- "uses-bad" : Term;
+      GoodFact . |- "good-fact" : Term;
+      BadFact . |- "bad-fact" : Term;
+      ViaFact . |- "via-fact" : Term;
+      BlockFact . |- "block-fact" : Term;
+    }
+    Equations {
+      Granted . | "B" ~> "C" |- "Good" = "B";
+      Denied . | "Ask" ~> "Done" |- "Bad" = "B";
+      Given . | allowed("B","C") |- "GoodFact" = "B";
+      Shown . | allowed("A","D") |- "BadFact" = "B";
+    }
+    Rewrites {
+      Through . | "Ask" ~> "Done", "Good" ~> "C" |- "UsesGood" ~> "Done";
+      Circular . | "Ask" ~> "Done", "Bad" ~> "C" |- "UsesBad" ~> "Done";
+      GivenStep . | "GoodFact" ~> "C" |- "ViaFact" ~> "Done";
+      ShownStep . | "BadFact" ~> "C" |- "BlockFact" ~> "Done";
+    }
+  }
+  theory Calls()
+}
