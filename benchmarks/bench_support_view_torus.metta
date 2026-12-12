@@ -2,8 +2,8 @@
 ; hanging off it (PeTTa, --profile extended), kept by a maintained view
 ; (lib_transform) while links fail and come back: 14,400 routes.
 ; A torus link failing changes no reachability; a chain link failing cuts the
-; routers beyond it off, and restoring it restores their routes.  Every state
-; is compared with saturating the remaining links from scratch.  With
+; routers beyond it off, and restoring it restores their routes. The grouped
+; cut and restoration states are compared with saturation from scratch. With
 ; CETTA_SUPPORT_REFERENCE=1 the library's own definitions run, matching every
 ; directive over the whole view in every round and recomputing the founded
 ; routes on every retraction.
@@ -47,6 +47,7 @@
 !(bind! &net (new-space))
 !(torus &net 0)
 !(spur &net 0)
+; Timed edit sequence
 !(let* (($h (view:open &net (rules)))
         ($all (route-count))
         ((removed $t1) (view:retract $h (link 0 1)))

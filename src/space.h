@@ -737,8 +737,9 @@ void space_add_atom_id(Space *s, AtomId atom_id);
 bool space_atom_id_requires_authored_order(const Space *s,
                                            AtomId atom_id,
                                            Atom *atom);
-/* Replay one ordered declaration block.  Backends may apply it transactionally
-   as one publication; unsupported fragments retain singular semantics. */
+/* Replay one ordered declaration block. Backends may apply it transactionally.
+   Singular replay stops on refusal and returns false; earlier accepted inputs
+   are not rolled back. */
 bool space_add_atom_ids_batch(Space *s, const AtomId *atom_ids,
                               CettaCount atom_count);
 /* As space_add_atom_ids_batch, for atoms each its own alpha key (ground,

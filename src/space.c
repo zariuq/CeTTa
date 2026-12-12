@@ -15024,8 +15024,8 @@ static void space_equation_cursor_enter(SpaceEquationCursor *cursor,
     cursor->own_only = own_only;
     /* Equation indexes hold rows; a marked data row before an equation
      * moves its logical position, not its row. */
-    cursor->ceiling = space_has_marks(s) ? s->native.len : space_length64(s);
     cursor->overlay = space_has_overlay_base(s) || extended_projection;
+    cursor->ceiling = !cursor->overlay && space_has_marks(s) ? s->native.len : space_length64(s);
     cursor->imported = space_imported_length(s);
     if (cursor->imported > cursor->ceiling)
         cursor->imported = 0u;
@@ -15177,7 +15177,7 @@ static SpaceEquationCursorStep space_equation_cursor_member_next(
         cursor->wildcard_position++;
     }
     out->read = cursor->member;
-    out->logical_index = logical_index;
+    out->logical_index = space_has_marks(s) ? space_row_logical(s, logical_index) : logical_index;
     out->equation_id = equation_id;
     out->has_equation_id = equation_id != CETTA_ATOM_ID_NONE;
 #if CETTA_BUILD_WITH_RUNTIME_STATS || defined(CETTA_RUNTIME_STATS_IMPL)
@@ -16110,16 +16110,11 @@ static bool space_equation_index_children_at_id(const Space *s, AtomId id,
     return atom && is_equation_atom(atom, lhs, rhs);
 }
 
-static Atom *space_type_annotation_subject_at_id(const Space *s,
-                                                 AtomId atom_id) {
+/* Both index builders have already tried the stored children. Only an atom
+ * without a structural header can need the decoded representation here. */
+static Atom *space_fallback_annotation_subject(const Space *s, AtomId atom_id) {
     if (!s || !s->native.universe || atom_id == CETTA_ATOM_ID_NONE)
         return NULL;
-    AtomId subject_id = CETTA_ATOM_ID_NONE;
-    AtomId type_id = CETTA_ATOM_ID_NONE;
-    if (space_type_annotation_child_ids_at_id(s, atom_id, &subject_id, &type_id)) {
-        if (subject_id != CETTA_ATOM_ID_NONE)
-            return term_universe_get_atom(s->native.universe, subject_id);
-    }
     if (tu_hdr(s->native.universe, atom_id))
         return NULL;
     Atom *atom = term_universe_peek_atom(s->native.universe, atom_id);
@@ -16169,7 +16164,7 @@ static void ty_ann_index_rebuild(Space *s) {
                                 atom_id);
             continue;
         }
-        Atom *subject = space_type_annotation_subject_at_id(s, atom_id);
+        Atom *subject = space_fallback_annotation_subject(s, atom_id);
         if (subject)
             ty_ann_index_add(&s->native.ty_idx, subject, i, atom_id);
     }
@@ -16655,7 +16650,7 @@ static bool space_add_stored_id_as(Space *s, AtomId atom_id,
                 ty_ann_index_add_id(&s->native.ty_idx, s, subject_id, idx,
                                     atom_id);
             } else {
-                Atom *subject = space_type_annotation_subject_at_id(s, atom_id);
+                Atom *subject = space_fallback_annotation_subject(s, atom_id);
                 if (subject)
                     ty_ann_index_add(&s->native.ty_idx, subject, idx, atom_id);
             }
@@ -16776,7 +16771,7 @@ static bool space_set_add_ids_batch(Space *s, const AtomId *atom_ids,
         return false;
     /* The rest, when its ids cannot decide, one atom at a time. */
     for (; first < atom_count; first++)
-        space_add_atom_id(s, atom_ids[first]);
+        if (!space_add_atom_id_accept(s, atom_ids[first])) return false;
     return true;
 }
 
@@ -17186,7 +17181,7 @@ static bool space_add_atom_ids_batch_rows(Space *s, const AtomId *atom_ids,
     /* Oracle replay keeps ordered multiplicity and overlay behavior for every
        fragment the backend declines, including variables and wide symbols. */
     for (CettaCount i = 0; i < atom_count; i++)
-        space_add_atom_id(s, atom_ids[i]);
+        if (!space_add_atom_id_accept(s, atom_ids[i])) return false;
     return space_term_universe_last_error_code(s) == TERM_UNIVERSE_ERROR_NONE;
 }
 
@@ -24901,7 +24896,7 @@ static Atom *space_single_linear_equation_at(Space *s, SymbolId head,
     if (!pattern_vars_unique_rec(lhs, seen, &nseen, 64u))
         return NULL;
     if (logical_index)
-        *logical_index = idx;
+        *logical_index = space_has_marks(s) ? space_row_logical(s, idx) : idx;
     cetta_runtime_stats_inc(
         CETTA_RUNTIME_COUNTER_SPACE_KNOWN_HEAD_SINGLETON_ADMITTED);
     return equation;

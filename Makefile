@@ -4371,6 +4371,10 @@ test-support-views: $(BIN) lib/petta/lib_transform.metta lib/petta/transform_vie
 # answers, views and logs; the realization must have answered, and declined
 # only where the library alone can answer.
 .PHONY: test-support-view-differential
+.PHONY: test-support-view-torus-edits
+test-support-view-torus-edits: $(BIN)
+	@python3 tests/support/check_torus_edits.py ./$(BIN)
+
 test-support-view-differential: $(BIN) lib/petta/lib_transform.metta lib/petta/transform_views.metta tests/petta/support_view_differential.metta tests/petta/support_view_differential.expected
 	@CETTA_SUPPORT_TRACE=1 $(call cetta_exec,./$(BIN)) --lang petta --profile extended tests/petta/support_view_differential.metta > runtime/test-support-view-differential.out 2> runtime/test-support-view-differential.trace
 	@diff -u tests/petta/support_view_differential.expected runtime/test-support-view-differential.out
@@ -5631,7 +5635,7 @@ $(STORE_EFFECT_ALLOCATION_TEST_OBJ): $(STORE_EFFECT_ALLOCATION_TEST_SRC) src/spa
 
 $(STORE_EFFECT_ALLOCATION_TEST_BIN): $(STORE_EFFECT_ALLOCATION_TEST_OBJ) $(STABLE_OCCURRENCE_TRANSPORT_TEST_LINK_OBJ) $(BRIDGE_DEPS)
 	@mkdir -p runtime
-	$(CC) $(CFLAGS) -o $@ $(STORE_EFFECT_ALLOCATION_TEST_OBJ) $(STABLE_OCCURRENCE_TRANSPORT_TEST_LINK_OBJ) -Wl,--wrap=malloc,--wrap=cetta_fallible_malloc $(LDFLAGS)
+	$(CC) $(CFLAGS) -o $@ $(STORE_EFFECT_ALLOCATION_TEST_OBJ) $(STABLE_OCCURRENCE_TRANSPORT_TEST_LINK_OBJ) -Wl,--wrap=malloc,--wrap=cetta_fallible_malloc,--wrap=cetta_realloc $(LDFLAGS)
 
 .PHONY: test-store-effect-allocation test-store-effect
 test-store-effect-allocation: $(STORE_EFFECT_ALLOCATION_TEST_BIN)
