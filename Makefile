@@ -51317,18 +51317,23 @@ HE_LAZY_MUTANTS := NO_STOP ERRORS_EARLY SOURCE_WHOLE
 HE_LAZY_BINS := $(addprefix $(HE_LAZY_SELECTION_MUTATION_DIR)/$(HE_MUTANT_TAG)/cetta-,$(HE_LAZY_MUTANTS))
 HE_JUDGMENT_BIN := $(HE_TYPE_JUDGMENTS_DIR)/$(HE_MUTANT_TAG)/cetta-IGNORE_DECLARATIONS
 
-$(HE_LAZY_BINS): HE_FAULT = CETTA_HE_LAZY_MUTATION_$(patsubst cetta-%,%,$(@F))
-$(HE_JUDGMENT_BIN): HE_FAULT = CETTA_HE_TYPE_JUDGMENTS_MUTATION_IGNORE_DECLARATIONS
-$(HE_LAZY_BINS) $(HE_JUDGMENT_BIN): $(BIN) src/eval.c Makefile
+HE_MUTANT_BINS := $(HE_LAZY_BINS) $(HE_JUDGMENT_BIN)
+HE_MUTANT_OBJS := $(addsuffix .o,$(HE_MUTANT_BINS))
+
+$(addsuffix .o,$(HE_LAZY_BINS)): HE_FAULT = CETTA_HE_LAZY_MUTATION_$(patsubst cetta-%.o,%,$(@F))
+$(HE_JUDGMENT_BIN).o: HE_FAULT = CETTA_HE_TYPE_JUDGMENTS_MUTATION_IGNORE_DECLARATIONS
+$(HE_MUTANT_OBJS): src/eval.c $(BUILD_CONFIG_HEADER) Makefile
 	@mkdir -p $(@D)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -D$(HE_FAULT)=1 $(DEPFLAGS) -MF "$@.d" -MT "$@" -c src/eval.c -o "$@.o"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -D$(HE_FAULT)=1 $(DEPFLAGS) -MF $(@:.o=.d) -c $< -o $@
+$(HE_MUTANT_BINS): %: %.o $(BIN)
 	$(CC) $(filter-out src/eval.$(BUILD_OBJ_TAG).o src/eval.$(BUILD_OBJ_TAG).runtime-stats.o,$(OBJ)) \
-		"$@.o" -o "$@" $(LDFLAGS)
--include $(addsuffix .d,$(HE_LAZY_BINS) $(HE_JUDGMENT_BIN))
+		"$<" -o "$@" $(LDFLAGS)
+-include $(HE_MUTANT_OBJS:.o=.d)
 
 .PHONY: test-he-lazy-selection
 SUITE_CORRECTNESS_GATES += test-he-lazy-selection
-test-he-lazy-selection: $(BIN) $(HE_LAZY_BINS)
+test-he-lazy-selection: $(BIN)
+	@$(MAKE) -s BUILD=$(BUILD_CANON) CETTA_TEST_ISOLATED=$(CETTA_TEST_ISOLATED) $(HE_LAZY_BINS)
 	@set -eu; \
 	dir=tests/he/lazy_selection; \
 	lazy_answers=$$(printf '!(pragma! select-mode lazy)\n'; cat $$dir/answers.metta); \
@@ -51378,7 +51383,8 @@ test-he-lazy-selection: $(BIN) $(HE_LAZY_BINS)
 # revision must be caught.
 .PHONY: test-he-type-judgments
 SUITE_CORRECTNESS_GATES += test-he-type-judgments
-test-he-type-judgments: $(BIN) $(HE_JUDGMENT_BIN)
+test-he-type-judgments: $(BIN)
+	@$(MAKE) -s BUILD=$(BUILD_CANON) CETTA_TEST_ISOLATED=$(CETTA_TEST_ISOLATED) $(HE_JUDGMENT_BIN)
 	@set -eu; \
 	src=tests/he/type_judgments; out="$(HE_TYPE_JUDGMENTS_DIR)"; \
 	mkdir -p "$$out"; \

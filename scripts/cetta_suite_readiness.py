@@ -263,7 +263,7 @@ def launch_make(root, state, stage, job, goals=None, build_jobs=1):
             "test-prime-fast-fixtures", "test-prime-examples",
             "test-prime-large-examples", "test-symbol-holder-census"}:
         env["CETTA_SUITE_FIXTURE_JOBS"] = str(job.slots)
-    parallel = job.build or goals or stage == "profiles"
+    parallel = job.build or goals or stage == "profiles" or job.name == "test-he-lazy-selection"
     argv = ["make", "-s", f"-j{job.slots if parallel else 1}"]
     argv.extend(goals if goals else [job.name])
     with (state / "logs" / f"{job.name}.log").open("w") as log:

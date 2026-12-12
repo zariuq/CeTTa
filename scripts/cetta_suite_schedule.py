@@ -81,8 +81,10 @@ MEMORY_HINTS = {
     "test-admission-fixture-law-corpus": 16384,
     "test-petta-dispatch-memo-corpus": 15360,
     "test-petta-search-machine": 2048,
+    "test-lib-math-binary64-roundtrip": 6656,
     "test-bindings-lookup-index": 1024,
-    "test-he-lazy-selection": 1024,
+    "test-he-lazy-selection": 1792,
+    "test-he-type-judgments": 768,
     "test-main-corpus": 1024,
     "test": 1024,
 }
@@ -116,13 +118,17 @@ def job_for(name, jobs, builds, peaks):
     if name in builds:
         # Configurations share generated inputs. Parallelize the compilation
         # of each one, never their writers against one another.
-        slots = max(1, jobs // 2)
+        # A first build typically has hundreds of independent source
+        # files. Incremental builds leave room for a sweep and other work.
+        slots = (jobs + 2) // 3 if peaks.get(name) else max(1, jobs // 2)
         locks.add("configuration")
     elif name in CORPUS_WORKERS:
         # Each of the three routes visits the same high-water fixture.
         # Give each more workers internally, but never overlap the sweeps.
         locks.add("petta-corpus")
-        slots = min(jobs, max(2, jobs // 2))
+        slots = min(jobs, max(2, (jobs + 2) // 3))
+    elif name == "test-he-lazy-selection":
+        slots = min(jobs, 3)
     elif name in {"test-prime-fast-fixtures", "test-symbol-holder-census"}:
         slots = min(jobs, 2)
     elif name in {"test-prime-examples", "test-profiles"}:
@@ -135,15 +141,21 @@ def job_for(name, jobs, builds, peaks):
             name == "test-grammar-native-only"):
         # These checks can rewrite or copy the same compact manifest.
         locks.add("compact-morphism")
-    estimate = MEMORY_HINTS.get(name, 768 * slots if name in builds else 256)
+    estimate = MEMORY_HINTS.get(name, 640 * slots if name in builds else 256)
     measured = peaks.get(name, 0)
-    return Job(name, slots, max(estimate, (measured * 5 + 3) // 4),
+    # The long-lived PeTTa workers span many samples, with a conservative
+    # floor even on a cache hit. Give short processes more sampling margin.
+    reserve = (measured * 11 + 9) // 10 if name in CORPUS_WORKERS else (measured * 5 + 3) // 4
+    return Job(name, slots, max(estimate, reserve),
                name in builds, frozenset(locks))
 
 
 def ordered_jobs(names, builds, jobs, last, peaks):
     def priority(gate):
         result, seconds = last.get(gate, ("", 0.0))
+        if gate in ("test-he-lazy-selection", "test-he-type-judgments"):
+            # A change in the evaluator can turn a link into a full compile.
+            seconds = max(seconds, 60)
         if not seconds and gate in LONG_GATES:
             seconds = len(LONG_GATES) - LONG_GATES.index(gate)
         return (gate != "test-ordinary-performance", gate != "test-prime-large-examples",

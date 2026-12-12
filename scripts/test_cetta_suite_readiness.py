@@ -220,6 +220,14 @@ test-main-corpus-default:
         b = job_for("cfg2", 8, {"cfg2"}, {})
         self.assertEqual(a.slots, 4)
         self.assertIsNone(choose([b], [(a, 1)], 8, 99999))
+        sweep = "test-admission-fixture-law-corpus"
+        measured = {"cfg1": 1400, sweep: 15778}
+        warm = job_for("cfg1", 8, {"cfg1"}, measured)
+        corpus = job_for(sweep, 8, set(), measured)
+        self.assertLess(warm.slots + corpus.slots, 8)
+        self.assertGreater(corpus.memory, measured[sweep])
+        self.assertIs(choose([corpus], [(warm, 1400)], 8, 20000), corpus)
+        self.assertIsNone(choose([corpus], [(warm, 3500)], 8, 20000))
         small = Job("small", 1, 200)
         large = Job("large", 3, 3000)
         self.assertIs(choose([large, small], [(small, 200)], 3, 4096), small)

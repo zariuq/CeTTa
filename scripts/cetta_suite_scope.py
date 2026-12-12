@@ -130,7 +130,7 @@ def affected(paths, stages, database, previous):
 def changed_plan(root, revision, stages, database, previous):
     base, paths = changed_paths(root, revision)
     plan, reason = affected(paths, stages, database, previous)
-    print(f"CHANGES {base}: {len(paths)} files", flush=True)
+    print(f"CHANGES {base}: {len(paths)} file{'s' if len(paths) != 1 else ''}", flush=True)
     for path in paths:
         print(f"  {path!r}")
     if reason:
